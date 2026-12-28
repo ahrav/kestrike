@@ -1,6 +1,7 @@
-//! The configuration's checks: a value the scripted stages start from passes them, each bound is refused by its field's name ahead of any other step, and a refused row that is let through reaches the engine's own refusal.
+//! The configuration's checks: a value the scripted stages start from passes them, each bound is refused by its field's name ahead of any other step, a refused row that is let through reaches the engine's own refusal, and the closed set's one key function places a key by its number modulo the slot count.
 
 use std::ffi::OsString;
+use std::net::Ipv4Addr;
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 
@@ -12,7 +13,8 @@ use super::super::env::EnvError;
 use super::super::env::init_tests::scripted;
 use super::super::wire::{Station, Wire, WireError};
 use super::config::{
-    Charged, Config, ConfigError, Dataplane, PrincipalKey, RESERVE_UNJUDGED, Slot, Valid,
+    Charged, Config, ConfigError, Dataplane, KeyFunction, PrincipalKey, RESERVE_UNJUDGED, Slot,
+    Valid,
 };
 use super::lock::{Monotonic, Shared, WAITER_BYTES};
 use crate::net::driver::INVALIDATED_INBOX;
@@ -26,6 +28,8 @@ use crate::storage::{
     BufferArena, BufferConfigError, EngineBudget, EngineBudgetExceeded, NodeMask, PoolKind,
     PoolSpec,
 };
+
+mod slot_of_two;
 
 /// The runtime's principal in every case.
 pub(super) const PRINCIPAL: u32 = 0x0C11;
@@ -84,6 +88,7 @@ pub(super) fn config() -> Config {
             shard: crate::storage::store_tests::shard().get(),
             endpoints: vec![0],
         }],
+        key_function: KeyFunction::KeyNumber,
         entries: 4,
         metadata_cap: 64,
         body_cap: 16_384,
@@ -102,6 +107,39 @@ pub(super) fn open_us(client: &ClientConfig) -> u64 {
 /// The larger retry interval of `client`'s fetch and upload, in microseconds: the cases' own read of the value a fixture's silence floor stands at or below.
 pub(super) fn retry_us(client: &ClientConfig) -> u64 {
     client.fetch.retry_us.max(client.upload.retry_us)
+}
+
+/// Makes `config`'s one slot a slot of an owner and its standby: a second client, as the first, a second peer at the next address under the first's base port, both endpoints in the slot, the owner first, and receive buffers for the standby's fetch boxes beside the owner's, so that the request driver's build takes the two clients' boxes together.
+pub(super) fn paired(config: &mut Config) {
+    config.clients.push(config.clients[0]);
+    let (address, port) = config.dataplane.peers[0];
+    let standby = Ipv4Addr::from(u32::from(address) + 1);
+    config.dataplane.peers.push((standby, port));
+    config.slots[0].endpoints = vec![0, 1];
+    let receive = |pool: &&mut PoolSpec| pool.kind == PoolKind::PacketReceive;
+    let pool = config.dataplane.pools.iter_mut().find(receive);
+    pool.expect("a receive pool").count += config.clients[1].fetch.boxes;
+}
+
+/// [`paired`] for a start over the bring-up's scripted stages, whose inventory records a next hop for the owner's address alone: the standby stands at the owner's address on the 8 source ports behind the owner's.
+pub(super) fn paired_at_one_address(config: &mut Config) {
+    paired(config);
+    let (address, port) = config.dataplane.peers[0];
+    config.dataplane.peers[1] = (address, port + SOURCE_PORTS);
+}
+
+/// Gives each of `config`'s two endpoints a slot of its own, the second under the next shard number: a slot list the request driver's own rule takes over two clients, which the case holds as its premise.
+fn two_slots(config: &mut Config) {
+    let shard = config.slots[0].shard;
+    config.slots = [(shard, 0), (shard + 1, 1)]
+        .map(|(shard, endpoint)| Slot {
+            shard,
+            endpoints: vec![endpoint],
+        })
+        .into();
+    let slots = config.slots().expect("premise: two shard numbers");
+    let taken = crate::net::driver::slots_stand(&slots, config.clients.len());
+    assert!(taken, "premise: the request driver's rule takes the list");
 }
 
 /// One bound of the configuration: a change that breaks it, and the field its refusal names.
@@ -241,6 +279,16 @@ pub(super) const ROWS: &[Row] = &[
         },
     },
     Row {
+        bound: "one client and no peer under two slots, a slot list that stands over neither list",
+        field: "slots",
+        change: |config| {
+            config.dataplane.peers.clear();
+            let shard = config.slots[0].shard + 1;
+            let endpoints = vec![0];
+            config.slots.push(Slot { shard, endpoints });
+        },
+    },
+    Row {
         bound: "a slot of no endpoint",
         field: "slots",
         change: |config| config.slots[0].endpoints.clear(),
@@ -259,6 +307,70 @@ pub(super) const ROWS: &[Row] = &[
         bound: "a slot of two endpoints",
         field: "slots",
         change: |config| config.slots[0].endpoints = vec![0, 1],
+    },
+    Row {
+        bound: "a slot of an owner and its standby with no peer for the standby",
+        field: "dataplane.peers",
+        change: |config| {
+            paired(config);
+            config.dataplane.peers.pop();
+        },
+    },
+    Row {
+        bound: "a slot of an owner and its standby with no client for the standby",
+        field: "clients",
+        change: |config| {
+            paired(config);
+            config.clients.pop();
+        },
+    },
+    Row {
+        bound: "a third client, which the slot of two does not list",
+        field: "clients",
+        change: |config| {
+            paired(config);
+            config.clients.push(client());
+        },
+    },
+    Row {
+        bound: "a third peer, which no client of the slot of two serves",
+        field: "dataplane.peers",
+        change: |config| {
+            paired(config);
+            (config.dataplane.peers).push((Ipv4Addr::new(10, 0, 2, 9), 9000));
+        },
+    },
+    Row {
+        bound: "a second slot for the standby, a list the request driver's own rule takes",
+        field: "slots",
+        change: |config| {
+            paired(config);
+            two_slots(config);
+        },
+    },
+    Row {
+        bound: "a slot of two that lists the owner twice",
+        field: "slots",
+        change: |config| {
+            paired(config);
+            config.slots[0].endpoints = vec![0, 0];
+        },
+    },
+    Row {
+        bound: "a slot of two that lists an endpoint that is not configured",
+        field: "slots",
+        change: |config| {
+            paired(config);
+            config.slots[0].endpoints = vec![0, 2];
+        },
+    },
+    Row {
+        bound: "an empty slot beside two clients and two peers",
+        field: "slots",
+        change: |config| {
+            paired(config);
+            config.slots[0].endpoints.clear();
+        },
     },
     Row {
         bound: "a client under another principal",
@@ -863,37 +975,38 @@ fn a_slot_s_shard_number_passes_from_one_through_the_largest_and_zero_is_refused
     assert_eq!(ConfigError::Slots.field(), "slots");
 }
 
-/// The engine's check of the fetch ladder is the configuration's: a retry time or a resend count one under the engine's low end is refused with the engine's own error and by its field, the retry time first where both are under, and both values at their low ends pass. The low ends are the engine's constants by name.
+/// `Config::validate` preserves the engine's fetch-ladder error and identifies the failing field. If both fields fail, `clients.fetch.retry_us` takes precedence over `clients.fetch.attempts`. At 1,000 µs, the minimum is 15 resends.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
-fn a_fetch_ladder_under_a_low_end_is_refused_by_its_field_and_the_low_ends_pass() {
+fn a_fetch_ladder_under_a_low_end_is_refused_by_its_field_and_the_least_ladder_passes() {
     let checked = |retry_us: u64, attempts: u32| {
         let mut config = config();
         let fetch = &mut config.clients[0].fetch;
         (fetch.retry_us, fetch.attempts) = (retry_us, attempts);
         config.validate().map(|_| ())
     };
-    let (retry_us, attempts) = (FetchConfig::MIN_RETRY_US, FetchConfig::MIN_ATTEMPTS);
-    assert_eq!(
-        checked(retry_us, attempts),
-        Ok(()),
-        "both values at their low ends pass"
-    );
+    assert_eq!(FetchConfig::MIN_RETRY_US, 1_000);
+    let (retry_us, attempts) = (1_000, 15);
+    assert_eq!(checked(retry_us, attempts), Ok(()));
     let short = FetchLadderError::RetryUs {
         found: retry_us - 1,
     };
     let refused = checked(retry_us - 1, attempts).expect_err("a retry time under its low end");
     assert_eq!(refused, ConfigError::FetchLadder(short));
     assert_eq!(refused.field(), "clients.fetch.retry_us");
-    let few = FetchLadderError::Attempts {
-        found: attempts - 1,
-    };
-    let refused = checked(retry_us, attempts - 1).expect_err("a resend count under its low end");
-    assert_eq!(refused, ConfigError::FetchLadder(few));
-    assert_eq!(refused.field(), "clients.fetch.attempts");
+    for found in [attempts - 1, FetchConfig::MIN_ATTEMPTS] {
+        let few = FetchLadderError::Attempts {
+            found,
+            retry_us,
+            least: attempts,
+        };
+        let refused = checked(retry_us, found).expect_err("a resend count under its least");
+        assert_eq!(refused, ConfigError::FetchLadder(few));
+        assert_eq!(refused.field(), "clients.fetch.attempts");
+    }
     assert_eq!(
         checked(retry_us - 1, attempts - 1),
         Err(ConfigError::FetchLadder(short)),
@@ -1269,4 +1382,22 @@ fn a_batch_is_refused_at_load_only_where_the_burst_cannot_size_its_retained_stat
     for batch in [0, 65_535, 65_536] {
         assert_eq!(loaded(batch), Ok(()), "a batch of {batch}");
     }
+}
+
+/// The closed set's one member names the request driver's key number. Under a count of one slot every first byte goes to slot 0, where this runtime's one slot stands, so the member places each key where a runtime of one slot places it. Under a count of three the first bytes 99, 100 and 104 go to slots 0, 0 and 1: their key numbers, the byte less 100 wrapping within a byte, are 255, 0 and 4, and the slots are those numbers modulo three, worked by hand.
+///
+/// The case rejects a member mapped to a function that reads no key, which gives slot 0 for the first byte 104; to the first byte with no base, which gives slot 1 for 100; and to the key's last byte, which holds the first byte and one more and gives slot 1 for 100.
+#[test]
+fn the_closed_set_s_one_member_places_a_key_by_its_number_modulo_the_slot_count() {
+    let place = KeyFunction::KeyNumber.function();
+    let key = |first: u8| {
+        let mut key = [0x55; 32];
+        (key[0], key[31]) = (first, first.wrapping_add(1));
+        key
+    };
+    for first in 0..=u8::MAX {
+        assert_eq!(place(&key(first), 1), 0, "a first byte of {first}");
+    }
+    let slots = [99, 100, 104].map(|first| place(&key(first), 3));
+    assert_eq!(slots, [0, 0, 1]);
 }

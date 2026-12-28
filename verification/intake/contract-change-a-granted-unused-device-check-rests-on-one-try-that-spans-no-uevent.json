@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-granted-unused-device-check-rests-on-one-try-that-spans-no-uevent",
+  "kind": "contract-change",
+  "changed": "The invariant of the record of a granted unused-device check takes two causes more and follows three changed cases. Before this change the check made a whole new try for one cause, a uevent between the two loop readings of a try that found no use, and a process reading that ended on a listing refused the check at once under rings-listing or processes-listing, ahead of the try's later readings and of its use judgment. Now such a reading adds no name and no node to its try (listed in crates/kestrike/src/bind/identity.rs), the try makes its other readings and its use judgment, a use answers InUse, a match that a finished round of such a reading made answers InUse as well, and Try::Listing ends the try ahead of the counter's judgment; the check then pauses ten seconds (LISTING_PAUSE) and makes a whole new try, inside the bound of four tries that the three causes share (UNUSED_TRIES), and behind the fourth try it answers Unverifiable with that try's label. The invariant states those rules with their cases. Three of its statements follow the code and its cases: Binder::preflight of crates/kestrike/src/bind/binder.rs resolves the request again behind every check that grants, where it did so behind a retried check alone, so a bind whose second check spans a uevent inside one loop reading beside a change of the namespace's size refuses Changed with no retry; the case of the closing passes holds a use that a closing pass of the retried try alone reads, where it held an unreadable count of entered tasks; and the case of the summed retries counts the second loop readings of each of a bind's two checks by itself. The record's property names the span between the two loop readings and the three answered process readings.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-granted-unused-device-check-rests-on-one-try-that-spans-no-uevent",
+    "reason": "The record states the three causes, their shared bound, the pause and the second resolution in its invariant and lists the cases that hold them among its tests."
+  }
+}

@@ -13,21 +13,28 @@ use std::time::{Duration, Instant};
 
 use super::super::config_tests::{self, config};
 use super::super::handle::Shell;
+use super::super::handle_tests::quiet;
 use super::super::runtime::{Failure, spawn};
-use super::super::{Config, ConfigError, Counters, Outcome, Runtime, Stage, StartError};
+use super::super::{
+    Config, ConfigError, Counters, KeyFunction, Outcome, PeerRow, Runtime, Stage, StartError,
+};
 use super::abi::{
     self, ABSENT, CountersRecord, HandleToken, OK, PANICKED, PRESENT, REFUSED, RuntimeToken,
     START_CONFIG_RECORD, START_STARTED, StartResult, StopReport, VERSION,
 };
 use super::configuration_tests::{Stated, stated};
 use super::{calls, tables};
+use crate::failover::identity::Exhid;
 use crate::native::bringup::{self, Cause, Held, Release, ReleaseReport, ReleaseStage};
 use crate::native::bringup_tests::{
     Plant, Script, UP, hosted_start, process_latch, run_in_scratch,
 };
 use crate::native::hosted_tests::QUIET;
 use crate::net::driver::table::{Table, Work};
-use crate::net::{AdmissionRefusals, FetchReport, OutcomeCounts};
+use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration, Tenure};
+use crate::net::{
+    ActiveSession, AdmissionRefusals, FetchReport, OutcomeCounts, SessionObserved, SessionState,
+};
 use crate::storage::{EngineBudgetExceeded, PoolKind};
 
 /// The out-records and words of the calls: integers and raw pointers alone, so every bit pattern is a value of each. The cases build a sentinel of no other type, and read through no pointer of one.
@@ -46,6 +53,10 @@ unsafe impl Plain for StopReport {}
 unsafe impl Plain for HandleToken {}
 // SAFETY: integers and arrays of integers.
 unsafe impl Plain for CountersRecord {}
+// SAFETY: integers and arrays of bytes.
+unsafe impl Plain for abi::PeerRow {}
+// SAFETY: an integer.
+unsafe impl Plain for u32 {}
 
 /// A value of `T` whose every byte is `0xA5`: what a case stands in an out-parameter that a call is to write.
 pub(super) fn sentinel<T: Plain>() -> T {
@@ -103,7 +114,10 @@ fn bare(
     turn: impl FnMut(&Shell, &mut Vec<Work>, u64) + Send + 'static,
     at_close: impl FnOnce() + Send + 'static,
 ) -> Result<Runtime, StartError> {
-    let shell = Shell::new(Table::new(config.entries, config.limits()));
+    let shell = Shell::new(
+        Table::new(config.entries, config.limits()),
+        config.clients.len(),
+    );
     polled(shell, release, turn, at_close)
 }
 
@@ -249,6 +263,8 @@ fn a_start_at_another_size_or_version_reads_the_head_words_alone_and_writes_noth
         (own - 1, VERSION),
         (0, VERSION),
         (own, VERSION + 1),
+        // The pair a caller built against the earlier header writes: the record's size did not move with the version.
+        (own, VERSION - 1),
         (own, 0),
     ];
     for (size, version) in others {
@@ -339,6 +355,12 @@ const UNFORMED: &[Unformed] = &[
     }),
     ("a no-IOMMU word behind the last", |stated| {
         stated.record.no_iommu = abi::no_iommu(true) + 1;
+    }),
+    ("the key function zero", |stated| {
+        stated.record.key_function = 0;
+    }),
+    ("a key function behind the last", |stated| {
+        stated.record.key_function = abi::key_function(KeyFunction::KeyNumber) + 1;
     }),
 ];
 
@@ -514,7 +536,18 @@ fn each_member_a_caller_passes_in_reads_back_from_its_own_number() {
     for (allowed, number) in [false, true].into_iter().zip(stands) {
         assert_eq!(abi::no_iommu_of(number), Some(allowed));
     }
-    for numbers in [&kinds[..], &sizes[..], &stands[..]] {
+    // Names every key function with no catch-all arm, so a later member stops the cases' build until the list holds it.
+    let functions = [KeyFunction::KeyNumber];
+    for function in functions {
+        match function {
+            KeyFunction::KeyNumber => {}
+        }
+    }
+    let named = functions.map(abi::key_function);
+    for (function, number) in functions.into_iter().zip(named) {
+        assert_eq!(abi::key_function_of(number), Some(function));
+    }
+    for numbers in [&kinds[..], &sizes[..], &stands[..], &named[..]] {
         let distinct: std::collections::BTreeSet<u32> = numbers.iter().copied().collect();
         assert_eq!(distinct.len(), numbers.len(), "two members share a number");
         assert!(!distinct.contains(&0), "zero numbers no member");
@@ -523,9 +556,11 @@ fn each_member_a_caller_passes_in_reads_back_from_its_own_number() {
     assert_eq!(abi::pool_kind_of(behind(&kinds)), None);
     assert_eq!(abi::page_of(behind(&sizes)), None);
     assert_eq!(abi::no_iommu_of(behind(&stands)), None);
+    assert_eq!(abi::key_function_of(behind(&named)), None);
     assert_eq!(abi::pool_kind_of(0), None);
     assert_eq!(abi::page_of(0), None);
     assert_eq!(abi::no_iommu_of(0), None);
+    assert_eq!(abi::key_function_of(0), None);
 }
 
 /// Each bound of the handle's own table, stated as a C record: the start returns the number of the field the handle's own check of the same value names, and writes nothing. The record's build judges no value, so the refusal a C caller reads is the handle's.
@@ -699,11 +734,11 @@ fn refused_at(stage: Stage) -> StartError {
     StartError::stage(stage, cause(), Ok(ReleaseReport::default()), Vec::new())
 }
 
-/// The one line a thread writes ahead of parking for a start whose network function is in reach, as the hosted client writes it.
+/// The hosted client reports this reason before parking the start thread when the network function may still reach memory.
 const IN_REACH_NOTICE: &str = "the client's network function may still reach memory: no stop of its port is proven, and the clear of its bus mastering did not read back";
 
-/// The line of that notice on the error stream, with its end.
-const IN_REACH_LINE: &str = "kestrike: the client's network function may still reach memory: no stop of its port is proven, and the clear of its bus mastering did not read back; custody stays held until the host is contained\n";
+/// The hosted client writes this notice to stderr before parking the start thread.
+const IN_REACH_LINES: &str = "kestrike: the client's network function may still reach memory: no stop of its port is proven, and the clear of its bus mastering did not read back; custody stays held until the host is contained\nkestrike: SIGKILL, another fatal signal or a unit's stop timeout ends this custody, and none of them proves the device contained\n";
 
 /// What the parking function's hook read on the thread that parks, behind the notice's attempt and ahead of the park: the notice it was given, and whether `SIGPIPE` stood pending on that thread. The thread blocks the signal ahead of its notice, so a write that a pipe nobody reads refused leaves the signal pending there, and a write that was taken, or none, leaves it clear.
 #[derive(Debug, PartialEq, Eq)]
@@ -925,7 +960,7 @@ fn a_start_whose_network_function_is_in_reach_does_not_return() {
         let mut line = String::new();
         (read.read_to_string(&mut line)).expect("the error stream's bytes are read");
         assert_eq!(parked.ok(), Some(Err(holding(false))), "a clear not shown");
-        assert_eq!(line, IN_REACH_LINE);
+        assert_eq!(line, IN_REACH_LINES);
     });
 }
 
@@ -962,7 +997,9 @@ fn a_start_refused_at_its_registration_returns_203_only_behind_a_clear_that_read
 /// The case below by its whole name: it runs in a process of its own.
 const IN_REACH_ON_A_CLOSED_PIPE: &str = "native::hosted::boundary::calls_tests::a_start_in_reach_outlives_its_notice_on_a_pipe_nobody_reads";
 
-/// A start that does not return is alive behind its notice's one attempt, also under a C host's signals. Such a host keeps the default action of `SIGPIPE`, which ends the process, where a program Rust starts ignores the signal; so the case runs in a process of its own, sets the signal back to its default action, unblocks it on the thread that launches the start's thread, whose mask that thread and the polling thread it spawns take, and makes its standard error a pipe whose read end is closed. A notice written there raises the signal on the thread that writes. The start is refused at its port's attach over a network function whose clear is not shown, and the parking function's hook answers on the polling thread behind the attempt, with the notice, the result untouched and the signal pending on that thread: the write was made and refused, and the process lives. A park that leaves the signal unblocked dies of it ahead of the hook, which ends the child and fails the case, whatever mask the case's process was started under; a park that skips its write leaves no signal pending.
+/// A start that does not return is alive behind its notice's one attempt, also under a C host's signals. Such a host keeps the default action of `SIGPIPE`, which ends the process, where a program Rust starts ignores the signal; so the case runs in a process of its own, sets the signal back to its default action, unblocks it on the thread that launches the start's thread, whose mask that thread takes and the polling thread it spawns starts with, and makes its standard error a pipe whose read end is closed. A notice written there raises the signal on the thread that writes. The start is refused at its port's attach over a network function whose clear is not shown, and the parking function's hook answers on the polling thread behind the attempt, with the notice, the result untouched and the signal pending on that thread: the write was made and refused, and the process lives. A start whose polling thread writes the notice with the signal open dies of it ahead of the hook, which ends the child and fails the case, whatever mask the case's process was started under; a park that skips its write leaves no signal pending.
+///
+/// The case does not tell a park that leaves the signal unblocked. The polling thread blocks `SIGXFSZ`, `SIGPIPE` and `SIGTTOU` on itself as the first act of its body and for its life (`spawn` of `hosted/runtime.rs`), ahead of any park, so the signal is blocked at the notice whatever the park's own mask call does. Two other cases hold the park's own mask. In `storage::device::spdk::connect_tests::a_parked_thread_holds_the_three_write_signals_blocked` a thread that opened the three on itself parks, and its mask reads all three blocked behind the notice's attempt. In the park's row of `native::hosted_tests::a_line_to_a_terminal_that_stops_background_writers_goes_out_and_stops_no_writer` a park that starts with `SIGTTOU` open and at its default action writes its notice from the background of a pseudo-terminal that has `TOSTOP` set, and is not stopped.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -1024,7 +1061,7 @@ fn a_refused_start_returns_its_error_s_number_writes_nothing_and_the_corrected_r
     assert_eq!(code, START_STARTED);
     assert!(refusal.untouched());
 
-    // The counters through the boundary are the handle's own, the engine's two reports present once a turn has finished.
+    // The counters through the boundary are the handle's own, the engine's fetch report and the driver's counts of refused gets present once a turn has finished.
     let token = handle_of(runtime);
     let mut record = sentinel::<CountersRecord>();
     let waited = Instant::now();
@@ -1066,6 +1103,67 @@ fn a_refused_start_returns_its_error_s_number_writes_nothing_and_the_corrected_r
     let code = start_over(&valid.record, refusal.out(), failed);
     assert_eq!(code, number);
     assert!(refusal.untouched());
+}
+
+const KEPT_LOG: &str = "native::hosted::boundary::calls_tests::a_start_refused_at_its_environment_has_put_the_kept_native_log_on_the_error_stream_at_its_return";
+
+/// The number of a start refused at its environment's stage names no cause, and the native libraries' own lines of that failure stand in the log the stage kept. Through the boundary's start over the scripted stages, under the boundary's own observer, in a child whose refused native start set the native log's destination up and whose error stream is then full: a start refused at its environment's stage returns that stage's number with nothing written, behind the reader that begins to drain the stream [`UNREAD`](crate::native::log_tests::UNREAD) behind the start's begin, and at its return the error stream holds the kept log and nothing else. A start refused behind its environment's stage, which completed with the same log kept, returns with the stream as it stood.
+///
+/// The case rejects a boundary whose start watches nothing, as the linked start's does, one that echoes the kept log and returns ahead of its write, and one that echoes the log of a start whose environment came up.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_refused_at_its_environment_has_put_the_kept_native_log_on_the_error_stream_at_its_return()
+ {
+    use crate::native::bringup_tests::hosted_start_observed;
+    use crate::native::log_tests::{CHILD, UNREAD, Unread, refused_start};
+    const KEPT: &str = "the environment's own line of a failed initialization\n";
+    crate::exact_child::run(KEPT_LOG, CHILD, || {
+        let mut error = Unread::standard_error();
+        refused_start();
+        let full = error.filled_behind(2);
+        // The destination keeps its duplicate of the pipe; from here on descriptor 2 is the child's own error stream again, so what a start writes there itself reaches the child's supervisor.
+        error.restored();
+        let valid = stated(&config());
+        let refused = |stage: bringup::Stage, function: Option<u16>| {
+            let mut result = Untouched::<StartResult>::new();
+            let start = move |config: Config| {
+                let dataplane = config.dataplane.config();
+                let sized = (dataplane.receive, dataplane.reserve);
+                let scripted = move |script: &Script| -> Box<dyn FnMut(u64)> {
+                    script.fail.set(Some(stage));
+                    script.function.set(function);
+                    script.probe.set(Some(KEPT));
+                    script.sized.set(Some(sized));
+                    Box::new(|_| {})
+                };
+                hosted_start_observed(config, process_latch(), scripted, calls::observer)
+            };
+            let code = start_over(&valid.record, result.out(), start);
+            (code, result.untouched(), error.held())
+        };
+        // The stream is full while the first start runs, and its reader takes the fill, once, `UNREAD` behind this line: the kept log reaches the stream behind that drain alone, so a start that returned ahead of it has waited for nothing.
+        let reader = error.drained_behind(UNREAD);
+        // The function of the start refused at its environment reads its memory space on and bus mastering off, so that start returns: one that the start is not shown to control, and that reads bus mastering on, holds the start.
+        let at_the_environment = refused(bringup::Stage::Environment, Some(0x0402));
+        let drained = reader.join().expect("the reader ends");
+        let behind_it = refused(bringup::Stage::PortStart, None);
+        assert_eq!(drained, full, "premise: the reader took the fill whole");
+        let number = |stage| abi::start_error(&refused_at(Stage::Dataplane(stage)));
+        let held = KEPT.len();
+        let environment = number(bringup::Stage::Environment);
+        assert_eq!(at_the_environment, (environment, true, held));
+        let later = number(bringup::Stage::PortStart);
+        assert_eq!(
+            behind_it,
+            (later, true, held),
+            "a later refusal echoes nothing"
+        );
+        let text = error.read_behind(0, |text| text.len() >= KEPT.len());
+        assert_eq!(text, KEPT);
+    });
 }
 
 /// A stop spends its runtime once, and the handle's calls stay behind it. Ahead of the stop the runtime gives its handle's token, the same one at each call, and the clock read through that token stands between two reads of the handle's own clock; a stop with no report to write spends nothing. Behind the stop a second stop and a handle asked of the runtime are refused, each with nothing written, and the clock and the counters still answer through the token taken before: the clock again between two reads of the handle's own, which no fixed answer is.
@@ -1144,7 +1242,10 @@ fn a_runtime_stopped_with_no_handle_given_keeps_nothing_behind_its_stop() {
         let stated = stated(&config());
         let mut result = sentinel::<StartResult>();
         let start = |config: Config| {
-            let shell = Shell::new(Table::new(config.entries, config.limits()));
+            let shell = Shell::new(
+                Table::new(config.entries, config.limits()),
+                config.clients.len(),
+            );
             shells.push(Arc::downgrade(&shell));
             polled(shell, proven(), |_, _, _| {}, || {})
         };
@@ -1183,7 +1284,10 @@ fn the_boundary_s_counters_call_writes_its_record_and_leaves_no_note_and_the_han
     let stated = stated(&config());
     let mut result = sentinel::<StartResult>();
     let start = |config: Config| {
-        let shell = Shell::new(Table::new(config.entries, config.limits()));
+        let shell = Shell::new(
+            Table::new(config.entries, config.limits()),
+            config.clients.len(),
+        );
         made = Some(Arc::clone(&shell));
         polled(shell, proven(), |_, _, _| {}, || {})
     };
@@ -1398,7 +1502,7 @@ fn the_clock_and_the_counters_answer_while_a_stop_waits_on_its_thread() {
 /// A number above every 32-bit one, so a counter that lost its high half on the way reads another value.
 const WIDE: u64 = 1 << 32;
 
-/// The counters' record holds each counter in the member of its name: every counter of the handle and of the engine's two reports holds a number no other holds, each above the 32-bit ones, and the record holds that number under the same name. An absent report reads absent by its own presence member, whatever the other report is, and its members read zero. The client port's seven members and the four behind them, the driver's failed polls with its last failure and the port's two counts of recoveries, hold numbers of their own, which no member of the record holds: the record maps none of them.
+/// The counters' record holds each counter in the member of its name: every counter of the handle, of the engine's fetch report and of the driver's counts of refused gets holds a number no other holds, each above the 32-bit ones, and the record holds that number under the same name. An absent report reads absent by its own presence member, whatever the other report is, and its members read zero. The client port's seven members and the four behind them, the driver's failed polls with its last failure and the port's two counts of recoveries, hold numbers of their own, which no member of the record holds: the record maps none of them. The count of turns holds a number of its own, and the record does not map it.
 #[test]
 fn a_snapshot_holds_each_counter_in_the_member_of_its_name() {
     let counters = Counters {
@@ -1433,6 +1537,7 @@ fn a_snapshot_holds_each_counter_in_the_member_of_its_name() {
         entries_in_use: WIDE + 1,
         busy: WIDE + 2,
         late_results: WIDE + 3,
+        strangers: WIDE + 35,
         bw_in_allowance_exceeded: Some(WIDE + 24),
         bw_out_allowance_exceeded: Some(WIDE + 25),
         pps_allowance_exceeded: Some(WIDE + 26),
@@ -1444,6 +1549,7 @@ fn a_snapshot_holds_each_counter_in_the_member_of_its_name() {
         last_failure: Some(Some(32)),
         port_resets: Some(WIDE + 33),
         port_recoveries: Some(WIDE + 34),
+        poll_turns: WIDE + 36,
     };
     // SAFETY: the record is integers alone, and zero is a value of each.
     let nothing: CountersRecord = unsafe { std::mem::zeroed() };
@@ -1451,6 +1557,7 @@ fn a_snapshot_holds_each_counter_in_the_member_of_its_name() {
         entries_in_use: WIDE + 1,
         busy: WIDE + 2,
         late_results: WIDE + 3,
+        strangers: WIDE + 35,
         fetch_present: ABSENT,
         refusals_present: ABSENT,
         ..nothing
@@ -1513,4 +1620,357 @@ fn a_snapshot_holds_each_counter_in_the_member_of_its_name() {
             "the fetch report present: {fetch}; the refusals: {refusals}"
         );
     }
+}
+
+/// The rows' call, with each argument as a C caller passes it.
+fn peers(
+    handle: HandleToken,
+    size: u32,
+    rows: *mut abi::PeerRow,
+    capacity: u32,
+    count: *mut u32,
+) -> i32 {
+    // SAFETY: each case passes a null pointer, a pointer off its alignment, which the call refuses unread, or storage of its own frame that holds `capacity` rows and one count.
+    unsafe { calls::counters_peers(handle, size, rows, capacity, count) }
+}
+
+/// The library's own size of a row, as a C caller's `sizeof` gives it.
+const ROW: u32 = size_of::<abi::PeerRow>() as u32;
+
+/// A row of the handle whose every value follows from `seed`, each member another number: with an active session, admitted and under no fault where `active`, and else opening, not admitted and under a fault.
+fn held(seed: u8, active: bool) -> PeerRow {
+    let number = u32::from(seed);
+    let session = ActiveSession {
+        owner_nonce: [seed; 16],
+        shard: Shard::new(number + 1).expect("premise: a shard number"),
+        tenure: Tenure {
+            generation: ShardGeneration::new(WIDE - u64::from(seed))
+                .expect("premise: a generation"),
+            epoch: ActivatedEpoch::new(2 * number + 6).expect("premise: an activated epoch"),
+            host: Exhid::new([seed + 1; 16]).expect("premise: a host identifier"),
+        },
+    };
+    PeerRow {
+        slot: number + 2,
+        admitted: active,
+        fault: Shard::new(number + 3).filter(|_| !active),
+        session: SessionObserved {
+            state: if active {
+                SessionState::Active
+            } else {
+                SessionState::Opening
+            },
+            activations: WIDE + u64::from(seed),
+            active: active.then_some(session),
+        },
+        other_version: None,
+    }
+}
+
+/// A row's record holds each value of the handle's row in the member of its name, and marks each absent value. With an active session the five members under `active_present` hold the session's nonce, shard and tenure, and the fault reads absent and zero; with none they read absent and zero, and the fault reads present with its shard. The admission, the fault, the state and the active session are each read from their own value: a session that serves reads beside a fault, no admission and a failed opening, no session beside no fault and no admission, and an admission beside a failed opening and no session. Each state has a number of its own above zero, and so has each of the two admissions.
+///
+/// The case rejects a record that exchanges two members of one width, the admission and the session's presence among them, whose numbers are the same two; one that writes a present value's member where the value is absent; one presence member for the fault and the session together; an admission, a fault's presence, a state or a session's presence read from another of the four; and two states under one number.
+#[test]
+fn a_row_s_record_holds_each_value_in_the_member_of_its_name() {
+    let with_session = abi::PeerRow {
+        activations: WIDE + 7,
+        tenure_generation: WIDE - 7,
+        slot: 9,
+        admitted: abi::admitted(true),
+        fault_present: ABSENT,
+        fault: 0,
+        state: abi::session_state(SessionState::Active),
+        active_present: PRESENT,
+        shard: 8,
+        tenure_epoch: 20,
+        owner_nonce: [7; 16],
+        tenure_host: [8; 16],
+    };
+    assert_eq!(calls::row(&held(7, true)), with_session);
+    let without = abi::PeerRow {
+        activations: WIDE + 7,
+        tenure_generation: 0,
+        slot: 9,
+        admitted: abi::admitted(false),
+        fault_present: PRESENT,
+        fault: 10,
+        state: abi::session_state(SessionState::Opening),
+        active_present: ABSENT,
+        shard: 0,
+        tenure_epoch: 0,
+        owner_nonce: [0; 16],
+        tenure_host: [0; 16],
+    };
+    assert_eq!(calls::row(&held(7, false)), without);
+    // No one of the admission, the fault, the state and the active session follows from another: a session that serves beside a fault, no admission and a failed opening, no session with nothing else, and an admission beside a failed opening and no session.
+    let faulted = PeerRow {
+        admitted: false,
+        fault: Shard::new(10),
+        session: SessionObserved {
+            state: SessionState::Failed,
+            ..held(7, true).session
+        },
+        ..held(7, true)
+    };
+    let beside_a_fault = abi::PeerRow {
+        admitted: abi::admitted(false),
+        fault_present: PRESENT,
+        fault: 10,
+        state: abi::session_state(SessionState::Failed),
+        ..with_session
+    };
+    assert_eq!(calls::row(&faulted), beside_a_fault);
+    let no_session = |admitted, state| PeerRow {
+        admitted,
+        fault: None,
+        session: SessionObserved {
+            state,
+            ..held(7, false).session
+        },
+        ..held(7, false)
+    };
+    let idle = abi::PeerRow {
+        fault_present: ABSENT,
+        fault: 0,
+        state: abi::session_state(SessionState::Idle),
+        ..without
+    };
+    assert_eq!(calls::row(&no_session(false, SessionState::Idle)), idle);
+    let failed = abi::PeerRow {
+        admitted: abi::admitted(true),
+        state: abi::session_state(SessionState::Failed),
+        ..idle
+    };
+    assert_eq!(calls::row(&no_session(true, SessionState::Failed)), failed);
+    let states = [
+        SessionState::Idle,
+        SessionState::Opening,
+        SessionState::Active,
+        SessionState::Failed,
+    ];
+    // Names every state with no catch-all arm, so a later one stops the cases' build until the list holds it.
+    for state in states {
+        match state {
+            SessionState::Idle
+            | SessionState::Opening
+            | SessionState::Active
+            | SessionState::Failed => {}
+        }
+    }
+    let numbers: std::collections::BTreeSet<u32> =
+        states.into_iter().map(abi::session_state).collect();
+    assert_eq!(numbers.len(), states.len(), "two states share a number");
+    assert!(!numbers.contains(&0), "zero numbers no state");
+    assert_ne!(abi::admitted(false), abi::admitted(true));
+    assert!(abi::admitted(false) != 0 && abi::admitted(true) != 0);
+}
+
+/// The rows are written whole or not at all. Into room for three or for four, three rows are written in endpoint order and what stood behind them stays; into room for two or for none, nothing is written; and the count is three each time. No row with no room writes nothing through a null pointer.
+///
+/// The case rejects a write of the prefix that fits, a write in another order, a write past the rows held, and a count of the rows written in place of the rows held.
+#[test]
+fn the_rows_are_written_in_order_where_the_room_holds_them_all_and_none_where_it_does_not() {
+    let three = [held(1, true), held(2, false), held(3, true)];
+    let stood = sentinel::<abi::PeerRow>();
+    let write = |room: usize| {
+        let mut rows = [stood; 4];
+        // SAFETY: the array holds four rows, and `room` is four at the most.
+        let count = unsafe { calls::written(&three, rows.as_mut_ptr(), room) };
+        (count, rows)
+    };
+    let records = three.each_ref().map(calls::row);
+    let whole = [records[0], records[1], records[2], stood];
+    assert_eq!(write(3), (3, whole));
+    assert_eq!(write(4), (3, whole));
+    assert_eq!(write(2), (3, [stood; 4]), "a row short");
+    assert_eq!(write(0), (3, [stood; 4]), "no room");
+    // SAFETY: no row is held and the room is zero, so the pointer is not read.
+    let none = unsafe { calls::written(&[], std::ptr::null_mut(), 0) };
+    assert_eq!(none, 0);
+}
+
+/// A polling side that reports `rows` once, beside counters of five strangers, in its first turn.
+fn reporting(rows: Vec<PeerRow>) -> impl FnMut(&Shell, &mut Vec<Work>, u64) + Send + 'static {
+    let mut reported = false;
+    move |shell, _, _| {
+        if !std::mem::replace(&mut reported, true) {
+            let counters = crate::net::driver::Counters {
+                strangers: 5,
+                ..quiet()
+            };
+            shell.report(counters, Some(&mut rows.clone().into_iter()), 0);
+        }
+    }
+}
+
+/// The count of rows the handle holds once the polling side's first turn has reported, read through the call with no room.
+fn reported(handle: HandleToken) -> u32 {
+    let began = Instant::now();
+    loop {
+        let mut count = u32::MAX;
+        assert_eq!(peers(handle, ROW, std::ptr::null_mut(), 0, &mut count), OK);
+        if count > 0 {
+            return count;
+        }
+        assert!(
+            began.elapsed() < PROMPT,
+            "the polling thread reports its rows"
+        );
+        thread::yield_now();
+    }
+}
+
+/// The rows' call over a runtime of one endpoint: with room for the row it writes the count and the row, whose active session reads absent, and leaves the place behind it; with no room it writes the count alone; a capacity above the cap of a configuration's lists is no refusal, and the call writes the one row into such an array; the counters' record of the same turn holds the strangers; and behind the stop the row still reads.
+///
+/// The case rejects a call that writes a row into a capacity short of the count, one that writes no count there, one that writes past the rows it holds, one that holds the capacity to the lists' cap, and a stop that takes the rows away.
+#[test]
+fn the_rows_call_writes_the_count_and_the_row_or_the_count_alone() {
+    let row = held(4, false);
+    let runtime = started_over(&config(), proven(), reporting(vec![row]), || {});
+    let handle = handle_of(runtime);
+    assert_eq!(reported(handle), 1);
+    let stood = sentinel::<abi::PeerRow>();
+    let mut rows = [stood; 2];
+    let mut count = u32::MAX;
+    assert_eq!(peers(handle, ROW, rows.as_mut_ptr(), 2, &mut count), OK);
+    assert_eq!((count, rows), (1, [calls::row(&row), stood]));
+    assert_eq!(rows[0].active_present, ABSENT);
+    let mut rows = [stood; 2];
+    let mut count = u32::MAX;
+    assert_eq!(peers(handle, ROW, rows.as_mut_ptr(), 0, &mut count), OK);
+    assert_eq!(
+        (count, rows),
+        (1, [stood; 2]),
+        "a capacity short of the count"
+    );
+    let wide = abi::LIST_CAP + 1;
+    let mut many = vec![stood; wide as usize];
+    let mut count = u32::MAX;
+    assert_eq!(peers(handle, ROW, many.as_mut_ptr(), wide, &mut count), OK);
+    assert_eq!(
+        (count, many[0], many[1]),
+        (1, calls::row(&row), stood),
+        "a capacity above the lists' cap"
+    );
+    let mut record = sentinel::<CountersRecord>();
+    assert_eq!(counters(handle, COUNTERS, &mut record), OK);
+    assert_eq!(record.strangers, 5);
+    assert_eq!(stop(runtime, &mut sentinel::<StopReport>()), OK);
+    let mut count = u32::MAX;
+    assert_eq!(peers(handle, ROW, rows.as_mut_ptr(), 2, &mut count), OK);
+    assert_eq!((count, rows[0]), (1, calls::row(&row)), "behind the stop");
+}
+
+/// A caller that names two endpoints in one slot starts, and its rows show both. The record states a slot of an owner and its standby as a C caller writes it: two peers, two clients and one slot whose list holds both endpoints. Through the boundary the hosted client's start takes it over the bring-up's scripted stages and writes its runtime's token, and the rows' call then writes the count of two and a row for each endpoint, each under slot 0, not admitted and with no active session, since no owner answers there, with the place behind them as it stood. A boundary that reads one endpoint of the slot's list, or a start that refuses the record, fails here. No C program reads these rows: the case holds the calls the header's functions wrap.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_record_of_two_endpoints_in_one_slot_starts_and_the_rows_call_writes_a_row_for_each() {
+    let mut pair = config();
+    config_tests::paired_at_one_address(&mut pair);
+    let scene = Scripted::new();
+    let start = |config| scene.start(config, None);
+    let mut result = sentinel::<StartResult>();
+    assert_eq!(start_over(&stated(&pair).record, &mut result, start), OK);
+    let handle = handle_of(result.runtime);
+    assert_eq!(
+        reported(handle),
+        2,
+        "a row for each endpoint the slot lists"
+    );
+    let stood = sentinel::<abi::PeerRow>();
+    let mut rows = [stood; 3];
+    let mut count = u32::MAX;
+    assert_eq!(peers(handle, ROW, rows.as_mut_ptr(), 3, &mut count), OK);
+    assert_eq!((count, rows[2]), (2, stood));
+    for row in &rows[..2] {
+        let read = (row.slot, row.admitted, row.fault_present);
+        assert_eq!(read, (0, abi::admitted(false), ABSENT), "{row:?}");
+        assert_eq!(
+            (row.activations, row.active_present),
+            (0, ABSENT),
+            "{row:?}"
+        );
+    }
+    assert_eq!(stop(result.runtime, &mut sentinel::<StopReport>()), OK);
+}
+
+/// A later client's refusal crosses the boundary under the number of its kind's field, which the header writes: 112, a client's `batch`, for a standby's batch of no datagram, the number the same batch of the first client has. The record has no member for a client's index. A numbering that answers a later client's refusal with 110, the number of the client list, fails here.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_later_client_s_refusal_has_the_number_of_its_kind_s_field() {
+    let number = |client: usize| {
+        let mut pair = config();
+        config_tests::paired(&mut pair);
+        pair.clients[client].batch = 0;
+        refusal_number(pair)
+    };
+    assert_eq!([number(0), number(1)], [112, 112]);
+}
+
+/// Each refused argument of the rows' call returns `KESTRIKE_REFUSED` and leaves the rows and the count as they stood: another size of a row and zero, a count that is null or off its alignment, an array that is null beside a capacity or off a row's alignment, and a token that names no handle. A misplaced array is refused over a runtime that holds no row as well, where no write would follow it. The same call with every argument whole then writes the count and the row.
+///
+/// The case rejects a call that writes the count ahead of its checks, one that reads the array at a size it was not built for, one that takes a misplaced pointer as it is, and one that judges the array only where it holds a row to write.
+#[test]
+fn every_refused_argument_of_the_rows_call_writes_no_row_and_no_count() {
+    let runtime = started_over(&config(), proven(), reporting(vec![held(4, true)]), || {});
+    let handle = handle_of(runtime);
+    assert_eq!(reported(handle), 1);
+    let stood = sentinel::<abi::PeerRow>();
+    let mut rows = [stood; 2];
+    let mut count = sentinel::<u32>();
+    let untouched = count;
+    let at = rows.as_mut_ptr();
+    let word: *mut u32 = &mut count;
+    let nothing = HandleToken {
+        slot: u32::MAX,
+        generation: handle.generation,
+    };
+    let unreported = started(proven());
+    let rowless = handle_of(unreported);
+    let refused = [
+        ("another size of a row", peers(handle, ROW + 1, at, 2, word)),
+        ("a size of zero", peers(handle, 0, at, 2, word)),
+        (
+            "a null count",
+            peers(handle, ROW, at, 2, std::ptr::null_mut()),
+        ),
+        (
+            "a count off its alignment",
+            peers(handle, ROW, at, 2, word.wrapping_byte_add(1)),
+        ),
+        (
+            "a null array beside a capacity",
+            peers(handle, ROW, std::ptr::null_mut(), 1, word),
+        ),
+        (
+            "an array off a row's alignment",
+            peers(handle, ROW, at.wrapping_byte_add(4), 1, word),
+        ),
+        (
+            "a token that names nothing",
+            peers(nothing, ROW, at, 2, word),
+        ),
+        (
+            "a null array beside a capacity, with no row held",
+            peers(rowless, ROW, std::ptr::null_mut(), 1, word),
+        ),
+        (
+            "an array off a row's alignment, with no row held",
+            peers(rowless, ROW, at.wrapping_byte_add(4), 1, word),
+        ),
+    ];
+    for (argument, code) in refused {
+        assert_eq!(code, REFUSED, "{argument}");
+    }
+    assert_eq!(stop(unreported, &mut sentinel::<StopReport>()), OK);
+    assert_eq!((count, rows), (untouched, [stood; 2]));
+    assert_eq!(peers(handle, ROW, at, 2, word), OK);
+    assert_eq!((count, rows[0].active_present), (1, PRESENT));
+    assert_eq!(stop(runtime, &mut sentinel::<StopReport>()), OK);
 }

@@ -721,11 +721,16 @@ fn a_plain_install_refuses_a_status_number_that_names_a_file_outside_procfs_or_a
     );
 }
 
-/// The memfd supplies a regular file outside procfs.
+/// The memfd supplies a regular file outside procfs. A kernel older than `MFD_NOEXEC_SEAL`
+/// refuses the flag with `EINVAL`, so `anonymous` retries with `MFD_CLOEXEC` alone.
 fn anonymous() -> fs::File {
     // SAFETY: `memfd_create` requires the name pointer to remain valid
     // through the terminating NUL until the call returns.
-    let made = unsafe { libc::memfd_create(c"outside".as_ptr(), libc::MFD_CLOEXEC) };
+    let created = |flags| unsafe { libc::memfd_create(c"outside".as_ptr(), flags) };
+    let mut made = created(libc::MFD_CLOEXEC | libc::MFD_NOEXEC_SEAL);
+    if made < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::EINVAL) {
+        made = created(libc::MFD_CLOEXEC);
+    }
     assert!(
         made >= 0,
         "premise: the case makes a memory file: {}",

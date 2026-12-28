@@ -53,7 +53,7 @@ fn aggregated(
 ) -> Result<Output, Fault> {
     let checkout = Checkout::read(top)?;
     let domains = lane_domains(event, top, &checkout.qualified, &checkout.inventory)?;
-    let blocks = || quint_blocks(top, &checkout.catalog);
+    let blocks = || quint_blocks(top, &checkout.catalog, &checkout.fuzz);
     let verdict = aggregate(lanes, event, expected, &domains, &blocks, children)?;
     let report = verdict.report(event)?;
     let lines: String = report

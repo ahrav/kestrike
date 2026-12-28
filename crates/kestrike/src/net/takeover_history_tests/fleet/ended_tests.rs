@@ -11,12 +11,12 @@ const FORMS: [Ended; 2] = [Ended::Removed, Ended::Unheld];
 const DONE: &[&str] = &["report", "register", "lineage", "report"];
 const ONE_REPORT: &[&str] = &["report"];
 
-struct Row {
-    case: Case,
-    report: Report,
+pub(super) struct Row {
+    pub(super) case: Case,
+    pub(super) report: Report,
 }
 
-fn armed(config: &Config, case: Case) -> Row {
+pub(super) fn armed(config: &Config, case: Case) -> Row {
     CASE.with(|armed| *armed.borrow_mut() = Some(case));
     let report = run(config);
     let case = CASE.with(|armed| armed.borrow_mut().take());
@@ -25,7 +25,138 @@ fn armed(config: &Config, case: Case) -> Row {
     Row { case, report }
 }
 
-fn case_of(ended: Option<Ended>, detach: Option<(usize, u64)>) -> Case {
+#[test]
+#[should_panic(expected = "an ended case is armed")]
+fn a_shared_run_refuses_an_armed_ended_case() {
+    let config = Config::reenroll(1);
+    let warmed = run_shared(&config).map(|_| ());
+    assert_eq!(warmed, Ok(()), "the run with no case");
+    CASE.with(|armed| *armed.borrow_mut() = Some(case_of(None, None)));
+    let _ = run_shared(&config);
+}
+
+fn recording_of(config: &Config) -> Recording {
+    Recording {
+        identity: config.identity(),
+        tape: Vec::new(),
+    }
+}
+
+#[test]
+#[should_panic(expected = "a wait-ahead run is armed")]
+fn a_shared_run_refuses_an_armed_wait_ahead_run() {
+    let config = Config::reenroll(1);
+    let warmed = run_shared(&config).map(|_| ());
+    assert_eq!(warmed, Ok(()), "the run with no case");
+    let _ahead = owners::Ahead::run(0);
+    let _ = run_shared(&config);
+}
+
+#[test]
+#[should_panic(expected = "a wait-ahead run is armed")]
+fn a_replay_refuses_an_armed_wait_ahead_run() {
+    let config = Config::reenroll(1);
+    let _ahead = owners::Ahead::run(0);
+    let _ = replay(&config, &recording_of(&config));
+}
+
+struct LostAtAdmission;
+
+impl LostAtAdmission {
+    fn hold() -> Self {
+        handoff_faults::LOST_AT_ADMISSION.set(true);
+        Self
+    }
+}
+
+impl Drop for LostAtAdmission {
+    fn drop(&mut self) {
+        handoff_faults::LOST_AT_ADMISSION.set(false);
+    }
+}
+
+#[test]
+#[should_panic(expected = "LOST_AT_ADMISSION is armed")]
+fn a_shared_run_refuses_a_target_lost_at_admission() {
+    let config = Config::reenroll(1);
+    let warmed = run_shared(&config).map(|_| ());
+    assert_eq!(warmed, Ok(()), "the run with no case");
+    let _lost = LostAtAdmission::hold();
+    let _ = run_shared(&config);
+}
+
+#[test]
+#[should_panic(expected = "LOST_AT_ADMISSION is armed")]
+fn a_replay_refuses_a_target_lost_at_admission() {
+    let config = Config::reenroll(1);
+    let _lost = LostAtAdmission::hold();
+    let _ = replay(&config, &recording_of(&config));
+}
+
+#[test]
+#[should_panic(expected = "the replacement media are seeded, and a replay")]
+fn a_replay_refuses_seeded_replacement_media() {
+    let config = Config::reenroll(1);
+    let _seeded = volumes::Seeded::hold(1);
+    let _ = replay(&config, &recording_of(&config));
+}
+
+#[test]
+#[should_panic(expected = "the replacement media are seeded, and a shared run")]
+fn a_shared_run_refuses_seeded_replacement_media() {
+    let config = Config::reenroll(1);
+    let warmed = run_shared(&config).map(|_| ());
+    assert_eq!(warmed, Ok(()), "the run with no case");
+    let _seeded = volumes::Seeded::hold(1);
+    let _ = run_shared(&config);
+}
+
+#[test]
+#[should_panic(expected = "NO_RETRY is armed, and a shared run")]
+fn a_shared_run_refuses_a_held_no_retry() {
+    let config = Config::reenroll(1);
+    let warmed = run_shared(&config).map(|_| ());
+    assert_eq!(warmed, Ok(()), "the run with no case");
+    let _no_retry = crate::host::recover::NoRetry::set();
+    let _ = run_shared(&config);
+}
+
+#[test]
+#[should_panic(expected = "NO_RETRY is armed, and a replay")]
+fn a_replay_refuses_a_held_no_retry() {
+    let config = Config::reenroll(1);
+    let _no_retry = crate::host::recover::NoRetry::set();
+    let _ = replay(&config, &recording_of(&config));
+}
+
+#[test]
+fn a_replay_of_another_identity_s_recording_stops_ahead_of_an_armed_case() {
+    let config = Config::reenroll(1);
+    let recording = recording_of(&Config::reenroll(2));
+    assert_ne!(recording.identity, config.identity());
+    let before = replays();
+    CASE.with(|armed| *armed.borrow_mut() = Some(case_of(None, None)));
+    let stopped = replay(&config, &recording).map(|_| ());
+    let armed = CASE.with(|armed| armed.borrow_mut().take());
+    assert!(armed.is_some(), "the case stays armed");
+    let identity = matches!(stopped, Err(Stopped::Identity { .. }));
+    assert!(identity, "{stopped:?}");
+    assert_eq!(replays(), before);
+}
+
+#[test]
+#[should_panic(expected = "an ended case is armed")]
+fn a_replay_refuses_an_armed_ended_case() {
+    let config = Config::reenroll(1);
+    let recording = Recording {
+        identity: config.identity(),
+        tape: Vec::new(),
+    };
+    CASE.with(|armed| *armed.borrow_mut() = Some(case_of(None, None)));
+    let _ = replay(&config, &recording);
+}
+
+pub(super) fn case_of(ended: Option<Ended>, detach: Option<(usize, u64)>) -> Case {
     Case {
         ended,
         detach,
@@ -43,6 +174,15 @@ fn fired(report: &Report) -> BTreeSet<String> {
 
 fn rows_of(names: &[&str]) -> BTreeSet<String> {
     names.iter().map(|name| (*name).to_owned()).collect()
+}
+
+/// `silenced` returns each shard with a `StandbySilent` blocker on any tick exactly once, in ascending order.
+fn silenced(report: &Report) -> Vec<u32> {
+    use crate::failover::zone_loop::status::Blocker;
+    let silent = (report.recon.blockers.iter())
+        .filter(|(_, _, blocker, _)| *blocker == Blocker::StandbySilent)
+        .map(|&(_, shard, ..)| shard);
+    silent.collect::<BTreeSet<_>>().into_iter().collect()
 }
 
 type Taken<'r> = (u32, u64, Option<&'r str>, &'r [&'static str]);
@@ -86,7 +226,14 @@ fn judge(row: &Row, taken: &[Taken<'_>], parked: &[(u32, u64)], alarms: &[&str])
     assert_eq!(unheld_parks(row), parked, "{:?}", case.trace);
     assert_eq!(report.evidence.volumes.flip_requests, 0, "{:?}", case.trace);
     assert!(report.hosts.parked_published.is_empty());
-    assert_eq!(fired(report), rows_of(alarms), "{:?}", case.trace);
+    let fired = fired(report);
+    assert_eq!(fired, rows_of(alarms), "{:?}", case.trace);
+    let (inputs, _) = super::alarms::inputs(&report.alarm_log);
+    assert!(
+        !fired.contains(super::alarms::CAUSED) || super::alarms::yielded(&inputs),
+        "standby-silent fired ahead of three unhealthy reports of a named standby: {:?}",
+        case.trace
+    );
     assert_eq!(report.verdicts.one_owner, Verdict::Pass, "{:?}", case.trace);
     let keeps = match case.detach {
         None => Verdict::Pass,
@@ -136,18 +283,14 @@ fn a_lost_host_s_successors_park_on_their_refusal_and_page_where_its_registratio
 
 #[test]
 fn a_detached_owner_s_successor_parks_on_its_refusal_and_pages_where_its_registration_ends() {
-    let wide = |refusal, commands| {
-        [
-            (1, 1004, refusal, commands),
-            (2, 1004, None, DONE),
-            (3, 1006, None, DONE),
-        ]
-    };
     let narrow = [
         "hold-device",
         "owner-attach-ended",
         "owner-stalled",
+        "producer-missing",
+        "shard-blocked",
         "shard-silent",
+        "standby-silent",
     ];
     for root in ROOTS {
         for lead in [20, 60] {
@@ -157,17 +300,26 @@ fn a_detached_owner_s_successor_parks_on_its_refusal_and_pages_where_its_registr
                 let commands = if ends { ONE_REPORT } else { DONE };
                 let page: &[&str] = if ends { &["hold-no-holder"] } else { &[] };
 
-                let row = armed(&Config::settle(root), case_of(form, Some((0, lead))));
-                let parked: &[(u32, u64)] = if ends { &[(1, 1004)] } else { &[] };
-                let alarms = [&narrow[..], &["producer-missing"], page].concat();
-                judge(&row, &wide(refusal, commands), parked, &alarms);
-                assert_eq!(row.case.removed.len(), usize::from(ends));
-
-                let row = armed(&Config::settle(root), case_of(form, Some((3, lead))));
-                let parked: &[(u32, u64)] = if ends { &[(4, 1001)] } else { &[] };
+                let detached = |cell| Case {
+                    rerun: Some(hosts::HELD_RERUN_ROUNDS),
+                    ..case_of(form, Some((cell, lead)))
+                };
                 let alarms = [&narrow[..], page].concat();
+                let row = armed(&Config::settle(root), detached(0));
+                let parked: &[(u32, u64)] = if ends { &[(1, 1004)] } else { &[] };
+                judge(&row, &[(1, 1004, refusal, commands)], parked, &alarms);
+                assert_eq!(row.case.removed.len(), usize::from(ends));
+                let yields =
+                    "H0, whose owner process lost its device, reads unhealthy and yields its role";
+                assert_eq!(silenced(&row.report), [4], "{yields}");
+
+                let row = armed(&Config::settle(root), detached(3));
+                let parked: &[(u32, u64)] = if ends { &[(4, 1001)] } else { &[] };
                 judge(&row, &[(4, 1001, refusal, commands)], parked, &alarms);
                 assert_eq!(row.case.removed.len(), usize::from(ends));
+                let yields =
+                    "H3, whose owner process lost its device, reads unhealthy and yields its roles";
+                assert_eq!(silenced(&row.report), [1, 2], "{yields}");
             }
         }
     }
@@ -184,8 +336,12 @@ fn control_an_unheld_park_that_publishes_nothing_fails_the_host_rule_and_fires_n
         .map(|park| park.published)
         .collect();
     assert_eq!(published, [0, 0, 0]);
-    let unpaged = [&LOSS_KEPT[..], &["producer-missing"]].concat();
-    assert_eq!(fired(&row.report), rows_of(&unpaged));
+    let unpaged = [&LOSS_KEPT[..], &["producer-missing", "moved-unserved"]].concat();
+    assert_eq!(
+        fired(&row.report),
+        rows_of(&unpaged),
+        "no row of the park's refusal fires, and each shard's one move behind a successor that never serves does"
+    );
     let first = &row.report.hosts.parks[0];
     let at = format!("shard {} host {}", first.shard, first.host);
     let rule = "a restart parked for want of a holder published no parked status";
@@ -544,7 +700,7 @@ fn a_handoff_target_parked_behind_the_outgoing_host_s_removed_registration_pages
         let rows = with_row(&both, ("producer-missing", TICKET));
         assert_eq!(read.rows(), rows, "{:?}", silent.case.trace);
         let halt = read.round("wave-halted").expect("the gate's halt");
-        assert!((574..=575).contains(&halt), "the gate halted at {halt}");
+        assert!((576..=577).contains(&halt), "the gate halted at {halt}");
         assert_eq!(read.parked, vec![Held::new(); 60]);
         let halted = (State::Halted, Some("ProgressUnverified"));
         assert_eq!(gate_end(&silent.report), halted);
@@ -554,17 +710,13 @@ fn a_handoff_target_parked_behind_the_outgoing_host_s_removed_registration_pages
 }
 
 #[test]
-fn past_the_restart_grace_a_parked_target_brings_no_takeover_and_a_silent_one_brings_six() {
+fn past_the_restart_grace_a_parked_target_brings_no_takeover_and_a_silent_one_brings_one() {
     let refused = |host| (3, host, Some("Holder"), ONE_REPORT);
-    let done = |shard, host| (shard, host, None, DONE);
-    let taken = [
-        refused(H0),
-        refused(1003),
-        done(1, H3),
-        done(2, H3),
-        refused(1005),
-        done(5, H5),
-    ];
+    let taken = [refused(1003)];
+    let named = [(3, 1003), (5, 1005)];
+    let yields = "H5, the silent target, reads unhealthy: the loop names 1005 standby of shard 5 in its place. \
+                  Behind the transfer it names 1003, which did not own shard 3, and 1003's takeover is refused \
+                  there, the second move with no served tenure, so the loop names no further host for shard 3";
     let halted = [
         ("owner-stalled", TICKET),
         ("shard-silent", TICKET),
@@ -587,10 +739,21 @@ fn past_the_restart_grace_a_parked_target_brings_no_takeover_and_a_silent_one_br
         let read = pages(&silent, &[HANDED_AT], H5);
         let rows = with_row(&halted, ("producer-missing", TICKET));
         let rows = with_row(&rows, ("owner-attach-ended", TICKET));
+        let rows = with_row(&rows, (alarms::CAUSED, TICKET));
+        let rows = with_row(&rows, ("moved-unserved", PAGE));
+        let rows = with_row(&rows, ("no-standby-past-target", TICKET));
         assert_eq!(read.rows(), rows, "{:?}", silent.case.trace);
+        let (inputs, _) = alarms::inputs(&silent.report.alarm_log);
+        assert!(alarms::yielded(&inputs), "{yields}");
+        let silenced = silenced(&silent.report);
+        assert_eq!(silenced, [5], "{yields}");
+        let designated: Vec<(u32, u64)> = (silent.report.recon.designations.iter())
+            .map(|designation| (designation.shard, designation.host))
+            .collect();
+        assert_eq!(designated, named, "{yields}");
         assert!(read.parked.iter().all(Held::is_empty), "{:?}", read.parked);
         assert_eq!(takeovers(&silent.report), taken, "{:?}", silent.case.trace);
-        assert_eq!(moves(&silent.case), [1, 1, 3, 0, 1, 0]);
+        assert_eq!(moves(&silent.case), [0, 0, 1, 0, 0, 0]);
         assert_eq!(silent.case.not_live[HANDED_AT], 600);
     }
 }

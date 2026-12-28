@@ -28,8 +28,9 @@ mod steady;
 mod tape;
 
 pub use client::{Admission, Bound, Client, Counters, Decided, Decision, POLL_TURNS, Poll, Port};
-pub(crate) use command::printed;
 pub use command::run;
+#[cfg(target_os = "linux")]
+pub(crate) use command::{SPARE, printed};
 pub use driver::{Stop, drive};
 pub use plan::Plan;
 pub use samples::{Cause, NAMED_LINE_MAX_BYTES, Pair, Patches, Phase};

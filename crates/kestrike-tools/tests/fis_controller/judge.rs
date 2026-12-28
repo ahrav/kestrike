@@ -9,6 +9,7 @@ use kestrike_tools::json::{self, Object, Text, Value};
 use kestrike_tools::python::hexdigest;
 
 use crate::fis_support::{Folder, member, member_mut, value};
+use crate::recorded_support::head_form::head_inventory;
 
 const IDENTITY: &str = r#"{"profile": "fis-read", "role": "owner", "episode": "e1", "revision": "abc", "mappings": null}"#;
 
@@ -64,7 +65,12 @@ impl Bench {
             scratch,
             identity: value(IDENTITY),
         };
-        bench.lay("scripts/test-inventory.json", &fixture("inventory"));
+        // The recorded inventory predates the situation names of its `fleet-scenarios` row, which the
+        // inventory's schema rule asks; the registry's rows read the inventory's baseline alone.
+        bench.lay(
+            "scripts/test-inventory.json",
+            &head_inventory(fixture("inventory")),
+        );
         bench.lay("verification/obligations.json", &fixture("catalog"));
         bench.rows(rows);
         bench

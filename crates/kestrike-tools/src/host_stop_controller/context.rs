@@ -21,6 +21,10 @@ pub enum Command {
         package: PathBuf,
         evidence: OsString,
     },
+    Watch {
+        operator: PathBuf,
+        evidence: OsString,
+    },
     /// `restore --operator F --evidence DIR [--reviewed F]`.
     Restore {
         operator: PathBuf,

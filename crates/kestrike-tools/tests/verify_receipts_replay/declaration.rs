@@ -466,15 +466,15 @@ fn an_absent_declaration_stays_absent_and_a_use_that_needs_the_file_ends_in_its_
 
 /// A run with no Quint record and no declaration ends with no error under a glob spelling of
 /// the directory of the shard runs, `shards/**`, with no entry at the file and with none at
-/// its directory. The glob keeps its answer: the admission expands no glob, so the list names
-/// no shards directory, and over the fixture's one Quint record, which the emptied `blocked`
-/// mapping of a declaration that stands does not withhold, the same list ends at the same exit
-/// status with the one `saved-join-only` notice. A declaration that stands is still held to
-/// the lane's validation where no Quint record asks for it: an empty gate ends the run over
-/// no record in that validation's crash. An admission that required the declaration under such
-/// a list whatever the count of Quint records would end the first two runs in the crash of an
-/// absent file, one that took the glob for the directory would print no notice in the third,
-/// and one that passed over the declaration wherever no record stands would admit the fourth.
+/// its directory. The admission expands no glob, so that list names no shards directory: over
+/// the fixture's one Quint record, which the emptied `blocked` mapping of a declaration that
+/// stands does not withhold, it ends at the same exit status with the one `saved-join-only`
+/// notice. A declaration that stands is held to the lane's validation also where no Quint
+/// record asks for it: an empty gate ends the run over no record in that validation's crash.
+/// An admission that required the declaration under such a list whatever the count of Quint
+/// records would end the first two runs in the crash of an absent file, one that took the
+/// glob for the directory would print no notice in the third, and one that passed over the
+/// declaration wherever no record stands would admit the fourth.
 #[test]
 fn a_run_with_no_quint_record_and_no_declaration_ends_with_no_error_under_a_glob_spelling() {
     for place in [Place::NoFile, Place::NoDirectory] {
@@ -550,11 +550,11 @@ fn a_lane_whose_job_starts_the_credit_command_is_uncovered_under_each_spelling_o
 /// and no declaration, under the glob spelling of the directory of the shard runs, the run
 /// ends at exit 1 with its two refusals and no crash: the record's own, `malformed-record`,
 /// and `uncovered-lane` for the lane, which no shape-valid record names. Its report lists no
-/// record under `saved-join-only`. Before the check of the saved join passed an absent
-/// declaration over no shape-valid Quint record, this run ended at exit 2 in the crash of the
-/// absent file, ahead of its report. An admission whose catalog stage asked for the
-/// declaration on a malformed record or on an uncovered lane would end the run in that crash
-/// again, and one that lost its refusals behind the passed check would end it at exit 0.
+/// record under `saved-join-only`. An admission whose check of the saved join required the
+/// declaration over no shape-valid Quint record, or whose catalog stage asked for it on a
+/// malformed record or on an uncovered lane, would end the run at exit 2 in the crash of the
+/// absent file, ahead of its report, and one that lost its refusals behind the passed check
+/// would end it at exit 0.
 #[test]
 fn a_malformed_quint_record_over_no_declaration_ends_in_its_refusals_and_no_crash() {
     let (scratch, _removed) = CommandLine.scratch();

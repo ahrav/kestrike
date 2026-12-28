@@ -212,7 +212,7 @@ fn each_guard_rule_of_the_slot_refuses_with_its_class() {
 }
 
 #[test]
-fn a_final_set_past_the_entry_cap_or_the_capacity_reads_limit() {
+fn a_final_set_past_the_entry_cap_reads_limit_and_one_past_the_capacity_loads() {
     let (insert, held) = (
         wide(5, 512, 1),
         limits().payload_end - limits().payload_start,
@@ -232,10 +232,7 @@ fn a_final_set_past_the_entry_cap_or_the_capacity_reads_limit() {
         suffixed(insert.clone(), capped),
         (Err(LoadRefusal::Entries), Some(Limit))
     );
-    assert_eq!(
-        suffixed(insert, full),
-        (Err(LoadRefusal::Units), Some(Limit))
-    );
+    assert_eq!(suffixed(insert, full), (Ok(()), None));
 }
 
 /// `refused_by_final_set()` returns `true` only when the slot fits both limits and the final set exceeds the entry or
@@ -254,7 +251,7 @@ fn a_refusal_by_the_final_set_s_rules_alone_reads_refused_by_the_final_set() {
     };
     assert_eq!(marked(limits()), (Ok(()), false));
     assert_eq!(marked(capped(3)), (Err(LoadRefusal::Entries), true));
-    assert_eq!(marked(full(6)), (Err(LoadRefusal::Units), true));
+    assert_eq!(marked(full(6)), (Ok(()), false));
     assert_eq!(
         marked(capped(2)),
         (Err(LoadRefusal::Entries), false),

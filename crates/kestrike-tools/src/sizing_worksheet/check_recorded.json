@@ -7,7 +7,7 @@
   "libc": "glibc 2.34",
   "recorder_sha256": "8605745a0e9e2aae39724ed416265b79183d78139306825b12e64593acbe9f61",
   "cases_sha256": "80dd922aa906190a7c756320885bd78274d4df326df7d3e9bf29cc222ec27e20",
-  "reworked": "The rows were recorded from the older script at the commit named here. Since then the sentence of a symbol that its source does not declare reads `outside test items`, the tool's words, in the row that holds it, where the script wrote `outside docstrings and test items`.",
+  "reworked": "The rows were recorded from the older script at the commit named here. The row that holds the sentence of a symbol that its source does not declare holds the script's words, `outside docstrings and test items`, under `script` and the tool's words, `outside test items`, under `library`, with the difference named under `differs`.",
   "commands": [
    "python3 -I -B build.py cases.json",
    "python3 -I -B record.py <checkout> cases.json check_recorded.json"
@@ -1175,9 +1175,13 @@
      "pub const IO_BYTES"
     ]
    ],
+   "library": {
+    "refused": "malformed sizing worksheet: structural input io_unit: crates/kestrike/src/storage/layout.rs declares no 'pub const IO_BYTES' outside test items"
+   },
+   "differs": "the library's sentence for a symbol its source does not declare, `outside test items`, where the script wrote `outside docstrings and test items`",
    "worksheet_sha256": "b005c7fb3971a62bd7350e65d5397ff94a6dc632cc3c1e467414a24a5e0e31ed",
    "script": {
-    "refused": "malformed sizing worksheet: structural input io_unit: crates/kestrike/src/storage/layout.rs declares no 'pub const IO_BYTES' outside test items"
+    "refused": "malformed sizing worksheet: structural input io_unit: crates/kestrike/src/storage/layout.rs declares no 'pub const IO_BYTES' outside docstrings and test items"
    }
   },
   {

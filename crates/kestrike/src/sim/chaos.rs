@@ -286,7 +286,7 @@ const RETRIES: &str = "the failure branch retries and returns no outcome";
 /// `IncrementError::Contended` when its budget ends after a failed exchange,
 /// the outcome of the `exchange-lost` point.
 #[cfg(test)]
-pub(crate) const DECLINED: [Candidate; 46] = [
+pub(crate) const DECLINED: [Candidate; 52] = [
     Candidate {
         function: "TableImage::try_lock",
         file: "storage/tables.rs",
@@ -464,10 +464,52 @@ pub(crate) const DECLINED: [Candidate; 46] = [
                   and `TimedOut` where the wait reaches its bound",
         disposition: Disposition::Declined(
             "no profile enters the function: by the callers in the source, only \
-             `RouteStepLock::acquire_within` calls it, and only `Binder::restore_net_at`, \
+             `RouteStepLock::acquire_within` calls it, and only `Binder::route_step`, \
              through `RouteStepLock::acquire`, and the crate's tests call that; the binder \
-             replays an ENI's network state in a release and in a failed bind's rollback, \
+             takes the lock there for a replay of an ENI's network state, in a release and \
+             in a failed bind's rollback, and for a bind's last capture and move of an ENI, \
              and no profile's plan runs them",
+        ),
+    },
+    Candidate {
+        function: "Mappings::staged_in",
+        file: "bind/mappings.rs",
+        kind: Attempt::TryLock,
+        outcome: "`WouldBlock` while another open file holds the lock of the write's unnamed \
+                  staging file",
+        disposition: Disposition::Declined(
+            "the staging file is unnamed and its one descriptor is this call's until the link \
+             behind the attempt, so no other open file holds its lock and the attempt meets \
+             no holder",
+        ),
+    },
+    Candidate {
+        function: "Mappings::cleared",
+        file: "bind/mappings.rs",
+        kind: Attempt::TryLock,
+        outcome: "`AlreadyExists` with a text that names an empty file that a write in progress \
+                  holds locked, while another write of the name stands between its link and \
+                  its rename",
+        disposition: Disposition::Declined(
+            "no profile enters the function: by the callers in the source, only \
+             `Mappings::write_kept` calls it, and only `Mappings::write`, through \
+             `Mappings::write_bytes`, and the measurement cell's record write call that; the \
+             cell and the crates' tests call `Mappings::write`, and no profile's plan runs them",
+        ),
+    },
+    Candidate {
+        function: "Record::open",
+        file: "bind/supervise/record.rs",
+        kind: Attempt::TryLock,
+        outcome: "`Ok(None)`, with no record made, while another open file holds the lock of the \
+                  state directory, as a running supervisor's does; the lock's own error otherwise",
+        disposition: Disposition::Declined(
+            "no profile enters the function: by the callers in the source, only `supervise` of \
+             `bind/supervise/shell.rs` and the cases of `bind::supervise` call it, and only \
+             those cases and the word `supervise` of a lab build of the owner binary call \
+             `supervise`, whose module compiles for tests and under the lab \
+             cfg alone; the supervisor's shell is the loop of a parent process that starts each \
+             incarnation of a volume's owner as its child, and no profile's plan runs it",
         ),
     },
     Candidate {
@@ -482,16 +524,43 @@ pub(crate) const DECLINED: [Candidate; 46] = [
         ),
     },
     Candidate {
-        function: "DirectoryLock::of",
+        function: "Partial::begin",
+        file: "soak/partial.rs",
+        kind: Attempt::TryLock,
+        outcome: "`EBUSY` for the run's first receipt line while another open of the new partial \
+                  file holds its lock",
+        disposition: Disposition::Declined(
+            "no profile enters the function: by the callers in the source, only the output \
+             thread of a receipt that `Locked::open_receipt` opened calls it, and only the soak \
+             binary's run opens one; no profile's plan runs them",
+        ),
+    },
+    Candidate {
+        function: "parked",
+        file: "storage/device/spdk/connect.rs",
+        kind: Attempt::TryLock,
+        outcome: "the park writes its notice with no line of the run ahead of it",
+        disposition: Disposition::Declined(
+            "no profile enters the function: by the callers in the source, only the parks `hold` \
+             and `hold_once` call it; `hold` is called by the native driver's attach, stop, \
+             fence and teardown and their watchdogs, on a controller they hold, by the soak's \
+             park and, in a test build, by the hardware cases and the cases that read a park; \
+             `hold_once` is called by the hosted client's three parks; no profile's plan \
+             attaches a controller, runs a soak, starts a hosted client or runs such a case",
+        ),
+    },
+    Candidate {
+        function: "DirectoryLock::through",
         file: "soak/store.rs",
         kind: Attempt::TryLock,
         outcome: "`WouldBlock` with the directory's path while another store value holds \
                   the store directory's lock",
         disposition: Disposition::Declined(
             "no profile enters the function: by the callers in the source, only \
-             `LocalStore::over` calls it, once for a store value, and only the soak run's \
-             store open, the measure build's shared store and the crate's tests call that; \
-             no profile's plan runs them",
+             `LocalStore::over` calls it through `DirectoryLock::of`, once for a store value, \
+             and `move_kept` of the bind tool through `DirectoryLock::held`; only the soak \
+             run's store open, the measure build's shared store, the bind tool's move and the \
+             crate's tests call those; no profile's plan runs them",
         ),
     },
     Candidate {
@@ -635,6 +704,19 @@ pub(crate) const DECLINED: [Candidate; 46] = [
         outcome: "retries once on a revoked word; `false` for a word that carries \
                   another serial or already carries `DEPARTED`",
         disposition: Disposition::Declined(RETRIES),
+    },
+    Candidate {
+        function: "request_close",
+        file: "net/serving.rs",
+        kind: Attempt::CompareExchange,
+        outcome: "keeps the number an earlier signal's handler recorded, and sets the close \
+                  request as that handler did",
+        disposition: Disposition::Declined(
+            "no profile enters the function: by the source, only a signal's delivery runs it, \
+             as the action a `Serving` guard installs, and only the soak's run, its acceptance \
+             mode, the client program's start, the lab guard and the crate's tests install \
+             that guard; no profile's plan runs them or sends a signal",
+        ),
     },
     // exchange-lost stands at the credit words' exchanges in
     // `update_after`, the loop that makes them and returns their outcome.

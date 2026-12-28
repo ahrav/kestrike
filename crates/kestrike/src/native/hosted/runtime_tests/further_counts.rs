@@ -52,16 +52,21 @@ fn read_at(instant: Option<u64>) -> [Option<u64>; 7] {
     read
 }
 
-/// The snapshot of a runtime over the simulated link which was given no request, behind nine turns under `quiet`, with the receives the driver's transport failed in them. The start awaits no session, so the case waits until the owner's READY came in; it then holds the polling thread at the gate, lets `quiet` change the gate, steps the thread nine turns and takes the snapshot with the gate shut, so the nine turns are the only ones under `quiet`. Neither the start nor the wait submits a request, so the engine's two reports hold what a session's opening leaves.
+/// The snapshot of a runtime over the simulated link which was given no request, behind nine turns under `quiet`, with the receives the driver's transport failed in them. The start awaits no session, so the case waits until the owner's READY came in; it then holds the polling thread at the gate, lets `quiet` change the gate, steps the thread nine turns and takes the snapshot with the gate shut, so the nine turns are the only ones under `quiet`. The snapshot's count of turns is its rise over those nine turns, the count behind them less the count read at the stall: ahead of the stall the polling thread runs free, so the turns it made there differ between two runs and are no part of what the two snapshots are compared in. Neither the start nor the wait submits a request, so the engine's fetch report and the driver's counts of refused gets hold what a session's opening leaves.
 fn quiet_link(quiet: impl FnOnce(&Gate)) -> (Counters, usize) {
     let gate: Arc<Gate> = Arc::default();
     let (runtime, _) = link_heard(link_config(), &gate);
     let shut = gate.stall();
+    let stalled = runtime.handle().counters().poll_turns;
     quiet(&gate);
     for _ in 0..9 {
         gate.step();
     }
     let counters = runtime.handle().counters();
+    let counters = Counters {
+        poll_turns: counters.poll_turns - stalled,
+        ..counters
+    };
     let failed = gate.failed_receives.load(Ordering::SeqCst);
     drop(shut);
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
@@ -70,7 +75,7 @@ fn quiet_link(quiet: impl FnOnce(&Gate)) -> (Counters, usize) {
 
 /// A failed receive or send of the client's own transport shows in the snapshot, and a silent owner does not. Over the simulated link, behind the owner's READY and with no request, one run's transport fails each receive and each send of the client and the other run's owner takes no turn. Either way no reply reaches the client. The two snapshots differ: a snapshot that reads the same under both leaves a service no way to tell a transport that fails from an owner that does not answer.
 ///
-/// They differ in the count of failed polls and in the last failure, and in no other member. Under the silent owner no poll failed and the transport failed no receive: its run has no request, so it shows a serving transport with nothing to carry, and the case of the looks over the mock port, whose port takes the client's opening frame with no owner to answer it, shows the same of a frame that gets no answer. Under the failing transport each of the nine turns fails its poll at its receive: the transport counts nine failed receives and the count of failed polls reads nine, and the last failure is the transport's number, the receive's or a send's. The link has no port, so the port's two read absent in both runs while the driver's two stand.
+/// They differ in the count of failed polls and in the last failure, and in no other member, each snapshot's count of turns being its rise over the nine turns. Under the silent owner no poll failed and the transport failed no receive: its run has no request, so it shows a serving transport with nothing to carry, and the case of the looks over the mock port, whose port takes the client's opening frame with no owner to answer it, shows the same of a frame that gets no answer. Under the failing transport each of the nine turns fails its poll at its receive: the transport counts nine failed receives and the count of failed polls reads nine, and the last failure is the transport's number, the receive's or a send's. The link has no port, so the port's two read absent in both runs while the driver's two stand.
 ///
 /// The case rejects a count that rises more than once for one failed poll, which reads more than nine.
 #[cfg_attr(
@@ -376,7 +381,7 @@ fn a_recovery_that_leaves_the_link_down_or_lost_counts_as_begun_alone_and_each_l
     }
 }
 
-/// A post that may have left a frame with the device begins a recovery behind the turn of its send, and the post itself fails no poll; a send the port then takes none of, with no error, changes nothing. Over the mock port the ring takes no frame and the first post is uncertain: the port keeps the client's opening frame and reports it not taken. The snapshot behind the turn of that send reads one recovery begun, which left the link up, and no failed poll, since that send is short with no error. The client sends its opening frame again, the ring takes none of it, and all four stay as they stood. The burst's report tells that those later sends reached the ring: one frame set aside behind the uncertain post, none taken, and each later frame counted as one the full ring left with the client.
+/// A post that may have left a frame with the device begins a recovery behind the turn of its send, and the post itself fails no poll; a send the port then takes none of, with no error, changes nothing. Over the mock port the ring takes no frame and the first post is uncertain: the port accepts no frame and reports the opening frame as one it may hold. The snapshot behind the turn of that send reads one recovery begun, which left the link up, and no failed poll, since that send returns its count with no error. The client sends its opening frame again, the ring takes none of it, and all four stay as they stood. The burst's report tells that those later sends reached the ring: one frame set aside behind the uncertain post, none accepted by the device, and each later frame counted as one the full ring left with the client.
 ///
 /// The case rejects a count of failed polls that takes the uncertain post or the full ring for a failure, and a recovery that shows a turn behind the post that began it.
 #[cfg_attr(
@@ -556,13 +561,16 @@ fn the_port_s_two_stand_behind_the_stop_as_the_last_look_wrote_them() {
         begun: 3,
         left_up: 2,
     };
-    let started = spawn(Shell::new(Table::new(1, WORD_ONLY)), move |shell, tell| {
-        shell.port(None, written);
-        tell.send(Ok(Vec::new()));
-        Ok(ReleaseReport {
-            stages: vec![ReleaseStage::PortStop],
-        })
-    });
+    let started = spawn(
+        Shell::new(Table::new(1, WORD_ONLY), 1),
+        move |shell, tell| {
+            shell.port(None, written);
+            tell.send(Ok(Vec::new()));
+            Ok(ReleaseReport {
+                stages: vec![ReleaseStage::PortStop],
+            })
+        },
+    );
     let runtime = started.expect("a polling thread that tells its starter starts");
     let handle = runtime.handle();
     let two = || {

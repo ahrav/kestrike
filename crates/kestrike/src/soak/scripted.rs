@@ -6,7 +6,8 @@ use std::io;
 
 use crate::failover::records::Namespace;
 use crate::storage::store::{
-    Item, Key, Outcome, Refusal, Store, Unavailable, Version, Watermark, WatermarkLog, Write,
+    Instance, Item, Key, Outcome, Refusal, Store, Unavailable, Version, Watermark, WatermarkLog,
+    Write,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,6 +66,10 @@ impl<S: Store> Store for Scripted<S> {
 
     fn namespace(&self) -> Namespace {
         self.0.namespace()
+    }
+
+    fn instance(&self) -> Instance {
+        self.0.instance()
     }
 }
 

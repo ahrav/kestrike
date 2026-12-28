@@ -2,6 +2,7 @@ use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt as _;
 
 use super::bound::Input;
+use super::run_lines::json_string;
 
 const SELECTOR: &str = "KESTRIKE_DEVICE_ACCEPTANCE";
 const NO_IOMMU: &str = "KESTRIKE_ALLOW_NO_IOMMU";
@@ -152,6 +153,7 @@ pub fn no_iommu(value: Option<&OsStr>) -> Given<bool> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InForce {
     mode: &'static str,
+    revision: Option<&'static str>,
     inputs: Vec<(&'static str, Taken)>,
 }
 
@@ -163,6 +165,7 @@ enum Taken {
 
 impl InForce {
     pub fn soak(
+        revision: Option<&'static str>,
         seconds: Given<u64>,
         seed: Given<u64>,
         no_iommu: Given<bool>,
@@ -174,11 +177,12 @@ impl InForce {
             (NO_IOMMU, Taken::Switch(no_iommu)),
         ];
         inputs.extend(Input::ALL.into_iter().filter_map(|input| {
-            let value = bound(input.name())?.parse().ok()?;
+            let value = crate::bind::canonical_number(bound(input.name())?.as_bytes())?;
             Some((input.name(), Taken::Number(Given { value, given: true })))
         }));
         Self {
             mode: "soak",
+            revision: Some(revision.unwrap_or(crate::version::UNRECORDED)),
             inputs,
         }
     }
@@ -186,11 +190,12 @@ impl InForce {
     pub(super) fn acceptance(no_iommu: Given<bool>) -> Self {
         Self {
             mode: "acceptance",
+            revision: None,
             inputs: vec![(NO_IOMMU, Taken::Switch(no_iommu))],
         }
     }
 
-    pub(super) fn receipt_line(&self) -> String {
+    pub(crate) fn receipt_line(&self) -> String {
         let inputs: Vec<String> = self
             .inputs
             .iter()
@@ -202,8 +207,11 @@ impl InForce {
                 format!("\"{name}\": {{\"value\": {value}, \"given\": {given}}}")
             })
             .collect();
+        let revision = self.revision.map_or_else(String::new, |revision| {
+            format!("\"revision\": {}, ", json_string(revision))
+        });
         format!(
-            "{{\"envelope\": {{\"version\": 1, \"section\": \"inputs\"}}, \"inputs\": {{\"mode\": \"{}\", {}}}}}\n",
+            "{{\"envelope\": {{\"version\": 1, \"section\": \"inputs\"}}, \"inputs\": {{\"mode\": \"{}\", {revision}{}}}}}\n",
             self.mode,
             inputs.join(", ")
         )

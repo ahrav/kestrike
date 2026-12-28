@@ -30,7 +30,7 @@ use super::ids::{KeyId, Label, Ordinal};
 use super::obligation::Obligation;
 use super::outcome::Outcome;
 use super::row::Row;
-use super::verdict::{Activations, Violation};
+use super::verdict::{Activations, RuleText, Violation};
 
 const ADMISSION: [DurableFact; 4] = [
     DurableFact::Binding,
@@ -71,7 +71,7 @@ type Excluded = HashSet<(KeyId, Label)>;
 
 pub(super) const EXCLUSION_REVIVED: &str = "a recovery-safe exclusion was revived after restart";
 
-const fn fail(row: &Row, rule: &'static str) -> Violation {
+const fn fail(row: &Row, rule: RuleText) -> Violation {
     Violation {
         obligation: Obligation::Restart,
         op: row.op,
@@ -131,10 +131,10 @@ impl Ledger {
 
     fn admit(&mut self, row: &Row, rows: &[&Row], shared: &Excluded) -> Result<(), Violation> {
         let (Some(key), Some(label)) = (row.key(), row.label) else {
-            return Err(fail(row, "admission has no key or label"));
+            return Err(fail(row, rule!("admission has no key or label")));
         };
         if self.excluded(key, label, shared) {
-            return Err(fail(row, "a recovery-safe exclusion was readmitted"));
+            return Err(fail(row, rule!("a recovery-safe exclusion was readmitted")));
         }
         if !self.has(key, label, &ADMISSION, None) {
             let completed = rows.iter().any(|written| {
@@ -148,9 +148,9 @@ impl Ledger {
             return Err(fail(
                 row,
                 if completed && payload_only {
-                    "a write completion was taken as durable payload evidence"
+                    rule!("a write completion was taken as durable payload evidence")
                 } else {
-                    "admission lacked binding, payload, identity or ownership evidence"
+                    rule!("admission lacked binding, payload, identity or ownership evidence")
                 },
             ));
         }
@@ -160,16 +160,19 @@ impl Ledger {
 
     fn lookup(&self, row: &Row, shared: &Excluded) -> Result<(), Violation> {
         let Some(restarted) = self.cut(row.invoked) else {
-            return Err(fail(row, "recovered acquisition precedes restart"));
+            return Err(fail(row, rule!("recovered acquisition precedes restart")));
         };
         if !matches!(row.outcome, Some(Outcome::Hit | Outcome::Expired)) {
             return Ok(());
         }
         let (Some(key), Some(label)) = (row.acquired_key(), row.label) else {
-            return Err(fail(row, "recovered acquisition has no key or label"));
+            return Err(fail(
+                row,
+                rule!("recovered acquisition has no key or label"),
+            ));
         };
         if self.excluded(key, label, shared) {
-            return Err(fail(row, EXCLUSION_REVIVED));
+            return Err(fail(row, rule!(EXCLUSION_REVIVED)));
         }
         if !self
             .admitted
@@ -178,14 +181,14 @@ impl Ledger {
         {
             return Err(fail(
                 row,
-                "a recovered candidate was found without admission",
+                rule!("a recovered candidate was found without admission"),
             ));
         }
         if row.outcome == Some(Outcome::Expired) {
             if !self.has(key, label, &[DurableFact::PortableExpiry], Some(restarted)) {
                 return Err(fail(
                     row,
-                    "a recovered expiry without portable expiry authority",
+                    rule!("a recovered expiry without portable expiry authority"),
                 ));
             }
             return Ok(());
@@ -193,7 +196,9 @@ impl Ledger {
         if !self.has(key, label, &ACQUISITION, Some(restarted)) {
             return Err(fail(
                 row,
-                "a recovered candidate was served without freshness, expiry, serving or replay authority",
+                rule!(
+                    "a recovered candidate was served without freshness, expiry, serving or replay authority"
+                ),
             ));
         }
         Ok(())
@@ -253,11 +258,12 @@ pub(crate) fn judge_ledger(rows: &[&Row], activations: &mut Activations) -> Resu
             | ActionKind::Captured
             | ActionKind::Damaged
             | ActionKind::CutRecorded
-            | ActionKind::Dropped => {}
+            | ActionKind::Dropped
+            | ActionKind::LoadRefused => {}
             _ => {
                 return Err(fail(
                     row,
-                    "abstract action lacks declared recovery semantics",
+                    rule!("abstract action lacks declared recovery semantics"),
                 ));
             }
         }

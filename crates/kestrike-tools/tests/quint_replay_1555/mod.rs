@@ -1086,6 +1086,7 @@ impl State {
         executable(&dir.join("bin/java"), corpus.java);
         executable(&dir.join("bin/python3"), PYTHON3);
         executable(&dir.join("tree/scripts/tool.sh"), corpus.launcher);
+        crate::quint_check::pinned(&dir.join("tree"));
         let tree = dir.join("tree");
         let models = tree.join("quint");
         let own = format!("{}.qnt", corpus.family);
@@ -1104,7 +1105,8 @@ impl State {
         drop(model);
         let git = |words: &[&str]| {
             let mut git = Command::new("git");
-            git.args(["-c", "user.name=t", "-c", "user.email=t@t", "-C"])
+            crate::git_support::unmaintained(&mut git)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t", "-C"])
                 .arg(&tree)
                 .args(words)
                 .env_clear()
@@ -1160,6 +1162,7 @@ impl State {
             .env("LC_ALL", "C.UTF-8")
             .env("PATH", format!("{state}/bin:/usr/bin:/bin"))
             .env("TMPDIR", at("tmp"))
+            .env("QUINT_HOME", at("tmp"))
             .env("HOME", &self.dir)
             .env("PROBE", row.probe)
             .env("REPORT", &reports)

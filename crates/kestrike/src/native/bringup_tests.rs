@@ -8,8 +8,10 @@
 
 use std::cell::{Cell, RefCell};
 use std::ffi::OsStr;
+use std::fs::OpenOptions;
 use std::mem::MaybeUninit;
 use std::net::Ipv4Addr;
+use std::os::unix::fs::FileExt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -18,23 +20,26 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use super::bringup::{
-    CallerStage, Cause, Custody, Dataplane, DataplaneConfig, Ended, Held, Native, ReleaseStage,
-    Returned, Stage, Stages, StartError, run,
+    CallerStage, Cause, Custody, Dataplane, DataplaneConfig, Ended, Held, KeptLog, Native, Release,
+    ReleaseReport, ReleaseStage, Returned, Stage, Stages, StartError, run,
 };
 use super::burst::{Burst, BurstError, BurstRefusal, BurstReport, Link, Port, Unproven};
 use super::dataplane::{
-    DataplaneError, SOURCE_PORTS, StartupReport, allowed_devices, claim, current, stations,
-    stop_port,
+    DataplaneError, SOURCE_PORTS, StartupReport, allowed_devices, claim, controls, current,
+    stations, stop_functions, stop_port,
 };
-use super::dataplane_tests::{bound, host, mappings};
+use super::dataplane_tests::{COVERS, MOUNTS, UNSHOWN, bound, host, mappings};
 use super::dma::{DmaPolicy, DmaReport};
-use super::ena::{EnaPort, PortError, PortReading, Unclosed};
+use super::ena::{EnaPort, Llq, PortError, PortReading, Unclosed};
+use super::ena_reset_log_tests::dpdk_lines_leave_standard_error;
 use super::env::{EnvConfig, EnvError, Environment, Reservation, Unfinished};
+use super::handoff::Handoff;
+use super::handoff::tests::{DEADLINE, Kept, tally};
 use super::hosted::{self, Counts, Given, Locked, Ran, Record, Streams};
 use super::mempool::{MempoolError, OpsState, PacketMempool, Role};
 use super::mock::{self, MockPool};
 use super::pci::{BUS_MASTER, Command, Function};
-use super::pci_tests::Dir;
+use super::pci_tests::{Dir, function_files};
 use super::recovery::RecoveryWatch;
 use super::registration::{
     ArenaRegistration, DeviceId, DeviceLease, DeviceStopped, RegistrationError, RegistrationStep,
@@ -44,8 +49,8 @@ use super::registration_tests::{Call, Fake, Recorder, new_arena, ready, register
 use super::watchdog::{Supervisor, Watchdog};
 use super::watchdog_tests::{self, scripted};
 use super::wire::{Station, Wire, WireError};
-use crate::bind::{Host, Mappings, NvmeBinding, VFIO};
-use crate::net::{MAX_PEERS, PacketPool, PacketPoolError};
+use crate::bind::{Host, Mappings, NvmeBinding, OwnerLock, VFIO};
+use crate::net::{Datagrams, MAX_PEERS, PacketPool, PacketPoolError};
 use crate::storage::device::DeviceClaim;
 use crate::storage::test_platform::{Fail, Log, Op, TestPlatform};
 use crate::storage::{
@@ -77,11 +82,17 @@ pub(super) const UP: [Stage; 16] = [
 ];
 
 /// The release order, each stage beside the acquisition it ends: a release
-/// runs, in this order, the stages whose acquisition completed.
+/// runs, in this order, the stages whose acquisition completed. The port's
+/// stop stands beside the environment's stage: where no port attached, it
+/// stops the functions that stand on `vfio-pci` or on no driver for a
+/// start that claimed no function, which each start of this file's own
+/// process is unless its case claims one. For a start whose case claimed
+/// its network function the stage asks the claim's own stop in that
+/// stop's place, and speaks of that function alone.
 const DOWN: [(ReleaseStage, Stage); 12] = [
     (ReleaseStage::PortBack, Stage::Burst),
     (ReleaseStage::CallerStop, Stage::CallerAttach),
-    (ReleaseStage::PortStop, Stage::PortAttach),
+    (ReleaseStage::PortStop, Stage::Environment),
     (ReleaseStage::ReceivePool, Stage::ReceivePool),
     (ReleaseStage::HeaderPool, Stage::HeaderPool),
     (ReleaseStage::PayloadPool, Stage::PayloadPool),
@@ -98,6 +109,8 @@ const DOWN: [(ReleaseStage, Stage); 12] = [
 enum Step {
     Up(Stage),
     Down(ReleaseStage),
+    /// The ask for the stop of the network function the start's caller claimed ([`Stages::stop_function`]): no release step of the script's, whoever asks, the release at its port's stop stage or the start's caller behind the bring-up's return.
+    Ask,
 }
 
 /// The one fault a script plants in a start's release, or ahead of its first stage.
@@ -105,7 +118,9 @@ enum Step {
 pub(super) enum Plant {
     /// The release stage refuses: the caller's stage and the port's close by
     /// their word, the port's stop by its driver, a pool by handing itself
-    /// back, and the undo by the DMA port's SPDK unregistration.
+    /// back, and the undo by the DMA port's SPDK unregistration. Where no
+    /// port attached, the port's stop refuses by its function, which sets
+    /// its bus mastering again ahead of the clear's read-back.
     Refuse(ReleaseStage),
     /// The teardown watchdog's deadline passes ahead of the release stage.
     Expire(ReleaseStage),
@@ -126,6 +141,8 @@ pub(super) enum Plant {
     Late(ReleaseStage),
     /// The teardown watchdog cannot start.
     NoWatchdog,
+    /// The recovery watch's worker cannot start: the burst stage hands its real check a watch whose start failed.
+    NoRecoveryWorker,
     /// The calling thread's core is unreadable.
     Coreless,
     /// The header pool's release returns its proof and leaves its kind served.
@@ -149,6 +166,8 @@ pub(super) enum Plant {
     /// The port's stop stage refuses, as a stop repeated behind a proven one
     /// does where its write to the function fails.
     NoRepeat,
+    /// The port's stop stage of a start that attached no port records its call and reports the functions stopped with no clear made: a stop that reports a function it left enabled.
+    UnclearedStop,
     /// The port's driver fails its close with [`CLOSE_STATUS`].
     FailedClose,
     /// The burst's hand-back stops the port, as a burst that settles a
@@ -177,10 +196,17 @@ pub(super) enum Plant {
     Attach(PortError),
     /// The caller's hook behind the arena's stage unwinds.
     HookUnwinds,
+    /// The caller's place ahead of the arena's release unwinds.
+    PlaceUnwinds,
+    /// The arena's release is recorded where the view drops, ahead of the view's drop, and not again at the arena's own stage: the place between the view's drop and the arena's release then stands behind the recorded unmap.
+    EarlyArena,
 }
 
 /// The calling thread's core under the script.
 const CORE: u32 = 5;
+
+/// The scripted function's command register as the environment's probe leaves it: memory decoding, bus-master enable and interrupt disable.
+const PROBED: u16 = 0x0406;
 
 /// The MAC the scripted port at the recorded address reports: the one the cases' inventory records for its interface.
 const PORT_MAC: [u8; 6] = [0x0a, 0x11, 0x22, 0x33, 0x44, 0x55];
@@ -205,13 +231,15 @@ const KEPT: OsCode = OsCode(libc::EBUSY);
 /// The status the port's driver gives its close under [`Plant::FailedClose`].
 const CLOSE_STATUS: i32 = -libc::EIO;
 
-/// What a script has recorded, for a case on another thread than the script's own: a hosted start's stages run on its polling thread. It counts the acquisition and the release steps and how often a hosted start asked the stages to show its network function's bus mastering off, and holds that function's command register as the stages left it.
+/// What a script has recorded, for a case on another thread than the script's own: a hosted start's stages run on its polling thread. It counts the acquisition and the release steps and how often a hosted start asked the stages to show its network function's bus mastering off, with the release steps recorded at the first such ask, and holds that function's command register as the stages left it.
 #[derive(Default)]
 pub(super) struct Steps {
     ups: AtomicUsize,
     downs: AtomicUsize,
     /// How often a start asked the stages to show the scripted function's bus mastering off, which it owes where it ends with no stop of a port proven.
     clears: AtomicUsize,
+    /// One more than the release steps recorded where a start first asked that; zero until then.
+    asked: AtomicUsize,
     /// The scripted function's command register where the stages dropped, beside [`LEFT`]; zero until then.
     left: AtomicU32,
 }
@@ -229,6 +257,11 @@ impl Steps {
     /// How often a start asked the stages to show the scripted function's bus mastering off.
     pub(super) fn clears(&self) -> usize {
         self.clears.load(Ordering::SeqCst)
+    }
+
+    /// The release steps recorded where a start first asked the stages to show the scripted function's bus mastering off: zero for an ask ahead of everything the release gives back. `None` where no start asked.
+    pub(super) fn asked_at(&self) -> Option<usize> {
+        self.asked.load(Ordering::SeqCst).checked_sub(1)
     }
 
     /// The scripted function's command register as the stages left it where they dropped; `None` while they stand.
@@ -254,6 +287,8 @@ pub(super) struct Script {
     pub(super) unopenable: Cell<bool>,
     /// Whether the scripted network function has no `reset` entry where a hosted start claims it, where a case sets it: its `config` stands, so its command register still opens and can be cleared and read back.
     pub(super) resetless: Cell<bool>,
+    /// Whether the scripted host shows no boot ID where a hosted start claims its function, where a case sets it: the host's identity then does not read.
+    pub(super) unbooted: Cell<bool>,
     /// The driver the scripted host shows the recorded network function bound to, where a case sets one: unset, the function stands on `vfio-pci`, as a completed bind leaves it.
     pub(super) driver: Cell<Option<&'static str>>,
     /// Whether the scripted environment holds no port at the recorded address, where a case sets it: the start is then shown to control no function.
@@ -268,22 +303,31 @@ pub(super) struct Script {
     pub(super) unwritable: Cell<bool>,
     /// Whether the scripted host stands in the physical-address posture, where a case sets it: no IOMMU, with a physical address for every page. The registration's stage then expects the policy that admits that posture.
     pub(super) physical: Cell<bool>,
+    /// The mount table the scripted claim writes over its own, where a case sets one: `Some(None)` removes the table.
+    pub(super) table: RefCell<Option<Option<String>>>,
     log: RefCell<Vec<Step>>,
     /// The stages the caller's stage was told are reached, in order.
     reached: RefCell<Vec<Stage>>,
+    /// The calls the caller's stage got ahead of the arena's release, in order, each with whether it was told that the start made a view.
+    arena_next: RefCell<Vec<bool>>,
     /// The device the caller's stage leased.
     caller: Cell<Option<DeviceId>>,
     /// This host's station and the peers', as the last wire stage got them.
     addressed: RefCell<Option<(Station, Vec<Station>)>>,
     /// The native log the environment stage keeps for its start, where a
-    /// case scripts one, and the log that stage kept and no caller took.
+    /// case scripts one, and the slot that stage keeps it in, which a case
+    /// shares with its start's supervisor as the program's bench does.
     pub(super) probe: Cell<Option<&'static str>>,
-    kept: RefCell<Option<String>>,
+    pub(super) kept: KeptLog,
+    /// The log the scripted port's driver writes at a re-initialization, which then fails with `EIO`, where a case scripts one. A recovery reaches that step only over a function that resets.
+    reset: Cell<Option<&'static str>>,
     /// The scripted clock of the teardown watchdog under [`Plant::Expire`], [`Plant::ExpireInFinish`], [`Plant::Cross`] and [`Plant::Late`].
     deadline: RefCell<Option<watchdog_tests::Scripted>>,
     /// Whether the inventory the start is given records the volume's controller, whose address the environment's
     /// stage is then given beside the ENI's.
     volume: Cell<bool>,
+    /// What the release handed the stop of the allowed functions as the caller's stage's hold of the recorded controller, where the release called that stop.
+    handed: Cell<Option<bool>>,
 }
 
 impl Script {
@@ -301,7 +345,17 @@ impl Script {
         self.plants(Plant::Refuse(stage)) || self.plants(Plant::Late(stage))
     }
 
-    /// Brings the scripted clock to the teardown watchdog's deadline, and wakes no worker, where the script plants a refusal of `stage` behind its deadline.
+    /// Records an ask for the stop of the claimed function, which is no release step and counts as none: its place in the log, the count of the asks and, at the first, the release steps recorded so far.
+    fn ask(&self) {
+        self.log.borrow_mut().push(Step::Ask);
+        let counted = &self.counted;
+        counted.clears.fetch_add(1, Ordering::SeqCst);
+        let first = counted.downs.load(Ordering::SeqCst) + 1;
+        let order = Ordering::SeqCst;
+        let _ = counted.asked.compare_exchange(0, first, order, order);
+    }
+
+    /// When the script plants `Plant::Late(stage)`, `late_in` sets the scripted clock to the teardown watchdog's deadline.
     fn late_in(&self, stage: ReleaseStage) {
         if self.plants(Plant::Late(stage)) {
             let clock = self.deadline.borrow();
@@ -387,7 +441,6 @@ impl Scripted {
         self.expire(Plant::Expire(stage));
     }
 
-    /// Brings the scripted clock to the teardown watchdog's deadline, and wakes no worker, where the script plants a crossing ahead of `stage`.
     fn cross_ahead_of(&self, stage: ReleaseStage) {
         if self.script.plants(Plant::Cross(stage)) {
             let clock = self.script.deadline.borrow();
@@ -442,10 +495,10 @@ fn pool(mock: &MockPool, lease: &DeviceLease) -> PacketMempool<'static> {
 /// Asserts that every buffer of `kind` is free: no handle of one is out, so
 /// no reference into the kind's bytes is live while a mock writes its
 /// mbufs, whoever calls the stage and in whatever order.
-fn all_free(arena: &BufferArena<TestPlatform>, kind: PoolKind) {
+fn all_free(arena: &BufferArena<TestPlatform>, kind: PoolKind, stage: Stage) {
     let free = arena.pools().pool(kind).free_count();
     let count = arena.config().pool(kind).count;
-    assert_eq!(free, count, "every buffer of the kind is free");
+    assert_eq!(free, count, "{stage:?}: every buffer of {kind:?} is free");
 }
 
 /// The pair gives the refused dequeue count and the outstanding object count for the pool refused at `stage`, in that order.
@@ -551,7 +604,9 @@ impl Stages<TestPlatform> for Scripted {
             self.pci.set_command(command);
         }
         // The stage keeps the scripted native log for its start, whatever its outcome.
-        *self.script.kept.borrow_mut() = self.script.probe.get().map(str::to_owned);
+        if let Some(log) = self.script.probe.get() {
+            self.script.kept.keep(log.to_owned());
+        }
         let unconfigured = [Plant::Unconfigured, Plant::UnconfiguredUnmappable];
         if refused
             && unconfigured
@@ -642,10 +697,15 @@ impl Stages<TestPlatform> for Scripted {
             true => CLOSE_STATUS,
             false => 0,
         };
-        Ok(port
+        let port = port
             .leased(registration.device_attached())
             .driver_stop(move |_| if unproven { -libc::EIO } else { 0 })
-            .driver_close(move || closed))
+            .driver_close(move || closed);
+        Ok(match self.script.reset.get() {
+            // The placement is the detached port's own, so the port's report stays as it was.
+            Some(log) => port.driver_reset(Llq { entry: 0, push: 0 }, -libc::EIO, log),
+            None => port,
+        })
     }
 
     fn map(&mut self, registration: &mut ArenaRegistration<'_>) -> Result<(), RegistrationError> {
@@ -674,7 +734,7 @@ impl Stages<TestPlatform> for Scripted {
             return Err(PacketPoolError::Reserve);
         }
         assert_eq!(reserve, self.script.sizes().1);
-        all_free(arena, PoolKind::PacketReceive);
+        all_free(arena, PoolKind::PacketReceive, Stage::View);
         // SAFETY: the assertion above shows every buffer of the receive kind free, so no handle of one is out and no reference into its bytes is live while the mock writes their mbufs. The mock's ops run through the pool the receive stage returns and the burst over it, which borrow the arena and so end ahead of its release and of its drop; a mock that no receive stage took is dropped unused when the start's call ends, and so is the state a late release kept. Behind a release the arena refused, the script only ends the kind's served claim, which is the arena's own state: a refused release hands the arena back alive and mapped.
         let mock =
             unsafe { mock::unarmed_pool_over(arena, PoolKind::PacketReceive, Role::Receive) };
@@ -696,7 +756,7 @@ impl Stages<TestPlatform> for Scripted {
         budget
             .charge(POOL_CHARGES[0])
             .map_err(MempoolError::Budget)?;
-        all_free(arena, PoolKind::PacketHeader);
+        all_free(arena, PoolKind::PacketHeader, Stage::HeaderPool);
         // SAFETY: as for the receive pool's mock: the assertion above shows every buffer of the header kind free, and the returned pool borrows the arena.
         let mock = unsafe { mock::unarmed_pool_over(arena, PoolKind::PacketHeader, Role::Header) };
         mock.arm();
@@ -823,6 +883,12 @@ impl Stages<TestPlatform> for Scripted {
             config().recovery,
             "the recovery's deadline"
         );
+        // Under the plant the stage's real check gets a watch whose worker's start failed, in place of the bring-up's own.
+        let watch = if self.script.plants(Plant::NoRecoveryWorker) {
+            mock::unarmed_watch()
+        } else {
+            watch
+        };
         Burst::over(port, wire, pools, registration, watch, batch, budget)
     }
 
@@ -845,6 +911,43 @@ impl Stages<TestPlatform> for Scripted {
             return Ok(foreign_proof());
         }
         stop_port(port)
+    }
+
+    fn stop_allowed(
+        &mut self,
+        _: &Environment,
+        mappings: &Mappings,
+        controller: bool,
+    ) -> Result<(), Unproven> {
+        // The call is recorded first, so a case reads from the script's log whether the release called the stop at all.
+        let refused = self.script.down(ReleaseStage::PortStop);
+        self.script.handed.set(Some(controller));
+        let inventory = self::mappings(self.script.volume.get());
+        assert_eq!(
+            allowed_devices(mappings),
+            allowed_devices(&inventory),
+            "the functions to stop are the ones the environment was allowed"
+        );
+        if self.script.plants(Plant::UnclearedStop) {
+            return Ok(());
+        }
+        // The scripted function is the inventory's ENI. The production reading of control judges the script's next reading of the port at its address.
+        let held = controls(&self.reading());
+        let function = Command::file_backed(&self.pci.0).unwrap();
+        if refused {
+            let config = OpenOptions::new()
+                .write(true)
+                .open(self.pci.0.join("config"))
+                .unwrap();
+            function.stall_before_readback(move || {
+                config.write_all_at(&PROBED.to_le_bytes(), 4).unwrap();
+            });
+        }
+        stop_functions([Ok((function, held))])
+    }
+
+    fn claims(&self) -> bool {
+        self.custody.claims()
     }
 
     fn release_pool<'a>(
@@ -950,6 +1053,9 @@ impl Stages<TestPlatform> for Scripted {
     }
 
     fn drop_view(&mut self, view: PacketPool<'_>) {
+        if self.script.plants(Plant::EarlyArena) {
+            self.script.down(ReleaseStage::ArenaRelease);
+        }
         self.script.down(ReleaseStage::ViewDrop);
         drop(view);
     }
@@ -958,7 +1064,9 @@ impl Stages<TestPlatform> for Scripted {
         &mut self,
         arena: BufferArena<TestPlatform>,
     ) -> Result<Released, ReleaseBlocked<TestPlatform>> {
-        self.script.down(ReleaseStage::ArenaRelease);
+        if !self.script.plants(Plant::EarlyArena) {
+            self.script.down(ReleaseStage::ArenaRelease);
+        }
         if let Some(overlap) = self.inside_release.take() {
             overlap();
         }
@@ -983,12 +1091,22 @@ impl Stages<TestPlatform> for Scripted {
             let driver = self.script.driver.get().unwrap_or(VFIO);
             bound(&self.host.0, &eni.eni.bdf, driver);
         }
+        if let Some(table) = self.script.table.take() {
+            let mounts = self.host.1.join("proc/thread-self/mountinfo");
+            match table {
+                Some(table) => std::fs::write(mounts, table).unwrap(),
+                None => std::fs::remove_file(mounts).unwrap(),
+            }
+        }
         // A removal that fails leaves the function as it stood, and the case then reads another end than the one it scripts.
         if self.script.unopenable.get() {
             let _ = std::fs::remove_file(self.pci.0.join("config"));
         }
         if self.script.resetless.get() {
             let _ = std::fs::remove_file(self.pci.0.join("reset"));
+        }
+        if self.script.unbooted.get() {
+            let _ = std::fs::remove_file(self.host.0.proc.join("sys/kernel/random/boot_id"));
         }
         // The production claim over the scratch host. Its opener alone is the script's: the judged open refuses a scratch file, so the scripted function's file-backed register stands in its place.
         let function = self.pci.0.clone();
@@ -1014,7 +1132,7 @@ impl Stages<TestPlatform> for Scripted {
     }
 
     fn stop_function(&mut self) -> std::io::Result<()> {
-        self.script.counted.clears.fetch_add(1, Ordering::SeqCst);
+        self.script.ask();
         self.custody.stop()
     }
 }
@@ -1041,11 +1159,21 @@ struct Caller {
 impl CallerStage<TestPlatform> for Caller {
     type Error = Refused;
 
+    /// The scripted stage leases a device of its own at its attach, as an owner's stage leases its controller.
+    fn brings_device(&self) -> bool {
+        true
+    }
+
     fn claim(&mut self) -> Result<(), Refused> {
         if let Some((host, nvme)) = &self.claiming {
             self.claimed = Some(DeviceClaim::acquire(host, nvme).map_err(|_| Refused)?);
         }
         Ok(())
+    }
+
+    fn holds(&self, bdf: &str) -> bool {
+        let claimed = self.claiming.as_ref().filter(|_| self.claimed.is_some());
+        claimed.is_some_and(|(_, nvme)| nvme.bdf == bdf)
     }
 
     fn attach(&mut self, registration: &mut ArenaRegistration<'_>) -> Result<(), Refused> {
@@ -1109,9 +1237,29 @@ impl CallerStage<TestPlatform> for Caller {
         }
         self.script.reached.borrow_mut().push(stage);
     }
+
+    fn ahead_of_arena_release(&mut self, view: bool) {
+        // The call stands between the finish and the arena's release: the arena's release is not recorded, and the last release step recorded is the view's drop for a start that made a view and the environment's finish for one that made none. Where the environment's stage refused, no finish ran and no release step is recorded.
+        let log = self.script.log.borrow();
+        let (ups, downs) = (ups(&log), downs(&log));
+        assert!(
+            !downs.contains(&ReleaseStage::ArenaRelease),
+            "the call ahead of the arena's release: {downs:?}"
+        );
+        let place = match downs.last() {
+            Some(ReleaseStage::ViewDrop) => view,
+            Some(ReleaseStage::EnvironmentFinish) => !view,
+            None => !view && ups.last() == Some(&Stage::Environment),
+            Some(_) => false,
+        };
+        assert!(place, "the call behind the finish, told {view}: {log:?}");
+        self.script.arena_next.borrow_mut().push(view);
+        if self.script.plants(Plant::PlaceUnwinds) {
+            panic!("the call ahead of the arena's release unwinds");
+        }
+    }
 }
 
-/// Source buffers, packet receive buffers and header buffers, eight of each.
 const POOLS: [PoolSpec; 3] = [
     PoolSpec {
         kind: PoolKind::ReadResponse,
@@ -1120,7 +1268,7 @@ const POOLS: [PoolSpec; 3] = [
     },
     PoolSpec {
         kind: PoolKind::PacketReceive,
-        count: 8,
+        count: 18,
         buffer_len: 16384,
     },
     PoolSpec {
@@ -1140,7 +1288,7 @@ pub(super) fn config() -> DataplaneConfig<'static> {
             nodes: NodeMask::from_nodes(&[0]).unwrap(),
             pools: &POOLS,
         },
-        receive: 8,
+        receive: 18,
         reserve: 2,
         descriptors: 6,
         batch: 4,
@@ -1197,7 +1345,7 @@ impl Process {
                 inside_arena: None,
                 inside_release: None,
                 fake: Fake::iommu(),
-                pci: Dir::new(0x0406, None),
+                pci: Dir::new(PROBED, Some(false)),
                 receive: None,
                 late: None,
                 armed: 0,
@@ -1254,6 +1402,21 @@ impl Process {
             &mut Caller,
         ) -> (Returned<'b, 'e>, R),
     ) -> (Ended<R, Refused>, Vec<Step>) {
+        self.start_writing(fail, plant, config, None, body)
+    }
+
+    /// [`start`](Self::start) for a start that gives its port `lines` as the writer of its reset log, where the case has one.
+    fn start_writing<R>(
+        &mut self,
+        fail: Option<Stage>,
+        plant: Option<Plant>,
+        config: &DataplaneConfig<'_>,
+        lines: Option<&Handoff>,
+        body: impl for<'b, 'e> FnOnce(
+            Dataplane<'b, 'e, TestPlatform>,
+            &mut Caller,
+        ) -> (Returned<'b, 'e>, R),
+    ) -> (Ended<R, Refused>, Vec<Step>) {
         self.script.fail.set(fail);
         self.script.plant.set(plant);
         self.script.log.borrow_mut().clear();
@@ -1270,6 +1433,7 @@ impl Process {
             &self.inventory,
             None,
             self.supervisor.clone(),
+            lines,
             platform,
             &mut budget,
             &mut self.caller,
@@ -1353,26 +1517,29 @@ fn bench(
     }
 }
 
-/// The hosted program's [`hosted::started`] over the scripted stages of a fresh process, which the start's polling thread builds and `prepare` scripts, with what that function returns.
+/// The hosted program's [`hosted::started`] over the scripted stages of a fresh process, which the start's polling thread builds and `prepare` scripts, with `lock` as the lock of its mappings' directory and with what that function returns.
 pub(super) fn hosted_started(
     given: Given<'_>,
+    lock: OwnerLock,
     prepare: impl FnOnce(&Process) -> Hooks + Send + 'static,
     counts: &Counts,
     at_ready: impl FnOnce(&Record, &hosted::Handle) -> Result<(), hosted::Unserved>,
 ) -> Ran {
-    hosted_started_in(process_latch(), given, prepare, counts, at_ready)
+    hosted_started_in(process_latch(), given, lock, prepare, counts, at_ready)
 }
 
 /// [`hosted_started`] in the scripted process whose latch is `latch`, which a case shares between the starts of one process.
 pub(super) fn hosted_started_in(
     latch: &'static AtomicBool,
     given: Given<'_>,
+    lock: OwnerLock,
     prepare: impl FnOnce(&Process) -> Hooks + Send + 'static,
     counts: &Counts,
     at_ready: impl FnOnce(&Record, &hosted::Handle) -> Result<(), hosted::Unserved>,
 ) -> Ran {
     let reserve = move || Reservation::of(latch);
-    hosted::started(given, reserve, bench(latch, prepare), counts, at_ready)
+    let bench = bench(latch, prepare);
+    hosted::started(given, lock, reserve, bench, counts, at_ready)
 }
 
 /// The hosted program's [`hosted::guarded`] over the scripted stages of a fresh process, which the start's polling thread builds and `prepare` scripts, with the status that function returns.
@@ -1387,6 +1554,20 @@ pub(super) fn hosted_guarded(
     let reserve = move || Reservation::of(latch);
     let bench = bench(latch, prepare);
     hosted::guarded(locked, reserve, bench, counts, notify, streams)
+}
+
+/// The hosted program's [`hosted::native_on`] on `host`, the admission and the guarded start as the program composes them, over the scripted stages of a fresh process under `latch`, which the start's polling thread builds and `prepare` scripts, with the status that function returns. The start waits for no lock.
+pub(super) fn hosted_native(
+    host: &Host,
+    start: (hosted::Kind, &hosted::Start),
+    latch: &'static AtomicBool,
+    prepare: impl FnOnce(&Process) -> Hooks + Send + 'static,
+    counts: &Counts,
+    streams: Streams,
+) -> u8 {
+    let reserve = move || Reservation::of(latch);
+    let stages = (reserve, bench(latch, prepare));
+    hosted::native_on(host, start, Duration::ZERO, stages, counts, None, streams)
 }
 
 /// Runs `body` as test `id` in a fresh child, as [`crate::exact_child::run`] does, with the child's scratch base a directory of its own. The parent makes that directory under its own checked scratch base, gives it to the child as its `TMPDIR`, and removes it with everything under it once the child is reaped, whatever the child's outcome. It is for a case whose child ends with a thread parked for good: what that thread holds never drops, so the child removes none of those fixtures' directories itself.
@@ -1437,6 +1618,16 @@ pub(super) fn hosted_start(
     latch: &'static AtomicBool,
     prepare: impl FnOnce(&Script) -> Box<dyn FnMut(u64)> + Send + 'static,
 ) -> Result<hosted::Runtime, hosted::StartError> {
+    hosted_start_observed(config, latch, prepare, || Box::new(()))
+}
+
+/// [`hosted_start`] under the observer `observer` gives on the polling thread, where a case watches the start as a caller in this crate does.
+pub(super) fn hosted_start_observed(
+    config: hosted::Config,
+    latch: &'static AtomicBool,
+    prepare: impl FnOnce(&Script) -> Box<dyn FnMut(u64)> + Send + 'static,
+    observer: impl FnOnce() -> Box<dyn hosted::runtime::Observer> + Send + 'static,
+) -> Result<hosted::Runtime, hosted::StartError> {
     let reserve = move || Reservation::of(latch);
     hosted::runtime::start_over(config, reserve, move |_| {
         let process = Process::under(latch);
@@ -1449,7 +1640,7 @@ pub(super) fn hosted_start(
             guard: None,
             // The scripted stages' port has no device behind it, and a service of it calls into native libraries that never started.
             wire: hosted::runtime::Wire::Silent,
-            observer: Box::new(()),
+            observer: observer(),
             hold: None,
             between,
             crossed: Box::new(|_, _| {}),
@@ -1487,7 +1678,7 @@ pub(super) fn hosted_public_start(
 fn ups(log: &[Step]) -> Vec<Stage> {
     let up = |step: &Step| match step {
         Step::Up(stage) => Some(*stage),
-        Step::Down(_) => None,
+        Step::Down(_) | Step::Ask => None,
     };
     log.iter().filter_map(up).collect()
 }
@@ -1495,7 +1686,7 @@ fn ups(log: &[Step]) -> Vec<Stage> {
 fn downs(log: &[Step]) -> Vec<ReleaseStage> {
     let down = |step: &Step| match step {
         Step::Down(stage) => Some(*stage),
-        Step::Up(_) => None,
+        Step::Up(_) | Step::Ask => None,
     };
     log.iter().filter_map(down).collect()
 }
@@ -1539,16 +1730,27 @@ fn planted(stage: Stage) -> StartError<Refused> {
     }
 }
 
-/// A start whose `stage` fails, under `plant`: the error is that stage's
-/// variant with the planted error, and names the stage, which is the last
+/// A start whose `stage` the script fails, under `plant`: [`refused_start`]
+/// with the error the script plants at that stage.
+fn failed_start(stage: Stage, plant: Option<Plant>) {
+    refused_start(stage, Some(stage), plant, planted(stage));
+}
+
+/// A start that ends at `stage` with `refused`, where the script fails
+/// `fail` under `plant`: the error names the stage, which is the last
 /// one called; the release then runs to its end over exactly what the start
 /// acquired, in order, so the arena is released, with its one unmap, and
 /// the environment finished; and nothing asks for containment.
-fn failed_start(stage: Stage, plant: Option<Plant>) {
+fn refused_start(
+    stage: Stage,
+    fail: Option<Stage>,
+    plant: Option<Plant>,
+    refused: StartError<Refused>,
+) {
     let mut process = Process::new();
-    let (ended, log) = process.served(Some(stage), plant);
+    let (ended, log) = process.served(fail, plant);
     let error = ended.body.expect_err("the start failed");
-    assert_eq!(error, planted(stage));
+    assert_eq!(error, refused);
     assert_eq!(error.stage(), Some(stage), "{error:?}");
     let at = UP.iter().position(|up| *up == stage).unwrap();
     assert_eq!(ups(&log), UP[..=at], "no stage behind {stage:?} ran");
@@ -1607,6 +1809,502 @@ fn each_failed_stage_ends_with_its_error_the_arena_released_and_the_environment_
 #[should_panic(expected = "the release held at ArenaRelease: ReleaseBlocked")]
 fn negative_control_a_release_that_keeps_a_pool_fails_the_failed_start_at_the_arena() {
     failed_start(Stage::Burst, Some(Plant::KeptPool));
+}
+
+/// A start whose recovery worker cannot start is refused at its burst stage
+/// by the stage's own check, with no stage failed by the script: the start
+/// returns [`BurstError::Watch`] ahead of its body, and its release is a
+/// failed start's, over every stage it acquired, in order, with no
+/// containment asked.
+///
+/// The case rejects a burst stage that takes a watch with no worker: that
+/// start reaches its body.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_whose_recovery_worker_cannot_start_is_refused_at_its_burst_stage_ahead_of_its_body() {
+    let unwatched = StartError::Burst(BurstError::Watch);
+    let plant = Some(Plant::NoRecoveryWorker);
+    refused_start(Stage::Burst, None, plant, unwatched);
+}
+
+/// The bring-up cases' configuration under a policy that admits a host with
+/// no IOMMU, where a function the environment's probe enabled has no
+/// isolation behind it.
+fn admitting() -> DataplaneConfig<'static> {
+    DataplaneConfig {
+        dma: DmaPolicy {
+            allow_no_iommu: true,
+        },
+        ..config()
+    }
+}
+
+/// What a start left of the function the environment's probe enabled and
+/// of its release, as plain values.
+#[derive(Debug, PartialEq, Eq)]
+struct Left {
+    /// Whether the scripted function's bus mastering reads enabled.
+    mastering: bool,
+    /// How the release ended.
+    release: Release<Refused>,
+}
+
+/// A start of `process`, which has made none, under [`admitting`], whose
+/// `fail` stage refuses, under `plant`:
+/// what it left, the calls its script got for the release, in order, each
+/// release stage and each ask for a claimed function's stop,
+/// and its process. The scripted function stands for one the environment's
+/// probe enabled: its command register reads bus mastering enabled ahead of
+/// the start.
+fn left_behind_the_probe(
+    mut process: Process,
+    fail: Option<Stage>,
+    plant: Option<Plant>,
+) -> (Left, Vec<Step>, Process) {
+    // The configuration admits a host with no IOMMU, and the scripted host stands in that posture.
+    process.script.physical.set(true);
+    let enabled = process.stages.pci.command() & BUS_MASTER;
+    assert_ne!(enabled, 0, "premise: the probe left bus mastering enabled");
+    let (ended, log) = process.start(fail, plant, &admitting(), |dataplane, _| {
+        (Returned::Transport(dataplane.transport), ())
+    });
+    assert_eq!(ended.body.err(), fail.map(planted), "{fail:?}");
+    let left = Left {
+        mastering: process.stages.pci.command() & BUS_MASTER != 0,
+        release: ended.release,
+    };
+    let called = log.into_iter().filter(|step| !matches!(step, Step::Up(_)));
+    (left, called.collect(), process)
+}
+
+/// A start refused at `stage`, under `plant`, behind the environment's
+/// start and with no port attached, under a configuration that admits a
+/// host with no IOMMU:
+/// the scripted function's bus mastering reads clear, and the release ran
+/// to its end through `stages`, the port's stop among them ahead of
+/// everything the release gives back. The script was called for those
+/// stages and no other, the arena unmapped once, and nothing asked for
+/// containment. A start that releases with the function left as the probe
+/// left it fails here on both values: bus mastering reads enabled, and the
+/// release names no stop.
+fn stops_the_function_it_leaves_probed(
+    stage: Stage,
+    plant: Option<Plant>,
+    stages: &[ReleaseStage],
+) {
+    let (left, called, process) = left_behind_the_probe(Process::new(), Some(stage), plant);
+    let stopped = Left {
+        mastering: false,
+        release: Ok(ReleaseReport {
+            stages: stages.to_vec(),
+        }),
+    };
+    assert_eq!(left, stopped, "{stage:?}");
+    let stages: Vec<_> = stages.iter().copied().map(Step::Down).collect();
+    assert_eq!(called, stages, "{stage:?}: the stages the script ran");
+    assert_eq!(process.unmaps(), 1, "{stage:?}: the arena unmaps once");
+    assert_eq!(process.supervisor.requests(), 0, "{stage:?}");
+}
+
+/// A registration refused behind the environment's start, as one refused at
+/// its mode check: the start stops the function the
+/// probe enabled ahead of the environment's finish and the arena's release.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_refused_registration_stops_the_function_the_probe_enabled() {
+    let stages = [
+        ReleaseStage::PortStop,
+        ReleaseStage::EnvironmentFinish,
+        ReleaseStage::ArenaRelease,
+    ];
+    stops_the_function_it_leaves_probed(Stage::Registration, None, &stages);
+}
+
+/// A start that claimed its network function ahead of its bring-up, as a
+/// hosted start does, and that its registration, its caller's attach or
+/// its port's attach refuses: the release asks the claim's own stop of
+/// that function, once, ahead of everything it gives back, and behind the
+/// caller's stop where the caller attached. The script's log holds the ask
+/// at that place, the release names the port's stop there and runs to its
+/// end with the arena's one unmap, and the function's bus mastering reads
+/// off. The script's stop of the allowed functions is not called, so it is
+/// handed no hold: under a claim the stage speaks of the network function
+/// alone.
+///
+/// The case rejects a release that makes no stop under a claim, which
+/// names no port's stop and leaves the register as the probe left it; one
+/// that asks behind the undo, the environment's finish or the arena's
+/// release, or on one arm alone; one that names the stage with no ask;
+/// and one that runs its stop of the allowed functions under a claim.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_refused_start_that_claimed_its_function_stops_it_ahead_of_what_its_release_gives_back() {
+    use ReleaseStage::{ArenaRelease, CallerDetach, CallerStop, EnvironmentFinish, Undo};
+    // Each arm's release, in order, written out by hand: `None` is the ask, where the release names the port's stop.
+    let arms: [(Stage, &[Option<ReleaseStage>]); 3] = [
+        (
+            Stage::Registration,
+            &[None, Some(EnvironmentFinish), Some(ArenaRelease)],
+        ),
+        (
+            Stage::CallerAttach,
+            &[
+                None,
+                Some(Undo),
+                Some(EnvironmentFinish),
+                Some(ArenaRelease),
+            ],
+        ),
+        (
+            Stage::PortAttach,
+            &[
+                Some(CallerStop),
+                None,
+                Some(Undo),
+                Some(CallerDetach),
+                Some(EnvironmentFinish),
+                Some(ArenaRelease),
+            ],
+        ),
+    ];
+    for (stage, release) in arms {
+        let mut process = Process::new();
+        Stages::<TestPlatform>::claim(&mut process.stages, &process.inventory)
+            .expect("the scripted function is claimed");
+        let (left, called, process) = left_behind_the_probe(process, Some(stage), None);
+        let calls: Vec<_> = release
+            .iter()
+            .map(|down| down.map_or(Step::Ask, Step::Down))
+            .collect();
+        assert_eq!(
+            called, calls,
+            "{stage:?}: the ask stands ahead of everything the release gives back"
+        );
+        let stages = release
+            .iter()
+            .map(|down| down.unwrap_or(ReleaseStage::PortStop));
+        let stopped = Left {
+            mastering: false,
+            release: Ok(ReleaseReport {
+                stages: stages.collect(),
+            }),
+        };
+        assert_eq!(left, stopped, "{stage:?}");
+        let asks = process.script.counted.clears();
+        assert_eq!(asks, 1, "{stage:?}: the function is asked once");
+        let handed = process.script.handed.get();
+        assert_eq!(handed, None, "{stage:?}: no stop of the allowed functions");
+        assert_eq!(process.unmaps(), 1, "{stage:?}: the arena unmaps once");
+        assert_eq!(process.supervisor.requests(), 0, "{stage:?}");
+    }
+}
+
+/// A caller's attach refused behind the registration: the start stops the
+/// function the probe enabled ahead of the registration's undo.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_refused_caller_attach_stops_the_function_the_probe_enabled() {
+    let stages = [
+        ReleaseStage::PortStop,
+        ReleaseStage::Undo,
+        ReleaseStage::EnvironmentFinish,
+        ReleaseStage::ArenaRelease,
+    ];
+    stops_the_function_it_leaves_probed(Stage::CallerAttach, None, &stages);
+}
+
+/// A port's attach refused behind the caller's: the start stops the function
+/// the probe enabled behind the caller's stop and ahead of the
+/// registration's undo, though no port attached to stop it.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_refused_port_attach_stops_the_function_the_probe_enabled() {
+    let stages = [
+        ReleaseStage::CallerStop,
+        ReleaseStage::PortStop,
+        ReleaseStage::Undo,
+        ReleaseStage::CallerDetach,
+        ReleaseStage::EnvironmentFinish,
+        ReleaseStage::ArenaRelease,
+    ];
+    stops_the_function_it_leaves_probed(Stage::PortAttach, None, &stages);
+}
+
+/// The control of the three cases above: a start that comes up under the
+/// same configuration releases in [`DOWN`]'s order, as a start under the
+/// bring-up cases' configuration does. Its port's stop clears the
+/// function's bus mastering, and the script is called for that stage once.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn an_admitted_start_under_that_configuration_releases_through_its_port_s_one_stop() {
+    let (left, called, process) = left_behind_the_probe(Process::new(), None, None);
+    let down = DOWN.map(|(stage, _)| stage);
+    let stopped = Left {
+        mastering: false,
+        release: Ok(ReleaseReport {
+            stages: down.to_vec(),
+        }),
+    };
+    assert_eq!(left, stopped);
+    assert_eq!(
+        called,
+        down.map(Step::Down),
+        "each stage is called once, the port's stop too"
+    );
+    assert_eq!(process.unmaps(), 1);
+    assert_eq!(process.supervisor.requests(), 0);
+}
+
+/// The three arms, each over a process that `prepare` set up ahead of its
+/// start and under `plant`: the release is
+/// held at the port's stop as unproven, behind the caller's stop alone on
+/// the arm whose caller attached. `stop` is the call the script records for
+/// that stop: its stop of the allowed functions for a start that claimed no
+/// function, and the ask for one whose case claimed its network function.
+/// The script is called for nothing behind that call, so nothing is undone
+/// or finished: the arena makes no
+/// unmap call and stays mapped, the teardown watchdog stays unarmed, and
+/// nothing asks for containment. The function's bus mastering reads
+/// enabled, which is what the hold answers.
+fn held_at_the_port_s_stop(prepare: impl Fn(&mut Process), plant: Option<Plant>, stop: Step) {
+    let arms = [
+        (Stage::Registration, &[][..]),
+        (Stage::CallerAttach, &[]),
+        (Stage::PortAttach, &[ReleaseStage::CallerStop]),
+    ];
+    for (stage, ran) in arms {
+        let mut process = Process::new();
+        prepare(&mut process);
+        let (left, called, process) = left_behind_the_probe(process, Some(stage), plant);
+        let held = Left {
+            mastering: true,
+            release: Err(Held {
+                stage: ReleaseStage::PortStop,
+                cause: Cause::Unproven,
+                ran: ran.to_vec(),
+            }),
+        };
+        assert_eq!(left, held, "{stage:?}");
+        let through: Vec<_> = ran.iter().copied().map(Step::Down).chain([stop]).collect();
+        assert_eq!(
+            called, through,
+            "{stage:?}: nothing behind the port's stop is called"
+        );
+        assert_eq!(process.unmaps(), 0, "{stage:?}: no unmap call");
+        assert_eq!(process.mapped(), 1, "{stage:?}: the arena stays mapped");
+        assert_eq!(process.stages.armed, 0, "{stage:?}: no teardown watchdog");
+        assert_eq!(process.supervisor.requests(), 0, "{stage:?}");
+    }
+}
+
+/// The three arms over a function that sets its bus mastering again ahead
+/// of the clear's read-back, so the clear proves nothing: the release is
+/// held at the port's stop as unproven, as [`held_at_the_port_s_stop`]
+/// reads it on each arm.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_clear_that_does_not_read_back_holds_the_release_at_the_port_s_stop() {
+    let unread = Plant::Refuse(ReleaseStage::PortStop);
+    let allowed = Step::Down(ReleaseStage::PortStop);
+    held_at_the_port_s_stop(|_| {}, Some(unread), allowed);
+}
+
+/// The three arms of a start that is not shown to control its network
+/// function: its environment shows no port at the recorded address, or the
+/// reading of that port fails. The stop writes nothing, so the function
+/// reads as the probe left it, bus mastering on, and the release is held at
+/// the port's stop as unproven, as [`held_at_the_port_s_stop`] reads it on
+/// each arm. A stop that clears a function by its driver link alone, with
+/// no look at who holds it, completes the release over a cleared function
+/// and fails here on both.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_refused_start_with_no_port_of_its_own_writes_no_function_and_holds_the_release() {
+    let allowed = Step::Down(ReleaseStage::PortStop);
+    let unheld = |process: &mut Process| process.script.unheld.set(true);
+    held_at_the_port_s_stop(unheld, None, allowed);
+    let unread = |process: &mut Process| process.script.seen.set(Some([Seen::Failed; 3]));
+    held_at_the_port_s_stop(unread, None, allowed);
+}
+
+/// The three arms of a start that claimed its network function, as a
+/// hosted start does, whose claim's stop is not shown: over an access to
+/// the function's command register that takes no write, so the clear fails
+/// at its write, and over an environment that shows no port at the recorded
+/// address, so the start is shown to control no function, writes nothing
+/// and reads bus mastering on. The release is held at the port's stop as
+/// unproven behind its one ask, as [`held_at_the_port_s_stop`] reads it on
+/// each arm: the script is called for nothing behind the ask, the arena
+/// makes no unmap call and stays mapped, and no teardown watchdog is armed.
+///
+/// The case rejects a release that makes no stop under a claim, and one
+/// that asks the claim's stop and drops a stop that failed: each undoes,
+/// finishes and unmaps behind a function whose bus mastering reads on.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_claimed_function_whose_stop_is_not_shown_holds_the_release_at_the_port_s_stop() {
+    let claimed = |process: &mut Process| {
+        Stages::<TestPlatform>::claim(&mut process.stages, &process.inventory)
+            .expect("the scripted function is claimed");
+    };
+    // The scripted claim opens the access it keeps, so the access that takes no write is scripted ahead of the claim.
+    let unwritable = |process: &mut Process| {
+        process.script.unwritable.set(true);
+        claimed(process);
+    };
+    held_at_the_port_s_stop(unwritable, None, Step::Ask);
+    let unheld = |process: &mut Process| {
+        process.script.unheld.set(true);
+        claimed(process);
+    };
+    held_at_the_port_s_stop(unheld, None, Step::Ask);
+}
+
+/// The release hands the stop of the allowed functions the word of the
+/// caller's own stage on the recorded controller, over an inventory that
+/// records the volume, on the arm of a refused caller's attach. A stage
+/// that claimed nothing holds none, so the stop is handed no hold and writes
+/// no controller. The scripted caller's stage that took its controller's
+/// device claim ahead of the environment, as an owner's stage does, holds
+/// it at the stop, and the stop is handed that hold. A release that takes
+/// every recorded controller for the start's own hands a hold for the
+/// stage that claimed nothing and fails here. A third start, refused at
+/// its registration over the same inventory, runs with a stage that
+/// brings its device and does not say what it holds: the trait's own
+/// answer holds nothing, so the stop is handed no hold. A trait whose own
+/// answer is a hold hands that start one and fails here. The client's `()`
+/// stage brings no device, so its start over this inventory ends ahead of
+/// every stage and reaches no stop.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn the_release_hands_the_stop_the_caller_s_hold_of_the_recorded_controller() {
+    for claims in [false, true] {
+        let mut process = Process::new();
+        let inventory = mappings(true);
+        let nvme = inventory
+            .nvme
+            .clone()
+            .expect("the inventory records the volume");
+        process.script.volume.set(true);
+        process.inventory = inventory;
+        // The stage reads its controller on a host of its own, which shows the recorded pair at the recorded address.
+        let owner = crate::bind::authority_tests::Setup::new();
+        let function = owner.host().pci(&nvme.bdf);
+        std::fs::write(function.join("vendor"), format!("{:#06x}\n", nvme.pci.0)).unwrap();
+        std::fs::write(function.join("device"), format!("{:#06x}\n", nvme.pci.1)).unwrap();
+        if claims {
+            process.caller.claiming = Some((owner.host().clone(), nvme));
+        }
+        let (ended, _) = process.served(Some(Stage::CallerAttach), None);
+        assert_eq!(ended.body.err(), Some(planted(Stage::CallerAttach)));
+        assert_eq!(process.caller.claimed.is_some(), claims, "premise");
+        let handed = process.script.handed.get();
+        assert_eq!(handed, Some(claims), "the stage claimed: {claims}");
+    }
+
+    // A stage that brings its device and does not say what it holds: the trait's own answer holds nothing.
+    struct Unsaid;
+    impl CallerStage<TestPlatform> for Unsaid {
+        type Error = std::convert::Infallible;
+
+        fn brings_device(&self) -> bool {
+            true
+        }
+
+        fn attach(&mut self, _: &mut ArenaRegistration<'_>) -> Result<(), Self::Error> {
+            Ok(())
+        }
+
+        fn check(
+            &mut self,
+            _: &ArenaRegistration<'_>,
+            _: &BufferArena<TestPlatform>,
+        ) -> Result<(), Self::Error> {
+            Ok(())
+        }
+
+        fn stop(&mut self) -> Result<Option<DeviceStopped>, Self::Error> {
+            Ok(None)
+        }
+
+        fn detach(&mut self, _: &Unregistered<'_>) -> Result<(), Self::Error> {
+            Ok(())
+        }
+    }
+    let mut process = Process::new();
+    process.script.volume.set(true);
+    process.script.fail.set(Some(Stage::Registration));
+    let ended = run(
+        &mut process.stages,
+        &config(),
+        &mappings(true),
+        None,
+        process.supervisor.clone(),
+        None,
+        TestPlatform::heap(4096),
+        &mut EngineBudget::unlimited(),
+        &mut Unsaid,
+        |dataplane, _| (Returned::Transport(dataplane.transport), ()),
+    );
+    assert!(matches!(ended.body, Err(StartError::Registration(_))));
+    let handed = process.script.handed.get();
+    assert_eq!(handed, Some(false), "a stage that does not say");
+}
+
+/// The control of record `b-refused-start-stops-its-probed-functions`: over
+/// a stop that reports the functions stopped and clears none, the check of
+/// the refused port attach fails at its comparison of what the start left.
+/// The release is the one that check expects, stage for stage, and reads
+/// complete; the function alone differs, which reads enabled. That is the
+/// defect the check is for: a release that reads complete over a function
+/// left as the probe left it.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+#[should_panic(expected = "mastering: true, release: Ok(ReleaseReport { stages: [CallerStop,")]
+fn negative_control_a_stop_that_clears_nothing_fails_the_refused_attach_s_check() {
+    let uncleared = Some(Plant::UnclearedStop);
+    let stages = [
+        ReleaseStage::CallerStop,
+        ReleaseStage::PortStop,
+        ReleaseStage::Undo,
+        ReleaseStage::CallerDetach,
+        ReleaseStage::EnvironmentFinish,
+        ReleaseStage::ArenaRelease,
+    ];
+    stops_the_function_it_leaves_probed(Stage::PortAttach, uncleared, &stages);
 }
 
 /// A start that reaches its body and gets its transport back, under `plant`:
@@ -1669,6 +2367,57 @@ fn negative_control_the_arena_s_release_ahead_of_a_pool_fails_the_stop_s_order()
 #[should_panic(expected = "the stages ran out of the stop's order")]
 fn negative_control_a_pool_recorded_behind_the_arena_fails_the_stop_s_order() {
     stop_in_order(Some(Plant::LatePayload));
+}
+
+/// The caller's stage is called once between the finish and the arena's
+/// release by every start whose release reaches that place, and told
+/// whether the start made a view: a start that came up, a start refused
+/// behind its view's stage, a start refused at that stage or ahead of it,
+/// which made none, one whose environment's stage refused, behind which no
+/// finish runs, and one whose release then holds at the arena's release
+/// itself. A start refused at its arena's stage, which maps nothing, and a
+/// start whose release holds at the environment's finish or ahead of it
+/// get no call.
+///
+/// The case rejects a start that makes no call, one that calls where its
+/// release held, and one that calls ahead of a refused arena.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn the_caller_is_called_once_between_the_finish_and_the_arena_s_release() {
+    let calls = |fail: Option<Stage>, plant: Option<Plant>| {
+        let mut process = Process::new();
+        let (ended, _) = process.served(fail, plant);
+        (process.script.arena_next.take(), ended.release.is_ok())
+    };
+    assert_eq!(
+        calls(None, None),
+        (vec![true], true),
+        "a start that came up"
+    );
+    let view = UP.iter().position(|up| *up == Stage::View).unwrap();
+    for (at, stage) in UP.into_iter().enumerate() {
+        // A start refused at its arena's stage maps nothing, and one refused at its view's stage or ahead of it made no view.
+        let expected = if stage == Stage::Arena {
+            vec![]
+        } else {
+            vec![at > view]
+        };
+        assert_eq!(calls(Some(stage), None), (expected, true), "{stage:?}");
+    }
+    let held = [
+        // The finish holds for want of its watchdog, behind a refused registration.
+        (Some(Stage::Registration), Plant::NoWatchdog, vec![]),
+        (None, Plant::Refuse(ReleaseStage::HeaderPool), vec![]),
+        (None, Plant::Refuse(ReleaseStage::CallerDetach), vec![]),
+        // The arena's own release holds, behind the call.
+        (None, Plant::KeptPool, vec![true]),
+    ];
+    for (fail, plant, expected) in held {
+        assert_eq!(calls(fail, Some(plant)), (expected, false), "{plant:?}");
+    }
 }
 
 /// A second start in a process whose environment stage ran past its
@@ -1794,12 +2543,17 @@ fn a_start_that_overlaps_another_is_refused_and_reaches_no_stage() {
     released(later.release);
 }
 
-/// An inventory of another instance or another boot, and a host whose
-/// identity is unreadable, each refuse the start ahead of everything: no
-/// stage is called, so no environment probes a device the inventory names,
-/// nothing is mapped, the release has nothing to run, and the process's one
-/// environment is not reserved, so a start with this boot's inventory runs
-/// behind the refusal.
+/// An inventory of another instance or another boot, and a host that does
+/// not show its instance and boot IDs, each refuse the start ahead of
+/// everything: no stage is called, so no environment probes a device the
+/// inventory names, nothing is mapped, the release has nothing to run, and
+/// the process's one environment is not reserved, so a start with this
+/// boot's inventory runs behind a stale inventory's refusal. A host shows
+/// no IDs where the boot ID's file cannot be read and, with both files
+/// reading as the inventory records them, under each mount of [`COVERS`]
+/// and each state of [`UNSHOWN`].
+/// Under a check that passes one of those states, the start runs its
+/// stages over an inventory that is not shown to be this boot's.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -1831,15 +2585,50 @@ fn a_stale_inventory_refuses_the_start_ahead_of_every_stage() {
         current.body.expect("this boot's inventory starts");
         released(current.release);
     }
+    let unread = || StartError::Inventory(DataplaneError::Inventory("host"));
+    for (file, cover) in COVERS {
+        let mut process = Process::new();
+        let host = &process.stages.host;
+        let table = host.1.join("proc/thread-self/mountinfo");
+        std::fs::write(table, format!("{MOUNTS}{cover}")).unwrap();
+        let recorded = mappings(false);
+        assert_eq!(
+            host.0.instance_and_boot(),
+            Some((recorded.instance, recorded.boot)),
+            "premise: {file} reads the recorded value under the mount"
+        );
+        let (ended, log) = process.served(None, None);
+        assert_eq!(ended.body, Err(unread()), "a mount over {file}");
+        assert_eq!(ended.release, Ok(super::ReleaseReport::default()));
+        assert_eq!(log, [], "a mount over {file}: no stage ran");
+        let memory = process.memory.as_ref().expect("the start ran");
+        assert!(memory.all().is_empty(), "{file}: nothing was mapped");
+        assert!(!process.latched(), "{file}: the start reserved nothing");
+    }
     let mut process = Process::new();
     let identity = process.stages.host.1.join("proc/sys/kernel/random/boot_id");
     std::fs::remove_file(identity).unwrap();
     let (ended, log) = process.served(None, None);
-    let unread = StartError::Inventory(DataplaneError::Inventory("host"));
-    assert_eq!(ended.body, Err(unread));
+    assert_eq!(ended.body, Err(unread()));
     assert_eq!(ended.release, Ok(super::ReleaseReport::default()));
     assert_eq!(log, []);
     assert!(!process.latched(), "the start reserved nothing");
+    let recorded = mappings(false);
+    let recorded = Some((recorded.instance, recorded.boot));
+    for (state, _, enter) in UNSHOWN {
+        let mut process = Process::new();
+        enter(&process.stages.host.0);
+        let files = process.stages.host.0.instance_and_boot();
+        assert_eq!(files, recorded, "premise: {state}");
+        let (ended, log) = process.served(None, None);
+        assert_eq!(ended.body, Err(unread()), "{state}");
+        let unreleased = Ok(super::ReleaseReport::default());
+        assert_eq!(ended.release, unreleased, "{state}");
+        assert_eq!(log, [], "{state}: no stage ran");
+        let memory = process.memory.as_ref().expect("the start ran");
+        assert!(memory.all().is_empty(), "{state}: nothing was mapped");
+        assert!(!process.latched(), "{state}: the start reserved nothing");
+    }
 }
 
 /// A caller's stage that claims its controller, as an owner's stage does, over an inventory that records the
@@ -1913,6 +2702,192 @@ fn a_caller_s_claim_that_reads_another_pci_pair_ends_the_start_ahead_of_the_envi
     );
     assert!(process.caller.claimed.is_some());
     released(current.release);
+}
+
+/// The line of the rule of a client's inventory for an inventory that records a storage controller.
+const CONTROLLER: &str = "the inventory records a storage controller, so it is an owner's: a client binds its network interface alone";
+
+/// The line of the rule of a client's inventory for an inventory that records no network interface.
+const INTERFACE: &str = "the inventory records no network interface";
+
+/// One start over `stages` with `caller` as its stage, over `inventory`, whose body hands the transport back:
+/// how it ended, and the platform's log of what its arena mapped.
+fn started_as<C: CallerStage<TestPlatform>>(
+    stages: &mut Scripted,
+    caller: &mut C,
+    inventory: &Mappings,
+) -> (Ended<(), C::Error>, Log) {
+    let platform = TestPlatform::heap(4096);
+    let memory = platform.log();
+    // The script keeps no mock over the start's arena behind the call, however the call ends.
+    let stages = Uncached(stages);
+    let ended = run(
+        &mut *stages.0,
+        &config(),
+        inventory,
+        None,
+        Arc::new(Recorder::new()),
+        None,
+        platform,
+        &mut EngineBudget::unlimited(),
+        caller,
+        |dataplane, _| (Returned::Transport(dataplane.transport), ()),
+    );
+    drop(stages);
+    (ended, memory)
+}
+
+/// A start over `stages` with `caller` as its stage, over `inventory`, that the role refuses with `lines`, the
+/// lines of the rule of a client's inventory. No call of the script ran, so the environment's stage, which the
+/// script holds to the devices an inventory records, was given no address. The refusal belongs to no stage and
+/// reads the rule's lines, nothing was mapped, the release has nothing to run, and the process's one
+/// environment is not reserved.
+fn refused_for_its_role<C>(
+    stages: &mut Scripted,
+    caller: &mut C,
+    what: &str,
+    inventory: &Mappings,
+    lines: &str,
+) where
+    C: CallerStage<TestPlatform>,
+    C::Error: std::fmt::Debug + PartialEq,
+{
+    let (ended, memory) = started_as(stages, caller, inventory);
+    let log = stages.script.log.take();
+    assert_eq!(
+        ups(&log),
+        [],
+        "{what}: no acquisition ran, so the environment's stage was given no device of the inventory"
+    );
+    assert_eq!(log, [], "{what}: no release ran");
+    let refusal = ended.body.expect_err("the role refuses the start");
+    assert_eq!(refusal.stage(), None, "{what}: {refusal:?}");
+    assert_eq!(
+        format!("{refusal:?}"),
+        format!("Role({lines:?})"),
+        "{what}: the rule's lines are the reason"
+    );
+    assert_eq!(ended.release, Ok(super::ReleaseReport::default()), "{what}");
+    assert!(memory.all().is_empty(), "{what}: nothing was mapped");
+    let latched = stages.latch.load(Ordering::Acquire);
+    assert!(!latched, "{what}: the start reserved nothing");
+}
+
+/// A stage that brings no device beside the port is a client's, and the bring-up holds a client's start to a
+/// client's inventory: its network interface and no storage controller. Over an owner's inventory, a controller
+/// beside the interface, the start is refused with the controller's line, over a controller's alone with that
+/// line and the interface's, and over an inventory that records neither device with the interface's. Each
+/// refusal stands ahead of every stage: the environment's stage is given no address, nothing is mapped, and
+/// the process's one environment is not reserved, so the client's own inventory starts in the same process
+/// behind the three. The inventory's own check stands ahead of the role's: an owner's inventory of another boot
+/// is refused as stale, by that check's error. The role's stands ahead of the reservation: in the process that
+/// then started, where a later start reads a second start, the owner's inventory is still refused for the
+/// role. An owner's stage, which brings its controller, starts over the owner's inventory, and its
+/// environment's stage is given the controller's address ahead of the interface's, as the script holds that
+/// stage's list to the list's function.
+///
+/// The case rejects a bring-up that makes its list with no look at its caller's stage, one that reads the
+/// controller alone, one whose refusal stands behind its reservation or its arena, one that judges the role
+/// ahead of the inventory's own check, one that refuses every inventory, and one that holds an owner's stage to
+/// a client's inventory.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_client_s_stage_is_refused_an_inventory_that_is_not_a_client_s_ahead_of_every_stage() {
+    let alone = Mappings {
+        eni: None,
+        ..mappings(true)
+    };
+    let neither = Mappings {
+        nvme: None,
+        ..alone.clone()
+    };
+    let rows = [
+        (
+            "a controller beside the interface",
+            mappings(true),
+            CONTROLLER.to_owned(),
+        ),
+        (
+            "a controller alone",
+            alone,
+            format!("{CONTROLLER}; {INTERFACE}"),
+        ),
+        ("neither device", neither, INTERFACE.to_owned()),
+    ];
+    let mut process = Process::new();
+    // The script holds the environment's stage to the devices of an inventory with the volume, so a start that is admitted over the first row's inventory runs that stage with the controller's address on its list.
+    process.script.volume.set(true);
+    for (what, inventory, lines) in rows {
+        refused_for_its_role(&mut process.stages, &mut (), what, &inventory, &lines);
+    }
+    let earlier = Mappings {
+        boot: "earlier".into(),
+        ..mappings(true)
+    };
+    let (ended, _) = started_as(&mut process.stages, &mut (), &earlier);
+    let stale = StartError::Inventory(DataplaneError::Inventory("boot"));
+    assert_eq!(
+        ended.body.err(),
+        Some(stale),
+        "another boot's inventory is refused by the inventory's own check, ahead of the role"
+    );
+
+    process.script.volume.set(false);
+    let (ended, _) = started_as(&mut process.stages, &mut (), &mappings(false));
+    ended
+        .body
+        .expect("a client's stage starts over the interface alone, behind the refusals");
+    let report = ended.release.expect("the release ran to its end");
+    assert_eq!(report.stages, DOWN.map(|(stage, _)| stage));
+    let own = |stage: &Stage| !matches!(stage, Stage::CallerAttach | Stage::CallerCheck);
+    let log = process.script.log.take();
+    assert_eq!(ups(&log), UP.into_iter().filter(own).collect::<Vec<_>>());
+
+    // The start that ran spent the process's one environment, so a later start reads a second start at its reservation: the role's refusal stands ahead of that.
+    assert!(process.latched(), "the start that ran spent the latch");
+    let (ended, _) = started_as(&mut process.stages, &mut (), &mappings(true));
+    assert_eq!(
+        format!("{:?}", ended.body.err()),
+        format!("Some(Role({CONTROLLER:?}))"),
+        "in a process that started, the role refuses ahead of the reservation"
+    );
+
+    let mut owner = Process::new();
+    owner.script.volume.set(true);
+    owner.inventory = mappings(true);
+    let (ended, log) = owner.served(None, None);
+    ended
+        .body
+        .expect("an owner's stage starts over the owner's inventory");
+    assert_eq!(
+        ups(&log),
+        UP,
+        "every stage ran, the environment's among them"
+    );
+    assert_eq!(released(ended.release), DOWN.map(|(stage, _)| stage));
+}
+
+/// The control of the role's refusal: the same check over a stage that brings its controller, as an owner's
+/// does, with the owner's inventory. The bring-up holds such a stage to no client's inventory, so the start is
+/// admitted and runs its stages, the environment's with the controller's address on its list, and the check
+/// fails at its first reading, of the acquisitions that ran.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+#[should_panic(
+    expected = "no acquisition ran, so the environment's stage was given no device of the inventory"
+)]
+fn negative_control_a_stage_that_brings_its_controller_fails_the_role_s_refusal() {
+    let mut process = Process::new();
+    process.script.volume.set(true);
+    let (stages, caller) = (&mut process.stages, &mut process.caller);
+    let what = "a stage that brings its controller";
+    refused_for_its_role(stages, caller, what, &mappings(true), CONTROLLER);
 }
 
 /// A start that cannot begin calls no stage: an unreadable core and an
@@ -2271,9 +3246,9 @@ fn a_watched_release_stage_that_refuses_behind_its_deadline_is_contained_with_it
         finish,
     ];
     for stage in stages {
-        // The environment's finish refuses a registration its failed stage kept, so that start's release runs no stage ahead of it.
+        // The environment's finish refuses a registration its failed stage kept, so that start's release runs the stop of the functions the probe enabled and no other stage ahead of it.
         let (inside, ran) = match stage == finish {
-            true => (Plant::RetainedRegistration, Vec::new()),
+            true => (Plant::RetainedRegistration, vec![ReleaseStage::PortStop]),
             false => {
                 let at = DOWN.iter().position(|(down, _)| *down == stage).unwrap();
                 let ran = DOWN[..at].iter().map(|(down, _)| *down).collect();
@@ -2309,8 +3284,10 @@ fn a_watched_release_stage_that_refuses_behind_its_deadline_is_contained_with_it
 /// finish, which holds where the watchdog cannot start; a failed attach of
 /// the caller's stage and of the port each hold where a later stage of
 /// their release refuses; a port that holds no lease fails the start at the
-/// first pool and has no stop proof to give. None unmaps the arena or asks
-/// for containment.
+/// first pool and has no stop proof to give. Each start that attached no
+/// port ran the port's stop stage ahead of its hold, in a port's stop's
+/// place, and that stage waits on no watchdog. None
+/// unmaps the arena or asks for containment.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -2318,6 +3295,7 @@ fn a_watched_release_stage_that_refuses_behind_its_deadline_is_contained_with_it
 #[test]
 fn a_failed_start_whose_release_is_refused_returns_its_error_and_the_held_outcome() {
     let finish = ReleaseStage::EnvironmentFinish;
+    let port = ReleaseStage::PortStop;
     let mut process = Process::new();
     let (ended, log) = process.served(None, Some(Plant::RetainedRegistration));
     let retained = |step| RegistrationError {
@@ -2333,8 +3311,11 @@ fn a_failed_start_whose_release_is_refused_returns_its_error_and_the_held_outcom
         cause,
         ran: ran.to_vec(),
     };
-    assert_eq!(ended.release, Err(held(finish, Cause::Registered(1), &[])));
-    assert_eq!(downs(&log), [finish]);
+    assert_eq!(
+        ended.release,
+        Err(held(finish, Cause::Registered(1), &[port]))
+    );
+    assert_eq!(downs(&log), [port, finish]);
     assert_eq!(
         process.unmaps(),
         0,
@@ -2346,8 +3327,12 @@ fn a_failed_start_whose_release_is_refused_returns_its_error_and_the_held_outcom
     let (ended, log) = process.served(Some(Stage::Registration), Some(Plant::NoWatchdog));
     assert_eq!(ended.body, Err(planted(Stage::Registration)));
     let unwatched = Cause::Watchdog(std::io::ErrorKind::WouldBlock);
-    assert_eq!(ended.release, Err(held(finish, unwatched, &[])));
-    assert_eq!(downs(&log), [], "no stage runs without its watchdog");
+    assert_eq!(ended.release, Err(held(finish, unwatched, &[port])));
+    assert_eq!(
+        downs(&log),
+        [port],
+        "no watched stage runs without its watchdog"
+    );
     assert_eq!(process.unmaps(), 0);
     assert_eq!(process.supervisor.requests(), 0);
 
@@ -2360,10 +3345,10 @@ fn a_failed_start_whose_release_is_refused_returns_its_error_and_the_held_outcom
     let (ended, log) = process.served(Some(Stage::CallerAttach), Some(Plant::Refuse(undo)));
     assert_eq!(ended.body, Err(planted(Stage::CallerAttach)));
     let kept = Cause::Registration(retained(RegistrationStep::SpdkUnregister));
-    assert_eq!(ended.release, Err(held(undo, kept, &[])));
+    assert_eq!(ended.release, Err(held(undo, kept, &[port])));
     assert_eq!(
         downs(&log),
-        [undo],
+        [port, undo],
         "a stage that attached nothing is not stopped"
     );
     assert_eq!(process.unmaps(), 0);
@@ -2373,8 +3358,11 @@ fn a_failed_start_whose_release_is_refused_returns_its_error_and_the_held_outcom
     let (ended, log) = process.served(Some(Stage::PortAttach), Some(Plant::Refuse(detach)));
     assert_eq!(ended.body, Err(planted(Stage::PortAttach)));
     let refused = Cause::Caller(Refused);
-    assert_eq!(ended.release, Err(held(detach, refused, &[stop, undo])));
-    assert_eq!(downs(&log), [stop, undo, detach]);
+    assert_eq!(
+        ended.release,
+        Err(held(detach, refused, &[stop, port, undo]))
+    );
+    assert_eq!(downs(&log), [stop, port, undo, detach]);
     assert_eq!(process.unmaps(), 0);
     assert_eq!(process.supervisor.requests(), 0);
 
@@ -2383,7 +3371,6 @@ fn a_failed_start_whose_release_is_refused_returns_its_error_and_the_held_outcom
     let (ended, log) = process.served(None, Some(Plant::Unleased));
     let unleased = StartError::HeaderPool(MempoolError::Device);
     assert_eq!(ended.body, Err(unleased));
-    let port = ReleaseStage::PortStop;
     assert_eq!(ended.release, Err(held(port, Cause::Unproven, &[stop])));
     assert_eq!(downs(&log), [stop, port]);
     assert_eq!(process.unmaps(), 0);
@@ -2574,6 +3561,44 @@ fn a_hook_that_unwinds_behind_the_arena_keeps_the_arena_mapped_and_the_process_l
     assert!(log.is_empty(), "the next start reaches no stage: {log:?}");
 }
 
+/// A caller's place ahead of the arena's release that unwinds leaves the
+/// arena mapped and keeps the start's reservation, as the hook behind the
+/// arena's stage does: every release stage but the arena's ran, the arena
+/// makes no unmap call, the process stays latched, and its next start
+/// returns `Second` and reaches no stage.
+///
+/// The case rejects a start that catches the unwind and goes on to the
+/// arena's release.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_call_ahead_of_the_arena_s_release_that_unwinds_keeps_the_arena_mapped_and_the_process_latched()
+{
+    let mut process = Process::new();
+    let unwound = catch_unwind(AssertUnwindSafe(|| {
+        process.served(None, Some(Plant::PlaceUnwinds))
+    }));
+    let Err(panic) = unwound else {
+        panic!("the call's panic leaves the start");
+    };
+    let text = panic.downcast_ref::<&str>().copied();
+    assert_eq!(text, Some("the call ahead of the arena's release unwinds"));
+    let log = process.script.log.take();
+    assert_eq!(ups(&log), UP);
+    let ahead = DOWN.map(|(stage, _)| stage);
+    let ahead = &ahead[..ahead.len() - 1];
+    assert_eq!(downs(&log), ahead, "every release stage but the arena's");
+    assert_eq!(process.unmaps(), 0);
+    assert_eq!(process.mapped(), 1, "the unwind leaves the arena mapped");
+    assert!(process.latched(), "the unwound start keeps its reservation");
+    let (ended, log) = process.served(None, None);
+    assert_eq!(ended.body.err(), Some(StartError::Second));
+    assert_eq!(ended.release.map(|report| report.stages), Ok(Vec::new()));
+    assert!(log.is_empty(), "the next start reaches no stage: {log:?}");
+}
+
 /// The scripted receive stage uses the mock its view stage cached only
 /// over the arena that mock was made over: handed a view of another arena,
 /// as a caller of the stages outside the coordinator's order could hand
@@ -2613,6 +3638,52 @@ fn the_receive_stage_refuses_a_mock_made_over_another_arena() {
     };
     let text = panic.downcast_ref::<&str>().copied();
     assert_eq!(text, Some("the view stage's mock serves this view's arena"));
+}
+
+/// The words `stage` unwinds with over a leaked arena that has one buffer of `kind` out, which the case holds as its premise ahead of the stage's call. A stage that returns fails the case here.
+fn unwound_with_a_buffer_out(
+    kind: PoolKind,
+    stage: impl FnOnce(&mut Scripted, &'static BufferArena<TestPlatform>),
+) -> String {
+    let arena = mock::arena();
+    let mut process = Process::new();
+    // Forgetting the handle keeps one buffer checked out for the leaked arena's lifetime.
+    std::mem::forget(arena.acquire(kind).unwrap());
+    let free = arena.pools().pool(kind).free_count();
+    assert_eq!(free, mock::COUNT - 1, "premise: one {kind:?} buffer is out");
+    let refused = catch_unwind(AssertUnwindSafe(|| stage(&mut process.stages, arena)));
+    let Err(panic) = refused else {
+        panic!("the stage made its mock over {kind:?} with a buffer out");
+    };
+    let formatted = panic.downcast_ref::<String>().cloned();
+    let literal = panic.downcast_ref::<&str>().map(|text| (*text).to_owned());
+    formatted.or(literal).expect("a panic with words")
+}
+
+/// The scripted view stage refuses to make its mock while a receive buffer is out, in its own words: a handle that is out can reference bytes the mock writes. The case rejects a view stage without its own assertion, which makes the mock and returns its view.
+#[test]
+fn the_view_stage_refuses_its_mock_with_a_receive_buffer_out() {
+    let words = unwound_with_a_buffer_out(PoolKind::PacketReceive, |stages, arena| {
+        std::mem::forget(stages.view(arena, config().reserve));
+    });
+    let own = "View: every buffer of PacketReceive is free";
+    assert!(words.contains(own), "the view stage's refusal: {words}");
+}
+
+/// The scripted header stage refuses to make its mock while a header buffer is out, in its own words. The case rejects a header stage without its own assertion, which unwinds later, at the fixture's served claim, in that claim's words.
+#[test]
+fn the_header_stage_refuses_its_mock_with_a_header_buffer_out() {
+    let words = unwound_with_a_buffer_out(PoolKind::PacketHeader, |stages, arena| {
+        let env = &*Box::leak(Box::new(Environment::detached()));
+        // The leaked `registration` and `lease` survive the stage's unwind.
+        let registration = register(env, arena, &Fake::iommu(), config().dma).unwrap();
+        let registration = Box::leak(Box::new(registration));
+        let lease = &*Box::leak(Box::new(registration.device_attached()));
+        let mut budget = EngineBudget::unlimited();
+        std::mem::forget(stages.header_pool(arena, registration, lease, &mut budget));
+    });
+    let own = "HeaderPool: every buffer of PacketHeader is free";
+    assert!(words.contains(own), "the header stage's refusal: {words}");
 }
 
 /// The port's stop is callable apart from the release: a body that takes
@@ -2737,8 +3808,15 @@ fn a_caller_s_stop_that_returns_the_port_s_proof_holds_the_release_for_its_own_l
 }
 
 /// A caller's attach that refuses with its lease kept holds the release at
-/// the undo: the cause counts the one lease, no release stage is called,
-/// the teardown watchdog stays unarmed and the arena stays mapped.
+/// the undo: the cause counts the one lease, no stage behind the port's
+/// stop is called, the teardown watchdog stays unarmed and the arena stays
+/// mapped. The port's stop stage ran ahead of the hold: no port attached,
+/// so it ran in a port's stop's place. Where the stop of the functions is
+/// unproven as well, over an environment that shows no port at the recorded
+/// address, the hold is the stop's: the release is held at the port's stop
+/// as unproven with nothing run, and the kept lease does not stand in its
+/// place. A release that reads the kept lease ahead of that stop holds at
+/// the undo there, over a function it never stopped, and fails here.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -2752,14 +3830,31 @@ fn a_caller_s_attach_that_fails_with_its_lease_kept_holds_the_release_ahead_of_t
     let held = Held {
         stage: ReleaseStage::Undo,
         cause: Cause::CallerUnstopped(1),
-        ran: Vec::new(),
+        ran: vec![ReleaseStage::PortStop],
     };
     assert_eq!(ended.release, Err(held));
-    assert_eq!(downs(&log), [], "no release stage is called");
+    assert_eq!(
+        downs(&log),
+        [ReleaseStage::PortStop],
+        "no stage behind the port's stop is called"
+    );
     assert_eq!(process.stages.armed, 0, "no teardown watchdog");
     assert_eq!(process.unmaps(), 0);
     assert_eq!(process.mapped(), 1, "the arena stays mapped");
     assert_eq!(process.supervisor.requests(), 0);
+
+    // With the stop of the functions unproven as well, the hold is the stop's: the kept lease does not stand in its place.
+    let mut process = Process::new();
+    process.script.unheld.set(true);
+    let (ended, log) = process.served(Some(fail), Some(Plant::KeptAttach));
+    assert_eq!(ended.body.err(), Some(planted(fail)));
+    let unproven = Held {
+        stage: ReleaseStage::PortStop,
+        cause: Cause::Unproven,
+        ran: Vec::new(),
+    };
+    assert_eq!(ended.release, Err(unproven), "an unproven stop");
+    assert_eq!(downs(&log), [ReleaseStage::PortStop]);
 }
 
 /// A caller's stage that keeps its lease holds the release at `CallerStop`
@@ -2767,7 +3862,10 @@ fn a_caller_s_attach_that_fails_with_its_lease_kept_holds_the_release_ahead_of_t
 /// the caller's stop is the last stage called, the teardown watchdog stays
 /// unarmed and the arena stays mapped. A stage that gives a proof of one
 /// lease of its own while it holds a second holds the same way, with the
-/// second lease counted. The client's `()` stage completes
+/// second lease counted. On the row of a refused `PortAttach` the stop of
+/// the allowed functions stands behind that hold, so no function is
+/// cleared: the scripted function still reads bus mastering enabled. The
+/// client's `()` stage completes
 /// its release behind a failed `PortAttach`.
 #[cfg_attr(
     miri,
@@ -2803,6 +3901,10 @@ fn a_caller_s_lease_without_a_stop_proof_holds_the_release_at_the_caller_s_stop(
         assert_eq!(process.unmaps(), 0, "{fail:?}");
         assert_eq!(process.mapped(), 1, "{fail:?}: the arena stays mapped");
         assert_eq!(process.supervisor.requests(), 0, "{fail:?}");
+        if fail == Some(Stage::PortAttach) {
+            let enabled = process.stages.pci.command() & BUS_MASTER;
+            assert_ne!(enabled, 0, "{plant:?}: no function is cleared");
+        }
     }
 
     let mut process = Process::new();
@@ -2813,6 +3915,7 @@ fn a_caller_s_lease_without_a_stop_proof_holds_the_release_at_the_caller_s_stop(
         &mappings(false),
         None,
         process.supervisor.clone(),
+        None,
         TestPlatform::heap(4096),
         &mut EngineBudget::unlimited(),
         &mut (),
@@ -2844,6 +3947,7 @@ fn a_start_without_a_caller_s_stage_or_a_peer_runs_every_other_stage() {
         &mappings(false),
         None,
         process.supervisor.clone(),
+        None,
         TestPlatform::heap(4096),
         &mut EngineBudget::unlimited(),
         &mut (),
@@ -2940,7 +4044,7 @@ const CHILD: Duration = Duration::from_secs(120);
 /// A fresh state directory of this user's own, mode 0700, for the native
 /// binding's case, as an entry of the crate's checked scratch base.
 fn native_state() -> PathBuf {
-    let base = crate::bind::fixture::temp_base();
+    let base = crate::bind::fixture::disk_temp_base();
     crate::scratch::own_dir(&base, "bringup-native", 0o700)
 }
 
@@ -2952,7 +4056,7 @@ fn native_state() -> PathBuf {
 fn the_native_binding_s_state_directory_is_an_entry_of_the_checked_scratch_base() {
     use std::os::unix::fs::MetadataExt;
     let state = native_state();
-    let base = crate::bind::fixture::temp_base();
+    let base = crate::bind::fixture::disk_temp_base();
     let mode = std::fs::metadata(&state).map(|entry| entry.mode());
     let _ = std::fs::remove_dir_all(&state);
     assert_eq!(state.parent(), Some(base.as_path()), "the case's base");
@@ -2967,9 +4071,9 @@ fn the_native_binding_s_state_directory_is_an_entry_of_the_checked_scratch_base(
 /// latch back. Once an environment's attempt spent the latch, a start over
 /// this host's own inventory is refused as a second start. No start here
 /// calls the platform, charges the budget or runs its body. Where the
-/// host's instance or boot ID cannot be read or stands under a mount, the
-/// inventory's check refuses every start, and the case ends behind its
-/// first part.
+/// host's instance or boot ID cannot be read or stands under a mount, or
+/// the mount table cannot be read or fails its check, the inventory's
+/// check refuses every start, and the case ends behind its first part.
 #[test]
 fn the_native_binding_refuses_a_stale_inventory_and_a_second_start_with_nothing_acquired() {
     let id = concat!(
@@ -2979,6 +4083,8 @@ fn the_native_binding_refuses_a_stale_inventory_and_a_second_start_with_nothing_
     crate::exact_child::run(id, CHILD, || {
         let state = native_state();
         let lock = crate::bind::OwnerLock::acquire(&state).unwrap();
+        // No start of this case attaches a port, so the writer takes no line.
+        let lines = Handoff::over(std::io::sink(), "native-binding-lines", 1, 1).unwrap();
         let start = |config: &DataplaneConfig<'_>, inventory: &Mappings| {
             let platform = TestPlatform::heap(4096);
             let log = platform.log();
@@ -2989,6 +4095,7 @@ fn the_native_binding_refuses_a_stale_inventory_and_a_second_start_with_nothing_
                 inventory,
                 &lock,
                 Arc::new(Recorder::new()),
+                &lines,
                 platform,
                 &mut budget,
                 &mut (),
@@ -3151,4 +4258,60 @@ fn the_stages_charge_the_caller_s_budget_to_its_limit() {
     assert_eq!(downs(&log), down);
     assert_eq!(process.unmaps(), 1);
     assert_eq!(process.supervisor.requests(), 0);
+}
+
+/// A start gives the port it attaches the start's writer, and a start that has none leaves the port its
+/// replay. Each start runs one recovery of its port through the lent transport's reclaim, over a function
+/// that resets and a driver whose re-initialization writes a two-line log, the last line without its line
+/// feed, and fails. With a writer, the writer takes the log's two lines, its stream holds them line for
+/// line, the last with a feed added, and descriptor 2 takes no byte: a bring-up that kept the writer to
+/// itself gives the writer no line. With none, descriptor 2 takes the log's own bytes, no feed added, as
+/// the environment's replay writes them. The case runs in a child, since descriptor 2 and DPDK's log stream
+/// are the process's.
+#[test]
+fn a_start_gives_its_port_its_writer_for_the_reset_log_and_a_start_with_none_leaves_the_replay() {
+    const LOG: &str = "ENA_DRIVER: eth_ena_dev_init(): LLQ entry size 128B\n\
+                       ENA_DRIVER: eth_ena_dev_init(): Placement policy: Low latency";
+    let id = concat!(
+        "native::bringup_tests::",
+        "a_start_gives_its_port_its_writer_for_the_reset_log_and_a_start_with_none_leaves_the_replay",
+    );
+    crate::exact_child::run(id, CHILD, || {
+        use std::io::Read;
+        use std::os::fd::AsFd;
+        dpdk_lines_leave_standard_error();
+        // One start with `lines` as its writer: what descriptor 2 took, and the link its recovery left.
+        let recovered = |lines: Option<&Handoff>| {
+            let mut process = Process::new();
+            function_files(&process.function_dir(), PROBED, Some(true));
+            process.script.reset.set(Some(LOG));
+            let (mut error, writes) = std::io::pipe().expect("a pipe");
+            let started = crate::exact_child::on_standard_error(writes.as_fd(), || {
+                process.start_writing(None, None, &config(), lines, |dataplane, _| {
+                    let mut transport = dataplane.transport;
+                    transport.port().request_reset();
+                    transport.reclaim();
+                    let link = transport.link();
+                    (Returned::Transport(transport), link)
+                })
+            });
+            drop(writes);
+            let (ended, _) = started.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            let mut took = String::new();
+            error.read_to_string(&mut took).expect("the pipe ends");
+            released(ended.release);
+            (took, ended.body.ok())
+        };
+        let kept = Kept::default();
+        let lines = Handoff::over(kept.clone(), "bring-up-reset-log", 16, 4096).unwrap();
+        let (took, link) = recovered(Some(&lines));
+        assert_eq!(link, Some(Link::Down), "the scripted restart failed");
+        let ended = lines.finish(DEADLINE);
+        assert_eq!(ended, tally(2, 0, 2, 0), "the writer took the log");
+        assert_eq!(kept.text(), format!("{LOG}\n"), "the writer's stream");
+        assert_eq!(took, "", "descriptor 2 beside a writer");
+        let (took, link) = recovered(None);
+        assert_eq!(link, Some(Link::Down), "the scripted restart failed");
+        assert_eq!(took, LOG, "descriptor 2 with no writer");
+    });
 }

@@ -8,7 +8,7 @@ use super::obligation::Obligation;
 use super::outcome::{NoInformation, Outcome, VisibilityCause};
 use super::row::Row;
 use super::rules::{Rule, holds};
-use super::verdict::Violation;
+use super::verdict::{RuleText, Violation};
 
 /// A hit of a label no linearized publication published.
 pub(crate) const UNPUBLISHED_HIT: &str = "a hit of a version no linearized fill published";
@@ -16,7 +16,7 @@ pub(crate) const UNPUBLISHED_HIT: &str = "a hit of a version no linearized fill 
 pub(crate) const LATER_PUBLISHED_HIT: &str =
     "a tenure served a version only a later tenure published";
 
-const fn fail(row: &Row, rule: &'static str) -> Violation {
+const fn fail(row: &Row, rule: RuleText) -> Violation {
     Violation {
         obligation: Obligation::History,
         op: row.op,
@@ -153,7 +153,10 @@ impl KeyState {
         let sampled = match row.clock {
             Some(ClockSample::Seconds(seconds)) if row.samples_clock() => {
                 if seconds < self.clock {
-                    return Err(fail(row, "a clock sample regressed behind an earlier one"));
+                    return Err(fail(
+                        row,
+                        rule!("a clock sample regressed behind an earlier one"),
+                    ));
                 }
                 Some(seconds)
             }
@@ -264,10 +267,13 @@ impl KeyState {
                     return Ok(Transition::Unchanged);
                 };
                 let Some(entry) = self.entry(label) else {
-                    return Err(fail(row, "a recorded restore of a version never published"));
+                    return Err(fail(
+                        row,
+                        rule!("a recorded restore of a version never published"),
+                    ));
                 };
                 if self.is_covered(entry) {
-                    return Err(fail(row, "a recorded restore of a covered version"));
+                    return Err(fail(row, rule!("a recorded restore of a covered version")));
                 }
                 let mut next = self.clone();
                 next.removed_here.retain(|&removed| removed != label);
@@ -288,7 +294,7 @@ impl KeyState {
             return Ok(Transition::Unchanged);
         }
         let Some(entry) = self.entry(label) else {
-            return Err(fail(row, "a removal of a label the key never held"));
+            return Err(fail(row, rule!("a removal of a label the key never held")));
         };
         let covered = self.is_covered(entry);
         if covered || self.removed_here.contains(&label) {
@@ -301,23 +307,29 @@ impl KeyState {
             return Err(fail(
                 row,
                 if covered {
-                    "a removal selected a label an invalidation covered"
+                    rule!("a removal selected a label an invalidation covered")
                 } else {
-                    "a removal selected a label already removed"
+                    rule!("a removal selected a label already removed")
                 },
             ));
         }
         if row.is_logical_eviction() && !self.live.is_empty() {
-            return Err(fail(row, "an eviction while a fill is current"));
+            return Err(fail(row, rule!("an eviction while a fill is current")));
         }
         if self.dated_here(entry) {
             if row.kind == ActionKind::Expire && !expired(entry.deadline, row.clock) {
-                return Err(fail(row, "expiry removed a label before its deadline"));
+                return Err(fail(
+                    row,
+                    rule!("expiry removed a label before its deadline"),
+                ));
             }
             if row.cause == Some(VisibilityCause::Expiry)
                 && !expired(entry.deadline, self.observed(row))
             {
-                return Err(fail(row, "a visibility end by expiry before the deadline"));
+                return Err(fail(
+                    row,
+                    rule!("a visibility end by expiry before the deadline"),
+                ));
             }
         }
         let mut next = self.clone();
@@ -342,24 +354,27 @@ impl KeyState {
             return Ok(next);
         }
         let Some(label) = row.label else {
-            return Err(fail(row, "publication has no label"));
+            return Err(fail(row, rule!("publication has no label")));
         };
         if self.revoked.iter().any(|&(op, revoked, cover)| {
             (op, revoked) == (row.op, label) && cover.contains(row.version)
         }) {
             return Err(fail(
                 row,
-                "a fill revoked by an invalidation or a tenure change published",
+                rule!("a fill revoked by an invalidation or a tenure change published"),
             ));
         }
         if !self.live.contains(&(row.op, label)) {
-            return Err(fail(row, "a publication without an acknowledged fill"));
+            return Err(fail(
+                row,
+                rule!("a publication without an acknowledged fill"),
+            ));
         }
         if self.entry(label).is_some() {
-            return Err(fail(row, "a publication label was published twice"));
+            return Err(fail(row, rule!("a publication label was published twice")));
         }
         if expired(row.deadline, self.observed(row)) {
-            return Err(fail(row, "a publication at or past its deadline"));
+            return Err(fail(row, rule!("a publication at or past its deadline")));
         }
         next.published.push(Published {
             label,
@@ -393,32 +408,32 @@ impl KeyState {
         match outcome {
             Outcome::Hit => {
                 let Some(label) = row.label else {
-                    return Err(fail(row, "acquisition has no label"));
+                    return Err(fail(row, rule!("acquisition has no label")));
                 };
                 let Some(entry) = self.entry(label) else {
                     return Err(fail(
                         row,
                         if later {
-                            LATER_PUBLISHED_HIT
+                            rule!(LATER_PUBLISHED_HIT)
                         } else {
-                            UNPUBLISHED_HIT
+                            rule!(UNPUBLISHED_HIT)
                         },
                     ));
                 };
                 if self.is_covered(entry) {
                     return Err(fail(
                         row,
-                        "a hit of a version an acknowledged invalidation covered",
+                        rule!("a hit of a version an acknowledged invalidation covered"),
                     ));
                 }
                 if holds(Rule::EvidenceClass) && self.removed_here.contains(&label) {
                     return Err(fail(
                         row,
-                        "a hit after a recorded removal of its label in the same tenure",
+                        rule!("a hit after a recorded removal of its label in the same tenure"),
                     ));
                 }
                 if self.dated_here(entry) && expired(entry.deadline, row.clock) {
-                    return Err(fail(row, "a hit at or past the deadline"));
+                    return Err(fail(row, rule!("a hit at or past the deadline")));
                 }
                 Ok(())
             }
@@ -436,7 +451,7 @@ impl KeyState {
                 } else {
                     Err(fail(
                         row,
-                        "Expired without a published label past its deadline",
+                        rule!("Expired without a published label past its deadline"),
                     ))
                 }
             }

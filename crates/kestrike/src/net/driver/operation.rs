@@ -3,23 +3,24 @@
 //! How this module upholds the driver's invariants:
 //!
 //! - ONE TERMINAL: an operation holds its buffer exactly until its terminal is written, and the terminal takes the buffer, so a second ending finds no buffer and writes nothing. A terminal is taken at most once.
-//! - DEADLINE FIRST: a turn at or after the deadline ends a pending operation `Expired` before it reads an engine result of that turn, and a cancel of a get or an invalidate comes before any later result; a result the owner decided that the engine holds behind either, a get's or a put's that the owner settled `Published` or `Failed`, is dropped and reported to the driver, which counts it. A cancelled put the engine holds ends in the outcome the engine settles.
+//! - DEADLINE FIRST: a turn at or after the deadline ends a pending operation and takes no ending from an engine result of that turn: `NotStarted` where it is a put the engine never admitted, of which no send call was offered a frame, and `Expired` otherwise; and a cancel of a get or an invalidate comes before any later result; a result the owner decided that the engine holds behind either, a get's or a put's that the owner settled `Published` or `Failed`, is dropped and reported to the driver, which counts it. A cancelled put the engine holds ends in the outcome the engine settles, or `Expired` where its deadline comes first.
 //! - OFFERED ONCE: only an operation the engine has not admitted is offered, so the engine begins each put once and sends each INVALIDATE once. A waiting operation is offered to one endpoint of its slot at a time, and to a later one only past an endpoint whose engine refused it with nothing sent or that holds its slot's fault; a waiting get or put that such a refusal meets where it waited for the engine's room is also offered, once, to an earlier endpoint that holds the slot's route, as the router's module states; an operation an engine admitted is offered to no other endpoint. Nothing sent is the transport's word: where a transport reports no datagram taken for a post it may have placed, an INVALIDATE that waited for the engine's room at one endpoint may have reached that endpoint's owner and may be sent to a later endpoint of its slot as well. An invalidate is offered only while no sent invalidate of its key and interval holds it back, so the owner, which holds one asker for a key and an interval under a session, answers each: a pending one holds the next back until the slot's route has moved from its endpoint to another endpoint of the slot, behind which the next goes to another owner's session. A put the engine holds ends in the engine's outcome or `Expired`: the driver adds no `NotStarted` and no `Failed` of its own to it.
-//! - ACKNOWLEDGED UNDER ITS SESSION: an invalidate keeps the request field its own engine call returned, and only an INVALIDATED that names that request field with the invalidate's own key and interval acknowledges it. The order of a turn's passes ties the acknowledgment to the session of the call: the turn in which the driver sees a later session's activation, which under CONFIRM UNCHALLENGED of the driver's invariants is the turn that takes its activating READY, matches its acknowledgments, then ends `Failed` every invalidate sent before it, then makes its offers, so under that premise no invalidate is pending under a session that became active after its own. The engine admits an INVALIDATED only under the session that stands at its frame and hands it on without naming that session: one admitted ahead of the READY of its poll came under the invalidate's own session and acknowledges, and one admitted behind that READY would acknowledge as well, which an owner that seals each INVALIDATED under the session of its INVALIDATE never sends. The rule rests on those two premises: that sealing by the owner, and the engine's request fields, which never repeat over the client's life.
+//! - ACKNOWLEDGED UNDER ITS SESSION: an invalidate keeps the request field its own engine call returned and the epoch of the session that sent its INVALIDATE, and only an INVALIDATED that names that request field with the invalidate's own key and interval, and whose record carries that epoch, acknowledges it. The driver's module text states why an acknowledgment belongs to that session and what an epoch tells apart. The engine admits an INVALIDATED only under the session that stands at its frame and hands it on with that session's epoch, so one admitted ahead of the READY of its poll came under the invalidate's own session and acknowledges, and one admitted behind a READY that replaced that session carries the replacing session's epoch, which inside one owner boot is another, so it acknowledges nothing and is counted as a late result. The order of a turn's passes stands: the turn that takes a later session's activating READY, which by EVERY ACTIVATION IS SEEN of the driver's invariants is the turn in which the driver sees that session's activation, matches its acknowledgments, then ends `Failed` every invalidate sent before it, then makes its offers, so no invalidate is pending under a session that became active after its own.
 //! - An ended operation keeps its engine request until the engine retires it, and its entry is released only once the terminal was taken and the request retired.
-//! - SHOWN TO THE POLICY BY THE REQUEST: what the session policy learns of a request comes from that request's own admission and ending, never from a count over the client's life or over a turn. An admission keeps the turn it happened in: its time, its session generation and the driver's count of the peer's datagrams, which are the datagrams the client's polls accepted, the poll report's `accepted`. The engine request's ending is read behind the terminal as well, which the deadline may write first, until the request retires, the turn's second read behind an unsent INVALIDATE among its reads, and counts only under the generation of its admission, never at the generation's last value, where sessions no longer differ by it. That generation is read for a get or a put alone: no invalidate's terminal reads one. A put the engine ended `Unknown` is a candidate for silence only together with no datagram accepted since its admission, so an `Unknown` that the owner's own reply brought shows none, and a datagram the client dropped since the admission, whoever sent it, changes nothing: a healthy owner all of whose datagrams since the admission the client dropped reads as silent. A terminal's absent endpoint is never read as silence: under the generation of the request's admission, the engine's outcome and decider, whether the transport took the first GET frame of a get its wait ended, and that count decide, and the terminal's endpoint never does. A session that a spent send sequence ended shows as the `NoSession` refusal of the next admission, or first as the ending of a get it held in flight. An invalidate that waits unoffered behind a sent one of its key and interval meets no engine call, so it shows no refusal until the turn that offers it.
+//! - SHOWN TO THE POLICY BY THE REQUEST: what the session policy learns of a request comes from that request's own admission and ending, never from a count over the client's life or over a turn. An admission keeps the turn it happened in: its time, its session generation and the driver's count of the peer's datagrams, which are the datagrams the client's polls accepted, the poll report's `accepted`. The engine request's ending is read behind the terminal as well, which the deadline may write first, until the request retires, the turn's second read behind an unsent INVALIDATE among its reads, and counts only under the generation of its admission, never at the generation's last value, where sessions no longer differ by it. A sent invalidate that a withheld session ends reads that generation for what it shows, and no invalidate's terminal reads one. A put the engine ended `Unknown` is a candidate for silence only together with no datagram accepted since its admission, so an `Unknown` that the owner's own reply brought shows none, and a datagram the client dropped since the admission, whoever sent it, changes nothing: a healthy owner all of whose datagrams since the admission the client dropped reads as silent. A terminal's absent endpoint is never read as silence: under the generation of the request's admission, the engine's outcome and decider, whether the transport took the first GET frame of a get its wait or the caller's cancel ended, the engine's time of that cancel and of the first frame's take, and that count decide, and the terminal's endpoint never does. A session that a spent send sequence ended shows as the `NoSession` refusal of the next admission, or first as the ending of a get it held in flight. An invalidate that waits unoffered behind a sent one of its key and interval meets no engine call, so it shows no refusal until the turn that offers it.
 
-use crate::net::client::{Client, GetRefused, Invalidated, PutRefused};
+use crate::net::client::{AdmissionRefusals, Client, GetRefused, Invalidated, PutRefused};
 use crate::net::datagram::Datagrams;
 use crate::net::fetch::{self, Decider};
 use crate::net::frame::Status;
 use crate::net::geometry::FragmentGeometry;
 use crate::net::requests::RequestId;
 use crate::net::serve::Manifest;
-use crate::net::upload::UploadOutcome;
+use crate::net::upload::{SupplyRefused, UploadOutcome};
 use crate::storage::CacheVersion;
 
 use super::policy::Signal;
+use super::stops::Room;
 #[cfg(test)]
 use crate::net::driver_tests::{Plant, planted};
 
@@ -33,19 +34,19 @@ pub enum Outcome {
     Missing = 2,
     /// A put the owner published.
     Published = 3,
-    /// An invalidate whose request, key and interval the owner's INVALIDATED named under the session that sent it.
+    /// An invalidate that an INVALIDATED of the owner named by its request, key and interval, where the engine admitted that INVALIDATED under the epoch of the session that sent the INVALIDATE.
     Acknowledged = 4,
     /// A put no send call was offered a frame of.
     NotStarted = 5,
-    /// A get that failed, with no byte; a put the owner settled as not published; an invalidate sent and still pending in the turn in which the driver sees a later session's activation, which under CONFIRM UNCHALLENGED of the driver's invariants is the turn that takes that session's activating READY, whether that READY replaced the invalidate's session or the session had ended before, which may have applied.
+    /// A get that failed, with no byte; a put the owner settled as not published; an invalidate sent and still pending in the turn that takes a later session's activating READY, whether that READY replaced the invalidate's session or the session had ended before, which may have applied.
     Failed = 6,
     /// A get the owner refused under pressure.
     Pressure = 7,
     /// A put that may be published; the driver never sends it again.
     Unknown = 8,
-    /// An operation the driver ended with no send call that reported a frame of it taken: the engine held no session or no route for it at each endpoint of its slot that the router offered it to, every endpoint of its slot holds the slot's fault, or its key names no slot. It is a refusal at admission and no reading that the owner is dark: an opening in flight or a backoff of the session policy is no refusal by itself, since the engine admits under an earlier session while one serves, and a request an earlier session admitted ends by its own ending. For an invalidate that says less than unsent where a transport reports no datagram taken for a post it may have placed: an INVALIDATE the driver offered before may have reached the owner of the endpoint it waited at, also where the walk then passed that endpoint and a later endpoint of the slot took the invalidate, and a repeat under a new request field may evict again.
+    /// An operation the driver ended with no send call that reported a frame of it taken: at each endpoint of its slot that the router offered it to, the engine held no session or no route for it or, for an invalidate, its client had spent its request numbers; every endpoint of its slot holds the slot's fault; or its key names no slot. It is a refusal at admission and no reading that the owner is dark: an opening in flight or a backoff of the session policy is no refusal by itself, since the engine admits under an earlier session while one serves, and a request an earlier session admitted ends by its own ending. For an invalidate that says less than unsent where a transport reports no datagram taken for a post it may have placed: an INVALIDATE the driver offered before may have reached the owner of the endpoint it waited at, also where the walk then passed that endpoint and a later endpoint of the slot took the invalidate, and a repeat under a new request field may evict again.
     OwnerUnavailable = 9,
-    /// An operation its deadline ended ahead of any terminal; a put or an invalidate may have applied. An invalidate whose session ended with no later session active by its deadline ends so.
+    /// An operation its deadline ended ahead of any terminal, but for a put that the engine never admitted where the driver's turn ends it, or that still waited in its entry of a hosted handle's completion table, which reads `NotStarted`; a put or an invalidate may have applied. An invalidate whose session ended with no later session active by its deadline ends so.
     Expired = 10,
     /// A get or an invalidate the caller cancelled; an invalidate that was sent may have applied.
     Cancelled = 11,
@@ -65,12 +66,11 @@ pub enum Request {
         body_len: u32,
         ttl_ms: u32,
     },
-    /// The key's versions `low..=high`.
+    /// The removal of the key's object at the owner, whatever version it holds, with `low..=high` as the versions the owner's coverage then holds. The owner ends every version of the key, and while its coverage holds the entry it refuses a fill of the key at a version inside the interval and one at version 0, which it judges by the key alone.
     Invalidate { low: u64, high: u64 },
 }
 
 /// One submit: the request, its instants as the caller read them, its deadline, and the buffer the operation owns until its terminal returns it. The driver carries both instants to the terminal unread and orders its own two, `admitted_us` at or before `decided_us`. A caller whose turns run at or after `attempted_us` reads `attempted_us`, `admitted_us` and `decided_us` in order; `intended_us` is the caller's alone and stands in no order the driver keeps. Its `Debug` prints the buffer's length and no byte of it.
-#[cfg_attr(test, derive(Clone))]
 pub struct Submit {
     pub key: [u8; 32],
     pub request: Request,
@@ -78,7 +78,7 @@ pub struct Submit {
     pub intended_us: u64,
     /// When the caller's attempt began, which may stand before the `submit` call: a put whose buffer the caller reserved first carries that reservation's time.
     pub attempted_us: u64,
-    /// The first turn at or after this time ends the operation `Expired` if nothing ended it before.
+    /// The first turn at or after this time ends the operation if nothing ended it before: `NotStarted` where it is a put the engine never admitted, `Expired` otherwise.
     pub deadline_us: u64,
     /// A put's bytes, a get's room of at least both caps, and nothing an invalidate reads.
     pub buffer: Box<[u8]>,
@@ -111,8 +111,24 @@ impl Limits {
     /// A submit is invalid for a deadline not after `now_us`; a put with a length above its cap or a zero time to live; an invalidate whose `low` exceeds its `high`; and a buffer shorter than the bytes the request names, both caps for a get and both lengths for a put.
     #[must_use = "an unread check refuses nothing"]
     pub fn admits(&self, submit: &Submit, now_us: u64) -> bool {
-        let room = submit.buffer.len() as u64;
-        let shaped = match submit.request {
+        self.takes(
+            submit.request,
+            submit.buffer.len(),
+            submit.deadline_us,
+            now_us,
+        )
+    }
+
+    /// [`admits`](Self::admits) for a request whose buffer of `room` bytes stands apart from it, as a lent buffer that went back to its entry does.
+    pub(super) fn takes(
+        &self,
+        request: Request,
+        room: usize,
+        deadline_us: u64,
+        now_us: u64,
+    ) -> bool {
+        let room = room as u64;
+        let shaped = match request {
             Request::Get => room >= u64::from(self.metadata_cap) + u64::from(self.body_cap),
             Request::Put {
                 metadata_len,
@@ -127,7 +143,7 @@ impl Limits {
             }
             Request::Invalidate { low, high } => low <= high,
         };
-        shaped && submit.deadline_us > now_us
+        shaped && deadline_us > now_us
     }
 }
 
@@ -163,18 +179,17 @@ pub struct OperationId {
 pub struct Object {
     pub metadata_len: u32,
     pub body_len: u32,
-    /// The manifest's allocation. The engine hands a manifest out with a fragment lease alone, and an object with no byte has no fragment, so `None` says the driver did not observe the allocation, never that the owner allocated nothing.
+    /// The manifest's allocation, never zero where present: a get whose fragments came under a manifest that names allocation zero ends `Failed`. The engine hands a manifest out with a fragment lease alone, and an object with no byte has no fragment, so `None` says the driver did not observe the allocation, never that the owner allocated nothing.
     pub allocation: Option<u64>,
 }
 
 /// An operation's one terminal. Its `Debug` prints the buffer's length and no byte of it.
 #[derive(PartialEq, Eq)]
-#[cfg_attr(test, derive(Clone))]
 pub struct Terminal {
     pub outcome: Outcome,
-    /// The status the engine's outcome carries: of a `Pressure` or `Failed` get as the engine decided it, and of a `Failed` put as the owner gave it. `None` says the driver observed no status, never that the owner gave none: a `Missing` get carries none whichever status the owner's reply gave, and an `Unknown` put none also where the owner's own PUT ERROR said it could not tell.
+    /// The status the engine's outcome carries: of a `Pressure` or `Failed` get as the engine decided it, or the integrity status of a get the driver failed for a fragment's manifest that names allocation zero, and of a `Failed` put as the owner gave it. `None` says the driver observed no status, never that the owner gave none: a `Missing` get carries none whichever status the owner's reply gave, and an `Unknown` put none also where the owner's own PUT ERROR said it could not tell.
     pub status: Option<Status>,
-    /// The index of the endpoint whose reply decided the operation, where the engine's outcome names one. `None` says the driver observed no deciding reply, never that the owner sent none: it stands where the deadline, a cancel, a stop, an admission refusal, or the engine itself decided the operation, by its own wait, a session's end, a route that stopped admitting the session or its refusal of an object above the get's caps, and for an `Unknown` put also where the owner's own PUT ERROR said it could not tell.
+    /// The index of the endpoint whose reply decided the operation, where the engine's outcome names one. `None` says the driver observed no deciding reply, never that the owner sent none: it stands where the deadline, a cancel, a stop, an admission refusal, the activating READY of a later session, which ends a sent invalidate `Failed`, or the engine itself decided the operation, by its own wait, a session's end, a route that stopped admitting the session or its refusal of an object above the get's caps, and for an `Unknown` put also where the owner's own PUT ERROR said it could not tell.
     pub endpoint: Option<u32>,
     /// The object of a `Complete` get; `None` under every other outcome in a terminal the driver or the completion table writes.
     pub object: Option<Object>,
@@ -289,10 +304,14 @@ enum Engine {
         id: RequestId,
         manifest: Option<Manifest>,
     },
-    /// An upload, with its first `supplied` fragments in source slots.
-    Put { id: RequestId, supplied: u32 },
-    /// A sent INVALIDATE: the request field the engine's call returned, the identity of the offer the transport took. It never repeats within the engine's `u64` count of invalidate calls, retries included.
-    Invalidate { request: u64 },
+    /// An upload, with its first `supplied` fragments in source slots, and whether the operation's last step left its next fragment waiting for a source slot.
+    Put {
+        id: RequestId,
+        supplied: u32,
+        starved: bool,
+    },
+    /// A sent INVALIDATE: the request field the engine's call returned, the identity of the offer the transport took, and the epoch of the session that sent it. The request field never repeats within the engine's `u64` count of invalidate calls, retries included.
+    Invalidate { request: u64, epoch: u64 },
 }
 
 /// One turn as an operation's step reads it, and as the admission of a request keeps it for the session policy.
@@ -351,13 +370,15 @@ pub(super) struct Operation {
     slot: u32,
     /// The place in the slot's endpoint list the operation stands at: the endpoint it is offered to next or, once admitted, the one whose client holds its engine request. It rises, so no endpoint is offered the operation behind a later one, but for THE WAITING REQUEST'S REVISIT of the router's module, which stands a waiting get or put at an earlier endpoint that took its slot; an admitted operation's place stands.
     place: u32,
-    /// The endpoint at `place`, whose client every engine call of the operation goes to; endpoint 0 until the first offer, while the engine holds nothing of it.
+    /// The endpoint at `place`, whose client every engine call of the operation goes to; endpoint 0 until a turn first stands the operation at an endpoint of its slot, whether that turn offers it there or a stop holds it back, so the endpoint says nothing of an offer made. An endpoint under its slot's fault is passed over and the operation is not stood there.
     endpoint: u32,
     deadline_us: u64,
     intended_us: u64,
     attempted_us: u64,
     admission: Option<Turn>,
     cancelled: bool,
+    /// The causes an engine has refused this get for at an admission offer, one bit a [`GetRefused`] cause. A new operation starts with none, whatever its entry held and whatever its key was refused for before.
+    refused: u8,
     engine: Engine,
     /// Held until the terminal is written, which takes it.
     buffer: Option<Box<[u8]>>,
@@ -377,6 +398,7 @@ impl Operation {
             attempted_us: submit.attempted_us,
             admission: None,
             cancelled: false,
+            refused: 0,
             engine: Engine::Idle,
             buffer: Some(submit.buffer),
             terminal: None,
@@ -412,6 +434,15 @@ impl Operation {
     pub(super) fn stand_at(&mut self, place: u32, endpoint: usize) {
         debug_assert!(self.waiting() && (place >= self.place || self.revisits()));
         (self.place, self.endpoint) = (place, endpoint as u32);
+    }
+
+    /// The rooms of an engine client the operation's offer asks for: receive boxes and a request slot for a get, a request slot for a put, and neither for an invalidate. A stop for one of them holds the operation's offer back.
+    pub(super) fn rooms(&self) -> &'static [Room] {
+        match self.request {
+            Request::Get => &[Room::Receive, Room::Request],
+            Request::Put { .. } => &[Room::Request],
+            Request::Invalidate { .. } => &[],
+        }
     }
 
     /// Ends a waiting operation `OwnerUnavailable` at `now_us`: no endpoint of its slot is left to offer it to, or its key names no slot. No send call reported a frame of it taken.
@@ -491,23 +522,39 @@ impl Operation {
     /// The request field of the INVALIDATE a pending invalidate sent.
     pub(super) fn invalidation(&self) -> Option<u64> {
         match self.engine {
-            Engine::Invalidate { request } if self.pending() => Some(request),
+            Engine::Invalidate { request, .. } if self.pending() => Some(request),
             _ => None,
         }
     }
 
-    /// Whether `invalidated` acknowledges this pending invalidate: it names the request field the engine's call returned, and the key and the interval that call sent.
+    /// Whether the operation's last step left a pending put's next fragment waiting for a source slot: the engine refused its supply for `Slots` or for `Prefix`, which the return of a source slot ends, and a slot the device returns brings no datagram.
+    pub(super) fn starved(&self) -> bool {
+        self.pending() && matches!(self.engine, Engine::Put { starved: true, .. })
+    }
+
+    /// Whether `invalidated` acknowledges this pending invalidate: it names the request field the engine's call returned, with the key and the interval that call sent, and its record carries the epoch of the session that sent the INVALIDATE.
     pub(super) fn acknowledged_by(&self, invalidated: &Invalidated) -> bool {
         let Request::Invalidate { low, high } = self.request else {
             return false;
         };
-        self.invalidation() == Some(invalidated.request)
+        let Engine::Invalidate { request, epoch } = self.engine else {
+            return false;
+        };
+        self.pending()
+            && (request, epoch) == (invalidated.request, invalidated.epoch)
             && (self.key, low, high) == (invalidated.key, invalidated.low, invalidated.high)
     }
 
     /// The admission, where it happened under session generation `generation` and that is not the count's last value, at which sessions no longer differ by it.
     fn admitted_under(&self, generation: u64) -> Option<Turn> {
         (self.admission).filter(|sent| sent.generation == generation && generation != u64::MAX)
+    }
+
+    /// `unheard` returns the admission time of a pending get, put, or sent invalidate if `turn.generation` matches its admission generation and the driver's accepted peer-datagram count is unchanged since admission.
+    pub(super) fn unheard(&self, turn: Turn) -> Option<u64> {
+        let held = !matches!(self.engine, Engine::Idle);
+        let admission = self.admitted_under(turn.generation)?;
+        (self.pending() && held && admission.accepted == turn.accepted).then_some(admission.now_us)
     }
 
     /// Ends a pending invalidate `Acknowledged` at `now_us`.
@@ -548,7 +595,7 @@ impl Operation {
         });
     }
 
-    /// One turn's step, after the client's poll. A pending operation ends `Expired` at or after its deadline; else a cancelled one ends, a put the engine holds through the engine's own cancel; else the engine's request moves forward and its outcome ends it. An ended operation shows the session policy how its engine request ended and retires that request. Returns whether the deadline or the cancel dropped a result the owner had decided, and what the policy is shown.
+    /// One turn's step, after the client's poll. At or after its deadline a pending operation ends: `NotStarted` where it is a put the engine never admitted, and `Expired` otherwise, a put the engine admitted also where no frame of it was yet offered to a send call, since a due operation takes no ending from the engine. Else a cancelled one ends, a put the engine holds through the engine's own cancel; else the engine's request moves forward and its outcome ends it. An ended operation shows the session policy how its engine request ended and retires that request. Returns whether the deadline or the cancel dropped a result the owner had decided, and what the policy is shown.
     pub(super) fn advance<'m, D: Datagrams<'m>>(
         &mut self,
         client: &mut Client<'m, D>,
@@ -565,7 +612,13 @@ impl Operation {
             let settles = settles && !planted(Plant::CancelledPutNotStarted);
             let ending = if due {
                 dropped = self.stop(client);
-                Some(Ending::local(Outcome::Expired))
+                // A put's admission is written where the engine's `put` call returned a request, and that call makes no send call: a put with no admission has no upload in the engine, so no send call was offered a frame of it.
+                let outcome =
+                    match self.admission.is_none() && matches!(self.request, Request::Put { .. }) {
+                        true => Outcome::NotStarted,
+                        false => Outcome::Expired,
+                    };
+                Some(Ending::local(outcome))
             } else if !self.cancelled {
                 self.progress(client)
             } else if settles {
@@ -591,19 +644,39 @@ impl Operation {
         (dropped, shown)
     }
 
-    /// What the engine request of an ended operation shows the session policy at `turn`, read in every turn until the request retires. A request admitted under an earlier generation than the turn's shows nothing, and neither does one admitted at the generation's last value, where an earlier session's request reads as the standing one's. A get its session ended shows `Lost`. A put ended `Unknown`, so a send call was offered a frame of it, and a get ended by the engine's wait with its first GET frame taken, show `Silent` while the driver's count of the datagrams the client accepted still reads what it read at the admission: a datagram the client dropped since then does not count, and a copy of the standing session's READY or an ownership frame that the shard routes take does.
+    /// What the engine request of an ended operation shows the session policy at `turn`, read in every turn until the request retires. A request admitted under an earlier generation than the turn's shows nothing, and neither does one admitted at the generation's last value, where an earlier session's request reads as the standing one's. A get its session ended shows `Lost`. A put ended `Unknown`, so a send call was offered a frame of it, and a get ended by the engine's wait with its first GET frame taken, show `Silent` while the driver's count of the datagrams the client accepted still reads what it read at the admission: a datagram the client dropped since then does not count, and a copy of the standing session's READY or an ownership frame of a kind other than HOLDER that the shard routes take does. Under the same count, a get the caller's cancel ended, with its first GET frame taken in a poll ahead of the cancel's turn, shows `GivenUp` with its admission's time and the engine's time of the cancel, which each later reading repeats; the policy weighs that age against its floor.
     fn shown<'m, D: Datagrams<'m>>(&self, client: &Client<'m, D>, turn: Turn) -> Option<Signal> {
         let admission = self.admitted_under(turn.generation)?;
-        let silent = match self.engine {
-            Engine::Get { id, .. } => match client.terminal(id)?.decided_by {
-                Decider::Session => return Some(Signal::Lost),
-                Decider::Wait => first_taken(client, id),
-                #[cfg(test)]
-                Decider::Cancel if planted(Plant::CancelAsWait) => first_taken(client, id),
-                Decider::Owner | Decider::Cancel => false,
-            },
-            Engine::Put { id, .. } => client.put_outcome(id) == Some(UploadOutcome::Unknown),
-            Engine::Idle | Engine::Invalidate { .. } => false,
+        let silent = Signal::Silent {
+            admitted_us: admission.now_us,
+        };
+        let shown = match self.engine {
+            Engine::Get { id, .. } => {
+                let decided = client.terminal(id)?;
+                let ended = match decided.decided_by {
+                    Decider::Session => return Some(Signal::Lost),
+                    Decider::Wait => silent,
+                    #[cfg(test)]
+                    Decider::Cancel if planted(Plant::CancelAsWait) => silent,
+                    Decider::Cancel => {
+                        // `GivenUp` requires the poll that first took a GET frame for `id` to have a timestamp strictly earlier than `decided.decided_us`.
+                        let taken_us = client.first_taken_us(id)?;
+                        if taken_us >= decided.decided_us {
+                            return None;
+                        }
+                        Signal::GivenUp {
+                            admitted_us: admission.now_us,
+                            ended_us: decided.decided_us,
+                        }
+                    }
+                    Decider::Owner => return None,
+                };
+                first_taken(client, id).then_some(ended)
+            }
+            Engine::Put { id, .. } => {
+                (client.put_outcome(id) == Some(UploadOutcome::Unknown)).then_some(silent)
+            }
+            Engine::Idle | Engine::Invalidate { .. } => None,
         };
         #[cfg(test)]
         if planted(Plant::SilenceOff)
@@ -611,9 +684,7 @@ impl Operation {
         {
             return None;
         }
-        (silent && admission.accepted == turn.accepted).then_some(Signal::Silent {
-            admitted_us: admission.now_us,
-        })
+        shown.filter(|_| admission.accepted == turn.accepted)
     }
 
     /// Cancels the engine's request, and returns whether the engine already held a result of it that a reply of the owner decided: a get the owner decided, and a put the owner settled `Published` or `Failed`. An owner's reply that it could not tell a put's outcome settles nothing, reads as `Unknown` like no reply, and is not counted.
@@ -639,7 +710,7 @@ impl Operation {
         replied
     }
 
-    /// Moves the engine's request forward and returns the ending its outcome gives, once it has one. A get copies each received fragment to its offset in the buffer; a put declares its lengths once the owner's authority arrived and then copies its fragments, in order, into the source slots the engine has free; a sent invalidate has nothing to move.
+    /// Moves the engine's request forward and returns the ending its outcome gives, once it has one. A get copies each received fragment to its offset in the buffer, and one the engine completed whose fragments came under a manifest that names allocation zero ends `Failed` with the integrity status; a put declares its lengths once the owner's authority arrived and then copies its fragments, in order, into the source slots the engine has free; a sent invalidate has nothing to move.
     fn progress<'m, D: Datagrams<'m>>(&mut self, client: &mut Client<'m, D>) -> Option<Ending> {
         let buffer = self.buffer.as_deref_mut()?;
         match &mut self.engine {
@@ -648,6 +719,12 @@ impl Operation {
                 // One copy a fragment. Each lease drops before the next is taken and before the caller reads the engine's deadline, which returns its box and raises the request's grant.
                 while let Some(lease) = client.take(*id) {
                     *manifest = Some(lease.manifest());
+                    #[cfg(test)]
+                    if planted(Plant::ZeroAllocation)
+                        && let Some(manifest) = manifest
+                    {
+                        manifest.allocation = 0;
+                    }
                     #[cfg(test)]
                     if planted(Plant::LastFragmentDropped)
                         && lease.index() + 1 == lease.manifest().count()
@@ -660,6 +737,12 @@ impl Operation {
                 }
                 let decided = client.terminal(*id)?;
                 let (outcome, status) = match decided.outcome {
+                    // No completion names allocation zero. The wire admits a manifest that names it on START, DATA and COMPLETE, so the driver is the first to judge it, where a fragment's lease gave the manifest: the get fails with no byte, under the endpoint whose frames carried the manifest, and the fragments it copied are cleared where it ends.
+                    fetch::Outcome::Complete
+                        if manifest.is_some_and(|manifest| manifest.allocation == 0) =>
+                    {
+                        (Outcome::Failed, Some(Status::IntegrityError))
+                    }
                     fetch::Outcome::Complete => (Outcome::Complete, None),
                     fetch::Outcome::Missing => (Outcome::Missing, None),
                     fetch::Outcome::Pressure(status) => (Outcome::Pressure, Some(status)),
@@ -680,7 +763,13 @@ impl Operation {
                     object,
                 })
             }
-            Engine::Put { id, supplied } => {
+            Engine::Put {
+                id,
+                supplied,
+                starved,
+            } => {
+                // The wait is the step's own: one an earlier step found says nothing of this one.
+                *starved = false;
                 if let Some(outcome) = client.put_outcome(*id) {
                     return Some(match outcome {
                         UploadOutcome::Published => Ending::replied(Outcome::Published),
@@ -707,26 +796,63 @@ impl Operation {
                 }
                 let total = u64::from(metadata_len) + u64::from(body_len);
                 let count = FragmentGeometry::fragments(total);
-                // One copy a fragment, into a source slot. The owner's READY permits copying into a free source slot; the grant gates sending, not copying. The engine refuses a fragment while it holds no slot for it, and the next turn offers it again.
+                // One copy a fragment, into a source slot. The owner's READY permits copying into a free source slot; the grant gates sending, not copying. The engine refuses a fragment while it holds no slot for it, and a later turn offers it again. THE REFUSAL'S KIND IS KEPT: where it is `Slots` or `Prefix`, the turn that made this step names the next one within the interval of this endpoint's client, since the device's return of a slot brings no datagram.
                 while u64::from(*supplied) < count {
                     let range = FragmentGeometry::fragment(*supplied, total);
                     let bytes = &buffer[range.start as usize..range.end as usize];
-                    if client.supply(*id, *supplied, bytes).is_err() {
+                    if let Err(refused) = client.supply(*id, *supplied, bytes) {
+                        *starved =
+                            matches!(refused, SupplyRefused::Slots | SupplyRefused::Prefix(_));
                         break;
                     }
                     *supplied += 1;
                 }
                 None
             }
-            // Only an INVALIDATED, a later session's activation, the deadline or a cancel ends a sent invalidate.
             Engine::Invalidate { .. } => None,
         }
     }
 
-    /// Ends a pending sent invalidate `Failed` at `now_us`. The driver calls it in the turn in which it sees an activation, which under CONFIRM UNCHALLENGED of the driver's invariants is each turn that took an activating READY, behind that turn's acknowledgments and ahead of its offers: every invalidate it meets was sent before that READY, under an earlier session, and the engine admits an INVALIDATED only under the session that stands at its frame, so one that reached the inbox ahead of the READY has acknowledged already.
+    /// Ends a pending sent invalidate `Failed` at `now_us`. The driver calls it in each turn that took an activating READY, which by EVERY ACTIVATION IS SEEN of the driver's invariants is each turn in which it sees an activation, behind that turn's acknowledgments and ahead of its offers: every invalidate it meets was sent before that READY, under an earlier session, and the engine admits an INVALIDATED only under the session that stands at its frame, so one that reached the inbox ahead of the READY has acknowledged already.
     pub(super) fn outlive(&mut self, now_us: u64) {
         if self.invalidation().is_some() {
             self.end(Ending::local(Outcome::Failed), now_us);
+        }
+    }
+
+    /// `withhold` ends a pending sent invalidate with `Outcome::Failed` at `turn.now_us`, even when `admitted_under(turn.generation)` returns `None`. A matching admission yields `Signal::Lost`.
+    pub(super) fn withhold(&mut self, turn: Turn) -> Option<Signal> {
+        self.invalidation()?;
+        let admission = self.admitted_under(turn.generation);
+        #[cfg(test)]
+        if planted(Plant::RouteEndAcknowledged) {
+            self.acknowledge(turn.now_us);
+            return admission.map(|_| Signal::Lost);
+        }
+        self.end(Ending::local(Outcome::Failed), turn.now_us);
+        #[cfg(test)]
+        if planted(Plant::RouteEndSilent) {
+            return admission.map(|sent| Signal::Silent {
+                admitted_us: sent.now_us,
+            });
+        }
+        admission.map(|_| Signal::Lost)
+    }
+
+    /// The `Plant::PurgeSentAgain` negative control resends an INVALIDATE while the original is pending.
+    #[cfg(test)]
+    pub(super) fn repeat<'m, D: Datagrams<'m>>(&mut self, client: &mut Client<'m, D>) {
+        let Request::Invalidate { low, high } = self.request else {
+            return;
+        };
+        if self.invalidation().is_none() || !planted(Plant::PurgeSentAgain) {
+            return;
+        }
+        if let Ok(sent) = client.invalidate_under(self.key, low, high) {
+            self.engine = Engine::Invalidate {
+                request: sent.request,
+                epoch: sent.epoch,
+            };
         }
     }
 
@@ -770,23 +896,28 @@ impl Operation {
         shown
     }
 
-    /// Offers a waiting operation to `client`, the engine client of the endpoint it stands at, at `turn`, with the engine's wait ending at the operation's deadline. An admitted operation keeps `turn` as its admission; the engine's pressure leaves it waiting at this endpoint; and a refusal for no session or no route, with no send call that reported a frame of it taken, leaves it waiting for the router to stand it at a later endpoint of its slot, at an earlier one that holds the slot's route where it [`revisits`](Self::revisits), or to end it, and carries what the session policy is shown.
+    /// Offers a waiting operation to `client`, the engine client of the endpoint it stands at, at `turn`, with the engine's wait ending at the operation's deadline. An admitted operation keeps `turn` as its admission, and an invalidate the epoch of the session that sent its INVALIDATE beside its request field; the engine's pressure leaves it waiting at this endpoint, a get or a put with the room it was refused for and an invalidate as unsent; and a refusal for no session or no route, with no send call that reported a frame of it taken, leaves it waiting for the router to stand it at a later endpoint of its slot, at an earlier one that holds the slot's route where it [`revisits`](Self::revisits), or to end it, and carries what the session policy is shown. An invalidate whose client has spent its request numbers is refused alike, with nothing sent, and is left for the router to stand at a later endpoint or to end; that refusal carries nothing for the policy.
+    ///
+    /// A GET COUNTS ONCE A CAUSE: a get the engine refuses adds one to `counted` under the refusal's cause where no engine refused this get for that cause before, at this endpoint or at another, and nothing where one did. One get can count under more than one cause, and an offer that is not made counts nothing.
     pub(super) fn offer<'m, D: Datagrams<'m>>(
         &mut self,
         client: &mut Client<'m, D>,
         limits: Limits,
         turn: Turn,
+        counted: &mut AdmissionRefusals,
     ) -> Offered {
         debug_assert!(self.waiting());
         let now_us = turn.now_us;
         // The turn's deadline step ran first, so the wait is above zero; the engine bounds what its frames carry of it.
         let wait_us = self.deadline_us.saturating_sub(now_us);
-        let refused = |refused| match refused {
-            PutRefused::NoSession => Some(Signal::Lost),
-            PutRefused::Unrouted => Some(Signal::Unrouted),
-            PutRefused::RequestPressure | PutRefused::Interval => None,
+        // A put's or an invalidate's refusal: what the policy is shown where the owner is unavailable at this endpoint, else `waits`, the wait of its kind where the engine has no room yet. That arm holds `Interval` as well, which no operation of the table meets: `Limits::admits` refuses a submit whose `low` exceeds its `high`. Spent request numbers are neither, and show the policy nothing.
+        let refused = |refused, waits| match refused {
+            PutRefused::NoSession => Offered::Refused(Signal::Lost),
+            PutRefused::Unrouted => Offered::Refused(Signal::Unrouted),
+            PutRefused::RequestPressure | PutRefused::Interval => waits,
+            // The engine builds the spent request numbers for an invalidate alone.
+            PutRefused::RequestNumbersSpent => Offered::NumbersSpent,
         };
-        // An error carries what the policy is shown where the owner is unavailable at this endpoint, and nothing where the engine has no room yet.
         let offered = match self.request {
             Request::Get => client
                 .get_intended(
@@ -798,19 +929,44 @@ impl Operation {
                     wait_us,
                 )
                 .map(|id| Engine::Get { id, manifest: None })
-                .map_err(|refused| match refused {
-                    GetRefused::NoSession => Some(Signal::Lost),
-                    GetRefused::Unrouted => Some(Signal::Unrouted),
-                    GetRefused::ReceivePressure | GetRefused::RequestPressure => None,
+                .map_err(|refused| {
+                    let (count, offered) = match refused {
+                        GetRefused::NoSession => {
+                            (&mut counted.no_session, Offered::Refused(Signal::Lost))
+                        }
+                        GetRefused::Unrouted => {
+                            (&mut counted.unrouted, Offered::Refused(Signal::Unrouted))
+                        }
+                        GetRefused::ReceivePressure => {
+                            (&mut counted.receive_pressure, Offered::Waits(Room::Receive))
+                        }
+                        GetRefused::RequestPressure => {
+                            (&mut counted.request_pressure, Offered::Waits(Room::Request))
+                        }
+                    };
+                    let mark = 1 << refused as u8;
+                    if self.refused & mark == 0 {
+                        self.refused |= mark;
+                        *count += 1;
+                    }
+                    offered
                 }),
             Request::Put { version, .. } => client
                 .put(self.key, version, now_us, wait_us)
-                .map(|id| Engine::Put { id, supplied: 0 })
-                .map_err(refused),
+                .map(|id| Engine::Put {
+                    id,
+                    supplied: 0,
+                    starved: false,
+                })
+                .map_err(|cause| refused(cause, Offered::Waits(Room::Request))),
+            // An invalidate takes no request slot and reserves no receive box, so its wait names no room: the engine left its INVALIDATE unsent.
             Request::Invalidate { low, high } => client
-                .invalidate(self.key, low, high)
-                .map(|request| Engine::Invalidate { request })
-                .map_err(refused),
+                .invalidate_under(self.key, low, high)
+                .map(|sent| Engine::Invalidate {
+                    request: sent.request,
+                    epoch: sent.epoch,
+                })
+                .map_err(|cause| refused(cause, Offered::Unsent)),
         };
         match offered {
             Ok(engine) => {
@@ -818,8 +974,7 @@ impl Operation {
                 self.admission = Some(turn);
                 Offered::Admitted
             }
-            Err(Some(shown)) => Offered::Refused(shown),
-            Err(None) => Offered::Waits,
+            Err(refused) => refused,
         }
     }
 }
@@ -829,8 +984,12 @@ impl Operation {
 pub(super) enum Offered {
     /// The engine admitted it.
     Admitted,
-    /// The engine has no room for it yet; it waits at this endpoint.
-    Waits,
+    /// The engine has no room for a get or a put yet; it waits at this endpoint, and the wait carries the room the engine refused it for.
+    Waits(Room),
+    /// The engine left an invalidate's INVALIDATE unsent and the invalidate waiting at this endpoint: the session had no send sequence left for it, its frame failed to seal, or the transport refused or failed it. The turn that made the offer names the next one within the interval of this endpoint's client.
+    Unsent,
     /// The engine refused it unsent, for no session or no route, which the session policy is shown.
     Refused(Signal),
+    /// The engine refused an invalidate unsent because its client has spent its request numbers. The session policy is shown nothing: the session stands, and no opening restores the numbers.
+    NumbersSpent,
 }

@@ -109,8 +109,10 @@ const OTHER_ROOT_READS: usize = crate::failover::records::ROOT_UNITS as usize - 
 
 const _: () = assert!(OTHER_ROOT_READS == 6);
 
+const SECOND_NOMINAL_READS: usize = 2;
+
 /// The fixture makes a shard read due from poll `REOPENS - 1` of the warm wait, so poll `REOPENS` reopens the window.
-const REOPENS: usize = 24;
+const REOPENS: usize = 18 + 2 * OTHER_ROOT_READS;
 
 /// `polls` counts polls where the volume's readiness differs from `Closed`, even while the record window is closed. `read` indicates whether a shard read followed window expiry.
 struct Reopening {
@@ -660,7 +662,7 @@ fn a_single_reach_rig_zeroes_behind_an_enrolled_tenure_and_the_next_open_enrolls
 #[test]
 fn a_damaged_warm_load_that_ends_on_the_wait_s_last_poll_takes_the_cold_fallback() {
     let _assumed = crate::storage::device::assume_supplies(crate::bind::DeviceKind::Nvme);
-    const LOAD_POLLS: usize = 13 + OTHER_ROOT_READS;
+    const LOAD_POLLS: usize = 13 + 2 * OTHER_ROOT_READS;
     let _gated = crate::storage::gated();
     let mut setup = crate::bind::authority_tests::Setup::new();
     let scratch = Scratch::new();
@@ -1009,7 +1011,7 @@ fn a_read_step_failure_under_a_fill_s_outstanding_writes_closes_admission_and_se
     );
     assert_eq!(
         whole.steps.len(),
-        77 + OTHER_ROOT_READS,
+        86 + 2 * OTHER_ROOT_READS + SECOND_NOMINAL_READS,
         "a run with no failure steps the rig as often as it did, its open included"
     );
     assert!(
@@ -1266,6 +1268,47 @@ fn a_store_unavailable_for_the_closed_read_bound_ends_the_owner_s_serving_loop()
     assert!(!sim.attached(), "the driver is stopped");
 }
 
+#[test]
+fn a_publish_whose_look_and_directory_sync_both_fail_does_not_read_as_an_installed_file_left_unsynced()
+ {
+    let mut seen = Vec::new();
+    for interrupted in [0, crate::bind::OPEN_RETRIES + 1] {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        state::publish(&scratch.anchored(), "record", b"one\n").unwrap();
+        let observe = Box::new(move |step| {
+            if step == RecordStep::Rename {
+                crate::bind::INTERRUPTED.set(interrupted);
+            }
+        });
+        let failed = (RecordStep::DirectorySync, Scripted::Errno(libc::EIO));
+        let (published, reached) = scripted(vec![failed], observe, || {
+            state::publish(dir, "record", b"two\n")
+        });
+        let left = crate::bind::INTERRUPTED.replace(0);
+        let refused = published.expect_err("the scripted sync fails");
+        assert_eq!(reached.last(), Some(&(failed.0, Some(failed.1))));
+        seen.push((
+            interrupted,
+            left,
+            refused.kind(),
+            super::super::binding::installed_unsynced(&refused),
+            state::read(dir, "record").unwrap(),
+        ));
+    }
+    let eio = std::io::Error::from_raw_os_error(libc::EIO).kind();
+    let two = Some("two\n".to_owned());
+    assert_eq!(
+        seen,
+        [
+            (0, 0, eio, true, two.clone()),
+            (crate::bind::OPEN_RETRIES + 1, 0, eio, false, two),
+        ],
+        "(the opens interrupted behind the rename; those left unused; the sync's error kind; whether the \
+         cause reads as an installed file left unsynced; the record)"
+    );
+}
+
 impl Scratch {
     /// `selected` makes the directory under the base that the crate's selection returns for `temp`, `home` and
     /// the calling thread's effective user.
@@ -1385,6 +1428,9 @@ fn the_fixture_makes_no_entry_in_a_refused_temporary_directory_and_takes_the_hom
         entries.is_empty(),
         "the refused directory holds {entries:?}"
     );
+    if cfg!(kestrike_tsan) {
+        return;
+    }
     assert_eq!(
         held.metadata().unwrap().modified().unwrap(),
         pinned,

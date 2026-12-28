@@ -107,14 +107,20 @@ fn sim(args: &[OsString]) -> (Sim, bool) {
         Some(Command::Archive { output, cargo }) => (launcher::archive(&output, &cargo), false),
         Some(Command::Launch(input, options)) => {
             let ended = campaign_supervisor::sim::sim(&input, &options);
+            let refusal = format!("campaign sim: {}", ended.reason);
             match &ended.artifact {
-                Some(artifact) => campaign_supervisor::output::launch_line(serde_json::json!({
-                    "artifact": artifact.to_str(),
-                    "class": ended.class.name(),
-                    "capabilities": ended.capabilities,
-                    "reason": ended.reason,
-                })),
-                None => warn(&format!("campaign sim: {}", ended.reason)),
+                Some(artifact) => {
+                    campaign_supervisor::output::launch_line(serde_json::json!({
+                        "artifact": artifact.to_str(),
+                        "class": ended.class.name(),
+                        "capabilities": ended.capabilities,
+                        "reason": ended.reason,
+                    }));
+                    if ended.class != Sim::Counts {
+                        warn(&refusal);
+                    }
+                }
+                None => warn(&refusal),
             }
             (ended.class, ended.artifact.is_some())
         }

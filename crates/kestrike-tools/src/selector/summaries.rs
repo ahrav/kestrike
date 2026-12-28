@@ -16,7 +16,7 @@
 //! summary line and the end of the text each commit the started case first: the parser records the case
 //! with its verdict under the current target, or drops the case if it lacks a verdict.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::LazyLock;
 
@@ -26,6 +26,7 @@ use crate::classes::{NONSPACE, SPACE, compiled};
 use crate::json::{Integer, MAX_INTEGER_DIGITS};
 use crate::python::{self, DIGIT};
 use crate::text::{Text, text};
+use crate::verify_receipts::{QUOTED, cut, cut_note};
 
 /// The code of every refusal of [`parse_summaries`].
 pub const EXECUTION_MISMATCH: i32 = 4;
@@ -132,7 +133,8 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {}
 
 /// `Summary` aggregates the counts and case names of one target. The counts are sums over the target's
-/// summary lines and the names come from its case lines; the two sources can disagree.
+/// summary lines. The names come from the target's case lines, or from its outcome record after
+/// [`Summary::take_record`]. The summary-line counts can differ from the lengths of the name lists.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Summary {
     lines: usize,
@@ -143,6 +145,7 @@ pub struct Summary {
     ok: Vec<String>,
     failed_names: Vec<String>,
     ignored_names: Vec<String>,
+    recorded: bool,
 }
 
 impl Summary {
@@ -180,6 +183,32 @@ impl Summary {
     /// The names of the cases recorded as `ignored`, in arrival order, each repeat kept.
     pub fn ignored_names(&self) -> &[String] {
         &self.ignored_names
+    }
+
+    /// `recorded` is true after [`Summary::take_record`].
+    pub fn recorded(&self) -> bool {
+        self.recorded
+    }
+
+    /// `take_record` replaces the names of the case lines with a record's `ok`, `failed` and `ignored`
+    /// names. It returns the count of the record's names that the case lines of the same verdict lack.
+    pub(super) fn take_record(&mut self, [ok, failed, ignored]: [Vec<String>; 3]) -> usize {
+        let held = [
+            &mut self.ok,
+            &mut self.failed_names,
+            &mut self.ignored_names,
+        ];
+        let mut unread = 0;
+        for (held, record) in held.into_iter().zip([ok, failed, ignored]) {
+            let read: HashSet<&str> = held.iter().map(String::as_str).collect();
+            unread += record
+                .iter()
+                .filter(|name| !read.contains(name.as_str()))
+                .count();
+            *held = record;
+        }
+        self.recorded = true;
+        unread
     }
 
     fn names(&mut self, verdict: Verdict) -> &mut Vec<String> {
@@ -224,6 +253,7 @@ pub fn new_summary() -> Summary {
         ok: Vec::new(),
         failed_names: Vec::new(),
         ignored_names: Vec::new(),
+        recorded: false,
     }
 }
 
@@ -264,6 +294,12 @@ pub fn target_of(stripped: &str) -> Option<String> {
     None
 }
 
+pub fn executable_of(stripped: &str) -> Option<&str> {
+    stripped
+        .rsplit_once(" (")
+        .and_then(|(_, path)| path.strip_suffix(')'))
+}
+
 /// `parse_summaries` returns each target that holds a summary line or a recorded case, in the order of
 /// its first record, with its [`Summary`].
 ///
@@ -296,6 +332,23 @@ pub fn parse_summaries(run: &Text) -> Result<Vec<(String, Summary)>, Error> {
 
 fn refused(reason: Text) -> Error {
     Error::Refused(Refusal::new(EXECUTION_MISMATCH, reason))
+}
+
+pub(super) fn quoted(line: &Text) -> Text {
+    match cut(line, QUOTED) {
+        Some((first, more)) => text!(first.repr(), cut_note(more)),
+        None => Text::from(line.repr()),
+    }
+}
+
+fn named(words: &str) -> String {
+    match words.char_indices().nth(QUOTED) {
+        Some((at, _)) => {
+            let more = words[at..].chars().count();
+            format!("{}{}", &words[..at], cut_note(more))
+        }
+        None => words.to_owned(),
+    }
 }
 
 /// What one line of a run is to the parser: the first of its rules that holds for the line, less
@@ -377,7 +430,7 @@ impl Parser {
             Line::Marker => {
                 return Err(refused(text!(
                     "cancel or timeout marker: ",
-                    stripped.repr()
+                    quoted(stripped)
                 )));
             }
             Line::Outcome(name, verdict) => {
@@ -420,7 +473,7 @@ impl Parser {
                 "the ",
                 name,
                 " count in ",
-                self.current,
+                named(&self.current),
                 " sums past ",
                 MAX_INTEGER_DIGITS,
                 " digits"
@@ -430,7 +483,13 @@ impl Parser {
     }
 
     fn mismatch(&self, what: &str, stripped: &Text) -> Error {
-        refused(text!(what, " in ", self.current, ": ", stripped.repr()))
+        refused(text!(
+            what,
+            " in ",
+            named(&self.current),
+            ": ",
+            quoted(stripped)
+        ))
     }
 
     /// `count` reads group `group` of `summary` as an integer, or faults with a sentence that names
@@ -441,9 +500,9 @@ impl Parser {
                 "the ",
                 name,
                 " count in ",
-                self.current,
+                named(&self.current),
                 " reads as no integer: ",
-                error
+                named(&error)
             ))
         })
     }

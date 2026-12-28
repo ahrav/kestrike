@@ -13,9 +13,9 @@ use super::super::row_copy::Scratch;
 use super::super::row_copy_tests::Temporary;
 use super::super::unheld::LANE_SCRIPT;
 use super::{
-    Attempt, Ended, HOMES, Held, JOBS, LINE_BOUNDS, PINS, PROFILE, RECIPE, REQUIRE_BODY, Rerun,
-    STREAM_LIMIT, THREADS, borne, built, child, children, failed, halt, held, inherited, pinned,
-    settled, stored, unrerunnable, worded,
+    Attempt, Ended, HOMES, Held, JOBS, LIBRARY_BUILD, LIBRARY_SELECTIONS, LINE_BOUNDS, PROFILE,
+    RECIPE, REQUIRE_BODY, Rerun, STREAM_LIMIT, THREADS, borne, built, child, children, excluded,
+    failed, first_ended, halt, held, inherited, pinned, settled, stored, unrerunnable, worded,
 };
 use crate::environ;
 use crate::measurement_frame::tracked_tree::{self, commit, repository};
@@ -28,6 +28,17 @@ use crate::red_green::runner::{INTERRUPTED, NOT_REPRODUCED, REJECTED, REPRODUCED
 use crate::temp_dir::make_temp_dir;
 use crate::test_run::{Stop, Supervised};
 use crate::text::Text;
+
+/// The lane's pins that are values, as the `env` block of the hosted workflow states them: the
+/// two toolchains, and the native install's two versions and two commits.
+const PINS: [&str; 6] = [
+    "STABLE",
+    "NIGHTLY",
+    "SPDK_VERSION",
+    "DPDK_VERSION",
+    "SPDK_COMMIT",
+    "DPDK_COMMIT",
+];
 
 /// The reproducer's interruption and its watchdog end a rerun as incomplete, each under its
 /// own code; a passed and a failed test are its verdicts, and every other exit is none.
@@ -1631,4 +1642,125 @@ fn a_record_s_test_is_rerun_in_the_one_target_of_its_package_that_bears_the_inve
         let reason = reason.reason().to_string();
         assert!(reason.starts_with(&why), "{package} {own}: {reason}");
     }
+}
+
+/// The selections by which a mutant's rerun builds the workspace's library tests are the
+/// lane's own. The case reads the checkout's lane script by its words, with no reader of the
+/// arm's: each array stands there with exactly the words that the arm reads of it, the lane
+/// builds the two by the arm's words of a build and in the arm's order, the first array
+/// leaves the tools crate out and the second does not, and the second leaves out nothing
+/// that the first keeps, so that the second build finds the first's targets built.
+#[test]
+fn a_rerun_s_two_builds_of_library_tests_are_the_lane_script_s_own() {
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let script = fs::read_to_string(top.join(LANE_SCRIPT)).expect("the lane script reads");
+    let words: Vec<&str> = script
+        .split_whitespace()
+        .filter(|word| *word != "\\")
+        .collect();
+    let words = format!(" {} ", words.join(" "));
+    let cargo = format!(
+        "\"${{STABLE_CARGO[@]}}\" {})",
+        LIBRARY_BUILD[1..5].join(" ")
+    );
+    assert!(words.contains(&cargo), "the lane builds by: {cargo}");
+    let mut members = Vec::new();
+    let mut behind = 0;
+    for name in LIBRARY_SELECTIONS {
+        let read = excluded(&script, name).expect("the script states the selection");
+        let stated = format!(" {name}=({}) ", read.join(" "));
+        assert!(words.contains(&stated), "the script holds: {stated}");
+        let built = format!(
+            " \"${{built[@]}}\" {} \"${{{name}[@]}}\" ",
+            LIBRARY_BUILD[5]
+        );
+        let at = words[behind..].find(&built);
+        behind += at.unwrap_or_else(|| panic!("the lane builds, in order: {built}"));
+        let names: Vec<&str> = read.chunks(2).map(|pair| pair[1]).collect();
+        members.push(names);
+    }
+    let [first, second] = &members[..] else {
+        panic!("two selections");
+    };
+    assert!(first.contains(&"kestrike-tools") && !second.contains(&"kestrike-tools"));
+    assert!(!first.contains(&"kestrike") && !second.is_empty());
+    assert!(second.iter().all(|member| first.contains(member)));
+}
+
+/// An array of the lane's script is read where it opens a line, through its closing
+/// parenthesis, as pairs of `--exclude` and a member's name, and as nothing else. Each
+/// expected list is written here. The table rejects a reader that takes the array of a
+/// longer name, one that takes the array's first line alone, and one that hands Cargo a word
+/// that is no member's name.
+#[test]
+fn a_selection_is_the_pairs_of_one_array_that_opens_a_line_of_the_script() {
+    let both = "  library=(--exclude one --exclude two-b\n    --exclude three_c)\n  tools_library=(--exclude one)\n";
+    for (script, name, wanted) in [
+        (
+            both,
+            "library",
+            Some("--exclude one --exclude two-b --exclude three_c"),
+        ),
+        (both, "tools_library", Some("--exclude one")),
+        ("library=()\n", "library", Some("")),
+        ("  tools_library=(--exclude one)\n", "library", None),
+        ("  local library=(--exclude one)\n", "library", None),
+        ("  library=(--exclude one\n", "library", None),
+        ("  library=(one)\n", "library", None),
+        ("  library=(--exclude)\n", "library", None),
+        ("  library=(--exclude one two)\n", "library", None),
+        ("  library=(--exclude --exclude)\n", "library", None),
+        ("  library=(--exclude \"${others[@]}\")\n", "library", None),
+        ("  library=(--exclude $(members))\n", "library", None),
+    ] {
+        let read = excluded(script, name).map(|words| words.join(" "));
+        match (read, wanted) {
+            (Ok(read), Some(wanted)) => assert_eq!(read, wanted, "{script:?}"),
+            (Err(refused), None) => {
+                let reason = refused.reason().to_string();
+                let stated = format!("states no array {name} of --exclude and a member's name");
+                assert!(reason.contains(&stated), "{script:?}: {reason}");
+            }
+            (read, wanted) => panic!("{script:?}: {:?}, wanted {wanted:?}", read.ok()),
+        }
+    }
+}
+
+/// The reader reports a missing error stream or a link as unread.
+#[test]
+fn the_first_step_s_error_stream_is_told_by_its_last_line_or_as_empty_or_as_unread() {
+    let scratch = Directory::new("row-first-step");
+    let stream = scratch.0.join("lane-0.stderr");
+    let ended = "the lane's first step ended its error stream with: ";
+    fs::write(
+        &stream,
+        "the lane starts\nline 594: X: unbound variable\r\n \n\n",
+    )
+    .expect("the stream is written");
+    assert_eq!(
+        first_ended(&scratch.0),
+        format!("{ended}\"line 594: X: unbound variable\"")
+    );
+    fs::write(&stream, format!("a line\n{}\n", "x".repeat(300))).expect("a long line is written");
+    assert_eq!(
+        first_ended(&scratch.0),
+        format!("{ended}\"{}\" and 44 more bytes", "x".repeat(256))
+    );
+    for blank in ["", " \n\t\n"] {
+        fs::write(&stream, blank).expect("a blank stream is written");
+        assert_eq!(
+            first_ended(&scratch.0),
+            "the lane's first step wrote nothing to its error stream"
+        );
+    }
+    let unread = "the error stream of the lane's first step could not be read: ";
+    fs::remove_file(&stream).expect("the stream is removed");
+    let absent = first_ended(&scratch.0);
+    assert!(absent.starts_with(unread), "{absent}");
+    let elsewhere = scratch.0.join("elsewhere.txt");
+    fs::write(&elsewhere, "a line of another file\n").expect("a file beside it is written");
+    std::os::unix::fs::symlink(&elsewhere, &stream).expect("a link stands at the stream's name");
+    let linked = first_ended(&scratch.0);
+    assert!(linked.starts_with(unread), "{linked}");
+    assert!(!linked.contains("a line of another file"), "{linked}");
 }

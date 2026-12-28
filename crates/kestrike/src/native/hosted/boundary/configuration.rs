@@ -120,6 +120,7 @@ pub(super) unsafe fn build(record: &abi::Config) -> Option<Config> {
         key_epoch: record.key_epoch,
         clients: clients.iter().map(client).collect(),
         slots: slots.iter().map(slot).collect::<Option<_>>()?,
+        key_function: abi::key_function_of(record.key_function)?,
         entries: record.entries,
         metadata_cap: record.metadata_cap,
         body_cap: record.body_cap,

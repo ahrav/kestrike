@@ -354,7 +354,7 @@ pub(crate) fn answered(
     let reply = match outcome {
         Outcome::Committed(_) => Reply::Committed,
         Outcome::NotCommitted(_) => Reply::Refused,
-        Outcome::Unknown => Reply::Unknown,
+        Outcome::Unknown | Outcome::Throttled => Reply::Unknown,
     };
     let wrote = store.0.borrow().versions(key).len() > versions;
     hook.answered.push(Answered { step, reply, wrote });
@@ -367,6 +367,27 @@ pub(super) fn down_open(hook: &FaultHook) -> bool {
     (hook.armed).is_some_and(|(fault, ..)| {
         !hook.answered.is_empty() && hook.down_rounds < fault.down_rounds()
     })
+}
+
+thread_local! {
+    /// When true, [`target_due`] fires once the gate has admitted the transfer.
+    pub(crate) static LOST_AT_ADMISSION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(crate) fn refuse_armed(entry: &str) {
+    assert!(
+        !LOST_AT_ADMISSION.get(),
+        "LOST_AT_ADMISSION is armed, and {entry} stands for a run under no case"
+    );
+}
+
+/// For `target-dies`, [`target_due`] follows [`target_named`] when [`LOST_AT_ADMISSION`] is false and fires at
+/// transfer admission when the flag is true.
+pub(super) fn target_due(fleet: &Fleet<'_>) -> bool {
+    match LOST_AT_ADMISSION.get() {
+        true => fleet.waves.first_transfer().is_some(),
+        false => target_named(fleet),
+    }
 }
 
 /// Whether the handed cell's record names the armed fault's target owner.

@@ -19,8 +19,8 @@ use std::sync::{LazyLock, mpsc};
 use std::time::Duration;
 
 use super::{
-    Form, ReadStep, Status, Steps, block_of, read_at_most, read_file, read_in_blocks, read_open,
-    read_open_with, status_of,
+    Form, ReadStep, Status, Steps, Watch, block_of, read_at_most, read_file, read_in_blocks,
+    read_open, read_open_with, status_of,
 };
 use crate::fixtures::close;
 use crate::genmc::case::tests::socket_at;
@@ -1231,4 +1231,88 @@ fn a_surrogate_spelling_of_utf8_is_named_by_its_decoded_text() {
             ))))
         );
     }
+}
+
+#[test]
+fn a_watch_records_the_blob_id_of_each_read_that_returns_bytes_from_below_its_directory() {
+    const HELLO: &str = "ce013625030ba8dba906f756967f9e9ca394464a";
+    let scratch = Scratch::new("hit-gate-watch");
+    let (top, beside) = (scratch.0.join("top"), scratch.0.join("beside"));
+    for directory in [&top.join("below"), &beside] {
+        fs::create_dir_all(directory).expect("the directory is made");
+    }
+    let inside = top.join("below/a");
+    for path in [&inside, &beside.join("a")] {
+        fs::write(path, b"hello\n").expect("the file is written");
+    }
+    let read = |path: &Path, form| read_file(path, form, &file(), None);
+    assert_eq!(read(&inside, Form::Path), Ok(b"hello\n".to_vec()));
+    let watch = Watch::over(&top);
+    assert_eq!(watch.seen(), []);
+    assert!(read(&inside, Form::Path).is_ok());
+    assert!(read(&beside.join("a"), Form::Path).is_ok());
+    assert!(read(&top.join("absent"), Form::Path).is_err());
+    let once = [(PathBuf::from("below/a"), Some(HELLO.to_owned()))];
+    assert_eq!(watch.seen(), once);
+    fs::write(&inside, b"other\n").expect("the file is written again");
+    assert_eq!(watch.seen(), once);
+    assert!(read(&top.join("below/./a"), Form::Text).is_ok());
+    assert!(std::thread::scope(|scope| scope.spawn(|| read(&inside, Form::Path)).join()).is_ok());
+    assert!(crate::selector::read(&inside).is_ok());
+    let seen = watch.seen();
+    assert_eq!(seen.len(), 4);
+    assert!(seen.iter().all(|(path, _)| path == Path::new("below/a")));
+    assert!(
+        seen[1..]
+            .iter()
+            .all(|(_, blob)| blob.as_deref() != Some(HELLO))
+    );
+    assert_eq!(seen[1].1, seen[3].1);
+    drop(watch);
+    assert_eq!(Watch::over(&top).seen(), []);
+}
+
+#[test]
+fn each_watch_over_one_directory_keeps_its_own_record_until_its_own_drop() {
+    const HELLO: &str = "ce013625030ba8dba906f756967f9e9ca394464a";
+    let scratch = Scratch::new("hit-gate-watches");
+    let path = scratch.0.join("a");
+    fs::write(&path, b"hello\n").expect("the file is written");
+    let read = || read_file(&path, Form::Path, &file(), None);
+    let once = [(PathBuf::from("a"), Some(HELLO.to_owned()))];
+    let first = Watch::over(&scratch.0);
+    assert!(read().is_ok());
+    let second = Watch::over(&scratch.0);
+    assert_eq!((first.seen(), second.seen()), (once.to_vec(), Vec::new()));
+    assert!(read().is_ok());
+    assert_eq!(second.seen(), once);
+    drop(second);
+    assert_eq!(first.seen(), [once.clone(), once.clone()].concat());
+    assert!(read().is_ok());
+    assert_eq!(first.seen().len(), 3);
+}
+
+#[test]
+fn a_watch_records_a_read_through_a_link_or_a_parent_step_under_the_file_s_resolved_name() {
+    const HELLO: &str = "ce013625030ba8dba906f756967f9e9ca394464a";
+    let scratch = Scratch::new("hit-gate-watch-names");
+    let home = fs::canonicalize(&scratch.0).expect("the scratch directory resolves");
+    let (top, beside) = (home.join("top"), home.join("beside"));
+    for directory in [&top.join("below"), &beside] {
+        fs::create_dir_all(directory).expect("the directory is made");
+    }
+    for path in [&top.join("below/a"), &beside.join("a")] {
+        fs::write(path, b"hello\n").expect("the file is written");
+    }
+    symlink(&top, home.join("link")).expect("the link to the top is made");
+    let watch = Watch::over(&top);
+    let read = |path: PathBuf| read_file(&path, Form::Text, &file(), None);
+    assert!(read(home.join("link/below/a")).is_ok());
+    assert!(read(top.join("below/../below/a")).is_ok());
+    assert!(read(beside.join("../top/below/a")).is_ok());
+    assert!(crate::selector::read(&home.join("link/below/a")).is_ok());
+    assert!(read(top.join("../beside/a")).is_ok());
+    assert!(read(home.join("link/../beside/a")).is_ok());
+    let named = (PathBuf::from("below/a"), Some(HELLO.to_owned()));
+    assert_eq!(watch.seen(), vec![named; 4]);
 }

@@ -178,7 +178,7 @@ pub(super) fn storage_changed(
     )
 }
 
-fn storage_edited(
+pub(super) fn storage_edited(
     payload_bytes: usize,
     (read_ops, read_commands, read_ahead): (u32, u32, u8),
     record: RecordConfig,
@@ -2375,6 +2375,27 @@ fn an_unmapped_terminal_is_counted_stale_and_changes_nothing() {
 }
 
 #[test]
+fn the_owners_terminals_call_counts_an_unmapped_terminal_stale_once() {
+    let storage = storage(2);
+    let arena = arena();
+    let (mut volume, control) = attach(&storage, &arena, TICK);
+    control.inject(
+        Completion {
+            token: CommandToken::from_raw(1 << 16),
+            status: DeviceStatus::Kernel(4096),
+        },
+        super::super::device::sim::Injection::Foreign,
+    );
+    let before = volume.report().stale;
+    volume.poll_terminals(0, &Vec::with_capacity(4));
+    assert_eq!(
+        volume.report().stale - before,
+        1,
+        "the terminals call, with room in its output, picks the unmapped completion and counts it stale once"
+    );
+}
+
+#[test]
 fn write_faults_fail_the_set_and_never_count_as_complete() {
     for fault in [
         Fault::Short { units: 1 },
@@ -3119,7 +3140,14 @@ fn a_staged_metadata_command_takes_its_slot_back_at_a_write_terminal() {
         step(&mut volume, &control, &mut out);
         volume.take_unit()
     });
-    assert_eq!(done, Some(UnitDone::Read { slot: 0, unit: 0 }));
+    assert_eq!(
+        done,
+        Some(UnitDone::Read {
+            slot: 0,
+            unit: 0,
+            count: 1
+        })
+    );
     assert_eq!(
         volume.write_room(),
         2,

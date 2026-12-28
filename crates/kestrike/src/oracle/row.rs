@@ -76,7 +76,8 @@ pub(crate) struct Row {
     /// The device-boundary evidence of a write submission or completion: each captured write command of the attempt and its delivered terminal.
     pub(crate) commands: Option<Vec<super::command::CommandEvidence>>,
     /// The tenure tag of a completed response; on a `Restart`, the tenure it
-    /// activates.
+    /// activates; on a `Dropped` or a `LoadRefused` row, the tenure that
+    /// dropped the cut or whose load refused it.
     pub(crate) tenure: Option<Tenure>,
     /// Where a request's effect lands: the tenure its session was bound to
     /// when it was sent, or the client's high-water at send as a floor.
@@ -93,11 +94,13 @@ pub(crate) struct Row {
     /// at its linearization point.
     pub(crate) covers: Option<Cover>,
     /// The retained cut an activation recovers from, a restore names, a
-    /// capture belongs to, or a cut record names.
+    /// capture belongs to, a cut record names, a drop gave up, or a refused
+    /// load left.
     pub(crate) cut: Option<CutId>,
     /// A captured entry's row unit and payload unit.
     pub(crate) captured_units: Option<(u32, u32)>,
-    /// The unit a damage row names; `None` names the whole volume.
+    /// The unit a damage row names; `None` names the whole volume. On a
+    /// `LoadRefused` row, the unit of a journal block that the load read.
     pub(crate) damaged_unit: Option<u32>,
     /// The load cause a `Dropped` row names.
     pub(crate) load_cause: Option<LoadCause>,
@@ -277,6 +280,7 @@ impl Row {
                     | ActionKind::Captured
                     | ActionKind::CutRecorded
                     | ActionKind::Dropped
+                    | ActionKind::LoadRefused
             )
         {
             return Some(Field::Cut);
@@ -284,7 +288,9 @@ impl Row {
         if self.captured_units.is_some() && self.kind != ActionKind::Captured {
             return Some(Field::CapturedUnits);
         }
-        if self.damaged_unit.is_some() && self.kind != ActionKind::Damaged {
+        if self.damaged_unit.is_some()
+            && !matches!(self.kind, ActionKind::Damaged | ActionKind::LoadRefused)
+        {
             return Some(Field::DamagedUnit);
         }
         if self.load_cause.is_some() && self.kind != ActionKind::Dropped {

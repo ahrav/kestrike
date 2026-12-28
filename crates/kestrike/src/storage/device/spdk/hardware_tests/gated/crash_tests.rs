@@ -34,7 +34,7 @@ use super::crash::{
 };
 use super::instants::{Armed, Given, Instant, Record, Watch, line, recorded, refilled, watching};
 use super::owner::{SERVICING, Tenured};
-use super::owner_tests::{Doubled, Run, SEED, rig, shape, tenured_by};
+use super::owner_tests::{Doubled, Paced, Run, SEED, rig, shape, tenured_by};
 use crate::bind::authority_tests::{Setup, owner_setup};
 use crate::storage::device::sim::{SimControl, Stage};
 use crate::storage::owner_fixture::TestPlatform;
@@ -54,6 +54,7 @@ struct Cycle {
 impl Cycle {
     fn new() -> Self {
         let setup = owner_setup();
+        super::owner_tests::bind_alone(&setup);
         let exercise = Exercise {
             base: based(&setup.state),
             workload: Path::new(env!("CARGO_MANIFEST_DIR")).join(FIXTURE),
@@ -62,6 +63,7 @@ impl Cycle {
             event: Event::Plain,
             arm: Arm::Event,
             peer: None,
+            boundary: None,
         };
         let (acts, _) = exercise.loaded().unwrap();
         let serial = crate::bind::mappings_tests::sample(None)
@@ -197,6 +199,7 @@ fn tenure<T: Send>(
             requested: Some(&requested),
             stops_at_open: false,
             patience_us: if ordinal == 1 { 200_000 } else { 10_000_000 },
+            serving_clock: &Paced::open,
             ..Run::of(ordinal)
         };
         let tenured = tenured_by(rig, doubled, &cycle.setup, run);
@@ -642,6 +645,7 @@ fn a_streaming_fill_relays_its_record_and_streams_until_the_kill_and_a_whole_str
             instant: Some(Instant::Streaming),
             rounds: 2,
             pace_ms: 1,
+            ..Given::default()
         };
         let cycle = Cycle::new();
         let (exercise, acts) = (&cycle.exercise, &cycle.acts);
@@ -892,6 +896,7 @@ fn a_miss_of_the_owed_fill_that_the_ledger_lacks_fails_the_check_behind_a_stream
         instant: Some(Instant::Streaming),
         rounds: 2,
         pace_ms: 1,
+        ..Given::default()
     };
     let cycle = Cycle::new();
     let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
@@ -5513,6 +5518,115 @@ fn a_check_behind_a_refused_open_judges_the_cycle_under_the_session_its_adopted_
     );
 }
 
+#[test]
+fn a_fill_behind_a_standing_pattern_reaches_the_owner_of_the_next_generation_alone() {
+    use super::super::cell::replace::{Change, GENERATION, Report, Side, change_record};
+    let given = Given::default();
+    let cycle = Cycle::new();
+    let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (_, sent, _) = tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |_| {
+        fill(exercise, &given)
+    });
+    assert_eq!(sent, (0, String::new()), "premise: the first pattern");
+    opening_from(exercise, 1, (2, (2 << 32) | 2), false);
+    let name = record_name("open", 2);
+    let open = state::read(dir, &name).unwrap().expect("the open record");
+    let mut open: Value = serde_json::from_str(open.trim_end()).unwrap();
+    open["generation"] = 2.into();
+    state::publish(dir, &name, format!("{open}\n").as_bytes()).unwrap();
+    let filled = |event: Event, answers: bool| {
+        let reached = Cell::new(false);
+        let connect = |_: &Exercise, _: &Acts, _: &Opening| {
+            reached.set(true);
+            answers
+                .then_some(Unanswered)
+                .ok_or_else(|| "no owner listens".to_owned())
+        };
+        let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
+        let exercise = Exercise {
+            event,
+            ..exercise.clone()
+        };
+        let mut out = Vec::new();
+        let exit = filling(&exercise, own_euid(), &given, connect, timing, &mut out);
+        (exit, reached.get())
+    };
+    let next = [Event::Replace, Event::Return];
+    let refused = |what: &str| {
+        for event in next {
+            assert_eq!(filled(event, true), (2, false), "{event:?}: {what}");
+        }
+    };
+    refused("no generation record");
+    let side = |serial: &str, generation, attempts| Side {
+        serial: serial.to_owned(),
+        generation,
+        owner: 1,
+        attempts,
+    };
+    let change = Change {
+        former: side("vol0a", 1, 1),
+        successor: side("vol0b", 2, 0),
+        report: Report::Harness,
+    };
+    let line = change_record(base, 2, &change);
+    state::publish(dir, &record_name(GENERATION, 2), line.as_bytes()).unwrap();
+    assert_eq!(filled(Event::Plain, true), (2, false), "another event");
+    let claim = dir.join("cell-second-fill.2");
+    for _ in 0..2 {
+        assert_eq!(
+            filled(Event::Replace, false),
+            (1, true),
+            "an owner that listens no more"
+        );
+        assert!(
+            !claim.exists(),
+            "a fill that connected to nobody can run again"
+        );
+    }
+    let ledger = std::fs::read(dir.join(LEDGER)).unwrap();
+    assert_eq!(
+        filled(Event::Replace, true),
+        (1, true),
+        "a first act with no reply"
+    );
+    assert!(
+        std::fs::read(dir.join(LEDGER)).unwrap() == ledger,
+        "premise: no row"
+    );
+    refused("a second fill connected ahead");
+    std::fs::remove_file(claim).unwrap();
+    let header = ledger
+        .split_inclusive(|byte| *byte == b'\n')
+        .next()
+        .unwrap();
+    std::fs::write(dir.join(LEDGER), header).unwrap();
+    refused("a ledger with no act");
+    std::fs::remove_file(dir.join(LEDGER)).unwrap();
+    refused("no ledger");
+    assert_eq!(
+        filled(Event::Plain, true),
+        (2, false),
+        "no ledger under another event"
+    );
+    std::fs::remove_file(dir.join(record_name(GENERATION, 2))).unwrap();
+    refused("no ledger and no generation record");
+}
+
+struct Unanswered;
+
+impl super::super::cell::channel::Call for Unanswered {
+    fn call(
+        &mut self,
+        _: super::super::cell::ops::Request,
+    ) -> Result<super::super::cell::channel::Reply, String> {
+        Err("no reply".to_owned())
+    }
+}
+
 /// What [`returned`] returns: the exit and the lines of its two checks, and the reader's read of the planted
 /// record.
 type Returned = ([(i32, String); 2], Result<Option<Reused>, String>);
@@ -7036,6 +7150,7 @@ fn a_fourth_start_given_a_held_instant_or_streaming_is_held_to_the_start_directl
             instant: Some(instant),
             rounds: 2,
             pace_ms: 1,
+            ..Given::default()
         };
         let cycle = Cycle::new();
         let exercise = &cycle.exercise;
@@ -8102,6 +8217,13 @@ fn held_record(word: &str, (payload, metadata): (u64, u64), ranges: &[[u64; 2]])
             "payload_writes": payload, "metadata_commands": metadata, "table_commands": 7,
         },
         "journal": {"certified": 0, "persisted": 4, "head": 5},
+        "tries": {
+            "pool_gate": 0, "shard_gates": 0, "capture_owner": 0,
+            "capture_lane": {
+                "sample": 0, "continuation": 0, "certification": 0, "extension": 0, "placement": 0,
+                "open": 0,
+            },
+        },
         "acked": 4, "owed": 4, "in_flight": null, "ranges": ranges, "unlisted_rise": 0,
         "reuse": null,
     });
@@ -10658,6 +10780,7 @@ fn a_stream_sends_no_refill_behind_a_ledger_that_is_not_the_whole_pattern_under_
         instant: Some(Instant::Streaming),
         rounds: 2,
         pace_ms: 0,
+        ..Given::default()
     };
     for row in ["whole", "a row less", "a row more", "another session"] {
         let cycle = Cycle::new();
@@ -10747,6 +10870,7 @@ fn a_stream_over_a_ledger_whose_every_key_ends_on_an_invalidation_returns_with_n
                 instant: Some(Instant::Streaming),
                 rounds: u64::MAX,
                 pace_ms: 0,
+                ..Given::default()
             };
             let (sent, paused) = (Cell::new(0), Cell::new(0));
             let noted = Noted::connected(Counting(&sent, SESSION), acts.clone(), SESSION);
@@ -11199,6 +11323,7 @@ fn a_fill_behind_its_relayed_instant_exits_0_on_a_call_with_no_reply_and_1_on_an
             instant: Some(Instant::Streaming),
             rounds: 2,
             pace_ms: 1,
+            ..Given::default()
         };
         let cycle = Cycle::new();
         let (exercise, sent) = (&cycle.exercise, cycle.acts.steps().count() as u64);
@@ -11257,6 +11382,7 @@ fn a_fill_exits_1_on_a_call_with_no_reply_ahead_of_the_flushed_instant_line_and_
             instant: Some(Instant::Streaming),
             rounds: 2,
             pace_ms: 1,
+            ..Given::default()
         };
         let cycle = Cycle::new();
         let (exercise, dir) = (&cycle.exercise, cycle.dir());
@@ -11368,6 +11494,7 @@ fn a_streaming_fill_publishes_no_ask_behind_an_acknowledgment_under_another_sess
             instant: Some(Instant::Streaming),
             rounds: 2,
             pace_ms: 1,
+            ..Given::default()
         };
         let cycle = Cycle::new();
         let (exercise, dir) = (&cycle.exercise, cycle.dir());
@@ -11427,6 +11554,7 @@ fn a_streaming_fill_relays_the_answer_to_its_own_ask_and_no_record_that_answers_
             instant: Some(Instant::Streaming),
             rounds: 1,
             pace_ms: 1,
+            ..Given::default()
         };
         let cycle = Cycle::new();
         let (exercise, dir) = (&cycle.exercise, cycle.dir());
@@ -11534,6 +11662,7 @@ fn a_streaming_fill_publishes_its_ask_behind_the_acknowledgment_of_half_of_the_f
         instant: Some(Instant::Streaming),
         rounds: 1,
         pace_ms: 1,
+        ..Given::default()
     };
     let cycle = Cycle::new();
     let (exercise, dir) = (&cycle.exercise, cycle.dir());
@@ -11580,57 +11709,70 @@ fn a_streaming_fill_publishes_its_ask_behind_the_acknowledgment_of_half_of_the_f
 #[test]
 fn a_fill_given_a_held_instant_behind_an_earlier_start_of_its_cycle_exits_2_ahead_of_its_connection()
  {
-    let given = Given {
-        instant: Some(Instant::PayloadWrite),
-        ..Given::default()
-    };
-    let cycle = Cycle::new();
-    let (exercise, dir) = (&cycle.exercise, cycle.dir());
-    let arena = shape().arena(TestPlatform::heap(4096));
-    let (mut rig, _) = rig(&arena);
-    let mut doubled = Doubled::new();
-    let (first, (), _) = tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |kill| {
-        kill.store(true, Ordering::Release);
-    });
-    assert_eq!(first.open, Opened::Cold, "{first:?}");
-    let second = shape().arena(TestPlatform::heap(4096));
-    let mut rig = rebooted(&rig, &second);
-    let (second, (exit, out, connected), parks) =
-        tenure(&cycle, (&mut rig, &mut doubled), (2, &given), |kill| {
-            let connected = Cell::new(false);
-            let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
-                connected.set(true);
-                commands::remote(exercise, acts, opening)
-            };
-            let mut now = 0;
-            let mut stepped = || {
-                now += 200_000_000;
-                Some(now)
-            };
-            let mut out = Vec::new();
-            let timing: Timing<'_> = (&mut stepped, &mut |pace| std::thread::sleep(pace));
-            let exit = filling(exercise, own_euid(), &given, connect, timing, &mut out);
+    let point = Instant::Point(super::instant::Instant::SegmentWrite);
+    let words = [
+        (Instant::PayloadWrite, "KESTRIKE_CELL_INSTANT"),
+        (point, "KESTRIKE_CELL_POINT"),
+    ];
+    for (instant, named) in words {
+        let given = Given {
+            instant: Some(instant),
+            ..Given::default()
+        };
+        let cycle = Cycle::new();
+        let (exercise, dir) = (&cycle.exercise, cycle.dir());
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, _) = rig(&arena);
+        let mut doubled = Doubled::new();
+        let (first, (), _) = tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |kill| {
             kill.store(true, Ordering::Release);
-            (exit, String::from_utf8(out).unwrap(), connected.get())
         });
-    assert!(
-        second.open != Opened::Refused && parks == 0,
-        "the owner of start 2 served and held at no instant: {second:?}"
-    );
-    assert_eq!(
-        Armed::read(dir, cycle.base(), 2)
-            .unwrap()
-            .map(|armed| armed.instant),
-        given.instant,
-        "start 2 was given the instant of its cycle"
-    );
-    assert_eq!(
-        (exit, out.as_str(), connected),
-        (2, "", false),
-        "start 2 stands behind start 1 and arms no hold: the fill is refused ahead of its connection"
-    );
-    let ledger = Book::open(dir, &exercise.header()).unwrap();
-    assert!(ledger.is_none(), "the refused fill wrote no ledger");
+        assert_eq!(first.open, Opened::Cold, "{first:?}");
+        let second = shape().arena(TestPlatform::heap(4096));
+        let mut rig = rebooted(&rig, &second);
+        let (second, (exit, out, connected), parks) =
+            tenure(&cycle, (&mut rig, &mut doubled), (2, &given), |kill| {
+                let connected = Cell::new(false);
+                let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+                    connected.set(true);
+                    commands::remote(exercise, acts, opening)
+                };
+                let mut now = 0;
+                let mut stepped = || {
+                    now += 200_000_000;
+                    Some(now)
+                };
+                let mut out = Vec::new();
+                let timing: Timing<'_> = (&mut stepped, &mut |pace| std::thread::sleep(pace));
+                let exit = filling(exercise, own_euid(), &given, connect, timing, &mut out);
+                kill.store(true, Ordering::Release);
+                (exit, String::from_utf8(out).unwrap(), connected.get())
+            });
+        assert!(
+            second.open != Opened::Refused && parks == 0,
+            "the owner of start 2 served and held at no instant: {second:?}"
+        );
+        assert_eq!(
+            Armed::read(dir, cycle.base(), 2)
+                .unwrap()
+                .map(|armed| armed.instant),
+            given.instant,
+            "start 2 was given the instant of its cycle"
+        );
+        assert_eq!(
+            (exit, out.as_str(), connected),
+            (2, "", false),
+            "start 2 stands behind start 1 and arms no hold: the fill is refused ahead of its connection"
+        );
+        let ledger = Book::open(dir, &exercise.header()).unwrap();
+        assert!(ledger.is_none(), "the refused fill wrote no ledger");
+        let armed = Armed::read(dir, cycle.base(), 2).unwrap();
+        let refusal = super::crash::unarmed_behind(&given, armed.as_ref(), 2);
+        let line = format!(
+            "{named}: start 2 stands behind an earlier start of the cycle and arms no hold"
+        );
+        assert_eq!(refusal, line);
+    }
 }
 
 #[test]
@@ -11639,6 +11781,7 @@ fn a_stream_sends_no_further_refill_once_the_fill_s_watcher_ended_with_an_error(
         instant: Some(Instant::Streaming),
         rounds: 2,
         pace_ms: 0,
+        ..Given::default()
     };
     // The watcher's error is raised ahead of the stream, in the pause behind the third refill, or never.
     for lost in [Some(0), Some(3), None] {
@@ -11757,6 +11900,7 @@ fn a_streaming_fill_whose_relay_cannot_be_written_sends_no_refill_behind_its_pat
         instant: Some(Instant::Streaming),
         rounds: 2,
         pace_ms: 1,
+        ..Given::default()
     };
     let cycle = Cycle::new();
     let (exercise, sent) = (&cycle.exercise, cycle.acts.steps().count() as u64);
@@ -11805,6 +11949,7 @@ fn a_streaming_fill_whose_ask_is_not_published_sends_no_refill_and_exits_1() {
         instant: Some(Instant::Streaming),
         rounds: 2,
         pace_ms: 1,
+        ..Given::default()
     };
     let cycle = Cycle::new();
     let (exercise, dir) = (&cycle.exercise, cycle.dir());
@@ -13302,3 +13447,5 @@ fn kill_exits_1_behind_a_release_whose_settle_step_admitted_another_directory_th
          directory is a cut behind the release that ran"
     );
 }
+
+mod point;

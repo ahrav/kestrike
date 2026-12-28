@@ -974,16 +974,10 @@ fn joined<C, A>(
     case: std::thread::ScopedJoinHandle<'_, C>,
     answers: std::thread::ScopedJoinHandle<'_, A>,
 ) -> (C, A) {
-    match (case.join(), answers.join()) {
-        (Ok(case), Ok(answers)) => (case, answers),
-        (Err(panic), answers) => {
-            // Dropping the answering thread's panic payload during the
-            // case's unwind could trigger a second panic.
-            forget_payload(answers);
-            std::panic::resume_unwind(panic)
-        }
-        (Ok(_), Err(panic)) => std::panic::resume_unwind(panic),
-    }
+    joining(answers, || {
+        case.join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
 }
 
 struct Unruly;
@@ -2387,37 +2381,30 @@ fn unshares(unshared: &[&str]) -> bool {
 
 #[test]
 fn the_probe_fails_inside_its_bound_behind_a_program_that_outlives_its_signal() {
-    let scratch = Scratch::new("probe", &["stubborn", "refusing", "odd"]);
+    let scratch = Scratch::new("probe", &[]);
     let detached = detaches();
     let bounds = (Duration::from_secs(1), Duration::from_secs(1));
-    let script = |name: &str, text: &str| {
-        let path = scratch.dir.join(name);
-        created(&path, text);
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
-        path
-    };
-    let stubborn = script(
-        "stubborn",
-        "#!/bin/sh\ntrap '' TERM\nsetsid sleep 30 &\nsleep 30\n",
-    );
+    // `sh` reads each program from its argument, so the case starts no file that it wrote.
+    let shell = Path::new("sh");
+    let stubborn = "trap '' TERM\nsetsid sleep 30 &\nsleep 30\n";
     let began = Instant::now();
-    let told = probed(&stubborn, &[], bounds);
+    let told = probed(shell, &["-c", stubborn], bounds);
     let took = began.elapsed();
     assert_eq!(
         told,
         Err(format!(
-            "premise: the output of the probe of {stubborn:?} closes inside its bound"
+            "premise: the output of the probe of {shell:?} closes inside its bound"
         ))
     );
     assert!(took < Duration::from_secs(10), "{took:?}");
 
-    let refusing = script("refusing", "#!/bin/sh\necho refused >&2\nexit 1\n");
-    assert_eq!(probed(&refusing, &[], bounds), Ok(false));
-    let odd = script("odd", "#!/bin/sh\necho odd >&2\nexit 2\n");
+    let refusing = "echo refused >&2\nexit 1\n";
+    assert_eq!(probed(shell, &["-c", refusing], bounds), Ok(false));
+    let odd = "echo odd >&2\nexit 2\n";
     assert_eq!(
-        probed(&odd, &[], bounds),
+        probed(shell, &["-c", odd], bounds),
         Err(format!(
-            "premise: the probe of {odd:?} exits with 0, 1 or 127: exit status: 2: odd"
+            "premise: the probe of {shell:?} exits with 0, 1 or 127: exit status: 2: odd"
         ))
     );
     assert_eq!(probed(Path::new("true"), &[], bounds), Ok(true));

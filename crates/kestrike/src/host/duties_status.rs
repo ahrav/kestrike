@@ -45,6 +45,17 @@ pub struct Linked<'l> {
     pub ended: Option<Ended>,
 }
 
+/// A status's `io` includes done and failed payload and metadata commands, plus the aggregate `following_ended` count.
+pub(super) fn ended_commands(volume: &crate::storage::VolumeReport) -> u64 {
+    volume.reads_done
+        + volume.reads_failed
+        + volume.writes_done
+        + volume.writes_failed
+        + volume.metadata_done
+        + volume.metadata_failed
+        + volume.following_ended
+}
+
 /// A part of [`Observed`] a planted control publishes as zero or clear while the duties hold none.
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -142,12 +153,15 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     }
 
     /// Whether the tenure owes a checkpoint publication, as its entry reports it. It reads true while the capture
-    /// holds a publication due, which a suffix step that sampled the log's publication signal raises, as does a
-    /// refused suffix reservation that left the log closed, and which only a settled Publish clears. Otherwise it
-    /// reads the publication bit of the last suffix step's signal, and unavailable when that step sampled none or
-    /// none ran. A settled Publish clears that bit with the flag, so the entry reads no publication owed from the
-    /// settlement on, until a later step samples the signal again. The value is an observation: the capture start
-    /// reads the capture's flag itself, and no decision reads this one (REPORTS-CONFER-NO-AUTHORITY).
+    /// holds a publication due, which a suffix step that sampled the log's publication signal raises, as do a
+    /// refused suffix reservation that left the log closed and the open of a cold tenure, whose opened record names
+    /// no checkpoint, and which only a settled Publish clears. Otherwise it reads the publication bit of the last
+    /// suffix step's signal, and unavailable when that step sampled none or none ran. A settled Publish clears the
+    /// flag and, where a step sampled a signal, that signal's bit, so the entry then reads no publication owed until
+    /// a later step samples the signal again. Where no step sampled one, as behind a cold tenure's first Publish,
+    /// ahead of which no suffix step runs, the entry reads unavailable from the settlement until a step samples.
+    /// The value is an observation: the capture start reads the capture's flag itself, and no decision reads this
+    /// one (REPORTS-CONFER-NO-AUTHORITY).
     fn publication_due(&self) -> Option<bool> {
         let owed = (self.capture.as_ref()).is_some_and(|capture| capture.publish_due);
         match owed {
@@ -231,7 +245,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// the tenure, whatever the period. `last` says the duties return an exit on this turn; the turn also ends the
     /// tenure when the owner's state names an exit ([`serve::ended`](super::super::serve::ended)), as the serving
     /// loop reads it after the duties. The period, phase and exit test reads the turn's time, the serving machine's
-    /// state and the owner's loss and poison flags, so a turn between statuses returns from it. A turn that builds a
+    /// state and the owner's loss, poison and closed-transport flags and its volume's metadata outcome, so a turn
+    /// between statuses returns from it. A turn that builds a
     /// status takes one serving-clock reading, which dates the status's ages and its entry. When the held cell
     /// refuses a status, a later turn builds the next one, and the status of the turn that ends the tenure waits for
     /// [`Duties::take_unpublished`].
@@ -258,16 +273,21 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let label = linking.linked.ended;
         let observed = self.observed();
         let authority = owner.authority_report();
-        let reads = owner.volume_report();
-        let commands = owner.report().retained.commands;
+        let volume = owner.volume_report();
+        let report = owner.report();
+        let retained = report.retained;
         let status = Status {
             tenure: Some(authority.tenure),
             target: self.target,
             report_age_us: authority.report_age_us,
             read_age_us: authority.freshness_age_us,
-            io: reads.reads_done + reads.reads_failed + reads.writes_done + reads.writes_failed,
+            io: ended_commands(&volume),
             completions: owner.answered(),
-            pending: u64::from(commands) + u64::from(owner.census().live()),
+            // `retained.reservations` leaves out each Report the table holds timed out, so the difference keeps
+            // that Report beside the payload and metadata commands.
+            pending: u64::from(retained.commands - retained.reservations)
+                + u64::from(owner.census().live()),
+            other_version_frames: report.other_version_frames(),
             entry: owner.report_entry_at(authority, now, &observed),
             ended: label,
             ..Status::idle(

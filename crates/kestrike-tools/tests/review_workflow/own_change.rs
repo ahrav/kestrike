@@ -253,7 +253,7 @@ impl Review {
 /// workflow and compares no line of the workflow with the frame. The contract cases hold the step's
 /// keys; these cases judge what the body does, so they reach their own assertions on a body that
 /// reads other variables than the frame's keys pass.
-fn committed_body(first: &str) -> String {
+pub fn committed_body(first: &str) -> String {
     let lines = Workflow::read().lines;
     let first = only(&lines, first);
     let behind = lines[first + 1..].iter();
@@ -293,6 +293,7 @@ fn checked_out(
     // The diff step writes `info/attributes`, and a repository made from no template holds no `info`.
     directory(&checkout.join(".git/info"));
     repository.run(&checkout, &remote, &[&repository.top]);
+    crate::pre_push_checks::push::unpacked(&checkout);
     let fetch = ["fetch", "-q", "--depth=1", "origin", head];
     repository.run(&checkout, &fetch, &[]);
     let detach = ["checkout", "-q", "--detach", "FETCH_HEAD"];

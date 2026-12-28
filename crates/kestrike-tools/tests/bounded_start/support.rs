@@ -168,7 +168,7 @@ pub(super) const WAIT_BY_ID_REFUSED: &str = "wait-by-id-refused";
 
 /// `Some((mask, value))` matches a call when the low 32 bits of its first argument, ANDed with
 /// `mask`, equal `value`.
-type First = Option<(u32, u32)>;
+pub(crate) type First = Option<(u32, u32)>;
 
 /// `waitid` on a process descriptor.
 const PIDFD: First = Some((u32::MAX, libc::P_PIDFD));
@@ -351,7 +351,7 @@ fn threads() -> usize {
 /// all others. With `first` set to `Some((mask, value))`, the filter matches `call` only when the
 /// low 32 bits of its first argument, ANDed with `mask`, equal `value`. The thread's children
 /// inherit the filter.
-fn refused(call: libc::c_long, first: First, errno: libc::c_int) {
+pub(crate) fn refused(call: libc::c_long, first: First, errno: libc::c_int) {
     let statement = |code: u32, jt: u8, jf: u8, k: u32| libc::sock_filter {
         code: u16::try_from(code).expect("a filter code fits u16"),
         jt,

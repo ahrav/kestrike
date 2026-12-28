@@ -209,7 +209,7 @@ pub(crate) fn command(
         Command::Arguments => lines(declaration_with_unlisted(top)?.cbmc),
         Command::Bands => bands(top),
         Command::Profiles => profiles(top),
-        Command::Committed => committed_document(top),
+        Command::Committed => committed_document(top, &evidence()?),
         Command::EvidenceFiles => lines(evidence_files(&declaration(top)?, profile.as_deref())?),
         Command::Derive => {
             let (Some(evidence), Some(revision), Some(profile)) =
@@ -340,8 +340,8 @@ fn profiles(top: &Path) -> Result<Done, Fault> {
     document(&Value::Object(object))
 }
 
-fn committed_document(top: &Path) -> Result<Done, Fault> {
-    let paths: Vec<Text> = committed(top)?
+fn committed_document(top: &Path, evidence: &Path) -> Result<Done, Fault> {
+    let paths: Vec<Text> = committed(top, &Evidence::new(evidence))?
         .iter()
         .map(|path| super::judge::relative(top, path))
         .collect::<Result<_, _>>()?;

@@ -8,8 +8,8 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::LITMUS;
-use super::reader::{Fence, Program, dropped, fence_lines, program};
+use super::Set;
+use super::reader::{Fence, Form, Program, compact, dropped, fence_lines, program};
 use crate::genmc::read_text;
 use crate::json::{Object, Value};
 use crate::text::Text;
@@ -26,15 +26,15 @@ const STRINGS: [&str; 6] = [
 static TEST_NAME: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\A[A-Za-z0-9_][A-Za-z0-9_.+-]*\z").expect("a valid pattern"));
 
-/// `read_litmus` reads `<name>.litmus` under the litmus directory of `top` as UTF-8, with `\r\n` and a
-/// lone `\r` read as `\n`.
+/// `read_litmus` reads `<name>.litmus` under the litmus directory of `set` below `top` as UTF-8, with
+/// `\r\n` and a lone `\r` read as `\n`.
 ///
 /// # Errors
 ///
 /// `read_litmus` returns the error of the open or the read, and one of kind
 /// [`io::ErrorKind::InvalidData`] for bytes outside UTF-8.
-pub fn read_litmus(top: &Path, name: &str) -> io::Result<String> {
-    read_text(&top.join(LITMUS).join(format!("{name}.litmus")))
+pub fn read_litmus(top: &Path, set: &Set, name: &str) -> io::Result<String> {
+    read_text(&top.join(set.litmus).join(format!("{name}.litmus")))
 }
 
 fn nonempty(value: &Value) -> bool {
@@ -120,14 +120,17 @@ impl<'d> Declared<'d> {
 }
 
 /// `relation_defects` gives the defects of `expected`'s tests, where `read(name)` returns a test's
-/// litmus text or an error message. `relation_defects` returns one line for a malformed or empty test
+/// litmus text in `form` or an error message. `relation_defects` returns one line for a malformed or
+/// empty test
 /// set, and all [`field_defects`] lines where field validation fails, before calling `read`.
 /// Otherwise it returns the lines of each check in this order: the programs, each variant against its
 /// base, each base and its variants in sorted order, a `joint` or `redundant` on a test that is no
 /// `Never` variant, and a test without `drops_from` whose program is another test's with fence lines
 /// removed. Sorted order is the order of the names' code points.
+/// [`relation_defects`] reports one line per litmus condition mismatch.
 pub fn relation_defects(
     expected: &Value,
+    form: Form,
     read: &mut dyn FnMut(&str) -> Result<String, String>,
 ) -> Vec<String> {
     let tests = match expected {
@@ -161,7 +164,7 @@ pub fn relation_defects(
             (name, Declared::new(declared))
         })
         .collect();
-    Relations::new(&tests).defects(read)
+    Relations::new(&tests).defects(form, read)
 }
 
 struct Relations<'t, 'd> {
@@ -186,11 +189,23 @@ impl<'t, 'd> Relations<'t, 'd> {
             .map(|(name, test)| (*name, *test))
     }
 
-    fn defects(mut self, read: &mut dyn FnMut(&str) -> Result<String, String>) -> Vec<String> {
+    fn defects(
+        mut self,
+        form: Form,
+        read: &mut dyn FnMut(&str) -> Result<String, String>,
+    ) -> Vec<String> {
         let mut programs: BTreeMap<&str, Program> = BTreeMap::new();
-        for (name, _) in self.order {
-            match read(name).and_then(|text| program(&text).map_err(|error| error.to_string())) {
+        for (name, declared) in self.order {
+            let read =
+                read(name).and_then(|text| program(&text, form).map_err(|error| error.to_string()));
+            match read {
                 Ok(read) => {
+                    let wanted = declared.condition.to_str().map(compact);
+                    if wanted.as_deref() != Some(read.condition.as_str()) {
+                        self.defects.push(format!(
+                            "{name} declares another condition than its litmus file states"
+                        ));
+                    }
                     programs.insert(name, read);
                 }
                 Err(error) => self

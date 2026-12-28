@@ -133,117 +133,143 @@ fn each_qualified_lane_credits_only_its_rows_passed_by_exact_id() {
         }
     }
 }
-#[test]
-fn a_qualified_lane_refuses_a_zero_selection_an_interruption_a_missing_summary_and_a_blocked_row() {
-    for (example, job, output, exit, expected, blocked) in [
-        (
-            "zero selection",
-            "long-run",
-            Output::Zero,
-            0,
-            &["selection-refused", "zero-executions", "missing-result"][..],
-            false,
-        ),
-        (
-            "interruption",
-            "long-run",
-            Output::Cut,
-            124,
-            &["timeout", "zero-executions", "missing-result"],
-            false,
-        ),
-        (
-            "missing summary",
-            "long-run",
-            Output::Cut,
-            0,
-            &["selection-refused", "zero-executions", "missing-result"],
-            false,
-        ),
-        (
-            "failed case",
-            "long-run",
-            Output::Failed,
-            101,
-            &["selection-refused", "raw-failed", "missing-result"],
-            false,
-        ),
-        (
-            "missing witnesses",
-            "campaigns",
-            Output::Bare,
-            0,
-            &["selection-refused"],
-            true,
-        ),
-        (
-            "capped search",
-            "search",
-            Output::Capped,
-            0,
-            &["selection-refused"],
-            true,
-        ),
-        (
-            "incomplete search with its witness",
-            "search",
-            Output::BoundOnly,
-            0,
-            &["selection-refused"],
-            true,
-        ),
-    ] {
-        let fixture = Fixture::new(job);
-        let (step, credit) = fixture.run(output, exit);
-        assert_ne!(step.code, Some(0), "{example}: {step:?}");
-        assert_eq!(
-            member(&credit, "code"),
-            &Value::Integer(1_u64.into()),
-            "{example}: {credit:?}"
-        );
-        assert_eq!(
-            refusals(&credit),
-            expected.iter().map(|code| (*code).to_owned()).collect(),
-            "{example}: {credit:?}"
-        );
-        let report = parsed(&fixture.lane.read("evidence/report.json"));
-        assert_eq!(
-            member(&report, "credited"),
-            &Value::Bool(false),
+
+fn refused(example: &str, job: &str, output: Output, exit: u32, expected: &[&str], blocked: bool) {
+    let fixture = Fixture::new(job);
+    let (step, credit) = fixture.run(output, exit);
+    assert_ne!(step.code, Some(0), "{example}: {step:?}");
+    assert_eq!(
+        member(&credit, "code"),
+        &Value::Integer(1_u64.into()),
+        "{example}: {credit:?}"
+    );
+    assert_eq!(
+        refusals(&credit),
+        expected.iter().map(|code| (*code).to_owned()).collect(),
+        "{example}: {credit:?}"
+    );
+    let report = parsed(&fixture.lane.read("evidence/report.json"));
+    assert_eq!(
+        member(&report, "credited"),
+        &Value::Bool(false),
+        "{example}: {report:?}"
+    );
+    if blocked {
+        assert!(
+            string(member(&report, "reason")).contains("blocked rows: "),
             "{example}: {report:?}"
         );
-        if blocked {
+        let summary = fixture.summary();
+        let rows: Vec<_> = items(member(&report, "rows"))
+            .iter()
+            .filter(|row| member(row, "credited") == &Value::Bool(false))
+            .collect();
+        assert!(!rows.is_empty(), "{example}: {report:?}");
+        if matches!(output, Output::BoundOnly) {
+            let [row] = rows.as_slice() else {
+                panic!("the search bound blocks one row: {rows:?}");
+            };
+            assert_eq!(string(member(row, "id")), "serve-search-shallow");
+            let reasons = words(member(row, "reasons"));
             assert!(
-                string(member(&report, "reason")).contains("blocked rows: "),
-                "{example}: {report:?}"
+                matches!(reasons.as_slice(), [reason] if reason.starts_with("bound incomplete: 0 lines match")),
+                "{reasons:?}"
             );
-            let summary = fixture.summary();
-            let rows: Vec<_> = items(member(&report, "rows"))
-                .iter()
-                .filter(|row| member(row, "credited") == &Value::Bool(false))
-                .collect();
-            assert!(!rows.is_empty(), "{example}: {report:?}");
-            if matches!(output, Output::BoundOnly) {
-                let [row] = rows.as_slice() else {
-                    panic!("the search bound blocks one row: {rows:?}");
-                };
-                assert_eq!(string(member(row, "id")), "serve-search-shallow");
-                let reasons = words(member(row, "reasons"));
-                assert!(
-                    matches!(reasons.as_slice(), [reason] if reason.starts_with("bound incomplete: 0 lines match")),
-                    "{reasons:?}"
-                );
-            }
-            for row in rows {
-                let (id, kind) = (string(member(row, "id")), string(member(row, "kind")));
-                let reasons = words(member(row, "reasons")).join("; ");
-                assert!(
-                    summary.contains(&format!("- row {id} ({kind}): blocked: {reasons}")),
-                    "{example}: {summary}"
-                );
-            }
+        }
+        for row in rows {
+            let (id, kind) = (string(member(row, "id")), string(member(row, "kind")));
+            let reasons = words(member(row, "reasons")).join("; ");
+            assert!(
+                summary.contains(&format!("- row {id} ({kind}): blocked: {reasons}")),
+                "{example}: {summary}"
+            );
         }
     }
+}
+
+#[test]
+fn a_qualified_lane_refuses_a_zero_selection() {
+    let expected = ["selection-refused", "zero-executions", "missing-result"];
+    refused(
+        "zero selection",
+        "long-run",
+        Output::Zero,
+        0,
+        &expected,
+        false,
+    );
+}
+
+#[test]
+fn a_qualified_lane_refuses_an_interruption() {
+    let expected = ["timeout", "zero-executions", "missing-result"];
+    refused(
+        "interruption",
+        "long-run",
+        Output::Cut,
+        124,
+        &expected,
+        false,
+    );
+}
+
+#[test]
+fn a_qualified_lane_refuses_a_missing_summary() {
+    let expected = ["selection-refused", "zero-executions", "missing-result"];
+    refused(
+        "missing summary",
+        "long-run",
+        Output::Cut,
+        0,
+        &expected,
+        false,
+    );
+}
+
+#[test]
+fn a_qualified_lane_refuses_a_failed_case() {
+    let expected = ["selection-refused", "raw-failed", "missing-result"];
+    refused(
+        "failed case",
+        "long-run",
+        Output::Failed,
+        101,
+        &expected,
+        false,
+    );
+}
+
+#[test]
+fn a_qualified_lane_blocks_a_row_whose_witnesses_are_missing() {
+    let expected = ["selection-refused"];
+    refused(
+        "missing witnesses",
+        "campaigns",
+        Output::Bare,
+        0,
+        &expected,
+        true,
+    );
+}
+
+#[test]
+fn a_qualified_lane_blocks_a_capped_search() {
+    let expected = ["selection-refused"];
+    refused(
+        "capped search",
+        "search",
+        Output::Capped,
+        0,
+        &expected,
+        true,
+    );
+}
+
+#[test]
+fn a_qualified_lane_blocks_an_incomplete_search_that_prints_its_witness() {
+    let expected = ["selection-refused"];
+    let example = "incomplete search with its witness";
+    refused(example, "search", Output::BoundOnly, 0, &expected, true);
 }
 
 #[test]

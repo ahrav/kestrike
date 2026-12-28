@@ -8,6 +8,7 @@ use std::fs::{self, File};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -276,6 +277,48 @@ fn a_run_the_selector_refuses_gives_no_executed_name_and_no_completed_lane() {
 }
 
 #[test]
+fn a_run_with_a_line_past_the_read_child_s_bound_derives_a_receipt_inside_it() {
+    use crate::verify_receipts::starts::REJUDGE;
+    let bound = usize::try_from(REJUDGE.bytes()).expect("the bound is a length");
+    let marked = format!("{RUN}##[error]{} was canceled\n", "x".repeat(70 << 20));
+    assert!(marked.len() > bound);
+    let planted = Planted::new(&[("report.json", CREDITED), ("run.txt", &marked)]);
+    let receipt = planted.receipt("campaigns").unwrap();
+    assert_eq!(line(&receipt, &["completion"]), r#""timeout""#);
+    let reply = json::line(&receipt).len();
+    assert!(reply < 1 << 15, "a receipt of {reply} bytes");
+    let detail = format!(
+        "cancel or timeout marker: '##[error]{}' (cut behind 8192 characters, {} more)\"",
+        "x".repeat(8183),
+        (70 << 20) + 22 - 8192
+    );
+    assert!(line(&receipt, &["detail"]).ends_with(&detail));
+}
+
+#[test]
+fn a_malformed_summary_that_quotes_the_marker_s_words_is_a_tool_failure() {
+    let marked = "test result: cancel or timeout marker";
+    let behind = format!("test result: {} cancel or timeout marker", "x".repeat(9000));
+    let target = "     Running unittests src/lib.rs (target/debug/deps/cancel or timeout marker-01)\n\
+                  test result: torn";
+    for quoted in [marked, behind.as_str(), target] {
+        let run = format!("{RUN}{quoted}\n");
+        let planted = Planted::new(&[("report.json", CREDITED), ("run.txt", &run)]);
+        let receipt = planted.receipt("campaigns").unwrap();
+        let shown: String = quoted.chars().take(80).collect();
+        assert_eq!(
+            line(&receipt, &["completion"]),
+            r#""tool failure""#,
+            "{shown}"
+        );
+        let Value::String(detail) = at(&receipt, &["detail"]) else {
+            panic!("the detail is a text");
+        };
+        assert!(detail.to_string().starts_with("malformed summary in "));
+    }
+}
+
+#[test]
 fn only_a_positive_integer_counts_as_a_targets_executions() {
     let report = r#"{"credited": true, "code": 0, "targets": {
         "a": {"executed": 3}, "b": {"executed": true}, "c": {"executed": -4},
@@ -358,8 +401,164 @@ fn the_receipt_binds_the_digest_of_each_file_it_names_and_of_no_other() {
         if inputs.get("control-2.txt").is_none() && inputs.get("control-1.txt").is_some()));
 }
 
+/// A receipt lists each line of `pins.txt` as its tool provenance up to 4,096 lines. One line
+/// more is a fault that names the file and the bound.
+#[test]
+fn a_pins_file_past_its_line_bound_is_a_fault_and_one_at_the_bound_is_listed() {
+    let receipt = |lines: usize| {
+        let pins = "- pin\n".repeat(lines);
+        Planted::new(&[
+            ("report.json", CREDITED),
+            ("exit.txt", "0\n"),
+            ("pins.txt", &pins),
+        ])
+        .receipt("campaigns")
+    };
+    let listed = receipt(4096).unwrap();
+    let Value::Array(provenance) = at(&listed, &["tool", "provenance"]) else {
+        panic!("the provenance is a list");
+    };
+    assert_eq!(provenance.len(), 4096);
+    assert!(
+        provenance
+            .iter()
+            .all(|line| json::line(line) == r#""- pin""#)
+    );
+    let fault = receipt(4097).expect_err("a pins.txt of 4,097 lines is a fault");
+    let (class, reason) = fault.split_once(": ").expect("a class and a reason");
+    assert_eq!(class, "ValueError");
+    assert!(
+        reason.ends_with("/evidence/pins.txt: it holds more than 4096 lines"),
+        "{reason}"
+    );
+}
+
+/// A JSON string of 11,184,811 U+0001 characters occupies 67,108,868 bytes: six bytes per
+/// character plus two quotes.
+#[test]
+fn a_pins_file_of_one_line_past_its_byte_bound_is_a_fault_and_one_at_the_bound_is_listed() {
+    use crate::verify_receipts::starts::REJUDGE;
+    let bound = usize::try_from(REJUDGE.bytes()).expect("the bound is a length");
+    let receipt = |characters: usize| {
+        let pins = "\u{1}".repeat(characters);
+        Planted::new(&[
+            ("report.json", CREDITED),
+            ("exit.txt", "0\n"),
+            ("pins.txt", &pins),
+        ])
+        .receipt("campaigns")
+    };
+    let listed = receipt(1 << 20).unwrap();
+    assert_eq!(
+        json::line(at(&listed, &["tool", "provenance"])).len(),
+        6 * (1 << 20) + 4
+    );
+    assert!(json::line(&listed).len() < bound);
+    for characters in [(1 << 20) + 1, 11_184_811] {
+        let fault = receipt(characters).expect_err("a pins.txt past 1 MiB is a fault");
+        let (class, reason) = fault.split_once(": ").expect("a class and a reason");
+        assert_eq!(class, "ValueError");
+        assert!(
+            reason.ends_with("/evidence/pins.txt: it holds more than 1048576 bytes"),
+            "{reason}"
+        );
+    }
+}
+
+#[test]
+fn a_loom_lane_s_receipt_binds_the_record_of_the_loom_variables_its_environment_kept() {
+    let empty = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+    let kept = "167e19fc515ff65d72df0532cdb3e8be91a15575acce7e17c2134dce51388f6e";
+    for (record, digest) in [("", empty), ("LOOM_MAX_PERMUTATIONS=1\n", kept)] {
+        let planted = Planted::new(&[("loom-env.txt", record)]);
+        let receipt = planted.receipt("loom").unwrap();
+        assert_eq!(
+            line(&receipt, &["inputs", "loom-env.txt"]),
+            format!("\"{digest}\""),
+            "{record:?}"
+        );
+    }
+    let planted = Planted::new(&[]);
+    let receipt = planted.receipt("loom").unwrap();
+    assert!(matches!(at(&receipt, &["inputs"]), Value::Object(inputs)
+        if inputs.get("loom-env.txt").is_none()));
+}
+
+#[test]
+fn the_receipt_step_binds_the_commit_record_of_its_revision_and_refuses_another() {
+    let planted = Planted::new(&[("commit.txt", "r1\n"), ("exit.txt", "0")]);
+    let receipt = planted.receipt("workspace").unwrap();
+    let bound = "fa347eb70a4d91f765ee8d48e892e3a7e07df3d4d76d1feb2a0feea19d9c83f6";
+    assert_eq!(
+        line(&receipt, &["inputs", "commit.txt"]),
+        format!("\"{bound}\"")
+    );
+    assert_eq!(line(&receipt, &["revision"]), "\"r1\"");
+    let moved = "0123456789abcdef0123456789abcdef01234567";
+    for (record, stated) in [
+        (format!("{moved}\n"), format!("{moved}\\n")),
+        ("r1".to_owned(), "r1".to_owned()),
+        ("r1\n\n".to_owned(), "r1\\n\\n".to_owned()),
+        ("R1\n".to_owned(), "R1\\n".to_owned()),
+        (String::new(), String::new()),
+    ] {
+        let planted = Planted::new(&[("commit.txt", &record), ("exit.txt", "0")]);
+        let refused = planted.receipt("workspace").unwrap_err();
+        let reason = format!(
+            "the evidence's commit.txt holds \"{stated}\", and the receipt's revision is 'r1': the lane ran on another commit than the receipt would name"
+        );
+        assert!(refused.contains(&reason), "{record:?}: {refused}");
+    }
+    let planted = Planted::new(&[("exit.txt", "0")]);
+    let receipt = planted.receipt("workspace").unwrap();
+    assert!(matches!(at(&receipt, &["inputs"]), Value::Object(inputs)
+        if inputs.get("commit.txt").is_none()));
+}
+
+#[test]
+fn a_record_that_an_earlier_lane_left_is_bound_by_no_receipt_of_a_lane_that_writes_none() {
+    let bound = |job: &str, record: &str| {
+        let planted = Planted::new(&[
+            ("commit.txt", record),
+            ("loom-env.txt", "LOOM_LOG=1\n"),
+            ("exit.txt", "0"),
+        ]);
+        let receipt = planted.receipt(job)?;
+        let Value::Object(inputs) = at(&receipt, &["inputs"]) else {
+            panic!("the inputs are an object");
+        };
+        Ok::<_, String>(["commit.txt", "loom-env.txt"].map(|name| inputs.get(name).is_some()))
+    };
+    for job in ["miri", "asan", "sweep", "campaigns"] {
+        for record in ["r1\n", "r2\n"] {
+            assert_eq!(bound(job, record), Ok([false, false]), "{job}: {record:?}");
+        }
+    }
+    for (job, binds) in [
+        ("workspace", [true, false]),
+        ("loom", [true, true]),
+        ("tlc", [true, false]),
+    ] {
+        assert_eq!(bound(job, "r1\n"), Ok(binds), "{job}");
+        assert!(
+            bound(job, "r2\n").is_err(),
+            "{job}: a record of another commit"
+        );
+    }
+}
+
 #[test]
 fn a_linked_evidence_file_and_a_report_that_is_no_object_are_faults() {
+    for (job, name) in [("workspace", "commit.txt"), ("loom", "loom-env.txt")] {
+        let planted = Planted::new(&[("elsewhere", "r1\n"), ("exit.txt", "0")]);
+        let evidence = planted.evidence();
+        symlink(evidence.join("elsewhere"), evidence.join(name)).unwrap();
+        let fault = planted.receipt(job).unwrap_err();
+        assert!(
+            fault.contains(name) && fault.contains("is a symbolic link"),
+            "{name}: {fault}"
+        );
+    }
     for name in ["exit.txt", "failure.txt", "pins.txt", "run.txt"] {
         let planted = Planted::new(&[("report.json", CREDITED), ("elsewhere", "0")]);
         let evidence = planted.evidence();
@@ -367,6 +566,25 @@ fn a_linked_evidence_file_and_a_report_that_is_no_object_are_faults() {
         let fault = planted.receipt("campaigns").unwrap_err();
         assert!(fault.contains(name), "{name}: {fault}");
     }
+    // The saved report is read once and through no link, as each other evidence file is: a
+    // read that followed the link for the report's members would end at what the link leads
+    // to, which holds no object.
+    let planted = Planted::new(&[("elsewhere", "0")]);
+    let evidence = planted.evidence();
+    symlink(evidence.join("elsewhere"), evidence.join("report.json")).unwrap();
+    let fault = planted.receipt("campaigns").unwrap_err();
+    assert!(
+        fault.contains("'report.json' is a symbolic link"),
+        "{fault}"
+    );
+    // A directory at the report's name is the evidence reader's fault, as at each other name.
+    let planted = Planted::new(&[]);
+    fs::create_dir(planted.evidence().join("report.json")).unwrap();
+    let fault = planted.receipt("campaigns").unwrap_err();
+    assert!(
+        fault.starts_with("OSError: ") && fault.contains("report.json: [Errno 21]"),
+        "{fault}"
+    );
     for report in ["[]", "3", r#""credited""#] {
         let planted = Planted::new(&[("report.json", report)]);
         let fault = planted.receipt("campaigns").unwrap_err();
@@ -403,6 +621,131 @@ fn an_enveloped_lane_carries_its_records_and_an_unreadable_one_is_null() {
     assert!(matches!(&receipt, Value::Object(receipt) if receipt.get("guest").is_none()));
     let receipt = planted.receipt("campaigns").unwrap();
     assert!(matches!(&receipt, Value::Object(receipt) if receipt.get("qualified").is_none()));
+    let absent = Planted::new(&[]).receipt("qemu").unwrap();
+    assert_eq!(line(&absent, &["qualified"]), "null");
+    assert_eq!(line(&absent, &["guest"]), "null");
+    assert_eq!(
+        bound(at(&absent, &["inputs"]), &EMBEDDED),
+        [None, None],
+        "an absent record binds no digest"
+    );
+}
+
+const EMBEDDED: [&str; 2] = ["qualified.json", "guest.json"];
+
+#[test]
+fn an_enveloped_lane_opens_its_envelope_and_its_guest_record_once_each() {
+    let planted = Planted::new(&[
+        ("qualified.json", r#"{"target": "t"}"#),
+        ("guest.json", r#"{"kernel": "k"}"#),
+    ]);
+    let evidence = planted.evidence();
+    for job in ["qemu", "asan"] {
+        let mut opens = Opens::own(&evidence);
+        let receipt = planted.receipt(job).unwrap();
+        let opens = opens.counted();
+        once(&receipt, &evidence, &opens, &EMBEDDED);
+        assert_eq!(
+            line(&receipt, &["qualified"]),
+            r#"{"target": "t"}"#,
+            "{job}"
+        );
+    }
+}
+
+#[test]
+fn an_embedded_record_and_its_digest_are_of_the_one_read_whatever_stands_at_the_name_afterwards() {
+    let first = r#"{"target": "first"}"#;
+    for name in EMBEDDED {
+        let planted = Planted::new(&[(name, first)]);
+        let evidence = planted.evidence();
+        let mut held = Held::new(&evidence);
+        let record = held.record(name).unwrap();
+        // The digest binds the bytes `held.record(name)` read before the overwrite.
+        fs::write(evidence.join(name), r#"{"target": "second"}"#).unwrap();
+        let (job, revision, ci) = (Text::from("qemu"), Text::from("r1"), ci_of(|_| None));
+        let lane = LaneRun {
+            top: &planted.scratch.0,
+            inventory: &planted.inventory,
+            job: &job,
+            module: None,
+            revision: &revision,
+            ci: &ci,
+        };
+        let inputs = Value::Object(digests(&lane, &mut held, false).unwrap());
+        assert_eq!(json::line(&record), first, "{name}");
+        let digest = python::hexdigest(first.as_bytes());
+        assert_eq!(bound(&inputs, &[name]), [Some(format!("{digest:?}"))]);
+        let fault = held.record(name).unwrap_err().to_string();
+        assert_eq!(
+            fault,
+            format!("Crash: the receipt reads {name} for its content a second time")
+        );
+    }
+}
+
+const REPLACED_ROUNDS: usize = 256;
+
+struct Stopped<'s>(&'s AtomicBool);
+
+impl Drop for Stopped<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+#[test]
+fn a_receipt_s_embedded_record_is_of_the_bytes_its_digest_binds_while_a_writer_replaces_the_file() {
+    let records = [r#"{"target": "a"}"#, r#"{"target": "b"}"#];
+    for name in EMBEDDED {
+        let planted = Planted::new(&[(name, records[0])]);
+        let evidence = planted.evidence();
+        let stop = AtomicBool::new(false);
+        let member = name.strip_suffix(".json").unwrap();
+        // A rename puts each record at the name, so every open finds one record whole. A
+        // receipt built from two opens of the name can bind one record's digest and embed the
+        // other record.
+        let receipts: Vec<Result<Value, String>> = thread::scope(|scope| {
+            scope.spawn(|| {
+                let next = planted.scratch.0.join("next");
+                for record in records.iter().cycle() {
+                    if stop.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    fs::write(&next, record).unwrap();
+                    fs::rename(&next, evidence.join(name)).unwrap();
+                }
+            });
+            let _stopped = Stopped(&stop);
+            let bound = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            let (mut receipts, mut read) = (Vec::new(), [false; 2]);
+            while receipts.len() < REPLACED_ROUNDS
+                || (read != [true; 2] && std::time::Instant::now() < bound)
+            {
+                let receipt = planted.receipt("qemu");
+                if let Ok(receipt) = &receipt {
+                    let embedded = line(receipt, &[member]);
+                    for (seen, record) in read.iter_mut().zip(records) {
+                        *seen |= embedded == record;
+                    }
+                }
+                receipts.push(receipt);
+            }
+            assert_eq!(read, [true; 2], "{name}: a receipt embeds each record");
+            receipts
+        });
+        for receipt in receipts {
+            let receipt = receipt.unwrap();
+            let embedded = line(&receipt, &[member]);
+            assert!(records.contains(&embedded.as_str()), "{name}: {embedded}");
+            let digest = python::hexdigest(embedded.as_bytes());
+            assert_eq!(
+                line(&receipt, &["inputs", name]),
+                format!("{digest:?}"),
+                "{name}: the receipt embeds {embedded}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -483,6 +826,24 @@ fn once(receipt: &Value, evidence: &Path, opens: &BTreeMap<String, usize>, names
 
 const JUDGED: [&str; 4] = ["list.txt", "ignored.txt", "run.txt", "exit.txt"];
 
+/// The saved report is read once: the lane's receipt takes the report's verdict and its module
+/// from the bytes whose digest it binds, so a report replaced between two reads cannot give
+/// the receipt the module of one version beside the digest of another. The lane has no
+/// selection judge, so the receipt's selection is the saved report's own. A derivation that
+/// read the report for its members and again for its digest opens it twice.
+#[test]
+fn a_saved_report_is_opened_once_for_its_verdict_its_module_and_its_digest() {
+    let report = r#"{"credited": true, "code": 0, "reason": null, "cfg": "ordinary", "module": "a_model", "targets": {}}"#;
+    let planted = Planted::new(&[("report.json", report), ("exit.txt", "0\n")]);
+    let evidence = planted.evidence();
+    let mut opens = Opens::own(&evidence);
+    let receipt = planted.receipt("campaigns").unwrap();
+    let opens = opens.counted();
+    once(&receipt, &evidence, &opens, &["report.json", "exit.txt"]);
+    assert_eq!(line(&receipt, &["selection", "module"]), r#""a_model""#);
+    assert_eq!(line(&receipt, &["selection", "credited"]), "true");
+}
+
 #[test]
 fn a_lane_without_a_selection_judge_opens_its_run_and_its_texts_once_each() {
     let planted = Planted::new(&[
@@ -546,26 +907,35 @@ fn names(value: &Value, path: &[&str]) -> Vec<String> {
     }
 }
 
-#[test]
-fn a_judgment_that_reads_the_run_opens_each_judged_file_once() {
-    const HEADER: &str = "     Running unittests src/lib.rs (/tmp/loom-target/release/deps/kestrike-9b91aa9cade47514)";
-    let top = checkout();
+const LOOM_HEADER: &str =
+    "     Running unittests src/lib.rs (/tmp/loom-target/release/deps/kestrike-9b91aa9cade47514)";
+
+/// `LoomRun` holds libtest output synthesized from the committed `credit_model` inventory.
+struct LoomRun {
+    list: String,
+    ignored: String,
+    run: String,
+    passed: Vec<String>,
+}
+
+fn loom_run(top: &Path) -> LoomRun {
     let [inventory, registry, catalog] = COMMITTED.map(|name| top.join(name));
     let declared = selector::load_inventory(&inventory, &registry, &catalog).unwrap();
     let tests = names(&declared, &["loom", "credit_model", "tests"]);
     let ignored = names(&declared, &["loom", "credit_model", "ignored"]);
     let listing = |names: &[String]| {
-        let mut text = format!("{HEADER}\n");
+        let mut text = format!("{LOOM_HEADER}\n");
         text.extend(names.iter().map(|name| format!("{name}: test\n")));
         let plural = if names.len() == 1 { "" } else { "s" };
         text + &format!("\n{} test{plural}, 0 benchmarks\n", names.len())
     };
-    let mut ran: Vec<&String> = tests
+    let mut passed: Vec<String> = tests
         .iter()
         .filter(|name| !ignored.contains(name))
+        .cloned()
         .collect();
-    let mut run = format!("{HEADER}\n\nrunning {} tests\n", tests.len());
-    run.extend(ran.iter().map(|name| format!("test {name} ... ok\n")));
+    let mut run = format!("{LOOM_HEADER}\n\nrunning {} tests\n", tests.len());
+    run.extend(passed.iter().map(|name| format!("test {name} ... ok\n")));
     run.extend(
         ignored
             .iter()
@@ -573,18 +943,32 @@ fn a_judgment_that_reads_the_run_opens_each_judged_file_once() {
     );
     run += &format!(
         "\ntest result: ok. {} passed; 0 failed; {} ignored; 0 measured; 0 filtered out; finished in 0.79s\n",
-        ran.len(),
+        passed.len(),
         ignored.len()
     );
+    passed.sort();
+    assert!(!passed.is_empty());
+    LoomRun {
+        list: listing(&tests),
+        ignored: listing(&ignored),
+        run,
+        passed,
+    }
+}
+
+#[test]
+fn a_judgment_that_reads_the_run_opens_each_judged_file_once() {
+    let top = checkout();
+    let loom = loom_run(&top);
     let planted = Planted::new(&[
         ("report.json", CREDITED),
-        ("run.txt", &run),
-        ("list.txt", &listing(&tests)),
-        ("ignored.txt", &listing(&ignored)),
+        ("run.txt", &loom.run),
+        ("list.txt", &loom.list),
+        ("ignored.txt", &loom.ignored),
         ("exit.txt", "0\n"),
     ]);
     let evidence = planted.evidence();
-    let committed = read_json(&inventory).unwrap();
+    let committed = read_json(&top.join(COMMITTED[0])).unwrap();
     let mut opens = Opens::own(&evidence);
     let receipt = built(&top, &committed, "loom", Some("credit_model"), &evidence).unwrap();
     let opens = opens.counted();
@@ -592,45 +976,41 @@ fn a_judgment_that_reads_the_run_opens_each_judged_file_once() {
     assert_eq!(line(&receipt, &["selection", "unbound"]), "[]");
     assert_eq!(line(&receipt, &["selection", "reason"]), "null");
     assert_eq!(line(&receipt, &["selection", "credited"]), "true");
-    ran.sort();
-    assert!(!ran.is_empty());
-    assert_eq!(
-        names(&receipt, &["executed"]).iter().collect::<Vec<_>>(),
-        ran
-    );
+    assert_eq!(names(&receipt, &["executed"]), loom.passed);
+}
+
+fn fuzz_lane_with_loom_run(top: &Path) -> FuzzLane {
+    let loom = loom_run(top);
+    let lane = FuzzLane::honest();
+    let frame = fs::read_to_string(lane.0.0.join("run.txt")).unwrap();
+    lane.write("run.txt", &format!("{frame}{}", loom.run));
+    lane.write("list.txt", &loom.list);
+    lane.write("ignored.txt", &loom.ignored);
+    lane.write("exit.txt", "0\n");
+    lane
 }
 
 #[test]
 fn a_fuzz_lane_under_a_selection_job_s_name_is_judged_over_its_run() {
-    // The inventory declares `workspace` with rows and no target, so the lane is a fuzz lane
-    // whose job also names a selection cfg. Its completion comes from the fuzz record and logs,
-    // and its selection from the listings and the run.
     let top = checkout();
-    let declared = format!(r#"{{"qualified": {{"workspace": {{"rows": {FUZZ_ROWS}}}}}}}"#);
+    let declared = format!(r#"{{"qualified": {{"loom": {{"rows": {FUZZ_ROWS}}}}}}}"#);
     let inventory = json::parse(&declared).unwrap();
-    let lane = FuzzLane::honest();
-    lane.write("list.txt", "a::one: test\na::two: test\n");
-    lane.write("ignored.txt", "");
-    lane.write("exit.txt", "0\n");
+    let lane = fuzz_lane_with_loom_run(&top);
     let evidence = &lane.0.0;
-    let receipt = built(&top, &inventory, "workspace", None, evidence).unwrap();
+    let receipt = built(&top, &inventory, "loom", Some("credit_model"), evidence).unwrap();
     assert_eq!(line(&receipt, &["completion"]), r#""completed""#);
     assert_eq!(line(&receipt, &["tool", "name"]), r#""cargo fuzz""#);
     assert_eq!(line(&receipt, &["executions"]), "500");
     assert_eq!(line(&receipt, &["selection", "unbound"]), "[]");
-    assert_eq!(line(&receipt, &["selection", "cfg"]), r#""ordinary""#);
-    assert_eq!(line(&receipt, &["selection", "credited"]), "false");
-    let reason = line(&receipt, &["selection", "reason"]);
-    assert!(
-        reason.ends_with(r#" before any Running header""#),
-        "{reason}"
-    );
+    assert_eq!(line(&receipt, &["selection", "cfg"]), r#""loom""#);
+    assert_eq!(line(&receipt, &["selection", "reason"]), "null");
+    assert_eq!(line(&receipt, &["selection", "credited"]), "true");
     assert_eq!(line(&receipt, &["executed"]), "[]");
     for name in JUDGED {
         let held = python::hexdigest(&fs::read(evidence.join(name)).unwrap());
         assert_eq!(line(&receipt, &["inputs", name]), format!("{held:?}"));
     }
-    // The same lane under a name with no selection cfg runs no selection judgment.
+    // The job name determines whether the selection judge evaluates the fuzz lane.
     let declared = format!(r#"{{"qualified": {{"fuzz": {{"rows": {FUZZ_ROWS}}}}}}}"#);
     let inventory = json::parse(&declared).unwrap();
     let receipt = built(&top, &inventory, "fuzz", None, evidence).unwrap();
@@ -655,20 +1035,23 @@ const FUZZ_LOGS: [&str; 8] = [
 #[test]
 fn a_completed_fuzz_lane_opens_each_raw_log_once_for_its_completion_its_selection_and_its_digest() {
     let top = checkout();
-    let lane = FuzzLane::honest();
-    lane.write("list.txt", "a::one: test\na::two: test\n");
-    lane.write("ignored.txt", "");
-    lane.write("exit.txt", "0\n");
+    let lane = fuzz_lane_with_loom_run(&top);
     let evidence = &lane.0.0;
-    // The `workspace` selection cfg makes selection and fuzz completion share `run.txt`.
-    for (job, judged) in [("fuzz", &["exit.txt"][..]), ("workspace", &JUDGED[..])] {
+    // The `loom` selection cfg makes selection and fuzz completion share `run.txt`.
+    let lanes = [
+        ("fuzz", None, &["exit.txt"][..], "false"),
+        ("loom", Some("credit_model"), &JUDGED[..], "true"),
+    ];
+    for (job, module, judged, credited) in lanes {
         let declared = format!(r#"{{"qualified": {{"{job}": {{"rows": {FUZZ_ROWS}}}}}}}"#);
         let inventory = json::parse(&declared).unwrap();
         let mut opens = Opens::own(evidence);
-        let receipt = built(&top, &inventory, job, None, evidence).unwrap();
+        let receipt = built(&top, &inventory, job, module, evidence).unwrap();
         let opens = opens.counted();
         assert_eq!(line(&receipt, &["completion"]), r#""completed""#, "{job}");
         assert_eq!(line(&receipt, &["executions"]), "500", "{job}");
+        let selected = line(&receipt, &["selection", "credited"]);
+        assert_eq!(selected, credited, "{job}");
         once(&receipt, evidence, &opens, &FUZZ_LOGS);
         once(&receipt, evidence, &opens, judged);
     }
@@ -770,6 +1153,7 @@ fn a_fuzz_log_keeps_the_digest_of_the_bytes_its_completion_read() {
     // replacement bytes.
     fs::write(evidence.join("run.txt"), frame.replace("500", "900")).unwrap();
     fs::write(evidence.join("wire.txt"), "fuzz: other\n").unwrap();
+    let mut opens = Opens::own(&evidence);
     for name in ["run.txt", "wire.txt"] {
         let fault = logs.read(name, 1 << 20).unwrap_err().to_string();
         assert_eq!(
@@ -777,6 +1161,7 @@ fn a_fuzz_log_keeps_the_digest_of_the_bytes_its_completion_read() {
             format!("Crash: the receipt reads {name} for its content a second time")
         );
     }
+    assert_eq!(opens.counted(), BTreeMap::new());
     assert_eq!(logs.frame.as_deref(), Some(frame.as_bytes()));
     for (name, read) in [
         ("run.txt", frame),
@@ -805,6 +1190,7 @@ fn a_name_read_for_its_content_keeps_its_first_digest_and_is_read_no_second_time
     // Another run replaces the one read, and the absent exit code appears.
     fs::write(evidence.join("run.txt"), RUN.replace("a::two", "a::six")).unwrap();
     fs::write(evidence.join("exit.txt"), "0\n").unwrap();
+    let mut opens = Opens::own(&evidence);
     for name in ["run.txt", "exit.txt"] {
         let fault = held.bytes(name).unwrap_err().to_string();
         assert_eq!(
@@ -821,6 +1207,7 @@ fn a_name_read_for_its_content_keeps_its_first_digest_and_is_read_no_second_time
         );
         assert_eq!(held.digest("exit.txt").unwrap(), None);
     }
+    assert_eq!(opens.counted(), BTreeMap::new());
     // A name first asked for its digest is read then, once.
     fs::write(evidence.join("pins.txt"), "rustc 1.99.0\n").unwrap();
     let pins = python::hexdigest(b"rustc 1.99.0\n");
@@ -918,4 +1305,60 @@ fn declared_lanes_are_the_selector_s_lists_and_fault_on_a_malformed_qualified_en
             assert_eq!(refused.unwrap_err().to_string(), fault, "{targeted}");
         }
     }
+}
+
+const NO_PYTHON: &str =
+    "     Running unittests src/lib.rs (target/debug/deps/no_python-0123456789abcdef)";
+
+#[test]
+fn a_judgment_under_the_ordinary_cfg_reads_each_outcome_record_once_and_binds_its_digest() {
+    let run = format!(
+        "{NO_PYTHON}\n\nrunning 2 tests\ntest a ... ok\ntest b ... outok\n\ntest result: ok. \
+         2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n"
+    );
+    let list = format!("{NO_PYTHON}\na: test\nb: test\n\n2 tests, 0 benchmarks\n");
+    let ignored = format!("{NO_PYTHON}\n\n0 tests, 0 benchmarks\n");
+    let record = "no_python-0123456789abcdef.31.outcomes";
+    let files = [
+        ("run.txt", run.as_str()),
+        ("list.txt", list.as_str()),
+        ("ignored.txt", ignored.as_str()),
+        (record, "ok a\nok b\n"),
+    ];
+    let words =
+        |words: &[&str]| -> Vec<Text> { words.iter().map(|word| Text::from(*word)).collect() };
+    let ordinary = words(&["--cfg=ordinary", "--crate=no-python", "--today=2026-01-01"]);
+    let loom = words(&["--cfg=loom", "--module=credit_model", "--today=2026-01-01"]);
+    let judged = |files: Files<'_>, cfg: &[Text]| {
+        let planted = Planted::new(files);
+        let evidence = planted.evidence();
+        let mut held = Held::new(&evidence);
+        let run = held.selected("run.txt").unwrap();
+        let judged = super::judged_selection(&checkout(), cfg, &mut held, run.as_ref(), Some("0"));
+        let judged = judged.unwrap();
+        assert_eq!(judged.unbound, Vec::<Text>::new());
+        let report = Value::Object(judged.report.expect("the judge wrote a report"));
+        let bound = held.digests.get(record).map(json::line);
+        (report, judged.summaries.map(Value::Object), bound)
+    };
+    let (report, summaries, bound) = judged(&files, &ordinary);
+    assert_eq!(line(&report, &["reason"]), "null");
+    assert_eq!(line(&report, &["code"]), "0");
+    assert_eq!(
+        line(&report, &["targets", "no_python", "unread_lines"]),
+        "1"
+    );
+    let passed = names(&summaries.expect("the run parsed"), &["no_python", "ok"]);
+    assert_eq!(passed, ["a", "b"]);
+    let digest = python::hexdigest(b"ok a\nok b\n");
+    assert_eq!(bound, Some(format!("{digest:?}")));
+
+    let (report, _, bound) = judged(&files[..3], &ordinary);
+    let counted = r#""no_python reports 1 executed outcomes for a summary of 2""#;
+    assert_eq!(line(&report, &["reason"]), counted);
+    assert_eq!(bound, None);
+
+    let (report, _, bound) = judged(&files, &loom);
+    assert_eq!(line(&report, &["credited"]), "false");
+    assert_eq!(bound, None);
 }

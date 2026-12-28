@@ -251,7 +251,11 @@ pub fn own_git(command: &mut Command) -> &mut Command {
 
 pub fn git<S: AsRef<OsStr> + Debug>(repo: &Path, args: &[S]) -> String {
     let mut command = Command::new("git");
-    command.arg("-C").arg(repo).args(GIT_SETTINGS).args(args);
+    crate::git_support::unmaintained(&mut command)
+        .arg("-C")
+        .arg(repo)
+        .args(GIT_SETTINGS)
+        .args(args);
     let output = own_git(&mut command).output().expect("git starts");
     assert!(output.status.success(), "git {args:?}: {output:?}");
     String::from_utf8(output.stdout).expect("UTF-8")

@@ -76,6 +76,10 @@ pub enum Access {
 
 /// The calling thread's effective user, the owner of `/proc/thread-self`.
 pub(crate) fn user() -> io::Result<u32> {
+    #[cfg(test)]
+    if let Some(user) = tests::AS_USER.get() {
+        return Ok(user);
+    }
     Ok(std::fs::metadata("/proc/thread-self")?.uid())
 }
 
@@ -318,6 +322,16 @@ fn reopened(pin: &File) -> io::Result<File> {
     Ok(file)
 }
 
+pub(crate) fn regular(path: &Path) -> io::Result<File> {
+    let named = CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+    let pin = opened(None, &named, 0)?;
+    if !pin.metadata()?.is_file() {
+        return Err(io::Error::other("not a regular file"));
+    }
+    reopened(&pin)
+}
+
 /// The bytes of the regular file at the absolute `path`, at most `limit` of them, under the rule `access` names.
 ///
 /// # Errors
@@ -327,14 +341,7 @@ fn reopened(pin: &File) -> io::Result<File> {
 /// [`FileError::NotRegular`], [`FileError::Owner`], [`FileError::Writable`], [`FileError::Shared`],
 /// [`FileError::TooLarge`], or [`FileError::Io`] for a failed open, metadata read or read.
 pub fn read(path: &Path, limit: u64, access: Access) -> Result<Vec<u8>, FileError> {
-    if !path.is_absolute() {
-        return Err(FileError::Relative);
-    }
-    let named = CString::new(path.as_os_str().as_bytes())
-        .map_err(|_| FileError::Io(io::ErrorKind::InvalidInput.into()))?;
-    let pin = opened(None, &named, 0).map_err(FileError::Io)?;
-    checked(&pin, access)?;
-    bytes(&pin, limit)
+    read_held(path, limit, access).map(|(_, bytes)| bytes)
 }
 
 /// `read_passed` returns [`read`]'s bytes and [`passed`]'s walk, from the one walk that opened the file
@@ -374,15 +381,35 @@ fn checked(pin: &File, access: Access) -> Result<Place, FileError> {
 }
 
 fn bytes(pin: &File, limit: u64) -> Result<Vec<u8>, FileError> {
+    held(pin, limit).map(|(_, bytes)| bytes)
+}
+
+fn held(pin: &File, limit: u64) -> Result<(File, Vec<u8>), FileError> {
     let file = reopened(pin).map_err(FileError::Io)?;
     let mut bytes = Vec::new();
-    file.take(limit.saturating_add(1))
+    (&file)
+        .take(limit.saturating_add(1))
         .read_to_end(&mut bytes)
         .map_err(FileError::Io)?;
     if bytes.len() as u64 > limit {
         return Err(FileError::TooLarge(limit));
     }
-    Ok(bytes)
+    Ok((file, bytes))
+}
+
+pub(crate) fn read_held(
+    path: &Path,
+    limit: u64,
+    access: Access,
+) -> Result<(File, Vec<u8>), FileError> {
+    if !path.is_absolute() {
+        return Err(FileError::Relative);
+    }
+    let named = CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| FileError::Io(io::ErrorKind::InvalidInput.into()))?;
+    let pin = opened(None, &named, 0).map_err(FileError::Io)?;
+    checked(&pin, access)?;
+    held(&pin, limit)
 }
 
 /// serde's message prefix for each data error that quotes a value of the file, with the words that stand for it.
@@ -390,6 +417,9 @@ const QUOTING: [(&str, &str); 2] = [
     ("unknown variant `", "an unknown variant"),
     ("invalid type: ", "a value of the wrong type"),
 ];
+
+/// The journal splits lines at line feeds and splits lines that exceed `LineMax` across entries.
+const NAMED_MAX: usize = 4096;
 
 /// The text of a parse error of an input file, with no value of the file in it. serde's text for a syntax error
 /// quotes nothing, and its text for a missing or repeated field names a field of the schema. Its text for an
@@ -402,7 +432,8 @@ pub(crate) fn shape(error: &serde_json::Error, names: bool) -> String {
     let opens = |prefix: &str| text.starts_with(prefix);
     let unknown = opens("unknown field `");
     let schema = opens("missing field `") || opens("duplicate field `");
-    if !error.is_data() || schema || (unknown && names) {
+    let named = unknown && names && text.len() <= NAMED_MAX && !text.chars().any(char::is_control);
+    if !error.is_data() || schema || named {
         return text;
     }
     let quoting = QUOTING.iter().find(|(prefix, _)| opens(prefix));

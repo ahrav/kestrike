@@ -6,13 +6,18 @@
 //! build holds an owner to supervise.
 //!
 //! - [`supervise`] is the loop (`shell`): the core's events and outputs, the record's lines, the stop.
-//! - `child` is one child: its launch, the hook ahead of its exec, and the lines of its standard output.
+//! - `child` is one child: its launch, the hook ahead of its exec, the lines of its standard output and the
+//!   frames of its status pipe.
+//! - [`frames`] is the status pipe between a child and its supervisor: one status of the link codec a frame,
+//!   the two sides of the pipe and the relay of an owner's status cell.
 //! - `record` is the two record files of the state directory, the supervisor's record and the open file,
 //!   and the one table of the exit labels' words ([`LABELS`]).
 //! - `read` is the shell's one read of its host's key and verified assignment, under the owner lock of the
 //!   state directory ahead of the first start, and the class of its refusal, which the shell says in one
 //!   line. The lock's acquisition writes in the state directory what ONE-READ of `read` lists, as every
 //!   acquisition of it does.
+//! - `reader` reads from the record's bytes the newest start with its phase and its kept lines, and the
+//!   newest end ([`read`], [`newest`]).
 //!
 //! What the shell keeps to: it constructs no gate (the closed-gates rule of `gates_closed_tests`); it numbers
 //! no incarnation and decides no backoff, which are the core's (CORE-DECIDES of `shell`); it persists
@@ -24,9 +29,13 @@
 //! to end and to call no more, is the text of [`supervise`].
 
 mod child;
+pub mod frames;
 mod read;
 #[cfg(test)]
 mod read_tests;
+mod reader;
+#[cfg(test)]
+mod reader_tests;
 mod record;
 // The report file's writer compiles for its cases alone: no function of the shell seals a report.
 #[cfg(test)]
@@ -37,7 +46,9 @@ mod shell;
 #[cfg(test)]
 mod tests;
 
-pub use record::{LABELS, OPEN_NAME, RECORD_NAME, Waited, word};
+pub use reader::{EndLabel, Finished, KEPT_LINES, Kept, Reading, Started, Unlisted, newest, read};
+pub use record::{LABELS, OPEN_NAME, RECORD_NAME, TAKEOVERS, Waited, takeover_word, word};
+pub(crate) use record::{emptied_in_place, reset_files};
 pub use shell::{
     Exited, Failed, POLICY, Program, RUN_BEHIND_US, START_US, Stopped, Supervision, supervise,
 };

@@ -77,12 +77,12 @@
       "evidence": [
         {
           "path": "quint/README.md",
-          "line": 2956,
+          "line": 3511,
           "quote": "the model has no quarantine for a stale payload attempt"
         },
         {
           "path": "quint/README.md",
-          "line": 2273,
+          "line": 2651,
           "quote": "Without `END`, a live older attempt can revert a reused payload"
         },
         {

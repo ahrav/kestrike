@@ -11,7 +11,7 @@ use crate::host::serve::tests::{SuffixEncoder, warm_volume_at, warm_volume_from}
 use crate::net::{Outcome, Status};
 use crate::storage::device::BlockWrite;
 use crate::storage::volume_fixture::OneBlock;
-use crate::storage::warm_sim::{PREFIX, sealed_suffix_block, storage_changed};
+use crate::storage::warm_sim::{prefix, sealed_suffix_block, storage_changed};
 use crate::storage::{IO_UNIT, StorageConfig, work_bound};
 
 const PAYLOAD: u64 = 65;
@@ -197,7 +197,7 @@ fn meets_over(plan: Plan, (store, media): (Shared, Media)) -> Met {
     let named = shard_now(&store).checkpoint.is_some();
     let first_plan = first_plan_again(world);
     let restored = matches!(plan, Plan::Relaid(_) | Plan::Cold(_)).then(|| {
-        relaid(&store, PREFIX);
+        relaid(&store, prefix());
         first_plan_again(world)
     });
     Met {
@@ -261,7 +261,7 @@ fn a_start_under_a_moved_metadata_prefix_is_refused_or_installs_at_shifted_addre
                 "a cold bring-up, the plan and the volume record moved",
                 MOVED,
             ),
-            ("a cold bring-up, the plan alone moved", PREFIX),
+            ("a cold bring-up, the plan alone moved", prefix()),
         ] {
             let met = meets_on(Plan::Cold(units), area);
             let Ended::Short {
@@ -331,5 +331,23 @@ fn a_start_under_a_moved_metadata_prefix_is_refused_or_installs_at_shifted_addre
         (served, *media.borrow() == ahead),
         ([1, 2, 3, 4].map(failed).to_vec(), true),
         "a suffix at LSN 0: (the GET of each installed entry, the medium holds its bytes)"
+    );
+    let (store, media) = from_zero();
+    let ahead = media.borrow().clone();
+    let fixture = served_after_restart_on(
+        (store, Rc::clone(&media)),
+        own_holds(),
+        || storage(1),
+        &[1, 2, 3, 4],
+    );
+    let whole = |n| {
+        let bytes = crate::host::duties::capture_tests::replaced(n);
+        (n, Outcome::Complete, bytes)
+    };
+    assert_eq!(
+        (fixture, *media.borrow() == ahead),
+        ([1, 2, 3, 4].map(whole).to_vec(), true),
+        "control: a suffix at LSN 0 under the fixture plan: (the GET of each installed entry, entry 2 with \
+         the bytes of the suffix's first block, the medium holds its bytes behind the restart and the GETs)"
     );
 }

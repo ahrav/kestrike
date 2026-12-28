@@ -594,6 +594,41 @@ fn each_walk_reads_the_table_as_it_stands_then() {
         "the last walk's list"
     );
     assert_eq!((clocks.read.get(), clocks.slept), (3, 1));
+    // Member 9 stops at the reading that stands at the limit, behind the one walk that listed it
+    // as running. The proof's answer is the list of a walk behind that reading, which is empty; a
+    // proof that returns the earlier walk's list names a member that had stopped. The added walk
+    // reads no clock and no sleep precedes it.
+    let table = proc.clone();
+    let mut clocks = Scripted::new(&[0, 10 * SECOND]);
+    clocks.on_read = RefCell::new(Box::new(move |at| {
+        if at == 1 {
+            restate(&table, 9, "T", 7);
+        }
+    }));
+    assert_eq!(
+        stopped(7, limit, &proc, &mut clocks).expect("walked"),
+        [],
+        "a walk behind the reading at the limit sees the stop"
+    );
+    assert_eq!((clocks.read.get(), clocks.slept), (2, 0));
+    // A record whose group field cannot be read stands at the reading at the limit, behind a
+    // walk that listed member 9 as running. The last walk's error is the proof's answer; a proof
+    // that answers with the earlier walk's list names a member from a table it could not read.
+    restate(&proc, 9, "R", 7);
+    let table = proc.clone();
+    let mut clocks = Scripted::new(&[0, 10 * SECOND]);
+    clocks.on_read = RefCell::new(Box::new(move |at| {
+        if at == 1 {
+            let record = table.join("9").join("stat");
+            fs::write(record, "9 (kestrike) R 1 x\n").expect("the record is written");
+        }
+    }));
+    let failed = stopped(7, limit, &proc, &mut clocks);
+    assert!(
+        matches!(&failed, Err(StopError::Processes(CustodyError::Number(field))) if *field == "x"),
+        "{failed:?}"
+    );
+    assert_eq!((clocks.read.get(), clocks.slept), (2, 0));
 }
 
 #[test]
@@ -1259,6 +1294,42 @@ fn a_zombie_member_beside_an_exited_leader_is_held_with_no_member() {
     );
     let exit = waited(pid, libc::WEXITED, Duration::ZERO);
     assert_eq!(exit, exited, "hold leaves the exited leader unreaped");
+}
+
+/// A group held for an entry that carries the member `device_stop` has that sentence behind its
+/// custody text, in the entry, in the held row and in the group's marker alike. An entry without
+/// the member keeps the custody text as it is.
+///
+/// The case rejects a hold that drops the sentence of an entry that carries it, so that the
+/// marker and the role's custody line name no device function, and a hold that writes a sentence
+/// for an entry that carries none.
+#[test]
+fn a_held_group_s_custody_ends_with_its_entry_s_device_stop() {
+    let unproven = "the stop of the case's device functions is unproven: the ready case outlived \
+                    its grace behind SIGTERM; port 10.0.1.5, PCI functions ['0000:00:06.0', \
+                    '0000:00:1f.0']";
+    for carried in [None, Some(unproven)] {
+        let scratch = Scratch::new("stop-device-stop");
+        let child = started("/bin/sleep", &["600"], 0);
+        let pid = child.id();
+        let proc = scratch.0.join("proc");
+        full(&proc, pid, "T", pid, START);
+        let mut case = case(None);
+        if let Some(sentence) = carried {
+            case.insert("device_stop", Value::String(Text::from(sentence)));
+        }
+        let held = held_over(&scratch, &child, &proc, &boot(&scratch), &mut case);
+        let custody = match carried {
+            None => held_text(pid),
+            Some(sentence) => Text::from(format!(
+                "held: process group {pid} stopped until an operator contains it; {sentence}"
+            )),
+        };
+        assert_eq!(held, [(pid, custody.clone())], "{carried:?}");
+        let custody = Value::String(custody);
+        assert_eq!(case.get("custody"), Some(&custody), "{carried:?}");
+        assert_eq!(marker(&scratch, pid).get("custody"), Some(&custody));
+    }
 }
 
 #[test]

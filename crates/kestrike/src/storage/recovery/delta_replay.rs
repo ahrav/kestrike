@@ -34,13 +34,13 @@ use crate::net::ownership::Shard;
 use super::super::allocation::AllocationId;
 use super::super::device::BlockWrite;
 use super::super::geometry::DIRECT_UNITS;
-use super::super::portable::recovery::malformed;
+use super::super::portable::recovery::{absent, malformed};
 use super::super::prefetch::hint_read;
 use super::super::record::{Crc32c, HeaderMismatch, admits};
 use super::capture::CaptureEntry;
 use super::delta::{
-    Assembler, Block, BlockHole, INSERT_FIXED, Identity, PART_HEADER, Part, Record, UNIT_LEN,
-    blocks, identity_of, open, room, span, verifies,
+    Assembler, Block, BlockHole, INSERT_FIXED, Identity, PART_HEADER, PAYLOAD_BLOCKS, Part, Record,
+    UNIT_LEN, blocks, identity_of, open, room, span, verifies,
 };
 use super::load_guard::{
     LoadCause, LoadLimits, LoadRefusal, checked, extent_range, fingerprint, last_fits, sort_high,
@@ -64,8 +64,12 @@ pub struct SuffixReport {
     pub superseded: Vec<Identity>,
     /// Identities withheld because an entry of their level shares a unit or slot.
     pub withheld: Vec<Identity>,
+    /// `withheld_suffixes` lists the ancestry position of each suffix that holds a withheld entry, in ascending order.
+    pub withheld_suffixes: Vec<usize>,
     /// The inserts behind their suffix's first hole, each in a whole record that passes its own checks.
     pub dropped: Vec<Identity>,
+    /// `paired` counts discarded inserts that store a present portable pair.
+    pub paired: u64,
     /// The first hole of each suffix that is damage.
     pub damage: Vec<Hole>,
     /// The first hole of each suffix that ends its unflushed tail.
@@ -81,11 +85,13 @@ pub struct SuffixReport {
     /// Suffixes recorded longer than their region.
     pub overlong: u64,
     /// `limited` lists the LSNs of the damage holes whose block's first failure has class [`LoadCause::Limit`]: an
-    /// insert of a session the reader admits, when the insert fails `limits` and the expiry pair is absent or
+    /// insert that fails `limits` when the reader admits its session, its incarnation exceeds 0, and its
+    /// expiry pair is absent or
     /// well-formed, or a header key mismatch on a block that verifies under the other block-write encoding.
     pub limited: Vec<u64>,
     /// `missed` counts blocks whose decode returned `BlockHole::Unread`.
     pub missed: u64,
+    pub first_missed: Option<u64>,
 }
 
 impl SuffixReport {
@@ -93,10 +99,17 @@ impl SuffixReport {
     /// The warm install also refuses a load that withheld a slot or suffix entry. An unread
     /// unit may yield its records on a later read. Under a damage hole the entries are a partial history of the
     /// hole's suffix: they lack the inserts the hole lost and every insert behind it, and may keep an entry whose
-    /// REMOVE the hole held. Dropped inserts, tails, exclusions, supersessions and withheld entries are the replay's
+    /// REMOVE the hole held. Tails, exclusions, supersessions and withheld entries are the replay's
     /// outcome and leave the report installable; the warm install still refuses a load with a withheld entry.
+    /// A dropped insert belongs to a record that passes its checks after the suffix's first hole, so its report
+    /// contains damage.
     pub fn installable(&self) -> bool {
         self.unread.is_empty() && self.damage.is_empty() && self.other.is_empty()
+    }
+
+    fn miss(&mut self, lsn: u64) {
+        self.missed += 1;
+        self.first_missed = Some(self.first_missed.map_or(lsn, |first| first.min(lsn)));
     }
 
     pub(super) fn withhold(&mut self, blocks: impl IntoIterator<Item = (u64, bool)>) {
@@ -107,7 +120,7 @@ impl SuffixReport {
             self.limited.retain(|&held| held != lsn);
             if !self.unread.contains(&lsn) {
                 self.unread.push(lsn);
-                self.missed += 1;
+                self.miss(lsn);
             }
             let holes = self.damage.iter_mut().chain(&mut self.tails);
             for hole in holes.filter(|hole| hole.lsn == lsn) {
@@ -152,6 +165,7 @@ thread_local! {
 }
 
 /// Whether a [`shaped`](super::delta::shaped) `entry` fits `limits` for the reader of session `reader`: of a session the reader admits, its
+/// incarnation above 0, its expiry pair absent or well-formed, its
 /// slot below the count, every extent inside the payload area and a last record that fits. A decoded insert is
 /// already shaped; a checkpoint entry is checked for its shape as well.
 ///
@@ -165,7 +179,9 @@ fn ranged(
     let (pricer, _) = checked(*limits)?;
     Ok(move |entry: &CaptureEntry| {
         let (identity, extents) = (identity_of(entry), &entry.extents);
-        if !admits(&identity, &identity, reader) {
+        let pair = (entry.deadline_ns, entry.lifetime_ms);
+        let unissued = AllocationId::of_record_tag(entry.allocation).incarnation() == 0;
+        if !admits(&identity, &identity, reader) || unissued || !absent(pair) && malformed(pair) {
             return Err(LoadCause::Saved);
         }
         let inside = |&bits: &u64| extent_range(bits, limits).is_ok();
@@ -173,10 +189,7 @@ fn ranged(
         let fits = entry.slot() < limits.slot_count
             && extents.iter().all(inside)
             && last_fits(&pricer, last, entry.tail);
-        let pair = (entry.deadline_ns, entry.lifetime_ms);
-        let unrestorable = pair != (0, 0) && malformed(pair);
-        let class = [LoadCause::Limit, LoadCause::Saved][usize::from(unrestorable)];
-        fits.then_some(()).ok_or(class)
+        fits.then_some(()).ok_or(LoadCause::Limit)
     })
 }
 
@@ -466,6 +479,8 @@ pub(crate) enum Plant {
     /// `OpenTail` reads the entire predecessor suffix when another session's suffix follows it, including records
     /// above its certified end.
     OpenTail,
+    /// With `HideUnread`, a failed read increments `load.missed` and leaves `load.unread` unchanged.
+    HideUnread,
 }
 
 #[cfg(test)]
@@ -518,7 +533,7 @@ pub fn replayed<'a>(
 }
 
 /// Replays `ancestry` over `entries`, the named checkpoint's, from `cut`, as [`records`] reads it; the batch form of
-/// [`patch`] and [`Patch::fate`], which resolves the checkpoint's entries with the suffix's.
+/// [`patch`] and [`Patch::fate`]. Only checkpoint entries that pass both `shaped` and [`ranged`] reach [`records`].
 #[cfg(test)]
 pub fn replay(
     reader: (Crc32c, Shard, u64),
@@ -581,9 +596,10 @@ pub fn patch(
     Ok((live, report, patch, checked))
 }
 
-/// The bytes a replay of `blocks` blocks holds at most: each block's unit and parts, and per payload byte its share of
-/// the records that byte completes, at most one insert per [`PART_HEADER`] and [`INSERT_FIXED`] bytes, and of their
-/// extents, at most one per 8 bytes. A REMOVE body packs denser, but a REMOVE holds only its excluded identity in the
+/// The replay bound counts each block's unit. For the lesser of `blocks` and
+/// [`PAYLOAD_BLOCKS`] blocks it counts the parts and charges each payload byte the larger
+/// of two rates: a record's, one insert per `PART_HEADER + INSERT_FIXED` bytes, and an extent's, one per 8 bytes.
+/// A REMOVE body packs denser, but a REMOVE holds only its excluded identity in the
 /// report, the patch and a key run, its sort words and one filter word, which a record's share over the bytes of a
 /// REMOVE's part covers with the two ends of its identity's bucket. A record holds its entry, its routed copy, its
 /// report identity, its key run's identities and key, its key and slot sort words, its fate, its slot pair, its patch
@@ -607,11 +623,16 @@ pub fn bytes(blocks: u64) -> Option<usize> {
         + size_of::<(u64, usize)>()
         + 2 * size_of::<(u64, u64)>()
         + 2 * (size_of::<u64>() + 8);
-    let per_byte = record.div_ceil(PART_HEADER + INSERT_FIXED) + extent.div_ceil(8);
+    let per_byte = record
+        .div_ceil(PART_HEADER + INSERT_FIXED)
+        .max(extent.div_ceil(8));
     let parts = size_of::<Part>().div_ceil(PART_HEADER);
+    let paid = usize::try_from(blocks.min(PAYLOAD_BLOCKS)).ok()?;
+    let records = paid.checked_mul(room() * (per_byte + parts))?;
     usize::try_from(blocks)
         .ok()?
-        .checked_mul(UNIT_LEN + room() * (per_byte + parts))
+        .checked_mul(UNIT_LEN)?
+        .checked_add(records)
 }
 
 /// # Errors
@@ -679,7 +700,11 @@ fn records(
             let from = opened.then(|| began.unwrap_or(ahead));
             let mut failed = (decoded.as_ref().err()).map(|&hole| (hole, crossed, from));
             let missed = matches!(failed, Some((BlockHole::Unread, ..)));
-            load.missed += u64::from(missed);
+            if missed {
+                load.miss(lsn);
+            }
+            #[cfg(test)]
+            let missed = missed && !planted(Plant::HideUnread);
             load.unread.extend(missed.then_some(lsn));
             if let (Some(first), true) = (first.as_mut(), passed) {
                 if !first.damaged && first.hole.cause != BlockHole::Unread {
@@ -879,8 +904,19 @@ fn resolve(
     });
     let fated = |mark| entries.iter().zip(&fate).filter(move |e| *e.1 == mark);
     load.withheld.extend(fated(1).map(|e| identity_of(e.0)));
+    let suffix = |at: usize| levels.partition_point(|&end| end <= at).checked_sub(1);
+    let withheld = (0..fate.len()).filter(|&at| fate[at] == 1);
+    load.withheld_suffixes.extend(withheld.filter_map(suffix));
+    load.withheld_suffixes.dedup();
     load.superseded.extend(fated(2).map(|e| identity_of(e.0)));
-    let mut fates = fate.iter();
-    entries.retain(|_| fates.next() == Some(&0));
+    let (mut fates, mut at) = (fate.iter(), 0);
+    entries.retain(|entry| {
+        let live = fates.next() == Some(&0);
+        if !live && at >= levels[0] {
+            load.paired += u64::from(!absent((entry.deadline_ns, entry.lifetime_ms)));
+        }
+        at += 1;
+        live
+    });
     entries
 }

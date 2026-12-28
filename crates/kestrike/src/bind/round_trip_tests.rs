@@ -121,8 +121,9 @@ fn replayed(runs: &[String]) -> Replayed {
                 out.routes
                     .push(rest.iter().map(|word| (*word).to_owned()).collect());
             }
-            // Release reads the device's index first and names the device by it.
-            ["ip", "-o", "link", "show"] => {}
+            // Release reads the tool's version ahead of its first driver write, and the device's
+            // index first of a replay, and names the device by it.
+            ["ip", "-V"] | ["ip", "-json", "-details", "link", "show"] => {}
             // Release reads the host's routes between the addresses and the routes.
             _ if ROUTE_READ.contains(&run.as_str()) => {}
             _ => panic!("a release command outside the ENI's network state: {run}"),
@@ -1206,11 +1207,10 @@ fn a_name_that_spells_a_refused_word_is_a_value_and_binds() {
 #[test]
 fn a_route_word_outside_the_replayed_attributes_refuses_the_bind() {
     let listed = format!("{PREFIX_ROUTE}10.8.0.0/16 via 10.0.1.1 dev ens6 \n");
-    let batch = released_batch(PRIMARY, &listed).expect("a route line that names its device");
     assert_eq!(
-        route_commands(&batch),
-        [PREFIX_ROUTE.trim_end()],
-        "the route line that names its device is none the capture records: {batch:?}"
+        released_batch(PRIMARY, &listed),
+        None,
+        "a route line that names its device is the complete listing's, and the listing by device holds no line of it"
     );
     for route in [
         "10.8.0.0/16 via 10.0.1.1 pervasive",
@@ -1224,6 +1224,9 @@ fn a_route_word_outside_the_replayed_attributes_refuses_the_bind() {
         "10.8.0.0/16 via inet6 10.0.1.1",
         "10.8.0.0/16 via 10.0.1.1 src ens6",
         "10.8.0.0/33 via 10.0.1.1",
+        "10.8.0.0/016 via 10.0.1.1",
+        "10.0.0.0/08 via 10.0.1.1",
+        "10.8.0.0/+16 via 10.0.1.1",
         "ten.eight/16 via 10.0.1.1",
         "10.8.0.0/16 via 10.0.1.1 mtu lock",
         "10.8.0.0/16 via 10.0.1.1 mtu big",
@@ -1256,6 +1259,82 @@ fn a_route_word_outside_the_replayed_attributes_refuses_the_bind() {
             "{route}: {batch:?}"
         );
     }
+}
+
+/// The binder rejects a destination prefix with any host bit set and a
+/// route number outside canonical decimal.
+#[test]
+fn a_route_that_a_release_would_replay_as_another_refuses_the_bind() {
+    let gateway = "10.8.0.0/16 via 10.0.1.1";
+    let mut rows: Vec<(String, String)> = [
+        ("10.8.0.1/16 scope link", "10.8.0.0/16 scope link"),
+        ("10.8.0.1/16 via 10.0.1.1", gateway),
+        ("10.0.0.0/08 via 10.0.1.1", "10.0.0.0/8 via 10.0.1.1"),
+        ("10.8.0.0/16 scope 0253", "10.8.0.0/16 scope 253"),
+        ("10.8.0.0/16 scope +253", "10.8.0.0/16 scope 253"),
+        ("10.8.0.0/16 scope 255", "10.8.0.0/16 scope 254"),
+        ("10.8.0.0/16 scope nowhere", "10.8.0.0/16 scope host"),
+    ]
+    .map(|(refused, bound)| (refused.to_owned(), bound.to_owned()))
+    .into();
+    for (refused, bound) in [
+        ("metric 08", "metric 8"),
+        ("metric 010", "metric 10"),
+        ("metric +5", "metric 5"),
+        ("metric 00", "metric 0"),
+        ("realm 010", "realm 10"),
+        ("realms 010/5", "realms 10/5"),
+        ("realms 5/010", "realms 5/10"),
+        ("realm 65536", "realm 65535"),
+    ] {
+        rows.push((format!("{gateway} {refused}"), format!("{gateway} {bound}")));
+    }
+    for metric in [
+        "mtu",
+        "advmss",
+        "window",
+        "ssthresh",
+        "cwnd",
+        "initcwnd",
+        "initrwnd",
+        "reordering",
+        "hoplimit",
+    ] {
+        for lock in ["", "lock "] {
+            rows.push((
+                format!("{gateway} {metric} {lock}010"),
+                format!("{gateway} {metric} {lock}10"),
+            ));
+        }
+    }
+    for (metric, limit) in [("hoplimit", 255), ("mtu", 65_520), ("advmss", 65_495)] {
+        for lock in ["", "lock "] {
+            rows.push((
+                format!("{gateway} {metric} {lock}{}", limit + 1),
+                format!("{gateway} {metric} {lock}{limit}"),
+            ));
+        }
+    }
+    assert_eq!(rows.len(), 39);
+    let bound_as_listed = |route: &str| {
+        let listed = format!("{PREFIX_ROUTE}{route} \n");
+        let batch = released_batch(PRIMARY, &listed)?;
+        Some(route_commands(&batch).iter().any(|run| run == route))
+    };
+    let admitted: Vec<&str> = (rows.iter())
+        .filter(|(refused, _)| bound_as_listed(refused).is_some())
+        .map(|(refused, _)| refused.as_str())
+        .collect();
+    assert_eq!(admitted, [] as [&str; 0], "these routes bound");
+    let lost: Vec<&str> = (rows.iter())
+        .filter(|(_, bound)| bound_as_listed(bound) != Some(true))
+        .map(|(_, bound)| bound.as_str())
+        .collect();
+    assert_eq!(
+        lost,
+        [] as [&str; 0],
+        "these routes did not bind and replay as listed"
+    );
 }
 
 /// `ip` lists `rtt` and `rttvar` rounded: in whole milliseconds below one
@@ -1826,9 +1905,9 @@ fn a_route_through_an_ipv6_gateway_binds_only_where_a_new_device_starts_with_ipv
 /// becomes the primary, whichever is the lower number.
 #[test]
 fn release_assigns_a_primary_address_before_a_lower_numbered_secondary() {
-    let addresses = "3: ens6    inet 10.0.1.9/24 brd 10.0.1.255 scope global ens6\\       valid_lft forever preferred_lft forever\n\
-                     3: ens6    inet 10.0.1.5/24 brd 10.0.1.255 scope global secondary ens6\\       valid_lft forever preferred_lft forever\n";
-    let routes = "10.0.1.0/24 proto kernel scope link src 10.0.1.9 \n";
+    let addresses = "3: ens6    inet 10.0.1.5/24 brd 10.0.1.255 scope global ens6\\       valid_lft forever preferred_lft forever\n\
+                     3: ens6    inet 10.0.1.2/24 brd 10.0.1.255 scope global secondary ens6\\       valid_lft forever preferred_lft forever\n";
+    let routes = "10.0.1.0/24 proto kernel scope link src 10.0.1.5 \n";
     let batch = released_batch(addresses, routes).expect("the bind");
     let assigned: Vec<&str> = batch
         .iter()
@@ -1837,8 +1916,8 @@ fn release_assigns_a_primary_address_before_a_lower_numbered_secondary() {
     assert_eq!(
         assigned,
         [
-            "10.0.1.9/24 brd 10.0.1.255 dev if6",
-            "10.0.1.5/24 brd 10.0.1.255 dev if6"
+            "10.0.1.5/24 brd 10.0.1.255 dev if6",
+            "10.0.1.2/24 brd 10.0.1.255 dev if6"
         ]
     );
 }

@@ -8,6 +8,7 @@
 
 use crate::failover::retire::Target;
 use crate::failover::{fresh, restart, single_reach};
+use crate::storage::MetadataOutcome;
 
 /// How one incarnation ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,10 +30,6 @@ pub enum Exit {
     Held {
         recovery: Target,
     },
-    /// A later tenure of the shard exists: a sequence's records name another owner or another active volume, a
-    /// coverage page holds a later activated session's fence, or a serving tenure's authority observed one
-    /// (`serve::ended`) through a later shard record, such a coverage page, or a store write refused for a later
-    /// tenure.
     /// The process ends, and the exit carries no retirement request (ROLE-BOUND).
     Deposed,
     /// A flip request at `target`, the `(g, owner, E)` the request names. A sequence refusal that requests the flip
@@ -86,6 +83,15 @@ pub enum Rerun {
     /// The serving tenure's volume ended its metadata `MetadataFailed` (`net::Owner::volume_metadata_outcome`), which
     /// closes the storage's admission until the next attach.
     Metadata,
+    /// The serving tenure's own receive returned its transport closed (`net::Owner::transport_closed`), on a turn
+    /// that read the owner unpoisoned and no loss of its volume's device. The owner ends its tenure at the first
+    /// such receive, since `DatagramError::Closed` is final for a receive. The burst logic returns it for a link
+    /// that is down behind a failed restart and for a link that is lost alike, and the owner cannot tell the two.
+    /// The turn names the exit and the tenure serves no more. The incarnation ends once its teardown returns the
+    /// owner's parts: behind a lost link whose device holds a live request's transmit the closed owner stays
+    /// blocked, and no parts come back (`serve::Served::Kept` once the caller's patience ends). The next
+    /// incarnation derives its role again, over the transport its own caller builds.
+    PortClosed,
     /// The serving tenure withdrew because a Report showed a recorded pair of another host holding the reservation,
     /// and its authority had observed no later tenure. While the shard record still names this host owner at its
     /// tenure, the next incarnation's same-host restart preempts the holder through its lineage arm after its own
@@ -116,9 +122,12 @@ pub enum Rerun {
     /// conditions its write on the exact record version, so at most one takeover write can commit against that
     /// version.
     Takeover,
+    Cleared,
     /// A waiting or parked process read a restart or fresh role other than the one it waited in.
     /// Once a park holds its parked status for another shard's name, a successful role read keeps it waiting while `volume_state(record, volume)` returns `Err(VolumeMismatch::ForeignShard)`, and every other `volume_state` result ends it with `RoleChanged`.
     RoleChanged,
+    /// A process whose run began unsettled read a role that ends its wait or park.
+    RoleUnsettled,
     /// An incarnation whose role read fails ends with `Records`: `role` returns the store error before any sequence
     /// starts, and that read issued no store write and touched no device. A restart or a fresh first acquisition
     /// ends with `Records` when a record read fails or its step-1 record names the other sequence. A restart also ends
@@ -151,6 +160,10 @@ pub enum Rerun {
     /// `Records` or parks as `Refused`. The next incarnation's role read finds `E = 0` and runs the fresh path again,
     /// or finds `E = 1` once the bump committed and runs the same-host restart.
     Unactivated,
+    /// `time_namespace::check` refused the process at the start of `incarnation::begin`, `recover::stand_by` or
+    /// `serve::bring_up` (CHECK-FIRST of `time_namespace`). The end's cause carries the refusal, and the next
+    /// incarnation's process makes the check again.
+    TimeNamespace,
 }
 
 /// The check that refused a sequence, for [`Exit::Refused`].
@@ -158,8 +171,11 @@ pub enum Rerun {
 pub enum Refusal {
     Restart(restart::Check),
     Fresh(fresh::Check),
-    /// `recover::single_exit` keeps `refused.check` here when a single-reach sequence parks, and
-    /// `incarnation::begin` builds it with `SingleReachCheck::Reach` where it refuses a record of another reach
-    /// than its reserving fencer serves, ahead of every sequence.
+    /// `recover::single_exit` and `incarnation::begin` build `SingleReach` from the `SingleReachCheck` that refused.
+    /// `incarnation::begin` refuses ahead of the sequence, `recover::single_exit` maps the sequence's refusal.
     SingleReach(single_reach::SingleReachCheck),
+    Device {
+        outcome: MetadataOutcome,
+        tenure: Target,
+    },
 }

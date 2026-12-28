@@ -30,10 +30,14 @@
 //!
 //! At an owner, `KESTRIKE_OWNER_KEYS` sets the room of its storage: the
 //! limit of its index's visible keys, with one object slot more in the
-//! volume, which maintenance keeps free. A storage of room `N` holds `N`
+//! volume, which maintenance keeps free. `N` is the most visible keys the
+//! storage can hold, an upper bound: a storage of room `N` holds up to `N`
 //! objects that are each published once, the owner's four records among
 //! them, where the volume's 64 MiB of payload and its watermarks hold their
-//! bytes; the start refuses a word that is no count or is below four. At `N`
+//! bytes, and in a room above 28 a bucket chain of its index that is full
+//! through its one overflow bucket, at 14 keys a bucket, can refuse a new
+//! key below `N`; the start refuses a word that is no count or is below
+//! four. At `N`
 //! objects every further fill is refused, a put of a held key among them,
 //! and maintenance evicts nothing to admit one, so a run that puts a held
 //! key again counts that put as one more object. Without the word the
@@ -128,6 +132,7 @@ use crate::storage::owner_fixture::{
 use crate::storage::{
     BufferArena, BufferConfig, Disk, EngineBudget, FillReserveError, HugepageSize, Maintained,
     NodeMask, PoolKind, QuiesceStatus, SpdkDisk, Storage, TickConfig, Volume, WorkBudget,
+    WritableFill,
 };
 
 /// The body and metadata lengths of the served records, keyed `key(n)` for
@@ -148,7 +153,7 @@ const RAW: usize = 64 << 20;
 const BODY_CAP: usize = 512 << 10;
 /// The engine budget of the volume attach in the owner's start.
 const ATTACH_BUDGET: usize = 1 << 24;
-/// The client's silence after its first round, during which the owner drains on transmit reclamation alone.
+/// The client's silence after its first round, during which the owner drains while no datagram is delivered to it and its payload pool takes descriptors back, by the device's reclamation or by the transport's own release of one the device did not take.
 const QUIET: Duration = Duration::from_secs(2);
 /// How long the client keeps fetching for the owner's close to meet GETs in flight.
 const TAIL: Duration = Duration::from_secs(900);
@@ -344,14 +349,30 @@ fn the_owner_s_room_is_absent_or_a_count_that_holds_its_records() {
 /// residents and one free slot, and a thirteenth key's reservation is
 /// refused by the index.
 ///
-/// Empty, a storage's free slots are its slot count: eight with no room, and
-/// nine at a room of eight, which is therefore not the storage of no room.
+/// Empty, a storage's free slots are its slot count, and its index's visible
+/// limit is its room's key count. The case reads both of the storage that
+/// `owner_storage` builds from the room that `room` returns for a word. No
+/// word gives the fixture's eight slots and eight keys. The word `8` gives
+/// nine slots and eight keys, so it is not the storage of no word. The word
+/// `256` gives 257 slots and 256 keys: a room above the twelve keys the case
+/// fills is read as its count and built with that count as the key limit.
 #[test]
 fn the_owner_s_storage_with_its_room_set_holds_the_twelfth_key() {
     let slots =
         |storage: &Storage<TestPlatform>| storage.pool_report().unwrap().ledger.unwrap().slots;
-    assert_eq!(slots(&owner_storage(None)).free, 8);
-    assert_eq!(slots(&owner_storage(Some(8))).free, 9);
+    // The word as the environment holds it, the room it asks, and the empty storage's free slots and visible keys.
+    for (word, asked, free, visible) in [
+        (None, None, 8, 8),
+        (Some("8"), Some(8), 9, 8),
+        (Some("256"), Some(256), 257, 256),
+    ] {
+        let read = room(word.map(std::ffi::OsStr::new));
+        assert_eq!(read, asked, "the room of the word {word:?}");
+        let storage = owner_storage(read);
+        assert_eq!(slots(&storage).free, free, "the free slots of {word:?}");
+        let limit = storage.index_geometry().unwrap().shards()[0].visible;
+        assert_eq!(limit, visible, "the visible keys of {word:?}");
+    }
     let storage = owner_storage(Some(12));
     let buffers = arena_on(TestPlatform::heap(4096), 16, 8);
     let capacity = RAW + HARDWARE_METADATA_UNITS as usize * crate::storage::IO_UNIT;
@@ -405,7 +426,10 @@ fn the_owner_s_storage_with_its_room_set_holds_the_twelfth_key() {
 /// it publishes every record through the volume, writes the PUT a granted
 /// client sends to the volume, and serves them until its
 /// time passes, requiring, when it serves one client, that some request
-/// drained while no frame arrived, through transmit reclamation alone. It then closes once a request is
+/// drained while no datagram was delivered to the owner and a descriptor
+/// went back to the payload pool, by the device's reclamation or by the
+/// transport's own release of one the device did not take. It then closes
+/// once a request is
 /// live, meeting requests whose reads or device references are in flight,
 /// quiesces the controller to its stop, proves the
 /// controller's and the port's stops before undoing the registration,
@@ -489,6 +513,11 @@ fn disable(disk: &mut SpdkDisk<'_, Spdk>) -> Result<(), String> {
 
 impl CallerStage<TestPlatform> for Controller<'_> {
     type Error = String;
+
+    /// The stage brings the volume's controller, so its start runs over an owner's inventory.
+    fn brings_device(&self) -> bool {
+        true
+    }
 
     /// A refused attach whose rollback ended its lease leaves the
     /// registration as it found it. One whose rollback detach the device
@@ -605,24 +634,10 @@ fn serve_the_volume<'e>(
     for (n, &(body, metadata)) in RECORDS.iter().enumerate() {
         let bytes = record(n);
         let mut fill = reserve(storage, &key(n as u8 + 1), metadata, body).expect("a fill");
-        let mut taken = 0;
-        while !owner.fill_progress(&fill).is_ready() {
-            assert!(
-                !owner.fill_progress(&fill).failed,
-                "every write of record {n} succeeds"
-            );
-            if taken < bytes.len()
-                && let Ok(count) = owner.receive_fill(
-                    &mut fill,
-                    &bytes[taken..],
-                    &mut crate::storage::WorkBudget::with_io(0, usize::MAX, usize::MAX),
-                )
-            {
-                taken += count;
-            }
+        fill_record(&mut owner, &mut fill, n, &bytes, |owner| {
             owner.poll(now_us(start));
             assert!(start.elapsed() < PATIENCE, "record {n}'s writes finished");
-        }
+        });
         drop(
             owner
                 .publish_fill(fill, u64::MAX, 4, &mut WorkBudget::new(1 << 16))
@@ -712,6 +727,45 @@ fn serve_the_volume<'e>(
     );
     controller.disk = Some(disk);
     port
+}
+
+/// Streams record `n`'s `bytes` into `fill` through `owner` until the fill
+/// reads ready, every unit of the record written. A pass hands the owner's
+/// receive the bytes not yet taken, which is an empty slice once every byte
+/// is taken, and then runs `turn`, which polls the owner, behind whatever its
+/// device needs to end commands, and bounds the fill.
+///
+/// A submit the volume refuses for want of a write slot leaves its segment
+/// staged, and the receive that takes the record's last byte returns `Ok` all
+/// the same. Only a later receive submits a staged segment: `fill_progress`
+/// observes, and `poll` applies the terminals of submitted commands. So the
+/// receive runs in every pass, with no input once every byte is taken.
+///
+/// # Panics
+///
+/// When a write of the record failed, and where `turn` panics.
+fn fill_record<'s, 'a, 'm, D: Disk, T: Datagrams<'a>>(
+    owner: &mut Owner<'s, 'a, 'm, TestPlatform, D, T>,
+    fill: &mut WritableFill<'s, 'a, TestPlatform>,
+    n: usize,
+    bytes: &[u8],
+    mut turn: impl FnMut(&mut Owner<'s, 'a, 'm, TestPlatform, D, T>),
+) {
+    let mut taken = 0;
+    while !owner.fill_progress(fill).is_ready() {
+        assert!(
+            !owner.fill_progress(fill).failed,
+            "every write of record {n} succeeds"
+        );
+        if let Ok(count) = owner.receive_fill(
+            fill,
+            &bytes[taken..],
+            &mut WorkBudget::with_io(0, usize::MAX, usize::MAX),
+        ) {
+            taken += count;
+        }
+        turn(owner);
+    }
 }
 
 /// The burst logic over `port` from this host's `station` toward `stations`.
@@ -1532,12 +1586,19 @@ fn stopped(gone: &mut [bool; 2], served: &[u32; 2], at: usize, cycle: usize, why
 }
 
 /// Counts the owner's quiet drains: runs of polls that begin at a poll that
-/// received a frame and left requests live, receive no frame after, see a
-/// device return at one of their frameless polls, and end at the first poll
-/// that leaves no request live.
+/// received a frame and left requests live or, where no run stands, at a
+/// frameless poll that finds requests live, receive no frame after, read a
+/// return at one of their frameless polls, and end at the first poll
+/// that leaves no request live. A frame is a datagram the transport
+/// delivered to the owner at that poll, and a return is the flag the caller
+/// hands [`QuietDrains::observe`]. On the pair it is a rise of the payload
+/// pool's count of returns: a descriptor went back to the pool, by the
+/// device's reclamation or by the transport's own release of one the device
+/// did not take, a segment of a chain or the descriptor of a build that
+/// failed. In memory it is a fall of the references the link holds.
 #[derive(Default)]
 struct QuietDrains {
-    /// When the current run began, and whether a device returned a reference at one of its frameless polls.
+    /// When the current run began, and whether a return was read at one of its frameless polls.
     run: Option<(u64, bool)>,
     drains: u32,
 }
@@ -1723,6 +1784,72 @@ impl<'m> Pump<'m, LinkEnd<'m>> for Simulated<'_, '_, '_, '_, '_> {
             self.owner_turn(Actor::Harness(0), || net.borrow_mut().clear(CLIENT_SIDE));
         }
     }
+}
+
+/// The fill of [`the_owner_serves_the_volume`] over the simulated owner, with
+/// its disk ending one write command a turn: [`fill_record`] streams the
+/// corpus's large record through a volume with fewer write slots than the
+/// record has write commands. The slots stay full while bytes remain, so the
+/// receive that takes the record's last byte returns with two of the record's
+/// writes unsubmitted for want of a slot. The fill reads ready all the same,
+/// every unit submitted and no write failed, inside its bound on turns: the
+/// receives with no input submit those writes, one for each slot a turn
+/// frees. A loop that receives only while bytes remain leaves the fill short
+/// of them, with no write failed, and ends at the bound.
+#[test]
+fn the_record_fill_submits_a_write_refused_at_its_last_byte() {
+    /// Units of 4,096 bytes the record occupies on the device.
+    const UNITS: u32 = 59;
+    /// Write slots the volume leaves the fill, and write commands the record takes: 7 < 15.
+    const WRITE_SLOTS: u64 = 7;
+    const WRITE_COMMANDS: u64 = 15;
+    const { assert!(WRITE_SLOTS < WRITE_COMMANDS) };
+    /// Receive-write buffers of the arena, at least the header's, one for each write slot and one for a write that waits, so the write slots are what stops the stream.
+    const BUFFERS: u32 = 16;
+    const { assert!(WRITE_SLOTS + 2 <= BUFFERS as u64) };
+    /// Turns the fill gets. The record needs 15 completions, and the disk gives one a turn.
+    const TURNS: u64 = 30;
+    // The corpus's large record: 241,011 bytes of body with 48 of metadata.
+    let n = 2;
+    let (body, metadata) = RECORDS[n];
+    let storage = heap_storage_on(SIM_PAYLOAD, BODY_CAP);
+    let buffers = arena_on(TestPlatform::heap(4096), 16, BUFFERS);
+    let receive = pool();
+    let (_client_end, owner_end, _net) = network(64, 8384, SESSION, [Faults::default(); 2]);
+    let (mut owner, control) = start(&storage, &buffers, &receive, &[], vec![owner_end]);
+    assert_eq!(
+        owner.volume_write_room() as u64,
+        WRITE_SLOTS,
+        "the write slots the volume leaves the fill"
+    );
+    let written = owner.volume_report().writes_submitted;
+    let bytes = record(n);
+    let mut fill = reserve(&storage, &key(n as u8 + 1), metadata, body).expect("a fill");
+    let mut turn = 0;
+    fill_record(&mut owner, &mut fill, n, &bytes, |owner| {
+        assert!(
+            turn < TURNS,
+            "record {n}'s fill is ready within {TURNS} turns: {} of its {WRITE_COMMANDS} write commands are submitted",
+            owner.volume_report().writes_submitted - written
+        );
+        round(&mut [
+            Act::new(Actor::Disk(0), &mut || control.tick(1)),
+            Act::new(Actor::Owner(0), &mut || owner.poll(turn * TURN_US)),
+        ]);
+        turn += 1;
+    });
+    let (progress, report) = (owner.fill_progress(&fill), owner.volume_report());
+    assert_eq!(
+        (progress.submitted_units, progress.len_units),
+        (UNITS, UNITS),
+        "every unit of the record is submitted"
+    );
+    assert!(progress.is_ready(), "the fill reads ready");
+    assert_eq!(
+        (report.writes_submitted - written, report.writes_failed),
+        (WRITE_COMMANDS, 0),
+        "the record's write commands, none of them failed"
+    );
 }
 
 #[test]

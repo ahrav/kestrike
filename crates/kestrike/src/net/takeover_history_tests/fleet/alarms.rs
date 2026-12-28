@@ -13,6 +13,7 @@
 //!   rows of [`IDLE`], which every judged run fires; otherwise it
 //!   fails with [`ALARM_SET`], and the failure's detail lists the missing and the extra rows. The series a row fires
 //!   on and the count of its firings are outside the comparison.
+//! - CAUSED-ROW: if [`yielded`] returns true, the comparison permits [`CAUSED`] as an additional fired row.
 //! - NO-CREDIT-WITHOUT-INPUT: a run with no sealed report, or with no sealed status while its reconcilers run,
 //!   never passes. It reads `Unrun(NO_RECORDS)`, or fails `UNSEALED` where it has an expected set and a writer
 //!   refused a seal for a reason other than its pacing. A scenario with no stated set reads `Unrun(NOT_JUDGED)`,
@@ -237,6 +238,7 @@ pub(crate) enum Expected {
 /// while `statuses` says its reconcilers run; `Unrun(NOT_JUDGED)` for a run with no expected set, whose records
 /// and refused seals stay unread; `Fail(UNREAD)` when a reader refused a record; `Fail(ALARM_SET)` with every
 /// missing and every extra row; `Pass`. The set a run is held to is `expected` joined with the rows of [`IDLE`].
+/// A true [`yielded`] result also permits [`CAUSED`] as an additional fired row.
 pub(crate) fn judged(
     log: &AlarmLog,
     catalog: &Value,
@@ -257,15 +259,82 @@ pub(crate) fn judged(
         return Verdict::Fail(UNREAD, format!("{refused} records"));
     }
     let fired = rows(&fired(catalog, &inputs));
+    held(&fired, expected, yielded(&inputs))
+}
+
+/// `held` returns `Pass` when `fired` equals `expected` joined with the rows of [`IDLE`], and `Fail(ALARM_SET)`
+/// with every missing and every extra row otherwise. A true `caused` admits [`CAUSED`] as an extra row.
+pub(crate) fn held(fired: &BTreeSet<String>, expected: &[&str], caused: bool) -> Verdict {
     let expected: BTreeSet<String> = (expected.iter().chain(IDLE))
         .map(|row| (*row).to_owned())
         .collect();
-    let missing: Vec<&String> = expected.difference(&fired).collect();
-    let extra: Vec<&String> = fired.difference(&expected).collect();
+    let missing: Vec<&String> = expected.difference(fired).collect();
+    let extra: Vec<&String> = (fired.difference(&expected))
+        .filter(|row| row.as_str() != CAUSED || !caused)
+        .collect();
     if missing.is_empty() && extra.is_empty() {
         return Verdict::Pass;
     }
     Verdict::Fail(ALARM_SET, format!("missing {missing:?} extra {extra:?}"))
+}
+
+pub(crate) fn thinned(inputs: &[Input], phase: u64) -> Vec<Input> {
+    let kept = |input: &&Input| match input {
+        Input::Record {
+            at_us,
+            source: "status",
+            ..
+        } => (at_us / super::super::ROUND_US) % super::hosts::REPORT_ROUNDS == phase,
+        _ => true,
+    };
+    inputs.iter().filter(kept).cloned().collect()
+}
+
+/// The row CAUSED-ROW admits beside a stated set.
+pub(crate) const CAUSED: &str = "standby-silent";
+
+/// `yielded` returns true when every status's total [`CAUSED`] blocker count is at most the shard count supported
+/// by preceding reports. A host supports the shards its latest report names it standby of, in an entry of phase
+/// `standby` and role `standby` with `named` true, when its latest `UNHEALTHY_REPORTS` reports carry one boot and
+/// read `health` unhealthy.
+pub(crate) fn yielded(inputs: &[Input]) -> bool {
+    const UNHEALTHY_REPORTS: usize = 3;
+    let mut seen: BTreeMap<u64, Vec<(Value, bool, u64)>> = BTreeMap::new();
+    for input in inputs {
+        let Input::Record { source, view, .. } = input else {
+            continue;
+        };
+        if *source == Source::Report.name() {
+            let waits = |entry: &&Value| {
+                entry["phase"] == "standby" && entry["role"] == "standby" && entry["named"] == true
+            };
+            let entries = view["entries"].as_array();
+            let named = entries.map_or(0, |entries| entries.iter().filter(waits).count());
+            let unhealthy = view["health"] == "unhealthy";
+            if let Some(host) = view["writer"]["host"].as_u64() {
+                let report = (view["writer"]["boot"].clone(), unhealthy, named as u64);
+                seen.entry(host).or_default().push(report);
+            }
+            continue;
+        }
+        let parts = view["zones"].as_array();
+        let counts =
+            (parts.into_iter().flatten()).filter_map(|part| part["blockers"][CAUSED].as_u64());
+        let counted: u64 = counts.sum();
+        let yields = |reports: &Vec<(Value, bool, u64)>| {
+            let run = reports.len().checked_sub(UNHEALTHY_REPORTS)?;
+            let (boot, _, named) = reports.last()?;
+            let stands = reports[run..]
+                .iter()
+                .all(|(of, unhealthy, _)| of == boot && *unhealthy);
+            stands.then_some(*named)
+        };
+        let caused: u64 = seen.values().filter_map(yields).sum();
+        if counted > caused {
+            return false;
+        }
+    }
+    true
 }
 
 /// The run's alarm verdict: a planted run reads `Unrun(PLANTED)`, a run whose fault script a test replaced reads
@@ -316,6 +385,12 @@ const FENCED_FRESH: &[&str] = &[
     "need-fresh",
     "owner-attach-ended",
     "shard-silent",
+];
+const LOST_SILENT: &[&str] = &[
+    "hold-device",
+    "producer-missing",
+    "shard-silent",
+    "volume-lost",
 ];
 const LOST_OVERDUE: &[&str] = &[
     "fence-overdue",
@@ -376,8 +451,7 @@ const ZONE_LOST: &[&str] = &[
 /// length of that silent run follows where the flip's round lands in the hosts' report period: a scenario's set
 /// holds `shard-silent` where the run reaches the row's window of six statuses, and lacks it where the run ends
 /// under the window, as it does by one status where a replacement cell's crash follows the landed last write of
-/// its step. In the lone loss, the takeover refreshes the fence, so the flip waits one settle period after the
-/// takeover, and the new owner first reports live one report period after the flip. A loss while another volume of
+/// its step. A loss while another volume of
 /// the zone reads impaired holds the replacement until the operator
 /// releases it (`replacement-held`), with the shard blocked meanwhile (`shard-blocked`). A report that reaches the
 /// zone loop with its tag altered counts as a refused tag on the zone's status (`report-forged`). A volume listed
@@ -389,10 +463,6 @@ const ZONE_LOST: &[&str] = &[
 ///
 /// The attach-closed layout's three lost hosts and the zone scenarios' lost zone raise the zone host hold, which
 /// stands while their shards' fresh-host needs wait (`fresh-held-zone-host`).
-///
-/// The isolated owner's takeovers load at once, and the owner's deposed tenures withdraw while its records still name
-/// it owner, so its reports list no entry for those roles until the zone's hosts reread the shard records after each
-/// load ends (`producer-missing`, which rests on that reread, the harness's stand-in for the agents' record sync).
 ///
 /// The scripted handoff ([`Scenario::Handoff`]) to a live, attached standby states no row. Its form whose target's
 /// attach ended ([`Scenario::HandoffEnded`]) parks the
@@ -407,7 +477,11 @@ const ZONE_LOST: &[&str] = &[
 /// A planned exit through the deploy gate ends the outgoing tenure through the owner's own drain, so its shard has
 /// no live owner from that tenure's end until the next tenure serves, for longer than six statuses
 /// (`shard-silent`): a deploy wave's restarts in place, whose restarted processes also publish no entry until they
-/// run again (`producer-missing`), and the handoff through the gate ([`Scenario::PlannedHandoff`]). In that
+/// run again (`producer-missing`), and the handoff through the gate ([`Scenario::PlannedHandoff`]). The fleet seals
+/// five statuses per report period (`TICK_ROUNDS`, `REPORT_ROUNDS`). The one-host wave triggers `producer-missing`
+/// on roots 1 to 3, and the planned handoff triggers it on root 1.
+/// [`expected_thin`] gives the expected rows for the one-host wave and planned handoff at one status per report
+/// period. In that
 /// handoff's ended form ([`Scenario::PlannedHandoffEnded`]) the target parks (`producer-missing`,
 /// `owner-attach-ended`, `shard-silent`) and the gate halts on the takeover that no transfer explains
 /// (`wave-halted`); the loop designates the outgoing owner, which still holds its attach, within two statuses, short
@@ -432,20 +506,31 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
         return Expected::NotJudged;
     }
     let rows: &'static [&'static str] = match config.scenario {
-        Impaired => &["hold-device", "owner-attach-ended", "shard-blocked"],
-        ImpairedBrief => &["shard-blocked"],
-        Stall => &["hold-device", "owner-attach-ended", "shard-silent"],
-        SharedStall => &[
+        Impaired => &[
             "hold-device",
+            "moved-unserved",
             "owner-attach-ended",
             "producer-missing",
+            "shard-blocked",
+        ],
+        ImpairedBrief => &["hold-device", "shard-blocked"],
+        Stall => &[
+            "hold-device",
+            "producer-missing",
+            "shard-blocked",
             "shard-silent",
         ],
-        LostAlone => &["hold-device", "shard-silent", "volume-lost"],
+        SharedStall => &[
+            "hold-device",
+            "producer-missing",
+            "shard-blocked",
+            "shard-silent",
+        ],
+        LostAlone => LOST_SILENT,
         Replace(cell) => replace_rows(cell),
         Correlated | CorrelatedLate => &[
             "hold-device",
-            "owner-attach-ended",
+            "producer-missing",
             "replacement-held",
             "shard-blocked",
             "shard-silent",
@@ -458,25 +543,30 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
             "producer-missing",
             "shard-silent",
         ],
+        PlannedHandoff if matches!(root, 2 | 3) => &["shard-silent"],
         Wave { .. } | WaveCase(WaveCase::Apart | WaveCase::Unenrolled | WaveCase::Retried) => {
             &["producer-missing", "shard-silent"]
         }
         WaveCase(WaveCase::Refused) => &[
             "hold-device",
+            "moved-unserved",
             "owner-attach-ended",
             "producer-missing",
+            "shard-blocked",
             "shard-silent",
             "wave-halted",
         ],
         PlannedHandoff => &["producer-missing", "shard-silent"],
         HandoffFault(fault) => handoff_fault_rows(fault),
         PlannedHandoffEnded => &[
+            "moved-unserved",
             "owner-attach-ended",
             "producer-missing",
             "shard-silent",
             "wave-halted",
         ],
-        PlaneOutage
+        HandoffWave { .. }
+        | PlaneOutage
         | StoreOutage
         | StoreLatency
         | EnrollOutage
@@ -492,12 +582,13 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
         | StandbyAcrossFlip
         | SupervisedKill
         | ImpairedReread
-        | ColdFallback { .. } => {
+        | ColdFallback(_)
+        | SingleLoss(_) => {
             return Expected::NotJudged;
         }
-        Restarts | HostLoss | PartitionLoss | FalseSuspicion | OwnerPause | StoreUnknown(_)
-        | PageRegressed => &[],
-        OwnerIsolation => &["producer-missing", "self-suspect-host"],
+        Restarts | Reaches | HostLoss | PartitionLoss | FalseSuspicion | OwnerPause
+        | StoreUnknown(_) | PageRegressed => &[],
+        OwnerIsolation => &["self-suspect-host"],
         PartitionLossAt => &["self-suspect-host"],
         RecordRegressed => &["store-regression"],
         RecordNamespace => &["store-instance-change"],
@@ -515,7 +606,15 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
             "quorum-unreachable",
             "shard-silent",
         ],
-        UnknownBump => &["unknown-recovery-write"],
+        UnknownBump => &["producer-missing", "unknown-recovery-write"],
+        HeldRing => &[
+            "owner-attach-ended",
+            "producer-missing",
+            "shard-blocked",
+            "shard-silent",
+            CAUSED,
+            "unknown-recovery-write",
+        ],
         Forged => &["report-forged"],
         ReconcilerNamespace => &["store-instance-change-reconciler"],
         ReconcilerRegressed => &["store-regression-reconciler"],
@@ -572,6 +671,7 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
         ],
         HandoffEnded => &[
             "fence-overdue",
+            "moved-unserved",
             "need-fresh",
             "owner-attach-ended",
             "producer-missing",
@@ -596,24 +696,38 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
     Expected::Rows(rows)
 }
 
+/// For the one-host wave and planned handoff on roots 1 to 3 at one status per report period, [`expected_thin`]
+/// retains `producer-missing` when [`expected`] includes it and returns an empty row set otherwise.
+pub(crate) fn expected_thin(config: &super::Config) -> Expected {
+    let judged = matches!(
+        config.scenario,
+        Scenario::Wave { hosts: 1 } | Scenario::PlannedHandoff
+    );
+    match expected(config) {
+        Expected::Rows(rows) if judged && (1..=3).contains(&config.root) => {
+            match rows.contains(&"producer-missing") {
+                true => Expected::Rows(&["producer-missing"]),
+                false => Expected::Rows(&[]),
+            }
+        }
+        _ => Expected::NotJudged,
+    }
+}
+
 fn replace_rows(cell: super::volumes::ReplaceCell) -> &'static [&'static str] {
     use super::reconcile::Ending::{Acknowledged, Committed, Lost};
     use super::volumes::Boundary::{
         AddSpare, CreateCreated, CreateIssued, CreateOpen, Flip, RecordAttach, Replacement,
     };
-    const SILENT: &[&str] = &[
-        "hold-device",
-        "owner-attach-ended",
-        "shard-silent",
-        "volume-lost",
-    ];
     match (cell.boundary, cell.ending) {
-        (CreateOpen | CreateIssued | CreateCreated | Replacement | RecordAttach, _)
-        | (AddSpare, Lost) => SILENT,
-        (AddSpare, Acknowledged | Committed) | (Flip, Lost) => {
-            &["hold-device", "shard-silent", "volume-lost"]
-        }
-        (Flip, Acknowledged | Committed) => &["hold-device", "volume-lost", "volume-unnamed"],
+        (CreateOpen | CreateIssued | CreateCreated | Replacement | RecordAttach | AddSpare, _)
+        | (Flip, Lost) => LOST_SILENT,
+        (Flip, Acknowledged | Committed) => &[
+            "hold-device",
+            "producer-missing",
+            "volume-lost",
+            "volume-unnamed",
+        ],
     }
 }
 
@@ -633,9 +747,11 @@ fn handoff_fault_rows(fault: super::handoff_faults::HandoffFault) -> &'static [&
     use super::handoff_faults::{Boundary, HandoffFault};
     match fault {
         HandoffFault::Refused => &["wave-halted"],
+        HandoffFault::StoreDown => &["store-unavailable-rate"],
         fault if fault.before() => &[],
         HandoffFault::TargetDies => &[
             "host-silent",
+            "moved-unserved",
             "owner-attach-ended",
             "shard-silent",
             "wave-halted",

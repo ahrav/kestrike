@@ -107,6 +107,22 @@ fn refused(reason: Text) -> Target {
     Target::Refused(Verdict::Invalid, reason)
 }
 
+/// Holds `mapped`, the volume one read of the mappings file gave, or none where that read gave no
+/// volume, to the contract's `volumes`: none where `mapped` is a volume that every one of them
+/// equals, and else the refusal's reason, `unexpected targets ` and the list of the contract's
+/// volumes in ascending order. [`check_targets`] passes the volume `mapped_volume` returned, and
+/// the launch the `volume` of the facts it read for the launch identity, so one equality and one
+/// sentence hold both reads to the contract.
+pub(super) fn unexpected_targets(volumes: &[Text], mapped: Option<&Text>) -> Option<Text> {
+    if mapped.is_some_and(|mapped| volumes.iter().all(|volume| volume == mapped)) {
+        return None;
+    }
+    Some(text!(
+        "unexpected targets ",
+        list_repr(sorted(volumes.iter()))
+    ))
+}
+
 /// After the target list and mappings pass validation, [`check_targets`] asks for all target volumes in one `ec2 describe-volumes` call under `deadline`.
 /// `mappings` is the value of `KESTRIKE_MAPPINGS`.
 /// A describe with no reply, a spent limit or words no argument can carry included, is
@@ -143,11 +159,8 @@ pub fn check_targets(
         Ok(mapped) => mapped,
         Err(rejected) => return Ok(refused(rejected.sentence().clone())),
     };
-    if volumes.iter().any(|volume| *volume != mapped) {
-        return Ok(refused(text!(
-            "unexpected targets ",
-            list_repr(sorted(volumes.iter()))
-        )));
+    if let Some(reason) = unexpected_targets(volumes, Some(&mapped)) {
+        return Ok(refused(reason));
     }
     let (ec2, describe, ids) = (
         Text::from("ec2"),

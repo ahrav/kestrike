@@ -366,3 +366,17 @@ fn a_failed_read_of_head_is_a_refusal_in_place_of_a_default_revision() {
         "{refused}"
     );
 }
+
+#[test]
+fn the_unloaded_view_returns_its_refusal_from_the_two_list_methods() {
+    use super::command::Unloaded;
+    use super::result::RunnerView as _;
+    let stored = crate::genmc::refusal::Refusal::new(Code::ToolFailure, "no cases".to_owned());
+    let view = Unloaded(&stored);
+    for found in [view.replay_actions(), view.witnesses()] {
+        match found {
+            Err(Error::Refusal(found)) => assert_eq!(found, stored),
+            other => panic!("{other:?} for the stored refusal"),
+        }
+    }
+}

@@ -15,6 +15,7 @@ use crate::host::serve::tests::{
     warm_volume_with,
 };
 use crate::host::serve::{BringUp, Custody, bring_up};
+use crate::host::time_namespace::Source;
 use crate::host::{Exit, HostGate, Rerun};
 use crate::net::owner_tests::Mux;
 use crate::storage::device::sim::{Fault, Media, SimControl, Stage};
@@ -44,6 +45,7 @@ pub(crate) struct Host<'w> {
     failing: Option<u32>,
     physical: Box<dyn PhysicalClock>,
     change: fn(&Control),
+    owner: Option<crate::net::OwnerConfig>,
 }
 
 impl<'w> Host<'w> {
@@ -60,6 +62,7 @@ impl<'w> Host<'w> {
             failing: None,
             physical: ScriptedClock::trusted(),
             change: |_| {},
+            owner: None,
         }
     }
 
@@ -85,6 +88,14 @@ impl<'w> Host<'w> {
 
     fn changing(self, change: fn(&Control)) -> Self {
         Self { change, ..self }
+    }
+
+    /// `putless` sets the host owner's PUT cap to zero.
+    fn putless(self) -> Self {
+        Self {
+            owner: Some(crate::net::put_tests::PUTLESS),
+            ..self
+        }
     }
 
     pub(crate) fn run<R>(
@@ -128,15 +139,19 @@ impl<'w> Host<'w> {
             }
             ticks()
         };
+        let mut serving = endpoint(&wire, &receive);
+        if let Some(owner) = self.owner {
+            serving.config = owner;
+        }
         let mut brought = inline(|| {
             bring_up(
-                &HostGate::qualified(),
+                (&HostGate::qualified(), &Source::INITIAL),
                 tenure,
                 crate::host::Attachment {
                     clock: self.physical,
                     ..attachment(self.storage)
                 },
-                endpoint(&wire, &receive),
+                serving,
                 &mut budget,
                 None,
                 now_us,
@@ -173,9 +188,11 @@ impl<'w> Host<'w> {
     pub(crate) fn fallen(
         (store, media): (&Shared, &Media),
         storage: &Storage<TestPlatform>,
+        clock: Box<dyn PhysicalClock>,
     ) -> (u64, MetadataOutcome, Option<LoadCause>, Fallback) {
         let registry = own_holds();
-        Host::over((store, &registry, media), storage).run(|brought, _, _, given| {
+        let host = Host::over((store, &registry, media), storage).clocked(clock);
+        host.putless().run(|brought, _, _, given| {
             let Err(unbrought) = brought else {
                 panic!("the load reached Live");
             };
@@ -191,6 +208,34 @@ impl<'w> Host<'w> {
                 &mut { crate::failover::report::RecoveryStatus::NO_ATTEMPT },
             );
             (fence, ended, cause, fallen)
+        })
+    }
+
+    pub(crate) fn cold<R>(
+        (store, media): (&Shared, &Media),
+        storage: &Storage<TestPlatform>,
+        clock: Box<dyn PhysicalClock>,
+        covered: &[[u8; 32]],
+        served: impl FnOnce() -> R,
+    ) -> (bool, Readiness, u64, Vec<bool>, R) {
+        let registry = own_holds();
+        let host = Host::over((store, &registry, media), storage).clocked(clock);
+        host.putless().run(|brought, _, _, given| {
+            let Ok(owner) = brought else {
+                panic!("the start ended short of an owner");
+            };
+            let (readiness, installed) =
+                (owner.readiness(), owner.recovery_report().warm.installed);
+            let fencing = owner.coverage_mut().expect("the installed fencing");
+            let version = CacheVersion(0);
+            let admits = covered.iter().map(|key| fencing.admits(key, version));
+            (
+                given.is_some(),
+                readiness,
+                installed,
+                admits.collect(),
+                served(),
+            )
         })
     }
 }
@@ -241,9 +286,17 @@ fn a_failed_slot_unit_read_beside_a_suffix_past_its_region_holds_on_the_unread_u
             let owner = owner(unbrought);
             let warm = owner.recovery_report().warm;
             assert_eq!((warm.suffix_overlong, warm.suffix_missed), (1, 0));
+            let reason = owner.open_reason().to_string();
+            let account = match failed {
+                true => {
+                    " unread_units=1 first_unread_unit=1 unread_blocks=0 first_unread_lsn=- \
+                     disputed_units=0 disputed_blocks=0"
+                }
+                false => "",
+            };
             assert_eq!(
-                owner.open_reason().to_string(),
-                "LoadRefusal::Unreadable cause=Saved"
+                reason.split(" second_reads=").next(),
+                Some(&format!("LoadRefusal::Unreadable cause=Saved{account}")[..])
             );
             let at = requests(&store);
             let fallen = fall_back(&gate, unbrought, &mut client(&store), given, &mut {
@@ -631,7 +684,15 @@ fn a_failed_read_of_a_suffix_block_alone_records_no_cause_and_holds_on_the_cause
             panic!("the load reached Live");
         };
         let owner = owner(unbrought);
-        assert_eq!(owner.open_reason().to_string(), "LoadRefusal::Unreadable");
+        let lsn = block - crate::storage::warm_sim::block_unit(0);
+        assert_eq!(
+            owner.open_reason().to_string(),
+            format!(
+                "LoadRefusal::Unreadable unread_units=0 first_unread_unit=- unread_blocks=1 \
+                 first_unread_lsn={lsn} disputed_units=0 disputed_blocks=0 second_reads=0"
+            ),
+            "the one block of the suffix fails its read, which the load issues once"
+        );
         let warm = owner.recovery_report().warm;
         assert_eq!(warm.cause, None);
         let counts = (warm.unread_units, warm.suffix_missed, warm.suffix_overlong);
@@ -709,8 +770,8 @@ fn a_load_refused_by_this_storages_own_limits_records_no_cause_and_holds() {
     use crate::storage::warm_sim::{insertion_steps_left, storage_of};
     let gate = HostGate::qualified();
     let rows: [(LoadRefusal, Make); 3] = [
-        (LoadRefusal::Limits, || storage_of(64, [1, 32])),
-        (LoadRefusal::Limits, || storage_of(64, [32, 1])),
+        (LoadRefusal::Limits, || storage_of(64, [1, 0])),
+        (LoadRefusal::Limits, || storage_of(64, [0, 1])),
         (LoadRefusal::Slot, || {
             let storage = storage(1);
             insertion_steps_left(&storage, 1);
@@ -752,7 +813,7 @@ fn a_load_refused_by_this_storages_own_limits_records_no_cause_and_holds() {
         assert_eq!(shard_now(&store), bumped(before), "row {at}");
     }
     let controls: [Make; 2] = [
-        || storage_of(64, [2, 2]),
+        || storage_of(64, [4, 0]),
         || {
             let storage = storage(1);
             insertion_steps_left(&storage, 4);
