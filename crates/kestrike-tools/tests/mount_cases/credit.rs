@@ -2,7 +2,9 @@
 //! the stand-in checkout and the workspace evidence of the row `credit-workspace` of
 //! `verify_receipts_replay/credit_replay_recorded.json`, puts the checkout's own `MOUNT_CASE`
 //! declaration in the stand-in lane script, runs the built tools binary with the planted checkout
-//! as its top, and reads the report of the direct path and of the imported one.
+//! as its top, and reads the report of the direct path and of the imported one. The bench puts the
+//! checkout's own `LAB_CASES` declaration behind that one and a passing log of those cases in the
+//! evidence as `lab-test.txt`; the cases of [`super::lab`] change the two.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -11,7 +13,7 @@ use std::process::{Command, Stdio};
 use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::python::{hexdigest, repr_3_9};
 
-use super::{Scratch, cases, declaration, lane_script, made};
+use super::{Scratch, cases, declaration, lab_cases, lab_declaration, lane_script, made};
 use crate::pre_push_checks::push::{BINARY, Tool, finished};
 
 const RECORDED: &str = include_str!("../verify_receipts_replay/credit_replay_recorded.json");
@@ -20,6 +22,7 @@ const LANE: &str = "scripts/rust-lane.sh";
 const ONE: &str = "MOUNT_CASE=unit::two\n";
 const REVISION: &str = "0123456789abcdef0123456789abcdef01234567";
 const SEARCH: &str = "/usr/bin:/bin";
+const UNHELD: &str = "unheld.txt";
 const CHANGED: &str = "unheld.txt changed since the receipt or is missing";
 const NO_DIGEST: &str = "the receipt binds no digest for unheld.txt";
 
@@ -59,24 +62,24 @@ fn plant(root: &Path, files: &Object) {
     }
 }
 
-struct Copy {
+pub(super) struct Copy {
     checkout: PathBuf,
-    evidence: PathBuf,
+    pub(super) evidence: PathBuf,
 }
 
-struct Bench {
+pub(super) struct Bench {
     scratch: Scratch,
     recorded: Value,
     made: usize,
 }
 
-struct Report {
-    code: Option<i32>,
-    report: Value,
+pub(super) struct Report {
+    pub(super) code: Option<i32>,
+    pub(super) report: Value,
 }
 
 impl Report {
-    fn completion(&self) -> String {
+    pub(super) fn completion(&self) -> String {
         string(member(&self.report, "completion"))
     }
 
@@ -87,7 +90,7 @@ impl Report {
         }
     }
 
-    fn codes(&self) -> Vec<String> {
+    pub(super) fn codes(&self) -> Vec<String> {
         let mut codes: Vec<String> = self
             .refusals()
             .iter()
@@ -98,7 +101,7 @@ impl Report {
         codes
     }
 
-    fn reasons(&self, code: &str) -> Vec<String> {
+    pub(super) fn reasons(&self, code: &str) -> Vec<String> {
         self.refusals()
             .iter()
             .filter(|refusal| string(member(refusal, "code")) == code)
@@ -109,7 +112,7 @@ impl Report {
 }
 
 impl Bench {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             scratch: made(),
             recorded: json::parse(RECORDED).expect("the recorded rows are JSON"),
@@ -117,9 +120,17 @@ impl Bench {
         }
     }
 
-    /// `copy` plants a checkout whose lane script holds `declared` where the recorded script
-    /// holds [`ONE`], and the row's evidence beside it.
+    /// `copy` is [`Bench::planted`] with the checkout's own `LAB_CASES` declaration behind
+    /// `declared`.
     fn copy(&mut self, declared: &str) -> Copy {
+        let lab = lab_declaration(&lane_script()).to_owned();
+        self.planted(&format!("{declared}\n{lab}"))
+    }
+
+    /// `planted` plants a checkout whose lane script holds `declared` where the recorded script
+    /// holds [`ONE`], and the row's evidence beside it, with the passing log of the checkout's
+    /// own lab cases as `lab-test.txt`.
+    pub(super) fn planted(&mut self, declared: &str) -> Copy {
         self.made += 1;
         let root = self.scratch.0.join(format!("copy-{}", self.made));
         let (checkout, work) = (root.join("checkout"), root.join("work"));
@@ -151,6 +162,8 @@ impl Bench {
         assert_eq!(recorded, "replay-0a1b2c3d4e5f6a7b\texit 0\t32768\n");
         fs::write(&peak, "replay-0a1b2c3d4e5f6a7b\texit 0\t32768\t32768\n")
             .expect("the peak record takes its own figure");
+        let log = super::lab::log(&passing(&lab_cases()));
+        fs::write(work.join("e").join(super::lab::LOG), log).expect("lab-test.txt is written");
         Copy {
             checkout,
             evidence: work.join("e"),
@@ -160,7 +173,7 @@ impl Bench {
     /// `listing` is [`Bench::copy`] with the checkout's own declaration and `data` as `unheld.txt`.
     fn listing(&mut self, data: &[u8]) -> Copy {
         let copy = self.copy(declaration(&lane_script()));
-        fs::write(copy.evidence.join("unheld.txt"), data).expect("unheld.txt is written");
+        fs::write(copy.evidence.join(UNHELD), data).expect("unheld.txt is written");
         copy
     }
 
@@ -193,7 +206,7 @@ impl Bench {
         }
     }
 
-    fn direct(copy: &Copy) -> Report {
+    pub(super) fn direct(copy: &Copy) -> Report {
         Self::run(copy, &["credit"])
     }
 
@@ -203,14 +216,14 @@ impl Bench {
         Self::run(copy, &["credit", "--read-only", "--receipt", receipt])
     }
 
-    fn imported(copy: &Copy) -> Report {
+    pub(super) fn imported(copy: &Copy) -> Report {
         let written = Self::run(copy, &["receipt"]);
         assert_eq!(written.code, Some(0), "{:?}", written.report);
         Self::saved(copy)
     }
 }
 
-fn output(outcomes: &[String], bodies: &[String]) -> String {
+pub(super) fn output(outcomes: &[String], bodies: &[String]) -> String {
     let mut text = format!(
         "     Running unittests src/lib.rs (target/debug/deps/kestrike-0123456789abcdef)\n\nrunning {} tests\n",
         outcomes.len()
@@ -230,7 +243,7 @@ fn output(outcomes: &[String], bodies: &[String]) -> String {
     text
 }
 
-fn named(cases: &[String]) -> String {
+pub(super) fn named(cases: &[String]) -> String {
     cases.join(" and of ")
 }
 
@@ -254,19 +267,22 @@ fn gap(cases: &[String], outcomes: &[String]) -> String {
     )
 }
 
-fn passing(cases: &[String]) -> Vec<String> {
+pub(super) fn passing(cases: &[String]) -> Vec<String> {
     cases.iter().map(|case| format!("{case} ... ok")).collect()
 }
 
-fn bound(evidence: &Path) -> Option<String> {
+/// `bound` is the digest the receipt saved in `evidence` binds for the evidence file `file`.
+fn bound(evidence: &Path, file: &str) -> Option<String> {
     let receipt = fs::read_to_string(evidence.join("receipt.json")).expect("the receipt reads");
     let receipt = json::parse(&receipt).expect("the receipt is JSON");
     members(member(&receipt, "inputs"), "inputs")
-        .get("unheld.txt")
+        .get(file)
         .map(string)
 }
 
-fn assert_credited(name: &str, copy: &Copy, data: &[u8]) {
+/// `assert_credited` holds both paths to a credit of `copy` with no refusal, and the saved
+/// receipt to the digest of `held`, an evidence file's name and its bytes.
+pub(super) fn assert_credited(name: &str, copy: &Copy, held: (&str, &[u8])) {
     for (path, report) in [
         ("direct", Bench::direct(copy)),
         ("import", Bench::imported(copy)),
@@ -283,10 +299,22 @@ fn assert_credited(name: &str, copy: &Copy, data: &[u8]) {
             "{name} on the {path} path"
         );
     }
-    assert_eq!(bound(&copy.evidence), Some(hexdigest(data)), "{name}");
+    assert_eq!(
+        bound(&copy.evidence, held.0),
+        Some(hexdigest(held.1)),
+        "{name}"
+    );
 }
 
-fn assert_refused(name: &str, copy: &Copy, data: &[u8], holds: &dyn Fn(&str) -> bool) {
+/// `assert_refused` holds both paths to one refusal of `copy`, a `missing-result` of a completed
+/// receipt whose reason `holds` takes, and the saved receipt to the digest of `held`, an evidence
+/// file's name and its bytes.
+pub(super) fn assert_refused(
+    name: &str,
+    copy: &Copy,
+    held: (&str, &[u8]),
+    holds: &dyn Fn(&str) -> bool,
+) {
     for (path, report) in [
         ("direct", Bench::direct(copy)),
         ("import", Bench::imported(copy)),
@@ -307,8 +335,8 @@ fn assert_refused(name: &str, copy: &Copy, data: &[u8], holds: &dyn Fn(&str) -> 
             "{name} on the {path} path: {reasons:?}"
         );
         assert_eq!(
-            bound(&copy.evidence),
-            Some(hexdigest(data)),
+            bound(&copy.evidence, held.0),
+            Some(hexdigest(held.1)),
             "{name} on the {path} path"
         );
     }
@@ -318,7 +346,9 @@ fn assert_refused_as(bench: &mut Bench, cases: &[String], name: &str, outcomes: 
     let data = output(outcomes, cases);
     let copy = bench.listing(data.as_bytes());
     let reason = gap(cases, outcomes);
-    assert_refused(name, &copy, data.as_bytes(), &|found| found == reason);
+    assert_refused(name, &copy, (UNHELD, data.as_bytes()), &|found| {
+        found == reason
+    });
 }
 
 #[test]
@@ -327,7 +357,7 @@ fn the_listed_cases_output_credits_on_each_path_and_the_receipt_binds_it() {
     let mut bench = Bench::new();
     let green = output(&passing(&cases), &cases);
     let copy = bench.listing(green.as_bytes());
-    assert_credited("the lane's output", &copy, green.as_bytes());
+    assert_credited("the lane's output", &copy, (UNHELD, green.as_bytes()));
     for case in &cases {
         let line = format!("test {case} ... ok");
         assert_eq!(
@@ -346,7 +376,7 @@ fn the_credit_reads_each_case_s_passing_line_and_no_body_line() {
     let mut bench = Bench::new();
     let lines = output(&passing(&cases), &[]);
     let copy = bench.listing(lines.as_bytes());
-    assert_credited("the passing lines alone", &copy, lines.as_bytes());
+    assert_credited("the passing lines alone", &copy, (UNHELD, lines.as_bytes()));
 }
 
 #[test]
@@ -400,9 +430,12 @@ fn a_second_an_extra_and_a_malformed_line_and_the_one_line_log_are_refused_on_ea
     let reason = gap(&cases, &returned);
     let bytes = whole.replace('\n', "\r\n");
     let copy = bench.listing(bytes.as_bytes());
-    assert_refused("carriage returns", &copy, bytes.as_bytes(), &|found| {
-        found == reason
-    });
+    assert_refused(
+        "carriage returns",
+        &copy,
+        (UNHELD, bytes.as_bytes()),
+        &|found| found == reason,
+    );
     let mut bytes = whole.into_bytes();
     bytes.extend(b"\xff\n");
     let undecoded = format!(
@@ -410,11 +443,14 @@ fn a_second_an_extra_and_a_malformed_line_and_the_one_line_log_are_refused_on_ea
         named(&cases)
     );
     let copy = bench.listing(&bytes);
-    assert_refused("bytes that are no UTF-8", &copy, &bytes, &|found| {
-        found.starts_with(&undecoded)
-    });
+    assert_refused(
+        "bytes that are no UTF-8",
+        &copy,
+        (UNHELD, &bytes),
+        &|found| found.starts_with(&undecoded),
+    );
     let copy = bench.listing(b"");
-    assert_refused("an empty file", &copy, b"", &|found| {
+    assert_refused("an empty file", &copy, (UNHELD, b""), &|found| {
         found == gap(&cases, &[])
     });
 }
@@ -550,7 +586,9 @@ fn a_list_that_names_a_case_twice_and_a_script_with_no_list_refuse_the_passing_o
     let mut bench = Bench::new();
     for (name, declared, reason) in rows {
         let copy = bench.copy(&declared);
-        fs::write(copy.evidence.join("unheld.txt"), &green).expect("unheld.txt is written");
-        assert_refused(name, &copy, green.as_bytes(), &|found| found == reason);
+        fs::write(copy.evidence.join(UNHELD), &green).expect("unheld.txt is written");
+        assert_refused(name, &copy, (UNHELD, green.as_bytes()), &|found| {
+            found == reason
+        });
     }
 }
