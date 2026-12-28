@@ -248,6 +248,8 @@ pub(super) struct Script {
     pub(super) connected: Option<([u8; 16], String)>,
     /// The `disable_read_changed_ns_list_log_page` byte of the last connect's options.
     pub(super) connected_list_option: Option<u8>,
+    /// The `transport_retry_count` byte of the last connect's options.
+    pub(super) connected_retries: Option<u8>,
     /// The callback the next admin poll runs after the poll's own completions.
     pub(super) polling: Option<Box<dyn FnOnce()>>,
     /// Whether each Changed Namespace List read stays outstanding past the handler's wait, so the handler frees the
@@ -674,6 +676,7 @@ unsafe impl Native for Scripted {
         opts.extended_host_id = [0xa5; 16];
         super::native::set_host_id(opts, exhid);
         opts.disable_read_changed_ns_list_log_page = 0;
+        opts.transport_retry_count = 4;
         opts.io_queue_size = DEFAULT_QUEUE_ENTRIES;
     }
 
@@ -693,6 +696,7 @@ unsafe impl Native for Scripted {
         SCRIPT.with_borrow_mut(|script| {
             script.connected = Some((opts.extended_host_id, address));
             script.connected_list_option = Some(opts.disable_read_changed_ns_list_log_page);
+            script.connected_retries = Some(opts.transport_retry_count);
             script.connected_host_id = Some(opts.host_id);
             script.connected_queue_size = Some(opts.io_queue_size);
             script.uncleared = false;

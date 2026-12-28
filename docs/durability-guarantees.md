@@ -1338,8 +1338,10 @@ object's absence is accounted to it.
   shard record (`crates/kestrike/src/storage/checkpoint.rs`, `VerifiedBeforePublish`:
   "It writes the proof's suffix cut"), so no later capture of the tenure moves the cut. A suffix that still
   admits mutations can grow toward its bound in that time
-  (`crates/kestrike/src/storage/recovery/suffix.rs`, BARRIER-GATED-REUSE:
-  "the tenure's LSNs lie below `min(floor, start) + J`"), and a required log that never opened admits none
+  (`crates/kestrike/src/storage/recovery/suffix.rs`, `SuffixLog::record`, named with no quotation: it refuses
+  a record whose last block would reach the log's capacity or the tenure's bound, and the rule's words in the
+  tree that holds this text stand behind the commit the other places were read at), and a required log that
+  never opened admits none
   (the same file, `SuffixLog::require`:
   "recorded once the log opens, and refused `Closed` until then and after a close."). Each of these refusals
   precedes any change, and so any acknowledgment: the suffix's refusal of a mutation, at that bound or while
@@ -1505,8 +1507,9 @@ object's absence is accounted to it.
   parts of it in work, gives its unit writes a floor in time and gives no part of it an upper bound in time.
   The walk visits every slot of the pool, at most 41 a turn, or 410 under the plan of an instance NVMe drive, and
   none on a turn whose visit the storage answers unavailable,
-  whatever the tenure stored (`crates/kestrike/src/host/duties_capture.rs`, `Pass::Walking`:
-  "The walk visits [`UNIT_ENTRIES`] slots a turn into `cut`."). The pass writes and reads back its units
+  whatever the tenure stored (`crates/kestrike/src/host/duties_capture.rs`, `Pass::Walking`, named with no
+  quotation: its comment in the tree that holds this text gives the walk the policy's `walk_slots` slots a
+  turn, behind the commit the other places were read at). The pass writes and reads back its units
   one command at a time (the module's documentation:
   "cut's whole encode on the recovery helpers, one checkpoint-unit command at a time to write and read back every"),
   and a checkpoint of `N` entries of one extent each spans `U(N) = ceil(N / 41) + 1` units, so
