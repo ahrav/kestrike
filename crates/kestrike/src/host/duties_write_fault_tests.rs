@@ -115,6 +115,7 @@ struct Plan {
     covered: u16,
     /// Each mutating turn attempts `removes` REMOVE appends before its own mutation.
     removes: u64,
+    once: bool,
 }
 
 impl Plan {
@@ -136,7 +137,12 @@ impl Plan {
             step: 8,
             covered: 0,
             removes: 0,
+            once: false,
         }
+    }
+
+    const fn once(self) -> Self {
+        Self { once: true, ..self }
     }
 
     const fn failing(self, class: Class, from: u64, span: Span) -> Self {
@@ -457,6 +463,9 @@ fn tenure(
 ) -> Ran {
     let before = shard_record(&volume.0);
     staged_restart_as(identity, (volume, registry), |mut stage| {
+        if plan.once {
+            stage.rounds.write_journal_once(&layout());
+        }
         let link: &'static Link = Box::leak(Box::default());
         let mut duties = duties_of(&stage, plan, identity, link);
         let storage = stage.storage;
@@ -951,11 +960,15 @@ fn a_key_under_unacknowledged_coverage_restarts_absent_or_at_the_value_of_its_pr
     }
 }
 
+/// The control is a tenure whose first journal write failed once, which ended its second use; a tenure with no
+/// failed write takes its blocks again and has no bound to roll at. A block that fails inside its retry budget
+/// persists, the tenure rolls as the control does, and it writes that block once more for each failure past the
+/// first.
 #[test]
 fn a_journal_block_inside_its_retry_budget_persists_and_the_tenure_rolls_as_with_no_fault() {
     let mut clean = World::seeded(1);
     let warm = clean.held.clone();
-    let control = clean.run(Identity::owner(), ROLLS);
+    let control = clean.run(Identity::owner(), ROLLS.once());
     assert_eq!(control.exit, Exit::Rerun(Rerun::Planned));
     assert_eq!(control.rose, Some(State::Serving));
     assert!(control.applied() > 20, "{}", control.applied());
@@ -969,7 +982,7 @@ fn a_journal_block_inside_its_retry_budget_persists_and_the_tenure_rolls_as_with
         assert_eq!(ran.applied(), control.applied(), "{results}");
         assert_eq!(ran.marks, NONE, "{results}");
         let journal = |ran: &Ran| ran.writes.get(&Class::Journal).copied();
-        let written = journal(&control).map(|writes| writes + results);
+        let written = journal(&control).map(|writes| writes + results - 1);
         assert_eq!(journal(&ran), written, "{results}");
         let (_, kept) = world
             .restart(Identity::owner(), (&ran, ran.durable), &warm)
@@ -1030,7 +1043,7 @@ fn a_journal_block_past_its_retry_budget_reruns_the_tenure_and_its_restart_serve
         durable == prefix && prefix < applied,
         "{durable} {prefix} {applied}"
     );
-    let next = world.run(Identity::owner(), ROLLS);
+    let next = world.run(Identity::owner(), ROLLS.once());
     assert_eq!((next.ended_at, next.marks.len()), (None, 0));
     assert_eq!(next.exit, Exit::Rerun(Rerun::Planned));
     assert!(next.applied() > 20, "{:?}", next.refusals);
@@ -1100,7 +1113,7 @@ fn a_device_that_fails_every_journal_write_reruns_each_tenure_and_spends_one_att
         let plan = match incarnation {
             3 => Plan {
                 rebase: true,
-                ..ROLLS
+                ..ROLLS.once()
             },
             _ => always,
         };
@@ -1243,7 +1256,7 @@ fn a_failed_checkpoint_unit_is_staged_again_and_one_past_its_retries_abandons_th
     };
     let mut clean = World::seeded(1);
     let warm = clean.held.clone();
-    let control = clean.run(Identity::owner(), capturing);
+    let control = clean.run(Identity::owner(), capturing.once());
     assert!(control.publications > 0);
     assert_eq!(abandoned(&control), Some(0));
     assert_eq!(control.marks, NONE);
@@ -1268,7 +1281,9 @@ fn a_failed_checkpoint_unit_is_staged_again_and_one_past_its_retries_abandons_th
 fn a_failed_payload_write_refuses_its_fill_alone() {
     let mut world = World::seeded(1);
     let warm = world.held.clone();
-    let plan = ROLLS.failing(Class::Payload, 5, Span::Block { results: 1 });
+    let plan = ROLLS
+        .once()
+        .failing(Class::Payload, 5, Span::Block { results: 1 });
     let ran = world.run(Identity::owner(), plan);
     assert_eq!(ran.failed, 1);
     assert_eq!(ran.marks, NONE);

@@ -22,7 +22,7 @@ use crate::storage::device::{RefusalReason, SubmitRefusal};
 use crate::storage::store::Client;
 use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::test_platform::TestPlatform;
-use crate::storage::warm_sim::{region, shard_store_with};
+use crate::storage::warm_sim::{layout, region, shard_store_with};
 use crate::storage::{DeviceStatus, VolumeReport};
 
 type LinkedDuties<'w> = Duties<'w, Shared, MemLog, TestPlatform>;
@@ -205,6 +205,7 @@ fn a_serving_status_carries_the_entry_the_owner_builds_over_the_duties_values() 
 #[test]
 fn a_tenure_with_no_free_checkpoint_slot_publishes_roll_due_with_no_handoff() {
     staged_over(warm_volume_certified(0), |mut stage| {
+        stage.rounds.write_once(&layout());
         let link = leaked();
         let mut duties = capture_duties_under(&stage, policy_every(1_000_000)).linked(linked(link));
         let last = Cell::new(None);
@@ -1377,6 +1378,7 @@ fn churned_over_each(
 ) -> Churned {
     use super::step_tests::{Churn, step_duties};
     staged_over(volume, |mut stage| {
+        stage.rounds.write_once(&layout());
         let link = leaked();
         let mut duties = step_duties(&stage, policy);
         duties.period_only = periodic;

@@ -747,6 +747,7 @@ fn a_step_by_need_that_wrote_nothing_holds_the_next_until_the_period() {
 fn a_signal_the_log_raises_between_two_steps_reaches_the_duties_within_a_few_turns() {
     const FEW: u32 = 4;
     staged_over(warm_volume_certified(0), |mut stage| {
+        stage.rounds.write_once(&layout());
         let mut duties = step_duties_every(&stage, None, 1 << 40);
         let storage = stage.storage;
         let store = stage.store.clone();
@@ -1312,6 +1313,7 @@ fn a_due_step_waits_for_the_adoption_of_a_listing() {
 #[test]
 fn a_due_publication_starts_a_pass_and_the_handoff_sets_roll_due_while_hits_are_served() {
     staged_over(warm_volume_certified(0), |mut stage| {
+        stage.rounds.write_once(&layout());
         let mut duties = step_duties(&stage, Some(policy_every(NEVER)));
         let storage = stage.storage;
         let mut churn = Churn::new();
@@ -1468,12 +1470,13 @@ fn a_due_publication_starts_a_pass_and_the_handoff_sets_roll_due_while_hits_are_
     });
 }
 
-/// QuarantineUntilBarrier: the tenure's passes publish into every checkpoint slot in turn. The start that follows
-/// is refused with `roll_due` set, the tenure keeps serving, and each capture staged a slot no other capture of the
-/// tenure staged.
+/// QuarantineUntilBarrier on a tenure whose second use has ended: the tenure's passes publish into every checkpoint
+/// slot in turn. The start that follows is refused with `roll_due` set, the tenure keeps serving, and each capture
+/// staged a slot no other capture of the tenure staged.
 #[test]
 fn a_tenure_that_used_every_checkpoint_slot_sets_roll_due_and_reuses_no_slot() {
     staged_over(warm_volume_certified(0), |mut stage| {
+        stage.rounds.write_once(&layout());
         let mut duties = capture_duties_under(&stage, policy_every(1_000_000));
         let mut slots = Vec::new();
         let mut changed = 0;
@@ -1658,6 +1661,7 @@ fn one_change_after_idle_ceilings_starts_the_next_pass_within_one_ceiling() {
 #[test]
 fn a_start_with_no_free_slot_behind_an_idle_ceiling_is_refused_ahead_of_any_later_view() {
     staged_over(warm_volume_certified(0), |mut stage| {
+        stage.rounds.write_once(&layout());
         let mut duties = step_duties(&stage, Some(policy_every(CEILING_US * 1_000)));
         let storage = stage.storage;
         let (mut spent_at, mut changed) = (None, false);
@@ -2146,6 +2150,9 @@ pub(super) fn run_cycle_as(
         Some(Trigger::Transfer | Trigger::Requested | Trigger::RequestedClosed)
     );
     crate::host::serve::loop_tests::staged_restart_as(identity, (volume, registry), |mut stage| {
+        if roll.is_some() {
+            stage.rounds.write_once(&layout());
+        }
         let policy = roll.map_or(1_000_000, Trigger::period);
         let mut duties = step_duties_for(&stage, Some(policy_every(policy)), identity.host);
         duties.period_only = CYCLE_PERIOD_ONLY.with(Cell::get);
@@ -3257,6 +3264,7 @@ struct Lost {
 fn lost_publish(commit: bool) -> Lost {
     let mut result = None;
     staged_over(warm_volume_certified(0), |mut stage| {
+        stage.rounds.write_once(&layout());
         let store = Unanswered::over(&stage.store, Arm::Timeout { commit });
         let armed = Rc::clone(&store.armed);
         let client = Client::open(store, MemLog::default()).unwrap();
@@ -4260,6 +4268,7 @@ fn a_tenure_behind_publications_made_by_hand(publications: u64, measured: (u64, 
         let (store, media) = warm_volume_certified(0);
         designate(&store, None);
         staged_over((store, media), |mut stage| {
+            stage.rounds.write_once(&layout());
             let store = stage.store.clone();
             let mut duties = step_duties_on(&stage, store, Some(policy_every(NEVER)), STEP_US);
             duties.margin_only = false;

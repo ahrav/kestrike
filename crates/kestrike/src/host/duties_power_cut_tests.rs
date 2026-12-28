@@ -333,6 +333,7 @@ struct Shape {
     closing: bool,
     periodic: bool,
     ahead: bool,
+    once: bool,
 }
 
 impl Shape {
@@ -354,6 +355,7 @@ const PLAIN: Shape = Shape {
     closing: false,
     periodic: false,
     ahead: false,
+    once: false,
 };
 
 const GROWN: Shape = Shape {
@@ -361,6 +363,7 @@ const GROWN: Shape = Shape {
     least: 64,
     flush_ns: Some(8_000_000),
     window: Some((60, 8)),
+    once: true,
     ..PLAIN
 };
 
@@ -612,6 +615,9 @@ fn tenure_or_cut(
                 taken,
             } = run;
             let identity = crate::host::recover_tests::Identity::owner();
+            if shape.once {
+                stage.rounds.write_once(&layout());
+            }
             if PLANTED.get() == Some(Planted::Overflow) {
                 stage.rounds.control.set_capture_bound(0);
             }
