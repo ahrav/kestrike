@@ -235,7 +235,9 @@ fn printed(
 ) -> Result<Vec<u8>, Refusal> {
     let unreadable =
         |reason: Text| Refusal::refused(text!("the checkout's state cannot be read: ", reason));
-    let spawned = git::spawned(environ, "git", |git| {
+    let environ =
+        crate::kani::top::bounded(root, environ).map_err(|reason| unreadable(text!(reason)))?;
+    let spawned = git::spawned(&environ, "git", |git| {
         git.arg("--no-optional-locks")
             .arg("-C")
             .arg(root)

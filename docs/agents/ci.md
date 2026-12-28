@@ -1473,8 +1473,8 @@ when the step's test selection or the nightly pin changes.
   of that host's seconds over the 193 harnesses of its nightly run of
   2026-11-20. The heavy runner's limits are a four-CPU quota on eight
   processors, the 11 GiB memory-high threshold and the 12 GiB maximum. The
-  `pr` profile holds 52 harnesses. With no memory bound the lane's run of
-  42 of them, build included, took 527 seconds and its verification 779
+  `pr` profile holds the harnesses of the declaration's list `pr`. With no
+  memory bound the lane's run of 42 of them, build included, took 527 seconds and its verification 779
   CPU-seconds. In that run the
   longest harness was the ownership round-trip proof,
   `net::ownership::verification::ownership_fields_round_trip_at_every_byte_and_close_flags_state_and_reserved_bytes`,
@@ -1487,8 +1487,8 @@ when the step's test selection or the nightly pin changes.
   peaked at 10.1 to 10.7 GiB, and at four workers they reached the threshold
   in three of four runs with two arenas and were killed for memory in both
   runs with the allocator's default arenas. The `scheduled` profile holds
-  269 harnesses, the deploy gate's `room` harness among them, which verifies
-  in 14 seconds on an aarch64 host. At three workers under the four-CPU quota
+  those of `pr` and its own, the deploy gate's `room` harness among them, which
+  verifies in 14 seconds on an aarch64 host. At three workers under the four-CPU quota
   with a 40 GiB memory maximum the command over 222 of them, build included,
   took 184 minutes, its
   verification 32,267 CPU-seconds, and it peaked at 14.6 GiB; at four
@@ -1519,9 +1519,11 @@ when the step's test selection or the nightly pin changes.
   CPU-seconds of verification. The scheduled total rests on no figure of that
   host: it holds twice the longest scheduled run on the runner class. A
   `scheduled` run that reaches the total is judged a timeout and credits no
-  record. The declared cut is 53 batches now, since each of the 29 harnesses
-  that weigh the whole budget runs alone; no `scheduled` run has measured it.
-  The sealed unit's spread and gather proof,
+  record. The declared cut has grown past those 35 batches: the four harnesses over
+  the standby credit of the pending count and the sealed unit's spread and
+  gather proof each run alone.
+  `bash scripts/tool.sh judge-kani batches --profile scheduled` prints the
+  cut, a batch a line; no `scheduled` run has measured it. That proof,
   `storage::recovery::sector_kani::verification::spread_moves_each_logical_byte_outside_the_tags_and_gather_restores_it_and_zeroes_the_tail`,
   stands in `scheduled` alone at weight 14: on 2026-12-05, measured alone
   under the lane's CBMC argument on a 32-vCPU Graviton4 share, its CBMC
@@ -1531,9 +1533,8 @@ when the step's test selection or the nightly pin changes.
   the proof and its control in `failover::serving::record_window_kani`,
   are declared for `scheduled` alone, the profile their record names for
   its credit: under the `pr` budget of 39 the first batch would take both
-  with no other harness moved. At weight 1 they joined the third `scheduled` batch, which then
-  held eight harnesses, and the cut of that day stayed 41 batches with every
-  other harness in its batch. Measured alone on 2026-12-06 on a 16-vCPU Graviton4
+  with no other harness moved. At weight 1 they share one `scheduled` batch
+  with other harnesses. Measured alone on 2026-12-06 on a 16-vCPU Graviton4
   share, three runs each, their CBMC processes took a median of 286 and 7
   seconds at peaks of 1.40 and 0.38 GiB, with results of 530 and 27 MB.
   A revision is fit for
@@ -1627,16 +1628,16 @@ when the step's test selection or the nightly pin changes.
   x86-64 with eight processors. This repository states no swap setting of
   the runner; these runs had no swap.
   With the stamp predicate's four harnesses and the single-reach
-  generation proof together, the profile holds 52 harnesses. The budget of
-  39 cuts five batches of 13, 8, 2, 13 and 16. The first batch holds two
+  generation proof together, the profile held 52 harnesses. The budget of
+  39 cut five batches of 13, 8, 2, 13 and 16. The first batch held two
   proofs of weight 14, the tenure writers' proof
   (`every_tenure_writer_keeps_the_tenure_and_names_a_standby_or_raises_g_and_e`)
   beside the ancestry codec proof
   (`ancestry_codec_admits_exactly_ordered_bounded_chains`), and the last
-  holds the four stamp harnesses, where the ownership round-trip
-  proof stays alone of its weight. At each budget from 42 to 56 a batch
-  holds three proofs of weight 14, and at 40 and 41 the fourth of five
-  batches holds the ownership proof beside the inverted-role control.
+  held the four stamp harnesses, where the ownership round-trip
+  proof stood alone of its weight. At each budget from 42 to 56 a batch
+  held three proofs of weight 14, and at 40 and 41 the fourth of five
+  batches held the ownership proof beside the inverted-role control.
   With the tenure writers' proof at weight 1, the 52 harnesses cut five
   batches of 17, 4, 2, 13 and 16 at that budget: the 48-harness cut with
   the four stamp harnesses in its last batch.
@@ -1828,9 +1829,13 @@ when the step's test selection or the nightly pin changes.
 - The ASan lane (`scripts/rust-lane.sh asan`) is advisory: the gate waits for
   it and accepts failure or cancellation, so a registration without the
   sanitized install at `/opt/spdk-v25.05.1-asan` leaves the gate to the other
-  lanes. It runs on x86-64 alone: it builds for `x86_64-unknown-linux-gnu`,
-  both sanitized install records are of x86-64 installs, and the lane refuses
-  another host before it reads an install. It runs the unit tests of
+  lanes. The workflow runs it on x86-64. By hand it runs on x86-64 and on
+  aarch64, the machines with a sanitized install record: it builds for
+  `<machine>-unknown-linux-gnu`, on aarch64 with `-Ctarget-feature=+lse` among
+  its flags, and refuses another machine before it reads an install. A
+  sanitized AArch64 program runs the sanitizer's constructors, priority 99,
+  ahead of the CPU check of `crates/spdk-sys/native/cpu.c`, priority 100. It runs
+  the unit tests of
   `spdk-sys` and the five unit-test targets
   of `kestrike`, the library's, `net_unit`, `failover_unit`,
   `storage_unit` and `cell_unit`, and builds them in a step each, `build`,
@@ -1938,7 +1943,13 @@ when the step's test selection or the nightly pin changes.
   under `crates/spdk-sys/src/generated/installs/` on every x86-64 host, while
   the record of a native sanitized install,
   `x86_64-unknown-linux-gnu-native-asan`, holds the header digest of one
-  host's `-march=native` build. The portable record holds one header digest,
+  host's `-march=native` build. A build without `--target-arch=x86-64-v2`
+  selects that record, and `install.sh` refuses it on a host whose compiler
+  reads other CPU features: `rte_build_config.h` names them
+  (`RTE_COMPILE_TIME_CPUFLAGS`), and it is among the headers the digest
+  covers. On aarch64 the command takes no `--target-arch`, and the install
+  selects `aarch64-unknown-linux-gnu-neoverse-v2-asan`, which Graviton4 and
+  Graviton5 builds share. The portable record holds one header digest,
   taken on Amazon Linux 2023 with GCC 11.5.0 from an install under
   `/opt/spdk-v25.05.1-asan`. Where the install's include root is its prefix
   and `/include`, as the record's is, the build takes a runner's digest with
@@ -1984,7 +1995,9 @@ when the step's test selection or the nightly pin changes.
   provisioning owns its inputs file, `/etc/kestrike/guest-inputs.env`, as the
   lane's header lists them. The artifact reference among those inputs
   (`KESTRIKE_GUEST_ARTIFACT`) is written by the hardware build's own
-  program, which stands outside this repository. At its start the lane
+  program, which stands outside this repository.
+  [The guest inputs of the QEMU lane](#the-guest-inputs-of-the-qemu-lane)
+  states how to make the four inputs without it. At its start the lane
   copies the inputs file and then the reference into a directory of its
   own, which `mktemp -d` makes under `RUNNER_TEMP` and the lane removes
   behind the envelope or at its exit. The lane parses its copy of the
@@ -2116,10 +2129,17 @@ when the step's test selection or the nightly pin changes.
   ready facts. The binder's deadlines, grace and outcomes stand in
   `crates/kestrike-tools/src/guest_binder/supervise.rs` and
   `crates/kestrike-tools/src/guest_binder/outcome.rs`.
-  `verification/qemu/measurement.json` records a
-  KVM measurement under the heavy runner's 4-CPU, 12 GiB quota with a guest
-  of two CPUs, 2048 MiB, and a 64 MiB backing file; the envelope and receipt
-  reject other guest settings. Before changing guest inputs, accelerator, or
+  `verification/qemu/measurement.json` holds the larger reading of each figure
+  from two KVM measurements with a guest of two CPUs, 2048 MiB, and a 64 MiB
+  backing file; the envelope and receipt reject other guest settings. The first
+  is of 17 October 2026 on the two heavy registrations, under their 4-CPU,
+  12 GiB quota: 2.341 s to the handshake. The second is of 28 December 2026 at
+  `7db7af9b66`, by hand on an x86-64 host of 96 CPUs and 386,550 MiB that the
+  record names `hand-x86-64`, with inputs made as
+  [the recipe](#the-guest-inputs-of-the-qemu-lane) states: three runs of 5.1 to
+  5.5 s in a scope of that quota, at a peak of 1,443 MiB, behind a build that had
+  the host's whole memory, which is the record's `memory_mib`, and peaked at
+  15,235 MiB in one process. Before changing guest inputs, accelerator, or
   runner capacity, re-measure under the intended quota. Deadlines are at
   least four (handshake) and ten (run) times the measured seconds, rounded up
   to whole minutes, at most 60 minutes each, with the handshake at most the
@@ -2454,6 +2474,121 @@ lane's label, the job stays queued, the gate stays unsuccessful, and the run sta
 it after a day; `hardware.yml` cannot start and the next scheduled run waits
 behind it. A manual run confirms that a new registration takes jobs.
 
+### The guest inputs of the QEMU lane
+
+The four inputs that `/etc/kestrike/guest-inputs.env` names are made from public
+packages and one install of this repository's `install.sh`. A guest made so ran
+the lane's case at `main`'s commit `b047608e67`: on 28 December 2026 the tool
+`guest-binder` reported `qualified pass` in three of three runs, 59.6 to 60.3 s
+each, with QEMU 11.0.0 and the kernel 6.1.190-237.446 of Amazon Linux 2023. Those
+runs were under `tcg` on an aarch64 host, with a test executable cross-compiled for
+x86-64, so they show the inputs and are no run of the lane.
+
+1. Fetch the guest's packages and its kernel. The commands need no root. On a host
+   of another machine give `dnf` the option `--forcearch x86_64`. The guest's
+   kernel leaves `CONFIG_IOMMUFD` unset, as the bind requires
+   (`check_wc_kernel` of `crates/kestrike/src/bind/wc.rs`), and holds its modules
+   uncompressed: the package `kernel`, version 6.1, does both.
+
+   ```sh
+   export guest=$HOME/guest; mkdir -p "$guest"/{packages,kernel}
+   dnf download --resolve --alldeps --setopt=install_weak_deps=False --destdir "$guest/packages" \
+     bash coreutils util-linux iproute kmod glibc openssl-libs numactl-libs libuuid libaio libgcc libstdc++ zlib filesystem
+   dnf download --destdir "$guest" kernel
+   rpm2cpio "$guest"/kernel-6.1.*.rpm | (cd "$guest/kernel" && cpio -idm --quiet)
+   ```
+
+2. Write the guest's init as `$guest/init`. The kernel hands it each
+   `KESTRIKE_GUEST_*` word of the command line in its environment.
+
+   ```sh
+   cat > "$guest/init" <<'END'
+   #!/bin/bash
+   export PATH=/usr/bin:/usr/sbin HOME=/root LC_ALL=C
+   mount -t proc proc /proc; mount -t sysfs sysfs /sys; mount -t devtmpfs devtmpfs /dev
+   mount -t tmpfs -o mode=755 tmpfs /run; mount -t tmpfs -o mode=1777 tmpfs /tmp
+   for module in irqbypass vfio vfio_virqfd vfio_iommu_type1 vfio-pci-core vfio-pci dummy veth; do
+     insmod "/lib/modules/$(uname -r)/$module.ko"
+   done
+   for _ in {1..100}; do [ ! -b /dev/nvme0n1 ] || break; sleep 0.1; done
+   groups=(/sys/kernel/iommu_groups/[0-9]*)
+   echo "guest-binder: ready kernel=$(uname -r) modules=$(cut -d' ' -f1 /proc/modules | sort | paste -sd,) iommu=${#groups[@]}"
+   cd /root
+   /usr/lib/kestrike/kestrike-tests --ignored --exact "$KESTRIKE_GUEST_TEST_ID" --test-threads=1 --nocapture
+   echo "guest-binder: exit $?"
+   echo 1 > /proc/sys/kernel/sysrq; echo o > /proc/sysrq-trigger; sleep 30
+   END
+   ```
+
+3. Make the kernel image and the initrd. The initrd holds the packages, the
+   modules, the kernel's configuration under `/boot` and the write-combining
+   manifest that `KESTRIKE_GUEST_WC_MANIFEST` names, whose `kernel`,
+   `config_sha256` and `module` lines are taken from those files. The user
+   namespace gives the archive's files to root.
+
+   ```sh
+   export modules=$(echo "$guest"/kernel/lib/modules/*); export release=${modules##*/}
+   install -m 0644 "$modules/vmlinuz" "$guest/vmlinuz"
+   unshare --user --map-root-user bash -eu > "$guest/initrd.img" <<'END'
+   root=$(mktemp -d "$guest/root.XXXXXX"); held=$root/lib/modules/$release
+   for package in "$guest"/packages/filesystem-*.rpm "$guest"/packages/*.rpm; do
+     rpm2cpio "$package" | (cd "$root" && cpio -idmu --quiet)
+   done
+   rm -rf "$root"/usr/share/{doc,man,info,locale} "$root"/usr/lib*/python3*
+   mkdir -p "$held" "$root"/{proc,sys,dev,run,tmp,etc/kestrike}; chmod 0755 "$root"
+   for module in irqbypass vfio vfio_virqfd vfio_iommu_type1 vfio-pci-core vfio-pci dummy veth; do
+     install -m 0644 "$(find "$modules/kernel" -name "$module.ko")" "$held/"
+   done
+   install -m 0644 "$modules/config" "$root/boot/config-$release"
+   install -m 0755 "$guest/init" "$root/init"
+   digest() { sha256sum < "$1" | cut -c1-64; }
+   { echo "kernel=$release"; echo "config_sha256=$(digest "$modules/config")"; echo "patch=distribution"
+     for name in vfio vfio_pci_core vfio_pci; do
+       file=$held/${name//_/-}.ko
+       echo "module=$name:/usr${file#"$root"}:$(digest "$file"):$(tr '\0' '\n' < "$file" | sed -n '/^srcversion=/{s///p;q}')"
+     done; } > "$root/etc/kestrike/wc-manifest.json"
+   (cd "$root" && find . | LC_ALL=C sort | cpio --quiet -o -H newc --reproducible -R 0:0) | gzip -1n
+   rm -rf "$root"
+   END
+   ```
+
+4. Where the hardware build's program has published no artifact reference, write
+   one from the portable install that this checkout's `install.sh build` made.
+   Such a reference states that install and no build outside the checkout.
+
+   ```sh
+   install=/opt/spdk-v25.05.1-x86-64-v2 name=x86_64-unknown-linux-gnu-x86-64-v2
+   generated=crates/spdk-sys/src/generated; record=$generated/installs/$name; mkdir -p "$guest/measure"
+   crates/spdk-sys/native/install.sh measure "$install/lib" "$install/include" "$guest/measure" > /dev/null
+   digest() { sha256sum < "$1" | cut -c1-64; }
+   jq -n --arg install "$install" --arg generated "$name" --arg header "$(sed -n 's/^Header digest: //p' "$record")" \
+     --arg generator "$(sed -n 's|^// Generator digest: ||p' "$generated/outputs/$(sed -n 's/^Output: //p' "$record")/bindings.rs")" \
+     --arg archives "$(digest "$guest/measure/native-archives.txt")" --arg rows "$(digest "$guest/measure/native-archive-rows.txt")" \
+     '{target: "x86_64-unknown-linux-gnu", rustflags: "-Ctarget-cpu=x86-64-v2", generated: $generated, header_digest: $header,
+       generator_digest: $generator, archives: $archives, archives_sha256: $rows, install: $install, source: "install.sh build"}' \
+     > "$guest/artifact-reference.json"
+   ```
+
+5. Write the inputs file. `KESTRIKE_GUEST_ACCEL` is `kvm` where the lane's account
+   can open `/dev/kvm`, and `tcg` elsewhere.
+
+   ```sh
+   printf 'KESTRIKE_GUEST_%s\n' "QEMU=$(command -v qemu-system-x86_64)" "KERNEL=$guest/vmlinuz" \
+     "INITRD=$guest/initrd.img" "ARTIFACT=$guest/artifact-reference.json" "ACCEL=kvm" > "$guest/guest-inputs.env"
+   ```
+
+6. Measure before the lane can credit a run with new inputs. The envelope refuses a
+   host whose machine, accelerator or `RUNNER_NAME` is another than those of
+   `verification/qemu/measurement.json`. A lane started on such a host builds the
+   test executable, writes the combined `evidence/guest-initrd.img` and then ends
+   at the envelope, so take the record's seconds and memory from runs of the lane's
+   `guest-binder` command over that initrd, under the runner's quota of four CPUs
+   and 12 GiB, and land the record ahead of the run that is to be credited.
+   The verb `credit` credits a CI run of this lane alone: it refuses, as
+   `unqualified`, a receipt with no `GITHUB_RUN_ID` and `GITHUB_RUN_ATTEMPT`
+   (`crates/kestrike-tools/src/verify_receipts/envelope.rs`), so a run by hand
+   shows that the lane passes and leaves its three records uncredited.
+
 ### The Kani subject list
 
 The check of the cases under `crates/kestrike-tools/tests/kani_subjects/`
@@ -2630,7 +2765,11 @@ first sequence's run ended at a case of `cell_unit` that has since been
 fitted to the runtime, after 752.0 s, and gives no third figure. The same
 build read 29 to 45 percent apart between two of the sequences, so each
 deadline rests on the longest reading and none on a difference between
-them. The workflow's step holds 320 minutes and the job 445. The LSE flag satisfies the aarch64 build guard. The sanitizer
+them. On 27 December 2026 the run read 2,065 s on a host of the same kind
+that ran up to eight lanes at once, over 10,413 passed tests with no report
+file. `TSAN_RUN_MINUTES` stays at 178: it holds ten times the longest run
+of a host with nothing beside it, and five times this one, which is enough
+under that load. The workflow's step holds 320 minutes and the job 445. The LSE flag satisfies the aarch64 build guard. The sanitizer
 replaces each atomic `load`, `store`, `swap` and `compare_exchange`, and each
 `fetch_add`, `fetch_sub`, `fetch_and`, `fetch_or`, `fetch_xor` and
 `fetch_nand`, with a call into its runtime. The pinned toolchain's pass leaves
@@ -7591,7 +7730,7 @@ pull request that cites a mutation report, follow
   Each lane that `rust-lane.sh summary` prints, less `rust-lane.sh tlc` and
   `rust-lane.sh quint`, which refuse such a path by checks and lines of
   their own,
-  `rust-lane.sh kani-compare`, the two tag comparison lanes,
+  `rust-lane.sh kani-compare`, `rust-lane.sh barriers`, the two tag comparison lanes,
   `rust-lane.sh toolchains` and `rust-lane.sh herdtools`, which a job runs
   ahead of its lane in the same `EVIDENCE`, and `rust-lane.sh summary` with any
   word or none behind it end with exit 2 and one line on
@@ -7611,6 +7750,9 @@ pull request that cites a mutation report, follow
   filled. A run under the guard that cannot unlink them ends with exit 1 and
   one sentence, ahead of its lock digest; the QEMU lane, which unlinks them
   in its own function, ends at the error trap's line.
+  The barrier scan and the tag comparison lanes, whose report the lane itself
+  prints, unlink `report.json`, `receipt.json` and `failure.txt` there as
+  well, so an inspection that ends ahead of its report prints none.
   `failure.txt`, `unheld.txt` and the Miri lanes' `miri-env.txt` are
   published by `ln -LT` of a descriptor the lane holds, so `EVIDENCE` stands
   on a filesystem that supports hard links. Each is created at a staging name
@@ -8328,6 +8470,9 @@ r8gb.4xlarge aarch64 host (Neoverse V2, 16 CPUs) the step's cold build peaked
 at 11.5 GB of cgroup memory, page cache included, at four Cargo jobs; that
 figure is an observation, and the activation measurement checks the runner's
 own peak against its limit.
+Where the workspace and ASan lanes run, provisioning installs the locale
+`en_US.iso88591`, which `locale -a` then lists: the case of `spdk-sys` on its
+row `locale-latin-1` fails on a host that lacks it.
 The `crates/campaign-supervisor` store tests create state directories under
 the Cargo target directory, so provisioning places each runner's target
 directory on a read-write xfs mount, or a read-write ext4 mount with a journal
@@ -8583,6 +8728,22 @@ process read 14,667 MiB in `build`, 16,386 in `build-net`, 13,843 in
 `build-failover`, 11,984 in `build-storage` and 12,301 in `build-cell`, so
 under a 12 GiB maximum the kernel can kill four of the five and under 16 GiB
 `build-net`, whatever their deadlines.
+
+The compilers of other lanes pass 12 GiB as well. The `qemu` lane's build of the
+library's tests read 15,235 MiB in one process on an x86-64 host on 28 December
+2026, so the service of 12 GiB can end that lane ahead of its guest. On
+27 December 2026, at
+`main`'s commit `b047608e67`, on an aarch64 host of 32 CPUs (Neoverse V2) with
+no memory maximum and up to eight lanes at once, each lane at four Cargo jobs,
+the largest single process of a lane's step read 14,151 MiB in `loom`,
+15,168 in `search` and 15,239 in `search-nightly`, three lanes of the service
+of 12 GiB, and 14,599 in `tag-compare-aarch64`, 15,590 in `isa-aarch64`,
+15,595 in `barriers` and 21,634 in the ThreadSanitizer step, which run on
+aarch64 registrations. Each is one run of the lane, or for `loom` the highest
+of its 20 modules' runs. At those readings a maximum of 12 GiB can end each of
+the seven, and one of 16 GiB the ThreadSanitizer step. No run of them stood
+under a memory maximum, and none was on x86-64.
+
 With
 every unit test in the library's target no profile
 setting for debug info, codegen units, incremental state or LTO took off
