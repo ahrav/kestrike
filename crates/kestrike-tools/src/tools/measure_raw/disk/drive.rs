@@ -72,7 +72,15 @@ fn line(path: &Path) -> Result<String, String> {
 pub(super) fn elf(program: &Path) -> Result<(), String> {
     measure_judge::kernel_form(program)?;
     let mut magic = [0; 4];
-    match File::open(program).and_then(|mut file| file.read_exact(&mut magic)) {
+    let read = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(program)
+        .and_then(|mut file| match file.metadata()?.is_file() {
+            true => file.read_exact(&mut magic),
+            false => Err(io::Error::other("is no regular file")),
+        });
+    match read {
         Ok(()) if magic == *b"\x7fELF" => Ok(()),
         Ok(()) => Err(format!(
             "--fio {program:?} is no program of its own but a script"
@@ -110,11 +118,11 @@ fn numbered(name: &OsStr, ahead: &str) -> Option<u32> {
     name.to_str()?.strip_prefix(ahead)?.parse().ok()
 }
 
-fn block_device(path: &Path) -> Result<u64, String> {
-    let status = fs::metadata(path).map_err(|error| format!("{path:?}: {error}"))?;
+fn block_device(place: &Path) -> Result<u64, String> {
+    let status = fs::metadata(place).map_err(|error| format!("does not read: {error}"))?;
     match status.file_type().is_block_device() {
         true => Ok(status.rdev()),
-        false => Err(format!("{path:?} is no block device")),
+        false => Err("is no block device".to_owned()),
     }
 }
 
@@ -142,8 +150,8 @@ fn entries(
 }
 
 impl Facts {
-    fn of(host: &Host, path: &Path) -> Result<Facts, String> {
-        let number = (host.number)(path)?;
+    fn of(host: &Host, path: &str, place: &Path) -> Result<Facts, String> {
+        let number = (host.number)(place).map_err(|why| format!("{path:?} {why}"))?;
         let (major, minor) = (libc::major(number), libc::minor(number));
         let node = host.root.join(format!("sys/dev/block/{major}:{minor}"));
         match node.join("partition").try_exists() {
@@ -159,7 +167,12 @@ impl Facts {
         };
         let serial = stated("device/serial")?;
         let (all, own) = (host.root.join("sys/class/nvme"), node.join("device"));
-        let controllers = entries(&all, &|entry| Ok(line(&entry.join("serial"))? == serial))?;
+        let controllers = entries(&all, &|entry| {
+            let stated = entry.join("serial");
+            let read = fs::read_to_string(&stated);
+            let read = read.map_err(|error| format!("{stated:?} does not read: {error}"))?;
+            Ok(read.trim() == serial)
+        })?;
         let namespaces = entries(&own, &|entry| {
             let nsid = entry.join("nsid");
             match nsid.metadata() {
@@ -200,12 +213,21 @@ impl Facts {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Counts {
+    pub(super) read: u64,
+    pub(super) written: u64,
+    pub(super) trimmed: u64,
+    pub(super) flushes: u64,
+}
+
 pub(super) struct Drive {
     pub(super) path: String,
     pub(super) facts: Facts,
     pub(super) bytes: u64,
     pinned: String,
     hold: DeviceHold,
+    _locked: File,
     _pin: File,
 }
 
@@ -216,30 +238,39 @@ impl Drive {
         serial: &str,
         end: Instant,
     ) -> Result<Drive, String> {
-        let facts = Facts::of(host, Path::new(path))?;
+        let unopened = |error: io::Error| format!("{path:?} does not open: {error}");
+        let pin = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_PATH)
+            .open(path)
+            .map_err(unopened)?;
+        let own = fs::read_link("/proc/self").map_err(unopened)?;
+        let pinned = Path::new("/proc").join(own).join("fd");
+        let pinned = pinned.join(pin.as_raw_fd().to_string());
+        let facts = Facts::of(host, path, &pinned)?;
         if facts.serial != serial {
             return Err(format!(
                 "{path:?} is the drive of serial {:?}, and --drive names {serial:?}",
                 facts.serial
             ));
         }
+        let held = (host.hold)(&pinned);
+        let (hold, bytes) = held.map_err(|why| format!("{path:?}: {why}"))?;
         let file = OpenOptions::new()
             .read(true)
             .write(true)
             .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
-            .open(path)
-            .map_err(|error| format!("{path:?} does not open for writing: {error}"))?;
-        let pinned = format!("/proc/{}/fd/{}", std::process::id(), file.as_raw_fd());
-        let held = (host.hold)(Path::new(&pinned));
-        let (hold, bytes) = held.map_err(|why| format!("{path:?}: {why}"))?;
+            .open(&pinned)
+            .map_err(unopened)?;
         locked(path, &file, end)?;
         let drive = Drive {
             path: path.to_owned(),
             facts,
             bytes,
-            pinned,
+            pinned: pinned.display().to_string(),
             hold,
-            _pin: file,
+            _locked: file,
+            _pin: pin,
         };
         drive.unchanged(host).map(|()| drive)
     }
@@ -284,11 +315,10 @@ impl Drive {
         let texts = ["at the hold", "at this read"];
         let bytes = self.hold.read_again("behind the command's hold", texts)?;
         for name in [&self.path, &self.pinned] {
-            let now = Facts::of(host, Path::new(name))?;
+            let now = Facts::of(host, &self.path, Path::new(name))?;
             if (&now, bytes) != (&self.facts, self.bytes) {
                 return Err(format!(
-                    "{:?} is another drive than the one held: {:?} of {} bytes then, {now:?} of \
-                     {bytes} now",
+                    "{:?} is not as it was at the hold: {:?} of {} bytes then, {now:?} of {bytes} now",
                     self.path, self.facts, self.bytes
                 ));
             }
@@ -296,17 +326,28 @@ impl Drive {
         Ok(())
     }
 
-    pub(super) fn sectors(&self) -> Result<[u64; 3], String> {
-        let text = line(&self.facts.node.join("stat"))?;
-        let fields = text.split_ascii_whitespace().map(str::parse::<u64>);
-        let fields: Vec<u64> = fields.collect::<Result<_, _>>().unwrap_or_default();
-        match [2, 6, 13, 8].map(|at: usize| fields.get(at)) {
-            [Some(read), Some(written), Some(trimmed), Some(0)] => Ok([*read, *written, *trimmed]),
-            [.., Some(flight)] => Err(format!(
+    pub(super) fn counts(&self) -> Result<Counts, String> {
+        let read = |name: &str, places: &[usize]| {
+            let text = line(&self.facts.node.join(name))?;
+            let fields = text.split_ascii_whitespace().map(str::parse::<u64>);
+            let fields = fields.collect::<Result<Vec<_>, _>>().unwrap_or_default();
+            let read = places.iter().map(|at| fields.get(*at).copied());
+            let read = read.collect::<Option<Vec<u64>>>();
+            read.ok_or_else(|| format!("{:?}: its {name} reads {text:?}", self.path))
+        };
+        let flying: u64 = read("inflight", &[0, 1])?.iter().sum();
+        let stat = read("stat", &[8, 2, 6, 13, 15])?;
+        match flying.max(stat[0]) {
+            0 => Ok(Counts {
+                read: stat[1],
+                written: stat[2],
+                trimmed: stat[3],
+                flushes: stat[4],
+            }),
+            flight => Err(format!(
                 "another program has {flight} requests in flight on {:?}",
                 self.path
             )),
-            _ => Err(format!("{:?}: its I/O counters read {text:?}", self.path)),
         }
     }
 }

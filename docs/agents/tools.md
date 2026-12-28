@@ -4772,7 +4772,10 @@ bash scripts/tool.sh measure-raw point --drive /dev/nvme1n1=SERIAL --condition f
 
 - `--drive PATH=SERIAL` is the mark of a drive that may be destroyed. `lsblk -d -o NAME,SERIAL`
   prints the serial, which NVMe gives to a controller: the command refuses a serial that names no
-  one namespace. It needs read and write access to the drive's node and no other right.
+  one namespace. It serves drives of one path. It needs read and write access to the drive's node,
+  and to read the record's directory.
+- `--fio` names fio itself. A stop ends the one process that the command started, and no program
+  that a launcher started behind it.
 - Read a climb's `ceiling` alone. It is the rate of the rung that a climb ended on, run once more
   behind the doublings that raised nothing. `best_rung` can stand above it, since a drive can serve
   a burst to the first load that asks for more than it holds. A burst that outlasts the repeat still
@@ -4799,8 +4802,10 @@ bash scripts/tool.sh measure-raw point --drive /dev/nvme1n1=SERIAL --condition f
   `fresh` rests on a discard that the kernel accepted, which is no proof that the device freed its
   blocks.
 - The command refuses a drive that another program used while fio ran or between two of its runs.
-  The check sees completed requests and those in flight at its end. fio's own count holds what it
-  read from every disk, so foreign reads up to that many can pass in any run.
+  The check sees the kernel's counts of completed requests and flushes, and the requests in flight
+  at its end. fio's own count holds what it read and wrote on every disk, so foreign reads up to
+  that many can pass in any run, and foreign writes in a run that writes. An NVMe command handed to
+  the drive past the kernel's queue is in no count.
 - A local disk can serve a burst above the rate it holds to the first load behind a pause. A point
   that is to read the held rate runs behind a load that spent the burst.
 - The record is one JSON object of `form` 1, and its member `word` tells it from the standing mode's
@@ -4809,11 +4814,11 @@ bash scripts/tool.sh measure-raw point --drive /dev/nvme1n1=SERIAL --condition f
   cut can have changed the drive too and is not there, but for a step of overwrites, which holds its
   finished runs. A rung or a point holds its rates, the count of requests and the milliseconds
   behind them, the p50, p90 and p99 of the reads and of the writes from ahead of the submit, and a
-  queue's share of its processor; `parts` holds the same for each size with fio's own depth levels.
-  A rung of N queues ran on the first N of its drive's `processor_queues`, which pairs each
-  processor with its device queue, each over `region_bytes`. `device_in_flight` is a bound worked
-  out from the queue's entries and no reading. `exit` is 1 and `refusal` holds the cause where the
-  command ended early or a climb is unsettled.
+  queue's mean share of its processor, which can read up to 105; `parts` holds the same for each
+  size with fio's own depth levels. A rung of N queues ran on the first N of its drive's
+  `processor_queues`, which pairs each processor with its device queue, each over `region_bytes`.
+  `device_in_flight` is a bound worked out from the queue's entries and no reading. `exit` is 1 and
+  `refusal` holds the cause where the command ended early or a climb is unsettled.
 
 ## The tool lane-supervise
 
