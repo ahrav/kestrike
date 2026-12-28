@@ -27,10 +27,9 @@
 //! `cfg(spdk_sys_ena_probe_marked)` where the archive defines the probe's
 //! mark, under which its case on the driver's failed probe is compiled. An
 //! archive without a mark, as an install of an earlier patch set
-//! holds it, fails no build: over a driver without the statistics mark the
-//! port of the main crate reads no allowance counter, and a start of the main
-//! crate that attaches a port over a driver without either mark says so in
-//! one line for each mark it lacks. A
+//! holds it, fails no build: a start of the main crate that attaches a port
+//! over a driver without a mark notes so in one line for each mark it
+//! lacks. A
 //! listing that `nm` cannot give fails the build, as each listing of the
 //! build's checks of a patch does.
 //!

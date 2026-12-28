@@ -15,8 +15,7 @@ use super::dma::DmaPolicy;
 use super::ena::{
     CAUSE_TURNS, Cadence, EnaConfig, EnaPort, Llq, Lookup, MTU, PortClaim, PortError, PortReading,
     RESET_CAUSES, Unclosed, Written, all_found, counted, each_found, errno_of, holds_frame, llq,
-    metrics, on_reset, qualify, received, reset_due, resolved, rx_ring_for, uncertain, unmarked,
-    unreset,
+    on_reset, qualify, received, reset_due, resolved, rx_ring_for, uncertain, unmarked, unreset,
 };
 use super::env::Environment;
 use super::mempool::{PacketMempool, Role};
@@ -672,7 +671,7 @@ fn only_a_preparation_error_makes_a_short_burst_uncertain() {
     ));
 }
 
-/// A read by ID gives its values only where the driver counts every statistic asked for as read. Behind a statistics command that failed, the ENA driver of a native install built from the patches of `crates/spdk-sys/native/patches/` returns the command's error, a negative number, and writes no allowance counter. A count of zero or one short leaves a value unwritten that the count does not name, a count above the five says the table was too small and holds no valid entry, and a negative return is the read's error: none of them is a reading, whatever the read wrote.
+/// A read by ID gives its values only where the driver counts every statistic asked for as read. Behind a statistics command that failed, the ENA driver of a native install built from the patches of `crates/spdk-sys/native/patches/` returns the command's error, a negative number, and writes no allowance counter; the driver of an install without the eighth of them, which the build links as well, answers a count of zero. A count of zero or one short leaves a value unwritten that the count does not name, a count above the five says the table was too small and holds no valid entry, and a negative return is the read's error: none of them is a reading, whatever the read wrote.
 #[test]
 fn a_read_by_id_gives_its_values_only_where_the_driver_counts_every_one() {
     let wrote = |count: c_int| {
@@ -693,29 +692,13 @@ fn a_read_by_id_gives_its_values_only_where_the_driver_counts_every_one() {
     assert_eq!(counted(wrote(5)), Some([11, 12, 13, 14, 15]));
 }
 
-/// The port reads a customer metric only over a linked ENA driver that defines the statistics mark of the native install's patch set. The case holds the rule, `metrics`, and the text of the start's line. Over a driver without the mark the read is never started, so the driver runs no admin command and no value the device did not send comes back, and the start's one line names the mark, what the port and the owner's egress shaper lose, and the install script's build. Over a driver with the mark the read's own answer stands, a failed read's `None` among them, and the start writes no line. That each of the port's three reads of a metric, `EnaPort::allowances`, the read of the five behind `Port::counts` and `Port::egress_exceeded`, hands the rule the build's constant is held by reading them: a case cannot turn a constant of its own build.
+/// Over a linked ENA driver without the statistics mark a start's line names the mark, what the driver predates and the install script's build. The line is a notice and speaks of no counter: the port reads its allowance counters over every driver the build links. Over a driver with the mark there is no line. A line that said the port reads no allowance counter, or stood over a driver that defines the mark, fails here. That the port's three reads of a metric, `EnaPort::allowances`, the read of the five behind `Port::counts` and `Port::egress_exceeded`, ask no mark is held by reading them: a port with no device reads none whatever they ask.
 #[test]
-fn the_port_reads_a_metric_only_over_a_driver_that_defines_the_statistics_mark() {
-    let mut started = false;
-    let read = || {
-        started = true;
-        Some([11_u64, 12, 13, 14, 15])
-    };
-    assert_eq!(metrics(false, read), None, "a driver without the mark");
-    assert!(!started, "a read started over a driver without the mark");
-    assert_eq!(
-        metrics(true, || Some([11_u64, 12, 13, 14, 15])),
-        Some([11, 12, 13, 14, 15])
-    );
-    assert_eq!(
-        metrics(true, || None::<[u64; 5]>),
-        None,
-        "a read that gave none over a driver with the mark"
-    );
+fn a_start_s_line_names_the_statistics_mark_only_over_a_driver_without_it() {
     assert_eq!(
         unmarked(false, "the_mark").as_deref(),
         Some(
-            "the linked ENA driver lacks the_mark: it predates the repair of its statistics reads, so this port reads no allowance counter and the owner's egress shaper learns no rate; build the native install again with crates/spdk-sys/native/install.sh build and link it\n"
+            "the linked ENA driver lacks the_mark: it predates the repair of its statistics reads; build the native install again with crates/spdk-sys/native/install.sh build and link it\n"
         )
     );
     assert_eq!(unmarked(true, "the_mark"), None);

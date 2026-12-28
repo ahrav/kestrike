@@ -75,12 +75,6 @@
 //!   the status, so each port gets at most one driver close. The close
 //!   admits a stopped port whose registration was undone, and a nonzero
 //!   status returns [`Unclosed::Failed`].
-//! - An allowance counter the port reads is a number the device sent, or
-//!   none. The port reads a customer metric only over a linked driver that
-//!   defines the statistics mark of the native install's patch set
-//!   ([`metrics`]): a driver without it may be one of an earlier patch set
-//!   that answers a failed statistics command with a count and values the
-//!   device did not send, and the port cannot tell which driver it is.
 
 use std::cell::Cell;
 use std::collections::BTreeSet;
@@ -534,7 +528,9 @@ pub(crate) fn resolved<const N: usize>(
 /// driver's own: with a basic statistic among them the library allocates
 /// a table of every statistic and, where a driver's statistic stands
 /// beside it, fills the table through the driver's read of every
-/// statistic.
+/// statistic, which in a driver without the statistics mark of the native
+/// install's patch set counts the allowance counters as read behind a
+/// failed fetch.
 fn xstats<const N: usize>(id: u16, ids: &[u64; N]) -> Option<[u64; N]> {
     counted(|values| {
         // SAFETY: both arrays hold `N` entries.
@@ -542,7 +538,7 @@ fn xstats<const N: usize>(id: u16, ids: &[u64; N]) -> Option<[u64; N]> {
     })
 }
 
-/// Returns the values a read by ID wrote where `read` returns `N`, the driver's count once it has read every statistic asked for, and `None` for every other return. A lower count leaves a value unwritten without naming it, a higher one says the table was too small and holds no valid entry, and a negative one is the read's error. Behind a statistics command that failed, the ENA driver of a native install built from the patches of `crates/spdk-sys/native/patches/` returns the command's error and writes no allowance counter, so a read of them gives `None`.
+/// Returns the values a read by ID wrote where `read` returns `N`, the driver's count once it has read every statistic asked for, and `None` for every other return. A lower count leaves a value unwritten without naming it, a higher one says the table was too small and holds no valid entry, and a negative one is the read's error. Behind a statistics command that failed, the ENA driver of a native install built from the patches of `crates/spdk-sys/native/patches/` returns the command's error and writes no allowance counter, and the driver of an install without the eighth of them, which the build links as well, leaves each allowance counter unwritten and out of its count: a read of them gives `None` over both.
 pub(crate) fn counted<const N: usize>(
     read: impl FnOnce(&mut [u64; N]) -> c_int,
 ) -> Option<[u64; N]> {
@@ -551,16 +547,11 @@ pub(crate) fn counted<const N: usize>(
     (usize::try_from(n) == Ok(N)).then_some(values)
 }
 
-/// A read of the port's customer metrics: what `read` gives over a linked ENA driver that defines the statistics mark of the native install's patch set (`marked`), and `None`, with `read` never started, over one that does not. A driver without the mark may be one of an earlier patch set that answers a failed statistics command with a full count and values the device did not send; the port cannot tell which driver it is, so over it the port reads no metric and the driver runs no admin command for one.
-pub(crate) fn metrics<T>(marked: bool, read: impl FnOnce() -> Option<T>) -> Option<T> {
-    if marked { read() } else { None }
-}
-
-/// The line a start writes, once it has attached a port, over a linked ENA driver that lacks the statistics mark `mark`, and `None` over one that defines it (`marked`). The line says what such a start loses: the port reads no allowance counter, so the owner's egress shaper, which learns its rate from one of them, learns none. The attach itself writes nothing: the start's stage puts the line where it puts the environment's native log.
+/// The line a start writes, once it has attached a port, over a linked ENA driver that lacks the statistics mark `mark`, and `None` over one that defines it (`marked`). The line is a notice that the install lacks the patch and changes no read: the port reads its allowance counters over every driver the build links. The attach itself writes nothing: the start's stage puts the line where it puts the environment's native log.
 pub(crate) fn unmarked(marked: bool, mark: &str) -> Option<String> {
     (!marked).then(|| {
         format!(
-            "the linked ENA driver lacks {mark}: it predates the repair of its statistics reads, so this port reads no allowance counter and the owner's egress shaper learns no rate; build the native install again with crates/spdk-sys/native/install.sh build and link it\n"
+            "the linked ENA driver lacks {mark}: it predates the repair of its statistics reads; build the native install again with crates/spdk-sys/native/install.sh build and link it\n"
         )
     })
 }
@@ -919,17 +910,14 @@ impl<'e> EnaPort<'e> {
     /// The ENI's allowance-exceeded counters, in [`ALLOWANCES`]' order,
     /// where the driver exposes them. A read that holds all five IDs
     /// fetches them by one command on the device's admin queue, and a
-    /// read whose admin command failed gives `None`. Where a name's ID is
-    /// not found the read gives `None` and fetches nothing, since no fetch
-    /// can then give all five; a name whose lookup has not concluded is
-    /// looked up again at that read, which is no fetch. Over a linked ENA
-    /// driver that lacks the statistics mark of the native install's patch
-    /// set every read gives `None` and starts no lookup and no command:
-    /// [`metrics`].
+    /// read whose admin command failed gives `None` where the linked
+    /// native install was built from the patches of
+    /// `crates/spdk-sys/native/patches/`. Where a name's ID is not found
+    /// the read gives `None` and fetches nothing, since no fetch can
+    /// then give all five; a name whose lookup has not concluded is
+    /// looked up again at that read, which is no fetch.
     pub fn allowances(&self) -> Option<[u64; ALLOWANCES.len()]> {
-        metrics(sys::ENA_STATISTICS_MARKED, || {
-            all_found(&self.allowance_ids(), |ids| xstats(self.id, ids))
-        })
+        all_found(&self.allowance_ids(), |ids| xstats(self.id, ids))
     }
 
     /// The IDs of [`ALLOWANCES`] in this initialization of the driver, as [`resolved`] keeps them: each name is looked up at a read until one lookup concludes, with its ID or with the library's word that the port lists no such name, and is read by that ID from then on. A lookup that fails concludes nothing and is made again at the next read.
@@ -939,14 +927,9 @@ impl<'e> EnaPort<'e> {
         })
     }
 
-    /// The allowance-exceeded counters, in [`ALLOWANCES`]' order, each by itself, as [`each_found`] reads them over [`allowance_ids`](Self::allowance_ids); one call reads every ID found, which costs the device one admin-queue command whatever their number, and no call is made where no ID was found, as where every name is kept as not listed. A name not yet resolved costs a lookup at the read, which is no fetch. Where the device fails that command, the ENA driver of a native install built from the patches of `crates/spdk-sys/native/patches/` returns the command's error and writes none of them, so the read by ID gives none ([`counted`]) and the IDs found read absent together. Over a linked ENA driver that lacks the statistics mark of that patch set every counter reads absent, with no lookup and no command started: [`metrics`].
+    /// The allowance-exceeded counters, in [`ALLOWANCES`]' order, each by itself, as [`each_found`] reads them over [`allowance_ids`](Self::allowance_ids); one call reads every ID found, which costs the device one admin-queue command whatever their number, and no call is made where no ID was found, as where every name is kept as not listed. A name not yet resolved costs a lookup at the read, which is no fetch. Where the device fails that command, the ENA driver of a native install built from the patches of `crates/spdk-sys/native/patches/` counts none of them as read, so the read by ID gives none ([`counted`]) and the IDs found read absent together.
     fn allowance_counts(&self) -> [Option<u64>; ALLOWANCES.len()] {
-        metrics(sys::ENA_STATISTICS_MARKED, || {
-            Some(each_found(&self.allowance_ids(), |ids| {
-                xstats(self.id, ids)
-            }))
-        })
-        .unwrap_or([None; ALLOWANCES.len()])
+        each_found(&self.allowance_ids(), |ids| xstats(self.id, ids))
     }
 
     /// Why the last restart failed.
@@ -1145,10 +1128,7 @@ unsafe impl Port for EnaPort<'_> {
     }
 
     fn egress_exceeded(&self) -> Option<u64> {
-        metrics(sys::ENA_STATISTICS_MARKED, || {
-            xstats(self.id, &xstat_ids(self.id, [ALLOWANCES[1]])?)
-        })
-        .map(|[count]| count)
+        xstats(self.id, &xstat_ids(self.id, [ALLOWANCES[1]])?).map(|[count]| count)
     }
 
     fn counts(&self) -> PortCounts {
