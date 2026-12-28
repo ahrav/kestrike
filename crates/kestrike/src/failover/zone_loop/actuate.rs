@@ -265,8 +265,8 @@ use crate::failover::zone_loop::observe::{
 };
 use crate::failover::zone_loop::plan::{
     Plan, Step, Survey, attacher, closed_by_takeover, created, displaced, drained, evidenced,
-    flips, listed_layout, lost_alone, next_generation, outgrown, peers, pending, refuses, stated,
-    unfenced_exit, unissuable, unstarted,
+    flips, listed_layout, lost_alone, next_generation, outgrown, peers, pending, refuses, relists,
+    stated, unfenced_exit, unissuable, unstarted,
 };
 use crate::failover::zone_loop::reclaim::{
     Fresh, Marks, NO_ENTRY, Sent, relisted_steps, seen, serves,
@@ -2308,8 +2308,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 let lost = |record: &ShardRecord, volume: &VolumeRecord, host| {
                     tick.lost(record, volume, host)
                 };
+                let relisted = |record: &ShardRecord, volume: &VolumeRecord, host| {
+                    let (peers, stated) = (view.directory.peers(), stated(&view.hosts));
+                    relists(view, (&peers, &stated), record, volume, host)
+                };
                 budget.writes -= 1;
-                let released = match self.reconciler.release(gate, zone, shard, held, lost) {
+                let release = (self.reconciler).release(gate, zone, shard, held, lost, relisted);
+                let released = match release {
                     Ok(false) => Verdict::Advance,
                     Ok(true) => Verdict::Wait(Reason::Moved),
                     Err(error) => self.failed(error),
