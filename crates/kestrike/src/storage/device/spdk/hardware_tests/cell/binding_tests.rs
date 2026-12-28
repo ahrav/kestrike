@@ -1400,11 +1400,11 @@ fn the_kind_nvme_s_attach_budget_stands_in_the_binding_file_and_the_measure_read
     let read = [
         (
             measure,
-            "    super::shape::dry_checked(&plan.shape, binding::attach_budget(&workload.kind), arena)?;\n",
+            "    super::shape::dry_checked(&sized, binding::attach_budget(&workload.kind), arena)?;\n",
         ),
         (
             measure,
-            "                let budget = binding::attach_budget(&workload.kind);\n                super::shape::dry_checked(&plan.shape, budget, Arena::Cell)\n",
+            "                let budget = binding::attach_budget(&workload.kind);\n                super::shape::dry_checked(&plan.storing(), budget, Arena::Cell)\n",
         ),
         (measure, "                        bench.under(budget),\n"),
         (
@@ -3089,6 +3089,10 @@ const REPLACEMENTS: [(&str, &str, &str); 75] = [
             "    shaped.map(|shaped| (shaped.read_buffers, shaped.write_buffers))\n",
             "}\n",
             "\n",
+            "pub(crate) fn puts(kind: &str) -> Option<u32> {\n",
+            "    DeviceKind::parse(kind).map(|kind| plan_of(kind).shaped().puts)\n",
+            "}\n",
+            "\n",
             "pub(crate) fn selected(kind: &str) -> Option<serde_json::Value> {\n",
             "    DeviceKind::parse(kind).map(|kind| members_of(&shape_of(kind)))\n",
             "}\n",
@@ -3282,6 +3286,10 @@ const REPLACEMENTS: [(&str, &str, &str); 75] = [
             "}\n",
             "\n",
             "pub(crate) fn buffers(_kind: &str) -> Option<(u32, u32)> {\n",
+            "    None\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn puts(_kind: &str) -> Option<u32> {\n",
             "    None\n",
             "}\n",
             "\n",

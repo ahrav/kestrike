@@ -2202,6 +2202,10 @@ pub(crate) fn buffers(kind: &str) -> Option<(u32, u32)> {
     shaped.map(|shaped| (shaped.read_buffers, shaped.write_buffers))
 }
 
+pub(crate) fn puts(kind: &str) -> Option<u32> {
+    DeviceKind::parse(kind).map(|kind| plan_of(kind).shaped().puts)
+}
+
 pub(crate) fn selected(kind: &str) -> Option<serde_json::Value> {
     DeviceKind::parse(kind).map(|kind| members_of(&shape_of(kind)))
 }

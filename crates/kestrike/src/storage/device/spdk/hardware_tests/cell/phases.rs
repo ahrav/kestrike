@@ -44,16 +44,19 @@ pub(crate) struct Plan {
     pub(crate) refill_cap_s: u64,
     pub(crate) limit_us: u64,
     pub(crate) samples_limit: u64,
-    /// `Some(count)` sets a lower bound on the concurrency of the shape `storing` returns. `None` preserves `shape.concurrency`.
+    /// `Some(count)` makes `storing` use `record.filling(count)` for an existing record. `None` preserves the record.
     pub(crate) fills: Option<u32>,
 }
 
 impl Plan {
-    /// `storing` returns `shape` with `concurrency` raised to `fills` where `fills` is the larger count.
+    /// `storing` returns a clone of `shape`. When `shape.record` is `Some(record)` and `fills` is `Some(count)`, the clone's record is `Some(record.filling(count))`.
     pub(crate) fn storing(&self) -> Shape {
-        let slots = self.shape.concurrency;
+        let stated = |record: &super::shape::Record| match self.fills {
+            Some(fills) => record.filling(fills),
+            None => record.clone(),
+        };
         Shape {
-            concurrency: self.fills.map_or(slots, |fills| fills.max(slots)),
+            record: self.shape.record.as_ref().map(stated),
             ..self.shape.clone()
         }
     }

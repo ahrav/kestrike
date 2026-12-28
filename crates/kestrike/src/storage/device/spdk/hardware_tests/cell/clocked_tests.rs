@@ -564,22 +564,63 @@ fn the_fills_word_is_a_count_in_the_concurrency_s_range_that_the_plan_carries_be
     let kinded = made.replace("\"kind\":\"made\"", "\"kind\":\"ebs\"");
     assert_ne!(kinded, made);
     std::fs::write(&path, &kinded).unwrap();
+    let puts = binding::puts("ebs").expect("the host's plan of ebs");
     let reads = Record::selected("ebs").unwrap().unwrap().values().read_ops;
+    assert!(puts >= 2 && puts < reads, "{puts} PUTs beside {reads} read operations");
     let unset = checked(&[tuning]).unwrap();
+    let slots = unset.plan.shape.concurrency;
+    assert!(slots <= puts, "premise: the fixture asks {slots} in flight");
     assert_eq!((unset.plan.fills, unset.plan.storing()), (None, unset.plan.shape.clone()));
-    for count in [1, 6, reads + 24] {
+    for count in [1, puts] {
         let word = count.to_string();
         let read = checked(&[tuning, ("FILLS_IN_FLIGHT", &word)]).unwrap();
         assert_eq!(read.plan.fills, Some(count));
-        let slots = unset.plan.shape.concurrency;
         assert_eq!(read.plan.shape.concurrency, slots, "the workload's own count stands");
         assert_eq!(read.plan.shape.record, unset.plan.shape.record);
-        assert_eq!(read.plan.storing().concurrency, count.max(slots), "{count}");
+        assert_eq!(read.plan.storing().values().fills, Some(count), "{count}");
     }
-    let largest = unset.plan.shape.largest().unwrap();
+    let above = (puts + 1).to_string();
+    let rule = format!(
+        "a count at or below the {puts} PUTs that the host's plan admits for the workload's kind"
+    );
+    assert_eq!(refusal(&[tuning, ("FILLS_IN_FLIGHT", &above)]), named(&above, &rule));
+
+    let asking = format!("\"concurrency\":{slots}");
+    let wide = kinded.replace(&asking, &format!("\"concurrency\":{reads}"));
+    assert_ne!(wide, kinded);
+    std::fs::write(&path, &wide).unwrap();
+    let lesser = checked(&[tuning]).unwrap().plan;
+    assert_eq!((lesser.shape.concurrency, lesser.fills), (reads, Some(puts)));
+    let sealed = refusal(&[("CLASS", "baseline")]);
+    assert!(
+        sealed.ends_with("ReceiveBuffersBelowFills"),
+        "a sealed class keeps the file's count, which the plan's write buffers do not hold: {sealed}"
+    );
+
+    use super::measure::fills_of;
+    assert_eq!(fills_of(None, "characterization", 72, Some(23)), Ok(Some(23)));
+    assert_eq!(fills_of(None, "characterization", 23, Some(23)), Ok(None));
+    assert_eq!(fills_of(None, "characterization", 72, None), Ok(None), "a named record");
+    assert_eq!(fills_of(None, "characterization", 72, Some(0)), Ok(None));
+    for class in ["candidate", "baseline", "noise"] {
+        assert_eq!(fills_of(None, class, 72, Some(23)), Ok(None), "{class}");
+    }
+    assert_eq!(fills_of(Some(23), "characterization", 8, Some(23)), Ok(Some(23)));
+    assert_eq!(fills_of(Some(32), "characterization", 8, None), Ok(Some(32)));
+    assert!(fills_of(Some(24), "characterization", 8, Some(23)).is_err());
+
+    let shaped = scratch.path().join("shape.json");
+    let members = binding::selected("ebs").unwrap().to_string();
+    std::fs::write(&shaped, &members).unwrap();
+    let shape = ("SHAPE", shaped.to_str().unwrap());
+    let recorded = checked(&[tuning, shape]).unwrap().plan;
+    assert_eq!(recorded.fills, None, "a named record keeps the file's count");
+    let sealed = checked(&[("CLASS", "baseline"), shape]).unwrap().plan;
+    assert_eq!((sealed.shape.concurrency, sealed.fills), (reads, None));
+    let largest = recorded.shape.largest().unwrap();
     let staged = super::ops::STAGED_LIMIT;
     assert!(1023 * largest <= staged && 1024 * largest > staged, "{largest}");
-    let over = refusal(&[tuning, ("FILLS_IN_FLIGHT", "1024")]);
+    let over = refusal(&[tuning, shape, ("FILLS_IN_FLIGHT", "1024")]);
     let rule = format!(
         "a count whose fills of {largest} bytes stage at most the owner's bound of {staged} bytes together"
     );

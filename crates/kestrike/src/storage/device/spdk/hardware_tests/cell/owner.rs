@@ -390,6 +390,8 @@ impl Shape {
             recovery.input_bytes = recovery.input_bytes.max(input);
             recovery.output_bytes = recovery.output_bytes.max(output.saturating_mul(reads));
         }
+        let filling = values.fills.unwrap_or(self.concurrency);
+        let held = self.concurrency.max(filling) as usize;
         let config = StorageConfig {
             page_size: 4096,
             engine_budget: ENGINE_BUDGET,
@@ -403,8 +405,8 @@ impl Shape {
                     .max()
                     .unwrap_or(0),
             ),
-            lease_limit: 2 * self.concurrency as usize + 16,
-            object_rights: (self.concurrency as usize + 1).max(8),
+            lease_limit: 2 * held + 16,
+            object_rights: (held + 1).max(8),
             reader_limit: 2,
             volume,
         };
@@ -412,7 +414,7 @@ impl Shape {
             .validate()
             .map_err(|error| format!("storage config: {error:?}"))?;
         let limits = [slots; SHARDS];
-        let fills = [self.concurrency.max(1) as usize; SHARDS];
+        let fills = [filling.max(1) as usize; SHARDS];
         let index = IndexConfig {
             shards: ShardLimits::Explicit(&limits),
             load: Ratio {

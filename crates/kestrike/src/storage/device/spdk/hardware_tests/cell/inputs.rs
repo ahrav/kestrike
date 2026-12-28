@@ -410,15 +410,22 @@ Each open of RECORD states under label the label that the open stood under: shar
 shared reach's session alone, else committed or pending by the enrolled record's label, or unlabeled; a
 refused open states null.
 Optional: KESTRIKE_CELL_FILLS_IN_FLIGHT, the fills that load and refill hold in flight, the two phases whose
-rows are fills alone: a whole number of digits alone, 1 to 1024, and rates.concurrency where the variable is
-unset. Steady, saturation and restart hold rates.concurrency in flight under either. Each tenure's storage
-holds fill records, leases and object rights for the larger of the two counts. The input check refuses a set
-variable beside the class candidate, baseline or noise, since the runs of those classes give a sealed row its
-values and a sealed row is read from fills at rates.concurrency; beside a workload whose kind the product
-selects no shape for and that names no shape record; where the count times the largest record of a class is
-above 2^30 bytes, the owner's staged bound; and where the storage sized for the count is above the tenure's
-engine budget. The last two are checked again on the plan sized from the tape, behind the bind with exit 1.
-RECORD states the count under fills_in_flight, rates.concurrency where the variable is unset.
+rows are fills alone: a whole number of digits alone, 1 to 1024. Unset, a run of the class characterization
+that attaches the shape of the host's plan for its kind holds the lesser of rates.concurrency and the PUTs
+that plan admits. Every other run holds rates.concurrency where the variable is unset: a run that names a
+shape record, a workload of a kind the product plans no shape for, and a run of the class candidate,
+baseline or noise, since the runs of those classes give a sealed row its values and a sealed row is read
+from fills at the file's count. Steady, saturation and restart hold rates.concurrency in flight under
+either. Each tenure's storage holds a fill record for each of those fills, and leases and object rights for
+the larger of that count and rates.concurrency. A run that holds more fills than its write buffers less
+one is refused at the input check as ReceiveBuffersBelowFills. The
+input check refuses a set variable beside the class
+candidate, baseline or noise; beside a workload whose kind the product selects no shape for and that names
+no shape record; above the PUTs of the host's plan, where the run attaches that plan's shape; where the
+count times the largest record of a class is above 2^30 bytes, the owner's staged bound; and where the
+storage sized for the count is above the tenure's engine budget. The last two are checked again on the plan
+sized from the tape, behind the bind with exit 1.
+RECORD states the count under fills_in_flight.
 RECORD states under journal the word closed, since the measured owner acknowledges a fill with no suffix log
 open. A shipped owner writes a block of its journal for its fills, so no fill figure and no mixed figure of
 this command is a shipped owner's.

@@ -64,6 +64,8 @@ pub(crate) struct Values {
     pub(crate) read_buffers: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) write_buffers: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) fills: Option<u32>,
 }
 
 fn is_zero(value: &u32) -> bool {
@@ -82,6 +84,7 @@ impl Values {
             write_join: 0,
             read_buffers: None,
             write_buffers: None,
+            fills: None,
         }
     }
 
@@ -215,6 +218,7 @@ impl Record {
                 write_join: write_join.map_or(Ok(0), |join| whole(&join, u32::MAX))?,
                 read_buffers: None,
                 write_buffers: None,
+                fills: None,
             })
         };
         let values = read().map_err(|error: String| format!("{VARIABLE}: {error}"))?;
@@ -244,6 +248,17 @@ impl Record {
 
     pub(crate) fn values(&self) -> Values {
         self.values
+    }
+
+    pub(crate) fn filling(&self, fills: u32) -> Self {
+        let values = Values {
+            fills: Some(fills),
+            ..self.values
+        };
+        Self {
+            values,
+            ..self.clone()
+        }
     }
 
     pub(crate) fn tick(&self) -> TickConfig {

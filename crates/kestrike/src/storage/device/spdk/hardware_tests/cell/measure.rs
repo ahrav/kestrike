@@ -3042,9 +3042,14 @@ pub(crate) fn checked_over(
         #[cfg(test)]
         (None, Arena::Stand) => None,
     };
-    super::shape::dry_checked(&plan.shape, binding::attach_budget(&workload.kind), arena)?;
-    plan.fills = fills;
+    let puts = match (inputs.shape.as_deref(), arena) {
+        (None, Arena::Cell) => binding::puts(&workload.kind),
+        _ => None,
+    };
+    plan.fills = fills_of(fills, &inputs.class, plan.shape.concurrency, puts)?;
     fills_held(&plan)?;
+    let sized = plan.storing();
+    super::shape::dry_checked(&sized, binding::attach_budget(&workload.kind), arena)?;
     let tools = tools_of(&inputs)?;
     let targets = (inputs.targets.as_deref())
         .map(|targets| {
@@ -3345,6 +3350,27 @@ pub(crate) const SEALED_FILLS: &str = "unset beside the classes candidate, basel
 pub(crate) const FILLS_SHAPED: &str =
     "a count beside a shape record or a workload of a kind the product selects a shape for";
 
+pub(crate) fn fills_of(
+    word: Option<u32>,
+    class: &str,
+    slots: u32,
+    puts: Option<u32>,
+) -> Result<Option<u32>, String> {
+    match (word, puts) {
+        (Some(fills), Some(puts)) if fills > puts => {
+            let rule = format!(
+                "a count at or below the {puts} PUTs that the host's plan admits for the workload's kind"
+            );
+            Err(Reader::refused(FILLS, &fills.to_string(), &rule))
+        }
+        (Some(fills), _) => Ok(Some(fills)),
+        (None, Some(puts)) if class == "characterization" && (1..slots).contains(&puts) => {
+            Ok(Some(puts))
+        }
+        (None, _) => Ok(None),
+    }
+}
+
 pub(crate) fn fills_named(
     var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
 ) -> Result<Option<u32>, String> {
@@ -3635,7 +3661,7 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
             let ran = staged(tape, &mut now, limit_us, |tape| {
                 let plan = workload.sized(&plan, tape).map_err(Untenured::refused)?;
                 let budget = binding::attach_budget(&workload.kind);
-                super::shape::dry_checked(&plan.shape, budget, Arena::Cell)
+                super::shape::dry_checked(&plan.storing(), budget, Arena::Cell)
                     .map_err(Untenured::refused)?;
                 fills_held(&plan).map_err(Untenured::refused)?;
                 let pool = pooled(compare, tape.header().seed, &plan, super::ops::RUN_BYTES)
