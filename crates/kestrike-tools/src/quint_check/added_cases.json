@@ -241,6 +241,7 @@
 {"family": "join", "name": "join-coverage-replacement-mutant-generation-write-clears-the-pages", "after": "join-coverage-replacement-reach-witnessUnknownCommit"},
 {"family": "join", "name": "join-coverage-replacement-mutant-warm-load-keeps-covered-entries", "after": "join-coverage-replacement-mutant-generation-write-clears-the-pages"},
 {"family": "join", "name": "join-coverage-replacement-mutant-refused-write-acknowledged", "after": "join-coverage-replacement-mutant-warm-load-keeps-covered-entries"},
-{"family": "join", "name": "join-coverage-replacement-mutant-generation-write-keeps-the-label", "after": "join-coverage-replacement-mutant-refused-write-acknowledged"}
+{"family": "join", "name": "join-coverage-replacement-mutant-generation-write-keeps-the-label", "after": "join-coverage-replacement-mutant-refused-write-acknowledged"},
+{"family": "preserve", "name": "preserve-replay", "after": "preserve-mutant-fallback-keeps-cold-cut"}
 ]
 }

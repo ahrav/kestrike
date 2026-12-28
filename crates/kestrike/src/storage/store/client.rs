@@ -994,10 +994,11 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// client withdraws and replaces every `Ok` result whose key is among the raised keys with [`StoreError::Log`],
     /// including a read of a repeated key that raised nothing itself.
     pub fn read_all<R: Tracked>(&mut self, keys: &[Key]) -> Vec<Result<Read<R>, StoreError>> {
-        self.read_until(keys, |_| false)
+        self.read_until(keys, usize::MAX, |_| false)
     }
 
-    /// `read_until` reads `keys` and shows each result to `refuses` in key order, ahead of the log write. The first
+    /// `read_until` reads records of at most `bytes` bytes by key and passes each result to `refuses` in key order
+    /// before the log write. The first
     /// result for which `refuses` answers `true` ends the reads. One log write then makes every mark raised by
     /// those reads durable, including the refused result's mark,
     /// and none is made where they raised no mark; the results of the keys read return after it, in key order, the
@@ -1015,13 +1016,14 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     pub(in crate::storage) fn read_until<R: Tracked>(
         &mut self,
         keys: &[Key],
+        bytes: usize,
         mut refuses: impl FnMut(Result<&R, StoreError>) -> bool,
     ) -> Vec<Result<Read<R>, StoreError>> {
         let results = self.batch(|client| {
             let mut results = Vec::with_capacity(keys.len());
             let mut ended = false;
             let mut rest = keys;
-            let width = client.width();
+            let width = client.width(bytes);
             while !rest.is_empty() {
                 // The loop judges each read of a key before it issues another read of that key.
                 let most = rest.len().min(width);
@@ -1340,7 +1342,16 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         &mut self,
         writes: impl IntoIterator<Item = (&'r Read<R>, R)>,
     ) -> Vec<Result<Read<R>, StoreError>> {
-        let results = self.batch(|client| client.exact_all(writes));
+        self.replace_within(usize::MAX, writes)
+    }
+
+    /// `replace_within` sizes store calls for records of at most `bytes` bytes.
+    pub(in crate::storage) fn replace_within<'r, R: Tracked + 'r>(
+        &mut self,
+        bytes: usize,
+        writes: impl IntoIterator<Item = (&'r Read<R>, R)>,
+    ) -> Vec<Result<Read<R>, StoreError>> {
+        let results = self.batch(|client| client.exact_all(bytes, writes));
         self.settle(results)
     }
 
@@ -1348,11 +1359,12 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// the settle step.
     fn exact_all<'r, R: Tracked + 'r>(
         &mut self,
+        bytes: usize,
         writes: impl IntoIterator<Item = (&'r Read<R>, R)>,
     ) -> Vec<Result<(Read<R>, bool), StoreError>> {
         let mut writes = writes.into_iter().peekable();
         let mut results = Vec::with_capacity(writes.size_hint().0);
-        let width = self.width();
+        let width = self.width(bytes);
         let (mut issued, mut passed) = (Vec::with_capacity(AT_ONCE), Vec::with_capacity(AT_ONCE));
         loop {
             while issued.len() < width
@@ -1732,9 +1744,11 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
             .ok_or(StoreError::Withdrawn)
     }
 
-    /// Each [`Store::read_all`] or [`Store::write_all`] call handles at most `width()` records.
-    fn width(&self) -> usize {
-        self.store.at_once().max(AT_ONCE)
+    /// Each [`Store::read_all`] or [`Store::write_all`] call for records of at most `bytes` bytes handles at most
+    /// `width(bytes)` records.
+    fn width(&self, bytes: usize) -> usize {
+        let within = self.store.call_bytes() / bytes.max(1);
+        self.store.at_once().min(within).max(AT_ONCE)
     }
 
     /// Withdraws the client when `value` names another store instance than the store's (NAMESPACE).

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 21 |
+| Revision | 22 |
 | Status | DRAFT |
 | Outcome | The operator has recorded what the reads establish, opened the procedures called for by step G2, recorded an ended condition or the table's observation where applicable, and made the required escalations. Where step G1 left the label unread, the operator escalated instead of opening a procedure in step G2; where the store restore was opened first and step G1 holds the `log` procedure, the wait or the reason for withholding it is recorded. |
 | Applies to / excludes | Every alarm row whose `route` is `store` and whose `runbook` is this guide. `hold-store` names `RB-hold-store` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)); `store-unknown-rate`, `store-refused-rate`, `store-unavailable-rate`, `store-unknown-rate-reconciler` and `mutation-backlog-full` name [RB-store-degraded](RB-store-degraded.md). |
@@ -268,7 +268,10 @@ those 30 statuses raises no ticket of its own, since the row reads the zone's co
 record: each such shard row
 reads `state` `Unobserved`, `source` `Store` and an `error` that names the store error, `Codec(...)` for bytes that
 do not decode, `Unavailable` for a read that failed and `Absent` for a census slot with no shard record or for a
-shard whose active, spare or later-generation replacement volume has no record.
+shard whose active, spare or later-generation replacement volume has no record. Read every such row at each visit
+under a standing firing, not the first one alone: `shard-unserved` does not speak for a second unread shard
+either, since a survey that does not read a shard's record leaves that shard's unserved clock as it stood and so
+begins no alarm for it while it stays unread ([RB-shard-unserved](RB-shard-unserved.md)).
 
 One row differs. A shard of single reach whose row reads `Replacing` with that blocker was read itself, so the row
 prints no `source` and no `error`. The record that did not read is `volume#<volume id>` of a disk in the list `disks`
