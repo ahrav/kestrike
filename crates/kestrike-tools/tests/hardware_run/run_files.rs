@@ -37,7 +37,8 @@ use kestrike_tools::text::Text;
 
 use super::fixture::{ROW, STATE, State, at, parsed, text};
 use super::ways_out::{
-    OTHER_SHA256, RECORD_SHA256, RELEASE, RELEASE_CASE, release_state, runnable,
+    KEPT, OTHER_SHA256, RECORD_SHA256, RELEASE, RELEASE_CASE, RELEASES, release_ending,
+    release_state, runnable,
 };
 use super::{integer, member, packages};
 use crate::process_support::Pinned;
@@ -179,18 +180,37 @@ fn first_case(whole: &mut Object) -> &mut Object {
     case
 }
 
+/// `kept` runs the release role over a stand-in that runs `steps`, as [`release_state`] takes
+/// them, and leaves the record at its path behind the release, by [`KEPT`]. The lane credits the
+/// role and its read behind the case finds the record, so the entry holds the recorded digest as
+/// its `mappings_after` and no `mappings_unread`, and the exit event holds none. `kept` returns
+/// the state and the receipt's path.
+fn kept(steps: &str) -> (State, PathBuf) {
+    let mut state = release_ending(&format!("{}{steps}", KEPT[0]), KEPT[1]);
+    let observer = state.observer();
+    let ran = state.lane(RELEASE, &["--observer", &observer]);
+    assert_eq!(ran.code, 0, "{}{}", ran.out, ran.err);
+    let receipt = ran.receipt_path();
+    let mut whole = parsed(&fs::read_to_string(&receipt).expect("the receipt reads"));
+    let case = first_case(&mut whole);
+    assert_eq!(member(case, "mappings_after"), text(RECORD_SHA256));
+    assert_eq!(case.get("mappings_unread"), None);
+    (state, receipt)
+}
+
 /// A release case that prints no line leaves a null end digest, an entry with no event and a log
 /// with no observation of a record, and the judge refuses its receipt by the pass's own sentence.
 /// The receipt alone is then given the release's two events, each an observation of the receipt's
 /// role, profile and episode for the case, under an ordinal the log does not hold, with the
 /// recorded digest as its detail: the pass over the receipt's own values now finds the release, and
 /// the judge still refuses, by the log, which holds neither observation and stands as the run left
-/// it. The receipt as the lane left it is then given the recorded digest as its end digest, with
-/// no event: the pass finds the two digests equal, and the judge refuses, by the log, in words
+/// it. A second run's stand-in prints no line either and leaves the record at its path behind
+/// the release, so the lane reads the recorded digest behind the case: the pass finds the two
+/// digests equal, and the judge refuses, by the log, in words
 /// that name the case a release by its declared inputs, since the manifest declares it one
 /// whatever end digest its receipt records. A judge that takes the two events from the receipt, or
-/// holds no release to the log, credits the first edited receipt, and one that holds a release to
-/// the log only where its end digest is null credits the second.
+/// holds no release to the log, credits the edited receipt, and one that holds a release to
+/// the log only where its end digest is null credits the second run's.
 #[test]
 fn a_release_s_two_events_written_into_the_receipt_alone_earn_no_credit() {
     let mut state = release_state("");
@@ -241,9 +261,8 @@ fn a_release_s_two_events_written_into_the_receipt_alone_earn_no_credit() {
         (1, unreleased(&log, RELEASED[0])),
         "the two events stand in the receipt alone"
     );
-    let mut ended = parsed(&recorded);
-    first_case(&mut ended).insert("mappings_after", text(RECORD_SHA256));
-    fs::write(&receipt, json::text(&Value::Object(ended))).expect("the receipt is written");
+    let (mut state, receipt) = kept("");
+    let log = log_of(&receipt);
     let declared = unreleased(&log, RELEASED[0]).replacen(
         "names a mappings file that has another digest at the case's end than before it, or none",
         "is a release by its declared inputs",
@@ -253,7 +272,7 @@ fn a_release_s_two_events_written_into_the_receipt_alone_earn_no_credit() {
     assert_eq!(
         state.judge(RELEASE, &[&receipt]),
         (1, declared),
-        "the end digest is the recorded one in the receipt alone"
+        "the record stands behind a release that printed no line"
     );
 }
 
@@ -267,10 +286,11 @@ fn a_release_s_two_events_written_into_the_receipt_alone_earn_no_credit() {
 /// either observation twice; the release behind the case's exit event; and the selection ahead of
 /// the case's start event. A log without the start event the case records takes the credit by a
 /// line that names that event, and so does the receipt with its `start` set to null over the log
-/// as the run left it. The receipt with the recorded digest as its end digest, over the log and
-/// the transcripts as the run left them, keeps the credit: the release's files bear it out
-/// whatever end digest the receipt records. The log and the receipt put back as the run left them
-/// credit again. A
+/// as the run left it. A second run whose stand-in prints the same two lines and leaves the
+/// record at its path behind the release records the recorded digest as its end digest and no
+/// `mappings_unread`, and keeps the credit: the release's files bear it out
+/// whatever end digest the receipt records. The log and the first receipt put back as the run
+/// left them credit again. A
 /// judge that reads the two events from the receipt credits each changed log, one that reads the
 /// log for the two names alone credits the retold events, one that compares no digest credits the
 /// other record's, one that reads no order and no count credits the five changes of place and
@@ -435,11 +455,9 @@ fn a_release_keeps_its_credit_only_with_its_two_observations_in_their_place_in_t
         (1, unstarted),
         "the receipt records no start event"
     );
-    let mut edited = parsed(&recorded);
-    first_case(&mut edited).insert("mappings_after", text(RECORD_SHA256));
-    fs::write(&receipt, json::text(&Value::Object(edited))).expect("the receipt is written");
+    let (mut bound, ended) = kept(RELEASES);
     assert_eq!(
-        state.judge(RELEASE, &[&receipt]),
+        bound.judge(RELEASE, &[&ended]),
         (0, release_credited()),
         "the end digest is the recorded one and every file of the release stands"
     );
@@ -659,6 +677,137 @@ fn a_case_that_releases_nothing_keeps_its_credit_over_a_log_with_no_observation(
         state.judge(profile, &[&receipt]),
         (0, format!("{profile}: credited on platform row {ROW}\n")),
         "the log holds no observation"
+    );
+}
+
+/// The judge's line for a release case whose entry records `recorded` as the lane's word of its
+/// read behind the case, `the word '<word>'` or `no word`, where the exit event the case records
+/// holds `logged`.
+fn reworded(recorded: &str, logged: &str) -> String {
+    format!(
+        "{RELEASE}: not credited: role owner uncredited by its run's files: {RELEASE_CASE} records \
+         {recorded} of its read behind the case, and its exit event holds {logged}\n"
+    )
+}
+
+/// An edit of a receipt, by one of the three functions below.
+type Edit = fn(&mut Object);
+
+/// The receipt `whole` with the lane's word of its read behind the first case set to `absent`.
+fn worded_absent(whole: &mut Object) {
+    first_case(whole).insert("mappings_unread", text("absent"));
+}
+
+/// The receipt `whole` with its role credited by its two summary fields.
+fn summed_as_credited(whole: &mut Object) {
+    let section = at(whole, "hardware");
+    section.insert("credited", Value::Bool(true));
+    section.insert("first_failure", Value::Null);
+}
+
+/// The receipt `whole` with the recorded digest as its first case's end digest and the lane's
+/// word beside the null taken out.
+fn ended_with_no_word(whole: &mut Object) {
+    let case = first_case(whole);
+    case.insert("mappings_after", text(RECORD_SHA256));
+    case.remove("mappings_unread")
+        .expect("the lane's word stands beside the null");
+}
+
+/// The lane writes its word of a read that gave no digest into the case's exit event as into the
+/// case's entry, and the judge holds the entry's word to the event the log holds. The stand-in
+/// releases the record the lane read and prints its two lines, and then a directory, or a file
+/// one byte past the format's byte limit, stands at the record's path, so the lane records
+/// `failed`, or `refused` with the role turned down. Each receipt is then changed alone, the log
+/// and the transcripts standing as the run left them: the word set to `absent`; the word set to
+/// `absent` and the two summary fields rewritten; and the recorded digest set as the end digest
+/// with the word taken out, which the pass over the receipt's own values takes. The judge refuses
+/// each by the exit event, whose word the receipt no longer holds. A judge that reads the word
+/// from the receipt alone credits all three. A fourth receipt has its word set to `absent` in the
+/// entry and in the entry's own copy of the exit event: the log holds no such event, and the judge
+/// refuses it by that.
+#[test]
+fn a_word_of_the_read_behind_a_case_changed_in_the_receipt_alone_earns_no_credit() {
+    let past = super::past_the_limit();
+    let directory = "/usr/bin/mkdir \"$record\"\n";
+    let grown = format!("/usr/bin/truncate -s {past} \"$record\"\n");
+    let absent: Edit = worded_absent;
+    let rows = [
+        (directory, "failed", 0, vec![absent], "the word 'absent'"),
+        (
+            grown.as_str(),
+            "refused",
+            1,
+            vec![absent, summed_as_credited],
+            "the word 'absent'",
+        ),
+        (
+            directory,
+            "failed",
+            0,
+            vec![ended_with_no_word as Edit],
+            "no word",
+        ),
+    ];
+    let judged = rows.map(|(behind, word, code, edits, recorded)| {
+        let mut state = release_ending(RELEASES, behind);
+        let observer = state.observer();
+        let ran = state.lane(RELEASE, &["--observer", &observer]);
+        assert_eq!(ran.code, code, "{}{}", ran.out, ran.err);
+        let receipt = ran.receipt_path();
+        let log = log_of(&receipt);
+        let events = fs::read_to_string(&log).expect("the observer's log reads");
+        let mut whole = parsed(&fs::read_to_string(&receipt).expect("the receipt reads"));
+        assert_eq!(
+            member(first_case(&mut whole), "mappings_unread"),
+            text(word)
+        );
+        for edit in edits {
+            edit(&mut whole);
+        }
+        fs::write(&receipt, json::text(&Value::Object(whole))).expect("the receipt is written");
+        let judged = state.judge(RELEASE, &[&receipt]);
+        assert_eq!(
+            fs::read_to_string(&log).expect("the observer's log reads"),
+            events,
+            "the log stands as the run left it"
+        );
+        let exits = events.lines().map(parsed);
+        let mut exits = exits.filter(|event| member(event, "kind") == text("exit"));
+        let exit = exits.next().expect("the log holds the case's exit event");
+        let logged = (word, exit.get("mappings_unread").cloned());
+        (judged, reworded(recorded, &format!("'{word}'")), logged)
+    });
+    let lines = judged.each_ref().map(|(judged, ..)| judged.clone());
+    let refused = judged
+        .each_ref()
+        .map(|(_, refused, _)| (1, refused.clone()));
+    assert_eq!(lines, refused, "the receipt alone is changed");
+    let logged = judged.map(|(.., logged)| logged);
+    let written = ["failed", "refused", "failed"].map(|word| (word, Some(text(word))));
+    assert_eq!(logged, written, "each exit event holds the lane's word");
+    let mut state = release_ending(RELEASES, directory);
+    let observer = state.observer();
+    let receipt = state
+        .lane(RELEASE, &["--observer", &observer])
+        .receipt_path();
+    let mut whole = parsed(&fs::read_to_string(&receipt).expect("the receipt reads"));
+    worded_absent(&mut whole);
+    let Some(Value::Object(end)) = first_case(&mut whole).get_mut("end") else {
+        panic!("the case records its exit event")
+    };
+    assert_eq!(member(end, "mappings_unread"), text("failed"));
+    end.insert("mappings_unread", text("absent"));
+    fs::write(&receipt, json::text(&Value::Object(whole))).expect("the receipt is written");
+    let log = Text::from_os(log_of(&receipt).as_os_str()).repr();
+    let unlogged = format!(
+        "{RELEASE}: not credited: role owner uncredited by its run's files: {RELEASE_CASE} records \
+         an exit event that is not in the observer's log {log}\n"
+    );
+    assert_eq!(
+        state.judge(RELEASE, &[&receipt]),
+        (1, unlogged),
+        "the entry's exit event is changed to match its word"
     );
 }
 

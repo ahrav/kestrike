@@ -41,8 +41,20 @@
 //! null, as a role with no observer directory writes it, has a defect beside any log. The reads
 //! hold a receipt's exit events to the log and its transcripts to the receipt.
 //!
-//! They hold the role to its end as well. The lane appends the role's `end` event behind the last
-//! case, with the role's code at that append as `status`: 0 for a role it credits then, and
+//! The exit event also holds what the lane said of its read of the mappings file behind the case.
+//! Where that read gave no digest behind a reading ahead of the case, the lane writes one word,
+//! `mappings_unread`, into the case's entry and into the exit event it appends behind the read,
+//! and the pass takes a release's null end digest only under the word `absent`. The entry's word
+//! is the receipt's own, so the reads hold it to the event's: a case whose entry holds another
+//! `mappings_unread` than its exit event, or one where the event holds none, or none where the
+//! event holds one, has a defect. A receipt whose word alone was changed is refused so, and so is
+//! one whose end digest was set with the word taken out, and one whose `end` was changed to
+//! match, which the log does not hold. An entry and an event of a lane that wrote no such member
+//! hold none and pass this read. A writer who changes the log as well as the receipt is not
+//! refused, and the callers of the pass that read no file of a run take the entry's word.
+//!
+//! The reads hold the role to its end as well. The lane appends the role's `end` event behind the
+//! last case, with the role's code at that append as `status`: 0 for a role it credits then, and
 //! another status for each cause that leaves nothing in a case's entry, as a signal behind the
 //! last case does. So the first event of kind `end` of the receipt's episode, profile and role
 //! that stands behind the exit event its last recorded case records must hold the integer 0 as
@@ -74,8 +86,9 @@
 //! `KESTRIKE_MAPPINGS`. A release is the one place where events of a
 //! receipt turn a file the lane did not find into credit, and the pass reads those events from the
 //! receipt's own copy. The reads hold such a case whatever `mappings_after` its entry records: the
-//! pass takes an end digest equal to the recorded one as well as the null of a release, and both
-//! are the receipt's own word, so a receipt whose end digest alone was changed reaches the same
+//! pass takes an end digest equal to the recorded one, where no `mappings_unread` stands beside it,
+//! as well as the null of a release, and each is the receipt's own word, so a receipt whose null
+//! was changed to the recorded digest, with the word beside the null taken out, reaches the same
 //! reads. So the log must hold, among its events of kind `observed` for the receipt's
 //! episode, profile and role and for the case, exactly one of each name of [`RELEASED_RECORDS`],
 //! with the recorded `mappings.sha256` as its `detail`, and the two must stand within the case's
@@ -176,7 +189,7 @@ use std::io::Read;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
-use crate::hardware_lane::defects::{ENDED, RELEASED_RECORDS, releases};
+use crate::hardware_lane::defects::{ENDED, MAPPINGS_UNREAD, RELEASED_RECORDS, releases};
 use crate::hardware_lane::record::keyed;
 use crate::hardware_lane::{artifact_name, is_episode_name, shape};
 use crate::json::{self, Integer, Object, Value};
@@ -290,7 +303,10 @@ struct Events {
 ///    wrote whole into the receipt, and null where the role ran with no observer directory. It must
 ///    be an object, and one of those events of the log must equal it in every member. The log then
 ///    holds the exit event of the receipt's own run, where an event of another run of the role
-///    under the same episode, of the same status, does not stand for it.
+///    under the same episode, of the same status, does not stand for it. The lane writes its word
+///    of a read behind the case that gave no digest, `mappings_unread`, into that event as into
+///    the case's entry, so the entry's member must be the event's: the same value, or no member
+///    in both. The defect names the entry's word and the event's.
 /// 7. For a case that is a release by its declaration, by [`releases`], whatever `mappings_after`
 ///    its entry records: the case's `start`, the start event the
 ///    lane's observer appended ahead of the case, and the log's events of kind `observed` that
@@ -761,6 +777,26 @@ fn case_defect(
         ));
     };
     at.push(*ended);
+    // The log holds `end` in every member, so the word of `end` is the word the lane appended.
+    let (recorded, logged) = (unread_word(case), unread_word(end));
+    let same = match (recorded, logged) {
+        (Some(recorded), Some(logged)) => equal(recorded, logged),
+        (recorded, logged) => recorded.is_none() && logged.is_none(),
+    };
+    if !same {
+        let recorded = recorded.map_or_else(
+            || Text::from("no word"),
+            |word| text!("the word ", repr(word)),
+        );
+        let logged = logged.map_or_else(|| "none".to_owned(), repr);
+        return Some(text!(
+            name,
+            " records ",
+            recorded,
+            " of its read behind the case, and its exit event holds ",
+            logged
+        ));
+    }
     let mut declared = held.declared.iter();
     let declared = declared.find(|case| equal(member(case, "id"), id));
     let declared = declared.and_then(|case| shape::object(case).ok());
@@ -834,6 +870,12 @@ fn case_defect(
         }
     }
     None
+}
+
+/// The lane's word of its read behind a case, `mappings_unread`, as `holder` holds it, a case's
+/// entry or its exit event, and none where `holder` is no object or holds no such member.
+fn unread_word(holder: &Value) -> Option<&Value> {
+    shape::object(holder).ok()?.get(MAPPINGS_UNREAD)
 }
 
 /// The defect of the role's own end among `events`, behind the recorded cases whose exit events
