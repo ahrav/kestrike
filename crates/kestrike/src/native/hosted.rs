@@ -3440,10 +3440,6 @@ pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsStr
     };
     match step {
         Step::Start(kind, words) => {
-            // CORE: a successful `setrlimit` call sets both `RLIMIT_CORE` limits to 1 byte.
-            if let Err(error) = crate::soak::core_bounded() {
-                return failed(format_args!("the core limit: {error}"));
-            }
             // SIGNAL: a write at the process's file size limit comes back to the start as that write's error, so the start ends by its record and status. Set ahead of the streams and of every lock.
             if let Err(error) = crate::soak::limits_as_errors() {
                 return failed(format_args!("the file size limit's signal: {error}"));
@@ -3451,6 +3447,15 @@ pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsStr
             // SIGNAL: a stop ahead of the guard ends the process by the signal, whatever disposition and mask of SIGTERM the start was started with. Set ahead of the first lock.
             if let Err(error) = stoppable() {
                 return failed(format_args!("SIGTERM: {error}"));
+            }
+            // CORE: a successful `setrlimit` call sets both `RLIMIT_CORE` limits to 1 byte.
+            match crate::soak::core_bounded() {
+                Ok(true) => {}
+                Ok(false) => complain(format_args!(
+                    "the core limit: {}",
+                    crate::soak::CORE_AT_ZERO
+                )),
+                Err(error) => return failed(format_args!("the core limit: {error}")),
             }
             // SIGNAL: the start writes through duplicates of its own, taken here, ahead of every lock and stage.
             let streams =

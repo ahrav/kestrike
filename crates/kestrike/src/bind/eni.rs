@@ -2376,8 +2376,11 @@ fn address(line: &str, netdev: &str) -> Result<Option<String>, EniError> {
     let mut words = head.split_whitespace();
     // `ip` rule lines can contain `inet`, so the parser checks for `inet` in the third field of an address line.
     let family = head.split_ascii_whitespace().nth(2);
-    if family != Some("inet") || !words.any(|word| word == "inet") {
+    if family != Some("inet") {
         return Ok(None);
+    }
+    if words.nth(2) != Some("inet") {
+        return Err(EniError::Unverifiable("addresses"));
     }
     if words.next_back() != Some(netdev) || words.clone().next().is_none() {
         return Err(EniError::Unverifiable("label"));

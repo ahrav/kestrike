@@ -131,6 +131,8 @@ thread_local! {
     pub(crate) static UNCOUNTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// When `UNWAITED` is true, `counts` makes `yields` true even during a takeover.
     pub(crate) static UNWAITED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// When `UNQUIET` is true, `quiet_beside` returns false for every standby.
+    pub(crate) static UNQUIET: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
@@ -163,8 +165,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             };
         self.survey.returned.marks.retain(unmet);
         self.reports.expire_waits(bound_us);
-        let stuck_us = self.bounds.config().attach_stuck_us;
-        self.survey.slots.expire(now_us, stuck_us);
+        self.settle_slots(observation, now_us);
         let (mut doubted, mut paused) = (BTreeSet::new(), BTreeSet::new());
         let Ok(view) = &observation.zone else {
             for (&shard, run) in &mut self.survey.named {
@@ -235,8 +236,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let gone = |host: Host| verdict(host) == Some(HostEvidence::Lost) || retiring(view, host);
         // A survey with a complete instance listing retains only marks whose standby host has a `Live` verdict.
         (returns.marks).retain(|_, ((_, standby, ..), _)| unlisted || live(*standby));
+        #[cfg(test)]
+        let quiet_read = !UNQUIET.get();
+        #[cfg(not(test))]
+        let quiet_read = true;
         let quiet_beside = |owner: Option<HostEvidence>, standby: Host| {
-            owner == Some(HostEvidence::Live)
+            quiet_read
+                && owner == Some(HostEvidence::Live)
                 && verdict(standby) == Some(HostEvidence::Unknown)
                 && healthy(standby)
         };

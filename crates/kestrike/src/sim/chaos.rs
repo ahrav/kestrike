@@ -274,6 +274,12 @@ const UNDER_GATE: &str = "under the pool gate no other thread writes the word, s
                           is corruption, which panics";
 
 #[cfg(test)]
+const NO_START: &str = "no profile enters the function: by the callers in the source, only \
+                        `OwnerBudgets::enter_within` calls it, and only `OwnerBudgets::enter` and \
+                        the crate's tests call that; `run` of a lab build of the owner binary \
+                        calls `enter`, and no profile's plan runs that binary";
+
+#[cfg(test)]
 const RETRIES: &str = "the failure branch retries and returns no outcome";
 
 /// Every candidate of the crate's non-test source, declined with its
@@ -286,7 +292,7 @@ const RETRIES: &str = "the failure branch retries and returns no outcome";
 /// `IncrementError::Contended` when its budget ends after a failed exchange,
 /// the outcome of the `exchange-lost` point.
 #[cfg(test)]
-pub(crate) const DECLINED: [Candidate; 52] = [
+pub(crate) const DECLINED: [Candidate; 55] = [
     Candidate {
         function: "TableImage::try_lock",
         file: "storage/tables.rs",
@@ -496,6 +502,30 @@ pub(crate) const DECLINED: [Candidate; 52] = [
              `Mappings::write_bytes`, and the measurement cell's record write call that; the \
              cell and the crates' tests call `Mappings::write`, and no profile's plan runs them",
         ),
+    },
+    Candidate {
+        function: "table",
+        file: "bind/owner_budgets.rs",
+        kind: Attempt::TryLock,
+        outcome: "a wait of at most 10 s while another start's open file holds the lock of the \
+                  host's table of owner budgets, and `TimedOut` behind it",
+        disposition: Disposition::Declined(NO_START),
+    },
+    Candidate {
+        function: "standing",
+        file: "bind/owner_budgets.rs",
+        kind: Attempt::TryLock,
+        outcome: "an entry that its running owner's open file holds is counted in the sum; an \
+                  entry whose lock the attempt takes is removed",
+        disposition: Disposition::Declined(NO_START),
+    },
+    Candidate {
+        function: "made",
+        file: "bind/owner_budgets.rs",
+        kind: Attempt::TryLock,
+        outcome: "`WouldBlock` with the entry's name while another open file holds the lock of the \
+                  entry the call has just created",
+        disposition: Disposition::Declined(NO_START),
     },
     Candidate {
         function: "Record::open",

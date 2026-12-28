@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 94 |
+| Revision | 97 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host on which the volume's controller reports the PCI pair `1d0f:8061`, a hardware lane's host included. Under kind `ebs` the tool binds a controller of the EBS model on that pair and on no other, and refuses one on another pair with `identity: kind-pci`, whose item in step 3's Deviation gives the stop: a virtualized instance showed `1d0f:8061`, and one bare-metal instance showed `1d0f:0065` on its data volume and `1d0f:0061` on its root volume. The entry conditions read that pair ahead of the stop of every service that opens the volume's namespace. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). A bind of an instance's NVMe disk, kind `nvme`, takes both options and has a section of its own, [The bind of an instance's NVMe disk](#the-bind-of-an-instances-nvme-disk), apart from step 3. Excludes a bind of kind `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals and the section on an ENI that the image's network service configures, and a release, whose procedure this runbook does not hold. The release of a host's build change across a mappings format step is item 6 of [RB-wave](RB-wave.md) step 9, made under the conditions of step 3's Rollback. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its command alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. Step U1 applies ahead of an upgrade of the binaries and holds no bind. The section The bind at boot serves a bind of each kind that the unit `crates/kestrike/kestrike-bind.service` makes again behind a reboot, by `kestrike-bind --earlier-boot`: it states the unit's install, its read-back, its ends and its removal, and it sends a line of a bind of kind `ebs` to step 3's Deviation; for a unit of kind `nvme` or `hdd` that ends `failed` it gives the escalation and no read or act of steps 1 to 3. |
@@ -200,6 +200,11 @@ Each line below holds before step 1. A line that holds a command is a read and c
   A record that an earlier build published under a staging name of `{bind_state_dir}` is moved by [step U1](#step-u1-move-an-earlier-builds-record-before-an-upgraded-process-first-takes-the-directorys-lock) before an upgraded process first takes the directory's owner lock.
   A build that holds another mappings format than the record of `{bind_state_dir}` is installed over a bound host only behind a release by the build that wrote the record: the other build's `kestrike-bind --release` refuses the record (step 3's Deviation), and [RB-wave](RB-wave.md) step 9 states that crossing and the hosts it withholds.
   A build of the record's own format is installed over the standing binding with no release, by the order that step U1 states for an upgrade.
+- **The other owners' state directories, ahead of an upgrade.**
+  Ahead of the install of a build of `kestrike-bind` over a host, this read is made for each other owner's state directory that the operator file names: `LC_ALL=C stat -f -c '%t %n' -- {other_state_dir}`.
+  The read prints one line, the file system type in hexadecimal and the name, and the type is one of `1021994` (tmpfs), `ef53` (ext2, ext3 and ext4), `58465342` (XFS), `9123683e` (Btrfs), `f2f52010` (F2FS), `ca451a4e` (bcachefs) and `794c7630` (overlayfs).
+  A build whose help text holds an `--other-state-dir` to a local file system type refuses a bind and a release that name a directory on another type, ahead of that directory's record and of every driver write (step 3's Deviation): a release of `{bind_state_dir}` among them, and also where the other directory holds no record.
+  Where a read prints another type, or prints no such line, install nothing over the host. The other owner's operator releases that owner's binding with the installed build and gives the owner a state directory on a file system of a listed type; the operator file then names that directory as `{other_state_dir}` in the earlier one's place, and the read is made again for it.
 - **The checkout.**
   `{bind_checkout}`, which the operator file names as well, is a checkout on `{bind_host}` that holds the commit `kestrike-bind` was built from, with `scripts/bind-holders.sh` as that commit holds it, named by an absolute path, a tree root owns and alone can write on a local file system, of a type the tool trusts for its own paths (`bind/local_fs.rs`) other than overlayfs, since step 2 runs its script as root.
 - **A bind that takes the ENI.**
@@ -936,7 +941,8 @@ What the read does not see:
   `nothing to release: the state directory "<directory>" holds no mappings record` on standard output. That line
   shows that the directory recorded no binding at that read, and it shows no device's driver. A release is
   complete by the line that the item or the Rollback that makes it names, `released` or the cleared line, with
-  exit 0: exit 0 with the `nothing to release` line goes where that item sends every other end of its release.
+  exit 0: exit 0 with the skip's line of this step's Rollback, or with the `nothing to release` line, goes
+  where that item sends every other end of its release.
   Status `75`: a bind was refused ahead of every record and driver write, by
   `Lock(Kind(WouldBlock))` or by an `instance metadata:` line of a service out of reach, and the same command
   may pass later. A bind with `--earlier-boot`, which this step's command is not, ends at `75` behind
@@ -1719,7 +1725,8 @@ What the read does not see:
     of this boot whose controller's `driver:` line holds `unread:` is what a detach of the volume inside the
     boot leaves, among other states: this step makes no release over it, and where a detach of
     [RB-retirement step 7](RB-retirement.md#step-7-detach-a-stray-attachment-that-no-entry-binds) stands behind
-    it, that step names the release and the escalation that rules on it. Behind this
+    it, that step names the release, which `{oncall}` requests and `{approver}` approves apart from the
+    detach, and runs none while its mark stands. Behind this
     refusal the
     tool prints a `remedy:` line that names a release, `kestrike-bind --release` with this directory and with
     `--other-state-dir` for each other owner's state directory, for a record that names this bind's devices and no
@@ -1727,14 +1734,16 @@ What the read does not see:
     that release names no volume: it takes the directory alone, reads the record that stands there under its own lock
     and attempts to restore the devices that record names, and no read a person makes ahead of it holds at that moment.
     Whether that
-    release is made is the escalation's to rule. The one release this step runs behind `AlreadyBound` is the one
+    release is made is the escalation's to rule, except behind a detach of RB-retirement step 7, where that
+    step's request, approval and mark hold. The one release this step runs behind `AlreadyBound` is the one
     above, of a record of another boot, which the same remedy line names for a binding of an earlier boot and which
     restores no device.
   - **A kept staging entry.** A line
     `kestrike-bind: owner lock: kept the staging entry "<name>" in <directory>: <cause>; see RB-bind-volume step 3`
     on standard error, also behind `kestrike-soak:` or `kestrike-client:`: a sweep left an entry at a
     staging name ([step U1](#step-u1-move-an-earlier-builds-record-before-an-upgraded-process-first-takes-the-directorys-lock)), which refuses each later write of its record. A bind or a release is
-    judged by its `bound` or `released` line, or by its refusal's line, with its exit status, wherever a
+    judged by its `bound` or `released` line, by the skip's line of this step's Rollback, or by its
+    refusal's line, with its exit status, wherever a
     kept line stands among its lines. A line `removed the staging entry "<name>" in <directory>: <proof>`
     beside it reports an entry the sweep removed and is not this item's line: the entry is gone and nothing
     is moved for it. Neither is a kept line of `mappings.tmp` that ends at `its read failed: ` with one of
@@ -1819,7 +1828,8 @@ What the read does not see:
     nothing at the name `watermark`: a missing one goes to `{escalation_owner}`. Put the output in
     `{evidence_store}`, and go by the exit status and last line:
     - 0 and `move-kept: <count> moved; "<dir>" synced`: behind `bound` or `released` and exit 0, run
-      nothing again. Behind
+      nothing again. Behind the skip's line of this step's Rollback and exit 0, run nothing again
+      either: that line goes where the item or the step that ran its command sends it. Behind
       `mappings failed: the staging name "mappings.tmp" holds an entry this write did not make`, run step 2
       and this step again where its state line names step 1's driver, and escalate where it names
       another. A soak or a client that the entry refused is started again. Any other refusal goes by its
@@ -1950,6 +1960,12 @@ What the read does not see:
       directory the operator file names fails the tool's check, which the other owners' `--other-state-dir` and the
       owner's client name as well: change nothing at the refused path, which another user could have written, and
       escalate to `{escalation_owner}` with the output.
+    - `kestrike-bind: <path> must be root's or the owner's, writable by them alone, on a local file system type`
+      or `kestrike-bind: <path>: <error>`, with a cause that names an `--other-state-dir`: the directory the tool
+      opened for that option stands on a file system type outside the tool's list, or the read of its type failed,
+      and the tool read no record in it. Give each `--other-state-dir` as the operator file names
+      `{other_state_dir}`. Where the command gave it so, change nothing at that path and escalate to
+      `{escalation_owner}` with the output.
     - `kestrike-bind: the state directory "<directory>" does not stand, and a release makes none`, or
       `kestrike-bind: the directory "<parent>" above the state directory "<directory>" does not stand, and a bind makes the state directory alone`,
       with a cause that names the path at which no entry stands:
@@ -2102,7 +2118,9 @@ What the read does not see:
   remedy line, make no further release and escalate to `{escalation_owner}` with the output.
   Where the recorded controller's PCI function has left `{bind_host}`, as behind a detach of the volume inside
   the boot, the same command returns no controller: it writes nothing at the recorded address, restores the
-  record's ENI where it names one, removes the record, prints `released` and exits 0. It takes the function as
+  record's ENI where it names one, removes the record, prints
+  `skipped the controller <address>, whose PCI function has left the host, and removed the record`, with the
+  recorded address, and exits 0. It takes the function as
   gone only where the recorded address fails the release's device check, an identity row of the host admits
   the recorded kind and PCI pair, and the kernel's listing of PCI functions holds no entry of the recorded
   address, by its read to its end and by a lookup of the name: `/sys/bus/pci/devices` under a whole `/sys`,
@@ -2111,10 +2129,11 @@ What the read does not see:
   `NotRecorded(...)` and keeps the record, so that refusal does not show that a function stands at the
   address. A controller of the recorded PCI pair that stands at the address on `nvme`, on `vfio-pci` or on no
   driver passes the device check, whichever volume it serves: the release reads no serial, restores it as the
-  record's own and prints `released` as well. So `released` alone does not show that nothing was written at
-  the address. This runbook runs no such release:
+  record's own and prints `released`. So the two lines tell the two ends apart: `released` shows a restore at
+  each recorded address, and the skip's line shows that the release wrote nothing at the controller's. This
+  runbook runs no such release:
   [RB-retirement step 7](RB-retirement.md#step-7-detach-a-stray-attachment-that-no-entry-binds) names the
-  release behind a detach and the conditions its escalation rules on, beside the conditions this field sets
+  release behind a detach, its approval, its target proof and its wait, beside the conditions this field sets
   ahead of every release.
   Over a record of another boot of this instance, which the Deviation's item on `AlreadyBound` tells by the
   read's line `record: of another boot`, the same command restores no device: it clears the record, prints
@@ -2194,7 +2213,8 @@ What the read does not see:
   release as well, and so does an owner process that step 4's read of the processes shows running: leave that
   process and the bind as they are, run
   no release and escalate to `{escalation_owner}` with the owner's lines.
-  A release that prints a kept staging entry's line stands, or is refused, by its `released` line or its
+  A release that prints a kept staging entry's line stands, or is refused, by its `released` line, its
+  skip's line or its
   refusal's line with its exit status, as this field reads them, wherever the kept line stands among its
   lines: the entry goes through the Deviation's item on a kept staging entry, and the kept line is no
   reason to run the release again.
@@ -3608,6 +3628,10 @@ What explains each line of [the entry conditions](#the-entry-conditions), in tha
 No bind has been made by this runbook, and nobody other than its author has executed it. What stands behind its
 statements, and what does not:
 
+- The other owners' state directories ahead of an upgrade ([Entry conditions](#the-entry-conditions)): one run of
+  the `stat` read, with GNU coreutils 8.32 on an aarch64 host, printed `58465342` and the name for a directory on
+  XFS, `1021994` and the name for one on tmpfs, and an error line with exit 1 for a name with no entry. The
+  repository records 0 runs of it on another owner's state directory and 0 installs behind it.
 - The state directory's file system ([Entry conditions](#the-entry-conditions)): the repository records 0 runs of the `findmnt` read, of
   the `dumpe2fs` read, of the `lsblk` read and of the read of `/proc/fs/ext4/<kernel name>/options` on the state
   directory of a bound volume, and 0 runs on an ext4 mount with its barriers off, with no replay of its journal

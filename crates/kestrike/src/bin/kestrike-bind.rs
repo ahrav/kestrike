@@ -348,13 +348,9 @@ fn state_dir_slip(state_dir: &Path, release: bool, error: &io::Error) -> Option<
             format!("{at} grants its group or other users write permission (mode {mode:04o})"),
             planted("another user"),
         ),
-        StateDirFault::Untrusted(PathFault::FileSystem(kind)) => Slip::of(
-            format!(
-                "{at} stands on a file system of type {kind:#x}, and the tool admits tmpfs, \
-                 ext2/3/4, XFS, Btrfs, F2FS, bcachefs and overlayfs alone"
-            ),
-            ruled,
-        ),
+        StateDirFault::Untrusted(PathFault::FileSystem(kind)) => {
+            Slip::of(refused_type(&at, *kind), ruled)
+        }
         StateDirFault::Unexamined(PathFault::Unread, made) | StateDirFault::Create(made)
             if made.kind() == io::ErrorKind::NotADirectory =>
         {
@@ -387,6 +383,30 @@ fn state_dir_slip(state_dir: &Path, release: bool, error: &io::Error) -> Option<
         StateDirFault::Untrusted(PathFault::Proc | PathFault::Unread)
         | StateDirFault::Create(_) => None,
     }
+}
+
+fn refused_type(at: &str, kind: i64) -> String {
+    format!(
+        "{at} stands on a file system of type {kind:#x}, and the tool admits tmpfs, ext2/3/4, XFS, \
+         Btrfs, F2FS, bcachefs and overlayfs alone"
+    )
+}
+
+fn other_state_dir_slip(refusal: &StateDirRefusal) -> Option<Slip> {
+    let at = format!("the --other-state-dir {}", escaped_path(refusal.path()));
+    let cause = match refusal.fault() {
+        StateDirFault::Untrusted(PathFault::FileSystem(kind)) => refused_type(&at, *kind),
+        StateDirFault::Unexamined(PathFault::Unread, error) => {
+            format!("the file system type of {at} was not read: {error}")
+        }
+        _ => return None,
+    };
+    Slip::of(
+        cause,
+        "give each --other-state-dir another owner's state directory; where this directory is \
+         one, escalate with this output to the owner of the host's bindings, and change no entry \
+         at it: its record was not read",
+    )
 }
 
 fn escaped(path: &Path) -> String {
@@ -1091,7 +1111,8 @@ fn bind_slip(
                  its devices; the bind reads neither its contents nor its boot"
             ),
             format!(
-                "a release of a record of this boot restores every device the record names, so \
+                "a release of a record of this boot restores every device the record names, except a \
+                 controller whose PCI function has left the host, which it skips, so \
                  compare the record with the devices this bind meant, as RB-bind-volume step 3 \
                  states for a volume of kind ebs and with the owner of the host's bindings for any \
                  other bind, and keep every other bind, release and client start off the \
@@ -1121,6 +1142,9 @@ fn bind_slip(
             ),
             format!("give at most {MAX_PEERS} --peer addresses"),
         ),
+        BindError::Mappings(MappingsError::Io(read)) if StateDirRefusal::of(read).is_some() => {
+            other_state_dir_slip(StateDirRefusal::of(read)?)
+        }
         BindError::Mappings(MappingsError::Io(read)) if read.kind() == io::ErrorKind::NotFound => {
             let unlicensed = match arguments.earlier_boot {
                 true => {
@@ -2465,6 +2489,9 @@ fn released_line(
 fn verdict(released: Released) -> String {
     match released {
         Released::Restored => "released".to_owned(),
+        Released::Skipped { bdf } => format!(
+            "skipped the controller {bdf}, whose PCI function has left the host, and removed the record"
+        ),
         Released::Cleared { boot } => format!("cleared the record of the earlier boot {boot}"),
     }
 }
@@ -4688,7 +4715,7 @@ mod tests {
                 "neither its contents nor its boot",
             ],
             &[
-                "a release of a record of this boot restores every device the record names, so compare the record with the devices this bind meant, as RB-bind-volume step 3 states for a volume of kind ebs and with the owner of the host's bindings for any other bind",
+                "a release of a record of this boot restores every device the record names, except a controller whose PCI function has left the host, which it skips, so compare the record with the devices this bind meant, as RB-bind-volume step 3 states for a volume of kind ebs and with the owner of the host's bindings for any other bind",
                 "keep every other bind, release and client start off the directory from that compare until the release takes its lock",
                 "where the record names those devices and no other and their dataplane has stopped, release it with kestrike-bind --release --state-dir /run/kb --other-state-dir /run/b, and with --other-state-dir for each other owner's state directory that this command did not give;",
                 "make a release or a bind below only where no hosted client ran on this boot of the host, as the Entry conditions of RB-bind-volume ask ahead of each, and where one ran or that cannot be shown, release nothing, leave the file in place and escalate with this output to the owner of the host's bindings;",
@@ -4890,6 +4917,54 @@ mod tests {
         );
         let denied = BindError::Mappings(MappingsError::Io(io::ErrorKind::PermissionDenied.into()));
         assert_eq!(bind_lines(&denied, &release_request(&[]), None).len(), 1);
+    }
+
+    #[test]
+    fn an_other_state_directory_on_a_refused_or_an_unread_type_prints_the_state_directory_s_line() {
+        let other = ["--other-state-dir", "/run/b"];
+        let served = StateDirFault::Untrusted(PathFault::FileSystem(0x6573_5546));
+        let served = BindError::Mappings(MappingsError::Io(refused_at("/run/b", served)));
+        let remedy = [
+            "give each --other-state-dir another owner's state directory",
+            "escalate with this output to the owner of the host's bindings",
+        ];
+        for arguments in [bind_request(&other), release_request(&other)] {
+            assert_slip(
+                &bind_lines(&served, &arguments, None),
+                "kestrike-bind: /run/b must be root's or the owner's, writable by them alone, on a local file system type",
+                &[
+                    "the --other-state-dir /run/b stands on a file system of type 0x65735546",
+                    "tmpfs, ext2/3/4, XFS, Btrfs, F2FS, bcachefs and overlayfs alone",
+                ],
+                &remedy,
+            );
+        }
+        let unread = io::Error::from_raw_os_error(libc::EIO);
+        let odd = {
+            use std::os::unix::ffi::OsStringExt as _;
+            std::ffi::OsString::from_vec(b"/run/b\n\xff".to_vec())
+        };
+        let first = format!("kestrike-bind: /run/b\\n\\xff: {unread}");
+        let cause = format!(
+            "the file system type of the --other-state-dir /run/b\\n\\xff was not read: {unread}"
+        );
+        let unread = StateDirFault::Unexamined(PathFault::Unread, unread);
+        let unread = StateDirRefusal::new(PathBuf::from(&odd), unread);
+        let unread = BindError::Mappings(MappingsError::Io(unread.into()));
+        let bind = ["--wc-manifest", MANIFEST, "--volume", VOLUME];
+        for action in [&bind[..], &["--release"][..]] {
+            let words = action
+                .iter()
+                .chain(&["--state-dir", STATE, "--other-state-dir"]);
+            let words = words.map(std::ffi::OsString::from).chain([odd.clone()]);
+            let arguments = devices(words).expect("premise: a valid request");
+            assert_slip(
+                &bind_lines(&unread, &arguments, None),
+                &first,
+                &[&cause],
+                &remedy,
+            );
+        }
     }
 
     /// A release that names its volume and meets a record of another format could not compare a
@@ -6546,7 +6621,7 @@ mod tests {
         );
     }
 
-    const OWN: [(&str, &str); 35] = [
+    const OWN: [(&str, &str); 36] = [
         (
             "`<slip>; give --wc-manifest <file> ...`",
             "\"kestrike-bind: {message}; give --wc-manifest <file> with",
@@ -6646,6 +6721,10 @@ mod tests {
         ("`kestrike-bind: remedy:`", "\"kestrike-bind: remedy: {}\""),
         ("`bound`", "format!(\"bound {mappings:?}\")"),
         ("`released`", "\"released\".to_owned()"),
+        (
+            "`skipped the controller <address>, whose PCI function has left the host, and removed the record`",
+            "\"skipped the controller {bdf}, whose PCI function has left the host, and removed the record\"",
+        ),
         (
             "`cleared the record of the earlier boot <boot>`",
             "format!(\"cleared the record of the earlier boot {boot}\")",
@@ -7089,15 +7168,11 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_release_that_cleared_prints_the_clear_s_line_on_standard_output_and_exits_0() {
-        const EARLIER: &str = "6f2a9a1c-0000-4000-8000-000000000001";
+    fn verdict_printed(id: &str, released: Released) -> (Option<i32>, Option<String>, String) {
         if std::env::var_os(REPORT_CHILD).is_some() {
-            let boot = EARLIER.to_owned();
-            let cleared = Ok(verdict(Released::Cleared { boot }));
             let unread = EniClasses::default();
             let status = reported(
-                cleared,
+                Ok(verdict(released)),
                 [""; 0],
                 vec![],
                 &release_request(&[]),
@@ -7106,15 +7181,22 @@ mod tests {
             );
             std::process::exit(i32::from(status))
         }
-        let id =
-            "tests::a_release_that_cleared_prints_the_clear_s_line_on_standard_output_and_exits_0";
         let (reader, writer) = pipe();
-        let (status, stdout) = child(id, "cleared", writer);
+        let (status, stdout) = child(id, "verdict", writer);
         let mut errors = String::new();
         std::io::Read::read_to_string(&mut std::fs::File::from(reader), &mut errors).unwrap();
         let verdict_line = stdout.rsplit_once(" ... ").map(|(_, line)| line.to_owned());
+        (status.code(), verdict_line, errors)
+    }
+
+    #[test]
+    fn a_release_that_cleared_prints_the_clear_s_line_on_standard_output_and_exits_0() {
+        const EARLIER: &str = "6f2a9a1c-0000-4000-8000-000000000001";
+        let id =
+            "tests::a_release_that_cleared_prints_the_clear_s_line_on_standard_output_and_exits_0";
+        let boot = EARLIER.to_owned();
         assert_eq!(
-            (status.code(), verdict_line, errors),
+            verdict_printed(id, Released::Cleared { boot }),
             (
                 Some(0),
                 Some(format!(
@@ -7122,9 +7204,22 @@ mod tests {
                 )),
                 String::new()
             ),
-            "(the status, standard output behind the harness's own words, standard error): {stdout}"
+            "(the status, standard output behind the harness's own words, standard error)"
         );
         assert_eq!(verdict(Released::Restored), "released");
+    }
+
+    #[test]
+    fn a_release_that_skipped_a_left_controller_prints_the_skip_s_line_on_standard_output_and_exits_0()
+     {
+        let id = "tests::a_release_that_skipped_a_left_controller_prints_the_skip_s_line_on_standard_output_and_exits_0";
+        let bdf = "0000:00:1f.0".to_owned();
+        let line = "skipped the controller 0000:00:1f.0, whose PCI function has left the host, and removed the record\n";
+        assert_eq!(
+            verdict_printed(id, Released::Skipped { bdf }),
+            (Some(0), Some(line.to_owned()), String::new()),
+            "(the status, standard output behind the harness's own words, standard error)"
+        );
     }
 
     #[test]
