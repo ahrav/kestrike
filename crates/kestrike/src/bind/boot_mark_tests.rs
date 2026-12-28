@@ -539,80 +539,119 @@ fn a_current_entry_beside_a_stale_one_refuses_the_start_whichever_the_directory_
 }
 
 /// REFUSED-BY-BOOT across the admission's two reads: the listing stands ahead of the look at the mark's name,
-/// so an entry of the running boot that a removal returns to the mark's name behind the listing is read
-/// there. Three entries stand at aside names, two stale and one of the running boot, and behind the
-/// admission's second pin of an entry another process's return renames the running boot's entry onto the
-/// mark's name, which linked nothing at the listing. The case takes the order of the three names from the
-/// admission and from no listing of its own: it runs the three placements of the running boot's entry, each
-/// in a fresh directory made by the same steps, and holds the three outcomes as a set. Where the running
-/// boot's entry is the first the admission opens, the admission refuses in that entry's name ahead of its
-/// second pin, and the return does not run. Where it is the second, the return runs behind its pin, and the
-/// admission refuses in its aside name from the file it holds. Where it is the third, it links nothing at
-/// its aside name when the admission comes to it, and the look at the mark's name reads it and refuses as
-/// `Current`. Each outcome stands for one placement, so the set fails where the three directories did not
-/// list their names alike. In each run no step is reached, the two stale entries stand as they stood, and the
-/// running boot's file stands by its inode: at the mark's name where the return ran, at its aside name where
-/// it did not. In the third placement an admission that looks at the mark's name ahead of the aside entries,
-/// or behind the first of them, admits and fails the case, whether it judges the entries behind that look or
-/// keeps the look's answer for its end. The return runs at a pin, so the case passes an admission that looks
-/// at the mark's name behind its second aside entry and ahead of its third. It shows nothing of an entry that
-/// a removal sets aside behind the listing, which is read at neither name.
+/// and that look stands behind the open of every listed name, so an entry of the running boot that reaches
+/// the mark's name behind the listing is read there.
+///
+/// The first run holds the look's place. Three stale entries stand at aside names, and a file of the running
+/// boot's id stands at a name that is no aside name. Behind the admission's third pin, which is the pin of
+/// the last aside name it opens whatever the listing's order, another process renames that file onto the
+/// mark's name, which linked nothing until then. The admission reads it there and refuses as `Current`, with
+/// no step reached and the three stale entries standing. A look at the mark's name that finds no entry pins
+/// nothing, so an admission that looks at the mark's name ahead of any aside name's open has made its look
+/// by then: it admits and fails the run, whether it judges the entries behind that look or keeps the look's
+/// answer for its end.
+///
+/// Three further runs hold an entry that a removal returns from a listed aside name. Two stale entries and
+/// one of the running boot stand at aside names, and behind the admission's second pin another process's
+/// return renames the running boot's entry onto the mark's name. Each run lists its directory once, puts the
+/// running boot's id, in place, into the entry the listing gave at one position, and holds that position's
+/// outcome. No entry is created, renamed or removed between that listing and the admission, so a run whose
+/// admission opens the names in another order than the listing gave fails. Where the running boot's entry
+/// is the first opened, the admission refuses in its aside name ahead of its second pin, and the return does
+/// not run. Where it is the second, the return runs behind its pin, and the admission refuses in its aside
+/// name from the file it holds. Where it is the third, it links nothing at its aside name when the admission
+/// comes to it, and the look at the mark's name reads it and refuses as `Current`. In each no step is
+/// reached, the stale entries stand as they stood, and the running boot's file stands by its inode: at the
+/// mark's name where the return ran, at its aside name where it did not.
+///
+/// It shows nothing of an entry that a removal sets aside behind the listing.
 #[test]
 fn an_entry_returned_to_the_mark_s_name_behind_the_listing_is_read_there() {
     use super::held_directory::PINNED;
+    /// Arms `act` to run behind the `nth` successful pin the calling thread makes from here on, counted
+    /// from 1.
+    fn behind_pin(nth: usize, act: impl FnOnce() + 'static) {
+        match nth {
+            0 | 1 => PINNED.set(Some(Box::new(act))),
+            _ => PINNED.set(Some(Box::new(move || behind_pin(nth - 1, act)))),
+        }
+    }
+    let stale = || Some(EARLIER.as_bytes().to_vec());
+    let running = || Some(BOOT.as_bytes().to_vec());
     let [own, other] = asides();
     let names = [own, other, format!("{MARK}.{}.aside", u32::MAX - 1)];
-    let mut outcomes = Vec::new();
-    for returned in 0..names.len() {
+
+    let state = State::new();
+    for name in &names {
+        fs::write(state.dir.join(name), EARLIER).unwrap();
+    }
+    let arriving = state.dir.join("arriving");
+    fs::write(&arriving, BOOT).unwrap();
+    let mut stands: Vec<_> = (names.iter())
+        .map(|name| (name.clone(), inode(&state.dir.join(name)), stale()))
+        .collect();
+    stands.push((MARK.to_owned(), inode(&arriving), running()));
+    stands.sort();
+    let mark = state.mark();
+    behind_pin(3, move || fs::rename(&arriving, &mark).unwrap());
+    let (answer, reached) = scripted_run(&[], |_| {}, || state.lock.admit_boot(Some(BOOT)));
+    let unrun = PINNED.take().is_some();
+    assert!(
+        !unrun,
+        "the file reached the mark's name behind the third pin"
+    );
+    assert_eq!(
+        told(answer),
+        "Current",
+        "a file that reaches the mark's name"
+    );
+    assert_eq!(steps(&reached), [], "a file that reaches the mark's name");
+    assert_eq!(
+        state.entries(),
+        stands,
+        "a file that reaches the mark's name"
+    );
+
+    for position in 0..names.len() {
         let state = State::new();
         for name in &names {
             fs::write(state.dir.join(name), EARLIER).unwrap();
         }
-        let running = state.dir.join(&names[returned]);
-        fs::write(&running, BOOT).unwrap();
-        let file = inode(&running);
-        let mut stands: Vec<_> = (names.iter().enumerate())
-            .filter(|(at, _)| *at != returned)
-            .map(|(_, name)| {
-                let stale = Some(EARLIER.as_bytes().to_vec());
-                (name.clone(), inode(&state.dir.join(name)), stale)
+        let listed = (state.lock.directory())
+            .names_where(|name| name != b"bind.lock")
+            .unwrap();
+        let listed: Vec<_> = (listed.into_iter())
+            .map(|name| name.into_string().unwrap())
+            .collect();
+        assert_eq!(
+            listed.len(),
+            names.len(),
+            "the directory lists its three entries: {listed:?}"
+        );
+        let returned = state.dir.join(&listed[position]);
+        fs::write(&returned, BOOT).unwrap();
+        let (refusal, returns) = match position {
+            0 => (format!("Aside({:?}, Current)", listed[position]), false),
+            1 => (format!("Aside({:?}, Current)", listed[position]), true),
+            _ => ("Current".to_owned(), true),
+        };
+        let mut stands: Vec<_> = (listed.iter().enumerate())
+            .map(|(at, name)| match (at == position, returns) {
+                (true, true) => (MARK.to_owned(), inode(&returned), running()),
+                (true, false) => (name.clone(), inode(&returned), running()),
+                (false, _) => (name.clone(), inode(&state.dir.join(name)), stale()),
             })
             .collect();
+        stands.sort();
         let mark = state.mark();
-        // The admission's first pin arms the return, and its second pin runs it.
-        PINNED.set(Some(Box::new(move || {
-            PINNED.set(Some(Box::new(move || fs::rename(&running, &mark).unwrap())));
-        })));
+        behind_pin(2, move || fs::rename(&returned, &mark).unwrap());
         let (answer, reached) = scripted_run(&[], |_| {}, || state.lock.admit_boot(Some(BOOT)));
         let ran = PINNED.take().is_none();
-        let row = format!("the running boot's entry at {}", names[returned]);
+        let row = format!("the running boot's entry listed at position {position}");
+        assert_eq!((told(answer), ran), (refusal, returns), "{row}");
         assert_eq!(steps(&reached), [], "{row}");
-        let at = match ran {
-            true => MARK.to_owned(),
-            false => names[returned].clone(),
-        };
-        stands.push((at, file, Some(BOOT.as_bytes().to_vec())));
-        stands.sort();
         assert_eq!(state.entries(), stands, "{row}");
-        let aside = format!("Aside({:?}, Current)", names[returned]);
-        let answer = match told(answer) {
-            answer if answer == aside => "refused in the entry's aside name".to_owned(),
-            answer => answer,
-        };
-        outcomes.push((answer, ran));
     }
-    outcomes.sort();
-    let aside = "refused in the entry's aside name".to_owned();
-    assert_eq!(
-        outcomes,
-        [
-            ("Current".to_owned(), true),
-            (aside.clone(), false),
-            (aside, true),
-        ],
-        "the outcomes of the three placements, each with whether the return ran: the entry opened third, \
-         first and second"
-    );
 }
 
 /// REFUSED-BY-BOOT reads a process's aside name by its whole form and no other name: the mark's name, a
