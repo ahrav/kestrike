@@ -3808,22 +3808,26 @@ fn wraps_in(
 
 /// `open_call` gives the name of the first macro call that stands as an item of the file at `path`, at its top
 /// level or in an inline module, and whose expansion can load a module: not one that [`wrapper_call`] reads,
-/// nor one of [`ITEM_MACROS`] or of a macro that the file defines with no macro call in its body. Such a call
-/// counts too where a `mod` stands among its arguments, and one of the file's own macros where a macro call does.
+/// nor one of [`ITEM_MACROS`] or of a macro that the file defines ahead of it with no macro call in the body.
+/// That definition stands in the call's own scope under no attribute, and no `mod` stands ahead of the call: a
+/// module under `macro_use` can put another macro in its place, by its own file too. Such a call counts too where a
+/// `mod` stands among its arguments, and one of the file's own macros where a macro call does.
 fn open_call(path: &Path) -> Result<Option<String>, Error> {
     let text = rust_source(path)?;
     let tokens = tokens_of(path, &text)?;
     let all = tokens.entries();
-    let quiet = |called: &str| {
-        let heads = (0..all.len()).filter(|at| word(&text, &all[*at]) == "macro_rules");
-        let named = |(name, _): &(usize, usize)| unraw(word(&text, &all[*name])) == called;
-        let mut held = heads
-            .filter_map(|at| definition(all, at, &text))
-            .filter(named)
-            .peekable();
-        held.peek().is_some()
-            && held
-                .all(|(_, body)| !holds_mod(all, &text, body) && !calls_outside(all, &text, body))
+    let quiet = |called: &str, entries: &[(usize, &Entry)], place: usize| {
+        let defined = |head: usize| {
+            let named = |(name, _): &(usize, usize)| unraw(word(&text, &all[*name])) == called;
+            let head = Some(head).filter(|at| word(&text, &all[*at]) == "macro_rules");
+            head.and_then(|at| definition(all, at, &text)).filter(named)
+        };
+        let loads = |body: usize| holds_mod(all, &text, body) || calls_outside(all, &text, body);
+        let bare = (0..place).filter(|at| outer_groups(&text, entries, *at).is_empty());
+        bare.into_iter().any(|at| defined(entries[at].0).is_some())
+            && (0..entries[place].0).all(|at| {
+                word(&text, &all[at]) != "mod" && defined(at).is_none_or(|(_, body)| !loads(body))
+            })
     };
     let mut scopes = vec![None];
     while let Some(scope) = scopes.pop() {
@@ -3835,8 +3839,10 @@ fn open_call(path: &Path) -> Result<Option<String>, Error> {
                 let known = called.ends_with("_unit_test")
                     || ITEM_MACROS.iter().any(|(name, _)| *name == called);
                 let inside = entries[place + 2].0;
-                let loads = holds_mod(all, &text, inside)
-                    || !known && (!quiet(called) || calls_outside(all, &text, inside));
+                let pathed = place > 0 && word(&text, entries[place - 1].1) == "::";
+                let own =
+                    !pathed && quiet(called, &entries, place) && !calls_outside(all, &text, inside);
+                let loads = holds_mod(all, &text, inside) || !known && !own;
                 if loads && wrapper_call(&tokens, &text, &entries, place).is_none() {
                     return Ok(Some(called.to_owned()));
                 }

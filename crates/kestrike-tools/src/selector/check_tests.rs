@@ -11041,6 +11041,23 @@ fn a_keeper_mounted_again_below_a_wrap_is_a_problem() {
             Some(format!("{AGAIN}module again{open}").replace("mounts", "pass")),
         ),
     ];
+    let own = "macro_rules! mounts { () => {}; }\n";
+    let hidden = [
+        format!("{own}crate::mounts! {{}}\n"),
+        format!("mounts! {{}}\n{own}"),
+        format!("mod inner {{ {own} }}\nmounts! {{}}\n"),
+        format!("fn inner() {{ {own} }}\nmounts! {{}}\n"),
+        format!("#[cfg(any())]\n/// A.\n{own}mounts! {{}}\n"),
+        format!("{own}#[macro_use]\nmod inner {{}}\nmounts! {{}}\n"),
+        format!("{own}#[path = \"childless.rs\"]\nmod twin;\nmounts! {{}}\n"),
+    ];
+    let refused = Some(format!("{AGAIN}module again{open}"));
+    let rows = rows
+        .into_iter()
+        .chain(hidden.map(|text| (text, refused.clone())));
+    let rows: Vec<_> = rows
+        .chain([(format!("{own}mounts! {{}}\n"), None)])
+        .collect();
     let scratch = Top::new();
     let storage = with_storage(&scratch);
     fs::write(storage.with_file_name("mod.rs"), WRAPPER).expect("the root is written");
