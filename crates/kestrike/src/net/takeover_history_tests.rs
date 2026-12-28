@@ -151,6 +151,7 @@ use super::owner_tests::{Mux, OWNER, PRINCIPALS, collect, composed_owner, entrie
 use super::requests::RequestId;
 
 mod alarm_histories;
+mod cleared_start;
 mod closed_end;
 pub(crate) mod cycles;
 mod deposed_commands;

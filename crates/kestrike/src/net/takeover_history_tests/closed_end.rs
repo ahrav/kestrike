@@ -136,7 +136,7 @@ fn lands(world: &World, from: u64, blocks: &[Vec<u8>]) {
 }
 
 /// The tenure's records so far fill one block, which ends at `end`.
-fn seals(c: &mut Serving<'_>, end: u64) {
+pub(super) fn seals(c: &mut Serving<'_>, end: u64) {
     c.capture_pass();
     c.run_until_quiet();
     let durable = c.storage.with_suffix(|log| log.durable());
@@ -144,7 +144,7 @@ fn seals(c: &mut Serving<'_>, end: u64) {
 }
 
 /// C certifies its suffix to `END`, or extends it to `end` blocks when `end` is given.
-fn rewrites_suffix(world: &World, c: &Serving<'_>, end: Option<u64>) {
+pub(super) fn rewrites_suffix(world: &World, c: &Serving<'_>, end: Option<u64>) {
     let mut client = store_client(&world.records);
     let key = crate::storage::store::Key::Shard(c.shard);
     let read = (client.read::<ShardRecord>(key)).expect("premise: the record reads");
@@ -264,7 +264,7 @@ fn serve_reading<R>(
 }
 
 /// The next owner's tenure: `host` restarts where the record names it owner, and takes the shard over otherwise.
-fn tenure(world: &World, host: Host) -> Restarted {
+pub(super) fn tenure(world: &World, host: Host) -> Restarted {
     if restart_tests::shard_now(&world.records).owner == host {
         let (restarted, _) = restart_of(world, host);
         return restarted.unwrap_or_else(|refused| panic!("premise: the restart: {refused:?}"));
