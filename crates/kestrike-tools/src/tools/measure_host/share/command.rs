@@ -50,8 +50,8 @@ tenths of the phase; unstated where an owner printed no such line; else unknown.
 the best rate of the ceiling's climb on one queue. On nvme the cache
 writes a large object's second piece ahead of its first and the raw side writes in order, so a p99 of
 hits can differ by that alone.
-A pair is void, by one word: absent, cut, late, failed (more than 1 in 1,000 requests of the phase
-refused or failed), short (a side with under five seconds behind the burst), idle (a drive under half of
+A pair is void, by one word: absent, cut, late (a release other than 60 to 61 seconds behind the condition
+or a first request over 10 behind it), failed (more than 1 in 1,000 requests of the phase refused or failed), short (a side with under five seconds behind the burst), idle (a drive under half of
 an even share), band (the raw side outside 0.85 to 1.15 of the ceiling or of the offered load),
 segment-untrusted (a clock that lost a segment in this pair and not in each), or the word by which
 measure-host judge refused the cache's side. No verdict stands under ten whole pairs, behind two pairs void
