@@ -84,10 +84,11 @@ filled for this page.
 Set `object_bytes` to the largest body that arrives and no higher. The owner
 keeps one free run, of the longest object that stood at its load or that a
 PUT found no run for, and makes it by evicting the residents of one
-window around its longest free run, or, on a long table of middle and large
-objects, by the policy's order. On a simulated device, on a volume whose
-units bind, objects of one unit under an `object_bytes` of 253,888 held 90
-percent of the units or more at every publication behind the fill.
+window around its longest free run, or, where middle and large objects fill
+all but a thirty-second of the volume, by the policy's order. On a simulated
+device, on a volume whose units bind, objects of one unit under an
+`object_bytes` of 253,888 held 90 percent of the units or more at every
+publication behind the fill.
 
 | Volume | Most `keys_max` | 4,096 | 20,000 | 65,536 | 253,888 |
 | --- | --- | --- | --- | --- | --- |
@@ -171,8 +172,8 @@ The line `budgets` of the command prints both with their sum, and an owner's
 start ends with status 1 on a host whose available memory is below that sum.
 At 20,000,000 keys of 1,024 bytes on 128 GiB the engine charge is
 3,109,428,512 bytes. Under an `engine_bytes` of 4,294,967,296 the start's
-allowance is about 7,859 MB, the capture's headroom 3,880,034,268 bytes
-and the sum about 16,034 MB.
+allowance is about 7,858 MB, the capture's headroom 3,880,034,268 bytes
+and the sum about 16,033 MB.
 
 The layout follows `keys_max` and no budget, so a start under a changed
 `engine_bytes` opens warm over a volume that the same `keys_max` laid out.
