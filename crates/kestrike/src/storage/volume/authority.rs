@@ -146,6 +146,7 @@ pub struct ServingAuthority {
     /// The authority Report whose deadline passed after the table collected its terminal, and whether the attach
     /// gate still awaited it at that deadline.
     pub(super) expired: Option<(ReportSubmission, bool)>,
+    pub(super) reports: ReportCounts,
     pub(super) next_report: u64,
     /// `refused` counts the periodic Report refusals that `tick::for_good` selects since the last accepted periodic Report submit. The count saturates at `u32::MAX`.
     pub(super) refused: u32,
@@ -330,6 +331,17 @@ pub struct AuthorityReport {
     pub hold: HoldState,
 }
 
+/// `submitted` includes the pending Report.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ReportCounts {
+    /// Reports the table accepted.
+    pub submitted: u64,
+    /// Reports whose terminal applied inside the Report deadline.
+    pub certified: u64,
+    /// Reports the deadline pass took past the Report deadline.
+    pub given_up: u64,
+}
+
 /// One parsed Report of the own pair, judged against the own pair and the recorded pairs.
 struct Judged {
     /// The serving refusal, which a deferred registrant leaves `None`.
@@ -480,6 +492,7 @@ impl ServingAuthority {
             faulted_at: None,
             report: None,
             expired: None,
+            reports: ReportCounts::default(),
             next_report: 0,
             refused: 0,
             ordinal: 0,
@@ -796,6 +809,10 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         (self.authority_report_on(now), admitted.is_ok())
     }
 
+    pub fn authority_report_counts(&self) -> ReportCounts {
+        self.authority.reports
+    }
+
     fn authority_report_on(&self, now: Option<u64>) -> AuthorityReport {
         let a = &self.authority;
         let basis = a.machine.basis();
@@ -885,10 +902,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         self.authority.admit_at_sample(operation, token)
     }
 
-    /// A clock fault or a Report past its deadline expires the authority window. A closed machine keeps its recorded
-    /// refusal through both and its stored Report through the deadline; the fault records its sample, which retires
-    /// every earlier Report from the poll, and the deadline detaches the Report's command. Returns whether this pass
-    /// recorded a clock fault.
+    /// At the `Report` deadline, the pass records `ReportTimeout` if the machine is open.
     ///
     /// The pass reads through [`ServingAuthority::reading`], so a reading below a check's reading since the previous
     /// pass is a clock fault. The fault records the last deadline sample as `faulted_at` and closes the window at
@@ -930,6 +944,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             let gate = self.gate_awaits(command);
             let collected = !self.table.timeout_report(command);
             let a = &mut self.authority;
+            a.reports.given_up = a.reports.given_up.saturating_add(1);
             let open = a.machine.state() != State::Closed;
             if !collected && open {
                 a.polled = None;
@@ -942,7 +957,9 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             if open {
                 a.refusal = Some(AuthorityRefusal::ReportTimeout);
             }
-            a.machine.step(Event::Expire { now: a.now });
+            if a.machine.state() == State::PreBoundary {
+                a.machine.step(Event::Expire { now: a.now });
+            }
         }
         faulted
     }
@@ -1070,6 +1087,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         })?;
         let a = &mut self.authority;
         a.report = Some((token, a.machine.token(), now));
+        a.reports.submitted = a.reports.submitted.saturating_add(1);
         a.next_report = now.saturating_add(a.bounds.report_period());
         Ok(token)
     }
@@ -1141,6 +1159,8 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         let report = match self.authority.report {
             Some(report) if report.0 == terminal.token() => {
                 self.authority.report = None;
+                let counts = &mut self.authority.reports;
+                counts.certified = counts.certified.saturating_add(1);
                 Some((report, true, self.gate_awaits(report.0)))
             }
             _ => self

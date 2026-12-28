@@ -242,12 +242,16 @@ fn an_uncollected_expired_report_is_cancelled_and_withdraws_nothing() {
     assert_eq!(
         seen,
         Ok(Seen {
-            expired: waiting(0),
+            expired: Shown {
+                logged: 5,
+                ..waiting(0)
+            },
             applied: Shown {
+                logged: 5,
                 stale: 1,
                 ..waiting(0)
             },
         }),
-        "a Report the table has not collected at its deadline is cancelled"
+        "a Report the table has not collected at its deadline is cancelled, and that turn submits the next one"
     );
 }
