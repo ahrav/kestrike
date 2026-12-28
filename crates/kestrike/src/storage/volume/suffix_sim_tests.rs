@@ -2015,6 +2015,86 @@ fn an_open_block_wakes_the_tick_once_its_flush_interval_passes_and_no_earlier_ca
     assert_eq!(delta_units(&dev.control), [DELTA, DELTA + 1]);
 }
 
+fn open_flushing(storage: &Storage<TestPlatform>) {
+    let limits = SuffixLimits {
+        flush_ns: 10,
+        ..SUFFIX_LIMITS
+    };
+    let own = Suffix {
+        session: predecessor_session().get(),
+        start: 0,
+        certified: 0,
+        end: 16,
+    };
+    let mut log = SuffixLog::default();
+    assert!(log.open((Crc32c::detect(), shard()), (limits, &layout()), own, 0));
+    storage.with_suffix(|current| *current = log).unwrap();
+}
+
+#[test]
+fn the_open_block_gathers_the_records_behind_two_waiting_blocks_and_the_queue_drains() {
+    let storage = storage(1);
+    let buffers = arena_with(4, 9);
+    let mut dev = tenure(&storage, &buffers, 16);
+    open_flushing(&storage);
+    let mut now = 1;
+    storage.platform.ticks(&[Some(now)]);
+    let ends = || {
+        storage
+            .with_suffix(|log| (log.head(), log.durable()))
+            .unwrap()
+    };
+    let remove = |now| assert!(matches!(storage.probe_append(now), Some(Ok(_))));
+    while ends().0 < 2 {
+        remove(now);
+    }
+    let tries = || super::super::checkpoint::DELTA_TRIES.with(std::cell::Cell::get);
+    let mut standing = Vec::new();
+    for round in 0..6 {
+        remove(now);
+        now += 20;
+        storage.platform.ticks(&[Some(now)]);
+        tick(&mut dev.volume, &dev.control);
+        let (head, durable) = ends();
+        standing.push(head - durable);
+        if round == 0 {
+            let before = tries();
+            dev.volume.stage_delta();
+            assert_eq!(
+                tries(),
+                before,
+                "the open block's flush time passed and block 0's write is outstanding"
+            );
+        }
+    }
+    assert_eq!(standing, [2, 1, 1, 1, 1, 1]);
+    assert_eq!(ends(), (6, 5), "block 2 took the REMOVEs of three polls");
+}
+
+#[test]
+fn an_open_block_behind_a_failed_block_write_is_sealed_once_the_resent_block_persists() {
+    let storage = storage(1);
+    let buffers = arena_with(4, 9);
+    let mut dev = tenure(&storage, &buffers, 16);
+    open_flushing(&storage);
+    storage.platform.ticks(&[Some(1)]);
+    let head = || storage.with_suffix(|log| log.head()).unwrap();
+    assert!(matches!(storage.probe_append(1), Some(Ok(_))));
+    storage.platform.ticks(&[Some(21)]);
+    fail_first_write(&mut dev, 0);
+    assert!(matches!(storage.probe_append(21), Some(Ok(_))));
+    storage.platform.ticks(&[Some(41)]);
+    tick(&mut dev.volume, &dev.control);
+    assert_eq!(
+        (head(), delta_units(&dev.control)),
+        (1, vec![DELTA, DELTA]),
+        "the poll resent block 0 and left the open block open"
+    );
+    settle(&storage, &mut dev.volume, &dev.control);
+    assert_eq!(delta_units(&dev.control), [DELTA, DELTA, DELTA + 1]);
+    assert_eq!(head(), 2);
+}
+
 /// The close's drain ends every mapping without recording a removal, so a successor's replay of the suffix keeps
 /// the drained entries: the suffix tail and the log's head stand where they stood, no delta block follows the
 /// drain, and the media's suffix still holds the entry's INSERT and no REMOVE.
