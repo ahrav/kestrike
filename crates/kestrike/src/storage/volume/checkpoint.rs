@@ -36,7 +36,7 @@ use crate::failover::serving::MetadataKind;
 use crate::net::ownership::Shard;
 
 use super::super::checkpoint::{Cut, PossiblyNamed, Reservation, StageRefusal, StagedCheckpoint};
-use super::super::device::{BlockWrite, DeviceRange, Disk, PoolKind};
+use super::super::device::{AttachShape, BlockWrite, DeviceRange, Disk, PoolKind};
 use super::super::ledger::EngineBudget;
 use super::super::os::Platform;
 use super::super::record::Crc32c;
@@ -538,6 +538,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if self.journal_words.strayed() {
             log.strayed();
         }
+        let kind = self.table.attach_facts().map(|facts| facts.kind);
+        let most = kind.map_or(1, AttachShape::suffix_run);
+        log.runs(
+            most.min(u64::from(self.pass_run)) as usize,
+            kind.map_or(0, AttachShape::suffix_wait_ns),
+        );
         let mut failures = self.metadata.delta_retry.1;
         if let Some((lsn, written)) = self.metadata.delta.take() {
             if written {
@@ -564,8 +570,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         // tested above, so a pending block is of the volume's own log, and its encoding alone is compared here.
         let mismatched = log.pending() && log.block_write() != self.metadata.area.block_write();
         let mut fatal = failures > u64::from(self.metadata.retries) || mismatched;
-        let staging =
-            now.filter(|_| !fatal && self.metadata.commands[JOURNAL].is_none() && log.pending());
+        let staging = now
+            .filter(|&now| !fatal && self.metadata.commands[JOURNAL].is_none() && log.ready(now));
         let staging = match self.metadata.turn {
             Turn::Owed if staging.is_some() => {
                 self.metadata.turn = Turn::Left;
@@ -582,14 +588,21 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             // buffer's first unit, and a block the share refuses stays queued.
             let (share, tick) = (&mut self.recovery_io, self.recovery.now());
             let taken = buffer.and_then(|mut buffer| {
-                let unit = buffer.bytes_mut().first_chunk_mut::<UNIT_LEN>()?;
-                let lsn = log.take_within(share, tick, unit)?;
-                Some((buffer, lsn))
+                let (lsn, count) = log.take_within(share, tick, buffer.bytes_mut())?;
+                Some((buffer, lsn, count))
             });
             match taken {
-                Some((buffer, lsn)) => {
-                    let at = log.unit(lsn);
-                    match at.and_then(|at| Some((at, self.metadata.area.unit_range(at)?))) {
+                Some((buffer, lsn, count)) => {
+                    let area = &self.metadata.area;
+                    let whole = |at: u64| {
+                        let first = area.unit_range(at)?;
+                        for next in 1..count as u64 {
+                            area.unit_range(at.checked_add(next)?)?;
+                        }
+                        let len = u32::try_from(count * UNIT_LEN).ok()?;
+                        DeviceRange::new(first.start(), len).ok()
+                    };
+                    match log.unit(lsn).and_then(|at| Some((at, whole(at)?))) {
                         Some((unit, range)) => {
                             let command = Command::unit(Target::Delta(lsn), unit, range, buffer);
                             self.metadata.stage(JOURNAL, command);

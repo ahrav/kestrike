@@ -4,8 +4,9 @@
 //! - SEQ-IS-LINEARIZATION: records take dense sequence numbers in append order under the capture mutex, which every
 //!   membership change and capture start holds, so a cut sealed at `t0` lies between two records.
 //! - UNIQUE-BLOCK: a log opens once, a sealed block takes the next LSN once and keeps its payload, which every
-//!   attempt encodes to the same unit bytes, and one write is outstanding at a time, so a valid block proves every
-//!   earlier block was written.
+//!   attempt encodes to the same unit bytes, and one write command is outstanding at a time, which carries at most
+//!   [`runs`](SuffixLog::runs) consecutive blocks from the durable end, so a valid block proves that every block
+//!   at least [`runs`](SuffixLog::runs) LSNs below the valid block was written.
 //! - BARRIER-GATED-REUSE: the tenure's LSNs lie below `min(floor, start) + J`, `J` the layout's delta blocks and
 //!   `floor` the lowest LSN a replay of the settled record reads. LSN `L` reuses the unit of `L - J`, below the floor
 //!   and the start: an earlier tenure wrote it and its fence ended that write.
@@ -198,6 +199,9 @@ pub struct SuffixLog {
     opened: Option<u64>,
     sealed: VecDeque<Sealed>,
     outstanding: Option<u64>,
+    sent: usize,
+    run: (usize, u64),
+    asked: u64,
     durable: u64,
     /// The end the store records as certified for this tenure's suffix.
     certified: u64,
@@ -479,15 +483,34 @@ impl SuffixLog {
         (j > 0).then(|| first + lsn % j)
     }
 
-    /// When the delta writer must next look at the log: now for a sealed block waiting for its write, the open
-    /// block's flush time once it holds records, and `None` while the log holds no record or only the outstanding
-    /// write, whose terminal wakes the writer.
     pub fn due(&self) -> Option<u64> {
-        if self.pending() {
-            return Some(0);
-        }
-        self.opened
-            .map(|opened| opened.saturating_add(self.flush_ns()))
+        self.run_at().or_else(|| {
+            self.opened
+                .map(|opened| opened.saturating_add(self.flush_ns()))
+        })
+    }
+
+    pub fn runs(&mut self, most: usize, wait_ns: u64) {
+        self.run = (most, wait_ns);
+    }
+
+    pub fn ask(&mut self) {
+        self.asked = self.head;
+    }
+
+    pub fn ready(&self, now: u64) -> bool {
+        self.run_at().is_some_and(|at| at <= now)
+    }
+
+    fn run_at(&self) -> Option<u64> {
+        let front = self.sealed.front().filter(|_| self.outstanding.is_none())?;
+        let (most, wait) = self.run;
+        let full = self.sealed.len() >= most.max(1);
+        let goes = wait == 0 || full || self.asked > front.lsn || self.open.is_none();
+        Some(match goes {
+            true => 0,
+            false => front.since.saturating_add(wait),
+        })
     }
 
     /// A checkpoint is due when advancing the floor could relieve either bound. The capacity bound applies when the
@@ -698,6 +721,9 @@ impl SuffixLog {
             self.head += 1;
         }
         self.opened = self.opened.filter(|_| !self.packer.open.is_empty());
+        if (self.open).is_some_and(|(limits, _)| 2 * self.sealed.len() >= limits.queue_blocks) {
+            self.asked = self.head;
+        }
     }
 
     /// Seals the open block and returns the cut: the head, which every later record lies at or above.
@@ -710,6 +736,11 @@ impl SuffixLog {
     }
 
     pub(crate) fn seal(&mut self) {
+        self.seal_open();
+        self.asked = self.head;
+    }
+
+    fn seal_open(&mut self) {
         self.packer.seal();
         self.collect(self.opened.unwrap_or_default());
     }
@@ -721,7 +752,7 @@ impl SuffixLog {
             && self.sealed.is_empty()
             && now.saturating_sub(opened) >= limits.flush_ns
         {
-            self.seal();
+            self.seal_open();
         }
     }
 
@@ -747,12 +778,10 @@ impl SuffixLog {
             owners: 1,
         };
         let mut share = super::IoShare::of(unlimited, 0)?;
-        self.take_within(&mut share, 0, unit)
+        (self.take_within(&mut share, 0, unit)).map(|(lsn, _)| lsn)
     }
 
-    /// The next block to write, while no write is outstanding: charges the oldest sealed block to `share` at `now` as
-    /// a suffix block, encodes it into `unit`, the buffer of this write attempt, and returns its LSN. The block keeps
-    /// its payload, so every attempt encodes the same bytes. `now` is the volume's poll tick, the clock the share's
+    /// `now` is the volume's poll tick, the clock the share's
     /// other charges read, and differs from the nanosecond clock of [`record`](Self::record) and
     /// [`flush_due`](Self::flush_due). The caller holds the block's device write buffer before it calls, releases it on
     /// `None`, and calls [`failed`](Self::failed) for a taken block it does not submit. A block the share refuses stays
@@ -763,24 +792,34 @@ impl SuffixLog {
         &mut self,
         share: &mut super::IoShare,
         now: u64,
-        unit: &mut [u8; UNIT_LEN],
-    ) -> Option<u64> {
+        units: &mut [u8],
+    ) -> Option<(u64, usize)> {
         if self.outstanding.is_some() {
             return None;
         }
         let (crc, shard) = self.identity?;
-        let front = self.sealed.front()?;
-        if !share.admit(now, UNIT_LEN as u64, super::IoClass::Suffix) {
+        let first = self.sealed.front()?.lsn;
+        let (write, session, j) = (self.packer.write(), self.session, self.region.0);
+        let (units, _) = units.as_chunks_mut::<UNIT_LEN>();
+        let mut taken = 0;
+        for (sealed, unit) in (self.sealed.iter().zip(units)).take(self.run.0.max(1)) {
+            let turns = taken > 0 && j > 0 && sealed.lsn.is_multiple_of(j);
+            if turns || !share.admit(now, UNIT_LEN as u64, super::IoClass::Suffix) {
+                break;
+            }
+            let block = Block {
+                shard,
+                session,
+                lsn: sealed.lsn,
+            };
+            seal_under(crc, write, block, &sealed.payload, unit);
+            taken += 1;
+        }
+        if taken == 0 {
             return None;
         }
-        let block = Block {
-            shard,
-            session: self.session,
-            lsn: front.lsn,
-        };
-        seal_under(crc, self.packer.write(), block, &front.payload, unit);
-        self.outstanding = Some(front.lsn);
-        Some(front.lsn)
+        (self.outstanding, self.sent) = (Some(first), taken);
+        Some((first, taken))
     }
 
     /// Takes the persisted write of block `lsn`: the block leaves the queue, its payload's allocation returns to
@@ -788,16 +827,20 @@ impl SuffixLog {
     pub fn written(&mut self, lsn: u64) {
         if self.outstanding == Some(lsn) {
             self.outstanding = None;
-            if let Some(written) = self.sealed.pop_front() {
-                self.packer.recycle(written.payload);
+            for at in 0..std::mem::take(&mut self.sent) as u64 {
+                if let Some(written) = self.sealed.pop_front() {
+                    self.packer.recycle(written.payload);
+                }
+                self.durable = advance(self.durable, lsn.saturating_add(at));
             }
-            self.durable = advance(self.durable, lsn);
         }
     }
 
     /// Takes the failed write of block `lsn`: the block stays queued with its payload for the next `take_within`.
     pub fn failed(&mut self, lsn: u64) {
-        self.outstanding = self.outstanding.filter(|&sent| sent != lsn);
+        if self.outstanding == Some(lsn) {
+            (self.outstanding, self.sent) = (None, 0);
+        }
         if self.ring == Ring::Turns {
             self.ring = Ring::Ended;
         }

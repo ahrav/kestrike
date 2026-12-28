@@ -1197,6 +1197,7 @@ impl<P: Platform> Storage<P> {
                 report.headroom.done = true;
                 report.beyond_allowance = true;
                 report.blocked_by_readers_or_io |= evicted.blocked_by_readers_or_io;
+                self.ask_suffix();
                 return;
             }
             if evicted.commit == Some(Commit::History) {
@@ -1298,6 +1299,9 @@ impl<P: Platform> Storage<P> {
             Stepped::Waiting | Stepped::Allowance | Stepped::Resting => false,
         };
         report.beyond_allowance |= stepped == Stepped::Allowance;
+        if stepped == Stepped::Allowance {
+            self.ask_suffix();
+        }
         report.blocked_by_readers_or_io |= stepped == Stepped::Resting;
         report.window_resting |= stepped == Stepped::Resting;
     }
@@ -1311,6 +1315,17 @@ impl<P: Platform> Storage<P> {
         let queue = self.pool.capture_lock_counted()?.suffix.backlog(|| None);
         Ok(queue
             .is_none_or(|queue| queue.blocks < queue.limit / SUFFIX_QUEUE_HALF_A_BATCH_LEAVES_FREE))
+    }
+
+    fn ask_suffix(&self) {
+        let due = self.pool.suffix_due.load(Ordering::Relaxed);
+        if due == 0 || due == u64::MAX {
+            return;
+        }
+        if let Ok(mut capture) = self.pool.capture_lock_counted() {
+            capture.suffix.ask();
+            self.pool.suffix_wake(&capture.suffix);
+        }
     }
 
     /// The domain's exact state under the caller's hold on the pool gate.
