@@ -583,9 +583,13 @@ fn another_zone_s_rows_without_a_configured_host_s_instance_are_no_listing() {
 /// the first row of the second page is the fourth row, behind the three of
 /// the first page, and the last row of the third page is the ninth. The
 /// held refusal prints as the line of a refused row, which names the action
-/// and the place. The case rejects a read that judges a reply by its first
-/// row or by most of its rows, one that leaves the row out and lists the
-/// other eight, and one that counts a row's place within its page.
+/// and the place. A repeat of the first page's first instance that opens
+/// the second page, equal to it in ID, state and both checks and of another
+/// zone, is refused as the fourth row too: the zone alone refuses it, since
+/// the same row of the zone's own lists again. The case rejects a read that
+/// judges a reply by its first row or by most of its rows, one that leaves
+/// the row out and lists the other eight, one that counts a row's place
+/// within its page, and one that holds only a new instance to the zone.
 #[test]
 fn a_row_of_another_zone_among_the_zone_s_own_leaves_the_instances_unlisted() {
     let (view, sent, refusal) = read_held(&one_row_of_another_zone(1, false));
@@ -601,6 +605,19 @@ fn a_row_of_another_zone_among_the_zone_s_own_leaves_the_instances_unlisted() {
     assert_eq!(view, Err(Unlisted), "the last row of the third page");
     assert_eq!(sent, 3);
     assert_eq!(refusal, Some(row_refused(9)));
+    let again = row(
+        "i-0000000000000a001",
+        (16, "running"),
+        ("ok", "passed"),
+        ("ok", "passed"),
+    );
+    assert!(again.contains(NAMED));
+    let mut bodies = bodies();
+    bodies[1] = prepended(&bodies[1], SET, &again.replace(NAMED, OTHER));
+    let (view, sent, refusal) = read_held(&bodies);
+    assert_eq!(view, Err(Unlisted), "a repeat of a listed instance");
+    assert_eq!(sent, 2);
+    assert_eq!(refusal, Some(row_refused(4)));
 }
 
 /// A zone field lists only where its text is exactly the listing's name.
