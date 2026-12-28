@@ -2723,3 +2723,53 @@ fn a_log_that_does_not_turn_or_holds_no_pass_time_seals_each_block_at_the_flush_
         assert_eq!(log.due(), Some(FIRST_NS + 401 * KIND_NS), "{case}");
     }
 }
+
+#[test]
+fn a_settled_floor_over_a_block_that_is_still_out_gives_no_room_until_that_block_is_written() {
+    let mut log = opened((LIMITS, 8), (2, 10), 2);
+    log.turns();
+    for lsn in 2..6 {
+        assert_eq!(one_block(&mut log, lsn), Ok(position(lsn, 0)));
+    }
+    for lsn in [6, 7] {
+        let record = insert(lsn as usize, 8 * lsn);
+        assert_eq!(log.append(0, &record), Ok(position(lsn, 0)));
+        log.seal();
+    }
+    let (out, _) = take(&mut log).unwrap();
+    assert_eq!((out, log.durable()), (6, 6), "premise: block 6 is out");
+    log.covered(8);
+    log.extend(40);
+    assert_eq!(
+        (log.capacity(), log.unit(14)),
+        (6 + 8, log.unit(6)),
+        "a floor of 8 over block 6, which is out, gives the units of the blocks below 6 and no more"
+    );
+    let mut ended = opened((LIMITS, 8), (2, 10), 2);
+    ended.turns();
+    for lsn in 2..6 {
+        assert_eq!(one_block(&mut ended, lsn), Ok(position(lsn, 0)));
+    }
+    assert_eq!(
+        ended.append(0, &insert(6, 48)),
+        Ok(position(6, 0)),
+        "premise"
+    );
+    ended.seal();
+    let (out, _) = take(&mut ended).unwrap();
+    ended.covered(8);
+    ended.extend(40);
+    ended.failed(out);
+    assert_eq!(
+        ended.bound(),
+        14,
+        "block 6's write ends badly behind that grant, and the room ends below its unit's next block"
+    );
+    log.written(6);
+    log.covered(8);
+    assert_eq!(log.capacity(), 7 + 8, "block 6 is written");
+    let (queued, _) = take(&mut log).unwrap();
+    log.written(queued);
+    log.covered(8);
+    assert_eq!(log.capacity(), 8 + 8, "block 7 is written");
+}

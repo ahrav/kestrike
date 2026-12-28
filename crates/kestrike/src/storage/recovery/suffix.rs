@@ -382,7 +382,7 @@ impl SuffixLog {
         };
         if let Some((_, j)) = self.open {
             let base = match self.ring {
-                Ring::Turns => floor,
+                Ring::Turns => floor.min(self.durable),
                 Ring::Once | Ring::Ended => floor.min(self.start),
             };
             let capacity = base.saturating_add(j);

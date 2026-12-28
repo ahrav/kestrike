@@ -3262,6 +3262,45 @@ fn a_step_behind_a_stage_that_ended_with_a_unit_write_out_ends_the_log_s_ring_at
     }
 }
 
+#[test]
+fn a_checkpoint_slot_in_its_second_use_is_not_published_behind_a_bad_end() {
+    for bad in [false, true] {
+        let layout = layout(4);
+        let store = seeded();
+        let mut host = client(&store);
+        let mut possible = PossiblyNamed::new((shard(), SESSION), layout, None).drained(true);
+        let mut bytes = vec![0; layout.units as usize * IO_UNIT];
+        let (mut first, _) = landed(&mut possible, &layout, &mut bytes, 1);
+        let slot = first.slot();
+        first.abandon(&mut possible);
+        assert_eq!(possible.quarantined(), [slot], "premise: {bad}");
+        let (mut second, _) = landed(&mut possible, &layout, &mut bytes, 2);
+        assert_eq!(
+            second.slot(),
+            slot,
+            "premise: {bad}: the set takes the slot again"
+        );
+        if bad {
+            possible.stray();
+        }
+        let current = read(&mut host);
+        let published = publish(
+            &mut host,
+            &mut possible,
+            &current,
+            (own(), None),
+            (&cut(second.named().capture), CaptureEpoch::default()),
+            &mut second,
+        )
+        .map(|_| ());
+        let expected = match bad {
+            true => Err(WriteRefused::Superseded),
+            false => Ok(()),
+        };
+        assert_eq!(published, expected, "{bad}");
+    }
+}
+
 /// A Publish the client refuses before sending removes the stage's slot from the set, and the slot the stage wrote
 /// is quarantined: the next reservation skips it, and a retry of the stage refuses `Superseded`.
 #[test]
