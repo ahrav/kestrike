@@ -141,6 +141,7 @@ fn a_slot_at_the_receipt_base_and_slots_the_mask_names_stay_held() {
             [0usize; 0],
             "the reported result ends every slot's retention"
         );
+        assert!(scene.clients[0].retire(id));
         assert_eq!(scene.fetch(6), object);
     });
 }
@@ -157,6 +158,7 @@ fn the_same_upload_with_no_drop_publishes_and_frees_every_slot() {
             Some(UploadOutcome::Published)
         );
         assert_eq!(held(&scene, &object), [0usize; 0]);
+        assert!(scene.clients[0].retire(id));
         assert_eq!(scene.fetch(6), object);
     });
 }

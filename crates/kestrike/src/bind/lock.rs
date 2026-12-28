@@ -1201,8 +1201,8 @@ impl DeviceLock {
 /// made with mode `0o600` by a create that fails where an entry stands by then. Each lock of the directory takes its
 /// lock on the file this returns, so each opens its entry in the checked directory.
 ///
-/// `name` is one path component that is neither `.` nor `..`, as both callers give it: a canonical PCI address with
-/// `.lock`, and [`ROUTE_STEP_LOCK`]. The function joins `name` behind the descriptor's path and judges none of it.
+/// Callers supply a single normal path component as `name`: a canonical PCI address with `.lock`,
+/// [`ROUTE_STEP_LOCK`], or the table's `budgets.lock`.
 ///
 /// # Errors
 ///
