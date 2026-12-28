@@ -6314,6 +6314,11 @@ fn the_recovery_s_input_holds_the_guard_beside_two_read_windows_of_the_attach_sh
     let maintenance = pools.pool(PoolKind::Maintenance);
     assert_eq!((maintenance.count, maintenance.buffer_len), (16, 262_144));
     assert_eq!(pools.backing_len(), 21 << 21);
+    assert_eq!(
+        plan.backing(),
+        Ok(21 << 21),
+        "a `backing` that returns the arena's charge adds the bytes of its pools' metadata"
+    );
 }
 
 /// The maintenance pool is the attach shape's own count and the recovery funds two read windows, on each kind.
@@ -8151,6 +8156,50 @@ fn a_fill_of_five_units_taken_from_the_kept_run_is_found_behind_the_run_s_repair
         "each fill of five units is found at the end, and its run costs at the most the five residents under \
          the low mark and the five of the window beside it: {gone} of 100 gone, {:?}, {refusals} refusals",
         &each[13..]
+    );
+}
+
+#[test]
+fn a_seated_plan_places_its_storage_and_its_arena_on_the_seat_s_node_and_recovers_on_the_seat_s_cpus()
+ {
+    let plan = planned(&configured()).expect("the lab configuration plans");
+    let arena = |plan: &Plan| plan.dataplane().arena.nodes.nodes().collect::<Vec<usize>>();
+    let homes = |plan: &Plan, pages: i32| {
+        let platform = TestPlatform::heap(4096);
+        platform.fake_page_nodes(vec![pages]);
+        let storage = plan.storage(platform)?;
+        let root = storage.root_placement().expect("an undrained storage");
+        Ok::<_, String>(root.nodes.nodes().collect::<Vec<usize>>())
+    };
+    assert_eq!((arena(&plan), homes(&plan, 0)), (vec![0], Ok(vec![0])));
+    let recovery = CpuSet::from_cpus(&[5, 9]).expect("two CPUs inside the set's width");
+    let seated = plan.clone().seated(recovery, Some(1)).expect("node 1");
+    assert_eq!(
+        (arena(&seated), homes(&seated, 1)),
+        (vec![1], Ok(vec![1])),
+        "a plan that keeps node 0 for its arena, its volume or its storage's control home"
+    );
+    let misplaced = homes(&seated, 0).expect_err("pages of node 0 under a plan on node 1");
+    assert!(misplaced.contains("WrongNode"), "{misplaced}");
+    let volume = seated.storage.volume();
+    assert_eq!(volume.nodes.nodes().collect::<Vec<usize>>(), [1]);
+    assert_eq!(volume.recovery.cpus, recovery);
+    let unstated = plan.clone().seated(recovery, None).expect("no stated node");
+    assert_eq!(
+        (arena(&unstated), homes(&unstated, 0)),
+        (vec![0], Ok(vec![0]))
+    );
+    assert_eq!(unstated.storage.volume().recovery.cpus, recovery);
+    let home = plan.clone().seated(cpus(), Some(0)).expect("node 0");
+    assert_eq!(
+        format!("{home:?}"),
+        format!("{plan:?}"),
+        "a plan seated on node 0 with its own recovery CPUs is the plan that names no seat, member for member"
+    );
+    let beyond = plan.seated(recovery, Some(1024));
+    assert_eq!(
+        beyond.expect_err("a node beyond the mask"),
+        "node 1024 lies beyond the node mask"
     );
 }
 

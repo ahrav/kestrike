@@ -397,11 +397,6 @@ fn refused(keys: &'static [&'static str]) -> impl Fn(String) -> Refused {
     move |refusal| Refused { keys, refusal }
 }
 
-/// The calling thread's permitted CPUs other than the one it runs on, and that CPU, from one read of each: the
-/// set is the one an owner's recovery helpers and its store lane run on, and the CPU is the owner's. The
-/// dataplane's start pins the owner's thread to the CPU it reads the thread on, so a start binds its thread to
-/// the returned CPU ahead of the dataplane's start: the thread is then pinned to no CPU of the set.
-///
 /// # Errors
 ///
 /// The words of a read that failed, and of a thread that is permitted no second CPU.
@@ -1173,6 +1168,13 @@ impl Plan {
         self.budgets
     }
 
+    /// `backing` returns the backing length in bytes of the plan's validated arena configuration.
+    pub fn backing(&self) -> Result<u64, String> {
+        let arena = self.arena().validate();
+        let arena = arena.map_err(|error| format!("arena config: {error:?}"))?;
+        u64::try_from(arena.backing_len()).map_err(|error| format!("arena config: {error}"))
+    }
+
     /// Returns the start's allowance in bytes.
     pub fn allowance(&self) -> usize {
         self.allowance
@@ -1181,6 +1183,18 @@ impl Plan {
     /// Returns the capture's headroom in bytes.
     pub fn headroom(&self) -> usize {
         self.headroom
+    }
+
+    /// Recovery runs on the CPUs in `recovery`. For `Some(n)`, the plan places storage and the arena on node `n`.
+    pub fn seated(mut self, recovery: CpuSet, node: Option<u32>) -> Result<Self, String> {
+        let nodes = match node {
+            Some(node) => NodeMask::from_nodes(&[node as usize])
+                .ok_or_else(|| format!("node {node} lies beyond the node mask"))?,
+            None => node_zero(),
+        };
+        let placed = self.storage.placed(nodes, recovery);
+        self.storage = placed.map_err(|error| format!("storage config: {error:?}"))?;
+        Ok(self)
     }
 
     pub fn spdk(&self) -> SpdkConfig {
@@ -1242,7 +1256,8 @@ impl Plan {
     ///
     /// The words of the initialization's failure, with the mappings a rollback retained.
     pub fn storage<P: Platform>(&self, platform: P) -> Result<Storage<P>, String> {
-        let placement = PlacementConfig { control_home: 0 };
+        let control_home = self.storage.volume().nodes.nodes().next().unwrap_or(0);
+        let placement = PlacementConfig { control_home };
         let index = self.index.clone();
         let initialized = Storage::initialize_indexed(&self.storage, index, &placement, platform);
         initialized.map_err(|failure| match failure.cleanup {
@@ -1334,7 +1349,6 @@ impl Plan {
     }
 }
 
-/// The mask of node 0, on which the plan places the volume's memory and the arena.
 fn node_zero() -> NodeMask {
     let mut nodes = NodeMask::default();
     // Node 0 lies inside every mask, so the insert's answer carries nothing.
