@@ -846,6 +846,7 @@ fn the_environment_s_pin_refuses_an_unread_posture_and_makes_a_ring_on_one_that_
         let posture = |guest_iommu, vfio_no_iommu| DmaObserved {
             guest_iommu,
             vfio_no_iommu,
+            movable: None,
         };
         let over = |observed: DmaObserved| {
             let made = Made::new();

@@ -222,6 +222,8 @@ mod env;
 mod env_latch_tests;
 #[cfg(test)]
 mod env_tests;
+#[cfg(test)]
+mod frame_held_tests;
 mod handoff;
 pub mod hosted;
 #[cfg(test)]
@@ -277,7 +279,8 @@ pub use dataplane::{
 pub(crate) use dataplane::{StopFailure, watched};
 #[cfg(any(test, feature = "measure", kestrike_lab))]
 pub(crate) use device_file::{DeviceFile, Unopened};
-pub use dma::{DmaMode, DmaObserved, DmaPolicy, DmaReport, IovaMode};
+pub(crate) use dma::NativeDma;
+pub use dma::{DmaMode, DmaObserved, DmaPolicy, DmaReport, IovaMode, OpenRoad, OpenRoads};
 #[cfg(test)]
 pub(crate) use ena::CAUSE_TURNS;
 pub use ena::{
