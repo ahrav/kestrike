@@ -309,7 +309,7 @@ impl ExtentAllocator<'_> {
         self.long_fit(n)
     }
 
-    /// The lookup of a volume of several parts. It reads one leaf, as the best fit does: the first leaf of the lowest nonempty exact tree at or above `n`, or, with none, the last leaf of tree 0, which holds the tree's largest keys, the longest runs. [`fewest_out`](Self::fewest_out) chooses among the leaf's runs. `None` for an empty tree 0. An exact tree costs one visit and tree 0 its descent, `h + 1` for `h` inner levels, whose path the removal reads.
+    /// The lookup of a volume of several parts. For `n < 256` units with a nonempty exact tree at or above `n`, it reads that tree's first leaf, one visit, and [`fewest_out`](Self::fewest_out) chooses among the leaf's runs. Otherwise it reads tree 0, `None` when that tree is empty. Where the volume holds a run of at least [`SATURATED`] units, whose key holds no length, such runs take turns by part: the lookup takes the lowest such run at or after the first unit of [`turn`](Self::turn)'s part, within the best fit's `3h + 1` visits for `h` inner levels. With no such run there, and on a volume that holds none, it reads the tree's last leaf, which holds its largest keys, for `h + 1` visits, and `fewest_out` chooses among that leaf's runs. A reservation whose limit is below its span's bound reads the last leaf alone.
     #[inline(always)]
     pub(super) fn index_part_fit(&mut self, n: u64) -> Option<Found> {
         let mask = &self.root.index.mask;
@@ -322,6 +322,24 @@ impl ExtentAllocator<'_> {
         }
         if mask[0] & 1 == 0 {
             return None;
+        }
+        // A run of a part is at most the bitmap's longest run, so a shorter one rules such keys out.
+        if self.by_count && self.longest_free_run() >= SATURATED {
+            let key = run_key(self.part_begin(self.turn()), SATURATED);
+            let leaf = self.descend(0, key);
+            let node = &self.nodes[leaf as usize];
+            let rank = node.rank(key);
+            if rank < KEYS && node.0[rank] != EMPTY {
+                return Some(Found {
+                    key: node.0[rank],
+                    tree: 0,
+                    leaf,
+                    traced: true,
+                });
+            }
+            // Past the tree's last leaf the path still leads to that leaf.
+            let next = self.next_leaf(0);
+            return Some(next.unwrap_or_else(|| self.fewest_out(0, leaf, n)));
         }
         let height = usize::from(self.root.index.heights[0]);
         let mut node = self.root.index.roots[0];
@@ -338,30 +356,37 @@ impl ExtentAllocator<'_> {
         Some(self.fewest_out(0, node, n))
     }
 
-    /// The run of `leaf`, a leaf of `tree` that [`index_part_fit`](Self::index_part_fit) read, for a new record of `n` units: among the leaf's runs that hold `n` units, the run whose part has the fewest records out, then the run of the most units, then the leaf's own order, the lowest start in an exact tree and the largest key in tree 0. A key's length field holds a run's exact length below [`SATURATED`]; a key of that length holds none, so its run counts the units from its first unit to its part's end. Where no run of the leaf holds `n` units, which only tree 0 allows, the result is the leaf's largest key. The choice reads no node and counts no visit.
+    /// The part whose runs of at least [`SATURATED`] units take the next record: among the parts with the fewest records out, the first at or after the part that the volume's free units name, one part on for each full-extent charge of units placed. The choice reads the root alone.
+    #[inline(always)]
+    fn turn(&self) -> u64 {
+        let parts = u64::from(self.root.parts);
+        let free = (self.root.ledger.free / super::super::device::IO_UNIT) as u64;
+        let first = free / self.root.charge % parts;
+        let out = self.root.cursor.to_le_bytes();
+        let order = (0..parts).map(|step| (first + step) % parts);
+        order
+            .min_by_key(|&part| out[part as usize])
+            .unwrap_or(first)
+    }
+
+    /// The run of `leaf`, a leaf of `tree` that [`index_part_fit`](Self::index_part_fit) read, for a new record of `n` units: among the leaf's runs that hold `n` units, the run whose part has the fewest records out, then the leaf's own order, the lowest start in an exact tree and the largest key in tree 0, which is the longest run. Where no run of the leaf holds `n` units, which only tree 0 allows, the result is the leaf's largest key. With no record out, and outside a reservation whose limit funds its span's bound (`by_count`), the leaf's own order alone decides. The choice reads no node and counts no visit.
     #[inline(always)]
     fn fewest_out(&self, tree: usize, leaf: u32, n: u64) -> Found {
         let keys = &self.nodes[leaf as usize];
         let last = keys.len() - 1;
         let mut at = if tree == 0 { last } else { 0 };
-        // With no record out and a length in the largest key, the leaf's own order is the choice.
-        if self.root.cursor != 0 || key_run(keys.0[last]).1 == SATURATED {
-            let mut least = None;
+        if self.by_count && self.root.cursor != 0 {
+            let (out, mut least) = (self.root.cursor.to_le_bytes(), u8::MAX);
+            let part = self.part_of_unit();
             for step in 0..=last {
                 let index = if tree == 0 { last - step } else { step };
                 let (start, keyed) = key_run(keys.0[index]);
-                if keyed < n {
-                    continue;
-                }
-                let (part, end) = self.part_at(start);
-                let units = if keyed == SATURATED {
-                    end - start
-                } else {
-                    keyed
-                };
-                let rank = (self.out_of(part), std::cmp::Reverse(units));
-                if least.is_none_or(|best| rank < best) {
-                    (least, at) = (Some(rank), index);
+                let count = out[part(start)];
+                if keyed >= n && (count < least || least == u8::MAX) {
+                    (least, at) = (count, index);
+                    if count == 0 {
+                        break;
+                    }
                 }
             }
         }

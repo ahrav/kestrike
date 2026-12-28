@@ -8,6 +8,7 @@ use super::attempt_tests::service;
 use super::budget::WorkBudget;
 use super::config::{ConfigError, StorageConfig};
 use super::evict_tests::generous;
+use super::held::Held;
 use super::layout::{IO_UNIT, record_len};
 use super::owner::Storage;
 use super::owner_fixture::{held_units, largest_charge};
@@ -19,7 +20,7 @@ use super::publish_tests::{PAGE, TRIES, index_config, storage_config, storage_fr
 use super::reserve::Restored;
 use super::tables::{SlotIndex, Turn};
 use super::test_platform::TestPlatform;
-use super::word;
+use super::word::{self, SlotState};
 use super::{AllocationId, FillFailure, ReturnOutcome};
 use crate::index::{IndexConfig, Key};
 
@@ -203,12 +204,28 @@ fn warm_load(
     publish_restored(into, &pairs, &mut WorkBudget::new(1 << 24)).expect("premise: the pairs");
 }
 
-/// Each part's count of records out, part 0 first, read under the pool gate.
+/// Each part's count of records out, part 0 first, read under the pool gate. It equals a scan of the slot table
+/// for the filling slots of one extent, by the part of each extent's first unit.
 fn out(storage: &Storage<TestPlatform>) -> [u8; 8] {
     let live = storage.live_pool().expect("a live storage");
     let mut access = live.lock().expect("the pool gate");
-    let out = access.tables().extents().records_out();
+    let mut tables = access.tables();
+    let out = tables.extents().records_out();
+    let mut filling = [0; 8];
+    for slot in 0..SLOTS {
+        if live.gate_state(slot).0 != SlotState::Filling {
+            continue;
+        }
+        if let Held::Direct(locator) = tables.held(slot) {
+            let start = locator.start_unit();
+            filling[begins().iter().rposition(|&begin| begin <= start).unwrap()] += 1;
+        }
+    }
     access.release();
+    assert_eq!(
+        out, filling,
+        "the counts are the filling slots of one extent"
+    );
     out
 }
 
@@ -279,6 +296,24 @@ fn every_end_of_a_record_s_set_lowers_its_part_s_count_once() {
     cancelled
         .cancel()
         .expect("premise: an unwritten reservation");
+    assert_eq!(out(&storage), [1; 8]);
+
+    // A dropped reservation retires its filling slot, which counts it in; the return of the retired slot's
+    // units by the service lowers nothing more.
+    drop(reserve());
+    assert_eq!(out(&storage), [1; 8]);
+    storage.service(&mut generous()).unwrap();
+    assert_eq!(out(&storage), [1; 8], "the service lowers nothing more");
+
+    // A reservation dropped while the pool gate is held parks its slot, which stays filling and counted until
+    // the service takes the park.
+    let parked = reserve();
+    let live = storage.live_pool().expect("a live storage");
+    let access = live.lock().expect("the pool gate");
+    drop(parked);
+    access.release();
+    assert_eq!(sum(), 9, "a parked slot is still out");
+    storage.service(&mut generous()).unwrap();
     assert_eq!(out(&storage), [1; 8]);
 
     storage.close();

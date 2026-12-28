@@ -40,11 +40,16 @@ pub(crate) fn part_begin(payload_units: u64, offset_units: u64, count: u64, part
     part * part_stride(payload_units, count) - shift
 }
 
-/// The number of the part that holds `unit`, a unit of the payload in `count` parts from [`part_count`] above 1, under the rule of [`part_begin`].
+/// The number of the part that holds a unit of the payload in `count` parts from [`part_count`] above 1, under the rule of [`part_begin`], as a function of the unit that holds the stride.
 #[inline(always)]
-pub(crate) fn part_index(payload_units: u64, offset_units: u64, count: u64, unit: u64) -> u64 {
+pub(crate) fn part_index(
+    payload_units: u64,
+    offset_units: u64,
+    count: u64,
+) -> impl Fn(u64) -> usize + use<> {
     let shift = offset_units % (PERIOD_UNITS / count);
-    ((unit + shift) / part_stride(payload_units, count)).min(count - 1)
+    let stride = part_stride(payload_units, count);
+    move |unit| ((unit + shift) / stride).min(count - 1) as usize
 }
 
 /// The half-open unit range of the part that holds `unit`, a unit of the payload, under the rule of [`part_begin`].
@@ -60,7 +65,7 @@ pub(crate) fn part_around(
     }
     let shift = offset_units % (PERIOD_UNITS / count);
     let stride = part_stride(payload_units, count);
-    let part = part_index(payload_units, offset_units, count, unit);
+    let part = part_index(payload_units, offset_units, count)(unit) as u64;
     let begin = (part * stride).saturating_sub(shift);
     let end = if part + 1 == count {
         payload_units

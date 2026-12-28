@@ -284,6 +284,8 @@ pub(crate) struct ExtentAllocator<'t> {
     /// The inner nodes and children of the last descent, from a tree's root down.
     /// A split, a traced removal and a leaf walk read it, so each requires the path of the descent that produced its position or entry to be the most recent one.
     pub(super) path: [Step; MAX_HEIGHT],
+    /// Whether the lookup of a volume of several parts orders its leaf's runs by the records out and the units, as [`place`](Self::place) sets it for one reservation: under a limit of at least the bound of the span asked for, which funds the take of any run of the leaf. Otherwise the leaf's own order stands.
+    pub(super) by_count: bool,
 }
 
 impl<'t> ExtentAllocator<'t> {
@@ -569,31 +571,24 @@ impl<'t> ExtentAllocator<'t> {
         (self.root.ledger.metadata / IO_UNIT) as u64
     }
 
-    fn part_begin(&self, part: u64) -> u64 {
+    pub(super) fn part_begin(&self, part: u64) -> u64 {
         let (units, count) = (self.root.payload_units, u64::from(self.root.parts));
         parts::part_begin(units, self.offset_units(), count, part)
     }
 
-    /// The number of the part that holds `unit` and that part's end, on a volume of several parts.
+    /// The number of the part that holds a unit, as a function that reads the volume's geometry once.
     #[inline(always)]
-    pub(super) fn part_at(&self, unit: u64) -> (usize, u64) {
+    pub(super) fn part_of_unit(&self) -> impl Fn(u64) -> usize + use<> {
         let (units, count) = (self.root.payload_units, u64::from(self.root.parts));
-        let part = parts::part_index(units, self.offset_units(), count, unit);
-        (part as usize, self.part_of(unit).1)
+        parts::part_index(units, self.offset_units(), count)
     }
 
-    /// The records out in part `part`, as the root's word counts them.
-    #[inline(always)]
-    pub(super) fn out_of(&self, part: usize) -> u8 {
-        self.root.cursor.to_le_bytes()[part]
-    }
-
-    /// Counts one record more out in the part that holds `unit`: a record whose units are placed there and whose writes have not all ended. The count stops at 255. It orders the parts for a new record and decides nothing else, and a volume of one part counts nothing.
+    /// Counts one record more out in the part that holds `unit`: a record whose units are placed there and whose slot is filling. The count stops at 255. It orders the parts for a new record and decides nothing else, and a volume of one part counts nothing.
     pub(crate) fn record_out(&mut self, unit: u64) {
         self.count_out(unit, u8::saturating_add);
     }
 
-    /// Counts one record fewer out in the part that holds `unit`, down to zero: the record's writes ended, or its units returned unwritten.
+    /// Counts one record fewer out in the part that holds `unit`, down to zero: the record's slot left the filling state.
     pub(crate) fn record_in(&mut self, unit: u64) {
         self.count_out(unit, u8::saturating_sub);
     }
@@ -605,7 +600,7 @@ impl<'t> ExtentAllocator<'t> {
             return;
         }
         let mut out = self.root.cursor.to_le_bytes();
-        let part = self.part_at(unit).0;
+        let part = self.part_of_unit()(unit);
         out[part] = step(out[part], 1);
         self.root.cursor = u64::from_le_bytes(out);
     }
@@ -667,6 +662,7 @@ impl<'t> ExtentAllocator<'t> {
             nodes,
             work: 0,
             path: [Step::default(); MAX_HEIGHT],
+            by_count: false,
         }
     }
 
@@ -753,6 +749,9 @@ impl<'t> ExtentAllocator<'t> {
         limit: usize,
     ) -> Result<Run, ExtentRefusal> {
         let n = u64::from(units);
+        // A run chosen by the records out can cost more visits than the leaf's first choice, so the choice stands only
+        // where the limit funds every run of the leaf.
+        self.by_count = self.root.parts > 1 && limit >= self.bound_for(n * u64::from(count));
         // The tail's fit, read before the search because a long fit's
         // descent records the path the removal reads.
         let tail_key = tail
