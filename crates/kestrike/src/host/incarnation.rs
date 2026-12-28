@@ -150,8 +150,8 @@ use super::lane::{Lane, Plane};
 use super::link::{Incarnation, Link, Run, Status, StatusCell};
 use super::recover::{
     Ended, Reached, Recovery, Role, Selected, Settling, Signals, Sources, Tenure, Vet,
-    device_status, discarded, fresh_rerun_status, hand_over, held_status, recover, retried,
-    stand_by, survey, uncompletable_status, unheld_status,
+    device_status, discarded, fresh_rerun_status, gaining, hand_over, held_status, recover,
+    retried, stand_by, survey, uncompletable_status, unheld_status,
 };
 use super::renewal::Renewal;
 use super::serve::{
@@ -699,7 +699,24 @@ where
     let reached = Reached::of(&record, execution);
     let selected = (role, reached);
     let dated = (&mut *recovery, started);
-    match recover(
+    let Sources {
+        client,
+        local,
+        plane,
+        refusals,
+    } = sources;
+    let recovering = Status {
+        ended: announce.ended,
+        ..Status::idle(shard, holder.volume, announce.run, Phase::Recovering)
+    };
+    client.watch(Some(gaining(cell, recovering)));
+    let sources = Sources {
+        client: &mut *client,
+        local,
+        plane,
+        refusals,
+    };
+    let recovered = recover(
         (gate, time),
         selected,
         (inputs, &peers),
@@ -707,7 +724,9 @@ where
         fencer,
         clock,
         dated,
-    ) {
+    );
+    client.watch(None);
+    match recovered {
         Recovery::Tenure(tenure) => Begun::Tenure { tenure, role },
         Recovery::Ended(end) => {
             let Ended {

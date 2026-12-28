@@ -863,7 +863,10 @@ pub struct Client<S, L> {
     tally: Tally,
     /// The decode of the last volume record [`Client::read_volume`] decoded (VOLUME-MEMO).
     volumes: VolumeMemo,
+    watch: Option<Watch>,
 }
+
+pub type Watch = Box<dyn FnMut(u64, u64) + Send>;
 
 impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// A client over `store` whose results are checked against the watermark `log` holds. A host records
@@ -889,6 +892,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
             alarm: Alarm::Clear,
             tally: Tally::default(),
             volumes: VolumeMemo::default(),
+            watch: None,
         })
     }
 
@@ -900,6 +904,16 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
 
     pub fn pause(&mut self, us: u64) -> Option<u64> {
         self.store.pause(us)
+    }
+
+    pub fn watch(&mut self, watch: Option<Watch>) -> Option<Watch> {
+        std::mem::replace(&mut self.watch, watch)
+    }
+
+    pub fn gained(&mut self, begun_us: u64, at_us: u64) {
+        if let Some(watch) = &mut self.watch {
+            watch(begun_us, at_us);
+        }
     }
 
     #[cfg(test)]

@@ -25,7 +25,7 @@ pub(crate) use client::plant;
 pub(crate) use client::probe::volume_decodes;
 pub use client::{
     Alarm, Bumped, Client, Enrolled, Flipped, Outgoing, Read, RecordClass, StoreError, Tallied,
-    Tally, Tracked, Transferred,
+    Tally, Tracked, Transferred, Watch,
 };
 pub use contract::{
     AT_ONCE, ITEM_LIMIT, Instance, Item, Key, Outcome, ReadFailure, Refusal, Store, Unavailable,
