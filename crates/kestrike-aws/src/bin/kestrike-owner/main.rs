@@ -34,7 +34,8 @@
 //! holds no mark of the instance a bind bound, so that claim is refused for an entry read from the file: no
 //! `run` passes it on any host, and one that reaches it ends behind its gates and ahead of the dataplane's
 //! first acquisition.
-//! The last two words are the module `supervise`. `supervise` is the owner's supervisor, the command of the
+//! The fourth and the fifth word, `supervise` and `status`, are the module `supervise`. `supervise` is the
+//! owner's supervisor, the command of the
 //! unit `kestrike-owner@.service`: a parent process that starts each incarnation of one volume's owner as its
 //! child `run`, takes that child's statuses from a status pipe and publishes them to the volume's status
 //! cell, reads each end through the child's process descriptor and starts the next behind it, after a

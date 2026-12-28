@@ -32,7 +32,7 @@
 //!   ahead of a cycle is its operator's, and no code checks it.
 //!
 //! Every other invocation is left to the binary's entry, which hands the word `run` and the words `supervise`
-//! and `status` to their own modules and
+//! and `status` to their own modules and the exercise's four words to the module `exercise`, and
 //! answers the rest with the refusal, as a default build does: no serving word stands in this module.
 //!
 //! The statuses, one table: [`DONE`] for a command that ran to its end, [`REFUSED`] for a command line that is
