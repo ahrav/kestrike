@@ -53,8 +53,8 @@ use crate::native::{Burst, EnaPort, PacketMempool, SOURCE_PORTS, Station, Wire a
 use crate::net::link::{Faults, LinkEnd, Net, network};
 use crate::net::owner_tests::{Mux, OWNER, PRINCIPALS, entries, sourced_client, sourced_client_of};
 use crate::net::{
-    Client, FRAGMENT_LEN, Keys, Outcome as Fetched, Owner, PrepareRefused, Releases, RequestId,
-    Status, UploadOutcome,
+    Client, FRAGMENT_LEN, FragmentGeometry, Keys, Outcome as Fetched, Owner, PrepareRefused,
+    Releases, RequestId, Status, UploadOutcome,
 };
 use crate::storage::checkpoint::{Checkpoint, SlotReader, encode};
 use crate::storage::device::identify_fixture::{HDD_8061, NVME_CD01, facts_sized};
@@ -1939,8 +1939,8 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
     })
 }
 
-/// An active upload records the request ID, whether PREPARE succeeded, and the zero-based chunk index into
-/// `object.chunks(FRAGMENT_LEN)`.
+/// An active upload records the request ID, whether PREPARE succeeded, and the count of fragments supplied, cut as
+/// the owner's READY names the first.
 type Upload = Option<(RequestId, bool, u32)>;
 
 /// When `put_outcome(id)` returns an outcome, `put` retires `id` and clears `upload` before returning the outcome.
@@ -1983,10 +1983,14 @@ fn put_for<'m>(
                 assert!(matches!(prepared, Ok(()) | Err(PrepareRefused::Phase)));
                 *upload = Some((id, prepared.is_ok(), 0));
                 return (None, prepared.is_ok());
-            } else if let Some(piece) = object.chunks(FRAGMENT_LEN as usize).nth(supplied as usize)
-            {
-                let taken = client.supply(id, supplied, piece).is_ok();
-                *upload = Some((id, true, supplied + u32::from(taken)));
+            } else if let Some(first) = client.put_first(id) {
+                let total = object.len() as u64;
+                if u64::from(supplied) < FragmentGeometry::cut_fragments(first, total) {
+                    let range = FragmentGeometry::cut_fragment(first, supplied, total);
+                    let piece = &object[range.start as usize..range.end as usize];
+                    let taken = client.supply(id, supplied, piece).is_ok();
+                    *upload = Some((id, true, supplied + u32::from(taken)));
+                }
             }
         }
     }
