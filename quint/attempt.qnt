@@ -68,6 +68,8 @@ module suffixAttempt {
     S::open' = S::open, S::reserved' = S::reserved, S::capacity' = S::capacity, S::start' = S::start,
     S::region' = S::region, S::pending' = S::pending, S::replaced' = S::replaced, S::durable' = S::durable,
     S::certified' = S::certified, S::chain' = S::chain, S::owed' = S::owed, S::applied' = S::applied, S::departed' = S::departed,
+    S::origin' = S::origin, S::ring' = S::ring, S::stray' = S::stray, S::hidden' = S::hidden, S::askedCut' = S::askedCut,
+    S::askedBase' = S::askedBase, S::askedRaises' = S::askedRaises, S::askedLanded' = S::askedLanded,
     S::cut' = S::cut, S::base' = S::base, S::named' = S::named, S::passCut' = S::passCut, S::passBase' = S::passBase,
     S::held' = S::held, S::payload' = S::payload, S::liveAt' = S::liveAt, S::durableLive' = S::durableLive,
     S::before' = S::before, S::removedIds' = S::removedIds, S::tombAt' = S::tombAt, S::insAt' = S::insAt,

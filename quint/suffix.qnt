@@ -56,6 +56,24 @@ module suffix {
   var reserved: int
   var capacity: int
   var start: int
+  /// The tenure's first LSN. `start` is the start of the tenure's suffix in the stored record, and it follows the
+  /// cut of a publication that landed while the tenure's ring turned.
+  var origin: int
+  /// "once": the tenure writes each unit of the region once. "turns": its shard is one that only its own host
+  /// reaches and each of its writes ended in a completion the device posted, so a block takes the unit of the
+  /// block `J` below it once a landed publication's cut lies above that block. "ended": a write of the tenure
+  /// ended without a posted completion.
+  var ring: str
+  /// Attempts whose write ended without a posted completion; each may still land.
+  var stray: Set[Block]
+  /// Second attempts of a pending block's write that the tenure never sees.
+  var hidden: Set[Block]
+  /// A Publish the store has not answered: its cut, -1 for none, its snapshot, whether it raises the start of the
+  /// tenure's suffix, and whether the store committed it.
+  var askedCut: int
+  var askedBase: Set[Mutation]
+  var askedRaises: bool
+  var askedLanded: bool
   /// The region by unit `lsn % J`, the sealed blocks whose attempts are pending, and the LSN of the block the last
   /// landing replaced.
   var region: int -> Block
@@ -125,6 +143,8 @@ module suffix {
     damage' = false, conflict' = false, excludedIds' = Set(), supersededIds' = Set(), droppedIds' = Set(),
     removedIds' = Set(), tombAt' = Map(), insAt' = Map(), damagedLsns' = Set(), drainPublished' = false,
     dropFloor' = 0, prior' = (Set(), Set(), [], 0, 0), turn' = 0,
+    origin' = 0, ring' = "once", stray' = Set(), hidden' = Set(),
+    askedCut' = -1, askedBase' = Set(), askedRaises' = false, askedLanded' = false,
     ev' = "init",
   }
   action tick(act: str): bool = all {
@@ -132,10 +152,17 @@ module suffix {
     dropFloor' = if (act == "fallBack") nextId else dropFloor,
   }
   action sameLog = all { lsnHead' = lsnHead, open' = open, reserved' = reserved, capacity' = capacity, start' = start }
-  action sameMedia = all {
+  action sameAttempts = all { stray' = stray, hidden' = hidden }
+  action sameAsked = all {
+    askedCut' = askedCut, askedBase' = askedBase, askedRaises' = askedRaises, askedLanded' = askedLanded,
+  }
+  action sameReach = all { origin' = origin, ring' = ring }
+  action sameRing = all { sameAttempts, sameAsked, sameReach }
+  action sameBlocks = all {
     region' = region, pending' = pending, replaced' = replaced, durable' = durable, certified' = certified,
     liveAt' = liveAt, durableLive' = durableLive, before' = before,
   }
+  action sameMedia = all { sameBlocks, sameRing }
   action sameStore = all {
     chain' = chain, owed' = owed, applied' = applied, departed' = departed, cut' = cut, base' = base, passCut' = passCut,
     passBase' = passBase, recovered' = recovered, damage' = damage, conflict' = conflict, excludedIds' = excludedIds,
@@ -252,7 +279,7 @@ module suffix {
       live' = live, ever' = ever, nextId' = nextId, held' = held, payload' = payload, removedIds' = removedIds,
       damagedLsns' = damagedLsns,
       tombAt' = if (open[0].kind == "ins") tombAt else tombAt.put(open[0].old, (lsnHead, lsnHead + blocks - 1)),
-      insAt' = if (open[0].kind != "rem") insAt.put(open[0].id, lsnHead) else insAt,
+      insAt' = if (open[0].kind != "rem") insAt.put(open[0].id, lsnHead) else insAt, sameRing,
       lsnHead' = lsnHead + blocks, open' = [], reserved' = reserved, capacity' = capacity, start' = start,
       region' = region, replaced' = replaced, durable' = durable, certified' = certified, durableLive' = durableLive,
       before' = before, liveAt' = liveAt.put(lsnHead + blocks - 1, live),
@@ -260,24 +287,31 @@ module suffix {
         .union(if (blocks == 2) Set({ lsn: lsnHead + 1, session: session, recs: [], damaged: false }) else Set()),
     }
   }
+  /// The LSN of the block that a landing of `b` replaces: the unit's block, or `replaced` as it stands where the unit
+  /// holds `b` already, from an earlier attempt of the same write.
+  def displaced(b: Block): int =
+    if (region.get(b.lsn % J).lsn == b.lsn) replaced else region.get(b.lsn % J).lsn
   /// A pending attempt lands on its unit, one of an earlier tenure only where no later block took the unit; `complete`
   /// is the landing of the lowest pending block that the tenure learns of, so the durable prefix passes it and its
   /// tombstones release their units.
   action land(b: Block): bool = all {
     pending.contains(b), region.get(b.lsn % J).lsn < b.lsn, tick("land"), phase' = phase, sameLog, sameRecord, sameLive,
+    sameRing,
     region' = region.set(b.lsn % J, b), replaced' = region.get(b.lsn % J).lsn, pending' = pending.exclude(Set(b)),
     durable' = durable, certified' = certified, liveAt' = liveAt, durableLive' = durableLive, before' = before,
   }
   action complete(b: Block): bool = all {
     tenureOpen, pending.contains(b), b.lsn == durable, tick("complete"), phase' = phase, sameLog, sameRecord,
-    region' = region.set(b.lsn % J, b), replaced' = region.get(b.lsn % J).lsn, pending' = pending.exclude(Set(b)),
+    sameAsked, sameReach, stray' = stray,
+    hidden' = hidden.exclude(Set(b)),
+    region' = region.set(b.lsn % J, b), replaced' = displaced(b), pending' = pending.exclude(Set(b)),
     durable' = durable + 1, certified' = certified, liveAt' = liveAt, before' = before,
     durableLive' = if (liveAt.keys().contains(b.lsn)) liveAt.get(b.lsn) else durableLive,
     live' = live, ever' = ever, nextId' = nextId, payload' = payload, sameGhost,
     held' = held.exclude(releases(b)),
   }
   action certify: bool = all {
-    tenureOpen, certified < durable, tick("certify"), phase' = phase, sameLog, sameRecord, sameLive,
+    tenureOpen, certified < durable, tick("certify"), phase' = phase, sameLog, sameRecord, sameLive, sameRing,
     region' = region, pending' = pending, replaced' = replaced, durable' = durable, certified' = durable,
     liveAt' = liveAt, durableLive' = durableLive, before' = before,
   }
@@ -285,16 +319,105 @@ module suffix {
     appending, reserved < capacity, tick("extend"), phase' = phase, sameMedia, sameRecord, sameLive,
     lsnHead' = lsnHead, open' = open, reserved' = reserved + 1, capacity' = capacity, start' = start,
   }
+  /// The start of the tenure's suffix in the record behind a publication at `c`: the cut, where the Publish raises
+  /// the start and the cut lies above it.
+  def raisedStart(c: int, raises: bool): int = if (raises and c > start) c else start
+  /// The bound a settled floor allows the capacity: `raised`, held to the tenure's first `J` blocks once a write of
+  /// the tenure ended without a posted completion.
+  def allowed(raised: int): int = if (ring == "ended" and raised > origin + J) origin + J else raised
+  def settled(bound: int): int = if (bound > capacity) bound else capacity
+  /// The tenure's shard is one that only its own host reaches, so its ring turns.
+  action turnOn: bool = all {
+    tenureOpen, ring == "once", tick("turnOn"), phase' = phase, sameLog, sameBlocks, sameRecord, sameLive,
+    sameAttempts, sameAsked, origin' = origin, ring' = "turns",
+  }
+  /// The write of the lowest pending block ends with a completion that the driver made up: the attempt may still
+  /// land, the block stays pending for its retry, and the tenure takes no unit again that it wrote. The blocks
+  /// already admitted, the open block's among them, keep their place.
+  action abandon(b: Block): bool = {
+    val admitted = lsnHead + (if (open.length() == 0) 0 else if (open[0].split) 2 else 1)
+    val once = if (origin + J > admitted) origin + J else admitted
+    all {
+      tenureOpen, pending.contains(b), b.lsn == durable, tick("abandon"), phase' = phase, sameBlocks, sameRecord,
+      sameLive, sameAsked,
+      lsnHead' = lsnHead, open' = open, start' = start,
+      reserved' = if (reserved > once) once else reserved,
+      capacity' = if (capacity > once) once else capacity,
+      stray' = stray.union(Set(b)), hidden' = hidden.exclude(Set(b)),
+      origin' = origin, ring' = "ended",
+    }
+  }
+  /// An attempt that ended without a posted completion lands on its unit.
+  action landStray(b: Block): bool = all {
+    stray.contains(b), tick("landStray"), phase' = phase, sameLog, sameRecord, sameLive, sameAsked, sameReach,
+    region' = region.set(b.lsn % J, b), replaced' = displaced(b), pending' = pending,
+    durable' = durable, certified' = certified, liveAt' = liveAt, durableLive' = durableLive, before' = before,
+    stray' = stray.exclude(Set(b)), hidden' = hidden,
+  }
+  /// The device holds a second attempt of a pending block's write, which the tenure never sees. The posted
+  /// completion of that write ends it (COMPLETED-LANDS-NO-LATER).
+  action hide(b: Block): bool = all {
+    tenureOpen, pending.contains(b), not(hidden.contains(b)), tick("hide"), phase' = phase, sameLog, sameBlocks,
+    sameRecord, sameLive, sameAsked, sameReach,
+    stray' = stray, hidden' = hidden.union(Set(b)),
+  }
+  action landHidden(b: Block): bool = all {
+    hidden.contains(b), tick("landHidden"), phase' = phase, sameLog, sameRecord, sameLive, sameAsked, sameReach,
+    region' = region.set(b.lsn % J, b), replaced' = displaced(b), pending' = pending,
+    durable' = durable, certified' = certified, liveAt' = liveAt, durableLive' = durableLive, before' = before,
+    stray' = stray, hidden' = hidden.exclude(Set(b)),
+  }
+  /// The pass's Publish is sent and the store's answer does not arrive. The writer's view stands: no capacity rises
+  /// and no start moves.
+  action sendPass: bool = all {
+    phase == "serving", passCut >= 0, askedCut < 0, tick("sendPass"), phase' = phase, sameBlocks, sameLive,
+    sameAttempts, sameReach,
+    lsnHead' = lsnHead, open' = open, reserved' = reserved,
+    start' = start, capacity' = capacity, askedCut' = passCut,
+    askedBase' = passBase, askedRaises' = ring == "turns", askedLanded' = false,
+    chain' = chain, owed' = owed, applied' = applied, departed' = departed, cut' = cut, base' = base, named' = named,
+    recovered' = recovered, damage' = damage,
+    conflict' = conflict, excludedIds' = excludedIds, supersededIds' = supersededIds, droppedIds' = droppedIds,
+    session' = session, drainPublished' = drainPublished, passCut' = -1, passBase' = Set(),
+  }
+  /// The store commits the unanswered Publish: the record names the pass's cut and snapshot, and the start of the
+  /// tenure's suffix follows the cut where the Publish raises it. The writer has not seen it.
+  action landAsked: bool = all {
+    Set("serving", "fillsStopped", "published", "sealed", "lost").contains(phase), askedCut >= 0, not(askedLanded),
+    tick("landAsked"), phase' = phase, closing(not(recorded)), sameAttempts, sameReach,
+    lsnHead' = lsnHead, open' = open, reserved' = reserved, capacity' = capacity,
+    start' = raisedStart(askedCut, askedRaises),
+    region' = region, pending' = pending, replaced' = replaced, durable' = durable, certified' = certified,
+    liveAt' = liveAt.keys().filter(l => l >= askedCut).mapBy(l => liveAt.get(l)),
+    durableLive' = if (durable > askedCut) durableLive else askedBase, before' = before,
+    cut' = askedCut, base' = askedBase, named' = named, passCut' = passCut, passBase' = passBase,
+    recovered' = recovered, damage' = damage, conflict' = conflict, excludedIds' = excludedIds,
+    supersededIds' = supersededIds, droppedIds' = droppedIds, session' = session,
+    owed' = owed, applied' = applied, departed' = departed,
+    chain' = chain.foldl([], (kept, sfx) => if (sfx.end <= askedCut) kept else kept.append(sfx)),
+    drainPublished' = drainPublished,
+    askedCut' = askedCut, askedBase' = askedBase, askedRaises' = askedRaises, askedLanded' = true,
+  }
+  /// A later acknowledged write of the tenure shows it the record: a Publish that landed raises the capacity to
+  /// what the record's floor allows, and one that did not can land no more.
+  action settle: bool = all {
+    tenureOpen, askedCut >= 0, tick("settle"), phase' = phase, sameLive, sameRecord, sameBlocks, sameAttempts,
+    sameReach,
+    lsnHead' = lsnHead, open' = open, reserved' = reserved, start' = start,
+    capacity' = if (askedLanded) settled(allowed((if (cut < start) cut else start) + J)) else capacity,
+    askedCut' = -1, askedBase' = Set(), askedRaises' = false, askedLanded' = false,
+  }
   /// A capture publishes: the cut is the head with the open block sealed, and the checkpoint is the live set, which
   /// is then durable evidence of the membership at the cut. It runs only with no pass in flight, so no pass
   /// publishes a cut below one already published. A publish after a planned exit stopped fills is that drain's
   /// acknowledged checkpoint (`published`).
   action publish: bool = all {
     Set("serving", "fillsStopped").contains(phase), open.length() == 0, passCut < 0, tick("publish"),
+    askedCut < 0, sameRing,
     phase' = if (phase == "fillsStopped") "published" else phase, closing(not(recorded)),
-    lsnHead' = lsnHead, open' = open, reserved' = reserved, start' = start,
+    lsnHead' = lsnHead, open' = open, reserved' = reserved, start' = raisedStart(lsnHead, ring == "turns"),
     capacity' = { val raised = (if (lsnHead < start) lsnHead else start) + J
-      if (raised > capacity) raised else capacity },
+      settled(if (ring == "turns" and lsnHead > start) lsnHead + J else raised) },
     region' = region, pending' = pending, replaced' = replaced, durable' = durable, certified' = certified,
     liveAt' = liveAt.keys().filter(l => l >= lsnHead).mapBy(l => liveAt.get(l)), durableLive' = live, before' = before,
     cut' = lsnHead, base' = live, named' = true, passCut' = passCut, passBase' = passBase, recovered' = recovered, damage' = damage,
@@ -308,6 +431,7 @@ module suffix {
   /// record names no checkpoint takes its first checkpoint by `publish` at its head.
   action startPass: bool = all {
     phase == "serving", named, open.length() == 0, passCut < 0, tick("startPass"), phase' = phase, sameLog, sameMedia,
+    askedCut < 0,
     sameLive, chain' = chain, owed' = owed, applied' = applied, departed' = departed, cut' = cut, base' = base,
     named' = named, recovered' = recovered, damage' = damage, conflict' = conflict,
     excludedIds' = excludedIds, supersededIds' = supersededIds, droppedIds' = droppedIds, session' = session,
@@ -317,9 +441,10 @@ module suffix {
   /// it; the durable evidence is the snapshot until a block at or above the cut is durable.
   action publishPass: bool = all {
     phase == "serving", passCut >= 0, tick("publishPass"), phase' = phase, closing(not(recorded)),
-    lsnHead' = lsnHead, open' = open, reserved' = reserved, start' = start,
+    askedCut < 0, sameRing,
+    lsnHead' = lsnHead, open' = open, reserved' = reserved, start' = raisedStart(passCut, ring == "turns"),
     capacity' = { val raised = (if (passCut < start) passCut else start) + J
-      if (raised > capacity) raised else capacity },
+      settled(if (ring == "turns" and passCut > start) passCut + J else raised) },
     region' = region, pending' = pending, replaced' = replaced, durable' = durable, certified' = certified,
     liveAt' = liveAt.keys().filter(l => l >= passCut).mapBy(l => liveAt.get(l)),
     durableLive' = if (durable > passCut) durableLive else passBase, before' = before,
@@ -334,7 +459,7 @@ module suffix {
   /// behind it.
   action corrupt(u: int): bool = all {
     region.get(u).lsn >= 0, not(region.get(u).damaged), tick("corrupt"),
-    phase' = phase, sameLog, sameRecord,
+    phase' = phase, sameLog, sameRecord, sameRing,
     live' = live, ever' = ever, nextId' = nextId, held' = held, payload' = payload, removedIds' = removedIds,
     tombAt' = tombAt, insAt' = insAt, damagedLsns' = damagedLsns.union(Set(region.get(u).lsn)),
     region' = region.set(u, { ...region.get(u), damaged: true }), pending' = pending, replaced' = replaced,
@@ -386,6 +511,8 @@ module suffix {
     certified' = reserved, liveAt' = Map(), durableLive' = Set(), before' = before, passCut' = -1,
     passBase' = Set(), recovered' = recovered, damage' = damage, conflict' = conflict, excludedIds' = excludedIds,
     supersededIds' = supersededIds, droppedIds' = droppedIds, drainPublished' = false,
+    origin' = reserved, ring' = "once", stray' = Set(), hidden' = Set(),
+    askedCut' = -1, askedBase' = Set(), askedRaises' = false, askedLanded' = false,
     live' = Set(), ever' = ever, nextId' = nextId, held' = Set(), payload' = payload, sameGhost,
   }
   /// The successor's fence ends every pending attempt but those of `late`; its load replays the checkpoint, then what
@@ -443,6 +570,8 @@ module suffix {
       tombAt' = if (opens and reserved < capacityNext and not(bare))
         openTombs(if (end > 0) end else last(suffixes).certified) else tombAt,
       lsnHead' = reserved, open' = [], capacity' = capacityNext, start' = reserved,
+      origin' = reserved, ring' = "once", stray' = Set(), hidden' = Set(),
+      askedCut' = -1, askedBase' = Set(), askedRaises' = false, askedLanded' = false,
       reserved' = if (not(opens)) reserved else if (reserved + RESERVE < capacityNext) reserved + RESERVE else capacityNext,
     }
   }
@@ -495,6 +624,21 @@ module suffix {
     raiseEnd,
     openSuffix,
     fallBack,
+  }
+
+  /// The free scheduler of a tenure whose ring may turn: the reach that turns it, a write that ends without a posted
+  /// completion and its attempt's late landing, a hidden attempt, and a Publish that the store leaves unanswered,
+  /// lands or not, and the tenure's later sight of the record.
+  action ringStep = any {
+    step,
+    turnOn,
+    nondet b = pending.union(Set(none)).oneOf()
+    any { abandon(b), hide(b) },
+    nondet b = stray.union(hidden).union(Set(none)).oneOf()
+    any { landStray(b), landHidden(b) },
+    sendPass,
+    landAsked,
+    settle,
   }
 
   /// The free scheduler with a planned exit: fills stop, the drain's publish, all mutations stop, the transfer, and
@@ -553,10 +697,13 @@ module suffix {
   val NoConflict = not(conflict)
   /// P7: a landing replaces only a block below the cut, which no replay needs.
   val HistoryNotReused = replaced < cut
-  /// The head and the reserved end stay at or below the capacity, which stays at or below `start + J`;
-  /// `HistoryNotReused` covers the floor.
+  /// The head and the reserved end stay at or below the capacity, which stays at or below `start + J`: `start` is
+  /// the start of the tenure's suffix in the stored record, which follows the cut of a publication that landed
+  /// while the tenure's ring turned, so the bound is the floor's. `HistoryNotReused` covers the floor.
   val InTenureCapacity = lsnHead <= capacity and reserved <= capacity and capacity <= start + J
   val RefusalChangesNothing = ev == "refusedRange" implies (live, held, open, lsnHead, reserved) == prior
+  /// No pending block shares its unit with an attempt of another block that may still land.
+  val AttemptsApart = pending.forall(p => stray.union(hidden).forall(s => s.lsn == p.lsn or s.lsn % J != p.lsn % J))
   /// P7/R9: the head runs at most `UNCERTIFIED` blocks past the certified end, so the acknowledged records a replay
   /// could count as an unflushed tail stay bounded.
   val UncertifiedBounded = lsnHead <= certified + UNCERTIFIED
@@ -585,7 +732,7 @@ module suffix {
   val safety = OneOwner and ReplayReflectsCut and NoResurrection and RecoveredIntact and Retained and NoConflict
     and HistoryNotReused and InTenureCapacity and RefusalChangesNothing and UncertifiedBounded and HandoffCutIsExact
     and TransferAtCertifiedHead and TransferFollowsPublish and DroppedNeverReturns and UnnamedHoldsNothing
-    and ColdOpenIsEmpty and ClosedEndExact
+    and ColdOpenIsEmpty and ClosedEndExact and AttemptsApart
 
   val witnessRecovered = ev == "recover" and recovered.size() >= 1
   val witnessDamage = ev == "recover" and damage
@@ -596,6 +743,10 @@ module suffix {
   val witnessFourSuffixes = recovering and not(damage) and session == 10 and chain.length() == 4
   val witnessRefused = ev == "refusedRange"
   val witnessWrapped = ev == "land" and replaced >= 0
+  /// A block of a tenure whose ring turns completes on a unit that the same tenure wrote.
+  val witnessTurned = ev == "complete" and ring == "turns" and replaced >= origin
+  /// The tenure's sight of a Publish that landed unanswered raises its capacity past its first `J` blocks.
+  val witnessSettledRaise = ev == "settle" and capacity > origin + J
   /// A successor falls back behind a lost tenure whose live set was nonempty, and the next incarnation opens cold.
   val witnessFallBack = ev == "fallBack" and prior._1 != Set()
   val witnessColdOpen = ev == "coldOpen" and recovered == Set() and dropFloor > 1
@@ -668,6 +819,8 @@ module suffixClosed {
     S::open' = S::open, S::reserved' = S::reserved, S::capacity' = S::capacity, S::start' = S::start,
     S::region' = S::region, S::pending' = S::pending, S::replaced' = S::replaced,
     S::certified' = S::certified, S::chain' = S::chain, S::owed' = S::owed, S::applied' = S::applied, S::departed' = S::departed,
+    S::origin' = S::origin, S::ring' = S::ring, S::stray' = S::stray, S::hidden' = S::hidden, S::askedCut' = S::askedCut,
+    S::askedBase' = S::askedBase, S::askedRaises' = S::askedRaises, S::askedLanded' = S::askedLanded,
     S::cut' = S::cut, S::base' = S::base, S::named' = S::named,
     S::passCut' = S::passCut, S::passBase' = S::passBase, S::liveAt' = S::liveAt,
     S::before' = S::before, S::removedIds' = S::removedIds, S::tombAt' = S::tombAt, S::insAt' = S::insAt,
