@@ -34,7 +34,7 @@ module captureSuffix {
     S::open' = S::open, S::reserved' = S::reserved, S::capacity' = S::capacity, S::start' = S::start,
     S::region' = S::region, S::pending' = S::pending, S::replaced' = S::replaced, S::durable' = S::durable,
     S::certified' = S::certified, S::chain' = S::chain, S::owed' = S::owed, S::applied' = S::applied,
-    S::departed' = S::departed, S::cut' = S::cut, S::base' = S::base, S::passCut' = S::passCut,
+    S::departed' = S::departed, S::damagedRead' = S::damagedRead, S::cut' = S::cut, S::base' = S::base, S::passCut' = S::passCut,
     S::passBase' = S::passBase, S::held' = S::held, S::payload' = S::payload,
     S::liveAt' = S::liveAt, S::durableLive' = S::durableLive, S::before' = S::before, S::removedIds' = S::removedIds,
     S::tombAt' = S::tombAt, S::insAt' = S::insAt, S::damagedLsns' = S::damagedLsns, S::prior' = S::prior,

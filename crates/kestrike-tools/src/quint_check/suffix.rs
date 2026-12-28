@@ -263,6 +263,8 @@ const MUTANTS: &[(&str, &str, &str, Pairs)] = &[
         r#".filter(r => r.kind != "rem" and ks._1 == suffixes.length()).map(r => (ks._1, r))"#)]),
     ("load-ignores-its-damage", "damageBelowClosedEnd", "ClosedEndExact",
      &[("val refused = damaged", "val refused = false")]),
+    ("refused-load-writes-an-end", "damageBelowClosedEnd", "ClosedEndExact",
+     &[("chain' = if (opens and end > 0) raised(suffixes, end)", "chain' = if (writes and end > 0) raised(suffixes, end)")]),
 ];
 
 /// A mutant listed here follows this recipe in place of its run's.
@@ -285,6 +287,8 @@ const MUTANT_RECIPES: &[(&str, Recipe)] = &[
     ("end-past-hole", &[&[FILL_X, "seal", COMPLETE, "lose", "recover"]]),
     ("end-read-again-at-the-write", &[LATE_REMOVE, &[LOAD_LATE, LAND, "raiseEnd", "openSuffix", "lose", "recover"]]),
     ("closed-insert-skipped", &[&[FILL_X, "seal", COMPLETE, "lose", "recover", "lose", "recover"]]),
+    ("refused-load-writes-an-end", &[&[FILL_X, "seal", COMPLETE, "lose", "recover", FILL_Y, "seal", COMPLETE, "corrupt(0)",
+                                       "lose", "recover"]]),
 ];
 
 #[rustfmt::skip]
@@ -383,10 +387,16 @@ const HANDOFF_WITNESSES: &[&str] = &[
 
 const CLOSED: &str = "suffix-closed-";
 const CLOSED_PROPERTY: &str = "ClosedReleaseUnclaimed";
+/// Two searches part the schedules by their first step, so together they take every schedule up to the bound.
+const CLOSED_HALVES: [(&str, &str); 2] = [
+    ("unit-one-first-safety", "unitOneFirst"),
+    ("other-first-safety", "otherFirst"),
+];
 const CLOSED_WITNESSES: &[&str] = &[
     "neverClosedReleaseRecovered",
     "neverDrainedReleaseRecovered",
 ];
+const DURABLE_X: &[&str] = &[FILL_X, "seal", "complete"];
 const REMOVED_X: &[&str] = &[FILL_X, "seal", "complete", "evict(1)"];
 const SAMPLED: &str = r#"begin("sampled")"#;
 const PROMISED: &str = r#"begin("promised")"#;
@@ -405,10 +415,16 @@ const CLOSED_MUTANTS: &[(&str, &str, Recipe, Pairs)] = &[
     ("close-read-ahead-of-the-gate-alone", "ClosedReturnUntaken",
      &[REMOVED_X, &[SAMPLED, "close", "service(1)", "take(1)"]], &[GATE_UNREAD]),
     ("placement-granted-with-the-close-unread", "ClosedReturnUngranted",
-     &[&[FILL_X, "seal", "complete", PROMISED, "close", "drain(1)"], PLACED], &[GRANT_UNREAD]),
+     &[DURABLE_X, &[PROMISED, "close", "drain(1)"], PLACED], &[GRANT_UNREAD]),
     ("placement-writes-with-the-close-unread", CLOSED_PROPERTY,
      &[REMOVED_X, &[PROMISED, "close"], PLACED, &["write"]], &[GRANT_UNREAD, RECEIVE_UNREAD]),
+    ("capture-starts-behind-the-drain", "DrainedEntryRetained",
+     &[DURABLE_X, &["close", "drain(1)", "publish", "lose", "recover"]],
+     &[("action publish = { val barred = drainMarked", "action publish = { val barred = false")]),
 ];
+/// The drain runs between the pass's proof and its store write.
+#[rustfmt::skip]
+const PROVED_CUT: Recipe = &[DURABLE_X, &["startPass", "prove", "close", "drain(1)", "publishPass", "lose", "recover"]];
 /// Each case checks `ClosedReleaseUnclaimed` with either `closedUnderGate` or `closedAtGrant` fixed to `false`.
 const CLOSED_BARRED: &[(&str, (&str, &str))] = &[
     ("gate-unread-writes-nothing", GATE_UNREAD),
@@ -761,11 +777,14 @@ fn closed_cases(cases: &mut Vec<Case>) -> Result<(), Refusal> {
     })?);
     let (_, bound) = CONSTANTS[0];
     let bound = Integer::from_digits(false, bound).expect("a bound is a count of steps");
-    cases.push(Case::try_from(CaseFields {
-        invariant: Some("closedSafety".into()),
-        depth: Some(Depth::after(&bound)),
-        ..named("safety")
-    })?);
+    for (name, step) in CLOSED_HALVES {
+        cases.push(Case::try_from(CaseFields {
+            invariant: Some("closedSafety".into()),
+            depth: Some(Depth::after(&bound)),
+            step: Some(step.into()),
+            ..named(name)
+        })?);
+    }
     let owned = |(old, new): (&str, &str)| (old.to_owned(), new.to_owned());
     for &witness in CLOSED_WITNESSES {
         cases.push(Case::try_from(CaseFields {
@@ -774,6 +793,14 @@ fn closed_cases(cases: &mut Vec<Case>) -> Result<(), Refusal> {
             ..named(&format!("reach-{witness}"))
         })?);
     }
+    let recipe = PROVED_CUT.concat();
+    cases.push(Case::try_from(CaseFields {
+        invariant: Some("neverDrainedEntryInCheckpoint".into()),
+        expected: Expected::Violation,
+        trace: Some(Integer::from(recipe.len() + 1)),
+        recipe: recipe.into_iter().map(String::from).collect(),
+        ..named("proved-cut-reach-neverDrainedEntryInCheckpoint")
+    })?);
     for &(name, property, recipe, mutations) in CLOSED_MUTANTS {
         let recipe = recipe.concat();
         cases.push(Case::try_from(CaseFields {

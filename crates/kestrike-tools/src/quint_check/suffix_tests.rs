@@ -172,7 +172,8 @@ type Further = (&'static str, &'static str, usize, &'static [&'static str]);
 
 const CLOSED_CASES: &[Further] = &[
     ("typecheck", "", 0, &[]),
-    ("safety", "closedSafety", 13, &[]),
+    ("unit-one-first-safety", "closedSafety", 13, &[]),
+    ("other-first-safety", "closedSafety", 13, &[]),
     (
         "reach-neverClosedReleaseRecovered",
         "neverClosedReleaseRecovered",
@@ -183,6 +184,12 @@ const CLOSED_CASES: &[Further] = &[
         "reach-neverDrainedReleaseRecovered",
         "neverDrainedReleaseRecovered",
         0,
+        &[],
+    ),
+    (
+        "proved-cut-reach-neverDrainedEntryInCheckpoint",
+        "neverDrainedEntryInCheckpoint",
+        11,
         &[],
     ),
     (
@@ -202,6 +209,12 @@ const CLOSED_CASES: &[Further] = &[
         "ClosedReleaseUnclaimed",
         11,
         &["val closedAtGrant = false", "val closedAtReceive = false"],
+    ),
+    (
+        "mutant-capture-starts-behind-the-drain",
+        "DrainedEntryRetained",
+        9,
+        &["action publish = { val barred = false all { not(barred), S::publish, keep } }"],
     ),
     (
         "gate-unread-writes-nothing",
@@ -243,10 +256,16 @@ const ATTEMPT_CASES: &[Further] = &[
         &[],
     ),
     (
-        "mutant-return-asks-no-right",
-        "FreeHoldsNoCommand",
+        "mutant-visit-asks-no-right",
+        "ReturnMeetsNoRight",
         4,
         &["val counted = false"],
+    ),
+    (
+        "mutant-visit-and-return-ask-no-right",
+        "FreeHoldsNoCommand",
+        4,
+        &["val counted = false", "val countedAtReturn = false"],
     ),
     (
         "mutant-right-ends-at-the-first-terminal",
@@ -255,10 +274,10 @@ const ATTEMPT_CASES: &[Further] = &[
         &["val last = true"],
     ),
     (
-        "mutant-return-asks-no-right-and-loses-the-entry",
+        "mutant-right-ends-at-the-first-terminal-and-loses-the-entry",
         "KeptContractKeepsEntry",
-        10,
-        &["val counted = false"],
+        12,
+        &["val last = true"],
     ),
     (
         "mutant-read-asks-no-checksum",
@@ -282,7 +301,7 @@ const ATTEMPT_CASES: &[Further] = &[
         "early-return-serves-no-hit",
         "StaleAttemptServesNoHit",
         13,
-        &["val counted = false"],
+        &["val counted = false", "val countedAtReturn = false"],
     ),
 ];
 
