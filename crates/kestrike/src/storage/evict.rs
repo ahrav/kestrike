@@ -332,6 +332,7 @@ impl<P: Platform> Storage<P> {
         let mut report = EvictReport::default();
         let mut ahead = POLICY_NONE;
         let mut behind_refused = None;
+        let mut ordered = false;
         let refuse_replacing = true;
         let framed = self.framed_step(live, refuse_replacing, budget, |tables, budget| {
             let place = match admit(tables, budget) {
@@ -355,7 +356,8 @@ impl<P: Platform> Storage<P> {
                 prefetch_retirement_lines(tables, live, victim.id.slot().0);
                 return Some(victim);
             }
-            if tables.places() != 0 && self.maintain.evicted_last.swap(false, Ordering::Relaxed) {
+            ordered = tables.places() != 0;
+            if ordered && self.maintain.restart_at_tail.swap(false, Ordering::Relaxed) {
                 tables.queue().set_hand(POLICY_NONE);
             }
             let (visits, spare) = (steps / SELECT_PER_VISIT, steps % SELECT_PER_VISIT);
@@ -378,8 +380,8 @@ impl<P: Platform> Storage<P> {
             }
             chosen
         })?;
-        if matches!(framed.commit, Some(Commit::Evicted { .. })) {
-            self.maintain.evicted_last.store(true, Ordering::Relaxed);
+        if ordered && matches!(framed.commit, Some(Commit::Evicted { .. })) {
+            self.maintain.restart_at_tail.store(true, Ordering::Relaxed);
         }
         if report.window.is_none()
             && framed

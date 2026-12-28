@@ -365,6 +365,8 @@ fn a_step_keeps_its_allowance_past_a_hundred_leased_members() {
             lookup(&mut reader, &key(fills.members[slot]), RETRIES).expect("premise: a hit")
         })
         .collect();
+    // The member behind the hundred was read, and the walk that passes the hundred still takes it.
+    drop(lookup(&mut reader, &key(fills.members[&oldest[100]]), RETRIES).expect("premise: a hit"));
     let funded = 16;
     let allowance = SELECT_CONTROLS + storage.commit_bundle() + funded * SELECT_PER_VISIT;
     for next in [oldest[100], oldest[101]] {
@@ -411,7 +413,7 @@ fn restart<'s>(mut from: Fills<'_>, into: &'s Storage<TestPlatform>) -> Fills<'s
     for at in (1..SLOTS).rev() {
         drawn.swap(at, from.rng.below(at as u64 + 1) as usize);
     }
-    let mut members = BTreeMap::new();
+    let (mut members, mut numbers) = (BTreeMap::new(), BTreeMap::new());
     {
         let mut access = source.lock().expect("the pool gate");
         let tables = access.tables();
@@ -428,6 +430,7 @@ fn restart<'s>(mut from: Fills<'_>, into: &'s Storage<TestPlatform>) -> Fills<'s
             units_held += units as usize;
             payload_held += payload as usize;
             members.insert(drawn, number);
+            numbers.insert(start, number);
             restored.push(Restored {
                 id: AllocationId::new(SlotIndex(drawn), word::incarnation(word)),
                 session: RESTORED_SESSION,
@@ -505,7 +508,7 @@ fn restart<'s>(mut from: Fills<'_>, into: &'s Storage<TestPlatform>) -> Fills<'s
         open: Vec::new(),
         members,
         placed: Vec::new(),
-        published: from.published,
+        published: expected.iter().map(|start| numbers[start]).collect(),
         count: from.count,
         evicted: from.evicted,
     }
@@ -557,8 +560,8 @@ fn a_refused_commit_leaves_its_member_to_the_step_behind_the_next_eviction() {
 /// The volume holds a two-unit member at the tail and one-unit members behind it. The newest member is
 /// invalidated under a lease, so one unit stands retired and the allowance of three units leaves room for one:
 /// the step passes the two-unit member and prices the members behind it. The first of them was read. On an
-/// address-ordered volume it is the victim, where the SIEVE pass clears its mark and takes the unread member
-/// behind it.
+/// address-ordered volume it is the victim, where the SIEVE pass holds it back as its second choice and takes
+/// the unread member behind it.
 #[test]
 fn the_pass_behind_a_refused_member_takes_a_read_member_in_queue_order() {
     let (storage, keys) = behind_wide(4, 3);

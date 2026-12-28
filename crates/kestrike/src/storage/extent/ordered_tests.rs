@@ -2,8 +2,7 @@
 //!
 //! `Model` holds one free flag per unit and the cursor. Its fit is a unit-by-unit scan: the lowest run of `n` free
 //! units that starts at or after the cursor, else the lowest run of the volume. Its cursor is the unit after the
-//! last placement, and a return whose units reach the unit below the cursor moves it down to the first unit of the
-//! free run the return joined.
+//! last placement, and after a return it moves down while the unit below it is free.
 
 use super::super::budget::WorkBudget;
 use super::super::seeded::SplitMix64;
@@ -95,12 +94,8 @@ impl Model {
         for unit in start..start + n {
             self.free[unit as usize] = true;
         }
-        if start < self.cursor && self.cursor <= start + n {
-            let mut low = start;
-            while low > 0 && self.free[low as usize - 1] {
-                low -= 1;
-            }
-            self.cursor = low;
+        while self.cursor > 0 && self.free[self.cursor as usize - 1] {
+            self.cursor -= 1;
         }
     }
 }
@@ -168,6 +163,10 @@ fn history(units: u64, slots: usize, sizes: &[u32], steps: usize, seed: u64) {
             taken -= u64::from(n);
         }
         assert_eq!(allocator.cursor(), Some(model.cursor), "step {step}");
+        assert!(
+            model.cursor == 0 || allocator.free_in(model.cursor - 1, 1) == 0,
+            "step {step}: the unit below the cursor is taken"
+        );
         if step % 64 == 0 {
             allocator.check(METADATA_UNITS);
         }
@@ -208,7 +207,7 @@ fn placements_adjoin_and_wrap_to_the_lowest_free_run() {
 }
 
 /// The largest extent passes a run at the cursor that is too short for it and takes the next run that holds it,
-/// here a run of 60 units beside a free run of exactly 59, and a smaller extent placed afterwards follows it.
+/// here a run of 60 units, and a smaller extent placed afterwards follows it.
 #[test]
 fn the_largest_extent_passes_a_short_run_at_the_cursor() {
     let mut tables = Tables::new(400, 64);
@@ -342,4 +341,37 @@ fn a_search_from_a_unit_counts_its_words_and_siblings() {
     allocator.work = 0;
     assert_eq!(allocator.fit_from(700, 59), None);
     assert_eq!(allocator.work, 6);
+}
+
+/// A volume of 20,000,000 units has seven summary levels, the two above the fifth of two words a node. Units
+/// 0..100 and 10,000,000..19,999,000 are taken and the cursor stands at unit 19,999,000 with 1,000 free units
+/// behind it: an extent of 2,000 units finds no run up to the volume's end and wraps to unit 100. With units
+/// 2,600..10,000,000 taken as well, the cursor stands on a taken unit at 10,000,000, and an extent of 600 units
+/// goes on to the 1,000 units at the volume's end. A run of three extents with a tail takes one extent at the
+/// cursor, as a fallback fit does.
+#[test]
+fn a_search_crosses_the_two_word_levels_and_a_run_takes_one_extent() {
+    let mut tables = Tables::new(20_000_000, 64);
+    let mut allocator = tables.ordered();
+    for (start, units) in [(0, 100), (100, 9_999_900), (10_000_000, 9_999_000)] {
+        assert_eq!(reserve(&mut allocator, units), Some(start));
+    }
+    release(&mut allocator, 100, 9_999_900);
+    assert_eq!(allocator.cursor(), Some(19_999_000));
+    assert_eq!(reserve(&mut allocator, 2000), Some(100));
+    assert_eq!(reserve(&mut allocator, 500), Some(2100));
+    assert_eq!(reserve(&mut allocator, 9_997_400), Some(2600));
+    assert_eq!(allocator.cursor(), Some(10_000_000));
+    assert_eq!(reserve(&mut allocator, 600), Some(19_999_000));
+    let limit = allocator.bound_for(150) + allocator.bound_for(10);
+    let mut budget = WorkBudget::new(limit);
+    let run = allocator
+        .reserve_run(50, 3, 0, Some((10, 0)), limit, &mut budget)
+        .expect("fits");
+    assert_eq!(
+        (run.first.start_unit(), run.taken, run.tail.is_some()),
+        (19_999_600, 1, false)
+    );
+    assert_eq!(allocator.cursor(), Some(19_999_650));
+    allocator.check(METADATA_UNITS);
 }
