@@ -1019,10 +1019,7 @@ fn the_flush_interval_seals_the_open_block() {
 
 #[test]
 fn a_later_record_leaves_the_open_block_s_flush_time_at_its_first_record() {
-    assert!(
-        LIMITS.flush_ns >= 2,
-        "premise: a later record fits inside the interval"
-    );
+    const { assert!(LIMITS.flush_ns >= 2) };
     let mut log = open(0, 10, 10);
     log.append(5, &insert(0, 0)).unwrap();
     log.append(5 + LIMITS.flush_ns - 1, &insert(1, 8)).unwrap();
