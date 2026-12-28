@@ -75,13 +75,20 @@ mod pair;
 mod quiet_route;
 #[cfg(test)]
 mod raw_volume;
+mod siblings;
 #[cfg(test)]
 mod warm_cycle;
 
 #[cfg(test)]
 pub(crate) use cell::owner::cpus_of;
+
 #[cfg(all(feature = "measure", not(test)))]
-pub use cell::subcommands::main as measure;
+pub fn measure() -> ! {
+    if siblings::entered(std::env::args_os()) {
+        siblings::main()
+    }
+    cell::subcommands::main()
+}
 
 #[cfg(test)]
 use std::ffi::OsStr;
