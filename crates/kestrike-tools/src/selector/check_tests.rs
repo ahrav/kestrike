@@ -9226,10 +9226,33 @@ fn lane_lines(rows: impl IntoIterator<Item = (String, bool)>) -> (Read, Read) {
     (found, expected)
 }
 
-/// The lane script's reader ends a line at a line feed alone, as Bash does, so a carriage return
-/// is a character of its line. One inside a quoted word closes no quote: the `#` behind it in that
-/// word starts no comment, and the selector behind the word is read. A comment behind the closed
-/// word still ends the line, and a carriage return ahead of the line feed changes no name.
+/// The lane script's reader ends a line at a line feed, and one carriage return directly ahead of
+/// that line feed is part of the line's end, as a checkout that converts line endings writes it.
+/// Every other carriage return is a character of its line. One inside a quoted word closes no
+/// quote: the `#` behind it in that word starts no comment, and the selector behind the word is
+/// read. A comment behind the closed word still ends the line, and a carriage return ahead of the
+/// line feed changes no name.
+///
+/// The second table holds the ends of a list's lines, where a carriage return that stays in its
+/// line is text: glued behind a closing `)`, where Bash reads `NAME=(a)` with a carriage return
+/// behind it as one plain word and no list, or taken by a backslash ahead of it. With the
+/// registry's rows of the keeper of [`CHURN_CASE`] gone, a declaration leaves no problem, and a
+/// line that declares nothing leaves the keeper's problem and the refusal of the name.
+/// - A list on one line that ends in CR LF is a declaration, as on a line that ends in a line
+///   feed.
+/// - A list left open over two lines that end in CR LF, whose closing `)` is a word of its own
+///   on the second, is one declaration.
+/// - With two carriage returns ahead of the line feed, one belongs to the line's end and one
+///   stays glued behind the `)`, so the line declares nothing. A reader that takes every
+///   carriage return off a line's end reads a declaration there.
+/// - As the script's last line, with a carriage return and no line feed behind it, the list
+///   declares nothing. A reader that takes a carriage return off each piece of a split at line
+///   feeds reads a declaration there.
+/// - A backslash ahead of a line's end leaves the list with CR LF as it does with a line feed:
+///   the list ends ahead of the backslash, and the name on the next line stands in no
+///   declaration. A reader that takes the carriage return off a line's end behind a closing
+///   parenthesis alone reads the backslash as taking the carriage return, the list as open and
+///   the name as declared.
 #[test]
 fn a_carriage_return_in_a_lane_script_line_ends_no_line() {
     let rows = [
@@ -9242,6 +9265,29 @@ fn a_carriage_return_in_a_lane_script_line_ends_no_line() {
     ];
     let (found, expected) = lane_lines(rows);
     assert_eq!(found, expected);
+    let unread = format!(
+        "scripts/rust-lane.sh names {CHURN_CASE} outside a Cargo test command and a declaration that this check reads"
+    );
+    let unnamed = format!("the module storage::churn_tests:: of storage{NO_LANE}");
+    let refused = vec![unnamed, unread];
+    let lists = [
+        (format!("TSAN_FILTERS=({CHURN_CASE})\r\n"), vec![]),
+        (format!("TSAN_FILTERS=(\r\n{CHURN_CASE} )\r\n"), vec![]),
+        (
+            format!("TSAN_FILTERS=({CHURN_CASE})\r\r\n"),
+            refused.clone(),
+        ),
+        (format!("TSAN_FILTERS=({CHURN_CASE})\r"), refused.clone()),
+        (
+            format!("TSAN_FILTERS=(index:: \\\r\n{CHURN_CASE}\r\n)\r\n"),
+            refused,
+        ),
+    ];
+    let found: Vec<_> = lists
+        .iter()
+        .map(|(line, _)| (line.clone(), sole_line(line)))
+        .collect();
+    assert_eq!(found, lists);
 }
 
 /// `defined` asserts that `file`, a source below `crates`, defines the `fn` that `name` ends in: a
