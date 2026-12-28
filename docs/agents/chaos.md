@@ -87,6 +87,11 @@ It prints one finding a line as `<row>: <code>: <detail>` and exits 1, or prints
 nothing and exits 0. Exit 2 means an input was unreadable, a flag lacks its
 companion, or the check itself failed.
 
+For a change under `chaos/` at a tip that holds the ledger, also run `bash scripts/tool.sh chaos-receipt-replay`,
+which runs each run receipt's judge again on its evidence, compares the
+receipt it writes with the stored one and must exit 0. It runs on Linux
+alone; from another host, run it on a Linux host on the same tree.
+
 A fence probe runs with the tool `probe-fence`, as
 the identity the campaign runs as, and writes the fence's receipt. The tool starts
 the row's `probe.identity` and `probe.command` as written, with the campaign's

@@ -6,6 +6,6 @@
     "action": "added",
     "place": "obligation",
     "reference": "chaos-points-are-cataloged-seeded-and-absent-outside-test-builds",
-    "reason": "The record's invariant states that the scan searches each binary that a build without the feature measure makes for the catalog's mark and the control mark; it now counts the six binaries the scan reads, the new one among them, so no non-test binary of such a build stands outside the scan."
+    "reason": "The invariant's clause on the soak_cli scan counts the six binaries that a build without the feature measure makes and that the scan searches for the control mark, where it counted five; the scan's loop in crates/kestrike/tests/soak_cli.rs refuses the catalog's mark and the control mark alike in each executable it reads, the new one among them, so no non-test binary of such a build stands outside the scan."
   }
 }

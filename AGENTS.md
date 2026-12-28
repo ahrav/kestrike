@@ -215,9 +215,7 @@ Beside the section, three rules hold:
   any shared input, run the validator where the tip holds the ledger and
   `cargo test -p kestrike-tools --lib -- chaos_` where it holds the judges' library.
   For a change under `chaos/` at a tip that holds the ledger, also run `bash scripts/tool.sh chaos-receipt-replay`,
-  which runs each run receipt's judge again on its evidence, compares the
-  receipt it writes with the stored one and must exit 0. It runs on Linux
-  alone; from another host, run it on a Linux host on the same tree.
+  as [the chaos guide](docs/agents/chaos.md#validate-the-contract) states.
   After a change to the ledger, the project file or a
   receipt, render the claim again as
   [the chaos guide](docs/agents/chaos.md#the-readiness-claim) shows.
