@@ -1,6 +1,7 @@
 use std::cell::Cell;
 use std::sync::atomic::Ordering;
 
+use super::super::capture::{STREAMS, Walk};
 use super::{
     ADMIT_SIDE_LIST, CaptureDuties, Open, Pass, capture_duties_under, fresh_store, policy_sized,
     published, shard_record,
@@ -113,6 +114,10 @@ fn tenure_under(q_cap: usize, removals: Removals) -> (Judged, Option<VolumeEntry
                 let (idle, walking) = match capture.pass {
                     Pass::Idle => (true, None),
                     Pass::Walking { counter, .. } => (false, Some(counter)),
+                    // A pass that writes while it walks: its walk stands until the stage closes.
+                    Pass::Writing { counter, .. } if !matches!(capture.walk, Walk::Ended) => {
+                        (false, Some(counter))
+                    }
                     _ => (false, None),
                 };
                 if let Some(counter) = walking
@@ -425,6 +430,42 @@ fn an_overflow_behind_a_poisoned_capture_mutex_sets_the_flag_and_fires_the_row()
         (Some(1), true)
     );
     assert_eq!(fired_on_entries("capture-side-list", &[entry; 3]), 1);
+}
+
+/// A pass that writes while it walks takes the removals of its walk as the whole pass does, the reference here:
+/// a burst past a side list of two abandons it with the tenure's flag set, a side list of 4,096 saves all eighteen
+/// and the pass publishes them, an expiry sweep publishes at a side list of two with one entry saved, a pass
+/// behind an overflowed one publishes with the flag kept, and a pass the storage abandoned or whose capture mutex
+/// is poisoned ends with the mark its visit read. A streamed walk that dropped the mark its visit read, or that
+/// kept walking behind a refused visit, differs from the whole pass in one of these.
+#[test]
+fn a_pass_that_writes_while_it_walks_takes_its_walk_s_removals_as_the_whole_pass_does() {
+    let cases = [
+        (2, Removals::Burst),
+        (1 << 12, Removals::Burst),
+        (2, Removals::Sweep),
+        (2, Removals::BurstThenPublish),
+        (2, Removals::Unwound),
+        (2, Removals::BurstThenPoison),
+    ];
+    let mut whole = cases.map(|(q_cap, removals)| judged_under(q_cap, removals));
+    STREAMS.set(true);
+    let mut streamed = cases.map(|(q_cap, removals)| judged_under(q_cap, removals));
+    STREAMS.set(false);
+    // The sweep removes a resident a turn until its tenure ends, and the two passes end on different turns.
+    for swept in [&mut whole[2], &mut streamed[2]] {
+        assert!(
+            swept.left < usize::from(RESIDENTS),
+            "the sweep removed residents"
+        );
+        swept.left = 0;
+    }
+    assert_eq!(streamed, whole);
+    assert_eq!(
+        (whole[1].saved, whole[1].published, whole[0].abandoned),
+        (18, 1, 1),
+        "premise: the reference saved, published and abandoned"
+    );
 }
 
 #[test]

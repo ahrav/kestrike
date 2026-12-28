@@ -793,6 +793,14 @@ impl StagedCheckpoint {
     ) -> Result<Self, (StageRefusal, Reservation)> {
         let (mut units, mut verified) = (Vec::new(), Vec::new());
         let (mut behind, mut spare) = (std::collections::VecDeque::new(), spare);
+        // The stage holds the spare buffers the budget holds and frees the others.
+        let fits = |held: usize| {
+            let mut scratch = *budget;
+            (held.checked_mul(PER_UNIT)).is_some_and(|bytes| scratch.charge(bytes).is_ok())
+        };
+        while !fits(spare.len()) {
+            spare.pop();
+        }
         let (run, mut held) = (run.max(1), spare.len());
         let mut into = Streaming {
             units: &mut units,
