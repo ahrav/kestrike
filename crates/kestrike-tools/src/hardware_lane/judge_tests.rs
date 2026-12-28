@@ -4545,6 +4545,76 @@ fn a_recorded_start_event_and_its_exit_event_stand_in_one_run_of_the_role() {
     );
 }
 
+/// Where the earlier of two runs of the role left no `end` event, the later run's first start
+/// event tells the two apart. Two runs of the stopped owner stand in one log, each case's start
+/// event ahead of its exit event, the earlier with no `end` event and the later, a hundred
+/// readings on, ended with 0. The later run's receipt credits. A receipt that records the
+/// earlier run's first case and the later run's second, each with its own start event and its
+/// own exit event, the log standing as it was, is refused: the later run's start event of the
+/// first case stands between the two exit events it names. A judge that reads `end` events
+/// alone between two recorded exit events credits it by the later run's `end` event, and so
+/// does one that holds each case's own two events to one run and no more. The later run's
+/// receipt keeps its credit where its first case's start line stands once more between its two
+/// exit events, an equal repeat, and where a start event of the first case under another role,
+/// profile or episode stands there: a judge that takes every start event of another case than
+/// the second's for a rerun refuses these.
+#[test]
+fn exit_events_of_two_runs_with_no_end_event_between_them_earn_one_receipt_no_credit() {
+    let (earlier, later) = (stamped(0), stamped(100));
+    let runs = two_runs(&earlier, &later);
+    let [[first, last, _], [first_again, last_again, end_again]] = &runs.lines;
+    let [own, again] = &runs.receipts;
+    let [begun, next] = &start_lines(&earlier)[..] else {
+        panic!("the stopped owner records two cases")
+    };
+    let [begun_again, next_again] = &start_lines(&later)[..] else {
+        panic!("the stopped owner records two cases")
+    };
+    let judged = |log: String, receipt: &Path| {
+        fs::write(&runs.log, log).expect("the log is written");
+        judged_over(&runs.head, [receipt])
+    };
+    let one = format!("{begun}\n{first}\n{next}\n{last}\n");
+    let other = format!("{begun_again}\n{first_again}\n{next_again}\n{last_again}\n{end_again}\n");
+    let whole = format!("{one}{other}");
+    let credited = (0, STOPPED_CREDITED.to_owned(), String::new());
+    assert_eq!(judged(whole.clone(), again), credited, "the later run");
+    let mut mixed = earlier.clone();
+    cases_mut(&mut mixed)[1] = cases_mut(&mut later.clone())[1].clone();
+    let mixed_at = own.with_file_name("mixed.json");
+    fs::write(&mixed_at, json::text(&mixed)).expect("the receipt is written");
+    let split = stopped_refused(&format!(
+        "the observer's log {} does not hold the exit events of the receipt's cases in their \
+         order within one run of the role",
+        runs.log_of(&mixed_at)
+    ));
+    assert_eq!(
+        judged(whole, &mixed_at),
+        split,
+        "the earlier run's first case and the later run's second"
+    );
+    let repeated = other.replacen(next_again, &format!("{begun_again}\n{next_again}"), 1);
+    assert_ne!(
+        repeated, other,
+        "the later run's lines hold its second start"
+    );
+    assert_eq!(judged(repeated, again), credited, "an equal repeat");
+    for (from, to) in [
+        (r#""role": "owner""#, r#""role": "owner-b""#),
+        ("spdk-volume-stop", "spdk-volume"),
+        (r#""episode": ""#, r#""episode": "x"#),
+    ] {
+        let foreign = begun.replacen(from, to, 1);
+        assert_ne!(&foreign, begun, "the start event holds {from}");
+        let between = other.replacen(next_again, &format!("{foreign}\n{next_again}"), 1);
+        assert_eq!(
+            judged(between, again),
+            credited,
+            "a start of another {from}"
+        );
+    }
+}
+
 /// A receipt copied out of its run directory has no transcript beside it, and the judge refuses it
 /// by the first transcript of its first case. The log is found from each receipt's own place as
 /// well: with the pair under two artifacts directories, each receipt beside its transcripts and a

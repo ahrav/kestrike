@@ -62,7 +62,11 @@
 //! `end` event is not credited by the event of a later run of the role under the same episode.
 //! The exit events the receipt records must stand in the log in the receipt's order, with no
 //! `end` event of the role between two of them: one run's `end` event does not credit a receipt
-//! that names exit events of two runs of the role. Where the log holds the start event a case
+//! that names exit events of two runs of the role. Nor may a start event of the role stand
+//! between two of them that names another case than the second's and equals no start event the
+//! receipt records and the log holds: a run of the role starts with its first case, so where
+//! the earlier of two runs left no `end` event, the later run's first start event tells the two
+//! apart. Where the log holds the start event a case
 //! records, no `end` event of the role and no other start event of the case may stand between
 //! that event and the exit event the case records: a receipt that keeps its own start event and
 //! names the exit event of a later run of the role is not credited by that run's `end` event. A
@@ -83,6 +87,7 @@
 //! a whole run. Where another run of the role under the same episode appends at the same time,
 //! its start event or its `end` event of another status than 0 between a whole run's last exit
 //! event and its `end` event, or its `end` event between two of the whole run's exit events, or
+//! its start event there of another case than the second's, or
 //! its `end` event or its start event of a case between that case's start event and its exit
 //! event in the whole run,
 //! takes the whole run's credit, and its `end` event of the status 0 behind the last exit event
@@ -338,7 +343,10 @@ struct Events {
 /// 8. Behind every recorded case, the role's own end: the log's events of kind `end` that carry
 ///    the section's `episode`, `profile` and `role`. One must stand behind the first line that
 ///    holds the last recorded case's `end`; the first lines that hold the recorded cases' `end`
-///    events must stand in the receipt's order, with no such `end` event between two of them;
+///    events must stand in the receipt's order, with no such `end` event between two of them,
+///    and with no event of kind `start` of that episode, profile and role between two of them
+///    that names another case than the second of the two, unless it equals a recorded `start`
+///    that the log holds among its start events of that `start`'s case;
 ///    for each recorded case whose `start` equals one of the log's start events of the case, no
 ///    such `end` event, and no start event of the case that does not equal that `start`, may
 ///    stand between the first line that holds it and the first line that holds the case's
@@ -922,8 +930,21 @@ fn end_defect(events: &Events, places: &[Placed]) -> Option<Text> {
         ));
     };
     let ended = |from, to| events.ends.iter().any(|(at, _)| from < *at && *at < to);
+    // A run of the role starts with its first case, so a start event between two recorded exit
+    // events that names another case than the second, and repeats no recorded start, is a rerun.
+    let rerun = |pair: &[Placed]| {
+        let recorded = |event| {
+            let mut starts = places.iter().filter_map(|place| place.start);
+            starts.any(|(_, start)| equal(event, start))
+        };
+        events.starts.iter().any(|(at, event)| {
+            let between = pair[0].exit < *at && *at < pair[1].exit;
+            between && !equal(member(event, "case"), pair[1].case) && !recorded(event)
+        })
+    };
     let mut pairs = places.windows(2);
-    if pairs.any(|pair| pair[0].exit >= pair[1].exit || ended(pair[0].exit, pair[1].exit)) {
+    let split = |pair: &[Placed]| ended(pair[0].exit, pair[1].exit) || rerun(pair);
+    if pairs.any(|pair| pair[0].exit >= pair[1].exit || split(pair)) {
         return Some(text!(
             "the observer's log ",
             log,
