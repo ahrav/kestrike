@@ -663,6 +663,7 @@ pub(super) fn owner_config(derived: &Derived, maintain_minimum: usize) -> OwnerC
             puts: derived.puts as u32,
             peer_puts: derived.peer_puts as u32,
             run_waiters: derived.puts as u32,
+            run_wait_us: 30_000_000,
             get_backlog: u32::MAX,
             commands: 8,
             command_bytes: derived.put_command_bytes as usize,

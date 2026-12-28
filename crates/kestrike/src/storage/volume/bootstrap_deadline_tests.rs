@@ -1272,7 +1272,7 @@ fn a_sample_below_an_earlier_valid_sample_starts_no_count() {
 }
 
 #[test]
-fn a_command_held_while_a_report_timeout_closes_the_staging_window_still_expires() {
+fn a_command_held_while_an_unreadable_report_closes_the_staging_window_still_expires() {
     const START: u64 = 10;
     let arena = gate_arena();
     let storage = plain(2);
@@ -1286,11 +1286,8 @@ fn a_command_held_while_a_report_timeout_closes_the_staging_window_still_expires
     });
     first_check(&mut volume, &control);
     let period = volume.authority.bounds.report_period();
-    let deadline = volume.authority.bounds.report_deadline();
-    registry.borrow_mut().budget = Some(0);
+    registry.borrow_mut().report_status = Some(DeviceStatus::Nvme(0x6 << 1));
     time.set(START + period);
-    tick(&mut volume, &control);
-    time.set(START + period + deadline + 1);
     ticks(&mut volume, &control, 4);
     assert_eq!(
         (
@@ -1300,12 +1297,12 @@ fn a_command_held_while_a_report_timeout_closes_the_staging_window_still_expires
             outstanding(&volume)
         ),
         (
-            Some(AuthorityRefusal::ReportTimeout),
+            Some(AuthorityRefusal::ReportMalformed),
             false,
             State::Loading,
             1
         ),
-        "premise: a Report timeout closed the staging window while the probe is outstanding"
+        "premise: an unreadable Report closed the staging window while the probe is outstanding"
     );
     at(&storage, Some(T0 + BOUND));
     ticks(&mut volume, &control, 4);

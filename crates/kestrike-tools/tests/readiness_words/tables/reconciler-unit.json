@@ -71,7 +71,17 @@
     "\n#define SPDK_SYS_CPU_REFUSED 126\n",
     "\": refused: this host's CPU lacks \"",
     "\", which the native install in this process is compiled for (\" RTE_MACHINE",
-    "\"); start it on a host whose CPU has them, or start a build made for this host's CPU\\n\""
+    "\"); start it on a host whose CPU has them, or start a build made for this host's CPU\\n\"",
+    "append(line, capacity, &used, program);\n\tappend(line, capacity, &used, \": refused: this host's CPU lacks \");",
+    "spdk_sys_cpu_gate(getauxval(AT_HWCAP), program_invocation_short_name);"
+   ]
+  },
+  {
+   "case": "the_reconciler_unit_stops_on_the_cpu_check_s_refusal_and_the_runbooks_give_its_line_and_its_remedy",
+   "document": "crates/kestrike-reconciler/src/cli.rs",
+   "region": [],
+   "in": [
+    "let _ = writeln!(std::io::stderr(), \"kestrike-reconciler: {message}\");"
    ]
   },
   {
@@ -81,6 +91,7 @@
    "in": [
     "the check prints one line on standard error and the process exits 126",
     "`kestrike-reconciler: refused: this host's CPU lacks <features>, which the native install in this process is compiled for (<core>); start it on a host whose CPU has them, or start a build made for this host's CPU`",
+    "The line opens with the name the file was started under: `kestrike-reconciler` for the unit's file, and the file's own name for a staged or a kept file that is started by its path.",
     "The tree holds AArch64 install records for the cores `neoverse-v1` (Graviton3) and `neoverse-v2` (Graviton4) alone",
     "the CPU check ends it at 126 ahead of any read, as it ends the service; a run that exits 2 or 126, or 1 on a failed clock, prints no line on standard output and names its cause on standard error",
     "`status=4/NOPERMISSION` or `status=126/n/a`"
@@ -91,7 +102,7 @@
    "document": "docs/runbooks/failover/RB-control-plane.md",
    "region": [{"step": "2", "field": "Action"}],
    "in": [
-    "Behind an exit 126, `grep -q -x -E \"kestrike-reconciler: refused: this host's CPU lacks [a-z0-9, ]+, which the native install in this process is compiled for \\([a-z0-9-]+\\); start it on a host whose CPU has them, or start a build made for this host's CPU\" <capture>; echo $?` tells by a 0 the CPU check's line, a line this step reads whole",
+    "Behind an exit 126, `grep -q -x -E \"kestrike-reconciler: refused: this host's CPU lacks [a-z0-9, ]+, which the native install in this process is compiled for \\([a-z0-9-]+\\); start it on a host whose CPU has them, or start a build made for this host's CPU\" <capture>; echo $?` tells by a 0 the CPU check's line, a line this step reads whole: it holds the name `kestrike-reconciler`, under which this step's command starts the file, the kernel's names of CPU features and a core's name, and no word of `{config}`",
     "it shows nothing of the control plane, and the unit's next start of that file ends at the same line",
     "Record the line, leave a running unit as it is and escalate to `{escalation_owner}` with step 3's branch for exit 126"
    ]
@@ -128,6 +139,7 @@
    "in": [
     "On a host whose CPU lacks one, the process prints one line on standard error and exits 126",
     "`kestrike-reconciler: refused: this host's CPU lacks <features>, which the native install in this process is compiled for (<core>); start it on a host whose CPU has them, or start a build made for this host's CPU`",
+    "The line opens with the name the file was started under, the last part of the first word of its command line: `kestrike-reconciler` for the file at the shipped unit's path, and the file's own name for a staged or a kept file that is started by its path, as `kestrike-reconciler.staged: refused: ...`. Where the program names itself in a line of its own, it prints `kestrike-reconciler` under any file name.",
     "The remedy is the service on a host whose CPU has those features, or an executable built for that host's CPU",
     "it has none for 126, whose line reads `status=126/n/a`"
    ]
@@ -143,6 +155,12 @@
    "document": "docs/runbooks/failover/RB-store-degraded.md",
    "region": [{"step": "R1", "field": "Timeout"}],
    "in": ["`TimeoutStopSec` of the unit (300 s)"]
+  },
+  {
+   "case": "a_stop_of_the_reconciler_unit_sends_sigterm_and_is_bounded_by_the_300_s_step_r1_states",
+   "document": "docs/runbooks/failover/RB-control-plane.md",
+   "region": [{"step": "3", "field": "Action"}, {"flat": true}],
+   "in": ["still lists it 300 s behind the signal, the unit's `TimeoutStopSec`"]
   },
   {
    "case": "a_stop_of_the_reconciler_unit_sends_sigterm_and_is_bounded_by_the_300_s_step_r1_states",
@@ -262,6 +280,75 @@
    ]
   },
   {
+   "case": "a_stopped_reconciler_completes_no_new_takeover_and_the_runbooks_say_what_a_lost_host_s_shards_wait_for",
+   "document": "docs/runbooks/failover/RB-control-plane.md",
+   "region": [{"section": "## What the code does"}],
+   "out": [
+    "Hosts run without the reconciler",
+    "their restarts, takeovers and serving read the store and their own device",
+    "a takeover is decided by the shard record's compare-and-swap"
+   ]
+  },
+  {
+   "case": "a_stopped_reconciler_completes_no_new_takeover_and_the_runbooks_say_what_a_lost_host_s_shards_wait_for",
+   "document": "docs/runbooks/failover/RB-control-plane.md",
+   "region": [{"section": "## What the code does"}],
+   "starts": "## What the code does - An owner whose attach entry on its shard's active volume is live serves without the reconciler, and its restart on its own host reads the store and its own device. A takeover needs the zone loop.",
+   "in": [
+    "The named standby refuses `unfenced`, ahead of its first write, until the volume's record holds the loop's mark of the lost owner and each other host of the record but the standby reads marked or gone (TAKEOVER-FENCE in `failover/takeover.rs`).",
+    "The loop alone writes a mark, behind its own detach of that host. While the unit is stopped, a standby takes over only where those marks already stand.",
+    "Every other shard of a lost host stays unserved, and its clients read the origin, until its owner serves again on its own host or a later run of the loop has fenced that owner, which takes that run at least the time that the item on a restart of the loop below states.",
+    "The shard of an owner whose attach entry the loop ended ahead of the stop waits for the same mark, also while that owner's host is up.",
+    "A stopped unit raises two tickets, `status-late` and then `status-absent`. Each fires once for the silence and names the zone and no shard. `fence-overdue` and `shard-unserved` count in a running loop and stay quiet.",
+    "On this tree the reconciler takes no step of the fence, so no standby takes a shard over whether the unit runs or not, and a stopped reconciler changes no ownership."
+   ],
+   "order": ["takes that run at least the time that the item on a restart of the loop below states", "A restart of the loop delays a takeover and loses none"]
+  },
+  {
+   "case": "a_stopped_reconciler_completes_no_new_takeover_and_the_runbooks_say_what_a_lost_host_s_shards_wait_for",
+   "document": "docs/runbooks/failover/RB-control-plane.md",
+   "region": [{"step": "3", "field": "Deviation"}],
+   "ends": "Every end of this step that leaves the unit of an actuating service stopped: name the stopped unit in the escalation, and say that no lost host's shard is taken over until a run of the loop has fenced its owner."
+  },
+  {
+   "case": "a_stopped_reconciler_completes_no_new_takeover_and_the_runbooks_say_what_a_lost_host_s_shards_wait_for",
+   "document": "docs/runbooks/failover/RB-control-plane.md",
+   "region": [{"row": "Revision"}],
+   "equals": "76"
+  },
+  {
+   "case": "a_stopped_reconciler_completes_no_new_takeover_and_the_runbooks_say_what_a_lost_host_s_shards_wait_for",
+   "document": "docs/runbooks/failover/RB-shard-unserved.md",
+   "region": [{"section": "## What the code does"}, {"before": "### Step 1: Name the shards"}],
+   "in": [
+    "The clocks live in the loop's memory, and a loop that restarts counts from zero. While no loop runs, no clock counts and this page cannot fire: `status-late` and `status-absent` are then the zone's rows, and [RB-control-plane](RB-control-plane.md#what-the-code-does) says what a lost host's shards wait for. For a shard that was down at the stop,"
+   ]
+  },
+  {
+   "case": "a_stopped_reconciler_completes_no_new_takeover_and_the_runbooks_say_what_a_lost_host_s_shards_wait_for",
+   "document": "crates/kestrike/src/failover/takeover.rs",
+   "region": [{"after": "fn fenced(&self, volume: &VolumeRecord)"}, {"before": "\n    }\n"}],
+   "in": ["volume.fenced_beside(self.restart.holder.host)", "(volume.deposed(self.target.owner)).filter(|_| set.is_ok())"]
+  },
+  {
+   "case": "a_stopped_reconciler_completes_no_new_takeover_and_the_runbooks_say_what_a_lost_host_s_shards_wait_for",
+   "document": "crates/kestrike/src/failover/takeover.rs",
+   "region": [],
+   "in": ["let mark = mark.ok_or_else(|| before(Check::Unfenced))?;"]
+  },
+  {
+   "case": "a_stopped_reconciler_completes_no_new_takeover_and_the_runbooks_say_what_a_lost_host_s_shards_wait_for",
+   "document": "crates/kestrike/src/failover/report/alarms.json",
+   "region": [{"member": ["rows", {"id": "status-late"}, "severity"]}],
+   "equals": "ticket"
+  },
+  {
+   "case": "a_stopped_reconciler_completes_no_new_takeover_and_the_runbooks_say_what_a_lost_host_s_shards_wait_for",
+   "document": "crates/kestrike/src/failover/report/alarms.json",
+   "region": [{"member": ["rows", {"id": "status-absent"}, "severity"]}],
+   "equals": "ticket"
+  },
+  {
    "case": "the_reconciler_unit_bounds_a_core_at_one_byte_and_a_dump_stays_on_its_host",
    "document": "crates/kestrike-reconciler/kestrike-reconciler.service",
    "region": [{"after": "\n[Service]\n"}, {"before": "\n[Install]\n"}],
@@ -293,9 +380,10 @@
     "Under zero `systemd-coredump` of systemd 252 keeps no core file and records the run's environment, command line and mappings in the journal.",
     "the unit file names no `Environment=` and no `EnvironmentFile=`, the service's sources read one variable, `INVOCATION_ID`",
     "left no entry of the collector in 9 deaths of 9, and the journal's line of its end read `code=killed`; under `LimitCORE=0` each of 9 left an entry with no core file, and the line read `code=dumped`.",
-    "The program sets the same limit for itself first in `main`, ahead of its read of the command line, so `init`, `verdict`, `check`, `install` and `marks` run by hand hold it whatever limit their shell holds, and so does a `run` under a unit whose limit a drop-in raised.",
+    "The program sets the same limit for itself in `main`, behind its disposition of `SIGXFSZ` and ahead of its read of the command line, so `init`, `verdict`, `check`, `install` and `marks` run by hand hold it whatever limit their shell holds, and so does a `run` under a unit whose limit a drop-in raised.",
     "`ulimit -c 1` of Bash 5.2 sets 1,024 bytes, and 512 in its POSIX mode, where `prlimit --core=1:1` sets 1 byte (one run each on that host).",
     "Where the hard limit is zero and the process may not raise it, as under a drop-in's `LimitCORE=0`, the limit stays zero, under which the kernel writes no core file and still starts a collector.",
+    "A `run` then writes one line on standard error ahead of its read of the configuration, `kestrike-reconciler: core limit: the hard limit of 0 bytes stays, since this process may not raise it: where the core pattern pipes to a collector, the kernel still hands it this process's memory`, and goes on, and each other command goes on with no line of it.",
     "A dump for a diagnosis therefore takes a privileged change of the running process's limit (prlimit(2)), which no run here made",
     "A dump that a host holds of this service stays on that host and is sent to nobody."
    ],
@@ -311,13 +399,20 @@
    "case": "the_reconciler_unit_bounds_a_core_at_one_byte_and_a_dump_stays_on_its_host",
    "document": "crates/kestrike-reconciler/src/main.rs",
    "region": [{"after": "fn main() -> ExitCode {\n"}, {"before": "std::env::args_os()"}],
-   "in": ["if let Err(error) = kestrike::soak::core_bounded() {\n        cli::report(format_args!(\"core limit: {error}\"));\n        return ExitCode::from(cli::EXIT_OPEN);"]
+   "in": ["let bounded = match kestrike::soak::core_bounded() {\n        Ok(bounded) => bounded,\n        Err(error) => {\n            cli::report(format_args!(\"core limit: {error}\"));\n            return ExitCode::from(cli::EXIT_OPEN);"],
+   "order": ["kestrike::soak::limits_as_errors()", "kestrike::soak::core_bounded()"]
+  },
+  {
+   "case": "the_reconciler_unit_bounds_a_core_at_one_byte_and_a_dump_stays_on_its_host",
+   "document": "crates/kestrike-reconciler/src/main.rs",
+   "region": [{"after": "std::env::args_os()"}, {"before": "type Load = "}],
+   "in": ["if !bounded && matches!(command, Command::Run { .. }) {\n        cli::report(format_args!(\"core limit: {}\", kestrike::soak::CORE_AT_ZERO));"]
   },
   {
    "case": "the_reconciler_unit_bounds_a_core_at_one_byte_and_a_dump_stays_on_its_host",
    "document": "crates/kestrike/src/soak/acceptance.rs",
-   "region": [{"after": "pub fn core_bounded() -> std::io::Result<()> {"}],
-   "in": ["rlim_cur: 1,\n        rlim_max: 1,", "libc::setrlimit(libc::RLIMIT_CORE, &raw const bound)", "0 if held.rlim_max == 0 => Ok(()),"]
+   "region": [{"after": "pub fn core_bounded() -> std::io::Result<bool> {"}],
+   "in": ["rlim_cur: 1,\n        rlim_max: 1,", "libc::setrlimit(libc::RLIMIT_CORE, &raw const bound)", "0 if held.rlim_max == 0 => Ok(false),", "pub const CORE_AT_ZERO: &str = \"the hard limit of 0 bytes stays, since this process may not raise it: where the core pattern pipes to a collector, the kernel still hands it this process's memory\";"]
   },
   {
    "case": "the_client_s_unit_and_its_start_bound_a_core_at_one_byte",
@@ -334,14 +429,18 @@
     "The unit sets `LimitCORE=1`: `serve` holds the principal's key of `--key-file`, and a dump of the process holds that key.",
     "where the host's core pattern pipes to a collector, the kernel starts the collector under a limit of zero and aborts the dump ahead of that start under 1 byte",
     "A start sets the same limit for itself ahead of its read of the key file, so a `serve` started by hand, or by a unit that lacks the line, holds it too.",
+    "Where the hard limit is zero and the start may not raise it, as a start without `CAP_SYS_RESOURCE` may not, the limit stays zero, under which the kernel writes no core file and still starts a collector that the core pattern pipes to.",
+    "The start then writes one line on standard error, `kestrike-client: the core limit: the hard limit of 0 bytes stays, since this process may not raise it: where the core pattern pipes to a collector, the kernel still hands it this process's memory`, and goes on.",
     "A dump that a host holds of this process stays on that host and is sent to nobody."
    ]
   },
   {
    "case": "the_client_s_unit_and_its_start_bound_a_core_at_one_byte",
    "document": "crates/kestrike/src/native/hosted.rs",
-   "region": [{"after": "Step::Start(kind, words) => {"}, {"before": "crate::soak::limits_as_errors()"}],
-   "in": ["if let Err(error) = crate::soak::core_bounded() {\n                return refused(format_args!(\"the core limit: {error}\"));"]
+   "region": [{"after": "Step::Start(kind, words) => {"}, {"before": "Streams::standard()"}],
+   "in": ["match crate::soak::core_bounded() {\n                Ok(true) => {}\n", "Ok(false) => complained(vec![format!(\n                    \"the core limit: {}\",\n                    crate::soak::CORE_AT_ZERO\n                )]),\n                Err(error) => return refused(format_args!(\"the core limit: {error}\")),"],
+   "out": ["complain("],
+   "order": ["crate::soak::limits_as_errors()", "stoppable()", "crate::soak::core_bounded()"]
   },
   {
    "case": "the_reconciler_unit_bounds_a_core_at_one_byte_and_a_dump_stays_on_its_host",

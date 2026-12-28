@@ -213,12 +213,77 @@ fn on_nvme_a_read_that_the_native_layer_refuses_at_the_pick_turns_the_driver_gon
             reached().is_empty(),
             "{code}: the read behind the refused one is not sent"
         );
+        let range = DeviceRange::new(9 * PAGE as u64, PAGE as u32).unwrap();
+        let at = 2 * PAGE;
+        let memory = DmaRange::new(
+            NonNull::from(&mut pages[at..at + PAGE]).cast(),
+            at,
+            PAGE as u32,
+        );
+        let refusal =
+            unsafe { disk.submit_read(CommandToken::from_raw(2), range, memory) }.unwrap_err();
         assert_eq!(
-            submit_at(&mut disk, Read, (2, 9), &mut pages),
-            Err(RefusalReason::DeviceGone),
-            "{code}"
+            (refusal.reason, refusal.code),
+            (RefusalReason::DeviceGone, Some(code))
         );
     }
+}
+
+#[test]
+fn a_held_nvme_read_does_not_start_after_the_shared_translation_was_revoked() {
+    use crate::storage::{Fenced, PoolKind};
+
+    SCRIPT.take();
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let (mut registration, stale) = registration_tests::ready_until_stale(&env, &arena);
+    let leased = SpdkDisk::<Scripted>::scripted_leased(
+        "scripted:held-recheck",
+        limits_of(8, 6, 1),
+        &mut registration,
+    );
+    let mut disk = of_kind(leased, DeviceKind::Nvme);
+    disk.enable_reservations(&registration).unwrap();
+    disk.admit_medium(&Fenced::assumed_for(disk.own()));
+    let page = arena.acquire(PoolKind::ReadResponse).unwrap();
+    let memory = page.range(PAGE as u32).unwrap();
+    let range = DeviceRange::new(0, PAGE as u32).unwrap();
+    // SAFETY: the page stays live and untouched through the proven stop.
+    unsafe { disk.submit_read(CommandToken::from_raw(1), range, memory) }.unwrap();
+    assert_eq!(
+        count(Call::Submit),
+        0,
+        "the read has not reached the device"
+    );
+    stale();
+    assert!(registration.recheck().is_err());
+    assert!(!registration.is_ready());
+    let picked = pick(&mut disk, 1);
+    let observation = (count(Call::Submit), picked, disk.lost());
+    let spare = arena.acquire(PoolKind::ReadResponse).unwrap();
+    let spare_memory = spare.range(PAGE as u32).unwrap();
+    // SAFETY: this second page is disjoint and also stays live through the stop.
+    let refusal = unsafe { disk.submit_read(CommandToken::from_raw(2), range, spare_memory) }.err();
+    let event = disk.controller_event();
+    let latched = disk.loss_word().is_some_and(|word| word.is_lost());
+    assert_eq!(disk.quiesce(), QuiesceStatus::Pending);
+    assert_eq!(disk.quiesce(), QuiesceStatus::Stopped);
+    registration
+        .device_stopped(disk.stop_proof().unwrap())
+        .unwrap();
+    assert!(
+        disk.detach(&registration_tests::undone(registration))
+            .is_ok()
+    );
+    assert_eq!(observation, (0, vec![], true));
+    assert!(latched, "the loss word is latched for the lane thread");
+    assert_eq!(
+        refusal.map(|r| (r.reason, r.code)),
+        Some((RefusalReason::DeviceGone, Some(libc::ESTALE)))
+    );
+    assert_eq!(
+        event, None,
+        "a translation change is not a controller reset"
+    );
 }
 
 #[test]
@@ -499,6 +564,36 @@ fn a_failed_poll_of_the_second_pair_turns_the_driver_gone_behind_the_first_pair_
         submit(&mut disk, Kind::Read, 2, &mut pages),
         Err(RefusalReason::DeviceGone)
     );
+}
+
+#[test]
+fn a_held_read_is_not_sent_behind_an_observed_loss_or_the_start_of_a_stop() {
+    for lost in [false, true] {
+        let mut pages = vec![0u8; 4 * PAGE];
+        let address = format!("scripted:held-before-event-{lost}");
+        let disk = driver(&address, limits_of(8, 10, 2), 2, &mut pages);
+        let mut disk = of_kind(disk, DeviceKind::Nvme);
+        assert_eq!(submit(&mut disk, Kind::Read, 0, &mut pages), Ok(()));
+        assert_eq!(count(Call::Submit), 0);
+        if lost {
+            SCRIPT.with_borrow_mut(|s| s.submit_rc.push_back(-libc::ENXIO));
+            assert_eq!(
+                submit(&mut disk, Kind::Write, 1, &mut pages),
+                Err(RefusalReason::DeviceGone)
+            );
+            assert!(disk.lost());
+            assert!(pick(&mut disk, 2).is_empty());
+        }
+        assert_eq!(disk.quiesce(), QuiesceStatus::Pending);
+        assert!(pick(&mut disk, 2).is_empty());
+        assert_eq!(disk.witness().accepted, 1);
+        assert_eq!(count(Call::Free), 0);
+        assert_eq!(disk.quiesce(), QuiesceStatus::Stopped);
+        assert!(pick(&mut disk, 2).is_empty());
+        assert_eq!(disk.witness().accepted, 0);
+        assert_eq!(count(Call::Free), 2);
+        assert_eq!(count(Call::Submit), usize::from(lost));
+    }
 }
 
 #[test]

@@ -38,7 +38,7 @@ mod overlap;
 mod parked;
 pub(crate) mod pool;
 pub(crate) mod prefix;
-mod preserve;
+pub(crate) mod preserve;
 mod projection;
 pub mod put;
 pub(crate) mod read;

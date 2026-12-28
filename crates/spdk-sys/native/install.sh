@@ -45,7 +45,14 @@
 # crates/spdk-sys/src/lib.rs names, `--prefix=PREFIX` and each
 # CONFIGURE_OPTION (`--target-arch=x86-64-v2`, `--enable-asan`), builds with
 # the DPDK driver set and installs with `setup_cmd=true`: the install step of
-# the pinned SPDK's python/Makefile runs `$(setup_cmd)`.
+# the pinned SPDK's python/Makefile runs `$(setup_cmd)`. The install's
+# metadata names the tree it was built in, a directory `mktemp -d` makes
+# under TMPDIR, among SPDK's libraries, and the crate's build reads that
+# answer in the form of native/answer.rs: build under a TMPDIR of plain ASCII
+# that holds no space and none of the characters crates/spdk-sys/src/lib.rs
+# lists for a prefix. `build` itself ends ahead of its clone where that
+# directory's path, as spelled or as resolved, holds a byte outside LISTED,
+# bytes that lie inside that form.
 # `build` records its build inputs in
 # PREFIX/share/spdk-sys/build-inputs.txt, whose lines "The tool native-install"
 # of docs/agents/tools.md lists, writes
@@ -88,7 +95,12 @@
 # must equal the install's headers' (native/header-digest.sh), taken with the
 # install's prefix replaced by the record's. The lineage is build.txt's
 # `Source` line and the `Patches` line of the install's measurement, and that
-# measurement must equal the one build.txt holds. The install's prefix is the `prefix` variable
+# measurement must equal the one build.txt holds. `record` asks `pkg-config`
+# nothing itself: the word `answer` of the tool `native-install` starts each
+# query over the install's metadata and prints the words of its answer one a
+# line, as the crate's build takes them (native/answer.rs), and `record`
+# stops with the word's exit code at a query that failed and at an answer
+# outside that file's table. The install's prefix is the `prefix` variable
 # of its libdpdk metadata, and the record's is its include root without the
 # final `/include`; where the install's include root is another path than its
 # prefix and `/include`, or the record's does not end in `/include`, the
@@ -357,7 +369,7 @@ normalize_include_root() {
 # `record` runs in a subshell, whose EXIT trap removes its scratch directory. `build` runs in the shell that calls
 # it, and that shell's EXIT trap removes the build's scratch tree.
 record() (
-  local prefix=$1 held=${2:-} written=${3:-} pc target cflags core includedir roots libs sanitizer install line
+  local prefix=$1 held=${2:-} written=${3:-} pc target cflags core includedir roots sanitizer install line
   local recorded scratch measured sources source headers patchset status=0 new= text answer configured
   local root resolved snapshot
   local digest=(native/header-digest.sh)
@@ -392,10 +404,12 @@ record() (
     || die "$build names \`$source\`, not the pinned SPDK $SPDK_COMMIT and DPDK $DPDK_COMMIT"
   pc=$prefix/lib/pkgconfig
   target=$(uname -m)-unknown-linux-gnu
-  read -r -a cflags <<<"$(PKG_CONFIG_PATH=$pc PKG_CONFIG_LIBDIR=$pc pkg-config --cflags libdpdk spdk_nvme spdk_env_dpdk)"
+  # Each line of the word's answer is one word of `pkg-config`'s: a word holds no white space.
+  answer=$("${TOOL[@]}" answer "$pc" --cflags libdpdk spdk_nvme spdk_env_dpdk) || exit
+  mapfile -t cflags <<<"$answer"
   core=$(printf '%s\n' "${cflags[@]}" | sed -n 's/^-m\(cpu\|arch\)=//p' | head -n 1)
   [ -n "$core" ] || die "the install's flags name no -mcpu or -march core"
-  includedir=$(PKG_CONFIG_PATH=$pc PKG_CONFIG_LIBDIR=$pc pkg-config --variable=includedir libdpdk)
+  includedir=$("${TOOL[@]}" answer "$pc" --variable=includedir libdpdk) || exit
   # The include-root rule the readers apply: select.rs (include_root) and scripts/rust-lane.sh (native_identity).
   [ "${cflags[0]:-}" = "-I$includedir" ] \
     || die "the install's flags open with ${cflags[0]:-}, not its include root -I$includedir"
@@ -405,9 +419,12 @@ record() (
   # install whose archives `measure` hashes under PREFIX/lib.
   [ "$includedir" -ef "$prefix/include" ] \
     || die "the install's pkg-config names the include root $includedir, which is another directory than $prefix/include"
-  libs=$(PKG_CONFIG_PATH=$pc PKG_CONFIG_LIBDIR=$pc pkg-config --static --libs libdpdk)
+  # The install links `-lasan` where that word is one of libdpdk's static libraries, a whole line of the word's
+  # answer, as select.rs (sanitizer) reads the same words. The test is a pattern of the shell over the answer
+  # between two line feeds: it starts no process, so the answer alone decides it.
+  answer=$("${TOOL[@]}" answer "$pc" --static --libs libdpdk) || exit
   sanitizer=
-  [[ " $libs " != *" -lasan "* ]] || sanitizer=address
+  [[ $'\n'"$answer"$'\n' != *$'\n'-lasan$'\n'* ]] || sanitizer=address
   install=src/generated/installs/$target-$core${sanitizer:+-asan}
   [ -f "$install" ] || die "no install record $install; run regenerate.sh against this install first"
   [ ! -L "$install" ] || die "the install record $install is a link; record rewrites a regular file of this checkout"
@@ -425,7 +442,7 @@ record() (
   # The word `digest-prefixes` of the tool `native-install` holds the prefix rule, as select.rs (prefixes) holds it
   # for the build. It answers `record` and the record's prefix where the digest is taken with the install's prefix,
   # which its DPDK metadata names, replaced by the record's, and `raw` where it is taken of the raw bytes.
-  configured=$(PKG_CONFIG_PATH=$pc PKG_CONFIG_LIBDIR=$pc pkg-config --variable=prefix libdpdk)
+  configured=$("${TOOL[@]}" answer "$pc" --variable=prefix libdpdk) || exit
   answer=$("${TOOL[@]}" digest-prefixes "$includedir" "$configured" "$recorded") || exit
   [ "$answer" = raw ] || digest+=(--prefixes "$configured" "${answer#record }")
   # regenerate.sh rewrites a record whose headers changed, and drops its lineage, so the lineage lands on a record

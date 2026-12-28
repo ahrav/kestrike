@@ -389,14 +389,6 @@ fn a_tenure_whose_device_answers_fires_no_row_while_it_serves_nothing_and_under_
     assert_eq!(listed(&driver.fired(&catalog())), QUIET);
 }
 
-/// Every status of a stall, in both forms, reads the serving state `serving` under the tenure of the status ahead
-/// of it, with no withdrawal and no exit, and a Report older by one status period than the status before read.
-/// Each carries the stall's refusal, `report-timeout` where the device ends no Report and `report-malformed`
-/// where it fails each one: the first Report that passes its deadline, or ends with such a status, closes the
-/// window. Once the device answers again the tenure serves on: a status reads no refusal and a Report no older
-/// than one period and its deadline, under the same tenure. The duties name no exit on any round, the reservation
-/// keeps its registrants and takes Reports alone, and the stored record names the tenure and the volume it named,
-/// as [`tenure`] holds for every history.
 #[test]
 fn a_serving_owner_whose_device_stalls_keeps_its_tenure_and_serves_on_once_the_device_answers() {
     for stall in [Stall::Silent, Stall::Failing] {
@@ -411,7 +403,10 @@ fn a_serving_owner_whose_device_stalls_keeps_its_tenure_and_serves_on_once_the_d
             let serving = (Some(State::Serving), ahead.tenure, None, None);
             assert_eq!(kept, serving, "{stall:?}: status {at}");
             assert_eq!(entry.report_age_us, Some(age), "{stall:?}: status {at}");
-            let refusal = Some(stall.refusal());
+            let refusal = match stall {
+                Stall::Silent if age < WINDOW_US => None,
+                _ => Some(stall.refusal()),
+            };
             assert_eq!(entry.refusal, refusal, "{stall:?}: a Report {age} us old");
         }
         let behind = played.behind;
@@ -460,11 +455,6 @@ fn the_page_fires_one_status_period_behind_its_number_for_both_stalls_and_for_no
     }
 }
 
-/// A suffix block that waits when a silent stall starts waits through it: a closed window takes no block for
-/// writing. Every status of the stall reads the one block pending and a lag older by one status period than the
-/// status before read, counted from the block's first record, which the INVALIDATE appended inside the Report
-/// period ahead of the stall. Neither row has fired through the status at the page's number, where the lag reads
-/// below it; the next status fires both, `suffix-flush-lag` beside the page.
 #[test]
 fn a_block_that_waits_when_a_silent_stall_starts_tickets_beside_the_page() {
     let shipped = catalog();
@@ -482,7 +472,7 @@ fn a_block_that_waits_when_a_silent_stall_starts_tickets_beside_the_page() {
         let stalled = (
             Some(State::Serving),
             Some(age),
-            Some(Refusal::ReportTimeout),
+            (age >= WINDOW_US).then_some(Refusal::ReportTimeout),
         );
         assert_eq!(read, stalled, "status {at}");
         assert_eq!(entry.suffix.blocks, Gauge::known(1, 8), "status {at}");
