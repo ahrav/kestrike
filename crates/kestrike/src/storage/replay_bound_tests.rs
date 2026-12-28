@@ -22,6 +22,8 @@ enum Kind {
     Sevens,
     /// INSERTs of `EXTENT_LIMIT` extents, the most a record takes.
     Widest,
+    /// [`Kind::Widest`] under a reader's limit of one extent.
+    Past,
     /// [`Kind::Widest`] whose second INSERT claims the first unit of the first. The replay withholds both entries,
     /// so the load issues each read of the suffix once more.
     Shared,
@@ -48,7 +50,7 @@ impl Kind {
     /// The most extents an INSERT of the kind carries, which the kind's replay takes as its reader's limit.
     fn extents(self) -> usize {
         match self {
-            Self::Inserts | Self::Removes => 1,
+            Self::Inserts | Self::Removes | Self::Past => 1,
             Self::Sevens | Self::Mixed => 7,
             Self::Widest | Self::Shared | Self::Replaces => EXTENT_LIMIT as usize,
         }
@@ -91,9 +93,10 @@ fn levels(
         Kind::Inserts => (dense_levels(0, SLOT, limits).remove(0), 3 * SLOT),
         Kind::Removes => (dense_levels(1, SLOT, limits).remove(0), SLOT),
         Kind::Sevens => (dense_levels(2, SLOT, limits).remove(0), 3 * SLOT),
-        Kind::Widest => {
+        Kind::Widest | Kind::Past => {
             let wide = |serial| Record::Insert(wide(serial, EXTENT_LIMIT, limits));
-            ((1..=96).map(wide).collect(), SLOT + 96)
+            let kept = if kind == Kind::Past { 0 } else { 96 };
+            ((1..=96).map(wide).collect(), SLOT + kept)
         }
         Kind::Shared => {
             let shared = wide(1, 1, limits).extents[0];
@@ -294,6 +297,17 @@ fn a_dense_suffix_replays_within_its_charge_in_order_and_wrapped() {
             assert!(read.raw < read.peak && charged(&read, kind), "{what}");
         }
     }
+}
+
+#[test]
+fn inserts_past_the_reader_s_limit_replay_within_the_charge_of_that_limit_and_install_none() {
+    let (read, held) = replayed(Kind::Past, 4, Shape::InOrder);
+    assert_eq!(held, SLOT);
+    assert_eq!((read.load, read.rereads), ((held, 0, true), 0), "{read:?}");
+    assert!(
+        read.raw < read.peak && charged(&read, Kind::Past),
+        "{read:?}"
+    );
 }
 
 #[test]
