@@ -1952,7 +1952,7 @@ pub(crate) struct WrapperCall<'a> {
 
 /// `wrapper_call` reads the call of [`WRAPPER`] at `place` of `entries`, the tokens of one scope of
 /// `text`, and returns `None` for a call of another form and for every other token. The call is an item
-/// under one attribute and no doc comment, and is written `test_module! { VISIBILITY mod NAME; }` on one
+/// under one attribute and no doc comment of its own, and is written `test_module! { VISIBILITY mod NAME; }` on one
 /// line with single spaces, the visibility and its space left out where there is none. No formatter
 /// reads the tokens between a call's braces, so this form is what holds their layout. The caller judges
 /// the attribute.
@@ -1968,7 +1968,11 @@ pub(crate) fn wrapper_call<'a>(
     let [attribute] = outer_groups(text, entries, place)[..] else {
         return None;
     };
-    let documented = |at: usize| matches!(entries[at].1.kind(), Token::DocComment);
+    let documented = |at: usize| {
+        let text = word(text, entries[at].1);
+        matches!(entries[at].1.kind(), Token::DocComment)
+            && !["//!", "/*!"].iter().any(|inner| text.starts_with(inner))
+    };
     if entries[place - 1].0 != attribute || (place > 2 && documented(place - 3)) {
         return None;
     }

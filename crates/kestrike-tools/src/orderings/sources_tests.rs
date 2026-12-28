@@ -10748,13 +10748,15 @@ fn wrapping(
 const HELD: &str = "crates/kestrike/src/sub/held.rs";
 
 /// A wrapped declaration has the standing of the same declaration written plain: the file is excluded
-/// where a test-only item alone loads it, and another mount of it in production still wins.
+/// where a test-only item alone loads it, and another mount of it in production still wins. The inner
+/// doc comment of the module around a call is none of the call's.
 #[test]
 fn a_wrapped_declaration_excludes_its_file_as_the_plain_one_does() {
     let excluded = (vec![], vec![HELD.to_owned()], vec![], None);
     let production = (vec![HELD.to_owned()], vec![], vec![], None);
     let gates = [
         "#[cfg(test)]",
+        "//! A line.\n\n#[cfg(test)]",
         "#[cfg(all(test, target_os = \"linux\", target_pointer_width = \"64\"))]",
     ];
     for gate in gates {
