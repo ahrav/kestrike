@@ -412,9 +412,12 @@ where its own tokens hold no
 `::core::compile_error`, the one path of the lookup's list. An admitted
 call of `test_module!`, in the form the scope rule below states, is
 cleared too and is the declaration it holds, where `mod.rs` holds the
-macro's one definition and no later file of the walk names the macro
-but in such calls; a module that one scope declares both plain and in
-such a call has no model source. Every other
+macro's one definition. A file of the walk that names the macro in
+another way is read again with each such call opaque; the lookup takes
+back no clearance in a file ahead of that one, reads the file it ends
+in for no name, and holds a call in `lib.rs` for opaque. A module that
+one scope declares both plain and in such a call has no model source.
+Every other
 item invocation is opaque, `thread_local!`, `include!` and a macro of
 the file among them. A module counted once is followed only where every
 item invocation of the module the walk stands in is cleared. A module
@@ -560,7 +563,8 @@ a `.rs` file that cannot be read, that holds a carriage return with no
 line feed behind it or that the token reader refuses; a macro, its
 definition or an invocation, whose tokens hold `mod` or a path
 attribute, apart from the one definition of `test_module!` and its
-admitted calls; the name `test_module` outside those; the keyword
+admitted calls; the name `test_module` outside those, or as the name of
+the module that such a call declares; the keyword
 `macro`; a `mod` keyword outside a macro's
 tokens that starts no module declaration, as among an attribute's
 arguments; a module declaration whose name holds a character outside
@@ -591,7 +595,12 @@ attribute, `#[cfg(test)]` or
 written
 `test_module! { mod name; }` on one line, with at most a visibility
 ahead of `mod`: the rule reads it as that declaration written plain at
-its place. Inside inline `mod` blocks a bare declaration and a path
+its place. The rule holds the definition and the call's `cfg` by the
+joined text of their tokens, which passes over a doc comment on the
+definition, and the call by its bytes, which holds the layout and
+parses no visibility. Beside a second definition with other tokens the
+survey stops on the name, and the module read still takes each such
+call for its declaration, with no refusal at the call. Inside inline `mod` blocks a bare declaration and a path
 attribute both load from
 the declaring directory extended by the blocks' names. Such a
 declaration can stand in a module file of any directory above the
@@ -668,7 +677,8 @@ holds every path attribute of a declaration to the checkout but one with
 an escape. Among
 the tokens of a macro, the group behind a name and `!` or behind
 `macro_rules`, `!` and a name, a path attribute or a `mod` keyword loads
-nothing outside an admitted call of `test_module!`. A module name may be a raw identifier. A module file is refused
+nothing outside a call of `test_module!` that the module read takes for
+its declaration. A module name may be a raw identifier. A module file is refused
 where it declares a module whose name, or the name of an inline module
 around it, holds a character outside letters, numbers and `_`, or U+212A.
 
@@ -863,7 +873,7 @@ that directory, which `check` refuses with exit 2.
   module whose name or inline module holds a character outside letters,
   numbers and `_`, or U+212A, or a path attribute or a
   `mod` keyword among the tokens of a macro other than `test_module!` in
-  its one definition and its admitted calls, a live path attribute of a
+  its one definition and in the calls that the module read takes, a live path attribute of a
   package source that the shared include scanner misses or a match of
   that scanner outside live code, an include path holding an escape, an
   include inside the package that is no Rust source the scan reads, the
