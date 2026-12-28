@@ -43,9 +43,11 @@
 //!   and still runs is one that serves.
 //! - WAITS-HAVE-NO-BOUND: `start` and `supervised-restart` give their waits no bound. A child that ends
 //!   short is followed by the supervisor's next one, which can be the one that serves, so neither ends
-//!   short behind a child's end. `start` ends short where the unit reads `inactive` or `failed`;
-//!   `supervised-restart` reads no unit and has no short end of its own behind a kill whose end the
-//!   record shows by signal 9. The caller's deadline bounds both.
+//!   short behind a child's end. `start` ends short where the unit reads `inactive` or `failed`.
+//!   `supervised-restart` reads no unit. Behind a kill it ends short where the record shows the noted
+//!   child's end otherwise than by signal 9, and where it shows no end of that child and a child started
+//!   behind it: a child takes no line behind a later start, so no line of the record could end that wait.
+//!   The caller's deadline bounds both.
 //! - REPORTS-OR-NO-ZERO: each word's report is one line on standard output, and a word whose report that
 //!   stream refused does not end at 0.
 //! - A-SENT-SIGNAL-IS-NO-STATUS-1: `kill` ends at status 1 only where it sent no signal. Behind a signal
@@ -137,7 +139,9 @@ readings; end_seen_us is the time of the killed child's end line; successor, sta
 are of the first child behind it that reached the phase Serving; last_status_us is the time of the killed \
 child's last status line, its last change of phase or of withdrawal label and no time of its last status \
 period, or `none` for a child killed ahead of its first status; first_status_us is the time of the first \
-status line behind the killed child's end, whichever child wrote it. Where no kill file names a child of \
+status line behind the killed child's end, whichever child wrote it. It ends at status 1 where the \
+record shows the killed child's end otherwise than by signal 9, or no end of it and a child started \
+behind it. Where no kill file names a child of \
 the record it prints `supervised-restart volume=V serving=N` once the newest child serves, as start \
 reads it.
 stop prints `stop unit=U state=inactive`.
@@ -224,7 +228,8 @@ fn serving<'r>(runs: &'r [Run], running: &dyn Fn(&Run) -> bool) -> Option<(&'r R
 ///
 /// # Errors
 ///
-/// The line of a killed child whose end the record shows otherwise than by signal 9.
+/// The line of a killed child whose end the record shows otherwise than by signal 9, and of one that the
+/// record shows with no end and a child started behind it.
 fn restart(
     note: Option<&Killed>,
     runs: &[Run],
@@ -237,8 +242,14 @@ fn restart(
         return Some(Ok(format!("volume={volume} serving={serving}")));
     };
     let (ended, later) = (&runs[at], &runs[at + 1..]);
-    let end = ended.end.as_ref()?;
     let (volume, killed) = (note.volume.as_str(), note.incarnation.get());
+    let Some(end) = ended.end.as_ref() else {
+        // A child takes no line behind a later start, so its end can come only while it is the last.
+        let unended = format!(
+            "the record shows no end of incarnation {killed} and a child started behind it"
+        );
+        return (!later.is_empty()).then_some(Err(unended));
+    };
     if end.waited != Waited::Signal(SIGKILL) {
         let waited = match end.waited {
             Waited::Exit(code) => format!("exit={code}"),

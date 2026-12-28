@@ -1200,8 +1200,10 @@ fn stop_asks_with_no_wait_and_ends_at_0_once_its_unit_reads_inactive_and_at_4_at
 /// `start` line as well: over a record whose one child has the note's volume and incarnation, a note with
 /// another process ID and one with another start time are each an earlier cycle's, and the word prints
 /// the serving child as it does with no kill file. A killed child whose end the record shows as an exit
-/// ends the word with status 1, and so do a kill file that holds no note and a state directory with no
-/// record.
+/// ends the word with status 1; so does one that the record shows with no end and a child started behind
+/// it, at the first look, since no line of the record can end that child any more and a word that
+/// waited for its end would wait for good; and so do a kill file that holds no note and a state directory
+/// with no record.
 #[test]
 fn supervised_restart_prints_the_restart_s_times_behind_a_kill_and_the_serving_child_without_one() {
     let (files, state, config) = lab_host("exercise-restart", None);
@@ -1302,6 +1304,17 @@ fn supervised_restart_prints_the_restart_s_times_behind_a_kill_and_the_serving_c
         (other.status, other.out.as_str(), other.err.as_str()),
         (Some(1), "", line)
     );
+    let behind =
+        "start volume=vol-0a incarnation=8 at_us=1300 pid=43 started=12 command=owner run\n";
+    std::fs::write(&record, format!("{killed}{behind}")).expect("the record");
+    let unended = run(&[]);
+    let line = "kestrike-owner: supervised-restart: the record shows no end of incarnation 7 and a \
+                child started behind it\n";
+    assert_eq!(
+        (unended.status, unended.out.as_str(), unended.err.as_str()),
+        (Some(1), "", line)
+    );
+    assert_eq!(unended.waits, 0);
     std::fs::write(&note, kill.replace(" pid=41", "")).expect("the kill file");
     let unread = run(&[]);
     let opens = "kestrike-owner: supervised-restart: the kill file: ";
