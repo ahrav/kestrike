@@ -543,6 +543,15 @@ fn a_refused_configuration_key_file_or_port_ends_with_status_2_ahead_of_the_owne
         status == 2 && lines.starts_with(refused),
         "{status}: {lines}"
     );
+    let rates = "port=4000\nvolume_iops=16000\nvolume_bytes_per_sec=4194304000\n";
+    let rated = changed(&config, "rated.conf", "port=4000\n", rates);
+    let stated = "kestrike-owner: run: the configuration is refused for the mapped ebs device 0000:00:1f.0: the \
+                  values of volume_iops, volume_bytes_per_sec are refused: no owner starts from a stated rate of \
+                  its volume: the table a rate derives waits for the stop that ends an owner's open writes ahead \
+                  of the disable, and for its runs on a device; take both keys out of the configuration, and the \
+                  owner starts with the shape of its kind\n";
+    let refused = kept(dirs, &line(&rated, "1", "none"));
+    assert_eq!(refused, (2, stated.to_owned()));
     let held = OwnerLock::acquire(&state).expect("the case holds the owner lock");
     let locked = "kestrike-owner: run: refused: the state directory's lock is held\n";
     let accepted = kept(dirs, &line(&config, "7", "rerun"));
