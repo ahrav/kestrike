@@ -50,6 +50,7 @@
 //!   end reads: its phase, and the status itself only where the cell refused it. A frame the reader
 //!   refuses, and a status of another volume or incarnation, is dropped with a line on the error stream:
 //!   the pipe stays open, the next read takes the next frame, and the child is not ended for it. A
+//!   status of another shard than the lab store's is dropped as one of another volume is. A
 //!   publication the cell refuses is dropped while the child runs: the child's next status replaces it.
 //! - HAND-OVER-BY-THE-KEEPER: behind an exit by status that the wait returned, the shell gives the keeper,
 //!   as the final status the core's hand-over publishes, the child's newest status only where the cell
@@ -114,6 +115,7 @@ use crate::host::supervise::{
     Unpublished,
 };
 use crate::host::time_namespace::{Refused, Source};
+use crate::soak::store::SHARD;
 use crate::storage::{BootClock, ServingClock};
 
 /// The shell's policy sets a 42 s bound on `Terms::run_behind_us`.
@@ -681,6 +683,13 @@ impl Shell<'_> {
                         "a status of volume {} is dropped: the supervised volume is {}",
                         status.volume.as_str(),
                         volume.as_str()
+                    ));
+                    continue;
+                }
+                Ok(status) if status.shard.get() != SHARD => {
+                    self.say(format_args!(
+                        "a status of shard {} is dropped: the lab store's shard is {SHARD}",
+                        status.shard.get()
                     ));
                     continue;
                 }

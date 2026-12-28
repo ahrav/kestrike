@@ -2121,10 +2121,11 @@ fn behind_a_fault_s_end_the_cell_reads_the_held_final_status_until_the_successor
     );
 }
 
-/// A status of an incarnation other than the running child's, a status of another volume and a frame the
+/// A status of an incarnation other than the running child's, a status of another volume, a status of
+/// another shard than the lab store's and a frame the
 /// reader refuses are each dropped: none reaches the cell or the record, the shell says what it dropped, one
 /// line a frame, and the frames around them count as they stand. A shell that published a frame of another
-/// incarnation or volume would leave a line of it in the record. The same three frames then stand as a
+/// incarnation, volume or shard would leave a line of it in the record. The same four frames then stand as a
 /// child's last ones ahead of its exit, behind a serving status the case took from the cell: no later status
 /// replaces what the cell holds, so the cell reads empty behind the second start. A shell that published a
 /// status ahead of its judgment, and then dropped it with its line, would leave that status in the cell.
@@ -2146,9 +2147,14 @@ fn a_status_of_another_incarnation_or_volume_and_a_refused_frame_are_dropped_and
                     ..status(incarnation, Phase::Parked, None)
                 };
                 frames.push(("alien", alien));
+                let apart = Status {
+                    shard: Shard::new(2).unwrap(),
+                    ..status(incarnation, Phase::Parked, None)
+                };
+                frames.push(("apart", apart));
                 frames
             };
-            let act = "t,f=starting,f=stale,f=alien,f=short,f=serving,b,i";
+            let act = "t,f=starting,f=stale,f=alien,f=apart,f=short,f=serving,b,i";
             let (ended, said) = staged(&stage, &[act], &cell, &laid, |stage| {
                 stage.recorded("status ", " phase=Serving");
                 until("the start", || stage.starts().first().cloned());
@@ -2160,6 +2166,7 @@ fn a_status_of_another_incarnation_or_volume_and_a_refused_frame_are_dropped_and
                  incarnation {running}\n\
                  kestrike-owner: supervise: a status of volume vol-0b is dropped: the supervised volume is \
                  vol-0a\n\
+                 kestrike-owner: supervise: a status of shard 2 is dropped: the lab store's shard is 1\n\
                  kestrike-owner: supervise: a frame of incarnation {running}'s status pipe is refused and \
                  dropped: Length\n",
                     other(running).get(),
@@ -2180,7 +2187,7 @@ fn a_status_of_another_incarnation_or_volume_and_a_refused_frame_are_dropped_and
             let stage = Stage::new("supervise-stale-last");
             let cell = StatusCell::default();
             let read = std::sync::OnceLock::new();
-            let act = "f=starting,f=serving,b,w=on,f=stale,f=alien,f=short,x=3";
+            let act = "f=starting,f=serving,b,w=on,f=stale,f=alien,f=apart,f=short,x=3";
             let (ended, said) = staged(&stage, &[act, "serve"], &cell, &laid, |stage| {
                 stage.recorded("status ", " phase=Serving");
                 let took = cell.take();
