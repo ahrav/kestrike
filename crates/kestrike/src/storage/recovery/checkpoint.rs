@@ -82,7 +82,7 @@ use super::super::record::{
     RecordLayout, RecordPricer, ValidRecordConfig, admits, encode_header, header_bytes,
     verify_header,
 };
-use super::capture::CaptureEntry;
+use super::capture::{CaptureEntry, SideList};
 use super::delta::{BlockHole, Identity, identity_of};
 use super::delta_replay::{Checked, Fate, Patch, Seek, SuffixReport, patch, replayed};
 use super::load_guard::{
@@ -418,12 +418,19 @@ impl Counted {
     }
 
     /// Counts one more entry of `extents` extents.
-    fn add(&mut self, allocation: u64, extents: usize) {
+    pub(super) fn add(&mut self, allocation: u64, extents: usize) {
+        #[cfg(test)]
+        COUNTED.with(|entries| entries.set(entries.get() + 1));
         self.rows += extents as u64;
         if self.invalid.is_none() && (extents == 0 || extents > usize::from(u16::MAX)) {
             self.invalid = Some(allocation);
         }
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static COUNTED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// The words of one row before its extent count: the key in four words, the allocation, the session, the cache
@@ -599,10 +606,10 @@ impl Cut {
     }
 
     /// Moves the side list `saved` behind the walked members; its entries stay under the charge that held them.
-    pub fn save(&mut self, saved: Vec<CaptureEntry>) {
-        for entry in &saved {
-            self.counted.add(entry.allocation, entry.extents.len());
-        }
+    pub fn save(&mut self, saved: SideList) {
+        let (saved, counted) = saved.into_counted();
+        self.counted.rows += counted.rows;
+        self.counted.invalid = self.counted.invalid.or(counted.invalid);
         self.members += saved.len();
         self.saved = saved;
     }

@@ -2254,13 +2254,14 @@ fn a_status_with_a_name_outside_utf8_passes_the_namespace_check() {
 fn a_thread_names_itself_under_a_read_only_proc() {
     let id = "child::tests::descriptor::a_thread_names_itself_under_a_read_only_proc";
     if !is_child(id) {
-        if !unshares(&MOUNTING) {
+        if !mount_namespace() {
             return;
         }
         let outcome = ExactChild::spawn_under_through(Launch::spawn, "unshare", &MOUNTING, id, &[])
             .expect("premise: `unshare` starts")
             .finish(Instant::now() + DEADLINE);
         assert!(credited(id, &outcome), "{outcome:?}");
+        println!("body ran {id}");
         return;
     }
     report(&entered(id));
@@ -2487,6 +2488,15 @@ fn bound(source: &str, target: &str) {
 
 const MOUNTING: [&str; 3] = ["--user", "--map-root-user", "--mount"];
 
+fn mount_namespace() -> bool {
+    let made = unshares(&MOUNTING);
+    assert!(
+        made || std::env::var_os("KESTRIKE_REQUIRE_BODY").is_none(),
+        "not run where KESTRIKE_REQUIRE_BODY requires the case's body"
+    );
+    made
+}
+
 fn kind_at(dir: &Path, mounts: &[Mount]) -> Option<String> {
     let id = mount_id(dir).ok()?;
     let mut records = mounts.iter().filter(|mount| mount.id == id);
@@ -2502,7 +2512,7 @@ fn a_directory_takes_the_kind_of_the_mount_it_stands_on() {
             .mode(0o700)
             .create(scratch.dir.join("a"))
             .unwrap();
-        if !unshares(&MOUNTING) {
+        if !mount_namespace() {
             return;
         }
         PLACED.set(scratch.dir.clone());
@@ -2510,6 +2520,7 @@ fn a_directory_takes_the_kind_of_the_mount_it_stands_on() {
             .expect("premise: `unshare` starts")
             .finish(Instant::now() + DEADLINE);
         assert!(credited(id, &outcome), "{outcome:?}");
+        println!("body ran {id}");
         return;
     }
     report(&entered(id));
@@ -2540,13 +2551,14 @@ fn a_directory_takes_the_kind_of_the_mount_it_stands_on() {
 fn a_record_on_another_mount_is_refused() {
     let id = "child::tests::descriptor::a_record_on_another_mount_is_refused";
     if !is_child(id) {
-        if !unshares(&MOUNTING) {
+        if !mount_namespace() {
             return;
         }
         let outcome = ExactChild::spawn_under_through(Launch::spawn, "unshare", &MOUNTING, id, &[])
             .expect("premise: `unshare` starts")
             .finish(Instant::now() + DEADLINE);
         assert!(credited(id, &outcome), "{outcome:?}");
+        println!("body ran {id}");
         return;
     }
     report(&entered(id));
@@ -2709,13 +2721,14 @@ fn under_mounts(id: &str, case: impl FnOnce()) {
         case();
         return;
     }
-    if !unshares(&MOUNTING) {
+    if !mount_namespace() {
         return;
     }
     let outcome = ExactChild::spawn_under_through(Launch::spawn, "unshare", &MOUNTING, id, &[])
         .expect("premise: `unshare` starts")
         .finish(Instant::now() + DEADLINE);
     assert!(credited(id, &outcome), "{outcome:?}");
+    println!("body ran {id}");
 }
 
 const ROUNDS: usize = 16;

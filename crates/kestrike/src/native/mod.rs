@@ -274,7 +274,7 @@ pub use dataplane::{
 pub(crate) use dataplane::{StopFailure, watched};
 #[cfg(any(test, feature = "measure"))]
 pub(crate) use device_file::{DeviceFile, Unopened};
-pub use dma::{DmaMode, DmaPolicy, DmaReport, IovaMode};
+pub use dma::{DmaMode, DmaObserved, DmaPolicy, DmaReport, IovaMode};
 #[cfg(test)]
 pub(crate) use ena::CAUSE_TURNS;
 pub use ena::{

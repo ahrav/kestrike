@@ -106,6 +106,7 @@
 //!   reset and those walks, one install tick, or the commit's ledger read and readiness event. The decode keeps at most
 //!   [`SPARES`](super::super::recovery::checkpoint::SPARES) emptied read buffers for the owner's copies, counted in
 //!   its estimate.
+//!   On a single-place volume, a warm load links members in extent order.
 
 use std::sync::Arc;
 

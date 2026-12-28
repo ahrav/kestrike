@@ -100,6 +100,9 @@ impl<C: Retaining> Core<C> {
                 range,
                 chunk,
                 window_crcs,
+                body_crcs: &[],
+                digests: &[],
+                digest_valid: 0,
             },
             now_us,
         )
@@ -3416,14 +3419,26 @@ fn a_delivered_chunk_caches_the_digests_of_its_whole_fragments() {
     for split in [None, Some(12_288u64)] {
         let mut core = core();
         let id = started(&mut core, &get(1, 0, 8), 8);
-        let mut digest = |bytes: &[u8]| Some(stand_in_digest(bytes));
         let chunks: Vec<std::ops::Range<u64>> = match split {
             None => std::iter::once(0..body as u64).collect(),
             Some(at) => vec![0..at, at..body as u64],
         };
         for range in chunks {
             let bytes: Chunk = payload[range.start as usize..range.end as usize].into();
-            assert!(core.serve.chunk_with_digests(
+            let first = range.start / 8192;
+            let (mut digests, mut digest_valid) = (Vec::new(), 0_u64);
+            for index in first..range.end.div_ceil(8192) {
+                let (start, end) = (index * 8192, ((index + 1) * 8192).min(body as u64));
+                let whole = start >= range.start && end <= range.end;
+                let held = &payload[start as usize..end as usize];
+                digests.push(if whole {
+                    stand_in_digest(held)
+                } else {
+                    [0; 16]
+                });
+                digest_valid |= u64::from(whole) << (index - first);
+            }
+            assert!(core.serve.chunk(
                 &mut core.requests,
                 id,
                 manifest,
@@ -3431,9 +3446,11 @@ fn a_delivered_chunk_caches_the_digests_of_its_whole_fragments() {
                     range,
                     chunk: bytes,
                     window_crcs: &[],
+                    body_crcs: &[],
+                    digests: &digests,
+                    digest_valid,
                 },
                 0,
-                Some(&mut digest),
             ));
         }
         let sent = frames(&mut core);
@@ -5002,4 +5019,219 @@ fn late_frames_and_read_events_of_a_cancelled_request_change_nothing_of_its_succ
     );
     assert_eq!(core.release_drained(|id| id == old), 1);
     assert_eq!(core.requests.slot(PeerId(0), 0).unwrap().active, Some(next));
+}
+
+/// An ACK of the asking session under the key of a request the owner ended with an ERROR replays that ERROR once the request's own ERROR left, one reply for one ACK: the reader of a lost ERROR holds the manifest and resends ACKs alone. While the request's own ERROR is still due it answers the ACK, which queues no second one. An ACK of another session, under another key or at the cached terminal's expiry stays stale and draws nothing, and of a completed request the final ACK alone replays the COMPLETE.
+#[test]
+fn an_ack_of_a_request_ended_with_an_error_replays_the_error_once_it_left() {
+    let mut core = core();
+    // A completed request: its final ACK replays the COMPLETE, and an ACK below its count draws nothing.
+    let completed = get(2, 0, 2);
+    let done = started(&mut core, &completed, 2);
+    let small = Manifest {
+        allocation: 7,
+        metadata_len: 0,
+        body_len: 100,
+    };
+    core.chunk(done, small, 0..100, payload(100).into(), &[], 0);
+    core.read_done(done, ReadEnd::Complete(small), 0);
+    poll(&mut core, 0);
+    let last = ack(&completed, &small, 1, 3);
+    core.ack(session(2), &last, 0);
+    assert_eq!(kinds(&poll(&mut core, 0)), [(Kind::Complete, 1)]);
+    let before = core.report();
+    core.ack(session(2), &last, 0);
+    assert_eq!(
+        kinds(&poll(&mut core, 0)),
+        [(Kind::Complete, 1)],
+        "the final ACK of a completed request replays its COMPLETE"
+    );
+    core.ack(session(2), &ack(&completed, &small, 0, 2), 0);
+    assert!(
+        poll(&mut core, 0).is_empty(),
+        "an ACK below the count of a completed request draws nothing"
+    );
+    assert_eq!(
+        (core.report().replays, core.report().stale_acks),
+        (before.replays + 1, before.stale_acks + 1)
+    );
+
+    let request = get(1, 0, 2);
+    let id = started(&mut core, &request, 2);
+    let manifest = Manifest {
+        allocation: 7,
+        metadata_len: 0,
+        body_len: 2 * 8192,
+    };
+    core.chunk(id, manifest, 0..8192, payload(8192).into(), &[], 0);
+    assert_eq!(
+        kinds(&poll(&mut core, 0)),
+        [(Kind::Start, 0), (Kind::Data, 0)]
+    );
+    let retried = ack(&request, &manifest, 1, 3);
+    core.ack(session(2), &retried, 0);
+    // The read fails behind the START, so the request ends with one ERROR due.
+    core.read_done(id, ReadEnd::Failed(Status::DeviceError), 100);
+    let before = core.report();
+    let counted = |core: &Core<Chunk>| {
+        let report = core.report();
+        (
+            report.replays - before.replays,
+            report.stale_acks - before.stale_acks,
+        )
+    };
+    core.ack(session(2), &retried, 100);
+    assert_eq!(
+        kinds_and_statuses(&poll(&mut core, 100)),
+        [(Kind::Error, Status::DeviceError as u16)],
+        "the ERROR still due answers the ACK, which queues no second one"
+    );
+    assert_eq!(counted(&core), (0, 1));
+    // That ERROR is lost. An ACK of another session and one under another key stay stale.
+    let other_session = Admitted {
+        epoch: 5,
+        ..session(2)
+    };
+    core.ack(other_session, &retried, 200);
+    let other_key = Header {
+        key: [8; 32],
+        ..retried
+    };
+    core.ack(session(2), &other_key, 200);
+    assert!(
+        poll(&mut core, 200).is_empty(),
+        "neither another session's ACK nor one under another key draws the ERROR"
+    );
+    assert_eq!(counted(&core), (0, 3));
+    core.ack(session(2), &retried, 200);
+    let replayed = poll(&mut core, 200);
+    assert_eq!(replayed.len(), 1, "one ACK draws one reply");
+    let header = replayed[0].header;
+    assert_eq!(
+        (
+            replayed[0].peer,
+            header.kind,
+            header.status,
+            header.request,
+            header.key
+        ),
+        (
+            PeerId(0),
+            Kind::Error,
+            Status::DeviceError as u16,
+            request.request,
+            request.key
+        ),
+        "the owner's status, to the asking peer, under the ACK's request and key"
+    );
+    assert_eq!(counted(&core), (1, 3));
+    assert_eq!(
+        core.report().errors_of(Status::DeviceError),
+        2,
+        "the request's own ERROR and its one replay"
+    );
+    // The cached terminal lives through the GET's wait of 100 ms and the linger of 5 ms behind it.
+    core.ack(session(2), &retried, 104_999);
+    assert_eq!(
+        kinds_and_statuses(&poll(&mut core, 104_999)),
+        [(Kind::Error, Status::DeviceError as u16)]
+    );
+    core.ack(session(2), &retried, 105_000);
+    assert!(
+        poll(&mut core, 105_000).is_empty(),
+        "an expired terminal answers no ACK"
+    );
+    assert_eq!(counted(&core), (2, 4));
+}
+
+/// Two ACKs of an ended GET between two polls draw one ERROR: the first queues the replay on its peer's ring, and the second finds that ERROR queued for its request and counts stale. An ERROR the ring queues for another request of the peer holds no replay back.
+#[test]
+fn two_acks_of_an_ended_get_between_two_polls_draw_one_error() {
+    let mut core = core();
+    let request = get(1, 0, 2);
+    let id = started(&mut core, &request, 2);
+    let manifest = Manifest {
+        allocation: 7,
+        metadata_len: 0,
+        body_len: 2 * 8192,
+    };
+    core.chunk(id, manifest, 0..8192, payload(8192).into(), &[], 0);
+    poll(&mut core, 0);
+    let retried = ack(&request, &manifest, 1, 3);
+    core.ack(session(2), &retried, 0);
+    core.read_done(id, ReadEnd::Failed(Status::DeviceError), 100);
+    assert_eq!(
+        kinds_and_statuses(&poll(&mut core, 100)),
+        [(Kind::Error, Status::DeviceError as u16)],
+        "premise: the request's own ERROR left"
+    );
+    // A GET refused for its grant leaves the ERROR of another request on the peer's ring.
+    let refused = get(3, 0, 9);
+    assert_eq!(
+        core.get(session(2), &refused, 200),
+        GetOutcome::Refused(Status::InvalidRequest),
+        "premise: the other GET's grant is above the session's window"
+    );
+    let before = core.report();
+    core.ack(session(2), &retried, 200);
+    core.ack(session(2), &retried, 200);
+    let answers: Vec<_> = poll(&mut core, 200)
+        .iter()
+        .map(|frame| (frame.header.kind, frame.header.status, frame.header.request))
+        .collect();
+    assert_eq!(
+        answers,
+        [
+            (Kind::Error, Status::InvalidRequest as u16, refused.request),
+            (Kind::Error, Status::DeviceError as u16, request.request),
+        ],
+        "the two ACKs draw one ERROR, behind the other request's"
+    );
+    let report = core.report();
+    assert_eq!(
+        (
+            report.replays - before.replays,
+            report.stale_acks - before.stale_acks
+        ),
+        (1, 1)
+    );
+}
+
+/// An ACK under the wire ID of a GET refused for its grant draws no ERROR while the refusal's own ERROR stands on the peer's ring: the poll sends that one ERROR. Behind the poll the cached refusal answers an ACK as every cached ERROR does.
+#[test]
+fn an_ack_under_a_refused_get_s_id_draws_no_error_ahead_of_the_poll() {
+    let mut core = core();
+    let refused = get(3, 0, 9);
+    assert_eq!(
+        core.get(session(2), &refused, 0),
+        GetOutcome::Refused(Status::InvalidRequest),
+        "premise: the GET's grant is above the session's window"
+    );
+    let manifest = Manifest {
+        allocation: 7,
+        metadata_len: 0,
+        body_len: 8192,
+    };
+    let under = ack(&refused, &manifest, 0, 2);
+    let before = core.report();
+    core.ack(session(2), &under, 0);
+    assert_eq!(
+        kinds_and_statuses(&poll(&mut core, 0)),
+        [(Kind::Error, Status::InvalidRequest as u16)],
+        "the refusal's own ERROR answers the ACK, which queues no second one"
+    );
+    let report = core.report();
+    assert_eq!(
+        (
+            report.replays - before.replays,
+            report.stale_acks - before.stale_acks
+        ),
+        (0, 1)
+    );
+    core.ack(session(2), &under, 0);
+    assert_eq!(
+        kinds_and_statuses(&poll(&mut core, 0)),
+        [(Kind::Error, Status::InvalidRequest as u16)],
+        "premise: the cached refusal answers an ACK once its ERROR left the ring"
+    );
 }

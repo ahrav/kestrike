@@ -21,7 +21,9 @@ use super::super::cell::sim::{CYCLE, RUN, Sim};
 use super::super::cell::state;
 use super::ops::{Link, PLANT, Plant};
 use super::owner::{BOUNDS, Inside, SERVICING, Tenured};
-use super::owner_tests::{Doubled, Paced, Run, SEED, WATCHDOG, rig, shape, tenured_by, widened};
+use super::owner_tests::{
+    Doubled, Paced, PacedTicks, Run, SEED, WATCHDOG, rig, shape, tenured_by, widened,
+};
 use super::sizing;
 use crate::bind::authority_tests::{Setup, owner_setup};
 use crate::storage::device::sim::{SimControl, Stage};
@@ -61,6 +63,8 @@ pub(super) fn remote(dir: &std::path::Path) -> Result<Clocked, String> {
     Remote::adopt(dir, (RUN, CYCLE), largest(), (clock, SPAN))
 }
 
+/// The fixture requests an unbounded wait. The owner caps each PUT's wait at `max_wait_us`, which the host plan sets
+/// to 30 s.
 pub(super) const UNBOUNDED_US: u64 = u64::MAX;
 
 pub(super) fn awaiting<'e>(
@@ -242,12 +246,14 @@ pub(super) fn killed<'a, W: Inside<'a, Sim<'a>>>(
             let session = opening(&dir, 1).session.ok_or("no session")?;
             fill(&mut remote, &dir, (&header(), session), &acts)
         });
+        let turns = PacedTicks::default();
         let run = Run {
             pattern,
             stop: Some(&stop),
             stops_at_open: false,
             patience_us: 200_000,
             serving_clock: &Paced::open,
+            ticks_ns: &|| turns.read(),
             ..Run::of(1)
         };
         let tenured = {
@@ -2461,10 +2467,12 @@ pub(super) mod custody {
     ///
     /// # Panics
     ///
-    /// `refuse_hugepages` panics if [`crate::seccomp::install`] does, or if a 2 MiB hugepage map under the filter
+    /// `refuse_hugepages` panics outside a one-case child ([`crate::exact_child::child_only`]), before it sets a
+    /// filter. It panics if [`crate::seccomp::install`] does, or if a 2 MiB hugepage map under the filter
     /// succeeds or returns an error code other than [`REFUSED_MAP`].
     pub(in super::super) fn refuse_hugepages() {
         use crate::storage::{HugepageSize, LinuxPlatform, OsCode, Platform};
+        crate::exact_child::child_only();
         let statement = |code: u32, (jt, jf): (u8, u8), k: u32| libc::sock_filter {
             code: u16::try_from(code).unwrap(),
             jt,
@@ -2717,17 +2725,32 @@ fn the_owner_command_hands_its_tenure_the_stream_its_unit_names() {
             cycle.vars.extend([
                 named("INSTANT", "streaming"),
                 named("STREAM_ROUNDS", "1000"),
+                named("STREAM_PACE_MS", "3"),
             ]);
             assert_eq!(
                 ran(&cycle),
                 (2, 0),
                 "the sizing refuses the unit's stream ahead of the first custody step"
             );
+            let unarmed = super::instants::Armed::read(&cycle.state, &cycle.base(), 1);
+            assert_eq!(unarmed.map(|armed| armed.is_none()), Ok(true));
             cycle.vars.extend([named("STREAM_ROUNDS", "2")]);
-            let (exit, steps) = ran(&cycle);
-            assert!(
-                exit != 2 && steps > 0,
-                "a stream that the sizing carries reaches the custody steps: exit {exit}, {steps} steps"
+            assert_eq!(
+                ran(&cycle),
+                (1, 3),
+                "a stream that the sizing carries reaches the custody steps"
+            );
+            assert_eq!(
+                custody::opened(&cycle.state, 1)["reason_code"],
+                custody::refused_at_the_arena(),
+                "the tenure ends at the arena the case refuses"
+            );
+            let armed = super::instants::Armed::read(&cycle.state, &cycle.base(), 1).unwrap();
+            let armed = armed.expect("the owner's armed record");
+            assert_eq!(
+                (armed.instant, armed.rounds, armed.pace_ms),
+                (super::instants::Instant::Streaming, Some(2), Some(3)),
+                "the owner records the stream its unit names"
             );
         },
     );
@@ -3901,50 +3924,223 @@ fn a_gated_start_exits_2_ahead_of_its_launch_where_the_sizing_refuses_the_worklo
     }
 }
 
-/// Each start uses the same snapshot of ten variables for admission and unit launch.
 #[test]
-fn each_gated_start_reads_the_values_it_passes_to_its_unit_once() {
-    use super::super::cell::commands::{Var, unit_env};
+fn each_gated_start_reads_its_common_variables_and_its_takeover_s_words_once_on_every_host() {
+    use super::super::cell::binding::Manifest;
+    use super::super::cell::commands::{Var, own_euid, unit_env};
+    use super::super::cell::exercise::Exercise;
     use std::collections::HashMap;
     type Start = fn(Var<'_>) -> i32;
+    let mut cycle = custody::Cycle::new();
+    cycle.manifested();
+    let exercise = Exercise::read(&cycle.var()).unwrap();
+    let held = std::fs::File::open(&cycle.state).unwrap();
+    let manifest = Manifest::read(&exercise.base.wc_manifest, own_euid()).unwrap();
+    let binder = super::super::cell::binding::Binder::new(cycle.host.clone(), cycle.state.clone());
+    let owner = super::commands::Cased(binder, super::instants::Given::default());
+    let named = |short: &str| format!("KESTRIKE_CELL_{short}");
+    let (event, successor) = (named("EVENT"), named(super::returned::SUCCESSOR));
+    let takeover = super::successor_tests::STATED.map(|(short, _)| named(short));
+    let words = super::successor_tests::STATED.map(|(short, word)| (named(short), word.to_owned()));
+    cycle.vars.extend(words);
+    cycle.vars.extend([
+        (event.clone(), "no such event".to_owned()),
+        (named(super::returned::AT), "1073741824".to_owned()),
+        (successor.clone(), "/absent/record".to_owned()),
+    ]);
+    let given = cycle.var();
     let set = unit_env(&|_| Some("set".into()), 1, "digest");
-    let passed: Vec<String> = (set.into_iter())
+    let common: Vec<String> = (set.into_iter())
         .filter(|(_, value)| value == "set")
         .map(|(name, _)| name)
         .collect();
-    assert_eq!(passed.len(), 10, "premise: {passed:?}");
+    assert_eq!(common.len(), 10, "premise: {common:?}");
     let asked = RefCell::new(HashMap::<String, u32>::new());
     let changing = |name: &str| -> Option<std::ffi::OsString> {
         let mut asked = asked.borrow_mut();
         let count = asked.entry(name.to_owned()).or_default();
         *count += 1;
-        Some(format!("reading {count}").into())
+        match *count > 1 && common.iter().chain(&takeover).any(|held| held == name) {
+            true => Some("a later reading".into()),
+            false => given(name),
+        }
     };
-    let read_once = |row: &str| {
+    let counts = |row: &str, takes: bool, last: Option<&String>| {
         let counted = asked.take();
-        let counts: Vec<_> = passed.iter().map(|name| counted.get(name)).collect();
-        assert_eq!(counts, [Some(&1); 10], "{row}: {counted:?}");
+        let of = |names: &[String]| -> Vec<_> {
+            names
+                .iter()
+                .map(|name| counted.get(name).copied())
+                .collect()
+        };
+        assert_eq!(of(&common), [Some(1); 10], "{row}: {counted:?}");
+        assert_eq!(of(&takeover), [takes.then_some(1); 5], "{row}: {counted:?}");
+        let ended = last.is_none_or(|last| counted.contains_key(last));
+        assert!(ended, "{row} ended ahead of {last:?}: {counted:?}");
     };
-    let exit = super::commands::hosted(&changing, |var, _, _| {
-        let [admitted, launched] = [unit_env(var, 1, "digest"), unit_env(var, 1, "digest")];
-        assert_eq!(admitted, launched, "the start's values and the unit's");
-        let first = admitted.iter().filter(|(_, value)| value == "reading 1");
-        assert_eq!(first.count(), 10, "{admitted:?}");
-        7
-    });
-    assert_eq!(exit, 7, "premise: the start ran");
-    read_once("hosted");
+    let exit = super::commands::hosted_over(
+        &changing,
+        |var, _, launch| {
+            assert_eq!(unit_env(var, 1, "digest"), unit_env(&given, 1, "digest"));
+            launch(&exercise, &held, &manifest, &mut (), &owner, "digest")
+        },
+        &|var, _, _, _, (), _, _| {
+            assert_eq!(unit_env(var, 1, "digest"), unit_env(&given, 1, "digest"));
+            7
+        },
+    );
+    assert_eq!(exit, 7, "the launch ran");
+    counts("the launch", false, None);
     let crashed: Start =
         |var| super::commands::start_with(var, &|_, _, _, _| unreachable!("no owner is made"));
-    let starts: [(&str, Start); 4] = [
-        ("the gated start", crashed),
-        ("the returned owner's start", super::returned::start_command),
-        ("the successor's start", super::successor::start_command),
-        ("the successor's restart", super::successor::restart_command),
+    let starts: [(&str, Start, bool, &String); 4] = [
+        ("the gated start", crashed, false, &event),
+        (
+            "the returned owner's start",
+            super::returned::start_command,
+            false,
+            &successor,
+        ),
+        (
+            "the successor's start",
+            super::successor::start_command,
+            true,
+            &event,
+        ),
+        (
+            "the successor's restart",
+            super::successor::restart_command,
+            false,
+            &event,
+        ),
     ];
-    for (row, start) in starts {
-        assert_eq!(start(&changing), 2, "{row}: no value of a reading parses");
-        read_once(row);
+    let instant = named("INSTANT");
+    let unnamed = |name: &str| {
+        let read = changing(name);
+        match name == instant {
+            true => Some("no such instant".into()),
+            false => read,
+        }
+    };
+    for (row, start, takes, last) in starts {
+        assert_eq!(start(&unnamed), 2, "{row}: the instant's word is refused");
+        counts(row, takes, Some(&instant));
+        assert_eq!(start(&changing), 2, "{row}: its last word is refused");
+        counts(row, takes, Some(last));
+    }
+    let unactivated = |name: &str| match name {
+        "KESTRIKE_CELL_FORMER_SESSION" => Some("2".into()),
+        "KESTRIKE_CELL_INSTANT" => panic!("the start went on behind a session it refuses"),
+        _ => given(name),
+    };
+    assert_eq!(super::successor::start_command(&unactivated), 2);
+}
+
+/// The changing reader returns a different value on a second lookup, so a reread at launch exposes a mismatch.
+#[test]
+fn an_admitted_network_disk_start_and_both_successor_starts_launch_on_the_one_reading_they_admitted()
+ {
+    use super::super::cell::commands::{Owner, own_euid, unit_env};
+    use std::collections::HashMap;
+    let forward = "        start_over(var, takes, caller, units, launch)\n";
+    let successor = include_str!("successor.rs");
+    assert_eq!(successor.matches(forward).count(), 1, "{forward}");
+    let host = super::super::cell::binding::Host::system();
+    if host.in_initial_pid_namespace().ok() != Some(true) {
+        eprintln!("skipped: an admitted start needs the host's PID namespace");
+        return;
+    }
+    let mut cycle = custody::Cycle::new();
+    cycle.manifested();
+    let takeover = super::successor_tests::STATED
+        .map(|(short, value)| (format!("KESTRIKE_CELL_{short}"), value.to_owned()));
+    cycle.vars.extend(takeover.clone());
+    let given = cycle.var();
+    let common: Vec<(String, String)> = (unit_env(&given, 1, "digest").into_iter())
+        .filter(|(name, value)| given(name).is_some_and(|word| word == value.as_str()))
+        .collect();
+    assert_eq!(common.len(), 10, "premise: {common:?}");
+    let asked = RefCell::new(HashMap::<String, u32>::new());
+    let counted = |name: &str| common.iter().chain(&takeover).any(|(held, _)| held == name);
+    let changing = |name: &str| -> Option<std::ffi::OsString> {
+        if !counted(name) {
+            return given(name);
+        }
+        let mut asked = asked.borrow_mut();
+        let count = asked.entry(name.to_owned()).or_default();
+        *count += 1;
+        match *count {
+            1 => given(name),
+            _ => Some("a later reading".into()),
+        }
+    };
+    type Handed = (
+        Vec<(String, String)>,
+        Vec<(String, String)>,
+        &'static str,
+        Vec<String>,
+    );
+    let handed = RefCell::new(Vec::<Handed>::new());
+    let recording: super::commands::Launched<'_, Lingering> =
+        &|var, _, owner, (_, _, digest), _, _, _| {
+            let unit: Vec<_> = unit_env(var, 1, digest);
+            let unit = unit.into_iter().filter(|(name, _)| counted(name)).collect();
+            let own = (owner.passed(), owner.case(), owner.read_names());
+            handed.borrow_mut().push((unit, own.0, own.1, own.2));
+            7
+        };
+    let caller = (own_euid(), (0, &host));
+    let units = |_: &super::super::cell::inputs::Base| Lingering {
+        ran: Vec::new(),
+        stopped: Vec::new(),
+        unit: String::new(),
+    };
+    let started = |succeeds: Option<bool>| {
+        super::commands::hosted_over(
+            &changing,
+            |var, _, launch| match succeeds {
+                None => super::commands::start_under(var, caller, units, launch),
+                Some(takes) => super::successor::start_over(var, takes, caller, units, launch),
+            },
+            recording,
+        )
+    };
+    let rows = [
+        ("the network-disk start", None, super::commands::OWNER_CASE),
+        (
+            "the successor's start",
+            Some(true),
+            super::successor::OWNER_CASE,
+        ),
+        (
+            "the successor's restart",
+            Some(false),
+            super::successor::RESTART_CASE,
+        ),
+    ];
+    for (row, succeeds, runs) in rows {
+        assert_eq!(started(succeeds), 7, "{row}: the start reached its launch");
+        let [(unit, kind, case, read)] = handed.take().try_into().expect("one launch");
+        assert_eq!(unit, common, "{row}: the unit's ten common values");
+        assert_eq!(case, runs, "{row}: the owner's case that the unit runs");
+        let listed = takeover.each_ref().map(|(name, _)| read.contains(name));
+        assert_eq!(listed, [succeeds.is_some(); 5], "{row}: {read:?}");
+        let words: Vec<_> = (kind.into_iter())
+            .filter(|(name, _)| counted(name))
+            .collect();
+        let lookups = asked.take();
+        let once = |held: &[(String, String)]| held.iter().all(|(name, _)| lookups[name] == 1);
+        assert!(once(&common), "{row}: {lookups:?}");
+        match succeeds == Some(true) {
+            true => {
+                assert_eq!(words, takeover, "{row}: the takeover's five words");
+                assert!(once(&takeover), "{row}: {lookups:?}");
+            }
+            false => {
+                assert_eq!(words, [], "{row}: no takeover word is handed on");
+                assert_eq!(lookups.len(), 10, "{row}: {lookups:?}");
+            }
+        }
     }
 }
 

@@ -355,6 +355,7 @@ fn incarnation(world: &World, plan: Plan, model: &mut Model) -> Left {
             recovery: Some(RecoveryStatus::NO_ATTEMPT),
             ended: None,
         });
+        duties.margin_only = true;
         reset();
         crate::net::owner_drain_tests::reset_drains();
         getter.session(world.now());

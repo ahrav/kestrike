@@ -101,7 +101,9 @@ pub(crate) use store::{
 };
 
 #[cfg(any(test, feature = "measure"))]
-pub(crate) use store::{Draw, Records, RecordsRefused, Tenancy, draw};
+pub(crate) use store::{
+    Draw, Records, RecordsRefused, Tenancy, bounded_limits, draw, draw_bounded,
+};
 pub use store::{Locked, STORE_DIR};
 
 use std::io::Write;
