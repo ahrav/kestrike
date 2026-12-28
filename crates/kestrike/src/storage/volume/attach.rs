@@ -7,9 +7,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use super::super::allocation::AllocationId;
 use super::super::budget::WorkBudget;
 use super::super::device::{
-    AttachFacts, BorrowUntilDrop, Buffer, BufferArena, CommandTable, CommandToken, Disk, IO_UNIT,
-    PersistenceProfile, PoolKind, QuiesceProgress, Quiesced, ReadShare, Refusal, Rejected,
-    TableReport, Terminal, ValidDeviceGeometry, check_geometry, check_reserve,
+    AttachFacts, AttachShape, BorrowUntilDrop, Buffer, BufferArena, CommandTable, CommandToken,
+    Disk, IO_UNIT, PersistenceProfile, PoolKind, QuiesceProgress, Quiesced, ReadShare, Refusal,
+    Rejected, TableReport, Terminal, ValidDeviceGeometry, check_geometry, check_reserve,
     reservation_slot_bytes, slot_of,
 };
 use super::super::extent::ExtentLocator;
@@ -120,6 +120,7 @@ pub(super) struct Plan {
     /// The checkpoint-unit read-back copy holds `unit_copy` bytes.
     unit_copy: usize,
     read_share: ReadShare,
+    whole_unit: bool,
     order: super::write::ReadOrder,
     following: Option<super::following::Following>,
 }
@@ -271,6 +272,10 @@ pub struct VolumeReport {
     /// Following reads whose terminal the volume applied, on every outcome.
     pub following_ended: u64,
     pub holder_refused: u64,
+    /// Read commands whose applied terminal was `Failed` with `Failure::Device` or `Failure::Short`.
+    pub read_errors: u64,
+    /// Write commands whose applied terminal was `Failed` with `Failure::Device` or `Failure::Short`.
+    pub write_errors: u64,
     /// The physical-clock provider's trust state, the monotonic sample after its last trusted reading, and the publications that persisted no portable pair, by cause.
     pub clock: ClockReport,
 }
@@ -380,6 +385,7 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) write_commands: u32,
     /// [`write_room`](Self::write_room) counts lent read slots when `read_share` is `Lent`, the `ebs` kind's read share; the `nvme` and `hdd` kinds attach `Kept`.
     pub(super) read_share: ReadShare,
+    pub(super) whole_unit: bool,
     pub(super) order: super::write::ReadOrder,
     /// Write commands charged against the write share, the unclaimed metadata slots and the lent read slots: each from before its driver call to its applied terminal, a definite refusal, or the proven stop that fails a submit whose driver call unwound.
     pub(super) write_held: u32,
@@ -424,7 +430,6 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) unwound_writes: u32,
     /// Payload commands the owner's turn may still submit, set by `begin_write_turn`; a flush submits a run only while one is left. `None` on a volume that no owner turn drives, whose flushes submit every run.
     pub(super) turn_writes: Option<u32>,
-    pub(super) opening_claim: Option<super::write::WriteSet>,
     /// Set when the device queue refused a Report, another reservation command or a metadata command as full; the tick's work step clears it ahead of its Report and reads it to end the call's submits.
     pub(super) queue_full: bool,
     /// Every accepted command's token and the owner it was bound to, in acceptance order, within the room reserved at attach; `bound_overflow` marks an acceptance past it.
@@ -577,6 +582,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 pass_run,
                 unit_copy,
                 read_share,
+                whole_unit,
                 order,
                 following,
             },
@@ -696,6 +702,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 - storage.metadata_commands
                 - report_commands,
             read_share,
+            whole_unit,
             order,
             write_held: 0,
             open_writes: u32::MAX,
@@ -732,7 +739,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             quiesced: false,
             unwound_writes: 0,
             turn_writes: None,
-            opening_claim: None,
             queue_full: false,
             #[cfg(test)]
             bound: written_room((
@@ -1055,6 +1061,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             pass_run,
             unit_copy,
             read_share: facts.read_share,
+            whole_unit: AttachShape::facts(facts.kind).whole_unit,
             order: super::write::ReadOrder::of(facts),
             following: super::following::Following::on(facts, read.limit()),
         })
@@ -1534,7 +1541,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             Some(_) => (0, 0, 0),
             None => (
                 request.locator.start_unit(),
-                read_end(request.locator, self.table.geometry().block_size()),
+                read_end(
+                    request.locator,
+                    self.table.geometry().block_size(),
+                    self.whole_unit,
+                ),
                 request.locator.len_units(),
             ),
         };
@@ -1716,8 +1727,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             record.plan_current(ahead, chunk_len, windows)
         } else {
             let block = self.table.geometry().block_size();
-            plan_in_sequence(self.storage, record, ahead, chunk_len, windows, block)
-                .ok_or(Unsubmitted::Locator)?
+            plan_in_sequence(
+                self.storage,
+                record,
+                ahead,
+                (chunk_len, windows),
+                (block, self.whole_unit),
+            )
+            .ok_or(Unsubmitted::Locator)?
         };
         let current = record.expected.position.index;
         let range = self
@@ -2167,9 +2184,8 @@ fn plan_in_sequence<P: Platform>(
     storage: &Storage<P>,
     record: &mut ReadRecord<'_>,
     ahead: bool,
-    chunk_len: u32,
-    windows: u32,
-    block: u32,
+    (chunk_len, windows): (u32, u32),
+    (block, whole_unit): (u32, bool),
 ) -> Option<Command> {
     let current = record.expected.position.index;
     let Some(sequence) = record.sequence.as_mut() else {
@@ -2178,7 +2194,7 @@ fn plan_in_sequence<P: Platform>(
     if sequence.locate {
         let locator = locate(storage, sequence.id, current)?;
         sequence.locate = false;
-        record.set_extent(Extent::of(locator, block));
+        record.set_extent(Extent::of(locator, block, whole_unit));
     }
     let newest = *record.newest();
     if !ahead || (newest.extent == current && record.more_in_current()) {
@@ -2202,7 +2218,11 @@ fn plan_in_sequence<P: Platform>(
     let next = match sequence.planned(reach + 1) {
         Some(next) => next,
         None => {
-            let next = Extent::of(locate(storage, sequence.id, newest.extent + 1)?, block);
+            let next = Extent::of(
+                locate(storage, sequence.id, newest.extent + 1)?,
+                block,
+                whole_unit,
+            );
             sequence.next[reach as usize] = Some(next);
             next
         }
@@ -2233,9 +2253,12 @@ fn byte_bound(locator: ExtentLocator, last: impl FnOnce(u32) -> Option<ExtentLoc
     }
 }
 
-/// Bytes from the record's start a read of `locator`'s extent covers: the record's end rounded up to the device's `block` size, within the extent's units.
-pub(super) fn read_end(locator: ExtentLocator, block: u32) -> u64 {
+/// For extents longer than one unit, `read_end` rounds the record end up to a `block` boundary and caps the result at the extent length.
+pub(super) fn read_end(locator: ExtentLocator, block: u32, whole_unit: bool) -> u64 {
     let units = u64::from(locator.len_units()) * UNIT;
+    if whole_unit && units == UNIT {
+        return UNIT;
+    }
     locator
         .record_end()
         .next_multiple_of(u64::from(block))

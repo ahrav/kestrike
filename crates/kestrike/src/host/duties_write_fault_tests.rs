@@ -115,6 +115,7 @@ struct Plan {
     covered: u16,
     /// Each mutating turn attempts `removes` REMOVE appends before its own mutation.
     removes: u64,
+    once: bool,
 }
 
 impl Plan {
@@ -136,7 +137,12 @@ impl Plan {
             step: 8,
             covered: 0,
             removes: 0,
+            once: false,
         }
+    }
+
+    const fn once(self) -> Self {
+        Self { once: true, ..self }
     }
 
     const fn failing(self, class: Class, from: u64, span: Span) -> Self {
@@ -457,6 +463,9 @@ fn tenure(
 ) -> Ran {
     let before = shard_record(&volume.0);
     staged_restart_as(identity, (volume, registry), |mut stage| {
+        if plan.once {
+            stage.rounds.write_journal_once(&layout());
+        }
         let link: &'static Link = Box::leak(Box::default());
         let mut duties = duties_of(&stage, plan, identity, link);
         let storage = stage.storage;
@@ -1013,7 +1022,7 @@ fn a_journal_block_past_its_retry_budget_reruns_the_tenure_and_its_restart_serve
     assert!(ran.state.contains(stands), "{}", ran.state);
     assert_eq!(metadata_of(ran.ending.as_ref()), Some(FAILED));
     assert_eq!(ran.statuses.last(), ran.ending.as_ref());
-    assert_eq!(firing(&ran.entries), []);
+    assert_eq!(firing(&ran.entries), [("write-failed", 1)]);
     assert_eq!(ran.after.checkpoint, ran.before.checkpoint);
     let restarted = world.restart(Identity::owner(), (&ran, ran.durable), &warm);
     let (again, [durable, prefix, applied]) = restarted.unwrap();
@@ -1030,7 +1039,7 @@ fn a_journal_block_past_its_retry_budget_reruns_the_tenure_and_its_restart_serve
         durable == prefix && prefix < applied,
         "{durable} {prefix} {applied}"
     );
-    let next = world.run(Identity::owner(), ROLLS);
+    let next = world.run(Identity::owner(), ROLLS.once());
     assert_eq!((next.ended_at, next.marks.len()), (None, 0));
     assert_eq!(next.exit, Exit::Rerun(Rerun::Planned));
     assert!(next.applied() > 20, "{:?}", next.refusals);
@@ -1100,7 +1109,7 @@ fn a_device_that_fails_every_journal_write_reruns_each_tenure_and_spends_one_att
         let plan = match incarnation {
             3 => Plan {
                 rebase: true,
-                ..ROLLS
+                ..ROLLS.once()
             },
             _ => always,
         };
@@ -1243,7 +1252,7 @@ fn a_failed_checkpoint_unit_is_staged_again_and_one_past_its_retries_abandons_th
     };
     let mut clean = World::seeded(1);
     let warm = clean.held.clone();
-    let control = clean.run(Identity::owner(), capturing);
+    let control = clean.run(Identity::owner(), capturing.once());
     assert!(control.publications > 0);
     assert_eq!(abandoned(&control), Some(0));
     assert_eq!(control.marks, NONE);
@@ -1268,7 +1277,9 @@ fn a_failed_checkpoint_unit_is_staged_again_and_one_past_its_retries_abandons_th
 fn a_failed_payload_write_refuses_its_fill_alone() {
     let mut world = World::seeded(1);
     let warm = world.held.clone();
-    let plan = ROLLS.failing(Class::Payload, 5, Span::Block { results: 1 });
+    let plan = ROLLS
+        .once()
+        .failing(Class::Payload, 5, Span::Block { results: 1 });
     let ran = world.run(Identity::owner(), plan);
     assert_eq!(ran.failed, 1);
     assert_eq!(ran.marks, NONE);
@@ -1740,13 +1751,18 @@ fn a_disk_that_refuses_every_write_serves_its_pool_through_each_restart_and_ends
             }
             if incarnation > 2 && !rolling {
                 assert!(ran.turns > 3_000, "{row}: {}", ran.turns);
-                let fired = [
+                let tickets = [
                     ("handoff-due", 1),
                     ("publication-stuck", 1),
                     ("replacement-refused", 1),
                 ];
-                assert_eq!(firing(&ran.entries), fired, "{row}");
+                let mut fired = firing(&ran.entries);
+                let failed = fired.iter().position(|(id, _)| *id == "write-failed");
+                let failed = failed.map(|at| fired.remove(at));
+                assert!(failed.is_some_and(|(_, count)| count >= 1), "{row}");
+                assert_eq!(fired, tickets, "{row}");
                 let last = ran.entries.last().expect("an entry of the tenure");
+                assert!(last.write_errors > Some(0), "{row}");
                 let due = (last.roll_due, last.publication_due);
                 assert_eq!(due, (Some(true), Some(true)), "{row}");
                 assert_eq!(last.captures.abandoned, Some(2), "{row}");

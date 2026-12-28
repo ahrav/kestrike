@@ -132,6 +132,10 @@ impl Window {
         }
     }
 
+    pub(super) fn chosen(&self) -> bool {
+        matches!(self.phase, Phase::Commit | Phase::Wait)
+    }
+
     pub(super) fn end(&mut self) {
         self.phase = Phase::Idle;
         self.tried = 0;
@@ -319,7 +323,7 @@ impl Window {
         &mut self,
         tables: &mut Tables<'_>,
         live: &Pool,
-        (met, barred): (u64, &dyn Fn(u64) -> bool),
+        (old, barred): (u64, &dyn Fn(u64) -> bool),
     ) {
         let (records, steps) = (live.records(), live.steps());
         let free = tables.extents().free_in(self.start, self.len);
@@ -331,7 +335,7 @@ impl Window {
             let current = record.ident.load(Ordering::Relaxed);
             match standing(current, holder.incarnation) {
                 Standing::Evictable if barred(record.fingerprint()) => {}
-                Standing::Evictable if steps[slot].load(Ordering::Relaxed) > met => {
+                Standing::Evictable if steps[slot].load(Ordering::Relaxed) > old => {
                     if self.yielding {
                         evictable |= 1 << index;
                         newest |= 1 << index;

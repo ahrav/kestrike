@@ -69,11 +69,13 @@ pub enum LoadCause {
     Limit,
     /// The recovery clock's verdict.
     Clock,
+    /// A slot of a later family version than this build reads.
+    Later,
 }
 
 impl LoadCause {
     /// Whether the cold fallback may drop the checkpoint of a load refused with this cause: `Saved` and `Limit`.
-    /// A load the clock refused keeps its checkpoint.
+    /// A load refused with the cause `Clock` or `Later` keeps its checkpoint.
     pub const fn droppable(self) -> bool {
         matches!(self, Self::Saved | Self::Limit)
     }

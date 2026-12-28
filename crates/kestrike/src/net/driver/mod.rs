@@ -4,7 +4,7 @@
 //!
 //! - CALLER-DRIVEN: the driver reads no clock, starts no thread and touches no device. The caller passes the time to every call that needs one, the boot-nonce source and the key function at construction, and calls [`Driver::turn`] in its own loop.
 //! - BOUNDED: the table's entries, the set of its occupied entries, its waiting queue and its index of sent pending invalidates are allocated at construction and charged to the caller's budget with the hub and its one receive batch, what the driver holds of each endpoint (its client, its policy record, its place in its slot's list and its stops of a turn's offers), and each client's request table and the client's own tables; a refused construction leaves the budget unchanged. A submit, a cancel, a take and a turn allocate nothing, and a full table refuses a submit. An entry whose count of operations reached its last value retires with its operation and takes no other.
-//! - EVERY OPERATION ENDS ONCE: a submitted operation gets exactly one [`Terminal`], written by the first turn at or after its deadline at the latest, and a terminal stays as written. [`Counters::late_results`] counts the results dropped behind one.
+//! - EVERY OPERATION ENDS ONCE: a submitted operation gets exactly one [`Terminal`], written by the first turn at or after its deadline at the latest, and a terminal stays as written. [`Counters::late_results`] counts the results dropped behind one. The promise stands for a driver that is turned: [`Driver::close`] runs no turn and writes no terminal, and leaves each operation that has none to its caller.
 //! - A PASS READS THE OPERATIONS THE TABLE HOLDS: the driver keeps the set of the entries that hold an operation (`occupied`), one bit an entry, set where a submit takes an entry and cleared where a take or a turn's step releases one. The four passes of a turn over every operation, its step, the pass behind an activating READY, the pass behind an unsent INVALIDATE and the read of the operations' wake times, walk that set from the lowest entry up, so each reads the operations the table holds, in entry order, and no entry that holds none, however high the table's high-water mark stands. The walk takes a run of adjacent occupied entries at a time and counts through it, so over a table whose entries all hold an operation a pass counts from entry to entry as a walk of every entry does, beside one run taken from the set for each 64 entries.
 //! - A put is begun with the engine at most once. One a send call was offered a frame of ends `Expired` or in the outcome the engine settled, `Unknown` where no reply settled it.
 //! - An invalidate ends `Acknowledged` only on an INVALIDATED that names the request field its own engine call returned, with the key and the interval it sent, and that the engine admitted under the session that sent its INVALIDATE, taken no later than the turn whose poll of the invalidate's endpoint takes the activating READY of that endpoint's next session: that turn ends every invalidate sent to that endpoint before that READY, since EVERY ACTIVATION IS SEEN, below. ACKNOWLEDGED UNDER ITS SESSION: the owner answers an INVALIDATE under the session that carried it and drops an answer whose session ended first, so an INVALIDATED the engine admits under another session answers no INVALIDATE of this one, whatever request field, key and interval it names. The engine hands each INVALIDATED on with the epoch of the session that admitted it, the driver keeps the epoch of the session that sent each INVALIDATE, and the two must agree: an INVALIDATED of another epoch acknowledges nothing and counts as a late result. An epoch names a session inside one owner boot, and the session an owner opens behind its restart can bear an epoch a session of its earlier boot bore. Across owner boots the tie rests on three things: the owner, which answers only an INVALIDATE it took under a session of its own; the engine's admission, which holds each frame to both boot nonces of the active session, so it admits no frame of an earlier boot; and the engine's request fields, which never repeat over the client's life, so no INVALIDATE a later boot took bears the field of an earlier one.
@@ -46,7 +46,7 @@ use crate::storage::EngineBudget;
 
 use super::auth::{EntropyError, KeyEntry};
 use super::client::{
-    AdmissionRefusals, Client, ClientConfig, ClientMemory, Destinations, SessionState,
+    AdmissionRefusals, Client, ClientConfig, ClientMemory, Destinations, PollReport, SessionState,
 };
 use super::datagram::{Datagrams, PeerId};
 use super::fetch::{FetchReport, OutcomeCounts};
@@ -693,6 +693,23 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             .min()
     }
 
+    /// Closes the driver at `now_us`, which is at or after the time of every earlier call, and gives its transport back: closes each endpoint's engine client, in endpoint order, by [`Client::close`] as it stands, and takes the transport out of the hub once each client is gone with its port. A client's close ends as cancelled each get it has not decided and hands the transport their CANCELs, and with them each frame of an earlier give-up that the engine still holds due: the CANCEL that a turn queued for a get it ended, at a cancel or at the get's deadline, and that no poll has sent since, under the status it was queued with, and the CANCEL or the PUT CANCEL of a request the engine gave up while its owner may still hold it, where the engine's rule made one due and no poll's send took it. The pass goes on until every CANCEL went out or was dropped, or the transport refuses a send; it makes no receive call, waits for no reply and offers no CANCEL twice: one the transport took or failed is not sent again. A send the transport refuses ends that client's pass alone, so the whole close makes at most one refused send call for each endpoint and waits for nothing.
+    ///
+    /// The close runs no turn and writes no terminal: an operation that has none gets none of the driver's, which its caller ends, and a terminal that was written and not taken goes with the driver. For an invalidate the close sends no frame, and for a put it ends it sends none either, the PUT CANCEL of a put its caller cancelled among them: the one frame of a put that its pass can offer is a PUT CANCEL the engine holds due for an upload it gave up earlier, its resends spent. The close settles nothing: a put that a send call was offered a frame of, and an invalidate that was sent, can have taken effect at the owner or take it yet, and one that still waits in the driver was sent nothing. The gets it cancels count in each client's fetch report, which the close consumes with the client, so a caller reads [`counters`](Self::counters) ahead of the call. A driver that is dropped with no close sends nothing and drops its transport.
+    ///
+    /// Returns the report of the close's sends with the transport, whose device the caller stops. The report is the clients' reports of their closes folded into one, field by field: `received`, `accepted`, `sent`, `dropped`, `unrouted`, `holders` and `decided` are each the sum over the clients, held at the field's last value where the sum would pass it; `blocked` is true where the transport refused a send of any client's close, so that CANCELs stayed unsent; `withheld` is true where any client's report holds it; and `failed` and `other_version` each hold what the last client in endpoint order that reported one named. A close makes no receive call and no poll, so it leaves `received`, `accepted`, `unrouted`, `holders` and `decided` zero, `withheld` false and `other_version` unset. A CANCEL whose send the transport failed counts as gone out and lost: it shows in `failed` and not in `blocked`. A CANCEL whose session ended, or whose session's send sequence ran out, is dropped with no send call and shows in `dropped` alone. A report in which `dropped` is zero, `blocked` false and `failed` unset says that the transport took each CANCEL, and nothing of the owner.
+    #[must_use = "the report's `dropped`, `blocked` and `failed` say whether a CANCEL stayed unsent or was lost"]
+    pub fn close(self, now_us: u64) -> (PollReport, D) {
+        let Self { hub, clients, .. } = self;
+        let mut report = PollReport::default();
+        for client in clients {
+            // The port the client's close returns is dropped here, so behind the last client the hub's one share is the driver's own.
+            let (closed, _) = client.close(now_us);
+            report = folded(report, closed);
+        }
+        (report, Hub::into_transport(hub))
+    }
+
     /// Drops the operation of `entry` from the table and takes the entry out of the occupied set: the one removal, which a take and a turn's step share.
     fn release(&mut self, entry: u32) {
         self.operations.remove(entry);
@@ -861,6 +878,23 @@ fn hub_batch(clients: &[ClientConfig]) -> u32 {
 fn joined(invalidates: &mut Invalidates, at: u32, operation: &Operation) {
     if let Some((key, low, high)) = operation.interval() {
         invalidates.file(at, key, low, high);
+    }
+}
+
+/// Two reports of the engine's clients folded into one by the rule [`Driver::close`] states, `later` the report of the later client in endpoint order. Every field is named, so a field the report gains is folded here or fails to build. Visible in `net` for the case that reads the fold over reports no close of a case returns.
+pub(super) fn folded(earlier: PollReport, later: PollReport) -> PollReport {
+    PollReport {
+        received: earlier.received.saturating_add(later.received),
+        accepted: earlier.accepted.saturating_add(later.accepted),
+        sent: earlier.sent.saturating_add(later.sent),
+        dropped: earlier.dropped.saturating_add(later.dropped),
+        unrouted: earlier.unrouted.saturating_add(later.unrouted),
+        blocked: earlier.blocked || later.blocked,
+        failed: later.failed.or(earlier.failed),
+        other_version: later.other_version.or(earlier.other_version),
+        holders: earlier.holders.saturating_add(later.holders),
+        withheld: earlier.withheld || later.withheld,
+        decided: earlier.decided.saturating_add(later.decided),
     }
 }
 
