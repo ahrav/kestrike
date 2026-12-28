@@ -15,7 +15,7 @@ use super::super::quiet::{Certificate, admitted};
 use super::super::withheld::Handed;
 use super::super::withheld_tests::{MARK, Rig, record_mark, released, rig, stamp_mark};
 use super::{Ahead, marked_ahead, quiet_boot, under_mark};
-use crate::bind::{DEVICE_LOCKS, DeviceLock, InstanceMark};
+use crate::bind::{DEVICE_LOCKS, DeviceLock, InstanceMark, Mappings};
 use crate::native::{Unopened, registration_tests};
 
 const NAME: &str = "cell-unstopped";
@@ -105,6 +105,16 @@ fn read(
     read_behind(place, double, shown, mark, &Ahead(Ok(false)))
 }
 
+fn stated(place: &Place, mark: Option<InstanceMark>) {
+    let path = place.rig.setup.state.join("mappings");
+    let Ok(mut record) = Mappings::read(&path) else {
+        return;
+    };
+    record.marks.nvme = record.nvme.as_ref().and(mark);
+    record.marks.eni = record.eni.as_ref().and(mark);
+    record.write(&path).unwrap();
+}
+
 fn read_behind(
     place: &Place,
     double: &Double,
@@ -113,32 +123,24 @@ fn read_behind(
     ahead: &Ahead,
 ) -> Read {
     let (lock, host) = (&place.rig.setup.lock, place.rig.setup.host());
+    stated(place, mark);
     let at_lift = Cell::new(None);
     let address_locked = RefCell::new(Vec::new());
-    let proved = under_mark(
-        host,
-        lock,
-        shown,
-        mark,
-        ahead,
-        &place.pool(),
-        |entry, lift| {
-            let second_holder = || {
-                let locks = host.under_root(Path::new(DEVICE_LOCKS));
-                let second = DeviceLock::acquire(&locks, &entry.bdf).map(drop);
-                let refused =
-                    second.map_err(|error| error.kind()) == Err(io::ErrorKind::WouldBlock);
-                address_locked.borrow_mut().push(refused);
-            };
+    let proved = under_mark(host, lock, shown, ahead, &place.pool(), |entry, lift| {
+        let second_holder = || {
+            let locks = host.under_root(Path::new(DEVICE_LOCKS));
+            let second = DeviceLock::acquire(&locks, &entry.bdf).map(drop);
+            let refused = second.map_err(|error| error.kind()) == Err(io::ErrorKind::WouldBlock);
+            address_locked.borrow_mut().push(refused);
+        };
+        second_holder();
+        let pause = |interval| double.paused(interval);
+        admitted(double, pause, |proof| {
+            at_lift.set(Some(calls().len()));
             second_holder();
-            let pause = |interval| double.paused(interval);
-            admitted(double, pause, |proof| {
-                at_lift.set(Some(calls().len()));
-                second_holder();
-                lift(proof)
-            })
-        },
-    );
+            lift(proof)
+        })
+    });
     let boot = shown.map(|(_, boot)| boot);
     let admission =
         proved.and_then(|()| lock.admit_boot(boot).map_err(|refused| refused.to_string()));
@@ -425,15 +427,8 @@ fn the_host_s_own_route_refuses_a_function_whose_config_does_not_open_and_keeps_
     let planted = place.standing();
     let (lock, host) = (&place.rig.setup.lock, place.rig.setup.host());
     let clear = Ahead(Ok(false));
-    let refused = quiet_boot(
-        host,
-        lock,
-        place.shown(),
-        Place::bound(),
-        &clear,
-        &place.pool(),
-    )
-    .unwrap_err();
+    stated(&place, Place::bound());
+    let refused = quiet_boot(host, lock, place.shown(), &clear, &place.pool()).unwrap_err();
     let step = line("step 1 (the function's open by its config): ");
     let (opening, _) = step.split_once("; reboot").unwrap();
     assert!(refused.starts_with(opening), "{refused}");

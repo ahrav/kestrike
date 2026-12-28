@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 100 |
+| Revision | 101 |
 | Status | DRAFT |
 | Outcome | The request is served by one of two operator exits, or it stands with the volume, its generation and its records retained. Nothing is provisioned by this procedure. |
 | Applies to / excludes | A serving owner's flip request (`entries.flip`), a restart or fresh acquisition that parked with a flip request (`Exit::Retire`), and a bring-up that parked on a volume of another format (`entries.metadata` `foreign-format`, [RB-unsupported-volume](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). A request whose active volume also reads lost is served here, and step 3 names its exit by the zone's list of impaired and lost volumes, except a `foreign-format` request that [RB-blocker step M1](RB-blocker.md#step-m1-recognise-the-refusal) holds, which step 3 holds at no exit with the volume retained. Only the recorded owner's entry for the active volume with `entries.tenure` matching the shard record's `(g, 2E)` at `E > 0` can put the shard in `RetirementRequested` (`assess` in `failover/zone_loop/plan.rs`). The plan reads `entries.flip` true or, on shared reach, `entries.metadata` `foreign-format` with `entries.serving` present and neither `withdrawn` nor `closed` ahead of the receipt and the volume's health. Without a requesting entry, the plan follows a pending replacement receipt, except an unheld one on shared reach beside an active volume that reads available while the shard record names no spare that awaits its flip (`resumes`, same file): that shard takes the state its own records give it, and its receipt keeps its replace step. If there is also no pending receipt, the usual loss checks can start replacement. Excludes a loss the reconciler judged from EC2 evidence with no retirement request beside it ([RB-correlated-hold](RB-correlated-hold.md)), a planned withdrawal, which keeps the volume, and a single-reach open that ended `other-device` or `blank-device`, which parks with no request ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). |
@@ -1229,17 +1229,25 @@ later record that closed either. With no such record, or where one of the reads 
   `ena` with its recorded network state where the record names one, removes the record and prints
   `skipped the controller <address>, whose PCI function has left the host, and removed the record`, with the
   recorded address in the line. That line, with the address that the record condition's read named and exit
-  status 0, is the one accepted end of this step's release. An empty address
+  status 0, is the one accepted end of this step's release; over a record of mappings format 5 it reads
+  `has left the host and whose address another PCI function holds` where another function took the address,
+  as the next sentences state. An empty address
   alone gives no such line: the release refuses with the record kept where a mount covers the listing of PCI
   functions or stands under `/sys/devices`, where the listing is not read to its end or is not shown to be the
   whole sysfs's own, where no identity row of the host admits the recorded PCI pair, where the recorded ENI
   fails its own check, and at each lock, record and manifest check that stands ahead of the devices. Where a
   function stands at the recorded address when the release runs, as where the provider placed another
-  volume's controller there behind the detach, the release refuses with `NotRecorded` under the address's
+  volume's controller there behind the detach, the end follows the record's format. A record of format 5
+  states the mark of the function that its bind moved, the inode number of that function's directory under
+  `/sys/bus/pci/devices`: where the function at the address shows another mark, the release skips the
+  address as it skips an empty one, prints the skip's line and removes the record, and where it shows the
+  recorded mark or none, the release refuses with `NotRecorded`. A record of format 4 states no mark, and
+  over it the release refuses with `NotRecorded` under the address's
   device lock, whatever PCI pair and driver the function shows: it opens no VFIO group, writes no driver
   file and keeps the record, so that controller stays as it stood, on `nvme`, on `vfio-pci` or on no driver,
   and a controller that arrives at the address behind the read, ahead of the release or during it, takes no
-  write from it. The refusal has its cost: while a function stands at that address, the record stays, each
+  write from it. A skip writes nothing at the address either. The refusal has its cost: while the function
+  that it met stands at that address, the record stays, each
   release of this step's command refuses, and a bind in `{stray_state_dir}` refuses with `AlreadyBound`.
   The ways out are two, and each is the escalation's to rule: that function's departure from the instance,
   behind which the same command prints the skip's line, or a reboot of the instance, which ends the service

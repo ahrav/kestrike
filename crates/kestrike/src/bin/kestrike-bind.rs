@@ -30,8 +30,8 @@ use std::process::ExitCode;
 use kestrike::bind::{
     BindError, BindRequest, Binder, CROSSING, DEVICE_LOCKS, DeviceKind, DeviceRequest, ESCALATE,
     EarlierBoot, EarlierRecord, EniClass, EniClasses, EniError, EniRequest, Host, IdentityError,
-    Imds, KEPT_ACT, KeptStaging, KernelFault, LOCK_NAME, MANIFEST_BYTES, ManifestStep, Mappings,
-    MappingsError, ModuleLine, OtherRecord, PathFault, Rebound, Released, SESSION_SPAN,
+    Imds, KEPT_ACT, KeptStaging, KernelFault, LOCK_NAME, Left, MANIFEST_BYTES, ManifestStep,
+    Mappings, MappingsError, ModuleLine, OtherRecord, PathFault, Rebound, Released, SESSION_SPAN,
     StateDirFault, StateDirRefusal, SysfsKernel, Unmoved, VFIO_MODULES, VfioPosture, WcError,
     WcManifest, admit_state_dir, escaped_path, identities, is_cache_volume, is_eni_id, is_serial,
     is_volume_id, make_state_dir, mappings_path, move_kept, one_station, serial_of, shell_word,
@@ -1297,6 +1297,29 @@ fn bind_slip(
                 left_in_place(&record),
             )
         }
+        BindError::Unmarked { bdf } => Slip::of(
+            format!(
+                "the bind read no inode number of a directory at /sys/bus/pci/devices/{bdf}, the mark \
+                 that its record states for the PCI function there; it wrote no record and no driver \
+                 file"
+            ),
+            format!(
+                "run the bind again once /sys/bus/pci/devices/{bdf} lists the function's directory \
+                 with no mount over it; where the bind refuses again, {ESCALATE}"
+            ),
+        ),
+        BindError::Exchanged { bdf } => Slip::of(
+            format!(
+                "behind the bind's move, /sys/bus/pci/devices/{bdf} showed another inode number than \
+                 the mark the bind recorded for that address, or none: the PCI function that the bind \
+                 resolved left the address while the bind ran; the bind restored each device it \
+                 moved, and the record {record} is as it stood ahead of the bind"
+            ),
+            format!(
+                "run the bind again once the volume's or the ENI's attachment stands; where the bind \
+                 refuses again, {ESCALATE}"
+            ),
+        ),
         BindError::Wc(WcError::Kernel(fault)) => kernel_slip(fault, arguments),
         BindError::Wc(WcError::Interface(symbol)) => interface_slip(symbol, arguments, manifest),
         BindError::Wc(WcError::Loaded(name)) => loaded_slip(name, arguments, manifest),
@@ -2721,9 +2744,23 @@ fn released_line(
 fn verdict(released: Released) -> String {
     match released {
         Released::Restored => "released".to_owned(),
-        Released::Skipped { bdf } => format!(
-            "skipped the controller {bdf}, whose PCI function has left the host, and removed the record"
-        ),
+        Released::Skipped { left } => {
+            let line = |left: &Left| {
+                let function = match left.eni {
+                    true => "network interface",
+                    false => "controller",
+                };
+                let taken = match left.taken {
+                    true => " and whose address another PCI function holds",
+                    false => "",
+                };
+                let bdf = &left.bdf;
+                format!(
+                    "skipped the {function} {bdf}, whose PCI function has left the host{taken}, and removed the record"
+                )
+            };
+            left.iter().map(line).collect::<Vec<_>>().join("\n")
+        }
         Released::Cleared { boot } => format!("cleared the record of the earlier boot {boot}"),
     }
 }
@@ -5210,7 +5247,7 @@ mod tests {
         assert!(lines[1].ends_with(&format!(": {named}")), "{lines:#?}");
         let other = BindError::Mappings(MappingsError::OtherVersion {
             record: 3,
-            build: 4,
+            build: 5,
         });
         let lines = bind_lines(
             &other,
@@ -5332,7 +5369,7 @@ mod tests {
     fn a_named_release_over_a_record_of_another_format_is_sent_to_no_other_build_s_release() {
         let other = BindError::Mappings(MappingsError::OtherVersion {
             record: 3,
-            build: 4,
+            build: 5,
         });
         let rows = [
             (
@@ -5342,9 +5379,9 @@ mod tests {
             ),
             (
                 &other,
-                "kestrike-bind: Mappings(OtherVersion { record: 3, build: 4 })",
+                "kestrike-bind: Mappings(OtherVersion { record: 3, build: 5 })",
                 "holds mappings format 3 in its format= line, and this build reads formats 4 to 5 \
-                 and writes format 4",
+                 and writes format 5",
             ),
         ];
         let alone = ["--volume", VOLUME];
@@ -5390,8 +5427,8 @@ mod tests {
             lines[1],
             format!(
                 "kestrike-bind: cause: the record {record} holds mappings format 3 in its format= \
-                 line, and this build reads formats 4 to 5 and writes format 4: the first line of {record} \
-                 states format 3, and this build writes format 4"
+                 line, and this build reads formats 4 to 5 and writes format 5: the first line of {record} \
+                 states format 3, and this build writes format 5"
             )
         );
     }
@@ -5412,7 +5449,7 @@ mod tests {
             (
                 BindError::Mappings(MappingsError::OtherVersion {
                     record: 3,
-                    build: 4,
+                    build: 5,
                 }),
                 "state what wrote it",
             ),
@@ -5475,11 +5512,11 @@ mod tests {
         let step = || {
             BindError::Mappings(MappingsError::OtherVersion {
                 record: 3,
-                build: 4,
+                build: 5,
             })
         };
-        let first = "kestrike-bind: Mappings(OtherVersion { record: 3, build: 4 })";
-        let formats = "holds mappings format 3 in its format= line, and this build reads formats 4 to 5 and writes format 4";
+        let first = "kestrike-bind: Mappings(OtherVersion { record: 3, build: 5 })";
+        let formats = "holds mappings format 3 in its format= line, and this build reads formats 4 to 5 and writes format 5";
         let act = "this line clears no release and no bind: run no reset and take no other state directory to get past it; step 9 of RB-wave states when the host crosses and when it is withheld, as on a boot on which a hosted client ran; within that step the release is the act of the build that wrote the record: a binding that a kestrike-bind build of mappings format 3 made";
         let hold = "cannot be confirmed, where that hold cannot be kept, or where that build refuses a record of another owner's directory, release nothing and escalate with this output to the owner of the host's bindings";
         assert_slip(
@@ -5799,7 +5836,7 @@ mod tests {
             std::fs::write(state.join("mappings"), bytes).unwrap();
             state.to_str().unwrap().to_owned()
         };
-        let other = |record| BindError::Mappings(MappingsError::OtherVersion { record, build: 4 });
+        let other = |record| BindError::Mappings(MappingsError::OtherVersion { record, build: 5 });
         let version = || BindError::Mappings(MappingsError::Version);
         let lines = |error: &BindError, arguments: &Arguments| {
             let lines = bind_lines(error, arguments, None);
@@ -5877,7 +5914,7 @@ mod tests {
             let record = format!("{state}/mappings");
             let holds = match named {
                 Some(format) => format!(
-                    "holds mappings format {format} in its format= line, and this build reads formats 4 to 5 and writes format 4"
+                    "holds mappings format {format} in its format= line, and this build reads formats 4 to 5 and writes format 5"
                 ),
                 None => "holds no format= line of a format this build reads".to_owned(),
             };
@@ -5887,7 +5924,7 @@ mod tests {
                     assert_eq!(
                         cause,
                         format!(
-                            "{present}: the first line of {record} states format {format}, and this build writes format 4"
+                            "{present}: the first line of {record} states format {format}, and this build writes format 5"
                         ),
                         "{name}"
                     );
@@ -5901,7 +5938,7 @@ mod tests {
         }
         assert!(
             several.0.ends_with(&format!(
-                ": the first line of {sixth}/mappings states format 6, the first line of {third}/mappings states format 3, the first line of {again}/mappings states format 3, and this build writes format 4"
+                ": the first line of {sixth}/mappings states format 6, the first line of {third}/mappings states format 3, the first line of {again}/mappings states format 3, and this build writes format 5"
             )),
             "each other record once, in the command's order, and no clause for the own record of this build's format: {several:#?}"
         );
@@ -5915,7 +5952,7 @@ mod tests {
         );
         assert!(
             bound[1].ends_with(&format!(
-                ": the first line of {third}/mappings states format 3, and this build writes format 4"
+                ": the first line of {third}/mappings states format 3, and this build writes format 5"
             )),
             "{bound:#?}"
         );
@@ -5923,7 +5960,7 @@ mod tests {
         let own = version::text("kestrike-bind", None, &FORMATS);
         assert!(
             own.lines()
-                .any(|line| line.starts_with("family=Mappings ") && line.ends_with(" writes=4-4")),
+                .any(|line| line.starts_with("family=Mappings ") && line.ends_with(" writes=5-5")),
             "this build's own answer names the format the cause states: {own}"
         );
     }
@@ -6860,7 +6897,7 @@ mod tests {
         }
     }
 
-    const NAMED: [(&str, &str); 52] = [
+    const NAMED: [(&str, &str); 54] = [
         ("`Lock(", "Lock("),
         ("`OtherOwner {", "OtherOwner { bdf: "),
         ("`RecordChanged {", "RecordChanged { state_dir: "),
@@ -6934,6 +6971,8 @@ mod tests {
         ),
         ("`OtherVolume {", "OtherVolume { expected: "),
         ("`Names(<refusal>)`", "Eni(Names(NamesRefusal { file: "),
+        ("`Unmarked {", "Unmarked { bdf: "),
+        ("`Exchanged {", "Exchanged { bdf: "),
     ];
 
     const fn named(error: &BindError) -> Result<usize, &'static str> {
@@ -7003,6 +7042,8 @@ mod tests {
             BindError::Step { .. } => Ok(46),
             BindError::EarlierRecord(_) => Ok(48),
             BindError::OtherVolume { .. } => Ok(50),
+            BindError::Unmarked { .. } => Ok(51),
+            BindError::Exchanged { .. } => Ok(52),
         }
     }
 
@@ -7101,7 +7142,7 @@ mod tests {
             MappingsError::Version,
             MappingsError::OtherVersion {
                 record: 3,
-                build: 4,
+                build: 5,
             },
             MappingsError::Instance,
             MappingsError::Boot,
@@ -7146,6 +7187,12 @@ mod tests {
             BindError::OtherVolume {
                 expected: VOLUME.into(),
                 recorded: None,
+            },
+            BindError::Unmarked {
+                bdf: "0000:00:1f.0".into(),
+            },
+            BindError::Exchanged {
+                bdf: "0000:00:1f.0".into(),
             },
         ]);
         let mut covered = std::collections::BTreeSet::new();
@@ -7281,7 +7328,7 @@ mod tests {
         ("`released`", "\"released\".to_owned()"),
         (
             "`skipped the controller <address>, whose PCI function has left the host, and removed the record`",
-            "\"skipped the controller {bdf}, whose PCI function has left the host, and removed the record\"",
+            "\"skipped the {function} {bdf}, whose PCI function has left the host{taken}, and removed the record\"",
         ),
         (
             "`cleared the record of the earlier boot <boot>`",
@@ -7771,12 +7818,30 @@ mod tests {
     fn a_release_that_skipped_a_left_controller_prints_the_skip_s_line_on_standard_output_and_exits_0()
      {
         let id = "tests::a_release_that_skipped_a_left_controller_prints_the_skip_s_line_on_standard_output_and_exits_0";
-        let bdf = "0000:00:1f.0".to_owned();
+        let left = |bdf: &str, eni, taken| {
+            let bdf = bdf.to_owned();
+            Left { bdf, eni, taken }
+        };
+        let controller = vec![left("0000:00:1f.0", false, false)];
         let line = "skipped the controller 0000:00:1f.0, whose PCI function has left the host, and removed the record\n";
         assert_eq!(
-            verdict_printed(id, Released::Skipped { bdf }),
+            verdict_printed(id, Released::Skipped { left: controller }),
             (Some(0), Some(line.to_owned()), String::new()),
             "(the status, standard output behind the harness's own words, standard error)"
+        );
+        let both = vec![
+            left("0000:00:1f.0", false, true),
+            left("0000:00:06.0", true, false),
+        ];
+        assert_eq!(
+            verdict(Released::Skipped { left: both }),
+            "skipped the controller 0000:00:1f.0, whose PCI function has left the host and whose address another PCI function holds, and removed the record\n\
+             skipped the network interface 0000:00:06.0, whose PCI function has left the host, and removed the record"
+        );
+        let interface = vec![left("0000:00:06.0", true, true)];
+        assert_eq!(
+            verdict(Released::Skipped { left: interface }),
+            "skipped the network interface 0000:00:06.0, whose PCI function has left the host and whose address another PCI function holds, and removed the record"
         );
     }
 
