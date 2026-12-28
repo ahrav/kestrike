@@ -308,8 +308,12 @@ impl VolumeId {
     /// zero bytes.
     #[inline]
     pub(crate) fn from_field(field: &[u8; VOLUME]) -> Option<Self> {
-        let [len, name @ ..] = *field;
-        is_volume_field(len, &name).then_some(Self { len, name })
+        let mut name = [0; MAX_VOLUME_LEN];
+        name.copy_from_slice(&field[1..]);
+        is_volume_field(field[0], &name).then_some(Self {
+            len: field[0],
+            name,
+        })
     }
 }
 
