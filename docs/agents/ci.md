@@ -5159,10 +5159,11 @@ A stored run of the `workspace`, the `loom` or the
 `tlc` lane is judged where its evidence holds `commit.txt` with the
 judged commit's id and one line feed: evidence with no such record, or
 with another commit, is exit 2. Each of the three lanes writes the record
-ahead of its first build, where its starting directory is the top of a
+ahead of its main build, where its starting directory is the top of a
 repository at a commit where Git's status shows no tracked change and the
-index marks each entry as a plain tracked file. It reads `HEAD`, the status
-and the marks again behind the suite and ahead of the selection's judgment
+index marks each entry as a plain tracked file, and where no `.cargo` or
+`.gitattributes` stands that Git neither tracks nor ignores. It reads `HEAD`,
+the status and the marks again behind the suite and ahead of the selection's judgment
 for the `workspace` and the `loom` lane, ahead of its judge for the `tlc`
 lane, and at the script's end for all three. Each of these
 reads has 60 seconds, and one that runs past them is a read that Git
@@ -7705,24 +7706,31 @@ pull request that cites a mutation report, follow
   behind the receipt, so a file copied from another run reads as the lane's own.
   `rust-lane.sh summary LANE` writes neither file, and `kani-compare`, which
   writes its own `exit.txt`, removes the Kani lane's report, receipt and credit
-  first. A tag comparison lane saves its receipt inside the lane too, and
-  `credit` refuses it beside a `failure.txt`; its `exit.txt` is its callers'
-  exit, so a lane of it that is killed behind its scan leaves no sign. Every
+  first. Three lanes scan a build and write their own end to `end.txt`:
+  `barriers` and the two tag comparisons, whose `exit.txt` is their callers'
+  exit. The script's last line writes `0` there, behind the closing checks of
+  the lock and the checkout, and the lane's start removes an earlier one, so a
+  scan lane that is killed at any point leaves no `0` beside its report. The
+  receipt of a tag comparison and the credited `report.json` of the barrier
+  scan count only beside that file and no `failure.txt`, and are otherwise
+  refused as `tool-failure`. The
+  heading of a barrier scan or a tag comparison that ended with another exit
+  than 0 reads `red`, whatever its report credits. Every
   other lane writes no such record. The `exit.txt` of the `workspace`, the
   `loom` and each other test lane is the test run's own exit, or 124 or 143 where
   a deadline or a stop ended a step; their receipt
   step runs behind the lane and binds that file, and `failure.txt` where one
-  stands, by digest. The `exit.txt` of the barrier lane is its callers' exit.
-  That lane writes its own end, `0` in `end.txt`, behind a scan that exited 0,
-  its summary and the closing checks of the lock and the checkout. The
-  judgment of its evidence takes a credited `report.json` only beside that
-  file and no `failure.txt`, and otherwise refuses it as `tool-failure`. The
-  heading of a barrier scan or a tag comparison that ended with another exit
-  than 0 reads `red`, whatever its report credits.
+  stands, by digest.
 - A run counts for the commit that it ran on. Each lane of the table writes
   `commit.txt` by `commit_record`, behind the removal of an earlier run's record
-  and ahead of its first build, and `commit_check` reads the checkout again at
-  its end, on the conditions that [the row judge](#the-row-judge) states. A lane
+  and ahead of the lane's main build, and `commit_check` reads the checkout again at
+  its end, on the conditions that [the row judge](#the-row-judge) states. On a
+  cold checkout the launcher builds the tools ahead of the record. The script
+  clears `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_COMMON_DIR` and
+  `GIT_OBJECT_DIRECTORY` at its start, so its reads are of the checkout it
+  starts in. They sample the source at the start and at the end and hold it at
+  no point between, so make a run of record in a checkout that nobody else
+  uses, with no edit, commit or checkout until its `credit` step. A lane
   whose checkout is at no one commit, with a tracked change among them, writes
   none and runs on. `verify-receipts credit` and `aggregate` refuse a completed
   run as `unbound-revision` where its evidence holds no `commit.txt`, or one of
@@ -7747,7 +7755,8 @@ pull request that cites a mutation report, follow
 - The start of `workspace`, `loom`, `tlc`, `verus`, `genmc`, `kani-compare` and
   of a tag comparison lane removes the records of an earlier run in `EVIDENCE`
   that its receipt binds or its end rests on, and the other lanes their earlier
-  report and `failure.txt`, `rc11` and `kani` with their receipt. Each removal
+  report and `failure.txt`, `rc11` and `kani` with their receipt and `miri`
+  with its controls' records. Each removal
   stands behind the word `evidence` that the next item states, which ends the
   lane with every record as it stood where a repository tracks an entry under
   `EVIDENCE` or Git gives no answer at a `.git` above it.

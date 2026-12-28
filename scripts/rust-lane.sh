@@ -60,6 +60,10 @@ unset GLOBIGNORE || {
   printf 'rust-lane.sh: GLOBIGNORE does not unset, so a pathname pattern of the lane would skip the names it matches\n' >&2
   exit 2
 }
+unset -v GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY || {
+  printf 'rust-lane.sh: a variable that names the repository Git reads does not unset, so the lane could record the commit of another than its own\n' >&2
+  exit 2
+}
 set -Eeuo pipefail
 
 : "${EVIDENCE:=$PWD/evidence}"
@@ -656,7 +660,11 @@ case ${1:-} in
     ;;
   barriers | tag-compare-x86-64 | tag-compare-aarch64)
     EARLIER=(report.json receipt.json failure.txt end.txt)
-    [ "$GITHUB_STEP_SUMMARY" != "$EVIDENCE/summary.md" ] || EARLIER+=(summary.md)
+    [ ! "$GITHUB_STEP_SUMMARY" -ef "$EVIDENCE/summary.md" ] || EARLIER+=(summary.md)
+    ;;
+  miri)
+    EARLIER=("$RECORD" failure.txt controls.txt)
+    for earlier in "$EVIDENCE"/control-*.txt; do EARLIER+=("${earlier##*/}"); done
     ;;
   *) [ -z "$RECORD" ] || EARLIER=("$RECORD" failure.txt) ;;
 esac
@@ -714,12 +722,12 @@ lock_check() {
 commit_changes() {
   local status marks
   status=$(deadline 60s git -C "$1" -c core.fsmonitor=false -c core.fileMode=true --no-optional-locks status --porcelain --untracked-files=no 2> /dev/null) \
-    && marks=$(deadline 60s git -C "$1" ls-files -v 2> /dev/null) || return 1
-  marks=$(grep -v '^H ' <<< "$marks" || true)
+    && marks=$(deadline 60s git -C "$1" ls-files -v --cached --others --exclude-standard 2> /dev/null) || return 1
+  marks=$(grep -E -e '^[^H?]' -e '^\? "?(.*/)?\.(cargo|gitattributes)(/|"?$)' <<< "$marks" || true)
   if [ -n "$status" ]; then
     printf 'git status shows %s' "${status%%$'\n'*}"
   elif [ -n "$marks" ]; then
-    printf 'the index marks an entry as other than a plain tracked file, %s' "${marks%%$'\n'*}"
+    printf 'git ls-files marks an entry as other than a plain tracked file, %s' "${marks%%$'\n'*}"
   fi
 }
 
@@ -3098,9 +3106,7 @@ quint() {
   local prefix apalache workers code=0 shard=$1 names name resolved refusal made head started read=0 capture
   local kind=run
   local -a argv identity=() artifact=() sources=() inputs=() built old=()
-  # The lane must read HEAD from the checkout that `judge-quint sources` checks.
-  local -a own=(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY
-    -u GIT_LITERAL_PATHSPECS -u GIT_GLOB_PATHSPECS -u GIT_NOGLOB_PATHSPECS -u GIT_ICASE_PATHSPECS
+  local -a own=(env -u GIT_LITERAL_PATHSPECS -u GIT_GLOB_PATHSPECS -u GIT_NOGLOB_PATHSPECS -u GIT_ICASE_PATHSPECS
     GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL=)
   local -a assigned=(--assigned CARGO_PROFILE_DEV_OPT_LEVEL --assigned CARGO_PROFILE_DEV_DEBUG --assigned CARGO_TARGET_DIR)
   # A reused EVIDENCE directory can contain `cargo-config.json` and `config.txt` from an earlier run.
@@ -3439,9 +3445,6 @@ barriers() {
   [ -f "$EVIDENCE/report.json" ] || fail "the barrier scan exited $code before writing report.json; see scan.txt"
   bash scripts/tool.sh lane-summary barriers "$EVIDENCE/report.json" "$GITHUB_STEP_SUMMARY" "$code"
   [ "$code" -eq 0 ] || fail "the barrier scan exited $code; see report.json"
-  lock_check
-  commit_check
-  printf '0\n' > "$EVIDENCE/end.txt"
 }
 
 # The tag comparison inspection on lane $1's native host: one library-test
@@ -3823,3 +3826,6 @@ lock_check
 commit_check
 [ "$LANE_WORD" = quint ] || set -C
 [ -z "$LANE_JUDGED" ] || printf '0\n' > "$EVIDENCE/exit.txt"
+case $LANE_WORD in
+  barriers | tag-compare-x86-64 | tag-compare-aarch64) printf '0\n' > "$EVIDENCE/end.txt" ;;
+esac
