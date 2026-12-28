@@ -739,9 +739,17 @@ that run read them: its default routes of the main table; its routes
 of another table, without the kernel's own entries of its
 addresses; and the rules that name it by its name, one of its
 altnames or one of its addresses. An IPv4 entry prints as the words of
-its line; an IPv6 entry prints as the members of its object in the JSON
-listing, each name followed by its value, as
-`priority 32765 src all iif ens6 table 7 protocol 3` for a rule. A network service that configures the
+its line; an IPv6 entry prints as compact words of the members of its
+object in the JSON listing, in their order, each name followed by its
+value where the words hold one, as
+`priority 32765 src all iif ens6 table 7 protocol 3` for a rule. A
+member that holds `null`, as `not` of a rule, or a number of which
+the form reads no value, one with a sign, a fraction or an exponent or
+past 64 bits, prints as its name alone, and a member that holds an
+empty array or object, as `flags` of a route with no flag, is left
+out. The elements of an array and the members of an object print in
+their order, and a string prints without its quotes, so the words do
+not give back the object. A network service that configures the
 ENI writes such entries. The classes do not choose the refusal: an IPv6
 default route refuses with `Eni(Management)` in whatever table it
 lists. A class prints its entries, at most eight with the count of the
