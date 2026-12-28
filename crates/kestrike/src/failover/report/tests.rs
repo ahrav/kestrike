@@ -911,7 +911,14 @@ fn assert_labels_match(
                     ["planned", "unverified", "holder-volume", "suspend"].contains(&label)
                 })
             {
-                // Each of these withdrawals stands under a withdrawn serving state with no flip request.
+                // Each of these withdrawals refuses beside the base's serving state and stands under a withdrawn one
+                // with no flip request.
+                let refused = read(bytes.clone());
+                assert_eq!(
+                    refused,
+                    Err(ReportError::Field),
+                    "schema {schema}: {listed:?}"
+                );
                 bytes[label_offset("serving")] = code_of("serving", "withdrawn");
                 bytes[label_offset("serving") + 1] &= !4;
             }
@@ -4437,8 +4444,8 @@ fn an_unverified_withdrawal_decodes_only_withdrawn_or_closed_with_no_flip() {
 /// CLOSED-LABELS: an entry whose own withdrawal label is `planned` decodes beside the serving state `Withdrawn` or
 /// `Closed` with a clear flip bit alone. Beside each other state under either flip bit, beside no state under a clear
 /// one, and beside those two under a set one, the encoder refuses it with `Field` in the form of each schema that the
-/// reader takes, and so do the decoder and `Writer::seal`. The same entry under another label encodes, so each
-/// refusal answers the label.
+/// reader takes, and `VolumeEntry::decode` and `Writer::seal` refuse it with `Field` in the current schema, the one
+/// that the writer seals. The same entry under another label encodes, so each refusal answers the label.
 #[test]
 fn a_planned_withdrawal_decodes_only_withdrawn_or_closed_with_no_flip() {
     use serving::State::{Closed, PreBoundary, Recovering, Serving, Withdrawn};
@@ -4467,6 +4474,9 @@ fn a_planned_withdrawal_decodes_only_withdrawn_or_closed_with_no_flip() {
         assert_eq!(forms(&planned), [None; 3], "{serving:?}");
         let bytes = planned.encode().unwrap();
         assert_eq!(VolumeEntry::decode(&bytes), Ok(planned), "{serving:?}");
+        let sealed = writer(1).seal(&state, &[planned], 0, 0).unwrap();
+        let report = Reader::default().accept(&sealed, key_of).unwrap();
+        assert_eq!(report.entries, [planned], "{serving:?}");
     }
     let rows = [
         (None, false),
