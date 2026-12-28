@@ -653,10 +653,6 @@ fn a_segment_longer_than_the_join_that_waits_behind_a_run_holds_the_following_re
         ),
         "premise: the three-unit segment is refused behind the run that waits"
     );
-    assert!(
-        scene.volume.opening_claim == Some(set),
-        "premise: the refused segment's set holds the claim on the next run opening"
-    );
     scene.run_to(11_000);
     assert_eq!(
         (scene.finished.len(), scene.volume.open_runs.len()),

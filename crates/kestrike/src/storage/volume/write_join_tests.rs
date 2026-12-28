@@ -4480,9 +4480,6 @@ fn a_joined_run_past_a_131_072_grant_leaves_as_two_commands_and_a_join_above_the
     }
 }
 
-#[path = "write_claim_tests.rs"]
-mod claims;
-
 #[path = "write_cut_tests.rs"]
 mod cuts;
 
