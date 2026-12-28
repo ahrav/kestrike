@@ -100,9 +100,11 @@
 //!
 //! A publication that takes hold in the activated tenure or above it is not
 //! the one that cut captured, so it counts on neither side: its witness
-//! makes no entry live-only, and beside a witnessed publication below the
-//! activated tenure it keeps no entry required and lets no restore of one
-//! stand. Two shapes follow. A witnessed publication that takes hold in the
+//! makes no entry live-only, it keeps no entry required, and it lets no
+//! restore of a live-only one stand. Three shapes follow. An entry that an
+//! acknowledged invalidation removes below the activated tenure is owed
+//! nothing, though that tenure publishes its key and label again and may
+//! have landed them. A witnessed publication that takes hold in the
 //! activated tenure excuses no entry the cut captured from an unwitnessed
 //! publication below it; the retained-set table registers this shape as
 //! `Retained::WitnessOnALaterPublication`. A cancelled or timed-out
@@ -130,8 +132,8 @@
 //! publication below it may not take hold, so the entry is judged by the
 //! rules above alone, whether or not the publication below carries the
 //! witness. An entry none of whose publications below the activated tenure
-//! carries the witness is judged by the rules above alone, over every
-//! publication that may take hold.
+//! carries the witness is judged by the rules above alone, over its
+//! publications below that tenure.
 //!
 //! [`dropped_by`] counts a `Dropped` row that records its event as the drop of an activation's cut when the row carries that activation's tenure and cut, a `load_cause` of `LoadCause::Saved` or `LoadCause::Limit`, and a response ordinal after that activation and before the next activation, if there is one.
 //! [`dropped_by`] returns `None` for an activation whose tenure used its cut ([`uses_cut`]) by a row that carries information: a restore from the activation's cut, a live lookup, eviction, expiry, visibility end, publication, replacement or invalidation, or an acknowledged live fill.
@@ -491,17 +493,16 @@ fn removed(
 
 /// What the activated tenure owes captured `entry`. `live` holds the
 /// history's live rows and the visibility ends its slot releases imply, the
-/// evidence the key search reads.
+/// evidence the key search reads. The publications of the entry's label that
+/// may take hold below the activated tenure are the ones the cut can have
+/// captured. One that takes hold in that tenure or above it is not, and
+/// counts on neither side.
 ///
-/// Where no publication of the entry's label that may take hold below the
-/// activated tenure carries the provider witness, the tenure must restore
-/// the entry while one of the publications that may take hold keeps it, and
-/// the key search is not asked.
+/// Where none of them carries the provider witness, the tenure must restore
+/// the entry while one of them keeps it, and the key search is not asked.
 ///
-/// Where one does, the publications below the activated tenure alone are
-/// read, since a publication that takes hold in the activated tenure or
-/// above it is not the one the cut captured, and [`lands_alone`] says which
-/// of those without the witness the cut can have captured in a history that
+/// Where one does, [`lands_alone`] says which of those without the witness
+/// the cut can have captured in a history that
 /// goes on as this one does. The tenure must restore the entry while no
 /// effect removes it under one of them, read with that one landed
 /// ([`landing`]). The entry is live-only when the cut can have captured none
@@ -519,19 +520,18 @@ fn owed(
     search: KeySearch<'_>,
     bound: &std::cell::Cell<Option<Inconclusive>>,
 ) -> Owed {
-    let candidates = publications(live, log, entry);
+    let mut candidates = publications(live, log, entry);
+    candidates.retain(|&(_, segment)| segment < activation.tenure);
     let captured_from = |witnessed: bool| {
-        candidates.iter().filter_map(move |&(published, segment)| {
-            let below = segment < activation.tenure;
-            (below && published.provider.is_some() == witnessed).then_some(published)
-        })
+        let published = candidates.iter().map(|&(published, _)| published);
+        published.filter(move |published| published.provider.is_some() == witnessed)
     };
     if captured_from(true).next().is_none() {
         let keeps = |published: &Row| !removed(live, log, activation, entry, published);
         let kept = if candidates.is_empty() {
             keeps(entry)
         } else {
-            candidates.iter().any(|&(published, _)| keeps(published))
+            captured_from(false).any(keeps)
         };
         return if kept { Owed::Restore } else { Owed::Nothing };
     }

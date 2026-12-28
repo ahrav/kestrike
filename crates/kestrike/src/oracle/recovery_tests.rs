@@ -1487,6 +1487,31 @@ fn a_removal_in_the_activated_tenure_shows_a_held_live_only_entry() {
     judges("expired with no restore", &expired, due);
 }
 
+/// A publication of A in the tenure that activated from the cut is not what
+/// the cut captured, here with no witness on any row. T0's one publication
+/// of A, at version one, timed out ahead of the capture, and T0 acknowledged
+/// an invalidation of version one behind it. T1 then owes A nothing, though
+/// its own publication of A, at version two, timed out and may have landed.
+/// Without the invalidation T1 lost A.
+#[test]
+fn a_publication_of_the_activated_tenure_keeps_no_captured_entry_required() {
+    use super::tenure_golden::{CUT, T1};
+    let omitted = |covered: bool| {
+        let mut s = Script::new();
+        attempt(&mut s, 1, None);
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        if covered {
+            invalidate_version(&mut s, 1, ACK);
+        }
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        attempt(&mut s, 2, None);
+        s.lookup(K, MISSING, None);
+        s.finish()
+    };
+    judges("covered below T1", &omitted(true), Due::Passes);
+    judges("not covered", &omitted(false), Due::Lost);
+}
+
 /// A key search that stops at its bound decides no origin. The entry is
 /// then neither lost nor live-only, no use of it fails, and the search's
 /// reason is what the retention judgment leaves. A restore beside witnessed
