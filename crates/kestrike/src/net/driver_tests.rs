@@ -3746,7 +3746,7 @@ fn config<'c>() -> DriverConfig<'c> {
     }
 }
 
-/// What a build of [`refusal_over`] stands on beside its configuration: the receive pool's buffers and its control reserve, the receive ring the link keeps posted, the routes of the shard route table, the count of shards no slot declares whose READYs took a place of that table ahead of the build, the count of boards and sources in the memory where it is not the count of clients, whether the fill hands every client one nonce, the count of entries the table's memory is reserved for where it is not the configuration's, the request slots of the endpoint where they are not the scenes' four, and the request slots each client's room is reserved for where they are not the endpoint's.
+/// What a build of [`refusal_over`] stands on beside its configuration: the receive pool's buffers and its control reserve, the receive ring the link keeps posted, the routes of the shard route table, the count of shards no slot declares whose READYs took a place of that table ahead of the build, the count of boards and sources in the memory where it is not the count of clients, whether the fill hands every client one nonce, the count of entries the table's memory is reserved for where it is not the configuration's, the request slots of the endpoint where they are not the scenes' four, the request slots each client's room is reserved for where they are not the endpoint's, and the fetch window each client's fragment holders are reserved for where it is not the client's own.
 #[derive(Debug, Clone, Copy)]
 struct Stand {
     buffers: u32,
@@ -3759,9 +3759,10 @@ struct Stand {
     table: Option<u32>,
     slots: Option<u32>,
     roomed: Option<u32>,
+    windowed: Option<u32>,
 }
 
-/// A pool of 65 reserved buffers beside 24 for data, a link with no ring, eight routes of which none is taken, a board for each client, a nonce of its own for each, the table's memory reserved for the configuration's entries, and each client's room reserved for the endpoint's request slots.
+/// A pool of 65 reserved buffers beside 24 for data, a link with no ring, eight routes of which none is taken, a board for each client, a nonce of its own for each, the table's memory reserved for the configuration's entries, and each client's room reserved for the endpoint's request slots, with its fragment holders for its own fetch window.
 const STAND: Stand = Stand {
     buffers: 65 + 24,
     reserve: 65,
@@ -3773,6 +3774,7 @@ const STAND: Stand = Stand {
     table: None,
     slots: None,
     roomed: None,
+    windowed: None,
 };
 
 /// Builds a driver from `config` over a link and memory of its own on `stand`, charged to `budget`, and returns what refused the build, if anything did, with the count of nonces the build drew and the places and the refused frames of the shard route table, `(held(), refused())`, ahead of the build and behind it. A refused build left the budget as it was.
@@ -3807,6 +3809,9 @@ fn refusal_and_table(
             // Each client's holders are reserved for its own fetch window; a board past the clients has the scenes' client's.
             let fetch =
                 (config.clients.get(at)).map_or(client_config(0).fetch, |client| client.fetch);
+            // A stand that names a window has the holders reserved for it in place of the client's own.
+            let window = stand.windowed.unwrap_or(fetch.window);
+            let fetch = FetchConfig { window, ..fetch };
             PeerMemory {
                 releases,
                 sources: sources(&sourcing, 4, &mut spare).unwrap(),
@@ -3924,9 +3929,9 @@ fn each_reservation_of_a_table_s_memory_refused_in_turn_gives_no_memory_and_keep
     assert_eq!(entries, Some(ENTRIES));
 }
 
-/// A CLIENT'S ROOM IS RESERVED AHEAD OF THE BUILD, for the memory's own endpoint: a driver whose endpoint holds four request slots, built over a client's room reserved for three slots, and for five, is refused `Clients`, with the budget as it was and no nonce drawn, and the same configuration over a room reserved for its four slots builds.
+/// A CLIENT'S ROOM IS RESERVED AHEAD OF THE BUILD, for the memory's own endpoint and the client's own fetch window: a driver whose endpoint holds four request slots, built over a client's room reserved for three slots, and for five, is refused `Clients`, with the budget as it was and no nonce drawn. So is one built over a room reserved for its four slots whose fragment holders are reserved for a fetch window one above the client's. The same configuration over a room reserved for its four slots and its own window builds.
 ///
-/// The case rejects a build that fills its client's request table into whatever room it is handed, which would give the client a table of another count of slots than its endpoint's, the count its board and its checks are held to.
+/// The case rejects a build that fills its client's request table into whatever room it is handed, which would give the client a table of another count of slots than its endpoint's, the count its board and its checks are held to. It rejects a check of the client's room that answers yes whatever the holders were reserved for, behind which the client's fetch core would be filled into holders of another count than its window asks.
 #[test]
 fn a_build_over_a_client_s_room_reserved_for_another_endpoint_is_refused() {
     let config = config();
@@ -3945,6 +3950,20 @@ fn a_build_over_a_client_s_room_reserved_for_another_endpoint_is_refused() {
         );
         assert_eq!(budget.used(), 0, "a room for {reserved} slots");
     }
+    // The endpoint's own slots, with the holders reserved for another fetch window than the client's.
+    let window = config.clients[0].fetch.window + 1;
+    let stand = Stand {
+        windowed: Some(window),
+        ..STAND
+    };
+    let mut budget = EngineBudget::new(1 << 24);
+    let refused = refusal_over(config, &mut budget, stand);
+    assert_eq!(
+        refused,
+        (Some(DriverError::Clients), 0),
+        "holders for a window of {window}"
+    );
+    assert_eq!(budget.used(), 0, "holders for a window of {window}");
     let mut budget = EngineBudget::new(1 << 24);
     assert_eq!(refusal(config, &mut budget), None, "a room for 4 slots");
 }

@@ -374,7 +374,7 @@ impl Valid {
         &self.config
     }
 
-    /// The endpoint's validated shape, for the room a start reserves for its client's request table ahead of its table.
+    /// The endpoint's validated shape, for the room a start reserves for its client's request table and own tables ahead of its table.
     pub(crate) fn endpoint(&self) -> &ValidEndpointConfig<ClientRequest> {
         &self.endpoint
     }
