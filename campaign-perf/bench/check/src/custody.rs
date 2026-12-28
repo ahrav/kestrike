@@ -10,6 +10,12 @@ use std::time::{Duration, Instant};
 /// Linux's `O_NONBLOCK` on x86_64 and aarch64: an open of a FIFO returns at once.
 pub(crate) const NONBLOCK: i32 = 0o4000;
 
+/// Linux's `O_DIRECTORY`: an open of anything but a directory is refused.
+#[cfg(target_arch = "aarch64")]
+pub(crate) const DIRECTORY: i32 = 0o40000;
+#[cfg(target_arch = "x86_64")]
+pub(crate) const DIRECTORY: i32 = 0o200000;
+
 pub(crate) fn plain(path: &str) -> bool {
     path.starts_with('/')
         && path
@@ -54,6 +60,18 @@ pub(crate) fn owned(directory: &Path, sticky: bool, user: u32) -> Result<(), Str
         }
     }
     Ok(())
+}
+
+/// `regular` opens `path` without blocking and checks the type of the opened file.
+pub(crate) fn regular(path: &Path) -> Result<fs::File, String> {
+    let mut options = fs::OpenOptions::new();
+    let file = options.read(true).custom_flags(NONBLOCK).open(path);
+    let file = file.map_err(|error| format!("it cannot be read: {error}"))?;
+    match file.metadata() {
+        Ok(found) if found.is_file() => Ok(file),
+        Ok(_) => Err("it is no regular file".to_owned()),
+        Err(error) => Err(format!("it cannot be read: {error}")),
+    }
 }
 
 pub(crate) fn remove_entry(path: &Path) -> Result<(), String> {

@@ -4283,7 +4283,7 @@ fn a_get_in_error_reported_from_the_draining_state_is_counted_in_the_record_of_a
 }
 
 #[test]
-fn the_record_line_stays_within_5822_bytes_with_every_count_and_both_patch_sets_at_their_largest() {
+fn the_record_line_stays_within_6130_bytes_with_every_count_and_both_patch_sets_at_their_largest() {
     let storage = plan().shape.storage(false).unwrap();
     let arena = plan().shape.arena(TestPlatform::heap(4096));
     let scratch = Scratch::new();
@@ -4328,6 +4328,14 @@ fn the_record_line_stays_within_5822_bytes_with_every_count_and_both_patch_sets_
         wait_us: Some(u64::MAX),
         label: Some("committed"),
     };
+    let serving = serde_json::json!({
+        "clock": "boottime",
+        "period_us": u64::MAX,
+        "deadline_us": u64::MAX,
+        "reports": {"sent": u64::MAX, "ended": u64::MAX, "given_up": u64::MAX},
+        "answer_us": {"p99": u64::MAX, "max": u64::MAX},
+        "start_gap_us_max": u64::MAX,
+    });
     let attached = Attached {
         clock: "segment-untrusted",
         clock_cause: Some(long.clone()),
@@ -4335,6 +4343,7 @@ fn the_record_line_stays_within_5822_bytes_with_every_count_and_both_patch_sets_
         compared: Some((bounds(), bounds())),
         notes: vec![note; 3],
         pool_bytes: Some(u64::MAX),
+        serving: Some(serving),
         ..Attached::scripted()
     };
     let end = super::record::ended_attached(sets, run, &ran, refused, (noted, attached));
@@ -4377,6 +4386,10 @@ fn the_record_line_stays_within_5822_bytes_with_every_count_and_both_patch_sets_
         (r#""pool_bytes":18446744073709551615"#, 1),
         (r#""concurrency":4294967295"#, 1),
         (r#""label":"committed""#, 3),
+        (
+            r#""serving":{"answer_us":{"max":18446744073709551615,"p99":18446744073709551615},"clock":"boottime","deadline_us":18446744073709551615,"period_us":18446744073709551615,"reports":{"ended":18446744073709551615,"given_up":18446744073709551615,"sent":18446744073709551615},"start_gap_us_max":18446744073709551615}"#,
+            1,
+        ),
     ];
     let caused = format!("\"clock_cause\":{}", amended.record["clock_cause"]);
     assert_eq!(amended.record["clock_cause"], amended.record["cut"]);
@@ -4388,7 +4401,7 @@ fn the_record_line_stays_within_5822_bytes_with_every_count_and_both_patch_sets_
         + caused.len()
         + objects.len()
         + 2;
-    assert!((1596..=1598).contains(&added), "{added}");
+    assert!((1904..=1906).contains(&added), "{added}");
     assert_eq!(line.matches(&caused).count(), 1, "{caused}");
     for (member, times) in members {
         assert_eq!(line.matches(member).count(), times, "{member}");
