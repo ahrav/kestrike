@@ -545,3 +545,41 @@ fn a_command_of_two_blocks_whose_first_never_landed_is_the_tail_on_hdd_and_damag
         );
     }
 }
+
+#[test]
+fn a_second_read_that_differs_holds_the_load_behind_a_torn_command_on_hdd() {
+    use crate::bind::DeviceKind;
+    use crate::storage::LoadRefusal;
+    let hole: fn(u64, usize) -> Returned = |lsn, issue| match (lsn, issue) {
+        (START, 1) => Returned::Misread,
+        _ => Returned::Rest,
+    };
+    let behind: fn(u64, usize) -> Returned = |lsn, issue| match (lsn, issue) {
+        (LAST, 1) => Returned::Misread,
+        _ => Returned::Rest,
+    };
+    let differing = [
+        ("the hole's second read", hole),
+        ("the second read of the block behind the hole", behind),
+    ];
+    for (read, returned) in differing {
+        let history = History {
+            torn: true,
+            kind: Some(DeviceKind::Hdd),
+            returned,
+            ..AT_REST
+        };
+        let seen = recovered_under(Removal::Evicted, Tail::Whole, history);
+        assert_eq!(
+            seen.issues,
+            [2, 2],
+            "{read}: the hole and the block behind it are each read twice: {seen:?}"
+        );
+        assert_eq!(
+            seen.outcome,
+            MetadataOutcome::Unloadable(LoadRefusal::Unreadable),
+            "{read}: {seen:?}"
+        );
+        assert!(!seen.live, "{read}: {seen:?}");
+    }
+}

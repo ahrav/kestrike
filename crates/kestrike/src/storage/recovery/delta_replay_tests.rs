@@ -3920,3 +3920,37 @@ fn a_later_suffix_of_the_same_session_replays_behind_a_tail_whose_blocks_behind_
     assert_eq!(load.report.behind, [(1, 1)]);
     assert!(load.installable());
 }
+
+#[test]
+fn an_unread_block_behind_a_tail_hole_inside_the_command_s_length_holds_the_load() {
+    let x = owner(9, &[(72, 1)]);
+    let [a, b] = [0, 1].map(|slot| owner(slot, &[(8 * slot as u64, 1)]));
+    let base = [x.clone()];
+    let records = [
+        (0, Record::Insert(a.clone())),
+        (2, remove(&x, Cause::Evict)),
+        (3, Record::Insert(b)),
+    ];
+    let medium = one_a_block(SESSION, &records);
+    let own = [suffix(0, 0, 70)];
+    let read = medium.replay_runs(RUN, &base, &own, |_| true);
+    assert_eq!(lsns(&read.report.tails), [1]);
+    assert_eq!(read.report.behind, [(1, 2)]);
+    assert!(read.installable() && read.report.unread.is_empty());
+    assert_eq!(read.entries, vec![x.clone(), a.clone()]);
+    let unread = medium.replay_runs(RUN, &base, &own, |lsn| lsn != 2);
+    assert_eq!(
+        lsns(&unread.report.tails),
+        [1],
+        "the class follows the distance"
+    );
+    assert_eq!(
+        unread.report.behind,
+        [(1, 1)],
+        "block 3 alone passed its checks"
+    );
+    assert!(unread.report.damage.is_empty() && unread.report.excluded.is_empty());
+    assert_eq!(unread.report.unread, [2]);
+    assert!(!unread.installable(), "an unread block holds the load");
+    assert_eq!(unread.entries, vec![x, a]);
+}
