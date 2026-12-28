@@ -896,7 +896,7 @@ apart:
 | 0 | go | A bind or a release that completes, a release with no `--volume` that finds no `mappings`, at its read under the owner lock or, in a directory that holds no `bind.lock`, at its lookup of the record's name, where it takes no lock, which prints `nothing to release: the state directory "<directory>" holds no mappings record` on standard output, `--help` that prints the help text, and `--version` that prints the answer of a build that recorded its revision. |
 | 1 | stop | Every refusal and failure the other rows leave. No caller starts the command again on this status: the printed line names the check or the repair. `AlreadyBound` is among them, for a record of the running boot and of an earlier one alike, since the bind reports it before it reads the record, and so is a release that a held lock refuses. |
 | 2 | usage | A request the parser refuses, with the usage line. |
-| 75 | again | A bind that `Lock(Kind(WouldBlock))` refuses, where another holder has a lock the tool takes, and `instance metadata: <error>` where the connection for the token request timed out, was refused, found the host or the network unreachable or found the network down. The refusal comes ahead of every record and driver write, and the same command may pass later. At a bind with `--earlier-boot`, also `identity: not-found`, `identity: namespaces count=0`, `identity: unverifiable what=rings-listing` and `identity: unverifiable what=processes-listing`, which a bind without the word ends at status 1: the run made no driver write and no count of the namespace's open files, the state directory holds the record of the earlier boot behind it, and the same command may pass later, as for a volume whose controller or namespace appears behind the run. Where the command names a volume that is never attached, each run ends so, and a unit that starts again on this status runs its bounded starts and ends failed. Status 75 is necessary for a new start and does not permit one by itself: a caller waits between starts, bounds them, and makes the reads that RB-bind-volume's item for the line states. |
+| 75 | again | A bind that `Lock(Kind(WouldBlock))` refuses, where another holder has a lock the tool takes, and `instance metadata: <error>` where the connection for the token request timed out, was refused, found the host or the network unreachable or found the network down. The refusal comes ahead of every record and driver write, and the same command may pass later. At a bind with `--earlier-boot`, also `identity: not-found`, `identity: namespaces count=0`, `identity: unverifiable what=rings-listing` and `identity: unverifiable what=processes-listing`, which a bind without the word ends at status 1: the run made no driver write and no count of the namespace's open files, the state directory holds the record of the earlier boot behind it, and the same command may pass later, as for a volume whose controller or namespace appears behind the run. At that bind also `mappings failed: <error>` and `Lock(<error>)` where the error is of no room, of a quota or of a read-only file system: the run made no driver write, and behind `mappings failed` at this status a record of the earlier boot stands. Where the command names a volume that is never attached, each run ends so, and a unit that starts again on this status runs its bounded starts and ends failed. Status 75 is necessary for a new start and does not permit one by itself: a caller waits between starts, bounds them, and makes the reads that RB-bind-volume's item for the line states. |
 
 A `--move-kept` run ends at 0, 1 or 3, as stated below. Its status 1
 behind `Lock(Kind(WouldBlock))` is the one status 1 that is run again,
@@ -967,7 +967,9 @@ system type outside the list prints `Manifest("file system")` alone;
 a module file that is absent or unreadable, owned by
 another user than root or writable by others; `Wc(Kernel)`,
 `Wc(Interface(..))`, `Wc(Module(..))` and `Wc(Loaded(..))`; `Posture`;
-`Lock(Kind(WouldBlock))`;
+`Lock(Kind(WouldBlock))`; at a bind with `--earlier-boot` that ends at
+status 75, `mappings failed` and any other `Lock(<error>)`, whose cause
+names the file that found no room or a read-only file system;
 `Request` for more
 than 65535 peers; `AlreadyBound`; an absent record or `--other-state-dir`
 (`Mappings(Io(..))` of kind `NotFound`) and an `--other-state-dir` that is
@@ -1272,7 +1274,7 @@ text, as in `Lock(Kind(WouldBlock)): operation would block`:
   stands for a check, a read or a create
   that failed on the way to the lock. An error that carries a text
   names the check in it, as a lock directory of another owner does. A
-  bare kind or operating system error names none:
+  bare kind or operating system error names none on the first line:
   `Lock(Kind(PermissionDenied))` stands, among others, for a device lock
   directory that its group or other users can reach.
 - `OtherOwner { bdf: .., state_dir: .. }`: the mappings file of that
@@ -1596,7 +1598,9 @@ its own record, as `Unrestored` does at every bind. Where the write of
 the earlier boot's record fails, the tool prints
 `mappings failed: <error>; device now <device>`, with that write's error
 and the bind's refusal in `<error>` and the device at the address this
-run resolved. Where that write failed ahead of its rename, the record
+run resolved. A bind whose own `mappings` step failed for want of room or
+on a read-only file system, and behind which the tool reads a record of
+the earlier boot, exits 75, and every other end with that line exits 1. Where that write failed ahead of its rename, the record
 that stood at the record's name ahead of it stands. That is the bind's
 own record, of this boot and over devices on their kernel drivers, where
 the `mappings` step had put it there, and each later run of this boot

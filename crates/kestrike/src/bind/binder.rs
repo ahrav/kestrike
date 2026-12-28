@@ -349,6 +349,10 @@ pub enum BindError {
         error: Option<io::Error>,
         state: DeviceState,
     },
+    EarlierKept {
+        error: io::Error,
+        state: DeviceState,
+    },
 }
 
 impl fmt::Display for BindError {
@@ -364,6 +368,9 @@ impl fmt::Display for BindError {
                 error: None,
                 state,
             } => write!(f, "{step} did not take effect; device now {state:?}"),
+            Self::EarlierKept { error, state } => {
+                write!(f, "mappings failed: {error}; device now {state:?}")
+            }
             Self::Identity(IdentityError::OpenFile(namespace)) => write!(
                 f,
                 "{self:?}: the kernel counts an open file of {namespace} or of one of its \
@@ -1794,14 +1801,18 @@ impl<K: Kernel> Binder<K> {
         if let Err(error) = checkpoint::step("publish", "", || {
             mappings.write_in(lock.directory(), record)
         }) {
-            let error = match earlier
-                .as_ref()
-                .map(|earlier| earlier_again(earlier, &error))
-            {
-                Some(Err(both)) => both,
-                _ => error,
+            let Some(earlier) = &earlier else {
+                return Err(unkept(error));
             };
-            return Err(unkept(error));
+            let error = earlier_again(earlier, &error).err().unwrap_or(error);
+            let kept = (lock.mappings()).is_ok_and(|record| record.boot == earlier.boot);
+            return Err(match kept {
+                true => BindError::EarlierKept {
+                    error,
+                    state: self.state(mappings.first_bdf()),
+                },
+                false => unkept(error),
+            });
         }
         let mut moved = Vec::new();
         if let Err(error) = self.move_recorded(request, controller, eni, &mut moved, read, asked) {

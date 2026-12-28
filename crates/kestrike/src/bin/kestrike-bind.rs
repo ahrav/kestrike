@@ -1199,6 +1199,28 @@ fn bind_slip(
             )
         }
         BindError::EarlierRecord(unmet) => earlier_record_slip(*unmet, arguments),
+        BindError::EarlierKept { error: full, .. } | BindError::Lock(full)
+            if arguments.earlier_boot && unwritable(full) =>
+        {
+            let file = match error {
+                BindError::Lock(_) => format!(
+                    "the lock file {} of the state directory, or behind it the lock of one of \
+                     this command's devices under {DEVICE_LOCKS}, was not opened for writing",
+                    escaped_path(&arguments.state_dir.join(LOCK_NAME))
+                ),
+                _ => format!(
+                    "the record {record} was not written, and a record of the earlier boot stands \
+                     there"
+                ),
+            };
+            Slip::of(
+                format!("{file}: {}; no driver write was made", full.kind()),
+                "give the file system of that file room, or mount it for writing; behind this \
+                 exit status 75 the unit kestrike-bind.service tries this command again 60 \
+                 seconds later, four starts in all, and behind the fourth RB-bind-volume's \
+                 section The bind at boot states the start by hand",
+            )
+        }
         BindError::OtherVolume { expected, recorded } => {
             let names = match recorded {
                 Some(volume) => format!("the volume {volume}"),
@@ -1236,8 +1258,17 @@ fn bind_slip(
         | BindError::Unrestored(_)
         | BindError::VfioInUse
         | BindError::VfioGroup(_)
+        | BindError::EarlierKept { .. }
         | BindError::Step { .. } => None,
     }
+}
+
+fn unwritable(error: &io::Error) -> bool {
+    use io::ErrorKind::{QuotaExceeded, ReadOnlyFilesystem, StorageFull};
+    matches!(
+        error.kind(),
+        StorageFull | QuotaExceeded | ReadOnlyFilesystem
+    )
 }
 
 fn contended(held: &io::Error) -> bool {
@@ -2360,6 +2391,11 @@ fn exit_status(result: &Result<String, BindError>, arguments: &Arguments) -> u8 
             | IdentityError::Namespaces(0)
             | IdentityError::Unverifiable("rings-listing" | "processes-listing"),
         )) if arguments.earlier_boot => AGAIN,
+        Err(BindError::EarlierKept { error, .. } | BindError::Lock(error))
+            if arguments.earlier_boot && unwritable(error) =>
+        {
+            AGAIN
+        }
         Err(_) => STOP,
     }
 }
@@ -6385,7 +6421,7 @@ mod tests {
             BindError::Unrestored(_) => Ok(43),
             BindError::VfioInUse => Ok(44),
             BindError::VfioGroup(_) => Ok(45),
-            BindError::Step { .. } => Ok(46),
+            BindError::Step { .. } | BindError::EarlierKept { .. } => Ok(46),
             BindError::EarlierRecord(_) => Ok(48),
             BindError::OtherVolume { .. } => Ok(50),
         }
@@ -6522,6 +6558,10 @@ mod tests {
         .chain([
             BindError::EarlierBoot(EarlierBoot::BootId),
             BindError::EarlierRecord(EarlierRecord::Devices),
+            BindError::EarlierKept {
+                error: io::ErrorKind::StorageFull.into(),
+                state: state(),
+            },
             BindError::OtherVolume {
                 expected: VOLUME.into(),
                 recorded: None,
@@ -8153,6 +8193,83 @@ mod tests {
             format!("{:?}", usage("choose one action")),
             format!("{:?}", ExitCode::from(USAGE))
         );
+    }
+
+    #[test]
+    fn a_full_file_system_at_the_unit_s_bind_ends_with_the_status_of_a_retry() {
+        let state = || DeviceState {
+            bdf: "0000:00:1f.0".into(),
+            driver: Some("nvme".into()),
+            driver_override: None,
+        };
+        let error = |errno| io::Error::from_raw_os_error(errno);
+        let kept = |errno| BindError::EarlierKept {
+            error: error(errno),
+            state: state(),
+        };
+        let replaced = |errno| BindError::Step {
+            step: "mappings",
+            error: Some(error(errno)),
+            state: state(),
+        };
+        let lock = |errno| BindError::Lock(error(errno));
+        let (at_boot, by_hand) = (bind_request(&["--earlier-boot"]), bind_request(&[]));
+        let status = |error, arguments: &Arguments| exit_status(&Err(error), arguments);
+        for errno in [libc::ENOSPC, libc::EDQUOT, libc::EROFS] {
+            assert_eq!(
+                [
+                    status(kept(errno), &at_boot),
+                    status(lock(errno), &at_boot),
+                    status(replaced(errno), &at_boot),
+                    status(lock(errno), &by_hand),
+                    status(replaced(errno), &by_hand),
+                ],
+                [AGAIN, AGAIN, STOP, STOP, STOP],
+                "errno {errno}: at the unit's bind (the earlier boot's record kept, a lock, a record of this \
+                 boot left), by hand (a lock, a record)"
+            );
+        }
+        assert_eq!(
+            [
+                status(kept(libc::EIO), &at_boot),
+                status(lock(libc::EIO), &at_boot)
+            ],
+            [STOP, STOP],
+            "a failed write of another cause"
+        );
+        let retry = [
+            "give the file system of that file room, or mount it for writing",
+            "exit status 75 the unit kestrike-bind.service tries this command again",
+        ];
+        assert_slip(
+            &bind_lines(&kept(libc::ENOSPC), &at_boot, None),
+            "kestrike-bind: mappings failed: No space left on device (os error 28); device now \
+             DeviceState { bdf: \"0000:00:1f.0\", driver: Some(\"nvme\"), driver_override: None }",
+            &[
+                "the record /run/kb/mappings was not written",
+                "no storage space",
+            ],
+            &retry,
+        );
+        assert_slip(
+            &bind_lines(&lock(libc::EROFS), &at_boot, None),
+            "kestrike-bind: Lock(Os { code: 30, kind: ReadOnlyFilesystem, message: \"Read-only file \
+             system\" }): Read-only file system (os error 30)",
+            &["the lock file /run/kb/bind.lock", "read-only filesystem"],
+            &retry,
+        );
+        for (refusal, arguments) in [
+            (replaced(libc::ENOSPC), &at_boot),
+            (kept(libc::EIO), &at_boot),
+            (lock(libc::EROFS), &by_hand),
+        ] {
+            let lines = bind_lines(&refusal, arguments, None);
+            assert_eq!(
+                lines.len(),
+                1,
+                "a refusal at status 1 names no retry: {lines:?}"
+            );
+        }
     }
 
     #[test]
