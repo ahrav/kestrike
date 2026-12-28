@@ -7410,7 +7410,7 @@ fn beside_the_attach(
     plan: &Plan,
     storage: &Storage<TestPlatform>,
     arena: &BufferArena<TestPlatform>,
-    device: SimDisk,
+    (device, tick): (SimDisk, crate::storage::TickConfig),
 ) -> usize {
     let mut side = EngineBudget::new(usize::MAX);
     CapturePolicy::new(plan.capture, 0, &mut side).expect("the side list alone");
@@ -7421,7 +7421,7 @@ fn beside_the_attach(
         ScriptedClock::trusted(),
         ServingAuthority::fixture(),
         plan.depth(),
-        TICK,
+        tick,
         &mut EngineBudget::new(plan.allowance()),
     );
     let attached = attached.map_err(|(error, _)| error).expect("a cold attach");
@@ -7470,9 +7470,9 @@ pub(super) fn cold_start_charge(config: &Config, kind: Option<DeviceKind>) -> us
     let storage = plan.storage(TestPlatform::heap(4096));
     let storage = storage.expect("the storage initializes");
     let (disk, clock, depth) = (device(), ScriptedClock::trusted(), plan.depth());
-    let authority = ServingAuthority::fixture();
-    let cold = Attached::attach_charge(&storage, &arena, &disk, &*clock, &authority, depth, TICK);
-    cold.unwrap() + beside_the_attach(plan, &storage, &arena, device())
+    let (authority, tick) = (ServingAuthority::fixture(), plan.tick());
+    let cold = Attached::attach_charge(&storage, &arena, &disk, &*clock, &authority, depth, tick);
+    cold.unwrap() + beside_the_attach(plan, &storage, &arena, (device(), tick))
 }
 
 #[test]
@@ -7540,7 +7540,7 @@ fn a_warm_attach_past_the_default_s_keys_fits_the_plan_s_allowance_beside_the_st
                     .unwrap()
             };
             let (full, cold) = (charge(&warm()), charge(&ServingAuthority::fixture()));
-            let beside = beside_the_attach(&plan, &storage, &arena, device());
+            let beside = beside_the_attach(&plan, &storage, &arena, (device(), TICK));
             (full, cold, beside)
         };
         let allowance = plan.allowance();

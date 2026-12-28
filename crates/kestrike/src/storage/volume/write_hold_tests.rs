@@ -505,6 +505,40 @@ fn a_run_that_the_count_would_hold_is_sealed_at_a_spent_allowance_and_goes_out_a
     drain(&mut volume, &control);
 }
 #[test]
+fn a_flush_that_a_spent_allowance_stops_at_an_older_run_leaves_the_newest_run_open() {
+    let storage = deep_storage(JOIN);
+    let arena = deep_arena();
+    let (mut volume, control) = deep(&storage, &arena);
+    let mut units = vec![1; CASE];
+    units.extend([1, 1, 1, 1]);
+    let sets = adjacent(&storage, &mut volume, &units);
+    occupy(&mut volume, &arena, &control, &sets, HOLD);
+    for index in [CASE, CASE + 2] {
+        assert_eq!(segment(&mut volume, &arena, sets[index].1, 1, 1), Ok(()));
+    }
+    volume.begin_write_turn(0);
+    volume.flush_writes();
+    let states: Vec<_> = (volume.open_runs.iter())
+        .map(|index| volume.runs[*index as usize].state)
+        .collect();
+    assert_eq!(
+        (states, accepted_writes(&control).len()),
+        (vec![RunState::Sealed, RunState::Open], HOLD),
+        "the spent allowance stops the flush at the older run and leaves the newest open"
+    );
+    assert_eq!(segment(&mut volume, &arena, sets[CASE + 3].1, 2, 1), Ok(()));
+    assert_eq!(newest(&volume), (RunState::Open, 2, 2 * UNIT));
+    volume.begin_write_turn(2);
+    volume.flush_writes();
+    assert_eq!(
+        accepted_writes(&control)[HOLD..],
+        [(start(&storage, &sets, CASE), UNIT)],
+        "the older run goes out and the count holds the newest"
+    );
+    assert_eq!(newest(&volume).0, RunState::Open);
+    drain(&mut volume, &control);
+}
+#[test]
 fn a_read_takes_the_kept_slot_beside_a_held_run_and_a_second_read_waits_for_one_write_terminal() {
     use super::super::volume_tests::last_submitted;
     const READS: u32 = 3;

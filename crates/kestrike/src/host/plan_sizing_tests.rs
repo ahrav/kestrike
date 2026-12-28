@@ -732,7 +732,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let slots = u64::from(widest.layout.entries);
     page.states(&format!(
         "A put that finds no free run for its object waits for one, {} ms at the most, and each of the owner's \
-         puts, {} on `ebs` and `hdd`, may wait at once. A client's waiting puts hold places of that client's own share, so they \
+         puts, {} on `ebs`, may wait at once. A client's waiting puts hold places of that client's own share, so they \
          refuse no put of another client. Once the first put that waits has waited {} ms, no put behind it \
          takes a free run until it has its run or ends, so a put behind it can end at its own {} ms; while \
          the owner finds no object to evict for the run, the puts behind it take free runs again. Where the pool's \
@@ -913,8 +913,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
         caps.put.peer_puts
     ));
     page.states(&format!(
-        "At most {} writes stand open at the device at once, one for each put, under the {} write slots \
-         and the metadata slot.",
+        "At most {} writes stand open at the device at once, under the {} write slots and the metadata \
+         slot.",
         shaped.open_writes, shaped.write_commands
     ));
     let pools =
@@ -935,8 +935,10 @@ fn the_sizing_page_states_the_plan_s_figures() {
     ));
     let charged = |kind| super::super::tests::cold_start_charge(&alone, kind);
     page.states(&format!(
-        "Inside its start's allowance an owner of one client on `hdd` charges {} bytes for the arena, a cold \
-         attach, the endpoint, the native stages and the capture's side list, where one on `ebs` charges {}.",
+        "With one client, 1,024 keys and an `object_bytes` of 253,888 on a volume of 1 GiB, an owner on \
+         `hdd` charges {} bytes inside its start's allowance for the arena, a cold attach, the endpoint, \
+         the native stages and the capture's side list, where one on `ebs` charges {}; the charge grows \
+         with `keys_max`.",
         grouped(charged(Some(DeviceKind::Hdd)) as u64),
         grouped(charged(None) as u64)
     ));
@@ -958,8 +960,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
     assert!((least_hdd..least_hdd + 64).all(|mib| plans(mib, DeviceKind::Hdd)));
     page.states(&format!(
         "On `hdd` the low-unit mark is {} units, so up to {} fewer objects of 253,888 bytes rest on its \
-         volume than the table above gives, and the smallest volume that plans at 1,024 keys and that \
-         `object_bytes` is {least_hdd} MiB, where {least_ebs} MiB plan on `ebs`.",
+         volume than the table above gives, and the smallest volume of whole MiB that plans at 1,024 keys \
+         and that `object_bytes` is {least_hdd} MiB, where {least_ebs} MiB plan on `ebs`.",
         grouped(hdd.2),
         (hdd.2 - ebs.2) / 63
     ));
@@ -975,10 +977,18 @@ fn the_sizing_page_states_the_plan_s_figures() {
         lowered(24).expect("a driver of 24 commands"),
         lowered(16).expect("a driver of 16 commands"),
     );
+    for kept in [&half, &least] {
+        assert_eq!(
+            (kept.read_buffers, kept.write_buffers),
+            (shaped.read_buffers, shaped.write_buffers),
+            "the same arena"
+        );
+    }
     page.states(&format!(
-        "Where the driver of an `hdd` device keeps {} commands, the owner serves over the same arena with a \
-         table of {}: {} reads and {} writes, {} gets and {} puts. Where it keeps {}, the table is {}: {} \
-         reads and {} writes, {} gets and {} puts.",
+        "Where the driver of an `hdd` device keeps {} commands at a transfer of 262,144 bytes, the owner \
+         serves over the same arena with a table of {}: {} reads and {} writes, {} gets and {} puts. Where \
+         it keeps {}, the table is {}: {} reads and {} writes, {} gets and {} puts. A driver that keeps \
+         fewer than 16 is refused at the start.",
         half.shape.table_depth,
         half.shape.table_depth,
         half.shape.read_commands,
@@ -1007,13 +1017,19 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(1_000)
     ));
     page.states(&format!(
-        "so where reads end at about {} a second the last of {} held puts waits close to {} ms; at fewer, \
-         every held put goes at {} ms.",
+        "so where reads end at about {} a second the last of {} held puts would wait close to {} ms, past \
+         the {} ms at which the owner ends a put, and the last of them end unpublished; at fewer, every \
+         held put goes at {} ms.",
         8,
         hdd.0.0,
         grouped(u64::from(hdd.0.0) * 1_000),
+        grouped(rotating.owner.serve.max_wait_us / 1_000),
         grouped(1_000)
     ));
+    assert!(
+        u64::from(hdd.0.0) * 1_000_000 > rotating.owner.serve.max_wait_us,
+        "the wait of the last held put passes the owner's cap on a put"
+    );
     assert_eq!(
         owner.caps.window, put.window,
         "one window for a GET and a PUT"
