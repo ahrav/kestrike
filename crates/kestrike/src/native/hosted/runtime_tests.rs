@@ -336,35 +336,30 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Cutting<'_, D> {
         };
         let requests = batch[..taken].iter().filter(asks).count();
         self.gate.requests.fetch_add(requests, Ordering::SeqCst);
-        // A case's witness of a payload send: each PUT DATA frame among the datagrams the link took.
-        let data = batch[..taken]
-            .iter()
-            .filter(|sent| carries(sent, Kind::PutData));
-        (self.gate.put_data).fetch_add(data.count() as u64, Ordering::SeqCst);
-        // A case's witness of a cancel sent: each CANCEL and each PUT CANCEL frame among the datagrams the link took.
-        let (cancels, put_cancels) = (&self.gate.cancels, &self.gate.put_cancels);
-        for (kind, count) in [(Kind::Cancel, cancels), (Kind::PutCancel, put_cancels)] {
-            let sent = batch[..taken].iter().filter(|sent| carries(sent, kind));
-            count.fetch_add(sent.count() as u64, Ordering::SeqCst);
+        // A case's witnesses of what the link took, each datagram decoded once: a payload send in each PUT DATA frame, a cancel sent in each CANCEL and each PUT CANCEL frame, and an opening in each HELLO.
+        let gate = &self.gate;
+        for sent in &batch[..taken] {
+            match kind_of(sent) {
+                Some(Kind::PutData) => _ = gate.put_data.fetch_add(1, Ordering::SeqCst),
+                Some(Kind::Cancel) => _ = gate.cancels.fetch_add(1, Ordering::SeqCst),
+                Some(Kind::PutCancel) => _ = gate.put_cancels.fetch_add(1, Ordering::SeqCst),
+                Some(Kind::Hello) => _ = gate.hellos.fetch_add(1, Ordering::SeqCst),
+                _ => {}
+            }
         }
-        // A case's witness of an opening: each HELLO among the datagrams the link took.
-        let hellos = batch[..taken]
-            .iter()
-            .filter(|sent| carries(sent, Kind::Hello));
-        (self.gate.hellos).fetch_add(hellos.count(), Ordering::SeqCst);
         Ok(taken)
     }
 }
 
-/// Whether `datagram` is a frame of `kind`, by its bytes as the link carries them: the header and each payload piece behind it. The copy it reads them from is the case's own, so it stays out of the polling thread's count of allocations.
-fn carries(datagram: &Outgoing<'_, '_>, kind: Kind) -> bool {
+/// The kind of the frame `datagram` is, by its bytes as the link carries them: the header and each payload piece behind it. The copy it reads them from is the case's own, so it stays out of the polling thread's count of allocations.
+fn kind_of(datagram: &Outgoing<'_, '_>) -> Option<Kind> {
     crate::instrument::unmeasured(|| {
         let mut bytes = datagram.header.to_vec();
         for piece in &datagram.payload {
             bytes.extend_from_slice(piece.bytes());
         }
         let header = Message::decode(0, 1, 0, &bytes).header;
-        header.is_some_and(|header| header.kind == kind)
+        header.map(|header| header.kind)
     })
 }
 
