@@ -68,6 +68,8 @@ pub(crate) struct Values {
     pub(crate) fills: Option<u32>,
     #[serde(skip_serializing)]
     pub(crate) gets: Option<u32>,
+    #[serde(skip_serializing)]
+    pub(crate) packets: Option<u32>,
 }
 
 fn is_zero(value: &u32) -> bool {
@@ -88,6 +90,7 @@ impl Values {
             write_buffers: None,
             fills: None,
             gets: None,
+            packets: None,
         }
     }
 
@@ -145,7 +148,13 @@ impl Values {
             pool(PoolKind::ReceiveWrite, receive, self.buffer_bytes),
             pool(PoolKind::Maintenance, maintenance, self.buffer_bytes),
             pool(PoolKind::Reservation, 2, IO_UNIT as u32),
+            pool(
+                PoolKind::PacketReceive,
+                self.packets.unwrap_or(0),
+                BUFFER_BYTES,
+            ),
         ];
+        let pools = &pools[..pools.len() - usize::from(self.packets.is_none())];
         let nodes = match mask_of(node) {
             Ok(nodes) => nodes,
             Err(refused) => return Some(Err(format!("arena: {refused}"))),
@@ -153,7 +162,7 @@ impl Values {
         let config = BufferConfig {
             hugepage: crate::storage::os::HugepageSize::TwoMiB,
             nodes,
-            pools: &pools,
+            pools,
         };
         let validated = config.validate();
         Some(validated.map_err(|error| format!("arena config: {error:?}")))
@@ -233,6 +242,7 @@ impl Record {
                 write_buffers: None,
                 fills: None,
                 gets: None,
+                packets: None,
             })
         };
         let values = read().map_err(|error: String| format!("{VARIABLE}: {error}"))?;
@@ -291,6 +301,21 @@ impl Record {
             values,
             ..self.clone()
         }
+    }
+
+    pub(crate) fn lending(record: Option<Self>, concurrency: u32, packets: u32) -> Self {
+        let absent = || Self {
+            sha256: String::new(),
+            values: Values::absent(concurrency),
+            tick: TICK,
+            journal: false,
+        };
+        let record = record.unwrap_or_else(absent);
+        let values = Values {
+            packets: Some(packets),
+            ..record.values
+        };
+        Self { values, ..record }
     }
 
     pub(crate) fn hitting(&self, gets: u32) -> Self {

@@ -871,10 +871,15 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
     ) -> Result<Tenure<'s, 'a, R::Disk>, Cut> {
         let shape = &self.plan.shape;
         let seed = self.tape.header().seed;
+        let arena = rig.arena();
         let Some(mut ops) = Local::new(rig, &mut tenure, seed, &shape.classes) else {
             return Err(halt(rig, tenure, Cut::new("reader")));
         };
         ops.pool = self.pool;
+        if let Err(why) = ops.lay(arena) {
+            drop(ops);
+            return Err(halt(rig, tenure, Cut::new(why)));
+        }
         ops.timed = span.phase == "saturation";
         ops.journal = self.journal.as_mut();
         ops.again = span.filling;

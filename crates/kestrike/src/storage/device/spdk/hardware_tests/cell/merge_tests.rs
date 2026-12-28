@@ -7539,12 +7539,15 @@ fn fragments() -> (Value, Value) {
         "pace_us": 0,
         "gap_ns": 0,
         "buffer_bytes": 16_384,
-        "arena_bytes": 4_295_458_816_u64,
+        "arena_bytes": 4_429_676_544_u64,
+        "lies": "the volume's arena, pool packet-receive",
+        "fragment_at": 4096,
         "turn_fragments": 32,
         "turn_copy_bytes": 270_336,
     });
     let counts = json!({
         "bodies": 3, "checked": 90, "mismatched": 0, "ahead": 0, "checks_us": 12, "checks_us_max": 7,
+        "lists": 6, "copied": 0, "unlisted": 0,
     });
     (bodies, json!({"load": counts}))
 }
@@ -7614,7 +7617,7 @@ fn units_of_two_forms_of_bodies_are_refused_and_a_unit_s_bodies_are_held_to_the_
         assert!(refusal.ends_with(other), "{name}: {refusal}");
     };
     type Change = fn(&mut Value, &mut Value);
-    let changes: [(&str, Change); 17] = [
+    let changes: [(&str, Change); 20] = [
         ("another word", |bodies, _| bodies["word"] = json!("pieces")),
         ("the whole word beside a turn", |bodies, _| {
             bodies["word"] = json!("whole");
@@ -7650,8 +7653,17 @@ fn units_of_two_forms_of_bodies_are_refused_and_a_unit_s_bodies_are_held_to_the_
             *bodies = paced().0;
             bodies["gap_ns"] = json!(100_001);
         }),
-        ("a buffer below a header and a fragment", |bodies, _| {
-            bodies["buffer_bytes"] = json!(8_383);
+        ("a buffer below a fragment at its byte", |bodies, _| {
+            bodies["buffer_bytes"] = json!(12_287);
+        }),
+        ("an arena in another place", |bodies, _| {
+            bodies["lies"] = json!("the heap");
+        }),
+        ("a fragment at another byte", |bodies, _| {
+            bodies["fragment_at"] = json!(192);
+        }),
+        ("a phase's counts with no lists", |_, counts| {
+            counts["load"].as_object_mut().unwrap().remove("lists");
         }),
         ("an arena below a buffer", |bodies, _| {
             bodies["arena_bytes"] = json!(16_383);

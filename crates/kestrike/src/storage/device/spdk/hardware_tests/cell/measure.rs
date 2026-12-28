@@ -3090,6 +3090,14 @@ pub(crate) fn checked_over(
     };
     apart(&mut plan, (gets, fills), &inputs.class, planned)?;
     fills_held(&plan)?;
+    let packets = match bodies {
+        arrival::Word::Fragments => arrival::packets(&plan.shape.classes, super::ops::RUN_BYTES),
+        arrival::Word::Whole => None,
+    };
+    if let Some(packets) = packets {
+        let record = plan.shape.record.take();
+        plan.shape.record = Some(Record::lending(record, plan.shape.concurrency, packets));
+    }
     let sized = plan.storing();
     super::shape::dry_checked(&sized, binding::attach_budget(&workload.kind), arena)?;
     let arrival = match arena {
@@ -3100,6 +3108,10 @@ pub(crate) fn checked_over(
         #[cfg(test)]
         Arena::Stand => None,
     };
+    if arrival.is_some() && plan.shape.values().packets.is_none() {
+        let (variable, word) = (arrival::Word::VARIABLE, bodies.word());
+        return Err(Reader::refused(variable, word, arrival::HELD));
+    }
     let tools = tools_of(&inputs)?;
     let targets = (inputs.targets.as_deref())
         .map(|targets| {
@@ -3808,7 +3820,7 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
                 let pool = pooled(compare, tape.header().seed, &plan, super::ops::RUN_BYTES)
                     .map_err(Untenured::refused)?;
                 pool_bytes = pool.as_ref().map(Pool::run_bytes);
-                let stride = plan.shape.values().buffer_bytes as usize;
+                let stride = super::owner::BUFFER_BYTES as usize;
                 let pool = arrival::over(pool, &plan.shape.classes, stride, arrival)
                     .map_err(Untenured::refused)?;
                 let of = Tenures {

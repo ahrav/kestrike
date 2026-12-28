@@ -1,6 +1,6 @@
 //! The three operations of the owner seam (fill, invalidate, read) and their implementation over an open volume.
 
-use super::arrival::{Arrival, Checked, Fragments};
+use super::arrival::{Arrival, Buffers, Checked, Fragments};
 use super::binding::Journal;
 use super::journal::Refused;
 use super::owner::{Marks, Tenure};
@@ -9,9 +9,9 @@ use crate::storage::seeded::SplitMix64;
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_cycle::{Rig, RigVolume};
 use crate::storage::{
-    BeginError, CacheVersion, Decision, FillPublishError, FillReserveError, Grant, InvalidateError,
-    LookupError, MetadataOutcome, ReadEvent, ReadOp, ReadRefusal, ReadStatus, Readiness,
-    ReceiveError, Registration, Storage, VerifiedReadInfo, WorkBudget, WritableFill,
+    BeginError, BufferArena, CacheVersion, Decision, FillPublishError, FillReserveError, Grant,
+    InvalidateError, LookupError, MetadataOutcome, ReadEvent, ReadOp, ReadRefusal, ReadStatus,
+    Readiness, ReceiveError, Registration, Storage, VerifiedReadInfo, WorkBudget, WritableFill,
 };
 
 pub(crate) const TRIES: usize = 2;
@@ -242,6 +242,9 @@ pub(crate) struct Slice {
     head: usize,
     rest: usize,
     len: usize,
+    first: usize,
+    tail: usize,
+    lent: bool,
 }
 
 fn drawn(stream: &mut SplitMix64, len: usize) -> Option<Vec<u8>> {
@@ -312,10 +315,25 @@ impl Pool {
         let block = turn.wrapping_add(turned) % BLOCKS as u64;
         let along = u128::from(key % starts) * self.stride as u128;
         let start = (along + u128::from(turned * (starts / VERSIONS))) % u128::from(starts);
+        let rest = start as usize * STEP;
+        let Some(arrival) = &self.arrival else {
+            return Some(Slice {
+                head: block as usize * BLOCK,
+                rest,
+                len,
+                first: BLOCK,
+                tail: 0,
+                lent: false,
+            });
+        };
+        let (parts, places) = arrival.cut(len)?;
         Some(Slice {
-            head: block as usize * BLOCK,
-            rest: start as usize * STEP,
+            head: block as usize % places * STEP,
+            rest,
             len,
+            first: parts.first(),
+            tail: parts.tail(),
+            lent: true,
         })
     }
 
@@ -341,7 +359,42 @@ impl Slice {
         self.rest
     }
 
+    pub(crate) fn place(&self) -> usize {
+        self.head / STEP
+    }
+
+    fn lent_piece<'p>(&self, pool: &'p Pool, at: usize) -> &'p [u8] {
+        let (first, tail) = (self.first, self.len - self.tail);
+        if at < first {
+            &pool.rests[self.head + at..self.head + first]
+        } else if at < tail {
+            &pool.rests[self.rest + (at - first)..self.rest + (tail - first)]
+        } else if at < self.len {
+            let end = self.head + STEP;
+            &pool.rests[end - (self.len - at)..end]
+        } else {
+            &[]
+        }
+    }
+
+    fn lent_equal(&self, pool: &Pool, mut at: usize, mut bytes: &[u8]) -> bool {
+        let mut equal = true;
+        while !bytes.is_empty() {
+            let piece = self.lent_piece(pool, at);
+            let len = piece.len().min(bytes.len());
+            if len == 0 {
+                return false;
+            }
+            equal &= bytes[..len] == piece[..len];
+            (at, bytes) = (at + len, &bytes[len..]);
+        }
+        equal
+    }
+
     pub(crate) fn piece<'p>(&self, pool: &'p Pool, at: usize) -> &'p [u8] {
+        if self.lent {
+            return self.lent_piece(pool, at);
+        }
         let head = self.len.min(BLOCK);
         if at < head {
             &pool.heads[self.head + at..self.head + head]
@@ -353,6 +406,9 @@ impl Slice {
     }
 
     fn equal(&self, pool: &Pool, at: usize, bytes: &[u8]) -> bool {
+        if self.lent {
+            return self.lent_equal(pool, at, bytes);
+        }
         let head = self.len.min(BLOCK);
         let (first, rest) = bytes.split_at(head.saturating_sub(at).min(bytes.len()));
         let from = self.head + at.min(head);
@@ -471,7 +527,6 @@ struct Filling<'s, 'a> {
     fill: WritableFill<'s, 'a, TestPlatform>,
     body: Body,
     taken: usize,
-    /// The checked fragments of the fill's body. Under a pool with an arrival, `stage` copies from them alone and fails a fill that holds none.
     arrived: Option<Fragments>,
 }
 
@@ -486,6 +541,7 @@ impl<'s, 'a> Filling<'s, 'a> {
         &mut self,
         volume: &mut RigVolume<'s, 'a, D>,
         pool: Option<&Pool>,
+        lent: Option<&Buffers<'a>>,
     ) -> Stage {
         let progress = self.fill.progress(volume);
         if progress.failed {
@@ -494,10 +550,14 @@ impl<'s, 'a> Filling<'s, 'a> {
         if progress.is_ready() {
             return Stage::Ready;
         }
-        if let Some((pool, arrival)) = pool.and_then(Pool::arriving) {
+        if let Some((_, arrival)) = pool.and_then(Pool::arriving) {
             if progress.submitted_units < progress.len_units {
-                let failed = (self.arrived.as_mut())
-                    .is_none_or(|arrived| arrival.copy(pool, arrived, &mut self.fill, volume));
+                let failed = match (self.arrived.as_mut(), lent) {
+                    (Some(arrived), Some(lent)) => {
+                        arrival.lend(lent, arrived, &mut self.fill, volume)
+                    }
+                    _ => true,
+                };
                 if failed {
                     return Stage::Failed;
                 }
@@ -604,6 +664,7 @@ pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     /// The bytes of the fills in `settling`, which an acknowledgment over an open journal counts.
     settling_bytes: u64,
     through: Vec<Checked>,
+    lent: Option<Buffers<'a>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -674,7 +735,15 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             ended: None,
             settling_bytes: 0,
             through: Vec::new(),
+            lent: None,
         })
+    }
+
+    pub(crate) fn lay(&mut self, arena: &'a BufferArena<TestPlatform>) -> Result<(), String> {
+        if let Some((pool, arrival)) = self.pool.and_then(Pool::arriving) {
+            self.lent = Some(arrival.lay(pool, arena)?);
+        }
+        Ok(())
     }
 
     fn reclaim(&mut self) {
@@ -687,6 +756,11 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
     #[cfg(test)]
     pub(super) fn report(&self) -> crate::storage::VolumeReport {
         self.volume.report()
+    }
+
+    #[cfg(test)]
+    pub(super) fn lent(&mut self) -> &mut Buffers<'a> {
+        self.lent.as_mut().expect("the fragment buffers")
     }
 
     #[cfg(test)]
@@ -911,7 +985,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         if self.staged.saturating_add(staged) > self.staged_limit {
             return Some(Outcome::Refused);
         }
-        match arrival.offer(pool, id, (key, version, class)) {
+        match self.lent.is_some() && arrival.offer(pool, id, (key, version, class)) {
             true => None,
             false => Some(Outcome::Error),
         }
@@ -919,11 +993,14 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
 
     /// The turn's checks of the fragments that are ready. A fill whose last fragment passed begins in the storage with those fragments, and one whose fragment differs from its laid checksum ends `Mismatched` with no part in the storage.
     fn checked(&mut self, ended: &mut Vec<(u64, Outcome)>) {
-        let Some((pool, arrival)) = self.pool.and_then(Pool::arriving) else {
+        let Some((_, arrival)) = self.pool.and_then(Pool::arriving) else {
+            return;
+        };
+        let Some(lent) = self.lent.as_ref() else {
             return;
         };
         let mut through = std::mem::take(&mut self.through);
-        arrival.check(pool, &mut through);
+        arrival.check(lent, &mut through);
         for Checked { id, fragments } in through.drain(..) {
             let Some(fragments) = fragments else {
                 ended.push((id, Outcome::Mismatched));
@@ -958,10 +1035,15 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         self.checked(ended);
         let (mut at, pool) = (0, self.pool);
         while at < self.fills.len() {
-            let stage = self.fills[at].stage(self.volume, pool);
+            let stage = self.fills[at].stage(self.volume, pool, self.lent.as_ref());
             if matches!(stage, Stage::Pending) {
                 at += 1;
                 continue;
+            }
+            if let (Some((_, arrival)), Some(arrived)) =
+                (pool.and_then(Pool::arriving), &self.fills[at].arrived)
+            {
+                arrival.ended(arrived);
             }
             let Filling {
                 id,

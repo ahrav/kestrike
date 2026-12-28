@@ -754,6 +754,8 @@ struct Readied {
     gap_ns: u64,
     buffer_bytes: u64,
     arena_bytes: u64,
+    lies: String,
+    fragment_at: u64,
     turn_fragments: u32,
     turn_copy_bytes: u64,
 }
@@ -772,6 +774,9 @@ struct Checked {
     ahead: u64,
     checks_us: u64,
     checks_us_max: u64,
+    lists: u64,
+    copied: u64,
+    unlisted: u64,
 }
 
 pub(crate) const ONE_COUNT: &str = "one count";
@@ -840,8 +845,8 @@ impl Bodied {
 
     /// Whether the member is one the measure command writes beside `compare`. `fragments` stands beside the edges compare alone, with a buffer that holds a header and a fragment, an arena of a buffer or more and a turn of one fragment or more. With no pace and no gap it begins at the offer and arrives in the turn; with a pace of 1 to 1000000 us and a gap of 1 ns or more within it, it begins at the last landing and is a diagnostic.
     fn held(&self, compare: &str) -> bool {
-        use super::arrival::{AT_LANDING, AT_OFFER, FRAGMENT, IN_TURN, PACED, Word};
-        let fragment = FRAGMENT as u64;
+        use super::arrival::{AT, AT_LANDING, AT_OFFER, FRAGMENT, IN_TURN, LIES, PACED, Word};
+        let (fragment, at) = (FRAGMENT as u64, AT as u64);
         match self {
             Self::Whole(Keyed(whole)) => whole.word == Word::Whole.word(),
             Self::Fragments(Keyed(readied)) => {
@@ -857,8 +862,10 @@ impl Bodied {
                 readied.word == Word::Fragments.word()
                     && compare == "edges"
                     && paced
-                    && readied.buffer_bytes >= fragment + crate::net::HEADER_LEN as u64
+                    && readied.buffer_bytes >= fragment + at
                     && readied.arena_bytes >= readied.buffer_bytes
+                    && readied.lies == LIES
+                    && readied.fragment_at == at
                     && readied.turn_fragments > 0
                     && readied.turn_copy_bytes >= fragment
             }
@@ -1571,6 +1578,7 @@ impl Shaped {
             write_buffers: None,
             fills: None,
             gets: None,
+            packets: None,
         }
     }
 
