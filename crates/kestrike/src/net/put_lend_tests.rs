@@ -4,18 +4,33 @@
 //! The uploading peer builds its frames by hand. Each case states how its expected lengths, offsets and
 //! counts were worked.
 
-use super::frame::{Header, Kind, Status};
-use super::owner_tests::{OWNER, PRINCIPALS, payload};
+use super::datagram::PeerId;
+use super::frame::{Direction, Header, Kind, Status, VERSION};
+use super::owner_tests::{OWNER, PRINCIPALS, key, payload};
 use super::put::{RESEND_COMPARISONS, RESEND_DIGESTS};
-use super::put_tests::{Scene, prepare, request, scene_roomy};
+use super::put_tests::{Scene, cancel, error, prepare, request, scene_roomy};
+use crate::storage::WorkBudget;
 
 const PEER: usize = 1;
+const OTHER: usize = 0;
 const NAME: u8 = 5;
 
 /// The PUT DATA frame of fragment `index` of `object`. Fragment 0 carries the first `first` bytes, each later
 /// fragment 8,192, and the last one the rest.
 fn piece(
     scene: &mut Scene<'_, '_>,
+    at: u64,
+    serial: u64,
+    (object, first): (&[u8], usize),
+    index: u32,
+) -> (Header, Vec<u8>) {
+    piece_from(scene, PEER, at, serial, (object, first), index)
+}
+
+/// [`piece`] from `peer`.
+fn piece_from(
+    scene: &mut Scene<'_, '_>,
+    peer: usize,
     at: u64,
     serial: u64,
     (object, first): (&[u8], usize),
@@ -33,7 +48,7 @@ fn piece(
         Some(rest) if rest > 0 => 1 + rest.div_ceil(8192),
         _ => 1,
     };
-    let header = scene.frame(PEER, Kind::PutData, at, NAME, |header| {
+    let header = scene.frame(peer, Kind::PutData, at, NAME, |header| {
         header.allocation = serial;
         header.metadata_len = 0;
         header.body_len = total as u32;
@@ -48,23 +63,39 @@ fn piece(
 
 /// `ready` returns the request ID, fill serial, and owner's READY frame, in that order.
 fn ready(scene: &mut Scene<'_, '_>, object: &[u8]) -> (u64, u64, Header) {
-    let at = request(1, 1);
-    let serial = scene.begin(PEER, at, NAME);
+    ready_from(scene, PEER, request(1, 1), object)
+}
+
+fn ready_from(
+    scene: &mut Scene<'_, '_>,
+    peer: usize,
+    at: u64,
+    object: &[u8],
+) -> (u64, u64, Header) {
+    let serial = scene.begin(peer, at, NAME);
     let len = object.len() as u32;
     let header = scene.frame(
-        PEER,
+        peer,
         Kind::PutPrepare,
         at,
         NAME,
         prepare(serial, len, 60_000),
     );
-    (at, serial, scene.one(PEER, &header))
+    (at, serial, scene.one(peer, &header))
 }
 
-fn put(scene: &mut Scene<'_, '_>, (header, body): &(Header, Vec<u8>)) -> Vec<Header> {
-    scene.inject_edited(PEER, header, body, |_| {});
+fn put(scene: &mut Scene<'_, '_>, frame: &(Header, Vec<u8>)) -> Vec<Header> {
+    put_from(scene, PEER, frame)
+}
+
+fn put_from(
+    scene: &mut Scene<'_, '_>,
+    peer: usize,
+    (header, body): &(Header, Vec<u8>),
+) -> Vec<Header> {
+    scene.inject_edited(peer, header, body, |_| {});
     scene.turns(4);
-    scene.replies(PEER)
+    scene.replies(peer)
 }
 
 /// The last PUT ACK's `index` gives the receipt base.
@@ -223,5 +254,160 @@ fn a_repeat_with_other_bytes_than_the_kept_packet_ends_the_upload_and_stores_not
         scene.turns(10);
         assert!(!scene.visible(NAME), "nothing is stored");
         assert_eq!(leased(&scene), 0);
+    });
+}
+
+fn errors(replies: &[Header]) -> Vec<Status> {
+    replies.iter().filter_map(error).collect()
+}
+
+/// A READY for 12,000 bytes names 8,072 bytes for the first fragment, a header of 108 bytes and 4 for each of
+/// three table entries short of 8,192, and a count of two: 8,072 and 3,928 bytes.
+const SMALL: usize = 12_000;
+
+fn ready_small(scene: &mut Scene<'_, '_>, object: &[u8]) -> (u64, u64) {
+    let (at, serial, ready) = ready(scene, object);
+    assert_eq!(
+        (ready.kind, ready.offset, ready.count, ready.grant),
+        (Kind::PutReady, 120, 2, 2)
+    );
+    (at, serial)
+}
+
+/// Two peers upload to one key. The first peer's upload is live with its first fragment taken when the second
+/// peer's BEGIN for the key arrives: the owner refuses it `InProgress` and the first upload's receipt stands.
+/// The first upload completes under its READY's cut and a GET returns its 12,000 bytes. The second peer then
+/// uploads 30,000 bytes to the key, under a READY that names 8,064 bytes and four fragments, and a GET returns
+/// those. An owner that carried one upload's first fragment over to the next would drop the second upload's
+/// frames, which are cut 8 bytes shorter.
+#[test]
+fn two_uploads_to_one_key_each_follow_their_own_ready() {
+    scene_roomy(OWNER, &PRINCIPALS, |mut scene| {
+        let first = payload(SMALL, 4111);
+        let (at, serial) = ready_small(&mut scene, &first);
+        let frame = piece(&mut scene, at, serial, (&first, 8072), 0);
+        assert_eq!(base(&put(&mut scene, &frame)), Some(1));
+        let begin = scene.frame(OTHER, Kind::PutBegin, request(2, 1), NAME, |_| {});
+        assert_eq!(error(&scene.one(OTHER, &begin)), Some(Status::InProgress));
+        let frame = piece(&mut scene, at, serial, (&first, 8072), 1);
+        let mut published = results(&put(&mut scene, &frame));
+        scene.turns(10);
+        published += results(&scene.replies(PEER));
+        assert_eq!(published, 1);
+        assert_eq!(scene.fetch(NAME), first);
+        // The fetch ran through peer 0's client, so the peer's hand-built frames take their sequence afresh.
+        scene.refresh(OTHER);
+        let second = payload(30_000, 4112);
+        let (at, serial, ready) = ready_from(&mut scene, OTHER, request(2, 2), &second);
+        assert_eq!(
+            (ready.kind, ready.offset, ready.count, ready.grant),
+            (Kind::PutReady, 128, 4, 4)
+        );
+        let mut published = 0;
+        for index in 0..4 {
+            let frame = piece_from(&mut scene, OTHER, at, serial, (&second, 8064), index);
+            published += results(&put_from(&mut scene, OTHER, &frame));
+        }
+        scene.turns(10);
+        published += results(&scene.replies(OTHER));
+        assert_eq!(published, 1);
+        assert_eq!(leased(&scene), 0);
+        assert_eq!(scene.fetch(NAME), second);
+    });
+}
+
+/// An invalidation of the key arrives while the upload's writes are out: both fragments were taken, the owner
+/// polled with the disk untouched, and the lane holds the two packets. The upload ends `Contended` with no
+/// PUT RESULT, the key stays unmapped, and the packets return once the fill's writes ended and its record
+/// was released.
+#[test]
+fn an_invalidation_during_the_writes_ends_the_upload_unpublished_and_returns_its_packets() {
+    scene_roomy(OWNER, &PRINCIPALS, |mut scene| {
+        let object = payload(SMALL, 4113);
+        let (at, serial) = ready_small(&mut scene, &object);
+        for index in 0..2 {
+            let (header, body) = piece(&mut scene, at, serial, (&object, 8072), index);
+            scene.inject_edited(PEER, &header, &body, |_| {});
+        }
+        scene.polls(2);
+        assert_eq!(leased(&scene), 2, "premise: the fill took both fragments");
+        let mut budget = WorkBudget::new(1 << 12);
+        scene.owner.invalidate(&key(NAME), 4, &mut budget).unwrap();
+        scene.turns(20);
+        let replies = scene.replies(PEER);
+        assert_eq!(errors(&replies), [Status::Contended], "{replies:?}");
+        assert_eq!(results(&replies), 0);
+        assert_eq!((scene.live(), leased(&scene)), (0, 0));
+        assert!(!scene.visible(NAME), "nothing is stored");
+    });
+}
+
+/// The peer cancels with the upload's writes out. The upload's record drains: the census counts it, and the
+/// lane's two packets stay leased as data while the disk has not run. Once the writes end the record is
+/// released, the packets return, the peer reads `Cancelled`, and the key stays unmapped. A lane that gave its
+/// packets back at the cancel would read no lease while the drive may still read their memory.
+#[test]
+fn a_cancel_with_the_writes_out_keeps_the_packets_until_the_writes_end() {
+    scene_roomy(OWNER, &PRINCIPALS, |mut scene| {
+        let object = payload(SMALL, 4114);
+        let (at, serial) = ready_small(&mut scene, &object);
+        for index in 0..2 {
+            let (header, body) = piece(&mut scene, at, serial, (&object, 8072), index);
+            scene.inject_edited(PEER, &header, &body, |_| {});
+        }
+        scene.polls(2);
+        let stop = scene.frame(PEER, Kind::PutCancel, at, NAME, cancel(serial));
+        scene.inject(PEER, &stop);
+        scene.polls(2);
+        let census = scene.owner.census();
+        assert_eq!(
+            (census.active, census.draining),
+            (0, 1),
+            "the fill drains its writes"
+        );
+        assert_eq!(leased(&scene), 2, "the draining record keeps its packets");
+        scene.turns(20);
+        assert_eq!((scene.live(), leased(&scene)), (0, 0));
+        assert_eq!(errors(&scene.replies(PEER)), [Status::Cancelled]);
+        assert!(!scene.visible(NAME), "nothing is stored");
+    });
+}
+
+/// A PUT DATA frame of the version before this build's, authentic under the peer's key and cut as the READY
+/// names, is refused at the version check: the owner counts it dropped for its version, answers nothing and
+/// takes no packet. The same fragments under this build's version then publish the object.
+#[test]
+fn a_fragment_of_the_version_before_is_dropped_at_the_version_check_and_stores_nothing() {
+    let version = super::DropReason::Version as usize;
+    scene_roomy(OWNER, &PRINCIPALS, |mut scene| {
+        let object = payload(SMALL, 4115);
+        let (at, serial) = ready_small(&mut scene, &object);
+        let (header, body) = piece(&mut scene, at, serial, (&object, 8072), 0);
+        let datagram = scene.sealed(PEER, &header, &body, |_| {});
+        let before = super::frame_tests::recast_to_version(
+            &scene.rings[PEER],
+            PeerId(0),
+            OWNER.endpoint,
+            &datagram,
+            Direction::ClientToOwner,
+            VERSION - 1,
+        );
+        let counted = scene.owner.report();
+        scene.nets[PEER].borrow_mut().inject(1, &before);
+        scene.turns(4);
+        let after = scene.owner.report();
+        assert_eq!(after.dropped_by[version], counted.dropped_by[version] + 1);
+        assert_eq!(scene.replies(PEER), []);
+        assert_eq!(leased(&scene), 0);
+        assert!(!scene.visible(NAME), "nothing is stored");
+        scene.nets[PEER].borrow_mut().inject(1, &datagram);
+        scene.turns(4);
+        assert_eq!(base(&scene.replies(PEER)), Some(1));
+        let frame = piece(&mut scene, at, serial, (&object, 8072), 1);
+        let mut published = results(&put(&mut scene, &frame));
+        scene.turns(10);
+        published += results(&scene.replies(PEER));
+        assert_eq!(published, 1);
+        assert_eq!(scene.fetch(NAME), object);
     });
 }

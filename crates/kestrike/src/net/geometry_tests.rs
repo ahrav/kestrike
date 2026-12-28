@@ -560,3 +560,67 @@ fn ib_buffer_index_boundaries_match_the_wide_model_to_the_top_of_u64() {
     assert!(checked > 0 && top > 0);
     assert!(widest_header, "a geometry has header_max == span - 1");
 }
+
+/// The fragments of an upload whose first fragment is shorter than 8,192 bytes, worked by hand for three
+/// objects of 48 bytes of metadata and a body. 8,240 bytes under a first fragment of 8,072 are two fragments,
+/// 8,072 and 168 bytes, where the uncut grid has 8,192 and 48. 15,791 bytes under 8,072 are 8,072 and 7,719.
+/// 241,059 bytes under 7,960 leave 233,099 behind the first fragment, 28 whole fragments and 3,723 bytes, so
+/// 30 fragments, the last from byte 7,960 + 28 * 8,192 = 237,336. A first fragment of 8,192 bytes gives the
+/// uncut grid, an upload no longer than its first fragment is one fragment, and an empty one none. For first
+/// fragments of 1, 4,096 and 8,191 bytes the fragments of each sampled total follow one another from byte 0
+/// to the total, each later one 8,192 bytes long but the last. A cut that started its second fragment at
+/// byte 8,192 would leave bytes 8,072 to 8,191 of the second object in no fragment.
+#[test]
+fn a_cut_upload_is_its_first_fragment_then_whole_fragments_then_the_rest() {
+    let cut = FragmentGeometry::cut_fragment;
+    let count = FragmentGeometry::cut_fragments;
+    assert_eq!(count(8072, 8240), 2);
+    assert_eq!(
+        (cut(8072, 0, 8240), cut(8072, 1, 8240)),
+        (0..8072, 8072..8240)
+    );
+    assert_eq!(count(8072, 15_791), 2);
+    assert_eq!(cut(8072, 1, 15_791), 8072..15_791);
+    assert_eq!(count(7960, 241_059), 30);
+    assert_eq!(cut(7960, 0, 241_059), 0..7960);
+    assert_eq!(cut(7960, 1, 241_059), 7960..16_152);
+    assert_eq!(cut(7960, 29, 241_059), 237_336..241_059);
+    assert_eq!((count(8072, 8072), cut(8072, 0, 8072)), (1, 0..8072));
+    assert_eq!((count(8072, 100), cut(8072, 0, 100)), (1, 0..100));
+    assert_eq!((count(8072, 8073), cut(8072, 1, 8073)), (2, 8072..8073));
+    assert_eq!(
+        (count(8072, 0), count(1, 0), count(FRAGMENT_LEN, 0)),
+        (0, 0, 0)
+    );
+    for total in [1, 8191, 8192, 8193, 16_384, 20_010, 241_059] {
+        assert_eq!(
+            count(FRAGMENT_LEN, total),
+            FragmentGeometry::fragments(total),
+            "{total}"
+        );
+        for index in 0..FragmentGeometry::fragments(total) as u32 {
+            assert_eq!(
+                cut(FRAGMENT_LEN, index, total),
+                FragmentGeometry::fragment(index, total),
+                "{total} fragment {index}"
+            );
+        }
+        for first in [1, 4096, 8191] {
+            let fragments = count(first, total) as u32;
+            let mut at = 0;
+            for index in 0..fragments {
+                let range = cut(first, index, total);
+                assert_eq!(range.start, at, "{first} {total} fragment {index}");
+                let whole = index > 0 && index + 1 < fragments;
+                let len = range.end - range.start;
+                assert!(
+                    len > 0 && (!whole || len == 8192),
+                    "{first} {total} fragment {index}"
+                );
+                assert!(len <= if index == 0 { u64::from(first) } else { 8192 });
+                at = range.end;
+            }
+            assert_eq!(at, total, "{first} {total}");
+        }
+    }
+}
