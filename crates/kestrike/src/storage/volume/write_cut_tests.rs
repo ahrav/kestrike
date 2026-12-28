@@ -7,13 +7,13 @@ use super::*;
 
 const FAILED: Fault = Fault::Status(DeviceStatus::Kernel(-5));
 
-fn striped(units: u32, first: u8) -> Vec<u8> {
+pub(super) fn striped(units: u32, first: u8) -> Vec<u8> {
     (0..units)
         .flat_map(|unit| vec![first + unit as u8; UNIT as usize])
         .collect()
 }
 
-fn offer<'a>(
+pub(super) fn offer<'a>(
     volume: &mut TestVolume<'_, 'a>,
     arena: &'a crate::storage::BufferArena<TestPlatform>,
     set: WriteSet,
@@ -30,7 +30,7 @@ fn offer<'a>(
         .map_err(|(buffer, refusal)| (buffer.bytes()[..bytes.len()].to_vec(), refusal))
 }
 
-fn run_of(
+pub(super) fn run_of(
     volume: &TestVolume<'_, '_>,
     at: usize,
 ) -> (RunState, u64, u32, Vec<(WriteSet, u32, u64)>) {
@@ -479,4 +479,220 @@ fn a_segment_that_an_older_run_takes_whole_at_its_front_joins_it_and_the_newest_
     );
     assert_eq!(volume.write_outstanding(sets[1].1), Some(1));
     held_matches_census(&volume, "the whole join");
+}
+
+#[test]
+fn a_power_cut_between_the_two_parts_of_a_cut_segment_leaves_its_record_verified_whole_or_refused()
+{
+    use super::super::volume_tests::{SESSION, record_at};
+    let config = (super::super::super::record::RecordConfig { chunk_len: CHUNK })
+        .validate()
+        .expect("valid");
+    let body_of = |units: u64| {
+        (1..6 * CHUNK)
+            .rev()
+            .find(|&body| config.layout(0, body).record_units() == units)
+            .expect("a body of that many units")
+    };
+    let (mut whole, mut refused, mut head_alone) = (0, 0, 0);
+    for seed in 0..48 {
+        let storage = joined_storage(JOIN);
+        let arena = arena_with(4, 8);
+        let (mut volume, control) = attach(&storage, &arena, TICK);
+        let sets = adjacent(&storage, &mut volume, &[3, 2]);
+        let first = device_byte(&storage, sets[0].0.locator());
+        let old = vec![0xEE; 5 * IO_UNIT];
+        control.write_device(first, &old);
+        let records: Vec<_> = (sets.iter().zip([3, 2]).enumerate())
+            .map(|(index, ((reservation, _), units))| {
+                let start = reservation.locator().start_unit();
+                record_at(start, 0, body_of(units), SESSION, 7 + index as u64)
+            })
+            .collect();
+        for (record, (_, set)) in records.iter().zip(&sets) {
+            let mut buffer = arena
+                .acquire(PoolKind::ReceiveWrite)
+                .expect("a free buffer");
+            buffer.bytes_mut()[..record.bytes.len()].copy_from_slice(&record.bytes);
+            assert!(volume.write_at(*set, buffer, 0).is_ok());
+        }
+        control.clear_capture();
+        let mut out = Vec::with_capacity(8);
+        poll(&mut volume, &mut out);
+        let unit = u64::from(UNIT);
+        assert_eq!(
+            accepted_writes(&control),
+            [(first as u64, JOIN), (first as u64 + 4 * unit, UNIT)],
+            "premise: the second record's segment is at the device as two commands"
+        );
+        if seed % 2 == 0 {
+            control.execute(write_tokens(&control)[0]);
+        }
+        let cut = control.cut(seed);
+        for (_, set) in &sets {
+            assert!(
+                !volume.write_progress(*set).expect("live").is_ready(),
+                "no set is ready with a terminal still to apply"
+            );
+        }
+        let media = control.device(first, 5 * IO_UNIT);
+        let restarted = joined_storage(JOIN);
+        let buffers = arena_with(4, 8);
+        let (mut reader, after) = attach(&restarted, &buffers, TICK);
+        assert_eq!(device_byte(&restarted, sets[0].0.locator()), first);
+        after.write_device(first, &media);
+        let (head, tail) = (&media[3 * IO_UNIT..4 * IO_UNIT], &media[4 * IO_UNIT..]);
+        let split = &records[1].bytes;
+        let landed = [
+            media[..3 * IO_UNIT] == records[0].bytes[..],
+            (head, tail) == (&split[..IO_UNIT], &split[IO_UNIT..]),
+        ];
+        let stale_tail = head == &split[..IO_UNIT] && tail == &old[..IO_UNIT];
+        for (index, record) in records.iter().enumerate() {
+            let op = reader.read_raw(&record.read, u64::MAX).expect("admitted");
+            let delivered = super::super::super::volume_fixture::drive(&mut reader, &after, op);
+            match delivered.status {
+                ReadStatus::Complete => {
+                    assert!(
+                        landed[index],
+                        "seed {seed}: record {index} verified over media that differs from it"
+                    );
+                    assert_eq!(
+                        delivered.bytes, record.payload,
+                        "seed {seed}: record {index}"
+                    );
+                    whole += u32::from(index == 1);
+                }
+                ReadStatus::HeaderMismatch(_) | ReadStatus::ChunkMismatch { .. } => {
+                    assert!(
+                        !landed[index],
+                        "seed {seed}: record {index} is refused over media that holds it whole"
+                    );
+                    if index == 1 && stale_tail {
+                        assert!(
+                            matches!(delivered.status, ReadStatus::ChunkMismatch { .. }),
+                            "seed {seed}: a landed head over a stale tail ends at the chunk check: {:?}",
+                            delivered.status
+                        );
+                        head_alone += 1;
+                    }
+                    refused += u32::from(index == 1);
+                }
+                status => panic!(
+                    "seed {seed}: record {index} read {status:?}; cut {:?}",
+                    cut.sectors
+                ),
+            }
+        }
+    }
+    assert!(
+        whole > 0 && refused > 0 && head_alone > 0,
+        "the cut record read whole in {whole} seeds, refused in {refused}, and with its head alone landed in {head_alone}"
+    );
+}
+
+#[test]
+fn a_cut_lands_each_unit_at_its_place_and_each_part_completes_its_own_units_at_every_split() {
+    let unit = u64::from(UNIT);
+    for (run, offered) in [(1, 4), (2, 3), (2, 4), (3, 2), (3, 3), (3, 4)] {
+        let (head, tail) = (4 - run, offered - (4 - run));
+        let storage = joined_storage(JOIN);
+        let arena = arena_with(4, 8);
+        let (mut volume, control) = attach(&storage, &arena, TICK);
+        let sets = adjacent(&storage, &mut volume, &[run, offered]);
+        let (older, newer) = (sets[0].1, sets[1].1);
+        let first = device_byte(&storage, sets[0].0.locator()) as u64;
+        assert_eq!(offer(&mut volume, &arena, older, run, 0x10), Ok(()));
+        assert_eq!(offer(&mut volume, &arena, newer, offered, 0x20), Ok(()));
+        let cut = first + u64::from(run) * unit;
+        assert_eq!(
+            (run_of(&volume, 0), run_of(&volume, 1)),
+            (
+                (
+                    RunState::Open,
+                    first,
+                    JOIN,
+                    vec![(older, run, first), (newer, head, cut)]
+                ),
+                (
+                    RunState::Open,
+                    first + 4 * unit,
+                    tail * UNIT,
+                    vec![(newer, tail, first + 4 * unit)]
+                )
+            ),
+            "run {run}, offered {offered}: the head fills the run and the rest is the next run"
+        );
+        control.clear_capture();
+        let mut out = Vec::with_capacity(8);
+        poll(&mut volume, &mut out);
+        assert_eq!(
+            accepted_writes(&control),
+            [(first, JOIN), (first + 4 * unit, tail * UNIT)],
+            "run {run}, offered {offered}"
+        );
+        let tokens = write_tokens(&control);
+        control.hold(tokens[1]);
+        settle_held(&mut volume, &control, &mut out);
+        let progress = volume.write_progress(newer).expect("live");
+        assert_eq!(
+            (
+                progress.submitted_units,
+                progress.completed_units,
+                progress.outstanding_units,
+                progress.outstanding_commands,
+                progress.is_ready(),
+                slot_refs(&storage, &sets[1].0)
+            ),
+            (offered, head, tail, 1, false, 1),
+            "run {run}, offered {offered}: the head's terminal completes the head's units alone"
+        );
+        control.release(tokens[1]);
+        settle(&mut volume, &control);
+        let progress = volume.write_progress(newer).expect("live");
+        assert!(
+            progress.is_ready() && slot_refs(&storage, &sets[1].0) == 0,
+            "run {run}, offered {offered}: {progress:?}"
+        );
+        let mut written = striped(run, 0x10);
+        written.extend(striped(offered, 0x20));
+        assert_eq!(
+            control.device(first as usize, written.len()),
+            written,
+            "run {run}, offered {offered}: each unit lands at its own place"
+        );
+    }
+}
+
+#[test]
+fn a_cut_fills_the_run_to_a_join_shorter_than_the_run_s_buffer() {
+    let storage = joined_storage(2 * UNIT);
+    let arena = arena_with(4, 8);
+    let (mut volume, control) = attach(&storage, &arena, TICK);
+    let sets = adjacent(&storage, &mut volume, &[1, 2]);
+    let first = device_byte(&storage, sets[0].0.locator()) as u64;
+    let unit = u64::from(UNIT);
+    assert_eq!(offer(&mut volume, &arena, sets[0].1, 1, 0x10), Ok(()));
+    let newest = &volume.runs[volume.open_runs[0] as usize];
+    assert!(
+        newest.buffer.as_ref().expect("held").capacity() > 2 * UNIT as usize,
+        "premise: the run's buffer is longer than the join"
+    );
+    assert_eq!(offer(&mut volume, &arena, sets[1].1, 2, 0x20), Ok(()));
+    control.clear_capture();
+    let mut out = Vec::with_capacity(8);
+    poll(&mut volume, &mut out);
+    assert_eq!(
+        accepted_writes(&control),
+        [(first, 2 * UNIT), (first + 2 * unit, UNIT)],
+        "the first command carries the join's two units and the second the rest"
+    );
+    settle(&mut volume, &control);
+    let mut written = striped(1, 0x10);
+    written.extend(striped(2, 0x20));
+    assert_eq!(control.device(first as usize, 3 * UNIT as usize), written);
+    for (index, (_, set)) in sets.iter().enumerate() {
+        let progress = volume.write_progress(*set).expect("live");
+        assert!(progress.is_ready(), "set {index}: {progress:?}");
+    }
 }
