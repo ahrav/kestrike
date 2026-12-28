@@ -436,7 +436,11 @@ record() (
   "${TOOL[@]}" named-output "$scratch/read" > /dev/null \
     || die "$install is no install record, so it stays as it is; run regenerate.sh against this install, then install.sh record $prefix"
   line="Target: $target.${sanitizer:+ Sanitizer: $sanitizer.} Flags: ${cflags[*]} -Inative"
-  recorded=$(grep -a -m1 '^Target: ' "$scratch/read")
+  # The record's target line, as the word `target-line` of the tool reads it from the copy's stored bytes. The word
+  # refuses a line that is other than words of the answers' bytes parted by single spaces, the form in which the
+  # crate's build reads a record (select.rs, spaced): `normalize_include_root` parts a line at every blank.
+  recorded=$("${TOOL[@]}" target-line "$scratch/read") \
+    || die "$install holds a target line that the crate's build does not read, so it stays as it is"
   [ "$(normalize_include_root "$recorded")" = "$(normalize_include_root "$line")" ] \
     || die "$install records \`$recorded\`, not this install's \`$line\`"
   # The word `digest-prefixes` of the tool `native-install` holds the prefix rule, as select.rs (prefixes) holds it

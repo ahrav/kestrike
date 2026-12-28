@@ -19,19 +19,31 @@
 //!
 //! `named-output RECORD` prints the output name of the install record at RECORD, or returns a
 //! refusal.
+//!
+//! `target-line RECORD [RECORD ...]` prints the target line of each RECORD, one a line in their
+//! order: the record's first line that opens with `Target: `, and an empty line for a record
+//! that holds none. The build of `spdk-sys` reads a record only where that line is words of the
+//! bytes a word of the reader holds, parted by single spaces (`spaced` of
+//! `crates/spdk-sys/native/select.rs`), and it refuses every record for one that holds another
+//! line. The word holds each record's stored bytes to the same form and refuses a record outside
+//! it by its path, so `crates/spdk-sys/native/install.sh record` and `scripts/rust-lane.sh`,
+//! which take a target line from this word, read none that the build refuses.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
+use super::reader::word_byte;
 use crate::tools::json_field::document::Stop;
 use crate::verify_receipts::{Link, open_nowait};
 
 const OUTPUT: &[u8] = b"Output: ";
+
+const TARGET: &[u8] = b"Target: ";
 
 const FILES: [&str; 3] = ["bindings.rs", "layout.inc", "layout_table.rs"];
 
@@ -54,17 +66,23 @@ fn digits(name: &[u8]) -> bool {
     name.len() == 16 && name.iter().all(digit)
 }
 
+/// The lines of a record: the bytes between its line feeds, each without the carriage return
+/// that ends it ahead of its line feed, and the bytes behind the last line feed as they stand.
+fn lines(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
+    let mut pieces: Vec<&[u8]> = bytes.split(|byte| *byte == b'\n').collect();
+    // The last piece ends at EOF, so a carriage return at its end stands ahead of no line feed.
+    let last = pieces.pop();
+    let ended = pieces
+        .into_iter()
+        .map(|line| line.strip_suffix(b"\r").unwrap_or(line));
+    ended.chain(last)
+}
+
 /// `named` requires exactly one `Output: ` line with a 16-digit lowercase hexadecimal value. A
 /// carriage return anywhere in `bytes` must immediately precede a line feed.
 pub(super) fn named(bytes: &[u8]) -> Option<&str> {
-    let mut lines: Vec<&[u8]> = bytes.split(|byte| *byte == b'\n').collect();
-    // The last piece ends at EOF, so a trailing carriage return there fails validation.
-    let last = lines.pop()?;
-    let ended = lines
-        .into_iter()
-        .map(|line| line.strip_suffix(b"\r").unwrap_or(line));
     let mut values = Vec::new();
-    for line in ended.chain([last]) {
+    for line in lines(bytes) {
         if line.contains(&b'\r') {
             return None;
         }
@@ -222,19 +240,56 @@ pub fn unnamed_outputs(generated: &OsStr, record: &OsStr) -> Result<String, Stop
     Ok(names.into_iter().map(|name| name + "\n").collect())
 }
 
+/// The bytes of the install record at `record`, or the refusal of an entry that [`read`] does
+/// not read.
+fn stored(record: &Path) -> Result<Vec<u8>, Stop> {
+    let shown = record.display();
+    read(record).map_err(|refused| match refused {
+        Refused::Irregular => Stop::refused(format!("{shown} is no regular file")),
+        Refused::Unread(error) => Stop::refused(format!("reading {shown} failed: {error}")),
+    })
+}
+
 pub fn named_output(record: &OsStr) -> Result<String, Stop> {
     let record = Path::new(record);
     let shown = record.display();
-    let bytes = read(record).map_err(|refused| match refused {
-        Refused::Irregular => Stop::refused(format!("{shown} is no regular file")),
-        Refused::Unread(error) => Stop::refused(format!("reading {shown} failed: {error}")),
-    })?;
+    let bytes = stored(record)?;
     match named(&bytes) {
         Some(name) => Ok(format!("{name}\n")),
         None => Err(Stop::refused(format!(
             "{shown} is no install record: {RULE}"
         ))),
     }
+}
+
+/// `target_lines` returns the lines of the word `target-line`: the target line of each of
+/// `records`, in their order, each ended by a line feed.
+///
+/// # Errors
+///
+/// The refusal of the first record that [`read`] does not read, and of the first whose target
+/// line is other than words of the reader's word bytes parted by single spaces, by the
+/// record's path and the line, its bytes escaped.
+pub fn target_lines(records: &[OsString]) -> Result<String, Stop> {
+    let mut printed = String::new();
+    for record in records {
+        let record = Path::new(record);
+        let bytes = stored(record)?;
+        let found = lines(&bytes).find(|line| line.starts_with(TARGET));
+        let target = found.unwrap_or_default();
+        let word = |word: &[u8]| !word.is_empty() && word.iter().all(|byte| word_byte(*byte));
+        if found.is_some() && !target.split(|byte| *byte == b' ').all(word) {
+            return Err(Stop::refused(format!(
+                "{} holds the target line `{}`, which is other than words of the bytes 0x21 to \
+                 0x7e without the backslash, parted by single spaces",
+                record.display(),
+                target.escape_ascii()
+            )));
+        }
+        printed.push_str(&String::from_utf8_lossy(target));
+        printed.push('\n');
+    }
+    Ok(printed)
 }
 
 #[cfg(test)]
