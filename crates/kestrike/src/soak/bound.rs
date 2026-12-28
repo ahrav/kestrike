@@ -679,7 +679,7 @@ pub(super) fn storage_indexed<P: Platform>(
     })
 }
 
-/// The operator supplies KESTRIKE_N_RESV as 2. The Extended Report for KESTRIKE_N_REG registrants must fit the driver's largest command, [`MAX_COMMAND`] bytes.
+/// The operator supplies KESTRIKE_N_RESV as 2. The Extended Report for KESTRIKE_N_REG registrants must fit the driver's largest command, 256 KiB (`MAX_COMMAND`).
 /// KESTRIKE_T_REPORT and KESTRIKE_T_PA are positive, in the owner's clock unit.
 /// KESTRIKE_N_RETRY must be positive. The run validates every reservation and serving input, including KESTRIKE_SERVING_WINDOW_US, KESTRIKE_REPORT_PERIOD_US and KESTRIKE_CLOCK_ERROR_US, before it takes the owner lock.
 ///
@@ -694,10 +694,10 @@ pub(super) fn storage_indexed<P: Platform>(
 /// ahead of the attach's own local checks.
 ///
 /// The run holds its DMA policy, `bound.allow_no_iommu`, to the host's posture behind its configuration's
-/// admission ([`admit`]) and ahead of its storage ([`posture_admitted`]). Where the registration's rule admits
-/// neither address mode for what the host shows under the policy, the run returns an error that names the policy
-/// and both readings. It has then built no storage and no arena, and the environment is not initialized with the
-/// volume's address.
+/// admission and ahead of its storage. Where the registration's rule
+/// ([`DmaMode::select`](crate::native::DmaMode::select)) admits neither address mode for what the host shows
+/// under the policy, the run returns an error that names the policy and both readings. It has then built no
+/// storage and no arena, and the environment is not initialized with the volume's address.
 ///
 /// A storage initialization failure reports any mapping its rollback
 /// retained. Once the storage initialized, an arena-creation or
@@ -718,7 +718,7 @@ pub(super) fn storage_indexed<P: Platform>(
 /// default thread attributes carry no signal mask. A run whose mask call fails returns an error before it reads
 /// its inputs or takes its owner lock.
 ///
-/// The run takes its device claim behind its store and ahead of its storage, its arena and its environment ([`claimed`]), and each attach connects under a share of that claim.
+/// The run takes its device claim behind its store and ahead of its storage, its arena and its environment (`claimed`), and each attach connects under a share of that claim.
 ///
 /// Before `storage.register()`, `shape_admitted` checks the attach with `AttachShape::admit_granted`.
 /// The first attach shape uses a table depth of 24 and 131,072-byte buffers for `nvme`, or a table depth of 16 and 262,144-byte buffers for `ebs` and `hdd`.
