@@ -6353,8 +6353,8 @@ fn an_entry_s_step_runs_under_the_owner_lock_ahead_of_the_tenure_record_of_the_o
     assert_eq!(published(Some(&|| Ok(()))), none);
 }
 
-/// A gated owner writes nine of these records of its start behind that start's tenure record, the fixture owner
-/// writes its hold record there, and no other command writes one of the ten. Where one of them is the one owner
+/// A gated owner writes ten of these records of its start behind that start's tenure record, the fixture owner
+/// writes its hold record there, and no other command writes one of the eleven. Where one of them is the one owner
 /// record that stands of the last start, an owner of that start has run: a second owner is refused at its entry and
 /// leaves no tenure record, whether the entry is empty, ends in a cut line or is a link to no entry. With no such
 /// entry, and beside its staging name alone, the owner enters.

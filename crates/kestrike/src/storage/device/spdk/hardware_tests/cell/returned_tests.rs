@@ -1095,12 +1095,13 @@ fn a_start_refused_at_its_bind_is_passed_over_in_each_reading_of_the_starts() {
         let shown = (true, SUPERSEDED, Some("shown"));
         assert_eq!(verdict(&result), shown, "{named}, {reach:?}");
 
-        let entries = ["tenure", "ready", "took", "end"]
-            .into_iter()
-            .chain(super::exercise_tests::ENTERED);
-        for kind in entries {
+        // An entry counts by its presence, whatever it holds: empty, or ending in a cut line.
+        let own = ["tenure", "ready", "took", "end"].map(|kind| (kind, ""));
+        let entries = super::exercise_tests::ENTERED;
+        let entries = entries.map(|kind| [(kind, ""), (kind, "{\"form\":1,\"run\":\"made")]);
+        for (kind, entry) in own.iter().chain(entries.as_flattened()) {
             let (entered, bare) = rerun(reach, place);
-            match kind {
+            match *kind {
                 "tenure" => {
                     let line = super::exercise::tenure_record(entered.base(), bare);
                     publish(&entered.held(), &record_name(kind, bare), &line);
@@ -1118,25 +1119,24 @@ fn a_start_refused_at_its_bind_is_passed_over_in_each_reading_of_the_starts() {
                     publish(&entered.held(), &record_name(kind, bare), &line);
                 }
                 "end" => entered.end(bare, Ended::Failed),
-                // An entry counts by its presence, whatever it holds.
-                _ => publish(&entered.held(), &record_name(kind, bare), ""),
+                kind => publish(&entered.held(), &record_name(kind, bare), entry),
             }
             let (exit, result) = entered.check(Arm::Event, None);
             let left = "a start that left a record of an owner or a stop and no open record";
             match (kind, place) {
-                (kind, 2) if kind != "tenure" => {
+                (kind, 2) if *kind != "tenure" => {
                     assert_eq!(
                         (exit, result),
                         (2, None),
-                        "{left}, {kind}, {named}, {reach:?}"
+                        "{left}, {kind} {entry:?}, {named}, {reach:?}"
                     );
                 }
                 _ => {
-                    assert_eq!(exit, 0, "{kind}, {named}, {reach:?}");
+                    assert_eq!(exit, 0, "{kind} {entry:?}, {named}, {reach:?}");
                     assert_eq!(
                         verdict(&result),
                         FAILED,
-                        "{left}, {kind}, {named}, {reach:?}"
+                        "{left}, {kind} {entry:?}, {named}, {reach:?}"
                     );
                 }
             }

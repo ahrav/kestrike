@@ -4925,12 +4925,13 @@ fn an_invalidation_s_point_holds_the_first_block_that_carries_an_invalidation_s_
 const FIRST_WRITES: &str = "storage::device::spdk::hardware_tests::gated::hold_tests::\
                             a_gated_owner_s_own_records_find_their_start_s_tenure_record_at_their_first_write";
 
-/// The readers take an entry at the name of a gated owner's gated, instant, successor or returned record as an entered
-/// tenure of its start, so the tenure record has to stand at the first write of each. Three owners enter a start
-/// through the cell's entry. The first serves with an ask laid ahead of it and writes the gated and instant records. The
-/// second restarts behind a takeover over no carried store and writes its successor record beside the refusal. The third
-/// is of a volume that another host took over and writes the returned record. An entry that published the tenure record
-/// behind the owner's tenure would leave each of the four with none at its first write.
+/// The readers take an entry at the name of a gated owner's gated, instant, successor or returned record, or of its
+/// record of its last status, as an entered tenure of its start, so the tenure record has to stand at the first write
+/// of each. Three owners enter a start through the cell's entry. The first serves with an ask laid ahead of it and
+/// writes the gated, instant and status records. The second restarts behind a takeover over no carried store and writes
+/// its successor record beside the refusal. The third is of a volume that another host took over and writes the returned
+/// record. An entry that published the tenure record behind the owner's tenure would leave each of the five with none at
+/// its first write.
 #[test]
 fn a_gated_owner_s_own_records_find_their_start_s_tenure_record_at_their_first_write() {
     use super::super::cell::binding::OwnerLock;
@@ -5002,8 +5003,9 @@ fn a_gated_owner_s_own_records_find_their_start_s_tenure_record_at_their_first_w
             |dir: &Path, name: &str, bytes: &[u8], form: Put| noting(dir, name, bytes, form);
         served_by(&base, (1, None), probe, tenure, &mut put);
         let first = first.into_inner().unwrap();
-        let own = ["gated", "instant", "successor", "returned"].map(|kind| record_name(kind, 1));
+        let own = ["gated", "instant", "successor", "returned", "status"];
+        let own = own.map(|kind| record_name(kind, 1));
         let stood = own.each_ref().map(|name| first.get(name));
-        assert_eq!(stood, [Some(&true); 4], "{first:?}");
+        assert_eq!(stood, [Some(&true); 5], "{first:?}");
     });
 }
