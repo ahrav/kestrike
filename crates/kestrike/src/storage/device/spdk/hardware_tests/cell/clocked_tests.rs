@@ -402,6 +402,22 @@ fn the_same_rates_beside_a_shape_record_of_the_table_of_16_read_shape_selected_f
     assert_eq!(selected, Some(true), "premise: with no rate the table of 16 is the product's");
 }
 
+/// A record that a file names keeps the harness's poll and buffers and no bound on its open writes, at stated rates as with none: the run is judged under the rated plan and reads `shape_selected` false, and the bound its record states is the one an attach leaves, the largest count. A run that took the rated plan's bound wherever a rate is stated would state that plan's count.
+#[test]
+fn a_named_shape_record_at_stated_rates_keeps_its_own_bounds_and_reads_shape_selected_false() {
+    use super::shape::Record;
+    let members = binding::selected("ebs", None).unwrap().expect("the product's shape");
+    let named = Record::parse(members.to_string().as_bytes()).unwrap();
+    let unbounded = serde_json::json!(u32::MAX);
+    for judged in [Some(rated_ebs(1_000_000)), None] {
+        let (selected, compared) = rated_run(Some(named.clone()), judged);
+        let (ran, product) = compared.expect("both objects");
+        assert_eq!(ran["open_writes"], unbounded, "{judged:?}");
+        assert_ne!(product["open_writes"], unbounded, "{judged:?}");
+        assert_eq!(selected.is_some_and(|selected| selected), judged.is_none(), "{judged:?}");
+    }
+}
+
 /// Under a Report deadline of 10 us the same rates end 0 commands in half the deadline, under the 16 of the kind's table, and the selection the input check makes is refused in the plan's words with both numbers. A check that leaves the Report's share out derives the table of 192.
 #[test]
 fn the_same_rates_under_a_report_deadline_of_10_us_are_refused_with_the_bound_0_and_the_table_of_16()

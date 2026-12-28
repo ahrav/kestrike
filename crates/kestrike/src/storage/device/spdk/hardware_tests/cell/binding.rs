@@ -2421,6 +2421,17 @@ pub(crate) fn bounded<D: crate::storage::Disk>(
     }
 }
 
+/// Holds `volume` to the open writes of the plan of `rated`'s rates where the attach's rig bounded it. A rig whose shape is the host's plan bounds its volume by the plan of no rate, and an attach leaves the bound unset on every other volume, which then keeps none.
+pub(crate) fn rebounded<D: crate::storage::Disk>(
+    volume: &mut crate::storage::Volume<'_, '_, TestPlatform, D>,
+    rated: &Rated,
+) {
+    let (_, _, _, open_writes) = volume.run_bounds();
+    if open_writes != u32::MAX {
+        bounded(volume, Some(rated));
+    }
+}
+
 /// The two objects a run's record states: the bounds the owner over `volume` ran under and the product's own.
 pub(crate) fn compared<D: crate::storage::Disk>(
     volume: &mut crate::storage::Volume<'_, '_, TestPlatform, D>,

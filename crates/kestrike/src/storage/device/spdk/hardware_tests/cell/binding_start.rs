@@ -2259,6 +2259,12 @@ pub(crate) fn bounded<D: crate::storage::Disk>(
 ) {
 }
 
+pub(crate) fn rebounded<D: crate::storage::Disk>(
+    _volume: &mut crate::storage::Volume<'_, '_, TestPlatform, D>,
+    _rated: &Rated,
+) {
+}
+
 pub(crate) fn compared<D: crate::storage::Disk>(
     _volume: &mut crate::storage::Volume<'_, '_, TestPlatform, D>,
     _arena: &crate::storage::BufferArena<TestPlatform>,
