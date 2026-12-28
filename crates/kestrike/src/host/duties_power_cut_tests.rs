@@ -139,11 +139,11 @@ fn planted<R>(planted: Planted, body: impl FnOnce() -> R) -> R {
     body()
 }
 
-fn damage(left: &Left) {
-    let mut media = left.media.borrow_mut();
+fn harm_media(media: &Media, own: Option<(u64, u64)>) {
+    let mut media = media.borrow_mut();
     match PLANTED.get() {
         Some(Planted::DurableBlock) => {
-            if let Some((start, durable)) = left.own
+            if let Some((start, durable)) = own
                 && durable > start
             {
                 let unit = crate::storage::warm_sim::block_unit(durable - 1) as usize;
@@ -158,6 +158,13 @@ fn damage(left: &Left) {
                 }
             }
         }
+        _ => {}
+    }
+}
+
+fn damage(left: &Left) {
+    match PLANTED.get() {
+        Some(Planted::DurableBlock | Planted::Payload) => harm_media(&left.media, left.own),
         Some(plant @ (Planted::Delayed | Planted::Prompt)) => {
             use crate::failover::records::Record;
             use crate::storage::store::{Store, Write};
@@ -4524,6 +4531,676 @@ fn a_tenure_cut_past_two_to_the_32_less_one_restarts_and_is_taken_over_with_each
     assert!(
         removals > 0,
         "an acknowledged covered INVALIDATE ahead of such a cut"
+    );
+}
+
+fn judge_third(left: &Left, held: &Held, again: Reopened) -> (Option<usize>, Vec<String>, bool) {
+    let Reopened {
+        opened,
+        dropped,
+        mut marks,
+        ..
+    } = again;
+    let prefix = match opened {
+        Opened::Live {
+            warm,
+            named,
+            served,
+            ..
+        } => {
+            let (prefix, judged) = prefix_and_marks(&left.ledger(), held, &served);
+            marks.extend(judged);
+            if let Some(prefix) = prefix
+                && prefix < left.certified
+            {
+                marks.push(format!(
+                    "STALE: the third start serves prefix {prefix} below the certified prefix {}",
+                    left.certified
+                ));
+            }
+            if !dropped {
+                marks.extend(path_mark(warm, named));
+            }
+            prefix
+        }
+        Opened::Short { exit, outcome } => {
+            marks.push(format!("OPENS: the third start ended {exit} {outcome}"));
+            None
+        }
+        Opened::Panicked(panic) => {
+            marks.push(format!("PANIC: the third start panicked at {panic}"));
+            None
+        }
+    };
+    (prefix, marks, dropped)
+}
+
+struct WarmPrepared {
+    base: (Shared, Media),
+    held: Held,
+    choices: Choices,
+    fills: u64,
+}
+
+fn warm_prepared(seed: u64, prior: usize) -> Result<WarmPrepared, String> {
+    let mut choices = Choices::of(seed);
+    let mut reached = Reached::default();
+    let (mut base, mut held) = (warm_volume_certified(0), warm_objects());
+    for at in 0..prior {
+        (base, _, _) = contained((seed, at), || {
+            cycle(base, &mut held, &mut choices, &mut reached)
+        })?;
+    }
+    Ok(WarmPrepared {
+        base,
+        held,
+        choices,
+        fills: reached.fills,
+    })
+}
+
+fn cut_tenure(
+    prepared: &WarmPrepared,
+    round: u64,
+    first: u64,
+    cut_seed: u64,
+) -> Result<Left, String> {
+    let from = |base: &(Shared, Media)| (copied_store(&base.0), copied_media(&base.1));
+    tenure(
+        from(&prepared.base),
+        &prepared.held,
+        &mut Choices(prepared.choices.0),
+        &mut { prepared.fills },
+        PLAIN,
+        &Start::Owner,
+        Some((round - first, cut_seed)),
+    )
+}
+
+fn pair_sweep(
+    cases: &[(u64, usize)],
+    draws: u64,
+    restart_draws: u64,
+    max_pairs: Option<usize>,
+) -> Result<Swept, String> {
+    let mut lines = Vec::new();
+    let mut rows = Vec::new();
+    let mut cuts = 0;
+    for &(seed, prior) in cases {
+        let prepared = warm_prepared(seed, prior)?;
+        let whole = tenure(
+            (
+                copied_store(&prepared.base.0),
+                copied_media(&prepared.base.1),
+            ),
+            &prepared.held,
+            &mut Choices(prepared.choices.0),
+            &mut { prepared.fills },
+            PLAIN,
+            &Start::Owner,
+            None,
+        )?;
+        lines.push(format!(
+            "pair seed {seed} prior {prior}: rounds {}..={} ledger {}",
+            whole.first,
+            whole.rounds,
+            whole.acked.len()
+        ));
+        for round in whole.window..=whole.rounds {
+            let mut seen = Vec::new();
+            for cut_seed in 0..draws {
+                let left = cut_tenure(&prepared, round, whole.first, cut_seed)
+                    .map_err(|failure| format!("round {round} cut seed {cut_seed}: {failure}"))?;
+                if !left.cut {
+                    return Err(format!(
+                        "round {round} cut seed {cut_seed}: the tenure ended {:?} ahead of its cut",
+                        left.ended
+                    ));
+                }
+                let drawn = (left.image.clone(), left.released);
+                if seen.contains(&drawn) {
+                    continue;
+                }
+                seen.push(drawn);
+                let image = (copied_store(&left.store), copied_media(&left.media));
+                for restart in 0.. {
+                    let mut landed_seen = Vec::new();
+                    let mut opened = false;
+                    for draw in 0..restart_draws {
+                        if max_pairs.is_some_and(|max| cuts >= max) {
+                            return Ok(Swept { lines, rows, cuts });
+                        }
+                        let cut = match restart_cut(&image, restart, draw) {
+                            OpenCut::Cut(cut) => cut,
+                            OpenCut::Live => {
+                                opened = true;
+                                break;
+                            }
+                            OpenCut::Failed(failure) => {
+                                return Err(format!(
+                                    "seed {seed} round {round} restart {restart} draw {draw}: {failure}"
+                                ));
+                            }
+                        };
+                        if landed_seen.contains(&cut.landed) {
+                            continue;
+                        }
+                        landed_seen.push(cut.landed.clone());
+                        harm_media(&cut.media, None);
+                        let again = reopened(&cut.store, &cut.media, (false, &Start::Owner));
+                        if let Opened::Panicked(panic) = &again.opened
+                            && panic.starts_with(KIND)
+                        {
+                            return Err(panic.clone());
+                        }
+                        let (prefix, marks, dropped) = judge_third(&left, &prepared.held, again);
+                        let landed: Vec<(u64, u64)> =
+                            cut.landed.iter().map(|&unit| (unit, 1)).collect();
+                        let mut line = format!(
+                            "pair seed {seed} prior {prior} round {round} cut {cut_seed} restart {restart} draw {draw}: ledger {} certified {} landed [{}]",
+                            left.acked.len(),
+                            left.certified,
+                            regions(&landed),
+                        );
+                        if !marks.is_empty() {
+                            line.push_str(&format!(" MARKS {marks:?}"));
+                        }
+                        lines.push(line);
+                        rows.push(Row {
+                            round,
+                            draw: cut_seed,
+                            waiting: regions(&left.waiting),
+                            landed: regions(&landed),
+                            named: left.record.checkpoint.is_some(),
+                            ledger: left.acked.len(),
+                            prefix,
+                            durable: left.durable,
+                            certified: left.certified,
+                            cut: true,
+                            dropped,
+                            marks,
+                            ..Row::default()
+                        });
+                        cuts += 1;
+                    }
+                    if opened {
+                        break;
+                    }
+                    if restart > 4096 {
+                        return Err(format!(
+                            "seed {seed} round {round} cut {cut_seed}: the restart passed 4096 rounds"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    Ok(Swept { lines, rows, cuts })
+}
+
+fn paired(
+    cases: &[(u64, usize)],
+    draws: u64,
+    restart_draws: u64,
+    max_pairs: Option<usize>,
+) -> Swept {
+    crate::host::serve::tests::inline(|| pair_sweep(cases, draws, restart_draws, max_pairs))
+        .unwrap_or_else(|failure| panic!("{failure}"))
+}
+
+const WARM_PAIRS: &[(u64, usize)] = &[(1, 0), (2, 0), (1, 1), (3, 2)];
+
+#[test]
+fn a_third_start_behind_a_cut_restart_of_a_cut_warm_tenure_keeps_the_first_ledger() {
+    let swept = paired(WARM_PAIRS, 4, 4, None);
+    unmarked("third start", &swept);
+    assert_eq!(swept.cuts, 7855);
+}
+
+#[test]
+fn control_flipped_payload_bytes_fail_the_third_start_behind_a_cut_restart() {
+    let swept = planted(Planted::Payload, || paired(&[(1, 0)], 1, 1, Some(1)));
+    let failure = failure_of("third start", &swept);
+    assert!(
+        failure.contains("GET: object 1 ended Failed(IntegrityError)"),
+        "{failure}"
+    );
+    assert!(failure.contains("PREFIX:"), "{failure}");
+}
+
+fn repeat_marks(
+    original: &[u8],
+    other: &[u8],
+    invalidate: bool,
+    admitted: bool,
+    recovered: &Got,
+    after_other: &Got,
+    after_retry: &Got,
+) -> Vec<String> {
+    let mut marks = Vec::new();
+    for (name, got) in [
+        ("recovered", recovered),
+        ("after the other change", after_other),
+        ("after the repeat", after_retry),
+    ] {
+        if let Got::Other(outcome) = got {
+            marks.push(format!("GET: the read {name} ended {outcome}"));
+        }
+    }
+    if !marks.is_empty() {
+        return marks;
+    }
+    let original = Got::Bytes(original.to_vec());
+    let other = Got::Bytes(other.to_vec());
+    if invalidate {
+        if after_other != &Got::Missing {
+            marks.push("REMOVED: the invalidate is not the value a read returns".to_owned());
+        }
+        if admitted {
+            if after_retry != &original {
+                marks.push("LOST: an admitted repeat is not the value a read returns".to_owned());
+            }
+        } else if after_retry != &Got::Missing {
+            marks
+                .push("RETURNED: a refused repeat restored bytes behind the invalidate".to_owned());
+        }
+    } else if after_other != &other {
+        marks.push("REPLACED: the other fill is not the value a read returns".to_owned());
+    } else if admitted {
+        if after_retry != &original {
+            marks.push("LOST: an admitted repeat is not the value a read returns".to_owned());
+        }
+    } else if after_retry != after_other {
+        marks.push("RESTORED: a refused repeat changed the key".to_owned());
+    }
+    marks
+}
+
+fn drive_fill<'w, D: crate::storage::Disk>(
+    owner: &mut TestOwner<'w, D>,
+    storage: &'w Storage<TestPlatform>,
+    filling: &RefCell<Filling<'w>>,
+    key: u8,
+    payload: &[u8],
+) -> Option<Result<(), FillPublishError>> {
+    let mut slot = filling.borrow_mut();
+    fill_sized(owner, storage, &mut slot, (key, payload))
+}
+
+fn repeat_reads<D: crate::storage::Disk>(
+    mut stage: Stage<'_, D>,
+    key: u8,
+    original: &[u8],
+    other: &[u8],
+    invalidate: bool,
+) -> Result<(Vec<String>, String), String> {
+    let storage = stage.storage;
+    let phase = Cell::new(0u8);
+    let reads: RefCell<[Option<Got>; 3]> = RefCell::new([None, None, None]);
+    let ask: RefCell<Option<(RequestId, Vec<u8>)>> = RefCell::new(None);
+    let admitted = Cell::new(false);
+    let failure: RefCell<Option<String>> = RefCell::new(None);
+    let filling: RefCell<Filling<'_>> = RefCell::new(None);
+    let turns = Cell::new(0u32);
+    let histories = Cell::new(0u32);
+    let identity = crate::host::recover_tests::Identity::owner();
+    let faulty = Faulty {
+        inner: stage.store.clone(),
+        arms: None,
+    };
+    let mut duties = step_duties_on(&stage, faulty, Some(policy_every(1_000_000)), STEP_US);
+    duties.periods =
+        crate::host::duties::tests::brisk_periods().with_step(NonZeroU64::new(STEP_US).unwrap());
+    duties.records = crate::host::duties::tests::records_for(identity.host);
+    let (ended, _) = stage.serve_until(
+        |rounds, _, stop| {
+            if failure.borrow().is_some() || phase.get() >= 5 {
+                stop.store(true, Ordering::Release);
+                return;
+            }
+            let slot = match phase.get() {
+                0 => 0,
+                2 => 1,
+                4 => 2,
+                _ => return,
+            };
+            if reads.borrow()[slot].is_some() {
+                return;
+            }
+            if rounds.client.borrow().state() != SessionState::Active {
+                return;
+            }
+            if ask.borrow().is_none() {
+                *ask.borrow_mut() = Some((rounds.get(key), Vec::new()));
+            }
+            let mut finished = None;
+            if let Some((id, bytes)) = ask.borrow_mut().as_mut()
+                && let Some(outcome) = rounds.fetched(*id, bytes)
+            {
+                finished = Some(match outcome {
+                    Fetched::Complete => Got::Bytes(std::mem::take(bytes)),
+                    Fetched::Missing if bytes.is_empty() => Got::Missing,
+                    Fetched::Missing => Got::Other(format!("Missing after {} bytes", bytes.len())),
+                    other => Got::Other(format!("{other:?}")),
+                });
+            }
+            let Some(got) = finished else {
+                return;
+            };
+            *ask.borrow_mut() = None;
+            let other_read = matches!(got, Got::Other(_));
+            reads.borrow_mut()[slot] = Some(got);
+            if slot == 0 && other_read {
+                phase.set(5);
+            } else {
+                phase.set(match slot {
+                    0 => 1,
+                    1 => 3,
+                    _ => 5,
+                });
+            }
+        },
+        |owner, now| {
+            turns.set(turns.get() + 1);
+            if turns.get() > 500 {
+                failure.replace(Some(format!("the repeat stalled in phase {}", phase.get())));
+                return Some(Exit::Stopped);
+            }
+            if let Some(exit) = duties.turn(owner, now) {
+                failure.replace(Some(format!("the duties ended {exit:?}")));
+                return Some(exit);
+            }
+            if failure.borrow().is_some() || phase.get() >= 5 {
+                return Some(Exit::Stopped);
+            }
+            let advance = |admitted_now: bool, next: u8| {
+                if admitted_now {
+                    admitted.set(true);
+                }
+                phase.set(next);
+            };
+            let stayed = |label: &str| {
+                histories.set(histories.get() + 1);
+                if histories.get() > 40 {
+                    failure.replace(Some(format!("{label} stayed History")));
+                    true
+                } else {
+                    false
+                }
+            };
+            match phase.get() {
+                1 if invalidate => {
+                    let mut budget = WorkBudget::new(1 << 20);
+                    match owner.invalidate(&object_key(key), 4, &mut budget) {
+                        Ok(_) => phase.set(2),
+                        Err(InvalidateError::Contended | InvalidateError::History) => {}
+                        Err(error) => {
+                            failure.replace(Some(format!("the invalidate refused {error:?}")));
+                            return Some(Exit::Stopped);
+                        }
+                    }
+                }
+                1 => match drive_fill(owner, storage, &filling, key, other) {
+                    Some(Ok(())) => advance(false, 2),
+                    Some(Err(FillPublishError::History)) if stayed("the other fill") => {
+                        return Some(Exit::Stopped);
+                    }
+                    Some(Err(FillPublishError::History)) => {}
+                    Some(Err(error)) => {
+                        failure.replace(Some(format!("the other fill refused {error:?}")));
+                        return Some(Exit::Stopped);
+                    }
+                    None if filling.borrow().is_none() => {
+                        failure.replace(Some("the other fill was not reserved".to_owned()));
+                        return Some(Exit::Stopped);
+                    }
+                    None => {}
+                },
+                3 => match drive_fill(owner, storage, &filling, key, original) {
+                    Some(Ok(())) => advance(true, 4),
+                    Some(Err(FillPublishError::History)) if stayed("the repeat") => {
+                        return Some(Exit::Stopped);
+                    }
+                    Some(Err(FillPublishError::History)) => {}
+                    Some(Err(_)) => advance(false, 4),
+                    None if filling.borrow().is_none() => advance(false, 4),
+                    None => {}
+                },
+                _ => {}
+            }
+            None
+        },
+    );
+    if let Some(failure) = failure.take() {
+        return Err(failure);
+    }
+    let reads = reads.into_inner();
+    if matches!(reads[0], Some(Got::Other(_))) {
+        let recovered = reads[0].clone().expect("the recovered read");
+        return Ok((
+            repeat_marks(
+                original, other, invalidate, false, &recovered, &recovered, &recovered,
+            ),
+            format!("recovered {recovered:?}"),
+        ));
+    }
+    let [Some(recovered), Some(after_other), Some(after_retry)] = reads else {
+        return Err(format!(
+            "the repeat ended {:?} in phase {} with {reads:?}",
+            ended.exit,
+            phase.get()
+        ));
+    };
+    let marks = repeat_marks(
+        original,
+        other,
+        invalidate,
+        admitted.get(),
+        &recovered,
+        &after_other,
+        &after_retry,
+    );
+    let note = format!(
+        "admitted {} recovered {recovered:?} after {after_other:?} retry {after_retry:?}",
+        admitted.get()
+    );
+    Ok((marks, note))
+}
+
+fn repeat_once(
+    left: &Left,
+    held: &Held,
+    invalidate: bool,
+) -> Result<(Vec<String>, String), String> {
+    let (key, original) = left
+        .pending
+        .clone()
+        .ok_or("the cut holds no pending fill")?;
+    if original.len() < 4 {
+        return Err(format!(
+            "object {key}: the pending fill is shorter than its key prefix"
+        ));
+    }
+    let other = sized(key, 9_001, original.len() - 4);
+    let store = copied_store(&left.store);
+    let media = copied_media(&left.media);
+    harm_media(&media, left.own);
+    let again = reopened(
+        &copied_store(&store),
+        &copied_media(&media),
+        (false, &Start::Owner),
+    );
+    let (_, open_marks, _) = judge_third(left, held, again);
+    if !open_marks.is_empty() {
+        return Ok((open_marks, "restart".to_owned()));
+    }
+    let found = Rc::new(RefCell::new(None));
+    let slot = Rc::clone(&found);
+    let registry = crate::host::recover_tests::own_holds();
+    let ran = crate::sim::unwind::caught(|| {
+        replaying(|| {
+            let make = MADE.get().map_or(storage_of(false), |(_, make)| make);
+            staged_short_on((store, media), registry, make, move |staged| {
+                let result = match staged {
+                    Err((exit, outcome)) => Ok((
+                        vec![format!("OPENS: the restart ended {exit:?} {outcome:?}")],
+                        "short".to_owned(),
+                    )),
+                    Ok(stage) => repeat_reads(stage, key, &original, &other, invalidate),
+                };
+                slot.replace(Some(result));
+            })
+        })
+    });
+    if let Err(panic) = ran {
+        return Ok((
+            vec![format!("PANIC: the restart panicked at {panic}")],
+            "panic".to_owned(),
+        ));
+    }
+    found.borrow_mut().take().ok_or("the repeat did not run")?
+}
+
+fn repeat_sweep(max_cuts: usize) -> Result<Swept, String> {
+    let mut lines = Vec::new();
+    let mut rows = Vec::new();
+    let mut cuts = 0;
+    for &(seed, prior) in WARM_PAIRS {
+        if cuts >= max_cuts {
+            break;
+        }
+        let prepared = warm_prepared(seed, prior)?;
+        let whole = tenure(
+            (
+                copied_store(&prepared.base.0),
+                copied_media(&prepared.base.1),
+            ),
+            &prepared.held,
+            &mut Choices(prepared.choices.0),
+            &mut { prepared.fills },
+            PLAIN,
+            &Start::Owner,
+            None,
+        )?;
+        for round in whole.window..=whole.rounds {
+            for cut_seed in 0..4 {
+                if cuts >= max_cuts {
+                    break;
+                }
+                let left = cut_tenure(&prepared, round, whole.first, cut_seed)
+                    .map_err(|failure| format!("round {round} cut seed {cut_seed}: {failure}"))?;
+                let landed: Vec<(u64, u64)> = left.landed.iter().map(|&unit| (unit, 1)).collect();
+                let landed = regions(&landed);
+                if left.pending.is_none() || !landed.contains("delta") {
+                    continue;
+                }
+                for invalidate in [false, true] {
+                    let (marks, note) = repeat_once(&left, &prepared.held, invalidate)?;
+                    let kind = if invalidate { "invalidate" } else { "fill" };
+                    let mut line = format!(
+                        "repeat seed {seed} prior {prior} round {round} cut {cut_seed} other {kind}: pending {} {note}",
+                        left.pending.as_ref().map(|(key, _)| key).expect("pending")
+                    );
+                    if !marks.is_empty() {
+                        line.push_str(&format!(" MARKS {marks:?}"));
+                    }
+                    lines.push(line);
+                    rows.push(Row {
+                        round,
+                        draw: cut_seed,
+                        landed: landed.clone(),
+                        ledger: left.acked.len(),
+                        certified: left.certified,
+                        cut: true,
+                        marks,
+                        ..Row::default()
+                    });
+                }
+                cuts += 1;
+            }
+        }
+    }
+    if cuts == 0 {
+        return Err("no cut landed a delta block while a fill was still unacknowledged".to_owned());
+    }
+    Ok(Swept { lines, rows, cuts })
+}
+
+fn repeated(max_cuts: usize) -> Swept {
+    crate::host::serve::tests::inline(|| repeat_sweep(max_cuts))
+        .unwrap_or_else(|failure| panic!("{failure}"))
+}
+
+#[test]
+fn a_refused_repeat_that_restores_replaced_bytes_fails_the_repeat_judgment() {
+    let original = b"original-bytes";
+    let other = b"other-fill-bytes";
+    let restored = repeat_marks(
+        original,
+        other,
+        false,
+        false,
+        &Got::Missing,
+        &Got::Bytes(other.to_vec()),
+        &Got::Bytes(original.to_vec()),
+    );
+    assert!(
+        restored.iter().any(|mark| mark.starts_with("RESTORED:")),
+        "{restored:?}"
+    );
+    let returned = repeat_marks(
+        original,
+        other,
+        true,
+        false,
+        &Got::Bytes(original.to_vec()),
+        &Got::Missing,
+        &Got::Bytes(original.to_vec()),
+    );
+    assert!(
+        returned.iter().any(|mark| mark.starts_with("RETURNED:")),
+        "{returned:?}"
+    );
+    let kept = repeat_marks(
+        original,
+        other,
+        false,
+        true,
+        &Got::Bytes(original.to_vec()),
+        &Got::Bytes(other.to_vec()),
+        &Got::Bytes(original.to_vec()),
+    );
+    assert!(kept.is_empty(), "{kept:?}");
+    let lost = repeat_marks(
+        original,
+        other,
+        false,
+        true,
+        &Got::Missing,
+        &Got::Bytes(other.to_vec()),
+        &Got::Bytes(other.to_vec()),
+    );
+    assert!(
+        lost.iter().any(|mark| mark.starts_with("LOST:")),
+        "{lost:?}"
+    );
+}
+
+#[test]
+fn a_repeat_behind_a_landed_journal_block_is_a_new_change_or_a_refusal() {
+    let swept = repeated(4);
+    unmarked("repeat", &swept);
+    assert_eq!(swept.cuts, 4);
+    assert_eq!(swept.rows.len(), 8);
+}
+
+#[test]
+fn control_flipped_payload_bytes_fail_the_repeat_behind_a_landed_journal_block() {
+    let swept = planted(Planted::Payload, || repeated(1));
+    let failure = failure_of("repeat", &swept);
+    assert!(
+        failure.contains("GET:") || failure.contains("OPENS:") || failure.contains("PANIC:"),
+        "{failure}"
     );
 }
 
