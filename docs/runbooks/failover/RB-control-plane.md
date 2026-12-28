@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 69 |
+| Revision | 70 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -20,10 +20,19 @@
 
 ## What the code does
 
-- Hosts run without the reconciler: their restarts, takeovers and serving read the store and their own device,
-  and a takeover is decided by the shard record's compare-and-swap (DETECTION-CARRIES-NO-SAFETY in
-  `failover/detect/host.rs`). On this tree the reconciler writes nothing, so a stopped reconciler changes no
-  ownership.
+- An owner whose attach entry on its shard's active volume is live serves without the reconciler, and its restart
+  on its own host reads the store and its own device. A takeover needs the zone loop. The named standby refuses
+  `unfenced`, ahead of its first write, until the volume's record holds the loop's mark of the lost owner and each
+  other host of the record but the standby reads marked or gone (TAKEOVER-FENCE in `failover/takeover.rs`). The
+  loop alone writes a mark, behind its own detach of that host. While the unit is stopped, a standby takes over
+  only where those marks already stand. Every other shard of a lost host stays unserved, and its clients read the
+  origin, until its owner serves again on its own host or a later run of the loop has fenced that owner, which
+  takes that run at least the time that the item on a restart of the loop below states. The shard of an owner
+  whose attach entry the loop ended ahead of the stop waits for the same mark, also while that owner's host is up.
+  A stopped unit raises two tickets, `status-late` and then `status-absent`. Each fires once for the silence and
+  names the zone and no shard. `fence-overdue` and `shard-unserved` count in a running loop and stay quiet. On
+  this tree the reconciler takes no step of the fence, so no standby takes a shard over whether the unit runs or
+  not, and a stopped reconciler changes no ownership.
 - A failed listing is no evidence: it neither vetoes nor moves state (NO-OBSERVATION in `failover/poll.rs`). The
   owner's report reads `entries.enumeration` `unlisted`.
 - The loop reads a listing whole or not at all. A host that the tick has no instance evidence for reads `Unknown`,
@@ -1821,6 +1830,8 @@
   on a `store table ...: DescribeTable` line is not stopped here, whatever its `stage` reads and however
   many such runs stand in a row: RB-store-degraded step 1 stops nothing for a failed open, its party holds the line, and a stopped
   unit would not open the table when the cause ends.
+  Every end of this step that leaves the unit of an actuating service stopped: name the stopped unit in the
+  escalation, and say that no lost host's shard is taken over until a run of the loop has fenced its owner.
 - **Retry or reconcile:** at most one start per repair, each under the Action's lock and read of the unit's
   holds.
   Each start that this step issues, the start of a stopped unit and the one further start behind a failed run
