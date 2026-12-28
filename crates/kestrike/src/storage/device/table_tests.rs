@@ -3151,3 +3151,52 @@ fn the_poll_report_carries_the_recorded_pick_and_its_word() {
     drop((out, table));
     assert!(arena.release().is_ok());
 }
+
+#[test]
+fn twenty_stops_under_load_leave_the_next_host_id_wait_at_its_first_value() {
+    const FIRST_US: u64 = 50_000;
+    const STOPS: usize = 20;
+    const OPEN: u64 = 16;
+    let (arena, _log) = arena();
+    let (mut disk, mut control) = sim(config(0x6754));
+    control.set_attach_rule(super::sim::AttachRule {
+        first_us: FIRST_US,
+        open_max: 8,
+        lasts_us: 288_000_000,
+    });
+    let mut waits = Vec::new();
+    for stop in 0..STOPS {
+        let budget = &mut EngineBudget::new(usize::MAX);
+        let mut table = CommandTable::new(disk, &arena, DEPTH, budget)
+            .map_err(|(error, _)| error)
+            .unwrap();
+        for index in 0..OPEN {
+            let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+            let submitted = table.submit_write(buffer, block(index));
+            submitted.map_err(|rejected| rejected.refusal).unwrap();
+        }
+        control.set_quiesce(QuiesceMode::Reset);
+        let mut out = Vec::with_capacity(OPEN as usize);
+        let mut calls = 0;
+        while !matches!(
+            table.quiesce_behind(&mut out, true),
+            QuiesceProgress::Quiesced(_)
+        ) {
+            out.clear();
+            control.tick(OPEN as u32);
+            calls += 1;
+            assert!(calls < 64, "stop {stop} ends");
+        }
+        drop((out, table));
+        (disk, control) = control.reattach(config(0x6754));
+        waits.push(control.host_id_wait_us());
+    }
+    drop(disk);
+    assert!(arena.release().is_ok());
+    assert_eq!(
+        waits,
+        vec![Some(FIRST_US); STOPS],
+        "a stop that disables its controller behind the terminals of its sixteen open writes leaves the \
+         wait of the next host ID command as it stood"
+    );
+}
