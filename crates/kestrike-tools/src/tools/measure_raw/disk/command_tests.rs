@@ -1218,6 +1218,34 @@ fn the_span_divides_over_every_count_of_queues_that_shares_it() {
 }
 
 #[test]
+fn a_drive_of_no_whole_count_of_mebibytes_is_used_up_to_its_last_whole_one() {
+    let cell = Cell::new("measure-raw-odd-length");
+    cell.write("behavior", NOTED);
+    let drive = OpenOptions::new().write(true).open(cell.at("drive0"));
+    let bytes = 2_047 * 1_048_576 + 48_128;
+    drive
+        .expect("the drive")
+        .set_len(bytes)
+        .expect("its length");
+    let shape = "--load random-read --size 4096 --depth 1 --queues 1 --condition fresh";
+    let line = format!("{} {COMMON} {shape}", cell.drive(0));
+    cell.run(Word::Point, &line).expect("the point is taken");
+    let (drive, whole) = ("2146483200", "2146435072");
+    assert_eq!(
+        given(&kept(&cell, "words"), "--size="),
+        [drive, whole, whole]
+    );
+    let record = cell.record();
+    let whole = Value::Integer(2_146_435_072);
+    assert_eq!(
+        *of(&record, "drives.0.bytes"),
+        Value::Integer(2_146_483_200)
+    );
+    assert_eq!(*of(&record, "drives.0.span_bytes"), whole);
+    assert_eq!(*of(&record, "rungs.0.region_bytes"), whole);
+}
+
+#[test]
 fn a_workload_that_does_not_read_ends_the_command_at_its_limit_ahead_of_any_write() {
     let mut cell = Cell::new("measure-raw-workload");
     let line = |path: &str, limit: u32| {

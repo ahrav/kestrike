@@ -918,6 +918,7 @@ fn admitted<'c>(
         .drives
         .iter()
         .map(|(path, serial)| Drive::marked(host, path, serial, end));
+    let drives = drives.collect::<Result<_, _>>()?;
     measure_judge::launch(&asked.fio, &[])?;
     (host.program)(Path::new(&asked.fio))?;
     let unheld = |error: io::Error| format!("--fio {:?}: {error}", asked.fio);
@@ -931,7 +932,7 @@ fn admitted<'c>(
     let mut command = Command {
         host,
         asked,
-        drives: drives.collect::<Result<_, _>>()?,
+        drives,
         queues: Vec::new(),
         split,
         unit: MIB,

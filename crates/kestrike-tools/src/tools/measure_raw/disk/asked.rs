@@ -366,7 +366,9 @@ exits 1. bound is cut where the command ended. A count of processors that is no 
 the rest unused. least_in_flight is the least depth times queues within 2 percent of the ceiling, or
 of the best rung where there is none. A rung that read as much ahead of the ceiling's repeat can
 have read a burst, so it runs once more behind that repeat, the fewest in flight first, until one
-reads within 2 percent of the ceiling.
+reads within 2 percent of the ceiling. A leaner rung that then reads 2 percent or more above the
+ceiling stays in the record as it was read, and the ceiling does not move: it is a reason to sweep
+again.
 "
         ),
         Word::Point => usage!(
