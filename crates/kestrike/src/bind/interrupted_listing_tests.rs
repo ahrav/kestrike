@@ -2041,6 +2041,15 @@ fn bound_under_a_census(
 /// judges the listing behind two runs. A census that held those two
 /// counts would count no run and refuse the bind with `"ip"` behind six.
 ///
+/// In the sixth row the first two runs print the listings without the
+/// route, the first across a deletion and the second under a still
+/// census. The first does not count, so the second, which agrees with it,
+/// has no partner in it: the capture reads on, takes the third and the
+/// fourth run, which print the listings whole, and refuses the bind with
+/// `"routes"` behind four runs. A read that kept a run that does not
+/// count as the listing the next run is compared with would take the
+/// first two runs and bind.
+///
 /// Each bind is refused before any driver write and with no record, and
 /// takes the census reads of its one capture and none of those that stand
 /// ready behind them.
@@ -2049,7 +2058,7 @@ fn a_bind_whose_ipv6_capture_runs_across_a_moved_route_census_counts_no_such_run
     let id = "bind::interrupted_listing_tests::\
               a_bind_whose_ipv6_capture_runs_across_a_moved_route_census_counts_no_such_run";
     exact_child::run(id, ALONE, || {
-        let rows: [(&'static str, &[u32], bool, &'static str, usize, Ended); 5] = [
+        let rows: [(&'static str, &[u32], bool, &'static str, usize, Ended); 6] = [
             ("twice", &[0, 1, 2, 2, 2], false, "routes", 4, Ended::Listed),
             (
                 "every",
@@ -2069,6 +2078,7 @@ fn a_bind_whose_ipv6_capture_runs_across_a_moved_route_census_counts_no_such_run
             ),
             ("never", &[0, 0, 1, 1], false, "routes", 3, Ended::Listed),
             ("never", &[0, 0, 0], true, "routes", 2, Ended::Listed),
+            ("twice", &[0, 1, 1, 1, 1], false, "routes", 4, Ended::Listed),
         ];
         let mut ended = Vec::new();
         let (mut shown, mut expected) = (Vec::new(), Vec::new());
