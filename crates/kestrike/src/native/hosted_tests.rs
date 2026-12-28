@@ -6510,8 +6510,8 @@ fn failed_under(budget: usize) -> (String, Vec<String>) {
 }
 
 /// A start that a stage of the runtime's own refuses reads that stage in
-/// its end record. With the whole held at load a short budget no longer
-/// reaches those stages, so the case takes a refusal the checks do not
+/// its end record. With the whole held at load a short budget does not
+/// reach those stages, so the case takes a refusal the checks do not
 /// hold: two request slots ask for more fetch boxes than the receive
 /// pool's data capacity, which the request driver's build refuses as
 /// `Boxes` behind the checks. The end record's `failed` reads `Driver`,
