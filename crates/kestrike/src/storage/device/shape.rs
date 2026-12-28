@@ -107,6 +107,12 @@ impl AttachShape {
         write_join: 0,
     };
 
+    /// `HDD` limits each joined write command to one buffer (256 KiB).
+    pub const HDD: Self = Self {
+        write_join: EXTENT_CHARGE_LIMIT as u32,
+        ..Self::EBS
+    };
+
     /// # Errors
     ///
     /// [`ShapeRefusal::Departs`] for the first member that differs from the shape, in the order of
@@ -240,9 +246,10 @@ impl AttachShape {
     }
 
     pub(crate) const fn expected(kind: DeviceKind, chunk: u32) -> Self {
-        match Self::select(Self::expected_grant(kind), chunk) {
-            Ok(shape) => shape,
-            Err(_) => Self::EBS,
+        match (kind, Self::select(Self::expected_grant(kind), chunk)) {
+            (DeviceKind::Hdd, Ok(_)) => Self::HDD,
+            (_, Ok(shape)) => shape,
+            (_, Err(_)) => Self::EBS,
         }
     }
 
@@ -356,7 +363,8 @@ mod tests {
     }
 
     #[test]
-    fn nvme_expects_the_24_command_shape_of_131_072_byte_buffers_and_ebs_and_hdd_the_ebs_shape() {
+    fn nvme_expects_the_24_command_shape_of_131_072_byte_buffers_ebs_the_ebs_shape_and_hdd_that_shape_with_a_join_of_262_144()
+     {
         let nvme = AttachShape {
             read_ops: 8,
             read_commands: 16,
@@ -367,13 +375,20 @@ mod tests {
             write_join: 0,
         };
         assert_eq!(AttachShape::expected(DeviceKind::Nvme, CHUNK), nvme);
-        for kind in [DeviceKind::Ebs, DeviceKind::Hdd] {
-            assert_eq!(
-                AttachShape::expected(kind, CHUNK),
-                AttachShape::EBS,
-                "{kind}"
-            );
-        }
+        let of_262_144 = |write_join| AttachShape {
+            read_ops: 8,
+            read_commands: 8,
+            read_ahead: 0,
+            buffer_bytes: 262_144,
+            table_depth: 16,
+            metadata_commands: 1,
+            write_join,
+        };
+        assert_eq!(AttachShape::expected(DeviceKind::Ebs, CHUNK), of_262_144(0));
+        assert_eq!(
+            AttachShape::expected(DeviceKind::Hdd, CHUNK),
+            of_262_144(262_144)
+        );
     }
 
     #[test]
