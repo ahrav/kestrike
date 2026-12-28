@@ -1024,15 +1024,25 @@ the print and the wait for the next start. The state's alarm is the row
 `status-late`, and the status takes no field for it. Each tick publishes
 one status at or after its start and before the next tick starts, so two
 consecutive spacings of publishes together are longer than one spacing of
-tick starts: while a zone's ticks start more than that sum apart, at least
-one of each two consecutive statuses is published more than half the sum
-behind the one before. `status-late` fires on that status where its window
-is at most half the sum: the shipped 20 s against 80 s at the defaults,
-and a window of twice the zone's `tick_us`, as
-the entry of the row below deploys it, in every
-configuration that validates, whose sum is at least five tick periods. A
-later status whose collection delay falls short of the earlier one's by
-the excess over the window reads on time. The row also fires far below
+tick starts: while a zone's ticks start more than that sum apart, the
+publishes of each three consecutive statuses span more than the sum. The
+row reads accept times on the evaluator's clock, and that span, less the
+fall of the collection delay from the first of the three statuses to the
+third, is the sum of their two accept spacings. So `status-late` fires on
+at least one of each two consecutive statuses under two conditions. The
+zone's window is at most half the sum: the shipped 20 s for a zone whose
+`tick_us` is at most 10 s and whose sum is at least 40 s, 80 s at the
+defaults, and twice the zone's `tick_us` for every other zone, as
+the entry of the row below deploys it, which is at most half the sum in
+every configuration that validates, whose sum is at least five tick
+periods. And the collection delay falls, from one status to the second
+behind it, by no more than the sum less twice the window: 40 s at the
+defaults, and at least one tick period under a window of twice `tick_us`.
+Past that fall the row can stay quiet through the state: statuses that
+ticks of 1 s at a report period of 1 s, whose sum is 8 s, publish 9 s
+apart, and that a backlog delivers 2 s apart, fire no window of 2 s.
+Neither the loop nor the evaluator holds the delivery to that bound. The
+row also fires far below
 that spacing, so its firing shows a late status, and the difference of
 `observed_us` in the two documents, held against the sum, shows the state.
 The shard's row reads `Protected`. Where the loop acts and the
@@ -1163,9 +1173,12 @@ on the evaluator's receive clock and read a zone's status itself:
   `silent_us + report_period_us + tick_us` is below 40 s, twice the
   shipped window, deploy the evaluator with this row's window lowered to
   twice that zone's `tick_us`: the row is the alarm of a zone whose ticks
-  start more than that sum apart, which reads no nomination, and it fires
-  on at least one of each two statuses of such a zone only where its
-  window is at most half the sum.
+  start more than that sum apart, which reads no nomination. It fires on
+  at least one of each two consecutive statuses of such a zone where its
+  window is at most half the sum and the collection delay falls, from
+  one status to the second behind it, by no more than the sum less twice
+  the window, as the paragraph above on a zone that reads no nomination
+  states.
 - `status-absent` fires after 60 s. At the shipped windows one long
   silence fires `status-late` first and `status-absent` 40 s behind it.
   On an evaluator deployed with the window of `status-late` raised to
@@ -4331,7 +4344,17 @@ again.
    chooses the configuration that it starts the program with, and the
    file that its own arguments name shows nothing of that. A service whose
    `path=` or whose `--config` file cannot be read as stated has no zone
-   shown either. A service that row 4 printed whose
+   shown either. Every command of the service is read so, and not its
+   `ExecStart=` alone:
+   `systemctl show -p ExecCondition -p ExecStartPre -p ExecStartPost -p ExecReload -p ExecStop -p ExecStopPost <unit>`,
+   under the same manager, prints a line for each further command the
+   unit holds. A service with such a line whose `path=` file that digest
+   does not show a reconciler executable, or whose `argv[]` starts a run
+   under another `--config` file than its `ExecStart=` names, has no zone
+   shown and holds the takeover: a command beside the main one can start
+   a run of another zone from its own state directory, also from a
+   service that stands in its restart delay with no process for row 6 to
+   read. A service that row 4 printed whose
    `argv[]` is neither has no zone shown and holds the takeover:
    its `ExecStart=` can run a wrapper, and another of its `Exec` lines can
    start the program. A reply with no `ExecStart=` line shows nothing

@@ -403,7 +403,7 @@
   {"case": "a_committed_return_reads_every_owner_entry_before_the_hold_clears",
    "document": "docs/runbooks/failover/RB-zone-return.md",
    "region": [{"row": "Revision"}],
-   "equals": "53"},
+   "equals": "54"},
   {"case": "a_committed_return_reads_every_owner_entry_before_the_hold_clears", "document": "docs/runbooks/failover/RB-zone-hold.md", "region": [{"row": "Status"}], "equals": "DRAFT"},
   {"case": "a_committed_return_reads_every_owner_entry_before_the_hold_clears", "document": "docs/runbooks/failover/RB-zone-return.md", "region": [{"row": "Status"}], "equals": "DRAFT"},
   {"case": "a_committed_return_reads_every_owner_entry_before_the_hold_clears",
@@ -928,5 +928,6 @@
   {"case": "a_committed_zone_return_clears_the_hold_beside_a_replacement_that_waits_for_it_alone",
    "document": "crates/kestrike/src/failover/zone_loop/config.rs",
    "region": [],
-   "count": {"pub const REPLACEMENTS_INFLIGHT_MAX: u32 = 1;": 1}}
+   "count": {"pub const REPLACEMENTS_INFLIGHT_MAX: u32 = 1;": 1}},
+  {"case": "a_committed_return_counts_the_named_standby_s_hold_beside_a_printed_host", "document": "docs/runbooks/failover/RB-zone-return.md", "region": [{"row": "Verification"}], "in": ["and so does a row whose `blocker` reads `StandbySilent` beside a device-failure hold on the shard's active volume that the precondition reads in the last report of the named standby, of the row's `host` or, where the row prints none, of a host step 2's Action reads for it"], "out": ["reads in the last report of the row's `host` or"]}
 ]}
