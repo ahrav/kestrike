@@ -1877,3 +1877,14 @@ pub fn grant_assert_off() -> bool {
     static SET: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     flag(&SET, "HB_GRANT_ASSERT_OFF")
 }
+
+pub fn rx_data_or(shipped: u32) -> u32 {
+    static SET: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    let set = *SET.get_or_init(|| {
+        std::env::var("HB_RX_DATA")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(0)
+    });
+    if set == 0 { shipped } else { set }
+}

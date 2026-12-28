@@ -2223,7 +2223,7 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
     // The endpoint's start requires a control reserve of at least its batch. 128 packets serve data, or a window
     // for each PUT of the plan where those are more.
     let kept = KEPT.get().unwrap_or(caps.batch);
-    let data = 128.max(caps.put.puts * caps.put.window);
+    let data = crate::probe::rx_data_or(128.max(caps.put.puts * caps.put.window));
     let wire = Wire::holding(data + kept);
     let receive = wire.reserving(kept);
     let entries = entries();

@@ -390,6 +390,7 @@ impl<'m> Lane<'m> {
             return false;
         };
         let index = raw_index(copied.bytes()) as usize;
+        let _p = crate::probe::scope(crate::probe::PUT_DIGEST);
         self.digests[index] = key.digest(&copied.bytes()[HEADER_LEN..]);
         true
     }
@@ -1772,6 +1773,7 @@ impl<'m> PutCore<'m> {
                     copied.bytes()[HEADER_LEN..] != lease.bytes()[HEADER_LEN..]
                 }
                 _ => {
+                    let _p = crate::probe::scope(crate::probe::PUT_DIGEST);
                     let resent = self.key.digest(&lease.bytes()[HEADER_LEN..]);
                     !bool::from(resent.ct_eq(&lane.digests[header.index as usize]))
                 }
