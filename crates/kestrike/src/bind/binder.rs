@@ -2505,8 +2505,10 @@ impl<K: Kernel> Binder<K> {
         original_override: Option<&str>,
         unbind: VfioUnbind<'_>,
     ) -> Result<(), BindError> {
-        let (VfioUnbind::Moved(held) | VfioUnbind::Guarded(_, held)) = unbind;
-        let override_file = held.anchored().join("driver_override");
+        let (held, override_file) = match unbind {
+            VfioUnbind::Moved(held) => (held, held.anchored().join("driver_override")),
+            VfioUnbind::Guarded(_, held) => (held, self.host.pci(bdf).join("driver_override")),
+        };
         let written = |step, path, value: &str| {
             if !self.names(bdf, held) {
                 return Err(BindError::Changed);
