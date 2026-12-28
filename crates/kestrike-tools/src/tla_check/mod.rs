@@ -20,6 +20,7 @@ mod log;
 mod loss_fence;
 mod properties;
 mod recovery;
+mod reopen;
 #[cfg(target_os = "linux")]
 mod run;
 

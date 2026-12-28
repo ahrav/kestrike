@@ -2107,6 +2107,7 @@ pub(crate) fn single_exit(
         _ => Exit::Rerun(Rerun::Unactivated),
     };
     let exit = match &refused.check {
+        C::Reread(StoreError::Unavailable | StoreError::Unknown) => rerun,
         C::Persist(AdmissionError::Retained) => parked(),
         C::Deposed | C::Superseded => Exit::Deposed,
         C::Records(_) | C::Reach(_) | C::Fresh | C::Restart | C::Local(Local::Unreadable) => {

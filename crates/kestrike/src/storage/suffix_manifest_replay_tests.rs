@@ -67,6 +67,17 @@ fn attached(layout: Layout, session: &Session) -> Storage<TestPlatform> {
 }
 
 impl Manifest {
+    fn with_world<T>(&mut self, image: &mut [u8], f: impl FnOnce(&mut World<'_>) -> T) -> T {
+        let mut capture = self.storage.pool().capture_lock().unwrap();
+        f(&mut World {
+            capture: &mut capture,
+            image,
+            client: &mut self.client,
+            possible: &mut self.set,
+            own: self.session.target(),
+        })
+    }
+
     fn new(uncertified: u64) -> (Self, Vec<u8>) {
         let store = Shared::new();
         let layout = replay_layout();
@@ -179,18 +190,6 @@ impl Manifest {
             self.read.value().checkpoint,
         );
         self.open(&ends)
-    }
-
-    fn appender<T>(&mut self, image: &mut [u8], f: impl FnOnce(&mut World<'_>) -> T) -> T {
-        let own = self.session.target();
-        let mut capture = self.storage.live_pool().unwrap().capture_lock().unwrap();
-        f(&mut World {
-            capture: &mut capture,
-            image,
-            client: &mut self.client,
-            possible: &mut self.set,
-            own,
-        })
     }
 
     fn position(&self) -> Position {
@@ -432,7 +431,7 @@ pub(super) fn replay((_, json, steps): (&str, &str, usize)) -> Result<usize, Str
     let mut lost = false;
     let mut before = State::read(&trace, 0)?;
     manifest.agree(&trace["states"][0], &before)?;
-    manifest.appender(&mut image, |world| appender.logged(world, &before))?;
+    manifest.with_world(&mut image, |world| appender.logged(world, &before))?;
     for i in 1..=steps {
         let at = |error: String| format!("state {i}: {error}");
         let raw = &trace["states"][i];
@@ -482,7 +481,7 @@ pub(super) fn replay((_, json, steps): (&str, &str, usize)) -> Result<usize, Str
                     }
                     let step = Step::parse(action, arguments, &raw["mbt::nondetPicks"])
                         .ok_or("unsupported action or arguments")?;
-                    manifest.appender(&mut image, |world| {
+                    manifest.with_world(&mut image, |world| {
                         appender.act(world, step, (&before, &after))
                     })?;
                     if matches!(action, "publish" | "publishPass") {
@@ -503,7 +502,7 @@ pub(super) fn replay((_, json, steps): (&str, &str, usize)) -> Result<usize, Str
                     .then_some(())
                     .ok_or_else(|| "log of a refused open".into());
             }
-            manifest.appender(&mut image, |world| appender.logged(world, &after))
+            manifest.with_world(&mut image, |world| appender.logged(world, &after))
         };
         effect().map_err(at)?;
         before = after;

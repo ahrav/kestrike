@@ -168,6 +168,10 @@ const _: () = assert!(super::duties::VIEW_US <= STALE_US);
 const _: () = assert!(crate::failover::zone_loop::config::OWNER_REPORT_US == RESTART_GRACE_US);
 const _: () = assert!(crate::failover::zone_loop::config::REPORT_PERIOD_FLOOR_US == STALE_US);
 const _: () = assert!(2 * crate::storage::page_coverage::FENCE_SPAN_US <= RESTART_GRACE_US);
+const _: () = assert!(
+    crate::failover::fresh::SETTLE_SPAN_US + crate::storage::page_coverage::FENCE_SPAN_US
+        <= RESTART_GRACE_US
+);
 /// The detector's self-suspicion threshold, 3.
 pub const SELF_SUSPECT: usize = 3;
 /// The observer class of every indirect prober's vote. The directory names no class per host, so every host

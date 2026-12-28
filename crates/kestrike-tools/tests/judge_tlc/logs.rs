@@ -261,11 +261,8 @@ fn a_counterexample_steps_through_the_mutation_and_ends_as_declared() {
     refused_rows(&rows);
 }
 
-/// A temporal control of the loss fence credits only from a lasso: its log must close the trace with TLC's
-/// back-to-state line, naming a state of that trace. The healthy run holds that line for the loss fence's
-/// controls alone and credits the temporal controls of the other models without it.
 #[test]
-fn a_loss_fence_temporal_control_credits_only_from_a_lasso() {
+fn loss_fence_and_reopen_temporal_outcomes_credit_only_from_a_lasso() {
     let edit = |name: &'static str, to: &'static str| {
         move |fixture: &mut Fixture| {
             assert!(
@@ -276,7 +273,10 @@ fn a_loss_fence_temporal_control_credits_only_from_a_lasso() {
         }
     };
     let (restage, stage) = ("wait-without-restage", "ahead-without-stage-alarm");
+    let (release, held) = ("reopen-hold-until-named", "reopen-held-name-stays");
     let (cut, second) = (edit(restage, ""), edit(stage, ""));
+    let cut_release = edit(release, "");
+    let stuttering_held = edit(held, "State 2: Stuttering\n");
     let stuttering = edit(restage, "State 2: Stuttering\n");
     let absent = edit(
         restage,
@@ -285,7 +285,19 @@ fn a_loss_fence_temporal_control_credits_only_from_a_lasso() {
     let words = |name: &str| {
         format!("{name}'s tlc.log records a temporal counterexample with no back-to-state line")
     };
-    let rows: [Row<'_>; 4] = [
+    let rows: [Row<'_>; 6] = [
+        (
+            "a reopen control without its back edge",
+            &cut_release,
+            1,
+            words(release),
+        ),
+        (
+            "a reopen witness that stutters",
+            &stuttering_held,
+            1,
+            words(held),
+        ),
         (
             "a lasso cut ahead of its back edge",
             &cut,

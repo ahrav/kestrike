@@ -515,6 +515,23 @@ fn session_of(session: u64) -> u64 {
     SESSION - 2 + session
 }
 
+fn replay_layout() -> Layout {
+    let slots = layout(2);
+    Layout {
+        units: slots.units + BLOCKS,
+        ..slots
+    }
+}
+
+fn replay_limits(uncertified: u64) -> SuffixLimits {
+    SuffixLimits {
+        flush_ns: u64::MAX - 1,
+        queue_blocks: usize::MAX,
+        oldest_ns: u64::MAX,
+        uncertified,
+    }
+}
+
 /// The parts of the world at the model's start, which the driver's caller owns.
 struct Start {
     capture: Capture,
@@ -536,14 +553,6 @@ impl Start {
     }
 }
 
-fn replay_layout() -> Layout {
-    let slots = layout(2);
-    Layout {
-        units: slots.units + BLOCKS,
-        ..slots
-    }
-}
-
 fn empty_image(layout: &Layout, named: NamedCheckpoint) -> Vec<u8> {
     let empty = Checkpoint {
         shard: shard(),
@@ -552,15 +561,6 @@ fn empty_image(layout: &Layout, named: NamedCheckpoint) -> Vec<u8> {
     };
     let units = encode(Crc32c::detect(), empty, &[], layout.slot_units).unwrap();
     prefix(layout, named.slot, &units)
-}
-
-fn replay_limits(uncertified: u64) -> SuffixLimits {
-    SuffixLimits {
-        flush_ns: u64::MAX - 1,
-        queue_blocks: usize::MAX,
-        oldest_ns: u64::MAX,
-        uncertified,
-    }
 }
 
 /// The model's start: a store whose record names an empty checkpoint at cut 0 and holds the tenure's own suffix, the

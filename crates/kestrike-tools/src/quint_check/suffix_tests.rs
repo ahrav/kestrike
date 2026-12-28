@@ -872,20 +872,22 @@ fn the_replay_s_driven_steps_are_those_the_committed_traces_give_and_the_judge_h
         "seal",
         "startPass",
     ];
+    let manifest = ["lose", "recover", "stopFills", "stopMutations", "transfer"];
     for (trace, driven) in declared.traces().iter().zip(&steps) {
-        let leading = match trace.name() {
+        let taken = match trace.name() {
             "handoffSealed"
             | "handoffOnEarlierPublish"
             | "handoffPassUnderWay"
-            | "appenderWrap" => trace.steps().clone(),
-            name => Integer::from(leading(name, &own)),
+            | "appenderWrap" => [&own[..], &manifest].concat(),
+            _ => own.to_vec(),
         };
-        assert_eq!(*driven, leading, "{}", trace.name());
+        let leading = leading(trace.name(), &taken);
+        assert_eq!(*driven, Integer::from(leading), "{}", trace.name());
     }
     assert_eq!(Integer::sum(&steps), Some(Integer::from(287usize)));
     let session = SessionModel::no_session();
     let zero = Value::Integer(Integer::from(0u64));
-    for (actions, held) in [(287, true), (288, false), (435, false), (221, false)] {
+    for (actions, held) in [(287, true), (288, false), (435, false), (198, false)] {
         let log = format!(
             "core replay: traces=34 actions={actions} agreement=all\ntest result: ok. 1 passed;\n"
         );

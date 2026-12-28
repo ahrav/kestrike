@@ -91,7 +91,8 @@ const MUTANTS: &[(&str, &[(&str, &str)])] = &[
 const MUTANT_CASES: &[(&str, &str, &str, Expected)] = &[
     ("L", "answerTime", "H1", HIT), ("L", "answerTime", "end", HIT), ("D", "answerTime", "H1", HIT),
     ("D", "anyRecord", "H2", HIT), ("D", "anyRecord", "end", HIT), ("U", "answerTime", "H1", HIT),
-    ("U", "anyRecord", "H2", HIT), ("L", "lateEnd", "H1", HIT), ("D", "lateEnd", "H2", HIT),
+    ("U", "answerTime", "end", HIT), ("U", "anyRecord", "H2", HIT), ("L", "lateEnd", "H1", HIT),
+    ("D", "lateEnd", "H2", HIT), ("U", "lateEnd", "end", HIT),
     ("D", "lapsed", "H3", PASS), ("U", "lapsed", "H3", PASS), ("D", "unrenewed", "H3", PASS),
     ("U", "unrenewed", "H3", PASS), ("W", "noHold", "H3", HIT), ("W", "noHold", "H4", HIT),
     ("W", "shortHold", "H3", HIT), ("W", "failedReadReplaces", "H3", HIT),

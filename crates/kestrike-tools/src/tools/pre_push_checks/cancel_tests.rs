@@ -447,6 +447,49 @@ fn a_stream_with_room_takes_a_line_with_a_record_stored() {
     );
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_line_is_written_whole_beside_another_writer_that_fills_the_nonblocking_stream() {
+    use std::io::{ErrorKind, Read, Write};
+    use std::os::fd::{AsFd, AsRawFd};
+    let _serial = serial();
+    let (read, write) = pipe();
+    let slot = slot();
+    let capacity = libc::c_int::try_from(slot).expect("the page size fits c_int");
+    // SAFETY: `fcntl` takes the open descriptor and an integer.
+    let sized = unsafe { libc::fcntl(write.as_raw_fd(), libc::F_SETPIPE_SZ, capacity) };
+    assert_eq!(sized, capacity, "the pipe holds one slot");
+    nonblocking(&write, true);
+    let mut other = std::fs::File::from(write.try_clone().expect("the write end is duplicated"));
+    let filler = thread::spawn(move || {
+        let page = vec![b'x'; slot];
+        let mut filled = 0;
+        while filled < 100_000 {
+            match other.write(&page) {
+                Ok(_) => filled += 1,
+                Err(error) if error.kind() == ErrorKind::WouldBlock => std::hint::spin_loop(),
+                Err(error) => panic!("the pipe is filled: {error}"),
+            }
+        }
+    });
+    let reader = thread::spawn(move || {
+        let mut taken = Vec::new();
+        let read = std::fs::File::from(read).read_to_end(&mut taken);
+        read.map(|_| taken.iter().filter(|&&byte| byte == b'y').count())
+    });
+    let line = "y".repeat(1 << 18);
+    let (sent, received) = mpsc::channel();
+    let whole = line.len();
+    thread::spawn(move || {
+        let _ = sent.send(super::super::said(write.as_fd(), &line));
+    });
+    let said = received.recv_timeout(LIMIT);
+    filler.join().expect("the other writer ends");
+    assert_eq!(said, Ok(Ok(())), "the line is written");
+    let written = reader.join().expect("the reader ends");
+    assert_eq!(written.expect("the pipe is read"), whole);
+}
+
 #[test]
 fn a_stream_without_a_reader_fails_the_line_with_120() {
     use std::os::fd::AsFd;

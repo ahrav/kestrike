@@ -256,7 +256,7 @@ there where it is absent. `quint-check cases` starts neither program and
 makes none of these checks.
 
 The tool `quint-check` runs on Linux. `scripts/tool.sh` builds it with the
-pinned Rust toolchain. `quint-check cases` lists the 3,059 cases from all 47
+pinned Rust toolchain. `quint-check cases` lists the 3,074 cases from all 47
 families in declaration order, each with its input texts; `cases --fields`
 lists them without the texts, and `cases --case NAME` lists the named cases
 alone. The `--fields` form alone adds the member `stepped` to each case: for
@@ -1255,11 +1255,12 @@ flip on its own: a flip that drops only the generation term breaks no property
 at these bounds, and the control removes the whole flip condition. These are
 finite checks at the stated bounds.
 
-The family lists twenty-one further cases after `tenure-replay`:
+The family lists twenty-five further cases after `tenure-replay`:
 `tenure-handoff-replay` last
-([Replay of the outgoing transfer](#replay-of-the-outgoing-transfer)), the two
-of `TakeoverSentBehindMarks` ahead of it, and first the eighteen for the resume
-of a first acquisition, three witnesses and one mutant under `restartStep`,
+([Replay of the outgoing transfer](#replay-of-the-outgoing-transfer)), the four
+of the [settlement of a first bump](#settlement-of-a-first-bump) ahead of it,
+the two of `TakeoverSentBehindMarks` ahead of those, and first the eighteen for
+the resume of a first acquisition, three witnesses and one mutant under `restartStep`,
 eight runs and six controls. They stand in
 `crates/kestrike-tools/src/quint_check/added_cases.json`, and
 [Resume of a first acquisition](#resume-of-a-first-acquisition) states each of
@@ -1934,6 +1935,40 @@ states that run. Over the model that also holds READY-COVERS-RECLAIM, one
 run of the family's 532 TLC cases gave each of them its registered outcome
 and each of the 180 pinned counts, the restart schedule's six searches at
 6,327,461 and the takeover schedule's twelve at 8,397,440 among them.
+
+### Settlement of a first bump
+
+A fresh start whose first bump gets no reply reads the shard record again
+(`Fresh::settle` in `failover/fresh.rs`). `settle(p)` takes that read and the
+bump behind it as one step: where the record still names the start's
+generation, volume and owner at `E = 0`, attempt `p` ends `refused`, its
+request stays outstanding, and the start goes on as the next attempt under a
+bump of its own. That attempt activates only on its own acknowledged commit.
+`timeout` stands for the other ends: a read that shows another record, a store
+silent past the code's bound, and the end of the process.
+
+The restart schedule alone steps `settle`: the searches of the other schedules
+run close to their time limit without it. So no search holds a settling start
+beside a second host's first acquisition at the next generation, beside a
+foreign attachment, or ahead of a standby's takeover. The restart schedule's
+six searches report 8,631,770 distinct states with the step, where they
+reported 6,327,461. Every other schedule keeps its counts.
+
+[The settlement's table](../crates/kestrike-tools/src/quint_check/tenure/settle.rs)
+declares four cases, which the family lists directly ahead of
+`tenure-handoff-replay`:
+
+| Case | Outcome |
+| --- | --- |
+| `tenure-mutant-settle-adopts-record` | A settling read that takes the session from the record at `E = 1` breaks `NoEpochReuse`. |
+| `tenure-run-settleReachesFbAheadOfTheLateCopy` | The second bump commits, the start reaches FB and writes, and the store then refuses the first bump. |
+| `tenure-run-settleRefusesBehindTheLateCopy` | The first bump commits ahead of the second. The second is refused, and the start activates nothing and issues no device command. |
+| `tenure-run-settleRefusesBesideAPausedTwin` | Another attempt of the same host commits between the settling read and the second bump. It alone activates. |
+
+The model conditions a bump on the record's fields and holds no version, so a
+late copy that meets a changed spare at `E = 0` is a Rust test boundary
+(`failover/settled_bump_tests.rs`), as are the bound of the settlement and the
+retained refusal.
 
 ### Reclaim schedule
 
@@ -2907,7 +2942,8 @@ holder.
 | `restartReport1` | Report #1 and the volume reread that judges it; the bump waits at the proxy |
 | `restartBump` | the waiting bump becomes the model's request |
 | `decide` | the store applies the write under its own exact-version condition |
-| `reply`, `timeout` | the write's outcome, or `Unknown`, returns to the sequence |
+| `reply`, `timeout` | the write's outcome, or `Unknown`, returns to the sequence; behind the `Unknown` of a first bump that has not committed, each settling read is unavailable |
+| `settle` | `Unknown` returns to the first bump, the settling read takes the stored record, and the second bump waits as the next attempt's request |
 | `restartPreempt` | the self Preempt-and-Abort |
 | `restartRegister` | the arm's Register where Report #1 listed no own record, else no call |
 | `restartReread` | the arm's volume and shard rereads |
@@ -2996,11 +3032,12 @@ coverage pages. The generator admits no recipe in which one of those writes
 changes what a later model step reads: its recipes run one first
 acquisition alone.
 
-[The Rust trace declaration](../crates/kestrike-tools/src/quint_check/tenure/replay.rs) declares the 21 traces committed
-under `crates/kestrike/src/failover/tenure_replay_fixtures`, 264 steps in
+[The Rust trace declaration](../crates/kestrike-tools/src/quint_check/tenure/replay.rs) declares the 23 traces committed
+under `crates/kestrike/src/failover/tenure_replay_fixtures`, 277 steps in
 all, each the recipe of one of its `RECIPES` from the root the entry names:
-three from `init` (the first acquisition, its bump's reply lost after the
-commit and before it) and eighteen from `reclaimInit` (a takeover to its
+five from `init` (the first acquisition, its bump's reply lost after the
+commit and before it, and its settled bump with the late copy refused and with
+the late copy committed first) and eighteen from `reclaimInit` (a takeover to its
 FB, by an unnamed host, by `h3` after the record names it in `h2`'s place; a
 takeover whose reply was lost or whose successor stopped, and the same
 host's restart through the lineage arm, to its FB and with its Register or
@@ -3024,7 +3061,7 @@ or ahead of it. The fence's end writes the shard record back and so moves the
 version that bump expects, and the model conditions on the record's fields
 and has no versions. No trace holds that order, and
 `a_restart_bump_submitted_ahead_of_the_owners_end_is_refused_behind_it` in
-`failover/reconcile_deposition_tests.rs` pins the refusal. A recipe names only actions of the generator's `ACTIONS`, 26 names. The
+`failover/reconcile_deposition_tests.rs` pins the refusal. A recipe names only actions of the generator's `ACTIONS`, 27 names. The
 replay requires each step's event to be one that the recipe's action for the
 step records: `decideAny` and `decideOf` both record `decide`,
 `restartDeviceFail` records `restartLineagePreemptFailed` where it fails the
@@ -3035,7 +3072,7 @@ is the host of the process the step starts, the host of `nameStandby` is the
 record's standby, the cause of `observe` is the observation the step
 records, and the flag of `restartPreempt` is what the registrants show where
 the preempt's own key was registered and holding before the step. The committed
-recipes name each of the 26 actions, and the traces reach each of the 26
+recipes name each of the 27 actions, and the traces reach each of the 27
 events. A trace records
 the model's SHA-256, its root, its seed and its recipe under `#meta.tenure`,
 and the replay refuses a trace whose digest differs from the model's. The
@@ -4846,8 +4883,8 @@ crash timing, installation into a live owner or the sealed encoding.
 ### Replay against the suffix log and its store steps
 
 `crates/kestrike/src/storage/suffix_replay_fixtures` holds 34 directed traces,
-435 steps in all. Thirty traces of 369 steps use the replay against the
-log below. The other four use the manifest replay. The
+435 steps in all. Thirty traces of 369 steps use the replay below. The
+other four use the manifest replay above. The
 mutants, which run on an altered model text, have no trace,
 `suffix-mutant-release-before-durable` and every other one whose recipe is
 its own among them. Each trace carries its recipe, its step count, the
@@ -4858,8 +4895,8 @@ pick one of two pending blocks at a `complete`; at seven more seeds, each
 `0x10000` above the one before, those five recipes gave the same states.
 
 `crates/kestrike/src/storage/suffix_replay_tests.rs` replays the opening steps
-of the other thirty: it drives a `SuffixLog` and the store's record through each trace up
-to its first step that it has no call for, and compares 221 of the 369 steps,
+of the other thirty traces: it drives a `SuffixLog` and the store's record
+through each up to its first step that it has no call for, and compares 221 of the 369 steps,
 in twenty-nine traces. Of `handoffResumeAdmitsFill`, which opens with
 `stopFills`, the initial state alone is compared. `logFull` and
 `uncertifiedCap` are driven to their last state. The other runs stop ahead of a
@@ -5059,8 +5096,8 @@ refused by name.
 The `suffix-replay` case makes the traces again with `suffix_fixtures`,
 requires each to equal its committed fixture byte for byte and replays them;
 the runner holds its report to the 287 steps the family declares as driven, 221
-of the replay against the log and 66 of the manifest replay. The 148 steps
-behind a stop are held to the model's bytes alone.
+of the replay against the suffix log and its store steps and 66 of the manifest
+replay. The 148 steps behind a stop are held to the model's bytes alone.
 Its result and its receipt state under `trace_bounds`, by the name of each
 trace, the `BOUND` and the `UNCERTIFIED` it ran under and, apart from them,
 the steps driven of it. They stand there in the place of the `constants` of
@@ -12083,10 +12120,13 @@ on the hold; `D` differs from `W` in the lock as well:
 | H3 | N acknowledges an invalidation while `canAdmit` holds for F. |
 | H4 | F admits a hit after N's acknowledgment in event order. |
 
-None is the return of a hit admitted earlier. The span between a hit's
-admission and its reply is omitted: an admitted device read runs to
-completion, and a bound on that span goes to the maintainers as a candidate
-statement.
+None is the return of a hit admitted earlier. In the code the owner's send
+round takes a `Reply` admission on a clock reading of its own ahead of each
+transport call (FRESH-AT-EFFECT in `storage/volume/authority.rs`), and `fHit`
+stands for that admission as for the hit's. So a hit's last reply admission
+stands in F's window, and in `W` ahead of N's acknowledgment. The model omits
+the time from that admission to the datagram's leaving the host, and the code
+bounds it nowhere.
 
 ### Premises, configurations and bounds
 
@@ -12135,8 +12175,8 @@ read sent at tick 0, its next read due at tick 1.
 
 ### Cases
 
-[The overlap family](../crates/kestrike-tools/src/quint_check/overlap.rs) declares 80 cases, 19 of them in `W`, and the family's
-obligation record names each of them. Its controls are the thirteen mutant
+[The overlap family](../crates/kestrike-tools/src/quint_check/overlap.rs) declares 82 cases, 19 of them in `W`, and the family's
+obligation record names each of them. Its controls are the fifteen mutant
 cases that must violate an invariant, `overlap-U-lock`, `overlap-W-lock`, and
 the reaches `overlap-D-H3`, `overlap-D-H4`, `overlap-U-H3` and `overlap-U-H4`,
 which break `noH3` and `noH4` where no hold stands. Every other case is a test,
@@ -12173,19 +12213,20 @@ below its last genuine naming
 send plus `DELTA` (`endBounded`): an end rises only by a naming reply, to its
 send plus `DELTA`. A naming reply needs a send before N's commit (the `pre`
 guard of `answer`), and the two facts hold H1 and H2 unreached. The controls
-of `endBounded` run in `L` and `D`; the `end` cases of `U` and `W` check the same
-definition and rest on those two.
+of `endBounded` run in `L`, `D` and `U`; the `end` case of `W` checks the same
+definition and rests on those of `U`, since F takes the same steps in both.
 
 Three mutants weaken the renewal: `anyRecord` renews from a reply naming any
 record, `answerTime` from the tick at which F adopts the reply, which for a
 running F is the store's answer tick, and `lateEnd` ends a renewed
 window one tick late. `answerTime` reaches H1 in `L`,
-`D` and `U` and breaks `endBounded` in `L`; `anyRecord` reaches H2 in `D`
+`D` and `U` and breaks `endBounded` in `L` and `U`; `anyRecord` reaches H2 in `D`
 and `U` and breaks `endBounded` in `D`. In `L`
 `answerTime` renews an attached, serving F before its detach, so it reaches
 H1 there. `lateEnd` reaches H1
 in `L` and H2 in `D` only by a hit at the deadline tick itself, so those two
-cases hold the boundary of both oracles. A fourth mutant, `lapsed`, starts F
+cases hold the boundary of both oracles. It breaks `endBounded` in `U`, where
+that case alone fails a bound one tick too wide. A fourth mutant, `lapsed`, starts F
 serving with a lapsed window and its reads spent: N's acknowledgment finds a
 live, serving F that cannot admit, and H3 stays unreached in `D` (776 states)
 and `U` (380); those two cases fail an H3 oracle that takes a live, serving F
