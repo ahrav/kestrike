@@ -14,8 +14,7 @@ use crate::storage::checkpoint::SuffixBounds;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::ITEM_LIMIT;
 use crate::storage::{
-    EXTENT_PAYLOAD, HostGrant, IO_UNIT, PlacementConfig, Storage, StorageConfig, ValidatedConfig,
-    VolumeWatermarks,
+    EXTENT_PAYLOAD, HostGrant, IO_UNIT, Storage, StorageConfig, ValidatedConfig, VolumeWatermarks,
 };
 
 const GUARD_LIMIT: usize = 1 << 26;
@@ -221,7 +220,7 @@ pub(crate) fn storage(
         ));
     }
     let slots = usize::try_from(layout.entries).map_err(|_| "keys: past usize")?;
-    let mut volume = shape.fixture(payload, layout.units, slots);
+    let mut volume = shape.fixture(payload, layout.units, slots)?;
     let record_units = record_units(shape)?;
     volume.alloc_search_words =
         crate::storage::work_bound((payload / IO_UNIT) as u64, slots, record_units.min(64));
@@ -290,8 +289,8 @@ pub(crate) fn storage(
     let total = charges.total().ok_or("storage: the engine charge")?;
     (validated.engine_budget().charge(total))
         .map_err(|error| format!("storage: {:?}", crate::storage::InitError::Envelope(error)))?;
-    let placement = PlacementConfig { control_home: 0 };
-    Storage::initialize_indexed(&validated, index, &placement, TestPlatform::heap(4096))
+    let placement = shape.placement();
+    Storage::initialize_indexed(&validated, index, &placement, shape.platform())
         .map_err(|failure| format!("storage: {:?}", failure.error))
 }
 
