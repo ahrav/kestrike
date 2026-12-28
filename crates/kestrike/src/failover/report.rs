@@ -93,7 +93,9 @@
 //!   decoder refuses. `Report` and `Admission` aggregate their inner causes, and the recorded-holder hold, the
 //!   no-holder hold and a lapsed
 //!   deferral's withdrawal read `recorded-holder`, `unheld` and `unverified` with no flip request; the decoder refuses
-//!   `unverified` beside a flip request or a serving state other than `Withdrawn` or `Closed`. A hold after a deposing status keeps `conflict` or
+//!   an entry whose own withdrawal label is `planned`, `unverified`, `holder-volume` or `suspend` beside a flip
+//!   request, or beside a serving state other than `Withdrawn` or `Closed`, none included. A hold after a deposing
+//!   status keeps `conflict` or
 //!   `preempt-aborted` with no flip request, which a pending STATUS-REJUDGE and a status withdrawal followed by a
 //!   successor observation (`SupersededRequestsNoFlip`) also show; the entry's [`Hold`] label tells them apart. An
 //!   entry carries a refusal only while the authority's read gate refused at the entry's reading: the authority's
