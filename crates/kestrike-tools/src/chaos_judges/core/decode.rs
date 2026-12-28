@@ -14,8 +14,10 @@
 //! refuses a place for an entry, the scan reads the text again from its start. The second
 //! reading uses [`Scan::members`] when the caller requests an object's member spans and
 //! [`Scan::term`] otherwise, and calls `term` once for each level. The reservation for an
-//! entry runs inside [`unyielding`], so its refusal keeps the decision reserve. The
-//! reservations for names, name sets, member spans and a repeated name's text run inside
+//! entry runs inside [`unyielding`], so its refusal keeps the decision reserve. Before the
+//! second reading, the walk calls [`yielded_to_stack`], which releases a mapped reserve and sets
+//! the flag that `short` reads when the soft `RLIMIT_AS` limit is finite or `getrlimit` fails.
+//! The reservations for names, name sets, member spans and a repeated name's text run inside
 //! [`fallible`]. If any of these reservations fails, the scan returns [`Fault::Memory`]. On
 //! the second reading, the scan repeats
 //! them. Where requests are refused by their size, both readings meet the same refusals, so the

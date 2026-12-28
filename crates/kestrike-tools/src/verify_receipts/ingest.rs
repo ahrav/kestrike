@@ -150,7 +150,9 @@ fn unjudged(report: &Value) -> Value {
 /// # Errors
 ///
 /// `ingest` returns the crash of [`read_json`] for a `receipt.json` that is a regular file and
-/// cannot be read, a system fault where the `stat` of `receipt.json` or of `report.json` fails
+/// cannot be read, and for an unselected barrier lane's `report.json` whose read found no room
+/// ([`super::shared::Crash::found_no_room`]), which is no report that cannot be read; a system
+/// fault where the `stat` of `receipt.json` or of `report.json` fails
 /// with an error [`ownership::is_file`] returns or the `lstat` of `report.json` fails for
 /// another reason than a missing entry, and the faults of [`barrier_judgment`].
 pub fn ingest(
@@ -202,6 +204,7 @@ pub fn ingest(
     if barrier && !reading.selected && ownership::is_file(&report)? {
         let receipt = match read_json(&report) {
             Ok(report) => unjudged(&report),
+            Err(crash) if crash.found_no_room() => return Err(crash.into()),
             Err(crash) => return Ok(left_unread(crash.sentence().clone(), true)),
         };
         return Ok(match receipt_shape_gap(&receipt) {

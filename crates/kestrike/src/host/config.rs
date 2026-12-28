@@ -15,7 +15,8 @@
 //! - ONE-BODY-A-RULE: each cross-field rule is its constructor's, [`ReservationLimits::new`], [`Bounds::new`],
 //!   [`ReservationLimits::agrees_with`] and [`Periods::new`], and the rule over the directories above a file is
 //!   [`private_state_dir`]'s. The loader adds the file rules, the format line, presence, repetition, each value's
-//!   type and the ceiling on the clients, [`CLIENTS_MAX`].
+//!   type and the ceiling on the clients, [`CLIENTS_MAX`]. The loader requires each key of [`FIELDS`] and uses
+//!   the documented default for each omitted key of [`DEFAULTED`].
 //! - OPTIONAL-STATES-A-RATE: the two keys of the volume's rate, `volume_iops` and `volume_bytes_per_sec`, are
 //!   absent together or present together, each a count above zero. An absent pair is read as no statement,
 //!   never as a rate, and one key without the other is refused by both keys.
@@ -64,6 +65,9 @@ const FORMAT: &str = "1";
 /// `N_resv`, the reservation command reserve of [`ReservationLimits::new`]: no key of the file, and the reserve
 /// every caller of the crate passes.
 pub const RESERVATION_COMMANDS: u32 = 2;
+
+/// The loader's `engine_bytes` for a file that omits the key: 268,435,456 bytes.
+pub const ENGINE_BYTES: u64 = 1 << 28;
 
 /// Why a file was refused before its lines were read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -317,6 +321,9 @@ pub struct Config {
     pub volume_bytes: u64,
     pub keys_max: u64,
     pub object_bytes: u64,
+    /// The storage's engine memory limit in bytes, from the key `engine_bytes`. The loader uses [`ENGINE_BYTES`]
+    /// when the file omits the key and accepts any `u64`.
+    pub engine_bytes: u64,
     /// The operations the volume is stated to complete in a second, from the optional key `volume_iops`: the
     /// rate the volume is provisioned for, as the control plane states it where it creates the volume. The plan
     /// derives the owner's command table from it, and takes it as a lower bound on what the volume completes.
@@ -358,6 +365,8 @@ const FIELDS: [&str; 23] = [
     "attachment",
 ];
 
+/// The keys a file may omit, in the order [`Config::parse`] reads them after [`FIELDS`].
+const DEFAULTED: [&str; 1] = ["engine_bytes"];
 /// The keys a file may leave out, in the order [`Config::parse`] reads them: the two rates stated of the volume.
 /// A file holds both or neither. One that holds neither plans the owner as one of this format planned it
 /// before the keys stood.
@@ -466,17 +475,19 @@ fn agreed(limits: ReservationLimits, bounds: &Bounds) -> Result<(), ConfigError>
     }
 }
 
-/// The value of each field of [`FIELDS`], of each field of [`OPTIONAL`] and of each `client.<n>` the file holds.
+/// The value of each field of [`FIELDS`], of each field of [`DEFAULTED`], of each field of [`OPTIONAL`] and of
+/// each `client.<n>` the file holds.
 type Lines<'t> = (
     [Option<&'t str>; FIELDS.len()],
+    [Option<&'t str>; DEFAULTED.len()],
     [Option<&'t str>; OPTIONAL.len()],
     BTreeMap<u32, &'t str>,
 );
 
-/// Where a key's value is kept: the place of a field in [`FIELDS`] or in [`OPTIONAL`], or a client's number.
 #[derive(Clone, Copy)]
 enum Slot {
     Field(usize),
+    Defaulted(usize),
     Optional(usize),
     Client(u32),
 }
@@ -488,10 +499,10 @@ fn slot(key: &[u8]) -> Option<Slot> {
     let key = std::str::from_utf8(key).ok()?;
     match key.strip_prefix("client.") {
         Some(peer) => peer.parse().ok().map(Slot::Client),
-        None => {
-            let field = (FIELDS.iter().position(|field| *field == key)).map(Slot::Field);
-            field.or_else(|| (OPTIONAL.iter().position(|field| *field == key)).map(Slot::Optional))
-        }
+        None => (FIELDS.iter().position(|field| *field == key))
+            .map(Slot::Field)
+            .or_else(|| (DEFAULTED.iter().position(|field| *field == key)).map(Slot::Defaulted))
+            .or_else(|| (OPTIONAL.iter().position(|field| *field == key)).map(Slot::Optional)),
     }
 }
 
@@ -510,6 +521,7 @@ fn lines(bytes: &[u8]) -> Result<Lines<'_>, ConfigError> {
     }
     let mut fields = [None; FIELDS.len()];
     fields[0] = Some(FORMAT);
+    let mut defaulted = [None; DEFAULTED.len()];
     let mut optional = [None; OPTIONAL.len()];
     let mut clients = BTreeMap::new();
     for (at, line) in lines {
@@ -518,6 +530,7 @@ fn lines(bytes: &[u8]) -> Result<Lines<'_>, ConfigError> {
         let slot = slot(&line[..cut]).ok_or(ConfigError::Unknown(at + 1))?;
         let key = match slot {
             Slot::Field(index) => Key::Field(FIELDS[index]),
+            Slot::Defaulted(index) => Key::Field(DEFAULTED[index]),
             Slot::Optional(index) => Key::Field(OPTIONAL[index]),
             // The key is judged ahead of its value, so a client past the ceiling is refused at its own line.
             Slot::Client(peer) if peer >= u32::from(CLIENTS_MAX) => {
@@ -528,6 +541,7 @@ fn lines(bytes: &[u8]) -> Result<Lines<'_>, ConfigError> {
         let value = std::str::from_utf8(&line[cut + 1..]).map_err(|_| ConfigError::Value(key))?;
         let repeated = match slot {
             Slot::Field(index) => fields[index].replace(value).is_some(),
+            Slot::Defaulted(index) => defaulted[index].replace(value).is_some(),
             Slot::Optional(index) => optional[index].replace(value).is_some(),
             Slot::Client(peer) => clients.insert(peer, value).is_some(),
         };
@@ -535,7 +549,7 @@ fn lines(bytes: &[u8]) -> Result<Lines<'_>, ConfigError> {
             return Err(ConfigError::Repeated(key));
         }
     }
-    Ok((fields, optional, clients))
+    Ok((fields, defaulted, optional, clients))
 }
 
 /// The clients in peer order: `client.0` and each next number with no gap.
@@ -571,7 +585,7 @@ impl Config {
     }
 
     fn parse(bytes: &[u8]) -> Result<Self, ConfigError> {
-        let (fields, optional, clients) = lines(bytes)?;
+        let (fields, [engine_bytes], optional, clients) = lines(bytes)?;
         let [
             _,
             state,
@@ -625,6 +639,10 @@ impl Config {
         let keys_max = number(keys_max)?;
         let object_bytes = number(object_bytes)?;
         let attachment = typed(attachment, InstanceId::new)?;
+        let engine_bytes = match engine_bytes {
+            None => ENGINE_BYTES,
+            given => number((DEFAULTED[0], given))?,
+        };
         let [volume_iops, volume_bytes_per_sec] =
             std::array::from_fn(|index| (OPTIONAL[index], optional[index]));
         let volume_iops = rate(volume_iops)?;
@@ -669,6 +687,7 @@ impl Config {
             volume_bytes,
             keys_max,
             object_bytes,
+            engine_bytes,
             volume_iops,
             volume_bytes_per_sec,
             attachment,

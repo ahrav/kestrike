@@ -14,7 +14,7 @@ use super::cell::measure_tests::{
     clock, inputs, invocations, on_low_cpus, provenance, sh, shell_word, stand_in,
 };
 use super::cell::owner_tests::{Scratch, scripted};
-use super::cell::record::{Binding, Unjudged, cell_ended, identity};
+use super::cell::record::{Attached, Binding, Unjudged, cell_ended, identity};
 use super::cell::state;
 use super::cell::tools::sha256_of;
 use super::file::COMPOSED;
@@ -400,7 +400,15 @@ fn a_reuse_that_cannot_retire_the_composed_file_hands_its_binding_back_and_ends_
     assert!(sealing.is_some() && copy.is_err());
     let judge = || -> Result<Vec<String>, Unjudged> { panic!("the judge started") };
     let run = (&inputs, "made-composed");
-    let end = cell_ended(run, Err(cut), released.clone(), judge, provenance());
+    let attached = Attached::scripted();
+    let end = cell_ended(
+        run,
+        Err(cut),
+        released.clone(),
+        judge,
+        provenance(),
+        attached,
+    );
     let sealed_in = sealing_inputs(&inputs, sealing.as_ref());
     assert_eq!(finished(&sealed_in, end, true, &mut Vec::new()), 1);
     let saved = state::read(state, "cell-record").unwrap().unwrap();
@@ -549,7 +557,15 @@ fn the_digest_line_is_written_for_a_run_whose_record_states_no_cut_and_for_no_ot
         };
         let judge = || Ok(Vec::new());
         let run = (&inputs, "made-composed");
-        let end = cell_ended(run, Ok(ran), Ok("read".to_owned()), judge, provenance);
+        let attached = Attached::scripted();
+        let end = cell_ended(
+            run,
+            Ok(ran),
+            Ok("read".to_owned()),
+            judge,
+            provenance,
+            attached,
+        );
         assert_eq!(end.record["cut"].as_str(), stated, "the record's cut");
         assert_eq!(completed(ran, generator), stated.is_none(), "{stated:?}");
         let mut text = unsealed.to_owned();

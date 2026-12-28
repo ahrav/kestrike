@@ -457,6 +457,8 @@ pub(crate) struct Registry {
     pub(crate) lost_unwinds_at: Option<usize>,
     pub(crate) held: usize,
     pub(crate) unrung: bool,
+    /// The first [`Reserving`] pick on this registry that passes the `spent > 0` guard consumes `ticks_before_pick` and calls `tick(64)` on the stored control before delivering a completion or ringing a doorbell.
+    pub(crate) ticks_before_pick: Option<super::super::device::sim::SimControl>,
     /// While set, a preempt that names its issuer's own key ends every registration under that key, the issuer's
     /// included, and sets `rtype` to 0 if the removal leaves no holder.
     pub(crate) preempt_unregisters: bool,
@@ -601,6 +603,7 @@ impl Default for Registry {
             lost_unwinds_at: None,
             held: 0,
             unrung: false,
+            ticks_before_pick: None,
             preempt_unregisters: false,
             behind: None,
             answered: 0,
@@ -825,6 +828,10 @@ impl Reserving {
         let spent = SPENT_PICKS.with(|picks| picks.replace(picks.get().saturating_sub(1)));
         if spent > 0 {
             return;
+        }
+        let ticked = self.registry.borrow_mut().ticks_before_pick.take();
+        if let Some(control) = ticked {
+            control.tick(64);
         }
         let latch = self.registry.borrow_mut().gone_at_pick.take();
         if let Some((control, fails)) = latch {

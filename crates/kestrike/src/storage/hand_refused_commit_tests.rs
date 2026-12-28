@@ -9,10 +9,11 @@
 //! candidate; with the oldest hit the step clears its bit and takes the second; with the two oldest hit the
 //! walk clears both and takes the third. In each layout a step whose commit finds the shard gate held ends
 //! `Contended` with every member still linked and the hand on the candidate's head-side neighbour, and with
-//! the gate free again the steps evict the hand's member first and the refused candidate only after the hand
-//! wrapped round to it. On a poisoned gate each step ends `Poisoned`, links stay, and the hand moves one
-//! member further each step. The controls run the same layouts with the gate free: the first step evicts
-//! the candidate and the later steps the members past it.
+//! the gate free again the steps follow hand order, skipping the head and evicting the refused candidate
+//! once the hand wraps round to it, and evict the head last. On a poisoned gate each step ends
+//! `Poisoned`, links stay, and the hand moves one member further each step. The controls run the same layouts
+//! with the gate free: the first step evicts the candidate, and the later steps follow hand order and evict
+//! the head last.
 //!
 //! Every run reads what it saw into plain values, drops its storage and only then asserts, so a failed check
 //! ends in the test's own result line.
@@ -188,9 +189,9 @@ fn past(seen: &Seen, candidate: usize) -> u32 {
 
 /// With the gate held: the step whose candidate is the member at
 /// `hits`, oldest first, ends `Contended` with every member linked and the
-/// hand on the candidate's head-side neighbour; the steps after it evict
-/// from the hand's member on and reach the refused candidate last of the
-/// members the hand had not passed.
+/// hand on the candidate's head-side neighbour; the steps after it follow
+/// hand order, skipping the head and evicting the refused candidate once the
+/// hand wraps round to it, and evict the head last.
 fn a_contended_commit_leaves_the_hand_past(hits: u8) {
     let seen = run(hits, Gate::Held, usize::from(OBJECTS));
     premises(&seen, hits);
@@ -206,17 +207,18 @@ fn a_contended_commit_leaves_the_hand_past(hits: u8) {
         "the refused candidate (slot {}) stays linked with the hand past it: {seen:?}",
         seen.slots[candidate]
     );
-    // From the hand's member toward the head, then from the tail up to and
-    // including the refused candidate.
-    let order: Vec<Outcome> = (candidate + 1..usize::from(OBJECTS))
+    // After a refused commit, `candidate` stays linked and the hand resumes just past it.
+    let newest = usize::from(OBJECTS) - 1;
+    let order: Vec<Outcome> = (candidate + 1..newest)
         .chain(0..=candidate)
+        .chain([newest])
         .map(|at| Outcome::Evicted(seen.slots[at]))
         .collect();
     let victims: Vec<Outcome> = seen.later.iter().map(|step| step.commit).collect();
     assert_eq!(
         victims, order,
-        "with the gate free the next step evicts the hand's member, and the refused \
-         candidate goes only when the hand comes round to it: {seen:?}"
+        "with the gate free the next steps evict from the hand's member on, the refused candidate goes \
+         only when the hand comes round to it, and the newest member goes last: {seen:?}"
     );
     assert_eq!(
         seen.later.last().map(|step| step.members.len()),
@@ -227,13 +229,15 @@ fn a_contended_commit_leaves_the_hand_past(hits: u8) {
 }
 
 /// The control with the gate free: the same layout's first step evicts the
-/// candidate, and the later steps the members past it, wrapping at the head.
+/// candidate, and the later steps follow hand order, wrapping at the head.
 fn a_free_gate_evicts_the_candidate(hits: u8) {
     let seen = run(hits, Gate::Free, usize::from(OBJECTS) - 1);
     premises(&seen, hits);
     let candidate = usize::from(hits);
-    let order: Vec<Outcome> = (candidate..usize::from(OBJECTS))
+    let newest = usize::from(OBJECTS) - 1;
+    let order: Vec<Outcome> = (candidate..newest)
         .chain(0..candidate)
+        .chain([newest])
         .map(|at| Outcome::Evicted(seen.slots[at]))
         .collect();
     let victims: Vec<Outcome> = std::iter::once(&seen.first)

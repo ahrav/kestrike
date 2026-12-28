@@ -403,6 +403,11 @@ impl AttachShape {
     /// The kind of a shard that holds no mapped entry, whose volume is a shared one: `ebs`. A start that plans
     /// ahead of its device derives that shard's shape under this kind's row.
     pub const UNMAPPED: DeviceKind = DeviceKind::Ebs;
+    /// `HDD` limits each joined write command to one buffer (256 KiB).
+    pub const HDD: Self = Self {
+        write_join: EXTENT_CHARGE_LIMIT as u32,
+        ..Self::EBS
+    };
 
     /// # Errors
     ///
@@ -561,10 +566,25 @@ impl AttachShape {
         Self::facts(kind).transfer
     }
 
+    pub(crate) const fn queue_pairs(kind: DeviceKind) -> u32 {
+        match kind {
+            DeviceKind::Nvme => 2,
+            DeviceKind::Ebs | DeviceKind::Hdd => 1,
+        }
+    }
+
+    pub(crate) const fn queue_entries(kind: DeviceKind) -> Option<u32> {
+        match kind {
+            DeviceKind::Nvme => Some(1024),
+            DeviceKind::Ebs | DeviceKind::Hdd => None,
+        }
+    }
+
     pub(crate) const fn expected(kind: DeviceKind, chunk: u32) -> Self {
-        match Self::select(Self::expected_grant(kind), chunk) {
-            Ok(shape) => shape,
-            Err(_) => Self::EBS,
+        match (kind, Self::select(Self::expected_grant(kind), chunk)) {
+            (DeviceKind::Hdd, Ok(_)) => Self::HDD,
+            (_, Ok(shape)) => shape,
+            (_, Err(_)) => Self::EBS,
         }
     }
 
@@ -865,6 +885,23 @@ mod tests {
     const CHUNK: u32 = 8192;
 
     #[test]
+    fn the_row_of_nvme_asks_two_queue_pairs_of_1024_entries_and_every_other_row_one_of_the_layer_s()
+    {
+        let rows = [
+            (DeviceKind::Nvme, 2, Some(1024)),
+            (DeviceKind::Ebs, 1, None),
+            (DeviceKind::Hdd, 1, None),
+        ];
+        for (kind, pairs, entries) in rows {
+            let row = (
+                AttachShape::queue_pairs(kind),
+                AttachShape::queue_entries(kind),
+            );
+            assert_eq!(row, (pairs, entries), "{kind}");
+        }
+    }
+
+    #[test]
     fn each_kind_s_expected_grant_is_the_largest_command_of_the_identify_fixture_of_each_of_its_rows()
      {
         let rows: Vec<_> = identities().collect();
@@ -879,7 +916,8 @@ mod tests {
     }
 
     #[test]
-    fn nvme_expects_the_24_command_shape_of_131_072_byte_buffers_and_ebs_and_hdd_the_ebs_shape() {
+    fn nvme_expects_the_24_command_shape_of_131_072_byte_buffers_ebs_the_ebs_shape_and_hdd_that_shape_with_a_join_of_262_144()
+     {
         let nvme = AttachShape {
             read_ops: 8,
             read_commands: 16,
@@ -890,13 +928,20 @@ mod tests {
             write_join: 0,
         };
         assert_eq!(AttachShape::expected(DeviceKind::Nvme, CHUNK), nvme);
-        for kind in [DeviceKind::Ebs, DeviceKind::Hdd] {
-            assert_eq!(
-                AttachShape::expected(kind, CHUNK),
-                AttachShape::EBS,
-                "{kind}"
-            );
-        }
+        let of_262_144 = |write_join| AttachShape {
+            read_ops: 8,
+            read_commands: 8,
+            read_ahead: 0,
+            buffer_bytes: 262_144,
+            table_depth: 16,
+            metadata_commands: 1,
+            write_join,
+        };
+        assert_eq!(AttachShape::expected(DeviceKind::Ebs, CHUNK), of_262_144(0));
+        assert_eq!(
+            AttachShape::expected(DeviceKind::Hdd, CHUNK),
+            of_262_144(262_144)
+        );
     }
 
     #[test]

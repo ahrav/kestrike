@@ -286,7 +286,7 @@ fn compare_result(row: &Object, out: &Path, fault: &str, actual: &Output) -> Res
             && words == format!(
                 "loss_fixtures: {fault}: Quint ran past 1 seconds{}",
                 if cfg!(target_os = "linux") {
-                    "; its process group was stopped"
+                    "; its leader ended and its process group was sent the stop's signals"
                 } else {
                     " and was sent SIGKILL"
                 }

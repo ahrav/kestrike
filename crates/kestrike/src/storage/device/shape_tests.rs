@@ -65,9 +65,14 @@ fn each_kind_is_granted_its_own_shape_where_the_transfer_holds_its_buffer_and_th
         below(32_768),
         below(16_384),
     ];
+    let mut hdd = by_grant;
+    hdd[0] = AttachShape {
+        write_join: 262_144,
+        ..EBS
+    };
     for (kind, shapes) in [
         (Some(DeviceKind::Ebs), by_grant),
-        (Some(DeviceKind::Hdd), by_grant),
+        (Some(DeviceKind::Hdd), hdd),
         (
             Some(DeviceKind::Nvme),
             [
@@ -92,7 +97,8 @@ fn each_kind_is_granted_its_own_shape_where_the_transfer_holds_its_buffer_and_th
 }
 
 #[test]
-fn a_record_chunk_longer_than_the_nvme_buffer_is_refused_or_takes_the_ebs_shape_on_every_kind() {
+fn a_record_chunk_longer_than_the_nvme_buffer_is_refused_or_takes_the_262_144_byte_shape_of_its_kind()
+ {
     let chunk = 262_144;
     let refusal = ShapeRefusal::HeaderFit {
         granted: 131_072,
@@ -101,7 +107,9 @@ fn a_record_chunk_longer_than_the_nvme_buffer_is_refused_or_takes_the_ebs_shape_
     for kind in [DeviceKind::Ebs, DeviceKind::Hdd, DeviceKind::Nvme] {
         let at = |granted| AttachShape::granted(&device(Some(kind), granted), chunk);
         assert_eq!(at(131_072), Err(refusal), "{kind:?}");
-        assert_eq!(at(262_144), Ok(EBS), "{kind:?}");
+        let write_join = if kind == DeviceKind::Hdd { 262_144 } else { 0 };
+        let shape = AttachShape { write_join, ..EBS };
+        assert_eq!(at(262_144), Ok(shape), "{kind:?}");
     }
     let nvme = device(Some(DeviceKind::Nvme), 262_144);
     let at = |chunk| AttachShape::granted(&nvme, chunk).map(|shape| shape.buffer_bytes);

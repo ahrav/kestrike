@@ -285,6 +285,7 @@ impl Scene {
                 entry: *entry,
                 verdict: self.verdicts[&entry.host.get()],
                 answered: true,
+                read: true,
                 report: self.reports.get(&entry.host.get()).cloned().map(Arc::new),
                 advanced_us: (self.advanced.get(&entry.host.get()).copied())
                     .unwrap_or(Some(u64::MAX)),
@@ -9453,10 +9454,14 @@ fn an_exit_the_survey_does_not_admit_keeps_its_step_and_leaves_the_zone_s_unit()
             attempts: 0,
             run: 1,
         };
-        for (mut stopped, why) in [(unread, "unread"), (renamed, "another owner")] {
+        let stopped = [
+            (unread, &[1][..], "unread"),
+            (renamed, &[1, 2], "another owner"),
+        ];
+        for (mut stopped, steps, why) in stopped {
             lost(&mut stopped);
             let planned = replaced_shards(&stopped.plan_under(&bounds));
-            assert_eq!(planned, [1, 2], "{phase:?}, {why}");
+            assert_eq!(planned, steps, "{phase:?}, {why}");
         }
     }
     let holds = |scene: &mut Scene| {

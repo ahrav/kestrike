@@ -1,8 +1,9 @@
 //! The cases run the tool `probe-fence` of the `kestrike-tools` binary Cargo built for this test
 //! executable over a scratch tree whose ledger holds one fence, or two, with stand-in commands,
 //! and read the contract's validator for its findings on that fence. A stand-in ends at once,
-//! but for those that wait on a gate of their case, which the tool stops or the case ends, and
-//! among them the one that stops under the tool's trace first.
+//! but for the one that writes a gigabyte first and for those that wait on a gate of their case,
+//! which the tool stops or the case ends, and among them the one that stops under the tool's
+//! trace first.
 
 #![cfg(target_os = "linux")]
 
@@ -29,8 +30,8 @@ use crate::scratch_support::scratch_root;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 
-/// The bound of one run of the tool. A stand-in ends at once, but for those that wait on a gate
-/// of their case.
+/// The bound of one run of the tool. A stand-in ends at once, but for the one that writes a
+/// gigabyte first and for those that wait on a gate of their case.
 const RUN: Duration = Duration::from_secs(60);
 
 const FENCE: &str = "one-fence";
@@ -280,6 +281,25 @@ fn judged(top: &Path, fence: &str) -> Vec<String> {
         .collect()
 }
 
+/// `command` is the tool's command as a caller writes it: the launcher's words and, behind them,
+/// the words of the usage line that the tool writes for a start with no ledger and no fence.
+fn command(top: &Path) -> String {
+    let mut bare = Command::new(BINARY);
+    bare.arg(top).arg("probe-fence");
+    let ran = bounded(bare, RUN);
+    let line = text(&ran.stderr);
+    assert_eq!(
+        (ran.status.code(), text(&ran.stdout).as_str()),
+        (Some(2), ""),
+        "{line}"
+    );
+    let words = line
+        .strip_prefix("usage: ")
+        .and_then(|rest| rest.strip_suffix('\n'));
+    let words = words.expect("a start with no ledger and no fence writes the usage line");
+    format!("bash scripts/tool.sh {words}")
+}
+
 const NONE: [&str; 0] = [];
 
 /// Whether `cause` is one line behind the tool's name.
@@ -311,16 +331,23 @@ fn ended(ran: &Output, top: &Path, code: i32, row: &str) {
 /// states the fence's probe missing ahead of the run, states no finding on the fence behind it:
 /// it reads the receipt at the fence's place, holds both recorded strings to the row's, and
 /// finds the row's expected text in the recorded output, which the stand-in wrote on its
-/// standard error. The receipt's text is [`RECEIPT`] around a time of the form [`TIME`], which
-/// the validator's reading alone does not hold: it takes an identity's output with its line feed
-/// and a receipt of another layout. The tool's one line on standard output names the fence.
+/// standard error. The finding of a missing probe tells its reader what to run, so it holds
+/// [`command`], the launcher's words with the words of the tool's own usage line: a finding
+/// that names a program the tree does not hold lacks them. The receipt's text is [`RECEIPT`]
+/// around a time of the form [`TIME`], which the validator's reading alone does not hold: it
+/// takes an identity's output with its line feed and a receipt of another layout. The tool's one
+/// line on standard output names the fence.
 #[test]
 fn a_receipt_the_tool_writes_passes_the_validator_s_check_of_its_fence() {
     let tree = tree(IDENTITY, REFUSED, EXPECT);
+    let command = command(&tree.0);
     let missing = judged(&tree.0, FENCE);
     assert!(
-        matches!(&missing[..], [finding] if finding.starts_with("probe-missing: ")),
-        "{missing:?}"
+        matches!(
+            &missing[..],
+            [finding] if finding.starts_with("probe-missing: ") && finding.contains(&command)
+        ),
+        "{missing:?} names {command}"
     );
     let ran = probed(&tree.0, FENCE);
     assert_eq!(
@@ -506,6 +533,67 @@ fn a_refusal_is_read_from_the_output_a_receipt_keeps() {
     written(fits + 1);
     let row = "a refusal that ends behind the kept output";
     ended(&probed(&tree.0, FENCE), &tree.0, 1, row);
+}
+
+/// The address space of the tool in the case of a stand-in that writes a gigabyte: half of what
+/// the stand-in writes.
+const SPACE: u64 = 512 << 20;
+
+/// The tool keeps the first 16,000 bytes of each of a command's streams and reads the rest to
+/// the stream's end without keeping it. The stand-in writes a gigabyte of one code point of four
+/// bytes, U+1F512 with no line end, on its standard output, then a line on its standard error,
+/// and exits 3, and the row expects two of that code point. The tool, started in an address
+/// space of half a gigabyte, ends with status 0 behind a receipt on which the validator states
+/// no finding and whose output is the stand-in's first 4,000 code points, its first 16,000
+/// bytes, with nothing of the line that stands behind the gigabyte. A tool that keeps a stream
+/// whole until its command ends has no room for the gigabyte and ends at a failed allocation
+/// with no receipt. A tool that keeps fewer bytes of a stream than four for each code point of
+/// a receipt records fewer than 4,000 of these code points.
+#[test]
+fn a_command_that_writes_a_gigabyte_is_recorded_by_the_first_bytes_the_tool_keeps() {
+    let tree = tree(IDENTITY, "/bin/sh  flood.sh", "\u{1f512}\u{1f512}");
+    let script = "yes \u{1f512} | tr -d '\\n' | head -c 1073741824\n\
+                  echo 'stand-in: denied' >&2\nexit 3\n";
+    scripted(&tree.0, "flood.sh", script);
+    let mut command = Command::new(BINARY);
+    command
+        .arg(&tree.0)
+        .arg("probe-fence")
+        .arg(tree.0.join("chaos/ledger.json"))
+        .arg(FENCE);
+    // SAFETY: between `fork` and `execve` the closure makes one system call, `setrlimit64`, on
+    // a limit of its own stack, and allocates nothing.
+    unsafe {
+        command.pre_exec(|| {
+            let limit = libc::rlimit64 {
+                rlim_cur: SPACE,
+                rlim_max: SPACE,
+            };
+            match libc::setrlimit64(libc::RLIMIT_AS, &limit) {
+                0 => Ok(()),
+                _ => Err(io::Error::last_os_error()),
+            }
+        });
+    }
+    let ran = bounded(command, RUN);
+    assert_eq!(
+        (ran.status.code(), text(&ran.stderr).as_str()),
+        (Some(0), ""),
+        "the tool under an address space of {SPACE} bytes ended as {:?}",
+        ran.status
+    );
+    assert_eq!(judged(&tree.0, FENCE), NONE);
+    let stored = kept(&tree.0, PLACE).expect("the receipt reads");
+    let output = stored
+        .lines()
+        .find(|line| line.starts_with("  \"output\": "));
+    let first = format!("  \"output\": \"{}\",", "\\ud83d\\udd12".repeat(4000));
+    assert!(
+        output == Some(first.as_str()),
+        "the receipt's output is a line of {:?} bytes, where the first 4,000 code points make one of {}",
+        output.map(str::len),
+        first.len()
+    );
 }
 
 /// The tool takes the receipt's directory at its place alone: under `chaos/receipts/` of its top,
