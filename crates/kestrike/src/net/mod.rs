@@ -583,6 +583,8 @@ pub use namespace::{
     Cached, Namespace, Operated, Operation, Refusal as NamespaceRefusal, Route, WireSlot,
 };
 pub(crate) use owner::INVALIDATIONS;
+#[cfg(test)]
+pub(crate) use owner::MAINTAIN_REST_US;
 pub(crate) use owner::events as tick_events;
 pub use owner::{
     Blockers, Bundle, DrainStage, DropReason, Handoff, Keys, Owner, OwnerCharges, OwnerConfig,

@@ -2,6 +2,7 @@ use std::cell::RefCell;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
+use super::cell::binding::OwnerTurn;
 use super::cell::ops::{Drained, Local, Op, STAGED_LIMIT, Written, overstaged};
 use super::cell::owner::{
     Attach, CellRig, Cut, OpenRecord, Storages, Tenure, Turn, clean_stop, open, stop,
@@ -14,7 +15,7 @@ use super::cell::timed::{Bounds, Ends, Mode, Row, Sample, Turns, counted, forwar
 use super::file::{Figures, Lines, Phased};
 use super::input::Member;
 use super::ops::{Counted, Ended, Tally, Word, taken};
-use super::plan::watermarked;
+use super::plan::marked;
 use super::rig::{Budgeted, Composed, Opening};
 use super::tape::Taped;
 use crate::storage::Storage;
@@ -26,6 +27,8 @@ const UNOBSERVED: &str = "open: no attach reading";
 pub(super) struct Given<'g> {
     pub(super) plan: &'g Plan,
     pub(super) tape: &'g Taped,
+    /// The planned owner's turn the run takes, or `None` for the cell's.
+    pub(super) turn: Option<OwnerTurn>,
     pub(super) member: Option<Member>,
 }
 
@@ -71,6 +74,7 @@ pub(super) struct Runner<'r, C> {
     held: bool,
     plan: &'r Plan,
     tape: &'r Taped,
+    turn: Option<OwnerTurn>,
     member: Option<Member>,
     within: Option<Member>,
     slots: NonZeroUsize,
@@ -246,6 +250,13 @@ fn fits(plan: &Plan, tape: &Taped) -> bool {
 }
 
 impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
+    /// `places` returns the operations a phase's loop keeps in flight: the workload's concurrency, and for a closed phase, whose rows are fills alone, under the planned turn at most the plan's PUTs (PUTS).
+    fn places(&self, closed: bool) -> NonZeroUsize {
+        let puts = self.turn.filter(|_| closed).map(|turn| turn.puts as usize);
+        let held = puts.and_then(NonZeroUsize::new);
+        held.map_or(self.slots, |puts| puts.min(self.slots))
+    }
+
     fn now(&mut self) -> Result<u64, Cut> {
         reading(&mut self.clock, self.plan.limit_us)
     }
@@ -310,7 +321,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         (rows, mode): (&[Row], Mode),
         bounds: Bounds,
     ) -> Looped {
-        let classes = self.plan.shape.classes.as_slice();
+        let (classes, turn) = (self.plan.shape.classes.as_slice(), self.turn);
         let clock = RefCell::new(&mut self.clock);
         let mut turn_clock = || {
             let mut held = clock.borrow_mut();
@@ -345,6 +356,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
                 counts: None,
             };
         };
+        ops = ops.under(turn);
         let mut take = |sample: Sample| match taken(&ended, sample.op, sample.key) {
             Some(Word::Get | Word::Fill) => samples.take(sample),
             Some(word) => lines.row(word, &sample),
@@ -380,7 +392,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             _ => (plan.limit_us, "limit"),
         };
         let bounds = Bounds {
-            concurrency: self.slots,
+            concurrency: self.places(mode == Mode::Closed),
             cut_us,
             cut,
             phase: span.phase,
@@ -482,7 +494,8 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
                 attach_budget,
                 ..member
             });
-            let planned = watermarked(&plan.shape, false, member.retired_units).map_err(shaped)?;
+            let turn = self.turn.as_ref();
+            let planned = marked(&plan.shape, false, member.retired_units, turn).map_err(shaped)?;
             let figures = Figures {
                 retired_units: member.retired_units,
                 reserve_units: planned.config.volume().reserve_units,
@@ -588,7 +601,9 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
                 let within = self
                     .within
                     .ok_or_else(|| Cut::new("composition: unfitted"))?;
-                self.over(&mut Composed::over(rig, &plan.shape, within), stretch)
+                let mut rig = Composed::over(rig, &plan.shape, within);
+                rig.turn = self.turn;
+                self.over(&mut rig, stretch)
             }
             None => self.over(rig, stretch),
         }
@@ -619,13 +634,19 @@ pub(super) fn five_phases<'a, B: Bench<'a>>(
     given: &Given<'_>,
     clock: impl FnMut() -> Option<u64>,
 ) -> Ran {
-    let Given { plan, tape, member } = *given;
+    let Given {
+        plan,
+        tape,
+        turn,
+        member,
+    } = *given;
     let slots = NonZeroUsize::new(plan.shape.concurrency as usize);
     let mut runner = Runner {
         dir: dir.to_owned(),
         held: false,
         plan,
         tape,
+        turn,
         member,
         within: None,
         slots: slots.unwrap_or(NonZeroUsize::MIN),

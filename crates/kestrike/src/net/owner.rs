@@ -522,7 +522,7 @@ pub struct RetainedCensus {
 }
 
 /// Microseconds of turn time the maintenance stage rests after the storage reported no more work. Changes the owner does not forward wait out the rest: an expiry, a fill attempt dropped outside the owner, a mark a lease drop parked, a reservation that leaves the volume short, and a placement that splits a free run into fewer whole charges each meet the next call by at most the rest plus the calls its stage needs to reach it. Lookups refuse an object from its deadline on. An expired object keeps its slot, its units and its index entry until a call's sweep reads the volume short or owes the index a pass.
-pub(super) const MAINTAIN_REST_US: u64 = 1_000;
+pub(crate) const MAINTAIN_REST_US: u64 = 1_000;
 
 /// The gate tries and work the planted aborting detach's invalidation takes.
 #[cfg(test)]

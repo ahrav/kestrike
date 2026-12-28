@@ -130,3 +130,36 @@ fn a_text_of_another_form_order_or_row_is_refused_at_its_line() {
     let read = Composed::read(sealed(&null).as_bytes()).unwrap();
     assert_eq!(read.phases[3].elapsed_us, None);
 }
+
+/// A reader that takes exactly the fourteen members refuses the first text, and one that takes any fifteenth member reads the last two.
+#[test]
+fn a_phase_line_of_the_planned_turn_reads_with_its_count_of_waits_and_with_no_other_fifteenth_member()
+ {
+    let golden = golden();
+    let steady = "\"rows\":7,\"writes_failed\":0}";
+    let waited = changed(
+        &golden,
+        steady,
+        "\"rows\":7,\"waits\":3,\"writes_failed\":0}",
+    );
+    let read = Composed::read(sealed(&waited).as_bytes()).unwrap();
+    let plain = Composed::read(sealed(&golden).as_bytes()).unwrap();
+    assert_eq!(
+        read.phases, plain.phases,
+        "the count changes no other member"
+    );
+    for other in [
+        "\"rows\":7,\"waits\":\"3\",\"writes_failed\":0}",
+        "\"rows\":7,\"waits\":null,\"writes_failed\":0}",
+        "\"rows\":7,\"waited\":3,\"writes_failed\":0}",
+        "\"rows\":7,\"waits\":3,\"waits\":3,\"writes_failed\":0}",
+    ] {
+        assert_eq!(
+            refusal(&changed(&golden, steady, other)),
+            "line 10",
+            "{other}"
+        );
+    }
+    let alone = changed(&golden, "\"held\":3,", "\"waits\":3,");
+    assert_eq!(refusal(&alone), "line 10", "waits in the place of held");
+}

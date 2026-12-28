@@ -6,7 +6,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::cell::binding::{self, HeldLog, Host, Manifest, OwnerLock};
+use super::cell::binding::{self, HeldLog, Host, Manifest, OwnerLock, OwnerTurn};
 use super::cell::commands::{Var, crosses, own_euid, within};
 use super::cell::device::{Bound, Spdk};
 use super::cell::inputs::Inputs;
@@ -33,6 +33,7 @@ use super::file::{COMPOSED, closing};
 use super::input::Composed;
 use super::run::{self, Bench, Given, Runner};
 use super::tape::Taped;
+use super::turn;
 use crate::storage::warm_cycle;
 
 pub(super) const USAGE: &str = "\
@@ -86,6 +87,34 @@ then read its cutoff and leave the row unstarted, so a call can end behind the p
 and the forwarded prepare and poll. A fill of load that is refused starts again behind the next call until it
 ends otherwise or a cut ends the loop, and gives one row that spans every attempt; a fill that a cut leaves
 waiting for its next attempt gives no row, and a fill of load that ends in error cuts the run.
+Optional: KESTRIKE_CELL_TURN, the owner's turn of each phase's loop: cell, which is also what an unset variable
+reads, or plan. Under cell the turn is the one the other paragraphs of this text state. Under plan it is the
+turn of the owner that the host plans over a volume of the workload's kind with no rate stated, and the input
+check refuses plan for a kind that the host plans no owner over:
+- each tenure's storage holds the plan's watermarks for its keys, the plan's PUTs and its request slots, in the
+  place of the member's. The input check and the check behind the tape hold the plan to them, RECORD states
+  them, and the run line's retired_units stays the member's;
+- a maintenance call takes the storage's least work times the plan's multiple, in the place of 1048576 steps.
+  Behind a call that reports no more work the loop makes no call until a reading ahead of a call stands 1000 us
+  past the reading ahead of that one. A fill or a replace that began and then ended, an accepted invalidation
+  and the start of a wait each end that rest, so the next turn makes a call;
+- the operations make no fill service, certification or slot service of their own: the maintenance call makes
+  them;
+- a fill or a replace of one extent whose claim finds no free run, refused PayloadFull or CleanReserve, keeps
+  its attempt and claims again behind each turn's maintenance stage, ahead of each fill that began to wait
+  behind it, and a fill that starts while another waits takes its place behind it with no claim of its own. A
+  fill ends refused under the cause run wait in the first turn whose reading stands the plan's run_wait_us past
+  the reading of the turn its wait began in. An object of several extents does not wait;
+- at most the plan's PUTs of fills and replaces stand in flight, a waiting one among them. A closed phase, the
+  load and the refill, holds no more rows in flight. In the other phases a fill or a replace past them is not
+  started and ends refused under the cause puts;
+- a refused fill or replace counts under the cause its own start met: staged, admission, or begin or reserve
+  with the error. The storage is not asked a second time;
+- a phase's line holds waits beside its other members: the claims that found no free run, one where a wait
+  begins and one for each later turn's claim that leaves its fill waiting.
+RECORD states under turn an object: word, and under plan also maintain (the multiple), rest_us, puts,
+run_waiters, run_wait_us, requests (the request slots) and watermarks, the six members of the plan's
+watermarks. The plain measure reads no KESTRIKE_CELL_TURN and its RECORD holds no turn.
 The run counts each refusal by its cause. For a refusal at a start the storage is asked once more and the
 cause is the call and its error: lookup, or read where the lookup passes; begin, admission or reserve for a
 fill or a replace, or unrepeated where the second call passes. A refused invalidation or publication counts as
@@ -141,6 +170,8 @@ pub(super) struct Checked {
     pub(super) inputs: Inputs,
     pub(super) composed: Composed,
     pub(super) plan: Plan,
+    /// The planned owner's turn with the record's `turn` member, or `None` under the cell's turn.
+    pub(super) turn: Option<(OwnerTurn, serde_json::Value)>,
     executable_sha256: String,
     tools: Result<Tools, String>,
     shape: Option<serde_json::Value>,
@@ -231,6 +262,8 @@ pub(super) fn checked(var: Var<'_>) -> Result<Checked, String> {
     };
     plan.shape.record = (inputs.shape.as_deref()).map(recorded).transpose()?;
     composed.held(&plan)?;
+    let turn = turn::named(var, &composed.workload.kind)?;
+    let turn = turn.map(|turn| turn::marked(&plan, turn)).transpose()?;
     let tools = match Tools::pinned(&inputs.tools) {
         Ok(tools) => Ok(tools),
         Err(Unpinned::File) => return Err("KESTRIKE_CELL_TOOLS".to_owned()),
@@ -255,6 +288,7 @@ pub(super) fn checked(var: Var<'_>) -> Result<Checked, String> {
         inputs,
         composed,
         plan,
+        turn,
         executable_sha256,
         tools,
         shape,
@@ -507,6 +541,7 @@ fn measured(var: Var<'_>, kind: Kind<'_>) -> i32 {
         inputs,
         composed,
         plan,
+        turn,
         executable_sha256,
         tools,
         shape,
@@ -615,6 +650,9 @@ fn measured(var: Var<'_>, kind: Kind<'_>) -> i32 {
                     return Err(Untenured::refused(late));
                 }
                 let plan = tenured(&composed, &plan, &tape).map_err(Untenured::refused)?;
+                if let Some((turn, _)) = turn.as_ref() {
+                    turn::marked(&plan, *turn).map_err(Untenured::refused)?;
+                }
                 let of = Tenures {
                     state: &inputs.state,
                     admitted: claim.dir(),
@@ -631,6 +669,7 @@ fn measured(var: Var<'_>, kind: Kind<'_>) -> i32 {
                     let given = Given {
                         plan: &plan,
                         tape: &tape,
+                        turn: turn.as_ref().map(|(turn, _)| *turn),
                         member: Some(composed.member),
                     };
                     let ran = run::five_phases(bench, &inputs.state, &given, clock_us);
@@ -686,7 +725,7 @@ fn measured(var: Var<'_>, kind: Kind<'_>) -> i32 {
         };
         guarded(kept, judge, &mut after, limit_us)
     };
-    let ended = cell_ended(
+    let mut ended = cell_ended(
         (&inputs, kind_word),
         ran.as_ref().map_err(Clone::clone),
         released,
@@ -694,6 +733,7 @@ fn measured(var: Var<'_>, kind: Kind<'_>) -> i32 {
         provenance,
         Attached::scripted(),
     );
+    ended.record["turn"] = turn::stated(turn.as_ref());
     let locked = sealing.is_some();
     drop((copy, lines));
     let ended = busy_relayed(ended, ran.as_ref().ok());

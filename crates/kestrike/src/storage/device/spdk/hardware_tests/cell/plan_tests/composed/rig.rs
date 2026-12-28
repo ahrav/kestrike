@@ -2,13 +2,13 @@ use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
-use super::cell::binding::{Records, attach};
+use super::cell::binding::{OwnerTurn, Records, attach};
 use super::cell::device::{Spdk, io_shape};
 use super::cell::owner::{CellRig, Cut, Refused, Shape, variant};
 use super::cell::shape::Planner;
 use super::cell::sim::Sim;
 use super::input::Member;
-use super::plan::watermarked;
+use super::plan::marked;
 use crate::native::ArenaRegistration;
 use crate::storage::portable::scripted::ScriptedClock;
 use crate::storage::test_platform::TestPlatform;
@@ -94,12 +94,13 @@ pub(super) fn substitute(
     shape: &Shape,
     warm: bool,
     retired_units: u64,
+    turn: Option<&OwnerTurn>,
 ) -> Result<&'static Storage<TestPlatform>, Refused> {
     let refused = |reason: String| Refused {
         reason: Some(reason),
         ..Refused::new("shape")
     };
-    let planned = watermarked(shape, warm, retired_units).map_err(refused)?;
+    let planned = marked(shape, warm, retired_units, turn).map_err(refused)?;
     let placement = PlacementConfig { control_home: 0 };
     let storage = Storage::initialize_indexed(
         &planned.config,
@@ -120,6 +121,8 @@ pub(super) struct Composed<'r, R> {
     rig: &'r mut R,
     shape: &'r Shape,
     member: Member,
+    /// The planned turn whose watermarks each storage of the rig holds, or `None` for the member's own.
+    pub(super) turn: Option<OwnerTurn>,
     warm: bool,
     drawn: bool,
     made: Option<(bool, &'static Storage<TestPlatform>)>,
@@ -132,6 +135,7 @@ impl<'r, R> Composed<'r, R> {
             rig,
             shape,
             member,
+            turn: None,
             warm: false,
             drawn: false,
             made: None,
@@ -144,7 +148,12 @@ impl<'r, R> Composed<'r, R> {
     }
 
     fn make(&mut self, warm: bool) -> Result<&'static Storage<TestPlatform>, Refused> {
-        substitute(self.shape, warm, self.member.retired_units)
+        substitute(
+            self.shape,
+            warm,
+            self.member.retired_units,
+            self.turn.as_ref(),
+        )
     }
 }
 

@@ -2211,6 +2211,61 @@ pub(crate) fn selected(_kind: &str) -> Option<serde_json::Value> {
     None
 }
 
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct OwnerTurn {
+    pub(crate) maintain: u32,
+    pub(crate) rest_us: u64,
+    pub(crate) puts: u32,
+    pub(crate) run_waiters: u32,
+    pub(crate) run_wait_us: u64,
+    pub(crate) requests: u32,
+}
+
+#[cfg(test)]
+pub(crate) fn owner_turn(_kind: &str) -> Option<OwnerTurn> {
+    None
+}
+
+pub(crate) fn claim<'s, 'a>(
+    attempt: crate::storage::FillAttempt<'s, TestPlatform>,
+    admitted: crate::storage::Admitted,
+    (metadata, body): (Option<usize>, Option<usize>),
+    tries: usize,
+    budget: &mut crate::storage::WorkBudget,
+) -> Result<
+    crate::storage::WritableFill<'s, 'a, TestPlatform>,
+    (
+        crate::storage::FillReserveError,
+        Option<crate::storage::FillAttempt<'s, TestPlatform>>,
+    ),
+> {
+    let reserved = attempt.reserve_storage(admitted, metadata, body, tries, budget);
+    reserved.map_err(|error| (error, None))
+}
+
+#[cfg(test)]
+pub(crate) fn proves_no_run(
+    _storage: &Storage<TestPlatform>,
+    _admitted: &crate::storage::Admitted,
+) -> bool {
+    false
+}
+
+#[cfg(test)]
+pub(crate) fn maintain_work(_storage: &Storage<TestPlatform>, _multiple: u32) -> usize {
+    0
+}
+
+#[cfg(test)]
+pub(crate) fn plan_marked(
+    _config: crate::storage::StorageConfig,
+    _keys: usize,
+    _marked: (u32, u32),
+) -> Result<(crate::storage::ValidatedConfig, serde_json::Value), String> {
+    Err("this build plans no owner".to_owned())
+}
+
 pub(crate) fn tick(_kind: &str) -> crate::storage::TickConfig {
     super::super::TICK
 }

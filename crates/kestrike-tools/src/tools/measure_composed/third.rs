@@ -9,6 +9,8 @@ pub const WORDS: [&str; 4] = ["get", "fill", "invalidate", "replace"];
 pub const OUTCOMES: [&str; 6] = ["hit", "miss", "acked", "refused", "error", "mismatched"];
 pub const ACKED: usize = 2;
 pub const REFUSED: usize = 3;
+/// A phase line of a run under the planned owner's turn holds this member beside the fourteen: the count of its claims that found no free run.
+const WAITS: &str = "waits";
 const RESULTS: [&str; 8] = [
     "open",
     "closed",
@@ -186,6 +188,16 @@ fn phase(value: &Value, rows: Vec<Row>) -> Option<Phase> {
         "maintained",
         "elapsed_us",
     ];
+    let mut waited = [WAITS; 15];
+    waited[..14].copy_from_slice(&keys);
+    let read = match exactly(value, keys) {
+        Some(read) => read,
+        None => {
+            let read = exactly(value, waited)?;
+            number(read[14])?;
+            std::array::from_fn(|at| read[at])
+        }
+    };
     let [
         name,
         open,
@@ -201,7 +213,7 @@ fn phase(value: &Value, rows: Vec<Row>) -> Option<Phase> {
         writes_failed,
         maintained,
         elapsed,
-    ] = exactly(value, keys)?;
+    ] = read;
     let name = text(name)?;
     let name = *PHASES.iter().find(|phase| phase.word() == name)?;
     (number(count)? == rows.len() as u64).then_some(())?;

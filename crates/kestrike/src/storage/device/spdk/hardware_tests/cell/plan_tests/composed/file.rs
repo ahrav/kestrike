@@ -119,7 +119,7 @@ impl Lines {
         let maintained: Map<String, Value> = (tally.maintained.iter())
             .map(|(&result, &(calls, us))| (result.to_owned(), json!({"calls": calls, "us": us})))
             .collect();
-        let line = json!({
+        let mut line = json!({
             "phase": phased.phase,
             "open": phased.open,
             "rows": self.rows,
@@ -135,6 +135,9 @@ impl Lines {
             "maintained": maintained,
             "elapsed_us": phased.elapsed_us,
         });
+        if let Some(waits) = tally.waits {
+            line["waits"] = waits.into();
+        }
         self.appended(&format!("{line}\n"))?;
         self.rows = 0;
         Ok(())

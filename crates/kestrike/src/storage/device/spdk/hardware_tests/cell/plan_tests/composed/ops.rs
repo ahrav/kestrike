@@ -1,14 +1,18 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
-use super::cell::binding::membership;
-use super::cell::ops::{Class, Local, Op, Ops, Outcome, Request, TRIES, budget, key_bytes};
+use super::cell::binding::{OwnerTurn, membership};
+use super::cell::ops::{
+    Claimed, Class, Local, Op, Ops, Outcome, Request, TRIES, Unbegun, budget, key_bytes, unreserved,
+};
 use super::cell::owner::variant;
+use super::turn::{self, Shipped};
 use crate::index::ShardIndex;
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_cycle::Rig;
 use crate::storage::{
-    CacheVersion, Decision, LookupError, MaintainError, Maintained, Registration, Storage,
+    CacheVersion, Decision, FillReserveError, LookupError, MaintainError, Maintained, Registration,
+    Storage,
 };
 
 /// A `replace` tape row reaches the wrapped operations as `Op::Fill` at version 2 or more.
@@ -76,6 +80,8 @@ pub(super) struct Tally {
     pub(super) restarted: u64,
     pub(super) maintained: BTreeMap<&'static str, (u64, u64)>,
     pub(super) writes_failed: u64,
+    /// Under the planned turn, `waits` counts the claims that found no free run: one when a wait begins and one for each later turn's claim that leaves the fill waiting, a contended claim excepted. It is `None` under the cell's turn.
+    pub(super) waits: Option<u64>,
 }
 
 pub(super) trait Reporting: Ops {
@@ -84,6 +90,20 @@ pub(super) trait Reporting: Ops {
     fn hit_versions(&mut self) -> Vec<(u64, u64)> {
         Vec::new()
     }
+
+    /// `planned` puts the operations under the planned turn: the loop's maintenance call makes their services, and a claim that finds no free run keeps its attempt.
+    fn planned(&mut self) {}
+
+    /// `unbegun` takes what the last fill that `start` did not begin met.
+    fn unbegun(&mut self) -> Option<Unbegun> {
+        None
+    }
+
+    fn claim(&mut self, _id: u64) -> Option<Claimed> {
+        None
+    }
+
+    fn unclaim(&mut self, _id: u64) {}
 }
 
 impl<'a, R: Rig<'a>> Reporting for Local<'_, '_, 'a, R> {
@@ -93,6 +113,22 @@ impl<'a, R: Rig<'a>> Reporting for Local<'_, '_, 'a, R> {
 
     fn hit_versions(&mut self) -> Vec<(u64, u64)> {
         std::mem::take(self.versions.get_or_insert_with(Vec::new))
+    }
+
+    fn planned(&mut self) {
+        self.planned = true;
+    }
+
+    fn unbegun(&mut self) -> Option<Unbegun> {
+        self.unbegun.take()
+    }
+
+    fn claim(&mut self, id: u64) -> Option<Claimed> {
+        Local::claim(self, id)
+    }
+
+    fn unclaim(&mut self, id: u64) {
+        Local::unclaim(self, id);
     }
 }
 
@@ -138,6 +174,9 @@ pub(super) struct Counted<'c, 's, O> {
     failed: u64,
     versions: Vec<(u64, u64)>,
     replaced: BTreeMap<u64, u64>,
+    turn: Option<Shipped>,
+    /// `met` holds the cause of a refusal that the planned turn found at the fill's own start. `unstarted` takes it in place of a second ask.
+    met: Option<String>,
     pub(super) tally: Tally,
 }
 
@@ -153,6 +192,8 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
             failed: ops.writes_failed(),
             versions: ops.hit_versions(),
             replaced: BTreeMap::new(),
+            turn: None,
+            met: None,
             ops,
             storage,
             probe: storage.register().ok()?,
@@ -171,6 +212,139 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
             stopped: false,
             tally: Tally::default(),
         })
+    }
+
+    /// `under` puts the loop under the planned turn of `plan` and reads the run's clock once for its first turn.
+    pub(super) fn under(mut self, plan: Option<OwnerTurn>) -> Self {
+        let Some(plan) = plan else {
+            return self;
+        };
+        let from = (self.clock)();
+        if let (false, Some(now_us)) = (self.late(from), from) {
+            self.ops.planned();
+            self.turn = Some(Shipped::over(plan, self.storage, now_us));
+            self.tally.waits = Some(0);
+        }
+        self
+    }
+
+    fn changed(&mut self) {
+        if let Some(turn) = &mut self.turn {
+            turn.changed();
+        }
+    }
+
+    fn waited(&mut self) {
+        self.tally.waits = self.tally.waits.map(|waits| waits.saturating_add(1));
+    }
+
+    /// Under the planned turn, `capped` returns whether `word` is a fill or a replace and the plan's PUTs are in flight (PUTS). A fill counts from its start to its end, and while it waits for its next start.
+    fn capped(&self, word: Word) -> bool {
+        let fill = |word| matches!(word, Word::Fill | Word::Replace);
+        let held = |flight: &&Flight| fill(flight.word) && !self.again.contains(&flight.id);
+        let puts = self.turn.as_ref().map(|turn| turn.plan.puts as usize);
+        fill(word) && puts.is_some_and(|puts| self.flights.iter().filter(held).count() >= puts)
+    }
+
+    /// `begun` starts `request` on the wrapped operations. Under the planned turn a capped fill ends refused unstarted, a claim that kept its attempt stays in flight and waits, and every other refused fill records the cause its start met.
+    fn begun(&mut self, id: u64, request: Request, word: Word) -> Option<Outcome> {
+        if self.capped(word) {
+            self.met = Some(turn::PUTS.to_owned());
+            return Some(Outcome::Refused);
+        }
+        let started = self.ops.start(id, request);
+        let fill = matches!(word, Word::Fill | Word::Replace);
+        let (Some(turn), true, Some(outcome)) = (self.turn.as_mut(), fill, started) else {
+            return started;
+        };
+        match self.ops.unbegun() {
+            Some(Unbegun::Kept(_)) => {
+                turn.waits(id);
+                self.waited();
+                return None;
+            }
+            Some(cause) => {
+                if matches!(cause, Unbegun::Admission | Unbegun::Reserve(_)) {
+                    turn.changed();
+                }
+                self.met = (outcome == Outcome::Refused).then(|| cause.cause());
+            }
+            None => {}
+        }
+        started
+    }
+
+    /// `maintained` runs the turn's maintenance stage and returns the reading behind it: one storage call between two readings of the run's clock, counted under its result. Under the planned turn the call takes the plan's work, a resting stage makes no call and returns `from`, and a call that reports no more work starts the rest (REST).
+    fn maintained(&mut self, from: Option<u64>) -> Option<u64> {
+        let mut work = match (&mut self.turn, from) {
+            (Some(turn), Some(now_us)) => match turn.due(now_us) {
+                true => turn.work(),
+                false => return from,
+            },
+            _ => budget(),
+        };
+        let result = self.storage.maintain(&mut work);
+        let to = (self.clock)();
+        if let (Some(turn), Ok(Maintained::Open(report))) = (&mut self.turn, &result)
+            && !report.more_work
+        {
+            turn.rested();
+        }
+        let label = match result {
+            Ok(Maintained::Open(_)) => "open",
+            Ok(Maintained::Closed(_)) => "closed",
+            Err(MaintainError::NotLive) => "NotLive",
+            Err(MaintainError::NotConfigured) => "NotConfigured",
+            Err(MaintainError::BudgetExhausted) => "BudgetExhausted",
+            Err(MaintainError::Contended) => "Contended",
+            Err(MaintainError::Poisoned) => "Poisoned",
+            Err(MaintainError::Close(_)) => "Close",
+        };
+        let spent = from.zip(to).and_then(|(from, to)| to.checked_sub(from));
+        let (calls, us) = self.tally.maintained.entry(label).or_default();
+        *calls = calls.saturating_add(1);
+        *us = us.saturating_add(spent.unwrap_or(0));
+        spent.and(to)
+    }
+
+    /// `claimed` gives each waiting fill its turn at `now_us`, in wait order (WAIT): a fill whose deadline has come ends refused under `run wait`, and every other fill claims again.
+    fn claimed(&mut self, now_us: Option<u64>) {
+        let (Some(now_us), Some(turn)) = (now_us, self.turn.as_mut()) else {
+            return;
+        };
+        for (id, until_us) in turn.waited() {
+            let (outcome, cause) = match (now_us >= until_us).then(|| self.ops.unclaim(id)) {
+                Some(()) => (Outcome::Refused, Some(turn::RUN_WAIT.to_owned())),
+                None => match self.ops.claim(id) {
+                    Some(Claimed::Begun) => continue,
+                    Some(Claimed::Waits(error)) => {
+                        if error != FillReserveError::Contended {
+                            self.waited();
+                        }
+                        if let Some(turn) = &mut self.turn {
+                            turn.still(id, until_us);
+                        }
+                        continue;
+                    }
+                    Some(Claimed::Ended(error)) => {
+                        let outcome = unreserved(error);
+                        let refused = outcome == Outcome::Refused;
+                        (outcome, refused.then(|| Unbegun::Reserve(error).cause()))
+                    }
+                    None => (Outcome::Error, None),
+                },
+            };
+            self.changed();
+            let Some(held) = self.flights.iter().position(|flight| flight.id == id) else {
+                continue;
+            };
+            let flight = self.flights.swap_remove(held);
+            let (word, key) = (flight.word, flight.request.key);
+            self.met = cause;
+            let handed = self.handed(flight, outcome, true);
+            self.early
+                .extend(handed.map(|outcome| (id, outcome, word, key)));
+        }
     }
 
     pub(super) fn evicted(&self) -> u64 {
@@ -224,18 +398,18 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
         let version = CacheVersion(request.version);
         let (metadata, body) = (Some(class.metadata), Some(class.body));
         let cause = match (self.storage).begin_fill(&key, version, TRIES, &mut budget()) {
-            Err(error) => format!("begin {}", variant(&error)),
+            Err(error) => Unbegun::Begin(error).cause(),
             Ok(attempt) => match self.storage.decide_admission(metadata, body) {
                 Decision::Admit(admitted) => {
                     match attempt.reserve_storage(admitted, metadata, body, TRIES, &mut budget()) {
-                        Err(error) => format!("reserve {}", variant(&error)),
+                        Err(error) => Unbegun::Reserve(error).cause(),
                         Ok(fill) => {
                             drop(fill);
                             "unrepeated".to_owned()
                         }
                     }
                 }
-                _ => "admission".to_owned(),
+                _ => Unbegun::Admission.cause(),
             },
         };
         self.serviced();
@@ -258,7 +432,10 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
                 Ok(present) => self.unrecorded(present, "invalidate"),
                 Err(error) => format!("lookup {}", variant(&error)),
             },
-            Word::Fill | Word::Replace => self.unbegun(request),
+            Word::Fill | Word::Replace => match self.met.take() {
+                Some(cause) => cause,
+                None => self.unbegun(request),
+            },
         }
     }
 
@@ -273,6 +450,9 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
     fn handed(&mut self, flight: Flight, outcome: Outcome, started: bool) -> Option<Outcome> {
         let Flight { request, word, .. } = flight;
         let fill = matches!(word, Word::Fill | Word::Replace);
+        if fill && !started {
+            self.changed();
+        }
         let revoked = fill && outcome == Outcome::Error && flight.invalidated;
         let outcome = match (word, outcome) {
             _ if revoked => Outcome::Refused,
@@ -327,25 +507,11 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
         if self.late(from) {
             return;
         }
-        let result = self.storage.maintain(&mut budget());
-        let to = (self.clock)();
-        let label = match result {
-            Ok(Maintained::Open(_)) => "open",
-            Ok(Maintained::Closed(_)) => "closed",
-            Err(MaintainError::NotLive) => "NotLive",
-            Err(MaintainError::NotConfigured) => "NotConfigured",
-            Err(MaintainError::BudgetExhausted) => "BudgetExhausted",
-            Err(MaintainError::Contended) => "Contended",
-            Err(MaintainError::Poisoned) => "Poisoned",
-            Err(MaintainError::Close(_)) => "Close",
-        };
-        let spent = from.zip(to).and_then(|(from, to)| to.checked_sub(from));
-        let (calls, us) = self.tally.maintained.entry(label).or_default();
-        *calls = calls.saturating_add(1);
-        *us = us.saturating_add(spent.unwrap_or(0));
-        if self.late(spent.and(to)) {
+        let to = self.maintained(from);
+        if self.late(to) {
             return;
         }
+        self.claimed(to);
         let again = std::mem::take(&mut self.again);
         for (at, &id) in again.iter().enumerate() {
             let Some(held) = self.flights.iter().position(|flight| flight.id == id) else {
@@ -361,7 +527,7 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
             let (word, key) = (flight.word, flight.request.key);
             flight.invalidated = false;
             self.tally.restarted = self.tally.restarted.saturating_add(1);
-            match self.ops.start(id, flight.request) {
+            match self.begun(id, flight.request, word) {
                 None => self.flights.push(flight),
                 Some(outcome) => {
                     let handed = self.handed(flight, outcome, true);
@@ -404,8 +570,9 @@ impl<O: Reporting> Ops for Counted<'_, '_, O> {
             held,
             floor: self.replaced.get(&request.key).copied().unwrap_or(0),
         };
-        let started = self.ops.start(id, request);
+        let started = self.begun(id, request, word);
         if word == Word::Invalidate && matches!(started, None | Some(Outcome::Acked)) {
+            self.changed();
             let of_the_key = |held: &&mut Flight| held.request.key == request.key;
             for held in self.flights.iter_mut().filter(of_the_key) {
                 held.invalidated = true;

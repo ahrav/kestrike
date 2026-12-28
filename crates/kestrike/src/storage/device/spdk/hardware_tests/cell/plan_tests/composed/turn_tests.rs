@@ -1,0 +1,441 @@
+use std::cell::Cell;
+use std::collections::{HashMap, VecDeque};
+
+use serde_json::{Value, json};
+
+use super::cell::binding::{OwnerTurn, owner_turn};
+use super::cell::ops::{Claimed, Class, Op, Ops, Outcome, Request, Unbegun};
+use super::cell::owner::ENGINE_BUDGET;
+use super::cell::owner_tests::{Scratch, shape};
+use super::cell::phases::Plan;
+use super::cell::phases_tests::FIRST_US;
+use super::cell::sim::Sim;
+use super::ops::{Counted, Ended, Reporting};
+use super::plan::{marked, planned};
+use super::rig::substitute;
+use super::rig_tests::member;
+use super::run::{Given, Ran, five_phases};
+use super::run_tests::{STEP_US, full_plan, full_tape, full_workload, phased};
+use super::tape::Taped;
+use super::turn::{Shipped, named, stated};
+use crate::storage::test_platform::TestPlatform;
+use crate::storage::{FillReserveError, Storage};
+
+const TURN: OwnerTurn = OwnerTurn {
+    maintain: 1,
+    rest_us: 1_000,
+    puts: 2,
+    run_waiters: 2,
+    run_wait_us: 5_000,
+    requests: 4,
+};
+
+const CLASSES: [Class; 1] = [Class {
+    metadata: 8,
+    body: 64,
+}];
+
+#[derive(Clone, Copy)]
+enum Play {
+    Now(Outcome),
+    Later(u32, Outcome),
+    Kept,
+}
+
+/// `Played` answers each start of a key from the key's script, in order, and a start past the script stays in flight for one settle and ends acknowledged. A kept claim waits until its key's script gives `Later`, and then begins.
+#[derive(Default)]
+struct Played {
+    plays: HashMap<u64, VecDeque<Play>>,
+    flights: Vec<(u64, u32, Outcome)>,
+    kept: Vec<(u64, u64)>,
+    unbegun: Option<Unbegun>,
+    log: Vec<String>,
+}
+
+impl Played {
+    fn over(plays: &[(u64, &[Play])]) -> Self {
+        Self {
+            plays: (plays.iter())
+                .map(|&(key, plays)| (key, plays.iter().copied().collect()))
+                .collect(),
+            ..Self::default()
+        }
+    }
+
+    fn next(&mut self, key: u64) -> Play {
+        let scripted = self.plays.get_mut(&key).and_then(VecDeque::pop_front);
+        scripted.unwrap_or(Play::Later(1, Outcome::Acked))
+    }
+}
+
+impl Ops for Played {
+    fn start(&mut self, id: u64, request: Request) -> Option<Outcome> {
+        self.log.push(format!("start {}", request.key));
+        match self.next(request.key) {
+            Play::Now(outcome) => Some(outcome),
+            Play::Later(settles, outcome) => {
+                self.flights.push((id, settles, outcome));
+                None
+            }
+            Play::Kept => {
+                self.kept.push((id, request.key));
+                self.unbegun = Some(Unbegun::Kept(FillReserveError::PayloadFull));
+                Some(Outcome::Refused)
+            }
+        }
+    }
+
+    fn settle(&mut self, ended: &mut Vec<(u64, Outcome)>) {
+        for flight in &mut self.flights {
+            flight.1 -= 1;
+        }
+        let due = |&(id, left, outcome): &(u64, u32, Outcome)| (left == 0).then_some((id, outcome));
+        ended.extend(self.flights.iter().filter_map(due));
+        self.flights.retain(|&(_, left, _)| left > 0);
+    }
+}
+
+impl Reporting for Played {
+    fn writes_failed(&self) -> u64 {
+        0
+    }
+
+    fn unbegun(&mut self) -> Option<Unbegun> {
+        self.unbegun.take()
+    }
+
+    fn claim(&mut self, id: u64) -> Option<Claimed> {
+        let at = self.kept.iter().position(|&(kept, _)| kept == id)?;
+        let key = self.kept[at].1;
+        self.log.push(format!("claim {key}"));
+        match self.next(key) {
+            Play::Later(settles, outcome) => {
+                self.kept.remove(at);
+                self.flights.push((id, settles, outcome));
+                Some(Claimed::Begun)
+            }
+            _ => Some(Claimed::Waits(FillReserveError::PayloadFull)),
+        }
+    }
+
+    fn unclaim(&mut self, id: u64) {
+        let key = self.kept.iter().find(|&&(kept, _)| kept == id);
+        self.log
+            .push(format!("unclaim {}", key.map_or(0, |kept| kept.1)));
+        self.kept.retain(|&(kept, _)| kept != id);
+    }
+}
+
+fn idle(turn: Option<&OwnerTurn>) -> &'static Storage<TestPlatform> {
+    substitute(&shape(), false, member(ENGINE_BUDGET).retired_units, turn).unwrap()
+}
+
+fn request(op: Op, key: u64) -> Request {
+    Request {
+        op,
+        key,
+        version: 1,
+        class: 0,
+    }
+}
+
+struct Driven<'c, 's> {
+    ops: Counted<'c, 's, Played>,
+    now: &'c Cell<u64>,
+    ids: u64,
+    ended: Vec<(u64, Outcome)>,
+    calls: Vec<u64>,
+}
+
+impl Driven<'_, '_> {
+    fn made(&self) -> u64 {
+        let maintained = self.ops.tally.maintained.values();
+        maintained.map(|&(calls, _)| calls).sum()
+    }
+
+    /// `turn` polls and settles once at `at_us`, and starts `starts` between the two.
+    fn turn(&mut self, at_us: u64, starts: &[Request]) -> Vec<Option<Outcome>> {
+        self.now.set(at_us);
+        let before = self.made();
+        self.ops.poll();
+        if self.made() > before {
+            self.calls.push(at_us);
+        }
+        let started = starts.iter().map(|&request| {
+            self.ids += 1;
+            self.ops.start(self.ids, request)
+        });
+        let started = started.collect();
+        self.ops.settle(&mut self.ended);
+        started
+    }
+}
+
+fn driven(turn: Option<OwnerTurn>, plays: &[(u64, &[Play])], history: impl FnOnce(&mut Driven)) {
+    let storage = idle(turn.as_ref());
+    let now = Cell::new(0u64);
+    let mut clock = || Some(now.get());
+    let ended = Ended::default();
+    let of = (storage, CLASSES.as_slice(), u64::MAX);
+    let ops = Counted::over(Played::over(plays), of, &mut clock, &ended, false).unwrap();
+    let mut driven = Driven {
+        ops: ops.under(turn),
+        now: &now,
+        ids: 0,
+        ended: Vec::new(),
+        calls: Vec::new(),
+    };
+    history(&mut driven);
+}
+
+/// The storage of these cases holds no object and takes no operation: its first maintenance call reports more work and each later call none. A stage that calls in each turn calls at 300. A stage that rests behind each call makes its second call at 1,100. A rest that always runs out makes its fourth call at 2,200.
+#[test]
+fn the_planned_stage_calls_again_behind_work_left_rests_behind_none_and_ends_its_rest_at_an_ended_fill_and_an_invalidation()
+ {
+    let fill = request(Op::Fill, 1);
+    let invalidation = request(Op::Invalidate, 2);
+    let plays: [(u64, &[Play]); 1] = [(2, &[Play::Now(Outcome::Acked)])];
+    let history = |driven: &mut Driven| {
+        for at_us in [0, 100, 200, 300, 1_199, 1_200] {
+            driven.turn(at_us, &[]);
+        }
+        assert_eq!(driven.turn(1_300, &[fill]), [None]);
+        assert_eq!(
+            driven.ended,
+            [(1, Outcome::Acked)],
+            "the fill ends at 1,300"
+        );
+        driven.turn(1_400, &[]);
+        assert_eq!(driven.turn(1_500, &[invalidation]), [Some(Outcome::Acked)]);
+        driven.turn(1_600, &[]);
+        driven.turn(1_700, &[]);
+    };
+    driven(Some(TURN), &plays, |driven| {
+        history(driven);
+        assert_eq!(driven.calls, [100, 200, 1_200, 1_400, 1_600]);
+    });
+    driven(None, &plays, |driven| {
+        history(driven);
+        let each = [
+            100, 200, 300, 1_199, 1_200, 1_300, 1_400, 1_500, 1_600, 1_700,
+        ];
+        assert_eq!(driven.calls, each, "the cell's stage calls in each turn");
+        assert_eq!(driven.ops.tally.waits, None);
+    });
+}
+
+/// A loop that refuses at once ends the fill refused at 300. A wait that leaves the rest standing makes its third call at 1,200.
+#[test]
+fn a_fill_with_no_free_run_waits_ends_the_rest_and_is_acknowledged_behind_the_next_call_with_one_wait_and_no_refusal()
+ {
+    let plays: [(u64, &[Play]); 1] = [(1, &[Play::Kept])];
+    driven(Some(TURN), &plays, |driven| {
+        for at_us in [0, 100, 200] {
+            driven.turn(at_us, &[]);
+        }
+        assert_eq!(driven.turn(300, &[request(Op::Fill, 1)]), [None]);
+        assert_eq!((driven.ops.tally.waits, driven.ended.len()), (Some(1), 0));
+        driven.turn(400, &[]);
+        assert_eq!(driven.calls, [100, 200, 400]);
+        assert_eq!(driven.ended, [(1, Outcome::Acked)]);
+        let tally = &driven.ops.tally;
+        assert_eq!((tally.waits, tally.refused.len()), (Some(1), 0));
+        assert_eq!(tally.ended[1], [0, 0, 1, 0, 0, 0], "one fill, acknowledged");
+        assert_eq!(driven.ops.ops.log, ["start 1", "claim 1"]);
+    });
+}
+
+/// The wait begins in the turn of 300 and lasts 5,000 us: 49 turns claim again, from 400 to 5,200 by hundreds, and the turn of 5,300 ends the fill. A wait without end gives no outcome there. With two PUTs, a loop without the bound starts key 5.
+#[test]
+fn a_wait_ends_refused_under_its_own_cause_at_the_plan_s_run_wait_and_a_fill_past_the_plan_s_puts_is_not_started()
+ {
+    let waits: [Play; 60] = [Play::Kept; 60];
+    let later: [Play; 1] = [Play::Later(2, Outcome::Acked)];
+    let plays: [(u64, &[Play]); 3] = [(1, &waits), (3, &later), (4, &later)];
+    driven(Some(TURN), &plays, |driven| {
+        driven.turn(200, &[]);
+        driven.turn(300, &[request(Op::Fill, 1)]);
+        for at_us in (400..5_300).step_by(100) {
+            driven.turn(at_us, &[]);
+            assert_eq!(driven.ended, [], "{at_us}");
+        }
+        assert_eq!(driven.ops.tally.waits, Some(50));
+        driven.turn(5_300, &[]);
+        assert_eq!(driven.ended, [(1, Outcome::Refused)]);
+        let tally = &driven.ops.tally;
+        let causes: Vec<(&str, u64)> = (tally.refused.iter())
+            .map(|(cause, &times)| (cause.as_str(), times))
+            .collect();
+        assert_eq!((tally.waits, causes), (Some(50), vec![("run wait", 1)]));
+        assert_eq!(driven.ops.ops.log.last().unwrap(), "unclaim 1");
+
+        let fills = [3, 4, 5].map(|key| request(Op::Fill, key));
+        let started = driven.turn(5_400, &fills);
+        assert_eq!(started, [None, None, Some(Outcome::Refused)]);
+        let log = &driven.ops.ops.log;
+        assert_eq!(log[log.len() - 2..], ["start 3", "start 4"]);
+        assert_eq!(driven.ops.tally.refused.get("puts"), Some(&1));
+        driven.turn(5_500, &[]);
+        assert_eq!(driven.ended.len(), 3, "keys 3 and 4 end");
+        assert_eq!(driven.turn(5_600, &[request(Op::Fill, 6)]), [None]);
+        assert_eq!(driven.ops.tally.refused.get("puts"), Some(&1));
+    });
+}
+
+fn largest_units() -> u64 {
+    let (_, config, _) = shape().plan(false).unwrap();
+    config.largest_geometry().total_units()
+}
+
+/// The cell's own watermarks hold `apart_units` at 2^64 - 1, no `read_units` and no spare right, and their retired allowance is the member's.
+#[test]
+fn the_planned_watermarks_are_the_plan_s_for_the_shape_s_keys_the_turn_s_puts_and_its_request_slots()
+ {
+    let shape = shape();
+    let (_, bare, _) = shape.plan(false).unwrap();
+    let (largest, reserve) = (largest_units(), bare.volume().reserve_units);
+    let (puts, requests) = (u64::from(TURN.puts), u64::from(TURN.requests));
+    let retired = 2 * puts * largest + 1;
+    let (made, stated) = planned(&shape, false, &TURN).unwrap();
+    let marks = json!({
+        "low_units": reserve + puts * largest + retired,
+        "min_free_slots": 1,
+        "retired_units": retired,
+        "apart_units": (requests + 1) * largest,
+        "read_units": largest,
+        "spare_rights": 1,
+    });
+    assert_eq!(stated, marks);
+    assert_eq!(
+        made.low_units,
+        [bare.placeable_ceiling(), reserve + puts * largest + retired]
+    );
+    let own = member(ENGINE_BUDGET).retired_units;
+    let under = |turn| marked(&shape, false, own, turn).unwrap().low_units[1];
+    assert_eq!(under(Some(&TURN)), made.low_units[1]);
+    assert_eq!(under(None), reserve + 2 * largest + own, "the member's own");
+}
+
+#[test]
+fn the_word_reads_cell_where_it_is_unset_takes_plan_for_a_kind_the_host_plans_and_refuses_every_other_word()
+ {
+    let var = |word: Option<&'static str>| {
+        move |name: &str| {
+            assert_eq!(name, "KESTRIKE_CELL_TURN");
+            word.map(std::ffi::OsString::from)
+        }
+    };
+    assert_eq!(named(&var(None), "ebs"), Ok(None));
+    assert_eq!(named(&var(Some("cell")), "ebs"), Ok(None));
+    assert_eq!(stated(None), json!({"word": "cell"}));
+    for other in ["", "Plan", "plan ", "shipped"] {
+        let refused = named(&var(Some(other)), "ebs").unwrap_err();
+        assert!(refused.starts_with("KESTRIKE_CELL_TURN: "), "{refused}");
+        assert!(refused.ends_with(": cell or plan"), "{refused}");
+    }
+    super::cell::binding::head_form! {
+        let turn = named(&var(Some("plan")), "ebs").unwrap().expect("the plan's turn");
+        assert_eq!(Some(turn), owner_turn("ebs"));
+        assert_eq!(
+            (turn.maintain, turn.rest_us, turn.run_waiters, turn.requests),
+            (1, 1_000, turn.puts, 8 + turn.puts),
+            "an ebs volume with no stated rate: the least work, the owner's rest, a waiter for each PUT and a slot for each GET and PUT"
+        );
+        let refused = named(&var(Some("plan")), "made-full").unwrap_err();
+        assert!(refused.contains("the host plans no owner"), "{refused}");
+    }
+}
+
+/// With a multiple of 4 a call of the harness's allowance takes 1,048,576 steps.
+#[test]
+fn a_planned_call_takes_the_storage_s_least_work_times_the_turn_s_multiple() {
+    super::cell::binding::head_form! {
+        let storage = idle(Some(&TURN));
+        let least = storage.maintain_minimum();
+        assert!(least > 0 && 4 * least < 1 << 20, "{least}");
+        for multiple in [1, 4] {
+            let turn = OwnerTurn { maintain: multiple, ..TURN };
+            let work = Shipped::over(turn, storage, 0).work();
+            assert_eq!(work.remaining(), multiple as usize * least);
+        }
+    }
+}
+
+fn run_under(turn: Option<OwnerTurn>, population: u64) -> (Plan, Ran) {
+    let text = full_workload(population, 531, 8);
+    let (composed, plan) = full_plan(population, 531, 8);
+    let tape = Taped::read(&full_tape(&text, population), None).unwrap();
+    let plan = composed.sized(&plan, &tape).unwrap();
+    let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
+    let mut rig = Sim::shaped(&arena, &plan.shape);
+    let mut now = FIRST_US;
+    let given = Given {
+        plan: &plan,
+        tape: &tape,
+        turn,
+        member: Some(composed.member),
+    };
+    let ran = five_phases(&mut rig, Scratch::new().path(), &given, || {
+        now += STEP_US;
+        Some(now)
+    });
+    (plan, ran)
+}
+
+fn count(value: &Value) -> u64 {
+    value.as_u64().unwrap_or_else(|| panic!("a count: {value}"))
+}
+
+/// A load of 3,000 objects of four sizes passes the low mark of a volume of 64 MiB, so each later fill needs an eviction. A call of the harness's allowance evicts more than one object, and the cell's loop holds 8 fills in flight.
+#[test]
+fn a_full_volume_s_load_under_the_planned_turn_acks_each_fill_with_at_most_one_eviction_a_call_and_the_plan_s_puts_in_flight()
+ {
+    let turn = OwnerTurn {
+        puts: 4,
+        run_waiters: 4,
+        requests: 12,
+        ..TURN
+    };
+    let calls = |line: &Value| count(&line["maintained"]["open"]["calls"]);
+    let (_, cell) = run_under(None, 3_000);
+    let load = phased(&cell, "load");
+    assert!(load.get("waits").is_none(), "{load}");
+    assert!(count(&load["evicted"]) > calls(&load), "premise: {load}");
+    let (_, plan) = run_under(Some(turn), 3_000);
+    assert_eq!(plan.cell.cut, None);
+    for phase in ["load", "refill"] {
+        let line = phased(&plan, phase);
+        assert_eq!(count(&line["ended"]["fill"]["acked"]), 3_000, "{line}");
+        assert_eq!(line["refused"], json!({}), "{line}");
+        let evicted = count(&line["evicted"]);
+        assert!(evicted > 1_000 && evicted <= calls(&line), "{line}");
+        assert!(line["waits"].is_u64(), "{line}");
+    }
+    for phase in ["steady", "saturation", "restart"] {
+        let line = phased(&plan, phase);
+        let refused: u64 = ["get", "fill", "invalidate", "replace"]
+            .iter()
+            .map(|word| count(&line["ended"][word]["refused"]))
+            .sum();
+        let caused: u64 = (line["refused"].as_object().unwrap().values())
+            .map(count)
+            .sum();
+        assert_eq!(refused, caused + count(&line["history"]), "{line}");
+        assert_eq!(count(&line["restarted"]), 0, "{line}");
+    }
+    let samples = plan.cell.samples.text();
+    let opening = "{\"phase\":\"load\",\"begin_us\"";
+    let rows = (samples.lines()).skip_while(|line| !line.starts_with(opening));
+    let rows: Vec<Vec<u64>> = (rows.skip(1).take_while(|line| line.starts_with('[')))
+        .map(|line| {
+            let times = line.trim_start_matches('[').split(',').take(3);
+            times.map(|time| time.parse().unwrap()).collect()
+        })
+        .collect();
+    assert_eq!(rows.len(), 3_000);
+    let most = rows.iter().map(|row| {
+        let open = |other: &&Vec<u64>| other[1] <= row[1] && row[1] < other[2];
+        rows.iter().filter(open).count()
+    });
+    assert_eq!(most.max(), Some(4), "the load's fills in flight");
+}

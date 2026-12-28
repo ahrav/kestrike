@@ -17,7 +17,7 @@ use super::tape::Taped;
 use crate::storage::seeded::SplitMix64;
 use crate::storage::test_platform::TestPlatform;
 
-const STEP_US: u64 = 250;
+pub(super) const STEP_US: u64 = 250;
 
 fn plain_run(plan: &Plan) -> (Ran, u64) {
     let (scratch, tape) = (Scratch::new(), Taped::read(WARM_TAPE, None).unwrap());
@@ -27,6 +27,7 @@ fn plain_run(plan: &Plan) -> (Ran, u64) {
     let given = Given {
         plan,
         tape: &tape,
+        turn: None,
         member: None,
     };
     let ran = five_phases(&mut rig, scratch.path(), &given, || {
@@ -82,7 +83,7 @@ const FULL_SEED: u64 = 7;
 const FULL_RATE: u64 = 100;
 const FULL_BYTES: u64 = 64 << 20;
 
-fn full_workload(population: u64, retired_units: u64, concurrency: u32) -> String {
+pub(super) fn full_workload(population: u64, retired_units: u64, concurrency: u32) -> String {
     format!(
         concat!(
             r#"{{"kind":"made-full","inputs":[],"sizes":{{"object_bytes":[8192,15743,241011,8076],"#,
@@ -101,7 +102,7 @@ fn full_workload(population: u64, retired_units: u64, concurrency: u32) -> Strin
     )
 }
 
-fn full_tape(workload: &str, population: u64) -> String {
+pub(super) fn full_tape(workload: &str, population: u64) -> String {
     let mut draws = SplitMix64::new(FULL_SEED);
     let class = |key: u64| SplitMix64::new(key ^ 0x5eed).next_u64() % 4;
     let digest = sha256_of(workload.as_bytes());
@@ -144,7 +145,7 @@ fn full_tape(workload: &str, population: u64) -> String {
     text
 }
 
-fn full_plan(population: u64, retired_units: u64, concurrency: u32) -> (Composed, Plan) {
+pub(super) fn full_plan(population: u64, retired_units: u64, concurrency: u32) -> (Composed, Plan) {
     let text = full_workload(population, retired_units, concurrency);
     let composed = Composed::parse(text.as_bytes()).unwrap();
     let plan = (composed.workload).plan("made-full-1", FULL_BYTES, 3_600_000_000);
@@ -162,6 +163,7 @@ fn full_run(population: u64, retired_units: u64, concurrency: u32) -> (Plan, Ran
     let given = Given {
         plan: &plan,
         tape: &tape,
+        turn: None,
         member: Some(composed.member),
     };
     let ran = five_phases(&mut rig, Scratch::new().path(), &given, || {
@@ -198,7 +200,7 @@ fn lines(ran: &Ran) -> Vec<Value> {
     text.lines().map(parsed).collect()
 }
 
-fn phased(ran: &Ran, phase: &str) -> Value {
+pub(super) fn phased(ran: &Ran, phase: &str) -> Value {
     let found = (lines(ran).into_iter()).find(|line| line["phase"] == phase);
     found.unwrap_or_else(|| panic!("{phase} ran"))
 }
@@ -534,6 +536,7 @@ pub(super) fn fixture_run() -> Ran {
     let given = Given {
         plan: &plan,
         tape: &tape,
+        turn: None,
         member: Some(composed.member),
     };
     five_phases(&mut rig, Scratch::new().path(), &given, || {
@@ -575,6 +578,7 @@ fn a_run_s_attaches_are_charged_against_the_budget_less_the_invalidation_history
     let given = Given {
         plan: &plan,
         tape: &tape,
+        turn: None,
         member: Some(composed.member),
     };
     super::rig::attached_under();
@@ -652,6 +656,7 @@ fn a_run_cuts_at_its_tape_where_a_row_s_word_has_a_share_of_zero_or_no_member_st
         let given = Given {
             plan: &plan,
             tape,
+            turn: None,
             member,
         };
         let ran = five_phases(&mut rig, Scratch::new().path(), &given, || {
@@ -875,6 +880,7 @@ fn a_run_whose_clock_fails_at_a_reading_of_steady_is_cut_clock_and_ends_its_text
     let given = Given {
         plan: &plan,
         tape: &tape,
+        turn: None,
         member: Some(composed.member),
     };
     for later in 0..48u64 {
@@ -915,6 +921,7 @@ fn a_run_with_a_member_that_its_limit_cuts_in_steady_ends_its_text_with_an_open_
     let given = Given {
         plan: &plan,
         tape: &tape,
+        turn: None,
         member: Some(composed.member),
     };
     let ran = five_phases(&mut rig, Scratch::new().path(), &given, || {
@@ -953,6 +960,7 @@ fn a_run_whose_invalidation_history_exceeds_its_budget_is_cut_ahead_of_its_first
     let given = Given {
         plan: &plan,
         tape: &tape,
+        turn: None,
         member: Some(member),
     };
     let ran = five_phases(&mut rig, Scratch::new().path(), &given, || {
