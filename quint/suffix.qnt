@@ -43,6 +43,8 @@ module suffix {
   type Block = { lsn: int, session: int, recs: List[Mutation], damaged: bool }
   /// One tenure's suffix as the store records it: its session, first LSN, certified end and reserved end.
   type Suffix = { session: int, start: int, certified: int, end: int }
+  /// What a load takes from one suffix: the ids it puts into its inserted set and those it puts into its excluded set.
+  type Took = { ins: Set[int], rem: Set[int] }
 
   var session: int
   var live: Set[Mutation]
@@ -65,9 +67,11 @@ module suffix {
   var chain: List[Suffix]
   /// The end the tenure's warm load established for the chain's last suffix, until the store records it; 0 for none.
   var owed: int
-  /// Ghost: for the session of each suffix, the records that the newest load over it as the last suffix applied. A
-  /// later tenure's suffix closes its end behind that load.
-  var applied: int -> Set[Mutation]
+  /// Ghost: for the session of each suffix, what the newest load over it as the last suffix took from it. A later
+  /// tenure's suffix closes its end behind that load.
+  var applied: int -> Took
+  /// Ghost: the sessions of the followed suffixes from which the last load took anything else than `applied` holds.
+  var departed: Set[int]
   var cut: int
   var base: Set[Mutation]
   /// Whether the store's record names a checkpoint. The initial record names the empty checkpoint `base`; a
@@ -116,7 +120,7 @@ module suffix {
   action init = all {
     session' = 2, live' = Set(), ever' = Set(), nextId' = 1, lsnHead' = 0, open' = [], reserved' = RESERVE, capacity' = J,
     start' = 0, region' = 0.to(J - 1).mapBy(u => none), pending' = Set(), replaced' = -1, durable' = 0, certified' = 0,
-    chain' = [], owed' = 0, applied' = Map(), cut' = 0, base' = Set(), named' = true, passCut' = -1, passBase' = Set(), held' = Set(), payload' = UNITS.mapBy(u => 0), liveAt' = Map(), durableLive' = Set(), before' = Set(),
+    chain' = [], owed' = 0, applied' = Map(), departed' = Set(), cut' = 0, base' = Set(), named' = true, passCut' = -1, passBase' = Set(), held' = Set(), payload' = UNITS.mapBy(u => 0), liveAt' = Map(), durableLive' = Set(), before' = Set(),
     phase' = "serving", recovered' = Set(),
     damage' = false, conflict' = false, excludedIds' = Set(), supersededIds' = Set(), droppedIds' = Set(),
     removedIds' = Set(), tombAt' = Map(), insAt' = Map(), damagedLsns' = Set(), drainPublished' = false,
@@ -133,17 +137,19 @@ module suffix {
     liveAt' = liveAt, durableLive' = durableLive, before' = before,
   }
   action sameStore = all {
-    chain' = chain, owed' = owed, applied' = applied, cut' = cut, base' = base, passCut' = passCut, passBase' = passBase, recovered' = recovered, damage' = damage, conflict' = conflict, excludedIds' = excludedIds,
+    chain' = chain, owed' = owed, applied' = applied, departed' = departed, cut' = cut, base' = base, passCut' = passCut,
+    passBase' = passBase, recovered' = recovered, damage' = damage, conflict' = conflict, excludedIds' = excludedIds,
     supersededIds' = supersededIds, droppedIds' = droppedIds, session' = session, named' = named,
   }
   /// The store's record and the planned exit's ghost, which a publish, a resume, a host loss and a recovery write.
   action sameRecord = all { sameStore, drainPublished' = drainPublished }
   action sameGhost = all { removedIds' = removedIds, tombAt' = tombAt, insAt' = insAt, damagedLsns' = damagedLsns }
-  /// The tombstones a load can still read once the record hides the chain's last suffix from `end` on.
+  /// The tombstones that the ghost keeps once the record hides the chain's last suffix from `end` on: those a load can
+  /// still read, and those a fault damaged, whose entries a load may have brought back.
   def openTombs(end: int): int -> (int, int) =
-    tombAt.keys().filter(id => tombAt.get(id)._2 < end).mapBy(id => tombAt.get(id))
+    tombAt.keys().filter(id => tombAt.get(id)._2 < end or tombDamaged(id)).mapBy(id => tombAt.get(id))
   /// Leaves the live set as it is. Where `closes`, a store write hides the blocks of the chain's last suffix at or
-  /// above its certified end from every later load, and the ghost forgets the tombstones there.
+  /// above its certified end from every later load, and the ghost forgets the undamaged tombstones there.
   action closing(closes: bool): bool = all {
     live' = live, ever' = ever, nextId' = nextId, held' = held, payload' = payload, removedIds' = removedIds,
     insAt' = insAt, damagedLsns' = damagedLsns,
@@ -293,7 +299,7 @@ module suffix {
     liveAt' = liveAt.keys().filter(l => l >= lsnHead).mapBy(l => liveAt.get(l)), durableLive' = live, before' = before,
     cut' = lsnHead, base' = live, named' = true, passCut' = passCut, passBase' = passBase, recovered' = recovered, damage' = damage,
     conflict' = conflict, excludedIds' = excludedIds, supersededIds' = supersededIds, droppedIds' = droppedIds,
-    session' = session, owed' = owed, applied' = applied,
+    session' = session, owed' = owed, applied' = applied, departed' = departed,
     chain' = chain.foldl([], (kept, sfx) => if (sfx.end <= lsnHead) kept else kept.append(sfx)),
     drainPublished' = phase == "fillsStopped",
   }
@@ -302,7 +308,8 @@ module suffix {
   /// record names no checkpoint takes its first checkpoint by `publish` at its head.
   action startPass: bool = all {
     phase == "serving", named, open.length() == 0, passCut < 0, tick("startPass"), phase' = phase, sameLog, sameMedia,
-    sameLive, chain' = chain, owed' = owed, applied' = applied, cut' = cut, base' = base, named' = named, recovered' = recovered, damage' = damage, conflict' = conflict,
+    sameLive, chain' = chain, owed' = owed, applied' = applied, departed' = departed, cut' = cut, base' = base,
+    named' = named, recovered' = recovered, damage' = damage, conflict' = conflict,
     excludedIds' = excludedIds, supersededIds' = supersededIds, droppedIds' = droppedIds, session' = session,
     passCut' = lsnHead, passBase' = live, drainPublished' = drainPublished,
   }
@@ -318,16 +325,15 @@ module suffix {
     durableLive' = if (durable > passCut) durableLive else passBase, before' = before,
     cut' = passCut, base' = passBase, named' = named, passCut' = -1, passBase' = Set(), recovered' = recovered, damage' = damage,
     conflict' = conflict, excludedIds' = excludedIds, supersededIds' = supersededIds, droppedIds' = droppedIds,
-    session' = session, owed' = owed, applied' = applied,
+    session' = session, owed' = owed, applied' = applied, departed' = departed,
     chain' = chain.foldl([], (kept, sfx) => if (sfx.end <= passCut) kept else kept.append(sfx)),
     drainPublished' = drainPublished,
   }
-  /// A block on the medium is damaged, and the ghost records its LSN. Every block of an earlier tenure and those of the
-  /// running one below its certified end can be damaged; of a suffix that a load still reads to its reserved end, those
-  /// below its certified end alone, since a load takes damage above that end for the unflushed tail.
+  /// A block on the medium is damaged, and the ghost records its LSN. The block may lie above the certified end of a
+  /// suffix that a load still reads: the load takes it for the unflushed tail, or refuses where a valid block stands
+  /// behind it.
   action corrupt(u: int): bool = all {
     region.get(u).lsn >= 0, not(region.get(u).damaged), tick("corrupt"),
-    region.get(u).lsn < (if (recorded or chain.length() == 0) certified else last(chain).certified),
     phase' = phase, sameLog, sameRecord,
     live' = live, ever' = ever, nextId' = nextId, held' = held, payload' = payload, removedIds' = removedIds,
     tombAt' = tombAt, insAt' = insAt, damagedLsns' = damagedLsns.union(Set(region.get(u).lsn)),
@@ -374,7 +380,7 @@ module suffix {
     Set("lost", "transferred").contains(phase), named, damaged, tick("fallBack"), phase' = "dropped",
     base' = Set(), cut' = reserved, chain' = [],
     named' = false,
-    owed' = 0, applied' = applied,
+    owed' = 0, applied' = applied, departed' = departed,
     session' = session + 2, start' = reserved, lsnHead' = reserved, open' = [], reserved' = reserved,
     capacity' = capacity, pending' = Set(), region' = region, replaced' = replaced, durable' = reserved,
     certified' = reserved, liveAt' = Map(), durableLive' = Set(), before' = before, passCut' = -1,
@@ -384,8 +390,9 @@ module suffix {
   }
   /// The successor's fence ends every pending attempt but those of `late`; its load replays the checkpoint, then what
   /// it reads of every suffix from the cut: tombstones of whole blocks exclude, inserts apply up to each suffix's first
-  /// hole. A load that reports damage is refused and writes nothing, and the run ends there: a later load of the same
-  /// record finds the same damage. Where `writes`, the step holds the two store writes as well: the last suffix's
+  /// hole. A load that reports damage is refused: `recovered` holds what its replay computes, it installs nothing, hands
+  /// on no end and writes nothing, and the run ends there, since a later load of the same record finds the same damage.
+  /// Where `writes`, the step holds the two store writes as well: the last suffix's
   /// certified end rises to the blocks the load read whole, and the tenure's own suffix starts at the
   /// predecessor's reserved end with the floor's capacity. A record that names no checkpoint opens cold: the
   /// recovery loads nothing, keeps no suffix and owes no entry, the floor of required history is the reserved end,
@@ -394,13 +401,15 @@ module suffix {
     val cold = not(named)
     def firstHole(sfx: Suffix): int = lsns(sfx).fold(sfx.end, (h, l) => if (l < h and not(whole(sfx, l))) l else h)
     val levels = 1.to(suffixes.length()).map(k => (k, suffixes[k - 1]))
-    val excluded = levels.fold(Set(), (acc, ks) =>
-      acc.union(recordsOf(ks._2, lsns(ks._2)).filter(r => r.kind != "ins").map(r => r.old)))
+    val excluded: Set[(int, int)] = levels.fold(Set(), (acc, ks) =>
+      acc.union(recordsOf(ks._2, lsns(ks._2)).filter(r => r.kind != "ins").map(r => (ks._1, r.old))))
     val inserted = levels.fold(Set(), (acc, ks) => acc.union(
       recordsOf(ks._2, lsns(ks._2).filter(l => l < firstHole(ks._2))).filter(r => r.kind != "rem").map(r => (ks._1, r))))
     val dropped = levels.fold(Set(), (acc, ks) => acc.union(
       recordsOf(ks._2, lsns(ks._2).filter(l => l >= firstHole(ks._2))).filter(r => r.kind != "rem").map(r => r.id)))
-    val eligible = base.map(r => (0, r)).union(inserted).filter(p => not(excluded.contains(p._2.id)))
+    def took(k: int): Took = { ins: inserted.filter(p => p._1 == k).map(p => p._2.id),
+      rem: excluded.filter(p => p._1 == k).map(p => p._2) }
+    val eligible = base.map(r => (0, r)).union(inserted).filter(p => not(excluded.exists(x => x._2 == p._2.id)))
     // Of one key, the latest incarnation alone stays a candidate.
     val candidates = eligible.filter(p => eligible.forall(q => q._2.key != p._2.key or q._2.id <= p._2.id))
     val loaded = candidates.filter(p => candidates.forall(q => q == p or q._2.unit != p._2.unit or q._1 < p._1))
@@ -410,22 +419,26 @@ module suffix {
     val capacityNext = (if (floor < reserved) floor else reserved) + J
     val bare = suffixes.length() == 0
     val end = if (bare or firstInvalid(last(suffixes)) <= last(suffixes).certified) 0 else firstInvalid(last(suffixes))
-    val opens = cold or (writes and not(damaged))
+    val refused = damaged
+    val opens = cold or (writes and not(refused))
+    val installed = if (refused) Set() else loaded.map(p => p._2)
     all {
       Set("lost", "transferred", "dropped").contains(phase),
       tick(if (cold) "coldOpen" else if (phase == "transferred") "handoffRecover" else act),
-      phase' = if (opens) "serving" else if (damaged) "refused" else "loaded",
+      phase' = if (opens) "serving" else if (refused) "refused" else "loaded",
       pending' = late, region' = region, replaced' = replaced, durable' = reserved, certified' = reserved,
-      liveAt' = Map(), durableLive' = loaded.map(p => p._2), before' = if (cold) Set() else durableLive,
+      liveAt' = Map(), durableLive' = installed, before' = if (cold) Set() else durableLive,
       chain' = if (opens and end > 0) raised(suffixes, end) else suffixes,
-      owed' = if (opens) 0 else end,
-      applied' = if (bare) applied else applied.put(last(suffixes).session, recordsOf(last(suffixes), lsns(last(suffixes)))),
+      owed' = if (opens or refused) 0 else end,
+      applied' = if (bare) applied else applied.put(last(suffixes).session, took(suffixes.length())),
+      departed' = levels.filter(ks => ks._1 < suffixes.length() and took(ks._1) != applied.get(ks._2.session))
+        .map(ks => ks._2.session),
       cut' = floor, base' = base, named' = named, passCut' = -1, passBase' = Set(),
       recovered' = loaded.map(p => p._2), damage' = damaged,
-      conflict' = loaded.size() + superseded.size() != eligible.size(), excludedIds' = excluded,
+      conflict' = loaded.size() + superseded.size() != eligible.size(), excludedIds' = excluded.map(p => p._2),
       supersededIds' = superseded.map(p => p._2.id), droppedIds' = dropped, session' = session + 2,
       drainPublished' = false,
-      live' = loaded.map(p => p._2), ever' = ever, nextId' = nextId, held' = Set(), payload' = payload,
+      live' = installed, ever' = ever, nextId' = nextId, held' = Set(), payload' = payload,
       removedIds' = removedIds, insAt' = insAt, damagedLsns' = damagedLsns,
       tombAt' = if (opens and reserved < capacityNext and not(bare))
         openTombs(if (end > 0) end else last(suffixes).certified) else tombAt,
@@ -440,7 +453,7 @@ module suffix {
   /// The first store write raises the certified end of the chain's last suffix to the end that the load established.
   action raiseEnd: bool = all {
     phase == "loaded", owed > 0, tick("raiseEnd"), phase' = phase, sameLog, sameMedia, sameLive,
-    chain' = raised(chain, owed), owed' = 0, applied' = applied, cut' = cut, base' = base, named' = named,
+    chain' = raised(chain, owed), owed' = 0, applied' = applied, departed' = departed, cut' = cut, base' = base, named' = named,
     passCut' = passCut, passBase' = passBase, recovered' = recovered, damage' = damage, conflict' = conflict,
     excludedIds' = excludedIds, supersededIds' = supersededIds, droppedIds' = droppedIds, session' = session,
     drainPublished' = drainPublished,
@@ -502,12 +515,15 @@ module suffix {
   /// A recovery took the step: the successor's after a host loss, the one after a planned transfer, or the cold
   /// open behind a fallback.
   val recovering = Set("recover", "load", "handoffRecover", "coldOpen").contains(ev)
-  /// CLOSED-TAIL: a load of this state's record applies from each suffix that a later one follows exactly the records
-  /// that the load which established its end applied, and finds no hole below that end; where a fault damaged a block
-  /// below the end, it finds the hole and is refused.
-  val ClosedEndExact = suffixes.foldl(true, (ok, sfx) => ok and (sfx.session == last(suffixes).session
-    or (if (lsns(sfx).exists(l => damagedLsns.contains(l))) firstInvalid(sfx) < sfx.certified
-      else firstInvalid(sfx) == sfx.certified and recordsOf(sfx, lsns(sfx)) == applied.get(sfx.session))))
+  /// The LSNs of an earlier suffix's required history below its certified end.
+  def below(sfx: Suffix): Set[int] = (if (sfx.start > cut) sfx.start else cut).to(sfx.certified - 1)
+  /// CLOSED-TAIL: a load takes from each suffix that a later one follows exactly what the load which established its
+  /// end took, and finds no hole below that end; where a fault damaged a block below a certified end, the load is
+  /// refused. A refused load installs nothing and hands on no end.
+  val ClosedEndExact = recovering implies ((phase == "refused" implies (live == Set() and owed == 0))
+    and (if (chain.foldl(false, (hit, sfx) => hit or below(sfx).exists(l => damagedLsns.contains(l)))) phase == "refused"
+      else suffixes.foldl(true, (ok, sfx) => ok and (sfx.session == last(suffixes).session
+        or (not(departed.contains(sfx.session)) and firstInvalid(sfx) == sfx.certified)))))
   /// P6: no two recovered entries own one unit or one key.
   val OneOwner = recovered.forall(a => recovered.forall(b => a == b or (a.unit != b.unit and a.key != b.key)))
   /// P5: a recovery loads only acknowledged entries, and every checkpoint entry it does not load is excluded by a
@@ -651,8 +667,8 @@ module suffixClosed {
     S::session' = S::session, S::ever' = S::ever, S::nextId' = S::nextId, S::lsnHead' = S::lsnHead,
     S::open' = S::open, S::reserved' = S::reserved, S::capacity' = S::capacity, S::start' = S::start,
     S::region' = S::region, S::pending' = S::pending, S::replaced' = S::replaced,
-    S::certified' = S::certified, S::chain' = S::chain, S::owed' = S::owed, S::applied' = S::applied, S::cut' = S::cut,
-    S::base' = S::base, S::named' = S::named,
+    S::certified' = S::certified, S::chain' = S::chain, S::owed' = S::owed, S::applied' = S::applied, S::departed' = S::departed,
+    S::cut' = S::cut, S::base' = S::base, S::named' = S::named,
     S::passCut' = S::passCut, S::passBase' = S::passBase, S::liveAt' = S::liveAt,
     S::before' = S::before, S::removedIds' = S::removedIds, S::tombAt' = S::tombAt, S::insAt' = S::insAt,
     S::damagedLsns' = S::damagedLsns, S::drainPublished' = S::drainPublished, S::dropFloor' = S::dropFloor,

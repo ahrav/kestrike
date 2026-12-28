@@ -45,7 +45,7 @@ use super::warm_sim::{
     predecessor_session, prefix, regioned, shard_store, storage, tenure_a_with, tick,
 };
 
-const RUNS: [(&str, usize); 21] = [
+const RUNS: [(&str, usize); 24] = [
     ("tombLost", 1),
     ("replaceOther", 1),
     ("replaceWhole", 1),
@@ -67,6 +67,9 @@ const RUNS: [(&str, usize); 21] = [
     ("stopBetweenWrites", 2),
     ("splitAtClosedEnd", 2),
     ("damageBelowClosedEnd", 2),
+    ("landBeforeRaise", 2),
+    ("wholeBehindDamage", 1),
+    ("damagedTail", 1),
 ];
 const BLOCKS: u64 = 4;
 const RESERVE: u64 = 3;
@@ -114,6 +117,17 @@ impl State {
         self.chain.iter().cloned().chain(own).collect()
     }
 
+    /// The first LSN of the chain's last suffix whose block is not whole on the medium of this state.
+    fn first_hole(&self) -> (u64, u64) {
+        let last = self.chain.last().expect("premise: a chain");
+        let whole = |lsn: &u64| {
+            let mut blocks = self.region.values();
+            blocks.any(|b| b.lsn == *lsn as i64 && !b.damaged)
+        };
+        let hole = (last.start..last.end).find(|lsn| !whole(lsn));
+        (last.session, hole.unwrap_or(last.end))
+    }
+
     fn reserve(&self) -> u64 {
         RESERVE.min(self.capacity - self.start).max(1)
     }
@@ -124,6 +138,7 @@ enum Driver {
     Faithful,
     NoEnds,
     EndPastHole,
+    EndAtWrite,
     LateBlockLost,
 }
 
@@ -376,7 +391,7 @@ impl World {
         }
     }
 
-    fn installed(&self, storage: &Storage<TestPlatform>, st: &State) -> Result<(), String> {
+    fn resident(&self, storage: &Storage<TestPlatform>, live: &[Mutation]) -> Result<(), String> {
         let mut facts = Vec::new();
         storage.slot_facts_into(&mut facts).expect("a live pool");
         let held: BTreeSet<_> = (facts.iter().enumerate())
@@ -387,10 +402,15 @@ impl World {
             let entry = &self.entries[&m.id];
             (entry.slot(), entry.session, m.id, prefix() + m.unit)
         };
-        let model: BTreeSet<_> = st.recovered.iter().map(entry).collect();
-        if held != model {
-            return Err("installed entries".into());
+        let model: BTreeSet<_> = live.iter().map(entry).collect();
+        match held == model {
+            true => Ok(()),
+            false => Err("installed entries".into()),
         }
+    }
+
+    fn installed(&self, storage: &Storage<TestPlatform>, st: &State) -> Result<(), String> {
+        self.resident(storage, &st.recovered)?;
         let mut reader = storage.register().expect("a registration");
         for key in KEYS {
             let found = match lookup(&mut reader, &object_key(key), 4) {
@@ -467,8 +487,13 @@ impl World {
             if !refused || warm.suffix_damage == 0 || volume.certified().is_some() {
                 return Err(named(format!("a damaged load ended {outcome:?}")));
             }
+            self.resident(&storage, &st.live).map_err(named)?;
+            if st.owed != 0 {
+                return Err(named("ends of a refused load".into()));
+            }
             let kept: State = before.cloned().ok_or("a first load is whole")?;
             self.agree(&kept).map_err(named)?;
+            self.agree(&st).map_err(named)?;
             return Ok((at, st));
         }
         if outcome != MetadataOutcome::Open || warm.suffix_damage != 0 {
@@ -496,7 +521,7 @@ impl World {
             return Err(named("closed suffixes".into()));
         }
         let active = self.held().0.value().active;
-        let ends = match self.driver {
+        let mut ends = match self.driver {
             Driver::NoEnds => LoadedEnds::assumed(pair, active, &[]),
             Driver::EndPastHole => {
                 let past: Vec<_> = wanted.iter().map(|&(s, end)| (s, end + 1)).collect();
@@ -521,6 +546,10 @@ impl World {
                     self.records.schedule(Arm::Pass);
                     self.records.schedule(Arm::Pass);
                     self.records.schedule(Arm::Unsent);
+                    if self.driver == Driver::EndAtWrite {
+                        let (session, end) = before.first_hole();
+                        ends = LoadedEnds::assumed(pair, active, &[(self.sessions[&session], end)]);
+                    }
                     let opened = self.opens(&storage, &ends, after.reserve());
                     let unsent = WriteRefused::Store(StoreError::Refused(Refusal::Unsent));
                     let stopped = opened.as_ref().is_err_and(|error| *error == unsent);
@@ -629,6 +658,7 @@ fn a_replay_past_a_closed_end_and_a_driver_that_departs_fail_at_their_states() {
     for (name, driver, error) in [
         ("chainABC", Driver::NoEnds, "state 5: ancestry"),
         ("chainABC", Driver::EndPastHole, "state 5: ancestry"),
+        ("landBeforeRaise", Driver::EndAtWrite, "state 9: ancestry"),
         (
             "stopBetweenWrites",
             Driver::LateBlockLost,
@@ -646,7 +676,7 @@ fn var<'v>(trace: &'v mut Value, i: usize, name: &str) -> &'v mut Value {
 #[test]
 fn an_altered_chain_trace_fails_at_the_state_it_changes() {
     type Edit = fn(&mut Value);
-    let rows: [(&str, &str, Edit); 9] = [
+    let rows: [(&str, &str, Edit); 13] = [
         ("removedAgain", "state 7: ends of the load", |trace| {
             *var(trace, 7, "owed") = int(2);
         }),
@@ -682,6 +712,23 @@ fn an_altered_chain_trace_fails_at_the_state_it_changes() {
                 *var(trace, 8, "damage") = false.into();
             },
         ),
+        ("damageBelowClosedEnd", "state 8: ancestry", |trace| {
+            var(trace, 8, "chain")[0]["certified"] = int(2);
+        }),
+        ("wholeBehindDamage", "state 9: cut", |trace| {
+            *var(trace, 9, "cut") = int(1);
+        }),
+        (
+            "wholeBehindDamage",
+            "state 9: ends of a refused load",
+            |trace| {
+                *var(trace, 9, "owed") = int(1);
+            },
+        ),
+        ("wholeBehindDamage", "state 9: installed entries", |trace| {
+            let ever = var(trace, 9, "ever").clone();
+            *var(trace, 9, "live") = ever;
+        }),
     ];
     for (name, error, edit) in rows {
         let edited = altered(run(name).json, edit);

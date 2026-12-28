@@ -803,7 +803,7 @@ const WRITERS: [Writer; 28] = [
     Writer {
         tool: "suffix_fixtures",
         style: Style::Record,
-        count: 33,
+        count: 36,
         recipes: &[
             "tombLost",
             "replaceOther",
@@ -834,6 +834,9 @@ const WRITERS: [Writer; 28] = [
             "stopBetweenWrites",
             "splitAtClosedEnd",
             "damageBelowClosedEnd",
+            "landBeforeRaise",
+            "wholeBehindDamage",
+            "damagedTail",
             "handoffCutExact",
             "handoffCutDamageReported",
             "handoffLostDuringDrain",

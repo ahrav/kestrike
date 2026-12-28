@@ -132,7 +132,7 @@ macro_rules! runs {
     };
 }
 
-static RUNS: [Run; 33] = runs![
+static RUNS: [Run; 36] = runs![
     "tombLost": 3 of 8, "publish";
     "replaceOther": 3 of 9, "publish";
     "replaceWhole": 3 of 10, "publish";
@@ -162,6 +162,9 @@ static RUNS: [Run; 33] = runs![
     "stopBetweenWrites": 5 of 11, "lose";
     "splitAtClosedEnd": 3 of 10, "lose";
     "damageBelowClosedEnd": 3 of 8, "lose";
+    "landBeforeRaise": 5 of 12, "lose";
+    "wholeBehindDamage": 6 of 9, "corrupt";
+    "damagedTail": 6 of 9, "corrupt";
     "handoffCutExact": 5 of 15, "stopFills";
     "handoffCutDamageReported": 5 of 16, "stopFills";
     "handoffLostDuringDrain": 3 of 9, "stopFills";
@@ -169,12 +172,12 @@ static RUNS: [Run; 33] = runs![
 ];
 /// The steps the replay drives, by the action they take. Later steps of these actions stand behind a trace's stop.
 const TAKEN: [(&str, usize); 6] = [
-    ("complete", 43),
-    ("evict", 6),
-    ("fill", 42),
+    ("complete", 48),
+    ("evict", 7),
+    ("fill", 47),
     ("land", 2),
     ("replace", 2),
-    ("seal", 48),
+    ("seal", 54),
 ];
 /// The model's `J`.
 const BLOCKS: u64 = 4;

@@ -91,6 +91,7 @@ const CLOSED_ON_LATE: Recipe = &[LATE_REMOVE, &[LOAD_LATE, "raiseEnd", "openSuff
 #[rustfmt::skip]
 const SPLIT_LATE: &[&str] = &["fill(1, 1, true)", "seal", "nondet b = pending.filter(b => b.lsn == 0).oneOf() land(b)",
                               "lose", LOAD_LATE, "raiseEnd", "openSuffix", LAND];
+const TWO_UNCERTIFIED: &[&str] = &[FILL_X, "seal", COMPLETE, FILL_Y, "seal", COMPLETE];
 const COLD: Recipe = &[COLD_ROOT, &["fallBack", "recover"]];
 #[rustfmt::skip]
 const COLD_REMOVED: Recipe = &[PUBLISHED_X, &[EVICT_X, "seal", COMPLETE, FILL_Y, "seal", COMPLETE, "certify",
@@ -176,7 +177,13 @@ const RUNS: &[(&str, Recipe, &str)] = &[
     ("splitAtClosedEnd", &[SPLIT_LATE, &["lose", "recover"]],
      "witnessClosedBlock and not(damage) and recovered.size() == 0 and chain[0].certified == 1"),
     ("damageBelowClosedEnd", &[&[FILL_X, "seal", COMPLETE, "lose", "recover", "corrupt(0)", "lose", "recover"]],
-     r#"damage and phase == "refused" and recovered.size() == 0 and chain.length() == 2"#),
+     r#"damage and phase == "refused" and recovered.size() == 0 and live == Set() and chain.length() == 2"#),
+    ("landBeforeRaise", &[LATE_REMOVE, &[LOAD_LATE, LAND, "raiseEnd", "openSuffix", "lose", "recover"]],
+     "witnessClosedBlock and not(damage) and chain[0].certified == 1 and recovered.size() == 1 and recovered.forall(r => r.id == 1)"),
+    ("wholeBehindDamage", &[TWO_UNCERTIFIED, &["corrupt(0)", "lose", "recover"]],
+     r#"damage and phase == "refused" and live == Set() and chain.length() == 1 and chain[0].certified == 0"#),
+    ("damagedTail", &[TWO_UNCERTIFIED, &["corrupt(1)", "lose", "recover"]],
+     "not(damage) and chain[0].certified == 1 and recovered.size() == 1 and recovered.forall(r => r.id == 1)"),
 ];
 
 const RUN_SETTINGS: &[(&str, Pairs)] = &[("uncertifiedCap", TIGHT)];
@@ -186,7 +193,7 @@ const SKIP_HOLES: (&str, &str) = (r#"lsns(ks._2).filter(l => l < firstHole(ks._2
                                   r#"lsns(ks._2)).filter(r => r.kind != "rem")"#);
 const LOADED: &str = "val loaded = candidates.filter(p => candidates.forall(q => q == p or q._2.unit != p._2.unit or q._1 < p._1))";
 const EXCLUDED: &str =
-    r#"acc.union(recordsOf(ks._2, lsns(ks._2)).filter(r => r.kind != "ins").map(r => r.old)))"#;
+    r#"acc.union(recordsOf(ks._2, lsns(ks._2)).filter(r => r.kind != "ins").map(r => (ks._1, r.old))))"#;
 #[rustfmt::skip]
 const RELEASE_EARLY: &[(&str, &str)] = &[("        held' = held.union(Set(r.unit)), removedIds' = removedIds.union(Set(r.id)),",
                                           "        held' = held, removedIds' = removedIds.union(Set(r.id)),")];
@@ -208,7 +215,7 @@ const MUTANTS: &[(&str, &str, &str, Pairs)] = &[
      &[("ls.filter(l => whole(sfx, l))", "ls.filter(l => valid(sfx, l))")]),
     ("no-exclusion", "midRegion", "NoResurrection", &[(EXCLUDED, "acc)")]),
     ("frontier-before-hole", "frontierBehindHole", "NoResurrection",
-     &[(EXCLUDED, r#"acc.union(recordsOf(ks._2, lsns(ks._2).filter(l => l < firstHole(ks._2))).filter(r => r.kind != "ins").map(r => r.old)))"#)]),
+     &[(EXCLUDED, r#"acc.union(recordsOf(ks._2, lsns(ks._2).filter(l => l < firstHole(ks._2))).filter(r => r.kind != "ins").map(r => (ks._1, r.old))))"#)]),
     ("withhold-across-levels", "crossLevelDamage", "Retained",
      &[("q._2.unit != p._2.unit or q._1 < p._1))", "q._2.unit != p._2.unit))")]),
     ("wrap-before-floor", "wrapRefused", "HistoryNotReused",
@@ -231,8 +238,7 @@ const MUTANTS: &[(&str, &str, &str, Pairs)] = &[
     ("fallback-leaves-suffix", "fallBackUnnames", "UnnamedHoldsNothing", &[(DROP, KEEPS_CHAIN)]),
     ("cold-open-reloads-durable", "coldAgain", "ColdOpenIsEmpty",
      &[(RECOVERED_DAMAGE, "recovered' = if (cold) durableLive else loaded.map(p => p._2), damage' = damaged,"),
-       ("live' = loaded.map(p => p._2), ever' = ever,",
-        "live' = if (cold) durableLive else loaded.map(p => p._2), ever' = ever,")]),
+       ("live' = installed, ever' = ever,", "live' = if (cold) durableLive else installed, ever' = ever,")]),
     ("cut-at-publish", "publishAfterRecordedRemoval", "RecoveredIntact",
      &[("cut' = passCut, base' = passBase,", "cut' = lsnHead, base' = passBase,")]),
     ("cap-skipped", "uncertifiedCap", "UncertifiedBounded",
@@ -253,6 +259,11 @@ const MUTANTS: &[(&str, &str, &str, Pairs)] = &[
      &[("else firstInvalid(last(suffixes))\n", "else firstInvalid(last(suffixes)) + 1\n")]),
     ("end-read-again-at-the-write", "removedAgain", "ClosedEndExact",
      &[("chain' = raised(chain, owed)", "chain' = raised(chain, firstInvalid(last(chain)))")]),
+    ("closed-insert-skipped", "chainABC", "ClosedEndExact",
+     &[(r#".filter(r => r.kind != "rem").map(r => (ks._1, r))"#,
+        r#".filter(r => r.kind != "rem" and ks._1 == suffixes.length()).map(r => (ks._1, r))"#)]),
+    ("load-ignores-its-damage", "damageBelowClosedEnd", "ClosedEndExact",
+     &[("val refused = damaged", "val refused = false")]),
 ];
 
 /// A mutant listed here follows this recipe in place of its run's.
@@ -268,11 +279,13 @@ const MUTANT_RECIPES: &[(&str, Recipe)] = &[
                                   "corrupt(0)", "lose", "recover"]]),
     ("forgets-damaged-tombstone", &[&[FILL_X, "seal", COMPLETE, EVICT_X, "seal", COMPLETE, "certify",
                                       "fill(2, 1, false)", "lose", "recover", "corrupt(1)", "lose", "recover"]]),
-    ("open-tail", &[CLOSED_ON_LATE[0], CLOSED_ON_LATE[1], &[LAND]]),
-    ("record-read-past-the-closed-end", &[SPLIT_LATE]),
-    ("own-suffix-with-no-raised-end", &[&[FILL_X, "seal", COMPLETE, "lose", "load(Set())", "openSuffix"]]),
+    ("open-tail", &[CLOSED_ON_LATE[0], CLOSED_ON_LATE[1], &[LAND, "lose", "recover"]]),
+    ("record-read-past-the-closed-end", &[SPLIT_LATE, &["lose", "recover"]]),
+    ("own-suffix-with-no-raised-end", &[&[FILL_X, "seal", COMPLETE, "lose", "load(Set())", "openSuffix", "lose",
+                                          "recover"]]),
     ("end-past-hole", &[&[FILL_X, "seal", COMPLETE, "lose", "recover"]]),
-    ("end-read-again-at-the-write", &[LATE_REMOVE, &[LOAD_LATE, LAND, "raiseEnd", "openSuffix"]]),
+    ("end-read-again-at-the-write", &[LATE_REMOVE, &[LOAD_LATE, LAND, "raiseEnd", "openSuffix", "lose", "recover"]]),
+    ("closed-insert-skipped", &[&[FILL_X, "seal", COMPLETE, "lose", "recover", "lose", "recover"]]),
 ];
 
 #[rustfmt::skip]
