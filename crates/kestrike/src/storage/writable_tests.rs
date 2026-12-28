@@ -2948,6 +2948,63 @@ fn lend_frames<'s, 'a>(
     packets
 }
 
+/// This helper uses the PUT DATA layout of [`lend_frames`]. After `TableFull` or `PoolExhausted`, it steps the device and retries the refused piece with its original checksum. Once `lend_offer` succeeds, it checks each fragment with `fill.verified`.
+fn offer_frames<'s, 'a>(
+    dev: &mut Device<'s, 'a>,
+    buffers: &'a super::device::BufferArena<TestPlatform>,
+    fill: &mut WritableFill<'s, 'a, TestPlatform>,
+    payload: &[u8],
+    around: u8,
+) -> Vec<super::device::Buffer<'a>> {
+    let crc = Crc32c::detect();
+    let fragments = cut(payload.len(), fill.lends(&dev.volume).unwrap());
+    let header = match fragments.len() {
+        1 => 0,
+        _ => header_bytes(payload.len() as u64, CHUNK) as usize,
+    };
+    let (mut packets, mut pieces) = (Vec::new(), Vec::new());
+    for (n, range) in fragments.iter().enumerate() {
+        let front = if n == 0 { header } else { 0 };
+        let (at, fragment) = (IO_UNIT + front, &payload[range.clone()]);
+        let mut packet = buffers
+            .acquire(super::device::PoolKind::ReadResponse)
+            .unwrap();
+        packet.bytes_mut().fill(around);
+        packet.bytes_mut()[at..at + fragment.len()].copy_from_slice(fragment);
+        let source = packet.source(at..at + fragment.len()).unwrap();
+        // SAFETY: the case reads the packet through references it makes after the fill's calls returned.
+        let piece = unsafe { source.hold_edged(front as u32) }.unwrap();
+        pieces.push((piece, crc.checksum(fragment)));
+        packets.push(packet);
+    }
+    let stated: Vec<u32> = pieces.iter().map(|(_, checksum)| *checksum).collect();
+    let (mut offered, mut again, mut lent) = (pieces.into_iter(), None, 0);
+    let mut out = Vec::with_capacity(16);
+    for round in 0.. {
+        assert!(round < 64, "the fill takes the offer");
+        let mut offer = again.take().into_iter().chain(offered.by_ref());
+        match fill.lend_offer(&mut dev.volume, &mut offer, &mut ample_io()) {
+            Ok(_) => break,
+            Err((taken, piece, ReceiveError::TableFull | ReceiveError::PoolExhausted)) => {
+                lent += taken;
+                again = Some((piece, stated[lent]));
+            }
+            Err((_, _, error)) => panic!("the offer refused {error:?}"),
+        }
+        step(&mut dev.volume, &dev.control, &mut out);
+        out.clear();
+    }
+    for (range, checksum) in fragments.iter().zip(stated) {
+        assert!(
+            fill.verified(range.start as u64, checksum),
+            "the piece at {}",
+            range.start
+        );
+    }
+    super::volume_fixture::receive_all(fill, &mut dev.volume, &dev.control, &[], 1);
+    packets
+}
+
 #[test]
 fn a_fill_lent_as_its_frames_lie_stores_the_copying_road_s_bytes_and_reads_each_packet_in_place() {
     let lengths = [
@@ -3056,6 +3113,25 @@ fn a_fill_lent_as_its_frames_lie_stores_the_copying_road_s_bytes_and_reads_each_
             assert!(dev.read(&lease) == payload, "len {len}");
             drop((lease, packets));
             retire_all(&storage, &[copied, lent]);
+            let offered = key(100 + n as u8);
+            let commands = super::volume_fixture::writes(&dev.control);
+            let mut fill = reserve(&storage, &offered, 0, len).unwrap();
+            dev.volume.lend_ahead(true);
+            let packets = offer_frames(&mut dev, &buffers, &mut fill, &payload, AROUND);
+            dev.volume.lend_ahead(false);
+            let sent = super::volume_fixture::writes(&dev.control) - commands;
+            settle(&mut dev.volume, &dev.control);
+            let by_offer = extent(&storage, &dev.control, locator_of(&storage, &fill));
+            assert!(
+                sent == commands_of(len) && by_copy[fixed..] == by_offer[fixed..],
+                "len {len}: one offer of every frame, sent ahead of its counts, stores the copying road's bytes in its commands"
+            );
+            let lease = fill
+                .publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())
+                .unwrap();
+            assert!(dev.read(&lease) == payload, "len {len}: the offer");
+            drop((lease, packets));
+            retire_all(&storage, &[offered]);
         }
     }
 }
