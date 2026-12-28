@@ -30,7 +30,7 @@ const LANDED: &[Row] = &[
     ("Activation", (1, 1), (1, 1)),
     ("RecordHeader", (3, 3), (3, 3)),
     ("RecoveryBlock", (32772, 32773), (32772, 32773)),
-    ("CheckpointUnit", (0, 3), (3, 3)),
+    ("CheckpointUnit", (0, 3), (2, 2)),
     ("Watermark", (2, 3), (2, 2)),
     ("Assignment", (3, 3), (3, 3)),
     ("Frame", (4, 4), (4, 4)),
@@ -61,7 +61,7 @@ const TABLE: &[Row] = &[
     ("Activation", (1, 1), (1, 1)),
     ("RecordHeader", (3, 3), (3, 3)),
     ("RecoveryBlock", (32772, 32773), (32772, 32773)),
-    ("CheckpointUnit", (0, 3), (2, 2)),
+    ("CheckpointUnit", (0, 3), (3, 3)),
     ("Watermark", (2, 3), (2, 2)),
     ("Assignment", (3, 3), (3, 3)),
     ("Frame", (4, 4), (4, 4)),
@@ -786,19 +786,19 @@ fn the_checkpoint_unit_s_break_ends_at_the_reader_s_row_and_this_build_reads_wha
     };
     let marked = Versions {
         reads: (0, 3),
-        writes: (3, 3),
+        writes: (2, 2),
     };
     assert_eq!(ends, [reader]);
     assert_eq!(landed, Some(marked));
-    assert_eq!((current.reads, current.writes), ((0, 3), (2, 2)));
+    assert_eq!((current.reads, current.writes), ((0, 3), (3, 3)));
     let without: Vec<Break> = (BREAKS.into_iter())
         .filter(|each| each.family != name)
         .collect();
     assert_eq!(unrecorded(LANDED, &without), [""; 0]);
     for row in [reader, keyed] {
         assert_eq!(
-            unrecorded(&with_rows(name, row.reads, row.writes), &without),
-            [""; 0],
+            unrecorded(&with_rows(name, row.reads, row.writes), &BREAKS),
+            ["CheckpointUnit 2 to 3 is refused with no break that holds its two rows"],
             "a landed row of reads {:?} and writes {:?}",
             row.reads,
             row.writes
@@ -807,7 +807,7 @@ fn the_checkpoint_unit_s_break_ends_at_the_reader_s_row_and_this_build_reads_wha
     for reads in [(0, 1), (0, 0)] {
         assert_eq!(
             unrecorded(&with_rows(name, reads, (0, 0)), &BREAKS),
-            ["CheckpointUnit 0 to 2 is refused with no break that holds its two rows"]
+            ["CheckpointUnit 0 to 3 is refused with no break that holds its two rows"]
         );
     }
 }

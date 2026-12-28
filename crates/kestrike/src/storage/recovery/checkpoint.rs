@@ -268,7 +268,7 @@ pub(crate) const KEYED_VERSION: u32 = READ_FORM + 1;
 pub(crate) const MARKED_VERSION: u32 = KEYED_VERSION + 1;
 
 /// Captures write `WRITTEN_VERSION` as their checkpoint family version.
-pub(crate) const WRITTEN_VERSION: u32 = KEYED_VERSION;
+pub(crate) const WRITTEN_VERSION: u32 = MARKED_VERSION;
 
 pub(crate) const KEPT_VERSION: u32 = KEYED_VERSION;
 
