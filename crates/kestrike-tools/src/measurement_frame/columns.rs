@@ -9,8 +9,9 @@ use crate::python::{equal, str_of, type_name};
 use crate::text::{Text, text, try_text};
 
 /// `identity_values` maps each name of [`IDENTITY`] to its value in the cell key `key`, in the order
-/// of [`IDENTITY`]. The map is empty if `key` contains a lone surrogate, [`json::try_parse`] refuses
-/// the text, or the parsed value is anything other than an array of length `IDENTITY.len()`.
+/// of [`IDENTITY`]. The map is empty, inside `Ok`, if `key` contains a lone surrogate, if
+/// [`json::try_parse`] returns its inner error for a text that is no JSON, or if the parsed value
+/// is anything other than an array of length `IDENTITY.len()`: such a key names no cell.
 ///
 /// [`json::try_parse`] tracks open containers on the heap and refuses nesting past
 /// [`json::MAX_DEPTH`] levels, but dropping a parsed value recurses through its levels and can
@@ -18,10 +19,11 @@ use crate::text::{Text, text, try_text};
 ///
 /// # Errors
 ///
-/// `identity_values` returns [`Refusal::unfit`], the marked fault with an empty sentence that the
-/// read of a campaign file gives, where a reservation of the reader, of a name or of the map fails.
-/// A failed reservation outranks a syntax error later in the text: the reader stops at the
-/// reservation, and `identity_values` returns the refusal.
+/// `identity_values` returns [`Refusal::unfit`] where a reservation of the reader, of a name or of
+/// the map fails: the outer error of [`json::try_parse`], and the marked fault with an empty
+/// sentence that the parse of a campaign file's JSON gives for a failed reservation. A failed
+/// reservation outranks a syntax error later in the text: the reader stops at the reservation, and
+/// `identity_values` returns the refusal.
 #[must_use = "identity_values only computes the map"]
 pub fn identity_values(key: &Text) -> Result<Object, Refusal> {
     let mut values = Object::new();
