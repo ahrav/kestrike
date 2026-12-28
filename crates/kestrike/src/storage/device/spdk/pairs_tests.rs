@@ -287,6 +287,82 @@ fn a_held_nvme_read_does_not_start_after_the_shared_translation_was_revoked() {
 }
 
 #[test]
+fn two_held_reads_on_the_two_pairs_stay_unsent_behind_a_withdrawn_registration() {
+    for withdrawn in [false, true] {
+        SCRIPT.take();
+        let bdf = format!("scripted:held-two-pairs-{withdrawn}");
+        script(&bdf, SERIAL, 9);
+        SCRIPT.with_borrow_mut(|script| {
+            script.facts = Some(NamespaceFacts {
+                max_queue_size: 8,
+                ..facts()
+            });
+        });
+        let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+        let (mut registration, stale) = registration_tests::ready_until_stale(&env, &arena);
+        let config = SpdkConfig {
+            queue_depth: 10,
+            queue_pairs: 2,
+            ..CONFIG
+        };
+        let limits = ReservationLimits::new(2, 2, 10, 10).unwrap();
+        let attached = configure_with(&bdf, &mut registration, config, limits).unwrap();
+        let mut disk = of_kind(attached, DeviceKind::Nvme);
+        let mut pages = vec![0u8; 4 * PAGE];
+        let len = u32::try_from(pages.len()).unwrap();
+        disk.mark_verified(DmaRange::new(NonNull::from(&mut pages[..]).cast(), 0, len));
+        for (token, unit) in [(0, 0), (1, 8)] {
+            let taken = submit_at(&mut disk, Kind::Read, (token, unit), &mut pages);
+            assert_eq!(taken, Ok(()), "withdrawn {withdrawn}: read {token}");
+        }
+        assert_eq!(
+            count(Call::Submit),
+            0,
+            "premise, withdrawn {withdrawn}: both reads are held"
+        );
+        if withdrawn {
+            stale();
+            assert!(registration.recheck().is_err());
+            assert!(!registration.is_ready());
+        }
+        let mut picked = pick(&mut disk, 2);
+        picked.sort_unstable();
+        let sent: Vec<usize> = SCRIPT.with_borrow(|script| {
+            (script.submits.iter())
+                .map(|submitted| submitted.qpair)
+                .collect()
+        });
+        let pairs = SCRIPT.with_borrow(|script| script.live_pairs.clone());
+        let accepted = disk.witness().accepted;
+        if withdrawn {
+            assert!(
+                sent.is_empty(),
+                "neither held read reaches a pair: {sent:?}"
+            );
+            assert!(picked.is_empty());
+            assert!(disk.lost());
+            assert!(disk.loss_word().is_some_and(|word| word.is_lost()));
+            assert_eq!(disk.controller_event(), None);
+            assert_eq!(accepted, 2, "both reads stay accepted until the stop");
+            assert_eq!(
+                submit_at(&mut disk, Kind::Read, (2, 20), &mut pages),
+                Err(RefusalReason::DeviceGone)
+            );
+        } else {
+            assert_eq!(
+                sent,
+                [pairs[1], pairs[0]],
+                "premise: one read stands on each pair, and the pick sends the last submitted first"
+            );
+            assert_eq!(picked, [0, 1]);
+            assert!(!disk.lost());
+            assert_eq!(accepted, 0);
+        }
+        stop(disk, registration);
+    }
+}
+
+#[test]
 fn on_nvme_a_read_alone_in_a_turn_leaves_at_the_turn_s_pick_and_ends_in_it_as_on_ebs() {
     for kind in [DeviceKind::Nvme, DeviceKind::Ebs] {
         let mut pages = vec![0u8; 4 * PAGE];
@@ -573,6 +649,14 @@ fn a_held_read_is_not_sent_behind_an_observed_loss_or_the_start_of_a_stop() {
         let address = format!("scripted:held-before-event-{lost}");
         let disk = driver(&address, limits_of(8, 10, 2), 2, &mut pages);
         let mut disk = of_kind(disk, DeviceKind::Nvme);
+        disk.set_authority(crate::bind::authority_tests::prepared());
+        assert_eq!(
+            submit(&mut disk, Kind::Read, 0, &mut pages),
+            Err(RefusalReason::NotVerified)
+        );
+        assert!(pick(&mut disk, 2).is_empty());
+        assert_eq!(count(Call::Submit), 0);
+        disk.admit_medium(&crate::storage::Fenced::assumed_for(disk.own()));
         assert_eq!(submit(&mut disk, Kind::Read, 0, &mut pages), Ok(()));
         assert_eq!(count(Call::Submit), 0);
         if lost {
@@ -738,4 +822,80 @@ fn an_attach_takes_the_pairs_it_asks_while_the_controller_grants_them_and_states
         let left = SCRIPT.with_borrow(|script| script.live_pairs.clone());
         assert!(left.is_empty(), "{why}: the stop freed each pair");
     }
+}
+
+#[test]
+fn an_attach_whose_deadline_is_due_behind_its_first_pair_s_allocation_parks_ahead_of_the_second() {
+    use std::cell::RefCell;
+    use std::io::Write;
+    use std::rc::Rc;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use super::attach_tests::configure_within;
+    use super::connect::SCRIPTED_PARK;
+    use super::disk_tests::pause;
+
+    struct Notice(Rc<RefCell<Vec<u8>>>);
+    impl Write for Notice {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.borrow_mut().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let bdf = "scripted:pairs-deadline";
+    let supervisor = Arc::new(registration_tests::Recorder::new());
+    let (watchdog, clock) = crate::native::watchdog_tests::scripted(supervisor);
+    assert!(!watchdog.due(), "premise: the deadline has time left");
+    let (inside, paused) = pause();
+    let (parking, parked) = std::sync::mpsc::channel();
+    let attaching = std::thread::spawn(move || {
+        SCRIPT.take();
+        script(bdf, SERIAL, 9);
+        Scripted::entering(Call::AllocQpair, paused);
+        let notice = Rc::new(RefCell::new(Vec::new()));
+        let written = notice.clone();
+        SCRIPTED_PARK.set(Some((
+            None,
+            Box::new(move || Some(Box::new(Notice(written.clone())) as Box<dyn Write>)),
+            Box::new(move |_| {
+                let lines = String::from_utf8(notice.borrow().clone()).unwrap();
+                parking.send((lines, calls())).unwrap();
+                panic!("the case ends the park");
+            }),
+        )));
+        let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+        let mut registration = registration_tests::ready(&env, &arena);
+        let config = SpdkConfig {
+            queue_pairs: 2,
+            ..CONFIG
+        };
+        let limits = ReservationLimits::new(2, 2, 10, 10).unwrap();
+        configure_within(bdf, &mut registration, config, limits, &watchdog).map(drop)
+    });
+    inside.entered();
+    assert!(
+        clock.pass(),
+        "premise: the deadline passes while the first allocation runs"
+    );
+    inside.resume();
+    let (lines, log) = parked
+        .recv_timeout(Duration::from_secs(30))
+        .expect("the attach parks");
+    assert!(
+        lines.starts_with("kestrike: the attach outlived its deadline ahead of its queue pair; "),
+        "the park names the gate ahead of the second pair: {lines}"
+    );
+    let allocations = log.iter().filter(|call| **call == Call::AllocQpair);
+    assert_eq!(allocations.count(), 1, "one native allocation: {log:?}");
+    assert!(!log.contains(&Call::RegisterTimeout), "{log:?}");
+    assert!(
+        attaching.join().is_err(),
+        "the park's wait stand-in unwound the attach's thread"
+    );
 }
