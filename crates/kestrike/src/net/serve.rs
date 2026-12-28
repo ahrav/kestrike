@@ -93,10 +93,10 @@ pub struct ServeConfig {
     /// uncounted, and the owner keeps it while its asker's session is active and offers it again behind each poll's send. The kept answers take the slots a send frees ahead of the next receive step's replies: a ring's room for a peer's other replies in a step is `replies` less the answers kept for that peer, and where none is left the ring drops and counts them, the peer's PUT replies among them. One receive step of the owner, the part of a poll that handles one receive
     /// call's datagrams, handles up to `OwnerConfig::batch * MAX_PACKED_GETS` GET frames. A peer's ring drops none of
     /// that step's replies when the step starts with the ring empty and `replies` is at least the replies that peer's
-    /// frames in the step can draw: refusals, replays, PUT replies and one queued PARKED answer for each parked
-    /// request, of which one peer may hold `FollowConfig::peer_followers`. Of that relation start checks one part: with
+    /// frames in the step can draw: refusals, replays, PUT replies, the INVALIDATED answer to each repeat of an acknowledged INVALIDATE and one queued PARKED answer for each parked
+    /// request, of which one peer may hold `FollowConfig::peer_followers`, and for each request that waits on its read. Of that relation start checks two parts: with
     /// joins on it refuses `replies` below `FollowConfig::peer_followers`, a ring that the answers of that many parked
-    /// requests alone overfill. The caller must account for PUT replies, refusals, replays, and entries still queued when a receive step starts.
+    /// requests alone overfill, and with joins on or off it refuses `replies` below the floor of `OwnerError::ReplyRing`: one entry for each PUT a peer can hold and, of the GETs that fit in the places those PUTs leave and in the read-backed count, one for each it can hold parked and, where `max_wait_us` is above `READ_ANSWER_US`, one for each `READ_ROUNDS` of the others, rounded up. The caller must account for the other answers of waiting reads, a PUT's further replies, the INVALIDATED answers to repeats, refusals, replays, and entries still queued when a receive step starts.
     pub replies: u32,
     /// The longest a request may run, in microseconds, whatever duration its GET names.
     pub max_wait_us: u64,
