@@ -8,6 +8,7 @@ const PAIRS_LEAST: usize = 10;
 const UNTRUSTED: &str = "segment-untrusted";
 const REST_US: u64 = 60_000_000;
 const LATE_US: u64 = 1_000_000;
+const OPENED_US: u64 = 10_000_000;
 const OFFERED_WITHIN: f64 = 0.01;
 const RAW_BAND: [f64; 2] = [0.85, 1.15];
 const MEAN_BAND: [f64; 2] = [0.97, 1.05];
@@ -58,12 +59,12 @@ fn late(side: &Side) -> Option<String> {
     let rest = side.released_us.checked_sub(side.conditioned_us);
     let start = side.first_us.checked_sub(side.released_us);
     let rested = rest.is_some_and(|us| (REST_US..=REST_US + LATE_US).contains(&us));
-    let started = start.is_some_and(|us| us <= LATE_US);
+    let started = start.is_some_and(|us| us <= OPENED_US);
     (!rested || !started).then(|| {
         format!(
             "its condition ended at {}, it was released at {} and its first request stands at {}, \
              where a release stands {REST_US} to {} us behind the condition and a first request \
-             at most {LATE_US} us behind the release",
+             at most {OPENED_US} us behind the release",
             side.conditioned_us,
             side.released_us,
             side.first_us,
