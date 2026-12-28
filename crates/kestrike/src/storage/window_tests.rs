@@ -1067,6 +1067,56 @@ fn a_call_s_report_names_a_resting_window_and_no_window_that_names_a_victim() {
     );
 }
 
+#[test]
+fn a_call_s_report_names_a_round_of_the_policy_that_finds_every_member_leased() {
+    let storage = storage_arena(
+        164,
+        Some(watermarks(5, 1)),
+        KEPT as usize * IO_UNIT - 2048,
+        1,
+        0,
+        80,
+    );
+    for n in 1..=54u8 {
+        let id = publish(&storage, key(n), u64::MAX, &resident(3));
+        assert_eq!(held_units(&storage, id), (3 * (u64::from(n) - 1), 3));
+    }
+    free(&storage, &[20]);
+    let mut reader = storage.register().unwrap();
+    let leases: Vec<_> = (1..=54u8)
+        .filter(|&n| n != 20)
+        .map(|n| lookup(&mut reader, &key(n), RETRIES).unwrap())
+        .collect();
+    refuse_four(&storage);
+    let report = maintain(&storage);
+    let domain = report.domain.unwrap();
+    assert_eq!(
+        (
+            domain.free_units,
+            domain.placeable_units,
+            domain.longest_run
+        ),
+        (5, 0, 3),
+        "premise: free runs of three and of two units meet the mark of five and hold no whole charge of four"
+    );
+    assert_eq!(
+        (
+            report.headroom.visited > 0,
+            report.evicted,
+            storage.maintain_totals().placed
+        ),
+        (true, 0, 0),
+        "premise: the policy takes the call and finds every member leased: {report:?}"
+    );
+    assert!(report.window_resting, "no run is being made: {report:?}");
+    drop(leases);
+    let report = maintain(&storage);
+    assert!(
+        !report.window_resting && report.evicted > 0,
+        "a call of the policy that names a victim makes room for the run: {report:?}"
+    );
+}
+
 const WIDE_SLOTS: usize = 8192;
 const NEAR: usize = 75;
 const FAR: usize = 25;

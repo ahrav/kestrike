@@ -497,8 +497,6 @@ pub struct MaintainReport {
     /// among held or detached members.
     pub blocked_by_readers_or_io: bool,
     pub beyond_allowance: bool,
-    /// `window_resting` records whether any Headroom window step returned `Stepped::Resting` during the
-    /// reported maintenance call.
     pub window_resting: bool,
     /// The budget stopped execution before a stage or a repeated Headroom
     /// step.
@@ -1166,6 +1164,10 @@ impl<P: Platform> Storage<P> {
             if only_in_flight && self.maintain.certify_stalled.load(Ordering::Relaxed) {
                 report.blocked_by_readers_or_io = true;
             }
+            report.window_resting |= domain.longest_run < domain.kept_run
+                && evicted.visited > 0
+                && evicted.commit.is_none()
+                && !evicted.budget_exhausted;
             let members = domain.members;
             // The hold applied any pending mark before the predicate, so its
             // count is tallied whether or not a victim was chosen.
