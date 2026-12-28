@@ -52,8 +52,8 @@ at rates.concurrency. It refuses a set KESTRIKE_CELL_STEP. It reads KESTRIKE_CEL
 KESTRIKE_CELL_VOLUME_BYTES_PER_SEC as that command does and asks the host's plan for the pair, under the
 reservation limits of the bounded tenancy: a pair the plan refuses is refused in the plan's words behind both
 names, and a pair it plans gives the run the plan of those rates. For the kind ebs the constructor Plan::of
-answers, which plans the table of a stated rate where an owner's start in this tree refuses every stated rate;
-for nvme and hdd an owner's start answers. RECORD names the constructor under volume_rates_by beside
+answers, which plans the table of a stated rate where an owner's start refuses every stated rate; for nvme and
+hdd an owner's start answers. RECORD names the constructor under volume_rates_by beside
 volume_rates, and a run that states no rate holds neither a grant nor that member. With no shape named each tenure then attaches
 that plan's shape, poll and buffers, each attach is bound to that plan's open writes, and shape_product and
 shape_selected are read under it. A run at stated rates serves under the bounded tenancy as the measure command's
@@ -304,7 +304,7 @@ fn free_pages(count: &Path) -> Option<u64> {
     free_pages_of(Path::new("/sys"), count)
 }
 
-/// The function that answers a stated rate of a volume of `kind` for the composed command, and its name as RECORD states it under `volume_rates_by`. `Plan::of`, which plans the table of a stated rate, answers for `ebs`, whose start in this tree takes no stated rate; an owner's start answers for every other kind.
+/// The function that answers a stated rate of a volume of `kind` for the composed command, and its name as RECORD states it under `volume_rates_by`. `Plan::starting` refuses every stated rate. The rates of an `ebs` volume size its command table, so `Plan::of`, which plans that table, answers for `ebs`, and RECORD names it so that a reader takes the grant as the plan's and not a start's. An owner's start answers for every other kind.
 pub(super) fn granting(kind: &str) -> (Granted, &'static str) {
     match kind {
         "ebs" => (binding::granted_of, "Plan::of"),
