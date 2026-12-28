@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 26 |
+| Revision | 27 |
 | Status | DRAFT |
 | Outcome | The operator knows which producer went silent or which report the reconciler refused, and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `telemetry` and whose `runbook` is this guide. `status-absent` and `status-late` name [RB-control-plane](RB-control-plane.md) directly. |
@@ -86,4 +86,6 @@ the two rows quiet. `shard-silent` then fires while `zones.classes.silent` is ab
 `host-silent` fires once an admitted directory lists a host in the zone that it does not retire, since such a
 host has no report advance and counts silent. With no such host no host counts in the gauge's population, so
 `zones.hosts.silent` reads null (`Builder::host` in `failover/report/status/build.rs`) and the row stays quiet:
-its `missing` is `quiet`.
+its `missing` is `quiet`. A firing of either row that stands when the service starts again over a directory that
+lists a host stays standing under the new run's hold: a status under the hold counts nothing and ends nothing, so
+no status of that run ends it.
