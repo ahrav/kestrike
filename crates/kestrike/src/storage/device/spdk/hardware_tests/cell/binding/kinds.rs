@@ -973,8 +973,9 @@ impl<K: Kernel> Kernel for Restoring<'_, K> {
         &'k self,
         program: &str,
         args: &[&str],
+        census: Option<Box<crate::bind::Census<'k>>>,
     ) -> io::Result<Box<dyn Started + 'k>> {
-        self.kernel.start_settled_listing(program, args)
+        self.kernel.start_settled_listing(program, args, census)
     }
 
     fn solicit(&self, netdev: &str, hop: Ipv4Addr) -> io::Result<()> {

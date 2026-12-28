@@ -16,7 +16,7 @@ use super::fixture::{
     LOOPBACK6_LOCAL, NET_DEV_HEADER, hold_readers, make_fifo, neighbor_entry, net_dev_line,
     rename_listed, tmpfs_or_temp_dir,
 };
-use super::host::{Fed, Host, Kernel, Started, SysfsKernel};
+use super::host::{Census, Fed, Host, Kernel, Started, SysfsKernel};
 use super::metadata::body;
 use super::tool::{self, Act, By, Found, Running};
 use super::tool_tests::spawn_sh;
@@ -1458,15 +1458,17 @@ impl Kernel for Ordered<'_> {
         }))
     }
 
-    /// A settled listing run goes to the fake kernel's same start, and its
-    /// feed and its finish are noted as a plain start's are.
+    /// A settled listing run goes to the fake kernel's same start, with its
+    /// census, and its feed and its finish are noted as a plain start's
+    /// are.
     fn start_settled_listing<'k>(
         &'k self,
         program: &str,
         args: &[&str],
+        census: Option<Box<Census<'k>>>,
     ) -> std::io::Result<Box<dyn Started + 'k>> {
         Ok(Box::new(Noted {
-            tool: self.kernel.start_settled_listing(program, args)?,
+            tool: (self.kernel).start_settled_listing(program, args, census)?,
             family: args[0].to_owned(),
             events: &self.events,
         }))
@@ -1612,15 +1614,16 @@ impl Kernel for Relayed<'_> {
         args: &[&str],
         _: Option<usize>,
     ) -> std::io::Result<Box<dyn Started + 'k>> {
-        self.start_settled_listing(program, args)
+        self.start_settled_listing(program, args, None)
     }
 
     /// A settled listing run is the fake kernel's same start, which prints
-    /// the listing, with one live tool that relays it.
+    /// the listing under its census, with one live tool that relays it.
     fn start_settled_listing<'k>(
         &'k self,
         program: &str,
         args: &[&str],
+        census: Option<Box<Census<'k>>>,
     ) -> std::io::Result<Box<dyn Started + 'k>> {
         let script = if self.failing == Some(args[0]) {
             "cat >/dev/null; exit 1"
@@ -1628,7 +1631,7 @@ impl Kernel for Relayed<'_> {
             "exec cat"
         };
         Ok(Box::new(Relay {
-            listed: self.kernel.start_settled_listing(program, args)?,
+            listed: (self.kernel).start_settled_listing(program, args, census)?,
             tool: Box::new(Running::new(spawn_sh(script))),
         }))
     }
@@ -2467,6 +2470,7 @@ impl Kernel for SharedClock {
         &'k self,
         _: &str,
         _: &[&str],
+        _: Option<Box<Census<'k>>>,
     ) -> std::io::Result<Box<dyn super::host::Started + 'k>> {
         unreachable!(
             "Kernel::start_settled_listing: resolution starts no tool, so it reads no listing"

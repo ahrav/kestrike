@@ -15495,8 +15495,9 @@ impl Kernel for &Settled<'_> {
         &'k self,
         program: &str,
         args: &[&str],
+        census: Option<Box<crate::bind::Census<'k>>>,
     ) -> io::Result<Box<dyn Started + 'k>> {
-        SysfsKernel.start_settled_listing(program, args)
+        SysfsKernel.start_settled_listing(program, args, census)
     }
 
     fn solicit(&self, netdev: &str, hop: std::net::Ipv4Addr) -> io::Result<()> {

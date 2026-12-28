@@ -44,7 +44,7 @@ use super::group::VIABLE;
 #[cfg(test)]
 use super::host::{CHUNK, Fed, Host};
 #[cfg(test)]
-use super::host::{Kernel, Started, run_once_finished};
+use super::host::{Census, Kernel, Started, run_once_finished};
 #[cfg(test)]
 use super::lock::{DEVICE_LOCKS, DeviceLock};
 #[cfg(test)]
@@ -2013,6 +2013,81 @@ impl Fed for Ran {
     }
 }
 
+/// The settled listing run of a kernel that answers a listing itself, in
+/// one answer: `listed`, that kernel's listing run, held to `census` as
+/// [`Kernel::start_settled_listing`] holds a run. The reading is taken
+/// ahead of the feed of an input that holds a command and behind the
+/// answer, and the answer counts only where the two are equal. An answer
+/// the census moved across fails the read, and so does a reading that
+/// fails: the kernel has no second answer to give in its place. With no
+/// census, and for an input of no command, the run is `listed` as it
+/// stands.
+#[cfg(test)]
+pub(crate) fn one_answer<'k>(
+    listed: Box<dyn Started + 'k>,
+    census: Option<Box<Census<'k>>>,
+) -> Box<dyn Started + 'k> {
+    match census {
+        Some(census) => Box::new(Counted { listed, census }),
+        None => listed,
+    }
+}
+
+/// A listing run [`one_answer`] holds to a census.
+#[cfg(test)]
+struct Counted<'k> {
+    listed: Box<dyn Started + 'k>,
+    census: Box<Census<'k>>,
+}
+
+#[cfg(test)]
+impl Started for Counted<'_> {
+    fn feed<'s>(self: Box<Self>, input: &str) -> Box<dyn Fed + 's>
+    where
+        Self: 's,
+    {
+        let Self { listed, census } = *self;
+        if input.is_empty() {
+            return listed.feed(input);
+        }
+        let ahead = census();
+        Box::new(CountedAnswer {
+            answer: listed.feed(input),
+            census,
+            ahead,
+        })
+    }
+}
+
+/// The one answer of a [`Counted`] run, with the census's reading ahead
+/// of it.
+#[cfg(test)]
+struct CountedAnswer<'k> {
+    answer: Box<dyn Fed + 'k>,
+    census: Box<Census<'k>>,
+    ahead: io::Result<[u32; 7]>,
+}
+
+#[cfg(test)]
+impl Fed for CountedAnswer<'_> {
+    fn finish(self: Box<Self>) -> io::Result<String> {
+        let Self {
+            answer,
+            census,
+            ahead,
+        } = *self;
+        let ahead = ahead?;
+        let output = answer.finish()?;
+        if census()? != ahead {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "the census moved across the listing's one answer",
+            ));
+        }
+        Ok(output)
+    }
+}
+
 #[cfg(test)]
 impl Kernel for FakeKernel {
     fn start<'k>(&'k self, program: &str, args: &[&str]) -> io::Result<Box<dyn Started + 'k>> {
@@ -2030,7 +2105,8 @@ impl Kernel for FakeKernel {
 
     /// The fake answers each listing from its one scripted table, which no
     /// other program writes between two answers, so one answer is whole: a
-    /// settled listing run is its plain listing run. It stands in `starts`
+    /// settled listing run is its plain listing run, held to `census`
+    /// ([`one_answer`]). It stands in `starts`
     /// and in `processes` as one entry, which is one read and not one
     /// process: the system kernel starts the program of a settled listing
     /// run at least twice.
@@ -2038,8 +2114,9 @@ impl Kernel for FakeKernel {
         &'k self,
         program: &str,
         args: &[&str],
+        census: Option<Box<Census<'k>>>,
     ) -> io::Result<Box<dyn Started + 'k>> {
-        self.start_listing(program, args, None)
+        Ok(one_answer(self.start_listing(program, args, None)?, census))
     }
 
     /// A directory at `path` stands for a group file another process holds.

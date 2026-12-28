@@ -2306,8 +2306,9 @@ impl crate::bind::Kernel for Moved<'_> {
         &'k self,
         program: &str,
         args: &[&str],
+        census: Option<Box<crate::bind::Census<'k>>>,
     ) -> std::io::Result<Box<dyn crate::bind::Started + 'k>> {
-        SysfsKernel.start_settled_listing(program, args)
+        SysfsKernel.start_settled_listing(program, args, census)
     }
 
     fn solicit(&self, netdev: &str, hop: std::net::Ipv4Addr) -> std::io::Result<()> {

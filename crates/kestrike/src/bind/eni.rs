@@ -198,6 +198,7 @@
 //! the kernel's defaults for it. A nexthop group that spans devices keeps
 //! its other members and loses the one on this device.
 
+use std::cell::Cell;
 use std::fs;
 use std::io::{self, Read as _};
 use std::net::{Ipv4Addr, Ipv6Addr};
@@ -206,7 +207,7 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::host::{Host, Kernel, Started, SysfsKernel, batch};
+use super::host::{Census, Host, Kernel, Started, SysfsKernel, batch};
 use super::identity::Mounts;
 use super::listing;
 use super::metadata::Metadata;
@@ -391,10 +392,13 @@ pub(crate) struct IpShows<'k> {
 }
 
 impl<'k> IpShows<'k> {
-    pub(crate) fn start(kernel: &'k dyn Kernel) -> io::Result<Self> {
+    /// Starts the three programs on `kernel`, the IPv6 program held to
+    /// the route census of `host`'s network namespace
+    /// ([`Host::shown_census`]).
+    pub(crate) fn start(kernel: &'k dyn Kernel, host: &'k Host) -> io::Result<Self> {
         Ok(Self {
-            ip: kernel.start_settled_listing("ip", &IP_SHOW)?,
-            ip6: kernel.start_settled_listing("ip", &IP_SHOW6)?,
+            ip: kernel.start_settled_listing("ip", &IP_SHOW, None)?,
+            ip6: kernel.start_settled_listing("ip", &IP_SHOW6, Some(host.shown_census()))?,
             device: kernel.start_listing("ip", &IP_DEVICE, None)?,
         })
     }
@@ -1277,6 +1281,33 @@ impl Host {
         settled_table(&net, table)
     }
 
+    /// The reading a capture's IPv6 program is held to
+    /// ([`Kernel::start_settled_listing`]): [`route_census`] of the calling
+    /// thread's network namespace, read where no mount
+    /// [covers](Self::kernel) it. The cover check is a snapshot of the
+    /// mount table taken at the first reading, ahead of that reading's
+    /// open of the census, as [`shown_table`](Self::shown_table) takes one
+    /// ahead of its listings: a mount placed behind it is not judged. The
+    /// capture feeds its IPv6 program no command in a namespace without
+    /// `if_inet6`, and a run that is fed none takes no reading, so a host
+    /// without IPv6, which has no census, is asked for none.
+    ///
+    /// A reading fails with the error of the mount table's read, with an
+    /// error of a kind other than `NotFound` where a mount covers the
+    /// census, and as [`route_census`] fails.
+    fn shown_census(&self) -> Box<Census<'_>> {
+        let net = self.task_net();
+        let shown = Cell::new(false);
+        Box::new(move || {
+            if !shown.get() {
+                let text = self.mount_table()?;
+                self.shown(&Mounts::of(&text, self)?, &net.join("rt6_stats"))?;
+                shown.set(true);
+            }
+            route_census(&net)
+        })
+    }
+
     /// One pass of [`ena_function`](Self::ena_function): the device's sysfs
     /// entries, then the route tables, each read by the name `netdev`.
     fn ena_function_pass(&self, netdev: &str) -> Result<String, EniError> {
@@ -1353,7 +1384,7 @@ impl Host {
     }
 
     pub(crate) fn net_state_listed<'k>(
-        &self,
+        &'k self,
         kernel: &'k dyn Kernel,
         shows: Option<IpShows<'k>>,
         netdev: &str,
@@ -1362,7 +1393,7 @@ impl Host {
         let mut kept = Listings::default();
         let shows = match shows {
             Some(shows) => Ok(shows),
-            None => IpShows::start(kernel).map_err(|_| EniError::Unverifiable("ip")),
+            None => IpShows::start(kernel, self).map_err(|_| EniError::Unverifiable("ip")),
         };
         let state = shows.and_then(|shows| self.net_state_from(shows, netdev, carried, &mut kept));
         (state, kept)

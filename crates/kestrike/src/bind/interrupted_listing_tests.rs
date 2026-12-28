@@ -67,9 +67,9 @@ use super::eni_classes_tests::{COMPLETE6, DERIVED6, ROUTES6};
 use super::eni_tests::{rt6_stats, table_reads};
 use super::fixture::{
     ENI, ENI_BDF, ENS6_LOCAL, FakeKernel, FakeMetadata, Fixture, LOOPBACK6_LOCAL, ROUTE_READ,
-    spawn_quiet,
+    one_answer, spawn_quiet,
 };
-use super::host::{Fed, Kernel, Started, SysfsKernel, compared, run_once_finished};
+use super::host::{Census, Fed, Kernel, Started, SysfsKernel, compared, run_once_finished};
 use super::replay_control::lists;
 use super::tool::{self, LIMITS, Stopped};
 use super::tool_tests::{DUMP_INTERRUPTED, stop_record};
@@ -290,9 +290,14 @@ impl Torn {
     }
 
     /// Starts the stand-in for the next listing run: through the runner's
-    /// settled listing run where the binder asked for one, and through its
+    /// settled listing run where the binder asked for one, with the
+    /// `census` the binder holds that run to, and through its
     /// plain listing run where it did not.
-    fn start(&self, settled: bool) -> io::Result<Box<dyn Started>> {
+    fn start<'k>(
+        &self,
+        settled: bool,
+        census: Option<Box<Census<'k>>>,
+    ) -> io::Result<Box<dyn Started + 'k>> {
         crate::exact_child::child_only();
         let at = self.starts.replace(self.starts.get() + 1);
         let noted = self.noted.join(at.to_string());
@@ -301,7 +306,7 @@ impl Torn {
             .expect("premise: the fixture's path is UTF-8");
         let args = ["-c", TORN, "ip", noted, self.line, self.runs];
         match settled {
-            true => RUNNER.start_settled_listing("sh", &args),
+            true => RUNNER.start_settled_listing("sh", &args, census),
             false => RUNNER.start_listing("sh", &args, None),
         }
     }
@@ -363,13 +368,15 @@ impl StoodIn {
 /// capture's IPv4 program by their input, which lists the neighbors or the
 /// rules, and the route listings of a restore's route read as the
 /// remaining one. `settled` holds whether the binder asked for a settled
-/// listing run, which a [`Torn`] stand-in is then started as.
+/// listing run, which a [`Torn`] stand-in is then started as, held to
+/// `census`, the census the binder gave for the run.
 struct Relisted<'k> {
     kernel: &'k StoodIn,
     program: String,
     args: Vec<String>,
     stdout: Option<usize>,
     settled: bool,
+    census: Option<Box<Census<'k>>>,
 }
 
 impl Started for Relisted<'_> {
@@ -400,7 +407,7 @@ impl Started for Relisted<'_> {
                 run: stand_in.feed(&listing),
                 listing,
             }),
-            (Ok(listing), None, Some(torn)) => match torn.start(self.settled) {
+            (Ok(listing), None, Some(torn)) => match torn.start(self.settled, self.census) {
                 Ok(stand_in) => Box::new(Noted {
                     kernel: self.kernel,
                     read,
@@ -420,7 +427,7 @@ struct Noted<'k> {
     kernel: &'k StoodIn,
     read: Read,
     listing: String,
-    run: Box<dyn Fed>,
+    run: Box<dyn Fed + 'k>,
 }
 
 impl Fed for Noted<'_> {
@@ -488,27 +495,39 @@ impl Kernel for StoodIn {
             args: args.iter().map(|arg| (*arg).to_owned()).collect(),
             stdout,
             settled: false,
+            census: None,
         }))
     }
 
     /// A settled listing run is told and answered as a plain one is. The
     /// fake prints the listing from its one scripted table, which nothing
     /// writes between two answers, so one answer of it is whole, and a
-    /// stand-in started ahead prints that answer once. A [`Torn`] stand-in
-    /// is started through the runner's own settled listing run, which runs
-    /// it again.
+    /// stand-in started ahead prints that answer once: such an answer is
+    /// held to `census` as the fake holds its own ([`one_answer`]). A
+    /// [`Torn`] stand-in is started through the runner's own settled
+    /// listing run, which runs it again and takes the readings of `census`
+    /// around its runs: the capture's IPv6 program is the one run the
+    /// binder gives a census, so the census goes to the runner where the
+    /// case's stand-in is that program's.
     fn start_settled_listing<'k>(
         &'k self,
         program: &str,
         args: &[&str],
+        census: Option<Box<Census<'k>>>,
     ) -> io::Result<Box<dyn Started + 'k>> {
-        Ok(Box::new(Relisted {
+        let relisted = |census| Relisted {
             kernel: self,
             program: program.to_owned(),
             args: args.iter().map(|arg| (*arg).to_owned()).collect(),
             stdout: None,
             settled: true,
-        }))
+            census,
+        };
+        let torn = (self.torn.as_ref()).is_some_and(|torn| torn.read == Read::Capture6);
+        Ok(match torn {
+            true => Box::new(relisted(census)),
+            false => one_answer(Box::new(relisted(None)), census),
+        })
     }
 
     fn solicit(&self, netdev: &str, hop: Ipv4Addr) -> io::Result<()> {

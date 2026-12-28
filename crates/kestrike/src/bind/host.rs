@@ -31,6 +31,15 @@ const NETDEV_LISTINGS: u32 = 4;
 /// device, with its `address`, `None` where it has none.
 type Listing = Vec<(OsString, Option<String>)>;
 
+/// A reading of the kernel's own counts of the tables a listing walks,
+/// which a settled listing run takes around its runs
+/// ([`Kernel::start_settled_listing`]). Two readings that are equal show
+/// no change of those tables that the kernel counts between them, and a
+/// reading that cannot be taken returns its error, which fails the run
+/// that asked for it. A capture gives the seven counts of its network
+/// namespace's IPv6 route tables (`route_census` in `eni.rs`).
+pub type Census<'c> = dyn Fn() -> io::Result<[u32; 7]> + 'c;
+
 /// Writes the kernel's control files, whose success is the kernel's
 /// acceptance, runs the host's network tools, solicits neighbors, opens
 /// and queries VFIO group files, and opens a namespace's block device,
@@ -224,9 +233,29 @@ pub trait Kernel {
     /// that every run lost is left out, and `HostRoutes` in `eni.rs`
     /// names two ways: two removals where the main and the local table
     /// share one trie, and, with no change at all, an `ip -batch` listing
-    /// in which a reply ends among a route's cached exceptions. An IPv6
-    /// listing is settled by the agreement alone, with no count of the
-    /// IPv6 tables' changes read around its runs.
+    /// in which a reply ends among a route's cached exceptions.
+    ///
+    /// `census`, where the caller gives one, holds the runs to the
+    /// kernel's own count of the changes to the tables the program lists.
+    /// The implementation takes the reading ahead of the first run's input
+    /// and behind each run, and a run counts toward the agreement only
+    /// where the reading behind it equals the one ahead of it: the
+    /// listing handed out is then that of two runs that count and agree,
+    /// the later one's, with no run that counts between them. A run the
+    /// census moved across does not count, and its lines still bind the
+    /// answer, which lacks no line that any run of the read printed. A
+    /// reading that fails ends the read with its error. A run that is fed
+    /// no command lists nothing, and no reading is taken around it. With
+    /// no census every run counts. A capture holds its IPv6 program to the
+    /// census of the IPv6 route tables: the kernel begins a listing of
+    /// those tables again at the root once the tree changed between two
+    /// replies and passes over the routes it had counted, so a route that
+    /// stood throughout is lost only where another left meanwhile, which
+    /// that census counts. The kernel keeps its counts apart from the
+    /// trees a listing walks, so a run under a still census can still
+    /// have lost a route. The census counts the routes of the IPv6 tables
+    /// and no rule: the rule listings of both families and each IPv4
+    /// listing are settled by the agreement alone.
     ///
     /// The runs share the first run's deadline for their input, output and
     /// exit waits; a further run's start and the cleanup bound of a run
@@ -243,8 +272,9 @@ pub trait Kernel {
     /// [`SysfsKernel`] does. One that answers a listing itself from one
     /// scripted table, which nothing changes between two answers, names its
     /// own [`start_listing`](Self::start_listing): one answer is whole
-    /// there. One that starts its programs through another kernel hands the
-    /// call to that kernel's `start_settled_listing`.
+    /// there, and it counts as a run does, only under a still `census`.
+    /// One that starts its programs through another kernel hands the call
+    /// to that kernel's `start_settled_listing`, with `census`.
     ///
     /// # Errors
     ///
@@ -253,6 +283,7 @@ pub trait Kernel {
         &'k self,
         program: &str,
         args: &[&str],
+        census: Option<Box<Census<'k>>>,
     ) -> io::Result<Box<dyn Started + 'k>>;
 
     /// Runs `program` as [`run`](Self::run) does, as a listing run: it is
@@ -552,55 +583,89 @@ impl Fed for Running {
 
 /// A settled listing run of [`SysfsKernel`]
 /// ([`Kernel::start_settled_listing`]): its first run, started with it,
-/// and the program, arguments and input each further run is started with.
-struct SettledListing {
+/// the program, arguments and input each further run is started with, and
+/// the census its runs are held to, where its caller gave one.
+struct SettledListing<'c> {
     first: Running,
     program: String,
     args: Vec<String>,
     input: String,
+    census: Option<Box<Census<'c>>>,
+    /// The reading ahead of the first run, which the feed takes: none
+    /// with no census and for an input of no command.
+    ahead: Option<io::Result<[u32; 7]>>,
 }
 
-impl Started for SettledListing {
-    /// Feeds the first run, as [`Running`]'s feed does, and keeps `input`
-    /// for the runs behind it.
+impl Started for SettledListing<'_> {
+    /// Takes the census's reading ahead of the first run, where `input`
+    /// holds a command, then feeds that run, as [`Running`]'s feed does,
+    /// and keeps `input` for the runs behind it. The program reads the
+    /// kernel from its feed on, so the reading stands ahead of what the
+    /// first run lists.
     fn feed<'s>(mut self: Box<Self>, input: &str) -> Box<dyn Fed + 's>
     where
         Self: 's,
     {
         input.clone_into(&mut self.input);
+        if !input.is_empty() {
+            self.ahead = self.census.as_ref().map(|census| census());
+        }
         self.first.feed(input);
         self
     }
 }
 
-impl Fed for SettledListing {
+impl Fed for SettledListing<'_> {
     /// Finishes the first run, then starts, feeds and finishes the program
-    /// again, one run behind the end of the one before, until two runs in a
-    /// row agree ([`compared`]) and hold each line a run before them
-    /// printed, in [`TABLE_LISTINGS`] runs at the most, and returns the
-    /// later one's output as it printed it. Each further run is a listing
-    /// run given the first run's deadline for its input, output and exit
-    /// waits, so every run has ended, reaped
-    /// or given up inside its cleanup bound, when this returns.
+    /// again, one run behind the end of the one before, until two runs
+    /// that count agree ([`compared`]), with no run that counts between
+    /// them, and hold each line a run before them printed, in
+    /// [`TABLE_LISTINGS`] runs at the most, and returns the later one's
+    /// output as it printed it. Every run counts where the feed took no
+    /// reading of a census. Where it took one, a reading is taken behind
+    /// each run, and a run counts where that reading equals the one ahead
+    /// of the run, which the feed or the run before it left. Each further
+    /// run is a listing run given the first run's deadline for its input,
+    /// output and exit waits, so every run has ended, reaped or given up
+    /// inside its cleanup bound, when this returns.
     ///
     /// # Errors
     ///
     /// The error of the first run that fails, as [`Running`]'s finish
-    /// gives it, or the spawn error of a further run: neither is tried
-    /// again. `InvalidData` where no two runs in a row agreed and held
+    /// gives it, the spawn error of a further run, or the error of the
+    /// first reading of the census that fails: none is tried again, and a
+    /// reading that failed ahead of the first run leaves that run to its
+    /// drop. `InvalidData` where no two runs that count agreed and held
     /// each line an earlier run printed.
     fn finish(mut self: Box<Self>) -> io::Result<String> {
         let deadline = self.first.deadline();
         let args: Vec<&str> = self.args.iter().map(String::as_str).collect();
-        let mut listed = compared(&self.first.run()?);
-        // The lines of every run ahead of `listed`.
+        // The reading ahead of the next run.
+        let mut ahead = self.ahead.take().transpose()?;
+        // The lines of the last run that counts, and the lines of every other run so far.
+        let mut listed: Option<Vec<String>> = None;
         let mut printed = BTreeSet::new();
-        for _ in 1..TABLE_LISTINGS {
-            let mut again = SysfsKernel::listing(&self.program, &args, None)?.ending_by(deadline);
-            again.feed(&self.input);
-            let output = again.run()?;
+        for run in 0..TABLE_LISTINGS {
+            let output = if run == 0 {
+                self.first.run()?
+            } else {
+                let mut again =
+                    SysfsKernel::listing(&self.program, &args, None)?.ending_by(deadline);
+                again.feed(&self.input);
+                again.run()?
+            };
             let relisted = compared(&output);
-            if relisted == listed {
+            let behind = match (&self.census, ahead) {
+                (Some(census), Some(_)) => Some(census()?),
+                _ => None,
+            };
+            let counts = behind == ahead;
+            ahead = behind;
+            if !counts {
+                printed.extend(relisted);
+                continue;
+            }
+            if listed.as_ref() == Some(&relisted) {
                 let held: BTreeSet<&str> = relisted.iter().map(String::as_str).collect();
                 if printed
                     .iter()
@@ -609,8 +674,7 @@ impl Fed for SettledListing {
                     return Ok(output);
                 }
             }
-            printed.extend(listed);
-            listed = relisted;
+            printed.extend(listed.replace(relisted).into_iter().flatten());
         }
         Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -806,17 +870,21 @@ impl Kernel for SysfsKernel {
 
     /// The first run starts here, a listing run of the tool runner inside
     /// the runner's bounds. Its finish starts each further run
-    /// (`SettledListing`).
+    /// (`SettledListing`), and takes the readings of `census` around the
+    /// runs.
     fn start_settled_listing<'k>(
         &'k self,
         program: &str,
         args: &[&str],
+        census: Option<Box<Census<'k>>>,
     ) -> io::Result<Box<dyn Started + 'k>> {
         Ok(Box::new(SettledListing {
             first: Self::listing(program, args, None)?,
             program: program.to_owned(),
             args: args.iter().map(|arg| (*arg).to_owned()).collect(),
             input: String::new(),
+            census,
+            ahead: None,
         }))
     }
 

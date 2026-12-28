@@ -14,7 +14,7 @@ use std::net::Ipv4Addr;
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use kestrike::bind::{Kernel, Started, SysfsKernel};
+use kestrike::bind::{Census, Kernel, Started, SysfsKernel};
 
 /// The PIDs of this thread's children the kernel still lists, running or unreaped.
 fn children() -> Vec<u32> {
@@ -365,7 +365,7 @@ fn a_settled_listing_run_ends_at_its_first_run_that_fails_and_starts_no_further_
         let noted = scratch.join(format!("{failing}-{run}"));
         let path = noted.to_str().expect("premise: the scratch path is UTF-8");
         let args = ["-c", COUNTED, "ip", path, run, failing];
-        let answer = (SysfsKernel.start_settled_listing("sh", &args))
+        let answer = (SysfsKernel.start_settled_listing("sh", &args, None))
             .and_then(|started| started.feed("route show\n").finish())
             .map_err(|error| error.kind());
         let runs = fs::read_to_string(&noted).map_or(0, |noted| noted.lines().count());
@@ -427,8 +427,9 @@ impl Kernel for Forwarding {
         &'k self,
         program: &str,
         args: &[&str],
+        census: Option<Box<Census<'k>>>,
     ) -> io::Result<Box<dyn Started + 'k>> {
-        SysfsKernel.start_settled_listing(program, args)
+        SysfsKernel.start_settled_listing(program, args, census)
     }
 
     fn solicit(&self, _: &str, _: Ipv4Addr) -> io::Result<()> {

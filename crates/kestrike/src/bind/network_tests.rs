@@ -67,7 +67,7 @@ use super::fixture::{
     BDF, ENI, ENI_BDF, FakeKernel, FakeMetadata, Fixture, ROUTE_READ, VOLUME, output_quiet,
     status_quiet, temp_base, tmpfs_or_temp_dir,
 };
-use super::host::{Fed, Host, Kernel, Started, SysfsKernel};
+use super::host::{Census, Fed, Host, Kernel, Started, SysfsKernel};
 use super::kind::DeviceRequest;
 use super::mappings::{EniBinding, Mappings};
 use crate::exact_child::{self, ExactChild};
@@ -1728,14 +1728,15 @@ impl Kernel for Partial {
     }
 
     /// A settled listing run is the real kernel's settled listing run,
-    /// which runs `ip` again until two runs in a row agree and hold each
-    /// line of the runs before them.
+    /// which runs `ip` again until two runs that count under `census`
+    /// agree and hold each line of the runs before them.
     fn start_settled_listing<'k>(
         &'k self,
         program: &str,
         args: &[&str],
+        census: Option<Box<Census<'k>>>,
     ) -> io::Result<Box<dyn Started + 'k>> {
-        self.real.start_settled_listing(program, args)
+        self.real.start_settled_listing(program, args, census)
     }
 
     fn solicit(&self, netdev: &str, hop: Ipv4Addr) -> io::Result<()> {

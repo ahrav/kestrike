@@ -566,7 +566,8 @@ pub use held_directory::{HeldDirectory, reaches_held};
 pub(crate) use host::INSTANCE_MARK;
 pub(crate) use host::STATUS_BYTES;
 pub use host::{
-    Fed, Host, InstanceMark, Kernel, Started, SysfsKernel, is_cache_volume, is_volume_id, serial_of,
+    Census, Fed, Host, InstanceMark, Kernel, Started, SysfsKernel, is_cache_volume, is_volume_id,
+    serial_of,
 };
 #[cfg(test)]
 pub(crate) use identity::IDENTITIES;

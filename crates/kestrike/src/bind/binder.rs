@@ -1318,7 +1318,7 @@ impl<K: Kernel> Binder<K> {
     /// finishes with the work before that read. A failed start leaves the
     /// read to start its own programs and report any failure from that attempt.
     fn start_ip(&self) -> Option<IpShows<'_>> {
-        IpShows::start(&self.kernel).ok()
+        IpShows::start(&self.kernel, &self.host).ok()
     }
 
     fn function(&self, bdf: &str) -> io::Result<HeldDirectory> {
@@ -2439,7 +2439,7 @@ impl<K: Kernel> Binder<K> {
         // The kernel flags no route listing whose table changed between two of its replies, so the
         // read is a settled one: `ip` runs again until two runs in a row agree and hold each line of
         // the runs before them.
-        let shown = (self.kernel.start_settled_listing("ip", &IP_SHOW))
+        let shown = (self.kernel.start_settled_listing("ip", &IP_SHOW, None))
             .and_then(|read| read.feed(&shows).finish())
             .map_err(failed)?;
         // The link listing behind the route listings shows the device at the index again, behind the

@@ -73,8 +73,9 @@ use super::binder_tests::{
 use super::eni::{EniError, HostRoutes, IP_SHOW};
 use super::fixture::{
     ENI, ENI_BDF, FakeKernel, FakeMetadata, Fixture, ROUTE_READ, lock_requests, neighbor_entry,
+    one_answer,
 };
-use super::host::{Host, Kernel, Started, run_once_finished};
+use super::host::{Census, Host, Kernel, Started, run_once_finished};
 use super::lock::ROUTE_STEP_LOCK;
 use super::mappings::Mappings;
 
@@ -434,13 +435,14 @@ impl Kernel for Hosted<'_> {
     /// route read from the scripted host's one route table, listed whole
     /// under that table's lock, and every other listing from the fake
     /// kernel's scripted table. One answer is whole there, so a settled
-    /// listing run is its plain listing run.
+    /// listing run is its plain listing run, held to `census`.
     fn start_settled_listing<'k>(
         &'k self,
         program: &str,
         args: &[&str],
+        census: Option<Box<Census<'k>>>,
     ) -> io::Result<Box<dyn Started + 'k>> {
-        self.start_listing(program, args, None)
+        Ok(one_answer(self.start_listing(program, args, None)?, census))
     }
 
     fn run(&self, program: &str, args: &[&str], input: &str) -> io::Result<String> {

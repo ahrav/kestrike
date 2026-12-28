@@ -49,9 +49,9 @@ use super::binder_tests::{bind_eni, new_binder};
 use super::fake_links;
 use super::fixture::{
     Action, ENI_BDF, FakeKernel, FakeMetadata, Fixture, ROUTE_READ, assert_exited_children_wait,
-    lock_requests,
+    lock_requests, one_answer,
 };
-use super::host::{Kernel, Started, SysfsKernel};
+use super::host::{Census, Kernel, Started, SysfsKernel};
 use super::lock::{
     DeviceLock, LOCK_NAME, ROUTE_STEP_LOCK, ROUTE_STEP_WAIT, RouteStepLock, RouteStepRefusal,
 };
@@ -997,7 +997,8 @@ impl Kernel for Withholding {
         Ok(Box::new(Running::new(program).listing()))
     }
 
-    /// A settled listing run is this kernel's listing run. The fake answers
+    /// A settled listing run is this kernel's listing run, held to
+    /// `census`. The fake answers
     /// a listing from its one scripted table, which nothing writes between
     /// two answers, so its one answer is whole; and a withheld program is
     /// dropped ahead of its feed as the first run of the system kernel's
@@ -1007,8 +1008,9 @@ impl Kernel for Withholding {
         &'k self,
         program: &str,
         args: &[&str],
+        census: Option<Box<Census<'k>>>,
     ) -> io::Result<Box<dyn Started + 'k>> {
-        self.start_listing(program, args, None)
+        Ok(one_answer(self.start_listing(program, args, None)?, census))
     }
 
     fn solicit(&self, netdev: &str, hop: Ipv4Addr) -> io::Result<()> {
