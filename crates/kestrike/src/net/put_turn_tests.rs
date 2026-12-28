@@ -3,7 +3,7 @@
 use super::frame::{Header, Kind};
 use super::owner::{HOLD_VERDICTS, OwnerConfig, Step, TURN_STEPS};
 use super::owner_tests::{OWNER, PRINCIPALS, payload};
-use super::put::{PutConfig, take_fill_reads};
+use super::put::{OFFERED_PIECES, PutConfig, take_fill_reads};
 use super::put_tests::{
     Scene, cancel, lending_storage, prepare, request, scene_roomy, scene_roomy_over,
 };
@@ -604,5 +604,26 @@ fn an_altered_header_tag_a_replay_and_a_repeat_of_an_owed_place_cause_no_command
             1,
             "the fourth piece under its true header tag fills the segment"
         );
+    });
+}
+
+#[test]
+fn the_fragments_of_one_burst_behind_the_first_are_lent_in_one_offer() {
+    scene_roomy(OWNER, &PRINCIPALS, |mut scene| {
+        scene.owner.lend_ahead(true);
+        let object = payload(45_000, 4214);
+        let (upload, _) = ready(&mut scene, PEER, request(1, 1), 5, &object);
+        OFFERED_PIECES.set(0);
+        for index in 0..4 {
+            let (header, body) = piece(&mut scene, upload, &object, index);
+            scene.inject_edited(PEER, &header, &body, |_| {});
+        }
+        scene.turns(2);
+        assert_eq!(
+            OFFERED_PIECES.get(),
+            3,
+            "the first fragment is lent alone and the three behind it in one offer"
+        );
+        assert_eq!(acks(&scene.replies(PEER)).last(), Some(&4));
     });
 }

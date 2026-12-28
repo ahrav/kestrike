@@ -44,6 +44,8 @@ pub(super) const BODY_AT: usize = HEADER_LEN + HEADER_TAG_LEN;
 /// A fill that takes device references fits in one extent. `LENT` allows one extra fragment because the first can be short.
 const LENT: u32 = (crate::storage::EXTENT_PAYLOAD / FRAGMENT_LEN as u64) as u32 + 1;
 
+const RUN: usize = 32;
+
 /// The owner returns [`OwnerError::GetReserve`](super::owner::OwnerError::GetReserve) when `puts` exceeds `request_slots - get_reserve` or `peer_puts` exceeds `peer_requests - peer_get_reserve`, so the PUT caps keep both GET reserves free of PUT records.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PutConfig {
@@ -483,6 +485,10 @@ impl<'m> Lane<'m> {
 enum Piece<'b, 'a> {
     Copied(&'b [u8], Option<u32>),
     Lent(NicHold<'a>, u32),
+    Offered(
+        &'b mut dyn Iterator<Item = (NicHold<'a>, u32)>,
+        &'b mut usize,
+    ),
 }
 
 impl Piece<'_, '_> {
@@ -490,6 +496,7 @@ impl Piece<'_, '_> {
         match self {
             Self::Copied(bytes, _) => bytes.len(),
             Self::Lent(hold, _) => hold.bytes().len(),
+            Self::Offered(..) => 0,
         }
     }
 }
@@ -520,6 +527,7 @@ impl ResendKey {
 thread_local! {
     pub(super) static RESEND_COMPARISONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static RESEND_DIGESTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static OFFERED_PIECES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn ended<'s, 'a, P: Platform, D: Disk>(
@@ -2613,6 +2621,18 @@ impl<'m> PutCore<'m> {
                 fill.receive_verified(volume, bytes, checksum, call)
             }
             Piece::Copied(bytes, None) => fill.receive(volume, bytes, call),
+            Piece::Offered(mut pieces, taken) => match fill.lend_offer(volume, &mut pieces, call) {
+                Ok(count) => {
+                    *taken = count;
+                    #[cfg(test)]
+                    OFFERED_PIECES.with(|pieces| pieces.set(pieces.get() + count));
+                    Ok(0)
+                }
+                Err((count, _, refusal)) => {
+                    *taken = count;
+                    Err(refusal)
+                }
+            },
             Piece::Lent(hold, checksum) => match fill.lend(volume, hold, checksum, call) {
                 Ok(()) => Ok(offered),
                 Err((_, refusal)) => Err(refusal),
@@ -2745,6 +2765,70 @@ impl<'m> PutCore<'m> {
             };
             let len = held.len() - BODY_AT;
             let (lends, index) = (put.lends(), put.consumed);
+            if lends && index > 0 {
+                let count = put.count();
+                let mut run: [Option<PacketLease<'m>>; RUN] = std::array::from_fn(|_| None);
+                run[0] = Some(held);
+                let mut gathered = 1;
+                while gathered < RUN && index + (gathered as u32) < count {
+                    let next = index + gathered as u32;
+                    let slot = &mut self.lanes[lane].ring[(next % window) as usize];
+                    if !(slot.as_ref()).is_some_and(|held| raw_index(held.bytes()) == next) {
+                        break;
+                    }
+                    run[gathered] = slot.take();
+                    gathered += 1;
+                }
+                let mut taken = 0;
+                let result = {
+                    let mut pieces = run.iter_mut().map_while(|slot| {
+                        let packet = slot.as_mut()?;
+                        let body = packet.len() - BODY_AT;
+                        let checksum = raw_body_crc(packet.bytes());
+                        let hold = receive.hold(packet, BODY_AT..BODY_AT + body).ok()?;
+                        Some((hold, checksum))
+                    });
+                    let offer = Piece::Offered(&mut pieces, &mut taken);
+                    self.receive(put, volume, commands, offer)
+                };
+                for (at, slot) in run.iter_mut().enumerate().take(gathered) {
+                    let fragment = index + at as u32;
+                    if at < taken {
+                        self.lanes[lane].kept[fragment as usize] = slot.take();
+                    } else {
+                        self.lanes[lane].ring[(fragment % window) as usize] = slot.take();
+                    }
+                }
+                put.held -= taken as u32;
+                put.consumed += taken as u32;
+                moved |= taken > 0;
+                if taken > 0 && !count_lent(put, &self.lanes[lane]) {
+                    return self.refute(requests, serve, table, now_us);
+                }
+                match result {
+                    Ok((_, wait)) => {
+                        if let Some(wait) = wait {
+                            let peer = put.peer;
+                            self.wait_for(requests, volume, peer, wait);
+                        }
+                        continue;
+                    }
+                    Err(
+                        refusal @ (ReceiveError::Budget(_)
+                        | ReceiveError::PoolExhausted
+                        | ReceiveError::TableFull),
+                    ) => {
+                        let peer = put.peer;
+                        self.receive_wait(requests, volume, peer, refusal);
+                        break;
+                    }
+                    Err(ReceiveError::Owed) => break,
+                    Err(error) => {
+                        let status = self.receive_status(error);
+                        return self.fail(requests, serve, table, status, now_us);
+                    }
+                }
+            }
             // The fill copies the first lent fragment and reads subsequent lent fragments in place.
             let charged = if lends && index > 0 {
                 0
