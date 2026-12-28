@@ -5,7 +5,8 @@
 use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap};
 
-use crate::json::{self, Object, Value};
+use crate::hit_gate::{Counts, schedule};
+use crate::json::{self, Integer, Object, Value};
 use crate::measurement_frame::binding::tests::COMMIT;
 use crate::measurement_frame::campaign::campaign_id;
 use crate::measurement_frame::edits_support::string as text;
@@ -24,11 +25,11 @@ use crate::measurement_frame::report_support::{
 use crate::measurement_frame::samples_support::samples_file;
 use crate::measurement_frame::test_support::{items, members};
 use crate::measurement_frame::vocabulary::{
-    CLASSES, COLD, ENVELOPE, EVIDENCE, HEADER, RECORDS_PATH, REGRESSION, RETAINED, UNDECIDED,
-    WARM_ONLY,
+    CLASSES, COLD, ENVELOPE, EVIDENCE, HEADER, LAST_TARGETLESS, RECORDS_PATH, REGRESSION, RETAINED,
+    UNDECIDED, WARM_ONLY,
 };
 use crate::measurement_frame::{
-    DECLARED, RESERVATION, aa_control, hardware_gaps, identity_values, improvement,
+    DECLARED, RESERVATION, aa_control, hardware_gaps, identity_values, improvement, pin,
 };
 use crate::python::hexdigest;
 use crate::text::Text;
@@ -166,9 +167,10 @@ fn a_warm_only_value_on_a_cold_arm_and_an_undeclared_level_are_campaign_reasons(
     ];
     for (name, cls, contrast, edit, extra) in cases {
         let (records, log) = scored(None, &[&format!("{cls}/{IDLE}")]);
-        let mut campaign = Comparison::with(&records, contrast, BASE, PATCH);
+        let cited = (contrast == "revision").then_some(TARGET.as_str());
+        let mut campaign = Comparison::with(&records, contrast, BASE, PATCH, cited);
         campaign.full(&number(regressing), cls);
-        if contrast == "revision" {
+        if cited.is_some() {
             campaign.cite(None);
         }
         let clean = report(&mut campaign, &records, &log);
@@ -342,6 +344,12 @@ fn a_revision_contrast_cites_a_resolving_artifact_and_cell() {
         "the target cell row is no cell identity",
     );
     assert_eq!(uncited(&receipt), (Value::Null, word(UNDECIDED)));
+    // A key that names no term adds nothing to the id, which is then the one the seven parts derive.
+    let targetless = worked(&records, &[COMMIT, PATCH, BASE, PATCH]);
+    holds(
+        &reasons_of(&receipt),
+        &format!("{ID_MISMATCH}{targetless}, the one its records and revision derive"),
+    );
     let unread = campaign.file("cited.json", b"not json");
     let mut target = Object::new();
     target.insert("receipt", unread);
@@ -372,6 +380,291 @@ fn a_revision_contrast_cites_a_resolving_artifact_and_cell() {
     assert_eq!(at(ticket_of(&receipt), "verdict"), &word(UNDECIDED));
 }
 
+const ID_MISMATCH: &str = "the campaign id is not ";
+
+/// `worked` is the campaign id of the pins of `records` followed by `rest`: `measure-` and the first
+/// 16 hexadecimal digits of the SHA-256 of those parts joined by `/`. The cases take their expected
+/// ids from it, so no expected id comes from `campaign_id` or from the support's own id.
+fn worked(records: &Records, rest: &[&str]) -> String {
+    let mut parts: Vec<String> = RecordKind::ALL
+        .map(|kind| records.get(kind).sha256().to_string())
+        .into();
+    parts.extend(rest.iter().map(|part| (*part).to_owned()));
+    format!("measure-{}", &hexdigest(parts.join("/").as_bytes())[..16])
+}
+
+/// `identified` writes `id` as the campaign's `campaign` member and as the value of its safety tag.
+fn identified(campaign: &mut Value, id: &str) {
+    object(campaign).insert("campaign", word(id));
+    object(at_mut(at_mut(campaign, "safety"), "tag")).insert("value", word(id));
+}
+
+/// The reasons of `receipt` that name the campaign id.
+fn id_reasons(receipt: &Value) -> Vec<String> {
+    reasons_of(receipt)
+        .into_iter()
+        .filter(|reason| reason.starts_with(ID_MISMATCH))
+        .collect()
+}
+
+/// Whether `reason` is the comparison's reason for a block off its seeded order, in that reason's
+/// own form: the block named by its set, its index and its class and posture, then the order it
+/// declares and the other order, which its id seeds.
+fn off_order(reason: &str) -> bool {
+    let Some((block, orders)) = reason.split_once(" runs ") else {
+        return false;
+    };
+    let cell = format!(" of {WARM}/{IDLE}");
+    let named = ["null", "pilot", "held-out"].iter().any(|set| {
+        block
+            .strip_prefix(set)
+            .and_then(|rest| rest.strip_prefix(" block "))
+            .and_then(|rest| rest.strip_suffix(cell.as_str()))
+            .is_some_and(|index| {
+                !index.is_empty() && index.bytes().all(|digit| digit.is_ascii_digit())
+            })
+    });
+    named
+        && matches!(
+            orders,
+            "ABBA, not its seeded order BAAB" | "BAAB, not its seeded order ABBA"
+        )
+}
+
+/// What one report shows of a campaign's id and of its blocks' order: the receipt's reasons that name
+/// the campaign id, whether a reason of the comparison names a block [`off_order`], the ticket's
+/// verdict and its `merges` member as the ticket holds it, `None` where it holds none.
+#[derive(Debug, PartialEq)]
+struct Scheduling {
+    arm: String,
+    id_reasons: Vec<String>,
+    off_order: bool,
+    verdict: String,
+    merges: Option<Value>,
+}
+
+impl Scheduling {
+    fn of(arm: String, receipt: &Value) -> Self {
+        let ticket = ticket_of(receipt);
+        Self {
+            arm,
+            id_reasons: id_reasons(receipt),
+            off_order: reasons_of(section(receipt))
+                .iter()
+                .any(|reason| off_order(reason)),
+            verdict: string(at(ticket, "verdict")),
+            merges: members(ticket).get("merges").cloned(),
+        }
+    }
+
+    fn expected(arm: String, id_reasons: Vec<String>, off_order: bool, verdict: &str) -> Self {
+        Self {
+            arm,
+            id_reasons,
+            off_order,
+            verdict: verdict.to_owned(),
+            merges: Some(Value::Bool(false)),
+        }
+    }
+}
+
+/// `relist` moves the campaign's whole blocks, inside their set, into the order `id` seeds for the
+/// set's blocks of [`WARM`] and [`IDLE`]. No block's runs, arms, outcomes or evidence change.
+///
+/// # Panics
+///
+/// `relist` panics where a set holds another count of a pattern than `id` seeds for it.
+fn relist(campaign: &mut Comparison, id: &str) {
+    let mut left = std::mem::take(blocks_mut(campaign));
+    let mut listed = Vec::with_capacity(left.len());
+    let seed = Text::from(id);
+    for set in ["null", "pilot", "held-out"] {
+        let group = left.iter().filter(|block| *at(block, "set") == word(set));
+        let counts = Counts {
+            null_blocks: 0,
+            blocks: u32::try_from(group.count()).expect("a set of few blocks"),
+            repeats: 1,
+        };
+        let cell = [set, WARM, IDLE].map(Text::from);
+        let plan = schedule(&seed, [&cell[0], &cell[1], &cell[2]], counts)
+            .expect("the seed and the cell hold no lone surrogate");
+        for slots in plan.as_chunks::<4>().0 {
+            let order: String = slots.iter().map(|slot| slot.arm.name()).collect();
+            let next = left
+                .iter()
+                .position(|block| {
+                    *at(block, "set") == word(set) && *at(block, "order") == word(&order)
+                })
+                .expect("every id seeds a set the same count of each pattern");
+            listed.push(left.remove(next));
+        }
+    }
+    assert!(
+        left.is_empty(),
+        "every block stands in one of the three sets"
+    );
+    *blocks_mut(campaign) = listed;
+}
+
+/// The blocks of each arm stand in the order the scored campaign's id seeds, and each arm cites a
+/// receipt that holds a judged entry for the cell it names, so every target resolves.
+///
+/// The control arms keep the term: the scheduled cell, the same three words on another host, and a
+/// stratum that is no phase in the place of another. Each reads the regression with no reason on the
+/// id or the order, and the two arms that name another cell cite a receipt of other bytes. That
+/// rejects a judge that refuses every target and an id that hashes the receipt's digest, the whole
+/// cell text or the raw stratum.
+///
+/// The changed arms name another class, another field or a phase as the stratum: three terms whose
+/// ids seed another order for these blocks. Each is reported with the file's id left, where the
+/// receipt names the id the changed target derives, and with the file's id and safety tag rewritten
+/// to that id, where no reason names the id. Both forms hold a block off its seeded order, with
+/// the ticket undecided and `merges` false. That rejects an id with no target, with one or two of the
+/// three words or with `all` for a phase, and a check of the file's `campaign` member that seeds no
+/// order.
+///
+/// The third form of each changed arm holds a known limit of the frame: the listed order is the
+/// driver's declaration, so whole blocks relisted under a rewritten id draw no reason. The same
+/// blocks, moved inside their set into the order the changed id seeds, read the regression under the
+/// changed target with no reason on the id or the order.
+///
+/// The last arm writes a target behind blocks that were scheduled with none: the campaign is built
+/// to cite nothing, holds the seven-part id when its blocks are made, and then cites the scored
+/// cell. The receipt names the ten-part id, a block stands off its seeded order and the ticket is
+/// undecided.
+#[test]
+fn a_term_changed_or_added_behind_these_blocks_holds_them_off_the_order_its_id_seeds() {
+    let renamed =
+        |from: &str, to: &str| TARGET.replace(&format!("\"{from}\""), &format!("\"{to}\""));
+    let citing = |cell: &str| {
+        let (mut campaign, records, log) = scored_default(&number(regressing));
+        let mut held = cited_receipt();
+        let judged = at(at(&held, "cells"), &TARGET).clone();
+        object(at_mut(&mut held, "cells")).insert(cell, judged);
+        let cited = campaign.cite(Some(&held));
+        target_mut(&mut campaign).insert("cell", word(cell));
+        (campaign, records, log, cited)
+    };
+    let mismatch = |id: &str| format!("{ID_MISMATCH}{id}, the one its records and revision derive");
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    let controls = [
+        ("the scheduled cell", TARGET.clone(), "recovery"),
+        ("another host", renamed("h1", "h2"), "recovery"),
+        (
+            "another stratum that is no phase",
+            renamed("recovery", "steady"),
+            "steady",
+        ),
+    ];
+    for (arm, cell, stratum) in controls {
+        let (mut campaign, records, log, cited) = citing(&cell);
+        let receipt = report(&mut campaign, &records, &log);
+        let target = at(ticket_of(&receipt), "target");
+        assert_eq!(
+            (
+                string(at(target, "receipt_sha256")),
+                string(at(target, "cell")),
+                string(at(target, "stratum")),
+            ),
+            (hexdigest(&cited), cell, stratum.to_owned()),
+            "{arm}"
+        );
+        found.push(Scheduling::of(arm.to_owned(), &receipt));
+        expected.push(Scheduling::expected(
+            arm.to_owned(),
+            Vec::new(),
+            false,
+            REGRESSION,
+        ));
+    }
+    let changed = [
+        (
+            "another class",
+            renamed(WARM, "same-host-restart"),
+            ["same-host-restart", "rto", "all"],
+        ),
+        (
+            "another field",
+            renamed("rto", "goodput"),
+            [WARM, "goodput", "all"],
+        ),
+        (
+            "a phase as the stratum",
+            renamed("recovery", "publish"),
+            [WARM, "rto", "publish"],
+        ),
+    ];
+    for (arm, cell, [class, field, stratum]) in changed {
+        for form in ["left", "rewritten", "relisted"] {
+            let (mut campaign, records, log, _) = citing(&cell);
+            let id = worked(
+                &records,
+                &[COMMIT, PATCH, BASE, PATCH, class, field, stratum],
+            );
+            if form != "left" {
+                identified(&mut campaign.value, &id);
+            }
+            if form == "relisted" {
+                relist(&mut campaign, &id);
+            }
+            let receipt = report(&mut campaign, &records, &log);
+            assert_eq!(
+                string(at(at(ticket_of(&receipt), "target"), "cell")),
+                cell,
+                "{arm}, {form}"
+            );
+            let row = match form {
+                "left" => Scheduling::expected(
+                    format!("{arm}, the file's id left"),
+                    vec![mismatch(&id)],
+                    true,
+                    UNDECIDED,
+                ),
+                "rewritten" => Scheduling::expected(
+                    format!("{arm}, the file's id and tag rewritten"),
+                    Vec::new(),
+                    true,
+                    UNDECIDED,
+                ),
+                _ => Scheduling::expected(
+                    format!("{arm}, the id and tag rewritten and the blocks relisted"),
+                    Vec::new(),
+                    false,
+                    REGRESSION,
+                ),
+            };
+            found.push(Scheduling::of(row.arm.clone(), &receipt));
+            expected.push(row);
+        }
+    }
+    let (records, log) = scored(None, &[&warm_idle()]);
+    let mut campaign = Comparison::new(&records);
+    campaign.full(&number(regressing), WARM);
+    assert_eq!(
+        string(at(&campaign.value, "campaign")),
+        worked(&records, &[COMMIT, PATCH, BASE, PATCH]),
+        "the blocks are scheduled under the id of no target"
+    );
+    campaign.cite(None);
+    let receipt = report(&mut campaign, &records, &log);
+    assert_eq!(
+        string(at(at(ticket_of(&receipt), "target"), "cell")),
+        *TARGET
+    );
+    let arm = "a target written behind blocks scheduled with none".to_owned();
+    found.push(Scheduling::of(arm.clone(), &receipt));
+    expected.push(Scheduling::expected(
+        arm,
+        vec![mismatch(&worked(
+            &records,
+            &[COMMIT, PATCH, BASE, PATCH, WARM, "rto", "all"],
+        ))],
+        true,
+        UNDECIDED,
+    ));
+    assert_eq!(found, expected);
+}
+
 #[test]
 fn the_baseline_takes_its_place_in_the_campaign_id() {
     let records = &committed().0;
@@ -394,6 +687,7 @@ fn the_baseline_takes_its_place_in_the_campaign_id() {
         &Text::from(COMMIT),
         &Text::from(PATCH),
         Some([&Text::from(BASE), &Text::from(other.as_str())]),
+        None,
     )
     .expect("the id's parts are UTF-8");
     assert_eq!(
@@ -424,13 +718,28 @@ fn the_baseline_takes_its_place_in_the_campaign_id() {
         COMMIT.to_owned(),
         PATCH.to_owned(),
         BASE.to_owned(),
-        other,
+        other.clone(),
+        WARM.to_owned(),
+        "rto".to_owned(),
+        "all".to_owned(),
     ]
     .join("/");
     let expected = format!("measure-{}", &hexdigest(joined.as_bytes())[..16]);
     holds(
         &reasons_of(&report(&mut campaign, &records, &log)),
         &format!("{mismatch}{expected}, the one its records and revision derive"),
+    );
+    // A campaign that names no target derives its id from the seven parts alone: with that id as the
+    // file's and the tag's, no reason names the id.
+    object(&mut campaign.value)
+        .remove("target")
+        .expect("the campaign cites a target");
+    let targetless = worked(&records, &[COMMIT, PATCH, BASE, &other]);
+    identified(&mut campaign.value, &targetless);
+    let reasons = reasons_of(&report(&mut campaign, &records, &log));
+    assert!(
+        !reasons.iter().any(|reason| reason.starts_with(mismatch)),
+        "{reasons:?}"
     );
 }
 
@@ -904,7 +1213,7 @@ fn warm_only_keys(section: &Value) -> Vec<String> {
 #[test]
 fn a_class_contrast_bounds_no_warm_only_member_against_the_cold_arm() {
     let (records, log) = scored(None, &[&warm_idle()]);
-    let mut campaign = Comparison::with(&records, "class", BASE, PATCH);
+    let mut campaign = Comparison::with(&records, "class", BASE, PATCH, None);
     campaign.full(&number(regressing), WARM);
     let receipt = report(&mut campaign, &records, &log);
     assert_eq!(warm_only_keys(section(&receipt)), Vec::<String>::new());
@@ -1038,11 +1347,41 @@ fn cited_cell_reasons(
     campaign: &mut Comparison,
     records: &Records,
     log: &Value,
-) -> (Vec<String>, (Value, Value)) {
+) -> (Vec<String>, (Value, Value), Vec<String>) {
     let receipt = report(campaign, records, log);
-    (reasons_of(ticket_of(&receipt)), uncited(&receipt))
+    (
+        reasons_of(ticket_of(&receipt)),
+        uncited(&receipt),
+        id_reasons(&receipt),
+    )
 }
 
+fn target_under(campaign: &Value) -> String {
+    let Value::Array(mut values) = literal(&TARGET) else {
+        panic!("the target key is a list");
+    };
+    values[0] = campaign.clone();
+    json::line(&Value::Array(values))
+}
+
+/// A campaign whose policy pin stands above [`LAST_TARGETLESS`] cites a cell only as a judged entry
+/// under a key that names the receipt's campaign as a nonempty text. Each row changes the support's
+/// receipt, cites one cell of it and reads the row's reason in the ticket, beside a null target and
+/// an undecided verdict.
+///
+/// The rows of [`Cited::Key`] cite the support's judged entry under [`TARGET`] with the row's first
+/// value, in a receipt whose `campaign` is the row's second value or absent. A key whose campaign
+/// is null, the number 7 or the empty text is no cell identity, whether the receipt's campaign is
+/// absent, equal to it or another text. That rejects a comparison by equality alone, a refusal of a
+/// null the receipt states that passes an absent one, a test for null alone, a test that takes any
+/// text and a comparison made ahead of the text's test. No receipt reason of those rows opens with
+/// the words of an id mismatch, which rejects a test of the campaign in the term that gives the id
+/// its words. The row that keeps `TARGET`'s own first value against a receipt with no campaign
+/// reads the comparison's sentence, which rejects a test of the receipt's campaign in the place of
+/// the key's.
+///
+/// Behind the rows, one more citation holds the text `x` as the campaign of the key and of the
+/// receipt and resolves under the regression of the blocks, which rejects a test of an id's form.
 #[test]
 fn a_cited_cell_must_be_a_judged_entry_of_the_receipts_campaign() {
     let (mut campaign, records, log) = scored_default(&number(regressing));
@@ -1054,7 +1393,15 @@ fn a_cited_cell_must_be_a_judged_entry_of_the_receipts_campaign() {
     ));
     let listed_key = json::line(&identity);
     let other = format!("measure-{}", "1".repeat(16));
-    let (_, resolved) = cited_cell_reasons(&mut campaign, &records, &log);
+    let named = word(&format!("measure-{}", "0".repeat(16)));
+    let seven = Value::Integer(Integer::from(7_u64));
+    let unnamed = |campaign: &Value| {
+        format!(
+            "the target cell {} is no cell identity",
+            target_under(campaign)
+        )
+    };
+    let (_, resolved, _) = cited_cell_reasons(&mut campaign, &records, &log);
     assert!(matches!(resolved.0, Value::Object(_)), "{resolved:?}");
     let rows = [
         (
@@ -1083,6 +1430,39 @@ fn a_cited_cell_must_be_a_judged_entry_of_the_receipts_campaign() {
             Cited::Nested(nested.clone()),
             format!("the target cell {nested} is no cell identity"),
         ),
+        (
+            "a null key campaign and no receipt campaign",
+            Cited::Key(Value::Null, None),
+            unnamed(&Value::Null),
+        ),
+        (
+            "a null campaign on both sides",
+            Cited::Key(Value::Null, Some(Value::Null)),
+            unnamed(&Value::Null),
+        ),
+        (
+            "the number 7 on both sides",
+            Cited::Key(seven.clone(), Some(seven.clone())),
+            unnamed(&seven),
+        ),
+        (
+            "the empty text on both sides",
+            Cited::Key(word(""), Some(word(""))),
+            unnamed(&word("")),
+        ),
+        (
+            "a null key campaign and a receipt that names a text",
+            Cited::Key(Value::Null, Some(named.clone())),
+            unnamed(&Value::Null),
+        ),
+        (
+            "a text key campaign and no receipt campaign",
+            Cited::Key(named, None),
+            format!(
+                "the target cell names campaign measure-{}, not the receipt's None",
+                "0".repeat(16)
+            ),
+        ),
     ];
     for (name, cited, reason) in rows {
         let mut receipt = cited_receipt();
@@ -1100,10 +1480,20 @@ fn a_cited_cell_must_be_a_judged_entry_of_the_receipts_campaign() {
                 object(at_mut(&mut receipt, "cells")).insert(cell.as_str(), judged);
                 cell.clone()
             }
+            Cited::Key(first, held) => {
+                let cell = target_under(first);
+                let judged = at(at(&receipt, "cells"), &TARGET).clone();
+                object(at_mut(&mut receipt, "cells")).insert(cell.as_str(), judged);
+                match held {
+                    Some(held) => object(&mut receipt).insert("campaign", held.clone()),
+                    None => drop(object(&mut receipt).remove("campaign")),
+                }
+                cell
+            }
         };
         campaign.cite(Some(&receipt));
         target_mut(&mut campaign).insert("cell", word(&cell));
-        let (reasons, uncited) = if let Cited::Nested(_) = cited {
+        let (reasons, uncited, id) = if let Cited::Nested(_) = cited {
             std::thread::scope(|scope| {
                 std::thread::Builder::new()
                     .stack_size(NESTED_STACK)
@@ -1117,13 +1507,171 @@ fn a_cited_cell_must_be_a_judged_entry_of_the_receipts_campaign() {
         };
         holds(&reasons, &reason);
         assert_eq!(uncited, (Value::Null, word(UNDECIDED)), "{name}");
+        if let Cited::Key(..) = cited {
+            assert_eq!(id, Vec::<String>::new(), "{name}");
+        }
     }
+    let cell = target_under(&word("x"));
+    let mut receipt = cited_receipt();
+    let judged = at(at(&receipt, "cells"), &TARGET).clone();
+    object(at_mut(&mut receipt, "cells")).insert(cell.as_str(), judged);
+    object(&mut receipt).insert("campaign", word("x"));
+    campaign.cite(Some(&receipt));
+    target_mut(&mut campaign).insert("cell", word(&cell));
+    let (_, (target, verdict), id) = cited_cell_reasons(&mut campaign, &records, &log);
+    let found = match &target {
+        Value::Null => None,
+        target => Some(string(at(target, "cell"))),
+    };
+    assert_eq!(
+        (found, verdict, id),
+        (Some(cell), word(REGRESSION), Vec::new()),
+        "the text x on both sides"
+    );
 }
 
 enum Cited {
     Campaign(String),
     Entry(String, &'static str),
     Nested(String),
+    Key(Value, Option<Value>),
+}
+
+fn no_judged_entry(cell: &str) -> String {
+    format!("the target receipt holds no judged entry for cell {cell}")
+}
+
+/// Under a policy pin above [`LAST_TARGETLESS`], a target whose key and receipt pass the other
+/// checks resolves on an entry that holds a listed verdict and a listed evidence kind, and on no
+/// other entry of the same receipt.
+///
+/// One report holds four cells of class [`WARM`]: `bind_rate` with hardware evidence, a field no
+/// frame term names; `rto` with simulation evidence, a kind the frame's `rto` does not admit; `rto`
+/// with hardware evidence; and `origin_demand` with simulation evidence, which that field admits.
+/// All four entries read `inconclusive`, and the third is the entry the support's
+/// [`cited_receipt`] holds. A campaign built for each key over regressing blocks then cites that key
+/// in the whole receipt.
+///
+/// The first two targets are null: the ticket is undecided and names the entry. The last two
+/// resolve, and the ticket reads the regression of the blocks. That rejects a test of the entry's
+/// verdict alone, under which all four resolve; one that excludes `inconclusive`, which refuses the
+/// last two; one of the key's evidence word, which the first two pass; one of the key's field
+/// against the frame's fields, which the second passes; and one for `hardware` alone, which refuses
+/// the fourth.
+///
+/// The entry's own kind decides beside its verdict. Under the third key, an entry of each of the
+/// four kinds with the verdict `inconclusive`, or of the kind `hardware` with another listed
+/// verdict, and with no other member resolves, and an entry of an unlisted kind or of the verdict
+/// `unrun` does not. That rejects a test of the entry's whole member set, a kind test that takes
+/// any text, a kind test that replaces the verdict's and a test that takes `inconclusive` alone.
+/// Under the first two keys, an entry of a listed verdict and kind resolves as well, which rejects
+/// a test of the key's field or of the key's kind against the frame that stands beside the entry's.
+#[test]
+fn a_target_resolves_on_an_entry_of_a_listed_verdict_and_evidence_kind_alone() {
+    let (records, log) = scored(None, &[&warm_idle()]);
+    let mut judged = Comparison::new(&records);
+    let pairs = [
+        ("bind_rate", "hardware", false),
+        ("rto", "simulation", false),
+        ("rto", "hardware", true),
+        ("origin_demand", "simulation", true),
+    ];
+    for (field, kind, _) in pairs {
+        judged.cell(field, kind, "h1", None, &[]);
+    }
+    let held = report(&mut judged, &records, &log);
+    let cells = members(at(&held, "cells"));
+    let part = |key: &Text, name: &str| {
+        string(
+            identity_values(key)
+                .get(name)
+                .expect("a cell key holds every identity value"),
+        )
+    };
+    let mut keys = HashMap::new();
+    for (key, entry) in cells.iter() {
+        assert_eq!(at(entry, "verdict"), &word("inconclusive"), "{key}");
+        keys.insert((part(key, "field"), part(key, "evidence")), key.to_string());
+    }
+    let listed: BTreeSet<(String, String)> = pairs
+        .iter()
+        .map(|(field, kind, _)| ((*field).to_owned(), (*kind).to_owned()))
+        .collect();
+    assert_eq!(keys.keys().cloned().collect::<BTreeSet<_>>(), listed);
+    assert_eq!(
+        cells.len(),
+        pairs.len(),
+        "each cell has an entry of its own"
+    );
+    let key_of = |field: &str, kind: &str| keys[&(field.to_owned(), kind.to_owned())].clone();
+    assert_eq!(
+        json::line(at(at(&held, "cells"), &key_of("rto", "hardware"))),
+        json::line(at(at(&cited_receipt(), "cells"), &TARGET)),
+        "the support's judged entry is the one a report writes"
+    );
+    let citing = |cell: &str| {
+        let mut campaign = Comparison::with(&records, "revision", BASE, PATCH, Some(cell));
+        campaign.full(&number(regressing), WARM);
+        campaign
+    };
+    let outcome = |campaign: &mut Comparison, cited: &Value, cell: &str| {
+        campaign.cite(Some(cited));
+        target_mut(campaign).insert("cell", word(cell));
+        let receipt = report(campaign, &records, &log);
+        let unjudged = reasons_of(ticket_of(&receipt)).contains(&no_judged_entry(cell));
+        let (target, verdict) = uncited(&receipt);
+        let target = match &target {
+            Value::Null => None,
+            target => Some(string(at(target, "cell"))),
+        };
+        (target, string(&verdict), unjudged)
+    };
+    let outcome_of = |cell: &str, resolves: bool| {
+        if resolves {
+            (Some(cell.to_owned()), REGRESSION.to_owned(), false)
+        } else {
+            (None, UNDECIDED.to_owned(), true)
+        }
+    };
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (field, kind, resolves) in pairs {
+        let cell = key_of(field, kind);
+        let name = format!("the report's entry for {field} with {kind} evidence");
+        found.push((name.clone(), outcome(&mut citing(&cell), &held, &cell)));
+        expected.push((name, outcome_of(&cell, resolves)));
+    }
+    let judged = r#"{"evidence": "hardware", "verdict": "inconclusive"}"#;
+    for (field, kind) in [("bind_rate", "hardware"), ("rto", "simulation")] {
+        let cell = key_of(field, kind);
+        let mut copy = held.clone();
+        object(at_mut(&mut copy, "cells")).insert(cell.as_str(), literal(judged));
+        let name = format!("{judged} under the key of {field} with {kind} evidence");
+        found.push((name.clone(), outcome(&mut citing(&cell), &copy, &cell)));
+        expected.push((name, outcome_of(&cell, true)));
+    }
+    let cell = key_of("rto", "hardware");
+    let mut campaign = citing(&cell);
+    let entries = [
+        (r#"{"evidence": "model", "verdict": "inconclusive"}"#, true),
+        (
+            r#"{"evidence": "simulation", "verdict": "inconclusive"}"#,
+            true,
+        ),
+        (judged, true),
+        (r#"{"evidence": "store", "verdict": "inconclusive"}"#, true),
+        (r#"{"evidence": "hardware", "verdict": "pass"}"#, true),
+        (r#"{"evidence": "hardware", "verdict": "fail"}"#, true),
+        (r#"{"evidence": "hardware", "verdict": "handoff"}"#, true),
+        (r#"{"evidence": "bench", "verdict": "inconclusive"}"#, false),
+        (r#"{"evidence": "hardware", "verdict": "unrun"}"#, false),
+    ];
+    for (entry, resolves) in entries {
+        let mut copy = held.clone();
+        object(at_mut(&mut copy, "cells")).insert(cell.as_str(), literal(entry));
+        found.push((entry.to_owned(), outcome(&mut campaign, &copy, &cell)));
+        expected.push((entry.to_owned(), outcome_of(&cell, resolves)));
+    }
+    assert_eq!(found, expected);
 }
 
 fn cited_target(cls: &str, field: &str, stratum: &str) -> Value {
@@ -1267,7 +1815,7 @@ fn each_validity_source_alone_withholds_a_regression() {
 #[test]
 fn the_comparison_states_that_its_values_are_declarations() {
     let (records, log) = scored(None, &[&warm_idle()]);
-    let mut campaign = Comparison::with(&records, "class", BASE, PATCH);
+    let mut campaign = Comparison::with(&records, "class", BASE, PATCH, None);
     campaign.full(&number(noise), WARM);
     let receipt = report(&mut campaign, &records, &log);
     assert_eq!(at(section(&receipt), "declared"), &word(DECLARED));
@@ -1308,7 +1856,7 @@ fn the_hardware_column_label_stays_for_a_null_unknown_or_off_type_platform_row()
 #[test]
 fn one_pilot_block_and_an_oversized_block_are_named() {
     let (records, log) = scored(None, &[&warm_idle()]);
-    let mut campaign = Comparison::new(&records);
+    let mut campaign = Comparison::with(&records, "revision", BASE, PATCH, Some(&TARGET));
     campaign.blocks("null", HORIZON, &number(noise), WARM, IDLE);
     campaign.blocks("pilot", 1, &number(noise), WARM, IDLE);
     campaign.blocks("held-out", HORIZON, &number(regressing), WARM, IDLE);
@@ -1345,11 +1893,33 @@ const RETAINED_ABSENT: [&str; 8] = [
     "comparison",
 ];
 
+/// A campaign whose own policy pin stands at or below [`LAST_TARGETLESS`] derives its id from seven
+/// parts though it names a target, whatever the target's key holds, so it reads `retained` under a
+/// later policy and is judged under its own. That rejects a derivation that takes the target under
+/// every policy version, and one that reads the version of the records' policy where the campaign's
+/// own pin decides.
 #[test]
 fn a_campaign_under_the_first_versions_is_retained_and_not_rejudged() {
     let (records, log) = committed();
+    assert!(
+        matches!(
+            at(records.get(RecordKind::Policy).document(), "version"),
+            Value::Integer(version) if *version <= Integer::from(LAST_TARGETLESS)
+        ),
+        "when policy advances, build this legacy case from separate earlier records and log; do \
+         not raise the constant"
+    );
     let mut campaign = Comparison::new(records);
+    campaign.cite(None);
+    identified(
+        &mut campaign.value,
+        &worked(records, &[COMMIT, PATCH, BASE, PATCH]),
+    );
     let value = campaign.value.clone();
+    // The same campaign under a target key whose field holds a lone surrogate, which no id hashes.
+    let unhashable = TARGET.replace(r#""rto""#, r#""\ud800""#);
+    let mut surrogate = value.clone();
+    object(at_mut(&mut surrogate, "target")).insert("cell", word(&unhashable));
     let calls = Cell::new(0_u32);
     let gate = passing_gate();
     let seams = || {
@@ -1367,16 +1937,18 @@ fn a_campaign_under_the_first_versions_is_retained_and_not_rejudged() {
             true,
         ),
     ] {
-        let receipt = campaign
-            .report_value(&relogged, &relog, &value, manifest(), seams())
-            .unwrap_or_else(|refusal| panic!("the campaign reports: {refusal}"));
-        assert_eq!(calls.get(), 0, "the retained campaign reaches no hit gate");
-        assert_eq!(at(&receipt, "verdict"), &word("retained"));
-        for key in RETAINED_ABSENT {
-            assert!(
-                members(&receipt).get(key).is_none(),
-                "{key} stands in {receipt:?}"
-            );
+        for value in [&value, &surrogate] {
+            let receipt = campaign
+                .report_value(&relogged, &relog, value, manifest(), seams())
+                .unwrap_or_else(|refusal| panic!("the campaign reports: {refusal}"));
+            assert_eq!(calls.get(), 0, "the retained campaign reaches no hit gate");
+            assert_eq!(at(&receipt, "verdict"), &word("retained"));
+            for key in RETAINED_ABSENT {
+                assert!(
+                    members(&receipt).get(key).is_none(),
+                    "{key} stands in {receipt:?}"
+                );
+            }
         }
     }
     let judged = campaign
@@ -1389,5 +1961,282 @@ fn a_campaign_under_the_first_versions_is_retained_and_not_rejudged() {
             members(&judged).get(key).is_some(),
             "{key} stands in the judged receipt"
         );
+    }
+    assert_eq!(id_reasons(&judged), Vec::<String>::new());
+    let judged = campaign
+        .report_value(records, log, &surrogate, manifest(), seams())
+        .unwrap_or_else(|refusal| panic!("the campaign reports: {refusal}"));
+    assert_eq!(id_reasons(&judged), Vec::<String>::new());
+    holds(
+        &reasons_of(ticket_of(&judged)),
+        &format!("the target receipt holds no cell {unhashable}"),
+    );
+}
+
+/// A campaign keeps the id of its own policy version under a later policy: one registered under a
+/// version above [`LAST_TARGETLESS`] reads `retained` with the ten-part id while its target's
+/// receipt is absent. With the target's field changed and the scheduled id kept, it reads
+/// `inconclusive` with the one reason that names the id the changed field derives.
+/// That rejects a derivation that takes the target only while the campaign's policy is the records'.
+#[test]
+fn a_retained_campaign_keeps_the_target_in_the_id_of_its_own_policy_version() {
+    let twice = |policy: &mut Value| {
+        next_version(policy);
+        next_version(policy);
+    };
+    let (own, mut log) = build(None, None, Some(&next_version), true);
+    let (later, _) = build(None, None, Some(&twice), true);
+    let Value::Array(entries) = at_mut(&mut log, RecordKind::Policy.name()) else {
+        panic!("the log lists the policy versions");
+    };
+    entries.push(pin(&later, RecordKind::Policy).expect("a built record holds its version"));
+    let mut campaign = Comparison::with(&own, "revision", BASE, PATCH, Some(&TARGET));
+    let absent = campaign.dir().join("absent.json");
+    let mut reference = Object::new();
+    reference.insert(
+        "path",
+        word(absent.to_str().expect("a scratch path is UTF-8")),
+    );
+    reference.insert("sha256", word(&"0".repeat(64)));
+    let mut target = Object::new();
+    target.insert("receipt", Value::Object(reference));
+    target.insert("cell", word(&TARGET));
+    object(&mut campaign.value).insert("target", Value::Object(target));
+    identified(
+        &mut campaign.value,
+        &worked(&own, &[COMMIT, PATCH, BASE, PATCH, WARM, "rto", "all"]),
+    );
+    let value = campaign.value.clone();
+    let mut reported = |value: &Value| {
+        let seams = Seams::default()
+            .holding(&own)
+            .binding(|_, _, _| panic!("a campaign under an earlier policy reaches no hit gate"));
+        campaign
+            .report_value(&later, &log, value, manifest(), seams)
+            .unwrap_or_else(|refusal| panic!("the campaign reports: {refusal}"))
+    };
+    assert_eq!(at(&reported(&value), "verdict"), &word("retained"));
+    let mut renamed = value.clone();
+    let goodput = TARGET.replace(r#""rto""#, r#""goodput""#);
+    object(at_mut(&mut renamed, "target")).insert("cell", word(&goodput));
+    let receipt = reported(&renamed);
+    assert_eq!(at(&receipt, "verdict"), &word("inconclusive"));
+    let changed = worked(&own, &[COMMIT, PATCH, BASE, PATCH, WARM, "goodput", "all"]);
+    assert_eq!(
+        reasons_of(&receipt),
+        [format!(
+            "{ID_MISMATCH}{changed}, the one its records and revision derive"
+        )]
+    );
+}
+
+/// A campaign reads `retained` only where the policy record at its commit states the version its pin
+/// names. Each arm pins a log entry whose version the held record does not state, with the log's
+/// versions in a row and its last entry the loaded record's pin, each held blob under its pinned
+/// digest and the file's id the one its pin derives: a pin of 7 over a record that states 6, a pin of
+/// 5 over a record that states 7, and a pin of 7 over a record that states none. Each reads
+/// `inconclusive` with that one reason. That rejects a judge that takes the pin's label alone. The
+/// retention case holds the control, a held record that states its pin's version.
+#[test]
+fn a_pin_whose_version_the_held_policy_record_does_not_state_is_not_retained() {
+    let (six, six_log) = policy_at(6);
+    let (seven, _) = policy_at(7);
+    let (eight, _) = policy_at(8);
+    let digest = |records: &Records| records.get(RecordKind::Policy).sha256().to_owned();
+    let entry = |version: u64, sha256: &str| {
+        let mut entry = Object::new();
+        entry.insert("version", Value::Integer(Integer::from(version)));
+        entry.insert("sha256", word(sha256));
+        Value::Object(entry)
+    };
+    let policies = |log: &mut Value, edit: &dyn Fn(&mut Vec<Value>)| {
+        edit(list_mut(at_mut(log, RecordKind::Policy.name())));
+    };
+    let mut unversioned = six.get(RecordKind::Policy).document().clone();
+    object(&mut unversioned)
+        .remove("version")
+        .expect("the policy states its version");
+    let unversioned = json::dump(&unversioned).into_bytes();
+    let frame_and_statistics =
+        [RecordKind::Frame, RecordKind::Statistics].map(|kind| six.get(kind).sha256().to_owned());
+    let ten_parts = [COMMIT, PATCH, BASE, PATCH, WARM, "rto", "all"];
+    // A log that names version 7 over the digest `sha256` ahead of the loaded version 8.
+    let later_log = |sha256: &str| {
+        let mut log = six_log.clone();
+        policies(&mut log, &|entries| {
+            entries.push(entry(7, sha256));
+            entries
+                .push(pin(&eight, RecordKind::Policy).expect("a built record holds its version"));
+        });
+        log
+    };
+    // A log that names version 5 over the digest of the record that states 7, under version 6.
+    let mut earlier_log = six_log.clone();
+    policies(&mut earlier_log, &|entries| {
+        entries[4] = entry(5, &digest(&seven));
+    });
+    let unversioned_id = {
+        let mut parts = frame_and_statistics.to_vec();
+        parts.push(hexdigest(&unversioned));
+        parts.extend(ten_parts.iter().map(|part| (*part).to_owned()));
+        format!("measure-{}", &hexdigest(parts.join("/").as_bytes())[..16])
+    };
+    // Each arm: the records the campaign is built under, the held policy bytes where they are not
+    // those records', the pin, the file's id, the loaded records with their log, and what the held
+    // record states.
+    type Arm<'a> = (
+        &'a Records,
+        Option<&'a [u8]>,
+        Value,
+        String,
+        &'a Records,
+        Value,
+        &'a str,
+    );
+    let arms: [Arm<'_>; 3] = [
+        (
+            &six,
+            None,
+            entry(7, &digest(&six)),
+            worked(&six, &ten_parts),
+            &eight,
+            later_log(&digest(&six)),
+            "version 6, not version 7",
+        ),
+        (
+            &seven,
+            None,
+            entry(5, &digest(&seven)),
+            worked(&seven, &[COMMIT, PATCH, BASE, PATCH]),
+            &six,
+            earlier_log,
+            "version 7, not version 5",
+        ),
+        (
+            &six,
+            Some(&unversioned),
+            entry(7, &hexdigest(&unversioned)),
+            unversioned_id,
+            &eight,
+            later_log(&hexdigest(&unversioned)),
+            "no version, not version 7",
+        ),
+    ];
+    for (built, bytes, pinned, id, loaded, log, states) in arms {
+        let mut campaign = Comparison::new(built);
+        campaign.cite(None);
+        object(&mut campaign.value).insert("policy", pinned);
+        identified(&mut campaign.value, &id);
+        let mut files = held(built);
+        if let Some(bytes) = bytes {
+            files.insert(
+                Text::from(format!("{RECORDS_PATH}/policy.json")),
+                bytes.to_vec(),
+            );
+        }
+        let seams = Seams::default()
+            .held(move |_, _, path| Ok(files.get(path).cloned()))
+            .binding(|_, _, _| panic!("a campaign under another policy reaches no hit gate"));
+        let value = campaign.value.clone();
+        let receipt = campaign
+            .report_value(loaded, &log, &value, manifest(), seams)
+            .unwrap_or_else(|refusal| panic!("the campaign reports: {refusal}"));
+        assert_eq!(
+            (string(at(&receipt, "verdict")), reasons_of(&receipt)),
+            (
+                "inconclusive".to_owned(),
+                vec![format!(
+                    "commit {COMMIT} holds a policy record that states {states}, so nothing shows \
+                     it preceded the runs"
+                )]
+            ),
+            "{states}"
+        );
+    }
+}
+
+/// The committed frame and statistics under a policy of `version`, with the log [`build`] gives
+/// them: the committed entries of a lower version, then the built policy's pin.
+fn policy_at(version: u64) -> (Records, Value) {
+    let edit = move |policy: &mut Value| {
+        object(policy).insert("version", Value::Integer(Integer::from(version)));
+    };
+    build(None, None, Some(&edit), true)
+}
+
+/// The id takes the target, and a citation its two further conditions, under every policy pin above
+/// [`LAST_TARGETLESS`] and under none at or below it. A campaign whose own pin is 5 derives the
+/// seven-part id though it cites a target, and one whose own pin is 8 the ten-part id: each is
+/// judged under its own records, resolves its target and holds no reason on its id. That rejects a
+/// derivation that takes the target at version 7 alone, and one that leaves it out at version 6
+/// alone.
+///
+/// Each campaign then cites one more receipt, which names no campaign and holds, under [`TARGET`]
+/// with a null campaign, an entry of a verdict alone. Neither id draws a reason. Under the pin of 5
+/// the target resolves on that key. Under the pin of 8 the target is null and the ticket names the
+/// entry as unjudged. That rejects either condition under every version, a call that passes a fixed
+/// answer, a gate at version 7 alone, and a test of the key's campaign ahead of the entry's, which
+/// would name the key in the entry's place.
+#[test]
+fn the_id_and_the_citation_take_the_target_s_rules_above_the_last_targetless_version_alone() {
+    let (five, five_log) = policy_at(5);
+    let (_, mut eight_log) = policy_at(7);
+    let (eight, _) = policy_at(8);
+    let Value::Array(entries) = at_mut(&mut eight_log, RecordKind::Policy.name()) else {
+        panic!("the log lists the policy versions");
+    };
+    entries.push(pin(&eight, RecordKind::Policy).expect("a built record holds its version"));
+    let seven_parts = [COMMIT, PATCH, BASE, PATCH];
+    let ten_parts = [COMMIT, PATCH, BASE, PATCH, WARM, "rto", "all"];
+    let arms: [(u64, &Records, &Value, &[&str], bool); 2] = [
+        (5, &five, &five_log, &seven_parts, true),
+        (8, &eight, &eight_log, &ten_parts, false),
+    ];
+    let unnamed = target_under(&Value::Null);
+    for (version, records, log, parts, resolves) in arms {
+        let mut campaign = Comparison::with(records, "revision", BASE, PATCH, Some(&TARGET));
+        assert_eq!(
+            at(at(&campaign.value, "policy"), "version"),
+            &Value::Integer(Integer::from(version)),
+            "the campaign's own policy pin"
+        );
+        campaign.cite(None);
+        identified(&mut campaign.value, &worked(records, parts));
+        let receipt = report(&mut campaign, records, log);
+        assert_eq!(
+            id_reasons(&receipt),
+            Vec::<String>::new(),
+            "a policy pin of {version}"
+        );
+        assert_eq!(
+            string(at(at(ticket_of(&receipt), "target"), "cell")),
+            *TARGET,
+            "a policy pin of {version}"
+        );
+        let mut bare = cited_receipt();
+        let entry = literal(r#"{"verdict": "inconclusive"}"#);
+        object(at_mut(&mut bare, "cells")).insert(unnamed.as_str(), entry);
+        drop(object(&mut bare).remove("campaign"));
+        campaign.cite(Some(&bare));
+        target_mut(&mut campaign).insert("cell", word(&unnamed));
+        let receipt = report(&mut campaign, records, log);
+        assert_eq!(
+            id_reasons(&receipt),
+            Vec::<String>::new(),
+            "a policy pin of {version}"
+        );
+        let ticket = ticket_of(&receipt);
+        let cell = match at(ticket, "target") {
+            Value::Null => None,
+            target => Some(string(at(target, "cell"))),
+        };
+        assert_eq!(
+            cell,
+            resolves.then(|| unnamed.clone()),
+            "a policy pin of {version}"
+        );
+        if !resolves {
+            holds(&reasons_of(ticket), &no_judged_entry(&unnamed));
+        }
     }
 }

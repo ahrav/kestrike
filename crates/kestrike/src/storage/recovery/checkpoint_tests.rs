@@ -3160,7 +3160,8 @@ fn a_unit_with_a_malformed_row_behind_a_full_unit_in_one_window_adds_no_row() {
 
 /// Setting the reserved byte of unit 1's last row to 1 fails unit 1's content check. When units 1 and 2 land in
 /// one window, the load keeps only unit 2's entries warm. With both units intact the guard refuses the load
-/// because each entry of unit 2 names the slot and the extents of an entry of unit 1.
+/// because each entry of unit 2 names the slot of an entry of unit 1. The two also share their extents, which the
+/// guard tests later.
 #[test]
 fn a_unit_with_a_malformed_row_ahead_of_a_full_unit_in_one_window_adds_no_row() {
     let mut entries = two_full_units();
@@ -3299,12 +3300,27 @@ fn varied(seed: u64, count: usize, large: usize) -> Vec<CaptureEntry> {
 /// The walk's copy of `entries`: the first `walked` pushed in order under an unlimited budget, the rest saved as
 /// the side list.
 fn cut_of(entries: &[CaptureEntry], walked: usize) -> Cut {
+    use super::capture::{Capture, CaptureEpoch, SideCap};
     let mut cut = Cut::new();
     for entry in &entries[..walked] {
         cut.push(entry, &crate::storage::EngineBudget::unlimited())
             .unwrap();
     }
-    cut.save(entries[walked..].to_vec());
+    let cap = SideCap {
+        entries: entries.len().max(1),
+        words: usize::MAX,
+    };
+    let mut capture = Capture::default();
+    capture
+        .start((1, CaptureEpoch::default()), 1, 0, 0, true, cap)
+        .unwrap();
+    for entry in &entries[walked..] {
+        capture.removed(1, entry.clone());
+    }
+    capture.advance(1).unwrap();
+    let saved = capture.take_saved().unwrap();
+    assert_eq!(&saved[..], &entries[walked..]);
+    cut.save(saved);
     cut
 }
 
@@ -3399,7 +3415,7 @@ fn a_cut_reserves_a_chunk_only_under_its_budget() {
     }
     assert!(pushed > 1, "one chunk holds many members");
     assert_eq!((cut.len(), cut.bytes()), (pushed, chunk));
-    cut.save(Vec::new());
+    cut.save(Vec::new().into());
     let crc = Crc32c::detect();
     assert!(
         encode_counted(
@@ -3441,7 +3457,7 @@ fn a_recycled_cut_refills_its_chunks_and_encodes_its_own_members() {
     for entry in &second {
         cut.push(entry, &EngineBudget::new(held)).unwrap();
     }
-    cut.save(Vec::new());
+    cut.save(Vec::new().into());
     assert_eq!((cut.len(), cut.bytes()), (second.len(), held));
     assert!(
         encode_counted(
@@ -3472,7 +3488,7 @@ fn a_recycled_cut_refills_its_chunks_and_encodes_its_own_members() {
     for entry in &third {
         cut.push(entry, &EngineBudget::unlimited()).unwrap();
     }
-    cut.save(Vec::new());
+    cut.save(Vec::new().into());
     assert!(cut.bytes() >= trimmed + 20_000 * size_of::<u64>());
     assert!(
         encode_counted(

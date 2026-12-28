@@ -683,8 +683,15 @@ fn each_mark_s_writer_is_held_by_its_own_ceiling_alone() {
     use crate::storage::store::Tracked;
     let [unmarked, fenced, judged] = one_mark_each();
     let key = Key::Replacement(unmarked.request.shard);
-    let writes =
-        || [&fenced, &judged].map(|next| (next.admits(&unmarked), next.creation(&key).map(drop)));
+    let store = crate::storage::store::sim::Shared::new();
+    let writes = || {
+        [&fenced, &judged].map(|next| {
+            (
+                next.admits(&unmarked),
+                next.creation(&key, &store).map(drop),
+            )
+        })
+    };
     let (open, held) = (
         (Ok(()), Ok(())),
         (Err(SuccessorRule::State), Err(CodecError::Version)),
@@ -1330,6 +1337,108 @@ fn a_flip_s_mark_keeps_a_gone_entry_whose_older_attach_the_flip_ends() {
             [(Ended, Some(instance(third.get()))), (Detach, None)]
         );
         assert_eq!(held.events.len(), MAX_EVENTS);
+    }
+}
+
+#[test]
+fn a_relisting_by_an_instance_whose_gone_row_a_parked_flip_s_mark_shed_bars_that_flip() {
+    relisting_behind_a_shed_gone_row(false);
+}
+
+#[test]
+fn a_relisting_by_the_instance_that_a_host_states_whose_gone_row_a_parked_flip_s_mark_shed_bars_that_flip()
+ {
+    relisting_behind_a_shed_gone_row(true);
+}
+
+fn commits(cell: &Cell) -> [usize; 2] {
+    let store = cell.store().0.borrow();
+    [Key::Shard(shard(1)), Key::Replacement(shard(1))].map(|key| store.commit_count(&key))
+}
+
+fn five_equal_ticks_write_nothing(cell: &mut Cell, state: &str) -> Vec<Option<Verdict>> {
+    let before = commits(cell);
+    let verdicts: Vec<Option<Verdict>> = (0..5).map(|_| verdict(&turn(cell))).collect();
+    assert_eq!(
+        commits(cell),
+        before,
+        "{state}: five equal ticks behind the first barrier write the shard record and the receipt no more: \
+         {verdicts:?}"
+    );
+    verdicts
+}
+
+fn relisting_behind_a_shed_gone_row(stated: bool) {
+    use crate::failover::records::MAX_EVENTS;
+    use EventKind::{Attach, Detach, Gone};
+    for peer in [true, false] {
+        let (mut cell, lost) = flip_tick();
+        let free = unrecorded_hosts(&cell, lost.active);
+        let (third, other) = match stated {
+            true => (free[0], free[1]),
+            false => (free[0], host(900)),
+        };
+        let shed = instance(other.get());
+        plant_record(&cell, lost.active, |held| {
+            let era = held.events[0].era;
+            let planted = [
+                (Attach, third, Some(instance(third.get()))),
+                (Gone, other, Some(shed)),
+            ];
+            for (kind, host, bound) in planted {
+                held.push(kind, host, era).unwrap();
+                held.events.last_mut().unwrap().instance = bound;
+            }
+            while held.events.len() < MAX_EVENTS {
+                held.push(Detach, host(910), era).unwrap();
+            }
+        });
+        let renewed = turn(&mut cell);
+        assert_eq!(
+            verdict(&renewed),
+            Some(Verdict::Wait(Reason::Settling)),
+            "peer {peer}: the loop reads its witness again over the planted record, the gone row's instance \
+             among its bindings, and starts its two listings anew"
+        );
+        if peer {
+            let flipped_by_peer = parked_peer_flip(cell.store().clone());
+            let unknown = Err(ReconcileError::Store(StoreError::Unknown));
+            assert_eq!(flipped_by_peer, unknown, "peer {peer}");
+        } else {
+            let kept = cell.zone.fence_kept(shard(1));
+            let kept = kept.expect("the fence keeps a first listing");
+            while cell.now_us < kept + SETTLE_US {
+                turn(&mut cell);
+            }
+            park(&cell, Key::Shard(shard(1)));
+            turn(&mut cell);
+        }
+        let parked = cell.store().0.borrow().parked().clone();
+        let keys: Vec<Key> = parked.iter().map(|(key, _)| *key).collect();
+        assert_eq!(keys, [Key::Shard(shard(1))], "peer {peer}");
+        let marked = record_of(&cell, lost.active);
+        assert_eq!(
+            own_events(&marked, other),
+            [],
+            "peer {peer}: the flip's mark of the full record shed the gone row"
+        );
+        let listed = match stated {
+            true => instance(950),
+            false => shed,
+        };
+        if stated {
+            cell.fixture.stated.insert(other.get(), listed);
+        }
+        cell.fixture.world.attach(lost.active, listed);
+        turn(&mut cell);
+        assert_eq!(
+            cell.store().release(),
+            [Written::NotCommitted(Refusal::Condition)],
+            "peer {peer}, stated {stated}: the parked flip commits behind the relisting of the instance whose \
+             gone row its mark shed, or of the instance that the host of that row states"
+        );
+        assert!(!flipped(&cell, &lost), "peer {peer}");
+        five_equal_ticks_write_nothing(&mut cell, "an older witness's instance");
     }
 }
 
@@ -2455,7 +2564,7 @@ fn barred_ahead_of_the_fence(ahead: Ahead) {
     barred_ahead_of_the_fence_by(ahead, Seen::Bound, false);
 }
 
-fn barred_ahead_of_the_fence_by(ahead: Ahead, seen: Seen, stale: bool) {
+fn barred_ahead_of_the_fence_by(ahead: Ahead, seen: Seen, stale: bool) -> (Cell, Lost) {
     let (mut cell, lost) = lost_zone();
     named(&mut cell);
     for _ in 0..FLIP_TICKS {
@@ -2525,6 +2634,118 @@ fn barred_ahead_of_the_fence_by(ahead: Ahead, seen: Seen, stale: bool) {
         "{ahead:?} {seen:?} {stale}: the parked write commits behind a relisting the held step saw"
     );
     assert!(!flipped(&cell, &lost), "{ahead:?}");
+    (cell, lost)
+}
+
+fn barred_under_an_operator_hold() -> (Cell, Lost) {
+    let (mut cell, lost) = flip_tick();
+    operator_holds(&mut cell);
+    let owner = instance(lost.owner.get());
+    cell.fixture.world.attach(lost.active, owner);
+    let before = commits(&cell);
+    let barred = turn(&mut cell);
+    assert_eq!(verdict(&barred), None, "the hold schedules no Replace step");
+    assert_eq!(commits(&cell), before.map(|count| count + 1));
+    (cell, lost)
+}
+
+fn barred_beside_unread_records() -> (Cell, Lost) {
+    let (mut cell, lost) = flip_tick();
+    let owner = instance(lost.owner.get());
+    cell.fixture.world.attach(lost.active, owner);
+    cell.faults.borrow_mut().unread = Some(spare_of(&cell));
+    let before = commits(&cell);
+    let barred = turn(&mut cell);
+    assert_eq!(
+        verdict(&barred),
+        None,
+        "the plan holds no step for the shard"
+    );
+    assert_eq!(commits(&cell), before.map(|count| count + 1));
+    (cell, lost)
+}
+
+fn barred_again_behind_a_peer_s_write(cell: &mut Cell, lost: &Lost, case: &str, receipt: usize) {
+    let stood = commits(cell);
+    turn(cell);
+    assert_eq!(
+        commits(cell),
+        stood,
+        "{case}: an equal tick behind the barrier writes neither record"
+    );
+    written_back(cell.store().clone(), Key::Shard(shard(1)))();
+    parked_shard_write(cell.store().clone());
+    let moved = commits(cell);
+    let again = turn(cell);
+    assert_eq!(again.detaches, [], "{case}");
+    assert_eq!(
+        commits(cell),
+        [moved[0] + 1, moved[1] + receipt],
+        "{case}: the same listing behind a peer's write of the shard record takes a barrier of its own"
+    );
+    refuses_the_parked_write(cell, lost, case);
+    let barred = commits(cell);
+    turn(cell);
+    assert_eq!(
+        commits(cell),
+        barred,
+        "{case}: an equal tick behind the second barrier writes neither record"
+    );
+}
+
+#[test]
+fn a_peer_s_write_of_the_shard_record_behind_a_loop_s_barrier_takes_a_barrier_from_the_same_listing()
+ {
+    for ahead in [Ahead::Unhealthy, Ahead::Unconfirmed] {
+        let (mut cell, lost) = barred_ahead_of_the_fence_by(ahead, Seen::Bound, false);
+        barred_again_behind_a_peer_s_write(&mut cell, &lost, &format!("{ahead:?}"), 1);
+    }
+    let (mut cell, lost) = barred_under_an_operator_hold();
+    barred_again_behind_a_peer_s_write(&mut cell, &lost, "an operator hold", 1);
+}
+
+#[test]
+fn a_peer_s_write_of_the_shard_record_behind_a_barrier_beside_unread_records_takes_one_write_back()
+{
+    let (mut cell, lost) = barred_beside_unread_records();
+    barred_again_behind_a_peer_s_write(&mut cell, &lost, "unread records", 0);
+}
+
+#[test]
+fn a_failed_read_of_the_shard_record_behind_a_loop_s_barrier_stands_for_no_barrier() {
+    use crate::failover::report::alarm_tests::controls::slot;
+    use crate::failover::report::status::{STEP_ERRORS, StepError};
+    let store_errors =
+        |cell: &Cell| cell.zone.telemetry.events.errors[slot(STEP_ERRORS, StepError::Store)];
+    for unread in [false, true] {
+        let (mut cell, lost) = match unread {
+            true => barred_beside_unread_records(),
+            false => barred_under_an_operator_hold(),
+        };
+        let surveyed = cell.faults.borrow().unread;
+        let (stood, errors) = (commits(&cell), store_errors(&cell));
+        let survey = cell.survey();
+        cell.faults.borrow_mut().unread = Some(Key::Shard(shard(1)));
+        cell.actuate(&survey);
+        cell.faults.borrow_mut().unread = surveyed;
+        cell.after_actuate();
+        assert_eq!(
+            commits(&cell),
+            stood,
+            "unread {unread}: a tick whose reads of the shard record fail writes neither record"
+        );
+        assert!(
+            store_errors(&cell) > errors,
+            "unread {unread}: the write-back behind the failed read reports the store's error"
+        );
+        turn(&mut cell);
+        assert_eq!(
+            commits(&cell),
+            stood.map(|count| count + 1),
+            "unread {unread}: the same listing behind a failed read of the shard record takes the barrier again"
+        );
+        assert!(!flipped(&cell, &lost), "unread {unread}");
+    }
 }
 
 #[test]
@@ -3385,15 +3606,20 @@ fn the_loss_fence_refuses_a_contradicted_row_that_its_listing_shows_and_passes_o
 /// leaves the parked flip to commit beside the listed instance.
 #[test]
 fn a_relisting_by_the_instance_that_a_displaced_host_states_bars_a_parked_flip() {
-    relisting_by_a_stated_instance(false);
+    relisting_by_a_stated_instance(false, false);
 }
 
 #[test]
 fn a_relisting_by_the_instance_that_a_host_states_against_its_entry_s_binding_bars_a_parked_flip() {
-    relisting_by_a_stated_instance(true);
+    relisting_by_a_stated_instance(true, false);
 }
 
-fn relisting_by_a_stated_instance(bound: bool) {
+#[test]
+fn a_relisting_by_the_instance_that_a_silent_displaced_host_last_stated_bars_a_parked_flip() {
+    relisting_by_a_stated_instance(true, true);
+}
+
+fn relisting_by_a_stated_instance(bound: bool, silent: bool) {
     let (mut cell, lost) = lost_zone();
     let third = unrecorded_hosts(&cell, lost.active)[0];
     unbound_ended(&cell, &lost, third);
@@ -3405,6 +3631,9 @@ fn relisting_by_a_stated_instance(bound: bool) {
     let stated = instance(99);
     cell.fixture.stated.insert(third.get(), stated);
     named(&mut cell);
+    if silent {
+        cell.silent.push(third.get());
+    }
     let mut kept = None;
     for _ in 0..FLIP_TICKS {
         kept = cell.zone.fence_kept(shard(1));
@@ -3414,8 +3643,19 @@ fn relisting_by_a_stated_instance(bound: bool) {
         turn(&mut cell);
     }
     let kept = kept.expect("the fence keeps a first listing");
+    let mut aged = None;
     while cell.now_us < kept + SETTLE_US {
-        turn(&mut cell);
+        let (survey, _) = cell.tick();
+        let view = survey.observation().zone.as_ref().unwrap();
+        let seen = view.hosts.iter().find(|seen| seen.entry.host == third);
+        aged = seen.map(|seen| (seen.stated, seen.last_stated));
+    }
+    if silent {
+        assert_eq!(
+            aged,
+            Some((None, Some(stated))),
+            "the third host's statement aged out of the fresh window ahead of the park"
+        );
     }
     park(&cell, Key::Shard(shard(1)));
     let parked = turn(&mut cell);
@@ -3429,6 +3669,58 @@ fn relisting_by_a_stated_instance(bound: bool) {
         cell.store().release(),
         [Written::NotCommitted(Refusal::Condition)],
         "the parked flip commits behind the stated instance's relisting"
+    );
+    assert!(!flipped(&cell, &lost));
+    let equal = five_equal_ticks_write_nothing(&mut cell, "the statement of a displaced host");
+    assert_eq!(equal, [Some(Verdict::Alarm(Reason::Foreign)); 5]);
+    let stood = commits(&cell);
+    cell.now_us += SETTLE_US;
+    let late = turn(&mut cell);
+    assert_eq!(late.detaches, []);
+    assert_eq!(
+        commits(&cell),
+        stood.map(|count| count + 1),
+        "a survey that stands a settle period behind the last one writes the barrier again"
+    );
+}
+
+#[test]
+fn a_statement_by_a_host_that_left_a_detach_marker_alone_writes_no_barrier() {
+    let (mut cell, lost) = lost_zone();
+    let third = unrecorded_hosts(&cell, lost.active)[0];
+    plant_record(&cell, lost.active, |held| {
+        let marker = held.push(EventKind::Detach, third, crate::failover::records::ERA);
+        marker.expect("the record takes one more event");
+    });
+    assert_eq!(
+        own_events(&record_of(&cell, lost.active), third),
+        [(EventKind::Detach, None)]
+    );
+    let stated = instance(99);
+    cell.fixture.stated.insert(third.get(), stated);
+    named(&mut cell);
+    for _ in 0..FLIP_TICKS {
+        if cell.zone.fence_kept(shard(1)).is_some() {
+            break;
+        }
+        turn(&mut cell);
+    }
+    assert!(cell.zone.fence_kept(shard(1)).is_some());
+    cell.fixture.world.attach(lost.active, stated);
+    let before = shard_commits(&cell);
+    for tick in 0..4 {
+        let read = turn(&mut cell);
+        assert_eq!(
+            verdict(&read),
+            Some(Verdict::Alarm(Reason::Foreign)),
+            "tick {tick}"
+        );
+        assert_eq!(read.detaches, [], "tick {tick}");
+    }
+    assert_eq!(
+        shard_commits(&cell),
+        before,
+        "the instance that a host with a detach marker alone states is no entry's: no write-back"
     );
     assert!(!flipped(&cell, &lost));
 }
@@ -3915,11 +4207,18 @@ fn a_wait_whose_witness_a_hold_refuses_writes_the_shard_record_over_a_relisting_
     a_second_loop_with_no_fence_writes_the_barrier(Behind::Hold);
 }
 
+#[test]
+fn a_loop_with_no_fence_that_reads_no_record_of_the_spare_writes_the_shard_record_over_a_relisting()
+{
+    a_second_loop_with_no_fence_writes_the_barrier(Behind::Unread);
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Behind {
     Nothing,
     Spent,
     Hold,
+    Unread,
 }
 
 fn a_second_loop_with_no_fence_writes_the_barrier(behind: Behind) {
@@ -3943,6 +4242,9 @@ fn a_second_loop_with_no_fence_writes_the_barrier(behind: Behind) {
         });
         if let Some((spare, _)) = stood {
             world.volume(spare, super::warning());
+        }
+        if last.get() == Behind::Unread {
+            quiet.borrow_mut().unread = spare.map(Key::Volume);
         }
         let directory = Ok(cell.fixture.directory());
         let theirs = second.survey(directory, &mut cell.fixture.world, cell.now_us);
@@ -3987,13 +4289,14 @@ fn a_second_loop_with_no_fence_writes_the_barrier(behind: Behind) {
         "{behind:?}: the parked flip commit lands behind a relisting the second loop listed"
     );
     let expected = match behind {
-        Behind::Spent => Verdict::Wait(Reason::Budget),
-        Behind::Nothing | Behind::Hold => Verdict::Alarm(Reason::Fence),
+        Behind::Spent => Some(Verdict::Wait(Reason::Budget)),
+        Behind::Nothing | Behind::Hold => Some(Verdict::Alarm(Reason::Fence)),
+        Behind::Unread => None,
     };
     assert_eq!(
-        waited,
-        Some(expected),
-        "{behind:?}: the first loop's fence mark raises Fence on the second loop's wait"
+        waited, expected,
+        "{behind:?}: the first loop's fence mark raises Fence on the second loop's wait, and a survey that reads \
+         no record of the spare plans no step"
     );
     assert!(!fenced, "the second loop's barrier starts no fence");
     assert_eq!(
@@ -4003,6 +4306,274 @@ fn a_second_loop_with_no_fence_writes_the_barrier(behind: Behind) {
     );
     assert!(!flipped(&cell, &lost));
     assert!(attached(&cell, lost.active).contains(&owner));
+    if behind == Behind::Hold {
+        return;
+    }
+    let first = commits(&cell);
+    for _ in 0..5 {
+        cell.now_us += TICK_US;
+        second_turn(&mut cell);
+    }
+    assert_eq!(
+        commits(&cell),
+        first,
+        "{behind:?}: five equal ticks behind the first barrier write the shard record and the receipt no more"
+    );
+    if behind != Behind::Unread {
+        return;
+    }
+    let count = Rc::new(std::cell::Cell::new(0));
+    count_reads(&quiet, Key::Volume(lost.active), count.clone());
+    cell.now_us += TICK_US;
+    second_turn(&mut cell);
+    let listed = count.get();
+    cell.fixture.world.detach(lost.active, owner);
+    cell.now_us += TICK_US;
+    second_turn(&mut cell);
+    quiet.borrow_mut().before = None;
+    assert_eq!(
+        count.get() + 1,
+        2 * listed,
+        "a tick that lists no instance on the displaced volume reads that volume's record once less than a \
+         tick that lists the owner's"
+    );
+    assert_eq!(commits(&cell), first);
+}
+
+#[test]
+fn a_standing_barrier_is_written_again_inside_a_settle_time_and_refuses_a_flip_listed_clean_between_two_surveys()
+ {
+    assert_eq!(
+        standing_barrier(Span::Ticks),
+        (vec![SETTLE_US - 3 * TICK_US], false),
+        "the second loop lists the same entries on each tick and writes one barrier more, inside the settle time \
+         of its first, so the flip at the first version writes nothing"
+    );
+}
+
+#[test]
+fn a_barrier_s_span_is_judged_by_the_clock_at_the_decision_and_an_overrun_or_unread_clock_reuses_no_barrier()
+ {
+    for (what, later) in [("overrun", Some(331 * S)), ("unread", None)] {
+        assert_eq!(
+            standing_barrier(Span::Late(later)),
+            (vec![SETTLE_US - 4 * TICK_US], false),
+            "{what}: the survey lists the entries inside the span and the step decides behind it, so the loop \
+             writes the barrier and the flip at the first version writes nothing"
+        );
+    }
+}
+
+#[test]
+fn a_loop_whose_surveys_lie_more_than_three_ticks_apart_leaves_the_flip_between_them_to_commit() {
+    assert_eq!(
+        standing_barrier(Span::Gap),
+        (Vec::new(), true),
+        "the stated limit: the barrier stands inside its span on each survey, the next survey falls behind the \
+         second clean listing, and the flip commits at the first version"
+    );
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Span {
+    /// The second loop surveys on each tick.
+    Ticks,
+    /// The second loop's last survey ahead of the second clean listing lies four ticks ahead of the span's end.
+    Gap,
+    /// The second loop's step at four ticks ahead of the settle time reads this on its clock behind its entry.
+    Late(Option<u64>),
+    /// The second loop holds a settle time five seconds above the zone's, surveys on each tick, and reads its
+    /// clock six seconds behind its entry at each turn, the turn of the first barrier among them.
+    Dated,
+}
+
+/// The times, behind the first barrier, of each later barrier that the second loop wrote, and whether the peer's
+/// flip over two clean listings a settle time apart committed at the first barrier's version.
+fn standing_barrier(span: Span) -> (Vec<u64>, bool) {
+    use super::super::actuate::{After, Faults, Hook, Stalled};
+    let (mut cell, lost) = lost_zone();
+    let quiet = Faults::default();
+    let (hook, after) = (Hook::default(), After::default());
+    let bounds = match span {
+        Span::Dated => {
+            let mut config = cell.bounds.config().clone();
+            config.detach_settle_us += 5 * S;
+            config.validate().unwrap()
+        }
+        _ => cell.bounds.clone(),
+    };
+    let mut second = Cell::open(&cell.fixture, &quiet, &hook, &after, &bounds);
+    let gate = StandbyGate::qualified();
+    let mut second_turn = |cell: &mut Cell, later: Option<Option<u64>>| {
+        let spare = cell.shard(1).spare.map(|(spare, _)| spare);
+        let world = &mut cell.fixture.world;
+        let stood = spare.and_then(|spare| {
+            let listed = world.volumes.iter().find(|listed| listed.volume == spare);
+            listed.map(|listed| (spare, listed.condition))
+        });
+        if let Some((spare, _)) = stood {
+            world.volume(spare, super::warning());
+        }
+        let directory = Ok(cell.fixture.directory());
+        let theirs = second.survey(directory, &mut cell.fixture.world, cell.now_us);
+        let world = &mut cell.fixture.world;
+        let clock = Stalled::new(cell.now_us, later.unwrap_or(Some(cell.now_us)));
+        second.actuate(&gate, &theirs, clock, world).unwrap();
+        if let Some((spare, condition)) = stood {
+            world.volume(spare, condition);
+        }
+    };
+    let mut kept = None;
+    for _ in 0..FLIP_TICKS {
+        kept = cell.zone.fence_kept(shard(1));
+        if kept.is_some() {
+            break;
+        }
+        second_turn(&mut cell, None);
+        turn(&mut cell);
+    }
+    kept.expect("the first loop keeps a first listing");
+    let owner = instance(lost.owner.get());
+    cell.fixture.world.attach(lost.active, owner);
+    let (barred_at, before) = (cell.now_us, shard_commits(&cell));
+    let dated = |cell: &Cell| (span == Span::Dated).then(|| Some(cell.now_us + 6 * S));
+    let first = dated(&cell);
+    second_turn(&mut cell, first);
+    assert_eq!(
+        shard_commits(&cell),
+        before + 1,
+        "the second loop's first barrier"
+    );
+    cell.fixture.world.detach(lost.active, owner);
+    let record: ShardRecord = stored(cell.store(), Key::Shard(shard(1)));
+    let mut peer = Reconciler::new(reconciler_client(cell.store()));
+    let (target, named) = (Target::of(&record), record.spare.unwrap());
+    let witness = peer
+        .displacement(&gate, shard(1), target, named, &[], &[])
+        .expect("a witness at the version that the first barrier left");
+    let listed = cell.now_us;
+    cell.fixture.world.attach(lost.active, owner);
+    cell.now_us += TICK_US;
+    let last = match span {
+        Span::Ticks | Span::Dated => listed + SETTLE_US,
+        Span::Gap | Span::Late(_) => listed + SETTLE_US - 3 * TICK_US,
+    };
+    let mut written = Vec::new();
+    while cell.now_us < last {
+        let commits = shard_commits(&cell);
+        let at = cell.now_us - barred_at;
+        let later = match span {
+            Span::Dated => dated(&cell),
+            Span::Late(later) if at == SETTLE_US - 4 * TICK_US => {
+                Some(later.map(|us| barred_at + us))
+            }
+            _ => None,
+        };
+        second_turn(&mut cell, later);
+        if shard_commits(&cell) > commits {
+            written.push(at);
+        }
+        cell.now_us += TICK_US;
+    }
+    cell.now_us = listed + SETTLE_US + TICK_US / 2;
+    cell.fixture.world.detach(lost.active, owner);
+    let commits = shard_commits(&cell);
+    let listings = witness.emptied([listed, cell.now_us]);
+    let timing = Settle {
+        requested: 0,
+        settle: SETTLE_US,
+    };
+    let fence = Fence {
+        witness: &witness,
+        listings: &listings,
+        timing,
+    };
+    let flip = peer.flip_to(&gate, fence);
+    let committed = matches!(flip, Ok(Flip::Flipped(_)));
+    if !committed {
+        assert_eq!(flip, Err(ReconcileError::Conflict));
+        assert_eq!(
+            shard_commits(&cell),
+            commits,
+            "the refused flip writes nothing"
+        );
+        assert!(!flipped(&cell, &lost));
+    }
+    (written, committed)
+}
+
+#[test]
+fn a_held_receipt_whose_barrier_never_landed_takes_the_barrier_once_from_a_loop_that_reads_no_record_of_the_spare()
+ {
+    use super::super::actuate::{After, Faults, Hook};
+    let (mut cell, lost) = flip_tick();
+    parked_shard_write(cell.store().clone());
+    let mut other = reconciler_client(cell.store());
+    let key = Key::Replacement(shard(1));
+    let read = other.read::<crate::failover::loss::Receipt>(key).unwrap();
+    let held = crate::failover::loss::Receipt {
+        held: true,
+        ..read.value().clone()
+    };
+    other.replace(&read, held).unwrap();
+    let quiet = Faults::default();
+    let (hook, after) = (Hook::default(), After::default());
+    let mut second = Cell::open(&cell.fixture, &quiet, &hook, &after, &cell.bounds);
+    let gate = StandbyGate::qualified();
+    let spare = cell.shard(1).spare.map(|(spare, _)| spare);
+    let before = shard_commits(&cell);
+    let mut steps = Vec::new();
+    for tick in 0..3 {
+        quiet.borrow_mut().unread = spare.map(Key::Volume);
+        let directory = Ok(cell.fixture.directory());
+        let theirs = second.survey(directory, &mut cell.fixture.world, cell.now_us);
+        let world = &mut cell.fixture.world;
+        let outcomes = second.actuate(&gate, &theirs, cell.now_us, world).unwrap();
+        steps.push(replace_of(&outcomes, 1).map(|step| step.verdict));
+        if tick == 0 {
+            assert_eq!(
+                cell.store().release(),
+                [Written::NotCommitted(Refusal::Condition)],
+                "a shard write parked ahead of the hold commits behind the new loop's first tick"
+            );
+        }
+        cell.now_us += TICK_US;
+    }
+    assert_eq!(
+        steps, [None; 3],
+        "a survey that reads no record of the spare plans no step"
+    );
+    assert_eq!(
+        shard_commits(&cell),
+        before + 1,
+        "the new loop writes the hold's barrier once"
+    );
+    assert!(!flipped(&cell, &lost));
+}
+
+#[test]
+fn a_flip_that_a_peer_committed_takes_no_write_back_from_a_loop_that_reads_no_record_of_the_new_volume()
+ {
+    let (mut cell, lost) = flip_tick();
+    let flip = looked_up_flip(&cell);
+    assert!(matches!(flip, Ok(Flip::Flipped(_))), "{flip:?}");
+    let flipped = cell.shard(1);
+    assert_ne!(flipped.active, lost.active);
+    let stated = instance(99);
+    cell.fixture.stated.insert(lost.owner.get(), stated);
+    cell.fixture.world.attach(lost.active, stated);
+    cell.faults.borrow_mut().unread = Some(Key::Volume(flipped.active));
+    let before = shard_commits(&cell);
+    for tick in 0..4 {
+        let unread = turn(&mut cell);
+        assert_eq!(verdict(&unread), None, "tick {tick}: no step for the shard");
+    }
+    assert_eq!(
+        shard_commits(&cell),
+        before,
+        "the shard record names another active volume than the kept witness: no write-back"
+    );
+    assert_eq!(cell.shard(1), flipped);
 }
 
 #[test]
@@ -4053,5 +4624,99 @@ fn a_second_loop_behind_its_own_detach_reads_a_mark_of_another_clock_as_kept_evi
     assert!(flip_at >= detached + TICK_US + 2 * SETTLE_US);
 }
 
+fn unbound_peer_in_another_zone(unconfirmed: bool) -> (Cell, Host) {
+    use super::super::observe::unvalued;
+    let (mut cell, lost) = lost_zone();
+    named(&mut cell);
+    let third = unrecorded_hosts(&cell, lost.active)[0];
+    plant_record(&cell, lost.active, |held| {
+        let era = held.events[0].era;
+        held.push(EventKind::Attach, third, era).unwrap();
+    });
+    let world = &mut cell.fixture.world;
+    world.attach(lost.active, instance(third.get()));
+    let mut listing = super::super::directory::listing(cell.fixture.hosts, cell.fixture.shards);
+    let row = (listing.hosts.iter_mut()).find(|entry| entry.host == third);
+    row.unwrap().placement.zone = crate::failover::standbys::Zone(2);
+    cell.fixture.listing = Some(listing);
+    if unconfirmed {
+        cell.fixture.world.volume(lost.active, unvalued());
+    }
+    cell.restart();
+    (cell, third)
+}
+
+#[test]
+fn each_maker_of_the_loss_fence_binds_an_unbound_entry_by_its_host_s_row_in_another_zone() {
+    for restaged in [false, true] {
+        let (mut cell, third) = unbound_peer_in_another_zone(restaged);
+        let mut made = None;
+        for _ in 0..12 {
+            let step = verdict(&turn(&mut cell));
+            made = cell
+                .zone
+                .fence_witness(shard(1), None)
+                .map(|witness| (step, witness));
+            if made.is_some() {
+                break;
+            }
+        }
+        let (step, witness) = made.unwrap_or_else(|| panic!("restaged {restaged}: no fence"));
+        let waits = Some(Verdict::Wait(Reason::Unconfirmed));
+        assert_eq!(step == waits, restaged, "{step:?}");
+        let listed = instance(third.get());
+        assert!(
+            witness.bound(listed.as_str()).is_some(),
+            "restaged {restaged}: the witness binds no instance of {third:?}"
+        );
+    }
+}
+
+#[test]
+fn a_sighting_of_an_unbound_entry_s_instance_beside_unread_records_writes_the_barrier_for_each_maker()
+ {
+    for restaged in [false, true] {
+        let (mut cell, third) = unbound_peer_in_another_zone(restaged);
+        for _ in 0..12 {
+            if cell.zone.fence_witness(shard(1), None).is_some() {
+                break;
+            }
+            turn(&mut cell);
+        }
+        let kept = cell.zone.fence_witness(shard(1), None);
+        assert!(kept.is_some(), "restaged {restaged}: no fence");
+        let listed = instance(third.get()).as_str().to_owned();
+        let active = cell.shard(1).active;
+        let mut rows = cell.fixture.world.volumes.iter_mut();
+        let row = rows.find(|row| row.volume == active).unwrap();
+        row.attachments = vec![listed];
+        parked_shard_write(cell.store().clone());
+        let spare = cell.shard(1).spare.unwrap();
+        cell.faults.borrow_mut().unread = Some(Key::Volume(spare.0));
+        let before = shard_commits(&cell);
+        let unread = turn(&mut cell);
+        assert_eq!(verdict(&unread), None, "restaged {restaged}");
+        let written = shard_commits(&cell) - before;
+        let released = cell.store().release();
+        assert_eq!(
+            (written, released),
+            (1, vec![Written::NotCommitted(Refusal::Condition)]),
+            "restaged {restaged}: the barrier commits the shard record and the parked write refuses"
+        );
+    }
+}
+
 #[path = "replace_order.rs"]
 mod order;
+
+/// The span counts from the reading that the loop took ahead of the barrier's write. A loop that decides six
+/// seconds into each tick under a span of 275 s writes its second barrier at 280 s, 274 s behind the first
+/// write's reading. Dated by its survey, the first barrier reads 276 s old at the decision of 270 s and is
+/// written again one tick early.
+#[test]
+fn a_barrier_is_dated_by_the_reading_ahead_of_its_write() {
+    assert_eq!(
+        standing_barrier(Span::Dated),
+        (vec![SETTLE_US - 2 * TICK_US], false)
+    );
+}

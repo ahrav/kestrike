@@ -162,6 +162,7 @@ pub(crate) mod held_write;
 mod hold_order;
 mod live_only;
 mod pair_histories;
+mod preserve_replay;
 mod purge_above;
 mod readmitted;
 mod report_match;
@@ -2689,9 +2690,10 @@ fn capturing_duties<'w, S: Store>(
         periods,
     );
     let budget = crate::storage::EngineBudget::unlimited();
-    let Ok(duties) = duties.capturing(policy, budget) else {
+    let Ok(mut duties) = duties.capturing(policy, budget) else {
         panic!("the duties take the capture policy");
     };
+    duties.margin_only = true;
     duties
 }
 
@@ -5808,7 +5810,7 @@ fn an_owner_s_error_leaves_the_history_with_the_route_of_the_get_s_end() {
     let Err(Verdict::Violation(violation)) = check_clients(&history) else {
         panic!("the history passed the client judgment");
     };
-    assert_eq!((violation.rule, violation.op), (below, receipt.op));
+    assert_eq!((violation.rule.text(), violation.op), (below, receipt.op));
 }
 
 #[test]

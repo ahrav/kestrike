@@ -82,7 +82,7 @@ use super::super::record::{
     RecordLayout, RecordPricer, ValidRecordConfig, admits, encode_header, header_bytes,
     verify_header,
 };
-use super::capture::CaptureEntry;
+use super::capture::{CaptureEntry, SideList};
 use super::delta::{BlockHole, Identity, identity_of};
 use super::delta_replay::{Checked, Fate, Patch, Seek, SuffixReport, patch, replayed};
 use super::load_guard::{
@@ -418,12 +418,19 @@ impl Counted {
     }
 
     /// Counts one more entry of `extents` extents.
-    fn add(&mut self, allocation: u64, extents: usize) {
+    pub(super) fn add(&mut self, allocation: u64, extents: usize) {
+        #[cfg(test)]
+        COUNTED.with(|entries| entries.set(entries.get() + 1));
         self.rows += extents as u64;
         if self.invalid.is_none() && (extents == 0 || extents > usize::from(u16::MAX)) {
             self.invalid = Some(allocation);
         }
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static COUNTED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// The words of one row before its extent count: the key in four words, the allocation, the session, the cache
@@ -599,10 +606,10 @@ impl Cut {
     }
 
     /// Moves the side list `saved` behind the walked members; its entries stay under the charge that held them.
-    pub fn save(&mut self, saved: Vec<CaptureEntry>) {
-        for entry in &saved {
-            self.counted.add(entry.allocation, entry.extents.len());
-        }
+    pub fn save(&mut self, saved: SideList) {
+        let (saved, counted) = saved.into_counted();
+        self.counted.rows += counted.rows;
+        self.counted.invalid = self.counted.invalid.or(counted.invalid);
         self.members += saved.len();
         self.saved = saved;
     }
@@ -2873,12 +2880,13 @@ impl SlotDecode {
             return None;
         }
         let undecoded: Vec<u32> = lost.iter().chain(&unread).copied().collect();
+        let second = self.take_issued(Reread::Units { first, count });
         if !self.settled && first == 0 {
             let unit = (bytes.get(..UNIT_LEN)).filter(|_| !undecoded.contains(&0));
             match unit.map(|unit| self.context.stated(unit)) {
                 Some(Ok(pair)) => self.settle(pair),
-                Some(Err(_)) => {}
-                None => self.settle(None),
+                Some(Err(_)) if !second => {}
+                _ => self.settle(None),
             }
         }
         Some(Work::Window(Box::new(Window {
@@ -2889,7 +2897,7 @@ impl SlotDecode {
             patch: (self.replayed.as_ref()).map(|replayed| Arc::clone(&replayed.patch)),
             room: count as usize * ROWS,
             rest: None,
-            confirms: None,
+            confirms: self.confirming.get(&first).filter(|_| second).cloned(),
             undecoded,
             lost,
         })))
@@ -3157,8 +3165,9 @@ impl SlotDecode {
 
     /// Removes and returns the first queued reread the caller can issue. A slot reread reuses its first read's
     /// window. A suffix reread takes a window and names a device range, so it stays queued unless `suffix` admits
-    /// its first LSN and block count. The caller delivers one completion for the returned range, with empty bytes when
-    /// its read failed.
+    /// its first LSN and block count. The caller delivers one completion for the returned range: [`blocks`](Self::blocks)
+    /// or [`window`](Self::window) with empty bytes when its read failed, or [`window_of`](Self::window_of) with the
+    /// units the reader read individually after the slot reread failed.
     pub(in crate::storage) fn take_reread(
         &mut self,
         suffix: impl Fn(u64, u64) -> bool,

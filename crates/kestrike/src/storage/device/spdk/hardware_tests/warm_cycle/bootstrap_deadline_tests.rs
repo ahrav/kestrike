@@ -116,7 +116,7 @@ fn counted(layout: (DeviceKind, u32), facts: Option<Facts>, counts: [u64; 4]) {
 
 #[test]
 fn the_opens_over_a_sealed_area_time_every_counted_command() {
-    counted((DeviceKind::Nvme, 4096), None, [12, 28, 66, 15]);
+    counted((DeviceKind::Nvme, 4096), None, [15, 28, 69, 18]);
 }
 
 #[test]
@@ -126,7 +126,7 @@ fn the_opens_over_an_atomic_area_time_every_counted_command() {
 
 #[test]
 fn the_opens_over_an_atomic_area_of_smaller_blocks_time_the_scan_s_reads_too() {
-    counted((DeviceKind::Hdd, 4096), None, [14, 21, 34, 11]);
+    counted((DeviceKind::Hdd, 4096), None, [20, 27, 40, 17]);
 }
 
 #[test]
@@ -149,7 +149,7 @@ fn an_atomic_unit_of_four_4096_byte_sectors_counts_as_one_of_16384_bytes() {
 #[test]
 fn the_opens_of_a_shared_volume_time_every_counted_command() {
     for unit in [4096, 16_384] {
-        counted((DeviceKind::Ebs, unit), None, [6, 15, 28, 5]);
+        counted((DeviceKind::Ebs, unit), None, [8, 15, 28, 5]);
     }
 }
 
@@ -651,7 +651,7 @@ fn a_short_queue_and_an_atomic_nvme_area_are_refused_ahead_of_the_first_write() 
             .collect();
         assert_eq!(loads, [(96, Some(88)); 4]);
         let counts: Vec<u64> = spans.iter().map(|span| span.commands).collect();
-        assert_eq!(counts, [12, 28, 66, 15]);
+        assert_eq!(counts, [15, 28, 69, 18]);
     });
 }
 
@@ -968,7 +968,7 @@ fn an_unwind_of_the_timed_run_parks_in_place_of_ending_the_process() {
 const CLEAR: (u64, u32) = (3 << 17, 1 << 18);
 
 fn passing() -> [Span; 4] {
-    [12, 28, 66, 15].map(|commands| Span {
+    [15, 28, 69, 18].map(|commands| Span {
         commands,
         returned: commands,
         submitted: commands,
@@ -1164,7 +1164,8 @@ fn a_run_s_record_states_the_run_and_each_attach_s_own_figure() {
         "burst_percent": 95.5,
         "queue_asked": 128,
         "load_asked": 120,
-        "share_bytes": 67_108_864,
+        "share_bytes": 134_217_728,
+        "share_owners": 2,
         "share_interval_us": 1_000_000,
         "bound_ns": 30_000_000_000_u64,
         "margin": 4,
@@ -1201,6 +1202,10 @@ fn the_share_is_the_one_the_host_s_plan_states() {
     assert_eq!(
         (SHARE.bytes, SHARE.interval, SHARE.owners),
         (64 << 20, 1_000_000, 1)
+    );
+    assert_eq!(
+        (PACED.bytes, PACED.interval, PACED.owners),
+        (128 << 20, 1_000_000, 2)
     );
     assert_eq!(window(131_072, 262_144), 131_072);
     assert_eq!(window(262_144, 196_608), 131_072);

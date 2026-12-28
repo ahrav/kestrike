@@ -54,7 +54,9 @@
 //!   returns, so under a supervisor that parks it does not return. One held
 //!   where a start that claimed no function and attached no port could not
 //!   prove the stop of a
-//!   function its environment was allowed asks nothing and returns. A
+//!   function its environment was allowed asks nothing and returns, and
+//!   so does one held where a start whose caller claimed its network
+//!   function attached no port and that claim's stop was not shown. A
 //!   process starts once.
 //! - [`run_client`] is the program `kestrike-client`: a start of a hosted
 //!   client through [`hosted::start`]'s own path over that composition,
@@ -129,10 +131,14 @@
 //!   into it that the device writes: the admin completion queue, the event
 //!   queue and the register-read response buffer. None is of the arena. The
 //!   bring-up's release clears that bus mastering through a port's stop,
-//!   or, for a start that claimed nothing and is refused behind its
-//!   environment with no port attached, through its stop of the allowed
+//!   or, for a start that is refused behind its environment with no port
+//!   attached, at its port's stop stage, ahead of the registration's undo,
+//!   the environment's finish and the arena's release: for a start that
+//!   claimed nothing through its stop of the allowed
 //!   functions, which writes a function only where the start is shown to
-//!   control it and reads it where not; the environment's finish reaches
+//!   control it and reads it where not, and for a start whose caller
+//!   claimed its network function through the claim's own stop of that
+//!   function; the environment's finish reaches
 //!   no network function. For
 //!   a port that a refused attach left open, the driver's close, where the
 //!   environment's exit handler runs it at an exit through the C library's
@@ -140,7 +146,7 @@
 //!   and an orderly exit promises neither a reset nor a stop of the
 //!   device's writes. What stops
 //!   the device's writes is a clear of bus mastering: a port's stop, the
-//!   release's stop of the allowed functions, or
+//!   release's stop of the allowed functions or of a claimed function, or
 //!   VFIO's close of the device at the process's end. Process exit is not a
 //!   proof that DMA stopped: in no-IOMMU mode an exit can release that
 //!   backing before VFIO's close disables bus mastering, an orderly exit
@@ -148,10 +154,15 @@
 //!   later reset does not undo that exposure. Hosts running in that mode
 //!   accept this limitation explicitly. The order at an exit is read in the
 //!   pinned native sources and in the kernel's stable tree at v6.12.120; the
-//!   distribution's kernel is not read. Where a hosted start's bring-up
+//!   distribution's kernel is not read. A hosted start claims its network
+//!   function ahead of its bring-up and has the function's bus mastering
+//!   shown off with no request of its own pending, once. Where its
+//!   registration or its port's attach refuses, the bring-up's release
+//!   asks that at its port's stop stage, ahead of everything it gives
+//!   back, and is held there where it is not shown. At every other end the
+//!   start asks it where its bring-up
 //!   returns at or behind its call's entry into native initialization with
-//!   no stop of its port proven, the start has the function's bus mastering
-//!   shown off with no request of its own pending, once: it clears it and
+//!   no stop of its port proven. Either way it clears the bus mastering and
 //!   reads the clear back where a port of its environment shows it to
 //!   control the function, and it reads the function's command register,
 //!   writing nothing, where none does. Where
@@ -244,8 +255,8 @@ pub(crate) mod wire_fuzz_tests;
 mod wire_tests;
 
 pub use bringup::{
-    CallerStage, Cause, Dataplane, DataplaneConfig, Ended, Held, Release, ReleaseReport,
-    ReleaseStage, Returned, Stage, StartError, bring_up,
+    CallerStage, Cause, Dataplane, DataplaneConfig, Ended, Held, MarkKeeper, Release,
+    ReleaseReport, ReleaseStage, Returned, Stage, StartError, bring_up,
 };
 #[cfg(test)]
 pub(crate) use bringup::{Native, Stages, run};
@@ -263,7 +274,7 @@ pub use dataplane::{
 pub(crate) use dataplane::{StopFailure, watched};
 #[cfg(any(test, feature = "measure"))]
 pub(crate) use device_file::{DeviceFile, Unopened};
-pub use dma::{DmaMode, DmaPolicy, DmaReport, IovaMode};
+pub use dma::{DmaMode, DmaObserved, DmaPolicy, DmaReport, IovaMode};
 #[cfg(test)]
 pub(crate) use ena::CAUSE_TURNS;
 pub use ena::{
@@ -278,7 +289,7 @@ pub(crate) use handoff::write_signals_blocked;
 pub use handoff::{Handoff, Tally, ignore_write_signals};
 pub use hosted::run_client;
 #[cfg(test)]
-pub(crate) use hosted::runtime::{in_reach, probed};
+pub(crate) use hosted::runtime::in_reach;
 pub use mempool::{MempoolError, OpsReport, PacketMempool};
 #[cfg(test)]
 pub(crate) use mempool::{OpsState, Role};

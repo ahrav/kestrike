@@ -28,7 +28,7 @@ use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::actuate::{Reason, Verdict};
 use crate::failover::zone_loop::evidence::{HostEvidence, waits_on};
 use crate::failover::zone_loop::observe::{HostView, Observation, ShardRecords, ZoneView};
-use crate::failover::zone_loop::plan::{refuses, short_of_service};
+use crate::failover::zone_loop::plan::{Short, refuses, short_of_service};
 use crate::failover::zone_loop::silent::{UNHEALTHY_REPORTS, owner_serves};
 use crate::failover::zone_loop::status::Moved;
 use crate::net::ownership::Shard;
@@ -43,7 +43,7 @@ thread_local! {
     pub(crate) static UNCOUNTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// When `STALE_SERVES` is true, `served` reads the owner's report as fresh.
     pub(crate) static STALE_SERVES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// When `UNSHOWN` is true, `short` answers false for every owner.
+    /// When `UNSHOWN` is true, `short` returns `None` for every owner.
     pub(crate) static UNSHOWN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -60,7 +60,7 @@ pub(crate) enum Reached {
 struct Clock {
     host: Host,
     volume: VolumeId,
-    attempt: (Option<Target>, Option<u32>),
+    attempt: (Target, Option<u32>),
     reached: Reached,
     since_us: u64,
     unready: bool,
@@ -70,11 +70,12 @@ struct Clock {
     read: bool,
 }
 
-type Failure = (u64, Reached, VolumeId, Option<InstanceId>);
+type Failure = (u64, VolumeId, Option<InstanceId>);
 
 #[derive(Debug, Clone, Copy, Default)]
 struct Passed {
     timed: Option<Failure>,
+    out: bool,
     owned: bool,
 }
 
@@ -86,7 +87,7 @@ struct Walk {
     last_us: u64,
     unserved: bool,
     taken: bool,
-    short: bool,
+    short: Option<Short>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -94,6 +95,8 @@ pub struct Slots {
     clocks: BTreeMap<Shard, Clock>,
     passed: BTreeMap<(Shard, Host), Passed>,
     walks: BTreeMap<Shard, Walk>,
+    doubted: BTreeSet<Shard>,
+    paused: BTreeSet<Shard>,
 }
 
 impl Slots {
@@ -114,15 +117,15 @@ impl Slots {
 
     /// LISTED-STANDBY: an `Attach` step's own read of the volume showed `host`'s instance attached at `now_us`,
     /// so the clock of `host`'s slot counts from that read.
-    pub(super) fn attached(&mut self, shard: Shard, host: Host, now_us: u64) {
+    pub(super) fn attached(&mut self, shard: Shard, host: Host, named: bool, now_us: u64) {
         if let Some(clock) = (self.clocks.get_mut(&shard)).filter(|clock| clock.host == host) {
-            if clock.reached >= Reached::Enrolled || !clock.read {
+            if (named && clock.reached >= Reached::Enrolled) || !clock.read {
                 clock.since_us = clock.since_us.max(now_us);
             }
             clock.read = true;
         }
         if let Some(passed) = self.passed.get_mut(&(shard, host)) {
-            passed.timed = None;
+            (passed.timed, passed.out) = (None, false);
         }
     }
 
@@ -135,6 +138,26 @@ impl Slots {
     pub(super) fn unit_waits(&mut self, shard: Shard) {
         if let Some(clock) = self.clocks.get_mut(&shard) {
             clock.waited = true;
+        }
+    }
+
+    pub(super) fn pause(&mut self, doubted: BTreeSet<Shard>, paused: BTreeSet<Shard>) {
+        (self.doubted, self.paused) = (doubted, paused);
+    }
+
+    pub(super) fn doubted(&self, shard: Shard) -> bool {
+        self.doubted.contains(&shard)
+    }
+
+    pub(super) fn expire(&mut self, now_us: u64, stuck_us: u64) {
+        let out_us = stuck_us.saturating_mul(2);
+        for passed in self.passed.values_mut() {
+            let age_us = |&(at_us, ..): &Failure| now_us.saturating_sub(at_us);
+            passed.out &= (passed.timed.as_ref()).is_some_and(|failure| age_us(failure) < out_us);
+            // When `MOVE_WINDOW_US` exceeds `out_us`, `passed.timed` retains the failure after `passed.out` clears,
+            // until its age reaches `MOVE_WINDOW_US`.
+            let ranks = |failure: &Failure| age_us(failure) < out_us.max(MOVE_WINDOW_US);
+            passed.timed = passed.timed.filter(ranks);
         }
     }
 
@@ -151,18 +174,30 @@ impl Slots {
     }
 
     pub(super) fn withheld_attaches(&self) -> impl Iterator<Item = (VolumeId, u32)> + '_ {
-        let withheld = self.clocks.values().filter(|clock| clock.withheld);
-        withheld.filter_map(|clock| Some((clock.volume, clock.attempt.1?)))
+        let held =
+            |(shard, clock): &(&Shard, &Clock)| clock.withheld || self.paused.contains(shard);
+        let withheld = self.clocks.iter().filter(held);
+        withheld.filter_map(|(_, clock)| Some((clock.volume, clock.attempt.1?)))
+    }
+
+    pub(super) fn paused_attaches(&self) -> impl Iterator<Item = (VolumeId, u32)> + '_ {
+        let paused = (self.clocks.iter()).filter(|(shard, _)| self.paused.contains(shard));
+        paused.filter_map(|(_, clock)| Some((clock.volume, clock.attempt.1?)))
     }
 
     pub(super) fn unready(&self, shard: Shard, host: Host) -> bool {
         let clock = self.clocks.get(&shard);
-        clock.is_some_and(|clock| clock.host == host && clock.unready && !clock.waited)
+        clock.is_some_and(|clock| clock.host == host && clock.unready)
     }
 
     pub(super) fn failed(&self, shard: Shard, host: Host) -> bool {
         let passed = self.passed.get(&(shard, host));
-        passed.is_some_and(|passed| passed.timed.is_some())
+        passed.is_some_and(|passed| passed.out)
+    }
+
+    pub(super) fn failed_us(&self, shard: Shard, host: Host) -> Option<u64> {
+        let passed = self.passed.get(&(shard, host))?;
+        passed.timed.map(|(at_us, ..)| at_us)
     }
 
     pub(super) fn owned(&self, shard: Shard, host: Host) -> bool {
@@ -172,7 +207,7 @@ impl Slots {
 
     pub(super) fn short(&self, shard: Shard) -> bool {
         let walk = self.walks.get(&shard);
-        walk.is_some_and(|walk| walk.count > 0 && walk.short)
+        walk.is_some_and(|walk| walk.count > 0 && walk.short.is_some())
     }
 
     pub(super) fn bound(&self, shard: Shard) -> bool {
@@ -194,16 +229,31 @@ impl Slots {
 
     #[cfg(test)]
     pub(crate) fn failing(volume: VolumeId, failed: &[(Shard, Host)]) -> Self {
-        let timed = Some((0, Reached::Reserved, volume, None));
+        let timed = Some((0, volume, None));
         let passed = failed.iter().map(|&slot| {
-            let owned = false;
-            (slot, Passed { timed, owned })
+            let (out, owned) = (true, false);
+            (slot, Passed { timed, out, owned })
         });
         Self {
             clocks: BTreeMap::new(),
             passed: passed.collect(),
             walks: BTreeMap::new(),
+            doubted: BTreeSet::new(),
+            paused: BTreeSet::new(),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn failed_at(
+        mut self,
+        slot: (Shard, Host),
+        volume: VolumeId,
+        at_us: u64,
+        out: bool,
+    ) -> Self {
+        let passed = self.passed.entry(slot).or_default();
+        (passed.timed, passed.out) = (Some((at_us, volume, None)), out);
+        self
     }
 
     #[cfg(test)]
@@ -212,10 +262,10 @@ impl Slots {
         count: u32,
         owners: &[Host],
     ) -> Self {
-        let (timed, owned) = (None, true);
+        let (timed, out, owned) = (None, false, true);
         let marked = owners
             .iter()
-            .map(|&host| ((shard, host), Passed { timed, owned }));
+            .map(|&host| ((shard, host), Passed { timed, out, owned }));
         let walk = owners.last().map(|&owner| Walk {
             owner,
             volume,
@@ -223,28 +273,47 @@ impl Slots {
             last_us: 0,
             unserved: count >= MOVES_MAX,
             taken: false,
-            short: false,
+            short: None,
         });
         Self {
             clocks: BTreeMap::new(),
             passed: marked.collect(),
             walks: walk.map(|walk| (shard, walk)).into_iter().collect(),
+            doubted: BTreeSet::new(),
+            paused: BTreeSet::new(),
         }
     }
 
     #[cfg(test)]
     pub(crate) fn shown_short(mut self, shard: Shard) -> Self {
         if let Some(walk) = self.walks.get_mut(&shard) {
-            (walk.taken, walk.short, walk.unserved) = (true, true, true);
+            (walk.taken, walk.short, walk.unserved) = (true, Some(Short::Held), true);
         }
         self
     }
 }
 
-fn fresh(view: &ZoneView, host: Host, fresh_us: u64) -> Option<&HostView> {
+fn seen(view: &ZoneView, host: Host) -> Option<&HostView> {
     let at = (view.hosts).binary_search_by_key(&host, |seen| seen.entry.host);
-    let seen = at.ok().map(|at| &view.hosts[at])?;
+    at.ok().map(|at| &view.hosts[at])
+}
+
+fn fresh(view: &ZoneView, host: Host, fresh_us: u64) -> Option<&HostView> {
+    let seen = seen(view, host)?;
     (seen.advanced_us.is_some() && seen.held_us <= fresh_us).then_some(seen)
+}
+
+fn unjudged(view: &ZoneView, host: Host) -> bool {
+    let verdict = seen(view, host).map(|seen| seen.verdict);
+    !matches!(verdict, Some(HostEvidence::Live | HostEvidence::Lost))
+}
+
+fn shown(view: &ZoneView, volume: &VolumeRecord, host: Host) -> Option<bool> {
+    let event = volume.live(host).and_then(|seq| volume.event(seq))?;
+    let listed = || seen(view, host).map(|seen| seen.entry.instance);
+    let instance = event.instance.or_else(listed)?;
+    let listing = view.listing(volume.volume)?;
+    Some(listing.iter().any(|id| id == instance.as_str()))
 }
 
 fn served(view: &ZoneView, records: &ShardRecords, fresh_us: u64) -> bool {
@@ -256,19 +325,19 @@ fn served(view: &ZoneView, records: &ShardRecords, fresh_us: u64) -> bool {
     fresh && entries.any(|(host, entry)| *host == owner && entry.phase == Some(Phase::Serving))
 }
 
-fn short(view: &ZoneView, records: &ShardRecords, fresh_us: u64) -> bool {
+fn short(view: &ZoneView, records: &ShardRecords, fresh_us: u64) -> Option<Short> {
     #[cfg(test)]
     if UNSHOWN.get() {
-        return false;
+        return None;
     }
     let record = &records.record;
     let live =
         fresh(view, record.owner, fresh_us).filter(|seen| seen.verdict == HostEvidence::Live);
     let report = live.and_then(|seen| seen.report.as_ref());
-    let mut entries = report.into_iter().flat_map(|report| report.entries.iter());
-    entries.any(|entry| {
-        (entry.shard, entry.volume) == (record.shard, record.active) && short_of_service(entry)
-    })
+    let entries = report.into_iter().flat_map(|report| report.entries.iter());
+    let mut own =
+        entries.filter(|entry| (entry.shard, entry.volume) == (record.shard, record.active));
+    own.find_map(short_of_service)
 }
 
 fn settle(
@@ -278,86 +347,32 @@ fn settle(
 ) {
     passed.retain(|&slot, passed| {
         passed.timed = passed.timed.filter(|failure| stands(slot, failure));
+        passed.out &= passed.timed.is_some();
         passed.owned &= walks.get(&slot.0).is_some_and(|walk| walk.count > 0);
         passed.timed.is_some() || passed.owned
     });
 }
 
 fn timed(passed: &BTreeMap<(Shard, Host), Passed>) -> BTreeSet<(Shard, Host)> {
-    let timed = passed.iter().filter(|(_, passed)| passed.timed.is_some());
+    let timed = passed.iter().filter(|(_, passed)| passed.out);
     timed.map(|(&slot, _)| slot).collect()
 }
 
 impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
-    pub(super) fn slots(
-        &mut self,
-        observation: &Observation,
-        now_us: u64,
-    ) -> BTreeSet<(Shard, Host)> {
+    pub(super) fn settle_slots(&mut self, observation: &Observation, now_us: u64) {
         let stuck_us = self.bounds.config().attach_stuck_us;
-        let wait_us = self.bounds.standby_silent_us();
-        let paused = match &observation.zone {
-            Ok(view) => view.directory.zone_hold(),
-            Err(_) => (self.directory.as_ref()).is_some_and(|directory| directory.zone_hold()),
-        };
-        let gap_us = match self.survey.times() {
-            Some((_, _, last_us)) => now_us.saturating_sub(last_us),
-            None => 0,
-        };
-        let requests = &self.requests;
-        let reports = &self.reports;
         let fresh_us = self.bounds.fresh_us();
-        let Slots {
-            clocks,
-            passed,
-            walks,
-        } = &mut self.survey.slots;
-        let stand = |clock: &mut Clock| {
-            clock.since_us = clock.since_us.saturating_add(gap_us).min(now_us);
-        };
-        let mut stood = BTreeSet::new();
-        for (&shard, clock) in clocks.iter_mut() {
-            if std::mem::take(&mut clock.waited) || clock.withheld || paused {
-                stand(clock);
-                stood.insert(shard);
-            }
-        }
-        let out_us = stuck_us.saturating_mul(2);
+        self.survey.slots.expire(now_us, stuck_us);
+        let Slots { passed, walks, .. } = &mut self.survey.slots;
         for walk in walks.values_mut() {
             if now_us.saturating_sub(walk.last_us) >= MOVE_WINDOW_US {
                 walk.count = 0;
             }
         }
-        settle(passed, walks, |_, (at_us, ..)| {
-            now_us.saturating_sub(*at_us) < out_us
-        });
+        settle(passed, walks, |_, _| true);
         let Ok(view) = &observation.zone else {
-            return timed(passed);
+            return;
         };
-        let at = |shard: Shard| view.shards.binary_search_by_key(&shard, |held| held.shard);
-        clocks.retain(|&shard, _| at(shard).is_ok());
-        let report = |host: Host| {
-            let at = (view.hosts).binary_search_by_key(&host, |seen| seen.entry.host);
-            at.ok().and_then(|at| view.hosts[at].report.as_ref())
-        };
-        let unjudged = |host: Host| {
-            let at = (view.hosts).binary_search_by_key(&host, |seen| seen.entry.host);
-            let verdict = at.ok().map(|at| view.hosts[at].verdict);
-            !matches!(verdict, Some(HostEvidence::Live | HostEvidence::Lost))
-        };
-        let read = |shard: Shard| at(shard).ok().map(|at| &view.shards[at].records);
-        let instance = |host: Host| {
-            let at = (view.hosts).binary_search_by_key(&host, |seen| seen.entry.host);
-            at.ok().map(|at| view.hosts[at].entry.instance)
-        };
-        let shown = |volume: &VolumeRecord, host: Host| {
-            let event = volume.live(host).and_then(|seq| volume.event(seq))?;
-            let instance = event.instance.or_else(|| instance(host))?;
-            let listing = view.listing(volume.volume)?;
-            Some(listing.iter().any(|id| id == instance.as_str()))
-        };
-        // MOVE-BOUND: a shard's first read establishes its baseline owner. A later read counts one move if the owner
-        // differs from the previous read.
         for held in &view.shards {
             let Ok(Some(records)) = &held.records else {
                 continue;
@@ -370,7 +385,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 last_us: now_us,
                 unserved: false,
                 taken: false,
-                short: false,
+                short: None,
             };
             let seen = walks.entry(held.shard).or_insert(first);
             if seen.volume != volume {
@@ -381,7 +396,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     passed.entry((held.shard, host)).or_default().owned = true;
                 }
                 seen.taken = records.active.marked(seen.owner).is_some();
-                (seen.owner, seen.last_us, seen.short) = (owner, now_us, false);
+                (seen.owner, seen.last_us, seen.short) = (owner, now_us, None);
                 #[cfg(test)]
                 let counted = u32::from(!UNCOUNTED.get());
                 #[cfg(not(test))]
@@ -389,25 +404,86 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 seen.count = seen.count.saturating_add(counted);
             }
             if served(view, records, fresh_us) {
-                (seen.count, seen.unserved, seen.short) = (0, false, false);
+                (seen.count, seen.unserved, seen.short) = (0, false, None);
             }
-            seen.short |= seen.taken && seen.count > 0 && short(view, records, fresh_us);
-            seen.unserved |= seen.count >= MOVES_MAX || seen.short;
+            let behind = seen.taken && seen.count > 0;
+            let shows = (behind.then(|| short(view, records, fresh_us))).flatten();
+            seen.short = match (seen.short, shows) {
+                (Some(Short::Held), _) | (_, None) => seen.short,
+                (_, Some(Short::Refused)) => None,
+                (_, shows) => shows,
+            };
+            seen.unserved |= seen.count >= MOVES_MAX || shows.is_some();
         }
-        settle(
-            passed,
-            walks,
-            |(shard, host), (.., volume, of)| match read(shard) {
+        settle(passed, walks, |(shard, host), (.., volume, of)| {
+            let at = view.shards.binary_search_by_key(&shard, |held| held.shard);
+            match at.ok().map(|at| &view.shards[at].records) {
                 Some(Ok(Some(held))) => {
-                    let waits = waits_on(report(host), shard, *volume) && !unjudged(host);
+                    let host_view = seen(view, host);
+                    let report = host_view.and_then(|seen| seen.report.as_ref());
+                    let waits = waits_on(report, shard, *volume) && !unjudged(view, host);
                     *volume == held.record.active
-                        && *of == instance(host)
-                        && (!waits || shown(&held.active, host) == Some(false))
+                        && *of == host_view.map(|seen| seen.entry.instance)
+                        && (!waits || shown(view, &held.active, host) == Some(false))
                 }
                 Some(Ok(None) | Err(_)) => true,
                 None => false,
-            },
-        );
+            }
+        });
+    }
+
+    pub(super) fn slots(
+        &mut self,
+        observation: &Observation,
+        now_us: u64,
+    ) -> BTreeSet<(Shard, Host)> {
+        self.settle_slots(observation, now_us);
+        let stuck_us = self.bounds.config().attach_stuck_us;
+        let wait_us = self.bounds.standby_silent_us();
+        let paused = match &observation.zone {
+            Ok(view) => view.directory.zone_hold(),
+            Err(_) => (self.directory.as_ref()).is_some_and(|directory| directory.zone_hold()),
+        };
+        let gap_us = match self.survey.times() {
+            Some((_, _, last_us)) => now_us.saturating_sub(last_us),
+            None => 0,
+        };
+        let requests = &self.requests;
+        let reports = &self.reports;
+        let Slots {
+            clocks,
+            passed,
+            paused: silenced,
+            ..
+        } = &mut self.survey.slots;
+        let stand = |clock: &mut Clock| {
+            clock.since_us = clock.since_us.saturating_add(gap_us).min(now_us);
+        };
+        let unread = |shard: Shard| match &observation.zone {
+            Ok(view) => {
+                let at = view.shards.binary_search_by_key(&shard, |held| held.shard);
+                view.census.is_err() || at.is_ok_and(|at| view.shards[at].records.is_err())
+            }
+            Err(_) => true,
+        };
+        let mut stood = BTreeSet::new();
+        for (&shard, clock) in clocks.iter_mut() {
+            let waited = std::mem::take(&mut clock.waited) | silenced.contains(&shard);
+            if waited || clock.withheld || paused || unread(shard) {
+                stand(clock);
+                stood.insert(shard);
+            }
+        }
+        let Ok(view) = &observation.zone else {
+            return timed(passed);
+        };
+        let at = |shard: Shard| view.shards.binary_search_by_key(&shard, |held| held.shard);
+        clocks.retain(|&shard, _| at(shard).is_ok());
+        let report = |host: Host| seen(view, host).and_then(|seen| seen.report.as_ref());
+        let verdict = |host: Host| seen(view, host).map(|seen| seen.verdict);
+        let unjudged = |host: Host| unjudged(view, host);
+        let instance = |host: Host| seen(view, host).map(|seen| seen.entry.instance);
+        let shown = |volume: &VolumeRecord, host: Host| shown(view, volume, host);
         let Ok(census) = &view.census else {
             return timed(passed);
         };
@@ -417,26 +493,26 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             };
             let slot = records.as_ref().and_then(|records| {
                 let (record, volume) = (&records.record, &records.active);
-                let host = census.slot(record.shard)?.host;
+                let entry = census.slot(record.shard)?;
+                let host = entry.host;
                 let named = record.standby == Some(host) && volume.enrolled(host).is_some();
                 // LISTED-STANDBY: an enrolled named standby takes a clock on a survey whose whole listing of the
                 // active volume omits its instance, and keeps it through a survey that holds no listing.
                 let unlisted = match shown(volume, host) {
                     Some(shown) => !shown,
-                    None => clocks.contains_key(&record.shard),
+                    None => (clocks.get(&record.shard))
+                        .is_some_and(|clock| clock.reached >= Reached::Enrolled),
                 };
                 let open = record.reach == Reach::Shared && volume.volume == record.active;
-                let stands = !(passed.get(&(record.shard, host)))
-                    .is_some_and(|passed| passed.timed.is_some());
+                let stands = !(passed.get(&(record.shard, host))).is_some_and(|passed| passed.out);
                 let slot = open && host != record.owner && (!named || unlisted) && stands;
-                slot.then_some((records, host))
+                slot.then_some((records, host, entry.target))
             });
-            let Some((records, host)) = slot else {
+            let Some((records, host, target)) = slot else {
                 clocks.remove(&held.shard);
                 continue;
             };
             let (record, volume) = (&records.record, &records.active);
-            let target = census.slot(record.shard).map(|entry| entry.target);
             let attempt = (target, volume.live(host));
             let shown = shown(volume, host);
             let reached = match volume.live(host) {
@@ -445,7 +521,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     Some(true) => Reached::Attached,
                     _ => Reached::Recorded,
                 },
-                Some(_) if waits_on(report(host), record.shard, record.active) => Reached::Waits,
+                Some(_)
+                    if waits_on(report(host), record.shard, record.active) && !unjudged(host) =>
+                {
+                    Reached::Waits
+                }
                 Some(_) => Reached::Enrolled,
             };
             let kept = (clocks.get(&held.shard).copied()).filter(|clock| {
@@ -494,6 +574,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             let judged = record.standby.is_some_and(|standby| {
                 refuses(named.map(|report| report.as_ref()), record)
                     || reports.unhealthy(standby) >= UNHEALTHY_REPORTS
+                    || verdict(standby) == Some(HostEvidence::Lost)
+                    || volume.live(standby).is_none()
             });
             let stands = match short {
                 true => sick && !judged && !waits_on(named, record.shard, record.active),
@@ -508,10 +590,16 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             }
             let spoke_us = reports.taken_us(host).unwrap_or(0);
             let silent = short && spoke_us.saturating_sub(clock.since_us) > wait_us;
-            if silent || now_us.saturating_sub(clock.since_us) > stuck_us {
+            let bound_us = if short {
+                stuck_us.max(wait_us)
+            } else {
+                stuck_us
+            };
+            if silent || now_us.saturating_sub(clock.since_us) > bound_us {
                 clocks.remove(&held.shard);
-                let failure = (now_us, clock.reached, record.active, instance(host));
-                passed.entry((held.shard, host)).or_default().timed = Some(failure);
+                let failed = passed.entry((held.shard, host)).or_default();
+                failed.timed = Some((now_us, record.active, instance(host)));
+                failed.out = true;
             } else {
                 clocks.insert(held.shard, clock);
             }

@@ -340,7 +340,7 @@ fn duties_of<'w>(
     )
     .capturing(policy_every(plan.period_us), EngineBudget::unlimited())
     .unwrap();
-    duties.period_only = plan.periodic;
+    (duties.period_only, duties.margin_only) = (plan.periodic, true);
     duties.linked(Linked {
         link,
         run: crate::host::link::tests::run(42),
@@ -1636,7 +1636,7 @@ fn the_fault_sweeps_judge_an_entry_at_nine_tenths_of_its_largest_coverage_page()
 }
 
 #[path = "duties_read_span_tests.rs"]
-mod span;
+pub(super) mod span;
 
 #[path = "duties_unreadable_tail_tests.rs"]
 mod unreadable_tail;

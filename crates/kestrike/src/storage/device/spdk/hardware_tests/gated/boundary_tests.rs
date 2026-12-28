@@ -1,7 +1,7 @@
 use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
 use serde_json::json;
@@ -334,6 +334,11 @@ struct Owner {
     asked: Vec<Request>,
     replies: VecDeque<Result<Replied, String>>,
     session: u64,
+    /// `Owner` snapshots the boundary record for start 1 in this directory before each ask.
+    watched: Option<PathBuf>,
+    stood: Vec<Option<String>>,
+    /// Before the ask at index `blocked`, `Owner` writes `b"kept"` to the watched boundary record's staging path.
+    blocked: Option<usize>,
 }
 
 impl Owner {
@@ -342,12 +347,32 @@ impl Owner {
             asked: Vec::new(),
             replies: replies.into_iter().collect(),
             session: OPENED,
+            watched: None,
+            stood: Vec::new(),
+            blocked: None,
         }
     }
+
+    fn watching(mut self, former: &Former, blocked: Option<usize>) -> Self {
+        self.watched = Some(former.dir().to_owned());
+        self.blocked = blocked;
+        self
+    }
+}
+
+fn staging(dir: &Path) -> PathBuf {
+    dir.join(format!("{}.tmp", record_name("boundary", 1)))
 }
 
 impl Call for &mut Owner {
     fn call(&mut self, request: Request) -> Result<Reply, String> {
+        if let Some(dir) = &self.watched {
+            let stands = state::read(dir, &record_name("boundary", 1)).unwrap();
+            self.stood.push(stands);
+            if self.blocked == Some(self.asked.len()) {
+                std::fs::write(staging(dir), b"kept").unwrap();
+            }
+        }
         self.asked.push(request);
         let replied = self.replies.pop_front().expect("a reply for each ask")?;
         Ok(Reply {
@@ -370,6 +395,7 @@ struct Probe<'p> {
     former: &'p Former,
     listens: &'p [bool],
     looks: Cell<usize>,
+    fails: Cell<Option<usize>>,
     connects: Cell<u32>,
 }
 
@@ -379,6 +405,7 @@ impl<'p> Probe<'p> {
             former,
             listens,
             looks: Cell::new(0),
+            fails: Cell::new(None),
             connects: Cell::new(0),
         }
     }
@@ -389,7 +416,10 @@ impl<'p> Probe<'p> {
         let listening = |_: &Path| {
             let look = self.looks.get();
             self.looks.set(look + 1);
-            Ok(self.listens[look])
+            match self.fails.get() == Some(look) {
+                true => Err("the owner's socket: PermissionDenied".to_owned()),
+                false => Ok(self.listens[look]),
+            }
         };
         let connect = |_: &Exercise, _: &Pattern, _: &Opening| {
             self.connects.set(self.connects.get() + 1);
@@ -413,6 +443,56 @@ fn marked_whole() -> (Former, String) {
     assert_eq!(former.mark(&words(&[])).0, 0);
     let line = former.record().unwrap();
     (former, line)
+}
+
+pub(crate) fn probed_an_owner_of_another_session(root: &Path) {
+    use std::os::unix::ffi::OsStrExt;
+    let noted = |path: &Path, bytes: &[u8]| {
+        let mut file = std::fs::File::create_new(path).unwrap();
+        std::io::Write::write_all(&mut file, bytes).unwrap();
+    };
+    let (former, _) = marked_whole();
+    noted(&root.join("state"), former.dir().as_os_str().as_bytes());
+    let session = format!("KESTRIKE_CELL_{SESSION}");
+    let var = |asked: &str| (asked == session).then(|| OsString::from(TAKEN.to_string()));
+    let listening = |dir: &Path| {
+        let taken = lifecycle(dir).map(drop).map_err(|error| error.kind());
+        assert_eq!(taken, Err(std::io::ErrorKind::WouldBlock));
+        noted(&root.join("held"), b"");
+        Ok(true)
+    };
+    let connect = |_: &Exercise, _: &Pattern, _: &Opening| {
+        Err::<&mut Owner, _>("the reply is of session 5".to_owned())
+    };
+    let seams = (&listening as Listening<'_>, connect);
+    let exit = probing(&var, &former.exercise, own_euid(), seams, &mut Vec::new());
+    noted(&root.join("ended"), exit.to_string().as_bytes());
+}
+
+pub(crate) fn probed_over_an_empty_leftover(root: &Path) {
+    use std::os::unix::ffi::OsStrExt;
+    let noted = |path: &Path, bytes: &[u8]| {
+        let mut file = std::fs::File::create_new(path).unwrap();
+        std::io::Write::write_all(&mut file, bytes).unwrap();
+    };
+    let (former, _) = marked_whole();
+    let staging = format!("{}.tmp", record_name("boundary", 1));
+    noted(&former.dir().join(staging), b"");
+    noted(&root.join("state"), former.dir().as_os_str().as_bytes());
+    let mut owner = Owner::answering([Replied::Acked, hit(1)].map(Ok));
+    let session = format!("KESTRIKE_CELL_{SESSION}");
+    let var = |asked: &str| (asked == session).then(|| OsString::from(TAKEN.to_string()));
+    let listening = |dir: &Path| {
+        let taken = lifecycle(dir).map(drop).map_err(|error| error.kind());
+        assert_eq!(taken, Err(std::io::ErrorKind::WouldBlock));
+        noted(&root.join("held"), b"");
+        Ok(true)
+    };
+    let asked = &mut owner;
+    let connect = move |_: &Exercise, _: &Pattern, _: &Opening| Ok::<_, String>(asked);
+    let seams = (&listening as Listening<'_>, connect);
+    let exit = probing(&var, &former.exercise, own_euid(), seams, &mut Vec::new());
+    noted(&root.join("ended"), exit.to_string().as_bytes());
 }
 
 #[test]
@@ -597,7 +677,187 @@ fn probe_states_which_silence_it_saw_and_leaves_the_record_behind_any_other_fail
         (1, ""),
         "a reply outside the channel's form"
     );
-    assert_eq!(former.record(), Some(line));
+    let stands = former.record().unwrap();
+    assert_eq!(
+        Record::parse(&stands),
+        Ok(pending(&former, &line, &[])),
+        "the fill was sent, so the record stands as probe published it ahead of the fill"
+    );
+    unasked(
+        &former,
+        &stands,
+        "a second probe behind a fill whose reply did not read",
+    );
+
+    let (former, line) = marked_whole();
+    let mut owner = Owner::answering([]);
+    let probe = Probe::over(&former, &[false, false]);
+    probe.fails.set(Some(1));
+    let (exit, out) = probe.run(&TAKEN.to_string(), Ok(&mut owner));
+    assert_eq!(
+        (exit, out.as_str(), probe.connects.get()),
+        (1, "", 0),
+        "nobody listens, and the second look fails"
+    );
+    assert_eq!(
+        former.record(),
+        Some(line),
+        "nothing was asked, so the record stands as mark left it"
+    );
+}
+
+fn pending(former: &Former, marked: &str, replies: &[(Op, Outcome)]) -> Record {
+    let mut pending = Record {
+        successor: (B.to_owned(), Some(TAKEN)),
+        replies: replies.to_vec(),
+        silent: Some(Silent::Unanswered),
+        ..Record::parse(marked).unwrap()
+    };
+    *pending.ledger_mut() = Some(closed(former));
+    pending
+}
+
+fn unasked(former: &Former, stands: &str, what: &str) {
+    let mut later = Owner::answering([Ok(Replied::Refused), Ok(Replied::Miss)]);
+    let again = Probe::over(former, &[true]);
+    let (exit, out) = again.run(&TAKEN.to_string(), Ok(&mut later));
+    assert_eq!((exit, out.as_str()), (2, ""), "{what}");
+    assert_eq!(
+        (again.looks.get(), later.asked.len()),
+        (0, 0),
+        "{what}: no ask"
+    );
+    assert_eq!(former.record().as_deref(), Some(stands), "{what}");
+}
+
+#[test]
+fn a_look_that_fails_behind_an_ask_leaves_each_reply_in_the_record_and_admits_no_second_probe() {
+    let limit = || Err("the owner did not answer inside the limit".to_owned());
+    type Row<'r> = (&'r str, Vec<Result<Replied, String>>, &'r [(Op, Outcome)]);
+    let rows: [Row<'_>; 2] = [
+        (
+            "an acknowledged fill and a get with no reply",
+            vec![Ok(Replied::Acked), limit()],
+            &[(Op::Fill, Outcome::Acked)],
+        ),
+        ("a fill with no reply", vec![limit()], &[]),
+    ];
+    for (what, replies, stand) in rows {
+        let (former, line) = marked_whole();
+        let mut owner = Owner::answering(replies);
+        let probe = Probe::over(&former, &[true, true]);
+        probe.fails.set(Some(1));
+        let (exit, out) = probe.run(&TAKEN.to_string(), Ok(&mut owner));
+        assert_eq!((exit, out.as_str()), (1, ""), "{what}");
+        let stands = former.record().unwrap();
+        assert_eq!(
+            Record::parse(&stands),
+            Ok(pending(&former, &line, stand)),
+            "{what}"
+        );
+        unasked(&former, &stands, what);
+    }
+}
+
+#[test]
+fn probe_publishes_the_record_ahead_of_its_first_ask_so_an_end_behind_an_ask_admits_no_second_probe()
+ {
+    let (former, line) = marked_whole();
+    let replies = [Ok(Replied::Acked), Ok(hit(1))];
+    let mut owner = Owner::answering(replies).watching(&former, Some(1));
+    let probe = Probe::over(&former, &[true]);
+    let (exit, out) = probe.run(&TAKEN.to_string(), Ok(&mut owner));
+    assert_eq!(
+        (exit, out.as_str(), owner.asked.len()),
+        (1, "", 2),
+        "the last publication fails behind both replies"
+    );
+    let asked = pending(&former, &line, &[]);
+    let at_the_fill = owner.stood[0].as_deref().map(Record::parse);
+    assert_eq!(
+        at_the_fill,
+        Some(Ok(asked.clone())),
+        "the record as it stands when the fill arrives"
+    );
+    let stands = former.record().unwrap();
+    assert_eq!(Record::parse(&stands), Ok(asked));
+    std::fs::remove_file(staging(former.dir())).unwrap();
+    unasked(
+        &former,
+        &stands,
+        "a second probe behind a publication that failed",
+    );
+    drop(former);
+
+    let (former, line) = marked_whole();
+    std::fs::write(staging(former.dir()), b"kept").unwrap();
+    let mut owner = Owner::answering([]);
+    let probe = Probe::over(&former, &[true]);
+    let (exit, out) = probe.run(&TAKEN.to_string(), Ok(&mut owner));
+    assert_eq!(
+        (exit, out.as_str(), probe.connects.get(), owner.asked.len()),
+        (1, "", 1, 0),
+        "the publication ahead of the asks fails: no ask"
+    );
+    assert_eq!(former.record(), Some(line), "the record as mark left it");
+    std::fs::remove_file(staging(former.dir())).unwrap();
+    let mut owner = Owner::answering([Ok(Replied::Refused), Ok(Replied::Miss)]);
+    let probe = Probe::over(&former, &[true]);
+    assert_eq!(
+        probe.run(&TAKEN.to_string(), Ok(&mut owner)).0,
+        0,
+        "nothing was asked, so a further probe is admitted"
+    );
+}
+
+#[test]
+fn probe_records_a_reply_that_its_operation_does_not_produce_under_the_reply_s_own_word() {
+    let served = |bytes: Vec<u8>, judged_error| Replied::Hit {
+        version: 1,
+        bytes,
+        at_us: None,
+        judged_error,
+    };
+    for (replies, outcomes) in [
+        (
+            [Replied::Refused, Replied::Acked],
+            [Outcome::Refused, Outcome::Acked],
+        ),
+        ([hit(1), Replied::Miss], [Outcome::Hit, Outcome::Miss]),
+        (
+            [served(Vec::new(), false), Replied::Miss],
+            [Outcome::Hit, Outcome::Miss],
+        ),
+        (
+            [served(vec![7], true), Replied::Miss],
+            [Outcome::Mismatched, Outcome::Miss],
+        ),
+        (
+            [Replied::Mismatched, Replied::Miss],
+            [Outcome::Mismatched, Outcome::Miss],
+        ),
+        (
+            [Replied::Miss, Replied::Miss],
+            [Outcome::Miss, Outcome::Miss],
+        ),
+    ] {
+        let (former, line) = marked_whole();
+        let mut owner = Owner::answering(replies.clone().map(Ok));
+        let probe = Probe::over(&former, &[true]);
+        let (exit, _) = probe.run(&TAKEN.to_string(), Ok(&mut owner));
+        let mut expected = Record {
+            successor: (B.to_owned(), Some(TAKEN)),
+            replies: vec![(Op::Fill, outcomes[0]), (Op::Get, outcomes[1])],
+            ..Record::parse(&line).unwrap()
+        };
+        *expected.ledger_mut() = Some(closed(&former));
+        let probed = former.record().unwrap();
+        assert_eq!(
+            (exit, Record::parse(&probed)),
+            (0, Ok(expected)),
+            "{replies:?}"
+        );
+    }
 }
 
 #[test]
@@ -827,7 +1087,7 @@ const ATTACHED: &str = "vol-0123456789abcdef0";
 /// the soak store its own draw makes over a mappings record of `kind`, with the tenancy that keeps that
 /// store. Under `DeviceKind::Hdd` the shard record is of `Attached` reach.
 fn alone(kind: crate::bind::DeviceKind, open: Opened) -> (Former, crate::soak::Tenancy) {
-    let mut former = Former::new();
+    let former = Former::new();
     let (base, dir) = (&former.exercise.base, former.setup.state.as_path());
     let opened = OpenRecord {
         open,
@@ -844,6 +1104,13 @@ fn alone(kind: crate::bind::DeviceKind, open: Opened) -> (Former, crate::soak::T
     let line = open_record(base, 1, &opened);
     state::publish(dir, &record_name("open", 1), line.as_bytes()).unwrap();
     std::fs::remove_file(dir.join(record_name("gated", 1))).unwrap();
+    stored_over(former, kind)
+}
+
+fn stored_over(
+    mut former: Former,
+    kind: crate::bind::DeviceKind,
+) -> (Former, crate::soak::Tenancy) {
     mapped(&former, kind);
     let own = crate::storage::gate_fixture::own();
     let _labelled = crate::storage::device::assume_label(kind);
@@ -1055,6 +1322,22 @@ fn refused_records_both_refusals_the_volume_and_the_probed_line_over_a_store_it_
     assert_eq!((exit, out.as_str()), (2, ""), "a second run");
     assert_eq!((again.asked.len(), former.record()), (0, Some(line)));
     assert_eq!(ledger_lines(&former), filled);
+    assert_eq!(stored(&former), before);
+}
+
+#[test]
+fn refused_exits_2_over_a_gated_open_with_no_copy_and_no_request() {
+    let (former, _tenancy) = stored_over(Former::new(), crate::bind::DeviceKind::Hdd);
+    former.filled(former.acts.acts().len());
+    let (key, version) = asked_key(&former);
+    let (before, lines) = (stored(&former), ledger_lines(&former));
+    let hit = || Ok(held(&former, (key, version)));
+    let mut owner = Owner::answering([hit(), Ok(Replied::Acked), hit()]);
+    let (exit, out) = refuse(&former, &refusal_words(&[]), &[true], &mut owner);
+    assert_eq!((exit, out.as_str()), (2, ""));
+    assert_eq!((owner.asked.len(), former.record()), (0, None));
+    assert_eq!(copies(&former), Vec::<String>::new(), "no copy");
+    assert_eq!(ledger_lines(&former), lines);
     assert_eq!(stored(&former), before);
 }
 
@@ -1321,6 +1604,13 @@ fn refused_records_each_reply_of_the_owner_and_which_silence_it_saw() {
             replies: vec![Ok(Replied::Acked), Ok(other)],
             listens: &[true],
             outcomes: vec![(Op::Fill, Outcome::Acked), (Op::Get, Outcome::Mismatched)],
+            silent: None,
+        },
+        Answered {
+            what: "a get answered with an acknowledgment, which no get produces",
+            replies: vec![Ok(Replied::Acked), Ok(Replied::Acked)],
+            listens: &[true],
+            outcomes: vec![(Op::Fill, Outcome::Acked), (Op::Get, Outcome::Error)],
             silent: None,
         },
         Answered {

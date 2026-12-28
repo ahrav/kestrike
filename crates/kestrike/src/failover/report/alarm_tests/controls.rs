@@ -12,20 +12,22 @@ use crate::failover::records::{Host, NamedCheckpoint};
 use crate::failover::report::status::{
     self, ALARMS, ATTACHES, Alarmed, AttachOutcome, CLASSES, Class, ExceptionRow, HoldAlarm,
     RECEIPTS, REFUSED, ReceiptCount, Refused, STANDBYS, Standby, StatusReader, StoreAlarm,
-    ZonePart,
+    ZonePart, verdict_at,
 };
 use crate::failover::report::tests::{bare, view};
 use crate::failover::report::{
-    Captures, ClockClass, Damage, Ended, EndedExit, Enumeration, Envelope, Exit, ExitOperation,
-    ExitStatus, Gauge, HostState, LoadRefusal, Members, Metadata, Phase, Reader, RecordedRole,
-    Recovery, RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryOutcome, Registrants, ReportKey,
-    Restart, Retention, StoreClass, VolumeEntry, Watermark, Withdrawal, Writer, WriterId,
+    Backlog, Captures, ClockClass, Damage, Ended, EndedExit, Enumeration, Envelope, Exit,
+    ExitOperation, ExitStatus, Gauge, HostState, LoadRefusal, Members, Metadata, Phase, Reader,
+    RecordedRole, Recovery, RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryOutcome,
+    Registrants, ReportKey, Restart, Retention, StoreClass, VolumeEntry, Watermark, Withdrawal,
+    Writer, WriterId,
 };
 use crate::failover::rollout::{Reason as GateReason, State as GateState};
 use crate::failover::serving::State;
 use crate::failover::sim::host;
 use crate::failover::standbys::Need;
 use crate::failover::standbys::Zone;
+use crate::failover::zone_loop::evidence::HostEvidence;
 use crate::failover::zone_loop::status::Blocker;
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
 use crate::storage::LoadCause;
@@ -806,6 +808,27 @@ pub(crate) fn first_format_held() -> Twin<Option<Metadata>> {
     }
 }
 
+/// The recovery part of a restart that refused its shard record's named checkpoint, which the volume's layout
+/// cannot hold: it stops with no flip and no recovery hint, and the host parks that refusal and publishes its
+/// entry, whose part carries no age. The clean twin's is that of the restart the next incarnation completes
+/// behind the record's repair. A
+/// page cap below the encoded empty page is refused the same way and reads check `coverage` with next `hold`.
+pub(crate) fn record_uncompletable() -> Twin<Recovery> {
+    let fault = Recovery {
+        age_us: None,
+        ..refused(
+            RecoveryKind::Restart,
+            RecoveryCheck::Named,
+            RecoveryNext::Stop,
+            None,
+        )
+    };
+    Twin {
+        fault,
+        clean: completed(),
+    }
+}
+
 /// The two causes for which a coverage page withdraws the owner's authority: a store regression and a newer fence.
 pub(crate) fn withdrawn_regression() -> Twin<Option<Withdrawal>> {
     Twin {
@@ -918,7 +941,7 @@ type Build = fn(&Value, bool) -> Vec<Step>;
 /// The history builder of each row's control, keyed by the name the row's `control` field holds; its clean twin is
 /// the same builder under the name the row's `clean` field holds.
 pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
-    let rows: [(&'static str, Build); 94] = [
+    let rows: [(&'static str, Build); 97] = [
         ("store_regression", |row, f| {
             entries(span(row), |_, e| e.watermark = store_regression().pick(f))
         }),
@@ -993,6 +1016,10 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
             entries(span(row), |at, e| {
                 e.read_defects = Some(counts[(at as usize).min(1)])
             })
+        }),
+        ("owner_report_stale", |row, f| {
+            let age = number(row, "value") + u64::from(f);
+            entries(span(row), |_, e| e.report_age_us = Some(age))
         }),
         ("chain_at_cap", |row, f| {
             entries(span(row), |_, e| {
@@ -1075,6 +1102,16 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
         ("suffix_backlog_full", |row, f| {
             entries(span(row), |_, e| {
                 e.suffix.blocks = suffix_backlog_full().pick(f)
+            })
+        }),
+        ("suffix_flush_lag", |row, f| {
+            // Both twins hold one block that is not yet durable: a known backlog of no block carries no positive lag.
+            let lag = number(row, "value") + u64::from(f);
+            entries(span(row), |_, e| {
+                e.suffix = Backlog {
+                    blocks: Gauge::known(1, 16),
+                    flush_lag_us: Some(lag),
+                }
             })
         }),
         ("publication_stuck", |row, f| {
@@ -1470,6 +1507,7 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
             zones(span(row), |_, z| {
                 (z.flags.instances, z.flags.volumes) = (true, true);
                 z.classes[slot(CLASSES, Class::Fresh)] = 1;
+                z.hosts.verdicts[verdict_at(HostEvidence::Lost)] = 1;
                 z.owners_lost_unfenced = unfenced
             })
         }),
@@ -1489,6 +1527,23 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
             entries(span(row), |_, e| {
                 e.metadata = first_format_held().pick(f);
                 (e.serving, e.phase) = (Some(State::Recovering), Some(Phase::Recovering));
+            })
+        }),
+        ("record_uncompletable", |row, f| {
+            // The control's entry is the park's, which observed no device: the role, the park's phase, the label
+            // of the refusal and the refusal's recovery part, with no tenure and every other field unobserved.
+            // The clean twin's is the serving entry of the tenure the repaired record gave.
+            entries(span(row), |_, e| {
+                e.recovery = record_uncompletable().pick(f);
+                if f {
+                    *e = VolumeEntry {
+                        role: Some(RecordedRole::Owner),
+                        recovery: e.recovery,
+                        phase: Some(Phase::Parked),
+                        ended: Some(Ended::Refused),
+                        ..VolumeEntry::unobserved(e.volume, e.shard)
+                    };
+                }
             })
         }),
         ("withdrawn_regression", |row, f| {

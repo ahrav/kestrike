@@ -1178,7 +1178,8 @@ pub(crate) fn records_refused(panic: &(dyn std::any::Any + Send)) -> bool {
 /// answer behind its rename, so the file is handed back also where that answer is an error. An outer error
 /// precedes a completed rename and hands no file back.
 pub(crate) fn written(path: &Path, bytes: &[u8]) -> io::Result<(File, io::Result<()>)> {
-    Mappings::write_kept_answered(path, bytes)
+    let mut told = |line: String| super::said::said(format_args!("{line}"));
+    Mappings::write_kept_answered(path, bytes, &mut told)
 }
 
 pub(crate) fn held_state(lock: &OwnerLock) -> PathBuf {
@@ -1553,6 +1554,14 @@ impl<K: Kernel> Kernel for Restoring<'_, K> {
 
     fn start<'k>(&'k self, program: &str, args: &[&str]) -> io::Result<Box<dyn Started + 'k>> {
         self.kernel.start(program, args)
+    }
+
+    fn start_settled_listing<'k>(
+        &'k self,
+        program: &str,
+        args: &[&str],
+    ) -> io::Result<Box<dyn Started + 'k>> {
+        self.kernel.start_settled_listing(program, args)
     }
 
     fn solicit(&self, netdev: &str, hop: Ipv4Addr) -> io::Result<()> {
@@ -2060,6 +2069,294 @@ pub(crate) fn attach_budget(kind: &str) -> usize {
     }
 }
 
+pub(crate) const CLOCK: crate::storage::ClockContract = crate::storage::ClockContract {
+    scale: crate::storage::ClockScale::UtcSmeared,
+    max_uncertainty_ns: 10_000_000,
+    rate_error_ppb: 200_000,
+    provenance: 1,
+};
+pub(crate) const CLOCK_READ_ATTEMPTS: u32 = 4;
+pub(crate) const CLOCK_BRACKET_NS: u64 = 1_000_000;
+pub(crate) const CLOCK_WORDS: &str = "segment or scripted";
+
+pub(crate) fn clock_segment(word: Option<&str>) -> Option<bool> {
+    match word {
+        None | Some("segment") => Some(true),
+        Some("scripted") => Some(false),
+        Some(_) => None,
+    }
+}
+
+pub(crate) fn segment_at(
+    segment: &Path,
+    marker: &Path,
+    stopped: &dyn Fn() -> bool,
+) -> Result<crate::storage::SegmentV2, String> {
+    let opened = crate::storage::SegmentV2::open_waiting(
+        segment,
+        marker,
+        CLOCK.scale,
+        CLOCK_READ_ATTEMPTS,
+        CLOCK_BRACKET_NS,
+        crate::storage::portable::START_WAIT,
+        stopped,
+        CLOCK.max_uncertainty_ns,
+    );
+    opened.map_err(|error| format!("the shipped clock provider: {error:?}"))
+}
+
+pub(crate) fn segment(
+    stopped: &dyn Fn() -> bool,
+) -> Result<Box<dyn crate::storage::PhysicalClock>, String> {
+    use crate::storage::portable::{DEFAULT_MARKER, DEFAULT_SEGMENT};
+    let (segment, marker) = (Path::new(DEFAULT_SEGMENT), Path::new(DEFAULT_MARKER));
+    Ok(Box::new(segment_at(segment, marker, stopped)?))
+}
+
+pub(crate) fn clock_said(report: &crate::storage::ClockReport) -> Result<(), String> {
+    use crate::storage::portable::Absent;
+    let absent = [
+        Absent::Untrusted,
+        Absent::WidthExceeded,
+        Absent::EarliestZero,
+        Absent::MonotonicUnavailable,
+        Absent::LiveDeadlinePassed,
+        Absent::Overflow,
+    ];
+    let counted = absent
+        .into_iter()
+        .find(|&cause| report.absent.of(cause) != 0);
+    match (report.trust, counted) {
+        (None, _) => Err("unread".to_owned()),
+        (Some(crate::storage::Trust::Untrusted(cause)), _) => Err(format!("{cause:?}")),
+        (Some(crate::storage::Trust::Trusted), Some(cause)) => Err(format!("absent {cause:?}")),
+        (Some(crate::storage::Trust::Trusted), None) => Ok(()),
+    }
+}
+
+pub(crate) fn warm_clock<D: crate::storage::Disk>(
+    volume: &crate::storage::Volume<'_, '_, TestPlatform, D>,
+) -> Option<String> {
+    if let Some(crate::storage::Trust::Untrusted(cause)) = volume.report().clock.trust {
+        return Some(format!("{cause:?}"));
+    }
+    let reason = volume.recovery_report().warm.reason;
+    reason.map(|reason| format!("warm load {reason:?}"))
+}
+
+pub(crate) fn label(records: Option<&Records>) -> &'static str {
+    use crate::failover::records::LabelState;
+    let Some(records) = records else {
+        return "shared";
+    };
+    match records.enrolled().and_then(|read| read.value().label) {
+        None => "unlabeled",
+        Some(label) if label.state == LabelState::Committed => "committed",
+        Some(_) => "pending",
+    }
+}
+
+pub(crate) fn members_of(shape: &crate::storage::AttachShape) -> serde_json::Value {
+    serde_json::json!({
+        "read_ops": shape.read_ops,
+        "read_commands": shape.read_commands,
+        "read_ahead": shape.read_ahead,
+        "buffer_bytes": shape.buffer_bytes,
+        "table_depth": shape.table_depth,
+        "metadata_commands": shape.metadata_commands,
+        "write_join": shape.write_join,
+    })
+}
+
+/// The host's plan of a start over a device of `kind`.
+fn plan_of(kind: DeviceKind) -> crate::host::plan::Plan {
+    let row = bind::identities().find(|&(listed, _, _)| listed == kind);
+    let mapped = NvmeBinding {
+        volume: String::new(),
+        bdf: String::new(),
+        nsid: 1,
+        sector_size: 512,
+        capacity: 0,
+        original_driver: String::new(),
+        original_override: None,
+        kind,
+        serial: String::new(),
+        pci: row.map_or((0, 0), |(_, _, pci)| pci),
+    };
+    crate::host::plan::sizing::unrated(&mapped).expect("each kind plans with no rate stated")
+}
+
+pub(crate) fn shape_of(kind: DeviceKind) -> crate::storage::AttachShape {
+    plan_of(kind).shaped().shape
+}
+
+/// The storage poll of the host's plan for a volume of `kind`.
+pub(crate) fn tick(kind: &str) -> crate::storage::TickConfig {
+    let plan = |kind| plan_of(kind).tick();
+    DeviceKind::parse(kind).map_or(super::super::TICK, plan)
+}
+
+/// The read and write buffers of the host's plan for a volume of `kind`.
+pub(crate) fn buffers(kind: &str) -> Option<(u32, u32)> {
+    let shaped = DeviceKind::parse(kind).map(|kind| plan_of(kind).shaped());
+    shaped.map(|shaped| (shaped.read_buffers, shaped.write_buffers))
+}
+
+pub(crate) fn selected(kind: &str) -> Option<serde_json::Value> {
+    DeviceKind::parse(kind).map(|kind| members_of(&shape_of(kind)))
+}
+
+/// The events one poll of the owner over `volume` may push.
+pub(crate) fn events<D: crate::storage::Disk>(
+    volume: &crate::storage::Volume<'_, '_, TestPlatform, D>,
+) -> usize {
+    crate::net::tick_events(&volume.read_shape())
+}
+
+/// What an owner runs a volume under. [`ran`] reads it from the attached volume and [`product`] from the host's
+/// plan for the attached device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct Bounds {
+    pub(crate) queue_pairs: u32,
+    pub(crate) table_depth: u32,
+    pub(crate) read_ops: u32,
+    pub(crate) read_commands: u32,
+    pub(crate) read_ahead: u8,
+    pub(crate) metadata_commands: u32,
+    pub(crate) write_commands: u32,
+    pub(crate) open_writes: u32,
+    pub(crate) write_join: u32,
+    pub(crate) buffer_bytes: u32,
+    pub(crate) read_buffers: u32,
+    pub(crate) write_buffers: u32,
+    pub(crate) maintenance_buffers: u32,
+    pub(crate) submit_burst: u32,
+    pub(crate) terminal_burst: u32,
+    pub(crate) validate_bytes: usize,
+    pub(crate) events: usize,
+}
+
+pub(crate) fn ran<D: crate::storage::Disk>(
+    volume: &mut crate::storage::Volume<'_, '_, TestPlatform, D>,
+    arena: &crate::storage::BufferArena<TestPlatform>,
+) -> Bounds {
+    use crate::storage::PoolKind;
+    let (tick, table_depth, write_commands, open_writes) = volume.run_bounds();
+    let (events, reads, storage) = (events(volume), volume.read_shape(), volume.storage());
+    let pool = |kind| arena.config().pool(kind);
+    let table = volume.table_mut();
+    Bounds {
+        queue_pairs: super::device::granted(table.attach_facts())
+            .map_or(1, |(_, queue)| queue.pairs),
+        table_depth,
+        read_ops: reads.read_ops,
+        read_commands: storage.read_commands,
+        read_ahead: reads.read_ahead,
+        metadata_commands: storage.metadata_commands,
+        write_commands,
+        open_writes,
+        write_join: storage.write_join,
+        buffer_bytes: pool(PoolKind::ReceiveWrite).buffer_len,
+        read_buffers: pool(PoolKind::ReadResponse).count,
+        write_buffers: pool(PoolKind::ReceiveWrite).count,
+        maintenance_buffers: pool(PoolKind::Maintenance).count,
+        submit_burst: tick.submit_burst,
+        terminal_burst: tick.terminal_burst,
+        validate_bytes: tick.validate_bytes,
+        events,
+    }
+}
+
+/// `None` for a driver that states no kind and for one the plan's shape cannot lower to.
+pub(crate) fn product<D: crate::storage::Disk>(
+    volume: &mut crate::storage::Volume<'_, '_, TestPlatform, D>,
+) -> Option<Bounds> {
+    use crate::storage::{AttachShape, DriverGrant, ReadShape};
+    let reads = volume.read_shape();
+    let table = volume.table_mut();
+    let kind = table.attach_facts()?.kind;
+    let limits = table.reservation_limits();
+    let plan = plan_of(kind);
+    let driver = DriverGrant::of(table.geometry(), limits);
+    let asked = DriverGrant {
+        queue: DriverGrant::expected(kind, None).queue,
+        ..driver
+    };
+    let derived = |driver| {
+        AttachShape::derive(Some(kind), driver, super::owner::CHUNK_LEN, &plan.grant()).ok()
+    };
+    let asked = derived(&asked)?;
+    let shaped = match driver.queue < u32::from(asked.shape.table_depth) {
+        true => derived(&driver)?,
+        false => asked,
+    };
+    let (shape, tick) = (
+        shaped.shape,
+        crate::host::plan::lowered_tick(plan.tick(), &shaped),
+    );
+    Some(Bounds {
+        queue_pairs: plan.spdk().queue_pairs,
+        table_depth: u32::from(shape.table_depth),
+        read_ops: shape.read_ops,
+        read_commands: shape.read_commands,
+        read_ahead: shape.read_ahead,
+        metadata_commands: shape.metadata_commands,
+        write_commands: shaped.write_commands,
+        open_writes: shaped.open_writes,
+        write_join: shape.write_join,
+        buffer_bytes: shape.buffer_bytes,
+        read_buffers: shaped.read_buffers,
+        write_buffers: shaped.write_buffers,
+        maintenance_buffers: shaped.maintenance_buffers(),
+        submit_burst: tick.submit_burst,
+        terminal_burst: tick.terminal_burst,
+        validate_bytes: tick.validate_bytes,
+        events: crate::net::tick_events(&ReadShape {
+            read_ops: shape.read_ops,
+            ..reads
+        }),
+    })
+}
+
+/// Holds `volume` to the open writes of the host's plan, as the serving start does behind its attach.
+pub(crate) fn bounded<D: crate::storage::Disk>(
+    volume: &mut crate::storage::Volume<'_, '_, TestPlatform, D>,
+) {
+    if let Some(product) = product(volume) {
+        volume.bound_open_writes(product.open_writes);
+    }
+}
+
+/// The two objects a run's record states: the bounds the owner over `volume` ran under and the product's own.
+pub(crate) fn compared<D: crate::storage::Disk>(
+    volume: &mut crate::storage::Volume<'_, '_, TestPlatform, D>,
+    arena: &crate::storage::BufferArena<TestPlatform>,
+) -> Option<(serde_json::Value, serde_json::Value)> {
+    let (ran, product) = (ran(volume, arena), product(volume)?);
+    Some((serde_json::json!(ran), serde_json::json!(product)))
+}
+
+pub(crate) fn shape_admitted<D: crate::storage::Disk>(
+    storage: &Storage<TestPlatform>,
+    arena: &crate::storage::BufferArena<TestPlatform>,
+    disk: &D,
+    depth: u16,
+) -> Option<bool> {
+    use crate::storage::device::ShapeHeld;
+    use crate::storage::{AttachShape, HostGrant};
+    let facts = disk.attach_facts();
+    let kind = facts.map(|facts| facts.kind);
+    let host = kind.map_or(HostGrant::UNSTATED, HostGrant::planned);
+    let driver = (disk.geometry(), disk.reservation_limits());
+    let held = ShapeHeld::of(storage, arena);
+    let shaped = AttachShape::admit_derived(&held, driver, kind, depth, &host);
+    let paired = match super::device::granted(facts) {
+        Some((requested, queue)) => queue.pairs >= requested,
+        None => kind.is_none_or(|kind| AttachShape::queue_pairs(kind) == 1),
+    };
+    Some(paired && shaped.is_ok_and(|shaped| shaped.shape.table_depth == depth))
+}
+
 pub(crate) const WAITS: &str = "Recovery::Waits";
 
 pub(crate) fn ended_code(ended: crate::failover::report::Ended) -> String {
@@ -2144,6 +2441,9 @@ pub(crate) fn serving() -> (crate::net::serving::Serving, Option<String>) {
 mod held_log;
 pub(crate) use held_log::HeldLog;
 
+mod bounded;
+pub(crate) use bounded::{bounded_limits, draw_bounded, serving_member, window_ended};
+
 pub(crate) fn planned_record() -> crate::failover::records::ShardRecord {
     use std::num::{NonZeroU16, NonZeroU32};
 
@@ -2202,127 +2502,37 @@ pub(crate) fn session_at(generation: u64, attempts: u32) -> crate::storage::reco
 }
 
 #[cfg(test)]
-type Stepped = Result<(super::replace::Held, super::replace::Held), super::replace::Unsuperseded>;
-
-#[cfg(test)]
-fn shard_stepped(
-    lock: &bind::OwnerLock,
-    step: Option<(&str, super::replace::Admit<'_>)>,
-) -> Stepped {
-    use super::replace::Unsuperseded;
-    let given = (lock, step);
-    let lacking = match given.1 {
-        Some((volume, _)) => format!("this tree's store holds no successor step for {volume}"),
-        None => "this tree's store holds no single-reach record".to_owned(),
-    };
-    let stepped: Cell<Stepped> = Cell::new(Err(Unsuperseded::Refused(lacking)));
+pub(crate) fn shard_held(lock: &bind::OwnerLock) -> Result<super::replace::Held, String> {
+    type Read = Result<super::replace::Held, String>;
+    let given = lock;
+    let lacking = "this tree's store holds no single-reach record".to_owned();
+    let held: Cell<Read> = Cell::new(Err(lacking));
     head_form! {
-        fn stepped_over(
-            lock: &bind::OwnerLock,
-            step: Option<(&str, super::replace::Admit<'_>)>,
-        ) -> Stepped {
-            use super::replace::Held;
-            use crate::failover::attachments::InstanceId;
-            use crate::failover::loss::tests::single_reach::opened;
-            use crate::failover::loss::{CreateError, Provider};
-            use crate::failover::reconcile::{Reconciler, StandbyGate};
-            use crate::failover::records::{LabelState, Layout, MIN_ERA, ShardRecord, VolumeId, VolumeRecord};
-            use crate::failover::sim::layout;
-            use crate::storage::MetadataOutcome;
-            use crate::storage::store::{Key, StoreError};
-            struct Bound(VolumeId);
-            impl Provider for Bound {
-                fn create(&mut self, _: &str, _: Layout) -> Result<VolumeId, CreateError> {
-                    Ok(self.0)
-                }
-            }
-            let refused = Unsuperseded::Refused;
-            let (mut client, (shard, host, _)) = crate::soak::gated_client(lock).map_err(refused)?;
-            let held = |record: &ShardRecord| Held {
+        fn held_over(lock: &bind::OwnerLock) -> Read {
+            use crate::failover::records::{LabelState, ShardRecord};
+            use crate::storage::store::Key;
+            let (mut client, (shard, host, _)) = crate::soak::gated_client(lock)?;
+            let read = client
+                .read::<ShardRecord>(Key::Shard(shard))
+                .map_err(|error| format!("soak store: {error:?}"))?;
+            let record = read.value();
+            let committed = (record.label).filter(|label| label.state == LabelState::Committed);
+            Ok(super::replace::Held {
                 generation: record.generation.get(),
                 owner: record.owner.get(),
                 attempts: record.attempts,
                 active: record.active.as_str().to_owned(),
                 own: record.owner == host,
                 single: record.reach != Reach::Shared,
-                label: (record.label)
-                    .filter(|label| label.state == LabelState::Committed)
-                    .map(|label| label.id.bytes().iter().map(|byte| format!("{byte:02x}")).collect()),
-            };
-            let read = client
-                .read::<ShardRecord>(Key::Shard(shard))
-                .map_err(|error| refused(format!("soak store: {error:?}")))?;
-            let record = *read.value();
-            let before = held(&record);
-            let Some((volume, admit)) = step else {
-                return Ok((before.clone(), before));
-            };
-            let (generation, attempts, code) = admit(&before).map_err(refused)?;
-            let blank = super::owner::label(&MetadataOutcome::BlankDevice);
-            let own = (record.generation.get(), record.attempts);
-            if record.reach == Reach::Shared || blank != code {
-                return Err(refused(format!("the report {code} of generation {generation} is no loss")));
-            }
-            let retained = "the store's step retains the tenure its shard record names (Retained)";
-            if (generation, attempts) != own {
-                return Err(refused(retained.to_owned()));
-            }
-            let evidence = opened(&record);
-            let instance = InstanceId::new("i-0123456789abcdef0");
-            let (Some(instance), Some(named)) = (instance, VolumeId::new(volume)) else {
-                return Err(refused("the successor's volume name".to_owned()));
-            };
-            let gate = StandbyGate::qualified();
-            let mut step = Reconciler::new(client);
-            let failed = |error| {
-                let failed = format!("the store's step: {error:?}; its writes may stand");
-                Unsuperseded::Failed(failed)
-            };
-            let displaced = Key::Volume(record.active);
-            if let Err(StoreError::Absent) = step.read::<VolumeRecord>(displaced) {
-                (step.provision(shard, record.active, layout(), crate::failover::records::Reach::Shared)).map_err(failed)?;
-            }
-            let Some(receipt) = step.claim(&gate, shard, &evidence).map_err(failed)? else {
-                return Err(refused(retained.to_owned()));
-            };
-            let (request, attempt) = (receipt.value().request, receipt.value().attempt);
-            let next = Some(request.generation.get());
-            let mut disk = Bound(named);
-            let created = step.create_attempt(&gate, (request, attempt), 0, &mut disk);
-            created.0.map_err(failed)?;
-            let place = (record.owner, MIN_ERA);
-            (step.record_attach_bound(shard, named, place, instance)).map_err(failed)?;
-            step.supersede(&gate, shard, named).map_err(failed)?;
-            let after = step
-                .read::<ShardRecord>(Key::Shard(shard))
-                .map(|read| held(read.value()))
-                .map_err(|error| Unsuperseded::Failed(format!("soak store: {error:?}")))?;
-            match after.active == volume && Some(after.generation) == next && after.attempts == 0 {
-                true => Ok((before, after)),
-                false => Err(Unsuperseded::Failed(format!(
-                    "the shard record behind the store's step does not name the successor: {after:?}"
-                ))),
-            }
+                label: committed.map(|label| super::tools::hex(&label.id.bytes())),
+            })
         }
-        stepped.set(stepped_over(given.0, given.1));
+        held.set(held_over(given));
     }
-    stepped.into_inner()
+    let _ = given;
+    held.into_inner()
 }
 
 #[cfg(test)]
-pub(crate) fn shard_held(lock: &bind::OwnerLock) -> Result<super::replace::Held, String> {
-    use super::replace::Unsuperseded;
-    match shard_stepped(lock, None) {
-        Ok((held, _)) => Ok(held),
-        Err(Unsuperseded::Refused(why) | Unsuperseded::Failed(why)) => Err(why),
-    }
-}
-
-#[cfg(test)]
-pub(crate) fn superseded(
-    lock: &bind::OwnerLock,
-    volume: &str,
-    admit: super::replace::Admit<'_>,
-) -> Stepped {
-    shard_stepped(lock, Some((volume, admit)))
-}
+pub(crate) const PARKS: &str =
+    "storage::device::spdk::hardware_tests::cell::binding::kinds::gated_owner";

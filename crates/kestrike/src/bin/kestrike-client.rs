@@ -112,7 +112,15 @@
 //! `<dir>` it names: it removes no record, reads no count and calls no
 //! stage. No word lifts the mark: the host is rebooted. A mark that holds
 //! no boot's ID refuses the same way, and so does any mark on a host
-//! whose boot ID does not read. A start removes the mark of another boot,
+//! whose boot ID does not read. An entry that a removal of the mark left
+//! at `cell-unstopped.<pid>.aside` is judged as the mark is: it refuses
+//! the same way unless it holds another boot's ID, and a start leaves
+//! such an entry where it stands. A start whose listing of `<bind dir>`
+//! for such an entry fails in this read is refused with exit 1 as well,
+//! by a line that names no reboot, and removes no record; where the
+//! listing fails as the start reads the mark again ahead of its lay, the
+//! start is refused behind that removal and its first count. A start
+//! removes the mark of another boot,
 //! lays its own ahead of its arena's stage, on every host, whatever
 //! `--no-iommu` reads, and lifts it only behind a release that ran to its
 //! end with its network function out of reach. A start that cannot lay
@@ -172,7 +180,7 @@
 //! requests, or `--slots` of them where that is more, of 48 bytes of
 //! metadata and 262,144 of body each, which its
 //! budget is charged first; its client's batch is `--batch`, held under
-//! `--reserve` and under 64; and its fetch boxes are four for each slot,
+//! `--reserve` and under 64; the client sets its fetch box count to `min(16 × slots, UINT32_MAX)`,
 //! which the receive pool's buffers beyond the reserve must hold.
 //!
 //! ```text
@@ -189,16 +197,16 @@
 //! --hugepage-dir <dir>            the hugepage mount of the environment
 //! --engine-bytes <bytes>          the bytes the start may charge: first the
 //!                                 entries of the start's table, each its buffer,
-//!                                 its record and its waiter, which
-//!                                 the configuration's checks debit ahead of
-//!                                 every stage, so a budget short of them is a
-//!                                 word those checks refuse; then the arena's
+//!                                 its record and its waiter; then the arena's
 //!                                 page-rounded hugepage backing and its pool
 //!                                 records, then the heap state the transport
 //!                                 retains, then the program's own client, whose
 //!                                 charge grows with the count of read-response
-//!                                 buffers; a stage whose charge passes it
-//!                                 refuses the start
+//!                                 buffers; the configuration's checks hold the
+//!                                 whole against it ahead of every stage, so a
+//!                                 budget short of any part is a word those
+//!                                 checks refuse, with the bytes needed and the
+//!                                 first part past it
 //! --recovery-ms <n>               the deadline of an in-place recovery of the port,
 //!                                 1000 to 86400000
 //! --teardown-ms <n>               the deadline of the release's watched steps,
@@ -251,12 +259,15 @@
 //! publication and the wait for the stop, or the release, lie at most two
 //! seconds for the line and then at most two for the notify, four seconds
 //! in all. Between its first stage and the `end` record's publication a
-//! start writes no line on the error stream. Behind that publication it
+//! start writes no line on the error stream, a start asked to contain
+//! apart, which writes the native log named below ahead of its park. Behind that publication it
 //! writes its reasons on the error stream and then its `END` line and
 //! waits at most two seconds for the two streams to take them: a reader
 //! that takes none holds the process, and the locks it keeps to its exit,
-//! no longer than that on the program's own lines. A line a
-//! stream did not take in that time is lost, and it changes neither the
+//! no longer than that on the program's own lines. The wait's end does
+//! not cancel the thread that writes a line: a line a stream did not take
+//! in that time can still go out, whole or in part, where its reader takes
+//! it before the process exits, and it changes neither the
 //! `end` record nor the exit status. A start whose `READY` line was still
 //! waiting at its bound writes no `END` line, and that `READY` line can
 //! still go out where its reader takes it before the process exits: the
@@ -264,8 +275,12 @@
 //! the environment's initialization, which holds each device driver's
 //! probe report, is among the lines held back: the start keeps it while
 //! the dataplane is up and writes it on the error stream behind the `end`
-//! record, ahead of its reasons and inside the same two seconds, so a
-//! start that is killed or that parks writes none of it. These bounds cover the
+//! record, ahead of its reasons and inside the same two seconds. A start
+//! asked to contain, which publishes no `end` record, writes it ahead of
+//! its park, inside two seconds of its own. A start that is killed ahead
+//! of either write writes none of it, and one killed inside a write
+//! leaves the lines the stream had taken by then; a start that parks
+//! behind its attempt at its `end` record writes none of it. These bounds cover the
 //! program's own lines, not what the native libraries write to the same
 //! streams themselves while the dataplane comes up and while it is released, and
 //! they do not bound the stop as a
@@ -275,7 +290,8 @@
 //! A start reads the free hugepages once after its arena is mapped and once after the storage environment starts; the drop between those two reads is the environment's share: the most the environment can keep to the process's exit, and no measurement of the pages that stay, so the rule cannot tell a page the environment keeps from another stage's page within that share.
 //! The environment retains its pages until process exit, so the third count is measured while those pages are still allocated.
 //! For each page size, the first count bounds the arena count and the third count, and the arena count bounds the environment count and the second count, which is read with the arena still mapped; a count above its bound is a failed read and ends the start at 1.
-//! The arena's backing pages are the page-rounded bytes of the `--pool` words over the bytes of the `--page` size. The arena's stage maps and populates exactly those, so for the `--page` size the first count less the arena count equals the backing pages, and for every other page size the arena count equals the first count. This is an equality and no bound: a start whose arena's stage took no page of that size, another number of them or a page of another size ends at 1 and says so, and so does a start on a host where a page of the arena comes from the pool's surplus, which leaves the free count where it was, or on which another process takes or returns a page of that size across the arena's stage.
+//! The arena lays out nonempty pools in one fixed order of their kinds, `read-response`, `receive-write`, `maintenance`, `packet-receive`, `packet-header` and `reservation`, whatever the order of the `--pool` words, aligning each start to its pool's buffer length. The backing page count is the arena's end offset, including alignment padding, divided by the `--page` size and rounded up.
+//! The arena's stage maps and populates exactly those, so for the `--page` size the first count less the arena count equals the backing pages, and for every other page size the arena count equals the first count. This is an equality on the net change between those two reads and no bound: a start whose free count of the `--page` size fell between them by another number than the backing pages, or whose free count of another size changed between them, ends at 1 and says so. An arena's stage that took no page of that size, another number of them or a page of another size gives such a difference, and so does a page of the arena that comes from the pool's surplus, which leaves the free count where it was. Another process that takes or returns a page of that size across the arena's stage gives such a difference only where its takes and returns leave a net change: changes that cancel out between the two reads pass unseen. Exclusive use of the pool across the start is the operator's prerequisite, which the end of this text states.
 //! One count is read between the receive view's drop and the arena's release, with every release step run but the arena's unmap: the `end` record holds it as `view`, or as `noview` for a start that made no view. It shows which of the returned pages came back ahead of the unmap and which from it on, so a deficit that `check` reports behind the exit can be told to the arena's unmap, or to the stages ahead of it together. It is one observation and no bound: no exit status, no `stop` and no `check` reads it, and within the environment's share the rule still cannot tell a page the environment keeps from another stage's.
 //!
 //! `stop` runs the words behind `--` as the service manager's stop of the
@@ -294,6 +310,7 @@
 //! directory keeps one `end` record: a start that begins there between the
 //! words' return and the step's read of it removes it, and the stop of a
 //! start that met its rule then exits 1.
+//! `stop` requires the end record to name `serve` and match the ready record's run and first two counts.
 //!
 //! `start-fail` is a start whose peer has no recorded next hop, and its second count is read where the release begins.
 //! It takes the words of a `serve`, reads the same key file and builds the same client, and fails ahead of the transport's first use: it opens no session, sends no datagram and binds no socket.
@@ -327,8 +344,10 @@
 //! start's environment kept to its exit are counted back there and by no
 //! other step. `reason_code` names the first that fails:
 //! `check:state` (the state directory is refused), `check:running`
-//! (another holder has the state directory's lock: a start of this client
-//! that has not exited, or another `check` that runs at that moment), `check:count` (the
+//! (another holder has the state directory's lock: a running start that
+//! names the directory, another `check`, a `kestrike-bind` bind or
+//! release of a state directory that `kestrike-bind` wrote, or another
+//! program that locks the directory), `check:count` (the
 //! host's count is unreadable), `check:record` (no whole `end` record),
 //! `check:first` (the record holds no first count), `check:unequal` (the
 //! host's count differs from the first), `check:release` (the release
@@ -336,7 +355,11 @@
 //! backing pages among its facts). It exits 0
 //! once the line went out whole on standard output, and 1, with the reason
 //! on the error stream, where standard output refuses the line, as a
-//! descriptor open for reading alone does.
+//! descriptor open for reading alone does. Behind the `RESULT` line the
+//! step waits at most two seconds in all for the error stream to take its
+//! lines: a line that stream did not take in that time can still go out
+//! before the process exits, and the step's status is the `RESULT` line's
+//! alone.
 //!
 //! A request word is a short process: it sends one line, its step and its
 //! own words, over the Unix stream socket `requests` of the state
@@ -516,8 +539,7 @@
 //! `unstarted`; beside the bring-up's stages a start names `Thread`,
 //! `Memory` and `Driver`, the stages of its client's runtime around
 //! them: the polling thread the system refused, the client's memory
-//! and the client's driver, which a budget that holds the bring-up's
-//! stages and not the client fails at; and `Service` for a served start
+//! and the client's driver; and `Service` for a served start
 //! that came up and whose service of the request words then failed), `held` (the release stage that held, or `none`), `page`
 //! (the `--page` size, `2048kB` or `1048576kB`), `backing` (the pages of
 //! that size the `--pool` words back the arena with, or `none` where the
@@ -538,11 +560,18 @@
 //! The end record holds the environment's share as `share` and the first count less the third count as `stayed`, the pages still allocated after the release.
 //!
 //! Asked to contain, by the port behind a stop the device does not prove or
-//! by a watchdog whose deadline passed, the program parks with its memory
-//! held, publishes no `end` record and writes none of the native log of
-//! the environment's initialization, which it holds back for the lines
-//! behind that record: the drivers' probe report of a contained start
-//! reaches no journal. Under the unit the service manager's stop timeout
+//! by a watchdog whose deadline passed, the program writes the native log
+//! of the environment's initialization, which it held back, on the error
+//! stream, and then parks with its memory held and publishes no `end`
+//! record. The log goes out line by line on a helper thread that the
+//! asking thread waits on for at most two seconds, so the drivers' probe
+//! report of a contained start reaches the unit's journal as a best
+//! effort: a log the error stream did not take in that time, or refused,
+//! is cut or lost, and the park follows either way. The program makes
+//! that helper ahead of the bring-up, so a request to contain starts no
+//! thread and allocates nothing on its way to the park. The helper begins no
+//! line past those two seconds; the one line the stream was taking then
+//! can go out behind the park's line or inside it. Under the unit the service manager's stop timeout
 //! can end that park with no further act, and neither that timeout's
 //! settings nor the process's exit shows a contained device; a
 //! `start-fail`, which runs under no unit, parks until it is killed.
@@ -563,7 +592,10 @@
 //! still reach memory the process
 //! hands back at its exit. That holds for a `serve`'s stop and for a
 //! refused start, a `start-fail` among them, which parks until it is
-//! killed. The start
+//! killed. A start refused at its registration or its port's attach is
+//! asked for that stop inside its release, ahead of everything the
+//! release gives back: where its stop is not shown the release is held
+//! there, and `held` reads `PortStop`. The start
 //! prints no `END` line and none of the lines behind the record. As it
 //! parks it makes at most one attempt at two lines on the error stream, its
 //! reason below and the line on what ends the custody,
@@ -621,23 +653,18 @@
 //! a write of a line or of a record that meets the process's file size
 //! limit fails as a write, and the start ends by its exit status. The
 //! threads that write the lines of a start behind its guard, its `READY`
-//! line and its last lines, block SIGXFSZ, SIGPIPE and SIGTTOU on
+//! line, its last lines and the native log of a start asked to contain, block SIGXFSZ, SIGPIPE and SIGTTOU on
 //! themselves ahead of what they write: such a line to a pipe whose
 //! reader closed fails as a write, and such a line of a start that runs
 //! as a background job goes to its terminal under the terminal's
 //! `TOSTOP`, so the write of such a line neither ends nor stops the
-//! process. The line of a start that is refused ahead of its guard is
-//! written on the program's main thread, with SIGTTOU as the program was
-//! given it and SIGPIPE ignored, as the Rust runtime sets it ahead of
-//! `main`: to a pipe whose reader closed that line fails as a write and
-//! changes no exit status. A line whose thread cannot block the three is
-//! not written, and a `READY` line that is not written leaves ready
-//! unreported. A
-//! `check`, and every step whose words are refused, blocks SIGXFSZ on its
-//! thread ahead of what it writes: a `RESULT` line or a usage line that
-//! meets that limit fails as a write, and the step exits 1 or 2. A `stop`
-//! that runs its words keeps the disposition and the mask it was started
-//! with, which those words inherit.
+//! process. If a start is refused before its guard runs, a helper thread writes the refusal line.
+//! The start waits at most two seconds for the helper.
+//! The start exits 1 even if the refusal write fails.
+//! The thread writes a line only if it blocks SIGXFSZ, SIGPIPE and SIGTTOU. The process reports readiness only if it writes the `READY` line.
+//! On AArch64 Linux, the CPU check runs before `main`. If the host CPU lacks a required feature, the check attempts to write its own refusal line to standard error and exits with status 126 regardless of the write result (`crates/spdk-sys/src/lib.rs`, under "CPU check", and `docs/client-host.md`).
+//! A `check` and every step whose words are refused block SIGXFSZ on the writing thread. If a `RESULT` or usage line reaches the process's file size limit, the write fails and the step exits with status 1 or 2.
+//! A `stop` that runs its words keeps the disposition and the mask it was started with, which those words inherit.
 //! For a stop asked for ahead of ready: the rest of the bring-up,
 //! the `ready` record's publication, up to two seconds for the `READY`
 //! line and up to two seconds of notify, four seconds at most for the two,
@@ -661,9 +688,9 @@
 //! first read and the `check`, and on a host whose pools hold and allow no
 //! surplus page (`surplus_hugepages` and `nr_overcommit_hugepages` of 0 for
 //! each page size the start uses, and an `nr_hugepages` that does not
-//! change in that time). A start on a host that does not meet this for the
-//! `--page` size across its arena's stage ends at 1, by the equality on the
-//! arena's backing pages.
+//! change in that time). For the `--page` size, the program exits with status 1 if the first free count minus the arena count differs from the arena's backing page count.
+//! The program reads `free_hugepages` alone, so these conditions are prerequisites that the operator establishes.
+//! On a host that allows surplus pages, the expected free-count decrease still holds when the arena draws all its backing pages from the persistent pool and the other prerequisites hold.
 
 use std::ffi::OsString;
 use std::process::ExitCode;

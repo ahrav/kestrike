@@ -548,7 +548,38 @@ pub(crate) trait CellRig<'a>: Rig<'a> {
     fn contain<T>(&mut self, held: T) {
         std::mem::forget(held);
     }
+
+    fn contracted(&self, storage: Storage<TestPlatform>) -> Storage<TestPlatform> {
+        storage
+    }
+
+    /// The default returns `Refused` with code `clock-provider` and reason [`NO_PROVIDER`].
+    fn try_attach_under<'s>(
+        &mut self,
+        _storage: &'s Storage<TestPlatform>,
+        _authority: ServingAuthority,
+        _clock: Box<dyn crate::storage::PhysicalClock>,
+    ) -> Result<RigVolume<'s, 'a, Self::Disk>, Refused> {
+        Err(Refused {
+            reason: Some(NO_PROVIDER.to_owned()),
+            ..Refused::new("clock-provider")
+        })
+    }
+
+    fn refusing(&mut self, _volume: &RigVolume<'_, 'a, Self::Disk>) {}
+
+    /// The default delegates to [`Rig::step`] for every `_now_us` value.
+    fn step_at(
+        &mut self,
+        volume: &mut RigVolume<'_, 'a, Self::Disk>,
+        out: &mut Vec<ReadEvent<'a>>,
+        _now_us: u64,
+    ) {
+        self.step(volume, out);
+    }
 }
+
+pub(crate) const NO_PROVIDER: &str = "this rig attaches its own clock and takes no provider";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Opened {
@@ -624,12 +655,13 @@ pub(crate) struct Storages {
 }
 
 impl Storages {
-    fn slot<'s>(
+    fn slot<'s, 'a, R: CellRig<'a>>(
         &'s self,
         cell: &'s OnceCell<Storage<TestPlatform>>,
         (shape, warm): (&Shape, bool),
+        rig: &R,
     ) -> Result<&'s Storage<TestPlatform>, Refused> {
-        let storage = shape.storage(warm).map_err(Refused::shape)?;
+        let storage = rig.contracted(shape.storage(warm).map_err(Refused::shape)?);
         let taken = || Refused::shape("storages: the cell holds a storage");
         cell.set(storage).map_err(|_| taken())?;
         cell.get().ok_or_else(taken)
@@ -1121,7 +1153,7 @@ fn cold<'s, 'a, R: CellRig<'a>>(
 ) -> Result<RigVolume<'s, 'a, R::Disk>, Refused> {
     let wait = super::binding::generation_wait(&authority);
     let mut volume = rig.try_attach(storage, authority)?;
-    let mut out = Vec::with_capacity(EVENTS);
+    let mut out = Vec::with_capacity(super::binding::events(&volume));
     let opened = waited_behind::<R, _>(wait, || {
         if let Some(failure) = rig.read_failure() {
             return Some(Err(failure));
@@ -1176,7 +1208,7 @@ fn warm<'s, 'a, R: CellRig<'a>>(
     hooks: &mut Hooks<'_>,
 ) -> Result<Result<RigVolume<'s, 'a, R::Disk>, String>, Refused> {
     let mut volume = rig.try_attach(storage, authority)?;
-    let mut out = Vec::with_capacity(EVENTS);
+    let mut out = Vec::with_capacity(super::binding::events(&volume));
     let refused = |volume: &RigVolume<'s, 'a, R::Disk>| {
         let outcome = volume.metadata_outcome();
         let warm = volume.recovery_report().warm;
@@ -1226,6 +1258,7 @@ fn warm<'s, 'a, R: CellRig<'a>>(
             None => return Err(Refused::new("Replay").behind(shut(rig, volume))),
         },
     };
+    rig.refusing(&volume);
     match shut(rig, volume) {
         Ok(()) => Ok(Err(refusal)),
         stop => Err(Refused::new(refusal).behind(stop)),
@@ -1352,10 +1385,17 @@ pub(super) fn authorize(device: &Path, serial: &str, line: &[u8]) -> Result<(), 
             record.len()
         )));
     }
-    let failed =
-        |error: std::io::Error| Cut::new(format!("owner-authorization {:?}", error.kind()));
+    let failed = |error: std::io::Error| custody_cut("owner-authorization", &error);
     state::made_private(device).map_err(failed)?;
     state::publish(device, &entry(serial), record.as_bytes()).map_err(failed)
+}
+
+fn custody_cut(code: &str, error: &std::io::Error) -> Cut {
+    let kind = error.kind();
+    match state::foreign_staging(error) {
+        true => Cut::new(format!("{code} {kind:?}: {error}")),
+        false => Cut::new(format!("{code} {kind:?}")),
+    }
 }
 
 /// `open` selects a cold open when the owner file is absent, empty, noncanonical, or names another serial. For a canonical file matching the device serial, a [`scoped`] refusal ends `open` before session selection and preserves the owner file and any scope line. A `placed` or `sourced` refusal selects a cold open. After a warm load yields a refusal code, `open` attempts a cold open under the next session if the warm volume shuts down. In the warm attempt, a refused attach, terminal replay, replay wait ending without a refusal code, or failed volume shutdown preserves the owner file and scope line. Before a cold attach, `open` removes the owner file if present and syncs the directory regardless of file presence.
@@ -1423,7 +1463,7 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
         }
         let mut drawn = None;
         if let Some(file) = placing {
-            let storage = storages.slot(&storages.first, (shape, true))?;
+            let storage = storages.slot(&storages.first, (shape, true), &*rig)?;
             hooks.admit()?;
             let authority = rig.authority()?;
             note(&mut record, &authority);
@@ -1459,7 +1499,7 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
             Some(_) => &storages.fallback,
             None => &storages.first,
         };
-        let storage = storages.slot(cell, (shape, false))?;
+        let storage = storages.slot(cell, (shape, false), &*rig)?;
         let authority = match drawn {
             Some(authority) => authority,
             None => {
@@ -1585,7 +1625,7 @@ fn checkpoint<'a, R: CellRig<'a>>(
     admit: &mut dyn FnMut() -> Result<(), Cut>,
     draw: impl FnOnce(&mut [u8; 16]) -> Result<(), crate::entropy::EntropyError>,
 ) -> Result<OwnerFile, Cut> {
-    let failed = |error: std::io::Error| Cut::new(format!("owner-file {:?}", error.kind()));
+    let failed = |error: std::io::Error| custody_cut("owner-file", &error);
     // A refusal keeps the owner file.
     admit()?;
     let storage = volume.storage();
@@ -1634,7 +1674,7 @@ fn checkpoint<'a, R: CellRig<'a>>(
     }
     let scope = bound(rig, (shape.bytes, &line))?;
     retire_owner((&device, rig.serial()), dir).map_err(failed)?;
-    let mut out = Vec::with_capacity(EVENTS);
+    let mut out = Vec::with_capacity(super::binding::events(volume));
     let units = stage.units().len() as u32;
     let mut unit = 0;
     while unit < units {
@@ -1673,7 +1713,7 @@ fn checkpoint<'a, R: CellRig<'a>>(
         .map_err(|error| Cut::new(format!("capture {error:?}")))?;
     authorize(&device, rig.serial(), line.as_bytes())?;
     state::publish(dir, state::SCOPE, scope.as_bytes())
-        .map_err(|error| Cut::new(format!("owner-scope {:?}", error.kind())))?;
+        .map_err(|error| custody_cut("owner-scope", &error))?;
     state::publish(dir, state::OWNER, line.as_bytes()).map_err(failed)?;
     Ok(file)
 }

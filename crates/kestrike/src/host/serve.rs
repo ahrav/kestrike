@@ -9,9 +9,16 @@
 //!   fencing covers every FILL and INVALIDATE the tenure admits.
 //! - ONE-ATTACH: an incarnation attaches its volume once and reaches `Live` only through the bootstrap of that
 //!   attach.
-//! - SHAPE-BEFORE-ATTACH: [`bring_up`] calls `HostGate::admit` on the storage, the arena, the driver and the table
-//!   depth before [`Volume::attach`]. A refusal yields [`Exit::Fault`] and returns the driver in
-//!   [`Custody::Driver`].
+//! - SHAPE-BEFORE-ATTACH: [`bring_up`] calls `HostGate::admit` on the storage, the arena, the driver, the table
+//!   depth and the host's grant before [`Volume::attach`]. The gate derives the shape from what the driver grants
+//!   and from that grant, and holds the other three to it. A refusal yields [`Exit::Fault`] and returns the
+//!   driver in [`Custody::Driver`]. Behind the attach the bring-up holds the volume to the open writes of the
+//!   derived shape (`Volume::bound_open_writes`), ahead of the owner's start and so of the first fill.
+//! - LOWER-COUNTS: where the driver keeps fewer commands than the start asked, the gate returns the shape of
+//!   the driver's own queue. [`bring_up`] attaches with that shape's table depth and read share, under a tick
+//!   whose bursts are held to that shape's, and starts the owner under the plan's configuration lowered to that
+//!   shape's GETs and PUTs. The storage, the arena and the
+//!   index stand as the start built them: each of their counts is at or above the lower one.
 //! - CUSTODY-RETURNS: a bring-up that ends short of `Live` returns the transport and the value that holds the
 //!   driver, in [`Custody`], so the caller can stop the driver.
 //! - HOST-LOSS-KEEPS-VOLUME: a bring-up that ends short of `Live` requests a flip only where the tenure's authority
@@ -36,7 +43,7 @@
 //!   over a root of an unsupported version, which `ended_short` hands over (`unsupported_status`). A hand-over
 //!   that failed on every try comes back in [`Unbrought::unpublished`]. `ended_short` also hands over the
 //!   EARLY-END status that `held_back_status` builds when the volume guard holds back the first format before
-//!   `Live`. Only the listed bring-up outcomes attempt to publish a final status.
+//!   `Live`.
 //! - DECIDE-BEFORE-HAND-OVER: before it builds a held load's final status, [`bring_up`] takes the cold fallback's
 //!   verdict ([`fallback::verdict`](super::fallback::verdict)) from the owner in its custody and returns it in
 //!   [`Unbrought::verdict`]. [`fall_back`](super::fallback::fall_back) moves a retained final status to
@@ -77,14 +84,14 @@ use super::gate::HostGate;
 use super::link::{Run, Status, StatusCell};
 use super::recover::{
     Role, Tenure, hand_over, held_back_status, held_load_status, setup_fault_status, survey,
-    unsupported_status,
+    suspended_status, unsupported_status,
 };
 use super::renewal::Renewal;
 use super::time_namespace;
 use crate::entropy::{EntropyError, nonce_from, os_entropy};
 use crate::failover::poll::Holder;
 use crate::failover::records::{Label, LabelState, ShardRecord, VolumeRecord};
-use crate::failover::report::{Ended, Phase, RecoveryStatus};
+use crate::failover::report::{Ended, Phase, RecoveryStatus, Withdrawal};
 use crate::failover::retire::Target;
 use crate::failover::serving::{Cause, State};
 use crate::net::ownership::Shard;
@@ -94,8 +101,8 @@ use crate::net::{
 use crate::storage::portable::ClockReason;
 use crate::storage::store::{Client, Read, Store, StoreError, WatermarkLog};
 use crate::storage::{
-    AuthorityReport, Basis, Disk, EngineBudget, FormatId, Labeled, LoadCause, LoadRefusal,
-    MetadataOutcome, OpenReason, PhysicalClock, Platform, RECOVERY_PHASES, Readiness,
+    AuthorityReport, Basis, Counts, Disk, EngineBudget, FormatId, HostGrant, Labeled, LoadCause,
+    LoadRefusal, MetadataOutcome, OpenReason, PhysicalClock, Platform, RECOVERY_PHASES, Readiness,
     RecoveryPhase, Storage, TickConfig, Volume, contain,
 };
 
@@ -104,6 +111,9 @@ pub struct Attachment<'s, P: Platform> {
     pub storage: &'s Storage<P>,
     pub clock: Box<dyn PhysicalClock>,
     pub depth: u16,
+    /// What the host grants the owner and what is stated of its volume: the gate derives the attach shape from
+    /// it and from the driver's grant.
+    pub grant: HostGrant,
     pub tick: TickConfig,
 }
 
@@ -447,7 +457,8 @@ fn outside<'s, 'a, 'm, P: Platform, D: Disk, T>(
 /// [`Unbrought::unpublished`] (HELD-LOAD). A hold with no refused load over a root of an unsupported version
 /// builds its final status at `at` and hands it over the same way, under the phase the duties' publication
 /// states for the owner's authority state (EARLY-END); the fallback's verdict drops no checkpoint behind such a
-/// root. If the verdict unwinds, `ended_short` returns
+/// root. When the earlier status checks yield `None` and the authority withdrew for a detected suspend,
+/// `suspended_status` supplies the EARLY-END status, whose entry carries the withdrawal label `suspend`. If the verdict unwinds, `ended_short` returns
 /// `Exit::Rerun(Rerun::Unwound)` in [`Unbrought::exit`] before building the final status.
 ///
 /// [`bring_up`] calls `ended_short` after its loop. A caller that drives [`turn_up`] directly calls `ended_short`
@@ -503,11 +514,14 @@ where
         let risen = (owner.authority_state(), owner.volume_metadata_outcome());
         let held_back =
             risen.1 == MetadataOutcome::Unformatted && owner.volume_first_format_check().is_some();
-        unsupported_status(key, &unbrought.exit, risen, held.recovery, at).or_else(|| {
-            held_back
-                .then(|| held_back_status(key, &unbrought.exit, risen.0, held.recovery, at))
-                .flatten()
-        })
+        let withdrawn = (risen.0, owner.authority_withdrawal().map(Withdrawal::from));
+        unsupported_status(key, &unbrought.exit, risen, held.recovery, at)
+            .or_else(|| {
+                held_back
+                    .then(|| held_back_status(key, &unbrought.exit, risen.0, held.recovery, at))
+                    .flatten()
+            })
+            .or_else(|| suspended_status(key, &unbrought.exit, withdrawn, held.recovery, at))
     });
     if falls_back {
         unbrought.withheld = last.map(Box::new);
@@ -905,6 +919,7 @@ where
         storage,
         clock,
         depth,
+        grant,
         tick,
     } = attachment;
     let Endpoint {
@@ -957,7 +972,7 @@ where
     // its driver drops once inside an unwind boundary, and the same payload resumes: an unwind of the check is
     // no refusal of the shape.
     let admitted = match catch_unwind(AssertUnwindSafe(|| {
-        gate.admit(storage, arena, &disk, depth)
+        gate.admit(storage, arena, &disk, depth, &grant)
     })) {
         Ok(admitted) => admitted,
         Err(payload) => {
@@ -965,13 +980,33 @@ where
             resume_unwind(payload)
         }
     };
-    if let Err(refused) = admitted {
-        let refused = fault(
-            format!("attach shape: {refused:?}"),
-            Custody::Driver { disk, transport },
-        );
-        return Err(unattached((authority, fencing, enrolled, named), refused));
-    }
+    // The counts the attach holds the volume to: the storage's own, or those of the gate's shape, which stand
+    // under them where the driver keeps fewer commands than the start asked. The owner's configuration takes
+    // the same lower counts in the place of the plan's.
+    let counted = admitted.and_then(|shaped| match shaped {
+        None => Ok((None, Counts::of(storage, depth), (config, tick))),
+        Some(shaped) => {
+            let counts = Counts::under(storage, &shaped.shape)?;
+            let lowered = match shaped.shape.table_depth < depth {
+                true => (
+                    super::plan::lowered(config, &shaped, keys.principals.len()),
+                    super::plan::lowered_tick(tick, &shaped),
+                ),
+                false => (config, tick),
+            };
+            Ok((Some(shaped), counts, lowered))
+        }
+    });
+    let (shaped, counts, (config, tick)) = match counted {
+        Ok(counted) => counted,
+        Err(refused) => {
+            let refused = fault(
+                format!("attach shape: {refused:?}"),
+                Custody::Driver { disk, transport },
+            );
+            return Err(unattached((authority, fencing, enrolled, named), refused));
+        }
+    };
     // The attach reads the driver and the clock too, ahead of its claim of the storage, and takes the authority
     // out of `lent` only at that claim. A refusal ahead of it and an unwind ahead of it therefore both leave the
     // authority here: the refusal ends through `unattached` with its typed cause, and the unwind is caught as the
@@ -979,14 +1014,16 @@ where
     let mut lent = Some(authority);
     let attached = catch_unwind(AssertUnwindSafe(|| {
         let peers = u16::try_from(keys.principals.len()).unwrap_or(0);
-        let later = Volume::shape_ahead(storage, arena, &disk, depth)
+        let later = Volume::shape_ahead(storage, arena, &disk, counts.depth())
             .and_then(|shape| Owner::<P, D, T>::charges_over(&config, storage, &shape, peers))
             .and_then(|charges| charges.total());
         let later = later.unwrap_or(0).saturating_add(budget.later());
         let budget = (&mut *budget, later);
-        Volume::attach_lent(storage, arena, disk, clock, &mut lent, depth, tick, budget)
+        Volume::attach_lent(
+            storage, arena, disk, clock, &mut lent, &counts, tick, budget,
+        )
     }));
-    let volume = match attached {
+    let mut volume = match attached {
         Ok(Ok(volume)) => volume,
         Ok(Err((error, disk))) => {
             let mut refused = fault(
@@ -1001,6 +1038,11 @@ where
             resume_unwind(payload)
         }
     };
+    // The derived shape's open writes bound the volume from its first write on: no fill is admitted ahead of
+    // the owner's start below.
+    if let Some(shaped) = shaped {
+        volume.bound_open_writes(shaped.open_writes);
+    }
     let issued = storage
         .issue_cache()
         .map_err(|error| format!("{error:?}"))

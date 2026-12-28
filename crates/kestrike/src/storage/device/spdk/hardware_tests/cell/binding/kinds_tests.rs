@@ -2302,6 +2302,14 @@ impl crate::bind::Kernel for Moved<'_> {
         SysfsKernel.start(program, args)
     }
 
+    fn start_settled_listing<'k>(
+        &'k self,
+        program: &str,
+        args: &[&str],
+    ) -> std::io::Result<Box<dyn crate::bind::Started + 'k>> {
+        SysfsKernel.start_settled_listing(program, args)
+    }
+
     fn solicit(&self, netdev: &str, hop: std::net::Ipv4Addr) -> std::io::Result<()> {
         SysfsKernel.solicit(netdev, hop)
     }
@@ -3525,6 +3533,7 @@ fn a_stop_s_release_and_a_measure_s_release_are_asked_for_what_their_limit_leave
         bind: &unbound,
         steps: std::cell::RefCell::default(),
         passed: None,
+        stands: None,
     };
     let now = std::cell::Cell::new(0u64);
     let mut clock = || {
@@ -3548,14 +3557,15 @@ fn a_stop_s_release_and_a_measure_s_release_are_asked_for_what_their_limit_leave
     );
 
     let handed = Handed::new();
+    const LIMIT_US: u64 = 500_000;
+    let opened = clock_us().unwrap();
     let told = Unbinding {
         kind: &handed.local,
         bind: &unbound,
         steps: std::cell::RefCell::default(),
         passed: None,
+        stands: Some(opened),
     };
-    const LIMIT_US: u64 = 500_000;
-    let opened = clock_us().unwrap();
     let released = release(LOCAL_SERIAL, Some(&handed.recorded), &told, || {
         opened + LIMIT_US
     });
@@ -3563,10 +3573,10 @@ fn a_stop_s_release_and_a_measure_s_release_are_asked_for_what_their_limit_leave
         released.is_err(),
         "this tree holds no block node: {released:?}"
     );
-    let left = asked(told.steps.take(), "release");
-    assert!(
-        (1..=LIMIT_US / 1_000 - 100).contains(&left),
-        "the command's limit less the node's reserve and the time since: {left} ms"
+    assert_eq!(
+        asked(told.steps.take(), "release"),
+        400,
+        "the command's limit less the node's reserve, on a clock that stands at the limit's start"
     );
     assert_eq!(handed.device().0, None, "the release ran");
 }
@@ -4052,6 +4062,7 @@ fn a_hand_back_gives_its_release_a_parting_s_span_and_no_time_behind_a_stop_requ
             bind: &unbound,
             steps: std::cell::RefCell::default(),
             passed: None,
+            stands: None,
         };
         let now = std::cell::Cell::new(0u64);
         let clock = || {
@@ -4125,6 +4136,7 @@ fn a_parting_with_no_reading_of_a_requested_stop_takes_no_time() {
             bind: &unbound,
             steps: std::cell::RefCell::default(),
             passed: None,
+            stands: None,
         };
         let now = std::cell::Cell::new(0u64);
         let clock = || {
@@ -5249,12 +5261,15 @@ fn the_release_its_guard_the_admission_and_the_read_follow_the_binding_file_s_in
     assert_eq!(between(kinds, "\n    fn held(", "\n    }\n"), held);
 }
 
-/// `Unbinding` answers each bind with `bind`'s result and records each release step that reaches the kind it wraps.
+/// `Unbinding` returns `bind`'s result for each bind and records each release it forwards to `kind`. When
+/// `stands` is set and `release` receives an absolute deadline, the recorded step and `kind.release` use that
+/// deadline's end and a clock that caps its readings at `stands` and preserves `None`.
 struct Unbinding<'k> {
     kind: &'k dyn Owner,
     bind: &'k dyn Fn() -> Result<Option<Recorded>, super::super::Unbound>,
     steps: std::cell::RefCell<Vec<String>>,
     passed: Option<Vec<(String, String)>>,
+    stands: Option<u64>,
 }
 
 impl Reads for Unbinding<'_> {
@@ -5317,6 +5332,21 @@ impl Steps for Unbinding<'_> {
         whole: Option<&Recorded>,
         left: super::super::super::measure::Left<'_>,
     ) -> Result<Recorded, String> {
+        let stood = self.stands.zip(left.absolute());
+        let clock = || {
+            let (stands, deadline) = stood?;
+            let now = (deadline.clock)()?;
+            let real = super::super::super::measure::clock_us()?;
+            (now <= real).then(|| now.min(stands))
+        };
+        let stood = stood.map(|(_, deadline)| super::super::super::measure::ReadDeadline {
+            end: deadline.end,
+            clock: &clock,
+        });
+        let left: super::super::super::measure::Left<'_> = match &stood {
+            Some(stood) => stood,
+            None => left,
+        };
         let (at, left_ms) = (
             whole.map_or("by serial", Recorded::bdf),
             left.remaining().as_millis(),
@@ -5416,6 +5446,7 @@ fn unrecorded_start(
         bind: &answer,
         steps: std::cell::RefCell::default(),
         passed: None,
+        stands: None,
     };
     let taken = || OwnerLock::acquire(&base.state).map_err(|_| "the owner lock".to_owned());
     let lock = freed(taken).unwrap();
@@ -6578,6 +6609,7 @@ fn an_st1_owner_s_unit_unsets_each_read_name_its_launch_hands_no_value_of_and_th
             bind: &|| Ok(None),
             steps: std::cell::RefCell::default(),
             passed: Some(full(st1)),
+            stands: None,
         };
         let launch: &dyn Owner = if volume_alone { &alone } else { &start };
         let unstarted = || Err(Unlaunched::Unstarted(UNSTARTED.to_owned()));
@@ -7156,32 +7188,26 @@ fn a_start_wrapped_for_a_hold_states_the_volume_that_its_kind_states() {
 }
 
 #[test]
-fn the_successor_s_cache_name_is_read_under_replace_beside_a_stated_serial_alone() {
-    let read = |pairs: &[(&str, &str)]| {
-        let named = |(name, value): &(&str, &str)| (Reader::name(name), (*value).to_owned());
-        let vars: std::collections::HashMap<String, String> = pairs.iter().map(named).collect();
-        super::successor(&|name| vars.get(name).map(std::ffi::OsString::from))
+fn the_gated_fill_reuse_and_check_hold_an_nvme_cycle_to_the_one_reading_of_the_kind_s_word() {
+    let nvme = [(VOLUME, CACHE_NAME), (SERIAL, LOCAL_SERIAL), (KIND, "nvme")];
+    let cycle = Cycle::of("nvme", &nvme, LOCAL_SERIAL);
+    Record::local().write(&cycle.held());
+    let given = |name: &str| cycle.vars.get(name).map(std::ffi::OsString::from);
+    let base = Reader(&given).base().unwrap();
+    let held = |var| super::gated::held_to_cycle(var, &base, cycle.binder());
+    assert_eq!(held(&given), Ok(()), "premise: the cycle's own words pass");
+    let (kind, asked) = (Reader::name(KIND), std::cell::Cell::new(0_u32));
+    let changing = |name: &str| match name == kind {
+        true => {
+            asked.set(asked.get() + 1);
+            (asked.get() == 1).then(|| "hdd".into())
+        }
+        false => given(name),
     };
-    let event = ("EVENT", "replace");
-    let serial = (SERIAL, "AWS1F2E3D4C5B6A7980");
-    let named = ("SUCCESSOR_VOLUME", "vol-0b");
-    assert_eq!(read(&[event, serial, named]), Ok(Some("vol-0b".to_owned())));
-    assert_eq!(read(&[serial, named]), Ok(None), "no event");
-    assert_eq!(read(&[("EVENT", "cut"), serial, named]), Ok(None));
-    assert_eq!(
-        read(&[event, named]),
-        Ok(None),
-        "a volume ID names its device"
-    );
-    let refused = concat!(
-        "KESTRIKE_CELL_SUCCESSOR_VOLUME: ",
-        "the successor's cache name, vol- and 1 to 17 lowercase hexadecimal digits",
-    );
-    assert_eq!(read(&[event, serial]), Err(refused.to_owned()), "unset");
-    for other in ["vol-0B", "vol-", "0b", "vol-0123456789abcdef01"] {
-        let read = read(&[event, serial, ("SUCCESSOR_VOLUME", other)]);
-        assert_eq!(read, Err(refused.to_owned()), "{other}");
-    }
+    let refused = held(&changing).expect_err("a kind that the record does not hold");
+    let another = "the mappings file records another kind";
+    assert!(refused.contains(another), "{refused}");
+    assert_eq!(asked.get(), 1, "the lookups of the kind's word");
 }
 
 /// The gated cases' `fill`, `reuse` and `check` hold the stated kind, serial and volume to the cycle's identity

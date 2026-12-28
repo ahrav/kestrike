@@ -14,7 +14,7 @@ use crate::storage::checkpoint::SuffixBounds;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::ITEM_LIMIT;
 use crate::storage::{
-    AttachShape, EXTENT_PAYLOAD, IO_UNIT, PlacementConfig, Storage, StorageConfig, ValidatedConfig,
+    EXTENT_PAYLOAD, HostGrant, IO_UNIT, PlacementConfig, Storage, StorageConfig, ValidatedConfig,
     VolumeWatermarks,
 };
 
@@ -71,25 +71,16 @@ pub(crate) fn selected() -> Option<DeviceKind> {
     rows.find(single).map(|(kind, _)| kind)
 }
 
+pub(crate) fn grant() -> HostGrant {
+    selected().map_or(HostGrant::UNSTATED, HostGrant::planned)
+}
+
 pub(crate) fn kinded(shape: Shape) -> Result<Shape, String> {
     let Some(kind) = selected() else {
         return Ok(shape);
     };
-    let granted = AttachShape::expected(kind, CHUNK_LEN);
-    let members = serde_json::json!({
-        "read_ops": granted.read_ops,
-        "read_commands": granted.read_commands,
-        "read_ahead": granted.read_ahead,
-        "buffer_bytes": granted.buffer_bytes,
-        "table_depth": granted.table_depth,
-        "metadata_commands": granted.metadata_commands,
-        "write_join": granted.write_join,
-    });
-    let record = Record::parse(members.to_string().as_bytes())?;
-    Ok(Shape {
-        record: Some(record),
-        ..shape
-    })
+    let record = Record::selected(&kind.to_string())?;
+    Ok(Shape { record, ..shape })
 }
 
 /// # Errors
@@ -121,11 +112,7 @@ pub(crate) fn sized(
     let entries = u32::try_from(cap).map_err(|_| "keys: the entry cap")?;
     let floor = prefix_floor(MIN_SLOTS, cap).ok_or("keys: the prefix floor")?;
     let slot = u32::try_from(slot_units(cap)).map_err(|_| "keys: slot units")?;
-    let margins = (bounds.step.checked_add(bounds.margin))
-        .and_then(|margins| margins.checked_mul(2))
-        .and_then(|margins| margins.checked_add(bounds.limits.uncertified));
-    let delta = (margins.and_then(|margins| records.checked_add(margins)))
-        .ok_or("pattern: the delta blocks")?;
+    let delta = log_bound(records, bounds)?;
     let units = (floor.checked_add(delta))
         .and_then(|units| units.checked_next_multiple_of(MAX_ROOT_UNIT / IO_UNIT as u64))
         .ok_or("pattern: the prefix")?;
@@ -151,6 +138,19 @@ pub(crate) fn sized(
         pages: NonZeroU16::MIN,
         page_cap,
     })
+}
+
+fn log_bound(records: u64, bounds: &SuffixBounds) -> Result<u64, String> {
+    (bounds.step.checked_add(bounds.margin))
+        .and_then(|margins| margins.checked_mul(2))
+        .and_then(|margins| margins.checked_add(bounds.limits.uncertified))
+        .and_then(|margins| margins.checked_add(records))
+        .ok_or_else(|| "pattern: the delta blocks".to_owned())
+}
+
+pub(crate) fn tenure_log(pattern: Pattern, bounds: &SuffixBounds) -> Result<u64, String> {
+    let records = pattern.fills.checked_add(pattern.invalidations);
+    log_bound(records.ok_or("pattern: the retired records")?, bounds)
 }
 
 /// `carried` accepts a recorded layout when its slot count, slot size, and entry cap match `needed` and its prefix
@@ -230,6 +230,7 @@ pub(crate) fn storage(
     volume.read_commands = values.read_commands;
     volume.read_ahead = values.read_ahead;
     volume.metadata_commands = values.metadata_commands;
+    super::super::cell::binding::joined(&mut volume, values.write_join)?;
     volume.block_roots = 0;
     let jobs = (crate::storage::checkpoint::WINDOWS + 2) as u32;
     (volume.recovery.jobs, volume.recovery.adopt) = (jobs, jobs);

@@ -108,6 +108,11 @@ impl<'l> Stage<'l> {
 impl<'l> CallerStage<LinuxPlatform> for Stage<'l> {
     type Error = String;
 
+    /// The stage brings the volume's controller, so its start runs over an owner's inventory.
+    fn brings_device(&self) -> bool {
+        true
+    }
+
     fn claim(&mut self) -> Result<(), String> {
         let Some(entry) = self.inventory.nvme.as_ref() else {
             return Err("the bound claim: the mappings record no device entry".to_owned());
@@ -144,6 +149,12 @@ impl<'l> CallerStage<LinuxPlatform> for Stage<'l> {
         let Some(pending) = self.pending.get_mut() else {
             return Err("the withheld attach left no handle to check".to_owned());
         };
+        if let Some((requested, granted)) = pending.short_pairs() {
+            return Err(format!(
+                "queue-pairs: the attach requested {requested} queue pairs and the controller granted \
+                 {granted}"
+            ));
+        }
         let checked = pending.check(registration);
         checked.map_err(|error| format!("the verified registration: {error:?}"))
     }

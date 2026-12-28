@@ -46,9 +46,10 @@ use std::time::{Duration, Instant};
 
 use super::binder::{BindError, Binder, DeviceState, mappings_path};
 use super::binder_tests::{bind_eni, new_binder};
+use super::fake_links;
 use super::fixture::{
-    Action, ENI_BDF, ENS6_ADDRESS, FakeKernel, FakeMetadata, Fixture, ROUTE_READ,
-    assert_exited_children_wait, lock_requests,
+    Action, ENI_BDF, FakeKernel, FakeMetadata, Fixture, ROUTE_READ, assert_exited_children_wait,
+    lock_requests,
 };
 use super::host::{Kernel, Started, SysfsKernel};
 use super::lock::{
@@ -59,7 +60,7 @@ use super::tool::Running;
 use crate::exact_child;
 
 /// The listing of the ENI's addresses that a bind's capture reads.
-const SHOW_ADDR: &str = "ip -4 -o addr show dev ens6";
+const SHOW_ADDR: &str = "ip -json -details -N addr show dev ens6";
 /// The listing of the ENI's routes that a bind's capture reads.
 const SHOW_ROUTE: &str = "ip -4 -o route show table all dev ens6";
 /// The routes of the watched replays' record, in listing order: the prefix
@@ -173,9 +174,10 @@ fn directory_at_the_bind_s_entry(fixture: &Fixture) -> Result<(), io::ErrorKind>
 /// addresses and the routes [`ROUTES`], whose replay takes two route
 /// batches.
 fn two_route_batches(binder: &Binder<FakeKernel>) {
-    let second = "3: ens6    inet 10.0.3.5/24 brd 10.0.3.255 scope global ens6\\       valid_lft forever preferred_lft forever\n";
+    let second = fake_links::Address::inet("10.0.3.5", 24, "ens6").broadcast("10.0.3.255");
+    let listed = fake_links::addressed(&fake_links::ens6(), &[fake_links::ens6_address(), second]);
     let mut outputs = binder.kernel.outputs.borrow_mut();
-    outputs.insert(SHOW_ADDR.into(), Some(format!("{ENS6_ADDRESS}{second}")));
+    outputs.insert(SHOW_ADDR.into(), Some(listed));
     outputs.insert(SHOW_ROUTE.into(), Some(ROUTES.join("\n") + "\n"));
 }
 
@@ -814,9 +816,9 @@ fn a_bind_s_rollback_waits_for_no_copy_of_the_open_file_its_hold_was_taken_on() 
 /// its program's exit from the program's parent.
 const WITHHELD: Duration = Duration::from_secs(30);
 /// The case's threshold on the whole bind whose second check refuses
-/// ahead of its listings' finish while the exit of each of its two `ip`
+/// ahead of its listings' finish while the exit of each of its three `ip`
 /// programs is withheld. The tool runner awaits each killed program for
-/// up to its cleanup bound of 5 seconds, 10 seconds for the two, and the
+/// up to its cleanup bound of 5 seconds, 15 seconds for the three, and the
 /// tracers withhold the exits for [`WITHHELD`]: the threshold stands
 /// above the first and below the second.
 const INSIDE: Duration = Duration::from_secs(20);
@@ -995,6 +997,20 @@ impl Kernel for Withholding {
         Ok(Box::new(Running::new(program).listing()))
     }
 
+    /// A settled listing run is this kernel's listing run. The fake answers
+    /// a listing from its one scripted table, which nothing writes between
+    /// two answers, so its one answer is whole; and a withheld program is
+    /// dropped ahead of its feed as the first run of the system kernel's
+    /// settled listing run is, a listing run that no further run has
+    /// followed.
+    fn start_settled_listing<'k>(
+        &'k self,
+        program: &str,
+        args: &[&str],
+    ) -> io::Result<Box<dyn Started + 'k>> {
+        self.start_listing(program, args, None)
+    }
+
     fn solicit(&self, netdev: &str, hop: Ipv4Addr) -> io::Result<()> {
         self.fake.solicit(netdev, hop)
     }
@@ -1037,8 +1053,8 @@ impl Kernel for Withholding {
 }
 
 /// A bind whose second check of the ENI refuses ahead of its listings'
-/// finish awaits each of that check's two `ip` programs for up to the tool
-/// runner's cleanup bound and then returns, also where neither program's
+/// finish awaits each of that check's three `ip` programs for up to the tool
+/// runner's cleanup bound and then returns, also where no program's
 /// exit comes, and holds no lock behind its return. That check runs under the host's
 /// route-step lock: a bind that waited for a killed program's exit with no
 /// bound would keep the lock from every other owner's bind of an ENI and
@@ -1049,7 +1065,7 @@ impl Kernel for Withholding {
 /// with its exit withheld by a tracer ([`withheld`]). Ahead of that check
 /// it reads the fixture's locked entries and links a master at the ENI's
 /// device, so the check refuses with `master` ahead of its feed and leaves
-/// both programs to their drops. It judges the bind's answer, the three
+/// the three programs to their drops. It judges the bind's answer, the three
 /// locks held ahead of the check, the whole bind's time against
 /// [`INSIDE`], the locked entries behind the return and how each program
 /// ended, on `SIGKILL`, which it reads once that program's tracer has let
@@ -1057,7 +1073,7 @@ impl Kernel for Withholding {
 /// Behind that judgment it holds its premise: at the bind's return each
 /// program had ended and its exit was still withheld. The premise is read
 /// at the bind's return, ahead of the tracers' end, and judged last,
-/// because a bind that waited the tracers out has reaped both
+/// because a bind that waited the tracers out has reaped the three
 /// programs by its return, and its failure is the judgment's, on its
 /// time. The case ends and reaps each tracer and then each program, and a
 /// tracer it does not reach ends behind [`WITHHELD`].
@@ -1131,16 +1147,16 @@ fn a_check_refused_ahead_of_its_listings_finish_frees_the_route_step_lock_inside
                 Some(ahead_of_the_check),
                 true,
                 none,
-                vec![killed, killed],
+                vec![killed, killed, killed],
             ),
             "(the bind's answer, the locked entries ahead of its second check of the ENI, the bind returned \
-             inside {INSIDE:?}, the locked entries behind the bind, how each of the check's two programs \
+             inside {INSIDE:?}, the locked entries behind the bind, how each of the check's three programs \
              ended once its tracer had let go): the bind returned {took:?} in"
         );
         assert_eq!(
             withheld,
-            [true, true],
-            "premise: at the bind's return each of the check's two programs had ended and its exit was \
+            [true, true, true],
+            "premise: at the bind's return each of the check's three programs had ended and its exit was \
              still withheld from this process"
         );
     });

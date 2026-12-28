@@ -24,7 +24,7 @@ use super::super::stamp::Form;
 use super::super::tap::Taps;
 use super::super::writer::Writer;
 use super::{
-    DEPTH, POLICY, STOP, finish, open, recorded_pair, say_refused, start_alone, start_behind,
+    POLICY, STOP, depth, finish, open, recorded_pair, say_refused, start_alone, start_behind,
     writing,
 };
 use crate::bind::{Host, OwnerLock};
@@ -252,7 +252,7 @@ pub(in super::super) fn restart() {
     let pace = Wall(Instant::now());
     let names = (Form::Restart, "restart");
     let mut side = open(names, (own, limits), &pace, &[("own", own)]);
-    let arena = arena_on(TestPlatform::linux(), 16, DEPTH);
+    let arena = arena_on(TestPlatform::linux(), 16, depth());
     let clock = crate::storage::BootClock::default();
     // Declared after the arena, so an unwind aborts before a returned buffer is acquired again or a registration ends.
     let guard = AbortOnUnwind;
@@ -327,7 +327,8 @@ pub(in super::super) fn restart() {
     let watchdog = last_stop(successor, failed);
     say_refused(refused);
     // A failed step that left the arena registered or the controller attached: behind the record's end the
-    // case ends by its abort, so the arena is never unmapped under a registration that may still stand.
+    // case ends by its abort, or parked where the watchdog above expired ahead of the fault's report, so the
+    // arena is never unmapped under a registration that may still stand.
     if let Some(fault) = retained {
         panic!("{fault}");
     }

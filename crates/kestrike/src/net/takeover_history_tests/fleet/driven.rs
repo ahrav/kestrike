@@ -421,7 +421,12 @@ fn a_recovery_takes_longer_the_more_owners_its_hosts_share_divides_over() {
         assert_eq!(recovery.sweep, Some((8, 8)));
         let owner = &live[0].as_ref().expect("the recovered tenure").owner;
         let saturated = owner.recovery_report().io_saturated_windows;
-        assert!(saturated > 0, "{owners} owners: the share bounds the load");
+        let bound = saturated > 0;
+        assert_eq!(
+            bound,
+            owners > 1,
+            "{owners} owners: a divided share bounds the load"
+        );
         recovery.rounds
     };
     let rounds = [1, 2, 3].map(recovered);
@@ -513,7 +518,9 @@ fn a_store_request_a_tenure_that_stops_or_a_moved_route_on_an_untouched_shard_fa
                     fault(&mut fleet);
                 }
                 fleet.fleet.watch(&fleet.live, &episode);
-                let rows: Vec<Watched> = fleet.fleet.watched.clone();
+                let rows: Vec<Watched> = (fleet.fleet.watched.iter())
+                    .map(|&(watch, _)| watch)
+                    .collect();
                 let shard = fleet.shard(2);
                 (rows, shard, fleet.judged().verdicts.untouched)
             },
@@ -557,7 +564,7 @@ fn an_untouched_tenure_whose_duties_take_no_turn_for_a_view_period_fails_the_rea
                 fleet.assert_serves(2);
                 fleet.fleet.watch(&fleet.live, &episode);
                 let views: Vec<u64> = (fleet.fleet.watched.iter())
-                    .map(|watch| watch.views.shard)
+                    .map(|(watch, _)| watch.views.shard)
                     .collect();
                 let shard = fleet.shard(2);
                 (views, shard, fleet.judged().verdicts.untouched)
@@ -568,7 +575,7 @@ fn an_untouched_tenure_whose_duties_take_no_turn_for_a_view_period_fails_the_rea
     assert_eq!(views, [1, 0, 1, 1, 1]);
     let rounds = oracles::VIEW_ROUNDS;
     let at = format!("{shard} reads volume 0 shard 0 other 0 over {rounds} rounds");
-    let reads = "an untouched shard's reads were other than one volume-record and one shard-record read a view period";
+    let reads = "an untouched shard's reads were other than one volume-record and one shard-record read a view period and one shard-record read more behind each new version of the volume record";
     assert_eq!(untouched, Verdict::Fail(reads, at));
     let (views, _, untouched) = watched(false);
     assert_eq!(views, [1; 5]);

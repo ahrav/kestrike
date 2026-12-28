@@ -196,7 +196,7 @@ impl Items {
         let (mut text, mut column) = (at + indent, indent);
         let mut gap = indent.saturating_sub(self.open.last().copied().unwrap_or(0));
         let (mut marked, mut opening) = (false, true);
-        while gap <= 3 && bytes.get(text) != Some(&b'\t') {
+        while gap <= 3 {
             let rest = &line[text..];
             let (width, quote) = match item(rest) {
                 _ if rest.starts_with('>') => (1, true),
@@ -477,7 +477,7 @@ fn quotes(line: &str, listed: bool) -> (Vec<usize>, &str) {
     (marks, rest)
 }
 
-fn content(text: &str) -> Option<&str> {
+pub(super) fn content(text: &str) -> Option<&str> {
     let rest = &text[item(text)?..];
     (rest.is_empty() || rest.starts_with([' ', '\t'])).then(|| rest.trim_start_matches([' ', '\t']))
 }

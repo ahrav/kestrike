@@ -23,7 +23,7 @@ use crate::storage::next_start_fixture::Composition;
 use crate::storage::owner_fixture::set_clock;
 use crate::storage::store::sim::{Arm, Shared};
 use crate::storage::volume_fixture::{BUFFER, specs_with};
-use crate::storage::{FillPublishError, InvalidateError, LoadedEnds, NextStart};
+use crate::storage::{FillPublishError, InvalidateError, NextStart};
 
 thread_local! {
     static STARTED: Cell<Option<ExitKind>> = const { Cell::new(None) };
@@ -394,59 +394,99 @@ fn rolled_tenure(
     })
 }
 
-/// A tenure whose stored shard record names no standby: its handoff raises `roll_due` and no roll starts, no drain
-/// stage begins and no attempt is consumed while the record stays unnamed. At the bound of J blocks the log refuses
-/// an append `Exhausted`, a FILL is refused `History` before its acknowledgment and its key answers missing, an
-/// INVALIDATE is refused, and GET hits return the warm object's bytes. The standby is then named by a raw store
-/// write, and the roll starts only after that write, from a later view, and ends the tenure with `Rerun::Planned`.
-/// Returns each check that failed.
-fn unnamed_until_the_bound() -> Vec<String> {
-    use super::step_tests::Churn;
-    use crate::failover::takeover::tests::designate;
+const SUCCESSOR_LEAST_US: u64 = 400_000;
+const VIEW_US: u64 = crate::host::duties::tests::TEST_VIEW_US;
+
+fn mismatched() -> Box<dyn super::Composes> {
+    let pools = specs_with((16, BUFFER), (9, BUFFER), 4096, 2);
+    let limits = Some(crate::storage::gate_fixture::limits());
+    let next = Composition::over(pools, 1 << 26)
+        .changed(|next| next.limits = limits)
+        .changed(|next| next.storage.volume.read_commands = 8);
+    Box::new(Hosted(next))
+}
+
+/// The timestamps come from the turn clock during one tenure.
+#[derive(Debug, Default)]
+struct Succeeded {
+    exit: Option<Exit>,
+    opened: Option<u64>,
+    bound: Option<u64>,
+    started: Option<u64>,
+    changes: u32,
+    last_change: Option<u64>,
+    removed: Option<u8>,
+    refusal: Option<crate::storage::StartRefusal>,
+    attempts: (u32, u32),
+    standby: Option<crate::failover::records::Host>,
+}
+
+type World = ((Shared, Media), crate::storage::gate_fixture::Control);
+
+fn taken_over() -> World {
+    let volume = warm_volume_certified(0);
+    let registry = crate::host::recover_tests::own_holds();
+    crate::host::serve::tests::inline(|| {
+        crate::host::serve::loop_tests::take_over(&registry, &volume.1, &volume.0);
+    });
+    let taken = shard_record(&volume.0);
+    let c = crate::failover::takeover::tests::c_host();
+    assert_eq!(
+        (taken.owner, taken.standby, taken.reach),
+        (c, None, Reach::Shared),
+        "premise: the takeover's record"
+    );
+    (volume, registry)
+}
+
+fn successor_tenure(
+    world: &World,
+    (least_us, next): (u64, Option<Box<dyn super::Composes>>),
+    (missing, changes): (&[u8], Option<u32>),
+    failures: &mut Vec<String>,
+) -> Succeeded {
+    use super::step_tests::{fill, step_duties_for, tick_fills};
+    use super::tests::Filling;
+    use crate::host::recover_tests::Identity;
+    use crate::host::serve::loop_tests::staged_restart_as;
+    use crate::host::serve::tests::content;
     use crate::net::{Outcome as Fetched, SessionState};
+    use crate::storage::WorkBudget;
     use crate::storage::warm_sim::{object_key, region};
-    use crate::storage::{FillPublishError, InvalidateError, SuffixRefusal, WorkBudget};
     use std::cell::RefCell;
 
-    let volume = warm_volume_certified(0);
-    let standby = shard_record(&volume.0).standby;
-    assert!(standby.is_some(), "the fixture names a standby");
-    let reach = shard_record(&volume.0).reach;
-    assert_eq!(reach, Reach::Shared, "premise");
-    designate(&volume.0, None);
+    let c = Identity::standby();
+    let wrong = RefCell::new(Vec::new());
+    let mut left = Succeeded::default();
     STARTED.with(|cell| cell.set(None));
-    let failures = RefCell::new(Vec::new());
-    let failed = |failure: String| {
-        let mut failures = failures.borrow_mut();
-        if !failures.contains(&failure) {
-            failures.push(failure);
-        }
-    };
-    staged_over(volume, |mut stage| {
+    let warm = (1, Some(super::capture_tests::replaced(1)));
+    let reads: Vec<(u8, Option<Vec<u8>>)> = std::iter::once(warm)
+        .chain(missing.iter().map(|n| (*n, None)))
+        .collect();
+    staged_restart_as(c, world.clone(), |mut stage| {
         let store = stage.store.clone();
-        let attempts = shard_record(&store).attempts;
-        let mut duties = step_duties(&stage, Some(policy_every(NEVER)))
-            .rolling(deadline(), 0)
-            .composing(hosted());
+        left.attempts.0 = shard_record(&store).attempts;
+        let mut duties = step_duties_for(&stage, Some(policy_every(NEVER)), c.host)
+            .rolling(deadline(), least_us);
+        if let Some(next) = next {
+            duties = duties.composing(next);
+        }
         let storage = stage.storage;
-        let mut churn = Churn::new();
-        // The keys the GETs at the bound read: a warm object, then the key of the last refused FILL.
-        let reads = RefCell::new(Vec::<(u8, Option<Vec<u8>>)>::new());
-        let pending = RefCell::new(None);
-        let served = Cell::new(0_usize);
-        let (named_at, started) = (Cell::new(None::<u64>), Cell::new(None::<u64>));
-        let (mut turn, mut raised, mut at_bound) = (0_u64, false, None);
-        let mut viewed = 0_u64;
+        let (stop, read) = (Cell::new(false), Cell::new(0_usize));
+        let mut pending = None;
+        let mut filling: Filling<'_> = None;
+        let (mut key, mut refusing) = (11_u8, 0_u32);
         let (ended, _) = stage.serve_until(
-            |rounds, _, _| {
-                let reads = reads.borrow();
-                let Some((n, wanted)) = reads.get(served.get()) else {
+            |rounds, _, halt| {
+                if stop.get() {
+                    halt.store(true, Ordering::Release);
+                }
+                let Some((n, wanted)) = reads.get(read.get()) else {
                     return;
                 };
-                let mut pending = pending.borrow_mut();
                 let active = rounds.client.borrow().state() == SessionState::Active;
                 if active && pending.is_none() {
-                    *pending = Some((rounds.get(*n), Vec::new()));
+                    pending = Some((rounds.get(*n), Vec::new()));
                 }
                 if let Some((id, bytes)) = pending.as_mut()
                     && let Some(outcome) = rounds.fetched(*id, bytes)
@@ -457,112 +497,152 @@ fn unnamed_until_the_bound() -> Vec<String> {
                         _ => false,
                     };
                     if !answered {
-                        failed(format!("object {n} at the bound: {outcome:?}, {bytes:?}"));
+                        let line = format!("object {n} read {outcome:?}");
+                        wrong.borrow_mut().push(line);
                     }
-                    served.set(served.get() + 1);
-                    *pending = None;
+                    read.set(read.get() + 1);
+                    pending = None;
                 }
             },
             |owner, now| {
-                turn += 1;
                 let exit = duties.turn(owner, now);
-                let unnamed = named_at.get().is_none();
-                let rolled = duties.roll_active() || owner.draining().is_some();
-                if unnamed && (rolled || STARTED.with(Cell::get).is_some()) {
-                    failed("FP-HAND-09: a roll started with no named standby (O-9)".to_owned());
+                left.opened = left.opened.or(duties.open_from);
+                left.refusal = duties.start_refused().or(left.refusal);
+                let rolling = duties.roll_active()
+                    || owner.draining().is_some()
+                    || STARTED.with(Cell::get).is_some();
+                if rolling {
+                    left.started = left.started.or(Some(now));
                 }
-                if unnamed && shard_record(&store).attempts != attempts {
-                    failed("the unnamed tenure consumed an attempt".to_owned());
-                }
-                if unnamed && exit.is_some() {
-                    failed(format!("the unnamed tenure ended {exit:?}"));
-                }
-                if raised && unnamed && !duties.roll_due() {
-                    failed("roll_due cleared with no roll".to_owned());
-                }
-                if !raised && duties.roll_due() {
-                    raised = true;
-                    if !duties.suffix_due().is_some_and(|due| due.handoff) {
-                        failed("roll_due rose without the handoff".to_owned());
-                    }
-                    let handoff_due = crate::failover::report::alarm_tests::controls::handoff_due();
-                    if duties.observed().roll_due != handoff_due.fault {
-                        failed(
-                            "the raised roll_due reads other than handoff-due's control".to_owned(),
-                        );
-                    }
-                }
-                if !raised && duties.observed().roll_due == Some(true) {
-                    failed("the owner's entry read roll_due before the handoff".to_owned());
-                }
-                if !unnamed && duties.roll_active() && started.get().is_none() {
-                    started.set(Some(turn));
-                }
-                if duties.open() != super::Open::Opened || !unnamed {
+                let read_all = read.get() == reads.len();
+                let opened = duties.open() == super::Open::Opened;
+                if exit.is_some() || rolling || !read_all || !opened {
                     return exit;
                 }
-                if at_bound.is_none() {
-                    churn.step(owner, storage, now);
-                    let recorded = storage.with_suffix(|log| log.recorded()).unwrap();
-                    let head = storage.with_suffix(|log| log.head()).unwrap();
-                    if raised && churn.refusing >= 4 && head == recorded.start + region() {
+                let held =
+                    (left.opened).is_some_and(|opened| now >= opened + 2 * SUCCESSOR_LEAST_US);
+                stop.set(held || changes.is_some_and(|changes| left.changes >= changes));
+                tick_fills(storage, now);
+                let filled = fill(owner, storage, &mut filling, (key, &content(key, key)));
+                let taken = match filled {
+                    None if filling.is_none() => None,
+                    None => return exit,
+                    Some(Ok(())) => {
                         let mut budget = WorkBudget::new(1 << 20);
-                        let removal = owner.invalidate(&object_key(1), 4, &mut budget);
-                        let refused = churn.refused.last().copied();
-                        at_bound = Some((storage.probe_append(nanos(now)), removal.err(), refused));
-                        viewed = duties.views;
-                        let warm = (1, Some(super::capture_tests::replaced(1)));
-                        let key = churn.refused_key.expect("a refused FILL");
-                        reads.replace(vec![warm, (key, None)]);
+                        let removed = owner.invalidate(&object_key(key), 4, &mut budget);
+                        Some(removed.map(drop))
                     }
-                } else if served.get() == reads.borrow().len() && duties.views >= viewed + 2 {
-                    designate(&store, standby);
-                    named_at.set(Some(turn));
+                    Some(Err(FillPublishError::History)) => Some(Err(InvalidateError::History)),
+                    Some(Err(other)) => {
+                        let line = format!("a FILL of {key} refused {other:?}");
+                        wrong.borrow_mut().push(line);
+                        None
+                    }
+                };
+                match taken {
+                    Some(Ok(())) => {
+                        (left.changes, left.last_change) = (left.changes + 1, Some(now));
+                        (left.removed, refusing) = (Some(key), 0);
+                    }
+                    Some(Err(InvalidateError::History)) => refusing += 1,
+                    Some(Err(other)) => {
+                        let line = format!("a removal of {key} refused {other:?}");
+                        wrong.borrow_mut().push(line);
+                    }
+                    None => {}
+                }
+                key = if key == 60 { 11 } else { key + 1 };
+                let recorded = storage.with_suffix(|log| log.recorded()).unwrap();
+                let head = storage.with_suffix(|log| log.head()).unwrap();
+                if refusing >= 4 && head == recorded.start + region() {
+                    left.bound = left.bound.or(Some(now));
                 }
                 exit
             },
         );
-        let Some((appended, removal, refused)) = at_bound else {
-            failed("the log never reached the bound".to_owned());
-            return;
-        };
-        if appended != Some(Err(SuffixRefusal::Exhausted)) {
-            failed(format!("an append at the bound returned {appended:?}"));
-        }
-        if refused != Some(FillPublishError::History) || removal != Some(InvalidateError::History) {
-            failed(format!(
-                "at the bound a FILL refused {refused:?}, an INVALIDATE {removal:?}"
-            ));
-        }
-        let (named_at, started) = (named_at.get(), started.get());
-        if named_at.is_none() || started <= named_at {
-            failed(format!(
-                "named at turn {named_at:?}, the roll started at {started:?}"
-            ));
-        }
-        if ended.exit != Exit::Rerun(crate::host::Rerun::Planned) {
-            failed(format!("the tenure ended {:?}", ended.exit));
-        }
+        left.exit = Some(ended.exit);
+        let after = shard_record(&store);
+        (left.attempts.1, left.standby) = (after.attempts, after.standby);
     });
-    failures.into_inner()
+    failures.extend(wrong.into_inner());
+    left
+}
+
+fn successor_tenures(least_us: u64) -> Vec<String> {
+    let world = taken_over();
+    let mut failures = Vec::new();
+    let mut removed = Vec::new();
+    for tenure in 1..=2 {
+        let rolling = (least_us, Some(hosted()));
+        let left = successor_tenure(&world, rolling, (&removed, None), &mut failures);
+        let Some(opened) = left.opened else {
+            failures.push(format!("tenure {tenure}: no open, {left:?}"));
+            return failures;
+        };
+        let due = opened + SUCCESSOR_LEAST_US;
+        let early = left.started.is_some_and(|started| started < due);
+        let ended = left.bound.is_some_and(|bound| bound < due);
+        if !early && (!ended || left.changes == 0) {
+            failures.push(format!("tenure {tenure}: premise, {left:?}"));
+        }
+        match left.started {
+            Some(started) if started < due => failures.push(format!(
+                "tenure {tenure}: a roll started inside the least period, at {started} of {opened} to {due}"
+            )),
+            Some(started) if started < due + VIEW_US => {}
+            started => failures.push(format!(
+                "tenure {tenure}: the roll started at {started:?}, due at {due}"
+            )),
+        }
+        let planned = left.exit == Some(Exit::Rerun(crate::host::Rerun::Planned));
+        if !planned || left.attempts.1 != left.attempts.0 || left.standby.is_some() {
+            failures.push(format!("tenure {tenure}: ended {left:?}"));
+        }
+        removed = left.removed.into_iter().collect();
+    }
+    let third = (least_us, Some(hosted()));
+    let last = successor_tenure(&world, third, (&removed, Some(8)), &mut failures);
+    if last.changes < 8 || last.exit != Some(Exit::Stopped) {
+        failures.push(format!("tenure 3: {last:?}"));
+    }
+    failures
 }
 
 #[test]
-fn a_tenure_with_no_named_standby_starts_no_roll_until_a_read_names_one() {
-    let failures = unnamed_until_the_bound();
+fn a_successor_with_no_standby_rolls_at_its_journals_end_a_least_period_behind_its_open_and_takes_changes_again()
+ {
+    let failures = successor_tenures(SUCCESSOR_LEAST_US);
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
 #[test]
-fn control_a_roll_without_a_named_standby_fails_the_no_standby_test() {
-    use crate::failover::planned::machine::tests::{Plant, with_plant};
-    let failures = with_plant(Plant::StandbyIgnored, unnamed_until_the_bound);
-    assert!(
-        failures
-            .iter()
-            .any(|failure| failure.starts_with("FP-HAND-09:")),
-        "{failures:#?}"
-    );
+fn control_a_roll_that_waits_no_least_period_rolls_at_once_in_each_tenure() {
+    let failures = successor_tenures(0);
+    for tenure in 1..=2 {
+        let early = format!("tenure {tenure}: a roll started inside the least period");
+        assert!(
+            failures.iter().any(|failure| failure.starts_with(&early)),
+            "FP-HAND-09: {failures:#?}"
+        );
+    }
+}
+
+#[test]
+fn a_successor_whose_next_start_is_refused_or_uncomposed_starts_no_roll_at_its_journals_end() {
+    for (case, next, refused) in [
+        ("a refused composition", Some(mismatched()), true),
+        ("no composition", None, false),
+    ] {
+        let world = taken_over();
+        let mut failures = Vec::new();
+        let left = successor_tenure(&world, (0, next), (&[], None), &mut failures);
+        assert_eq!(failures, Vec::<String>::new(), "{case}");
+        assert!(left.bound.is_some() && left.changes > 0, "{case}: {left:?}");
+        assert_eq!(left.started, None, "{case}: {left:?}");
+        assert_eq!(left.exit, Some(Exit::Stopped), "{case}: {left:?}");
+        assert_eq!(left.refusal.is_some(), refused, "{case}: {left:?}");
+        assert_eq!(left.attempts.1, left.attempts.0, "{case}: {left:?}");
+    }
 }
 
 /// The Publish that drops the tenure's suffix from the record at the log's bound.
@@ -1301,11 +1381,12 @@ fn a_roll_behind_a_try_that_ended_at_its_deadline_takes_the_checkpoint_of_that_t
         assert_eq!(rolled.exit, Exit::Rerun(crate::host::Rerun::Planned));
         assert_eq!(next, Ok(()), "{late:?}: the next tenure");
         let above = rolled.above.as_slice();
-        let stands = |start: usize| above.get(start).is_some_and(|&above| above <= 2 * margin);
+        let reach = crate::storage::warm_sim::region() / 2;
+        let stands = |start: usize| above.get(start).is_some_and(|&above| above <= reach);
         match late {
             LatePass::PublishedAtTheBound => assert!(
                 !stands(0) && above.get(1) == Some(&0),
-                "the publication the suffix asked lies beyond twice the margin of {margin}, and the roll's own \
+                "the publication the suffix asked lies beyond half the region, {reach} blocks, and the roll's own \
                  cuts at the bound: {above:?}"
             ),
             LatePass::StandingAtTheBound => assert!(
@@ -1989,9 +2070,6 @@ fn a_due_roll_starts_only_while_every_start_condition_holds() {
 
                 // A log that stayed closed since its open, with every predecessor suffix certified, rolls over a
                 // record that holds no suffix of the tenure and not over one that holds its own suffix.
-                let tenure = (owner.tenure().shard(), owner.tenure().get());
-                let none = LoadedEnds::assumed(tenure, viewed.active, &[]);
-                let ends = duties.ends.replace(none);
                 duties.open_again = true;
                 assert!(
                     !duties.roll_starts(&roll, owner, now),
@@ -2006,7 +2084,7 @@ fn a_due_roll_starts_only_while_every_start_condition_holds() {
                     "no own suffix on a log that stayed closed"
                 );
                 roll.viewed = Some(viewed);
-                (duties.open_again, duties.ends) = (false, ends);
+                duties.open_again = false;
                 assert!(
                     duties.roll_starts(&roll, owner, now),
                     "the open log is restored"
@@ -2045,7 +2123,7 @@ fn a_due_roll_starts_only_while_every_start_condition_holds() {
 }
 
 #[test]
-fn a_due_roll_over_a_single_reach_record_waits_for_a_composition_and_for_the_least_period() {
+fn a_due_roll_over_a_record_with_no_standby_waits_for_a_composition_and_for_the_least_period() {
     use crate::failover::records::Ancestry;
 
     let (first, checked) = (Cell::new(None::<u64>), Cell::new(false));
@@ -2076,7 +2154,7 @@ fn a_due_roll_over_a_single_reach_record_waits_for_a_composition_and_for_the_lea
                     duties.roll_starts(&roll, owner, now),
                     "a named standby, inside the least period and with no composition"
                 );
-                for reach in [Reach::Instance, Reach::Attached] {
+                for reach in [Reach::Shared, Reach::Instance, Reach::Attached] {
                     let single = ShardRecord {
                         reach,
                         standby: None,
@@ -2105,9 +2183,6 @@ fn a_due_roll_over_a_single_reach_record_waits_for_a_composition_and_for_the_lea
                         "{reach:?}: at the least period's end"
                     );
 
-                    let tenure = (owner.tenure().shard(), owner.tenure().get());
-                    let none = LoadedEnds::assumed(tenure, closed.active, &[]);
-                    let ends = duties.ends.replace(none);
                     duties.open_again = true;
                     roll.viewed = Some(closed);
                     assert!(
@@ -2119,7 +2194,7 @@ fn a_due_roll_over_a_single_reach_record_waits_for_a_composition_and_for_the_lea
                         !duties.roll_starts(&roll, owner, now),
                         "{reach:?}: a closed log inside the least period"
                     );
-                    (duties.open_again, duties.ends) = (false, ends);
+                    duties.open_again = false;
                 }
                 (roll.viewed, roll.least_us) = (Some(viewed), 0);
                 duties.rolling = Some(roll);
@@ -2548,8 +2623,7 @@ fn a_shared_tenure_whose_record_names_a_standby_rolls_at_its_bound_inside_the_le
     assert_eq!(rolled.rolled.attempts, before.attempts + 1);
 }
 
-#[test]
-fn a_restart_request_at_the_bound_over_a_shared_record_that_names_no_standby_resumes_standby() {
+fn restart_request_at_the_bound(next: Option<Box<dyn super::Composes>>) -> (Exit, u32, u32) {
     use super::step_tests::Churn;
     use crate::failover::planned::Kind;
     use crate::failover::takeover::tests::designate;
@@ -2564,11 +2638,15 @@ fn a_restart_request_at_the_bound_over_a_shared_record_that_names_no_standby_res
         "premise"
     );
     reset();
+    crate::net::owner_drain_tests::reset_drains();
     let (exit, after, refused) = staged_over(volume, |mut stage| {
         let store = stage.store.clone();
         let storage = stage.storage;
         let mut duties = step_duties(&stage, Some(policy_every(NEVER)))
             .requesting(super::transfer_tests::key(), deadline());
+        if let Some(next) = next {
+            duties = duties.composing(next);
+        }
         let mut churn = Churn::new();
         let (mut asked, mut held) = (false, 0_u32);
         let stop = Cell::new(false);
@@ -2603,16 +2681,30 @@ fn a_restart_request_at_the_bound_over_a_shared_record_that_names_no_standby_res
         (ended.exit, shard_record(&store), churn.refusing)
     });
     assert!(refused >= 4, "the tenure stood at its bound");
-    assert_eq!(
-        (exit, resumed_reason()),
-        (Exit::Stopped, Some(Resume::Standby))
-    );
     assert_eq!(started_kind(), Some(ExitKind::Restart));
     assert_eq!(
         (after.attempts, after.standby),
         (before.attempts + 1, None),
         "the restart's own bump alone"
     );
+    let drains = crate::net::owner_drain_tests::drains_begun();
+    (exit, drains, resumes())
+}
+
+#[test]
+fn a_restart_request_over_a_shared_record_with_no_standby_restarts_where_the_next_start_is_composed()
+ {
+    let (exit, drains, resumes) = restart_request_at_the_bound(Some(hosted()));
+    assert_eq!(exit, Exit::Rerun(crate::host::Rerun::Planned));
+    assert_eq!((resumes, resumed_reason()), (0, None));
+    assert!(drains > 0, "the restart drained");
+    let (exit, drains, _) = restart_request_at_the_bound(None);
+    assert_eq!(
+        (exit, resumed_reason()),
+        (Exit::Stopped, Some(Resume::Store)),
+        "no composition of the next start"
+    );
+    assert_eq!(drains, 0, "a drain stage ahead of the resume");
 }
 
 struct LatePublish {
@@ -2786,13 +2878,14 @@ fn a_roll_whose_publish_the_store_refused_publishes_at_its_next_start() {
 }
 
 #[test]
-fn a_roll_takes_a_publication_up_to_twice_the_margin_below_the_head_and_none_beyond() {
+fn a_roll_takes_a_publication_up_to_half_the_region_below_the_head_and_none_beyond() {
     let margin = super::step_tests::wide().margin;
+    const REGION: u64 = 40 - 18;
     let taken = [
         ExitKind::Roll { publish: true },
         ExitKind::Roll { publish: false },
     ];
-    for above in [margin + 1, 2 * margin] {
+    for above in [margin + 1, 2 * margin + 1, REGION / 2] {
         let late = exit_whose_publish_lands_behind_its_deadline(None, false, (above, 0));
         assert_eq!(late.exit, Exit::Rerun(crate::host::Rerun::Planned));
         assert_eq!(late.head_above_cut, above, "the head at the second start");
@@ -2803,7 +2896,8 @@ fn a_roll_takes_a_publication_up_to_twice_the_margin_below_the_head_and_none_bey
         let named = late.record.checkpoint.expect("a checkpoint is named");
         assert_eq!((named.session, named.capture), (late.session, 1));
     }
-    let beyond = 2 * margin + 1;
+    let _region = crate::storage::warm_sim::regioned(16);
+    let beyond = 16 / 2 + 1;
     let late = exit_whose_publish_lands_behind_its_deadline(None, false, (beyond, 0));
     assert_eq!(late.exit, Exit::Rerun(crate::host::Rerun::Planned));
     assert_eq!(late.head_above_cut, beyond, "the head at the second start");
@@ -2841,7 +2935,7 @@ fn a_roll_over_a_standing_publication_waits_for_a_busy_capture_mutex_and_starts_
 }
 
 #[test]
-fn a_repeated_restart_request_behind_a_deadline_resume_runs_a_pass_of_its_own() {
+fn a_repeated_restart_request_behind_a_deadline_resume_takes_the_pass_of_the_resumed_try() {
     let kind = crate::failover::planned::Kind::Restart;
     let late = exit_whose_publish_lands_behind_its_deadline(Some(kind), false, (0, 0));
     assert_eq!(late.exit, Exit::Rerun(crate::host::Rerun::Planned));
@@ -2851,11 +2945,15 @@ fn a_repeated_restart_request_behind_a_deadline_resume_runs_a_pass_of_its_own() 
         .record
         .checkpoint
         .expect("the record names a checkpoint");
-    assert_eq!((named.session, named.capture), (late.session, 2));
+    assert_eq!(
+        (named.session, named.capture),
+        (late.session, 1),
+        "the pass of the resumed try"
+    );
 }
 
 #[test]
-fn a_repeated_transfer_request_behind_a_deadline_resume_runs_a_pass_of_its_own() {
+fn a_repeated_transfer_request_behind_a_deadline_resume_takes_the_pass_of_the_resumed_try() {
     let target = shard_record(&warm_volume_certified(0).0).standby;
     let target = target.expect("the fixture names a standby");
     let kind = crate::failover::planned::Kind::Transfer { target };
@@ -2867,6 +2965,10 @@ fn a_repeated_transfer_request_behind_a_deadline_resume_runs_a_pass_of_its_own()
         .record
         .checkpoint
         .expect("the record names a checkpoint");
-    assert_eq!((named.session, named.capture), (late.session, 2));
+    assert_eq!(
+        (named.session, named.capture),
+        (late.session, 1),
+        "the pass of the resumed try"
+    );
     assert_eq!(late.record.owner, target, "the transfer committed");
 }

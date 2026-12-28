@@ -1496,9 +1496,11 @@ pub(crate) struct HostActor {
     /// hosts started, in the order the agents received them: the fleet reads them from the slice it hands the
     /// agent's turn ([`Fleet::agent_turn`]). A boot of the host keeps it.
     pub(super) watched: Vec<(u64, LinkStatus)>,
-    /// The shards whose entry the host's last accepted report carried in phase `Held`.
-    pub(super) held: Vec<u32>,
     pub(super) held_volumes: Vec<(u32, VolumeId)>,
+    /// The round since the hosts started and the recovery gauge of the last report the fleet accepted from the
+    /// host's present boot ([`Fleet::sealed_headroom`]). `None` from a boot until the fleet accepts that boot's
+    /// first report.
+    pub(super) slot: Option<(u64, Gauge)>,
     pub(super) log: MemLog,
 }
 
@@ -1616,6 +1618,8 @@ pub(crate) struct HostLog {
     /// Each change of a host's accepted report in its attachments, workers and recovery gauges: the round since the
     /// hosts started, the host and the three gauges, the host's first accepted report included.
     pub(crate) headrooms: Vec<(u64, u64, [Gauge; 3])>,
+    /// For each hold, the first report the fleet accepted during the hold, in acceptance order ([`HeldSlot`]).
+    pub(crate) held_slots: Vec<HeldSlot>,
     /// Each start of a host's held entry: the round since the hosts started, the host and the shard, at each accepted
     /// report of the host's boot that carries the shard's entry in phase `Held` when the boot's previous accepted
     /// report did not, the boot's first accepted report included.
@@ -1691,6 +1695,7 @@ impl core::fmt::Debug for HostLog {
             stale_hits,
             stores,
             headrooms,
+            held_slots,
             held,
             held_recovery,
             handoffs,
@@ -1742,6 +1747,7 @@ impl core::fmt::Debug for HostLog {
             .field("stale_hits", stale_hits)
             .field("stores", stores)
             .field("headrooms", headrooms)
+            .field("held_slots", held_slots)
             .field("held", held)
             .field("held_recovery", held_recovery)
             .field("held_volume", held_volume)
@@ -1773,6 +1779,22 @@ pub(crate) struct SealedStore {
     pub(crate) shard: u32,
     pub(crate) watermark: report::Watermark,
     pub(crate) unknown: Option<u64>,
+}
+
+/// One entry of [`HostLog::held_slots`]: the first report the fleet accepted from a holding host's boot at or after
+/// the round a hold began ([`Fleet::held`]), with the hold still standing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct HeldSlot {
+    /// The round since the hosts started in which the hold began.
+    pub(crate) since: u64,
+    pub(crate) host: u64,
+    pub(crate) shard: u32,
+    /// The round since the hosts started in which the fleet accepted the report.
+    pub(crate) round: u64,
+    /// The report's recovery gauge.
+    pub(crate) gauge: Gauge,
+    /// Whether the hold was the host's only recovery at the report: the host held one cell and loaded none.
+    pub(crate) alone: bool,
 }
 
 impl HostLog {
@@ -2380,6 +2402,7 @@ pub(crate) fn unscripted_exit(report: &super::Report) -> Option<super::Verdict> 
                             false => versions.get(read),
                         });
                         read.is_some_and(|read| {
+                            let look = (read.active, look);
                             let read = std::slice::from_ref(read);
                             if left && conflict {
                                 super::oracles::marked_at(&report.evidence, read, *tenure, look)
@@ -3104,6 +3127,10 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
     let windows = volumes.stall_versions.iter().map(|&(shard, ..)| shard);
     let windowed = windows.eq(volumes.stalled.iter().copied());
     let stalled_moves = volumes.stall_versions.first().and_then(in_stall);
+    // `NO_TAKEOVER` requires at least one stall window because `all` returns true for an empty iterator. The same
+    // owner holds the shard throughout each window.
+    let unmoved = !volumes.stall_versions.is_empty()
+        && (volumes.stall_versions.iter()).all(|stall| in_stall(stall) == Some(0));
     let stalled_rows: Vec<usize> = (volumes.stalled.iter())
         .filter_map(|&shard| shard_row(report, shard))
         .collect();
@@ -3117,13 +3144,34 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
             let mut blockers = recon.blockers.iter();
             blockers.any(|(_, of, blocker, _)| (*of, *blocker) == (shard, Blocker::VolumeImpaired))
         });
-    let warm = |row: usize| {
-        let recoveries = &report.shards[row].recoveries;
-        let swept = |r: &Recovered| {
-            r.after_crash && r.sweep.is_some_and(|(of, served)| of > 0 && of == served)
+    let swept =
+        |r: &Recovered| r.after_crash && r.sweep.is_some_and(|(of, served)| of > 0 && of == served);
+    let warm = |row: usize| report.shards[row].recoveries.iter().any(swept);
+    // `WARM_AFTER_STALL` requires a post-crash recovery with a whole sweep for each stall of a shard. The
+    // recovery's tenure first appears in the shard's record inside the stall's span: from the version count at the
+    // stall's start to the count at the shard's next stall, or to the history's end.
+    let warm_behind = |at: usize| {
+        let (shard, from, _) = volumes.stall_versions[at];
+        let Some(row) = shard_row(report, shard) else {
+            return false;
         };
-        recoveries.iter().any(swept)
+        let Some(versions) = history_at(report, row) else {
+            return false;
+        };
+        let mut later = volumes.stall_versions[at + 1..].iter();
+        let next = later.find(|(of, ..)| *of == shard);
+        let span = from..next.map_or(versions.len(), |&(_, begun, _)| begun);
+        let first = |tenure: Tenure| {
+            let named = |version: &ShardRecord| {
+                super::owners::tenure_at(crate::failover::retire::Target::of(version)) == tenure
+            };
+            versions.iter().position(named)
+        };
+        (report.shards[row].recoveries.iter())
+            .any(|r| swept(r) && first(r.tenure).is_some_and(|first| span.contains(&first)))
     };
+    let warm_stalls =
+        !volumes.stall_versions.is_empty() && (0..volumes.stall_versions.len()).all(warm_behind);
     // The successor's restart after the stall: the shard's last recovery is by a host other than its first owner
     // and its sweep received every object.
     let succeeded = |row: usize| {
@@ -3444,12 +3492,9 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
         ],
         Scenario::Stall => vec![
             (windowed && !volumes.stalled.is_empty(), VOLUME_STALLED),
-            (stalled_moves == Some(0), NO_TAKEOVER),
+            (unmoved, NO_TAKEOVER),
             (blocked(Blocker::DeviceFailureHold) >= 1, DEVICE_HOLD),
-            (
-                stalled && stalled_rows.iter().all(|&row| warm(row)),
-                WARM_AFTER_STALL,
-            ),
+            (warm_stalls, WARM_AFTER_STALL),
         ],
         Scenario::LostAlone => replaced,
         Scenario::SingleLoss(case) => super::lost::witnesses(report, case),
@@ -4255,8 +4300,8 @@ impl<'c> Fleet<'c> {
         host.up = Up::Running;
         host.inbox.clear();
         host.probes.clear();
-        host.held.clear();
         host.held_volumes.clear();
+        host.slot = None;
         let period = NonZeroU64::new(REPORT_ROUNDS * ROUND_US).expect("a report period");
         let writer =
             report::tests::writer_for(host.host, &host_key(host.host), host.nonce(), period);
@@ -4304,8 +4349,8 @@ impl<'c> Fleet<'c> {
                 probes: Vec::new(),
                 watch: None,
                 watched: Vec::new(),
-                held: Vec::new(),
                 held_volumes: Vec::new(),
+                slot: None,
                 log: MemLog::default(),
             })
             .collect();
@@ -4584,6 +4629,7 @@ impl<'c> Fleet<'c> {
             report,
             ..
         } = out;
+        let report = report.map(|bytes| self.unrecorded(member, bytes));
         for (volume, message) in messages {
             let Inbound::Nominate(witness) = message else {
                 continue;
@@ -4606,16 +4652,10 @@ impl<'c> Fleet<'c> {
                     let h = accepted.host.headroom;
                     let gauges = [h.attachments, h.workers, h.recovery];
                     let host = self.hosts[member].host.get();
-                    let last = (self.log.headrooms.iter()).rfind(|(_, of, _)| *of == host);
-                    if last.is_none_or(|(_, _, before)| *before != gauges) {
-                        let round = self.round - self.host_start;
-                        self.log.headrooms.push((round, host, gauges));
-                    }
+                    self.sealed_headroom(live, member, gauges);
                     let held: Vec<&report::VolumeEntry> = (accepted.entries.iter())
                         .filter(|entry| entry.phase == Some(OwnerPhase::Held))
                         .collect();
-                    let shards = held.iter().map(|entry| entry.shard.get()).collect();
-                    self.hosts[member].held = shards;
                     let volumes = held
                         .iter()
                         .map(|entry| (entry.shard.get(), entry.volume))
@@ -4905,7 +4945,6 @@ impl<'c> Fleet<'c> {
             statuses.push(self.serving_status(serving, (at, member), t, flat));
             self.planted |= flat;
         }
-        let mut unrecorded = Vec::new();
         let holds: Vec<(usize, super::volumes::Held)> = self.holds(live, member).collect();
         // The duplicate-status checks below treat each volume in `holding` as already published.
         let holding: Vec<VolumeId> = (holds.iter())
@@ -4920,9 +4959,6 @@ impl<'c> Fleet<'c> {
             handed.push((member, held));
             let placement = &self.cells[at].placement;
             let (shard, volume) = (placement.shard, placement.volume);
-            if self.config.planted_at(Plant::HeldNoRecovery, at) {
-                unrecorded.push(volume);
-            }
             let recovery = held.status();
             let of = self.topology.members[member];
             let holder = crate::failover::takeover::tests::holder_on(volume, of.host, of.instance);
@@ -4930,9 +4966,13 @@ impl<'c> Fleet<'c> {
                 recovery: held.target.expect("the target `Fleet::held` records"),
             };
             let key = (&holder, shard, self.run_or_start(member, at));
-            statuses.extend(crate::host::held_status(key, &exit, &recovery, t));
+            statuses.extend(crate::host::held_status(
+                key,
+                &exit,
+                &recovery,
+                held.started_us,
+            ));
         }
-        self.planted |= !unrecorded.is_empty();
         // A retired serving tenure's parked process publishes its last status as parked, with its entry and flip flag.
         for parked in self.parks.iter().filter(|parked| parked.member == member) {
             let Some(last) = parked.last.filter(|_| !self.park_unpublished) else {
@@ -5071,18 +5111,6 @@ impl<'c> Fleet<'c> {
             statuses.push(status);
         }
         let announced = self.announced(member);
-        let last_word = |status: &LinkStatus| {
-            status.phase == OwnerPhase::Held
-                && status.tenure.is_none()
-                && status.ended == Some(report::Ended::Held)
-        };
-        statuses.retain(|built| {
-            let own = |published: &LinkStatus| {
-                last_word(published)
-                    && (published.volume, published.run()) == (built.volume, built.run())
-            };
-            !(last_word(built) && announced.iter().any(own))
-        });
         let stopped = statuses.len();
         let since = self.round - self.host_start;
         let restarts =
@@ -5125,13 +5153,46 @@ impl<'c> Fleet<'c> {
                 }
             }
         }
-        let held = |status: &&mut LinkStatus| {
-            status.phase == OwnerPhase::Held && unrecorded.contains(&status.volume)
-        };
-        for entry in (statuses.iter_mut().filter(held)).filter_map(|status| status.entry.as_mut()) {
-            entry.recovery = report::RecoveryStatus::NO_ATTEMPT.recovery(t);
-        }
         statuses
+    }
+
+    /// Readers receive the [`Plant::HeldNoRecovery`] version of `member`'s sealed report. Each `Held` entry on the
+    /// planted cell's volume takes [`report::Recovery::UNAVAILABLE`] where the entry still encodes. The report keeps
+    /// its boot, sequence, stamp, host part and remaining entry fields under a new tag. The agent's statuses,
+    /// latches and health bit match the legal run. The run counts as planted once an entry's recovery part changes.
+    fn unrecorded(&mut self, member: usize, bytes: Vec<u8>) -> Vec<u8> {
+        let planted = |at: &usize| self.config.planted_at(Plant::HeldNoRecovery, *at);
+        let Some(at) = (0..self.cells.len()).find(planted) else {
+            return bytes;
+        };
+        let volume = self.cells[at].placement.volume;
+        let host = self.topology.members[member].host;
+        let key = |host: Host| Some(report::ReportKey::derive(&host_key(host)));
+        let Ok(mut sealed) = report::Reader::default().accept(&bytes, key) else {
+            return bytes;
+        };
+        let mut changed = false;
+        let held = |entry: &&mut report::VolumeEntry| {
+            entry.phase == Some(OwnerPhase::Held) && entry.volume == volume
+        };
+        for entry in sealed.entries.iter_mut().filter(held) {
+            let bare = report::VolumeEntry {
+                recovery: report::Recovery::UNAVAILABLE,
+                ..*entry
+            };
+            if bare != *entry && bare.encode().is_ok() {
+                *entry = bare;
+                changed = true;
+            }
+        }
+        if !changed {
+            return bytes;
+        }
+        self.planted = true;
+        let writer = (host, &host_key(host), sealed.writer.boot);
+        let slot = (sealed.sequence, sealed.sealed_at_us);
+        use crate::failover::report::{ENTRY_LEN, form_tests::sealed_as};
+        sealed_as::<ENTRY_LEN>(sealed.schema, writer, &sealed.host, &sealed.entries, slot)
     }
 
     /// The status `serving`, a tenure of cell `at` on `member`, publishes at `t`: its authority's phase, tenure and
@@ -5176,6 +5237,42 @@ impl<'c> Fleet<'c> {
                 phase,
             )
         }
+    }
+
+    /// Records the attachments, workers and recovery gauges of a report the fleet accepted from `member`'s host in
+    /// this round. [`HostLog::headrooms`] records the host's first gauge triple and each subsequent change.
+    /// [`HostLog::held_slots`] records a row for each standing hold on the host's first accepted report of the
+    /// boot. On later reports, it records a row for each standing hold whose `since` exceeds the previous accepted
+    /// report's round. [`HostActor::slot`] stores the round and recovery gauge of the latest report the fleet
+    /// accepted from the host's present boot.
+    pub(super) fn sealed_headroom(&mut self, live: &Live<'_>, member: usize, gauges: [Gauge; 3]) {
+        let round = self.round - self.host_start;
+        let host = self.hosts[member].host.get();
+        let last = (self.log.headrooms.iter()).rfind(|(_, of, _)| *of == host);
+        if last.is_none_or(|(_, _, before)| *before != gauges) {
+            self.log.headrooms.push((round, host, gauges));
+        }
+        let kept = self.hosts[member].slot.map(|(round, _)| round);
+        let holds: Vec<(usize, super::volumes::Held)> = self.holds(live, member).collect();
+        let loads = (0..self.cells.len()).filter(|&at| {
+            self.cells[at].holder == member
+                && (live[at].as_ref())
+                    .is_some_and(|serving| serving.client.state() != SessionState::Active)
+        });
+        let alone = holds.len() == 1 && loads.count() == 0;
+        for (at, held) in holds {
+            if kept.is_none_or(|kept| kept < held.since) {
+                self.log.held_slots.push(HeldSlot {
+                    since: held.since,
+                    host,
+                    shard: self.cells[at].placement.shard.get(),
+                    round,
+                    gauge: gauges[2],
+                    alone,
+                });
+            }
+        }
+        self.hosts[member].slot = Some((round, gauges[2]));
     }
 
     /// Each entry pairs a cell with its restart or takeover hold on `member`. Serving the cell on `member` excludes
@@ -5721,6 +5818,7 @@ impl<'c> Fleet<'c> {
                 self.restart_named(live, slots, at)?;
                 continue;
             }
+            self.restart_looked();
             if let Some(due) = self.refused_due() {
                 self.rerun_refused(live, slots, due)?;
                 continue;
@@ -6622,13 +6720,13 @@ impl<'c> Fleet<'c> {
                         drop(client);
                         self.end_wait(at, member);
                         self.queue_rerun(at, member, &exit, true);
-                        if let crate::host::Exit::Held { .. } = exit {
+                        if let crate::host::Exit::Held { recovery } = exit {
                             let role = role.expect("the role an ended incarnation read");
                             self.held_as_marked(
                                 at,
                                 member,
                                 super::volumes::Held::of_role(role, refusal),
-                                &exit,
+                                recovery,
                             );
                         }
                         let cell = &mut self.cells[at];
@@ -6686,10 +6784,10 @@ impl<'c> Fleet<'c> {
                     // exit ended the wait's process at this period, as an idle period's does: the supervisor
                     // reads the child's end under that label where the host next runs the process, which takes a
                     // start of its own from the core.
-                    if let crate::host::Exit::Held { .. } = exit {
+                    if let crate::host::Exit::Held { recovery } = exit {
                         self.cells[at].refuse(super::owners::blocker(&exit, refusal), false);
                         let held = super::volumes::Held::of_takeover(refusal);
-                        self.held_as_marked(at, member, held, &exit);
+                        self.held_as_marked(at, member, held, recovery);
                     } else {
                         self.note_waited(member, at, &exit);
                     }

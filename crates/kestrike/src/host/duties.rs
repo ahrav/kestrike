@@ -91,7 +91,8 @@
 //! the next view's read settles the set before the next capture start. A due handoff, a capture start with no free
 //! checkpoint slot, a stage refused for placement and, for duties with no capture policy, a due publication set
 //! [`Duties::roll_due`]. At the bound, duties built through both [`Duties::capturing`] and [`Duties::rolling`] roll
-//! the tenure when a record read passes `standby_met` and the duties' read names that record's checkpoint and cut:
+//! the tenure. [`Duties::roll_starts`] requires the viewed shard record to name the tenure and the duties read to agree
+//! with the viewed record on its checkpoint and cut. The roll's steps:
 //! stop fills,
 //! publish a capture unless a capture start with no free checkpoint slot or a stage refused for
 //! placement set `roll_due`, stop mutations, seal and certify the suffix with a [`Job::Certify`], withdraw for
@@ -217,9 +218,7 @@ use crate::storage::page_coverage::{Cover, Entry as CoverageEntry, PageRequest, 
 use crate::storage::store::{
     AT_ONCE, Read, Refusal, Store, StoreError, Tally, Version, WatermarkLog,
 };
-use crate::storage::{
-    CaptureError, Disk, LoadedEnds, Platform, PolledRefusal, PolledReport, Readiness,
-};
+use crate::storage::{CaptureError, Disk, Platform, PolledRefusal, PolledReport, Readiness};
 
 /// `Viewing`, `Confirming` and `Opening` each cover both an outstanding job and the wait before its retry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -463,7 +462,6 @@ pub struct Duties<'l, S, L, P: Platform> {
     periods: Periods,
     open: Open,
     possible: Set,
-    ends: Option<LoadedEnds>,
     read: Option<Read<ShardRecord>>,
     writing: bool,
     open_at: u64,
@@ -526,6 +524,8 @@ pub struct Duties<'l, S, L, P: Platform> {
     capture: Option<capture::Capture>,
     /// The last view read a shard record that names this tenure.
     viewed_tenure: bool,
+    /// The tenure's last adopted view returned both records.
+    viewed_whole: bool,
     /// The layout the set was built under.
     layout: Option<Layout>,
     /// `unsettled` holds the checkpoints of Publishes with an unknown outcome until an acknowledged own write
@@ -541,10 +541,13 @@ pub struct Duties<'l, S, L, P: Platform> {
     step_at: u64,
     /// `need_at` sets the earliest turn time for a step ahead of `step_at`.
     need_at: u64,
+    step_retried: bool,
     suffix_seen: u64,
     step_from: Option<(Version, bool)>,
     #[cfg(test)]
     pub(crate) period_only: bool,
+    #[cfg(test)]
+    pub(crate) margin_only: bool,
     /// A suffix step holds the set on the lane.
     stepping: bool,
     /// The signals of the last suffix step that returned them. `due` is `None` until a step returns them, and after a
@@ -632,7 +635,6 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             periods,
             open: Open::Due,
             possible: Set::Unbuilt,
-            ends: None,
             read: None,
             writing: false,
             open_at: 0,
@@ -667,16 +669,20 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             acknowledged: Vec::new(),
             capture: None,
             viewed_tenure: false,
+            viewed_whole: false,
             layout: None,
             unsettled: None,
             wrote: Vec::new(),
             quarantine: Gauge::Unavailable,
             step_at: 0,
             need_at: 0,
+            step_retried: false,
             suffix_seen: 0,
             step_from: None,
             #[cfg(test)]
             period_only: false,
+            #[cfg(test)]
+            margin_only: false,
             stepping: false,
             due: None,
             #[cfg(test)]
@@ -738,9 +744,13 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             return Some(exit);
         }
         self.inbound(owner, now);
-        self.intake(owner, now);
+        if !self.delivered.is_empty() {
+            self.intake(owner, now);
+        }
         self.acknowledged.clear();
-        self.reclaimed = None;
+        if self.reclaimed.is_some() {
+            self.reclaimed = None;
+        }
         let mut paged = false;
         let mut stepped = false;
         if let Some(done) = self.lane.poll() {
@@ -960,6 +970,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             volume: self.records.holder.volume,
             shard: owner.tenure().shard(),
             sent_at: owner.serving_sample(),
+            paired: self.viewed_whole,
         };
         if self.lane.submit(job).is_ok() {
             self.stamp = stamp;
@@ -1198,6 +1209,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             false => (polled, listed, stamp),
         });
         let errors = [volume.as_ref().err(), shard.as_ref().err()];
+        self.viewed_whole = errors == [None, None];
         let refused = (errors.into_iter().flatten())
             .any(|e| matches!(e, StoreError::Codec(_) | StoreError::Absent));
         let ended = client_withdrawn(owner, errors.into_iter().flatten(), now) || refused;
@@ -1458,9 +1470,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let unbuilt = matches!(self.possible, Set::Unbuilt);
         let attached = !unbuilt || owner.admits_layout(&layout);
         let reconciled = unbuilt || self.reconciles(&shard);
-        self.ends = owner.certified();
-        let loaded = self.ends.is_some();
-        if !(names && admits && manifest && bound && attached && reconciled && loaded) {
+        if !(names && admits && manifest && bound && attached && reconciled) {
             self.open = Open::Stopped;
             return;
         }
@@ -1669,8 +1679,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                     .read
                     .take()
                     .expect("an open follows its confirmed read");
-                let ends =
-                    (self.ends.clone()).expect("an open follows the view that took the ends");
+                let ends = (owner.certified())
+                    .expect("an open starts on a Live owner, whose volume stays open");
                 Job::Open {
                     possible: self.take_set(),
                     read,
@@ -1754,6 +1764,13 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         }
         if !self.roll_active() {
             self.step_at = 0;
+            #[cfg(test)]
+            if self.margin_only {
+                return;
+            }
+            if self.rolling.is_some() {
+                self.view_at = 0;
+            }
         }
     }
 
@@ -1803,11 +1820,17 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             (due.handoff && !before.handoff) || (due.publication && !before.publication)
         });
         let idle = early == Some(true) && !wrote && !signalled;
-        let held = !outpaced && (stepped.is_err() || idle);
+        let failed = !outpaced && matches!(&stepped, Err(WriteRefused::Store(_)));
+        let again = failed && !self.step_retried;
+        self.step_retried = failed || (self.step_retried && !wrote);
+        let held = !outpaced && !again && (stepped.is_err() || idle);
         self.need_at = match held {
             true => self.step_at,
             false => 0,
         };
+        if again {
+            self.view_at = 0;
+        }
         #[cfg(test)]
         {
             self.step_refusal = stepped.as_ref().err().copied();
@@ -1856,6 +1879,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 let committed = slot.is_some() && slot == self.settling;
                 if committed {
                     self.fulfilled();
+                    self.step_behind_publish();
                 }
                 (self.read, self.settling, self.unsettled) = (Some(read), None, None);
                 committed
@@ -2108,7 +2132,7 @@ mod margin_tests;
 mod observed_tests;
 #[cfg(test)]
 #[path = "duties_read_fault_tests.rs"]
-mod read_fault_tests;
+pub(super) mod read_fault_tests;
 #[cfg(test)]
 #[path = "duties_reclaim_tests.rs"]
 mod reclaim_tests;

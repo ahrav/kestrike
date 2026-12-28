@@ -20,7 +20,7 @@ use super::cell::measure::{
 use super::cell::owner::{Cpus, Cut, RETIRING, cpus, startable};
 use super::cell::phases::{self, Plan, Stretch};
 use super::cell::record::{
-    Binding, LOAD_SOURCE, Provenance, RECORD, SAMPLES, busy_relayed, cell_ended,
+    Attached, Binding, LOAD_SOURCE, Provenance, RECORD, SAMPLES, busy_relayed, cell_ended,
 };
 use super::cell::said::{entered, said};
 use super::cell::shape::{Arena, Record, VARIABLE};
@@ -38,7 +38,9 @@ use crate::storage::warm_cycle;
 pub(super) const USAGE: &str = "\
 composed measure: a workload file that ends with a composition member, against a bound EBS volume in five phases.
 The command runs the phases, the bind, the release and the judge of the cell's measure command over a full
-volume. It reads the variables of the cell's measure command as that command's usage text states them, and it
+volume. It reads the variables of the cell's measure command as that command's usage text states them, less
+KESTRIKE_CELL_COMPARE, KESTRIKE_CELL_ENDS and KESTRIKE_CELL_CLOCK, which it ignores: it compares whole, runs
+five phases, attaches the cases' clock and keeps the harness's bounds where KESTRIKE_CELL_SHAPE is unset. It
 refuses a set KESTRIKE_CELL_STEP. Run the ignored case as root in the host's PID namespace:
   <test executable> --ignored --exact storage::device::spdk::hardware_tests::cell::plan_tests::composed::measure::measure --nocapture
 A run that enters a row starts a release test executable built with KESTRIKE_MEASURE_INSTALL_RUN=shipped, as
@@ -296,6 +298,8 @@ impl<'a> Bench<'a> for Bound<'a, '_> {
             cycle: self.cycle,
             bytes: self.bytes,
             depth: self.depth,
+            tick: self.tick,
+            bounded: self.bounded,
             budget: self.budget,
             unstopped: false,
             io: None,
@@ -688,6 +692,7 @@ fn measured(var: Var<'_>, kind: Kind<'_>) -> i32 {
         released,
         judge,
         provenance,
+        Attached::scripted(),
     );
     let locked = sealing.is_some();
     drop((copy, lines));

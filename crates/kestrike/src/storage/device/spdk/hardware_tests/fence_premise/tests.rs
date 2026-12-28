@@ -145,7 +145,8 @@ impl Rig {
         };
         let ((holder, first), (issuer, second)) = (host(1), host(2));
         let arena = || arena_on(TestPlatform::heap(4096), 16, 5);
-        let dir = crate::scratch::own_dir(&std::env::temp_dir(), "fence-premise", 0o700);
+        let dir =
+            crate::scratch::own_dir(&crate::bind::fixture::temp_base(), "fence-premise", 0o700);
         let rig = Self {
             arenas: [arena(), arena()],
             registry,
@@ -393,7 +394,9 @@ fn no_two_writes_of_one_block_carry_the_same_bytes() {
 /// two writes end with the preempt's abort status, the first at once and the second three turns later. The
 /// holder says `READY` behind its first completed write, stops at its first refused completion with both of its
 /// writes in flight, collects the terminal still owed, and reads `counted`. Its record holds the trial's line
-/// with every write as a row, and its `RESULT` names the SHA-256 of the record as the file holds it.
+/// with every write as a row, and its `RESULT` names the SHA-256 of the record as the file holds it. Its header
+/// states the four standing limits, held here word for word: every other case compares these four with the
+/// rig's own list or with another header's.
 #[test]
 fn the_holders_trial_ends_at_its_first_refused_completion_with_every_terminal_collected() {
     let (rig, [holder, _]) = Rig::new();
@@ -458,10 +461,17 @@ fn the_holders_trial_ends_at_its_first_refused_completion_with_every_terminal_co
     assert_eq!(header["seed"], json!("0x0000000000000009"));
     assert_eq!(header["word_ns"], json!(60_000 * MS));
     assert!(header["start"]["realtime_ns"].is_string(), "{header}");
-    let stated = header["limits"].as_array().map(Vec::len);
+    let standing = json!([
+        "a change ahead of a block's first read is never seen",
+        "a late completion alone shows nothing",
+        "a submit proves host custody alone; neither depth nor a withheld completion proves the provider held a \
+         write",
+        "zero landings do not establish the premise; a bound from them assumes independent trials of one rate, \
+         unchecked",
+    ]);
     assert_eq!(
-        (&header["pairs"][0]["role"], stated),
-        (&json!("holder"), Some(4))
+        (&header["pairs"][0]["role"], &header["limits"]),
+        (&json!("holder"), &standing)
     );
     let note = line["notes"][0][1].as_str().expect("the taking's note");
     let taken =

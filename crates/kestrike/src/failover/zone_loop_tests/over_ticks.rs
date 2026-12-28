@@ -132,6 +132,10 @@ fn fence_in(
         seen.live += usize::from(view.verdict == HostEvidence::Live);
         let alarmed = |outcome: &&Outcome| matches!(outcome.verdict, Verdict::Alarm(_));
         seen.alarms += outcomes.iter().filter(alarmed).count();
+        for outcome in outcomes.iter().filter(alarmed) {
+            let fence = Verdict::Alarm(Reason::Fence);
+            assert_eq!(outcome.verdict, fence, "survey {at}: {:?}", outcome.step);
+        }
         let fence = end_alarmed(owner, Reason::Fence);
         seen.fences += outcomes.iter().filter(|outcome| fence(outcome)).count();
         note(&mut seen.fenced, at, outcomes.iter().any(&fence));
@@ -224,6 +228,45 @@ fn ticks_that_ran_over_fence_at_the_first_survey_up_to_the_age_bound_and_never_p
             let fenced = (90 - waited, Some(waited + 1));
             assert_eq!((seen.fences, seen.fenced), fenced, "{row}");
             assert_eq!(seen.rows, protected, "{row}");
+        }
+    }
+}
+
+#[test]
+fn a_zone_whose_ticks_start_past_the_age_bound_reads_late_on_one_of_each_two_statuses() {
+    use crate::failover::report::alarm_tests::controls::Step as Sealed;
+    use crate::failover::report::alarm_tests::{catalog, firing_times, part, row};
+    let late = row(&catalog(), "status-late");
+    let window_us = late["window"]["us"].as_u64().unwrap();
+    let bounds = super::config::config_of(8).validate().unwrap();
+    let config = bounds.config();
+    let bound_us = bounds.silent_us() + config.report_period_us + config.tick_us;
+    assert_eq!((window_us, bound_us), (2 * TICK, SILENT + PERIOD));
+    let spacing_us = bound_us + TICK;
+    let seen = fence(spacing_us, &[spacing_us], Owner::Lost, 12);
+    assert_eq!(steps(&seen), [None; 4], "the zone reads no nomination");
+    assert_eq!(seen.rows.get("(Protected, None)"), Some(&12));
+    // Each tick publishes one status at or after its start and before the next tick starts.
+    let instants = spacing_us / TICK;
+    for delays in [[0, 0], [8, 0], [0, 8], [4, 8]] {
+        let mut history = Vec::new();
+        let mut published = Vec::new();
+        for tick in 0..12 {
+            let delay = delays[tick % 2];
+            for instant in 0..instants {
+                if instant == delay {
+                    published.push(history.len());
+                    history.push(Sealed::Status(vec![part(1, tick as u64 + 1)]));
+                } else {
+                    history.push(Sealed::Tick);
+                }
+            }
+        }
+        let (fired, at) = firing_times(&late, &history);
+        for pair in published.windows(3) {
+            let (first, third) = (at[pair[0]], at[pair[2]]);
+            let between = fired.iter().any(|on| first < *on && *on <= third);
+            assert!(between, "{delays:?}: no firing in ({first}, {third}]");
         }
     }
 }

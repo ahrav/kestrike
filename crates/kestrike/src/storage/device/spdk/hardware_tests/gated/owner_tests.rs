@@ -189,8 +189,9 @@ impl<'a> Inside<'a, Sim<'a>> for Doubled {
     fn wrap(&mut self, capped: Capped<SimDisk>, pair: Pair) -> Capped<Reserving> {
         let bytes = capped.geometry().capacity;
         let issued = self.pinned.unwrap_or(pair);
-        let doubled =
-            reserving_as(capped.into_inner(), &self.registry, issued, 1).with_limits(self.limits);
+        let doubled = reserving_as(capped.into_inner(), &self.registry, issued, 1)
+            .with_limits(self.limits)
+            .with_medium_open();
         Capped::new(doubled, bytes).unwrap_or_else(|_| panic!("the cap of a capped disk"))
     }
 
@@ -614,6 +615,18 @@ impl ServingClock for Counted {
     }
 }
 
+struct Leapt(BootClock, Rc<Cell<u64>>);
+
+impl ServingClock for Leapt {
+    fn now_us(&self) -> Option<u64> {
+        self.0.now_us().map(|boot| boot + self.1.get())
+    }
+
+    fn clear_suspend(&mut self) {
+        self.0.clear_suspend();
+    }
+}
+
 #[test]
 fn a_tenure_opens_the_serving_clock_of_its_run_once_and_reads_it() {
     let setup = owner_setup();
@@ -640,13 +653,15 @@ fn a_tenure_opens_the_serving_clock_of_its_run_once_and_reads_it() {
 
 /// Each turn of the fill blocks the owner's thread for one and a half report deadlines of the device double.
 #[test]
-fn a_fill_whose_turns_outlast_the_report_deadline_is_acknowledged_on_the_paced_clock_alone() {
+fn a_fill_whose_turns_outlast_the_report_deadline_is_acknowledged_inside_the_window_and_errs_past_it()
+ {
     use super::super::cell::channel::Replied;
     use super::ops::{Link, Plant};
     use super::ops_tests::{fill, replied, served};
     let floor = super::owner::DEADLINE_FLOOR_US;
     let stall = Duration::from_micros(floor + floor / 2);
-    let filled = |serving_clock: &dyn Fn() -> Box<dyn ServingClock>| {
+    let ahead = Rc::new(Cell::new(0_u64));
+    let filled = |serving_clock: &dyn Fn() -> Box<dyn ServingClock>, leap_us: u64| {
         let setup = owner_setup();
         let arena = shape().arena(TestPlatform::heap(4096));
         let (mut rig, _) = rig(&arena);
@@ -654,9 +669,11 @@ fn a_fill_whose_turns_outlast_the_report_deadline_is_acknowledged_on_the_paced_c
             limits: ReservationLimits::new(8, 2, floor, floor).unwrap(),
             ..Doubled::new()
         };
+        let leaping = Rc::clone(&ahead);
         let link: Link = Box::new(move |(request, ended), _| {
             if request.is_some() && ended.is_none() {
                 std::thread::sleep(stall);
+                leaping.set(leaping.get() + leap_us);
             }
         });
         let run = Run {
@@ -674,10 +691,14 @@ fn a_fill_whose_turns_outlast_the_report_deadline_is_acknowledged_on_the_paced_c
         let seen = seen.borrow().clone();
         (replied(&replies), seen, tenured)
     };
-    let (paced, seen, tenured) = filled(&Paced::open);
+    let (paced, seen, tenured) = filled(&Paced::open, 0);
     assert_eq!(paced, [Replied::Acked], "{seen:?} {tenured:?}");
-    let (boot, seen, tenured) = filled(&boot_clock);
-    assert_eq!(boot, [Replied::Error], "{seen:?} {tenured:?}");
+    let (boot, seen, tenured) = filled(&boot_clock, 0);
+    assert_eq!(boot, [Replied::Acked], "{seen:?} {tenured:?}");
+    let leapt =
+        || -> Box<dyn ServingClock> { Box::new(Leapt(BootClock::default(), Rc::clone(&ahead))) };
+    let (past, seen, tenured) = filled(&leapt, super::owner::WINDOW_US + 1);
+    assert_eq!(past, [Replied::Error], "{seen:?} {tenured:?}");
 }
 
 #[test]
@@ -1924,6 +1945,8 @@ fn device<'a, 'l>(
         cycle: 1,
         bytes: shape().bytes,
         depth: 8,
+        tick: shape().tick(),
+        bounded: shape().bounded(),
         budget: ENGINE_BUDGET,
         unstopped: false,
         io: None,
@@ -2004,6 +2027,11 @@ fn a_device_rig_over_another_owner_lock_or_another_volume_is_refused_binding_ahe
     assert!(
         refused.is_err_and(|why| why.starts_with("mappings ")),
         "no mappings behind the lock"
+    );
+    let single = direct().single(&rig, &local);
+    assert!(
+        single.is_err_and(|why| why.starts_with("mappings ")),
+        "the single-reach read of mappings that do not read is an error, where `Ok(None)` names a shared volume"
     );
 }
 
@@ -2295,10 +2323,11 @@ fn a_serving_tenure_that_ends_through_a_retirement_request_parks_and_returns() {
         "the park published its parked status and ended on the stop the owner's release raised"
     );
     let parked = last.expect("a parked status");
+    let entry = parked.entry.expect("the entry of the tenure that ended");
     assert_eq!(
-        (parked.entry.is_none(), parked.ended.is_some()),
+        (entry.tenure.is_some(), parked.ended.is_some()),
         (true, true),
-        "the gated duties hold no status link, so the parked status carries the exit's label and no entry"
+        "the duties publish through the link, so the parked status keeps the tenure's entry"
     );
     assert_eq!(counts, (1, 0));
 }
@@ -2309,7 +2338,6 @@ fn a_serving_tenure_that_ends_through_a_retirement_request_parks_and_returns() {
 #[test]
 fn a_returned_driver_whose_stop_the_rig_could_not_prove_runs_no_park_and_publishes_no_parked_status()
  {
-    use crate::failover::report::Phase;
     let mut doubled = Doubled {
         unstopped: Unstopped::AtStop,
         ..Doubled::new()
@@ -2321,9 +2349,9 @@ fn a_returned_driver_whose_stop_the_rig_could_not_prove_runs_no_park_and_publish
         "{tenured:?}"
     );
     assert_eq!(
-        (left, last.map(|status| status.phase)),
-        (None, Some(Phase::Starting)),
-        "no park ran behind the stop the rig could not prove, and the link's cell holds no parked status"
+        (left, last),
+        (None, None),
+        "no park ran behind the stop the rig could not prove, and the serving turns emptied the link's cell"
     );
     assert_eq!(counts, (1, 0), "the driver was stopped once");
 }
@@ -5096,6 +5124,11 @@ fn the_endpoint_at_a_concurrency_of_thirty_two_under_the_product_s_shape_holds_e
         (wider(config.caps.slots), wider(config.serve.slots)),
         (40, 40),
     );
+    within(
+        "a reply for each of the peer's 32 PUTs, a PARKED answer for 2 parked GETs and 2 answers for 6 reading GETs within the reply ring",
+        (32 + 2 + 2, wider(config.serve.replies)),
+        (36, 40),
+    );
     let response = arena.config().pool(PoolKind::ReadResponse).count;
     within(
         "the slots past the PUT cap within the read operations",
@@ -6746,8 +6779,15 @@ fn a_stored_page_past_its_cap_or_a_record_of_other_pages_is_refused_sizing_pages
 
     let setup = owner_setup();
     let past = u32::try_from(crate::storage::store::ITEM_LIMIT + 1).unwrap();
-    let wide = |record: &mut ShardRecord| record.page_cap = past.try_into().unwrap();
-    seeded_for(&setup, wide, true);
+    seeded_for(&setup, |_| {}, true);
+    let read = shard_read(&setup);
+    let wide = ShardRecord {
+        page_cap: past.try_into().unwrap(),
+        ..*read.value()
+    };
+    let key = Key::Shard(wide.shard);
+    let bytes = crate::failover::records::Record::encode(&wide);
+    crate::soak::planted(&setup.lock, key, read.version(), bytes);
     let tenured = refused_with_no_driver(&setup, Run::of(1), "sizing-pages");
     assert!(
         (tenured.reason.as_deref())
@@ -9060,7 +9100,7 @@ fn a_seeding_cut_behind_its_volume_record_is_refused_store_at_the_next_start_and
     assert_eq!(judged, (false, "check:5".to_owned(), None));
 }
 
-fn first_attach(setup: &Setup) -> AttachmentEvent {
+pub(super) fn first_attach(setup: &Setup) -> AttachmentEvent {
     let binding = crate::failover::fresh::tests::local_record()
         .binding()
         .clone();

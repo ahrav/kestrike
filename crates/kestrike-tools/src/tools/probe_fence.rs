@@ -36,10 +36,15 @@
 //! it leaves as it is; the tool ends once the kernel has ended the command it stops, since the
 //! shared capture's wait behind its kill has no bound. A command that ends in time and leaves a
 //! process that holds its output open ends the tool so as well, at 120 seconds, with the line
-//! `it ran past 120 seconds`, exit 2 and no receipt. The tool keeps a command's whole output
-//! in memory until the command ends or its deadline falls, and cuts it then: a large output
-//! that ends can exhaust the memory, and the deadline bounds what the tool accepts and is no
-//! ceiling of bytes. The tool takes the shared capture's reading of a command's end as it is:
+//! `it ran past 120 seconds`, exit 2 and no receipt. The tool keeps the first 16,000 bytes of
+//! each of a command's two streams, four bytes, the longest encoding of a code point, for each
+//! code point a receipt keeps, and reads what a stream holds behind them to the stream's end
+//! without keeping it: the first 4,000 code points of an output of any length read from the
+//! kept bytes as from the whole, and a command that writes on costs the tool no further memory.
+//! The tool judges the 120 seconds by the time at which the shared capture saw the command's
+//! end, the latest of its readings behind the end of each stream and behind the command's exit,
+//! and reads no clock of its own behind the capture's return. The tool takes the shared
+//! capture's reading of a command's end as it is:
 //! a command that makes the tool its tracer and stops reads as ended, with a status that holds
 //! no exit code. It ends the tool with exit 2 and no receipt, at once where it closed both
 //! streams and at 120 seconds where it holds one open, and the tool leaves that child alive,
@@ -148,7 +153,7 @@ mod recorder {
     use std::os::unix::fs::MetadataExt;
     use std::os::unix::process::ExitStatusExt;
     use std::path::{Path, PathBuf};
-    use std::process::{Command, Stdio};
+    use std::process::{Command, Output, Stdio};
     use std::time::{Duration, Instant};
 
     use super::NAME;
@@ -160,7 +165,7 @@ mod recorder {
     use crate::chaos_judges::core::{LEDGER_BYTES, receipt_directory};
     use crate::json::{self, Integer, Object, Text, Value};
     use crate::process::{
-        Environment, INTERRUPT, Interrupted, captured_within, exec_last, install_handlers,
+        Environment, INTERRUPT, Interrupted, exec_last, install_handlers, kept_within,
         refuse_ignored_sigchld,
     };
     use crate::shell;
@@ -171,6 +176,10 @@ mod recorder {
     const USAGE: &str = "usage: probe-fence LEDGER FENCE";
     /// The code points a receipt keeps of one command's output.
     const KEPT: usize = 4000;
+    /// The bytes the tool keeps of each stream of a command: four, the longest encoding of a code
+    /// point, for each code point a receipt keeps. The first [`KEPT`] code points of an output
+    /// end within its first `BOUND` bytes, so they read from the kept bytes as from the whole.
+    const BOUND: usize = 4 * KEPT;
     /// The longest run of one command. The reach probe ends its own commands at its
     /// [`DEADLINE`] and states the cause, so this bound stands above that one.
     const LIMIT: Duration = Duration::from_secs(120);
@@ -247,9 +256,9 @@ mod recorder {
     }
 
     /// `ran` starts `command`, which [`prepared`] made of `line`, and returns the command's
-    /// exit status and its output as a receipt keeps it. A recorded signal ends the tool ahead
-    /// of the start and while the command runs, and a command whose end gives no exit status
-    /// ends it behind the run.
+    /// exit status and its output as a receipt keeps it, read from the first [`BOUND`] bytes of
+    /// each stream, which are all the capture keeps. A recorded signal ends the tool ahead
+    /// of the start and while the command runs, and [`judged`] ends it behind the run.
     fn ran(line: &Text, command: &mut Command) -> Result<(i32, Text), Stop> {
         let cannot = |why: String| unrun(line, &why);
         INTERRUPT
@@ -257,13 +266,30 @@ mod recorder {
             .map_err(|stop| signalled(stop, &format!("ahead of its start of {}", line.repr())))?;
         let begun = Instant::now();
         let child = command.spawn().map_err(|error| cannot(error.to_string()))?;
-        let output = captured_within(child, LIMIT, &INTERRUPT)
+        let (output, ended) = kept_within(child, LIMIT, BOUND, &INTERRUPT)
             .map_err(|stop| signalled(stop, &format!("while {} ran", line.repr())))?
             .map_err(|error| cannot(error.to_string()))?
             .ok_or_else(|| cannot(format!("it ran past {} seconds", LIMIT.as_secs())))?;
-        // The capture gives the output of a command that closed both streams within the limit
-        // and whose end it first saw behind it. The tool takes no end it saw that late.
-        if begun.elapsed() > LIMIT {
+        judged(line, begun, output, ended)
+    }
+
+    /// `judged` is what the tool takes of `line`'s command, which it started behind the reading
+    /// `begun` and whose end the capture saw at `ended`: the command's exit status and its
+    /// `output` as a receipt keeps it. It reads no clock, so the time between the end the
+    /// capture saw and this judgment refuses no command. A command whose end the capture saw
+    /// more than [`LIMIT`] behind `begun`, and one whose end gives no exit status, ends the tool.
+    fn judged(
+        line: &Text,
+        begun: Instant,
+        output: Output,
+        ended: Instant,
+    ) -> Result<(i32, Text), Stop> {
+        let cannot = |why: String| unrun(line, &why);
+        // The capture's deadline stands `LIMIT` behind its own start, which follows `begun`,
+        // and holds the ends of the two streams alone: the capture also gives the output of a
+        // command whose exit it saw behind that deadline. The tool takes no end the capture
+        // saw more than `LIMIT` behind `begun`.
+        if ended.duration_since(begun) > LIMIT {
             let seconds = LIMIT.as_secs();
             return Err(cannot(format!(
                 "it was not seen to end within {seconds} seconds"
@@ -494,6 +520,49 @@ mod recorder {
             Err(stop) => (stop.code, said(stderr.as_fd(), &stop.stderr)),
         };
         written.map_or(120, |()| code)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use std::os::unix::process::ExitStatusExt;
+        use std::process::{ExitStatus, Output};
+        use std::time::{Duration, Instant};
+
+        use super::{LIMIT, Stop, Text, judged};
+
+        /// The command began 121 seconds ahead of the clock's reading at this case's start, so a
+        /// judgment that reads the clock finds it a second past the limit of 120 seconds, and the
+        /// capture saw its end, an exit with status 3 behind a line on each stream, 120 seconds
+        /// behind its start: the tool takes the status and both lines. An end the capture saw a
+        /// nanosecond later is one the tool does not take. A tool that judges by the clock it
+        /// reads behind the capture's return refuses both ends.
+        #[test]
+        fn a_command_is_judged_by_the_time_its_end_was_seen_whatever_the_clock_reads_behind_it() {
+            let line = Text::from("stand-in");
+            let output = || Output {
+                status: ExitStatus::from_raw(3 << 8),
+                stdout: b"probed\n".to_vec(),
+                stderr: b"denied\n".to_vec(),
+            };
+            let begun = Instant::now()
+                .checked_sub(LIMIT + Duration::from_secs(1))
+                .expect("the clock holds an instant 121 seconds ahead of its reading");
+            assert_eq!(
+                judged(&line, begun, output(), begun + LIMIT),
+                Ok((3, Text::from("probed\ndenied\n")))
+            );
+            let late = begun + LIMIT + Duration::from_nanos(1);
+            assert_eq!(
+                judged(&line, begun, output(), late),
+                Err(Stop {
+                    code: 2,
+                    stdout: String::new(),
+                    stderr: "cannot run 'stand-in': it was not seen to end within 120 seconds"
+                        .to_owned(),
+                    named: true,
+                })
+            );
+        }
     }
 }
 

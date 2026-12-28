@@ -7,8 +7,8 @@ use std::rc::Rc;
 use super::super::config::StorageConfig;
 use super::super::device::sim::{Media, SimConfig, SimControl, SimDisk, sim_attached};
 use super::super::device::{
-    AttachFacts, AttachShape, BufferArena, BufferConfigError, Disk, Operation, PoolKind, PoolSpec,
-    ReservationLimits, ShapeMember, ShapeRefusal, TableError,
+    AttachFacts, AttachShape, BufferArena, BufferConfigError, Disk, HostGrant, Operation, PoolKind,
+    PoolSpec, ReservationLimits, ShapeMember, ShapeRefusal, TableError,
 };
 use super::super::ledger::EngineBudget;
 use super::super::mapping::Region;
@@ -26,7 +26,7 @@ use super::super::volume_fixture::{
     maintenance_len, specs_with,
 };
 use super::super::{ConfigError, Storage};
-use super::composed::{Composed, Pooled};
+use super::composed::{Composed, Counts, Pooled};
 use super::gate_fixture::{self, Reserving};
 use super::warm::Sourced;
 use super::warm_sim::{
@@ -69,6 +69,8 @@ pub(crate) struct Composition {
     pub(crate) inputs: Option<ReservationLimits>,
     pub(crate) window_us: u64,
     pub(crate) queue_depth: u32,
+    /// The start's host grant: what a shaped start's attach shape is derived from beside `queue_depth`.
+    pub(crate) grant: HostGrant,
     pub(crate) intervals: usize,
     pub(crate) reading: StartReading,
     pub(crate) chain: Chain,
@@ -144,6 +146,7 @@ impl Composition {
             inputs: None,
             window_us: u64::MAX,
             queue_depth: u32::from(DEPTH),
+            grant: HostGrant::UNSTATED,
             intervals: 4,
             reading: READY,
             chain: Chain {
@@ -190,6 +193,7 @@ impl Composition {
             index: Some(self.index()),
             buffers: self.buffers(),
             depth: self.depth,
+            grant: self.grant,
             tick: self.tick,
             clock: self.clock,
             serving_clock: &*self.serving.1,
@@ -366,10 +370,18 @@ fn attached_over<D: Disk>(
     authority: ServingAuthority,
     next: &NextStart<'_>,
 ) -> Result<(), StartRefusal> {
-    if next.shaped {
-        (AttachShape::admit_granted(storage, arena, &disk, next.depth))
-            .map_err(StartRefusal::Shape)?;
-    }
+    // The start attaches as the serving bring-up does: with the counts of the shape its gate returns.
+    let counts = match next.shaped {
+        true => {
+            let held = Composed::of(storage).shape_held(&Pooled::of(arena));
+            let kind = disk.attach_facts().map(|facts| facts.kind);
+            let granted = (disk.geometry(), disk.reservation_limits());
+            let kept = AttachShape::admit_derived(&held, granted, kind, next.depth, &next.grant);
+            let kept = kept.map_err(StartRefusal::Shape)?;
+            Counts::under(storage, &kept.shape).map_err(StartRefusal::Shape)?
+        }
+        false => Counts::of(storage, next.depth),
+    };
     let mut budget = next.budget;
     let shares = next.owner_bytes + next.side_list_bytes;
     let mut lent = Some(authority);
@@ -379,7 +391,7 @@ fn attached_over<D: Disk>(
         disk,
         clock_on(next.clock.scale),
         &mut lent,
-        next.depth,
+        &counts,
         next.tick,
         (&mut budget, shares),
     );
@@ -900,6 +912,19 @@ fn a_slot_count_one_above_the_bound_layout_s_entry_cap_is_refused_and_the_cap_it
     };
     assert_eq!(admitted(&plan(cap + 1), &written), Err(refused));
     assert_eq!(refused.stage(), "plan");
+
+    let past = plan(cap + 1);
+    let (storage, arena) = (
+        past.storage_built(),
+        super::super::volume_fixture::arena_with(POOLS.0, POOLS.1),
+    );
+    let (volume, _control) = serving(&storage, &arena, &written);
+    let layout = layout();
+    let source = Some(sourced(&written, &layout));
+    let unchanged = volume.admit_start(&past.start(), source);
+    assert_eq!(unchanged, Ok(()), "a serving slot count past the cap");
+    let more = volume.admit_start(&plan(cap + 2).start(), source);
+    assert_eq!(more, Ok(()), "one slot above a serving count past the cap");
 }
 
 #[test]
@@ -941,6 +966,20 @@ fn a_lower_shard_limit_or_another_enabled_shard_count_is_refused_under_an_unchan
             (c.shards, c.fills) = (vec![limit], vec![4]);
         })
     };
+    let third = Composition::fixture(POOLS, BUDGET).changed(|c| {
+        let slots = c.storage.volume.slot_count;
+        (c.shards, c.fills) = (vec![crate::index::shard_room(slots, 3); 3], vec![3, 3, 2]);
+        c.storage.volume.recovery.jobs += 1;
+        c.storage.volume.recovery.adopt += 1;
+    });
+    assert_eq!(
+        started(&third, &written),
+        Ok(()),
+        "a job for the third shard"
+    );
+    let more = short(PlanMember::Shards, 2, 3);
+    assert_eq!(admitted(&third, &written), more, "a third shard");
+
     let (storage, arena) = (
         one(64).storage_built(),
         super::super::volume_fixture::arena_with(POOLS.0, POOLS.1),
@@ -1137,6 +1176,9 @@ fn a_warm_start_whose_index_routes_no_shard_is_refused_by_the_load_s_own_outcome
     let limits = StartRefusal::Load(MetadataOutcome::Unloadable(LoadRefusal::Limits));
     assert_eq!(volume.admit_start(&disabled.start(), source), Err(limits));
     assert_eq!(limits.stage(), "load");
+    let load = loaded(&disabled, &written, TRUSTED);
+    let unrouted = MetadataOutcome::Unloadable(LoadRefusal::Limits);
+    assert_eq!((load.outcome, load.installed), (unrouted, 0), "{load:?}");
 
     let fixture = Composition::fixture(POOLS, BUDGET);
     let unindexed = NextStart {
@@ -1319,7 +1361,8 @@ fn a_composition_that_departs_from_the_granted_shape_is_refused_by_the_shape_s_o
             ..facts(BUFFER)
         };
         let (disk, _control) = sim_attached(config_for(7), Rc::clone(&written.media), sealed);
-        let refused = AttachShape::admit_serving(&storage, &arena, &disk, DEPTH).err();
+        let refused =
+            AttachShape::admit_serving(&storage, &arena, &disk, DEPTH, &HostGrant::UNSTATED).err();
         assert_eq!(
             refused,
             Some(ShapeRefusal::Kind(kind)),
@@ -1411,6 +1454,133 @@ fn a_restart_over_a_device_of_a_262_144_grant_is_admitted_in_the_shape_of_the_de
             assert_eq!(admitted, expected, "{kind}: the admission of that start");
         }
     }
+}
+
+/// A start is judged by the queue its own driver keeps, whatever table the serving volume holds. The serving
+/// volume stands over a table of 8. Under 256,000 operations a second, 64 MiB of read buffers and 24 MiB of
+/// write buffers, a start with no Reports asks the shape of its kind's queue of 192: 191 slots beside the
+/// metadata command, 128 GETs that 256 buffers back and 63 writes. On a driver that keeps 192 commands it
+/// attaches with that shape. On one that keeps 64 it attaches with the counts of 64, which leave 63 slots, 15
+/// for the writes and 48 reads: the start itself attaches, and the admission passes. A start composed for the
+/// lower counts is refused by its read operations on either driver, since a start's storage holds what it
+/// asked. An admission that derived from the serving driver's queue of 8 would refuse each of them, and one
+/// that held a start on 64 commands to the table of 192 would refuse it for the device.
+#[test]
+fn a_start_on_a_smaller_queue_attaches_with_that_queue_s_counts_and_is_admitted() {
+    let written = written();
+    let grant = HostGrant {
+        read_bytes: 64 << 20,
+        write_bytes: 24 << 20,
+        operations: Some(256_000),
+        bytes: None,
+        clients: 2,
+        extents: 1,
+        open_writes: None,
+    };
+    let shaped = |(reads, depth): (u32, u16), queue: u32| {
+        let pools = specs_with((4, 262_144), (9, 262_144), maintenance_len(), 0);
+        Composition::over(pools, BUDGET).changed(|c| {
+            let volume = &mut c.storage.volume;
+            (volume.read_ops, volume.read_commands, volume.read_ahead) = (reads, reads, 0);
+            (c.depth, c.queue_depth, c.grant) = (depth, queue, grant);
+            c.shaped = true;
+        })
+    };
+    let (asked, lower) = ((128, 192), (48, 64));
+    let (storage, arena) = (
+        storage(1),
+        super::super::volume_fixture::arena_with(POOLS.0, POOLS.1),
+    );
+    let authority = authority(&written, layout(), None).expect("the record names a checkpoint");
+    let attached = Volume::attach(
+        &storage,
+        &arena,
+        wide_of(DeviceKind::Ebs, &written, u32::from(DEPTH)),
+        ScriptedClock::trusted(),
+        authority,
+        DEPTH,
+        TICK,
+        &mut EngineBudget::new(BUDGET),
+    );
+    let volume = attached.map_err(|(refused, _)| refused);
+    let volume = volume.expect("the serving composition attaches");
+    let layout = layout();
+    let departs = Err(StartRefusal::Shape(ShapeRefusal::Departs {
+        member: ShapeMember::ReadOps,
+        held: 48,
+        shape: 128,
+    }));
+    for (members, queue, expected) in [
+        (asked, 192, Ok(())),
+        (asked, 64, Ok(())),
+        (lower, 64, departs),
+        (lower, 192, departs),
+    ] {
+        let next = shaped(members, queue);
+        let disk = wide_of(DeviceKind::Ebs, &written, queue);
+        let started = started_on(&next, &written, disk);
+        assert_eq!(started, expected, "the start on a queue of {queue}");
+        let admitted = volume.admit_start(&next.start(), Some(sourced(&written, &layout)));
+        assert_eq!(admitted, expected, "the admission of that start");
+    }
+}
+
+/// The counts an attach takes stand at or under its storage's. A shape of the storage's own read share gives
+/// its counts, and so does one of fewer read operations and commands. A shape with one read operation, one
+/// read command or one command ahead more than the storage holds is refused by that member, with the storage's
+/// count as the one held: an attach over such counts would run more reads than its storage was built for.
+#[test]
+fn the_counts_of_an_attach_are_refused_where_one_passes_the_storage_s() {
+    let storage = storage(1);
+    let own = AttachShape {
+        read_ops: storage.read_ops,
+        read_commands: storage.read_commands,
+        read_ahead: storage.read_ahead,
+        table_depth: DEPTH,
+        ..AttachShape::EBS
+    };
+    assert_eq!(
+        Counts::under(&storage, &own),
+        Ok(Counts::of(&storage, DEPTH))
+    );
+    let fewer = AttachShape {
+        read_commands: own.read_commands - 1,
+        table_depth: DEPTH - 1,
+        ..own
+    };
+    let under = Counts::under(&storage, &fewer).expect("counts under the storage's");
+    assert_eq!(under.depth(), DEPTH - 1);
+    let departs = |member, held| {
+        Err(ShapeRefusal::Departs {
+            member,
+            held,
+            shape: held + 1,
+        })
+    };
+    let more_ops = AttachShape {
+        read_ops: own.read_ops + 1,
+        ..own
+    };
+    assert_eq!(
+        Counts::under(&storage, &more_ops),
+        departs(ShapeMember::ReadOps, own.read_ops)
+    );
+    let more_commands = AttachShape {
+        read_commands: own.read_commands + 1,
+        ..own
+    };
+    assert_eq!(
+        Counts::under(&storage, &more_commands),
+        departs(ShapeMember::ReadCommands, own.read_commands)
+    );
+    let more_ahead = AttachShape {
+        read_ahead: own.read_ahead + 1,
+        ..own
+    };
+    assert_eq!(
+        Counts::under(&storage, &more_ahead),
+        departs(ShapeMember::ReadAhead, u32::from(own.read_ahead))
+    );
 }
 
 pub(crate) fn capped(config: &mut StorageConfig, metadata: usize, body: usize) {
@@ -1862,6 +2032,41 @@ fn a_restart_over_a_record_that_names_no_checkpoint_yet_is_asked_the_load_s_cloc
         Ok(()),
         "no layout is bound, so no Publish names a checkpoint and no load runs"
     );
+}
+
+#[test]
+fn a_restart_over_a_record_that_names_no_checkpoint_asks_the_clock_of_the_load_behind_its_publish()
+{
+    let written = written();
+    let (storage, arena) = (
+        storage(1),
+        super::super::volume_fixture::arena_with(POOLS.0, POOLS.1),
+    );
+    let (volume, _control) = serving(&storage, &arena, &written);
+    let unnamed = ShardRecord {
+        checkpoint: None,
+        ..written.record
+    };
+    let restart = |next: &Composition| volume.admit_restart(&next.start(), &unnamed, false);
+    let unsynchronized = Reading::untrusted(Untrusted::Unknown);
+    for waits in [true, false] {
+        let refused = StartRefusal::Clock {
+            reason: Some(provider(Untrusted::Unknown)),
+            width_ns: 0,
+            bound_ns: 4_000_000,
+            waits,
+        };
+        let asked = restart(&read_as(unsynchronized, waits));
+        assert_eq!(asked, Err(refused), "an untrusted reading");
+    }
+    let awaited = StartRefusal::Clock {
+        reason: None,
+        width_ns: 2_000_000,
+        bound_ns: 4_000_000,
+        waits: true,
+    };
+    assert_eq!(restart(&read_as(TRUSTED, true)), Err(awaited));
+    assert_eq!(restart(&read_as(TRUSTED, false)), Ok(()));
 }
 
 fn reserve_pools(reservation_len: u32) -> Vec<PoolSpec> {
