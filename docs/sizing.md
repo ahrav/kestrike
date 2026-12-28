@@ -805,7 +805,11 @@ So the delta blocks bound what an owner takes in the long run:
   above its cut. A pass that lets in the whole region or more is due those
   32 or 128 blocks ahead of that last block alone: the log fills during
   such a pass wherever it starts, and the cut of a pass that starts there
-  gives the tenure the region less those blocks. A tenure that opens with the settled cut more than those
+  gives the tenure the region less those blocks. That holds while the
+  log's head rises: once the head has stood for a view period such a pass
+  is due as every other is, by the blocks it lets in, so a burst that ends
+  short of those last blocks gets its pass in the quiet behind it and the
+  next burst finds the region whole. A tenure that opens with the settled cut more than those
   32 or 128 blocks under its first block has published nothing of its own
   and starts a pass at its open. This rests on the premise
   COMPLETED-LANDS-NO-LATER of

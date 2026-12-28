@@ -738,6 +738,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             record,
             margin,
             seen: sampled.seen,
+            moving: sampled.moving,
             members: storage.members() as u64,
             run: u64::from(capture.policy.run_units().min(owner.pass_run()).max(1)),
             unit_ns: capture.policy.paced_unit_ns(),
@@ -1559,12 +1560,18 @@ pub(crate) struct Pace {
     spanned: Option<(u64, u64)>,
     /// The two kept windows, the later one first.
     pub(super) rates: [(u64, u64); 2],
+    /// The head at the last sample.
+    head: Option<u64>,
+    /// `risen` records the most recent sample time when `head` exceeded its previous sampled value.
+    risen: Option<u64>,
 }
 
-/// One sample of [`Pace`]: the three windows a projection reads, the age of the running window in microseconds,
-/// whether `head` is at or below the window's starting head, and whether the sample closed the running window.
+/// One sample of [`Pace`]: the three windows a projection reads, whether the head rose at a sample within the last
+/// view period, the age of the running window in microseconds, whether `head` is at or below the window's
+/// starting head, and whether the sample closed the running window.
 pub(crate) struct Sampled {
     pub(crate) seen: [(u64, u64); 3],
+    pub(crate) moving: bool,
     spent_us: u64,
     idle: bool,
     rolled: bool,
@@ -1580,6 +1587,10 @@ impl Pace {
     /// `seen[0]` holds the running window's blocks over its age once that age reaches `view_us.div_ceil(4)`, and
     /// `(0, view_us.div_ceil(4))` before that threshold.
     pub(crate) fn sample(&mut self, view_us: u64, now: u64, head: u64) -> Sampled {
+        if self.head.replace(head).is_some_and(|last| head > last) {
+            self.risen = Some(now);
+        }
+        let moving = (self.risen).is_some_and(|risen| now.saturating_sub(risen) <= view_us);
         if let Some((since_us, since_head)) = self.spanned.take() {
             let span_us = now.saturating_sub(since_us).max(view_us);
             self.rates = [(head.saturating_sub(since_head), span_us); 2];
@@ -1602,6 +1613,7 @@ impl Pace {
         }
         Sampled {
             seen: [running, self.rates[0], self.rates[1]],
+            moving,
             spent_us,
             idle,
             rolled,
@@ -1629,6 +1641,7 @@ struct Asked {
     record: (bool, Option<u64>),
     margin: u64,
     seen: [(u64, u64); 3],
+    moving: bool,
     members: u64,
     run: u64,
     unit_ns: u64,
@@ -1649,6 +1662,7 @@ impl Asked {
             record,
             margin,
             seen,
+            moving,
             members,
             run,
             unit_ns,
@@ -1686,6 +1700,9 @@ impl Asked {
         }
         if named() {
             last.seen = seen;
+        }
+        if named() {
+            last.moving = moving;
         }
         if named() {
             last.members = members;
@@ -1732,7 +1749,8 @@ impl Asked {
             }
         };
         let lets = blocks_let_in(pass_us, self.seen).saturating_add(self.margin);
-        let due = publish_ahead_due(&self.log, self.record, self.margin, pass_us, self.seen);
+        let (seen, moving) = (self.seen, self.moving);
+        let due = publish_ahead_due(&self.log, self.record, self.margin, pass_us, seen, moving);
         (lets, due)
     }
 }
@@ -1748,13 +1766,14 @@ fn blocks_let_in(pass_us: u128, seen: [(u64, u64); 3]) -> u64 {
 /// `publish_ahead_due` returns whether a checkpoint publication is due ahead of the log's capacity or its bound.
 /// `record` holds whether the caller holds a read of the shard record and the cut of the checkpoint that the tenure
 /// published. `pass_us` is the time of one pass in microseconds. Each entry of `seen` holds the blocks that entered
-/// the log over a span in microseconds.
+/// the log over a span in microseconds. `moving` is whether the log's head rose within the last view period.
 pub(crate) fn publish_ahead_due(
     log: &Ahead,
     (read, cut): (bool, Option<u64>),
     margin: u64,
     pass_us: u128,
     seen: [(u64, u64); 3],
+    moving: bool,
 ) -> bool {
     let Some((left, short)) = log.room else {
         return false;
@@ -1768,13 +1787,13 @@ pub(crate) fn publish_ahead_due(
     let outside = unpublished || behind.is_some_and(|behind| behind > reach);
     let for_capacity = match turning {
         // A log that turns has no bound: each pass leads the capacity by the blocks it lets in and the margin,
-        // once the capacity counts the recorded cut. When `blocks_in >= reach.saturating_mul(2)`, the `margin`
-        // lead for a counted cut lets the pass start with at most `margin` blocks left and free the region less
-        // the margin. An unpublished tenure starts a pass regardless of `left` when the turning floor lies more
-        // than the margin under the log's start.
+        // once the capacity counts the recorded cut. When `moving` and `blocks_in >= reach.saturating_mul(2)`, the
+        // `margin` lead for a counted cut lets the pass start with at most `margin` blocks left and free the region
+        // less the margin; otherwise the lead is `lets`. An unpublished tenure starts a pass regardless of `left`
+        // when the turning floor lies more than the margin under the log's start.
         Some((floor, under)) => {
             let counted = cut.is_some_and(|cut| cut <= floor);
-            let lead = match blocks_in >= reach.saturating_mul(2) {
+            let lead = match moving && blocks_in >= reach.saturating_mul(2) {
                 true => margin,
                 false => lets,
             };
