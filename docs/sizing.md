@@ -155,8 +155,8 @@ The line `budgets` of the command prints both with their sum, and an owner's
 start ends with status 1 on a host whose available memory is below that sum.
 At 20,000,000 keys of 1,024 bytes on 128 GiB the engine charge is
 3,109,428,512 bytes. Under an `engine_bytes` of 4,294,967,296 the start's
-allowance is 7,693,265,528 bytes, the capture's headroom 3,880,034,268 bytes
-and the sum 15,868,267,092 bytes.
+allowance is about 7,693 MB, the capture's headroom 3,880,034,268 bytes
+and the sum about 15,868 MB.
 
 The layout follows `keys_max` and no budget, so a start under a changed
 `engine_bytes` opens warm over a volume that the same `keys_max` laid out.
