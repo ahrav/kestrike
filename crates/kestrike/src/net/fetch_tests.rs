@@ -397,15 +397,12 @@ impl Oracle {
     /// The owner sent `header` for object `at`.
     fn owner_sent(&mut self, at: usize, header: &Header) -> Result<(), Violation> {
         let track = &mut self.tracks[at];
-        match header.kind {
-            Kind::Data => {
-                track.count = header.count;
-                track.delivered.resize(header.count as usize, false);
-                if header.index >= track.client_grant {
-                    return Err(Violation::Overcredit);
-                }
+        if header.kind == Kind::Data {
+            track.count = header.count;
+            track.delivered.resize(header.count as usize, false);
+            if header.index >= track.client_grant {
+                return Err(Violation::Overcredit);
             }
-            _ => {}
         }
         Ok(())
     }
