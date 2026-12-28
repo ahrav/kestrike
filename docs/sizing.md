@@ -215,23 +215,51 @@ make a roll due:
   an EBS volume and a rotating disk that age is one nanosecond: the block
   is sealed at the poll behind its first record, so behind the log's
   opening one client's changes, a round trip apart, take a block each. On
-  an NVMe device the age is 100 microseconds: changes less than 100
-  microseconds apart share a block, and a removed object's units return
-  that much later. The roll is due 32 blocks ahead of the last.
+  an NVMe device the age is 250 microseconds: the records that arrive
+  within 250 microseconds of a block's first record share it, and a
+  removed object's units return that much later. The roll is due 32 blocks
+  ahead of the last.
+  An NVMe plan whose delta region holds 1,024 blocks or more also lets a
+  tenure stand 256 blocks above its certified end, where every other plan
+  lets it stand 64. It reserves 256 blocks at a step and asks its store
+  steps 128 blocks ahead of each bound (`suffix_uncertified` in
+  `crates/kestrike/src/storage/device/shape.rs`, `suffix_bounds` in
+  `crates/kestrike/src/host/plan.rs`), and its roll is due 128 blocks ahead
+  of the last block. The blocks above the certified end are those a
+  restart may read as the unflushed tail: a block there that the device
+  lost, with no whole block of the tenure behind it, costs the tenure's
+  records from that block on and holds no load, so such a plan can lose the
+  records of 256 blocks that way where another can lose those of 64.
   Runs of this journal on a simulated device that answers a block's write
-  inside 20 microseconds, with fills that each record an eviction and a
-  publication, one fill behind another: at 5,000 fills a second each fill
-  took a block under both ages, and the blocks ended the tenure behind
-  16,386 fills, 3.28 s behind the first. At 25,000 fills a second a block
-  sealed at the poll behind its first record carried 3 records, the
-  recovery share held the log to 16,642 blocks a second, and the blocks
-  ended the tenure behind 24,604 fills, 0.98 s. Sealed at 100 microseconds
-  a block carried 6 records, and the blocks ended the tenure behind 49,158
-  fills, 1.97 s. At 95,000 fills a second the blocks ended the tenure
-  behind 93,459 fills under the first age, and the records' bytes and the
-  checkpoint slots below ended it behind 94,498 fills under the second,
-  each inside one second. Where the device answers a block's write in 500
-  microseconds the two ages gave the same rows: the records gather behind
+  inside 20 microseconds and a store that answers at once, with fills that
+  each record an eviction and a publication, one fill behind another: at
+  5,000 fills a second each fill took a block at one nanosecond, and the
+  blocks ended the tenure behind 16,386 fills, 3.28 s behind the first.
+  Sealed at 250 microseconds under the NVMe plan's bounds a block carried
+  two fills, and the blocks ended the tenure behind 32,772 fills, 6.56 s.
+  At 25,000 fills a second a block sealed at the poll behind its first
+  record carried 3 records, the recovery share held the log to 16,642
+  blocks a second, and the blocks ended the tenure behind 24,604 fills,
+  0.98 s. Sealed at 250 microseconds a block carried 14 records, the log
+  wrote 3,572 blocks a second, and the records' bytes and the checkpoint
+  slots below ended the tenure behind 87,711 fills, 3.51 s. At 95,000 fills
+  a second the blocks ended the tenure behind 93,459 fills under the first
+  age, and the records' bytes and the slots ended it behind 87,527 fills
+  under the second, each inside one second.
+  Where the store takes time, the certified end and the reserved end move
+  one store step at a time, and the log refuses the records past them. On
+  the same device, with the test store holding each request 5 milliseconds
+  and blocks sealed at 250 microseconds, the bounds of 64 blocks refused 10
+  percent of the fills at 5,000 fills a second, 26 percent at 25,000, 28
+  percent at 47,500 and 30 percent at 95,000, and the NVMe plan's bounds
+  refused none at any of the four. At an age of 100 microseconds the bounds
+  of 64 blocks refused 65 to 67 percent at 25,000 fills a second and more,
+  and the NVMe plan's bounds 3 percent at 47,500 and at 95,000. With the
+  store holding each request 20 milliseconds the NVMe plan's bounds refused
+  28 to 39 percent at the four paces and the bounds of 64 blocks 70 to 79
+  percent. Where the device answers a block's write in 500 microseconds the
+  ages of one nanosecond and of 250 microseconds each wrote 1,998 to 2,001
+  blocks a second at each pace: the records gather behind
   the write in flight, so the EBS volume and the rotating disk keep their
   age.
 - **The records' bytes.** Changes that arrive together share a block, and
@@ -242,6 +270,8 @@ make a roll due:
   most 42,577 publications above one cut. A checkpoint pass is due the room
   of 32 blocks ahead of that bound, at 3,960,100 bytes, and the settled
   publication of that pass gives the tenure the bytes below its cut again.
+  Under an NVMe plan's bounds the pass is due the room of 128 blocks ahead,
+  at 3,578,020 bytes.
   While that pass runs the tenure takes the bytes that were left and refuses
   each change past them, until the publication settles. At 95,000 fills a
   second, each with its eviction, the room of 32 blocks lasts 8
@@ -273,7 +303,8 @@ So the delta blocks bound what an owner takes in the long run:
   1,024 keys and 20 at 256 keys. A change of a cached key whose refill takes
   a block of its own takes two, so such an owner acknowledges 163, 40 and
   10 of those changes a second. Changes that share a block raise those
-  counts, as changes less than 100 microseconds apart do on an NVMe device.
+  counts, as the records within 250 microseconds of a block's first do on
+  an NVMe device.
   Past that pace the tenure reaches its last
   block, and until its roll each PUT ends failed and each removal that
   needs a record is refused.

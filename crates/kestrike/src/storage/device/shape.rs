@@ -227,8 +227,16 @@ impl AttachShape {
 
     pub(crate) const fn suffix_flush_ns(kind: DeviceKind) -> u64 {
         match kind {
-            DeviceKind::Nvme => 100_000,
+            DeviceKind::Nvme => 250_000,
             DeviceKind::Ebs | DeviceKind::Hdd => 1,
+        }
+    }
+
+    /// The most blocks a tenure's suffix log holds above its certified end on a device of `kind`.
+    pub(crate) const fn suffix_uncertified(kind: DeviceKind) -> u64 {
+        match kind {
+            DeviceKind::Nvme => 256,
+            DeviceKind::Ebs | DeviceKind::Hdd => 64,
         }
     }
 

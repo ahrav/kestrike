@@ -312,8 +312,7 @@ pub const fn coverage_ceiling() -> u64 {
 }
 /// The intervals of one key a coverage page keeps.
 pub const INTERVALS: usize = 4;
-/// The bounds a tenure's mutation suffix runs under. A plan for a mapped device replaces the flush interval with
-/// [`AttachShape::suffix_flush_ns`] of the device's kind.
+/// The bounds a tenure's mutation suffix runs under on a shared volume.
 pub const SUFFIX: SuffixBounds = SuffixBounds {
     limits: SuffixLimits {
         flush_ns: 1,
@@ -324,6 +323,25 @@ pub const SUFFIX: SuffixBounds = SuffixBounds {
     step: 64,
     margin: 32,
 };
+
+fn suffix_bounds(flush_ns: u64, uncertified: u64, region: u64) -> SuffixBounds {
+    let (step, margin) = (uncertified, uncertified / 2);
+    let held = (step.saturating_add(margin).saturating_mul(2)).saturating_add(uncertified);
+    let (uncertified, step, margin) = match held <= region {
+        true => (uncertified, step, margin),
+        false => (SUFFIX.limits.uncertified, SUFFIX.step, SUFFIX.margin),
+    };
+    let limits = SuffixLimits {
+        flush_ns,
+        uncertified,
+        ..SUFFIX.limits
+    };
+    SuffixBounds {
+        limits,
+        step,
+        margin,
+    }
+}
 
 /// The bounded-clock contract the volume records: smeared UTC, readings up to 10 ms wide and a 200 ppm writer
 /// rate-error bound.
@@ -661,9 +679,7 @@ pub struct Plan {
     /// The capture policy's configuration, which the policy's constructor judged on an unspent budget of the
     /// start's size.
     capture: CaptureConfig,
-    /// Mapped plans use [`AttachShape::suffix_flush_ns`] for the device kind; unmapped plans use
-    /// `SUFFIX.limits.flush_ns`.
-    flush_ns: u64,
+    suffix: SuffixBounds,
 }
 
 impl Plan {
@@ -709,6 +725,9 @@ impl Plan {
         let flush_ns = mapped.map_or(SUFFIX.limits.flush_ns, |entry| {
             AttachShape::suffix_flush_ns(entry.kind)
         });
+        let uncertified = mapped.map_or(SUFFIX.limits.uncertified, |entry| {
+            AttachShape::suffix_uncertified(entry.kind)
+        });
         let reach = mapped.map_or(Reach::Shared, |entry| identity_reach(entry.kind, entry.pci));
         let sizing = refused(&SIZING);
         let typed = |keys: &'static [&'static str], words: &str| refused(keys)(words.to_owned());
@@ -726,6 +745,8 @@ impl Plan {
         })?;
         let caps = owner(config.endpoint);
         let layout = layout(config.keys_max, largest as u64, SPARE).map_err(refused(&ENTRIES))?;
+        let region = crate::failover::records::delta_blocks(&layout);
+        let suffix = suffix_bounds(flush_ns, uncertified, region);
         let keys = usize::try_from(config.keys_max)
             .map_err(|_| typed(&KEYS, "the key count passes its type"))?;
         // The storage's object slots are the layout's entry cap, and the index admits an entry for each slot, so
@@ -831,7 +852,7 @@ impl Plan {
             no_iommu: config.no_iommu,
             owner: caps,
             capture,
-            flush_ns,
+            suffix,
         };
         let arena = (planned.arena().validate())
             .map_err(|error| reservations(format!("arena config: {error:?}")))?;
@@ -924,24 +945,13 @@ impl Plan {
         }
     }
 
-    /// The serving values of an incarnation started from this plan, over the caller's attachment listing and its
-    /// periods: the suffix bounds the plan's delta region is sized for ([`SUFFIX`]) with the flush interval of the
-    /// mapped device kind or the `SUFFIX.limits.flush_ns` default for an unmapped plan, the capture policy's
-    /// configuration that [`Plan::of`] judged through the policy's own constructor, with the capture's headroom,
-    /// and the roll cap. The request key and the status period stay unset: each is its caller's to set where it
-    /// holds a request intake or a status link.
-    ///
     /// The headroom bounds a pass's copy of its cut and its stage's units, apart from the start's budget, at that
     /// budget's size.
     pub fn serving(&self, plane: Plane, periods: Periods) -> Serving {
         let run_units = self.shape.buffer_bytes / IO_UNIT as u32;
-        let limits = SuffixLimits {
-            flush_ns: self.flush_ns,
-            ..SUFFIX.limits
-        };
         Serving {
             plane: Some(plane),
-            bounds: SuffixBounds { limits, ..SUFFIX },
+            bounds: self.suffix,
             periods,
             capture: Some((self.capture, EngineBudget::new(BUDGET), run_units)),
             roll: Deadline::new(ROLL_US).ok().map(|cap| (cap, ROLL_LEAST_US)),

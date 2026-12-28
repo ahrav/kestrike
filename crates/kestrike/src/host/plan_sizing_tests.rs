@@ -444,34 +444,70 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(least),
         grouped(delta)
     ));
-    let age = |kind: Option<crate::bind::DeviceKind>| {
+    let bounds = |kind: Option<crate::bind::DeviceKind>| {
         let entry = kind.map(crate::host::recover_reach_tests::mapped);
         let config = configured(GIB, 1024, 4096).unwrap();
         let plan = Plan::of(&config, CpuSet::empty(), entry.as_ref()).expect("the kind plans");
         let plane = Plane(Box::new(fresh_tests::plane()));
-        plan.serving(plane, config.periods).bounds.limits.flush_ns
+        plan.serving(plane, config.periods).bounds
     };
     use crate::bind::DeviceKind::{Ebs, Hdd, Nvme};
-    assert_eq!([None, Some(Ebs), Some(Hdd)].map(age), [1; 3]);
+    assert_eq!([None, Some(Ebs), Some(Hdd)].map(bounds), [SUFFIX; 3]);
+    assert_eq!(SUFFIX.limits.flush_ns, 1);
     page.states("On an EBS volume and a rotating disk that age is one nanosecond");
-    let wait = age(Some(Nvme)) / 1_000;
+    let nvme = bounds(Some(Nvme));
+    let wait = nvme.limits.flush_ns / 1_000;
     page.states(&format!(
-        "On an NVMe device the age is {wait} microseconds: changes less than {wait} microseconds apart share a \
-         block"
+        "On an NVMe device the age is {wait} microseconds: the records that arrive within {wait} microseconds \
+         of a block's first record share it"
     ));
     page.states(&format!(
-        "as changes less than {wait} microseconds apart do on an NVMe device"
+        "as the records within {wait} microseconds of a block's first do on an NVMe device"
+    ));
+    let (above, step, ahead) = (nvme.limits.uncertified, nvme.step, nvme.margin);
+    page.states(&format!(
+        "An NVMe plan whose delta region holds {} blocks or more also lets a tenure stand {above} blocks above \
+         its certified end, where every other plan lets it stand {}. It reserves {step} blocks at a step and \
+         asks its store steps {ahead} blocks ahead of each bound",
+        grouped(2 * (step + ahead) + above),
+        SUFFIX.limits.uncertified
     ));
     page.states(&format!(
-        "inside 20 microseconds, with fills that each record an eviction and a publication, one fill behind \
-         another: at 5,000 fills a second each fill took a block under both ages, and the blocks ended the \
-         tenure behind 16,386 fills, 3.28 s behind the first. At 25,000 fills a second a block sealed at the \
-         poll behind its first record carried 3 records, the recovery share held the log to 16,642 blocks a \
-         second, and the blocks ended the tenure behind 24,604 fills, 0.98 s. Sealed at {wait} microseconds a \
-         block carried 6 records, and the blocks ended the tenure behind 49,158 fills, 1.97 s. At 95,000 \
-         fills a second the blocks ended the tenure behind 93,459 fills under the first age, and the records' \
-         bytes and the checkpoint slots below ended it behind 94,498 fills under the second, each inside one \
-         second. Where the device answers a block's write in 500 microseconds the two ages gave the same rows"
+        "and its roll is due {ahead} blocks ahead of the last block"
+    ));
+    page.states(&format!(
+        "so such a plan can lose the records of {above} blocks that way where another can lose those of {}",
+        SUFFIX.limits.uncertified
+    ));
+    page.states(&format!(
+        "inside 20 microseconds and a store that answers at once, with fills that each record an eviction and \
+         a publication, one fill behind another: at 5,000 fills a second each fill took a block at one \
+         nanosecond, and the blocks ended the tenure behind 16,386 fills, 3.28 s behind the first. Sealed at \
+         {wait} microseconds under the NVMe plan's bounds a block carried two fills, and the blocks ended the \
+         tenure behind 32,772 fills, 6.56 s. At 25,000 fills a second a block sealed at the poll behind its \
+         first record carried 3 records, the recovery share held the log to 16,642 blocks a second, and the \
+         blocks ended the tenure behind 24,604 fills, 0.98 s. Sealed at {wait} microseconds a block carried \
+         14 records, the log wrote 3,572 blocks a second, and the records' bytes and the checkpoint slots \
+         below ended the tenure behind 87,711 fills, 3.51 s. At 95,000 fills a second the blocks ended the \
+         tenure behind 93,459 fills under the first age, and the records' bytes and the slots ended it \
+         behind 87,527 fills under the second, each inside one second."
+    ));
+    page.states(&format!(
+        "with the test store holding each request 5 milliseconds and blocks sealed at {wait} microseconds, \
+         the bounds of {} blocks refused 10 percent of the fills at 5,000 fills a second, 26 percent at \
+         25,000, 28 percent at 47,500 and 30 percent at 95,000, and the NVMe plan's bounds refused none at \
+         any of the four. At an age of 100 microseconds the bounds of {} blocks refused 65 to 67 percent at \
+         25,000 fills a second and more, and the NVMe plan's bounds 3 percent at 47,500 and at 95,000.",
+        SUFFIX.limits.uncertified,
+        SUFFIX.limits.uncertified
+    ));
+    page.states(&format!(
+        "Where the device answers a block's write in 500 microseconds the ages of one nanosecond and of \
+         {wait} microseconds each wrote 1,998 to 2,001 blocks a second at each pace"
+    ));
+    page.states(&format!(
+        "Under an NVMe plan's bounds the pass is due the room of {ahead} blocks ahead, at {} bytes.",
+        grouped(suffix_payload_cap() - ahead * delta_room() as u64)
     ));
     let (paid, cap) = (SUFFIX_PAYLOAD_BLOCKS, suffix_payload_cap());
     let margin = SUFFIX.margin;

@@ -15,6 +15,7 @@ use crate::host::lane::Plane;
 use crate::host::plan::SUFFIX;
 use crate::host::recover::Role;
 use crate::net::owner_tests::OWNER;
+use crate::storage::SuffixRefusal;
 use crate::storage::checkpoint::{SuffixBounds, SuffixLimits};
 use crate::storage::owner_fixture::set_clock;
 
@@ -30,26 +31,57 @@ fn bounds_of(config: &Config, kind: Option<DeviceKind>) -> SuffixBounds {
 }
 
 #[test]
-fn a_plan_seals_a_suffix_block_at_100_microseconds_on_nvme_and_at_one_nanosecond_on_the_other_kinds()
+fn a_plan_seals_a_suffix_block_at_250_microseconds_on_nvme_and_at_one_nanosecond_on_the_other_kinds()
  {
     let config = configured();
     let nvme = bounds_of(&config, Some(DeviceKind::Nvme));
-    assert_eq!(nvme.limits.flush_ns, 100_000);
-    let limits = SuffixLimits {
-        flush_ns: 1,
-        ..nvme.limits
-    };
-    assert_eq!(
-        SuffixBounds { limits, ..nvme },
-        SUFFIX,
-        "the kinds differ in the flush age alone"
-    );
+    assert_eq!(nvme.limits.flush_ns, 250_000);
     for kind in [None, Some(DeviceKind::Ebs), Some(DeviceKind::Hdd)] {
         assert_eq!(bounds_of(&config, kind), SUFFIX, "{kind:?}");
     }
 }
 
-const CHANGES: u64 = 600;
+#[test]
+fn an_nvme_plan_holds_256_uncertified_blocks_a_step_of_256_and_a_margin_of_128_over_a_region_of_1024_blocks_or_more()
+ {
+    let sized = |keys_max| {
+        let config = Config {
+            keys_max,
+            ..configured()
+        };
+        let plan = planned_on(&config, DeviceKind::Nvme).expect("the configuration plans");
+        let region = crate::failover::records::delta_blocks(&plan.layout());
+        (region, bounds_of(&config, Some(DeviceKind::Nvme)))
+    };
+    let wide = SuffixBounds {
+        limits: SuffixLimits {
+            flush_ns: 250_000,
+            uncertified: 256,
+            ..SUFFIX.limits
+        },
+        step: 256,
+        margin: 128,
+    };
+    let narrow = SuffixBounds {
+        limits: SuffixLimits {
+            flush_ns: 250_000,
+            ..SUFFIX.limits
+        },
+        ..SUFFIX
+    };
+    assert_eq!(
+        (SUFFIX.limits.uncertified, SUFFIX.step, SUFFIX.margin),
+        (64, 64, 32)
+    );
+    assert_eq!(sized(256), (1027, wide));
+    assert_eq!(sized(255), (1023, narrow));
+    assert_eq!(sized(64), (259, narrow));
+    for bounds in [wide, narrow] {
+        assert_eq!(bounds.admitted(), Ok(()));
+    }
+}
+
+const CHANGES: u64 = 700;
 const APART_NS: u64 = 20_000;
 
 /// Counts the journal blocks occupied by [`CHANGES`] REMOVEs under `bounds`, starting with the journal at rest and
@@ -105,14 +137,87 @@ fn blocks_of(bounds: SuffixBounds) -> u64 {
     blocks.expect("the journal came to rest behind the changes")
 }
 
-/// On `DeviceKind::Nvme`, the sixth REMOVE's poll seals the block at age 100 microseconds. On the other kinds the
-/// second REMOVE's poll seals the block.
 #[test]
-fn changes_twenty_microseconds_apart_share_a_block_by_six_on_nvme_and_by_two_on_the_other_kinds() {
+fn changes_twenty_microseconds_apart_share_a_block_by_fourteen_on_nvme_and_by_two_on_the_other_kinds()
+ {
     let config = configured();
     let blocks = |kind| blocks_of(bounds_of(&config, kind));
-    assert_eq!(blocks(Some(DeviceKind::Nvme)), CHANGES / 6);
+    assert_eq!(blocks(Some(DeviceKind::Nvme)), CHANGES / 14);
     for kind in [None, Some(DeviceKind::Hdd)] {
         assert_eq!(blocks(kind), CHANGES / 2, "{kind:?}");
     }
+}
+
+const PACE_ROUNDS: u64 = 1_800;
+const A_ROUND: u64 = 18;
+
+fn paced_under_a_store_of_five_milliseconds(bounds: SuffixBounds) -> (u64, u64) {
+    let config = Config {
+        endpoint: OWNER.endpoint,
+        ..configured()
+    };
+    let plan = planned(&config).expect("the lab configuration plans");
+    let volume = Volume::fresh(&plan, config.volume_bytes);
+    let (mut rounds, mut open, mut began) = (0_u64, false, None::<u64>);
+    let (mut taken, mut refused) = (0_u64, 0_u64);
+    let script = &mut |round: &mut Round<'_, '_>| {
+        rounds += 1;
+        if !open {
+            open = rounds % 50 == 0 && opened(&volume);
+            assert!(rounds < 20 * CEILING_ROUNDS, "the suffix never opened");
+            return;
+        }
+        let log = round
+            .storage
+            .with_suffix(|log| (log.idle(), log.head(), log.durable()));
+        let (idle, head, durable) = log.expect("the capture mutex is free ahead of the poll");
+        let began = match began {
+            Some(began) => began,
+            None if idle && head == durable => *began.insert(rounds),
+            None => return,
+        };
+        if rounds >= began + PACE_ROUNDS {
+            round.stop.store(true, Ordering::Relaxed);
+            return;
+        }
+        for _ in 0..A_ROUND {
+            match round.storage.probe_append(round.now * 1_000) {
+                Some(Ok(_)) => taken += 1,
+                Some(Err(SuffixRefusal::Reserved | SuffixRefusal::Uncertified)) => refused += 1,
+                other => panic!("{taken} taken, {refused} refused: {other:?}"),
+            }
+        }
+    };
+    let stepping = Stepping {
+        bounds: Some(bounds),
+        store_us: 5_000,
+        ..LAB
+    };
+    let fresh = (Role::Fresh, &volume);
+    let serving = (1, Some(stepping));
+    let (exit, _) = tenure_under(&plan, config.volume_bytes, fresh, serving, script);
+    assert_eq!(exit, Exit::Stopped);
+    (taken, refused)
+}
+
+#[test]
+fn under_a_store_of_five_milliseconds_an_nvme_plan_s_bounds_refuse_no_record_of_a_block_each_third_round()
+ {
+    let config = configured();
+    let nvme = bounds_of(&config, Some(DeviceKind::Nvme));
+    let offered = PACE_ROUNDS * A_ROUND;
+    assert_eq!(paced_under_a_store_of_five_milliseconds(nvme), (offered, 0));
+    let shared = SuffixBounds {
+        limits: SuffixLimits {
+            flush_ns: nvme.limits.flush_ns,
+            ..SUFFIX.limits
+        },
+        ..SUFFIX
+    };
+    let (taken, refused) = paced_under_a_store_of_five_milliseconds(shared);
+    assert_eq!(taken + refused, offered);
+    assert!(
+        refused > 0,
+        "premise: at this pace the shared volume's bounds refuse records"
+    );
 }
