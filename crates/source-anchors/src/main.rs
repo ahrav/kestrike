@@ -39,6 +39,10 @@
 //! `source-anchors: standard output: <error>` to standard error, then exits
 //! with status 2. `complain` ignores a write that standard error refuses, so
 //! the exit status remains 2.
+//! `main` sets `SIGXFSZ` to ignored before its first read, so a write that
+//! the process's file size limit refuses returns `EFBIG` to `print` or to
+//! `complain`. If that disposition cannot be set, `source-anchors` exits
+//! with status 2 and writes nothing.
 
 mod gating;
 mod listing;
@@ -51,6 +55,11 @@ use std::os::fd::AsFd;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
+    // SAFETY: `SIG_IGN` selects the kernel's ignore disposition, and the call changes the disposition of
+    // `SIGXFSZ` alone.
+    if unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_IGN) } == libc::SIG_ERR {
+        return ExitCode::from(2);
+    }
     let mut source = String::new();
     if let Err(error) = std::io::stdin().read_to_string(&mut source) {
         complain(format_args!("standard input is unreadable: {error}"));

@@ -7504,7 +7504,7 @@ fn objects_at_every_named_size_read_back_exact_and_one_byte_over_a_cap_is_refuse
 }
 
 /// A served object's DATA frames carry payload-only body crcs: each frame's
-/// crc, derived from the record's window crcs, equals the crc32c of the
+/// crc equals the crc32c of the
 /// object bytes at its fragment's offset, so the header context the record
 /// binds stays off the wire.
 #[test]
@@ -7568,6 +7568,64 @@ fn served_data_body_crcs_are_payload_only() {
     assert_eq!(bytes, object);
     // Every fragment's offset was seen on the wire, a resend's included once.
     assert_eq!(checked.len(), (metadata + body).div_ceil(EDGE_FRAGMENT));
+}
+
+/// For this GET, the owner stages body digests for fragments 1, 3, and 4. The sender computes the digest for fragment 2, which spans both read buffers.
+#[test]
+fn a_get_over_two_read_buffers_sends_each_fragment_in_one_buffer_with_its_digest() {
+    let (metadata, body) = (10, 3 * EDGE_FRAGMENT + 5);
+    let storage = storage(8);
+    let buffers = arena(8);
+    let receive = pool();
+    let client_pool = pool();
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let (client_end, owner_end, net) = network(64, 8384, 43, [Faults::default(); 2]);
+    let object = payload(metadata + body, 44);
+    let (mut owner, control) = start(
+        &storage,
+        &buffers,
+        &receive,
+        &[(key(1), metadata, &object)],
+        vec![owner_end],
+    );
+    let mut client = client(0, &client_pool, &releases, client_end);
+    let nets = [net];
+    let start_turn = open(&mut client, &mut owner, &control, &nets, 0);
+    let before = owner.volume_report().reads_submitted;
+    let id = client
+        .get(
+            key(1),
+            metadata as u32,
+            body as u32,
+            start_turn * 100,
+            30_000_000,
+        )
+        .unwrap();
+    let mut bytes = Vec::new();
+    drive(
+        &mut [&mut client],
+        &mut owner,
+        &control,
+        &nets,
+        start_turn,
+        20_000,
+        |clients| {
+            collect(clients[0], id, &mut bytes);
+            clients[0].outcome(id).is_some()
+        },
+    );
+    assert_eq!(client.outcome(id), Some(Outcome::Complete));
+    assert_eq!(bytes, object);
+    assert_eq!(
+        owner.volume_report().reads_submitted - before,
+        2,
+        "premise: the object lies in two read buffers"
+    );
+    assert_eq!(
+        owner.staged_digests(),
+        (0b1101, 0b0010),
+        "the second of the four fragments lies in both buffers"
+    );
 }
 
 /// What [`edge_get`] returns: the GET's outcome, the bytes of the fragments the client took in offset order, the `(metadata_len, body_len)` each fragment's manifest names, and the turn reached.
