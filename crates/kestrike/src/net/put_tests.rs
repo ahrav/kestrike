@@ -4240,7 +4240,7 @@ fn resend_comparisons_spend_the_copy_budget() {
         assert_eq!(
             resend_comparisons(),
             compared + 2,
-            "only the two paid resends were digested"
+            "only the two paid resends were compared"
         );
         assert_eq!(acks(&scene.replies(1)), [(4, 0, 4)]);
         for index in 2..4 {

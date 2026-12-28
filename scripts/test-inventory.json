@@ -5981,7 +5981,7 @@
             "net::put_newest_member_tests::a_put_at_a_storage_at_rest_whose_members_were_each_read_is_read_back",
             "net::put_newest_member_tests::a_put_at_a_storage_at_rest_with_no_member_read_again_is_read_back",
             "net::put_newest_member_tests::a_put_under_the_least_maintenance_work_is_read_back_two_hundred_turns_later",
-            "net::put_resend_key_tests::a_refused_data_lease_releases_every_lane_s_copied_fragments_and_their_resends_compare_by_digest",
+            "net::put_resend_key_tests::a_refused_data_lease_releases_one_copied_fragment_and_its_resend_compares_by_digest",
             "net::put_resend_key_tests::a_resend_of_a_fragment_the_lane_holds_is_compared_by_its_bytes_and_takes_no_digest",
             "net::put_resend_key_tests::a_resend_of_a_fragment_the_lane_released_is_compared_by_the_digest_taken_then",
             "net::put_resend_key_tests::a_second_body_of_one_session_digest_and_crc_ends_the_upload_and_the_key_reads_missing",
