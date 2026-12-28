@@ -403,8 +403,8 @@ fn every_barrier_kind_leaves_the_gets_around_it_to_the_receiving_poll() {
                 scene
                     .sent(1)
                     .into_iter()
-                    .find(|frame| frame.kind == Kind::Start)
-                    .expect("the earlier read's START")
+                    .find(|frame| frame.kind == Kind::Data)
+                    .expect("the earlier read's first fragment")
             } else {
                 super::serve::header(Kind::Start, 0, [0; 32])
             };
