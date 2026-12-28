@@ -46,6 +46,7 @@ const REOPEN_BOUND: &str = "30";
 const REOPEN_WITNESSES: &[&str] = &[
     "witnessClean",
     "witnessQuiet",
+    "witnessReset",
     "witnessOldLanding",
     "witnessLateReply",
     "witnessUnknownCommitted",
@@ -65,12 +66,37 @@ fn reopen_cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
         }
         *case = Case::try_from(fields)?;
     }
-    let mut fields = forms::declaration(REOPEN_NAME, "reopen-mutant-lock-is-proof".into());
-    fields.invariant = Some("afterCustody".into());
-    fields.expected = Expected::Violation;
-    fields.after = Some(Integer::from(1u64));
-    fields.mutations = vec![("    s.proof != \"none\",\n".into(), String::new())];
-    cases.push(Case::try_from(fields)?);
+    let reset = (
+        "next: \"connected\", oldWork: settled(s.oldWork)",
+        "next: \"connected\"",
+    );
+    for (name, invariant, (anchor, replacement)) in [
+        (
+            "reopen-mutant-reset-leaves-admission",
+            "afterCustody",
+            reset,
+        ),
+        (
+            "reopen-mutant-reset-leaves-medium",
+            "mediumAfterCustody",
+            reset,
+        ),
+        (
+            "reopen-mutant-cross-without-ack",
+            "ownWindow",
+            (
+                "action crossNew = all {s.next == \"acknowledged\",",
+                "action crossNew = all {Set(\"acknowledged\", \"unknown\").contains(s.next),",
+            ),
+        ),
+    ] {
+        let mut fields = forms::declaration(REOPEN_NAME, name.into());
+        fields.invariant = Some(invariant.into());
+        fields.expected = Expected::Violation;
+        fields.after = Some(Integer::from(1u64));
+        fields.mutations = vec![(anchor.into(), replacement.into())];
+        cases.push(Case::try_from(fields)?);
+    }
     Ok(cases)
 }
 

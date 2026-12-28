@@ -79,7 +79,7 @@ CONSTANTS
     Ids,       \* format IDs, drawn in order from 1
     Deciders,  \* the readers that may write a successor
     PredecessorEnded, \* the provider's statement in the identity mode
-    LossMode, MaxE, Window, Hold, Horizon, MaxStops, Reach
+    LossMode, MaxE, Window, Dwell, Hold, Horizon, MaxStops, Reach
 
 \* 0 stands for the absent device and the blank slot, an ID is its place in
 \* the order of the draws, and the generations run from 0 without a gap.
@@ -116,7 +116,7 @@ lossVars == <<r, mounted, power, former, park, report, listing, receipt, reads,
               n, stops, clock, flip, acked, reopened>>
 vars == <<identityVars, lossVars>>
 
-IdentityRun == ~LossMode /\ UNCHANGED lossVars
+IdentityRun == ~LossMode
 LossRun == LossMode /\ UNCHANGED identityVars
 
 \* The format IDs the valid roots of device `d` carry; none on a blank device.
@@ -169,6 +169,7 @@ Attach ==
     /\ own' = [stage |-> "open", dev |-> mount, wrote |-> 0]
     /\ old' = {t \in old : t.dev # mount}
     /\ UNCHANGED <<rec, disk, mount, dec, born, home, served, late>>
+    /\ UNCHANGED lossVars
 
 \* No label or a pending one, and two invalid roots: the owner draws a fresh
 \* ID and records it pending, in place of an earlier pending ID. Every
@@ -184,6 +185,7 @@ Draw ==
     /\ born' = Append(born, rec.gen)
     /\ own' = [own EXCEPT !.stage = "drawn"]
     /\ UNCHANGED <<disk, mount, old, dec, home, served, late>>
+    /\ UNCHANGED lossVars
 
 \* A pending label, at least one valid root, and every valid root carries
 \* the label's ID: the generation's own
@@ -194,6 +196,7 @@ Resume ==
     /\ rec.label = "pending" /\ Valid(own.dev) = {rec.id}
     /\ own' = [own EXCEPT !.stage = "drawn"]
     /\ UNCHANGED <<rec, disk, mount, old, dec, born, home, served, late>>
+    /\ UNCHANGED lossVars
 
 \* The enrollment writes its next RESET root with exactly the pending ID.
 Format ==
@@ -202,6 +205,7 @@ Format ==
     /\ disk' = Reset(own.dev, own.wrote + 1, rec.id)
     /\ own' = [own EXCEPT !.wrote = @ + 1]
     /\ UNCHANGED <<rec, mount, old, dec, born, home, served, late>>
+    /\ UNCHANGED lossVars
 
 \* Both RESET roots persist: the label commits, and the tenure serves. `home`
 \* gathers every device a generation enrolled, so a second enrollment in one
@@ -213,6 +217,7 @@ Commit ==
     /\ home' = [home EXCEPT ![rec.gen] = @ \cup {own.dev}]
     /\ own' = [own EXCEPT !.stage = "live", !.wrote = 0]
     /\ UNCHANGED <<disk, mount, old, dec, born, served, late>>
+    /\ UNCHANGED lossVars
 
 \* A committed label, and the roots carry it: every valid root carries the
 \* label's ID, or one does beside a root of an ID drawn earlier. The tenure
@@ -223,6 +228,7 @@ Admit ==
     /\ rec.label = "committed" /\ Carries(own.dev)
     /\ own' = [own EXCEPT !.stage = "live"]
     /\ UNCHANGED <<rec, disk, mount, old, dec, born, home, served, late>>
+    /\ UNCHANGED lossVars
 
 \* A valid root under no label, a valid root of another ID under a pending
 \* one, or roots that do not carry a committed one: the open ends held with
@@ -236,6 +242,7 @@ RefuseOther ==
        \/ rec.label = "committed" /\ ~Carries(own.dev)
     /\ own' = [own EXCEPT !.stage = "other"]
     /\ UNCHANGED <<rec, disk, mount, old, dec, born, home, served, late>>
+    /\ UNCHANGED lossVars
 
 \* Two blank slots, each of zeros alone, under a committed label: the open
 \* ends held with BlankDevice and writes nothing.
@@ -245,6 +252,7 @@ RefuseBlank ==
     /\ rec.label = "committed" /\ Valid(own.dev) = {}
     /\ own' = [own EXCEPT !.stage = "blank"]
     /\ UNCHANGED <<rec, disk, mount, old, dec, born, home, served, late>>
+    /\ UNCHANGED lossVars
 
 \* The owner of the current generation saves state on its device.
 Save ==
@@ -252,6 +260,7 @@ Save ==
     /\ own.stage = "live"
     /\ disk' = Saved(own.dev, rec.gen)
     /\ UNCHANGED <<rec, mount, own, old, dec, born, home, served, late>>
+    /\ UNCHANGED lossVars
 
 \* The owner of the current generation serves saved state `x` of its device.
 Serve(x) ==
@@ -260,6 +269,7 @@ Serve(x) ==
     /\ x \in disk[own.dev].saved
     /\ served' = served \cup {Entry(own.dev, x)}
     /\ UNCHANGED <<rec, disk, mount, own, old, dec, born, home, late>>
+    /\ UNCHANGED lossVars
 
 \* The owner process ends at any step: a crash, a withdrawal or a release.
 \* An enrollment that ends ahead of its first RESET root leaves that write
@@ -272,6 +282,7 @@ Stop ==
        \/ /\ own.stage = "drawn" /\ own.wrote = 0
           /\ late' = late \cup {[dev |-> own.dev, id |-> rec.id]}
     /\ UNCHANGED <<rec, disk, mount, old, dec, born, home, served>>
+    /\ UNCHANGED lossVars
 
 \* A first RESET root that a stopped enrollment left with its device lands
 \* in the first slot, at any later step. The write changes that slot alone,
@@ -282,6 +293,7 @@ LateFormat ==
           /\ disk' = [disk EXCEPT ![w.dev].roots[1] = w.id]
           /\ late' = late \ {w}
     /\ UNCHANGED <<rec, mount, own, old, dec, born, home, served>>
+    /\ UNCHANGED lossVars
 
 \* The steps of an old tenure behind the successor write, each under the
 \* generation it held. Each stands for a command the old tenure issued that
@@ -294,12 +306,14 @@ OldFormat ==
           /\ disk' = Reset(t.dev, t.wrote + 1, t.id)
           /\ old' = (old \ {t}) \cup (IF t.wrote = 1 THEN {} ELSE {[t EXCEPT !.wrote = 1]})
     /\ UNCHANGED <<rec, mount, own, dec, born, home, served, late>>
+    /\ UNCHANGED lossVars
 
 \* An old tenure that was serving saves state on its device.
 OldSave ==
     /\ IdentityRun
     /\ \E t \in old : t.stage = "live" /\ disk' = Saved(t.dev, t.gen)
     /\ UNCHANGED <<rec, mount, own, old, dec, born, home, served, late>>
+    /\ UNCHANGED lossVars
 
 \* The provider's statement says the predecessor's processes have ended. The
 \* model reads it as a premise on serving: where it holds, an old tenure
@@ -312,6 +326,7 @@ OldServe ==
     /\ \E t \in old : /\ t.stage = "live"
                       /\ \E x \in disk[t.dev].saved : served' = served \cup {Entry(t.dev, x)}
     /\ UNCHANGED <<rec, disk, mount, own, old, dec, born, home, late>>
+    /\ UNCHANGED lossVars
 
 \* Another device, the other enrolled one or a blank one, takes the name.
 Substitute ==
@@ -319,6 +334,7 @@ Substitute ==
     /\ mount = First
     /\ mount' \in Devices \ {First}
     /\ UNCHANGED <<rec, disk, own, old, dec, born, home, served, late>>
+    /\ UNCHANGED lossVars
 
 \* The first device returns under the name.
 Return ==
@@ -326,6 +342,7 @@ Return ==
     /\ mount # First
     /\ mount' = First
     /\ UNCHANGED <<rec, disk, own, old, dec, born, home, served, late>>
+    /\ UNCHANGED lossVars
 
 \* Decider `k` reads the record while a next generation exists.
 Decide(k) ==
@@ -334,6 +351,7 @@ Decide(k) ==
     /\ rec.gen + 1 \in Gens
     /\ dec' = [dec EXCEPT ![k] = [on |-> TRUE, ver |-> rec.ver, gen |-> rec.gen]]
     /\ UNCHANGED <<rec, disk, mount, own, old, born, home, served, late>>
+    /\ UNCHANGED lossVars
 
 \* The successor write: the generation after the one decider `k` read, with
 \* the label cleared, at the exact version of that read, which makes the
@@ -352,6 +370,7 @@ Succeed(k) ==
             /\ own' = Down
        ELSE UNCHANGED <<own, old>>
     /\ UNCHANGED <<disk, mount, born, home, served, late>>
+    /\ UNCHANGED lossVars
 
 \* Decider `k` finds the record at another version than its read: it loses,
 \* rereads and retains.
@@ -361,6 +380,7 @@ Lose(k) ==
     /\ dec[k].ver # rec.ver
     /\ dec' = [dec EXCEPT ![k] = NoRead]
     /\ UNCHANGED <<rec, disk, mount, own, old, born, home, served, late>>
+    /\ UNCHANGED lossVars
 
 \* At the last generation an open that ended held stays held. Stop and
 \* Attach leave every state a successor, so this stutter names the end of
@@ -431,15 +451,13 @@ NoOld == [e |-> 0, until |-> -1, pre |-> FALSE, withdraw |-> FALSE,
           sent |-> -1, named |-> FALSE, preSend |-> FALSE]
 NewDown == [phase |-> "down", label |-> "none", close |-> -1,
          sent |-> -1, until |-> -1]
-NoReceipt == [via |-> "none", mark |-> [g |-> 1, dev |-> 1, e |-> 0, committed |-> FALSE],
-              entry |-> 0, status |-> "absent"]
+NoReceipt == [via |-> "none", mark |-> [g |-> 1, dev |-> 1, e |-> 0, committed |-> FALSE]]
 NoLossRead == [ver |-> -1, proof |-> NoReceipt]
-NoFlip == [via |-> "none", entry |-> 0, e |-> 0, status |-> "absent", exact |-> FALSE]
+NoFlip == [via |-> "none", e |-> 0, exact |-> FALSE]
 
 LossInit ==
     /\ r \in {[g |-> 1, dev |-> 1, e |-> e, label |-> label, ver |-> 0] :
                  <<e, label>> \in {<<0, "none">>, <<1, "committed">>}}
-    /\ LossMode \/ r.e = 0
     /\ mounted = 1 /\ power = "live" /\ clock = 0
     /\ former = IF r.e = 0 THEN NoOld ELSE [NoOld EXCEPT !.e = 1, !.until = Window, !.pre = TRUE]
     /\ park = NoPark /\ report = NoReport /\ listing = NoListing
@@ -454,16 +472,13 @@ LossTypeOK ==
     /\ park \in [e : 0..MaxE, at : Times]
     /\ report \in [parked : [e : 0..MaxE, at : Times], health : Health \cup {"absent"}]
     /\ listing \in Powers \cup {NoListing, "unread"}
-    /\ receipt \in [via : {"none", "opened", "instance"}, mark : Mark,
-                    entry : 0..MaxE, status : Powers \cup {NoListing, "unread"}]
+    /\ receipt \in [via : {"none", "opened", "instance"}, mark : Mark]
     /\ reads \in [Deciders -> [ver : -1..(2 * MaxE + 3),
-                              proof : [via : {"none", "opened", "instance"}, mark : Mark,
-                                       entry : 0..MaxE, status : Powers \cup {NoListing, "unread"}]]]
+                              proof : [via : {"none", "opened", "instance"}, mark : Mark]]]
     /\ n \in [phase : {"down", "bound", "gate"}, label : Labels,
               close : Times, sent : Times, until : Times]
     /\ stops \in 0..MaxStops /\ acked \in BOOLEAN /\ reopened \in BOOLEAN
-    /\ flip \in [via : {"none", "opened", "instance"}, entry : 0..MaxE, e : 0..MaxE,
-                 status : Powers \cup {NoListing, "unread"}, exact : BOOLEAN]
+    /\ flip \in [via : {"none", "opened", "instance"}, e : 0..MaxE, exact : BOOLEAN]
 
 OldOpen == former.e > 0 /\ ~former.withdraw /\ clock < former.until
 NewOpen == n.phase = "gate" /\ clock < n.until
@@ -531,10 +546,9 @@ ClaimOpened ==
     /\ Claimable /\ listing = "live"
     /\ report.parked.e > 0
     /\ report.parked.e = r.e
-    /\ r.label = "committed" => clock > report.parked.at
+    /\ r.label = "committed" => clock >= report.parked.at + Dwell
     /\ Reach = "instance" \/ report.health \in {"clear", "failed"}
-    /\ receipt' = [via |-> "opened", mark |-> MarkOf(r), entry |-> report.parked.e,
-                   status |-> listing]
+    /\ receipt' = [via |-> "opened", mark |-> MarkOf(r)]
     /\ UNCHANGED <<r, mounted, power, former, park, report, listing, reads,
                   n, stops, clock, flip, acked, reopened>>
 
@@ -543,15 +557,16 @@ ClaimInstance ==
     /\ Claimable
     /\ listing = "terminated"
     /\ Reach = "instance" \/ report.health = "failed"
-    /\ receipt' = [via |-> "instance", mark |-> MarkOf(r), entry |-> 0, status |-> listing]
+    /\ receipt' = [via |-> "instance", mark |-> MarkOf(r)]
     /\ UNCHANGED <<r, mounted, power, former, park, report, listing, reads,
                   n, stops, clock, flip, acked, reopened>>
 
-(* A created replacement retains the judge's mark. Each decider independently
-   reads the shard version and that receipt before trying the shard CAS. *)
+(* A created replacement retains the judge's mark. Each decider checks that
+   mark on the record it reads and holds the read version for the CAS. *)
 ReadSuccessor(k) ==
     /\ LossRun
     /\ r.g = 1 /\ receipt.via # "none" /\ reads[k] = NoLossRead
+    /\ receipt.mark = MarkOf(r)
     /\ reads' = [reads EXCEPT ![k] = [ver |-> r.ver, proof |-> receipt]]
     /\ UNCHANGED <<r, mounted, power, former, park, report, listing, receipt,
                   n, stops, clock, flip, acked, reopened>>
@@ -559,11 +574,10 @@ ReadSuccessor(k) ==
 CommitSuccessor(k) ==
     LET proof == reads[k].proof IN
     /\ LossRun
-    /\ r.g = 1 /\ reads[k].ver = r.ver
-    /\ proof.mark = MarkOf(r)
+    /\ r.g = 1 /\ reads[k] # NoLossRead
+    /\ reads[k].ver = r.ver
     /\ r' = [g |-> r.g + 1, dev |-> 2, e |-> 0, label |-> "none", ver |-> r.ver + 1]
-    /\ flip' = [via |-> proof.via, entry |-> proof.entry, e |-> proof.mark.e,
-                status |-> proof.status, exact |-> proof.mark = MarkOf(r)]
+    /\ flip' = [via |-> proof.via, e |-> r.e, exact |-> proof.mark = MarkOf(r)]
     /\ reads' = [reads EXCEPT ![k] = NoLossRead]
     /\ report' = NoReport /\ listing' = NoListing /\ park' = NoPark /\ receipt' = NoReceipt
     /\ UNCHANGED <<mounted, power, former, n, stops, clock, acked, reopened>>
@@ -571,7 +585,7 @@ CommitSuccessor(k) ==
 DropSuccessor(k) ==
     /\ LossRun
     /\ reads[k] # NoLossRead
-    /\ reads[k].ver # r.ver \/ reads[k].proof.mark # MarkOf(r)
+    /\ reads[k].ver # r.ver
     /\ reads' = [reads EXCEPT ![k] = NoLossRead]
     /\ UNCHANGED <<r, mounted, power, former, park, report, listing, receipt,
                   n, stops, clock, flip, acked, reopened>>
@@ -676,11 +690,12 @@ Tick ==
 
 Rest == LossRun /\ clock = Horizon /\ UNCHANGED lossVars
 
-OpenedIsCurrent == flip.via = "opened" => flip.entry = flip.e
-InstanceIsTerminated == flip.via = "instance" => flip.status = "terminated"
-SuccessorMatchesReceipt == r.g = 2 => flip.exact
-OldWindowsUsePrecommitSends == r.g = 2 /\ OldOpen => former.pre
-AckAfterOldWindows == acked => ~OldOpen
+OpenedEndsRefusedAttempt == (LossMode /\ flip.via = "opened") => former.e # flip.e
+InstanceEndsFormer == (LossMode /\ flip.via = "instance") => power = "terminated" /\ former.e = 0
+SuccessorMatchesReceipt == (LossMode /\ r.g = 2) => flip.exact
+OldWindowsUsePrecommitSends == (LossMode /\ r.g = 2 /\ OldOpen) => former.pre
+NoConcurrentWindows == LossMode => ~(OldOpen /\ NewOpen)
+AckAfterOldWindows == (LossMode /\ acked) => ~OldOpen
 NoOpenedCommit == flip.via # "opened"
 NoInstanceCommit == flip.via # "instance"
 NoOldWindowBehindCommit == ~(r.g = 2 /\ OldOpen)
@@ -689,7 +704,10 @@ NoCompetingRead == ~(r.g = 2 /\ r.e = 0 /\ \E k \in Deciders :
                      reads[k].ver = r.ver - 1 /\ reads[k].proof.mark.e = flip.e)
 NoAckAfterTwoStops == ~(acked /\ stops = MaxStops /\ n.label = "pending")
 
-Init == IdentityInit /\ LossInit
+InactiveLoss == /\ r = 0 /\ mounted = 0 /\ power = 0 /\ former = 0 /\ park = 0
+                /\ report = 0 /\ listing = 0 /\ receipt = 0 /\ reads = 0 /\ n = 0
+                /\ stops = 0 /\ clock = 0 /\ flip = 0 /\ acked = 0 /\ reopened = 0
+Init == IdentityInit /\ (IF LossMode THEN LossInit ELSE InactiveLoss)
 TypeOK == IF LossMode THEN LossTypeOK ELSE IdentityTypeOK
 
 Next ==
@@ -710,6 +728,6 @@ Next ==
 Spec == Init /\ [][Next]_vars
 
 Safety == ServedWhereWritten /\ ReplacementIsNewGeneration /\ SupersededNeverServed
-          /\ OpenedIsCurrent /\ InstanceIsTerminated /\ SuccessorMatchesReceipt
-          /\ OldWindowsUsePrecommitSends /\ AckAfterOldWindows
+          /\ OpenedEndsRefusedAttempt /\ InstanceEndsFormer /\ SuccessorMatchesReceipt
+          /\ OldWindowsUsePrecommitSends /\ NoConcurrentWindows /\ AckAfterOldWindows
 =============================================================================

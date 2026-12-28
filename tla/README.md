@@ -894,9 +894,10 @@ four named parts of the invariants.
 
 The model abstracts these things. A decider reads at any time, so a
 successor write can follow any moment, one where the old tenure still
-writes through `OldFormat` and `OldSave` included. The invariants are
-claimed with `PredecessorEnded` true; which evidence permits a successor is outside what the model
-checks. A label write is one step with the read it rests on, and a superseded
+writes through `OldFormat` and `OldSave` included. The identity invariants
+assume `PredecessorEnded`. In loss mode a parked open refusal can satisfy
+the successor's evidence while an earlier attempt still holds a window.
+A label write is one step with the read it rests on, and a superseded
 enrollment cannot commit because the successor write ends it as the owner. Sessions are
 outside the model, so `Resume` has no `StaleSession` refusal, and `Attach`
 writes no record: the returning owner's bump, which races a decider on one
@@ -940,8 +941,8 @@ device with valid roots would serve nothing of a lower generation: with
 witnesses reach it, one under no label, one under a pending label, one
 under a committed label and one on a device that holds saved state of a
 lower generation, and a witness shows that a refusal is reachable,
-not that every such open refuses. Each action of `Next` maps to the code
-that performs it, or to a declared abstraction, in one row of
+not that every such open refuses. Each identity action of `Next` maps to
+the code that performs it, or to a declared abstraction, in one row of
 [the model links registry](../verification/models/links.json), under
 `bash scripts/tool.sh model-links check`, which
 [the Lifecycle section](#put-fill-and-read-lifecycle) describes with the limit
@@ -957,10 +958,9 @@ The
 [unreached span report](#unreached-spans) reads three models and leaves this
 one out.
 
-`device` is the positive case and covers every action but `OldServe`, which
-the provider's statement disables; `device-old-serve` completes with the
-statement false, checks `TypeOK` alone and covers every action, `OldServe`
-included. The witnesses in
+`device` covers every identity action except `OldServe`, which the provider's
+statement disables. `device-old-serve` completes with the statement false,
+checks `TypeOK` alone and covers all identity actions, including `OldServe`. The witnesses in
 [DeviceMC.tla](DeviceMC.tla) reach an `OtherDevice` refusal under a
 pending label (last step `RefuseOther`) and one under a committed label
 (`RefuseOther`), a `BlankDevice` refusal (`RefuseBlank`), two devices that
@@ -1033,22 +1033,25 @@ can serve. Opening the other device produces a parked refusal and can leave a
 former process on the original device alive. `SealReport` retains one parked
 entry and a health class. `ListInstance` independently retains one listing of
 the named instance. Either sample can outlive the observation it holds. A
-committed label needs one tick of park dwell. On Attached reach, an open
-refusal needs clear health or the complete failed judgment, and a termination
-needs the complete failed judgment. On Instance reach neither constructor
-needs volume health. An unread observation supplies neither positive fact.
+committed label requires a park dwell of `Dwell` ticks. On Attached reach,
+an open refusal needs clear health or the complete failed judgment, and a
+termination needs the complete failed judgment. Instance reach uses the same
+rules without the health checks. An unread observation supplies neither
+positive fact. The safety invariants check what follows from a commit. The
+loss model leaves validation of the live-listing, dwell and health admission
+rules to the Kani harness `a_single_reach_generation_follows_only_its_two_evidence_forms`
+and the Rust cases of `single-reach-generation-rule-closed-evidence`.
 
 `ClaimOpened` checks the parked attempt against the current attempt. The model
 folds `OtherDevice` and the `BlankDevice` refusal under a committed label into
 one refused result, and fixes the other fields of the owner and the report to
 match. `ClaimInstance` accepts only a positive termination of the named
-instance. The model gives every attempt the same instance identity, including
-the unique attachment that names it before the first bump. Both claims produce
-a created receipt carrying the judged mark. Provisioning, correlation holds,
-and writes of the volume and receipt records are summarized by that step.
-Each decider holds a receipt and shard version independently. The mark check
-and CAS together exclude intervening shard writes. The model combines the
-reads for that check and omits version changes that leave the mark untouched.
+instance. Both claims produce a created receipt carrying the judged mark.
+Provisioning, correlation holds, and writes of the volume and receipt records
+are summarized by that step. Each decider checks the mark against the shard
+record it read. The later CAS checks the version of that read and leaves the
+former process unchanged. The model combines the reads and omits version
+changes that leave the mark untouched.
 
 The CAS leaves a former process's window alone. Its outstanding read can
 return a matching snapshot from its send, a nonmatching record, or an unread
@@ -1065,41 +1068,57 @@ summarizes their `Unformatted` result as the precondition of `WritePending` and
 summarizes the completed format as the next label write. A stop discards the
 local close, window and outstanding read; the next start reads the durable
 label. A pending or committed label records that an earlier attempt completed the
-wait, so a restart with either label skips it. An invalidation acknowledgment
-requires an open new window and a committed label.
+wait, so a restart with either label skips it. The model checks the window at
+`WritePending` as a proxy for the earlier probes; the label writer itself has
+no window check. The model also requires an open window at `AckNew`. The
+product can acknowledge an in-flight page in `Serving` after its window ends,
+so that completion order stays outside the acknowledgment check here.
 
 | Safety invariant | Control that breaks it, or basis |
 |---|---|
-| `OpenedIsCurrent` | `loss-uses-earlier-park` uses a sealed park from an earlier attempt to claim and commit. |
-| `InstanceIsTerminated` | `loss-takes-stopped-instance` commits on a listing that says stopped. |
-| `SuccessorMatchesReceipt` | `loss-ignores-receipt-mark` keeps the shard version condition but commits with a receipt from another attempt. |
-| `OldWindowsUsePrecommitSends` | A read can name the old attempt only if its send preceded the generation write in event order. |
+| `OpenedEndsRefusedAttempt` | An opened-evidence commit leaves no process of the attempt current at the commit. `loss-uses-earlier-park` judges an earlier park; `loss-ignores-receipt-mark` reads a stale receipt. Both permit a commit with the current process still present. |
+| `InstanceEndsFormer` | An instance-evidence commit has terminated power and no former process. `loss-takes-stopped-instance` permits a commit while the instance is only stopped. |
+| `SuccessorMatchesReceipt` | The write displaces the tenure named by the receipt. `loss-successor-without-version` commits from a formerly valid read after the record advances. |
+| `OldWindowsUsePrecommitSends` | An old window after commit uses a naming read sent before the commit. `loss-names-old-after-commit` accepts a matching attempt number from the new generation. |
+| `NoConcurrentWindows` | Only one owner can admit at a time. `loss-crosses-without-wait` opens the new window while the old window is still open. |
 | `AckAfterOldWindows` | `loss-writes-pending-before-wait` writes the pending label before a window opens. A restart skips the wait and acknowledges while the old window can still admit. |
 
 The reach cases commit on either evidence form, leave an old window open at
 commit, reopen one on a delayed pre-commit read, retain the second decider's
 read across the first commit, and acknowledge after two stops with a pending
-label at the last restart. They use the same transitions as the safety search.
-The action rows in [the link registry](../verification/models/links.json)
-map transitions to code or state their abstractions. The obligation record is
+label at the last restart. They use Attached reach and a one-tick dwell.
+The safety searches use Instance reach, which includes every Attached schedule
+since it drops only health guards, and the safety invariants do not read health.
+`device-loss-instance` uses a one-tick dwell. At that dwell an old window can
+survive the commit, and the wait carries admission exclusion and acknowledgment
+ordering. `device-loss-dwelled` makes the dwell equal to the two-tick window
+and also checks that no old window stands or opens after commit. At that dwell,
+evidence already excludes old windows, so neither ordering result relies on the
+wait in this model. The configured park dwell defaults to 300 seconds and
+single-reach starts cap the serving window at 10 seconds. Validation also
+accepts positive dwells below that ceiling. The registry pins 2,523,910 distinct
+states for the one-tick dwell and 1,898,058 for the two-tick dwell. The action rows
+in [the link registry](../verification/models/links.json) map transitions to
+code or state their abstractions. The obligation record is
 `device-loss-evidence-and-generation-wait`.
 
 Both safety cases exhaust the bounded schedules: two devices, generations 1
 and 2, two deciders, attempts 0 to 3, one sealed report and one listing in
-flight, and one outstanding naming read per running process. The registry pins
-5,172,452 distinct states for Attached and 5,211,764 for Instance. The clock
-runs from tick 0 through 5, with a two-tick window and a three-tick wait. The
-new owner can stop twice across its attempts. The two initial roots are an
-unbumped record and a committed
-record with a live old window. The shared counter represents true time:
-the old window's longest duration must be less than the new wait's shortest
-duration, including clock-rate and pause effects. Store reads and CAS obey
-linearizability. The model assumes the report and listing describe their
-named subjects, termination is final, and the replacement volume is created
-and attached for the receipt. It checks admissions and acknowledgments in
-event order. The contents of acknowledgments, completion of earlier work,
-real clock behavior and correspondence to the Rust implementation stay
-outside the verdict.
+flight, one outstanding naming read per running process, and up to two
+new-owner stops. The clock runs from tick 0 through 5, with a two-tick window
+and a three-tick wait. An unlabeled restart crossing at tick 2 or later
+cannot finish another full wait and acknowledge within that horizon. The
+initial roots are an unbumped record and a committed record with a live old
+window. The shared counter represents true time: the old window's longest
+duration must be less than the new wait's shortest duration, including
+clock-rate and pause effects. Store reads and CAS obey linearizability. The
+model assumes the observations describe their named subjects, a stop or a
+termination ends the old process, termination is final, and the replacement
+volume is created and attached for the receipt. Every attempt uses one
+instance identity, including the unique attachment before the first bump.
+An earlier attempt on a different instance falls outside these bounds, as do
+coverage page contents, completion of earlier work, real clock behavior and
+correspondence to Rust.
 
 ## Loss flip and its fence
 

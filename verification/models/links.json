@@ -65,24 +65,20 @@
     {
       "model": "tla/Device.tla", "kind": "action", "name": "ReadSuccessor",
       "anchors": [{"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "fn marked(\n        &mut self,\n        shard: Shard,"}],
-      "note": "A decider retains the shard version and the created receipt. The model combines the reads and places the mark check at the version-guarded write."
+      "note": "A decider checks the created receipt's mark against the shard record it read, then keeps that version and receipt for the write. The model combines the reads."
     },
     {
       "model": "tla/Device.tla", "kind": "action", "name": "CommitSuccessor",
       "anchors": [
-        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub(crate) fn marks("},
         {"path": "crates/kestrike/src/failover/flip.rs", "quote": "pub fn superseded(", "digest": "2ed959356eefdc36689ba41d0f3f8f1be95ca971c6ff9748adfb1a8bce294e5a"},
         {"path": "crates/kestrike/src/storage/store/client.rs", "quote": "pub(crate) fn supersede(", "digest": "085b1813713b0f2658eda695b17bfa0eeb0c2d4bd95dee3e0ef51a33c44eb1e5"}
       ],
-      "note": "The receipt must name this tenure and its successor generation. The shard CAS selects the next device and generation and clears the attempt and label. It leaves the former window untouched."
+      "note": "The shard CAS requires the version of the record that passed the mark check. It selects the next device and generation and clears the attempt and label. It leaves the former window untouched."
     },
     {
       "model": "tla/Device.tla", "kind": "action", "name": "DropSuccessor",
-      "anchors": [
-        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub(crate) fn marks("},
-        {"path": "crates/kestrike/src/storage/store/client.rs", "quote": "pub(crate) fn supersede("}
-      ],
-      "note": "A mismatched receipt mark or a failed shard version condition discards the decider's read."
+      "anchors": [{"path": "crates/kestrike/src/storage/store/client.rs", "quote": "pub(crate) fn supersede("}],
+      "note": "A failed shard version condition discards the decider's read."
     },
     {
       "model": "tla/Device.tla", "kind": "action", "name": "OldSend",
@@ -133,7 +129,7 @@
         {"path": "crates/kestrike/src/storage/volume/authority.rs", "quote": "pub(crate) fn metadata_staging_admitted("},
         {"path": "crates/kestrike/src/host/serve.rs", "quote": "fn labeled_format<'a, P: Platform, D: Disk, T: Datagrams<'a>>("}
       ],
-      "note": "The new tenure must first get a window that admits the root probes. Their Unformatted outcome leads to the durable pending label."
+      "note": "The root probes need an open window. Their Unformatted outcome leads to the durable pending label. The model checks the window at the label write as a proxy for those probes."
     },
     {
       "model": "tla/Device.tla", "kind": "action", "name": "CommitLabel",
@@ -147,8 +143,11 @@
     },
     {
       "model": "tla/Device.tla", "kind": "action", "name": "AckNew",
-      "anchors": [{"path": "crates/kestrike/src/storage/cache/coverage.rs", "quote": "pub fn cover_end("}],
-      "note": "An invalidation acknowledgment follows the new owner's guarded bring-up and label commit. Coverage page contents and earlier requests are outside this model."
+      "anchors": [
+        {"path": "crates/kestrike/src/net/owner.rs", "quote": "pub fn cover_end("},
+        {"path": "crates/kestrike/src/storage/cache/coverage.rs", "quote": "pub fn cover_end("}
+      ],
+      "note": "An invalidation acknowledgment follows guarded bring-up and label commit. AckNew includes a live-window guard as an abstraction. The product can finish an in-flight page in Serving after the window ends."
     },
     {
       "model": "tla/Device.tla", "kind": "action", "name": "Tick",

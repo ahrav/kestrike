@@ -2,6 +2,6 @@
   "families": [
     {"family": "starting", "cases": 34, "models": ["starting.qnt"]},
     {"family": "endbind", "cases": 69, "models": ["endbind.qnt"]},
-    {"family": "reopen", "cases": 9, "models": ["reopen.qnt"]}
+    {"family": "reopen", "cases": 12, "models": ["reopen.qnt"]}
   ]
 }

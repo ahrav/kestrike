@@ -1,5 +1,6 @@
 /// Two incarnations of a single-reach owner share one controller. The lock
-/// tracks process custody; the proof tracks the end of controller work.
+/// tracks process custody. A stop proof, a quiet proof or the connect reset
+/// ends pending controller work.
 module reopen {
   const BOUND: int
   pure val WINDOW = 3
@@ -42,14 +43,13 @@ module reopen {
 
   action beginStop = all {s.former == "running",
     moved({...s, former: "stopping", oldUntil: NONE})}
-  /// A valid certificate ends all remaining effects of the predecessor's command.
   pure def settled(work: str): str = if (work == "pending") "ended" else work
   action proveStop = all {s.former == "stopping",
     moved({...s, former: "stopped", proof: "stop", oldWork: settled(s.oldWork)})}
   action detach = all {s.former == "stopped",
     moved({...s, former: "detached", lock: "free"})}
-  /// Process exit releases locks and ends its window. The controller keeps
-  /// custody of work that already reached it until landing or certification.
+  /// Process exit releases the lock and closes the window. The command can
+  /// still land before a stop proof, quiet proof or connect reset ends it.
   action crash = all {s.lock == "former",
     moved({...s, former: "crashed", lock: "free", oldUntil: NONE})}
   action takeLock = all {s.lock == "free", s.next == "idle",
@@ -57,8 +57,7 @@ module reopen {
   action certifyQuiet = all {s.lock == "next", s.next == "idle", s.proof == "none",
     moved({...s, proof: "quiet", oldWork: settled(s.oldWork)})}
   action connect = all {s.lock == "next", s.next == "idle",
-    s.proof != "none",
-    moved({...s, next: "connected"})}
+    moved({...s, next: "connected", oldWork: settled(s.oldWork)})}
 
   action sendBump = all {s.next == "connected", s.recordE == FORMER,
     moved({...s, next: "bumping"})}
@@ -95,7 +94,8 @@ module reopen {
 
   val witnessClean = s.former == "detached" and s.proof == "stop" and s.oldWork == "ended" and s.issued and s.admitted
   val witnessQuiet = s.former == "crashed" and s.proof == "quiet" and s.oldWork == "ended" and s.issued and s.admitted
-  val witnessOldLanding = s.proof == "none" and s.oldWork == "landedAfterRelock"
+  val witnessReset = s.former == "crashed" and s.proof == "none" and s.oldWork == "ended" and s.issued and s.admitted
+  val witnessOldLanding = s.next == "idle" and s.proof == "none" and s.oldWork == "landedAfterRelock"
   val witnessLateReply = s.lateReply and not(s.sentNewRead) and not(newOpen)
   val witnessUnknownCommitted = s.next == "unknown" and s.recordE == NEXT
   val witnessUnknownUncommitted = s.next == "unknown" and s.recordE == FORMER

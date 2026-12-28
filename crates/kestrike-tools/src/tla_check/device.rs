@@ -115,11 +115,20 @@ fn device_loss(name: &str, coverage: &[&str]) -> Case {
 }
 
 pub(super) fn loss_cases() -> Vec<Case> {
+    let instance = |name, coverage| Case {
+        settings: pairs(&[("LossMode", "TRUE"), ("Reach", "\"instance\"")]),
+        ..device_loss(name, coverage)
+    };
     let mut all = vec![
-        device_loss("device-loss", LOSS_ACTIONS),
+        instance("device-loss-instance", LOSS_ACTIONS),
         Case {
-            settings: pairs(&[("LossMode", "TRUE"), ("Reach", "\"instance\"")]),
-            ..device_loss("device-loss-instance", LOSS_ACTIONS)
+            settings: pairs(&[
+                ("LossMode", "TRUE"),
+                ("Reach", "\"instance\""),
+                ("Dwell", "2"),
+            ]),
+            extra: "INVARIANTS NoOldWindowBehindCommit NoOldReopen\n".into(),
+            ..device_loss("device-loss-dwelled", LOSS_ACTIONS)
         },
     ];
     for (property, last) in [
@@ -140,24 +149,45 @@ pub(super) fn loss_cases() -> Vec<Case> {
     for (name, property, last, anchor, replacement) in [
         (
             "loss-uses-earlier-park",
-            "OpenedIsCurrent",
+            "OpenedEndsRefusedAttempt",
             "CommitSuccessor",
             "    /\\ report.parked.e = r.e\n",
             "",
         ),
         (
             "loss-takes-stopped-instance",
-            "InstanceIsTerminated",
+            "InstanceEndsFormer",
             "CommitSuccessor",
             "    /\\ listing = \"terminated\"\n",
             "    /\\ listing \\in {\"stopped\", \"terminated\"}\n",
         ),
         (
             "loss-ignores-receipt-mark",
+            "OpenedEndsRefusedAttempt",
+            "CommitSuccessor",
+            "    /\\ receipt.mark = MarkOf(r)\n",
+            "",
+        ),
+        (
+            "loss-successor-without-version",
             "SuccessorMatchesReceipt",
             "CommitSuccessor",
-            "    /\\ proof.mark = MarkOf(r)\n",
+            "    /\\ reads[k].ver = r.ver\n",
             "",
+        ),
+        (
+            "loss-names-old-after-commit",
+            "OldWindowsUsePrecommitSends",
+            "OldName",
+            "!.named = NamesOld, !.preSend = r.g = 1",
+            "!.named = r.e = former.e, !.preSend = r.g = 1",
+        ),
+        (
+            "loss-crosses-without-wait",
+            "NoConcurrentWindows",
+            "NewName",
+            "!.close = IF n.label = \"none\" THEN clock + Hold ELSE -1",
+            "!.close = -1",
         ),
         (
             "loss-writes-pending-before-wait",
@@ -172,7 +202,7 @@ pub(super) fn loss_cases() -> Vec<Case> {
             mutation: mutation(anchor, replacement),
             expected: violation(property),
             ends: owned(&[last]),
-            ..device_loss(name, &[])
+            ..instance(name, &[])
         });
     }
     all

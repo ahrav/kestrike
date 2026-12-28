@@ -13,6 +13,7 @@ const CASES: &[(&str, &str)] = &[
     ("reopen-safety", "ok safety"),
     ("reopen-reach-witnessClean", "violation unreached"),
     ("reopen-reach-witnessQuiet", "violation unreached"),
+    ("reopen-reach-witnessReset", "violation unreached"),
     ("reopen-reach-witnessOldLanding", "violation unreached"),
     ("reopen-reach-witnessLateReply", "violation unreached"),
     (
@@ -23,7 +24,15 @@ const CASES: &[(&str, &str)] = &[
         "reopen-reach-witnessUnknownUncommitted",
         "violation unreached",
     ),
-    ("reopen-mutant-lock-is-proof", "violation afterCustody"),
+    (
+        "reopen-mutant-reset-leaves-admission",
+        "violation afterCustody",
+    ),
+    (
+        "reopen-mutant-reset-leaves-medium",
+        "violation mediumAfterCustody",
+    ),
+    ("reopen-mutant-cross-without-ack", "violation ownWindow"),
 ];
 
 #[test]
@@ -48,21 +57,37 @@ fn the_listing_names_each_reopen_search_and_its_outcome() {
 }
 
 #[test]
-fn the_baseline_and_control_use_the_full_bound_and_only_the_control_drops_the_proof() {
+fn the_baseline_and_controls_use_the_full_bound_and_the_selected_fault() {
     let tracked = fs::read_to_string(tree().join("quint/reopen.qnt")).unwrap();
-    let guard = "    s.proof != \"none\",\n";
-    assert_eq!(tracked.matches(guard).count(), 1);
+    let reset = "action connect = all {s.lock == \"next\", s.next == \"idle\",\n    moved({...s, next: \"connected\", oldWork: settled(s.oldWork)})}";
+    let bypass_reset = "action connect = all {s.lock == \"next\", s.next == \"idle\",\n    moved({...s, next: \"connected\"})}";
+    let cross = "action crossNew = all {s.next == \"acknowledged\",";
+    let bypass_ack = "action crossNew = all {Set(\"acknowledged\", \"unknown\").contains(s.next),";
+    for anchor in [reset, cross] {
+        assert_eq!(tracked.matches(anchor).count(), 1);
+    }
     let (checked, argv) = run(SILENT, "reopen-typecheck");
     assert_eq!(checked.code, Some(0), "{checked:?}");
     assert_eq!(argv, Some(vec!["typecheck".into(), "reopen.qnt".into()]));
     assert_eq!(checked.files["out/reopen-typecheck/reopen.qnt"], tracked);
 
+    let reset_fault = tracked.replace(reset, bypass_reset);
     for (case, invariant, model) in [
         ("reopen-safety", "safety", tracked.clone()),
         (
-            "reopen-mutant-lock-is-proof",
+            "reopen-mutant-reset-leaves-admission",
             "afterCustody",
-            tracked.replace(guard, ""),
+            reset_fault.clone(),
+        ),
+        (
+            "reopen-mutant-reset-leaves-medium",
+            "mediumAfterCustody",
+            reset_fault,
+        ),
+        (
+            "reopen-mutant-cross-without-ack",
+            "ownWindow",
+            tracked.replace(cross, bypass_ack),
         ),
     ] {
         let (checked, argv) = run(SILENT, case);

@@ -112,8 +112,12 @@ see. Its cell on who establishes it names the store's endpoint for the clause.
 
 The row STOPPED-ENDS-LANDING states one clause that no cited place states: on a device that only its own host
 reaches, the landing window of a killed process ends at the controller's reset in the next start's connect. The
-cited places state the reset. That the window ends there is an assumption that no device run shows, and the
-cell on who establishes it names the device's controller for the clause.
+cited places state the reset. In a 28 December run on one local NVMe drive (PCI ID `1d0f:cd01`, one firmware),
+317,678 writes were outstanding across 1,506 controller resets by the driver's connect. No such write landed
+after the reset or changed its target unit within the next second. The process that issued the writes also
+reset the controller and stayed alive. A run can refute the clause; this run does not establish it for killed
+processes, other devices or firmware, or effects beyond the observation interval. The clause remains an
+assumption about the device's controller.
 
 Two premises that a guarantee can rest on stand outside the rows. The preservation model's lineage registrant
 set is named in the section on END, and a claim cites it by those words. The client's part of the boundary

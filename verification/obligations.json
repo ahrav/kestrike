@@ -1426,7 +1426,7 @@
           "violation": "behind its successor's Live"
         }
       ],
-      "reference": "GENERATION-WAIT in storage/volume/fence.rs, WindowCeiling and GenerationWait in failover/single_reach.rs, whose compile-time assertion holds the wait on the fastest clock above the longest window on the slowest at 226,000 ppm each way; the configuration W of `quint/overlap.qnt`, under overlap-former-owner-window-bounds-admission-model, holds the order of the last admission and the first acknowledgment for the model; LIMITS: the wait is a precaution beside the evidence of loss, and no claim of I2 or I3 rests on it; the clocks are test doubles, so no kernel's rate is measured, and the bound on the rates is a premise on each host: no ntp_tick_adj= at boot and no PPS signal steering the clock; the two owners of the history run one behind the other from one store state and are ordered by the true time that both clocks read, which is sound because the old owner sends no store request behind the successor write; no shipped build constructs the host gate or a record of single reach, so no deployment runs the wait"
+      "reference": "GENERATION-WAIT in storage/volume/fence.rs, WindowCeiling and GenerationWait in failover/single_reach.rs, whose compile-time assertion holds the wait on the fastest clock above the longest window on the slowest at 226,000 ppm each way; the configuration W of `quint/overlap.qnt`, under overlap-former-owner-window-bounds-admission-model, holds the order of the last admission and the first acknowledgment for the model; LIMITS: for opened evidence under a committed label with a park dwell at least as long as the old window in true time, the wait is a precaution beside the evidence of loss; at shorter dwells the wait orders the successor's window after the old window; the clocks are test doubles, so no kernel's rate is measured, and the bound on the rates is a premise on each host: no ntp_tick_adj= at boot and no PPS signal steering the clock; the two owners of the history run one behind the other from one store state and are ordered by the true time that both clocks read, which is sound because the old owner sends no store request behind the successor write; no shipped build constructs the host gate or a record of single reach, so no deployment runs the wait"
     },
     {
       "id": "a-next-generation-load-restores-nothing-of-a-superseded-record",
@@ -9855,11 +9855,11 @@
       "id": "device-loss-evidence-and-generation-wait",
       "property": "device-loss-evidence-and-generation-wait",
       "transition": "a single-reach successor generation follows either a parked open refusal or termination of its predecessor's named instance; former record reads, the successor write, the new record window and the new owner's restarts interleave",
-      "invariant": "At the modeled bounds, the successor write has evidence from the parked attempt it names or from the named termination and matches the receipt's tenure mark at its exact shard version; behind the write an old window can open or stand only from a read sent before the write, and the first new acknowledgment follows the end of all such windows across two new-owner stops.",
+      "invariant": "At the modeled bounds, an opened-evidence commit leaves no process of the refused attempt; an instance-evidence commit has terminated power and no former process. The successor write displaces the tenure its receipt names. An old window behind that write uses a read sent before the write, never overlaps the new owner's window, and has ended by the first new acknowledgment across up to two new-owner stops.",
       "job": "tlc",
       "module": "pr",
       "tests": [
-        "device-loss",
+        "device-loss-dwelled",
         "device-loss-instance",
         "NoOpenedCommit",
         "NoInstanceCommit",
@@ -9871,22 +9871,34 @@
       "controls": [
         {
           "test": "loss-uses-earlier-park",
-          "violation": "OpenedIsCurrent"
+          "violation": "OpenedEndsRefusedAttempt"
         },
         {
           "test": "loss-takes-stopped-instance",
-          "violation": "InstanceIsTerminated"
+          "violation": "InstanceEndsFormer"
         },
         {
           "test": "loss-ignores-receipt-mark",
+          "violation": "OpenedEndsRefusedAttempt"
+        },
+        {
+          "test": "loss-successor-without-version",
           "violation": "SuccessorMatchesReceipt"
+        },
+        {
+          "test": "loss-names-old-after-commit",
+          "violation": "OldWindowsUsePrecommitSends"
+        },
+        {
+          "test": "loss-crosses-without-wait",
+          "violation": "NoConcurrentWindows"
         },
         {
           "test": "loss-writes-pending-before-wait",
           "violation": "AckAfterOldWindows"
         }
       ],
-      "reference": "LossMode of tla/Device.tla, configured from tla/Device.cfg; verification/models/links.json names the paired sites and abstractions. The searches assume linearizable store replies and CAS, authentic samples of the selected owner and instance, final termination, a created replacement behind the receipt, and an upper bound on the old window shorter than the lower bound on the new wait in true time. The bounded checks concern window admission and acknowledgment order, not completion of previously admitted work, provider behavior, persisted bytes or implementation correspondence."
+      "reference": "LossMode of tla/Device.tla, configured from tla/Device.cfg; verification/models/links.json names the paired sites and abstractions. The searches assume linearizable reads and CAS, authentic observations, a created replacement behind the receipt, a stop or termination ending the old process, and final termination. All attempts use one instance, including the unique attachment before the first bump; an earlier attempt on another instance is outside the model. True time puts the upper bound on the old window below the lower bound on the new wait. On Instance reach a one-tick dwell leaves old windows possible and requires the wait for admission exclusion and acknowledgment order. At a dwell equal to the two-tick window, the case also checks that no old window stands or opens behind the successor write. Attached reach retains its witness cases; its evidence guards are checked by the Kani and Rust cases of the closed evidence rule. The acknowledgment model abstracts the completion of in-flight work and the search ends at tick five, too early to complete another full wait after an unlabeled crossing at tick two or later. The searches establish model window order at those bounds, with provider behavior, persisted bytes and Rust correspondence outside the verdict."
     },
     {
       "id": "disk-contract-fails-through-its-text-for-each-broken-guarantee",
@@ -24569,7 +24581,7 @@
     {
       "id": "same-controller-restart-waits-for-custody-and-own-window",
       "property": "same-controller-restart-waits-for-custody-and-own-window",
-      "transition": "two incarnations on one controller interleave the former owner's stop or crash, an outstanding command and a delayed naming reply with the reopener's proof, bump and record window",
+      "transition": "two incarnations on one controller interleave the former owner's stop or crash, an outstanding command and a delayed naming reply with lock acquisition, connect reset, bump and record window",
       "invariant": "At the modeled bounds, each medium submission and serving admission of the reopener follows the end of the former controller work and rests on the reopener's acknowledged bump and its own matching open record window.",
       "job": "quint",
       "tests": [
@@ -24577,6 +24589,7 @@
         "reopen-safety",
         "reopen-reach-witnessClean",
         "reopen-reach-witnessQuiet",
+        "reopen-reach-witnessReset",
         "reopen-reach-witnessOldLanding",
         "reopen-reach-witnessLateReply",
         "reopen-reach-witnessUnknownCommitted",
@@ -24584,11 +24597,19 @@
       ],
       "controls": [
         {
-          "test": "reopen-mutant-lock-is-proof",
+          "test": "reopen-mutant-reset-leaves-admission",
           "violation": "violation afterCustody"
+        },
+        {
+          "test": "reopen-mutant-reset-leaves-medium",
+          "violation": "violation mediumAfterCustody"
+        },
+        {
+          "test": "reopen-mutant-cross-without-ack",
+          "violation": "violation ownWindow"
         }
       ],
-      "reference": "quint/reopen.qnt at the bounds in quint/README.md; the control takes a released lock as sufficient to connect and admits with an old command still pending. A kernel lock release conveys process custody alone. A valid stop or quiet certificate ends all later controller effects. The lock semantics, the certificate's device guarantee and a linearizable shard store are premises. This check concerns the model's joined gate, not a device test, Rust correspondence or a product composition that runs the quiet check."
+      "reference": "quint/reopen.qnt at the bounds in quint/README.md. Lock release conveys process custody alone. At a same-device restart, I3 rests on STOPPED-ENDS-LANDING in docs/storage-assumptions.md: the next connect reset ends the killed process's landing window. The measuring build can obtain a quiet proof under the lock; a clean stop also ends pending work. Kernel lock exclusion, controller effects ending at a successful reset, stop or quiet proof, and a linearizable shard store are premises. The reset controls keep the old command pending at new medium submission or admission. The bump control crosses on an unknown outcome that committed. The verdict covers the abstract gate and establishes neither the controller premise nor correspondence to Rust."
     },
     {
       "id": "same-generation-deposition-withdraws-without-retirement",
@@ -26148,7 +26169,7 @@
           "violation": "a device with roots of g is served at g + 1"
         }
       ],
-      "reference": "failover/flip.rs superseded, which clears the label, and storage/recovery/root.rs decide_under, which returns OtherDevice for a valid root under no label and for a root of another ID, where the roots pass root validation and reach the label comparison, an earlier refusal of root validation keeping its own code; a successor write that kept the label of g commits nothing, since the record codec admits a label only at E >= 1 and Client::supersede refuses the record with Codec(Field) before any write request, behind the client's read of the shard record, so the record stays at g, which the case a_successor_write_that_keeps_the_label_is_refused_before_any_write_request holds for both reach values; the control rewrites the successor's stored record at E = 1 to name the label of g, the one form in which the record decoder admits that label behind the successor write, and the successor's next open, which reads it, serves the device that carries roots of g; the histories open the device that carries roots of g through the cold gate alone, at a fresh open and at a restart on a record that names no checkpoint, and the warm gate's label comparison, warm_gate_under, is checked by the cases of single-reach-label-decides-every-open; tla/Device.tla states the three invariants over served bytes with a step of the old tenure behind the successor write, and its kill cases are the model's; under an ended instance or a lost volume, that the predecessor admits nothing is the provider's statement, which no check of this record excludes: the history of the live old owner shows its withdrawal at its next view; its fixture writes the successor's coverage page directly and runs no attach gate, and in it no check excludes a GET that the old owner serves between that page's acknowledgment and the withdrawal; that exposure is wider than the wait for one view, since a read moves the owner's window or its state at its answer or its failure alone (RECORD-WINDOW in host/renewal.rs, viewed in host/duties.rs), the duties send no view while an earlier view, a shard-record write or a coverage page write of theirs is outstanding (view in host/duties.rs), and the gates can admit until the window's end meanwhile (WINDOW-IS-AVAILABILITY and RECORD-WINDOW in failover/serving.rs), while a view that a terminal read error of either leg ends steps no window event and ends the incarnation (viewed in host/duties.rs), and otherwise an unavailable shard read of a view closes the window at the view's own sent_at where that sample lies above the window's start, the sent_at of the last naming read, and at an equal sample leaves the window as it stands (read_failed in failover/serving.rs); a view takes the latest deadline sample and no fresh reading (view in host/duties.rs), and the adoption of a naming answer takes a fresh deadline sample ahead of its renewal (Volume::authority_renewal in storage/volume/authority.rs), so over a window that is still open an equal sample needs a serving clock that reads the same microsecond at the naming read's send sample and at that later reading; no case of this record holds a failed view of a displaced owner, at an equal sample or above it, or a view in flight to the window's end, and single-reach-window-renews-on-the-record-read checks the window's bounds; the window bounds the displaced owner alone, on its own serving clock: the successor write (Reconciler::supersede in failover/reconcile.rs), the fresh sequence (failover/single_reach.rs) and the coverage fencing (storage/cache/coverage.rs) read no window of the old owner, and the successor opens its own window at its own naming read, which has to be sent behind a wait of 20 s from the crossing at its attach gate where its record held no label at its open (a-new-generation-waits-out-the-displaced-owner), a precaution beside the evidence of loss; no production composition reaches the path: the zone loop's Replace step alone calls Reconciler::supersede (failover/zone_loop/succession.rs), under a StandbyGate, which test builds and a build under the lab cfg alone construct, while the loop's survey builds the loss evidence in every build (ZoneLoop::prove) and writes nothing with it, and HOST-GATE (host/mod.rs and host/gate.rs) puts every entry point that drives a device or a store write for an owner process behind a HostGate, which is constructed in test builds and under the lab cfg alone, a cfg that no manifest, Cargo configuration, workflow or unit file sets; the histories read the fill path's admission predicate and the old owner's record window, and send no fill, no lookup and no GET through two live owners, which is the exercise commands' history on a cell; the returning owner's restart issues its controller start and ready wait ahead of the bump that loses, and the case counts no mint and no medium command behind it"
+      "reference": "failover/flip.rs superseded, which clears the label, and storage/recovery/root.rs decide_under, which returns OtherDevice for a valid root under no label and for a root of another ID, where the roots pass root validation and reach the label comparison, an earlier refusal of root validation keeping its own code; a successor write that kept the label of g commits nothing, since the record codec admits a label only at E >= 1 and Client::supersede refuses the record with Codec(Field) before any write request, behind the client's read of the shard record, so the record stays at g, which the case a_successor_write_that_keeps_the_label_is_refused_before_any_write_request holds for both reach values; the control rewrites the successor's stored record at E = 1 to name the label of g, the one form in which the record decoder admits that label behind the successor write, and the successor's next open, which reads it, serves the device that carries roots of g; the histories open the device that carries roots of g through the cold gate alone, at a fresh open and at a restart on a record that names no checkpoint, and the warm gate's label comparison, warm_gate_under, is checked by the cases of single-reach-label-decides-every-open; tla/Device.tla states the three invariants over served bytes with a step of the old tenure behind the successor write, and its kill cases are the model's; under an ended instance or a lost volume, that the predecessor admits nothing is the provider's statement, which no check of this record excludes: the history of the live old owner shows its withdrawal at its next view; its fixture writes the successor's coverage page directly and runs no attach gate, and in it no check excludes a GET that the old owner serves between that page's acknowledgment and the withdrawal; that exposure is wider than the wait for one view, since a read moves the owner's window or its state at its answer or its failure alone (RECORD-WINDOW in host/renewal.rs, viewed in host/duties.rs), the duties send no view while an earlier view, a shard-record write or a coverage page write of theirs is outstanding (view in host/duties.rs), and the gates can admit until the window's end meanwhile (WINDOW-IS-AVAILABILITY and RECORD-WINDOW in failover/serving.rs), while a view that a terminal read error of either leg ends steps no window event and ends the incarnation (viewed in host/duties.rs), and otherwise an unavailable shard read of a view closes the window at the view's own sent_at where that sample lies above the window's start, the sent_at of the last naming read, and at an equal sample leaves the window as it stands (read_failed in failover/serving.rs); a view takes the latest deadline sample and no fresh reading (view in host/duties.rs), and the adoption of a naming answer takes a fresh deadline sample ahead of its renewal (Volume::authority_renewal in storage/volume/authority.rs), so over a window that is still open an equal sample needs a serving clock that reads the same microsecond at the naming read's send sample and at that later reading; no case of this record holds a failed view of a displaced owner, at an equal sample or above it, or a view in flight to the window's end, and single-reach-window-renews-on-the-record-read checks the window's bounds; the window bounds the displaced owner alone, on its own serving clock: the successor write (Reconciler::supersede in failover/reconcile.rs), the fresh sequence (failover/single_reach.rs) and the coverage fencing (storage/cache/coverage.rs) read no window of the old owner, and the successor opens its own window at its own naming read, which has to be sent behind a wait of 20 s from the crossing at its attach gate where its record held no label at its open (a-new-generation-waits-out-the-displaced-owner), a precaution beside opened evidence under a committed label when the park dwell in true time is at least as long as the old window; at shorter dwells the wait orders the two windows; no production composition reaches the path: the zone loop's Replace step alone calls Reconciler::supersede (failover/zone_loop/succession.rs), under a StandbyGate, which test builds and a build under the lab cfg alone construct, while the loop's survey builds the loss evidence in every build (ZoneLoop::prove) and writes nothing with it, and HOST-GATE (host/mod.rs and host/gate.rs) puts every entry point that drives a device or a store write for an owner process behind a HostGate, which is constructed in test builds and under the lab cfg alone, a cfg that no manifest, Cargo configuration, workflow or unit file sets; the histories read the fill path's admission predicate and the old owner's record window, and send no fill, no lookup and no GET through two live owners, which is the exercise commands' history on a cell; the returning owner's restart issues its controller start and ready wait ahead of the bump that loses, and the case counts no mint and no medium command behind it"
     },
     {
       "id": "single-reach-window-renews-on-the-record-read",
