@@ -375,7 +375,7 @@ impl Journal {
         use crate::failover::records::MAX_ROOT_UNIT;
         use crate::host::plan::{JOURNAL_MAX, JOURNAL_MIN};
         let rounded = MAX_ROOT_UNIT / crate::storage::IO_UNIT as u64 - 1;
-        JOURNAL_MIN..=JOURNAL_MAX + rounded
+        JOURNAL_MIN + rounded..=JOURNAL_MAX + rounded
     }
 
     pub(crate) fn share(

@@ -7228,7 +7228,7 @@ fn a_closed_unit_s_record_holds_no_member_of_an_open_journal_and_an_open_one_hol
     for (key, value) in [
         ("store", json!("memory")),
         ("journal_opening", json!(null)),
-        ("journal_opening", journal_opening(256)),
+        ("journal_opening", journal_opening(259)),
         ("journal_phases", journal_phases(&PHASES)),
     ] {
         let refusal = form_refused(key, value.clone());
@@ -7475,7 +7475,7 @@ super::binding::head_form! {
 
         let mut pair = open_pair(&ran);
         let mut opening = pair.records[1]["journal_opening"].clone();
-        opening["region_blocks"] = (opening["region_blocks"].as_u64().unwrap() + 1).into();
+        opening["region_blocks"] = (opening["region_blocks"].as_u64().unwrap() + 4).into();
         set(&mut pair, 1, "journal_opening", opening);
         let refusal = refused(&pair, None);
         assert!(
@@ -7500,7 +7500,8 @@ super::binding::head_form! {
             "the tape's load: three fills of 4096 body bytes and five of 200000"
         );
 
-        for region in [256u64, 16_387] {
+        // Rounding adds three blocks to the planned journal size, so valid `region_blocks` values run from 259 through 16,387 in steps of four.
+        for region in [259u64, 263, 16_387] {
             let pair = changed(&ran, &|record| {
                 record["journal_opening"]["region_blocks"] = region.into()
             });
@@ -7512,21 +7513,36 @@ super::binding::head_form! {
             );
         }
         type Change = fn(&mut Value);
-        let formed: [(&str, Change); 9] = [
+        let formed: [(&str, Change); 14] = [
             ("the scripted clock", |record| {
                 record["clock"] = json!("scripted")
             }),
+            ("the blocks a plan asks at least, ahead of the rounding", |record| {
+                record["journal_opening"]["region_blocks"] = json!(256);
+            }),
             ("a region below the plan's", |record| {
-                record["journal_opening"]["region_blocks"] = json!(255);
+                record["journal_opening"]["region_blocks"] = json!(258);
+            }),
+            ("a region between two that a layout holds", |record| {
+                record["journal_opening"]["region_blocks"] = json!(260);
             }),
             ("a region above the plan's", |record| {
                 record["journal_opening"]["region_blocks"] = json!(16_388);
+            }),
+            ("a region a root's unit above the plan's", |record| {
+                record["journal_opening"]["region_blocks"] = json!(16_391);
             }),
             ("a share of no bytes", |record| {
                 record["journal_opening"]["share_bytes"] = json!(0)
             }),
             ("a share of no interval", |record| {
                 record["journal_opening"]["share_interval_us"] = json!(0);
+            }),
+            ("a pass of no pace", |record| {
+                record["journal_opening"]["pass_unit_ns"] = json!(0);
+            }),
+            ("a pass of no run", |record| {
+                record["journal_opening"]["pass_run_units"] = json!(0);
             }),
             ("a partial drain", |record| {
                 record["journal_phases"]["load"]["drain"] = json!("partial");

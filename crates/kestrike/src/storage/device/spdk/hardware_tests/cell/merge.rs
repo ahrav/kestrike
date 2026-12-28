@@ -178,8 +178,9 @@ pool_bytes beside the whole compare or none beside edges, a concurrency or a fil
 recovery_share of null, of bytes, an interval or owners of 0, or of more than 128 owners, a
 clock_cause beside another clock than segment-untrusted or none beside it, a journal other than closed or open,
 opens other than the three of load, restart and refill, each cold or warm; beside an open journal: the scripted
-clock, which the measure command refuses beside it; a journal_opening whose region_blocks stand outside the
-plan's 256 to 16387 or whose share reads 0, or whose share's bytes and interval are not those of the unit's
+clock, which the measure command refuses beside it; a journal_opening whose region_blocks are none of the
+plan's 259, 263 and each fourth count up to 16387, whose share reads 0, whose pass states a pace or a run of 0,
+or whose share's bytes and interval are not those of the unit's
 recovery_share; a phase whose drain reads other than whole, whose staged fill bytes
 stand below its acknowledged ones, whose records are not the acknowledged fills of its samples or whose
 acknowledged bytes stand below those fills' body bytes; and, in a class other than characterization, a restart
@@ -1159,10 +1160,6 @@ struct Record {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-#[expect(
-    dead_code,
-    reason = "a member the merge reads no value of is decoded for its JSON type alone"
-)]
 struct Opening {
     region_blocks: u64,
     share_bytes: u64,
@@ -1172,10 +1169,16 @@ struct Opening {
 }
 
 impl Opening {
+    /// `region_blocks` must match a journal size the measure command can lay out; `share_bytes`, `share_interval_us`, `pass_unit_ns`, and `pass_run_units` must be positive.
     fn planned(&self) -> bool {
-        super::binding::Journal::regions().contains(&self.region_blocks)
+        let regions = super::binding::Journal::regions();
+        let unit = crate::failover::records::MAX_ROOT_UNIT / crate::storage::IO_UNIT as u64;
+        regions.contains(&self.region_blocks)
+            && (self.region_blocks - regions.start()).is_multiple_of(unit)
             && self.share_bytes > 0
             && self.share_interval_us > 0
+            && self.pass_unit_ns > 0
+            && self.pass_run_units > 0
     }
 
     /// A unit's opening must match its `recovery_share` in byte count and interval.
