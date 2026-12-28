@@ -17,7 +17,8 @@ const _: () = assert!((WINDOW_RUNS as u64 - 1) * OVERWRITE_S >= 300);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Bound {
     Drive,
-    /// The limit that kept the climb from a doubling: the processors, the depth or both.
+    /// The limit that prevented the climb from establishing a plateau: `processors`, `depth`, both
+    /// or `repeats`.
     Unsettled(&'static str),
     Cut,
 }
