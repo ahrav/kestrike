@@ -164,6 +164,9 @@ impl Staging {
     }
 
     pub(crate) fn accept_read(&mut self, token: u64, (start, end): (u64, u64)) -> Option<u32> {
+        if self.out.len() == 1 {
+            return self.accept_on(token, 0);
+        }
         let joins = |&(began, ended): &(u64, u64)| ended == start || began == end;
         let beside = (self.ranges.iter().zip(&self.placed))
             .find(|&(range, &pair)| joins(range) && self.out[pair as usize] < self.commands);
