@@ -521,7 +521,7 @@ impl Table {
     ///
     /// # Errors
     ///
-    /// `done` itself, whole, with this table unchanged: for a [`Done`] that fails the table's check, as one of another table can. The check reads the entry's state, the entry's record of whether its terminal carried the buffer, and the place of a buffer the `Done` carries: it accepts a `Done` whose entry stands taken in this table, whose terminal carried the buffer exactly where this `Done` carries one, and whose buffer, where it carries one, has the address and the length the table recorded when that buffer left. The table that issued it still takes it. The entry's state alone accepts a `Done` that carries no buffer and, in a table whose buffers hold no byte, one of another such table that carries its buffer.
+    /// `done` itself, whole, with this table unchanged: for a [`Done`] that fails the table's check, as one of another table can. The check reads the entry's state, the entry's record of whether its terminal carried the buffer, and the place of a buffer the `Done` carries: it accepts a `Done` whose entry stands taken in this table, whose terminal carried the buffer exactly where this `Done` carries one, and whose buffer, where it carries one, has the address and the length the table recorded when that buffer left. The table that issued it still takes it. The entry's state and that record alone accept a `Done` that carries no buffer and, in a table whose buffers hold no byte, one of another such table that carries its buffer.
     pub fn release(&mut self, done: Done) -> Result<(), Done> {
         // ONE BUFFER: a taken terminal that carries the buffer left none in its entry and brings back the one its publication was held to.
         let paired = (self.entries.get_mut(done.entry as usize))
