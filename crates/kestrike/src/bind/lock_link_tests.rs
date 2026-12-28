@@ -205,9 +205,9 @@ fn a_regular_file_at_a_lock_path_is_locked_in_place() {
 }
 
 /// A FIFO at the device lock's path, the owner lock's or the route-step lock's is refused without waiting as an
-/// entry that is no regular file, with `PermissionDenied`, while it has no reader and once it has one, and it
-/// stays a FIFO. The route-step lock waits for a holder, and makes no lock request on an entry that is no
-/// regular file.
+/// entry that is no regular file, with `PermissionDenied` and a message that names the entry, while it has no
+/// reader and once it has one, and it stays a FIFO. The route-step lock waits for a holder, and makes no lock
+/// request on an entry that is no regular file.
 #[test]
 fn a_fifo_at_a_lock_path_is_refused_with_permission_denied_with_and_without_a_reader() {
     let fixture = Fixture::new(4096);
@@ -228,10 +228,12 @@ fn a_fifo_at_a_lock_path_is_refused_with_permission_denied_with_and_without_a_re
             RouteStepLock::acquire(&locks).map(drop),
         ]
     };
-    let without_reader = acquire().map(|result| result.map_err(|error| error.kind()));
+    let refused =
+        |result: io::Result<()>| result.map_err(|error| (error.kind(), error.to_string()));
+    let without_reader = acquire().map(refused);
     let readers = fifos.each_ref().map(|fifo| release(fifo));
     let readers_opened = readers.iter().all(Option::is_some);
-    let with_reader = acquire().map(|result| result.map_err(|error| error.kind()));
+    let with_reader = acquire().map(refused);
     drop(readers);
     let still_fifos = fifos
         .each_ref()
@@ -241,13 +243,13 @@ fn a_fifo_at_a_lock_path_is_refused_with_permission_denied_with_and_without_a_re
         readers_opened,
         "premise: each FIFO opens for reading without waiting"
     );
+    let denied = [format!("{BDF}.lock").as_str(), "bind.lock", ROUTE_STEP_LOCK].map(|name| {
+        let words = format!("the lock entry {name} is no regular file");
+        Err((io::ErrorKind::PermissionDenied, words))
+    });
     assert_eq!(
         (without_reader, with_reader, still_fifos),
-        (
-            [Err(io::ErrorKind::PermissionDenied); 3],
-            [Err(io::ErrorKind::PermissionDenied); 3],
-            [true, true, true]
-        )
+        (denied.clone(), denied, [true, true, true])
     );
 }
 

@@ -280,11 +280,18 @@ fn each_refused_state_of_the_lock_directory_path_keeps_its_code() {
         fs::create_dir(base.join(name)).unwrap();
         set_mode(&base.join(name), 0o700 | bit);
     }
-    let links = ["dangling", "to-file", "to-dir"]
-        .map(|name| (name, kind(&DeviceLock::acquire(&base.join(name), BDF))));
-    let bits = opened
-        .each_ref()
-        .map(|name| kind(&DeviceLock::acquire(&base.join(name), BDF)));
+    let acquired = |name: &str| DeviceLock::acquire(&base.join(name), BDF);
+    let text = |refused: &io::Result<DeviceLock>| refused.as_ref().err().map(io::Error::to_string);
+    let link = acquired("to-dir");
+    let links = [
+        ("dangling", kind(&acquired("dangling"))),
+        ("to-file", kind(&acquired("to-file"))),
+        ("to-dir", kind(&link)),
+    ];
+    let link_text = text(&link);
+    let bits = opened.each_ref().map(|name| acquired(name));
+    let bit_texts = bits.each_ref().map(text);
+    let bits = bits.each_ref().map(kind);
     let listed = names(&base);
     let content = fs::read(base.join("file")).map_err(|error| error.kind());
     let held = names(&real);
@@ -299,6 +306,24 @@ fn each_refused_state_of_the_lock_directory_path_keeps_its_code() {
         ]
     );
     assert_eq!(bits, [Err(io::ErrorKind::PermissionDenied); 6]);
+    // Each refusal of the directory names it and what the lock read of it: the link, and each mode with its bit.
+    let named = |name: &str| format!("device lock directory {}", base.join(name).display());
+    assert_eq!(
+        link_text,
+        Some(format!(
+            "{} is a symbolic link to a directory, and a lock follows no link at its directory's name",
+            named("to-dir")
+        ))
+    );
+    let modes = BITS.map(|bit| {
+        Some(format!(
+            "{} is a directory of mode {:o}, and a lock takes a directory on which its group and other users \
+             hold no permission",
+            named(&format!("bit-{bit:03o}")),
+            0o700 | bit
+        ))
+    });
+    assert_eq!(bit_texts, modes);
     let mut expected: Vec<String> = ["dangling", "file", "real", "to-dir", "to-file"]
         .map(String::from)
         .to_vec();

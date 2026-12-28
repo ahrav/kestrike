@@ -320,7 +320,8 @@ fn a_failed_bind_s_rollback_holds_the_route_step_lock_as_a_release_does() {
 /// lock and its directory ahead of the error. A directory stands at the
 /// lock's entry, which no acquisition opens: the entry's type is read on
 /// a pin, and an entry that is no regular file is refused with
-/// `PermissionDenied`. The case removes the entry that its own bind left
+/// `PermissionDenied` and a message that names it, which the line
+/// holds. The case removes the entry that its own bind left
 /// there first ([`directory_at_the_bind_s_entry`]): a bind of an ENI takes
 /// the lock and so makes its entry.
 #[test]
@@ -343,9 +344,8 @@ fn a_release_that_cannot_take_the_route_step_lock_fails_its_network_step_ahead_o
         })
     );
     let named = format!(
-        "network failed: the route-step lock in {}: {}; device now ",
-        fixture.device_locks().display(),
-        io::Error::from(io::ErrorKind::PermissionDenied)
+        "network failed: the route-step lock in {}: the lock entry {ROUTE_STEP_LOCK} is no regular file; device now ",
+        fixture.device_locks().display()
     );
     let line = answer.as_ref().map_err(ToString::to_string);
     assert_eq!(
@@ -729,9 +729,8 @@ fn a_bind_that_cannot_take_the_route_step_lock_fails_its_network_step_with_the_e
     let runs = binder.kernel.runs.borrow();
     let captures = runs.iter().filter(|run| *run == SHOW_ADDR).count();
     let named = format!(
-        "network failed: the route-step lock in {}: {}; device now ",
-        fixture.device_locks().display(),
-        io::Error::from(io::ErrorKind::PermissionDenied)
+        "network failed: the route-step lock in {}: the lock entry {ROUTE_STEP_LOCK} is no regular file; device now ",
+        fixture.device_locks().display()
     );
     let line = answer.as_ref().map(drop).map_err(ToString::to_string);
     assert_eq!(

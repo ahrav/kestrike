@@ -347,15 +347,16 @@ const LOCK_PIN: libc::c_int = libc::O_PATH | libc::O_NOFOLLOW;
 /// # Errors
 ///
 /// The error of the pin's metadata read; `ELOOP` for a symbolic link, as an open that follows no final link
-/// returns; `PermissionDenied` for every other entry that is no regular file; and the error of
-/// [`reopened_write_only`] for a regular file.
+/// returns; `PermissionDenied` for every other entry that is no regular file, in a message that names the entry;
+/// and the error of [`reopened_write_only`] for a regular file.
 fn standing(name: &OsStr, pinned: &File) -> io::Result<File> {
     let kind = pinned.metadata()?.file_type();
     if kind.is_symlink() {
         return Err(io::Error::from_raw_os_error(libc::ELOOP));
     }
     if !kind.is_file() {
-        return Err(io::ErrorKind::PermissionDenied.into());
+        let other = format!("the lock entry {} is no regular file", name.display());
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, other));
     }
     #[cfg(test)]
     super::replay_control::act_ahead_of("lockEntryOpened");
@@ -1211,11 +1212,12 @@ impl DeviceLock {
     ///   `/.` after a symlink makes it a traversed component, which the opens follow, and the checks then judge its
     ///   target.
     /// - The open after creation maps `ENOTDIR` and `ELOOP` to `PermissionDenied`, as for a symlink to a directory
-    ///   as the final component of `dir`; its other errors propagate.
+    ///   as the final component of `dir`, in a message that names `dir`; its other errors propagate.
     /// - The metadata read of the descriptor: its error propagates.
     /// - `PermissionDenied`, before any lock entry is opened or made, when the descriptor's metadata shows a
     ///   non-directory, any group or other permission bit, or an owner other than the owner of `/proc/thread-self`.
-    ///   The owner refusal's message names `dir`, its owner and the expected owner.
+    ///   The owner refusal's message names `dir`, its owner and the expected owner, and the refusal of a
+    ///   non-directory or of a permission bit names `dir` and its mode.
     /// - For a lock entry that stands, read on a pin of the entry with no open for data: `ELOOP` for a symlink
     ///   lock entry and `PermissionDenied` for every other entry that is no regular file, such as a FIFO with or
     ///   without a reader. Then the errors of a regular file's open for writing through the pin: `Other` where
@@ -1291,14 +1293,28 @@ pub(super) fn lock_directory_entry(dir: &Path, name: &str, owner: u32) -> io::Re
             // encounters a symlink as the final component of `dir`, it fails with `ENOTDIR` or `ELOOP`, mapped
             // to `PermissionDenied`.
             open_directory(dir).map_err(|error| match error.raw_os_error() {
-                Some(libc::ENOTDIR | libc::ELOOP) => io::ErrorKind::PermissionDenied.into(),
+                Some(libc::ENOTDIR | libc::ELOOP) => io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!(
+                        "device lock directory {} is a symbolic link to a directory, and a lock follows no link at its directory's name",
+                        dir.display()
+                    ),
+                ),
                 _ => error,
             })?
         }
     };
     let meta = held.metadata()?;
     if !meta.is_dir() || meta.mode() & 0o077 != 0 {
-        return Err(io::ErrorKind::PermissionDenied.into());
+        let kind = if meta.is_dir() { "a" } else { "no" };
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "device lock directory {} is {kind} directory of mode {:o}, and a lock takes a directory on which its group and other users hold no permission",
+                dir.display(),
+                meta.mode() & 0o7777
+            ),
+        ));
     }
     if meta.uid() != owner {
         return Err(io::Error::new(

@@ -1392,10 +1392,10 @@ text, as in `Lock(Kind(WouldBlock)): operation would block`:
   a bind and exit 1 at a release. Any other error
   stands for a check, a read or a create
   that failed on the way to the lock. An error that carries a text
-  names the check in it, as a lock directory of another owner does. A
-  bare kind or operating system error names none:
-  `Lock(Kind(PermissionDenied))` stands, among others, for a device lock
-  directory that its group or other users can reach.
+  names the check in it, as a lock directory of another owner does, a
+  device lock directory that its group or other users can reach, and a
+  lock entry that is no regular file. A bare kind or operating system
+  error names none.
 - `OtherOwner { bdf: .., state_dir: .. }`: the mappings file of that
   `--other-state-dir` holds the device of this command at that address.
   A record of the running boot of this instance holds the device at each
