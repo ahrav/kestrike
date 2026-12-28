@@ -14,7 +14,13 @@
 //!   and the number under which the shell leaves the write end of that child's status pipe open, and reads
 //!   each end against the table of the statuses of `run` (`run::exited`). The volume's status cell is this
 //!   process's own: the shell publishes each status of the running child to it and hands a final status
-//!   over to it, and the shell's own host agent takes from it where the shell built one. Every end is
+//!   over to it, and the shell's own host agent takes from it where the shell built one. Behind its lock
+//!   and ahead of its first child the shell builds that agent from the state directory's host key and
+//!   verified assignment, under a host gate this lab build makes for it (`supervised_agent` of
+//!   `kestrike::bind`), and the agent seals a host report each second into the file `report` of the state
+//!   directory. Where the read or the construction refuses, the shell says
+//!   `kestrike-owner: supervise: agent none: CLASS` once on standard error, builds no agent and
+//!   supervises as it does with one. Every end is
 //!   followed by the next start,
 //!   behind the policy's backoff, but two: a
 //!   refusal of the child's command line, configuration, key file or a value of its start, and the end of
@@ -51,14 +57,21 @@
 //!   turn of the shell. A line the handoff refuses is dropped and changes no status.
 //! - Behind an error of the shell the word prints the error, ends with [`FAILED`] and calls the shell no
 //!   second time. The process's end then sends a child that still stands its `SIGTERM`.
+//! - The volume's status cell starts empty and is the shell's alone: the word makes a new cell for its one
+//!   call of the shell, and nothing else of the process publishes to it or takes from it.
+//! - The three write signals are ignored for the process ahead of the call (`ignore_write_signals`, at the
+//!   binary's entry), so a write of the record, of the open file or of the report at the file size limit
+//!   fails as a write, which the shell says. A child the shell starts inherits the ignored actions.
 //!
 //! What the supervisor sees of an owner that does not end. The policy's bounds cover a restart: the time an
 //! incarnation runs behind its last status, the backoff and the next start up to its first status. A child
 //! that runs is no end, whatever it publishes, and the supervisor starts nothing beside it. So a `run` that
 //! keeps its process is waited on until the unit's stop time ends both, and an owner that parks is waited on
 //! for the park's life. A park that publishes no parked status behind its `Starting` status leaves that
-//! status as its last: this wait passes the host agent's restart grace, the agent reads the process silent,
-//! and the host's standby may be nominated. The policy names no such wait, and this word adds none.
+//! status as its last: under a host agent that a sync names a standby to, this wait passes the agent's
+//! restart grace, the agent reads the process silent, and the host's standby may be nominated. The
+//! supervisor's own agent is given no sync and names no standby, so its health bit stays healthy and it
+//! nominates nobody. The policy names no such wait, and this word adds none.
 //!
 //! What an operator reads of such a child: `status` shows the newest start with the phase of its last
 //! status, no later end, and the lines that child printed, a parked restart's request among them; a line

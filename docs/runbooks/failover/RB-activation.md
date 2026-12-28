@@ -80,7 +80,7 @@ byte for byte as it stood, unlinks its own staging file where the staging name s
 state directory, a name the owner uses there (the lock's file, the host key, the assignment, the authority
 record, the mappings, the store directory, the supervisor's record, the open file, the report file of a supervised host, a retained record, or the mark of the boot, `cell-unstopped`, and each name that opens with its name in any ASCII case, which a `reset` keeps; of the other names in that directory, one
 of plain ASCII with no period or space at its end is admitted, and another spelling is refused, since a
-directory that folds names could read it as one of the owner's),
+directory that folds names could read it as one of the owner's), names such a name in another directory that holds the owner lock's file `bind.lock`, which is another configuration's state directory, where that owner and its supervisor write those entries,
 names a staging name anywhere, stands at or below the store directory, whose files `reset`
 removes, or reaches its file through a process's own view, a view mounted at the file's own name among
 them; a `keys` path that continues past its file's name, or whose directory is a file, is refused as well,
@@ -310,7 +310,7 @@ blocked for a host that lacks one of the three conditions of its Pass.
     of another phase that the cell refused is dropped with its child, a final status the owner built under
     such a phase among them. The next start carries the end's exit label, which the exit status names
     whatever the child's last status says. Behind a death by signal the supervisor hands nothing over, the
-    cell keeps the status it held, and the next start carries no label. Behind its own stop the supervisor
+    cell keeps the status it held until the supervisor's agent, where one was built, takes it behind the wait that reaped the child, and the next start carries no label. Behind its own stop the supervisor
     hands nothing over either: it ends at the stopped child's end, and a status of that child that the cell
     refused is dropped. A `run` on this tree ends at its device claim, ahead of its first status, so none of its ends
     is a served one: the core counts each of them but a planned one and the end of a run longer than the restart grace, and the backoff stands

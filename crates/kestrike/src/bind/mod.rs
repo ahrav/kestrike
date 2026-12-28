@@ -613,12 +613,17 @@ pub fn canonical_number<T: std::str::FromStr + ToString>(digits: &[u8]) -> Optio
 /// function for its tests alone, takes the fixture's gate behind the same verified assignment. Nothing else
 /// of the shell holds, takes or returns a gate.
 ///
-/// What the gate's caller owes, as `host::gate` states it, and how the shell meets it. The key is this
-/// host's own: the read took it under the owner lock from the state directory the supervisor holds. The
-/// assignment names the instance the supervision's configuration names for the attachment and the volume
-/// the directory's mappings record binds (AS-INTENDED of `supervise::keyed`). That the instance is the
-/// running one is a child's admission to confirm, and nothing rests on it here: the gate reaches this
-/// constructor alone, and the agent issues no device command and writes no store.
+/// What the gate's caller owes, as `host::gate` states it of a lab build's qualification, and what this
+/// caller does with each of the two. That the key is this host's own: the read took it under the owner lock
+/// from the state directory the supervisor holds, and verified the assignment under it (ONE-READ of
+/// `supervise::keyed`). That the assignment names the running instance and the volume a sequence serves:
+/// the assignment names the instance the supervision's configuration names for the attachment and the
+/// volume the directory's mappings record binds (AS-INTENDED of `supervise::keyed`), and the premise has no
+/// further object here, since this caller runs no sequence behind the gate, admits no attach by it, and
+/// writes no ownership, durability or fencing state: the gate reaches this constructor alone. The instance
+/// the host shows of itself is compared with nothing here and is sealed as report data, which a reader can
+/// hold against the report's entries; that the instance is the running one is a child's admission to
+/// confirm.
 ///
 /// # Errors
 ///

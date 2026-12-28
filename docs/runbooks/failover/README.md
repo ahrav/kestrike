@@ -767,7 +767,13 @@ tree no production binary runs an owner process or a host agent, so no host
 report exists outside a lab build, whose supervisor, where it built its host
 agent, seals one each second into the file `report` of its state directory,
 and the reconciler's report source answers `Unreachable` for every host
-(`crates/kestrike-reconciler/src/sources.rs`).
+(`crates/kestrike-reconciler/src/sources.rs`). That file is the report of one
+state directory's lab store, under that directory's host number, shard and
+key: a reader merges no two directories' files and reads none as a whole
+host's. It holds the last report installed, which stays behind a stop, a
+`reset`, a start that built no agent and a failed install, so a reader judges
+whether it is current by the writer boot, the sequence and the stamp its bytes
+carry.
 
 ### Reading a store record
 
