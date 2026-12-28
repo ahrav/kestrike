@@ -152,6 +152,12 @@ beside them, only a build under the lab cfg, which no manifest, Cargo configurat
   and none of bytes, and the provider premise DETACH-RELEASE places that Report ahead of the flip
   (`docs/storage-assumptions.md`, the row DETACH-RELEASE:
   "Behind a graceful detach of an instance, the control plane's listing of the volume keeps that instance's").
+  An owner admits a reply on a clock reading inside its window
+  (`crates/kestrike/src/storage/volume/authority.rs`, `ServingAuthority::admit`:
+  "Admits `operation` under `token` on a serving-clock reading taken now"; `crates/kestrike/src/net/owner.rs`, the
+  send round: "so the round rechecks admission and loss immediately before each `transport.send`"), and the code
+  sets no bound from that reading to the datagram's leaving the host, so a reply that a former owner admitted
+  inside its window can leave behind its successor's first one.
   Under DETACH-RELEASE the relisted owner's process released the device before a listing omitted it, so each
   device read of its tenure precedes the flip and the spare's first acknowledged INVALIDATE: a GET that it
   answers behind the flip reads no device and hands out no byte. Where that premise fails, its Reports keep
