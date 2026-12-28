@@ -12384,6 +12384,7 @@ fn quiet() -> super::binding::Quiet {
     super::binding::spawn_quiet()
 }
 
+mod program_lock;
 mod reach;
 
 /// The 16 KiB `write_join` case fits four checkpoint units per buffer, leaving one unit for the final write.
