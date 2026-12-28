@@ -642,6 +642,13 @@ fn stood_in(
     stand_ins: Vec<(Read, Box<dyn Started>)>,
     torn: Option<Torn>,
 ) -> Binder<StoodIn> {
+    // A queued stand-in is chosen at a run's feed, behind the start that hands the census to the
+    // runner for a torn one, and would then answer with no census.
+    assert!(
+        !(torn.as_ref()).is_some_and(|torn| torn.read == Read::Capture6)
+            || stand_ins.iter().all(|(read, _)| *read != Read::Capture6),
+        "premise: no stand-in of the IPv6 program is queued beside a torn one of it"
+    );
     Binder {
         host: fixture.host.clone(),
         kernel: StoodIn {
