@@ -50,7 +50,7 @@ use super::super::cell::channel::{Desk, Server, Stamp};
 use super::super::cell::commands::{self, Put, told};
 use super::super::cell::device::{Spdk, no_iommu_allowed, noted, requested};
 use super::super::cell::exercise::{
-    CHECKPOINT_US_PER_LIMIT_S, DRAIN_US_PER_LIMIT_S, held, ordinals,
+    CHECKPOINT_US_PER_LIMIT_S, DRAIN_US_PER_LIMIT_S, held, ordinals, record_name,
 };
 use super::super::cell::inputs::Base;
 use super::super::cell::measure::Stopped;
@@ -81,7 +81,7 @@ use crate::failover::report::{Ended, RecoveryRefusal, RecoveryStatus};
 use crate::failover::restart::LocalSource;
 use crate::failover::single_reach::SingleReachCheck;
 use crate::host::cause::Cause;
-use crate::host::duties::{Open, Periods};
+use crate::host::duties::{Open, Periods, STATUS_US};
 use crate::host::fallback::Fallback;
 use crate::host::fencer::{Admitted, Connect, Kept};
 use crate::host::incarnation::{
@@ -120,7 +120,7 @@ pub(crate) const FRESH_REFUSED: &str = "the cache's fresh attach refused the dev
 pub(crate) const SHAPE_REFUSED: &str = "attach-shape";
 const WORDS: (&str, &str) = ("gated", "store");
 pub(crate) const WINDOW_US: u64 = 10_000_000;
-const REPORT_PERIOD_US: u64 = 100_000;
+pub(crate) const REPORT_PERIOD_US: u64 = 100_000;
 const VIEW_US: u64 = 50_000;
 const LISTING_US: u64 = 1_000_000;
 const STORE_DEADLINE_US: u64 = 5_000;
@@ -968,6 +968,20 @@ impl Scope<'_> {
         (earlier.into_iter())
             .filter(|ordinal| *ordinal < self.ordinal)
             .any(|ordinal| matches!(held(&self.dir, WORDS.0, ordinal, &base), Ok(Some(_))))
+    }
+
+    fn stated(&self, status: &Status, ended: bool) {
+        let name = record_name(super::status::STATUS, self.ordinal);
+        let of = (self.run.as_str(), self.cycle, self.ordinal);
+        let written = super::status::kept((status, ended), of)
+            .map_err(|error| format!("{error:?}"))
+            .and_then(|line| {
+                (self.written(&name, line.as_bytes(), Put::Replacing))
+                    .map_err(|error| record_error(&error))
+            });
+        if let Err(why) = written {
+            told(format_args!("{name}: {why}"));
+        }
     }
 
     fn noted(&self, record: &ShardRecord) {
@@ -2047,10 +2061,10 @@ where
             plane: None,
             bounds: BOUNDS,
             periods,
-            capture: Some((captured, EngineBudget::unlimited())),
+            capture: Some((captured, EngineBudget::unlimited(), 1)),
             roll: None,
             requests: None,
-            status_us: None,
+            status_us: Some(STATUS_US),
             next_start: None,
         },
         stop: &halt,
@@ -2212,6 +2226,7 @@ where
             None => released,
         }
     };
+    let latest = Cell::new(None);
     let (incarnated, write) = std::thread::scope(|threads| {
         let waiting = Cell::new(gated.successor.is_some_and(Taking::waits));
         let (submit, submitted) = mpsc::channel::<(u64, Accepted, Option<String>, clock::Stated)>();
@@ -2232,6 +2247,18 @@ where
             drop(report.send(written));
         };
         let write = RefCell::new(Write::Idle);
+        let (state, stated) = mpsc::channel::<Status>();
+        let keeper = move || {
+            while let Ok(first) = stated.recv() {
+                scope.stated(&stated.try_iter().last().unwrap_or(first), false);
+            }
+        };
+        let kept = std::thread::Builder::new()
+            .name("status-record-writer".to_owned())
+            .spawn_scoped(threads, keeper);
+        if let Err(error) = kept {
+            told(format_args!("status record writer {:?}", error.kind()));
+        }
         // The owner is `Live`: the writer thread, the operations' wire and the store lane start here.
         let lane = |client: &mut Option<_>| {
             live.set(true);
@@ -2303,6 +2330,10 @@ where
             starts,
             |owner, duties, now| {
                 dutied.set(true);
+                if let Some(status) = link.status.take() {
+                    latest.set(Some(status));
+                    let _ = state.send(status);
+                }
                 installed.set(owner.recovery_report().warm.installed);
                 let mut serving = serving.borrow_mut();
                 let mut write = write.borrow_mut();
@@ -2406,7 +2437,7 @@ where
                 true
             },
         );
-        drop(submit);
+        drop((submit, state));
         let mut write = write.into_inner();
         if let Write::Running = write {
             let lost = |_| Err("open record writer".to_owned());
@@ -2432,7 +2463,11 @@ where
     if read == Some(Role::Unnamed) && waited {
         return Err(clocked(Ending::clean(WAITS)));
     }
-    PARKED.set(Some((left, link.status.take())));
+    let last = link.status.take();
+    PARKED.set(Some((left, last)));
+    if let Some(status) = last.or(handed.get().flatten()).or(latest.get()) {
+        scope.stated(&status, true);
+    }
     if fallback.is_some() {
         UNBROUGHT_EXIT.set(Some(exit.clone()));
     }

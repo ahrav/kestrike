@@ -158,9 +158,10 @@ fn unnamed(block: &str) -> &str {
 
 /// The ring scan prints each registered file whose name is one of the looked-for names, with or without
 /// the kernel's escaped ` (deleted)` behind it, and no other slot that shows a name: the kernel prints an
-/// unlinked file's name with that suffix, and the bind tool strips the suffix before it compares the name.
-/// The case runs the scan's own `grep`, with the script's own text of a slot that shows no name, over a
-/// ring's listing of eight slots and expects the first four.
+/// unlinked file's path with that suffix. The bind tool takes the suffix off a slot's text that holds a
+/// `/` and leaves a text with no `/` as it stands, which this case does not exercise: it runs the scan's
+/// own `grep`, with the script's own text of a slot that shows no name, over a ring's listing of eight
+/// slots and expects the first four.
 #[test]
 fn a_committed_bind_runbook_s_ring_scan_prints_the_unlinked_file_a_ring_holds_registered() {
     let block = read(SCRIPT);
@@ -751,7 +752,7 @@ const HOLDERS: [Holder; 20] = [
 /// `variables` in the shell's environment. Process 100 holds near misses only: a node of another
 /// number, files whose names start or end with a wanted name, and a ring whose registered files are
 /// such files, a file under a root, a file whose name is the kernel's mark of an unlinked file with a
-/// byte behind it, a file whose last part is 4,097 bytes long, beside which the bind tool refuses
+/// byte behind it, a file whose last part is 4,097 bytes long, which the bind tool passes over
 /// and for which the read prints no line, and a slot whose text is empty. Process 200 holds `holder`. The
 /// read prints its two headings and the holder's lines, and exits 0 with no line behind the headings
 /// and 1 with one.
