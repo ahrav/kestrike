@@ -3611,3 +3611,5 @@ fn no_sequence_of_starts_of_two_shards_of_one_host_leaves_both_a_right_to_serve_
 
 #[path = "fresh_resume_tests.rs"]
 pub(crate) mod resume;
+#[path = "fresh_twin_tests.rs"]
+pub(crate) mod twin;

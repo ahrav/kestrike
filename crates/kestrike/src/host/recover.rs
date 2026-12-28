@@ -68,7 +68,7 @@ use crate::failover::admission::AdmissionError;
 use crate::failover::attachments::{ControlPlane, InstanceId, Peer};
 use crate::failover::detect::host::Revalidated;
 use crate::failover::flip::{VolumeMismatch, volume_state};
-use crate::failover::fresh::resume::Hold;
+use crate::failover::fresh::resume::resumes;
 use crate::failover::fresh::{self, Refusals};
 use crate::failover::identity::Key as ReservationKey;
 use crate::failover::poll::Holder;
@@ -408,8 +408,8 @@ pub struct Ended<'a, D: Disk> {
     /// Whether a fresh first acquisition's refusal shows the record bumped, which selects the restart's role for the
     /// park: the flip target the refusal carries is past `E = 0`, or, for a refusal that carries no target, its check
     /// is one that follows the acknowledged bump with the record as the bump wrote it (`fresh::Check::restarts`), as
-    /// the fence's refusals that park are. A `fresh::Check::Restart` reads true as well: its record already stood
-    /// past `E = 0` when the attempt read it, and the attempt sent no bump of its own. A bump of unknown reply and
+    /// the fence's refusals that park are. A `fresh::Check::Restart` reads true as well: its record stood
+    /// past `E = 0` when the attempt read it. A bump of unknown reply and
     /// every other refusal ahead of the bump read false, the page cap that the record checks refuse and the host
     /// parks among them, as does
     /// every end of another sequence. Behind an acknowledged bump the records name the host for a restart.
@@ -566,22 +566,20 @@ where
             if refused.check == Check::Unheld && resumes() {
                 let fresh = inputs::fresh(inputs);
                 let (shard, volume) = (inputs.shard(), inputs.holder().volume);
+                recovery.start(RecoveryKind::Fresh, now_us);
                 match fresh.resume(client, plane, local, &mut fencer, refusals) {
                     Ok(result) => {
-                        recovery.start(RecoveryKind::Fresh, now_us);
                         return result
                             .map(|activated| activated_by(inputs, serving_clock(), activated))
                             .map_err(|refused| fresh_end(&refused, shard, volume));
                     }
-                    Err(Hold::Records(error) | Hold::Page(error)) if client.withdrawn() => {
-                        let check = fresh::Check::Records(error);
-                        return Err(fresh_end(
-                            &fresh::Refused { check, flip: None },
-                            shard,
-                            volume,
-                        ));
+                    Err(hold) => {
+                        if let Some(check) = hold.rerun() {
+                            let refused = fresh::Refused { check, flip: None };
+                            return Err(fresh_end(&refused, shard, volume));
+                        }
+                        recovery.unresumed();
                     }
-                    Err(_) => {}
                 }
             }
             let class = RecoveryRefusal::from(&refused);
@@ -2105,36 +2103,6 @@ pub(crate) fn single_exit(
     };
     let refusal = RecoveryRefusal::of_single_reach(refused, next);
     (exit, Some(refusal))
-}
-
-#[cfg(test)]
-thread_local! {
-    pub(crate) static RESUMES: Cell<bool> = const { Cell::new(false) };
-}
-
-fn resumes() -> bool {
-    #[cfg(test)]
-    return RESUMES.with(Cell::get);
-    #[cfg(not(test))]
-    false
-}
-
-#[cfg(test)]
-pub(crate) struct Resuming;
-
-#[cfg(test)]
-impl Resuming {
-    pub(crate) fn set() -> Self {
-        RESUMES.with(|resumes| resumes.set(true));
-        Self
-    }
-}
-
-#[cfg(test)]
-impl Drop for Resuming {
-    fn drop(&mut self) {
-        RESUMES.with(|resumes| resumes.set(false));
-    }
 }
 
 #[cfg(test)]

@@ -720,7 +720,7 @@ fn new_shard() -> Shared {
     store(created, volume_record())
 }
 
-fn flipped_shard() -> Shared {
+pub(crate) fn flipped_shard() -> Shared {
     let own = volume_record();
     let displaced = crate::failover::records::VolumeId::new("vol-0c").unwrap();
     let prior = ShardRecord {

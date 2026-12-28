@@ -68,6 +68,13 @@ fn changed_by_held(plan: &Plan, bytes: u64, role: Role, volume: &Volume, case: &
     changed
 }
 
+fn stored_attempts(volume: &Volume) -> u32 {
+    let key = crate::storage::store::Key::Shard(crate::storage::store_tests::shard());
+    let item = volume.store.0.borrow().current(&key).cloned();
+    let record = <ShardRecord as crate::failover::records::Record>::decode(&item.unwrap().value);
+    record.unwrap().attempts
+}
+
 fn acquisition(
     plan: &Plan,
     bytes: u64,
@@ -90,6 +97,13 @@ fn acquisition(
     let disk = reserving_as(disk, &volume.registry, fresh_own(), 1);
     let fencing = Driving::new(&control, faults);
     let log = fresh_tests::Log::default();
+    let (role, mut local) = match stored_attempts(volume) {
+        0 => (Role::Fresh, fresh_tests::records(&log)),
+        _ => {
+            let record = fresh_tests::local_record();
+            (Role::Restart, fresh_tests::holding(&log, record))
+        }
+    };
     let mut attempts = RecoveryStatus::NO_ATTEMPT;
     let limits = disk.reservation_limits().expect("a reserving driver");
     let fencer = Fencer::new(
@@ -101,11 +115,11 @@ fn acquisition(
     );
     let recovered = recover(
         (&gate, &Source::INITIAL),
-        (Role::Fresh, reached_over(&volume.store)),
+        (role, reached_over(&volume.store)),
         (&inputs(), &[]),
         Sources {
             client: &mut client(&volume.store),
-            local: &mut fresh_tests::records(&log),
+            local: &mut local,
             plane: &mut fresh_tests::plane(),
             refusals: &mut Refusals::default(),
         },
@@ -268,6 +282,31 @@ fn a_fresh_acquisition_that_settled_its_first_bump_ends_over_foreign_bytes_as_an
         assert_eq!(settled.shard().attempts, 1, "{name}: the second bump");
         assert_eq!(end, acquisition(&plan, bytes, &undisturbed, Vec::new()));
         assert_eq!(end.2, Vec::<usize>::new(), "{name}: a byte changed");
+        held += 1;
+    }
+    assert_eq!(held, 35);
+}
+
+#[test]
+fn a_resume_ends_over_foreign_bytes_as_a_first_acquisition_does() {
+    let (plan, bytes) = small_plan();
+    let _resuming = crate::failover::fresh::resume::Resuming::set();
+    let mut held = 0;
+    for index in 0..images(IO_UNIT).len() {
+        let (name, verdict, undisturbed) = laid(&plan, bytes, index);
+        if verdict == Held::Formats {
+            continue;
+        }
+        let (_, _, ended) = laid(&plan, bytes, index);
+        (0..3).for_each(|_| ended.store.schedule(Arm::Pass));
+        ended.store.schedule(Arm::Timeout { commit: true });
+        let first = acquisition(&plan, bytes, &ended, Vec::new());
+        assert_eq!(first.0, Exit::Rerun(Rerun::Records), "{name}");
+        assert_eq!(ended.shard().attempts, 1, "{name}: the first bump landed");
+        let resumed = acquisition(&plan, bytes, &ended, Vec::new());
+        assert_eq!(ended.shard().attempts, 2, "{name}: the resume's bump");
+        assert_eq!(resumed, acquisition(&plan, bytes, &undisturbed, Vec::new()));
+        assert_eq!(resumed.2, Vec::<usize>::new(), "{name}: a byte changed");
         held += 1;
     }
     assert_eq!(held, 35);

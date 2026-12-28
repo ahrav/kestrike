@@ -6,6 +6,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::rc::Rc;
 
 use super::attachments::{ControlPlane, InstanceId, Unlisted};
+use super::fresh::resume::Resuming;
 use super::fresh::tests::{
     Card, Log, Records, fresh_of, holder, holding, plane, plane_of, records, shard_now,
     shard_record, store, volume_record,
@@ -15,11 +16,13 @@ use super::poll::Holder;
 use super::reconcile::{Reconciler, StandbyGate};
 use super::record::{Binding, LocalRecord};
 use super::records::{
-    EventKind, Namespace, Record, ShardRecord, VolumeId, VolumeRecord, VolumeState, attachment_key,
+    Ancestry, EventKind, NamedCheckpoint, Namespace, Record, ShardRecord, Suffix, VolumeId,
+    VolumeRecord, VolumeState, attachment_key,
 };
 use super::restart::{self, LocalSource};
 use super::retire::Target;
 use super::sim::{FOREIGN, Plane};
+use crate::net::ownership::ShardGeneration;
 use crate::storage::store::sim::{Arm, MemLog, Shared};
 use crate::storage::store::{
     Client, Item, Key, Outcome, Refusal, Store, StoreError, Unavailable, Write,
@@ -617,5 +620,87 @@ fn a_second_host_that_reached_its_boundary_behind_a_flip_keeps_the_shard_from_bo
         assert_eq!((end, host.commands()), (unknown(), vec![]), "{at}");
         assert_eq!(shard_now(&store), owned, "{at}: the second host's tenure");
         assert_eq!(bumps(&store), 1, "{at}: the second host's bump alone");
+    }
+}
+
+fn landed(at: usize, writer: impl FnOnce(&Shared) + 'static) -> (End, Host, Shared) {
+    let store = awaiting(&[LOST]);
+    let shared = store.clone();
+    let mut host = Host::new();
+    let lands = Stepped::over(&store, at, move || writer(&shared));
+    let _resuming = Resuming::set();
+    let end = host.start(lands, MemLog::default());
+    (end, host, store)
+}
+
+fn rewritten(store: &Shared, edit: impl FnOnce(ShardRecord) -> ShardRecord) {
+    let key = Key::Shard(shard());
+    let item = store.0.borrow().current(&key).cloned().unwrap();
+    let write = Write::Exact {
+        expect: item.version,
+        value: edit(ShardRecord::decode(&item.value).unwrap()).encode(),
+    };
+    let written = Store::write(&mut store.clone(), &key, &write);
+    assert!(matches!(written, Outcome::Committed(_)), "{written:?}");
+}
+
+#[test]
+fn a_record_that_reads_back_at_attempt_1_of_the_start_s_tenure_ends_it_for_the_restart() {
+    let restart = Refused {
+        check: Check::Restart,
+        flip: None,
+    };
+    for at in [VOLUME_REREAD, SETTLING_READ, SECOND_BUMP] {
+        let bumped = |store: &Shared| rewritten(store, |_| shard_record(1));
+        let (end, host, store) = landed(at, bumped);
+        assert_eq!(
+            (end, host.commands()),
+            (Err(restart.clone()), vec![]),
+            "{at}"
+        );
+        assert!(!host.local.refused, "{at}: no marker");
+        assert_eq!(restart.retirement(shard(), holder().volume), None);
+        assert!(restart.check.restarts());
+        assert_eq!((bumps(&store), shard_now(&store)), (1, shard_record(1)));
+    }
+}
+
+#[test]
+fn a_record_that_reads_back_at_any_other_tenure_keeps_the_refusal_of_the_unknown_bump() {
+    type Moved = fn(ShardRecord) -> ShardRecord;
+    let rows: [(&str, Moved); 5] = [
+        ("attempt 2", |_| shard_record(2)),
+        ("attempt 1 with a checkpoint", |_| ShardRecord {
+            checkpoint: Some(NamedCheckpoint {
+                slot: 0,
+                session: (shard_record(1).generation.get() << 32) | 2,
+                capture: 1,
+                units: 1,
+            }),
+            ..shard_record(1)
+        }),
+        ("attempt 1 with a suffix", |_| ShardRecord {
+            ancestry: Ancestry::new(&[Suffix {
+                session: (shard_record(1).generation.get() << 32) | 2,
+                start: 0,
+                certified: 3,
+                end: 3,
+            }])
+            .unwrap(),
+            ..shard_record(1)
+        }),
+        ("attempt 1 of the next generation", |_| ShardRecord {
+            generation: ShardGeneration::new(shard_record(1).generation.get() + 1).unwrap(),
+            ..shard_record(1)
+        }),
+        ("attempt 1 of another host", |_| ShardRecord {
+            owner: spare_holder().host,
+            ..shard_record(1)
+        }),
+    ];
+    for (name, moved) in rows {
+        let (end, host, _) = landed(VOLUME_REREAD, move |store| rewritten(store, moved));
+        assert_eq!((end, host.commands()), (unknown(), vec![]), "{name}");
+        assert!(host.local.refused, "{name}: the refusal is retained");
     }
 }

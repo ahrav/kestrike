@@ -1,0 +1,578 @@
+//! These cases run a paused incarnation of a host beside a later start of the same host.
+
+use std::any::Any;
+use std::cell::Cell;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+
+use super::*;
+use crate::failover::attachments::{ControlPlane, Unlisted};
+use crate::failover::fresh::resume::Hold;
+use crate::failover::records::Namespace;
+use crate::storage::store::{Item, Outcome, Store, Unavailable, Write};
+
+const CONNECT: usize = 6;
+const ACQUIRE: usize = 8;
+const CONFIRM: usize = 13;
+
+struct Stands;
+
+type Wake = Box<dyn FnOnce()>;
+
+#[derive(Default)]
+pub(crate) struct Life {
+    pub(crate) acts: Cell<usize>,
+    heard: RefCell<Vec<Rc<dyn Any>>>,
+    pub(crate) stands_at: Cell<Option<usize>>,
+    wakes: RefCell<Vec<(usize, Wake)>>,
+    names: RefCell<Vec<String>>,
+}
+
+impl Life {
+    fn act<R: Clone + 'static>(&self, live: impl FnOnce() -> R) -> R {
+        let at = self.acts.get();
+        self.acts.set(at + 1);
+        if let Some(reply) = self.heard.borrow().get(at) {
+            let reply = reply.downcast_ref::<R>();
+            return reply.expect("a rerun makes the same acts").clone();
+        }
+        if self.stands_at.get() == Some(at) {
+            resume_unwind(Box::new(Stands));
+        }
+        while let Some(wake) = self.due(at) {
+            wake();
+        }
+        let reply = live();
+        self.heard.borrow_mut().push(Rc::new(reply.clone()));
+        reply
+    }
+
+    fn named<R: Clone + 'static>(&self, name: String, live: impl FnOnce() -> R) -> R {
+        if self.acts.get() == self.names.borrow().len() {
+            self.names.borrow_mut().push(name);
+        }
+        self.act(live)
+    }
+
+    fn at(&self, name: &str) -> usize {
+        let names = self.names.borrow();
+        let found = names.iter().rposition(|act| act == name);
+        found.unwrap_or_else(|| panic!("no {name} in {names:?}"))
+    }
+
+    fn due(&self, at: usize) -> Option<Wake> {
+        let mut wakes = self.wakes.borrow_mut();
+        let next = wakes.iter().position(|(due, _)| *due == at)?;
+        Some(wakes.remove(next).1)
+    }
+}
+
+type Lock = Rc<Cell<Option<&'static str>>>;
+
+#[derive(Clone)]
+struct World {
+    store: Shared,
+    card: Rc<RefCell<Card>>,
+    log: Log,
+    locked: Option<Lock>,
+}
+
+impl World {
+    fn clear_reservation(&self) {
+        let mut card = self.card.borrow_mut();
+        card.entries.clear();
+        card.rtype = 0;
+    }
+
+    fn new(locks: bool) -> Self {
+        let log = Log::default();
+        Self {
+            store: store(shard_record(0), volume_record()),
+            card: Rc::new(RefCell::new(Card::new(&log))),
+            log,
+            locked: locks.then(Lock::default),
+        }
+    }
+
+    fn fences(&self) -> Vec<u64> {
+        (0..shard_record(0).pages.get())
+            .map(|page| {
+                let read = client(&self.store).read::<CoveragePage>(Key::Page(shard(), page));
+                read.unwrap().value().fence
+            })
+            .collect()
+    }
+}
+
+pub(crate) struct Seam<T> {
+    pub(crate) life: Rc<Life>,
+    pub(crate) inner: T,
+}
+
+struct Plug {
+    card: Rc<RefCell<Card>>,
+    name: &'static str,
+    locked: Option<Lock>,
+}
+
+impl Plug {
+    fn connects(&self) -> bool {
+        self.locked.as_ref().is_none_or(|lock| {
+            let free = lock.get().is_none_or(|holder| holder == self.name);
+            if free {
+                lock.set(Some(self.name));
+            }
+            free
+        })
+    }
+}
+
+fn name_of_key(key: &Key) -> String {
+    match key {
+        Key::Shard(_) => "shard".to_owned(),
+        Key::Volume(_) => "volume".to_owned(),
+        Key::Page(_, page) => format!("page {page}"),
+        other => panic!("no start reads or writes {other:?}"),
+    }
+}
+
+impl Store for Seam<Shared> {
+    fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
+        let name = format!("read {}", name_of_key(key));
+        self.life.named(name, || self.inner.read(key))
+    }
+
+    fn write(&mut self, key: &Key, write: &Write) -> Outcome {
+        let name = format!("write {}", name_of_key(key));
+        self.life.named(name, || self.inner.write(key, write))
+    }
+
+    fn namespace(&self) -> Namespace {
+        self.inner.namespace()
+    }
+}
+
+impl ControlPlane for Seam<Plane> {
+    fn attachments(&mut self, volume: &VolumeId) -> Result<Vec<String>, Unlisted> {
+        self.life
+            .named("listing".to_owned(), || self.inner.attachments(volume))
+    }
+}
+
+impl LocalRecords for Seam<Rc<RefCell<Records>>> {
+    fn persist(
+        &mut self,
+        holder: &Holder,
+        attempt: u32,
+        key: ReservationKey,
+    ) -> Result<LocalRecord, AdmissionError> {
+        let mut inner = self.inner.borrow_mut();
+        self.life.named("local record".to_owned(), || {
+            inner.persist(holder, attempt, key)
+        })
+    }
+
+    fn retain_refusal(&mut self, record: &LocalRecord) -> Result<(), AdmissionError> {
+        let mut inner = self.inner.borrow_mut();
+        self.life
+            .named("marker".to_owned(), || inner.retain_refusal(record))
+    }
+}
+
+impl restart::LocalSource for Seam<Rc<RefCell<Records>>> {
+    fn local(&self) -> Result<LocalRecord, Local> {
+        self.life
+            .named("local read".to_owned(), || self.inner.borrow().local())
+    }
+}
+
+impl Seam<Plug> {
+    fn asks<R: Clone + 'static>(&self, command: impl FnOnce(&mut Card) -> R) -> R {
+        self.life.named("device".to_owned(), || {
+            command(&mut self.inner.card.borrow_mut())
+        })
+    }
+}
+
+impl Device for Seam<Plug> {
+    fn set_host_id(&mut self, exhid: Exhid) -> Result<(), Failed> {
+        self.life
+            .named("connect".to_owned(), || match self.inner.connects() {
+                true => Device::set_host_id(&mut *self.inner.card.borrow_mut(), exhid),
+                false => Err(Failed(None)),
+            })
+    }
+
+    fn register(&mut self, own: Pair) -> Result<(), Failed> {
+        self.asks(|card| Device::register(card, own))
+    }
+
+    fn acquire(&mut self, own: Pair) -> Result<(), Failed> {
+        self.asks(|card| card.acquire(own))
+    }
+
+    fn report(&mut self) -> Result<Vec<u8>, Failed> {
+        self.asks(|card| Device::report(card))
+    }
+
+    fn look(
+        &mut self,
+        fenced: &Fenced,
+        units: u64,
+        session: &Session,
+    ) -> Result<Option<Unwritten>, Failed> {
+        self.asks(|card| card.look(fenced, units, session))
+    }
+
+    fn write(
+        &mut self,
+        fenced: &Fenced,
+        unit: u64,
+        bytes: &[u8; RECORD_LEN],
+    ) -> Result<(), Failed> {
+        self.asks(|card| Device::write(card, fenced, unit, bytes))
+    }
+
+    fn read(&mut self, fenced: &Fenced, unit: u64) -> Result<Vec<u8>, Failed> {
+        self.asks(|card| Device::read(card, fenced, unit))
+    }
+}
+
+impl restart::Device for Seam<Plug> {
+    fn start(&mut self) -> Result<(), restart::Driver> {
+        self.life
+            .named("connect".to_owned(), || match self.inner.connects() {
+                true => self.inner.card.borrow_mut().start(),
+                false => Err(restart::Driver::LiveQueues),
+            })
+    }
+
+    fn ready(&mut self) -> Result<(), Failed> {
+        self.asks(|card| card.ready())
+    }
+
+    fn set_host_id(&mut self, exhid: Exhid) -> Result<(), Failed> {
+        self.asks(|card| restart::Device::set_host_id(card, exhid))
+    }
+
+    fn report(&mut self) -> Result<Vec<u8>, Failed> {
+        self.asks(|card| restart::Device::report(card))
+    }
+
+    fn preempt(&mut self, preempt: crate::storage::SelfPreempt) -> Result<(), Failed> {
+        self.asks(|card| card.preempt(preempt))
+    }
+
+    fn register(&mut self, own: Pair) -> Result<(), Failed> {
+        self.asks(|card| restart::Device::register(card, own))
+    }
+
+    fn preempt_lineage(&mut self, preempt: crate::storage::LineagePreempt) -> Result<(), Failed> {
+        self.asks(|card| card.preempt_lineage(preempt))
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum End {
+    Stands,
+    First(Target),
+    Resumed(Target),
+    Restarted(Target),
+    Fresh(Refused),
+    Held(Hold),
+    Refused(restart::Refused),
+}
+
+impl End {
+    fn tenure(&self) -> Option<Target> {
+        match self {
+            Self::First(tenure) | Self::Resumed(tenure) | Self::Restarted(tenure) => Some(*tenure),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Process {
+    world: World,
+    name: &'static str,
+    life: Rc<Life>,
+    local: Rc<RefCell<Records>>,
+}
+
+impl Process {
+    fn of(world: &World, name: &'static str) -> Self {
+        let mut local = records(&world.log);
+        local.record = Some(local_record());
+        Self {
+            world: world.clone(),
+            name,
+            life: Rc::default(),
+            local: Rc::new(RefCell::new(local)),
+        }
+    }
+
+    fn seam<T>(&self, inner: T) -> Seam<T> {
+        Seam {
+            life: Rc::clone(&self.life),
+            inner,
+        }
+    }
+
+    fn sequence(&self) -> End {
+        let mut client = Client::open(
+            self.seam(self.world.store.clone()),
+            crate::storage::store::sim::MemLog::default(),
+        )
+        .unwrap();
+        let mut listing = self.seam(plane());
+        let mut local = self.seam(Rc::clone(&self.local));
+        let mut plug = self.seam(Plug {
+            card: Rc::clone(&self.world.card),
+            name: self.name,
+            locked: self.world.locked.clone(),
+        });
+        let refusals = &mut Refusals::default();
+        if self.name == "first" {
+            let run = fresh().run(&mut client, &mut listing, &mut local, &mut plug, refusals);
+            return match run {
+                Ok(activated) => End::First(activated.session().target()),
+                Err(refused) => End::Fresh(refused),
+            };
+        }
+        let restart = restart::tests::restart_of(shard(), holder());
+        let refused = match restart.run(&mut client, &local, &mut plug) {
+            Ok(restarted) => return End::Restarted(restarted.session().target()),
+            Err(refused) if refused.check != restart::Check::Unheld => {
+                return End::Refused(refused);
+            }
+            Err(refused) => refused,
+        };
+        assert_eq!((refused.flip, refused.recovery.is_some()), (None, true));
+        match fresh().resume(&mut client, &mut listing, &mut local, &mut plug, refusals) {
+            Ok(Ok(activated)) => End::Resumed(activated.session().target()),
+            Ok(Err(refused)) => End::Fresh(refused),
+            Err(hold) => End::Held(hold),
+        }
+    }
+
+    fn wake(&self, stands_at: Option<usize>) -> End {
+        self.life.acts.set(0);
+        self.life.stands_at.set(stands_at);
+        let end = match catch_unwind(AssertUnwindSafe(|| self.sequence())) {
+            Ok(end) => end,
+            Err(payload) if payload.is::<Stands>() => return End::Stands,
+            Err(payload) => resume_unwind(payload),
+        };
+        if let Some(lock) = &self.world.locked
+            && end.tenure().is_none()
+            && lock.get() == Some(self.name)
+        {
+            lock.set(None);
+        }
+        end
+    }
+}
+
+struct Raced {
+    world: World,
+    later: Process,
+    ends: (End, End),
+}
+
+fn raced(locks: bool, pause: usize, wakes: [usize; 2], rests_at: usize) -> Raced {
+    let world = World::new(locks);
+    let first = Process::of(&world, "first");
+    assert_eq!(first.wake(Some(pause)), End::Stands);
+    let later = Process::of(&world, "later");
+    let ended = Rc::new(RefCell::new(End::Stands));
+    for (at, rests) in [(wakes[0], Some(rests_at)), (wakes[1], None)] {
+        let (first, ended) = (first.clone(), Rc::clone(&ended));
+        let wake: Wake = Box::new(move || {
+            if *ended.borrow() == End::Stands {
+                let end = first.wake(rests);
+                *ended.borrow_mut() = end;
+            }
+        });
+        later.life.wakes.borrow_mut().push((at, wake));
+    }
+    let end = later.wake(None);
+    let behind = later.life.wakes.take();
+    behind.into_iter().for_each(|(_, wake)| wake());
+    let first = ended.replace(End::Stands);
+    Raced {
+        world,
+        later,
+        ends: (first, end),
+    }
+}
+
+fn acts_of_a_later_start(pause: usize) -> usize {
+    let raced = raced(false, pause, [usize::MAX; 2], usize::MAX);
+    raced.later.life.acts.get()
+}
+
+fn name_of(end: &End) -> &'static str {
+    match end {
+        End::Stands => "stands",
+        End::First(_) => "first",
+        End::Resumed(_) => "resumed",
+        End::Restarted(_) => "restarted",
+        End::Fresh(refused) => match (&refused.check, refused.flip) {
+            (Check::Superseded, None) => "superseded",
+            (Check::Bump(StoreError::Refused(Refusal::Condition)), None) => "bump lost",
+            (Check::Activation(Fault::Foreign(_)), None) => "foreign unit",
+            (Check::HostId(Failed(None)), Some(_)) => "no device",
+            (Check::Fence(_), None) => "fence lost",
+            _ => "another refusal",
+        },
+        End::Held(Hold::Held) => "a holder appeared",
+        End::Held(_) => "another hold",
+        End::Refused(refused) => match refused.check {
+            restart::Check::Driver(restart::Driver::LiveQueues) => "locked out",
+            restart::Check::Bump(StoreError::Refused(Refusal::Condition)) => "bump lost",
+            _ => "another refusal",
+        },
+    }
+}
+
+type Pairs = std::collections::BTreeSet<(&'static str, &'static str)>;
+
+fn every_race(locks: bool, pauses: std::ops::Range<usize>) -> Pairs {
+    let mut seen = Pairs::new();
+    for pause in pauses {
+        let acts = acts_of_a_later_start(pause);
+        for wakes in (0..=acts).flat_map(|one| (one..=acts).map(move |two| [one, two])) {
+            for rests_at in pause..=CONFIRM + 5 {
+                let ran = raced(locks, pause, wakes, rests_at);
+                let name = format!("{pause} {wakes:?} {rests_at}: {:?}", ran.ends);
+                let (first, later) = &ran.ends;
+                seen.insert((name_of(first), name_of(later)));
+                one_owner(&ran, &name);
+            }
+        }
+    }
+    seen
+}
+
+fn one_owner(ran: &Raced, name: &str) {
+    let (first_end, later_end) = &ran.ends;
+    let (first, later) = (first_end.tenure(), later_end.tenure());
+    assert_ne!(
+        first.map(|at| at.attempts),
+        later.map(|at| at.attempts).or(Some(0)),
+        "{name}"
+    );
+    let owner = match (first, later) {
+        (Some(_), Some(restarted)) => {
+            let displaced = matches!(later_end, End::Restarted(_)) && ran.world.locked.is_none();
+            assert!(displaced, "{name}: two owners");
+            restarted
+        }
+        (None, None) => {
+            let mut next = ran.later.clone();
+            let ends = (0..3).map(|_| {
+                next.life = Rc::default();
+                next.wake(None)
+            });
+            let served = ends.filter_map(|end| end.tenure()).next();
+            served.unwrap_or_else(|| panic!("{name}: no later start serves"))
+        }
+        (one, other) => one.or(other).unwrap(),
+    };
+    let record = shard_now(&ran.world.store);
+    assert_eq!(Target::of(&record), owner, "{name}");
+    let session = (owner.generation.get() << 32) | u64::from(2 * owner.attempts);
+    assert!(
+        ran.world.fences().iter().all(|fence| *fence == session),
+        "{name}"
+    );
+    assert!(!ran.later.local.borrow().refused, "{name}: no marker");
+}
+
+#[test]
+fn a_paused_first_start_that_wakes_at_any_act_of_the_resume_leaves_one_owner() {
+    let unlocked = every_race(false, CONNECT..ACQUIRE + 1);
+    let expected = [
+        ("first", "bump lost"),
+        ("first", "a holder appeared"),
+        ("first", "another hold"),
+        ("first", "restarted"),
+        ("fence lost", "restarted"),
+        ("foreign unit", "resumed"),
+        ("superseded", "foreign unit"),
+        ("superseded", "restarted"),
+        ("superseded", "resumed"),
+    ];
+    assert_eq!(unlocked, Pairs::from(expected));
+    let locked = every_race(true, CONNECT..CONNECT + 1);
+    let expected = [("first", "locked out"), ("no device", "resumed")];
+    assert_eq!(locked, Pairs::from(expected));
+}
+
+fn behind_the_confirm(locks: bool, stands_at: usize, wakes_behind: &str) -> (World, (End, End)) {
+    let world = World::new(locks);
+    let first = Process::of(&world, "first");
+    assert_eq!(first.wake(Some(stands_at)), End::Stands);
+    assert_eq!(first.life.at("write shard"), CONFIRM);
+    assert_eq!(
+        world.fences(),
+        [0, 0],
+        "the Confirm committed and no page is fenced"
+    );
+    world.clear_reservation();
+    let undisturbed = Process::of(&world, "later");
+    let acts = match locks {
+        true => 0,
+        false => {
+            let (twin, _) = behind_the_confirm_alone(stands_at);
+            twin.life.at(wakes_behind) + 1
+        }
+    };
+    let later = undisturbed;
+    let ended = Rc::new(RefCell::new(End::Stands));
+    let (woken, slot) = (first.clone(), Rc::clone(&ended));
+    let wake: Wake = Box::new(move || *slot.borrow_mut() = woken.wake(None));
+    later.life.wakes.borrow_mut().push((acts, wake));
+    let end = later.wake(None);
+    let first = ended.replace(End::Stands);
+    (world, (first, end))
+}
+
+fn behind_the_confirm_alone(stands_at: usize) -> (Process, World) {
+    let world = World::new(false);
+    let first = Process::of(&world, "first");
+    assert_eq!(first.wake(Some(stands_at)), End::Stands);
+    world.clear_reservation();
+    let later = Process::of(&world, "later");
+    assert_eq!(later.wake(None), End::Resumed(Target::of(&shard_record(2))));
+    (later, world)
+}
+
+#[test]
+fn a_first_start_paused_behind_its_confirm_leaves_the_shard_to_the_resume_wherever_it_wakes() {
+    let (attempt_1, attempt_2) = (Target::of(&shard_record(1)), Target::of(&shard_record(2)));
+    let session = (attempt_2.generation.get() << 32) | 4;
+    for stands_at in CONFIRM + 1..=CONFIRM + 3 {
+        for (wakes_behind, fenced) in [
+            ("read page 0", false),
+            ("write shard", false),
+            ("write page 0", true),
+        ] {
+            let name = format!("stands at {stands_at}, wakes behind {wakes_behind}");
+            let (world, (first, later)) = behind_the_confirm(false, stands_at, wakes_behind);
+            assert_eq!(later, End::Resumed(attempt_2), "{name}");
+            match fenced {
+                false => assert_eq!(first, End::First(attempt_1), "{name}"),
+                true => assert_eq!(name_of(&first), "fence lost", "{name}"),
+            }
+            assert_eq!(shard_now(&world.store), shard_record(2), "{name}");
+            assert_eq!(world.fences(), [session; 2], "{name}");
+        }
+        let (world, (first, later)) = behind_the_confirm(true, stands_at, "read page 0");
+        assert_eq!(
+            (first, name_of(&later)),
+            (End::First(attempt_1), "locked out")
+        );
+        assert_eq!(shard_now(&world.store), shard_record(1));
+    }
+}

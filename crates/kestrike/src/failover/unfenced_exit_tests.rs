@@ -996,6 +996,43 @@ fn a_seal_parked_behind_a_withdrawal_s_page_write_is_refused_on_its_version() {
 }
 
 #[test]
+fn a_late_and_a_repeated_seal_behind_a_tenure_s_fence_leave_that_fence() {
+    let (store, _raised) = replaced();
+    let displaced = Target::of(&shard_now(&store));
+    let mut host = Host::new();
+    let fenced = Rc::new(RefCell::new(None));
+    let (inner, seen) = (store.clone(), Rc::clone(&fenced));
+    let late = hooked(&store, page_key(), Point::BeforeWrite, move || {
+        assert_eq!(seal(&inner), Ok(PageZero::Sealed));
+        detach(&mut host.plane);
+        flips(&inner, &witness(&inner).unwrap());
+        served_by_successor(&inner);
+        *seen.borrow_mut() = Some((page_now(&inner), versions(&inner)));
+    });
+    let condition = ReconcileError::Store(StoreError::Refused(Refusal::Condition));
+    assert_eq!(seal_through(late, &store), Err(condition));
+    let (page, stands) = fenced.take().expect("the successor fenced page 0");
+    assert_eq!(page.fence, ((GENERATION + 1) << 32) | 2);
+    assert_eq!((page_now(&store), versions(&store)), (page.clone(), stands));
+
+    let (gate, release) = (StandbyGate::qualified(), OperatorRelease::diagnosed());
+    let spare = (shard_now(&store).active, shard_now(&store).owner);
+    let repeated = reconciler(&store).seal(&gate, &release, (shard(), displaced), spare);
+    assert_eq!(repeated, Err(ReconcileError::Stale));
+    assert_eq!((page_now(&store), versions(&store)), (page.clone(), stands));
+
+    let mut writer = client(&store);
+    let read = writer.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+    let spared = ShardRecord {
+        spare: Some((shard_record(0).active, holder().host)),
+        ..*read.value()
+    };
+    writer.replace(&read, spared).unwrap();
+    assert_eq!(seal(&store), Ok(PageZero::Fenced));
+    assert_eq!((page_now(&store), versions(&store)[1]), (page, stands[1]));
+}
+
+#[test]
 fn a_seal_reads_the_spare_s_name_behind_its_page_read() {
     use super::retire::{Retirement, Role, Trigger};
     let (store, _raised) = replaced();

@@ -13,8 +13,7 @@
 //!   host-local record passes `bound_record`, which refuses a retained refusal. Page 0 of the shard's coverage
 //!   holds a fence whose generation is below the shard record's. The resume's own Report shows an unheld
 //!   reservation and either an empty registrant list or a single entry for the own pair. A term that refuses
-//!   returns its [`Hold`] before every store write, Register and Acquire, and the caller's restart refusal
-//!   stands.
+//!   returns its [`Hold`].
 //! - NoEpochReuse: the session comes from the acknowledged success of the resume's own bump, an exact-version
 //!   write against the shard record the admission read. A bump error ends the resume before Register and
 //!   Acquire with `flip` `None`.
@@ -26,7 +25,7 @@
 
 use super::{Activated, Check, Device, Fresh, LocalRecords, Refusals, Refused};
 use crate::failover::attachments::ControlPlane;
-use crate::failover::evidence::{NotSole, Registrant};
+use crate::failover::evidence::{Holding, NotSole, Registrant};
 use crate::failover::poll::{self, Contradiction, Reads, Verdict, contradiction};
 use crate::failover::reconcile::{foreign, seals};
 use crate::failover::record::LocalRecord;
@@ -66,6 +65,55 @@ pub(crate) enum Hold {
     Unparsed(NotSole),
     /// The Report shows a holder, a second record of the own host ID or a registrant other than the own pair.
     Registrants,
+    /// The Report shows one holder.
+    Held,
+}
+
+impl Hold {
+    /// `rerun` returns a fresh `Check` when either condition ends the incarnation: a read yields no observation or a
+    /// Report shows one holder. It returns `None` for every other hold.
+    pub(crate) fn rerun(self) -> Option<Check> {
+        match self {
+            Self::Page(StoreError::Absent | StoreError::Codec(_)) => None,
+            Self::Records(error) | Self::Page(error) => Some(Check::Records(error)),
+            Self::Poll(Verdict::Unobserved) => Some(Check::Unobserved),
+            Self::Local(Local::Unreadable) => Some(Check::Local(Local::Unreadable)),
+            Self::Report(failed) => Some(Check::Report(failed)),
+            Self::Unparsed(refusal) if !refusal.observed() => Some(Check::NotSole(refusal)),
+            Self::Held => Some(Check::Restart),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static RESUMES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(crate) fn resumes() -> bool {
+    #[cfg(test)]
+    return RESUMES.with(std::cell::Cell::get);
+    #[cfg(not(test))]
+    false
+}
+
+#[cfg(test)]
+pub(crate) struct Resuming;
+
+#[cfg(test)]
+impl Resuming {
+    pub(crate) fn set() -> Self {
+        RESUMES.with(|resumes| resumes.set(true));
+        Self
+    }
+}
+
+#[cfg(test)]
+impl Drop for Resuming {
+    fn drop(&mut self) {
+        RESUMES.with(|resumes| resumes.set(false));
+    }
 }
 
 struct Admitted {
@@ -196,6 +244,9 @@ impl Fresh {
         ];
         let report = parse(self.limits, &bytes, &mut entries).map_err(Hold::Unparsed)?;
         let census = report.census(own, |_| false);
+        if matches!(report.holding(&self.bounds), Holding::One(_)) {
+            return Err(Hold::Held);
+        }
         let flagged = report.entries.iter().any(|entry| entry.holder);
         if flagged || !unheld_among_recorded(&report, &census, own, &self.bounds) {
             return Err(Hold::Registrants);

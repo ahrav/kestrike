@@ -55,6 +55,8 @@ use crate::storage::{
 
 #[path = "first_bump_tests.rs"]
 mod bump;
+#[path = "first_end_ends_tests.rs"]
+mod ends;
 #[path = "first_end_resume_tests.rs"]
 mod resume;
 
@@ -617,12 +619,20 @@ struct Later {
 /// the park takes the status the link's cell holds and ends a view period, and the stop request stands from the
 /// end of period [`PARK_PERIODS`]. A serving turn ends the incarnation with a fault.
 fn later_start(volume: &Volume) -> Later {
+    later_start_by(volume, &mut fresh_tests::plane(), Vec::new())
+}
+
+fn later_start_by(
+    volume: &Volume,
+    plane: &mut crate::failover::sim::Plane,
+    faults: Vec<Option<Fault>>,
+) -> Later {
     let own = fresh_tests::own();
     let first = commands(&volume.registry).len();
     let (disk, control) = host_over(&volume.registry, &volume.media, own);
     let arena = arena_with(16, 9);
     // The fencer's clock ticks the device, so a Register and an Acquire of this start would complete.
-    let steps = Driving::new(&control, []);
+    let steps = Driving::new(&control, faults);
     let (link, fixed, storage) = (Link::default(), inputs(), storage(1));
     let wire = Wire::new();
     let receive = wire.pool();
@@ -646,7 +656,7 @@ fn later_start(volume: &Volume) -> Later {
                 execution: Execution::new([0; EXECUTION]),
                 client: client(&volume.store),
                 local: &mut owner_records(&volume.setup),
-                plane: &mut fresh_tests::plane(),
+                plane,
                 refusals: &mut Refusals::default(),
                 device: Device {
                     connect: connected(disk, own),
