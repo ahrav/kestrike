@@ -141,6 +141,7 @@ pub(crate) mod draws;
 pub(crate) mod ended;
 pub(crate) mod faults;
 pub(crate) mod handoff;
+pub(crate) mod handoff_deadline;
 pub(crate) mod handoff_faults;
 pub(crate) mod held_attach;
 pub(crate) mod hosts;
@@ -174,6 +175,8 @@ mod ended_tests;
 mod exit_end_loss_tests;
 #[cfg(test)]
 mod fallback_tests;
+#[cfg(test)]
+mod handoff_deadline_tests;
 #[cfg(test)]
 mod handoff_tests;
 #[cfg(test)]
@@ -2561,6 +2564,7 @@ fn refuse_armed_cases(entry: &str) {
     ended::refuse_armed(entry);
     owners::refuse_armed(entry);
     handoff_faults::refuse_armed(entry);
+    handoff_deadline::refuse_armed(entry);
     let seeded = volumes::SEEDED.get();
     assert!(
         seeded.is_none(),
@@ -5305,6 +5309,7 @@ impl<'c> Fleet<'c> {
         }
         self.background_acks(live);
         self.background(live);
+        self.hand_again();
         if !self.hosts.is_empty() {
             self.crash_handed(live);
             self.end_transferred(live);
@@ -6330,7 +6335,7 @@ impl<'c> Fleet<'c> {
             || self.config.planted(Plant::ListingWithheld);
         let plane =
             (!unlisted).then(|| crate::host::lane::Plane(Box::new(self.listings.plane(holder))));
-        let duties = crate::host::Duties::new(
+        let mut duties = crate::host::Duties::new(
             (
                 &crate::host::HostGate::qualified(),
                 crate::failover::reconcile::StandbyGate::qualified(),
@@ -6341,6 +6346,7 @@ impl<'c> Fleet<'c> {
             bounds,
             periods,
         );
+        duties.margin_only = true;
         if self.plain.contains(&at) {
             return duties;
         }
