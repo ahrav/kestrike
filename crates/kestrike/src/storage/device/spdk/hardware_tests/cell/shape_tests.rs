@@ -86,6 +86,35 @@ fn driven(rig: &mut Sim<'_>) -> (u32, u32) {
     (geometry.queue_depth, geometry.max_transfer)
 }
 
+/// The measuring cell's rule for its maintenance pool and the attach shape's function give one count for
+/// every shape: over tables from 1 to 40 slots, and from 1 to 20 metadata commands, the cell's
+/// `Values::maintenance` equals `AttachShape::maintenance` of the same members. So a cell and a planned owner
+/// of one shape hold one maintenance pool. A function that counted the funded read windows, one read length
+/// over the buffer, would give 16 where the cell holds 8 at its own table of 8 and buffers of 16,384 bytes.
+#[test]
+fn the_cell_s_maintenance_rule_and_the_attach_shape_s_function_give_one_count_for_every_shape() {
+    for (table_depth, metadata_commands) in
+        (1..=40).flat_map(|depth| (1..=20).map(move |m| (depth, m)))
+    {
+        let cell = Values {
+            table_depth,
+            metadata_commands,
+            ..Values::absent(2)
+        };
+        let shape = crate::storage::AttachShape {
+            read_ops: cell.read_ops,
+            read_commands: cell.read_commands,
+            read_ahead: cell.read_ahead,
+            buffer_bytes: cell.buffer_bytes,
+            table_depth: cell.table_depth,
+            metadata_commands: cell.metadata_commands,
+            write_join: cell.write_join,
+        };
+        assert_eq!(cell.maintenance(), shape.maintenance(), "{cell:?}");
+    }
+    assert_eq!(Values::absent(2).maintenance(), 8);
+}
+
 #[test]
 fn an_absent_record_builds_the_plan_and_the_pools_of_a_file_of_the_default_s_values() {
     let absent = plan().shape;
@@ -975,7 +1004,10 @@ fn the_device_rig_takes_the_shape_s_depth_for_its_queue_its_attach_and_io() {
             include_str!("commands.rs"),
             "        run: base.run.clone(),\n        cycle: base.cycle,\n",
         ),
-        (device, "            requested(self.depth),\n"),
+        (
+            device,
+            "        let config = asked(self.depth, self.lock);\n",
+        ),
         (
             device,
             "        let Planner {\n            table_depth,\n            tick,\n            budget,\n        } = self.planner();\n",

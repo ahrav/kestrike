@@ -102,6 +102,8 @@ fn configured(
         keys_max,
         object_bytes,
         engine_bytes,
+        volume_iops: None,
+        volume_bytes_per_sec: None,
         attachment,
     })
 }

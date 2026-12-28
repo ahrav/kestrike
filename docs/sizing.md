@@ -68,8 +68,8 @@ with the engine budget.
 The table gives, for a volume size, the largest `keys_max` that the plan
 admits and, at that count, the most objects that rest for four values of
 `object_bytes`. One key more is refused at the engine budget. The counts
-are those of an owner on each device kind, `ebs`, `nvme` and `hdd`, which
-holds 4 puts in all.
+are those of an owner on the device kinds `ebs` and `hdd`, which holds 4
+puts in all.
 
 `object_bytes` is the largest body an owner takes, and no mean of the
 bodies. Each count of objects is for objects that are all of that size. An
@@ -155,8 +155,8 @@ The line `budgets` of the command prints both with their sum, and an owner's
 start ends with status 1 on a host whose available memory is below that sum.
 At 20,000,000 keys of 1,024 bytes on 128 GiB the engine charge is
 3,109,428,512 bytes. Under an `engine_bytes` of 4,294,967,296 the start's
-allowance is about 7,693 MB, the capture's headroom 3,880,034,268 bytes
-and the sum about 15,868 MB.
+allowance is about 7,697 MB, the capture's headroom 3,880,034,268 bytes
+and the sum about 15,872 MB.
 
 The layout follows `keys_max` and no budget, so a start under a changed
 `engine_bytes` opens warm over a volume that the same `keys_max` laid out.
@@ -196,7 +196,7 @@ each takes:
   attach and the endpoint charge; for each tenure a second budget of the
   same size, the capture's headroom, which bounds a checkpoint pass's copy
   of its cut and its stage's units apart from the start budget; and
-  hugepages for an arena of 39,845,888 bytes, 19 pages of 2 MiB at a
+  hugepages for an arena of 44,040,192 bytes, 21 pages of 2 MiB at a
   `registrant_max` of 8. Where the configuration omits `engine_bytes`, the
   engine budget and the two budgets of that size
   bound a role's charges at 2,415,919,104 bytes together, and the hugepages
@@ -207,7 +207,7 @@ each takes:
   grows), which no budget holds
   ([Invalidated keys](#invalidated-keys)).
 
-The 19 pages are the arena's alone. The native environment takes hugepages
+The 21 pages are the arena's alone. The native environment takes hugepages
 beyond them, and no document states their count for an owner's host;
 [Hugepages](client-host.md#hugepages) says the same of a client's host.
 
@@ -262,7 +262,7 @@ them ends `Failed`, each with status 7, whatever the other kind holds. A get
 that ended keeps its place until the owner's port has returned the buffers
 its bytes left in, so a client whose gets end faster than those buffers
 return meets that pressure with fewer gets in flight than its places. The
-caps are the same on each device kind. On a device of the kind `hdd`,
+caps are the same on `ebs` and `hdd`. On a device of the kind `hdd`,
 whose reads and writes share one queue, the storage holds a fill's write
 back while a get's read command stands at the device: one held write goes
 for each 8 such commands that end, and every held write goes once 1,000 ms
@@ -281,6 +281,11 @@ The plan's index holds 4 fill records, one for each put of the widest cap,
 and a BEGIN that found none free would end `Failed` with status 9: in the
 plan's cases two clients that keep 4 fills in flight meet none.
 
+A put whose object finds no free run of units waits for one, at most 60 ms,
+and keeps its place through the wait. The plan gives each put a waiting
+place, 4 on `ebs` and `hdd`, so no put ends for the count of the puts that
+wait.
+
 A window is 16 fragments of 8,192 bytes, 131,072 bytes, for a get's
 session and for a put, where both ends advertise it: a session takes the
 lesser of its two ends' windows, so a client that advertises 4 keeps 4
@@ -294,6 +299,81 @@ key. A zone of N owners is read by at most 2 client processes for each
 owner, each on one owner's share of the keys. A host that reads N shards
 runs N client processes, each with a network interface, an arena and a
 polling CPU of its own, and no more than 2 hosts read a whole zone that way.
+
+## Under a stated rate
+
+An owner's configuration may state the two rates its volume is provisioned
+for, `volume_iops` and `volume_bytes_per_sec`, both or neither. With both,
+the plan takes its command table, its request slots and its buffers from one
+rule: from the commands its driver keeps accepted at once, from the buffers
+the plan grants and from those rates. State the provisioned figures and none
+that the provider does not guarantee, and state them again where the volume
+or its rate changes. One key without the other is refused by both keys. The
+zone's adapter creates each volume as io2 with the IOPS of its spec, and the
+spec gives the two figures for that volume's owner (`VolumeSpec::rates`):
+the IOPS, and 0.256 MiB a second for each of them up to 4,000 MiB a second.
+
+For an io2 volume of 16,000 operations and 4,194,304,000 bytes a second,
+under a `report_deadline_us` of 100,000, the plan asks its driver for a table
+of 192 commands: 128 for reads, 61 for writes, 1 for the metadata command and
+2 for the reservation commands. It holds 128 gets and 32 puts, 160 request
+slots, and gives each of two clients a share of 80 and a session 80 slots.
+At most 32 writes stand open at the device at once, one for each put. Its
+arena holds 256 read buffers and 96 write buffers of 262,144 bytes, 16
+maintenance buffers and 1,112 receive buffers: 117,440,512 bytes, 56 pages of
+2 MiB.
+
+Where the driver keeps 48 of them, the same owner attaches once and serves
+over the same arena with a table of 48: 34 reads and 11 writes, 34 gets and
+11 puts. A host whose volume gives a shorter queue therefore starts with
+fewer requests in flight and the same memory.
+
+The table is at most what the volume ends in half the Report deadline at the
+lesser of its two rates, so that a reservation Report behind a full table
+returns in time. A volume of 3,000 operations and 131,072,000 bytes a second
+ends 25 commands of 262,144 bytes in half that deadline, and its table is 25.
+A rate whose bound is under the table of an owner with no stated rate is
+refused at the plan, with both numbers. The bound holds for a volume that
+completes at its stated rates: an owner whose Report returns late serves
+nothing until its next Report certifies, and keeps its state.
+
+With neither key the plan is the one this page states above: a table of 16
+commands, 8 gets and 4 puts. A volume's layout is the same under every rate
+and every queue, so a volume laid out before a rate was stated opens under
+one, and the other way.
+
+## On a local NVMe device
+
+On a device of the kind `nvme` the plan takes the same rule with neither
+rate key: a local drive sends no reservation Report, so the commands its
+driver keeps are the one bound on its table. The plan asks the driver for 2
+queue pairs and a table of 96 commands: 72 for reads, 23 for writes and 1 for
+the metadata command. It holds 72 gets and 23 puts, 95 request slots, and
+gives each of two clients a share of 47 and a session 47 slots, 11 of them
+for a client's puts. At most 24 writes stand open at the device at once: the
+23 write slots and the metadata slot. Its arena holds 256 read buffers and 64
+write buffers of 131,072 bytes, 16 maintenance buffers and 1,112 receive
+buffers: 65,011,712 bytes, 31 pages of 2 MiB. On `nvme` the owner takes 32
+datagrams in a poll and sends as many.
+
+Each of the 23 puts has a waiting place for a free run of units, as each of
+the 4 puts has on `ebs` and `hdd`.
+
+Its low-unit mark is 4,349 units where the mark of an owner of 4 puts is 758,
+so fewer objects rest on its volume than the table above gives, and a volume
+that places fewer units than the mark is refused at the plan.
+
+Where the driver keeps 48 commands, the same owner attaches once and serves
+over the same arena with a table of 48: 36 reads and 11 writes, 36 gets and
+11 puts. Where it keeps 24, the table is 24: 16 reads and 7 writes, 16 gets
+and 7 puts. A driver that keeps fewer is refused at the serving gate.
+
+A client that uses a session's slots asks for them and holds the receive
+buffers they take
+([the receive buffers of a session's gets](client-host.md#hugepages)). An
+earlier build refuses a configuration that holds either key, so take both
+out before one starts
+([the way back](agents/hosted-client.md#the-way-back-from-a-stated-rate)).
 
 ## How a tenure ends
 
@@ -654,7 +734,7 @@ each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
 - **Hosts.** 23 hosts leave 8 roles free. To keep a standby for each shard
   with one host lost takes 24. A host of 10 roles takes 11 network
   interfaces, 11 CPUs, 10 volume attachments, 24,159,191,040 bytes of memory
-  and 190 hugepages of 2 MiB, beside what the native environment takes. The
+  and 210 hugepages of 2 MiB, beside what the native environment takes. The
   coverage of 10 owners adds at most 7,633,631,200 bytes where each shard's
   pages stand at the create's ceiling.
 - **Volumes.** An `io2` volume is created with a provisioned IOPS count

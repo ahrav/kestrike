@@ -2054,6 +2054,7 @@ where
             storage,
             clock: provider,
             depth: planner.table_depth,
+            grant: crate::storage::HostGrant::UNSTATED,
             tick: planner.tick,
         },
         endpoint,
