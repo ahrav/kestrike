@@ -249,12 +249,15 @@
 //!   the volume, in any role. A host seals an attached volume's entry in the report that carries its gauges, and
 //!   takes the gauge of each seal after the boot's previous seal (`report::headroom`), so the second report's
 //!   gauge counts the attachment the first one listed. A report of another boot starts the pair again. A debt
-//!   ends when two listings `detach_settle_us` or more apart both omit the host's instance on the volume: a row
-//!   of the volume without the instance, or a whole listing with no row of the volume. A listing that shows the
+//!   ends when two listings `detach_settle_us` or more apart both omit the host's instance on the volume: rows
+//!   of the volume that `ZoneView::listing` reads, without the instance, or a whole listing with no row of the
+//!   volume. A listing that shows the
 //!   instance, the step's read of the attachments that shows it, or an attach request answered `Accepted`,
 //!   `AlreadyListed` or `Unknown` starts that pair again, and so does a sighting of a refused listing that holds
 //!   the instance on the volume (`ZoneView::sighted`; SIGHTING-RESETS in `zone_loop::reclaim`). A refused listing
-//!   counts for neither of the two. A debt ends
+//!   counts for neither of the two. By a listing the text means one that a survey read: no reply that a survey
+//!   read between the two may show the volume on the instance, and a view that `ZoneLoop::observe` returns to
+//!   another caller reaches no debt. A debt ends
 //!   when a survey reads
 //!   the shard's records and the pending receipt no longer names the volume as created.
 //!   End, by bound: every debt ends at the latest `debt_max_us` after it started. A debt past its bound charges
@@ -4227,7 +4230,7 @@ fn recorded(held: &ShardView) -> Option<(VolumeId, Host)> {
 /// does a sighting of a refused listing that holds `instance` on `volume`. A whole listing with no row of the
 /// volume, and rows of the volume that `ZoneView::listing` reads as one set of instance identifiers without the
 /// instance, show it absent. `None` for a refused listing with no such sighting, and for rows without the
-/// instance that disagree or hold an unreadable identifier.
+/// instance that disagree, hold an unreadable identifier or read in use with no attachment entry.
 fn lists_attached(view: &ZoneView, volume: VolumeId, instance: InstanceId) -> Option<bool> {
     let Ok(rows) = &view.volumes else {
         let sighted = rows_of(view, volume).any(|id| id == instance.as_str());
