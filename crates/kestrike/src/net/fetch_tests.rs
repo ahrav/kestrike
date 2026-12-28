@@ -429,6 +429,7 @@ impl Oracle {
             return;
         }
         match header.kind {
+            Kind::Data if header.count == 0 => track.complete_delivered = true,
             Kind::Data => {
                 track.delivered.resize(header.count as usize, false);
                 track.delivered[header.index as usize] = true;
