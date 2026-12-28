@@ -1954,7 +1954,6 @@ fn a_removal_acknowledged_ahead_of_a_clean_stop_misses_behind_the_warm_restart()
     drop(ops);
     stop(&mut rig, tenure).unwrap();
 }
-}
 
 #[test]
 fn a_step_s_answer_hands_the_volume_its_certified_end_and_a_fill_behind_removals_sends_ahead() {
@@ -1996,4 +1995,5 @@ fn a_step_s_answer_hands_the_volume_its_certified_end_and_a_fill_behind_removals
     assert!(volume.sends_ahead());
     assert_eq!(volume.report().lends_checked, 0);
     stop(&mut rig, tenure).unwrap();
+}
 }

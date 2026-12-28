@@ -646,8 +646,11 @@ which reads 0; checks_us and checks_us_max, the sum and the longest of the times
 turn of its last verdict, which the fill's latency holds; lists, the write commands that went to the drive as
 a list; copied, the bodies of which the drive refused a list, which the storage then copies, or whose fill
 lends nothing; unlisted, the other bodies that went in no list; by_checker and by_owner, the checks the
-checker's thread and the owner's took; waited; and first_lent, first_copied, last_lent and last_copied, the
-lending fills whose first and whose last fragment the storage read in place or copied.
+checker's thread and the owner's took; waited; first_lent, first_copied, last_lent and last_copied, the
+lending fills whose first and whose last fragment the storage read in place or copied; and turns and
+checker_turns, the owner's turns of the phase and those of them that found a job with the checker's thread
+when they asked for its verdicts. The checker's thread spins while it waits, so its processor time states no
+share of work; the two counts give the share of the owner's turns at which it held work.
 KESTRIKE_CELL_ARRIVAL_US, a whole number from 0 to 1000000 and 0 where unset, paces the fragments for a
 diagnostic run. Above 0, a fill's first fragment lands one gap behind its offer and each later one a gap behind
 the one before it, the gap being the stated microseconds over the fragment count of the workload's longest

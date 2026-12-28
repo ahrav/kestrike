@@ -8072,6 +8072,7 @@ fn fragments() -> (Value, Value) {
         "bodies": 3, "checked": 90, "mismatched": 0, "ahead": 0, "checks_us": 12, "checks_us_max": 7,
         "lists": 6, "copied": 0, "unlisted": 0, "by_checker": 90, "by_owner": 0, "waited": 0,
         "first_lent": 0, "first_copied": 3, "last_lent": 0, "last_copied": 3,
+        "turns": 40, "checker_turns": 12,
     });
     (bodies, json!({"load": counts}))
 }

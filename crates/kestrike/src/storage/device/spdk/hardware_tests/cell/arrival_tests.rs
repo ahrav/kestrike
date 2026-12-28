@@ -557,6 +557,10 @@ fn a_fill_whose_checks_take_two_turns_holds_both_in_its_latency_and_starts_ahead
     assert_eq!((slow.ahead, fast.ahead), (0, 0));
     assert_eq!((slow.wait_us, fast.wait_us), (600, 200));
     let (bodies, fragments) = record;
+    let turns = fragments["load"]["turns"]
+        .as_u64()
+        .expect("a count of turns");
+    assert!(turns >= 2, "{turns} turns");
     let stated = (&bodies["word"], &bodies["begins"], &bodies["arrival"]);
     assert_eq!(
         stated,
@@ -583,6 +587,7 @@ fn a_fill_whose_checks_take_two_turns_holds_both_in_its_latency_and_starts_ahead
         "bodies": 1, "checked": 2, "mismatched": 0, "ahead": 0, "checks_us": 600, "checks_us_max": 600,
         "lists": 1, "copied": 0, "unlisted": 0, "by_checker": 0, "by_owner": 2, "waited": 0,
         "first_lent": 1, "first_copied": 0, "last_lent": 1, "last_copied": 0,
+        "turns": turns, "checker_turns": 0,
     });
     assert_eq!(fragments, serde_json::json!({"load": load}));
 }
@@ -931,6 +936,7 @@ fn a_planned_checker_takes_each_fragment_on_its_own_thread_and_processor() {
                 (30, 30, 0)
             );
             assert_eq!(ops.lent().out(), 0);
+            assert!(counts.out_turns <= counts.turns, "{counts:?}");
             arrival(&pool).closed("load");
             let (bodies, _) = arrival(&pool).record();
             assert_eq!(bodies["checker_cpu"], last);
