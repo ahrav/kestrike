@@ -696,8 +696,6 @@ struct Core {
     calls: usize,
     /// Loss queries the disk half received, an unwinding one included.
     loss_queries: usize,
-    apart: bool,
-    apart_writes: usize,
     lane: Option<(u32, u64)>,
     named_writes: usize,
     /// Commands accepted and device completions delivered over the device's life, by operation, read first; unlike the event ring they never drop an entry.
@@ -1063,8 +1061,6 @@ pub(crate) fn sim_over(config: SimConfig, store: Media) -> (SimDisk, SimControl)
         evicted: 0,
         calls: 0,
         loss_queries: 0,
-        apart: false,
-        apart_writes: 0,
         lane: None,
         named_writes: 0,
         accepted: [0; 2],
@@ -2103,19 +2099,6 @@ unsafe impl Disk for SimDisk {
         Ok(())
     }
 
-    unsafe fn submit_write_apart(
-        &mut self,
-        token: CommandToken,
-        device: DeviceRange,
-        memory: DmaRange,
-    ) -> Result<(), SubmitRefusal> {
-        let mut core = self.0.borrow_mut();
-        core.submit(Operation::Write, token, device, memory)?;
-        core.apart_writes += 1;
-        core.named_writes += usize::from(core.lane.is_some());
-        Ok(())
-    }
-
     unsafe fn submit_write_list(
         &mut self,
         token: CommandToken,
@@ -2252,10 +2235,6 @@ unsafe impl Disk for SimDisk {
 
     fn write_lane(&mut self, lane: Option<(u32, u64)>) {
         self.0.borrow_mut().lane = lane;
-    }
-
-    fn writes_apart(&self) -> bool {
-        self.0.borrow().apart
     }
 
     fn quiesce(&mut self) -> QuiesceStatus {
@@ -2557,18 +2536,9 @@ impl SimControl {
         self.0.borrow().calls
     }
 
-    /// [`Disk::lost`] calls the disk half has received.
-    pub(crate) fn apart_writes(&self) -> usize {
-        self.0.borrow().apart_writes
-    }
-
     pub(crate) fn named_writes(&self) -> (usize, Option<(u32, u64)>) {
         let core = self.0.borrow();
         (core.named_writes, core.lane)
-    }
-
-    pub(crate) fn set_apart(&self, apart: bool) {
-        self.0.borrow_mut().apart = apart;
     }
 
     pub(crate) fn loss_queries(&self) -> usize {

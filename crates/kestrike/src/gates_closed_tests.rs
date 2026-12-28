@@ -5784,12 +5784,8 @@ fn the_lab_door_and_the_withheld_attach_name_no_canary_and_the_test_attach_stays
     let kinds: Vec<&[&str]> = submits.iter().map(|submit| &submit[4..7]).collect();
     assert_eq!(
         kinds,
-        [
-            ["Data", "::", "Read"],
-            ["Data", "::", "Write"],
-            ["Data", "::", "WriteApart"]
-        ],
-        "the read's submit, the write's and the one of a write sent apart"
+        [["Data", "::", "Read"], ["Data", "::", "Write"]],
+        "the read's submit and the write's"
     );
     for submit in submits {
         assert_eq!(
