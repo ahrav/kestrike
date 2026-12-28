@@ -8656,6 +8656,16 @@ fn the_regeneration_stops_at_a_record_whose_output_line_two_readers_could_read_a
             std::format!("Target: r.\rOutput: {kept}\n{head}Output: {other}\n"),
             None,
         ),
+        // The carriage return stands inside the header digest's line, so the target line holds
+        // its form: the build script's parse names the output of the line that opens with
+        // `Output: `, and no output that stands behind a carriage return inside a line.
+        (
+            "within",
+            std::format!(
+                "Target: r. Flags: -Inative\nHeader digest: 1\rOutput: {kept}\nOutput: {other}\n"
+            ),
+            Some(other),
+        ),
         (
             "unended",
             std::format!("Target: r. {head}Output: {kept}\r"),
