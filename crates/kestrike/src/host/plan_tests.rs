@@ -16,7 +16,8 @@ use std::thread::Scope;
 use std::time::{Duration, Instant};
 
 use super::{
-    BUDGET, COVERAGE_SHARE, INTERVALS, Plan, Refused, SUFFIX, TICK, coverage_ceiling, recovery_cpus,
+    BUDGET, COVERAGE_SHARE, INTERVALS, Plan, Refused, SUFFIX, TICK, coverage_ceiling,
+    recovery_cpus, recovery_cpus_below,
 };
 use crate::bind::{DeviceKind, NvmeBinding};
 use crate::failover::attachments::InstanceId;
@@ -557,6 +558,26 @@ fn the_recovery_cpus_leave_out_the_one_cpu_the_read_returns_as_the_owner_s() {
         let refused = recovery_cpus().expect_err("a thread of one CPU has no recovery CPU");
         let words = format!("recovery CPUs: none apart from the owner's CPU {owner}");
         assert_eq!(refused, words);
+        let bind = |cpus: &[usize]| {
+            let set = CpuSet::from_cpus(cpus).expect("CPUs of the mask");
+            set.apply_current().expect("the bind to CPUs of the mask");
+        };
+        let ends = (permitted.cpus().next(), permitted.cpus().last());
+        let (Some(low), Some(high)) = ends else {
+            panic!("the thread is permitted two CPUs");
+        };
+        let limit = u32::try_from(high).expect("a CPU's number");
+        bind(&[high]);
+        let refused = recovery_cpus_below(limit).expect_err("no CPU below the limit");
+        let words = format!("recovery CPUs: the current CPU: this thread runs on CPU {high} and");
+        assert!(refused.starts_with(&words), "{refused}");
+        bind(&[low, high]);
+        let (recovery, owner) = recovery_cpus_below(limit).expect("a CPU below the limit");
+        assert_eq!(
+            owner as usize, low,
+            "a start past the limit takes a CPU below it"
+        );
+        assert_eq!(recovery.cpus().collect::<Vec<_>>(), [high]);
     });
     case.join().expect("the case's thread");
 }

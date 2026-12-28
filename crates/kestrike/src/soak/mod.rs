@@ -84,7 +84,7 @@ pub use bound::{
     BoundConfig, SMOKE_BOUND, complain, names_mappings, owner_clock_reading, soak_bound,
     soak_status, startup_notice,
 };
-pub(crate) use bound::{cpu_below, current_cpu};
+pub(crate) use bound::{cpu_below, current_cpu, owner_cpu};
 pub use failure::{FillCause, ReceiptError};
 pub use inputs::{Given, InForce, environment_refusal, no_iommu};
 #[cfg(any(test, feature = "measure"))]

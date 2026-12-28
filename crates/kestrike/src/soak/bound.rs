@@ -477,7 +477,7 @@ pub(crate) fn cpu_below(allowed: &CpuSet, limit: u32) -> Option<u32> {
 }
 
 /// `owner_cpu` preserves the calling thread's affinity mask.
-pub(super) fn owner_cpu(limit: u32) -> Result<u32, String> {
+pub(crate) fn owner_cpu(limit: u32) -> Result<u32, String> {
     let running = current_cpu().ok_or("the current CPU")?;
     if running < limit {
         return Ok(running);
