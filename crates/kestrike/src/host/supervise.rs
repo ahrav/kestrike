@@ -49,8 +49,8 @@
 //!   where that reading is earlier; the core corrects no other reading. No count of ends stops
 //!   the restarts: the tick at a backoff's end starts the next incarnation. The clock's range does stop them: a
 //!   backoff whose end lies past `u64::MAX` never ends, and [`Incarnation::next`] assigns nothing after
-//!   `u64::MAX`. A planned end resets the streak to zero, and so does the end of an incarnation that published a
-//!   status for which [`Status::served`] holds.
+//!   `u64::MAX`. `Core::end` sets the streak to zero for a planned end, for the end of an incarnation that published a
+//!   status for which [`Status::served`] holds, or when `held` is true.
 //! - HAND-OVER-FIRST: the unpublished final status of an ended incarnation is tried at most [`Terms::tries`]
 //!   times, and the tries end, published or abandoned, before the next start.
 //! - STOP-IS-FINAL: after a stop request the core starts nothing. It forwards the request to a running child and
@@ -106,7 +106,7 @@ pub const PUBLISH_TRIES: u32 = 3;
 /// The values a [`Policy`] is built from. Every time is in microseconds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Terms {
-    /// The first backoff, which is also the backoff after an incarnation that published `Serving`.
+    /// The backoff for a streak of zero or one ([`Policy::backoff_us`]).
     pub backoff_us: u64,
     /// The longest backoff.
     pub cap_us: u64,
@@ -594,8 +594,6 @@ impl Core {
         self.last
     }
 
-    /// The count of ends since the last planned end or the last end of an incarnation that published a status for
-    /// which [`Status::served`] holds.
     pub const fn streak(&self) -> u32 {
         self.streak
     }
@@ -696,10 +694,8 @@ impl Core {
     }
 
     /// Ends the child the state holds, where the end names it; an end that names another incarnation is a late
-    /// one (STALE-DROPPED). Behind a forwarded stop request the core exits (STOP-IS-FINAL). Otherwise it records
-    /// the exit label, resets the streak on a planned end or the end of an incarnation that published
-    /// `Serving` and counts each other end,
-    /// and sets the backoff's end from the end's time, or from the tick that started the incarnation where the
+    /// one (STALE-DROPPED). Behind a forwarded stop request the core exits (STOP-IS-FINAL). Otherwise it records the
+    /// exit label and sets the backoff's end from the end's time, or from the tick that started the incarnation where the
     /// end reads earlier (EVERY-END-RESTARTS, BACKOFF-FIRST). A final status the child returned unpublished gets
     /// its first publish try (HAND-OVER-FIRST); one that carries another incarnation is not handed over
     /// (STALE-DROPPED).
@@ -723,8 +719,12 @@ impl Core {
                 return None;
             }
         };
-        self.streak = if served || planned {
+        let held = now_us.saturating_sub(started_us) > RESTART_GRACE_US;
+        let moved = label == Some(Ended::RoleChanged) && self.ended != Some(Ended::RoleChanged);
+        self.streak = if served || planned || held {
             0
+        } else if moved {
+            self.streak
         } else {
             self.streak.saturating_add(1)
         };

@@ -84,6 +84,8 @@ pub const STANDBY_TARGET_US: u64 = 600_000_000;
 pub const STANDBY_WAIT_US: u64 = 63_000_000;
 /// `OWNER_REPORT_US` matches the host agent's default restart grace (`RESTART_GRACE_US`, 60 s).
 pub const OWNER_REPORT_US: u64 = 60_000_000;
+/// [`ZoneConfig::validate`] requires `report_period_us` to exceed 3 s.
+pub const REPORT_PERIOD_FLOOR_US: u64 = 3_000_000;
 /// Default: volume replacements in flight in the zone, 1.
 pub const REPLACEMENTS_INFLIGHT_MAX: u32 = 1;
 /// Default: create attempts of one replacement, 3.
@@ -314,6 +316,9 @@ pub enum ConfigRefusal {
     /// `tick_us` is above `report_period_us`, so the loop would read a host's reports less often than the host
     /// seals them.
     Tick,
+    /// Validation returns `ReportPeriod` when `report_period_us` is at or below its floor,
+    /// [`REPORT_PERIOD_FLOOR_US`] for [`ZoneConfig::validate`].
+    ReportPeriod,
     /// A dwell is at or above `standby_target_us`. For [`Field::StoppedDwellUs`] and [`Field::ImpairedDwellUs`] the
     /// dwell is the field's value; for [`Field::AbsentTicks`] and [`Field::LossTicks`] it spans `ticks - 1`
     /// intervals of `tick_us`.
@@ -361,6 +366,10 @@ impl fmt::Display for ConfigRefusal {
             Self::LossTicks => f.write_str("`loss_ticks` must be 2 or more"),
             Self::TickFloor => write!(f, "`tick_us` must be at least {TICK_FLOOR_US}"),
             Self::Tick => f.write_str("`tick_us` must be at most `report_period_us`"),
+            Self::ReportPeriod => write!(
+                f,
+                "`report_period_us` must be above {REPORT_PERIOD_FLOOR_US}"
+            ),
             Self::Dwell(field @ (Field::AbsentTicks | Field::LossTicks)) => write!(
                 f,
                 "`{field}` less one, times `tick_us`, must be below `standby_target_us`"
@@ -552,7 +561,7 @@ impl ZoneConfig {
     /// The first failed check, in order: [`ConfigRefusal::Name`], [`ConfigRefusal::Directory`], a zero value in
     /// [`Field`] order, the owners' [`ConfigRefusal::Bounds`], [`ConfigRefusal::PairCap`], then [`ConfigRefusal::FreshPeriods`],
     /// [`ConfigRefusal::SilentPeriods`], [`ConfigRefusal::LossTicks`], [`ConfigRefusal::TickFloor`],
-    /// [`ConfigRefusal::Tick`],
+    /// [`ConfigRefusal::Tick`], [`ConfigRefusal::ReportPeriod`],
     /// [`ConfigRefusal::Dwell`] when any dwell (checked in stopped, impaired, absence, loss order) is at or above
     /// `standby_target_us`, [`ConfigRefusal::AttachStuck`], [`ConfigRefusal::DetachSettle`],
     /// [`ConfigRefusal::FenceBound`], [`ConfigRefusal::DebtMax`], [`ConfigRefusal::Backoff`],
@@ -563,7 +572,7 @@ impl ZoneConfig {
     /// leaves to the operator.
     pub fn validate(self) -> Result<ZoneBounds, ConfigRefusal> {
         let floor_us = DETACH_SETTLE_FLOOR_US.saturating_add(self.tick_us);
-        self.validated(floor_us, TICK_FLOOR_US)
+        self.validated(floor_us, TICK_FLOOR_US, REPORT_PERIOD_FLOOR_US)
     }
 
     /// [`ZoneConfig::validate`] with `floor_us` in place of [`DETACH_SETTLE_FLOOR_US`], for a harness whose owners'
@@ -573,12 +582,17 @@ impl ZoneConfig {
         self,
         floor_us: u64,
     ) -> Result<ZoneBounds, ConfigRefusal> {
-        self.validated(floor_us, 1)
+        self.validated(floor_us, 1, 0)
     }
 
     /// The checks of [`ZoneConfig::validate`], with `floor_us` the value `detach_settle_us` must exceed.
     /// `validated` returns [`ConfigRefusal::TickFloor`] when `tick_us < tick_floor_us`.
-    fn validated(self, floor_us: u64, tick_floor_us: u64) -> Result<ZoneBounds, ConfigRefusal> {
+    fn validated(
+        self,
+        floor_us: u64,
+        tick_floor_us: u64,
+        period_floor_us: u64,
+    ) -> Result<ZoneBounds, ConfigRefusal> {
         if !is_az(&self.name) {
             return Err(ConfigRefusal::Name);
         }
@@ -615,6 +629,9 @@ impl ZoneConfig {
         }
         if self.tick_us > self.report_period_us {
             return Err(ConfigRefusal::Tick);
+        }
+        if self.report_period_us <= period_floor_us {
+            return Err(ConfigRefusal::ReportPeriod);
         }
         let span = |ticks: u32| u64::from(ticks - 1).saturating_mul(self.tick_us);
         let dwells = [
@@ -733,6 +750,10 @@ impl ZoneBounds {
 
     pub fn standby_silent_us(&self) -> u64 {
         STANDBY_WAIT_US.saturating_add(self.fresh_us)
+    }
+
+    pub fn nomination_due_us(&self) -> u64 {
+        (self.silent_us.saturating_mul(2)).saturating_add(self.fresh_us)
     }
 
     /// The fence's working bound, `FENCE_PERIODS × detach_settle_us`, which fits `u64` by

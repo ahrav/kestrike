@@ -277,11 +277,10 @@ fn carrying(core: Core, carry: Carry) -> Core {
     Core { carry, ..core }
 }
 
-/// Incarnation 7, started at 7 us.
 fn running(served: bool) -> State {
     State::Running {
         incarnation: inc(7),
-        started_us: 7,
+        started_us: 60 * S,
         served,
     }
 }
@@ -534,13 +533,64 @@ fn early_rows() -> Vec<Row> {
             (core(backoff(Some(U)), 7, 0, rerun), wake(U)),
         )
     }));
+    let changed = Some(Ended::RoleChanged);
+    let moves = [(0, 1), (1, 1), (3, 4), (u32::MAX, 8)];
+    rows.extend(moves.map(|(streak, wait)| {
+        let until_us = 100 * S + wait * S;
+        let moved = core(backoff(Some(until_us)), 7, streak, changed);
+        row(
+            "an end that changes the role behind an end under another label leaves the streak as it stood",
+            (rules::BACKOFF, Arm::End),
+            (
+                core(running(false), 7, streak, held),
+                end(7, 100 * S, changed, None),
+            ),
+            (carrying(moved, Carry::Settled), wake(until_us)),
+        )
+    }));
+    rows.extend([
+        row(
+            "an end that changes the role right behind another such end counts in the streak",
+            (rules::BACKOFF, Arm::End),
+            (
+                core(running(false), 7, 3, changed),
+                end(7, 100 * S, changed, None),
+            ),
+            (
+                carrying(core(backoff(Some(108 * S)), 7, 4, changed), Carry::Settled),
+                wake(108 * S),
+            ),
+        ),
+        row(
+            "the end of a run one microsecond past the restart grace resets the streak",
+            (rules::BACKOFF, Arm::End),
+            (
+                core(begun(7, 40 * S - 1), 7, 3, held),
+                end(7, 100 * S, Some(Ended::Fault), None),
+            ),
+            (core(backoff(Some(U)), 7, 0, Some(Ended::Fault)), wake(U)),
+        ),
+        row(
+            "the end of a run at the restart grace counts in the streak",
+            (rules::BACKOFF, Arm::End),
+            (
+                core(begun(7, 40 * S), 7, 3, held),
+                end(7, 100 * S, Some(Ended::Fault), None),
+            ),
+            (
+                core(backoff(Some(108 * S)), 7, 4, Some(Ended::Fault)),
+                wake(108 * S),
+            ),
+        ),
+    ]);
     rows.extend(LABELS.map(|label| {
+        let streak = u32::from(label != changed);
         row(
             "an end under any exit label, and by a signal, starts a backoff",
             (rules::RESTART, Arm::End),
             (runs(), end(7, 100 * S, label, None)),
             (
-                carrying(core(backoff(Some(U)), 7, 1, label), carried(label)),
+                carrying(core(backoff(Some(U)), 7, streak, label), carried(label)),
                 wake(U),
             ),
         )
@@ -572,19 +622,25 @@ fn early_rows() -> Vec<Row> {
         row(
             "a backoff that ends at the clock's last reading has its wake",
             (rules::BACKOFF, Arm::End),
-            (runs(), end(7, u64::MAX - S, held, None)),
+            (
+                core(begun(7, u64::MAX - 2 * S), 7, 0, None),
+                end(7, u64::MAX - S, held, None),
+            ),
             (core(backoff(Some(u64::MAX)), 7, 1, held), wake(u64::MAX)),
         ),
         row(
             "a backoff whose end passes the clock's last reading never ends",
             (rules::BACKOFF, Arm::End),
-            (runs(), end(7, u64::MAX - S + 1, held, None)),
+            (
+                core(begun(7, u64::MAX - 2 * S), 7, 0, None),
+                end(7, u64::MAX - S + 1, held, None),
+            ),
             (core(backoff(None), 7, 1, held), None),
         ),
         row(
             "an end that reads earlier than its child's start backs off from the start",
             (rules::BACKOFF, Arm::End),
-            (runs(), end(7, 3, held, None)),
+            (core(begun(7, 7), 7, 0, None), end(7, 3, held, None)),
             (core(backoff(Some(7 + S)), 7, 1, held), wake(7 + S)),
         ),
         stay(
@@ -937,7 +993,7 @@ fn carry_rows() -> Vec<Row> {
             "an end role-changed settles a kept takeover",
             rule,
             (ran(false, taken, Carry::Takeover), ends(changed)),
-            (backed(1, changed, Carry::Settled), wake(U)),
+            (backed(0, changed, Carry::Settled), wake(U)),
         ),
         row(
             "an end with no label of a run that showed no Serving status is a takeover of unknown outcome",
@@ -1749,11 +1805,10 @@ fn an_end_with_no_label_or_the_label_rerun_of_a_run_that_showed_no_serving_unset
         if serves {
             assert_eq!(run.step(serving(6 * S)), Ok(None));
         }
-        let at_us = if serves { 9 * S } else { 10 * S };
-        assert_eq!(run.step(end(6 * S, 8 * S, label, None)), Ok(wake(at_us)));
-        let next = run.step(tick(at_us));
+        assert_eq!(run.step(end(6 * S, 8 * S, label, None)), Ok(wake(9 * S)));
+        let next = run.step(tick(9 * S));
         let named = format!("{label:?}, serving {serves}");
-        assert_eq!(next, Ok(started(at_us, label, unsettled)), "{named}");
+        assert_eq!(next, Ok(started(9 * S, label, unsettled)), "{named}");
     }
 }
 

@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use super::super::TICK;
 use super::binding::OwnerLock;
-use super::commands_tests::private_scratch;
+use super::commands_tests::{private_scratch, stalled, stalled_child_root};
 use super::measure::{PATTERN_BYTES, generator, hugepaged, published, sealed, share_ppm};
 use super::measure_tests::{WORKLOAD, inputs, provenance};
 use super::merge::{
@@ -108,6 +108,9 @@ fn planted(unit: &Scratch, text: &str, serial: &str, owner: u32) -> Value {
         provenance,
     );
     assert_eq!(end.exit, 0);
+    let mut end = end;
+    assert_eq!(end.record["phases"], json!([]), "a record of no timed loop");
+    end.record["phases"] = json!(super::phases::PHASES);
     inputs.state = unit.anchored();
     let end = sealed(&inputs, end, true);
     end.record
@@ -2825,7 +2828,7 @@ fn a_merge_whose_run_or_unit_directory_overlaps_the_device_directory_is_refused_
     assert_eq!(of_unit(Overlap::StateUnread(denied)), listed);
 }
 
-const RECORD_KEYS: [&str; 41] = [
+const RECORD_KEYS: [&str; 45] = [
     "form",
     "run",
     "cycle",
@@ -2867,6 +2870,10 @@ const RECORD_KEYS: [&str; 41] = [
     "authority",
     "coverage",
     "exit",
+    "clock",
+    "compare",
+    "journal",
+    "phases",
 ];
 const IDENTITY_KEYS: [&str; 6] = ["form", "run", "cycle", "bytes", "serial", "namespace"];
 
@@ -4223,7 +4230,7 @@ fn a_run_s_record_of_the_merge_s_keys_with_one_value_the_merge_never_writes_remo
     assert_eq!((exit, &merged["refusal"]), (0, &Value::Null), "{merged}");
     drop(golden);
     let unitless: Value = serde_json::from_str(&earlier_record()).unwrap();
-    assert_eq!(keys_of(&unitless).len(), 17);
+    assert_eq!(keys_of(&unitless).len(), 20);
     let form = unitless["form"].as_u64().unwrap();
     let rows: [(&str, Value); 17] = [
         ("exit", "0".into()),
@@ -6879,4 +6886,196 @@ fn a_unit_whose_root_names_another_directory_takes_its_rewritten_record_in_the_d
     for name in [RECORD, CELL_SAMPLES] {
         assert!(held.contains(&name.into()), "{name}: {held:?}");
     }
+}
+
+#[test]
+fn a_unit_of_another_clock_compare_journal_or_phases_than_the_measure_command_states_is_refused() {
+    let other = "cell-record is not of the form the measure command writes";
+    for (key, value) in [
+        ("clock", json!("shipped")),
+        ("clock", json!("")),
+        ("compare", json!("sampled")),
+        ("journal", json!("none")),
+    ] {
+        let refusal = form_refused(key, value.clone());
+        assert!(refusal.ends_with(other), "{key} {value}: {refusal}");
+    }
+    for (key, value) in [
+        ("clock", json!(null)),
+        ("compare", json!(1)),
+        ("journal", json!(["none"])),
+        ("phases", json!("load")),
+        ("phases", json!([1])),
+    ] {
+        let refusal = form_refused(key, value.clone());
+        assert!(refusal.ends_with(other), "{key} {value}: {refusal}");
+    }
+    let five =
+        "cell-record names other phases than the five, and the merge takes units of five phases";
+    for phases in [
+        json!(["load", "steady", "saturation"]),
+        json!([]),
+        json!(["load", "steady", "saturation", "refill", "restart"]),
+        json!([
+            "load",
+            "steady",
+            "saturation",
+            "restart",
+            "refill",
+            "refill"
+        ]),
+    ] {
+        let refusal = form_refused("phases", phases.clone());
+        assert!(refusal.ends_with(five), "{phases}: {refusal}");
+    }
+    for (key, value) in [("compare", json!("edges")), ("journal", json!("open"))] {
+        let mut pair = Pair::golden();
+        set(&mut pair, 1, key, value.clone());
+        let refusal = refused(&pair, None);
+        let unlike = format!("differs from unit 1 in {key}");
+        assert!(refusal.contains(&unlike), "{key}: {refusal}");
+        set(&mut pair, 0, key, value.clone());
+        let (exit, record) = pair.merged(None);
+        assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
+        assert_eq!(record[key], value, "the run's record states {key}");
+    }
+    let pair = Pair::golden();
+    let (exit, record) = pair.merged(None);
+    assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
+    let stated = (&record["clock"], &record["compare"], &record["journal"]);
+    assert_eq!(
+        stated,
+        (&json!("scripted"), &json!("whole"), &json!("closed"))
+    );
+    assert_eq!(record["phases"].as_array().unwrap().len(), 5);
+}
+
+#[test]
+fn compared_bytes_below_the_hit_bytes_merge_under_the_edges_compare_alone() {
+    let (hit_bytes, span_us) = saturation();
+    let read = hit_bytes / 2;
+    assert!(read > 0);
+    let below = json!({
+        "pattern_bytes": PATTERN_BYTES,
+        "pattern_us": 1,
+        "hit_bytes": hit_bytes,
+        "compared_bytes": read,
+        "span_us": span_us,
+        "share_ppm": share_ppm(read, 1, span_us).unwrap(),
+    });
+    let whole = form_refused("generator", below.clone());
+    let unstated = "cell-record holds a generator whose share_ppm its members do not state";
+    assert!(whole.ends_with(unstated), "{whole}");
+    let mut pair = Pair::golden();
+    for at in 0..2 {
+        set(&mut pair, at, "compare", json!("edges"));
+        set(&mut pair, at, "generator", below.clone());
+    }
+    let (exit, record) = pair.merged(None);
+    assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
+    assert_eq!(record["compare"], "edges");
+    assert_eq!(record["units"][1]["generator"]["compared_bytes"], read);
+    let stored: Value = serde_json::from_str(&read_record(&pair)).unwrap();
+    assert_eq!(stored, record);
+    let mut other = stored.clone();
+    other["compare"] = json!("whole");
+    state::publish(
+        &pair.run.anchored(),
+        RECORD,
+        format!("{other}\n").as_bytes(),
+    )
+    .unwrap();
+    let (exit, _) = pair.merged(None);
+    assert_eq!(
+        exit, 2,
+        "a run's record of a whole compare below its hit bytes is no merge's"
+    );
+}
+
+#[test]
+fn a_refusal_of_units_of_two_compares_is_replaced_by_the_next_merge() {
+    let (hit_bytes, span_us) = saturation();
+    let read = hit_bytes / 2;
+    let below = json!({
+        "pattern_bytes": PATTERN_BYTES,
+        "pattern_us": 1,
+        "hit_bytes": hit_bytes,
+        "compared_bytes": read,
+        "span_us": span_us,
+        "share_ppm": share_ppm(read, 1, span_us).unwrap(),
+    });
+    let mut pair = Pair::golden();
+    set(&mut pair, 1, "compare", json!("edges"));
+    set(&mut pair, 1, "generator", below.clone());
+    let refusal = refused(&pair, None);
+    assert!(
+        refusal.contains("differs from unit 1 in compare"),
+        "{refusal}"
+    );
+    set(&mut pair, 0, "compare", json!("edges"));
+    set(&mut pair, 0, "generator", below);
+    let (exit, record) = pair.merged(None);
+    assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
+    assert_eq!(record["compare"], "edges");
+}
+
+fn read_record(pair: &Pair) -> String {
+    read(pair.run.path(), RECORD).unwrap()
+}
+
+fn merged_over_a_directory_at_the_record_s_staging_name(root: &Path) {
+    use std::os::unix::ffi::OsStrExt;
+    let noted = |path: &Path, bytes: &[u8]| {
+        let mut file = std::fs::File::create_new(path).unwrap();
+        file.write_all(bytes).unwrap();
+    };
+    let pair = Pair::golden();
+    let run = pair.run.path();
+    std::fs::create_dir(run.join(format!("{RECORD}.tmp"))).unwrap();
+    noted(&root.join("state"), run.as_os_str().as_bytes());
+    let mut locking = |state: &Path| {
+        let lock = OwnerLock::acquire(state)?;
+        noted(&root.join("held"), b"");
+        Ok(lock)
+    };
+    let effects = Effects {
+        built: &executable,
+        placed: &super::merge::identity,
+        lock: &mut locking,
+        publish: &mut state::publish,
+        remove: &mut state::remove,
+        told: &mut super::merge::told,
+    };
+    let units = [pair.units[0].path(), pair.units[1].path()];
+    let (exit, _) = merging_with(run, &units, None, effects);
+    noted(&root.join("ended"), exit.to_string().as_bytes());
+}
+
+#[test]
+fn a_merge_frees_the_owner_lock_ahead_of_the_stalled_line_of_its_refusal() {
+    use std::os::unix::ffi::OsStringExt;
+    const ROOT: &str = "KESTRIKE_CELL_CASE_STALLED_MERGE";
+    if let Some(root) = stalled_child_root(ROOT) {
+        merged_over_a_directory_at_the_record_s_staging_name(&root);
+        return;
+    }
+    let case = concat!(
+        "storage::device::spdk::hardware_tests::cell::merge_tests::",
+        "a_merge_frees_the_owner_lock_ahead_of_the_stalled_line_of_its_refusal",
+    );
+    let scratch = Scratch::new();
+    let root = scratch.path();
+    let state = || {
+        let path = std::fs::read(root.join("state"))?;
+        Ok::<_, std::io::Error>(std::path::PathBuf::from(std::ffi::OsString::from_vec(path)))
+    };
+    let (text, ended) = stalled(case, (ROOT, root), || OwnerLock::acquire(&state()?));
+    let usage = super::merge::USAGE;
+    assert_eq!(
+        text,
+        format!("merge: {RECORD}.tmp: no regular file\n{usage}\n")
+    );
+    let exit = std::fs::read_to_string(root.join("ended"));
+    assert_eq!(exit.as_deref().ok(), Some("2"), "the child's end: {ended}");
+    assert!(ended.success(), "{ended}");
 }

@@ -1,0 +1,155 @@
+{
+  "archive": "archive",
+  "archive_build_after": "3f81013bf4261b74a78c0ba31f5d5650df6f8e1a4006e5fd8bc6db448bf8ff51",
+  "batch_s": 30,
+  "campaign": "reach-live-1228",
+  "campaign_binary": {
+    "path": "campaign",
+    "sha256": "5b1aa87cd3cc123c23264e8c870ccfc91f1f08cc10df1f89a2de7a4d0ae0fc92",
+    "sha256_after": "5b1aa87cd3cc123c23264e8c870ccfc91f1f08cc10df1f89a2de7a4d0ae0fc92",
+    "source_sha256_after": "5b1aa87cd3cc123c23264e8c870ccfc91f1f08cc10df1f89a2de7a4d0ae0fc92",
+    "staged": "roots/reach-live-1228.harness/campaign"
+  },
+  "cgroup_root": "campaign",
+  "commands": {
+    "confirm": [
+      "roots/reach-live-1228.harness/campaign",
+      "confirm",
+      "--root",
+      "roots/reach-live-1228",
+      "--archive",
+      "archive"
+    ],
+    "findings": [
+      "roots/reach-live-1228.harness/campaign",
+      "findings",
+      "--state",
+      "roots/reach-live-1228/confirm/state"
+    ],
+    "listing": [
+      "roots/reach-live-1228.harness/campaign",
+      "sim",
+      "capabilities",
+      "--archive",
+      "archive",
+      "--artifacts",
+      "roots/reach-live-1228.harness/listing"
+    ],
+    "sweep": [
+      "roots/reach-live-1228.harness/campaign",
+      "sweep",
+      "--root",
+      "roots/reach-live-1228",
+      "--archive",
+      "archive",
+      "--campaign",
+      "reach-live-1228",
+      "--profiles",
+      "cluster-swarm,cluster-broad,cluster-pressure",
+      "--workers",
+      "28",
+      "--batch",
+      "30",
+      "--for",
+      "120"
+    ],
+    "sweep-status": [
+      "roots/reach-live-1228.harness/campaign",
+      "sweep-status",
+      "--root",
+      "roots/reach-live-1228"
+    ]
+  },
+  "complete": true,
+  "confirm_dispatch": "queue_empty",
+  "confirm_exit": 0,
+  "constants": {
+    "checkpoint_bytes": 16777216,
+    "judge_wait_s": 600,
+    "ledger_bytes": 16777216,
+    "line_bytes": 16777216,
+    "output_bytes": 268435456,
+    "poll_s": 0.5,
+    "receipt_bytes": 16777216,
+    "stop_wait_s": 120
+  },
+  "counts": {},
+  "deadline_fired": false,
+  "deadline_s": 3600,
+  "defect": "",
+  "environment": [
+    "CAMPAIGN_CGROUP_ROOT",
+    "HOME",
+    "LANG",
+    "LOGNAME",
+    "PATH",
+    "TMPDIR",
+    "USER",
+    "XDG_RUNTIME_DIR"
+  ],
+  "error": null,
+  "findings_exit": 0,
+  "for_s": 120,
+  "harness": {
+    "chaos-run-scenario": "a5d5124387a287a12b0ec0caa4f382810ff24d228e290d604a71b3598ec4f953"
+  },
+  "interpreter": "chaos-run-scenario 0.1.0",
+  "listing": {
+    "cluster-broad": {
+      "class": "live",
+      "cluster": true,
+      "fails": null
+    },
+    "cluster-pressure": {
+      "class": "live",
+      "cluster": true,
+      "fails": null
+    },
+    "cluster-swarm": {
+      "class": "live",
+      "cluster": true,
+      "fails": null
+    }
+  },
+  "listing_exit": 0,
+  "mode": "live",
+  "profiles": [
+    "cluster-swarm",
+    "cluster-broad",
+    "cluster-pressure"
+  ],
+  "restored": {
+    "archive_verified": true,
+    "cause": null,
+    "left_a_process": 0
+  },
+  "root": "roots/reach-live-1228",
+  "root_build": "3f81013bf4261b74a78c0ba31f5d5650df6f8e1a4006e5fd8bc6db448bf8ff51",
+  "run_id": "reach-live-1228",
+  "runs": {
+    "cluster-broad": {
+      "first": 0,
+      "next": 152163
+    },
+    "cluster-pressure": {
+      "first": 0,
+      "next": 57274
+    },
+    "cluster-swarm": {
+      "first": 0,
+      "next": 19783
+    }
+  },
+  "scenario": "ks-reach-required-events",
+  "scenario_row": "61662aa0b2f50aa630f01dad978e4d6721325790bad87a7304b29e0193de058d",
+  "schema": 1,
+  "seconds": 124.93,
+  "signal": null,
+  "started": "2026-12-28T02:10:17Z",
+  "status_exit": 0,
+  "status_refusal": null,
+  "sweep_elapsed_s": 120.848,
+  "sweep_exit": 0,
+  "system_build": "3f81013bf4261b74a78c0ba31f5d5650df6f8e1a4006e5fd8bc6db448bf8ff51",
+  "workers": 28
+}

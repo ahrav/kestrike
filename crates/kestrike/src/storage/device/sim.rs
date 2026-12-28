@@ -48,7 +48,7 @@
 //! | Misaligned command | [`DeviceRangeError`](super::DeviceRangeError) and [`CommandTable`](super::CommandTable) refusals; the submit's panic on a length that is no multiple of the block | Honest |
 //! | Dead device | [`SimControl::set_gone`]; [`QuiesceMode::Reset`] | Honest |
 //! | Power cut | [`SimControl::cut`] | Honest; lying on a device that hides its cache or under the early setting |
-//! | Sticky read-only | none | Honest |
+//! | Sticky read-only | [`SimControl::set_read_only`] | Honest |
 //! | Driver unwind | [`Unwind`] | Honest |
 //! | Stop answers | [`QuiesceMode`] | Honest; [`QuiesceMode::FalseStopped`] lying |
 //! | Unproduced completion; replayed write | [`SimControl::try_inject`]; [`Attempt::land`] | Lying |
@@ -665,6 +665,8 @@ struct Core {
     unwind_skips: usize,
     halted: bool,
     gone: bool,
+    /// [`SimControl::set_read_only`] sets this flag for the rest of the device's life.
+    read_only: bool,
     /// [`Core::turn_gone`] publishes the device's `gone` transition through the word returned by [`Disk::loss_word`].
     loss: super::disk::LossLatch,
     latch: bool,
@@ -1031,6 +1033,7 @@ pub(crate) fn sim_over(config: SimConfig, store: Media) -> (SimDisk, SimControl)
         unwind_skips: 0,
         halted: false,
         gone: false,
+        read_only: false,
         loss: super::disk::LossLatch::default(),
         latch: false,
         latch_pick: false,
@@ -1848,6 +1851,10 @@ impl Core {
         }
         let (token, len, op) = (command.token, command.device.byte_len(), command.op);
         let (delay, fault) = (command.delay.take(), command.fault.take());
+        let fault = match (self.read_only, op) {
+            (true, Operation::Write) => Some(Fault::Status(self.failure())),
+            _ => fault,
+        };
         if let Some(delay) = delay {
             let elapsed = self.now - delay.set;
             self.log(Event::Delayed { token, elapsed });
@@ -2226,6 +2233,10 @@ impl SimDisk {
         for command in &mut self.0.borrow_mut().pending {
             command.unrung = false;
         }
+    }
+
+    pub(crate) fn count_model_refusal(&mut self) {
+        self.0.borrow_mut().refused[origin_slot(Origin::Model)] += 1;
     }
 }
 
@@ -2899,6 +2910,11 @@ impl SimControl {
 
     pub(crate) fn gone(&self) -> bool {
         self.0.borrow().gone
+    }
+
+    /// `set_read_only` makes the device read-only for the rest of its life. Each write executed after the call transfers zero bytes and reports the device's failure status regardless of its assigned fault. Reads execute as on a writable device.
+    pub(crate) fn set_read_only(&self) {
+        self.0.borrow_mut().read_only = true;
     }
 
     /// The next submit the device accepts also marks it gone; its command stays outstanding.

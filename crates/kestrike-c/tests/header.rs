@@ -10,7 +10,10 @@
 //! `header/first.c`, a caller's first program, whose one line is the answer
 //! of a start from a whole record, and with a copy of that program whose
 //! one defect is a budget of zero, whose answer shows that the record
-//! passed every check a start makes ahead of its last. The scripted case links that program
+//! passed every check a start makes ahead of its last. The slot case runs
+//! the first program from a copy whose record names two endpoints in its
+//! one slot, an owner and its standby.
+//! The scripted case links that program
 //! against `header/scripted.c`, a stand-in for the library whose calls
 //! answer what the case scripts, and holds what the program does behind
 //! each answer of the start, of the get and of the stop to the header's
@@ -196,6 +199,51 @@ fn unbudgeted(first: &str) -> String {
     let unbudgeted = first.replacen(budget, "config.engine_bytes = 0;", 1);
     let named = "answer, KESTRIKE_START_CONFIG_DATAPLANE_ENGINE_BYTES);";
     unbudgeted.replacen(expected, named, 1)
+}
+
+/// `first`, the text of the first program, as a caller writes a slot of an
+/// owner and its standby: a second peer at the next address, a second
+/// client as the first, both endpoints in the record's one slot, a second
+/// buffer for a put's fragments, so that each client has one to send from.
+/// Each change replaces one statement of the program, which the copy must
+/// hold, so the copy differs from the first program by its two endpoints
+/// alone.
+fn paired(first: &str) -> String {
+    let changes = [
+        (
+            "{ KESTRIKE_POOL_READ_RESPONSE, 1, 16384 },",
+            "{ KESTRIKE_POOL_READ_RESPONSE, 2, 16384 },",
+        ),
+        (
+            "static const kestrike_peer peers[1] = { { { 10, 0, 2, 7 }, 9000 } };",
+            "static const kestrike_peer peers[2] = {\n\t{ { 10, 0, 2, 7 }, 9000 },\n\t{ { 10, 0, 2, 8 }, 9000 },\n};",
+        ),
+        (
+            "static const uint32_t endpoints[1] = { 0 };",
+            "static const uint32_t endpoints[2] = { 0, 1 };",
+        ),
+        (
+            "static const kestrike_slot slots[1] = { { endpoints, 1, 1 } };",
+            "static const kestrike_slot slots[1] = { { endpoints, 2, 1 } };",
+        ),
+        (
+            "\tkestrike_client client;\n",
+            "\tkestrike_client client;\n\tkestrike_client both[2];\n",
+        ),
+        ("config.peers_count = 1;", "config.peers_count = 2;"),
+        (
+            "config.clients = &client;",
+            "both[0] = client;\n\tboth[1] = client;\n\tconfig.clients = both;",
+        ),
+        ("config.clients_count = 1;", "config.clients_count = 2;"),
+    ];
+    let mut paired = first.to_owned();
+    for (stated, written) in changes {
+        let stands = paired.contains(stated);
+        assert!(stands, "the first program states `{stated}`");
+        paired = paired.replacen(stated, written, 1);
+    }
+    paired
 }
 
 /// What `text`, a copy of the first program's source, prints: [`probe`] of
@@ -449,8 +497,8 @@ mod interface {
 
     use super::{
         FIRST, FetchConfig, LADDER, LANGUAGES, LINES, SCRIPTS, UNGUARDED, agreed, compiled, copied,
-        declared, exported, include, ladder, listed, probe, program, scripted, shipped, unbudgeted,
-        unnamed,
+        declared, exported, include, ladder, listed, paired, probe, program, scripted, shipped,
+        unbudgeted, unnamed,
     };
     use kestrike::net::Status;
 
@@ -518,6 +566,34 @@ mod interface {
                 agreed(&unbudgeted, &FIRST),
                 Ok(()),
                 "{compiler}: the first program with no budget printed {unbudgeted:?}"
+            );
+        }
+    }
+
+    /// A caller that names two endpoints in one slot starts as far as a host
+    /// with no bound device lets a start go. The first program's copy whose
+    /// record holds a second peer, a second client and both endpoints in its
+    /// one slot, an owner and its standby, is built as C and as C++ against
+    /// the shipped library. Its start answers the header's number of a
+    /// refused `mappings`, the first program's own answer: the record of two
+    /// endpoints passed every check a start makes ahead of a native step,
+    /// those of its lists and of each client among them, and the start went
+    /// on to read the mappings' file, which does not stand. The copy keeps
+    /// the first program's path, whose form the first program's own run with
+    /// no budget shows to pass. A library that takes one endpoint alone
+    /// answers the copy the header's number of the `clients`. The rows of a
+    /// started runtime are read on the lab's host pair alone; the cases of
+    /// the boundary hold the rows' call over a record of two endpoints.
+    #[test]
+    fn a_first_program_of_two_endpoints_in_one_slot_passes_each_check_ahead_of_a_native_step() {
+        let library = shipped::library();
+        let paired = paired(&first());
+        for (compiler, language) in LANGUAGES {
+            let printed = copied(library, compiler, &language, &paired);
+            assert_eq!(
+                agreed(&printed, &FIRST),
+                Ok(()),
+                "{compiler}: the first program of two endpoints printed {printed:?}"
             );
         }
     }

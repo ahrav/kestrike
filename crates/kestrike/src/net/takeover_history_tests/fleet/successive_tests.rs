@@ -284,7 +284,16 @@ pub(super) fn isolated_on(root: u64) {
         (Some(Cause::RecordedHolder), false),
         "{first:?}"
     );
-    assert_eq!(first.sent_on(Key::Shard(shard)), (1, 0), "{first:?}");
+    let volume_reads: u64 = (first.requests.iter())
+        .filter(|(key, _)| matches!(key, Key::Volume(_)))
+        .map(|(_, sent)| sent.0)
+        .sum();
+    assert_eq!(
+        (first.sent_on(Key::Shard(shard)), volume_reads),
+        ((2, 0), 1),
+        "the one view over the offer meets the volume record at the version of its successor's enrollment, so it \
+         reads the shard record beside the volume record and once more: {first:?}"
+    );
     for (at, of) in deposed.iter().enumerate() {
         assert_eq!(
             (of.published, of.acknowledged, of.changed()),
@@ -1673,7 +1682,7 @@ fn each_successive_rule_fails_an_altered_report_and_each_witness_needs_its_event
     let mut script = super::successive::script(Cell::Returning);
     script[1].heal = Some(super::degraded::FAULT_ROUNDS);
     let config = Config::successive(1, Cell::Returning);
-    let stopped = super::host_tests::scripted_with(&config, script, false);
+    let stopped = super::host_tests::scripted(&config, script);
     assert_eq!(oracles::successive_verdict(&stopped), None);
     assert_eq!(judged(&stopped), Some(oracles::UNSCRIPTED));
     let all = of_shard(&stopped);
