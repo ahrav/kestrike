@@ -1192,18 +1192,7 @@ fn a_bind_whose_capture_stand_in_is_stopped_at_its_deadline_fails_the_case_on_it
 /// as where the listing cannot be read, and leaves no record.
 #[test]
 fn a_bind_whose_neighbor_listing_ip_flags_as_interrupted_is_refused_with_no_record() {
-    let flagged = (Read::Neighbors, Ended::Flagged);
-    let rows: [(&[(Read, &str)], &[(Read, Ended)]); 2] = [
-        (
-            &[(Read::Neighbors, DUMP_INTERRUPTED)],
-            std::slice::from_ref(&flagged),
-        ),
-        (
-            &[(Read::Neighbors, ""), (Read::Neighbors, DUMP_INTERRUPTED)],
-            &[(Read::Neighbors, Ended::Listed), flagged.clone()],
-        ),
-    ];
-    for (listings, ended) in rows {
+    let refused = |listings: &[(Read, &str)], ended: &[(Read, Ended)]| {
         let seen = bound_through(listings);
         assert_eq!(
             (
@@ -1229,7 +1218,18 @@ fn a_bind_whose_neighbor_listing_ip_flags_as_interrupted_is_refused_with_no_reco
                  each stand-in's run)"
             )
         );
-    }
+    };
+    refused(
+        &[(Read::Neighbors, DUMP_INTERRUPTED)],
+        &[(Read::Neighbors, Ended::Flagged)],
+    );
+    refused(
+        &[(Read::Neighbors, ""), (Read::Neighbors, DUMP_INTERRUPTED)],
+        &[
+            (Read::Neighbors, Ended::Listed),
+            (Read::Neighbors, Ended::Flagged),
+        ],
+    );
 }
 
 /// Text on a listing's standard error that is none of `ip`'s sentences

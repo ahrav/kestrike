@@ -3409,7 +3409,10 @@ fn a_capture_counts_its_ipv6_listings_only_under_a_still_route_census() {
         "0".repeat(27)
     );
     const IP: Result<(), EniError> = Err(EniError::Unverifiable("ip"));
-    let rows: [(&[(u32, u32)], Result<(), EniError>, &str); 3] = [
+    // The census reads of a row, each pair around one listing or one answer, the capture's answer and
+    // the row's name.
+    type Row = (&'static [(u32, u32)], Result<(), EniError>, &'static str);
+    let rows: [Row; 3] = [
         (
             &[(0, 0), (0, 0), (0, 1)],
             IP,
