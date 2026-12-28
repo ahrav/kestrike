@@ -54,7 +54,7 @@ fn the_tool_starts_each_kind_of_the_family_s_cases_on_its_instance_invariant_and
 
 #[test]
 fn the_tool_lists_the_family_s_cases_last_with_the_outcomes_the_registry_pins() {
-    listed_as_registered("payload", &CASES, "starting-", None);
+    listed_as_registered("payload", &CASES, "reopen-", None);
 }
 
 const CASES: [(&str, &str); 60] = [

@@ -2,7 +2,6 @@
   "families": [
     {"family": "starting", "cases": 34, "models": ["starting.qnt"]},
     {"family": "endbind", "cases": 69, "models": ["endbind.qnt"]},
-    {"family": "endbind", "cases": 69, "models": ["endbind.qnt"]},
     {"family": "reopen", "cases": 12, "models": ["reopen.qnt"]},
     {"family": "payload", "cases": 60, "models": ["payload.qnt"]}
   ]
