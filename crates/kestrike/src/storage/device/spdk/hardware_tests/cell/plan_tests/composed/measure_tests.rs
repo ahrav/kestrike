@@ -99,6 +99,24 @@ fn the_input_check_takes_a_composed_file_and_refuses_a_plain_file_a_step_gate_an
 }
 
 #[test]
+fn the_input_check_refuses_a_stated_rate_by_both_names_ahead_of_the_state_directory() {
+    let scratch = Scratch::new();
+    let whole = composed_inputs(&scratch);
+    let rates = [
+        ("VOLUME_IOPS", "256000"),
+        ("VOLUME_BYTES_PER_SEC", "4194304000"),
+    ];
+    let named = "KESTRIKE_CELL_VOLUME_IOPS, KESTRIKE_CELL_VOLUME_BYTES_PER_SEC: the composed measure \
+                 takes no rate of its volume: its attach derives no shape from one";
+    assert_eq!(refusal(&whole, &rates), named);
+    let upward = scratch.path().join("state/../state");
+    let upward = ("STATE", upward.to_str().unwrap());
+    assert_eq!(refusal(&whole, &[upward]), "KESTRIKE_CELL_STATE");
+    assert_eq!(refusal(&whole, &[rates[0], rates[1], upward]), named);
+    assert!(!scratch.path().join("state").exists());
+}
+
+#[test]
 fn the_input_check_refuses_an_input_that_crosses_a_link_at_the_composed_file_s_name() {
     let scratch = Scratch::new();
     let whole = composed_inputs(&scratch);
