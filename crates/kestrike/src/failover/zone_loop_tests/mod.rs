@@ -28,6 +28,7 @@ test_module! { mod refused; }
 mod rejection;
 mod replace;
 mod replace_displaced;
+mod replaced_host;
 mod retention;
 mod returned_owner;
 mod rising_counts;
@@ -39,6 +40,7 @@ mod slot_host;
 mod spend;
 #[cfg(test)]
 test_module! { mod spend_clock; }
+pub(crate) mod spread;
 mod stalled_call;
 mod succession;
 mod successor;

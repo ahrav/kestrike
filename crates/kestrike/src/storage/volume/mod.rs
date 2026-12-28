@@ -83,6 +83,8 @@ mod config_tests;
 mod coverage_tests;
 mod cpus;
 #[cfg(test)]
+mod cpus_tests;
+#[cfg(test)]
 mod cursor_tests;
 #[cfg(test)]
 test_module! { mod deadline_tests; }
