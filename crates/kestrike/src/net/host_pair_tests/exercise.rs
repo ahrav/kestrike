@@ -815,8 +815,13 @@ fn a_fill_from_a_first_key_above_the_filled_keys_leaves_every_filled_key_as_the_
 /// Two passes over two keys end with both at the second generation: a check at the first pass's
 /// generation reads other bytes, and one at the next reads exact bytes. `passed` is told each pass in
 /// order. A load whose generation is the greatest of 64 bits wraps to generation 0 in its second pass.
+/// An object's bytes differ by its key's number and by its generation, so an owner that answered one
+/// key with another's object, or with another pass's, would give no exact read.
 #[test]
 fn two_passes_end_at_the_second_generation() {
+    let of = |n, generation| object(n, generation, 64);
+    assert_ne!(of(0, 7), of(1, 7), "an object holds its key's number");
+    assert_ne!(of(0, 7), of(0, 8), "an object holds its generation");
     over_the_simulated_owner(1, |client, pump| {
         let line = line_of(SIM_WORDS, SIM_TENURE);
         let twice = Load {
