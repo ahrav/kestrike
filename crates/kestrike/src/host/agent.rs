@@ -71,6 +71,8 @@
 //!   that ALIVE veto while the last sync places the prober outside the suspect's partition and refuses it otherwise.
 //! - KEYS-WITH-PLACEMENT: an accepted sync sets the records, the placement, the peers' keys and the directory
 //!   version together.
+//! - REPORT-PER-PERIOD: the agent seals a `SCHEMA` report on its first turn and on the first turn after each `Writer` period elapses.
+//!   See `docs/DECISIONS.md` for entry selection and ordering.
 //! - HELD-RESTART-LATCH: the final status of a restart that ended held at a named check
 //!   ([`held_status`](super::recover::held_status)) latches for its volume, outside the freshness rule, and each
 //!   report seals its diagnostic entry while the latch stands; the entry seals from the latch alone and credits no
@@ -168,6 +170,7 @@ const _: () = assert!(super::duties::VIEW_US <= STALE_US);
 const _: () = assert!(crate::failover::zone_loop::config::OWNER_REPORT_US == RESTART_GRACE_US);
 const _: () = assert!(crate::failover::zone_loop::config::REPORT_PERIOD_FLOOR_US == STALE_US);
 const _: () = assert!(2 * crate::storage::page_coverage::FENCE_SPAN_US <= RESTART_GRACE_US);
+const _: () = assert!(crate::storage::page_coverage::FENCE_LIMIT_US == PROGRESS_US);
 /// The detector's self-suspicion threshold, 3.
 pub const SELF_SUSPECT: usize = 3;
 /// The observer class of every indirect prober's vote. The directory names no class per host, so every host
@@ -1125,7 +1128,10 @@ impl Agent {
     }
 
     fn own_entry(status: &Status) -> Option<VolumeEntry> {
-        let entry = status.entry?;
+        let entry = VolumeEntry {
+            ended_exit: None,
+            ..status.entry?
+        };
         let tenure = match status.tenure {
             Some(tenure) => entry.tenure == Some(tenure),
             None if status.phase == Phase::Held && entry.tenure.is_some() => {

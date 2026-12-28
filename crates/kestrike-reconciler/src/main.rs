@@ -10,13 +10,16 @@
 //! output and returns its exit code. It sends only `DescribeVolumes` and `DescribeVolumeStatus`, and it opens
 //! neither the state directory nor the store table. Cases run `process::verdict` over a volume listing of their
 //! own, in a process of its own; no case runs `fn verdict` here, whose listing calls the provider.
+//!
+//! `format-set` loads no configuration: it prints the format set this program's build declares through
+//! `kestrike::failover::rollout::print::word`, reads no file a configuration names, and sends no request.
 
 use std::ffi::OsString;
 use std::path::Path;
 use std::process::ExitCode;
 
 use kestrike::failover::report::status::SCHEMA;
-use kestrike::failover::rollout::{Family, Versions};
+use kestrike::failover::rollout::{Family, Versions, print};
 use kestrike::storage::store::{UnreadFormat, Watermark};
 use kestrike::version::{self, Access, Format};
 use kestrike_reconciler::aws;
@@ -109,6 +112,7 @@ fn main() -> ExitCode {
             };
             return ExitCode::from(install(&order));
         }
+        Command::FormatSet => return ExitCode::from(print::word("kestrike-reconciler")),
         Command::Init { config } => (config, config::load, init),
         Command::Run { config } => (config, config::load, run),
         Command::Verdict { config } => (config, config::load_unguarded, verdict),
