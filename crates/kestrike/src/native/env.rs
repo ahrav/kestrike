@@ -674,10 +674,20 @@ pub struct Environment {
 /// write or read the libraries' table of external memory. SPDK's
 /// registration relies on this mutex to serialize its read of DPDK's table
 /// with writes to that table.
-#[derive(Debug, Default)]
+///
+/// Construction of `Registrations` is private to its module:
+///
+/// ```compile_fail,E0599
+/// let _ = kestrike::native::Registrations::default();
+/// ```
+#[derive(Debug)]
 pub struct Registrations(Mutex<u32>);
 
 impl Registrations {
+    fn new() -> Self {
+        Self(Mutex::new(0))
+    }
+
     /// Locks the table of external memory and the count. A panic under the
     /// lock leaves the count valid, so `table` recovers the guard after
     /// poisoning.
@@ -911,7 +921,7 @@ impl Environment {
             });
         }
         Ok(Self {
-            registrations: Registrations::default(),
+            registrations: Registrations::new(),
             probe_log,
             _owner_thread: PhantomData,
         })
@@ -931,7 +941,7 @@ impl Environment {
     #[cfg(test)]
     pub(crate) fn detached() -> Self {
         Self {
-            registrations: Registrations::default(),
+            registrations: Registrations::new(),
             probe_log: String::new(),
             _owner_thread: PhantomData,
         }
