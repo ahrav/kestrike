@@ -84,6 +84,7 @@ pub(crate) fn planned(large: usize) -> Plan {
         refill_cap_s: 60,
         limit_us: u64::MAX,
         samples_limit: FILE_LIMIT,
+        fills: None,
     }
 }
 
@@ -2158,6 +2159,58 @@ fn load_and_refill_fill_the_population_at_a_concurrency_above_four() {
             "six fills in flight ahead of the first end: {text}"
         );
     }
+}
+
+#[test]
+fn load_and_refill_hold_the_plan_s_fills_in_flight_and_the_other_phases_the_shape_s_count() {
+    let record = r#"{"read_ops":2,"read_commands":4,"read_ahead":0,"buffer_bytes":16384,"table_depth":8,"metadata_commands":1}"#;
+    let mut plan = plan();
+    plan.shape.record = Some(super::shape::Record::parse(record.as_bytes()).unwrap());
+    assert_eq!(
+        (plan.shape.concurrency, plan.storing()),
+        (2, plan.shape.clone())
+    );
+    let together = |phase: &Phase| {
+        let beside = |row: &Row| {
+            let live = |other: &&Row| other.start_us <= row.start_us && row.start_us < other.end_us;
+            phase.rows.iter().filter(live).count()
+        };
+        phase.rows.iter().map(beside).max().unwrap_or(0)
+    };
+    let counts = |plan: &Plan| {
+        let watch = watched(plan, TAPE, &Scratch::new(), Faults::default());
+        assert_eq!(watch.ran.cut, None);
+        let text = watch.ran.samples.text();
+        let (_, _, phases) = form(text);
+        for phase in [&phases[0], &phases[4]] {
+            assert_eq!(times_each(acked(phase).into_iter()), [1; 8], "{text}");
+        }
+        let counts: Vec<usize> = phases.iter().map(together).collect();
+        <[usize; 5]>::try_from(counts).unwrap()
+    };
+    let [load, steady, saturation, restart, refill] = counts(&plan);
+    assert_eq!((load, saturation, refill), (2, 2, 2));
+    assert!(steady <= 2 && restart <= 2, "{steady} {restart}");
+
+    plan.fills = Some(6);
+    let sized = plan.storing();
+    assert_eq!(sized.concurrency, 6);
+    assert_eq!(
+        Shape {
+            concurrency: 2,
+            ..sized
+        },
+        plan.shape
+    );
+    assert_eq!(counts(&plan), [6, steady, saturation, restart, 6]);
+
+    plan.fills = Some(1);
+    assert_eq!(
+        plan.storing(),
+        plan.shape,
+        "the storage holds the larger count"
+    );
+    assert_eq!(counts(&plan), [1, steady, saturation, restart, 1]);
 }
 
 #[test]
