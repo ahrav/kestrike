@@ -12,20 +12,38 @@ use crate::readiness_words::reading;
 
 const LEDGER: &str = "verification/invariants/ledger.json";
 const OPENS: &str = "Under the mutant the test fails at";
+const BREAKS: &str = "Under the mutant the lane's control breaks";
 
-fn misplaced(bounds: &str, path: &str, source: &str) -> Option<String> {
-    let numbered = |word| {
-        let mut behind = bounds.split::<&str>(word).skip(1);
+fn cites_a_line(bounds: &str) -> bool {
+    ["line ", "lines "].into_iter().any(|word| {
+        let mut behind = bounds.split(word).skip(1);
         behind.any(|rest| rest.starts_with(|next: char| next.is_ascii_digit()))
-    };
-    if numbered("line ") || numbered("lines ") {
+    })
+}
+
+fn quoted_behind<'b>(bounds: &'b str, words: &str) -> Option<&'b str> {
+    let (_, behind) = bounds.split_once(words)?;
+    let (_, quoted) = behind.split_once('`')?;
+    Some(quoted.split_once('`')?.0)
+}
+
+fn undefined(bounds: &str, path: &str, model: &str) -> Option<String> {
+    if cites_a_line(bounds) {
         return Some("the bounds cite a line of a source file".to_owned());
     }
-    let named = bounds.split_once(OPENS).and_then(|(_, behind)| {
-        let (_, quoted) = behind.split_once('`')?;
-        Some(quoted.split_once('`')?.0)
-    });
-    let Some(message) = named else {
+    let Some(name) = quoted_behind(bounds, BREAKS) else {
+        return Some("the bounds name no invariant that the control breaks".to_owned());
+    };
+    let opens = format!("{name} ==");
+    let defined = model.lines().filter(|line| line.starts_with(&opens));
+    (defined.count() != 1).then(|| format!("{path} does not define the invariant `{name}` once"))
+}
+
+fn misplaced(bounds: &str, path: &str, source: &str) -> Option<String> {
+    if cites_a_line(bounds) {
+        return Some("the bounds cite a line of a source file".to_owned());
+    }
+    let Some(message) = quoted_behind(bounds, OPENS) else {
         return Some("the bounds name no message of the assertion".to_owned());
     };
     let outside = message.split('{').enumerate().map(|(at, piece)| match at {
@@ -77,6 +95,7 @@ fn each_row_of_the_invariants_ledger_names_a_message_of_its_test_file_and_cites_
             continue;
         };
         let fault = match fs::read_to_string(top.join(&path)) {
+            Ok(model) if path.ends_with(".tla") => undefined(&bounds, &path, &model),
             Ok(source) => misplaced(&bounds, &path, &source),
             Err(error) => Some(format!("{path} does not read: {error}")),
         };
@@ -129,5 +148,23 @@ fn a_row_with_other_words_no_named_message_or_a_cited_line_is_reported() {
         "[a message in a line comment, in a block comment, in a comment inside a live assertion, in a comment \
          behind one, the message of the live assertion that holds a comment, the message of the live assertion \
          ahead of one]: a reading of the lines as they stand, with their comments, credits the first four"
+    );
+}
+
+#[test]
+fn a_model_row_names_the_invariant_its_control_breaks_as_the_model_defines_it() {
+    const MODEL: &str = "Held(r) == TRUE\nFresh == \\A r : Held(r)\n\\* Stale == FALSE\n";
+    let named = |name: &str| format!("One model. {BREAKS} `{name}`; the rest.");
+    let held = |bounds: String| undefined(&bounds, "tla/Case.tla", MODEL).is_none();
+    assert_eq!(
+        [
+            held(named("Fresh")),
+            held(named("Stale")),
+            held(named("Fresher")),
+            held(format!("One model. {OPENS} `Fresh`.")),
+            held(named("Fresh") + " It stands at line 2."),
+        ],
+        [true, false, false, false, false],
+        "[a defined invariant, one in a comment, one the model lacks, a test's opening words, a cited line]"
     );
 }

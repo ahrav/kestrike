@@ -55,7 +55,7 @@ pub(super) fn cases() -> Vec<Case> {
          "    /\\ r \\in excl\n    /\\ obs' = [obs EXCEPT ![r] = \"emitted\"]",
          "    /\\ obs' = [obs EXCEPT ![r] = \"emitted\"]"),
         ("publish-without-evidence", &none, "AdmissionNeedsEvidence",
-         "    /\\ r \\notin per.roots\n    /\\ Durable(r)\n", "    /\\ r \\notin per.roots\n"),
+         "    /\\ Durable(r)\n", "    /\\ TRUE\n"),
         ("recover-below-floor", &none, "RecoveredNeedsReplay",
          "IF Covered /\\ Cardinality(Eligible(l)) = 1", "IF Cardinality(Eligible(l)) = 1"),
         ("recover-unpublished", &none, "AdmitAuthorized",
