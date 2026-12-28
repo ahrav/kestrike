@@ -649,6 +649,8 @@ fn walk_two_records_of_one_address_where_each_command_lists_the_other() {
         "B release --volume V2 --detached",
         "B --earlier-boot V2",
         "A release --volume V1 --detached, B left out",
+        "B release, A left out",
+        "B --earlier-boot V2, A left out",
     ];
     for (state, leaves, reboots) in states {
         for command in commands {
@@ -680,6 +682,8 @@ fn walk_two_records_of_one_address_where_each_command_lists_the_other() {
                 "A release --volume V1 --detached, B left out" => {
                     typed(&binder, Typed::Detached, &[])
                 }
+                "B release, A left out" => typed(&binder, Typed::Plain, &[]),
+                "B --earlier-boot V2, A left out" => bind_as(&binder, V2, true, &[]),
                 "B release --volume V2 --detached" => {
                     let ended = binder.release_expecting(&others, V2, true).0.map(Some);
                     printed(ended, &binder.state_dir)
