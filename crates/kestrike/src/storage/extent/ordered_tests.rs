@@ -2,8 +2,8 @@
 //!
 //! `Model` holds one free flag per unit and the cursor. Its fit is a unit-by-unit scan: the lowest run of `n` free
 //! units that starts at or after the cursor, else the lowest run of the volume. Its cursor is the unit after the
-//! last placement, and a return that ends at the cursor moves it down to the first unit of the free run the return
-//! joined.
+//! last placement, and a return whose units reach the unit below the cursor moves it down to the first unit of the
+//! free run the return joined.
 
 use super::super::budget::WorkBudget;
 use super::super::seeded::SplitMix64;
@@ -95,7 +95,7 @@ impl Model {
         for unit in start..start + n {
             self.free[unit as usize] = true;
         }
-        if start + n == self.cursor {
+        if start < self.cursor && self.cursor <= start + n {
             let mut low = start;
             while low > 0 && self.free[low as usize - 1] {
                 low -= 1;
@@ -157,7 +157,12 @@ fn history(units: u64, slots: usize, sizes: &[u32], steps: usize, seed: u64) {
                 taken += u64::from(n);
             }
         } else {
-            let (start, n) = held.swap_remove(rng.below(held.len() as u64) as usize);
+            let (start, mut n) = held.swap_remove(rng.below(held.len() as u64) as usize);
+            // One return in two takes the held extent that adjoins this one's end with it, as one run.
+            let next = (held.iter()).position(|&(other, _)| other == start + u64::from(n));
+            if let Some(next) = next.filter(|_| rng.below(2) == 0) {
+                n += held.swap_remove(next).1;
+            }
             release(&mut allocator, start, n);
             model.give(start, u64::from(n));
             taken -= u64::from(n);
@@ -296,5 +301,27 @@ fn placements_pass_a_held_extent() {
     assert_eq!(reserve(&mut allocator, 20), Some(346));
     assert_eq!(reserve(&mut allocator, 11), Some(366));
     assert_eq!(allocator.free_set(), vec![(89, 11), (377, 23)]);
+    allocator.check(METADATA_UNITS);
+}
+
+/// One return of two adjoining extents covers the cursor, which stood between them: the cursor moves to the
+/// first unit of the free run, and the next extent starts there.
+#[test]
+fn a_return_of_adjoining_extents_across_the_cursor_moves_it_to_the_run_s_start() {
+    let mut tables = Tables::new(200, 64);
+    let mut allocator = tables.ordered();
+    for start in [0, 50, 100, 150] {
+        assert_eq!(reserve(&mut allocator, 50), Some(start));
+    }
+    release(&mut allocator, 0, 50);
+    // The volume's end holds no unit, so the next extents wrap to unit 0 and fill 0..50.
+    assert_eq!(reserve(&mut allocator, 30), Some(0));
+    assert_eq!(reserve(&mut allocator, 20), Some(30));
+    assert_eq!(allocator.cursor(), Some(50));
+    // Units 30..50 and 50..100 are two held extents on either side of the cursor.
+    release(&mut allocator, 30, 70);
+    assert_eq!(allocator.cursor(), Some(30));
+    assert_eq!(reserve(&mut allocator, 10), Some(30));
+    assert_eq!(allocator.free_set(), vec![(40, 60)]);
     allocator.check(METADATA_UNITS);
 }
