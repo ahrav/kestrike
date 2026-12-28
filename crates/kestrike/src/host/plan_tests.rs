@@ -3087,6 +3087,46 @@ fn an_owner_of_sizes_spread_to_the_cap_refuses_at_most_one_in_fifty_of_its_large
     );
 }
 
+/// The stream of one key in a thousand at the cap, counted behind ten tenures.
+fn one_key_in_a_thousand_at_the_cap(requests: u64) -> Churned {
+    churned(&Mix {
+        payload: 8192,
+        keys: 16384,
+        requests,
+        seed: 14,
+        settle: 10,
+        body: |index| if index % 1000 == 0 { LARGEST } else { 1024 },
+    })
+}
+
+fn holds_nine_tenths_of_its_units(counts: &Churned) {
+    let (sum, samples, least) = counts.used;
+    assert!(
+        samples >= 2_000,
+        "premise: {samples} publications behind the fill"
+    );
+    assert!(
+        least >= 880 && sum / samples >= 900,
+        "the owner holds {least} in 1,000 of its units at the least and {} in the mean over {samples} \
+         publications, {} hits in {} reads",
+        sum / samples,
+        counts.hits,
+        counts.reads
+    );
+}
+
+#[test]
+fn an_owner_with_one_key_in_a_thousand_at_the_cap_holds_nine_tenths_of_its_units_over_120_000_reads()
+ {
+    holds_nine_tenths_of_its_units(&one_key_in_a_thousand_at_the_cap(120_000));
+}
+
+#[test]
+fn an_owner_with_one_key_in_a_thousand_at_the_cap_holds_nine_tenths_of_its_units_over_1_200_000_reads()
+ {
+    holds_nine_tenths_of_its_units(&one_key_in_a_thousand_at_the_cap(1_200_000));
+}
+
 fn fills_a_tenure(pause: u32, tenures: usize) -> Vec<u32> {
     let config = Config {
         endpoint: OWNER.endpoint,
@@ -6307,7 +6347,7 @@ fn a_restart_with_no_request_evicts_one_window_behind_eleven_objects_of_sixty_tw
     one_window_a_restart(&fill);
 }
 
-fn fills_at_the_cap(fills: usize) -> (usize, Vec<u64>, u32) {
+fn fills_behind_the_pool(bodies: &[usize]) -> (usize, Vec<u64>, u32, Vec<bool>) {
     let payload = 8192_u64;
     let sized = |volume_bytes| Config {
         endpoint: OWNER.endpoint,
@@ -6325,10 +6365,12 @@ fn fills_at_the_cap(fills: usize) -> (usize, Vec<u64>, u32) {
     let object = vec![0x5A_u8; LARGEST];
     let (mut pool, mut taken, mut refusals) = (0, Vec::new(), 0_u32);
     let (mut loaded, mut next) = (false, 0_u32);
+    let (mut found, mut fetch) = (Vec::new(), None);
     for turn in 0.. {
         let filling = loaded;
-        let named = volume.shard().checkpoint.map(|named| named.session);
+        let before = last_suffix(&volume);
         let (mut rounds, mut open, mut refused) = (0_u64, false, 0_u32);
+        let mut published = 0_u32;
         let (mut upload, mut cut) = (None, None::<Volume>);
         let (mut rest, mut settled) = (0_u32, None::<u64>);
         let script = &mut |round: &mut Round<'_, '_>| {
@@ -6337,9 +6379,8 @@ fn fills_at_the_cap(fills: usize) -> (usize, Vec<u64>, u32) {
                 return;
             }
             if !open && rounds % 50 == 0 {
-                let record = volume.shard();
-                let own = record.checkpoint.map(|named| named.session);
-                open = own.is_some() && own != named && !record.ancestry.as_slice().is_empty();
+                let last = last_suffix(&volume);
+                open = last.is_some() && last != before;
             }
             open = open || (filling && round.storage.with_suffix(|log| log.is_open()) == Ok(true));
             if !open && rounds == CEILING_ROUNDS + 1_000 {
@@ -6358,7 +6399,7 @@ fn fills_at_the_cap(fills: usize) -> (usize, Vec<u64>, u32) {
                 if upload.is_none() && domain.free_units <= domain.low_units + 2 {
                     (loaded, pool) = (true, domain.members);
                 }
-                if loaded || refused == 2 {
+                if loaded || refused == 2 || published == 1_027 {
                     if journal_at_rest(round) {
                         round.control.cut(7);
                         cut = Some(volume.copied());
@@ -6369,7 +6410,9 @@ fn fills_at_the_cap(fills: usize) -> (usize, Vec<u64>, u32) {
                 let key = (turning_key(next), 0);
                 match put(client, &mut upload, key, &object[..1024], round.now).0 {
                     None => {}
-                    Some(UploadOutcome::Published) => (next, refused) = (next + 1, 0),
+                    Some(UploadOutcome::Published) => {
+                        (next, refused, published) = (next + 1, 0, published + 1);
+                    }
                     Some(UploadOutcome::Failed(Status::ObjectPressure)) => {
                         (refused, rest) = (refused + 1, 600);
                     }
@@ -6388,27 +6431,41 @@ fn fills_at_the_cap(fills: usize) -> (usize, Vec<u64>, u32) {
             if let Some(at) = settled {
                 if rounds == at + 3_000 {
                     taken.push(evicted);
+                }
+                if rounds < at + 3_000 {
+                    return;
+                }
+                if found.len() == bodies.len() {
                     round.control.cut(7);
                     cut = Some(volume.copied());
                     round.stop.store(true, Ordering::Relaxed);
+                    return;
+                }
+                let key = turning_key(1 << 20 | (found.len() as u32 + 1));
+                match get(&mut round.clients[0], &mut fetch, key, round.now) {
+                    None => {}
+                    Some((Fetched::Complete, _)) => found.push(true),
+                    Some((Fetched::Missing, _)) => found.push(false),
+                    Some((other, _)) => panic!("a GET behind the fills ended {other:?}"),
                 }
                 return;
             }
             if upload.is_none() {
-                if taken.len() == fills {
+                if taken.len() == bodies.len() {
                     settled = Some(rounds);
                     return;
                 }
                 taken.push(evicted);
             }
             let key = (turning_key(1 << 20 | taken.len() as u32), 0);
-            match put(client, &mut upload, key, &object, round.now).0 {
+            let body = &object[..bodies[taken.len() - 1]];
+            match put(client, &mut upload, key, body, round.now).0 {
                 None | Some(UploadOutcome::Published) => {}
                 Some(UploadOutcome::Failed(Status::StoragePressure)) => {
                     taken.pop();
                     (refusals, rest) = (refusals + 1, 100);
                 }
-                Some(other) => panic!("fill {} at the cap ended {other:?}", taken.len()),
+                Some(other) => panic!("fill {} behind the pool ended {other:?}", taken.len()),
             }
         };
         let role = match turn {
@@ -6429,20 +6486,20 @@ fn fills_at_the_cap(fills: usize) -> (usize, Vec<u64>, u32) {
         }
     }
     let each = taken.windows(2).map(|pair| pair[1] - pair[0]).collect();
-    (pool, each, refusals)
+    (pool, each, refusals, found)
 }
 
 #[test]
 fn a_fill_at_the_cap_over_a_pool_of_one_unit_objects_takes_two_runs_of_residents_at_the_most() {
-    let (pool, each, refusals) = fills_at_the_cap(12);
+    let (pool, each, refusals, _) = fills_behind_the_pool(&[LARGEST; 18]);
     assert!(
         each.iter().all(|taken| *taken <= 126),
         "each fill takes at the most the 63 residents that bring the free units back to the mark and the 63 \
          of the window that makes its run again: {each:?} of {pool}, {refusals} refusals"
     );
     assert!(
-        pool >= 7_400 && each.len() == 12,
-        "premise: twelve fills at the cap in a warm tenure over a pool of {pool} one-unit objects: {each:?}"
+        pool >= 7_400 && each.len() == 18,
+        "premise: eighteen fills at the cap in a warm tenure over a pool of {pool} one-unit objects: {each:?}"
     );
 }
 
@@ -6579,4 +6636,24 @@ fn four_gets_of_one_client_wait_behind_two_fills_and_read_their_objects() {
         let read = (Fetched::Complete, fills[at % 2].clone());
         assert_eq!(get.as_ref(), Some(&read), "GET {at}");
     }
+}
+
+#[test]
+fn a_fill_of_five_units_taken_from_the_kept_run_is_found_behind_the_run_s_repair() {
+    let mut bodies = vec![LARGEST; 13];
+    bodies.extend([16_384; 100]);
+    let (pool, each, refusals, found) = fills_behind_the_pool(&bodies);
+    assert!(
+        pool >= 7_400 && found.len() == 113,
+        "premise: thirteen fills at the cap, which take the free run beside the mark, and 100 of five units in a \
+         warm tenure over a pool of {pool} one-unit objects: {} read back, {refusals} refusals",
+        found.len()
+    );
+    let gone = found[13..].iter().filter(|found| !**found).count();
+    assert!(
+        gone == 0 && each[13..].iter().all(|taken| *taken <= 10),
+        "each fill of five units is found at the end, and its run costs at the most the five residents under \
+         the low mark and the five of the window beside it: {gone} of 100 gone, {:?}, {refusals} refusals",
+        &each[13..]
+    );
 }

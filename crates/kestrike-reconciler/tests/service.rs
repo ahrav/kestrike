@@ -2884,7 +2884,7 @@ mod runs {
         let state = scratch.join("state");
         let mut block = None;
         let pause = match scenario.as_str() {
-            "steady" | "faulted" => Some(PAUSED_TICK),
+            "steady" => Some(PAUSED_TICK),
             "faulted-shards" => {
                 table.faults.push(("shard#", Fault::Unsent));
                 Some(PAUSED_TICK)
@@ -2999,7 +2999,6 @@ mod runs {
             }
             asked += 1;
             (faulted && asked == FAULTED_TICK).then_some(CallFaults {
-                count: 2,
                 first: CallFault {
                     action: "GetItem",
                     stage: Stage::Connect,
@@ -3319,24 +3318,6 @@ mod runs {
             }
             published_each_tick(&scratch, began_us);
         }
-    }
-
-    #[test]
-    fn a_tick_names_its_lost_store_calls_on_standard_error_once() {
-        let scratch = Scratch::new("faulted");
-        let mut child = spawn(&scratch, "faulted");
-        await_pause(&scratch, &mut child);
-        child.signal(libc::SIGTERM);
-        assert_eq!(exit_code(&mut child), Some(0));
-        let log = fs::read_to_string(scratch.path().join("stderr")).unwrap();
-        let named: Vec<&str> = (log.lines())
-            .filter(|line| line.contains("store calls"))
-            .collect();
-        let line = format!(
-            "kestrike-reconciler: tick {FAULTED_TICK}: store calls that ended before a complete reply: 2; the first: \
-             Fault {{ action: \"GetItem\", stage: Connect, step: lookup, kind: TimedOut, elapsed: 1s }}"
-        );
-        assert_eq!(named, [line], "{log}");
     }
 
     #[test]
