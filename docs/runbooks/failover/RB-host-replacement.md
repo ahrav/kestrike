@@ -9,7 +9,7 @@
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md); a shard of single reach has none, and [step I1 of RB-blocker](RB-blocker.md#step-i1-read-the-owners-instance) takes it) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
 | Entry conditions | The host is reachable and serves. |
 | Global abort | A step would remove a host from the directory, reuse a host number or an instance, or retire the host while a shard record names it owner, or while its owner or standby processes still run. |
-| Required access | `{directory_file}` and the zone's directory lock `{directory_lock}` on `{reconciler_host}` (the edits of steps 1, 3 and 4); `{state_dir}`; `{report_viewer}`; `{store_read_role}`, with the scan of `{store_table}` that steps 1 and 4 run (the shard-record reads of step 1, through [RB-handoff](RB-handoff.md) step 5, and of steps 2 and 4, the active volume records of step 4, and the volume, census and replacement-receipt records of the capacity proof); `{config}` (for the capacity proof, its `standbys_per_host_max`, `owner.registrant_max`, `attach_stuck_us`, `enroll_stuck_us`, `report_period_us` and `fresh_periods`); the handoff command's access for step 2, and the controller's dispatch hold, the read of each command's decision and the readback of the gate's unreleased actions for step 1 (through [RB-handoff](RB-handoff.md) step 5) and step 4's precondition, as [RB-handoff](RB-handoff.md) and [RB-wave](RB-wave.md): `TBD - BLOCKS EXECUTION`; for step 4's stop of the old host, its instance control `{instance_control}` or control of its supervisor; `{ec2_read_role}` for the readback of the stop, for the instance and attachment reads of the capacity proof (items 2, 7 and 8) and for the Verification row's instance read. The stop itself: `TBD - BLOCKS EXECUTION`. For step 3, the hand-over of the host directory to each host agent of the zone and the reading of the version each agent holds: `TBD - BLOCKS EXECUTION`. The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. A host with no such install runs a copy of that build where it holds the shared libraries that section names; on a host that lacks one the read stops, as that section states. |
+| Required access | `{directory_file}` and the zone's directory lock `{directory_lock}` on `{reconciler_host}` (the edits of steps 1, 3 and 4); `{state_dir}`; `{report_viewer}`; `{store_read_role}`, with the scan of `{store_table}` that steps 1 and 4 run (the shard-record reads of step 1, through [RB-handoff](RB-handoff.md) step 5, and of steps 2 and 4, the active volume records of step 4, and the volume, census and replacement-receipt records of the capacity proof); `{config}` (for the capacity proof, its `standbys_per_host_max`, `owner.registrant_max`, `attach_stuck_us`, `enroll_stuck_us`, `report_period_us` and `fresh_periods`); the handoff command's access for step 2, and the controller's dispatch hold, the read of each command's decision and the readback of the gate's unreleased actions for step 1 (through [RB-handoff](RB-handoff.md) step 5) and step 4's precondition, as [RB-handoff](RB-handoff.md) and [RB-wave](RB-wave.md): `TBD - BLOCKS EXECUTION`; for step 4's stop of the old host, and for the start of its stopped instance in that step's Deviation, its instance control `{instance_control}` or control of its supervisor; `{ec2_read_role}` for the readback of the stop, for the volume's row ahead of that start, for the instance and attachment reads of the capacity proof (items 2, 7 and 8) and for the Verification row's instance read. The stop itself: `TBD - BLOCKS EXECUTION`. For step 3, the hand-over of the host directory to each host agent of the zone and the reading of the version each agent holds: `TBD - BLOCKS EXECUTION`. The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. A host with no such install runs a copy of that build where it holds the shared libraries that section names; on a host that lacks one the read stops, as that section states. |
 | Decision authority | `{oncall}`; `{approver}` approves steps 3 and 4. |
 | Highest effect and overlays | IRREVERSIBLE, TWO-PERSON-REQUIRED (step 3, a host number once listed stays used, and it writes keys; step 4, the host number's retirement); steps 1 and 2 REVERSIBLE |
 | Execution ownership | `{oncall}` executes; `{approver}` observes steps 3 and 4. |
@@ -146,7 +146,8 @@
   `entries.serving` `serving` at the record's tenure, an `Abandon` of its action or no `Abandon`, do not stop, start
   or reboot the old host's instance: the target
   of a handoff completes its recovery by preempting the old host's registration, and its restart refuses `unheld`
-  and parks where a boot has ended that registration ([RB-handoff](RB-handoff.md) step 3).
+  and parks where a boot has ended that registration ([RB-handoff](RB-handoff.md) step 3). The start of an
+  instance that is stopped already goes by [RB-handoff](RB-handoff.md) step 4's Deviation.
 - **Expected invariant:** each moved shard keeps its volume and generation.
 - **Timeout:** as that runbook.
 - **Deviation:** a shard has no standby: it cannot be handed off until the loop's enrollment names one (behind
@@ -445,9 +446,31 @@
   the host's processes start again, hand the shard off by step 2 and repeat
   this step; a shard that names the host standby over an ended entry or a mark of its owner lets the started
   host's takeover commit there as well, so hand that shard off by step 2 too. Where the stop was the instance's and
-  the record states shared reach, leave the instance stopped: on the kernel's driver a stopped holder's registration
-  was gone at that host's next start, and the owner's restart then refuses `unheld` and parks, with no code that
-  opens the shard ([RB-handoff](RB-handoff.md) step 3). The loop reads the stopped host lost once its stop has stood
+  the record states shared reach, the instance's start is the shard's way back, behind three reads: the shard
+  record still names the old host owner; in the record of the shard's active volume the old host's latest
+  `event:` line reads the kind `attach`; and
+  `aws ec2 describe-volumes --profile {ec2_read_profile} --region {region} --volume-ids <volume id>` lists the
+  old host's instance under `Attachments` with
+  `State` `attached`. Where the three hold, start the instance so that the host's processes start again. The
+  boot returns the volume's controller to the kernel's driver, so the owner's restart waits for the bind: the
+  unit of [the bind at boot](RB-bind-volume.md#the-bind-at-boot) makes it for the one state directory that it
+  serves, where it is enabled and its run exits 0; a person makes every other bind as that section states, with
+  the owner's service stopped until the bind has returned. A restart ahead of the bind refuses `driver` and
+  holds, the next
+  one behind it goes on, and that hold is no fault of the device. The owner's restart then meets its own
+  registration as the holder or, where a takeover by this host or a transfer to it stopped ahead of its preempt,
+  the earlier owner's, which it preempts; it takes the next tenure by its own bump and opens warm, as
+  [RB-handoff](RB-handoff.md) step 4's Deviation states with the reading it rests on: four stops and starts of a
+  holder's instance on one volume, under the cache's own driver
+  ([the row REGISTRATION-END](../../storage-assumptions.md#the-assumptions)). Then hand the shard off by step 2
+  and repeat this step, as behind the supervisor's stop. An owner's restart that reads nobody holding behind the
+  start parks, with no code that opens the shard: follow
+  [RB-blocker](RB-blocker.md#a-restart-that-finds-nobody-holding). Where no entry of the shard reads `serving`
+  behind the start, make the first two reads again: where the host's latest `event:` line reads another kind
+  than `attach`, the loop's fence came first, the restart parks with no entry in a report, and the standby's
+  takeover is the way. Where one of
+  the three reads fails, leave the
+  instance stopped. The loop reads the stopped host lost once its stop has stood
   for the dwell and its reports are silent, and the shard's recovery is the takeover of the standby its record
   names or, where it names none, of a fresh host (`need-fresh`, behind `StandbyGate` on this tree). Escalate to
   `{escalation_owner}` with the shard record and the volume record, and with the old host's last accepted report:

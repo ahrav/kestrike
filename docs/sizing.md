@@ -109,6 +109,23 @@ the run, it reads the slots that start in one stretch of the volume, at most
 1,835,008. A put that has no run inside its 60 ms ends `StoragePressure`. The
 writes of the evicted objects come on top.
 
+Maintenance runs once in each turn of the owner, and a turn's call takes at
+most 4 times the storage's least work on `nvme` and the least on `ebs` and
+`hdd`. A call with nothing to do spends nothing. The figure matters where
+readers come back to most of what is stored. A get marks the object it
+reads. The eviction hand clears a mark and passes on, so an object that was
+read since the hand's last round stays for one more round, and the hand
+evicts nothing while it crosses a run of marked objects. On a simulated
+device, a full owner of 1,000,000 objects of 4,096 bytes that took 27,500
+puts a second while its gets read each object soon after its put met such a
+run each time the hand came round. At the least work a turn it made no room
+for 178 ms at a turn of 20 microseconds, past the 60 ms a put waits; at 4
+times the least it made none for 9 ms and refused 508 of 2,200,000 puts in
+80 s, and at a turn of 10 microseconds it refused none. Gets that spread
+over all the objects leave unmarked ones between the marked, and at 4 times
+the least no put was refused beside them. A put of one unit that finds no
+slot in such a stop ends `StoragePressure` at its start and stores nothing.
+
 | Volume | Most `keys_max` | 4,096 | 20,000 | 65,536 | 253,888 |
 | --- | --- | --- | --- | --- | --- |
 | 4 GiB | 1,834,944 | 426,459 | 170,515 | 50,071 | 13,432 |
@@ -145,7 +162,7 @@ writes of the evicted objects come on top.
   allowance counts it in the recovery's input bytes and in the slot's
   decode. A drive of 5,624,999,997,440 bytes, the whole units of 5,625 GB,
   plans at 1,024 keys with a guard of 171,660,992 bytes and an engine
-  charge of 196,402,448 bytes. Under the absent `engine_bytes` a volume of
+  charge of 196,402,472 bytes. Under the absent `engine_bytes` a volume of
   7,690,390,585,344 bytes plans at 1,024 keys, and one of 4,096 bytes more
   is refused at the engine budget. On that drive the absent key admits
   458,688 keys of 1,024 bytes, and the start's allowance there passes
@@ -207,7 +224,7 @@ than under that charge, and 219 such owners 73,402,772,025.
 The line `budgets` of the command prints both with their sum, and an owner's
 start ends with status 1 on a host whose available memory is below that sum.
 At 20,000,000 keys of 1,024 bytes on 128 GiB the engine charge is
-3,109,428,496 bytes. Under an `engine_bytes` of 4,294,967,296 the start's
+3,109,428,520 bytes. Under an `engine_bytes` of 4,294,967,296 the start's
 allowance is about 8,488 MB, the capture's headroom 3,880,034,268 bytes
 and the sum about 16,663 MB.
 
@@ -312,7 +329,8 @@ is exact to the byte for the build that printed it. A later build can charge
 the same sizing more: two builds of 27 and 28 December 2026 moved the charge
 that the plan's cases hold for one sizing from 268,438,792 to 268,438,800
 and to 268,438,816 bytes, by 8 and by 16 bytes, and a third
-took the 16 bytes off again. An owner whose file states
+took the 16 bytes off again, and a fourth, which paces the journal's seals,
+added 24, to 268,438,824. An owner whose file states
 the least value of the build before such a move is refused at its next
 start, which ends with status 2, and its supervisor starts it no more. Leave
 1,048,576 bytes above the printed count: that holds 65,536 moves of 16
@@ -749,8 +767,11 @@ the device posted with a success status:
   key, slot and units, and it applies the records around it. An
   earlier build held a tenure's records above one cut to the room of 1,027
   blocks and charged a suffix the records of that many blocks alone, while it
-  reads every block: over a suffix of this build that holds more it starts warm and holds memory it did not charge, and no row of the
-  format set refuses that pair.
+  reads every block: over a suffix of this build that holds more it would
+  start warm and hold memory it did not charge, so the deploy gate refuses
+  that pair by the row `SuffixBound` of the format set, which this build
+  writes at version 2 and such a build reads at version 1 alone
+  (`crates/kestrike/src/failover/rollout/formats.rs`).
   A checkpoint pass is due ahead of the blocks, as the paragraphs on the
   end of a tenure state below, and on a shard of single reach the settled
   publication of that pass gives the tenure the blocks below its cut again.
@@ -768,7 +789,9 @@ the device posted with a success status:
   refused, and the tenure's roll is due.
 
 A due roll starts at once where the shard record names a standby. Where the
-record names none it starts 50 seconds or more behind the tenure's open, and
+record names none it starts 50 seconds or more behind the tenure's open, or
+sooner behind a failed write of the tenure's metadata area (the entry on
+single reach below), and
 only on an owner that holds a composition of its next start that admits: on a
 shard of single reach (`Instance` or `Attached`), which takes no standby, and
 on a shard of shared reach until the zone loop names one, as behind every
@@ -845,9 +868,9 @@ first of the two to its capacity.
 In a delta region of fewer
 than 1,024 blocks each 128 of this paragraph reads 32. What a pass lets in is its
 time at the tenure's own pace, the highest of
-the last two view periods in which a change came and the one that runs, which is read over the time
-since the turn before its first block and over a quarter view
-period at the least. A view period with no change is not counted, so a tenure
+the last two view periods in which a change came and the one that runs, which counts once a quarter
+view period has passed since the turn before its first block
+and is read over that time. A view period with no change is not counted, so a tenure
 that rests keeps the pace of its last changes, however long it rests. The time of a pass's units
 is the longest of three: the paced interval of the device kind for
 each run but the last, 122,071 nanoseconds a unit on an EBS volume and a
@@ -884,7 +907,8 @@ blocks ahead of its capacity and the second in the blocks ahead of its last bloc
 the delta blocks give both the same room, so that reach admits the longest
 pass. The next start replays at most half a region more, inside the start's
 budget. With no standby named the roll starts 50 seconds behind the open at
-the least, and a tenure whose blocks end sooner takes no change from its last
+the least where no write of the tenure's metadata area failed, and a tenure
+whose blocks end sooner takes no change from its last
 block until then.
 
 So the delta blocks bound what an owner takes in the long run:
@@ -911,7 +935,14 @@ So the delta blocks bound what an owner takes in the long run:
   blocks, and the blocks that a pass lets in ahead of the last block
   the settled cut allows, and the
   settled publication of that pass gives the tenure the region's blocks
-  above its cut. A tenure that opens with the settled cut more than those
+  above its cut. A pass that lets in the whole region or more is due those
+  32 or 128 blocks ahead of that last block alone: the log fills during
+  such a pass wherever it starts, and the cut of a pass that starts there
+  gives the tenure the region less those blocks. That holds while the
+  log's head rises: once the head has stood for a view period such a pass
+  is due as every other is, by the blocks it lets in, so a burst that ends
+  short of those last blocks gets its pass in the quiet behind it and the
+  next burst finds the region whole. A tenure that opens with the settled cut more than those
   32 or 128 blocks under its first block has published nothing of its own
   and starts a pass at its open. This rests on the premise
   COMPLETED-LANDS-NO-LATER of
@@ -921,17 +952,69 @@ So the delta blocks bound what an owner takes in the long run:
   those ends: that tenure holds each block and each slot
   once from there on, and its last block is the last of the region's blocks
   from its first. Where that write finds the tenure inside those blocks, its
-  roll is due those 32 or 128 blocks ahead of its last block, 50 seconds or
-  more behind its open. Where it finds the tenure past them, the tenure has
-  no block left: each PUT ends failed and each removal that needs a record
-  is refused until a new tenure serves, and its roll is due at once, 50
-  seconds or more behind its open. Such a
+  roll is due those 32 or 128 blocks ahead of its last block. Where it finds
+  the tenure past them, the tenure has no block left: each PUT ends failed
+  and each removal that needs a record is refused until a new tenure serves,
+  and its roll is due at once. A due roll of such a tenure starts whatever
+  the tenure's age where the supervisor started its incarnation 50 seconds
+  or more behind the start before it, or as its first: one failed write then
+  costs the roll, the supervisor's wait of 1 second behind an incarnation
+  that ran under 50 seconds, and the next start. A second such tenure in a
+  row was started inside those 50 seconds, so its roll starts 50 seconds or
+  more behind its open, and until then it serves hits and takes no change
+  past its last block. A device that fails such a write in every tenure
+  therefore restarts its owner twice in 50 seconds and the first tenure's
+  age, where a tenure that fills its blocks restarts once in 50 seconds.
+  Each restart costs its start, and a pass of its own where the failed write
+  was a checkpoint unit's: on the plan's simulated device at 1,000,000 keys
+  a start took 28 seconds of the fixture's clock and such a pass 3, one run
+  a cell, with no device read. At such a roll the owner writes one line to its
+  standard error, which the unit's journal keeps: it names the cause,
+  `journal-write-failed`, and says whether the roll starts with no wait or
+  once the tenure is 50 seconds old. No alarm row counts restarts. The row
+  `handoff-due` fires for the tenure that waits at its bound through three
+  reports. An owner whose supervisor gives its start no such word, an
+  earlier build's among them, rolls 50 seconds or more behind its open as
+  before. Such a
   tenure acknowledges changes at the pace of the entry above.
   On the plan's simulated device a tenure of 64 keys, one of 256
   and one of 1,024 took 200 changes a second, a block each, through 2,072,
   3,081 and 6,099 blocks with no change refused and no roll
   (`host::plan::tests::ring`). No device ran for these figures, and a pass
   beside fills at a drive's pace is not in them.
+- **Near that bound a block gathers.** A tenure that turns takes its
+  region's blocks, less the 128 that a pass starts ahead, over the time of
+  two passes: a pass cuts at the log's head, and its settled publication
+  gives the tenure the region's blocks above that cut. Sealed at the kind's
+  age a block carries about one change of a cached key, its removal and its
+  refill, so such an owner was acknowledged about as many changes a second
+  as that bound has blocks. The log paces the seals of a tenure that turns
+  (`paces` and `flush_due` in `crates/kestrike/src/storage/recovery/suffix.rs`). The
+  duties give it the time of one pass as they count it for a pass's start,
+  and the log charges each block it seals that time over three quarters of
+  the blocks one pass may take. While the charges lie less than a quarter of
+  a pass ahead of the clock a block seals at the kind's age, as before; past
+  that one block seals for each charge, and the records that arrive
+  meanwhile share it. A block rests one charge behind its first record at
+  the most, and 50 milliseconds at the most. A block that is full, a pass's
+  cut and a planned exit seal at once, and an INVALIDATE is acknowledged
+  behind its stored page as before. By the paced writes of its units alone,
+  an owner of 8,000,000 keys, whose pass of 195,122 units is counted at
+  7.99 s, is charged 1,310 microseconds a block, and one of 20,000,000 keys,
+  487,805 units and 19.98 s, is charged 3,277: 762 and 305 blocks a second,
+  where the age of 250 microseconds seals 4,000. An owner of 4,096 keys or
+  more whose pass is counted under 1.52 s is charged less than the kind's
+  age and seals as before.
+  On the plan's simulated device, with the pass's unit lengthened so that a
+  pressed pass took 9.6 s and 29.9 s, an owner of 32,633 members under 3,500
+  and under 4,500 changes of cached keys a second was acknowledged 0.9986
+  and 0.9986 of them at the first pass and 0.9983 and 0.9982 at the second
+  over 600 s, with no second without an acknowledgment. Each shortfall lies
+  in the first minute, where the load meets an owner at rest whose charges
+  lead nothing yet, and the nine minutes behind it carry every change
+  offered. A block carried 21 to 45 records. Sealed at the kind's age the
+  same owner was acknowledged 0.5198, 0.4039, 0.1887 and 0.1473 of them. No
+  device ran for these figures.
 
 A PUT is granted, and its client sends its bytes, while the journal has room
 ahead of its reserved end for a record of the widest body, 5 blocks, for each
@@ -943,6 +1026,20 @@ the room, the wait makes that step due. A step of 64 blocks holds 12 grants
 at once and a step of 256 blocks 51, so an owner whose plan has more PUTs
 than its step holds grants keeps the others waiting for a publication ahead
 of them.
+
+A journal that is closed while its tenure requires it has no room for a
+PUT. A tenure that opens on a volume with no checkpoint requires its closed
+journal from the first unit write of its first checkpoint pass until the
+journal opens behind that pass's publication. A PUT that arrives in that
+span waits the same 60 ms: it is granted where the journal opens inside its
+wait, and it ends failed with none of its bytes sent where the wait ends
+first. A PUT of several extents ends failed at its PREPARE there. The span
+lasts the pass's unit writes and the store's calls for its publication and
+for the open. On the plan's simulated device a PUT that arrived at the
+span's start was published at a store call of 5 ms and ended failed at one
+of 10 ms
+(`host::plan::tests::a_put_behind_a_fresh_tenure_s_first_unit_write_waits_for_the_open_ahead_of_its_grant`).
+No device and no store ran for that case.
 
 A restart behind a tenure that filled 16,387 blocks reads them again, on an
 EBS volume in 257 reads of 262,144 bytes, two outstanding. No device was read
@@ -965,8 +1062,10 @@ over ends in a row
 supervisor's backoff is no part of that time for a roll that comes 50 seconds
 or more behind its incarnation's start. The 50 seconds are
 the least time a roll over a record that names no standby stands behind its
-tenure's open, so a planned end that comes sooner is held as one that can repeat at
-once: a roll that a shard with a standby starts inside 50 seconds, a
+tenure's open where no write of its metadata area failed, so a planned end that
+comes sooner is held as one that can repeat at
+once: a roll that a shard with a standby starts inside 50 seconds, a roll
+behind a failed write of the metadata area in a tenure under 50 seconds, a
 requested restart and a transfer that soon wait the second.
 
 One figure stands for a roll with no standby named, on a simulated device

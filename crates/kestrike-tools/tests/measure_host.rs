@@ -1044,15 +1044,25 @@ fn a_saturation_closes_at_the_later_of_its_cutoff_and_its_last_row_and_is_the_ge
 #[test]
 fn each_key_that_the_merge_compares_but_three_is_refused_where_one_unit_holds_another_value() {
     let (_, behind) = MERGE
-        .split_once("const COMPARED: [&str; 17] = [")
+        .split_once("const COMPARED: [&str; 18] = [")
         .expect("the keys");
     let (keys, _) = behind.split_once("];").expect("the end of the keys");
     let keys: Vec<&str> = keys.split('"').skip(1).step_by(2).collect();
-    assert_eq!(keys.len(), 17, "{keys:?}");
+    assert_eq!(keys.len(), 18, "{keys:?}");
     assert!(MERGE.contains("const BOUND_PPM: u64 = 250_000;"));
     let digest = format!("\"{}\"", sha256::hex(b"another"));
     let shape = SHAPE.replace("\"read_ops\":8", "\"read_ops\":16");
-    for key in keys {
+    let mut case = Case::new();
+    for unit in &mut case.units {
+        unit.record.extend(rates(256_000));
+    }
+    case.write();
+    let (code, _, err, _) = case.run();
+    let alike = "premise: units of one pair of rates";
+    assert_eq!((code, err.as_str()), (Some(0), ""), "{alike}");
+    let [(_, other), _] = rates(16_000);
+    let sets = [false, true].into_iter();
+    for (rated, key) in sets.flat_map(|rated| keys.iter().map(move |key| (rated, *key))) {
         let (word, value) = match key {
             "run" | "commit" => ("stale", "\"another\""),
             "executable_sha256" => ("stale", digest.as_str()),
@@ -1061,6 +1071,7 @@ fn each_key_that_the_merge_compares_but_three_is_refused_where_one_unit_holds_an
             "seed" => ("unlike", "5"),
             "kind" => ("unlike", "\"another\""),
             "class" => ("unlike", "\"noise\""),
+            "volume_rates" => ("unlike", other.as_str()),
             "shape" => ("unlike", shape.as_str()),
             "clock" => ("unlike", "\"segment\""),
             "compare" => ("unlike", "\"edges\""),
@@ -1069,12 +1080,53 @@ fn each_key_that_the_merge_compares_but_three_is_refused_where_one_unit_holds_an
             _ => ("unlike", digest.as_str()),
         };
         refused(word, SECOND, key, |case| {
-            if key == "compare" {
-                let class = "\"characterization\"";
-                let units = case.units.iter_mut();
-                units.for_each(|unit| set(&mut unit.record, "class", class));
+            for unit in &mut case.units {
+                if key == "compare" {
+                    set(&mut unit.record, "class", "\"characterization\"");
+                }
+                if rated {
+                    unit.record.extend(rates(256_000));
+                }
             }
-            set(&mut case.units[1].record, key, value)
+            let record = &mut case.units[1].record;
+            match key {
+                "volume_rates" if !rated => record.extend(rates(16_000)),
+                _ => set(record, key, value),
+            }
+        });
+    }
+}
+
+fn rates(operations: u32) -> [(&'static str, String); 2] {
+    let rates = format!("{{\"operations\":{operations},\"bytes_per_s\":4194304000}}");
+    let scope = "\"the attach alone\"".to_owned();
+    [("volume_rates", rates), ("shape_scope", scope)]
+}
+
+#[test]
+fn a_volume_rates_of_another_form_than_two_rates_above_0_is_refused_as_missing() {
+    for (stated, reason) in [
+        ("null", "holds no object as the member volume_rates"),
+        (
+            "[256000,4194304000]",
+            "holds no object as the member volume_rates",
+        ),
+        (
+            "{\"operations\":256000}",
+            "volume_rates lacks the member bytes_per_s",
+        ),
+        (
+            "{\"operations\":0,\"bytes_per_s\":4194304000}",
+            "holds no pair of rates above 0 as the member volume_rates",
+        ),
+        (
+            "{\"operations\":256000,\"bytes_per_s\":4194304000,\"iops\":1}",
+            "holds no pair of rates above 0 as the member volume_rates",
+        ),
+    ] {
+        refused("missing", SECOND, reason, |case| {
+            let unit = &mut case.units[1];
+            unit.record.push(("volume_rates", stated.to_owned()));
         });
     }
 }
