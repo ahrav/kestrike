@@ -1,15 +1,6 @@
 //! Replays the suffix model's committed traces against a live [`SuffixLog`], the delta region its blocks land in, and
 //! the store's record of its suffix and checkpoint.
 //!
-//! Each trace under `suffix_replay_fixtures` is one run of the suffix family, its recipe as the unchanged
-//! `quint/suffix.qnt` takes it: thirty traces of 369 steps. The replay drives each trace from its initial state up
-//! to its first step that the table below has no call for, 221 steps in twenty-nine traces, and compares the log, the
-//! region and the record with the trace's state at the initial state and after each of those steps. [`RUNS`] names,
-//! for each trace, the steps driven and the action it stops at. `logFull` and `uncertifiedCap` are driven to their last
-//! state. `handoffResumeAdmitsFill` opens with an action of the planned exit, so its initial state alone is compared.
-//! `frontierBehindHole` stops at a `land` of block 2 while block 1 is pending: the log hands its writer the front block
-//! alone.
-//!
 //! # The driver
 //!
 //! | Model step | Calls |
@@ -171,6 +162,9 @@ use super::store::sim::{MemLog, Shared};
 use super::store_tests::shard;
 use crate::failover::records::{Layout, NamedCheckpoint, Suffix};
 use crate::failover::retire::Target;
+
+#[path = "suffix_manifest_replay_tests.rs"]
+mod manifest;
 
 /// One run of the model, its committed trace and how far the replay drives it.
 struct Run {
@@ -542,21 +536,29 @@ impl Start {
     }
 }
 
-/// The model's start: a store whose record names an empty checkpoint at cut 0 and holds the tenure's own suffix, the
-/// log opened at that suffix under the uncertified limit `uncertified`, and an image of the layout's prefix that holds
-/// the empty checkpoint alone.
-fn opened(uncertified: u64) -> Start {
+fn replay_layout() -> Layout {
     let slots = layout(2);
-    let layout = Layout {
+    Layout {
         units: slots.units + BLOCKS,
         ..slots
-    };
-    let limits = SuffixLimits {
+    }
+}
+
+fn replay_limits(uncertified: u64) -> SuffixLimits {
+    SuffixLimits {
         flush_ns: u64::MAX - 1,
         queue_blocks: usize::MAX,
         oldest_ns: u64::MAX,
         uncertified,
-    };
+    }
+}
+
+/// The model's start: a store whose record names an empty checkpoint at cut 0 and holds the tenure's own suffix, the
+/// log opened at that suffix under the uncertified limit `uncertified`, and an image of the layout's prefix that holds
+/// the empty checkpoint alone.
+fn opened(uncertified: u64) -> Start {
+    let layout = replay_layout();
+    let limits = replay_limits(uncertified);
     let suffix = Suffix {
         session: SESSION,
         start: 0,
@@ -1201,6 +1203,11 @@ impl Replay {
 
     /// Compares `world` with the model state `st` and names the first component that differs.
     fn agree(&mut self, world: &mut World<'_>, st: &State) -> Result<(), String> {
+        self.logged(world, st)?;
+        self.stored(world, st)
+    }
+
+    fn logged(&mut self, world: &mut World<'_>, st: &State) -> Result<(), String> {
         // The driver's own count of entries, which shows that a refused append left none.
         if self.entries.len() as u64 + 1 != st.next_id {
             return Err("next id".into());
@@ -1266,7 +1273,7 @@ impl Replay {
         if units != st.held {
             return Err("held units".into());
         }
-        self.stored(world, st)
+        Ok(())
     }
 
     /// Compares the store's record, the checkpoint it names, the floor a publish handed the log and the tenure's phase
@@ -2059,8 +2066,17 @@ fn generated_suffix_traces_replay() {
             .unwrap_or_else(|error| panic!("{}: {error}", run.name))
             .len();
     }
+    for (name, committed, count) in manifest::TRACES {
+        let generated = traces.trace(name);
+        assert_eq!(
+            generated, committed,
+            "{name}: the committed trace differs from the model's"
+        );
+        steps += manifest::replay((name, &generated, count))
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+    }
     println!(
         "core replay: traces={} actions={steps} agreement=all",
-        RUNS.len()
+        RUNS.len() + manifest::TRACES.len()
     );
 }

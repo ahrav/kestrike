@@ -1,10 +1,11 @@
 //! The `tenure-replay` case requires committed traces as inputs.
 
+use std::ffi::OsStr;
 use std::path::Path;
 
 use super::*;
 use crate::quint_check::case_tests::{array, object, text};
-use crate::quint_check::{recorded_tests, verify_fixtures};
+use crate::quint_check::{DISPATCH, recorded_tests, verify_fixtures};
 
 const WRITER_RECORDED: &str = include_str!("writer_recorded.json");
 fn rows(key: &str) -> Vec<Value> {
@@ -42,6 +43,37 @@ fn tenure_replay_binds_the_committed_traces() {
         declared.traces(),
     )
     .unwrap();
+}
+
+#[test]
+fn the_handoff_replay_binds_its_own_traces_and_runs_its_test_in_the_failover_target() {
+    let cases = super::super::cases::family_cases().unwrap();
+    let replay = cases.last().unwrap();
+    assert_eq!(replay.fields().name, "tenure-handoff-replay");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../quint");
+    let declared = DISPATCH.replay_traces(replay).unwrap().unwrap();
+    let steps: Vec<_> = (declared.traces().iter())
+        .map(|trace| (trace.name(), trace.steps().clone()))
+        .collect();
+    assert_eq!(
+        steps,
+        [
+            ("handoffAcknowledged", Integer::from(4_usize)),
+            ("handoffUnknownCommitted", Integer::from(4_usize)),
+            ("handoffUnknownUncommitted", Integer::from(3_usize)),
+        ]
+    );
+    DISPATCH.inputs(replay, &source).unwrap();
+    let (quint, evidence) = (OsStr::new("quint"), Path::new("evidence"));
+    let argv = DISPATCH.command(replay, quint, evidence, None, None);
+    let argv = argv.unwrap();
+    let argv: Vec<_> = argv.iter().map(|word| word.to_str().unwrap()).collect();
+    #[rustfmt::skip]
+    let expected = [
+        "cargo", "test", "-p", "kestrike", "--test", "failover_unit", "--", "--ignored", "--exact",
+        "host::duties::transfer_tests::handoff_replay_tests::generated_handoff_traces_replay", "--nocapture",
+    ];
+    assert_eq!(argv, expected);
 }
 
 #[test]
