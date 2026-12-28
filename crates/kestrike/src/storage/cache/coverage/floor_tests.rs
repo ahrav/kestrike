@@ -115,6 +115,20 @@ fn an_entry_at_or_below_the_floor_changes_nothing() {
     }
 }
 
+/// The floor and the page reach the write as two values. A page whose least high end, 3, lies below the floor it
+/// is given, 10, takes a third entry under that floor: the returned floor stays 10, which excludes versions 4
+/// through 10 as before, and the two entries above it stay.
+#[test]
+fn a_page_with_an_entry_below_its_floor_keeps_the_floor() {
+    let held = page(&[(key(1), interval(1, 3)), (key(2), interval(1, 20))]);
+    let third = (key(3), interval(1, 30));
+    let above = page(&[(key(2), interval(1, 20)), (key(3), interval(1, 30))]);
+    assert_eq!(
+        floored(&held, CacheVersion(10), third, limits(2)),
+        Some((above, CacheVersion(10)))
+    );
+}
+
 /// Over seeded runs of writes to one page of one to six entries: the written page encodes within its bound, the
 /// floor never falls, the page and floor exclude version 0 and both ends of every interval written so far, a
 /// floor one lower would leave the page above its bound, and a write that `merged` keeps within the bound is
