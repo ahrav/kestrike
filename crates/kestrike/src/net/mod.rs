@@ -377,8 +377,6 @@ mod put_header_tag_tests;
 #[cfg(test)]
 mod put_lend_tests;
 #[cfg(test)]
-mod put_turn_tests;
-#[cfg(test)]
 mod put_newest_member_tests;
 #[cfg(test)]
 mod put_permission_rekey_tests;
@@ -398,6 +396,8 @@ mod put_saturated_page_tests;
 mod put_terminal_window_tests;
 #[cfg(test)]
 pub(crate) mod put_tests;
+#[cfg(test)]
+mod put_turn_tests;
 #[cfg(test)]
 mod put_waiter_bound_tests;
 #[cfg(test)]
