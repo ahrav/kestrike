@@ -9,6 +9,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use super::binding::Journal;
 use super::ops::{Class, SHARDS};
 use super::shape::{Dry, Planner, Record, Values, planned};
 use super::state;
@@ -213,17 +214,23 @@ impl Shape {
         Ok(largest.into_iter().max().ok_or("classes: none")?)
     }
 
+    pub(crate) fn journaled(&self) -> bool {
+        self.record.as_ref().is_some_and(Record::journal)
+    }
+
     pub(crate) fn layout(&self) -> Result<Layout, String> {
         let extents = (self.largest()? as u64).div_ceil(EXTENT_PAYLOAD) + 1;
         let cap = (self.keys.checked_mul(extents)).ok_or("keys: the entry cap")?;
         let entries = u32::try_from(cap).map_err(|_| "keys: the entry cap")?;
-        let floor = prefix_floor(MIN_SLOTS, cap).ok_or("keys: the prefix floor")?;
+        let planned = (self.journaled().then(|| Journal::laid(self.keys))).flatten();
+        let (slots, delta) = planned.unwrap_or((MIN_SLOTS, DELTA_UNITS));
+        let floor = prefix_floor(slots, cap).ok_or("keys: the prefix floor")?;
         let slot = u32::try_from(slot_units(cap)).map_err(|_| "keys: slot units")?;
-        let units = (floor.checked_add(DELTA_UNITS))
+        let units = (floor.checked_add(delta))
             .and_then(|units| units.checked_next_multiple_of(MAX_ROOT_UNIT / IO_UNIT as u64));
         Ok(Layout {
             units: units.ok_or("keys: the prefix")?,
-            slots: MIN_SLOTS as u32,
+            slots: slots as u32,
             slot_units: slot,
             entries,
         })
@@ -381,6 +388,10 @@ impl Shape {
         let output = window.saturating_mul(recovery.output_bytes / recovery.input_bytes);
         recovery.input_bytes = recovery.input_bytes.max(window);
         recovery.output_bytes = recovery.output_bytes.max(output);
+        if self.journaled() {
+            let sized = (slots, payload / IO_UNIT);
+            recovery.io = Journal::share(recovery, sized, values.buffer_bytes)?;
+        }
         if warm {
             // The plan budgets for `warm_reads` concurrent checkpoint windows and one guard per job above `WINDOWS`.
             let guard = self.guard()?.ok_or("bytes: the warm load's guard")?;

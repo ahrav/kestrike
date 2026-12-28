@@ -2346,6 +2346,29 @@ impl Journal {
     pub(crate) fn free_slot(&self) -> bool {
         match *self {}
     }
+
+    pub(crate) fn laid(_keys: u64) -> Option<(u64, u64)> {
+        None
+    }
+
+    pub(crate) fn share(
+        _recovery: &crate::storage::RecoveryLimits,
+        _sized: (usize, usize),
+        _buffer_bytes: u32,
+    ) -> Result<crate::storage::HostShare, String> {
+        Err("journal: the start form opens none".to_owned())
+    }
+
+    pub(crate) fn planned(
+        _layout: crate::failover::records::Layout,
+        _storage: &Storage<TestPlatform>,
+    ) -> Option<super::journal::Planned> {
+        None
+    }
+
+    pub(crate) fn members(_storage: &Storage<TestPlatform>) -> usize {
+        0
+    }
 }
 
 pub(crate) fn planned_record() -> crate::failover::records::ShardRecord {

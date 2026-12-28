@@ -1,3 +1,4 @@
+use super::inputs::Reader;
 use super::owner::Cut;
 use crate::failover::records::Layout;
 use crate::storage::CaptureConfig;
@@ -80,4 +81,39 @@ pub(crate) struct Counts {
     pub(crate) quarantined: u64,
     pub(crate) steps: u64,
     pub(crate) refusals: Refusals,
+}
+
+pub(crate) const WORDS: &str = "plan or closed";
+pub(crate) const SCRIPTED: &str = "a journal that opens beside KESTRIKE_CELL_CLOCK=segment: under the scripted clock no block ages and the recovery share never refills";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Word {
+    Closed,
+    Plan,
+}
+
+impl Word {
+    pub(crate) const VARIABLE: &'static str = "JOURNAL";
+
+    pub(crate) fn named(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Result<Self, String> {
+        match Reader(var).set(Self::VARIABLE)?.as_deref() {
+            None | Some("closed") => Ok(Self::Closed),
+            Some("plan") => Ok(Self::Plan),
+            Some(word) => Err(Reader::refused(Self::VARIABLE, word, WORDS)),
+        }
+    }
+
+    pub(crate) fn beside(self, shipped: bool) -> Result<Self, String> {
+        match (self, shipped) {
+            (Self::Plan, false) => Err(Reader::refused(Self::VARIABLE, "plan", SCRIPTED)),
+            _ => Ok(self),
+        }
+    }
+
+    pub(crate) fn word(self) -> &'static str {
+        match self {
+            Self::Closed => "closed",
+            Self::Plan => "open",
+        }
+    }
 }

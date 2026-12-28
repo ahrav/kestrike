@@ -204,3 +204,31 @@ impl Journal {
         self.store.possible.free_slot().is_some()
     }
 }
+
+impl Journal {
+    pub(crate) fn laid(keys: u64) -> Option<(u64, u64)> {
+        use crate::host::plan::{CHANGES_A_KEY, JOURNAL_MAX, JOURNAL_MIN, SLOTS};
+        let blocks = keys.saturating_mul(CHANGES_A_KEY);
+        Some((SLOTS, blocks.clamp(JOURNAL_MIN, JOURNAL_MAX)))
+    }
+
+    pub(crate) fn share(
+        recovery: &crate::storage::RecoveryLimits,
+        (slots, payload): (usize, usize),
+        buffer_bytes: u32,
+    ) -> Result<crate::storage::HostShare, String> {
+        crate::host::plan::recovery(recovery.cpus, slots, payload, buffer_bytes)
+            .map(|limits| limits.io)
+    }
+
+    pub(crate) fn planned(layout: Layout, storage: &Storage<TestPlatform>) -> Option<Planned> {
+        let slots = storage.pool().records().len();
+        let capture = crate::host::plan::capture(slots);
+        Some((layout, crate::host::plan::SUFFIX, capture))
+    }
+
+    pub(crate) fn members(storage: &Storage<TestPlatform>) -> usize {
+        let eligible = &storage.pool().eligible;
+        eligible.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}

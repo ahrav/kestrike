@@ -149,6 +149,7 @@ pub(crate) fn arena_pages(pools: &ValidatedBufferConfig) -> u64 {
 pub(crate) struct Record {
     sha256: String,
     values: Values,
+    journal: bool,
 }
 
 fn whole<T>(field: &Field<'_>, high: T) -> Result<T, String>
@@ -208,7 +209,24 @@ impl Record {
         Ok(Self {
             sha256: sha256_of(bytes),
             values,
+            journal: false,
         })
+    }
+
+    pub(crate) fn journaled(record: Option<Self>, concurrency: u32) -> Self {
+        let absent = || Self {
+            sha256: String::new(),
+            values: Values::absent(concurrency),
+            journal: false,
+        };
+        Self {
+            journal: true,
+            ..record.unwrap_or_else(absent)
+        }
+    }
+
+    pub(crate) fn journal(&self) -> bool {
+        self.journal
     }
 
     pub(crate) fn selected(kind: &str) -> Result<Option<Self>, String> {
