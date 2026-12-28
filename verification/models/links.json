@@ -498,7 +498,7 @@
       "model": "tla/Identity.tla", "kind": "action", "name": "UBegin",
       "anchors": [
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "pub fn put(", "digest": "9033c77348efda675f28674c5e59a32c15aacc7670a0b0d508599a7ad0dd11ed"},
-        {"path": "crates/kestrike/src/net/client_namespace.rs", "quote": "pub fn admit(", "digest": "a3db364d8c9b68c89877a0eb38cbc2b452019c42f495e58473334a3a906f0e57"}
+        {"path": "crates/kestrike/src/net/client_namespace.rs", "quote": "pub fn admit(", "digest": "4fbe7c16bb330f7e2ab5cd582e02c8fb673629c76574cee95d21da89ec562706"}
       ],
       "note": "`UploadCore::put` admits the upload under the client namespace's next wire generation on a free wire slot (`ClientNamespace::admit`). The model's upload takes an identity the owner admitted; in the code the owner admits it at the upload's BEGIN."
     },
@@ -542,12 +542,12 @@
     {
       "model": "tla/Identity.tla", "kind": "action", "name": "CAdmit",
       "anchors": [
-        {"path": "crates/kestrike/src/net/client_namespace.rs", "quote": "pub fn admit(", "digest": "a3db364d8c9b68c89877a0eb38cbc2b452019c42f495e58473334a3a906f0e57"},
+        {"path": "crates/kestrike/src/net/client_namespace.rs", "quote": "pub fn admit(", "digest": "4fbe7c16bb330f7e2ab5cd582e02c8fb673629c76574cee95d21da89ec562706"},
         {"path": "crates/kestrike/src/net/fetch.rs", "quote": "pub(super) fn issue(&self, generation: u64, id: RequestId)", "digest": "cad8767ed412cbcf4c04046a70bec95827cdc95a75d2be2aa28d62786060358e"},
         {"path": "crates/kestrike/src/net/fetch.rs", "quote": "pub(super) fn next_generation(&self) -> Option<u64>", "digest": "d9bf140bf3f749da397252f12c220816f142a71e19cdbdc4d276cae2a4efe569"},
         {"path": "crates/kestrike/src/net/fetch.rs", "quote": "fn reset(&self, id: RequestId)", "digest": "dfd757e6394b9b32dc022ca542fdf12f838d73334773355dd2e636447d982eae"}
       ],
-      "note": "`ClientNamespace::admit` takes the board's next wire generation (`next_generation`, which refuses once the last is issued), and `Releases::issue` records the handle's live generation with no release counted (`reset`), the model's open request under the current core."
+      "note": "`ClientNamespace::admit` takes the board's next wire generation (`next_generation`, which refuses once the last is issued), and `Releases::issue` records the handle's live generation with no release counted (`reset`), the model's open request under the current core. The admission ranks the peer's free wire slots, the unmarked one whose kept receipt has the earliest final ACK time ahead of the lowest, and makes due the final ACK of each kept receipt of the peer on a wire slot a live request holds; the model's `CAdmit` takes any free identity and has no receipt."
     },
     {
       "model": "tla/Identity.tla", "kind": "action", "name": "CHand",
