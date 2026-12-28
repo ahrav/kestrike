@@ -336,8 +336,8 @@ fn paced_writes(groups: u64, leaves: impl Fn(u64) -> u64) -> Vec<u64> {
             handed = now;
         }
         if share.paced(now) {
-            share.spent(now, GROUP / 2);
-            share.spent(now, GROUP / 2);
+            assert!(share.admit(now, GROUP / 2, IoClass::Bulk));
+            assert!(share.admit(now, GROUP / 2, IoClass::Bulk));
             starts.push(now);
         }
     }
@@ -387,10 +387,11 @@ fn a_pass_whose_log_leaves_no_end_spreads_its_unit_writes_over_five_intervals() 
 #[test]
 fn a_pass_that_hands_over_nothing_is_held_at_no_tick() {
     let mut share = IoShare::of(host(200_000_000, 1_000_000, 1), GROUP / 2).unwrap();
-    share.spent(7, GROUP);
+    assert!(share.admit(7, GROUP / 2, IoClass::Bulk));
     assert!(share.paced(7));
     share.pace(10, Some((10 * GROUP, 1_000_000)));
-    share.spent(10, GROUP);
+    assert!(share.admit(10, GROUP / 2, IoClass::Bulk));
+    assert!(share.admit(10, GROUP / 2, IoClass::Bulk));
     assert!(
         !share.paced(10 + 59_999) && share.paced(10 + 60_000),
         "the first group waits a tenth of 600,000 ticks"
@@ -398,7 +399,8 @@ fn a_pass_that_hands_over_nothing_is_held_at_no_tick() {
     share.pace(11, None);
     assert!(share.paced(11));
     share.pace(20, Some((10 * GROUP, u64::MAX)));
-    share.spent(20, GROUP);
+    assert!(share.admit(20, GROUP / 2, IoClass::Bulk));
+    assert!(share.admit(20, GROUP / 2, IoClass::Bulk));
     assert!(
         !share.paced(20 + 499_999) && share.paced(20 + 500_000),
         "the next pass counts its five intervals from its own first hand-over"

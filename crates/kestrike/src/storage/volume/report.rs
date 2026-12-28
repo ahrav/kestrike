@@ -7,6 +7,7 @@ use super::super::os::Platform;
 use super::super::portable::ClockReason;
 use super::super::readiness::{State, Word};
 use super::super::recovery::LoadCause;
+use super::super::recovery::checkpoint::UNIT_LEN;
 use super::super::recovery::delta::BlockHole;
 use super::attach::Volume;
 
@@ -511,6 +512,16 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// The most bytes one window of the recovery I/O share can charge, its part plus its bucket capacity.
     pub(crate) fn recovery_io_limit(&self) -> u64 {
         self.recovery_io.limit()
+    }
+
+    pub(crate) fn pace_units(&mut self, over: Option<(u64, u64)>) {
+        let bytes = |commands: u64| commands.saturating_mul(UNIT_LEN as u64);
+        let over = over.map(|(commands, leaves)| (bytes(commands), leaves));
+        self.recovery_io.pace(self.recovery.now(), over);
+    }
+
+    pub(crate) fn units_paced(&self) -> bool {
+        self.recovery_io.paced(self.recovery.now())
     }
 
     /// The most recovery I/O bytes one window charged so far and the windows that refused a charge, the values

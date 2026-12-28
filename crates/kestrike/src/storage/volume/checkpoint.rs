@@ -180,16 +180,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.metadata.unit_price = price;
     }
 
-    pub(crate) fn pace_units(&mut self, over: Option<(u64, u64)>) {
-        let bytes = |commands: u64| commands.saturating_mul(UNIT_LEN as u64);
-        let over = over.map(|(commands, leaves)| (bytes(commands), leaves));
-        self.recovery_io.pace(self.recovery.now(), over);
-    }
-
-    pub(crate) fn units_paced(&self) -> bool {
-        self.recovery_io.paced(self.recovery.now())
-    }
-
     /// `unit_share_span` returns the ticks the recovery I/O share needs to admit `units` checkpoint units while the
     /// suffix log charges `blocks` blocks per `over` ticks.
     pub(crate) fn unit_share_span(&self, units: u64, (blocks, over): (u64, u64)) -> u64 {

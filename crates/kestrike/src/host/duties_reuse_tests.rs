@@ -426,3 +426,236 @@ fn a_tenure_that_published_no_checkpoint_starts_its_pass_at_once_over_a_log_that
          for the margin"
     );
 }
+
+/// An `nvme` owner's recovery I/O share as its plan states it, and one pass of 480 runs of 64 units, each run
+/// written and read back: 251,658,240 bytes, which the pressed rate of 400,000,000 bytes a second ends in 0.63 s.
+const SHARE: crate::storage::HostShare = crate::storage::HostShare {
+    bytes: 200_000_000,
+    interval: 1_000_000,
+    owners: 1,
+};
+const RUNS: u64 = 480;
+const RUN_BYTES: u64 = 64 * IO_UNIT as u64;
+/// The microseconds between two runs at the paced and at the pressed unit interval, 40,960 ns and 20,480 ns a
+/// unit.
+const RUN_US: (u64, u64) = (2_622, 1_311);
+/// The microseconds a pass of [`spread`] spends ahead of its first unit and behind its last one.
+const AHEAD_US: u64 = 300_000;
+const TAIL_US: u64 = 100_000;
+const VIEW_US: u64 = 50_000;
+
+/// One pass of [`spread`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Spread {
+    /// The tick of the pass's first unit, the microseconds the log left at that tick by the head's rate, and those
+    /// from the first unit's write to the last.
+    at_us: u64,
+    left_us: u64,
+    units_us: u64,
+    pressed: bool,
+    /// The blocks the log had left when the pass raised its floor.
+    left: u64,
+}
+
+/// Runs `passes` passes over a log of `region` blocks whose head takes `rate(now)` blocks a second, on a clock of
+/// 100 us. [`publish_ahead_due`] starts a pass on windows that [`Pace::sample`] reads, for a pass of `lead_us`.
+/// Each run waits for the unit interval and for the share's pace; the hand-over is the duties': the unit commands
+/// left and [`log_leaves`] over the pass's own windows, repeated one view period after the latest one while the
+/// pace holds the run, and a log that leaves less than the share needs presses the pass. Every block charges the
+/// share as a suffix block. Returns the passes and the microseconds the log stood full.
+fn spread(
+    region: u64,
+    rate: impl Fn(u64) -> u64,
+    (passes, lead_us): (usize, u64),
+) -> (Vec<Spread>, u64) {
+    use crate::host::duties::capture::{fastest, log_leaves};
+    use crate::storage::{IoClass, IoShare};
+    const TICK: u64 = 100;
+    let block = IO_UNIT as u64;
+    let mut share = IoShare::of_host(SHARE, RUN_BYTES).unwrap();
+    let start = 1_000;
+    let (mut floor, mut head, mut now, mut offered, mut full_us) = (start, start, 0, 0, 0);
+    let (mut pace, mut inside) = (Pace::default(), Pace::default());
+    let mut done = Vec::new();
+    // The cut, the tick of the first unit, the runs left, the next unit's tick, the latest hand-over and the read.
+    let mut pass: Option<(u64, u64, u64, u64, u64, Spread)> = None;
+    let mut ends: Option<(u64, u64, Spread)> = None;
+    while done.len() < passes && now < END_US {
+        let capacity = floor + region;
+        if let Some((cut, _, mut read)) = ends.take_if(|(_, at, _)| *at <= now) {
+            read.left = capacity - head;
+            (floor, pass) = (cut, None);
+            done.push(read);
+            continue;
+        }
+        if pass.is_none() {
+            let log = Ahead {
+                head,
+                room: Some((capacity - head, LSN_LIMIT + 1 - capacity)),
+                turning: Some((floor, 0)),
+                reach: region / 2,
+            };
+            let sampled = pace.sample(VIEW_US, now, head);
+            let record = (true, Some(floor));
+            let lead = u128::from(lead_us);
+            if publish_ahead_due(&log, record, MARGIN, lead, sampled.seen, sampled.moving) {
+                inside = pace;
+                pace.pass_starts();
+                share.pace(now, None);
+                let read = Spread {
+                    at_us: 0,
+                    left_us: 0,
+                    units_us: 0,
+                    pressed: false,
+                    left: 0,
+                };
+                pass = Some((head, now + AHEAD_US, RUNS, 0, 0, read));
+            }
+        }
+        if let Some((cut, first, runs, next, handed, read)) = pass.as_mut()
+            && ends.is_none()
+            && now >= *first
+            && now >= *next
+        {
+            let held = !read.pressed && !share.paced(now);
+            if !read.pressed && (!held || now - *handed >= VIEW_US) {
+                *handed = now;
+                let sampled = inside.sample(VIEW_US, now, head);
+                let (blocks, over) = fastest(sampled.seen);
+                let left = capacity - head;
+                let leaves = log_leaves(left, MARGIN, sampled.seen, sampled.moving, TAIL_US);
+                if read.units_us == 0 && *runs == RUNS {
+                    read.at_us = now;
+                    read.left_us = left * 1_000_000 / rate(now).max(1);
+                }
+                let bytes = *runs * 2 * RUN_BYTES;
+                read.pressed =
+                    leaves == 0 || share.span_beside(bytes, (blocks * block, over)) > leaves;
+                share.pace(now, (!read.pressed).then_some((bytes, leaves)));
+            }
+            let charge = match read.pressed {
+                true => RUN_BYTES / 2,
+                false => RUN_BYTES,
+            };
+            if (read.pressed || share.paced(now)) && share.holds(now, 2 * charge, IoClass::Bulk) {
+                assert!(share.admit(now, charge, IoClass::Bulk));
+                assert!(share.admit(now, charge, IoClass::Bulk));
+                read.units_us = now - *first;
+                *runs -= 1;
+                let from = if now - *next < TICK { *next } else { now };
+                *next = from + if read.pressed { RUN_US.1 } else { RUN_US.0 };
+                if *runs == 0 {
+                    ends = Some((*cut, now + TAIL_US, *read));
+                }
+            }
+        }
+        if capacity == head {
+            full_us += TICK;
+        }
+        offered += rate(now) * TICK;
+        let came = (offered / 1_000_000).min(capacity - head);
+        for _ in 0..came {
+            let _ = share.admit(now, block, IoClass::Suffix);
+        }
+        head += came;
+        offered = match capacity - head {
+            0 => 0,
+            _ => offered - came * 1_000_000,
+        };
+        now += TICK;
+    }
+    (done, full_us)
+}
+
+/// The blocks a second a log of 16,384 blocks took on an instance drive at nine tenths and at half of a full
+/// drive's fills, where a pass of 0.63 s stood 12 of 100 of the time and the log left a pass 2.8 s at its start.
+const NINE_TENTHS: u64 = 2_035;
+const HALF: u64 = 1_130;
+/// The pass time a start reads in [`spread`]: the 2.8 s that the log left a pass at its start on that drive.
+const LEAD_US: u64 = 2_800_000;
+
+/// The microseconds `pass`'s log left its units at their first write, by the head's rate: what the log left less
+/// the margin's blocks and the time behind the last unit.
+fn left_to_units(pass: &Spread, rate: u64) -> u64 {
+    pass.left_us - MARGIN * 1_000_000 / rate - TAIL_US
+}
+
+#[test]
+fn a_pass_spreads_its_units_over_three_fifths_of_what_its_log_leaves_and_ends_ahead_of_the_margin()
+{
+    for (region, rate) in [16_384, 65_536]
+        .into_iter()
+        .flat_map(|region| [HALF, NINE_TENTHS].map(|rate| (region, rate)))
+    {
+        let (passes, full_us) = spread(region, |_| rate, (2, LEAD_US));
+        assert_eq!((passes.len(), full_us), (2, 0), "{region} {rate}");
+        for pass in passes {
+            let leaves = left_to_units(&pass, rate);
+            let aim = leaves * 3 / 5;
+            assert!(
+                (2_400_000..=2_650_000).contains(&leaves),
+                "the start leaves 2.8 s and the margin by its fastest window, which a quarter view of 15 blocks \
+                 reads up to a fourteenth above the rate; the first unit comes 0.3 s later, and the margin and \
+                 the 0.1 s behind the last unit come off: 2.4 s to 2.65 s, {region} {rate} {pass:?}"
+            );
+            assert!(
+                !pass.pressed && pass.units_us <= aim && pass.units_us >= aim - aim / 10,
+                "the units end at three fifths of those microseconds, near 1.5 s where the pressed rate ends \
+                 them in 0.63 s and the paced rate in 1.26 s: {region} {rate} {pass:?}"
+            );
+            let spare = (leaves - aim) * rate / 1_000_000;
+            assert!(
+                pass.left >= MARGIN + spare - spare / 10,
+                "the floor rises with the margin and two fifths of those microseconds left, in blocks: \
+                 {region} {rate} {pass:?}"
+            );
+        }
+    }
+}
+
+/// The head's rate doubles 0.5 s behind the second pass's first unit. Until then the runs go a 480th of the aim
+/// apart, near 3,200 us. The log then leaves half of what it left, so the pacing deadline is behind the
+/// remaining runs and they go at the paced interval of 2,622 us: the units end near 1.37 s where a steady head's
+/// end near 1.53 s, and the floor rises ahead of the margin's fill. A pace that keeps its first step ends the
+/// units at the aim and raises the floor 0.05 s behind that fill, with one block left.
+#[test]
+fn a_head_whose_rate_doubles_inside_a_pass_gets_the_later_runs_sooner_and_the_floor_ahead_of_the_margin()
+ {
+    let (steady, _) = spread(16_384, |_| HALF, (2, LEAD_US));
+    let doubles = steady[1].at_us + 500_000;
+    let rate = |now| if now < doubles { HALF } else { 2 * HALF };
+    let (passes, full_us) = spread(16_384, rate, (2, LEAD_US));
+    assert_eq!(passes[0], steady[0]);
+    let pass = passes[1];
+    assert_eq!((full_us, pass.pressed), (0, false), "{pass:?}");
+    let leaves = left_to_units(&steady[1], HALF);
+    let step = leaves * 3 / 5 / RUNS;
+    let later = RUNS - (500_000 / step + 1);
+    let ends = 500_000 + later * RUN_US.0;
+    assert!(
+        (ends..=ends + VIEW_US).contains(&pass.units_us) && steady[1].units_us >= ends + 150_000,
+        "the runs behind the doubling go at the paced interval from the first hand-over that reads it, one \
+         view period behind it at the latest: {pass:?} {steady:?}"
+    );
+    let fills = 500_000 + (leaves + TAIL_US - 500_000) / 2;
+    let ahead = (fills - (pass.units_us + TAIL_US)) * 2 * HALF / 1_000_000;
+    assert!(
+        (MARGIN + ahead - 10..=MARGIN + ahead + 10).contains(&pass.left) && ahead >= 150,
+        "the floor rises {ahead} blocks ahead of the margin: {pass:?}"
+    );
+}
+
+/// A start that leaves the log 1.0 s leaves the units under 0.6 s by `log_leaves`, less than the 1.3 s the share
+/// needs for them, so the pass is pressed at its first unit. Its 480 runs then charge half their bytes,
+/// 125,829,120, of which the bulk room holds 3,387,144 and the part's drain beside 2,035 blocks a second admits
+/// 191,664,640 a second: 0.639 s.
+#[test]
+fn a_pass_whose_log_leaves_less_than_its_units_need_at_the_share_s_rate_runs_pressed() {
+    let (passes, _) = spread(16_384, |_| NINE_TENTHS, (2, 1_000_000));
+    for pass in passes {
+        assert!(
+            pass.pressed && (635_000..=645_000).contains(&pass.units_us),
+            "{pass:?}"
+        );
+    }
+}

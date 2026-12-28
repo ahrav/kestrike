@@ -55,7 +55,7 @@
 //! [`PASS_AIM`] scales the ticks from the pass's first hand-over to the end of that budget, and
 //! [`PASS_INTERVALS`] intervals cap the result. The capped result gives the pacing deadline in ticks from the first
 //! hand-over.
-//! [`IoShare::spent`] subtracts each unit command's charge from those bytes and adds it to the open group, which
+//! [`IoShare::admit`] subtracts each bulk charge it admits from those bytes and adds it to the open group, which
 //! begins at the first charge after the previous group's wait. [`IoShare::paced`] reads true once
 //! `over * group / left` ticks have passed since the group's first charge: `group` is the group's bytes, `left` the
 //! bytes left plus `group`, and `over` the ticks the latest hand-over leaves, counted from that first charge. With
@@ -219,7 +219,7 @@ impl IoShare {
 
     /// Subtracts `bytes` from the recorded spread's bytes left and adds them to the open group. A charge at a tick
     /// where [`paced`](Self::paced) returns true starts the next group.
-    pub(crate) fn spent(&mut self, now: u64, bytes: u64) {
+    fn spent(&mut self, now: u64, bytes: u64) {
         if self.spread.is_none() {
             return;
         }
@@ -232,15 +232,30 @@ impl IoShare {
         }
     }
 
+    /// `of_host` exposes [`IoShare::of`] to crate tests outside `crate::storage`.
+    #[cfg(test)]
+    pub(crate) fn of_host(host: HostShare, largest: u64) -> Option<Self> {
+        Self::of(host, largest)
+    }
+
     /// Load I/O charges the host share when `host.owners > 1`.
     pub(crate) fn charges_load(&self) -> bool {
         self.divided
     }
 
     /// Charges `bytes` of `class` at `now` and returns whether the bucket holds them; a refusal charges nothing and
-    /// marks the window saturated. A `now` before the last drain drains nothing and charges the open window.
+    /// marks the window saturated. A `now` before the last drain drains nothing and charges the open window. A bulk
+    /// charge the bucket holds counts into the recorded spread.
     #[must_use]
     pub(crate) fn admit(&mut self, now: u64, bytes: u64, class: IoClass) -> bool {
+        let fits = self.charge(now, bytes, class);
+        if fits && class == IoClass::Bulk {
+            self.spent(now, bytes);
+        }
+        fits
+    }
+
+    fn charge(&mut self, now: u64, bytes: u64, class: IoClass) -> bool {
         let elapsed = now.saturating_sub(self.drained);
         if elapsed > 0 {
             let drain = u128::from(elapsed) * u128::from(self.part);
@@ -285,11 +300,11 @@ impl IoShare {
             .expect("a refund returns a charge of this tick");
     }
 
-    /// `holds` returns [`admit`](Self::admit)'s decision for `bytes` of `class` at `now` and refunds the charge on
-    /// success.
+    /// `holds` returns whether the bucket holds `bytes` of `class` at `now` and refunds the charge on success.
+    /// `holds` preserves the recorded spread.
     #[must_use]
     pub(crate) fn holds(&mut self, now: u64, bytes: u64, class: IoClass) -> bool {
-        let held = self.admit(now, bytes, class);
+        let held = self.charge(now, bytes, class);
         if held {
             self.refund(bytes);
         }
