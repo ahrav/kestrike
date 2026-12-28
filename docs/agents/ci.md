@@ -7479,16 +7479,22 @@ line clears it. A range whose head holds no commit of its own judges no table.
 
 The deploy gate compares the declared sets of the builds at the two ends of
 one transfer and of one restart (`ends_read` in
-`crates/kestrike/src/failover/rollout/gate.rs`). It reads no device and no
-stored record: a form that an earlier owner's build left on a cache volume or
-in the store is outside the comparison, whether or not a host still reports
-that build. So a commit that raises a version that a build writes to a cache
-volume, in the family `Activation`, `RecordHeader`, `RecoveryBlock`,
-`CheckpointUnit` or `ClockContract`, adds in the same change a read of the
-forms that a volume holds, from its checkpoint slots and its suffix, and the
-gate's refusal of a transfer and of a restart onto a build that does not read
-one of them. No scan holds a commit to this paragraph; review does. Until that
-read stands, the stops for a person in
+`crates/kestrike/src/failover/rollout/gate.rs`). It reads no device. For the
+checkpoint slot it reads the shard record: a restart whose target, or the
+standby of a shard its host owns, reads fewer `CheckpointUnit` versions than
+the build of the owner host is held until that shard's record names no
+checkpoint or one that its current session captured (`slot_read` in the same
+file), and a transfer withdraws only behind a checkpoint that its own drain
+publishes (W2 in `crates/kestrike/src/failover/planned/machine.rs`). So a
+commit that changes the `CheckpointUnit` versions that a build reads or writes
+adds nothing to the gate. A form that an earlier owner's build left elsewhere
+on a cache volume or in the store is outside the comparison, whether or not a
+host still reports that build. So a commit that raises a version that a build
+writes to a cache volume, in the family `Activation`, `RecordHeader`,
+`RecoveryBlock` or `ClockContract`, adds in the same change a read of the
+forms that a volume holds and the gate's refusal of a transfer and of a
+restart onto a build that does not read one of them. No scan holds a commit to
+this paragraph; review does. Until that read stands, the stops for a person in
 `docs/runbooks/failover/RB-rollback.md` and
 `docs/runbooks/failover/RB-wave.md` compare the builds that attached a device
 with the release's target alone, and no stop covers a handoff onto a host on

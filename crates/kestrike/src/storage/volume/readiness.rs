@@ -29,7 +29,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// # Errors
     ///
     /// `begin_replay` checks for latched device loss before applying `BeginReplay`. A latched loss yields `Ended(Withheld)` unless readiness is closed, in which case it yields `Ended(Closed)`. Otherwise, `begin_replay` returns `NotReady` while the load is incomplete, `AlreadyLive` after replay begins, or `Ended` when readiness is withheld or closed.
-    pub fn begin_replay(&mut self, feed: FeedContract, from: u64) -> Result<State, ReadinessError> {
+    pub(crate) fn begin_replay(
+        &mut self,
+        feed: FeedContract,
+        from: u64,
+    ) -> Result<State, ReadinessError> {
         self.observe_loss_between_ticks();
         let rows = self.restored_rows();
         let matches = feed == self.storage.feed && from == 0;

@@ -374,6 +374,12 @@ impl FormatSet {
     pub fn reads(&self, writer: &Self, family: Family) -> bool {
         self.versions(family).reads_all(&writer.versions(family))
     }
+
+    pub fn loads(&self, owner: &Self) -> bool {
+        let family = Family::CheckpointUnit;
+        let (reads, held) = (self.versions(family).reads, owner.versions(family).reads);
+        reads.0 <= held.0 && held.1 <= reads.1
+    }
 }
 
 /// For [`Family::Link`], `target` must read every version `present` writes when `rollback` is false; `present`

@@ -239,7 +239,6 @@
 //!   values of the calls that made them, doubles the wait after each refusal up to `attach_stuck_us`, and requests
 //!   only while the volume's listing omits the instance.
 
-use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::failover::attachments::{ControlPlane, InstanceId, Mismatch, Unlisted, check};
@@ -721,8 +720,7 @@ impl Listed {
 /// listing's answer is one field so the value stays eight bytes wide: the survey's map holds eleven to a leaf.
 struct Found {
     shard: Shard,
-    /// Cleared by the survey that keeps a sighting of the entry, which then needs none inserted.
-    starts: Cell<bool>,
+    starts: bool,
     waits: bool,
     listed: Listed,
     displacing: bool,
@@ -1903,6 +1901,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 if foreign(volume, held.shard) {
                     continue;
                 }
+                if records.record.reach != Reach::Shared {
+                    continue;
+                }
                 let slot = census.and_then(|census| census.slot(held.shard));
                 let proven = self.quiet_proven(held.shard);
                 for (seq, host) in volume.live_attaches() {
@@ -1948,7 +1949,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     };
                     let found = Found {
                         shard: held.shard,
-                        starts: Cell::new(starts),
+                        starts,
                         waits,
                         listed,
                         displacing,
@@ -1965,12 +1966,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             (self.sighted).retain(|entry, (shard, _, unjudged)| match read.get(shard) {
                 Some(true) => (waiting.get(entry)).is_some_and(|found| {
                     *unjudged = found.unjudged();
-                    let kept =
-                        found.shard == *shard && !(found.waits && found.listed == Listed::Omitted);
-                    if kept {
-                        found.starts.set(false);
-                    }
-                    kept
+                    found.shard == *shard && !(found.waits && found.listed == Listed::Omitted)
                 }),
                 Some(false) => true,
                 None => false,
@@ -1988,7 +1984,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             });
             for (entry, found) in waiting {
                 let since = (found.shard, now_us);
-                if found.starts.get() {
+                if found.starts {
                     let sighting = (found.shard, now_us, found.unjudged());
                     self.sighted.entry(entry).or_insert(sighting);
                 }
