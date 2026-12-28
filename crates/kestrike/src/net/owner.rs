@@ -1890,7 +1890,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             .checked_add(peer_count.checked_mul(
                 size_of::<Option<Bootstrap>>()
                     + size_of::<PeerId>()
-                    + size_of::<Option<OwnershipReply>>(),
+                    + size_of::<Option<OwnershipReply>>()
+                    + size_of::<(Option<Foreign>, u64)>(),
             )?)?
             .checked_add(peer_count.div_ceil(64).checked_mul(size_of::<u64>())?)?
             .checked_add((slots as usize).checked_mul(size_of::<Option<Bound>>())?)?
