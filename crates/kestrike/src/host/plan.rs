@@ -279,7 +279,7 @@ const ROLL_PASS_ENTRIES: u64 = ROLL_US * 1_000 / CAPTURE_UNIT_NS * UNIT_ENTRIES;
 const _: () = assert!(ROLL_PASS_ENTRIES == 4_100_000);
 /// When `record.standby` is `None`, `roll_starts` requires the tenure to have been open for at least `roll.least_us`
 /// microseconds. `ROLL_LEAST_US` is 50 seconds; `CAPTURE_CEILING_NS` is 60 seconds.
-const ROLL_LEAST_US: u64 = 50_000_000;
+pub(super) const ROLL_LEAST_US: u64 = 50_000_000;
 
 /// The work of one storage poll.
 pub const TICK: TickConfig = TickConfig {
