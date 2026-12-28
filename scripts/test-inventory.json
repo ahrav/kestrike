@@ -3298,6 +3298,7 @@
             "failover::zone_loop::tests::single_reach::a_listed_impaired_active_volume_outside_an_error_run_is_no_unnamed_volume_at_any_reach",
             "failover::zone_loop::tests::single_reach::a_listed_row_in_error_under_an_instance_devices_name_holds_a_lost_shared_neighbor",
             "failover::zone_loop::tests::single_reach::a_lost_hosts_unenrolled_attach_beside_a_single_reach_record_is_left_as_recorded",
+            "failover::zone_loop::tests::single_reach::a_single_reach_shard_s_unenrolled_attach_that_a_listing_shows_keeps_no_sighting",
             "failover::zone_loop::tests::single_reach::a_parked_entry_under_a_committed_label_is_evidence_from_the_300th_second_of_its_tenure_and_not_before",
             "failover::zone_loop::tests::single_reach::a_parked_entry_with_no_committed_label_is_evidence_on_the_first_survey_that_reads_its_host_live",
             "failover::zone_loop::tests::single_reach::a_parked_entry_counts_on_attached_reach_only_where_the_listing_shows_the_volume",

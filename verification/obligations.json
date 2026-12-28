@@ -25928,6 +25928,7 @@
         "failover::zone_loop::tests::single_reach::a_stale_census_entry_beside_a_single_reach_shard_is_neither_released_nor_written",
         "failover::zone_loop::tests::single_reach::the_same_stale_census_entry_beside_a_shared_shard_is_released",
         "failover::zone_loop::tests::single_reach::a_lost_hosts_unenrolled_attach_beside_a_single_reach_record_is_left_as_recorded",
+        "failover::zone_loop::tests::single_reach::a_single_reach_shard_s_unenrolled_attach_that_a_listing_shows_keeps_no_sighting",
         "failover::zone_loop::tests::single_reach::a_standby_attach_planned_before_the_record_reads_single_reach_sends_no_request",
         "failover::zone_loop::tests::single_reach::a_replacement_attach_planned_before_the_record_reads_single_reach_waits_moved",
         "failover::zone_loop::tests::single_reach::a_listed_row_in_error_under_an_instance_devices_name_holds_a_lost_shared_neighbor",
