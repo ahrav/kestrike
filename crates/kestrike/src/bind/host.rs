@@ -219,7 +219,10 @@ pub trait Kernel {
     /// or past 64 bits, counts as one value wherever it stands in an
     /// element, since the closed form reads it as one: its presence
     /// counts and its digits do not, as a bridge's timers in a link's
-    /// element, which move on every run, need. Every other output is compared as its printed
+    /// element, which move on every run, need. The count and the kind of
+    /// the arrays are read from the input's lines, one command a line, as
+    /// the binder writes each input: an input that holds a blank line, a
+    /// comment or a continued line is compared as printed lines. Every other output is compared as its printed
     /// lines, one that leaves that form at any byte among them: no part
     /// of an output is passed over because it could not be read. A link's
     /// element counts whole between the two runs that agree, so a link
