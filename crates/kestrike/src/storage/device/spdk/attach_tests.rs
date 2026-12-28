@@ -28,6 +28,7 @@ use crate::storage::{PoolKind, ReservationCommand};
 
 pub(super) const CONFIG: SpdkConfig = SpdkConfig {
     queue_depth: 8,
+    queue_pairs: 1,
     timeout_io_us: 1_000_000,
     timeout_admin_us: 1_000_000,
 };
@@ -2899,6 +2900,97 @@ fn the_scripted_namespace_accessors_take_the_handle_of_the_last_successful_looku
         (None, None),
         "the null handle of the failed lookup"
     );
+}
+
+#[test]
+fn an_nvme_connect_asks_1024_queue_entries_and_the_attach_states_what_the_controller_grants() {
+    use crate::storage::QueueGrant;
+    let rows = [
+        (
+            1,
+            4096,
+            1024,
+            1024,
+            896,
+            "nvme: 1,024 entries keep 128 of completion headroom",
+        ),
+        (
+            1,
+            1024,
+            1024,
+            1024,
+            896,
+            "nvme: the controller's largest queue is the ask",
+        ),
+        (
+            1,
+            256,
+            1024,
+            256,
+            192,
+            "nvme: a queue of 256 keeps 64, as without the ask",
+        ),
+        (1, 64, 1024, 64, 48, "nvme: a queue of 64 keeps 16"),
+        (
+            0,
+            4096,
+            256,
+            256,
+            192,
+            "ebs: the connect keeps the layer's default",
+        ),
+        (
+            3,
+            4096,
+            256,
+            256,
+            192,
+            "hdd: the connect keeps the layer's default",
+        ),
+    ];
+    for (case, (row, largest, asked, entries, commands, why)) in rows.into_iter().enumerate() {
+        SCRIPT.take();
+        let bdf = format!("0000:ab:16.{case}");
+        let setup = recorded_attach(row, Live::Recorded, &bdf);
+        SCRIPT.with_borrow_mut(|script| script.largest_queue = Some(largest));
+        let mappings = setup.lock.mappings().unwrap();
+        let provenance = crate::storage::Provenance {
+            instance: &mappings.instance,
+            boot: &mappings.boot,
+        };
+        let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+        let mut registration = registration_tests::ready(&env, &arena);
+        let inspected = SpdkDisk::<Scripted>::inspect(
+            setup.host(),
+            &setup.lock,
+            &mut registration,
+            CONFIG,
+            provenance,
+            mappings.nvme.as_ref().unwrap(),
+            crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap(),
+        )
+        .unwrap_or_else(|error| panic!("{why}: {error}"));
+        let disk = inspected.into_disk();
+        let (connected, allocated) = SCRIPT.with_borrow(|script| {
+            let allocated = script.allocated.map(|(entries, ..)| entries);
+            (script.connected_queue_size, allocated)
+        });
+        assert_eq!(connected, Some(asked), "{why}: the connect's ask");
+        assert_eq!(allocated, Some(entries), "{why}: the qpair's entries");
+        let granted = QueueGrant {
+            entries,
+            commands,
+            pairs: 1,
+        };
+        let stated = disk.attach_facts().unwrap().identify.queue();
+        assert_eq!(stated, Some(granted), "{why}");
+        assert_eq!(
+            disk.geometry().queue_depth,
+            CONFIG.queue_depth,
+            "{why}: the depth the attach asked, which every row's queue holds"
+        );
+        stop(disk, registration);
+    }
 }
 
 #[test]

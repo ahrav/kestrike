@@ -361,9 +361,11 @@ names the member at fault as a path from the index's top.
   `a_committed_activation_lists_each_blocked_read_ahead_of_step_1_and_numbers_step_12_s_checks` of
   `cargo test -p kestrike-tools --test tools -- readiness_words` holds them.
 - A step of RB-wave, RB-rollback or RB-emergency-stop holds what a person reads, waits for, decides, records,
-  sends and escalates, with the condition of each act. A rule for the deploy controller's own record, reads,
-  waits and sends stands in [the deploy controller's document](../../agents/deploy-controller.md) under the
-  step's name, and a sentence that states what the code does and gives nobody an act stands in the runbook's
+  sends and escalates, with the condition of each act. A sentence whose actor is the deploy controller, its
+  record, its log or its queue stands in [the deploy controller's document](../../agents/deploy-controller.md) under the
+  step's name, except where a person of the step reads, waits, decides, records or escalates by it: such a
+  sentence stays in the step, and that document names the passages of step 3 that stay with the reason of each.
+  A sentence that states what the code does and gives nobody an act stands in the runbook's
   section "What the code does" under the heading "The code at step" with the step's number. The step links
   both. A sentence moves between the three places word for word, with the rows of the word tables that hold
   it. A change to a step's part of that document revises the runbook in the same change and raises its
@@ -586,7 +588,10 @@ with the `kind` of the failed open or read
 nothing. A row's `limit` names
 the limit of the configuration that its shard's start or attach step waits
 behind, `AttachStartsPerWindow` or `EnrollInflightMax`, and reads `null` for
-every other row. `unit_holders` lists the shard and host of each unit the
+every other row. A shard whose named standby the loop reads silent and whose
+start waits behind the half of the start window that such shards share reads
+`null` as well, while the window holds fewer than `attach_starts_per_window`
+starts. `unit_holders` lists the shard and host of each unit the
 tick's admission counted against `enroll_inflight_max`
 ([the reconciler guide](../../agents/reconciler.md#status-output) states both
 members). A document carries `limit` and
@@ -849,7 +854,8 @@ of a checkout in which a tracked file differed from that commit: build again
 as above.
 
 A decoder built so runs on a host of the same architecture that holds no such
-install, where that host holds the shared libraries the file names. The file
+install, where that host holds the shared libraries the file names and its
+CPU has the features that the build's native install is compiled for. The file
 names no library of the install: a build on aarch64 names seven,
 `libc.so.6`, `libm.so.6`, `libgcc_s.so.1`, `libcrypto.so.3`, `libssl.so.3`,
 `libuuid.so.1` and `libnuma.so.1`, and the loader takes each from the host
@@ -864,7 +870,21 @@ first line of `type -a` names the copy. A host that lacks one of the libraries
 starts no decoder: the loader names the library on standard error, the
 commands below print that line ahead of `no decoder`, and a step that reads a
 store record there stops at the read and escalates to its runbook's
-escalation owner.
+escalation owner. A build on aarch64 holds the native layer's CPU check
+([the reconciler guide](../../agents/reconciler.md#exit-codes) names its
+source), which runs ahead of the decoder's own first instruction. A host
+whose CPU lacks a feature that the check compares for the build's native
+install starts no decoder either: the copy ends at status 126 with the
+check's line,
+`kestrike-record: refused: this host's CPU lacks <features>, which the native install in this process is compiled for (<core>); start it on a host whose CPU has them, or start a build made for this host's CPU`,
+which `--version` prints there and which the commands below print ahead of
+`no decoder`. `ldd` shows nothing of it. The record is then read on a host
+whose CPU has the features the line names, or by a decoder built against a
+native install made for that host's CPU
+([RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service)
+states the cores the tree holds an install record for and the host on which
+no build helps); where neither is at hand, a step that reads a store record
+there stops at the read and escalates to its runbook's escalation owner.
 
 Then, behind the reads of `type -a` and of `--version`, decode once the volume
 record this tree tracks, ahead of any record of the store. At the checkout's
@@ -1058,7 +1078,14 @@ A decoder older than a record's writer refuses a later format with `Length` or
 `Version`: on either refusal from a build of a commit behind `main`'s head,
 build again from `main`'s head and decode again before the step takes its
 branch for a refused value; a refusal from a build of `main`'s head takes that
-branch. A coverage page holds no shard or page number of its own, so a page
+branch. The branch holds whatever range a build declares for the record's
+family: a refusal behind which the decoder's line `kestrike-record: cause:`
+names a format field inside the range that its `--version` prints for that
+family shows a value of a format the decoder reads that it still refuses, as
+a cut value and a volume record in format 4 with no shard are, so a read
+range that holds a record's format shows no decode of the record; keep the
+`val:` line and the refusal's lines with the decode's record. A coverage page
+holds no shard or page number of its own, so a page
 value read under another page's key decodes and prints as that key's page:
 only the key says which page the value is.
 
@@ -1130,7 +1157,7 @@ what the one sample showed and pass nothing; with an input that did not open it
 prints read 3 as failed with its cause, as a run with a bound does. A wait ends at once, and a run with no bound
 prints read 3 as failed with its cause, where no wait changes the reading: on an AArch64 host whose record
 names a living process with a digest outside the table of audited executables (`writer=unaudited`), under a
-probe build whose table holds no entry, and on either target at a segment of another layout version or with disruption support off. A bound of zero, `--wait-ms 0`, is the
+probe build whose table holds no entry, and on either target at a segment of another layout version or with disruption support off. On an x86-64 host whose segment's file stands on another file system than a tmpfs, a wait ends at the first reading whose cause is `UnorderedWriter`, and a run with no bound whose reading has that cause prints read 3 as failed with it. A bound of zero, `--wait-ms 0`, is the
 probe's numeric one-shot, one reading that can exit 0 behind a writer's update, and step 12 gives it to no
 run. It exits 1 for every other reading, and 2 for a command line it refuses, an input that
 opens as a pipe
@@ -1583,7 +1610,9 @@ of any repair.
 
 The journal is evidence of the cause and decides nothing. A line on a file that is refused or not read stands in
 `journalctl _SYSTEMD_INVOCATION_ID=<the recorded ID>` as `tick <n>: directory file <path>: ...`, with the document's
-`tick` for `<n>`. The `admitted` line holds no number and stands behind its tick's status line. In the run that held
+`tick` for `<n>`. Make that read under `timeout 10` and give it up where the bound ends it, at status 124: the end of
+the edit stands on the documents alone.
+The `admitted` line holds no number and stands behind its tick's status line. In the run that held
 the former file, on the build that part 4 ran, it holds part 4's phrases, and for a change of the version alone the
 version and the count alone; a run's first admission names the version alone.
 

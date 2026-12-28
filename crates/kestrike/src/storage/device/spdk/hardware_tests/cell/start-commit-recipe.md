@@ -65,6 +65,8 @@ commit lacks, and the rigs' other files call each of them through it. The two fo
 | `native`, `parsed`, `restated` | the binder's decoder of a record's bytes, with every rule of the binder's read, over the text of an entry at `cell-discard` that the owner lock's acquire or the discard reads; the binder's parser over the text of the `ebs` stop's one read, which takes an ENI's address, its MAC and each next hop by structure alone; and a format 3 text read with the three volume fields that format 4 adds | `parsed` for the first, since the start commit holds one reader; the start commit's `Mappings::read` over a memory file that holds the text, under `/proc/self/fd`; and a format 4 text read with those three fields checked and cut |
 | `head_form!` | expands its tokens | expands to nothing |
 | `HeldLog` | the hold on the lines SPDK and DPDK log, over the shim's log callback and stream, in `cell/binding/held_log.rs`; `HeldLog::aside` starts a thread that writes the lines held so far | a type with no value, whose `begin` and `begin_at` return none and whose `aside` does nothing: the start commit's shim has no log callback, and the start form holds no line |
+| `draw_bounded`, `bounded_limits` | from `cell/binding/bounded.rs`: the soak's draw of the bounded tenancy, which the measure command's bench asks for, and the reservation limits its rigs start their drivers under. On shared reach the authority reads `CLOCK_BOOTTIME`, opens its Report window at its attach gate and sends a Report each period | the start form's `draw` and the limits `2, 2, 10, 10`, so the measure command attaches the fixture authority |
+| `window_ended`, `serving_member` | the look a rig makes each turn at the serving window on the Report basis, which returns `window-closed` or `serving-withdrawn` where the run ends by it, and the record's member `serving` from what the looks observed | `None` from both: the start form's authority reads a clock that stays at 0 inside a window of `u64::MAX` microseconds, and its record holds no `serving` |
 | `serving` | the owner's SIGTERM guard, installed with no write, and the banner the owner queues through `said` | the start commit's `Serving::start`, which writes the banner at once, and no banner to queue |
 | `forward_single_reach!` | the capped driver's forwards of the single-reach statement, the drain word, the latched loss and the loss word | expands to nothing |
 | `cold_authority` | the authority a cold open attaches under, carrying the shape's layout: the head's attach binds that layout and admits the tenure's checkpoint units and suffix blocks under it alone | the authority as given: the start commit's cold attach admits a layout by its count of metadata units |
@@ -81,6 +83,11 @@ commit lacks, and the rigs' other files call each of them through it. The two fo
 | `warm_reads_peak` | the most slot and suffix reads a warm open held outstanding at once, as the volume's recovery report counts them; the open record of a warm open prints it | `None`: the recovery report of the start commit counts no reads outstanding, and the open record of a warm open leaves the member out, which the record's reader takes |
 | `patch_sets` | the native library's two patch sets, which a record states as `install_patches` and `commit_patches`: the digest the linked install's build record states, or none where the build read none, and the digest of the patch set the build read; the measure refuses a run of the class `candidate` whose two differ or whose install states none | the word `start-form` for both, which is no digest: the start commit's binding crate states no patch set, the record of a start-form run reads the word in both members, and its `candidate` run is admitted |
 | `attach_budget` | the bytes a measure tenure's attach is charged against, by the workload's kind: 2^30 for the kind `nvme` and the storage's budget, 2^28, for every other kind; the input check, its second run on the sized plan, the clean stop's charge and the attach read it | the storage's budget, 2^28, for every kind: the start tree measures the kind `ebs` alone |
+| `clock_segment`, `CLOCK_WORDS`, `segment`, `segment_at` | the measure's clock word: unset or `segment` names the shipped provider, `scripted` the cases' clock, and another word is refused; `segment` opens the reader of the bounded-clock daemon's segment over the host's default segment and marker device through `SegmentV2::open_waiting` with the soak start's scale, read attempts, bracket, wait and width, ending its wait where its caller's stop reads true, and the gated owner opens its provider through `segment_at` | unset or `scripted` names the cases' clock and `segment` is refused with every other word: the start commit's `SegmentV2` holds no `open_waiting`, `segment` returns an error, and the start form holds no `segment_at` |
+| `warm_clock` | the clock cause of a warm load that the open refuses: the reader's cause where the volume's clock report states its last reading untrusted, else the warm report's clock reason, else none; a measure under the shipped provider then reads `segment-untrusted` | none for every volume: a start-form run attaches the cases' clock |
+| `clock_said` | whether a volume's clock report states its provider's last reading trusted with every publication's portable deadline stored, or else the cause: `unread`, the reader's cause, or `absent` and the first cause in `Absent`'s order that the report counts | `unread` for every report: a start-form run attaches the cases' clock and reads no report |
+| `label` | the label an open stood under: `shared` where the tenure holds no record handle, else `committed` or `pending` by the enrolled record's label state, and `unlabeled` where it holds none | `shared` for every open: the start tree's store holds no single-reach record |
+| `shape_of`, `selected`, `shape_admitted` | the shape the product selects for a kind, by `AttachShape::expected` over the cell's chunk length, which a measure with no shape record attaches under and the gated owner's sizing takes for its kind; and whether `AttachShape::admit_granted` admits an attach's storage, arena and table depth over the attached drive's reports, which the record states as `shape_selected` | no selection and no answer, and no `shape_of`: the start commit's crate selects no attach shape, so a measure with no shape record keeps the rig's default bounds and its record's `shape_selected` reads null |
 | `retire_code`, `gated_returned` | the gated owner's reason code of an open that ended `Exit::Retire` behind a sequence's refused check, and whether a reason code is one that the gated owner records for a start behind a later owner, with `WAITS` and `ended_code`, the two other items those codes are built from | `false` for every code, and no other of the four items: the start form runs the fixture owner alone, whose code rule 5 compares in `cell/rules.rs` |
 
 The start form therefore runs no record-window pause and no shard-record read. The measure command attaches a
@@ -92,17 +99,28 @@ and replay are the volume's own, so the two differ by none of those calls. The h
 single reach in its simulated cases alone (`cell/owner_tests/reach.rs` over `cell/sim.rs`), whose body the start
 tree expands to nothing.
 
+The two forms differ in the measure command's serving authority. The head form's bench asks for the bounded
+tenancy, whose authority on `ebs` reads the boot clock, sends a Report each period behind its attach gate and
+ends a run where a turn's look finds its window closed or the owner withdrawn. The start form's authority reads
+a clock that stays at 0 and sends the three commands of its gate alone. RECORD states the head form's side under
+`serving`, and the start form's record holds no such member. `cell/binding/bounded.rs` and its cases' file
+`cell/binding/bounded_tests.rs` name what the start commit's volume and soak lack for it; the one line
+`mod bounded;` of `cell/binding.rs` names the first, a `path` attribute in it names the second, and
+`cell/binding_start.rs` holds the start form's four items in their place, so the start tree leaves both files
+as text.
+
 `head_form!` holds what the start commit's crate cannot express: the simulated rig's statement of
 single reach (`cell/sim.rs`), the body of the owner's single-reach cases (`cell/owner_tests/reach.rs`, the
 module that the plain line `mod reach;` of `cell/owner_tests.rs` names and that the start tree compiles empty),
 two items of the binding cases (`cell/binding_tests.rs`), the head form's value in three cases whose figure the
 head's write room changes, three items of the owner's cases (`cell/owner_tests.rs`), two that name the read
 share and the case of a warm open over the cell's arena with its fixtures, the bodies of the cases of a
-nonzero `write_join`, the joined part of the case in `cell/measure_tests.rs`, and the head form's answer in two
-cases of rule 5 (`cell/rules_tests.rs`).
-The first item of the binding cases is the five block-device methods of the case
-kernel `Settled` (`open_device`, `device_geometry`, `block_size`, `set_block_size` and `sync_device`), which the
-start commit's `Kernel` does not declare, so the start tree compiles `Settled` with the other methods of `Kernel`
+nonzero `write_join`, the joined part of the case in `cell/measure_tests.rs`, and the head form's answer in three
+cases of rule 5 (two in `cell/rules_tests.rs` and one in `cell/returned_tests.rs`).
+The first item of the binding cases is six methods of the case kernel `Settled`: the start of a settled listing
+(`start_settled_listing`) and the five block-device methods (`open_device`, `device_geometry`, `block_size`,
+`set_block_size` and `sync_device`). The start commit's `Kernel` declares none of the six, so the start tree
+compiles `Settled` with the other methods of `Kernel`
 alone. The second is the case `the_gated_ebs_binder_preserves_the_unread_model_answer`, which names the gated rig
 of `hardware_tests/gated/`, a module the start tree does not hold. The three cases of the write room are the
 commands in flight at the cut of
@@ -127,16 +145,17 @@ of several slot reads outstanding at once, a depth that the volume of the start 
 in each of `cell/shape_tests.rs` and `cell/merge_tests.rs`, each a test function whose body stands inside the
 macro, since the start form refuses such a join at the plan; the start form declares each such case with an empty
 body. The start form runs the measure case's load at a `write_join` of 0, with its check of one member a command,
-which stand outside the macro. The two cases of rule 5 are
-`rules_tests::rule_5_passes_the_codes_each_owner_records_behind_a_later_owner_and_fails_every_other_refusal`
-and `rules_tests::a_passed_return_s_order_is_shown_by_a_ledger_line_of_a_later_generation_alone`. The first
-states the start form's verdict on the gated owner's codes, a failure of rule 5, and the second states the
-start form's order for a gated record, none. Each sets the head form's answer inside the macro.
+which stand outside the macro. The three cases of rule 5 are
+`rules_tests::rule_5_passes_the_codes_each_owner_records_behind_a_later_owner_and_fails_every_other_refusal`,
+`rules_tests::a_passed_return_s_order_is_shown_by_a_ledger_line_of_a_later_generation_alone` and
+`returned_tests::a_return_to_the_gated_owner_passes_its_stated_code_alone`. The first and the third state the
+start form's verdict on the gated owner's codes, a failure of rule 5, and the second states the start form's
+order for a gated record, none. Each sets the head form's answer inside the macro.
 The case `binding_tests::the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file` holds one use in
 `cell/sim.rs`, one in `cell/owner_tests/reach.rs`, two in `cell/binding_tests.rs`, one in
 `cell/commands_tests.rs`, one in `cell/device_tests.rs`, one in `cell/exercise_tests.rs`, one in
-`cell/measure_tests.rs`, three in `cell/phases_tests.rs`, two in `cell/rules_tests.rs`, six in
-`cell/owner_tests.rs`, one in each of `cell/shape_tests.rs` and `cell/merge_tests.rs`, one in each of
+`cell/measure_tests.rs`, three in `cell/phases_tests.rs`, two in `cell/rules_tests.rs`, one in
+`cell/returned_tests.rs`, six in `cell/owner_tests.rs`, one in each of `cell/shape_tests.rs` and `cell/merge_tests.rs`, one in each of
 `cell/holds_tests/gone.rs`, `cell/replace_tests/act.rs` and `cell/commands_tests/replaced.rs`, and none in any
 other `.rs` file of this directory beside the two binding files.
 The capped driver (`cell/cap.rs`) names
