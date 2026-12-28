@@ -514,6 +514,8 @@ const LISTED_BY_ANOTHER_CRATE: &[&str] = &[
     "hardware_lane::judge::tests::three_receipts_of_two_runs_earn_no_credit_and_one_with_a_defect_takes_no_part",
     "hardware_lane::judge::tests::a_log_is_held_to_every_case_a_peer_records",
     "hardware_lane::judge::tests::the_first_end_event_behind_a_role_s_last_case_decides_and_holds_the_status_0",
+    "hardware_lane::judge::tests::the_recorded_exit_events_stand_in_the_receipt_s_order_within_one_run_of_the_role",
+    "hardware_lane::judge::tests::a_receipt_judged_alone_whose_exit_event_reads_ahead_of_its_start_event_is_refused",
     "hardware_host::launch::tests::a_mappings_file_at_the_byte_limit_gives_its_facts",
     "hardware_host::launch::tests::a_mappings_file_one_byte_past_the_limit_is_refused",
     "hardware_host::launch::tests::a_reader_that_returns_more_bytes_than_its_descriptor_reported_is_refused",

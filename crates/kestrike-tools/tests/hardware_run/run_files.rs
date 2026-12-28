@@ -13,10 +13,13 @@
 //! transcripts alone, or run the role twice under one episode and give the second run's receipt the
 //! first run's two events, then its start event and then its exit event too.
 //!
-//! The judge credits a role only where the lane ended it with the status 0: the lane appends the
-//! role's `end` event, with the code it ends the role by, behind the last case, and the judge holds
-//! the receipt to that event in the log. The last two cases end a role on a signal behind its last
-//! case and rewrite the receipt's two summary lines, and cut or change the `end` event of a
+//! The judge credits a role only where the lane appended its `end` event with the status 0: the
+//! lane appends that event, with the role's code at that append, behind the last case, and the
+//! judge holds the receipt to that event in the log. This holds for a role whose run alone
+//! appends to the log: another run of the role that appends at the same time can take a whole
+//! run's credit, or give credit to a run that ended otherwise. The last three cases end a role on
+//! a signal behind its last case and rewrite the receipt's two summary lines, hold the helper
+//! that sends that signal to the lane's own process alone, and cut or change the `end` event of a
 //! credited run.
 
 use std::fs;

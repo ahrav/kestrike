@@ -42,20 +42,32 @@
 //! hold a receipt's exit events to the log and its transcripts to the receipt.
 //!
 //! They hold the role to its end as well. The lane appends the role's `end` event behind the last
-//! case, with the code it ends the role by as `status`: 0 for a role it credits, and another
-//! status for each cause that leaves nothing in a case's entry, as a signal behind the last case
-//! does. So the first event of kind `end` of the receipt's episode, profile and role that stands
-//! behind the exit event its last recorded case records must hold the integer 0 as its `status`,
-//! and no start event of the role may stand between the two: a run that left no `end` event is
-//! not credited by the event of a later run of the role under the same episode. The receipt's
-//! `credited` and `first_failure` are its writer's word, and this event is the lane's: the reads
-//! credit no role whose `end` event the lane appended with another status than 0, or not at all.
+//! case, with the role's code at that append as `status`: 0 for a role it credits then, and
+//! another status for each cause that leaves nothing in a case's entry, as a signal behind the
+//! last case does. So the first event of kind `end` of the receipt's episode, profile and role
+//! that stands behind the exit event its last recorded case records must hold the integer 0 as
+//! its `status`, and no start event of the role may stand between the two: a run that left no
+//! `end` event is not credited by the event of a later run of the role under the same episode.
+//! The exit events the receipt records must stand in the log in the receipt's order, with no
+//! `end` event of the role between two of them: one run's `end` event does not credit a receipt
+//! that names exit events of two runs of the role. An `end` event counts only on a line that a
+//! line feed ends, so an append that failed within its line leaves none. Each receipt's role is
+//! held to the `end` event in its own log, and a peer's copy of that event is not compared. The
+//! receipt's `credited` and `first_failure` are its writer's word, and this event is the lane's:
+//! the reads credit no role whose `end` event the lane appended with another status than 0, or
+//! not at all, where the role's run alone appends to the log from its first recorded exit event
+//! to its `end` event.
 //! Three ends of a role leave an `end` event of the status 0 beside a role the lane ended
 //! uncredited, and the reads do not tell them: a signal recorded while the lane appends the
-//! event, an append that wrote its line and then failed, and a last write of the receipt that
-//! failed. A log cut ahead of the role's `end` event takes the credit of a whole run, and so does
-//! an event that another run of the role appends, at the same time, between a whole run's last
-//! exit event and its `end` event.
+//! event, an append that wrote its whole line and then failed, and a last write of the receipt
+//! that failed; the custody status 4 and the status 1 of a failed write of the role's output can
+//! follow an `end` event of 0 too. A log cut ahead of the role's `end` event takes the credit of
+//! a whole run. Where another run of the role under the same episode appends at the same time,
+//! its start event or its `end` event of another status than 0 between a whole run's last exit
+//! event and its `end` event, or its `end` event between two of the whole run's exit events,
+//! takes the whole run's credit, and its `end` event of the status 0 behind the last exit event
+//! of a run that ended otherwise, or left no `end` event, credits that run. A receipt that is
+//! given every event of another run as its own is not told from that run's.
 //!
 //! They hold three more events to the log for one kind of case: a case that is a release by its
 //! declaration, by [`releases`], one that names `KESTRIKE_RELEASE_STATE_DIR` and no
@@ -637,7 +649,8 @@ fn identity(run: &Path) -> Result<(u64, u64), String> {
 /// The first defect of the recorded case `case` among what `held` holds its receipt to and the
 /// claims `claims` of the judgment's earlier cases, as [`defect`] orders them. A case whose two
 /// transcripts open claims them, and one whose recorded exit event stands in the log adds the
-/// place of the first line that holds it to `at`.
+/// place of the first line that holds it to `at`; a case with a defect ahead of that match adds
+/// nothing.
 fn case_defect(
     held: &Held,
     case: &Value,
