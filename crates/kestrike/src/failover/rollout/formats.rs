@@ -31,6 +31,7 @@ use crate::failover::rollout::grade;
 use crate::failover::{
     assignment, detect, loss, planned, record, records, report, single_reach, standbys, takeover,
 };
+use crate::storage::AttachShape;
 
 /// One persisted or exchanged format that a build of the fleet reads from another build (FLEET-READ).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -84,6 +85,8 @@ pub enum Family {
     WaveGrade,
     /// The window ceiling of a single-reach owner and the generation wait of its successor (HOST-RULES).
     GenerationWait,
+    /// The run form of a suffix log, which bounds the blocks one write command of the log carries.
+    SuffixRun,
 }
 
 const CHECKPOINT_READS: (u32, u32) = (
@@ -105,7 +108,7 @@ const _: () = assert!(
 );
 
 impl Family {
-    pub const COUNT: usize = 24;
+    pub const COUNT: usize = 25;
 
     /// Every family, in declaration order.
     pub const ALL: [Self; Self::COUNT] = [
@@ -133,6 +136,7 @@ impl Family {
         Self::TakeoverFence,
         Self::WaveGrade,
         Self::GenerationWait,
+        Self::SuffixRun,
     ];
 
     /// Whether the family numbers a rule between the zone's loop and a host (LOOP-RULES).
@@ -170,6 +174,7 @@ impl Family {
             takeover_fence,
             wave_grade,
             generation_wait,
+            suffix_run,
         ] = report::status::positions::<{ Self::COUNT }>();
         match self {
             Self::ShardRecord => shard_record,
@@ -196,6 +201,7 @@ impl Family {
             Self::TakeoverFence => takeover_fence,
             Self::WaveGrade => wave_grade,
             Self::GenerationWait => generation_wait,
+            Self::SuffixRun => suffix_run,
         }
     }
 }
@@ -363,6 +369,10 @@ impl FormatSet {
             Family::GenerationWait => Versions {
                 reads: single_reach::WAIT_COVERS,
                 writes: (single_reach::WAIT_VERSION, single_reach::WAIT_VERSION),
+            },
+            Family::SuffixRun => Versions {
+                reads: AttachShape::RUN_FORMS_READ,
+                writes: (AttachShape::RUN_FORM_WRITTEN, AttachShape::RUN_FORM_WRITTEN),
             },
         }))
     }

@@ -91,6 +91,7 @@ pub struct WarmReport {
     pub suffix_tails: u32,
     /// `suffix_closed` counts suffixes whose first hole is classified as closed.
     pub suffix_closed: u32,
+    pub suffix_behind: u64,
     /// Whole suffix inserts behind their suffix's first hole, and the replay's unread markers: the LSNs whose read
     /// failed, the region end of each suffix recorded longer than its region, and the first LSN a replay that refused
     /// its limits leaves unread.
@@ -194,6 +195,7 @@ struct WarmRecord {
     suffix_damage: u32,
     suffix_tails: u32,
     suffix_closed: u32,
+    suffix_behind: u64,
     suffix_dropped: u64,
     suffix_unread: u64,
     disputed_blocks: u64,
@@ -281,6 +283,8 @@ impl Recorder {
         let closed = tails.filter(|hole| hole.cause == BlockHole::Closed);
         warm.suffix_closed = closed.count() as u32;
         warm.suffix_tails = load.suffix.tails.len() as u32 - warm.suffix_closed;
+        let behind = load.suffix.behind.iter();
+        warm.suffix_behind = behind.fold(0, |sum, (_, count)| sum.saturating_add(*count));
         warm.suffix_dropped = load.suffix.dropped.len() as u64;
         warm.suffix_unread = load.suffix.unread.len() as u64;
         warm.first_unread_lsn = load.suffix.first_missed;
@@ -363,6 +367,7 @@ impl Recorder {
                 suffix_damage: warm.suffix_damage,
                 suffix_tails: warm.suffix_tails,
                 suffix_closed: warm.suffix_closed,
+                suffix_behind: warm.suffix_behind,
                 suffix_dropped: warm.suffix_dropped,
                 suffix_unread: warm.suffix_unread,
                 suffix_missed,

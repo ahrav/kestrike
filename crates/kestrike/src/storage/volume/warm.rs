@@ -121,7 +121,7 @@ use super::super::budget::WorkBudget;
 use super::super::cache::coverage::Coverage;
 use super::super::capture::PoisonOnUnwind;
 use super::super::checkpoint::{READ_LEN, ReaderRefusal, SlotReader, Taken, WINDOWS};
-use super::super::device::{Disk, PoolKind};
+use super::super::device::{AttachShape, Disk, PoolKind};
 use super::super::extent::ExtentLocator;
 use super::super::gate::GateError;
 use super::super::layout::record_len;
@@ -1631,6 +1631,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             Err(ReaderRefusal::Memory) => return self.refuse(LoadRefusal::Memory, None, None),
             Err(ReaderRefusal::Slot) => return self.refuse(LoadRefusal::Limits, None, None),
         };
+        let mut reader = reader;
+        let kind = self.table.attach_facts().map(|facts| facts.kind);
+        reader
+            .decode()
+            .runs(kind.map_or(1, AttachShape::suffix_run));
         let reader = match source.captures {
             true => reader.reading_units(self.metadata.retries),
             false => reader,
