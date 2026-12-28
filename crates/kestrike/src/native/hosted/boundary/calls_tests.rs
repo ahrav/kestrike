@@ -1356,7 +1356,9 @@ fn the_rows_call_allocates_nothing_and_leaves_no_note() {
     assert_eq!(stop(result.runtime, &mut sentinel::<StopReport>()), OK);
 }
 
-/// A token that names nothing is refused by every call that takes one, with nothing written: the all-zero token, a slot no runtime holds, and a live runtime's slot at another generation, one above its own and one that differs from it above its low word alone. A null out-parameter is refused the same way.
+/// A token that names nothing is refused by every call that takes one, the rows' call among them, with nothing written: the all-zero token, a slot no runtime holds, and a live runtime's slot at another generation, one above its own and one that differs from it above its low word alone. A null out-parameter is refused the same way.
+///
+/// The case rejects a rows' call that reads its token's generation in the low word alone, which answers the last of the four tokens.
 #[test]
 fn a_token_that_names_nothing_and_a_null_out_parameter_are_refused_with_nothing_written() {
     let runtime = started(proven());
@@ -1384,6 +1386,10 @@ fn a_token_that_names_nothing_and_a_null_out_parameter_are_refused_with_nothing_
         let mut record = Untouched::<CountersRecord>::new();
         assert_eq!(counters(token, COUNTERS, record.out()), REFUSED);
         assert!(record.untouched());
+        let mut rows = Untouched::<abi::PeerRow>::new();
+        let mut count = Untouched::<u32>::new();
+        assert_eq!(peers(token, ROW, rows.out(), 1, count.out()), REFUSED);
+        assert!(rows.untouched() && count.untouched());
     }
     assert_eq!(handle(runtime, std::ptr::null_mut()), REFUSED);
     assert_eq!(now_us(token, std::ptr::null_mut()), REFUSED);
