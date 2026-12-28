@@ -565,7 +565,7 @@ impl HeadSlots {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Head {
     pub slots: HeadSlots,
-    pub first: Option<FormatId>,
+    pub(crate) first: Labeled,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -592,15 +592,20 @@ fn displaced(a: &Probed, b: &Probed, under: Under) -> Option<MetadataOutcome> {
     if !(read(a) && read(b)) {
         return None;
     }
+    let known = |x: FormatId, y: Option<FormatId>| match first {
+        Labeled::Pending(id) | Labeled::Committed(id) => Some(x == id || y == Some(id)),
+        Labeled::Shared | Labeled::Unlabeled => None,
+    };
     let other = MetadataOutcome::OtherDevice;
     match (under.label, slots) {
-        (Labeled::Committed(_), HeadSlots::Zeros) => Some(MetadataOutcome::BlankDevice),
+        (Labeled::Committed(_), HeadSlots::Zeros) => {
+            matches!(first, Labeled::Committed(_)).then_some(MetadataOutcome::BlankDevice)
+        }
         (Labeled::Committed(_), HeadSlots::Roots(x, y)) => {
-            let first = first?;
-            (x != first && y != Some(first)).then_some(other)
+            (known(x, y) == Some(false)).then_some(other)
         }
         (Labeled::Unlabeled | Labeled::Pending(_), HeadSlots::Roots(x, y)) => {
-            (Some(x) != first && (y.is_none() || y != first)).then_some(other)
+            (known(x, y) != Some(true)).then_some(other)
         }
         _ => None,
     }

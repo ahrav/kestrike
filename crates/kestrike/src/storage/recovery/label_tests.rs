@@ -1001,7 +1001,7 @@ fn every_row_of_the_store_label_table_holds() {
 
 const FIRST: FormatId = FormatId([0x44; 16]);
 
-fn headed(slots: HeadSlots, first: Option<FormatId>) -> Option<Head> {
+fn headed(slots: HeadSlots, first: Labeled) -> Option<Head> {
     Some(Head { slots, first })
 }
 
@@ -1034,69 +1034,95 @@ fn a_range_whose_own_slots_hold_arbitrary_bytes_ends_by_the_drive_s_first_slots(
     let zeros = HeadSlots::of(&unit.0, &unit.1);
     assert_eq!(zeros, HeadSlots::Zeros);
     let committed = Labeled::Committed(OWN);
-    let unreadable = MetadataOutcome::SlotUnreadable { slot: Slot::A };
     let ends = |outcome| (Some(outcome), refused(outcome));
+    let unreadable = |slot| ends(MetadataOutcome::SlotUnreadable { slot });
     assert_eq!(
         both_gates(&own, committed, None),
-        ends(unreadable),
+        unreadable(Slot::A),
         "a whole drive"
     );
-    let blank = ends(MetadataOutcome::BlankDevice);
-    for first in [None, Some(FIRST)] {
+    for first in [Labeled::Unlabeled, Labeled::Pending(FIRST)] {
         assert_eq!(
             both_gates(&own, committed, headed(zeros, first)),
+            unreadable(Slot::A),
+            "{first:?}: no root was recorded at the head, so its zeros say nothing of the drive"
+        );
+    }
+    let recorded = headed(zeros, Labeled::Committed(FIRST));
+    let blank = ends(MetadataOutcome::BlankDevice);
+    assert_eq!(both_gates(&own, committed, recorded), blank);
+    let damaged = |slot: Slot| match slot {
+        Slot::A => (own.0.clone(), unit.1.clone()),
+        Slot::B => (unit.0.clone(), own.1.clone()),
+    };
+    for slot in [Slot::A, Slot::B] {
+        assert_eq!(
+            both_gates(&damaged(slot), committed, None),
+            unreadable(slot),
+            "a whole drive with slot {slot:?} damaged waits for a person"
+        );
+        assert_eq!(
+            both_gates(&damaged(slot), committed, recorded),
             blank,
-            "{first:?}"
+            "slot {slot:?} damaged: the first range committed its roots at the head, so zeros there are \
+             another drive's, a blank one, and the bytes in one slot of this range are not this range's \
+             damaged root"
         );
     }
 }
 
 #[test]
 fn every_row_of_the_head_table_holds() {
-    let other = MetadataOutcome::OtherDevice;
+    let other = Some(MetadataOutcome::OtherDevice);
+    let blank = Some(MetadataOutcome::BlankDevice);
     let unreadable = MetadataOutcome::SlotUnreadable { slot: Slot::A };
     let one = |id| HeadSlots::Roots(id, None);
     let two = |x, y| HeadSlots::Roots(x, Some(y));
-    let committed = Labeled::Committed(OWN);
+    let (absent, pending, committed) = (
+        Labeled::Unlabeled,
+        Labeled::Pending(OWN),
+        Labeled::Committed(OWN),
+    );
+    let (unrecorded, begun, recorded) = (
+        Labeled::Unlabeled,
+        Labeled::Pending(FIRST),
+        Labeled::Committed(FIRST),
+    );
     let own = (invalid(), invalid());
-    let rows: [(
-        Labeled,
-        HeadSlots,
-        Option<FormatId>,
-        Option<MetadataOutcome>,
-    ); 22] = [
-        (
-            committed,
-            HeadSlots::Zeros,
-            None,
-            Some(MetadataOutcome::BlankDevice),
-        ),
-        (
-            committed,
-            HeadSlots::Zeros,
-            Some(FIRST),
-            Some(MetadataOutcome::BlankDevice),
-        ),
-        (committed, one(OTHER), Some(FIRST), Some(other)),
-        (committed, two(OTHER, THIRD), Some(FIRST), Some(other)),
-        (committed, one(OWN), Some(FIRST), Some(other)),
-        (committed, one(FIRST), Some(FIRST), None),
-        (committed, two(OTHER, FIRST), Some(FIRST), None),
-        (committed, two(FIRST, OTHER), Some(FIRST), None),
-        (committed, one(OTHER), None, None),
-        (committed, HeadSlots::Other, Some(FIRST), None),
-        (Labeled::Pending(OWN), one(OTHER), Some(FIRST), Some(other)),
-        (Labeled::Pending(OWN), one(OTHER), None, Some(other)),
-        (Labeled::Pending(OWN), two(OTHER, THIRD), None, Some(other)),
-        (Labeled::Pending(OWN), one(FIRST), Some(FIRST), None),
-        (Labeled::Pending(OWN), two(THIRD, FIRST), Some(FIRST), None),
-        (Labeled::Pending(OWN), HeadSlots::Zeros, None, None),
-        (Labeled::Pending(OWN), HeadSlots::Other, None, None),
-        (Labeled::Unlabeled, one(OTHER), Some(FIRST), Some(other)),
-        (Labeled::Unlabeled, one(OTHER), None, Some(other)),
-        (Labeled::Unlabeled, one(FIRST), Some(FIRST), None),
-        (Labeled::Unlabeled, HeadSlots::Zeros, Some(FIRST), None),
-        (Labeled::Shared, one(OTHER), None, None),
+    // The range's label, the head, the first range's label, and the end the head gives.
+    let rows: [(Labeled, HeadSlots, Labeled, Option<MetadataOutcome>); 32] = [
+        (committed, HeadSlots::Zeros, recorded, blank),
+        (committed, HeadSlots::Zeros, begun, None),
+        (committed, HeadSlots::Zeros, unrecorded, None),
+        (committed, HeadSlots::Zeros, Labeled::Shared, None),
+        (committed, one(FIRST), recorded, None),
+        (committed, one(FIRST), begun, None),
+        (committed, two(OTHER, FIRST), recorded, None),
+        (committed, two(FIRST, OTHER), recorded, None),
+        (committed, one(OTHER), recorded, other),
+        (committed, one(OTHER), begun, other),
+        (committed, two(OTHER, THIRD), recorded, other),
+        (committed, one(OWN), recorded, other),
+        (committed, one(OTHER), unrecorded, None),
+        (committed, one(OTHER), Labeled::Shared, None),
+        (committed, HeadSlots::Other, recorded, None),
+        (pending, HeadSlots::Zeros, recorded, None),
+        (pending, HeadSlots::Zeros, unrecorded, None),
+        (pending, one(FIRST), recorded, None),
+        (pending, one(FIRST), begun, None),
+        (pending, two(THIRD, FIRST), recorded, None),
+        (pending, one(OTHER), recorded, other),
+        (pending, one(OTHER), unrecorded, other),
+        (pending, two(OTHER, THIRD), unrecorded, other),
+        (pending, HeadSlots::Other, unrecorded, None),
+        (absent, HeadSlots::Zeros, recorded, None),
+        (absent, one(FIRST), recorded, None),
+        (absent, one(FIRST), begun, None),
+        (absent, one(OTHER), recorded, other),
+        (absent, one(OTHER), begun, other),
+        (absent, one(OTHER), unrecorded, other),
+        (absent, one(OTHER), Labeled::Shared, other),
+        (Labeled::Shared, one(OTHER), unrecorded, None),
     ];
     for (label, slots, first, ends) in rows {
         let row = (label, slots, first);
@@ -1129,10 +1155,13 @@ fn every_row_of_the_head_table_holds() {
 #[test]
 fn the_head_changes_no_end_of_a_pair_that_holds_a_valid_root_or_a_slot_whose_read_failed() {
     let heads = [
-        headed(HeadSlots::Zeros, None),
-        headed(HeadSlots::Roots(OTHER, None), None),
-        headed(HeadSlots::Roots(OTHER, Some(THIRD)), Some(FIRST)),
-        headed(HeadSlots::Other, Some(FIRST)),
+        headed(HeadSlots::Zeros, Labeled::Committed(FIRST)),
+        headed(HeadSlots::Roots(OTHER, None), Labeled::Unlabeled),
+        headed(
+            HeadSlots::Roots(OTHER, Some(THIRD)),
+            Labeled::Committed(FIRST),
+        ),
+        headed(HeadSlots::Other, Labeled::Pending(FIRST)),
     ];
     let labels = [
         Labeled::Shared,

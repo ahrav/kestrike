@@ -412,9 +412,9 @@ where
     let now_us = || turns.turn(reading(&mut boot), stop, std::thread::sleep);
     // The role the vetting step was called with, which the connect installs its authority for.
     let role = Cell::new(None::<Role>);
-    let vet = |_: &mut Client<S, L>, named: Role, volume: &VolumeRecord, shard: &ShardRecord| {
+    let vet = |client: &mut Client<S, L>, named: Role, volume: &VolumeRecord, shard: &ShardRecord| {
         role.set(Some(named));
-        plan.vet(volume, shard)
+        kestrike::host::ranges::vet(plan, client, named, volume, shard)
     };
     let install = Cell::new(None::<String>);
     let connect = || {

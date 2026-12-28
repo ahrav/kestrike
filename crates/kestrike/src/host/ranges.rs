@@ -1,11 +1,11 @@
 use super::plan::Plan;
-use super::recover::Role;
+use super::recover::{Role, labeled};
 use crate::failover::identity::{DRIVE_DIGITS, Split};
 use crate::failover::records::{ShardRecord, VolumeId, VolumeRecord, VolumeState};
-use crate::storage::FormatId;
 use crate::storage::store::{Client, Key, Store, StoreError, WatermarkLog};
+use crate::storage::{Head, HeadSlots, Labeled};
 
-pub fn other_layouts(plan: &Plan, volume: &str) -> Vec<String> {
+fn other_layouts(plan: &Plan, volume: &str) -> Vec<String> {
     let ranges = |drive: &str, skip: Option<u8>| -> Vec<String> {
         (2..=4u8)
             .filter(|count| Some(*count) != skip)
@@ -38,7 +38,7 @@ fn read_volume<S: Store, L: WatermarkLog>(
     }
 }
 
-pub fn first_start<S: Store, L: WatermarkLog>(
+pub(crate) fn first_start<S: Store, L: WatermarkLog>(
     plan: &Plan,
     client: &mut Client<S, L>,
     role: Role,
@@ -67,11 +67,23 @@ pub fn first_start<S: Store, L: WatermarkLog>(
     Ok(())
 }
 
-pub fn first_range<S: Store, L: WatermarkLog>(
+pub fn vet<S: Store, L: WatermarkLog>(
+    plan: &Plan,
+    client: &mut Client<S, L>,
+    role: Role,
+    volume: &VolumeRecord,
+    shard: &ShardRecord,
+) -> Result<(), String> {
+    plan.vet(volume, shard)?;
+    first_start(plan, client, role, volume)
+}
+
+pub fn head<S: Store, L: WatermarkLog>(
     plan: &Plan,
     client: &mut Client<S, L>,
     volume: &str,
-) -> Result<Option<FormatId>, String> {
+    slots: HeadSlots,
+) -> Result<Option<Head>, String> {
     let named = Split::of(volume);
     let (Some(range), Some((drive, _))) = (plan.range().filter(|range| range.index() > 0), named)
     else {
@@ -81,22 +93,29 @@ pub fn first_range<S: Store, L: WatermarkLog>(
     let Some(first) = first else {
         return Ok(None);
     };
-    let Some(shard) = read_volume(client, &first)?.and_then(|record| record.shard) else {
-        return Ok(None);
+    let headed = |first| Ok(Some(Head { slots, first }));
+    let shard = match read_volume(client, &first)? {
+        Some(record) if matches!(record.state, VolumeState::Retired | VolumeState::Deleted) => {
+            return Ok(None);
+        }
+        Some(VolumeRecord {
+            shard: Some(shard), ..
+        }) => shard,
+        Some(_) | None => return headed(Labeled::Unlabeled),
     };
     let record = match client.read::<ShardRecord>(Key::Shard(shard)) {
         Ok(read) => read.into_value(),
-        Err(StoreError::Absent) => return Ok(None),
+        Err(StoreError::Absent) => return headed(Labeled::Unlabeled),
         Err(error) => {
             return Err(format!(
                 "the read of the shard record of {first} failed: {error:?}"
             ));
         }
     };
-    Ok((record.active.as_str() == first)
-        .then_some(record.label)
-        .flatten()
-        .map(|label| label.id))
+    if record.active.as_str() != first {
+        return Ok(None);
+    }
+    headed(labeled(&record))
 }
 
 #[cfg(test)]

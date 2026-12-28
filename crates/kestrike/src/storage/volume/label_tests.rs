@@ -889,6 +889,7 @@ fn arbitrary_root_area() -> super::super::device::sim::Media {
 #[test]
 fn a_range_over_arbitrary_bytes_ends_blank_or_other_device_by_its_drive_s_head_with_no_write() {
     let head = |slots, first| Some(Head { slots, first });
+    let (unrecorded, recorded) = (Labeled::Unlabeled, Labeled::Committed(FIRST));
     let foreign = HeadSlots::Roots(OTHER, None);
     let unreadable = MetadataOutcome::SlotUnreadable { slot: Slot::A };
     let committed = Labeled::Committed(FORMAT);
@@ -896,46 +897,47 @@ fn a_range_over_arbitrary_bytes_ends_blank_or_other_device_by_its_drive_s_head_w
         (committed, None, unreadable),
         (
             committed,
-            head(HeadSlots::Zeros, None),
+            head(HeadSlots::Zeros, recorded),
             MetadataOutcome::BlankDevice,
         ),
+        (committed, head(HeadSlots::Zeros, unrecorded), unreadable),
         (
             committed,
-            head(foreign, Some(FIRST)),
+            head(foreign, recorded),
             MetadataOutcome::OtherDevice,
         ),
-        (committed, head(foreign, None), unreadable),
+        (committed, head(foreign, unrecorded), unreadable),
         (
             committed,
-            head(HeadSlots::Roots(FIRST, None), Some(FIRST)),
+            head(HeadSlots::Roots(FIRST, None), recorded),
             unreadable,
         ),
-        (committed, head(HeadSlots::Other, Some(FIRST)), unreadable),
+        (committed, head(HeadSlots::Other, recorded), unreadable),
         (Labeled::Pending(FORMAT), None, MetadataOutcome::Unformatted),
         (
             Labeled::Pending(FORMAT),
-            head(foreign, None),
+            head(foreign, unrecorded),
             MetadataOutcome::OtherDevice,
         ),
         (
             Labeled::Pending(FORMAT),
-            head(foreign, Some(FIRST)),
+            head(foreign, recorded),
             MetadataOutcome::OtherDevice,
         ),
         (
             Labeled::Pending(FORMAT),
-            head(HeadSlots::Roots(FIRST, None), Some(FIRST)),
+            head(HeadSlots::Roots(FIRST, None), recorded),
             MetadataOutcome::Unformatted,
         ),
         (Labeled::Unlabeled, None, MetadataOutcome::Unformatted),
         (
             Labeled::Unlabeled,
-            head(foreign, None),
+            head(foreign, unrecorded),
             MetadataOutcome::OtherDevice,
         ),
         (
             Labeled::Unlabeled,
-            head(HeadSlots::Zeros, None),
+            head(HeadSlots::Zeros, unrecorded),
             MetadataOutcome::Unformatted,
         ),
     ];
