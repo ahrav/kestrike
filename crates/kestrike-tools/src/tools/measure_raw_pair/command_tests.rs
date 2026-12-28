@@ -569,7 +569,9 @@ mod on_files {
     /// output unwritten and the
     /// entry's bytes kept. Where standard output takes no write the run ends at status 3 with the record written
     /// whole, and its sentence stands between the notes and the observations. A usage fault ends at status 2
-    /// with the usage behind its sentence.
+    /// with the usage behind its sentence. The record that the run writes states the paired figures ahead of
+    /// the reference, for the fixture pair with every position paired and none left out, and the usage
+    /// states the member, its rule and what a row leaves out.
     #[test]
     fn a_run_of_lines_writes_its_notes_then_the_record_then_the_lines() {
         let (scratch, paths) = planted("raw-pair-ran");
@@ -613,6 +615,23 @@ mod on_files {
         );
         assert_eq!(out, printed());
         assert_eq!(fs::read_to_string(&fresh).unwrap(), held);
+        let paired = ",\"paired\":{\"by\":\"tape-position\",\"unpaired\":null,\"rows\":{\
+                      \"hit-latency-p50\":{\"us\":7268,\"paired\":2211,\"left_out\":0},";
+        let closing =
+            "\"fill-latency-p99\":{\"us\":16343,\"paired\":789,\"left_out\":0}}},\"reference\":{";
+        assert!(held.contains(paired) && held.contains(closing), "{held}");
+        for sentence in [
+            "Ahead of reference the record states, under paired, one figure over both files for each of \
+             the five latency rows, which no MEASURE line and no bound reads.",
+            "The pairing is by the tape's position, and by states that rule's word, tape-position",
+            "left_out, the count of the row's positions left out, which are each position whose row did \
+             not end ok in one file or in both and each position that the volume's file does not hold",
+            "A held read is no row, stands at no position and enters neither count.",
+            "an object of reason, the word row-count, and the two counts, volume_rows and positions",
+            "it is never pooled with the figure of a pair whose volume's file holds every row",
+        ] {
+            assert!(usage().contains(sentence), "the usage states: {sentence}");
+        }
         assert_eq!((notes.lines().count(), observed.lines().count()), (3, 9));
         assert!(
             !notes.contains("MEASURE") && !observed.contains("MEASURE"),

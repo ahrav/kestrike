@@ -96,6 +96,31 @@
 //! reason for which the part names none, as `allowance::named` names it for a throughput part and
 //! `allowance::control` for a control, and is empty beside a word.
 //!
+//! Ahead of its last member the record states, under `paired`, one figure over both files for each of the
+//! five latency rows, which no `MEASURE` line and no bound reads. The two files come from two runs of one
+//! tape, and a tape position is one row of the open section's steady span, with one operation and one class.
+//! The wire's open part holds a row for each position, in the tape's order, and so does the volume's, but
+//! for the file of a run that wrote nothing, whose open part holds the reads alone: its row `i` stands at
+//! the tape's read `i`. A row of the kind counts the positions of its operation, and the large object's row
+//! those of the large object's body size, as its line counts the volume's rows. A position is paired where
+//! both files hold a row of it and both rows ended `ok`, and it gives one sum, of the two rows' latencies.
+//! Every other position that the row counts is left out: one whose row ended otherwise in either file, and
+//! one that the volume's file does not hold. Under `rows` and its name each row states `us`, the sum at the
+//! nearest rank of the row's quantile in microseconds, or `null` where no position is paired, `paired`, the
+//! count of the positions paired, and `left_out`, the count of those left out. The held reads of a run that
+//! held one are no rows, stand at no position and enter neither count. `by` holds the word `tape-position`,
+//! the pairing's rule, so that two records are read as paired by one rule. The map from the volume's rows to
+//! their positions is checked and not assumed: where the volume's open part holds another count of rows than
+//! the positions its run holds, `unpaired` is an object of `reason`, the word `row-count`, `volume_rows`,
+//! the count of those rows, and `positions`, the count of those positions; no row is paired and each figure
+//! is `null`, since a pairing moved by one row would read as a figure. For every other pair `unpaired` is
+//! `null`. The reader refuses a volume's file of another count ahead of the record, so a record that the
+//! command writes states `null` there. A sum is taken whole, in 128 bits, and a row's sums stand in one
+//! list while the row is ranked, the three hit quantiles sharing theirs: 16 bytes for each paired position,
+//! by a reservation that can fail. The figure of a pair whose volume's run wrote nothing is a figure over
+//! reads alone, and the figure of a pair whose volume's file holds every row is another: the two are never
+//! pooled.
+//!
 //! The record's last member, `reference`, holds the `commit` and the `patches` of the run's reference: the
 //! commit and the digest of its patch set that both files met.
 
@@ -103,7 +128,8 @@ use std::fmt::Write;
 
 use super::allowance::{self, Given, Mix, risen};
 use super::derive::{
-    Roomless, by_class, large, latencies, lost_slots, per_second, placed, ranked, rate, tenths,
+    ROWS, Roomless, by_class, kept, large, latencies, lost_slots, per_second, placed, ranked, rate,
+    tenths,
 };
 use super::raw::{Counts, Page, Pages, Part, Raw, Sample, Which, saturation_us};
 use crate::measure::bounds::{P50, P90, P99, Quantile};
@@ -433,15 +459,96 @@ fn allowance(workload: &Workload, given: &Given) -> String {
     )
 }
 
-/// The record of `workload`'s ceiling run from the volume's file and the wire's, in that order: one line that
-/// holds one JSON object with the members `kind`, `volume`, `wire`, `allowance` and `reference`, the fourth
-/// from what an order passed as `given` and the last the run's `reference`, its commit and the digest of
-/// its patch set in that order. The two files are a pair the reader accepted against `workload`.
+/// The word the record states for the rule of its paired figures: a sum is of the two rows at one tape
+/// position.
+const BY_POSITION: &str = "tape-position";
+
+/// The word the record states where the volume's open part holds another count of rows than the tape
+/// positions its run holds, so that no row of it is shown to stand at a position.
+const ROW_COUNT: &str = "row-count";
+
+/// The record's member `paired`, as the module's text states it: for each of the five latency rows the sum
+/// at the nearest rank of the row's quantile over the positions paired, with the count of those positions
+/// and of the positions left out.
+///
+/// The wire's open part is the tape's steady span, row for row: the reader held each of its rows to the tape
+/// row's operation and class, so the positions and what a row of the kind counts are read from it. The
+/// volume's rows are walked beside the positions its run holds, each position, or each read where the run
+/// wrote nothing. That walk is the map from a row of the volume to its position, and it is taken only where
+/// the count of the volume's rows is the count of those positions.
 ///
 /// # Errors
 ///
-/// [`Roomless`] where a list of a part's latencies finds no memory: each takes its room as it grows, by a
-/// reservation that can fail.
+/// [`Roomless`] where a row's sums find no memory.
+fn paired(workload: &Workload, volume: &Raw, wire: &Raw) -> Result<String, Roomless> {
+    let positions = wire.open().samples();
+    let held = |position: &Sample| !(volume.reads_only() && position.above());
+    let rows = volume.open().samples();
+    let places = positions.iter().filter(|position| held(position)).count();
+    let mapped = rows.len() == places;
+    let unpaired = if mapped {
+        "null".to_owned()
+    } else {
+        format!(
+            "{{\"reason\":{},\"volume_rows\":{},\"positions\":{places}}}",
+            quoted(ROW_COUNT),
+            rows.len()
+        )
+    };
+    // Where the map is not shown the volume gives no row, so every position is left out.
+    let rows = if mapped { rows } else { &[] };
+    let large = large(workload);
+    let every = |_: &Sample| true;
+    let [p50, p90, p99, large_p99, fill_p99, ..] = ROWS;
+    type Counted<'a> = (&'a [(&'a str, Quantile)], bool, &'a dyn Fn(&Sample) -> bool);
+    let counted: [Counted; 3] = [
+        (&[(p50, P50), (p90, P90), (p99, P99)], false, &every),
+        (&[(large_p99, P99)], false, &large),
+        (&[(fill_p99, P99)], true, &every),
+    ];
+    let mut members = Vec::new();
+    for (named, above, counts) in counted {
+        let (mut sums, mut left_out, mut rows) = (Vec::new(), 0usize, rows.iter());
+        for position in positions {
+            let row = if held(position) { rows.next() } else { None };
+            if position.above() != above || !counts(position) {
+                continue;
+            }
+            match row.filter(|row| row.ok() && position.ok()) {
+                Some(row) => {
+                    let sum = u128::from(row.latency_us()) + u128::from(position.latency_us());
+                    kept(&mut sums, sum)?;
+                }
+                None => left_out += 1,
+            }
+        }
+        sums.sort_unstable();
+        for &(name, q) in named {
+            let figure = ranked(&sums, q).map_or("null".to_owned(), |sum| sum.to_string());
+            members.push(format!(
+                "{}:{{\"us\":{figure},\"paired\":{},\"left_out\":{left_out}}}",
+                quoted(name),
+                sums.len()
+            ));
+        }
+    }
+    Ok(format!(
+        "{{\"by\":{},\"unpaired\":{unpaired},\"rows\":{{{}}}}}",
+        quoted(BY_POSITION),
+        members.join(",")
+    ))
+}
+
+/// The record of `workload`'s ceiling run from the volume's file and the wire's, in that order: one line that
+/// holds one JSON object with the members `kind`, `volume`, `wire`, `allowance`, `paired` and `reference`, the
+/// fourth from what an order passed as `given`, the fifth the paired figures of the five latency rows and
+/// the last the run's `reference`, its commit and the digest of its patch set in that order. The two files
+/// are a pair the reader accepted against `workload` and one schedule of it.
+///
+/// # Errors
+///
+/// [`Roomless`] where a list of a part's latencies or of a row's paired sums finds no memory: each takes its
+/// room as it grows, by a reservation that can fail.
 ///
 /// # Panics
 ///
@@ -457,12 +564,13 @@ pub fn text(
     placed(volume, wire);
     let (commit, patches) = reference;
     Ok(format!(
-        "{{\"kind\":{},\"volume\":{},\"wire\":{},\"allowance\":{},\
+        "{{\"kind\":{},\"volume\":{},\"wire\":{},\"allowance\":{},\"paired\":{},\
          \"reference\":{{\"commit\":{},\"patches\":{}}}}}\n",
         quoted(workload.kind()),
         file(volume, workload, given)?,
         file(wire, workload, given)?,
         allowance(workload, given),
+        paired(workload, volume, wire)?,
         quoted(commit),
         quoted(patches)
     ))

@@ -6,15 +6,15 @@ use crate::measure::reader::{Value, parse};
 use crate::measure::workload::Workload;
 use crate::tools::measure_raw_pair::allowance::Given;
 use crate::tools::measure_raw_pair::allowance::tests::given;
-use crate::tools::measure_raw_pair::derive::Roomless;
 use crate::tools::measure_raw_pair::derive::tests::derive;
 use crate::tools::measure_raw_pair::derive::tests::{
     COUNTS, above_figures, doubled, doubled_of, failed, fill_medians, hit_part_lost, lasting,
     lossy, lost, nearest, tenthed, waited,
 };
+use crate::tools::measure_raw_pair::derive::{ROWS, Roomless};
 use crate::tools::measure_raw_pair::raw::tests::{
-    COMMIT, PATCHES, UNASKED, armed, counted, drained, overdue, paged, read, read_for, samples,
-    samples_at, silent, taped, unstated, with_part, workload, workload_at,
+    COMMIT, PATCHES, UNASKED, armed, counted, drained, overdue, paged, part, read, read_for,
+    samples, samples_at, silent, taped, unstated, with_part, workload, workload_at,
 };
 use crate::tools::measure_raw_pair::raw::{Counts, Part, Raw, Snapshot, Which};
 
@@ -657,7 +657,11 @@ fn each_rate_part_of_the_wire_holds_the_readings_of_the_regime_s_rule() {
                   \"threshold_bytes_per_s\":906714058}}";
     let reference =
         format!(",\"reference\":{{\"commit\":\"{COMMIT}\",\"patches\":\"{PATCHES}\"}}}}\n");
-    assert!(record.ends_with(&[stated, &reference].concat()), "{record}");
+    // `allowance` stands ahead of the paired figures, and the reference ends the record.
+    let closed = |record: &str, stated: &str| {
+        record.contains(&[stated, ",\"paired\":{"].concat()) && record.ends_with(&reference)
+    };
+    assert!(closed(&record, stated), "{record}");
     // The four values are the ones given: another name, other rates and another share stand as given,
     // with the terms of those rates.
     let other = Given {
@@ -673,7 +677,7 @@ fn each_rate_part_of_the_wire_holds_the_readings_of_the_regime_s_rule() {
                   \"threshold_bytes_per_s\":90973046},\
                   \"fill\":{\"cap_bytes_per_s\":120895207,\"peak_bytes_per_s\":181342811,\
                   \"threshold_bytes_per_s\":90671405}}";
-    assert!(record.ends_with(&[stated, &reference].concat()), "{record}");
+    assert!(closed(&record, stated), "{record}");
     let caps = |cap: u64| {
         record
             .matches(&format!("\"cap_bytes_per_s\":{cap},\"regime\""))
@@ -985,4 +989,249 @@ fn a_list_of_latencies_that_finds_no_memory_ends_the_record() {
         super::text(&workload, &volume, &wire, &given, (COMMIT, PATCHES))
     });
     assert_eq!(recorded, Err(Roomless(512)));
+}
+
+/// `text`, a wire's fixture file of seed 3, with the latencies of the open part's rows that ended `ok` run
+/// the other way: of a class's `n` hits the one that lasts `100 + 2000 * c + 2 * j` lasts
+/// `100 + 2000 * c + 2 * (n - 1 - j)`, and of the 789 fills the one that lasts `5000 + 2 * j` lasts
+/// `5000 + 2 * (788 - j)`. Each class's hits and the fills together hold the latencies they held, so the
+/// figures of the file's hits and of its fills stand, and a position's exchange is short where its read or
+/// write is long.
+fn against(text: &str) -> String {
+    let turned = |line: &str| {
+        let fields: Vec<&str> = line.split(',').collect();
+        let stamp = |at: usize| fields[at].trim_start_matches('[').parse::<u64>();
+        let (intended, end) = (stamp(0).expect("a stamp"), stamp(2).expect("a stamp"));
+        let (least, rows) = match (fields[3], fields[4].parse::<usize>()) {
+            ("\"hit\"", Ok(class)) => (100 + 2000 * class as u64, COUNTS[class]),
+            _ => (5000, 789),
+        };
+        let end = intended + 2 * least + 2 * (rows - 1) - (end - intended);
+        let [intended, start, op, class] = [0, 1, 3, 4].map(|at| fields[at]);
+        format!("{intended},{start},{end},{op},{class},\"ok\"]\n")
+    };
+    let rewritten = |(at, line): (usize, &str)| match line.ends_with(",\"ok\"]") {
+        true if (2..3002).contains(&at) => turned(line),
+        _ => format!("{line}\n"),
+    };
+    text.lines().enumerate().map(rewritten).collect()
+}
+
+/// The member `paired` of the two files' record, parsed: the word under `by`, the value under `unpaired`
+/// and, for each row in the member's order, the row's name with its `[us, paired, left_out]`.
+fn paired(volume: &Raw, wire: &Raw) -> (Value, Value, Vec<(String, [Value; 3])>) {
+    let text = super::paired(&workload(), volume, wire).expect("the paired sums find memory");
+    let value = parse(text.as_bytes()).expect("the member is one JSON value");
+    let Value::Object(rows) = member(&value, "rows") else {
+        panic!("rows is no object");
+    };
+    let stated = |(name, row): &(String, Value)| {
+        let figures = ["us", "paired", "left_out"].map(|key| member(row, key).clone());
+        (name.clone(), figures)
+    };
+    let (by, unpaired) = (member(&value, "by"), member(&value, "unpaired"));
+    (
+        by.clone(),
+        unpaired.clone(),
+        rows.iter().map(stated).collect(),
+    )
+}
+
+/// The five latency rows as `paired` states them: the kind's first five rows by name, each with its
+/// `[us, paired, left_out]`, `None` for a `null`.
+fn rows(figures: [[Option<u64>; 3]; 5]) -> Vec<(String, [Value; 3])> {
+    let named = ROWS[..5].iter().zip(figures);
+    named
+        .map(|(name, figures)| ((*name).to_owned(), held(figures)))
+        .collect()
+}
+
+/// The pairing's word, which each pair states under `by`.
+fn by_position() -> Value {
+    Value::Text("tape-position".to_owned())
+}
+
+/// What `paired` states of the hits and of the large object for the volume's fixture file beside the wire's
+/// file [`against`] it, where the volume's file holds every read and each read and hit ended `ok`.
+const HITS: [[Option<u64>; 3]; 4] = [
+    [Some(7845), Some(2211), Some(0)],
+    [Some(10_821), Some(2211), Some(0)],
+    [Some(11_020), Some(2211), Some(0)],
+    [Some(8472), Some(690), Some(0)],
+];
+
+/// DERIVED, by the tape's position and not by rank: each of the five latency rows states the sum at the
+/// nearest rank of its quantile over the sums of the two latencies at one tape position, with the positions
+/// paired and those left out, and the member stands between `allowance` and `reference`. The wire's file is
+/// the fixture's [`against`] the volume's. At one position a read of class `c` lasts `1000 + 1000 * c + j`
+/// and its hit `100 + 2000 * c + 2 * (n - 1 - j)`, `j` counting the class's `n` rows, so the position's sum
+/// is `1100 + 3000 * c + 2 * (n - 1) - j`: a class's sums are the `n` whole numbers from
+/// `1100 + 3000 * c + n - 1` up, below the next class's. The classes hold 472, 577, 690 and 472 reads, and
+/// their sums begin at 1,571, 4,676, 7,789 and 10,571. The 2,211 sums have the nearest ranks 1,106, 1,990
+/// and 2,189: the 57th sum of the third class, 7,845, and the 251st and the 450th of the fourth, 10,821 and
+/// 11,020. The large object's 690 sums have the rank 684: 7,789 + 683. A write lasts `9000 + j` and its fill
+/// `5000 + 2 * (788 - j)`, so the 789 sums are the whole numbers from 14,788 up, and the rank 782 gives
+/// 15,569. Each file's own quantiles are the fixture pair's: the reads' median of 3,056 and the hits' of
+/// 4,212 sum to 7,268, so a figure made of the two files' quantiles is not the median of the sums.
+#[test]
+fn each_latency_row_states_the_sum_at_its_rank_over_the_positions_that_ended_ok_in_both_files() {
+    let (volume, plain) = fixture();
+    let wire = read(Which::Wire, &against(&samples(Which::Wire, 3))).unwrap();
+    let [p50, p90, p99, large] = HITS;
+    let fill = [Some(15_569), Some(789), Some(0)];
+    assert_eq!(
+        paired(&volume, &wire),
+        (
+            by_position(),
+            Value::Null,
+            rows([p50, p90, p99, large, fill])
+        )
+    );
+    let (device, transport) = recorded(&volume, &wire);
+    let plain = recorded(&volume, &plain).1;
+    for op in ["hit", "fill"] {
+        let stated = |file: &Value| figures(file, 0, op, "lost");
+        assert_eq!(
+            stated(&transport),
+            stated(&plain),
+            "the {op}s' figures stand"
+        );
+    }
+    let medians = [
+        &figures(&device, 0, "read", "error")[2],
+        &figures(&transport, 0, "hit", "lost")[2],
+    ];
+    assert_eq!(medians, [&Value::Integer(3056), &Value::Integer(4212)]);
+    let record = text(&workload(), &volume, &wire);
+    let Value::Object(members) = parse(record.as_bytes()).expect("the record is one JSON value")
+    else {
+        panic!("the record is no object");
+    };
+    let names: Vec<&str> = members.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["kind", "volume", "wire", "allowance", "paired", "reference"]
+    );
+    let member = super::paired(&workload(), &volume, &wire).unwrap();
+    assert!(
+        record.contains(&format!(",\"paired\":{member},\"reference\":{{")),
+        "the record holds the member as the rule's one function writes it"
+    );
+}
+
+/// A position whose row ended otherwise in either file is left out and counted once, whichever file it is.
+/// On the volume the read of the first class that lasts 1,000 microseconds and the ten reads of the fourth
+/// class that last 4,462 or longer are failed. On the wire the 15 hits of the fourth class at the positions
+/// of that class's last 15 reads, ten of them the failed ones, and the fill at the position of the shortest
+/// write are lost, and the latencies of the rest run [`against`] the volume's. The hits' rows pair 2,195
+/// positions and leave 16 out, where the volume's outcomes alone would leave 11 out and the wire's alone 15.
+/// The sums left are 471 of the first class, from 1,571, the second's 577, the third's 690 and 457 of the
+/// fourth, from 10,586, so the ranks 1,098, 1,976 and 2,174 give the 50th sum of the third class, 7,838,
+/// and the 238th and the 436th of the fourth, 10,823 and 11,021. The large object's row loses none. The
+/// fills' row leaves its greatest sum out, 15,576: the rank 781 of the 788 left gives 14,788 + 780.
+#[test]
+fn a_position_that_ended_ok_in_one_file_alone_is_left_out_and_counted() {
+    let slow = |op: &'static str, class: u8, us: u64| {
+        let rows = format!("\"{op}\",{class},");
+        move |line: &str| line.contains(&rows) && lasting(line) >= us
+    };
+    let fourth = slow("read", 3, 4462);
+    let first = |line: &str| line.contains("\"read\",0,") && lasting(line) == 1000;
+    let volume = failed(|_, line| fourth(line) || first(line));
+    let fourth = slow("hit", 3, 7014);
+    let shortest = |line: &str| line.contains("\"fill\",") && lasting(line) == 5000;
+    let wire = against(&lost(|line| fourth(line) || shortest(line)));
+    let volume = read(Which::Volume, &volume).unwrap();
+    let wire = read(Which::Wire, &wire).unwrap();
+    let ended = |part: &Part| part.samples().iter().filter(|row| !row.ok()).count();
+    assert_eq!((ended(volume.open()), ended(wire.open())), (11, 16));
+    assert_eq!(
+        paired(&volume, &wire),
+        (
+            by_position(),
+            Value::Null,
+            rows([
+                [Some(7838), Some(2195), Some(16)],
+                [Some(10_823), Some(2195), Some(16)],
+                [Some(11_021), Some(2195), Some(16)],
+                [Some(8472), Some(690), Some(0)],
+                [Some(15_568), Some(788), Some(1)],
+            ])
+        )
+    );
+}
+
+/// The volume's file of a run that wrote nothing holds the reads of the open section alone, and its row `i`
+/// is paired with the wire's row at the tape's read `i`: the hits' rows state the figures of the default
+/// run's pair, whose reads last the same, and the fills' row states no figure, with none of its 789
+/// positions paired. A pairing by each file's own index would add a fill's latency to a read's from the
+/// tape's first write on. A run that held a read pairs as the default run does: its held reads are no rows
+/// and enter neither count.
+#[test]
+fn a_file_of_a_run_that_wrote_nothing_pairs_each_read_at_its_tape_position() {
+    let wire = read(Which::Wire, &against(&samples(Which::Wire, 3))).unwrap();
+    let [p50, p90, p99, large] = HITS;
+    let reads = read(Which::Volume, &armed(None, true)).unwrap();
+    assert_eq!(reads.open().samples().len(), 2211);
+    assert_eq!(
+        paired(&reads, &wire),
+        (
+            by_position(),
+            Value::Null,
+            rows([p50, p90, p99, large, [None, Some(0), Some(789)]])
+        )
+    );
+    let held = read(Which::Volume, &armed(Some((3, 1)), false)).unwrap();
+    assert_eq!(paired(&held, &wire), paired(&fixture().0, &wire));
+}
+
+/// The map from the volume's rows to their tape positions is checked: a volume's open part of another count
+/// of rows than the positions its run holds pairs no row. Each figure is `null`, each row leaves all of its
+/// positions out, and `unpaired` states the reason's word with the two counts that differ: for the default
+/// run's file with its last row gone, 2,999 rows at 3,000 positions, and for the file of a run that wrote
+/// nothing with its first read gone, 2,210 rows at 2,211 positions, whose rows would each stand one read
+/// early.
+#[test]
+fn a_volume_s_open_part_of_another_count_of_rows_than_its_positions_pairs_no_row() {
+    let (volume, wire) = fixture();
+    let reads = read(Which::Volume, &armed(None, true)).unwrap();
+    let short = |raw: &Raw, kept: std::ops::Range<usize>| {
+        let open = raw.open();
+        let span = (open.begin_us(), open.end_us());
+        let open = part("open", 0, span, open.samples()[kept].to_vec());
+        with_part(raw.clone(), 0, open)
+    };
+    let unpaired = |volume_rows: u64, positions: u64| {
+        let counts = [("volume_rows", volume_rows), ("positions", positions)];
+        let counts = counts.map(|(name, count)| (name.to_owned(), Value::Integer(count)));
+        let reason = Value::Text("row-count".to_owned());
+        let stated = [vec![("reason".to_owned(), reason)], counts.to_vec()].concat();
+        let left_out =
+            [2211, 2211, 2211, 690, 789].map(|positions| [None, Some(0), Some(positions)]);
+        (by_position(), Value::Object(stated), rows(left_out))
+    };
+    assert_eq!(
+        paired(&short(&volume, 0..2999), &wire),
+        unpaired(2999, 3000)
+    );
+    assert_eq!(paired(&short(&reads, 1..2211), &wire), unpaired(2210, 2211));
+}
+
+/// The sums of a row's paired positions take their room as they grow, by a reservation that can fail. The
+/// 2,211 sums of the hits' rows, of 16 bytes each, ask at the 2,049th for the room of 4,096: under an
+/// allocator that refuses a request of those 65,536 bytes the member is not written and the refusal names
+/// the 2,048 sums the list holds, where a growth that cannot fail would end the process, and under one that
+/// takes them the member stands.
+#[test]
+fn the_paired_sums_that_find_no_memory_end_the_record() {
+    let (volume, wire) = fixture();
+    let workload = workload();
+    let stated = |limit: usize| limited(limit, || super::paired(&workload, &volume, &wire));
+    assert_eq!(stated(65_535), Err(Roomless(2048)));
+    let member = stated(65_536).expect("the sums find memory");
+    let hits = "\"hit-latency-p50\":{\"us\":7268,\"paired\":2211,\"left_out\":0}";
+    assert!(
+        member.contains(hits),
+        "the fixture pair's latencies run together, and the median sum is the two medians' sum"
+    );
 }
