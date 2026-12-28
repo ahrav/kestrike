@@ -9,7 +9,7 @@
 //! - ONE-NAME: [`named`] alone names the directory, from the device and inode numbers of the owner's state
 //!   directory.
 //! - UNDER-THE-OWNER-LOCK: The opener holds the owner lock.
-//! - POOL-KEPT: [`started`] takes a pool directory whose sticky bit is set or whose write right is its
+//! - POOL-KEPT: [`started`] takes a pool directory that root or the calling thread's user owns and whose sticky bit is set or whose write right is its
 //!   owner's alone.
 //! - OWN-DIRECTORY: Creation is exclusive and sets mode 0700. For an existing entry, the opener uses
 //!   `O_NOFOLLOW` and requires a directory on the pool's file system owned by the calling thread's user,
@@ -343,18 +343,28 @@ impl HeldStart {
     }
 }
 
-/// `kept_pool` returns `PermissionDenied` for a pool directory that its group or other users can write while
-/// its sticky bit is clear.
-fn kept_pool(above: &HeldDirectory, pool: &Path) -> io::Result<()> {
-    let mode = above.metadata()?.mode();
+/// `kept` refuses a pool directory of mode `mode` that `owner` owns for a start of the user `own`. The sticky
+/// bit leaves a directory's owner the right to rename each entry, so the owner is root or `own`.
+fn kept(mode: u32, owner: u32, own: u32) -> Result<(), &'static str> {
+    if owner != 0 && owner != own {
+        return Err(
+            "a user other than root and this owner's owns the pool and can rename this owner's directory",
+        );
+    }
     if mode & 0o022 != 0 && mode & 0o1000 == 0 {
-        return Err(refused(
-            pool,
+        return Err(
             "the pool's group or other users can write it and its sticky bit is clear, so another user can \
-             rename this owner's directory",
-        ));
+                    rename this owner's directory",
+        );
     }
     Ok(())
+}
+
+/// `kept_pool` returns `PermissionDenied` with the refusal of [`kept`].
+fn kept_pool(above: &HeldDirectory, pool: &Path) -> io::Result<()> {
+    let found = above.metadata()?;
+    let own = fs::metadata("/proc/thread-self")?.uid();
+    kept(found.mode(), found.uid(), own).map_err(|why| refused(pool, why))
 }
 
 fn started(pool: &Path, owner: &str) -> io::Result<HeldMemory> {

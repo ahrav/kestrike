@@ -814,6 +814,8 @@ A start on a host of the no-IOMMU list keeps its memory in files of a directory 
 it is refused, with the pool's path in its line, where the group or other users can write the pool's directory
 while its sticky bit is clear, because another user could then rename the directory that holds a killed
 owner's pages: give the pool's directory mode 0700, or set its sticky bit, and start again.
+It is refused as well where a user other than root and the owner's own owns the pool's directory, since the
+sticky bit leaves a directory's owner the right to rename each entry: give the directory to root or to the owner's user.
 
 On this tree the owner binary is a lab build ([RB-activation](RB-activation.md)). Its start gives the proof no
 mark of the instance the entry's bind bound, since a bind writes mappings format 4, which holds none, so the
