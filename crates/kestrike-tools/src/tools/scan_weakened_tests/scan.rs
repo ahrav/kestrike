@@ -235,7 +235,7 @@ fn ignores(old: &str, new: &str) -> Vec<Change> {
 /// `lost` reports each fn name whose declarations with [`TEST`] fall in number from `old` to `new` while its
 /// unmarked declarations rise. Attribute loss requires the same function name in both versions.
 fn lost(old: &str, new: &str) -> Vec<Change> {
-    if new.is_empty() || !old.contains(TEST) {
+    if !old.contains(TEST) {
         return Vec::new();
     }
     let after: HashMap<String, [usize; 2]> = tests(new).into_iter().collect();
