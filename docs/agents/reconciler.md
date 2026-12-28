@@ -1030,7 +1030,10 @@ and the first report a new run reads. A zone whose ticks start more than
 `silent_us + report_period_us + tick_us` apart, 80 s at a report period of
 10 s and the default `tick_us`, reads no nomination and so starts no
 takeover fence. The spacing of two tick starts is the difference of
-`observed_us` in two consecutive documents of one run. An overrun line,
+`observed_us` in two documents of one run whose `tick` numbers differ by
+one: the service replaces `status.json` at each tick, so two documents
+that a collector holds can stand several ticks apart, and their
+difference then spans as many starts. An overrun line,
 `tick <n> took <d> us, longer than tick_us (<t> us)`, whose `<d>` is above
 that sum on every tick shows this state ([a late
 status](../runbooks/failover/RB-control-plane.md#a-late-status)). A shorter
@@ -1054,12 +1057,14 @@ periods. And the collection delay falls, from one status to the second
 behind it, by no more than the sum less twice the window: 40 s at the
 defaults, and at least one tick period under a window of twice `tick_us`.
 Past that fall the row can stay quiet through the state: statuses that
-ticks of 1 s at a report period of 1 s, whose sum is 8 s, publish 9 s
-apart, and that a backlog delivers 2 s apart, fire no window of 2 s.
+ticks of 1 s at a report period of 4 s, whose sum is 29 s, publish 30 s
+apart, at 0 s, 30 s and 60 s, and that a backlog delivers at 60 s, 62 s
+and 64 s, fire no window of 2 s.
 Neither the loop nor the evaluator holds the delivery to that bound. The
 row also fires far below
 that spacing, so its firing shows a late status, and the difference of
-`observed_us` in the two documents, held against the sum, shows the state.
+`observed_us` in two documents whose `tick` numbers differ by one, held
+against the sum, shows the state.
 The shard's row reads `Protected`. Where the loop acts and the
 standby's nomination stands, the End it awaits alarms `Fence` once it has
 waited `ZoneBounds::fence_us`, and `fence-overdue` fires. A loop that acts meets an earlier limit:
@@ -4436,17 +4441,19 @@ again.
    chooses the configuration that it starts the program with, and the
    file that its own arguments name shows nothing of that. A service whose
    `path=` or whose `--config` file cannot be read as stated has no zone
-   shown either. Every command of the service is read so, and not its
-   `ExecStart=` alone:
+   shown either. Every command of the service is read, and not its first
+   `ExecStart=` line alone:
    `systemctl show -p ExecCondition -p ExecStartPre -p ExecStartPost -p ExecReload -p ExecStop -p ExecStopPost <unit>`,
    under the same manager, prints a line for each further command the
-   unit holds. A service with such a line whose `path=` file that digest
-   does not show a reconciler executable, or whose `argv[]` starts a run
-   under another `--config` file than its `ExecStart=` names, has no zone
-   shown and holds the takeover: a command beside the main one can start
-   a run of another zone from its own state directory, also from a
-   service that stands in its restart delay with no process for row 6 to
-   read. A service that row 4 printed whose
+   unit holds, as the `ExecStart=` reply prints one for each command of
+   that setting. A service has its zone shown only where the two replies
+   hold one line in all, its `ExecStart=` line: one with a second
+   `ExecStart=` line or a line of the six has no zone shown and holds the
+   takeover, whatever that line's `path=` and `argv[]` read. A command
+   beside the main one can start a run of another zone from its own state
+   directory, also from a service that stands in its restart delay with
+   no process for row 6 to read, and the arguments that a reply displays
+   do not show which file a command opens. A service that row 4 printed whose
    `argv[]` is neither has no zone shown and holds the takeover:
    its `ExecStart=` can run a wrapper, and another of its `Exec` lines can
    start the program. A reply with no `ExecStart=` line shows nothing
@@ -4513,7 +4520,8 @@ number, the run is another zone's and stays. Every other listed run, one
 whose file changed, was replaced, is reached through a link or cannot be
 read among them, has no zone shown: send it no signal and take nothing over
 while it runs. A service of row 5 is sorted by the same rule, from the
-file its `ExecStart=` names: a service of the zone is disabled and stopped
+file its `ExecStart=` names, where row 5 read that line as the service's
+one command: a service of the zone is disabled and stopped
 as the next paragraph states, whatever its state, a service of another zone stays, and a
 service whose zone is not shown, or whose row 5 is unread, holds the
 takeover.
