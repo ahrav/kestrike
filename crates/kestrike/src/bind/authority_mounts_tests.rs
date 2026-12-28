@@ -411,18 +411,18 @@ fn code(outcome: Result<(), i32>) -> i32 {
     outcome.err().unwrap_or(0)
 }
 
-fn dropped_over_a_bind(outside: &Path, made: Option<(Fixture, Setup)>) -> Result<(), i32> {
+/// The copy drops `Fixture` and `Setup` with both bind mounts active in its mount namespace; the parent removes
+/// both trees in its original mount namespace.
+fn dropped_over_a_bind(outside: &Path, made: &mut Option<(Fixture, Setup)>) -> Result<(), i32> {
     own_user_namespace(libc::CLONE_NEWNS).map_err(|_| NO_NAMESPACE)?;
-    let (fixture, setup) = made.ok_or(NO_LAYOUT)?;
-    let placed = [&fixture.root, &setup.state]
-        .into_iter()
-        .try_for_each(|tree| {
-            let (outside, at) = (outside.to_str().ok_or(NO_LAYOUT)?, tree.join("bound"));
-            bound(outside, at.to_str().ok_or(NO_LAYOUT)?)
-        });
-    let dropped = || drop((fixture, setup));
+    let (fixture, setup) = made.as_ref().ok_or(NO_LAYOUT)?;
+    for tree in [&fixture.root, &setup.state] {
+        let (outside, at) = (outside.to_str().ok_or(NO_LAYOUT)?, tree.join("bound"));
+        bound(outside, at.to_str().ok_or(NO_LAYOUT)?)?;
+    }
+    let dropped = || drop(made.take());
     let _torn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(dropped));
-    placed
+    Ok(())
 }
 
 /// `judged` returns whether the copy ended at a refusal of the host, and panics for every other code than 0.
@@ -600,7 +600,7 @@ fn a_directory_bound_below_a_fixture_s_tree_and_a_setup_s_keeps_its_file_behind_
             let outside = root.0.join("plain");
             fs::write(outside.join("kept"), "kept").unwrap();
             let mut made = Some((Fixture::new(512), Setup::new()));
-            let outcome = in_a_copy_by(until, || code(dropped_over_a_bind(&outside, made.take())));
+            let outcome = in_a_copy_by(until, || code(dropped_over_a_bind(&outside, &mut made)));
             let kept = fs::read(outside.join("kept")).ok();
             drop(made);
             drop(root);
