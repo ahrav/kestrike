@@ -18,7 +18,7 @@ while read -r name value; do
 done < /proc/self/status
 ls -l /proc/$$/fd
 for word in load steady saturation; do
-  if [ "$FAULT" = "$KESTRIKE_CELL_ADMITTED_SERIAL $word" ]; then exit 3; fi
+  if [ "$FAULT" = "$KESTRIKE_CELL_ADMITTED_SERIAL $word" ]; then echo "measure: $word is refused" >&2; exit 3; fi
   eval "echo $word >&$ready"
   if ! eval "read -r held <&$go"; then echo "closed at $word"; exit 4; fi
   echo "$KESTRIKE_CELL_ADMITTED_SERIAL $held" >> "$LOG"
@@ -121,7 +121,9 @@ fn an_early_end_closes_the_other_gates_and_signals_no_owner() {
     let asked = asked(&scratch.0, "B steady");
     let ran = asked.ran(&now_us).expect("the owners run");
     let why = ran.refusal.as_deref();
-    assert_eq!(why, Some("owner 1 ended its gate behind 1 words"));
+    let own = "owner 1 ended its gate behind 1 words; the first line of owner 1's error is: \
+               measure: steady is refused";
+    assert_eq!(why, Some(own));
     assert_eq!(
         exits(&ran),
         [(Some(4), None), (Some(3), None), (Some(4), None)]
@@ -174,4 +176,43 @@ fn an_owner_past_the_limit_is_left_running_unsignalled_and_named() {
         log().matches("whole").count() == 3
     });
     assert!(whole, "an owner did not outlive the command: {:?}", log());
+}
+
+#[test]
+fn an_owner_of_a_local_kind_gets_its_drive_s_serial_and_a_cache_name_of_its_own() {
+    let given = |kind: Option<&str>, serials: [&str; 2]| {
+        let scratch = Scratch::new("measure-host-start");
+        let mut asked = asked(&scratch.0, "");
+        asked.args[1] =
+            "echo \"${KESTRIKE_CELL_VOLUME-unset} ${KESTRIKE_CELL_SERIAL-unset}\"".into();
+        let kind = kind.map(|kind| ("KESTRIKE_CELL_KIND".into(), kind.into()));
+        asked.environ.extend(kind);
+        asked.owners.truncate(2);
+        for (owner, serial) in asked.owners.iter_mut().zip(serials) {
+            serial.clone_into(&mut owner.serial);
+        }
+        asked.ran(&now_us).expect("the owners run");
+        [0, 1].map(|at| said(&asked, at).trim_end().to_owned())
+    };
+    let disks = ["AWS1443058ED4B66BB25", "AWS2255A9A263E95AE4E"];
+    for kind in ["nvme", "hdd"] {
+        let names = given(Some(kind), disks);
+        let names = names
+            .each_ref()
+            .map(|line| line.split_once(' ').expect("two values"));
+        assert_eq!(names.map(|(_, serial)| serial), disks, "{kind}");
+        for (name, _) in names {
+            let digits = name.strip_prefix("vol-").expect("a cache name");
+            let hex = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
+            assert!(
+                (1..=17).contains(&digits.len()) && digits.bytes().all(hex),
+                "{name}"
+            );
+        }
+        assert_ne!(names[0].0, names[1].0, "{kind}");
+    }
+    let volumes = ["vol0a1b2c3d4e5f60718", "vol0a1b2c3d4e5f60719"];
+    let own = volumes.map(|volume| format!("{volume} unset"));
+    assert_eq!(given(Some("hdd"), volumes), own);
+    assert_eq!(given(None, volumes), ["unset unset"; 2]);
 }

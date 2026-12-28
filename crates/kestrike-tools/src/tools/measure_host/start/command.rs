@@ -7,7 +7,7 @@ use super::super::record::or_null;
 use super::super::share::members;
 use super::super::unit::listed;
 use super::gate::WORDS;
-use super::owners::{Asked, CPUS_BELOW, OWN, Owner, Ran};
+use super::owners::{Asked, CPUS_BELOW, KIND, LOCAL, OWN, Owner, Ran};
 use crate::environ::{self, Environ};
 use crate::hardware_host::{Clocks, System};
 use crate::measure::input;
@@ -26,11 +26,14 @@ const USAGE: &str = "\
 usage: measure-host start --owner DEVICE=SERIAL@CPUS [--owner DEVICE=SERIAL@CPUS]... --dir DIR
                           [--load-at-us N] -- PROGRAM [ARGUMENT]...
 start runs PROGRAM once for each owner on this host, in step through each one's step gate, and waits for all
-of them. PROGRAM is kestrike-measure measure in a run. This command's environment holds the variables that
+of them. PROGRAM is kestrike-measure measure in a run of the kind ebs, and kestrike-measure kinds-measure with
+KESTRIKE_CELL_KIND set to nvme or hdd for those kinds. This command's environment holds the variables that
 the owners share, KESTRIKE_CELL_LIMIT_S among them. The command adds each owner's own and refuses one that is
 set already: KESTRIKE_CELL_DEVICE and _ADMITTED_SERIAL from --owner; _STATE, a new directory of mode 0700 in
 DIR; _STEP, the ends of two pipes that no other owner inherits; and _HUGEPAGES, an equal share of node 0's
-free 2 MiB pages. DIR is a new directory, which the command makes.
+free 2 MiB pages. Where KESTRIKE_CELL_KIND is set it also adds _SERIAL, the drive's serial, and _VOLUME, a
+cache name made from that serial; an st1 volume gets its volume ID as _VOLUME and no _SERIAL.
+DIR is a new directory, which the command makes.
 CPUS is a list as 0-3,8 of two processors or more below 128, on which the owner alone runs. The measuring
 thread takes the one it starts on, and the others hold its helpers.
 An owner writes a phase's word when it is ready for the phase. The command writes the word back to all once
@@ -41,7 +44,8 @@ SIGHUP to this command: each owner then ends by itself at its next wait. The com
 host with no IOMMU a killed owner leaves its drive able to write to memory. An owner's own limit ends it, and
 the command waits at most that limit and 120 seconds more; it then ends, names the owner and leaves it running.
 DIR keeps each owner's state directory owner-N, its standard output owner-N.out and error owner-N.err, and
-start-record, one JSON object with each release's instant, each owner's exit or signal, and the refusal.
+start-record, one JSON object with each release's instant, each owner's exit or signal, and the refusal, which
+ends with the first line of a failed owner's error.
 Exit 0: every owner exited 0 behind its last phase. Exit 1: another end; start-record holds the cause. Exit 2:
 a usage fault, too few pages, a variable or a clock that is not read, or an entry at DIR. Exit 3: start-record
 is not written.
@@ -106,9 +110,14 @@ fn arguments(args: &[OsString], environ: Environ) -> Result<Asked, String> {
     }
     if let Some(name) = OWN
         .iter()
+        .chain(&LOCAL)
         .find(|name| environ::get(&environ, name).is_some())
     {
         return Err(format!("{name} is set, and each owner gets its own"));
+    }
+    let kind = environ::get(&environ, KIND);
+    if let Some(kind) = kind.filter(|kind| *kind != "nvme" && *kind != "hdd") {
+        return Err(format!("{KIND} reads {kind:?} and takes nvme or hdd"));
     }
     let limit = "KESTRIKE_CELL_LIMIT_S";
     let limit_s = number(
