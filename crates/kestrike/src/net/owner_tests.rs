@@ -39,7 +39,7 @@ use crate::sim::round::{Act, Actor, afresh, push_each, round};
 pub(super) const ENDPOINT: u32 = 0x00E1_0001;
 pub(crate) const PRINCIPALS: [u32; 2] = [0x0C11, 0x0C12];
 const KEYS: [[u8; 32]; 2] = [[0x6B; 32], [0x6C; 32]];
-pub(super) const CAPS: Caps = Caps {
+pub(crate) const CAPS: Caps = Caps {
     slots: 4,
     window: 4,
 };
@@ -142,12 +142,6 @@ pub(crate) const FOUR_SLOTS: OwnerConfig = OwnerConfig {
     caps: CAPS,
     request_slots: 8,
     peer_requests: 4,
-    ..OWNER
-};
-
-/// The standard owner as the hardware cases ran and were measured under it: [`OWNER`] under a session slot cap of four, above its share of two records a peer.
-pub(crate) const MEASURED_OWNER: OwnerConfig = OwnerConfig {
-    caps: CAPS,
     ..OWNER
 };
 
@@ -4807,13 +4801,13 @@ fn every_startup_refusal_leaves_the_budget_unchanged() {
     );
 }
 
-/// Three hardware harnesses read [`MEASURED_OWNER`]: the gated exercises' client takes its caps, and the owners of the ignored cases `host_pair_tests::the_owner_serves_the_volume` and `ena_hardware_tests::the_owner_serves` start under it. The case states each of its values by a literal, so that a change of [`OWNER`] or of [`CAPS`] reaches none of the three without failing here: a session slot cap of four in a window of four, four request slots of which a peer's share is two, and each other value the standard owner has. The run wait and the copy budget of nine fragments are the standard owner's since a PUT of one extent gained its wait for a free run, and a figure of the two ignored hardware cases taken before that ran under a copy budget of 65,536 bytes, with no such wait for a PUT of one extent.
+/// The owners of the ignored hardware cases `host_pair_tests::the_owner_serves_the_volume` and `ena_hardware_tests::the_owner_serves` start under [`OWNER`]. The case states each of its values by a literal, so that a change of [`OWNER`] reaches neither without failing here: a session slot cap of two in a window of four, four request slots of which a peer's share is two, and each other value the standard owner has. A figure of the two cases taken under a session slot cap of four is of another shape. The run wait and the copy budget of nine fragments are the standard owner's since a PUT of one extent gained its wait for a free run, and a figure of the two cases taken before that ran under a copy budget of 65,536 bytes, with no such wait for a PUT of one extent.
 #[test]
-fn the_hardware_harnesses_owner_holds_the_values_they_were_measured_under() {
-    let measured = OwnerConfig {
+fn the_standard_owner_holds_the_values_the_hardware_owners_start_under() {
+    let stated = OwnerConfig {
         endpoint: 0x00E1_0001,
         caps: Caps {
-            slots: 4,
+            slots: 2,
             window: 4,
         },
         serve: ServeConfig {
@@ -4856,7 +4850,7 @@ fn the_hardware_harnesses_owner_holds_the_values_they_were_measured_under() {
             wake: 4,
         },
     };
-    assert_eq!(MEASURED_OWNER, measured);
+    assert_eq!(OWNER, stated);
 }
 
 /// An owner whose fill table holds no record joins nothing, so its start holds the lookup work to no join. Over an index of depth one whose one shard keeps no fill record, an owner with joins on and no PUT starts at the least proved miss, 11 + 15 * 2 = 41 steps, and under that work answers a GET of an absent key `Missing` with no join counted as out of work.
