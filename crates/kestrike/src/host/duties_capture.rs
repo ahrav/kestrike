@@ -869,7 +869,10 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             let unit_us = capture.policy.paced_unit_ns().div_ceil(1_000);
             let paced_us = (commands / 2).saturating_mul(unit_us);
             let needs = paced_us.max(owner.unit_share_span(commands, window));
-            let presses = leaves == 0 || needs > leaves;
+            // When an exit waits for the pass, `owner.replacing()` is true, or `own_cut` returns `None`,
+            // `left <= capture.lets.max(margin)` presses the policy regardless of `needs`.
+            let within = !spreads && left <= capture.lets.max(margin);
+            let presses = leaves == 0 || needs > leaves || within;
             if presses {
                 capture.policy.press(nanos(now));
             }

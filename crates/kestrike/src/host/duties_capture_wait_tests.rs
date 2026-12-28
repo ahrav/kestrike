@@ -625,6 +625,8 @@ fn paced_storage() -> crate::storage::Storage<crate::storage::test_platform::Tes
 struct Apart {
     /// The units of the pass's stage.
     units: u64,
+    /// Whether the policy was boosted on a turn of the pass's unit writes.
+    pressed: bool,
     /// The turn times at which the pass's first and second unit writes were staged.
     staged_at: (Option<u64>, Option<u64>),
     published: u64,
@@ -633,8 +635,9 @@ struct Apart {
 /// Runs a capturing tenure over the warm volume under [`paced_storage`]. Its first pass publishes the checkpoint
 /// its record then names. One record more enters the log, and the tenure's second pass starts on the byte trigger
 /// once that record is durable, over a log whose head stands. With `waited_on` the tenure's roll is due from the
-/// second pass's start. The duties step at the period alone, as in [`pass_with`].
-fn second_pass(waited_on: bool) -> Apart {
+/// second pass's start. `lets` is what the pass reads as the blocks a pass lets in and the margin. The duties step
+/// at the period alone, as in [`pass_with`], so no projection replaces `lets`.
+fn second_pass(waited_on: bool, lets: u64) -> Apart {
     use crate::host::recover_tests::own_holds;
     use crate::host::serve::loop_tests::staged_over_on;
     staged_over_on(
@@ -649,6 +652,7 @@ fn second_pass(waited_on: bool) -> Apart {
             let (mut records, mut asked) = (0_u64, 0_u64);
             let mut read = Apart {
                 units: 0,
+                pressed: false,
                 staged_at: (None, None),
                 published: 0,
             };
@@ -671,6 +675,7 @@ fn second_pass(waited_on: bool) -> Apart {
                         && passes == 1
                     {
                         read.units = staged.units().len() as u64;
+                        read.pressed |= capture.policy.unit_price().is_some();
                         match unit {
                             Unit::Written(0) => read.staged_at.0 = read.staged_at.0.or(Some(now)),
                             Unit::Written(1) => read.staged_at.1 = read.staged_at.1.or(Some(now)),
@@ -693,6 +698,9 @@ fn second_pass(waited_on: bool) -> Apart {
                         }
                         capture.policy.changed_bytes(u64::MAX);
                         asked += 1;
+                        if passes == 1 {
+                            capture.lets = lets;
+                        }
                         if passes == 1 && waited_on {
                             duties.roll_due = true;
                         }
@@ -718,27 +726,58 @@ fn second_pass(waited_on: bool) -> Apart {
 /// write as soon as the first unit read back equal.
 #[test]
 fn a_second_pass_over_a_standing_head_spreads_its_unit_writes_and_a_due_roll_gets_them_at_once() {
-    let spread = second_pass(false);
+    let spread = second_pass(false, 0);
     let (Some(first), Some(second)) = spread.staged_at else {
         panic!("the second pass staged two unit writes: {spread:?}");
     };
-    assert_eq!((spread.units, spread.published), (2, 2), "{spread:?}");
+    assert_eq!(
+        (spread.units, spread.published, spread.pressed),
+        (2, 2, false),
+        "{spread:?}"
+    );
     let apart = 5 * SHARE_US / spread.units;
     assert!(
         (apart - 20 * ROUND_US..=apart + 20 * ROUND_US).contains(&(second - first)),
         "the second write follows the first by half of five intervals: {spread:?}"
     );
-    let waited_on = second_pass(true);
+    let waited_on = second_pass(true, 0);
     let (Some(first), Some(second)) = waited_on.staged_at else {
         panic!("the second pass staged two unit writes: {waited_on:?}");
     };
     assert_eq!(
-        (waited_on.units, waited_on.published),
-        (2, 2),
+        (waited_on.units, waited_on.published, waited_on.pressed),
+        (2, 2, false),
         "{waited_on:?}"
     );
     assert!(
         second - first <= 20 * ROUND_US,
         "a pass that a due roll waits on runs at the policy's interval: {waited_on:?}"
+    );
+}
+
+/// A pass whose blocks left are within what a pass lets in was pressed at its first unit write before the spread.
+/// A second pass that a due roll waits on is pressed so still. The same pass with nobody waiting stays at the
+/// policy's price over its standing head and spreads its two unit writes half of five intervals apart.
+#[test]
+fn a_pass_a_due_roll_waits_on_is_pressed_within_what_a_pass_lets_in_and_another_is_spread() {
+    let waited_on = second_pass(true, u64::MAX);
+    assert_eq!(
+        (waited_on.units, waited_on.published, waited_on.pressed),
+        (2, 2, true),
+        "{waited_on:?}"
+    );
+    let spread = second_pass(false, u64::MAX);
+    let (Some(first), Some(second)) = spread.staged_at else {
+        panic!("the second pass staged two unit writes: {spread:?}");
+    };
+    assert_eq!(
+        (spread.units, spread.published, spread.pressed),
+        (2, 2, false),
+        "{spread:?}"
+    );
+    let apart = 5 * SHARE_US / spread.units;
+    assert!(
+        (apart - 20 * ROUND_US..=apart + 20 * ROUND_US).contains(&(second - first)),
+        "{spread:?}"
     );
 }
