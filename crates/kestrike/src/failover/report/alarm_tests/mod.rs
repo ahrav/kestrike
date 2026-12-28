@@ -2411,7 +2411,9 @@ fn each_filter_and_hold_guard_keeps_its_twin_silent() {
     assert_eq!(proven, filtered);
 }
 
-/// Deferral and refusal share the `foreign-registrant` value. Only refusal should trigger `registrant-foreign`.
+/// Deferral and refusal share the `foreign-registrant` value, and `registrant-foreign` reads it beside a withdrawal: a
+/// deferral that withdraws nothing raises nothing, and the refusal fires. An entry that keeps a deferred registrant's
+/// label beside a withdrawal for another cause fires as well.
 #[test]
 fn a_registrant_the_owner_defers_raises_nothing_and_its_refusal_fires() {
     use crate::failover::report::{VolumeEntry, Withdrawal};
@@ -2454,10 +2456,10 @@ fn the_withdrawal_filters_name_their_causes() {
     assert_eq!(named("retirement-requested"), unplanned);
 }
 
-/// Of the store route's rows one pages an entry withdrawn for a store regression, once, whatever its watermark reads:
-/// the row of the client's alarm where the client raised one, and `withdrawn-regression` where it raised none or none
-/// was read. A row on another signal can fire beside it: an entry that keeps a deferred registrant's label fires
-/// `registrant-foreign` as well.
+/// Of `store-regression`, `store-instance-change` and `withdrawn-regression` one pages an entry withdrawn for a store
+/// regression, once, whatever its watermark reads: the row of the client's alarm where the client raised one, and
+/// `withdrawn-regression` where it raised none or none was read. A row on another signal can fire beside it: an entry
+/// that keeps a deferred registrant's label fires `registrant-foreign` as well.
 #[test]
 fn a_regression_withdrawal_pages_once_under_each_watermark() {
     use crate::failover::report::{VolumeEntry, WATERMARKS, Watermark, Withdrawal};
@@ -2476,13 +2478,14 @@ fn a_regression_withdrawal_pages_once_under_each_watermark() {
         assert_eq!(firing, [(row.to_owned(), 1)], "{watermark:?}");
     }
     let (registrants, _) = controls::registrant_deferred();
-    let (firing, _) = report_rows_firing(VolumeEntry {
+    let (mut firing, _) = report_rows_firing(VolumeEntry {
         serving: Some(crate::failover::serving::State::Withdrawn),
         withdrawal: Some(Withdrawal::Regression),
         watermark: Watermark::Clear,
         registrants,
         ..controls::owner()
     });
+    firing.sort_unstable();
     let both = ["registrant-foreign", "withdrawn-regression"].map(|row| (row.to_owned(), 1));
     assert_eq!(firing, both, "beside a deferred registrant's label");
 }

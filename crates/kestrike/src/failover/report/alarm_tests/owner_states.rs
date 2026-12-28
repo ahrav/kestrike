@@ -13,6 +13,9 @@
 //! value from the catalog, so a row whose signal, filter, missing policy, window, procedure or route changes fails
 //! here by the value that changed. The case of [`READS`] sets one field of each accepted view to every value the
 //! field can read, and judges the row's label and filter alone: not every such view is one a writer seals.
+//!
+//! Two rows outside those five and both tables, `capture-side-list` and `withdrawn-regression`, have one case each here:
+//! it holds that the row fires once for a run of matching reports of one host, shard and volume, across tenures.
 
 use serde_json::{Value, json};
 
