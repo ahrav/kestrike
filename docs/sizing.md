@@ -826,11 +826,19 @@ for 4,096 residents, 100 for 131,072 and 700 for 917,504. The recovery share
 of 64 MiB a second admits the units of the larger two in 0.4 and 2.7 seconds,
 beside the walk of the pool's slots. On an NVMe device a command carries up
 to 32 units and the share is 200 MB a second, which admits the units of the
-larger two in 0.1 and 0.9 seconds. The journal presses a pass once its
-blocks left to the capacity are at most the blocks a paced pass lets in and
-the margin: the pass then goes on at 400 MB a second, 0.1 and 0.5 seconds
+larger two in 0.1 and 0.9 seconds. The journal presses a pass once the
+log leaves the pass's remaining units less time than the share admits them
+in, or once its blocks left to the capacity are at most the margin: the
+pass then goes on at 400 MB a second, 0.1 and 0.5 seconds
 for the same units, and every other charge to the share stays under 200 MB
-a second. On an EBS volume and a rotating disk the pressed rate is the paced
+a second. The time the log leaves is the time in which its head, at the
+fastest rate the tenure sampled, takes the blocks left above the margin,
+less the time the last pass took from its last unit to the rise of the
+capacity. A pass whose log leaves it longer spaces its unit writes so that
+they end at three fifths of that time, and within five seconds of the
+first; a pass whose log's head stands takes those five seconds. A tenure's
+first pass and a pass that a roll, a requested restart, a transfer or a
+replacement waits on keep the share's rate. On an EBS volume and a rotating disk the pressed rate is the paced
 one. A
 tenure publishes a checkpoint ahead of the end that comes first, while PUTs
 go on. A tenure that opens with its capacity more than 128 blocks under its
