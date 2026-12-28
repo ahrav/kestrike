@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 152 |
+| Revision | 153 |
 | Status | DRAFT |
 | Outcome | Every condition of activation that no code enforces is confirmed and recorded before the change that opens the production gate or a production gate of a sealed kind (step 9), that ships or enables an owner process or its supervisor under a gate an earlier change opened, that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened, that ships or enables a production build that seals a host report under a gate an earlier change opened, or that gives an ungated pairing write a caller outside the zone loop's actuation (step 8), ships; or the gate stays closed and no such owner process, supervisor, service, transport, report-sealing build or caller ships, or is wired or enabled. Behind step 13's signature, a change of an input that step 12's retake rule names ships once step 12 is taken again and step 13 is signed again, or no owner process starts, restarts or takes over a shard warm on a host it bears on. On an open gate, whether or not such a change is proposed, step 11's per-release entry passes for a release and its send, its `Resume` or its move of a host outside the gate goes on at the step of RB-wave or RB-rollback that asked for the entry; or the entry records why it failed and RB-wave or RB-rollback withholds the send, the `Resume` or the move at that step. Ahead of each install of a reconciler executable at the path its unit starts, step 11's status reader entry shows the evaluator's reader for the schema that executable seals, or records the check as waived, and the install goes on; or the entry records why it failed and that executable is kept from that path, or is taken out of it again by a put-back that is read back; behind a put-back that fails or is cut, the file at that path is recorded as unconfirmed. The entry holds no start. |
 | Applies to / excludes | A change that gives one of `HostGate`, `StandbyGate` and `OperatorRelease` a production constructor, ships an owner process or its supervisor, or lets the reconciler service actuate, alone or with the others, and a change that ships or wires such a part ahead of its gate enters with the change that opens that gate; a change that ships or enables an owner process or its supervisor under a gate an earlier change opened; a change that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened; a change that ships or enables a production build that seals a host report under a gate an earlier change opened; a change that opens a production gate of a sealed kind (step 9); and a change that gives an ungated pairing write a caller outside the zone loop's actuation, an operator's retire command among them. Behind step 13's signature it applies also to a change of an input that step 12's retake rule names, on a host that runs an owner process or on which a supervisor can start one; such a change enters at step 12 where no clause ahead of this sentence admits it, and a change that one of them admits runs from step 1. Behind step 13's signature it applies also to a change of an input that the record of one of steps 1 to 11 names, which no other clause of this row admits: such a change takes that step and step 13 again. A directory version, a reported digest and a stored record that change by a step of another runbook are no such change. The ungated pairing writes are the seven that take no gate and take a volume and a shard from their caller as separate inputs: `Reconciler::provision_first`, `Reconciler::provision`, `Reconciler::record_attach_bound`, `Reconciler::retire`, `Reconciler::retire_spare`, `Reconciler::add_spare` and `Reconciler::create_shard` (step 8). On an open gate it applies also to a release sent through [RB-wave](RB-wave.md) step 2 or [RB-rollback](RB-rollback.md) step 2, to an installed release ahead of its `Resume` (RB-wave step 6, RB-rollback step 3) and to one ahead of a move of a host outside the gate (RB-wave step 3, RB-rollback step 3), whether or not such a change is proposed: that release takes step 11's per-release entry alone. On a closed gate as on an open one it applies also to each install of a reconciler executable at the path its unit starts, an install, an upgrade or a rollback of the reconciler service alone and one that a change which enters at step 12 brings among them: that install takes step 11's status reader entry alone, which on an open gate also makes the comparisons of the staged executable's declared set, and a start of the file that stands at that path takes none. Excludes the readiness gates of `verification/readiness/failover.json`, which `bash scripts/tool.sh readiness judge --inputs F` judges through `judge` of `crates/kestrike-tools/src/readiness/receipt.rs`. Excludes also a constructor of `HostGate` or `StandbyGate` that compiles only under the lab cfg `kestrike_lab`, which is no production constructor, and a binary whose default build holds its refusal alone, which is no shipped owner process or supervisor. The exclusion of a build made with the lab cfg holds under three conditions. A setter of the cfg built it: on this tree that is the lab step of the `workspace` lane alone, and a lab run of the hardware sweep becomes a setter when a role's lab build names the owner binary's package with a target directory of its own. Every artifact of the build stays on the test host that built it and runs there alone. None is shipped, released or enabled as a production artifact. A build made with the lab cfg that does not meet all three, or is not known to meet them, is moved, released and run nowhere. Step 13 decides the change that would open a default build, and it waives none of the three for a lab build. The change that makes such a constructor, or such a binary's serving path, compile in a default build gives a gate a production constructor or ships an owner process: this procedure applies to it, and step 13 decides it. |
@@ -195,9 +195,10 @@ entry, no install of a reconciler executable passes step 11's status reader entr
 waived, and, behind step 13's signature, no owner process starts, restarts or takes over a shard warm on a host
 that a change of an input of step 12's retake rule bears on. A take owes a row's read only on the path that
 reads it: a source read of checks 12.7 to 12.9 that a recorded decision of the maintainers stands for is no
-blocked read of a take that holds the decision, and the rows of checks 12.13 and 12.14 block a take only where
+blocked read of a take that holds the decision, and the row of check 12.13 blocks a take only where
 a host of the deployment runs on x86-64. Check 12.12, the check of an AArch64 host, holds no mark: it reads
-blocked for a host that lacks one of the three conditions of its Pass.
+blocked for a host that lacks one of the three conditions of its Pass. Check 12.14 holds none either: it reads
+blocked for an x86-64 host that lacks a condition of its Pass.
 
 | What the mark waits for | Step | Line | The read, proof or condition |
 | --- | --- | --- | --- |
@@ -241,7 +242,6 @@ blocked for a host that lacks one of the three conditions of its Pass.
 | Step 12's owner hosts | Step 12 | 1968 | the read of the hosts that run or can start an owner process (check 12.10) |
 | Step 12's segment evidence | Step 12 | 1985 | the evidence that binds the segment's path and the marker device (check 12.11) |
 | Step 12's architecture condition | Step 12 | 2043 | a reading of the daemon's writer in machine order on x86-64 (check 12.13) |
-| Step 12's architecture condition | Step 12 | 2053 | the commit of a reader that refuses a read spanning a daemon restart (check 12.14) |
 
 ### Step 1: The supervisor backs off and keeps retrying
 
@@ -1742,7 +1742,7 @@ blocked for a host that lacks one of the three conditions of its Pass.
     trusted reading no wider than the clock contract's maximum uncertainty, up to that bound and only while
     the daemon shows that it lives: the wait ends once a second has passed in which the segment's generation
     did not move or in which, on AArch64, no admitted process stood;
-    it ends at once where no wait changes the reading (on either target where the segment did not open, at a segment of another layout version or with disruption support off; on x86-64 where the marker device did not open; and on AArch64 where the recorded process lives with a digest outside the table of audited executables, or in a build whose table holds no entry;
+    it ends at once where no wait changes the reading (on either target where the segment did not open, at a segment of another layout version or with disruption support off; on x86-64 where the marker device did not open and, where the segment's file stands on another file system than a tmpfs, at the first reading whose cause is `UnorderedWriter` (check 12.14); and on AArch64 where the recorded process lives with a digest outside the table of audited executables, or in a build whose table holds no entry;
     check 12.12), the soak's wait ends at a SIGTERM, and at a SIGINT or a SIGHUP that the run was not started with ignored, and at each end the start goes on with the reader it has. A daemon that is stopped and
     whose segment file stands therefore costs a start about one second. On AArch64 an owner's unit waits for the record
     by the `ExecStartPre=` line that the readme of `crates/kestrike/clock-daemon` gives it, and is ordered behind neither
@@ -1974,8 +1974,8 @@ blocked for a host that lacks one of the three conditions of its Pass.
     `RuntimeDirectory=` removes that directory when the unit stops, unless it sets
     `RuntimeDirectoryPreserve=yes`, as the unit of the daemon's own guide does. Where the directory goes at
     the stop, the daemon's next start makes another file at the path, and the reader's descriptor stays on
-    the removed file, which the daemon no longer writes: its readings rest on that file's last snapshot,
-    read `Stale` once the monotonic clock passes that snapshot's `void_after`, and show no update of the new
+    the removed file, which the daemon no longer writes: the removal moves that file's status-change time, so, where each earlier check of the reader's verdict passes, the reader's next reading is `UnorderedWriter` and ends the snapshot it held (check 12.14), each reading behind it is `NoWriterUpdate`
+    until the monotonic clock passes the `void_after` of the removed file's last body and `Stale` from then on, and no reading shows an update of the new
     daemon for the life of the cache's process. On AArch64 a reader that opened its paths itself takes the
     file made anew at its next admission (check 12.1), and the daemon's unit of check 12.12 keeps the
     directory with `RuntimeDirectoryPreserve=yes`. A reader holds the marker device that it opened first, on either architecture: where that device's driver is bound again on a host, each owner process of that host is restarted.
@@ -2026,13 +2026,13 @@ blocked for a host that lacks one of the three conditions of its Pass.
     `storage/portable/segment_v2.rs` states stand as premises beside it, which the repository does not check
     either: among them, that each header read takes the generation from one daemon store, that the daemon's
     update rate times the longest stall between one attempt's two header reads stays below 32,767 updates, and
-    that every suspend lasts longer than twice the bracket limit. Beside them stands a gap in the reader that
-    the repository does not check: a daemon that restarts rewrites the file in place, where the file outlived
+    that every suspend lasts longer than twice the bracket limit. Beside them stands what a restart does to the
+    file: a daemon that restarts rewrites the file in place, where the file outlived
     its stop (check 12.11), and starts its
-    generations again where it finds the file unusable, an attempt compares the two header generations alone, and the header holds no field that
+    generations again where it finds the file unusable, and the header holds no field that
     names the daemon's start (the marker the reader compares later is the hypervisor's), so behind a restart two
-    equal generations can belong to two lifetimes of the daemon and bracket a body that was not written whole,
-    and neither the reader nor the preflight tells them apart. The host's row in this step's record holds the
+    equal generations can belong to two lifetimes of the daemon and bracket a body that was not written whole:
+    the reader of check 12.14 refuses a reading across such a restart where the restart moves the status-change time of the segment's file, which the kernel does at a truncation, at a write call and at a store through a new shared mapping that no load through that mapping preceded. A reading in machine order therefore holds two things beside that order, and shows the order only with both: the process's first access through its mapping of the segment is a store, and the process resets the segment by a truncation or a write call alone. The host's row in this step's record holds the
     architecture, the daemon's package with its version and build or the words that no package is deployed, the
     source revision, lock, profile and toolchain of the executable that runs where it was built from source, and
     the running executable's digest. It blocks a warm deployment unless that digest equals the digest of an
@@ -2042,21 +2042,21 @@ blocked for a host that lacks one of the three conditions of its Pass.
       machine order showed in that order.
     - Blocked: this tree records no such reading: `TBD - BLOCKS EXECUTION`.
   - 12.14 x86-64, the owner's reader: beside the writer's condition of check 12.13 the row holds one more
-    blocking condition: whatever the writer's digest reads, a warm deployment on x86-64 stays blocked at this
-    revision of the reader until the owner's executable is built from a revision that holds the commit at which
+    blocking condition: whatever the writer's digest reads, a warm deployment on x86-64 stays blocked
+    until the owner's executable is built from a revision that holds the commit at which
     a reader that refuses a read spanning a restart of the daemon landed, and the record names that commit; a
     restart policy of the daemon, a quiet interval at the preflight or a fixed wait behind a restart is not that
-    condition. The condition reads for the executable of each owner process: one owner process whose executable
+    condition. That reader is the one of `storage/portable/segment_v2.rs` whose `LinuxHost` holds a `Stamp`, and the commit is the first that holds it. On x86-64 it reads the status-change time of the segment's file, through the descriptor it holds, ahead of each attempt's first read and behind its last. It trusts no body of an attempt across which that time moved or which followed the time's last move inside one value of the kernel's coarse clock, and the snapshot it held ends there; an attempt that reads generation zero or another magic number ends that snapshot as well. Behind either it trusts only a body that the daemon stamps at or behind the reader's next reading of a whole body across which that time stood, so the first whole publication it reads of a new lifetime raises its floor and a later one is trusted. The kernel moves that time at each truncation and at each write call of a file, and at the first store through a new shared mapping of it that no load through that mapping preceded, so a process whose first access through its mapping is a store, or that resets the segment by a truncation or a write call, moves it ahead of its first store, and check 12.13 holds the daemon's executable to both; a later store through the same mapping does not move it on a tmpfs. A tmpfs takes that time from the kernel's coarse clock and, from Linux 6.13, from a finer clock for the first change behind a read of it, as the reader's own read is. The reader asks the kernel for the file system of the descriptor it holds (`fstatfs`) and holds a `Stamp` for a file on a tmpfs alone, since a file there ends with its boot and a file elsewhere can hold a body that an earlier boot wrote: over a file on another file system each reading that passes every earlier check is `UnorderedWriter` for the life of the reader, and the wait of a start ends at the first such reading. A person therefore shows on each host that the segment's file stands on a tmpfs in the owner process's mount view: `stat -f -c %T` on the segment's path, run in that view, prints `tmpfs`. Where it prints another type, the way back is to put the segment on a tmpfs and to start the owner process again. The condition reads for the executable of each owner process: one owner process whose executable
     is built from a revision that does not hold that commit blocks.
     - Pass: the executable of each owner process, and each build its supervisor would start there, is built
-      from a revision that holds that commit, and the record names the commit.
-    - Blocked: this tree holds no such reader: `TBD - BLOCKS EXECUTION`.
+      from a revision that holds that commit, the record names the commit, and the segment's file stands on a tmpfs.
+    - Blocked: an executable built from a revision that does not hold that commit, a record that names no commit, or a segment's file on another file system than a tmpfs.
 
   The retake rule, with the reread at step 13's signature, stands in this step's Retry or reconcile item.
 - **Expected invariant:** every host that runs an owner process of a deployment enabled for warm recovery is an
   AArch64 host that meets the three conditions of check 12.12's Pass, or an
   x86-64 host whose daemon executable has the digest of an executable whose writer a reading in machine order
-  showed in the order check 12.13 states, the owner's executable is built from a revision that holds the
+  showed in the order check 12.13 states and whose segment's file stands on a tmpfs, the owner's executable is built from a revision that holds the
   commit, named in the record, at which a reader that refuses a read spanning a restart of the daemon landed,
   which holds for the executable of each owner process the record lists, by its observed digest, which agrees
   with the binding of its host and volume in the launch record, the daemon starts before the cache's process
@@ -2099,7 +2099,7 @@ blocked for a host that lacks one of the three conditions of its Pass.
   fails the read. The owner reader's own observation stands outside this wait and is held to the same width. On
   an AArch64 host the wait ends at once, and a run with no bound prints read 3 as failed with its cause, where the probe's reader finds a record whose process lives and whose
   digest is no entry of the table of audited executables (`writer=unaudited`), which no wait changes, as a segment of another layout version and disruption support off end it on either target; a probe
-  of a build whose table holds no entry ends its wait the same way, and its read 3 fails. Where the probe's
+  of a build whose table holds no entry ends its wait the same way, and its read 3 fails. On an x86-64 host whose segment's file stands on another file system than a tmpfs the wait ends at the first reading whose cause is `UnorderedWriter` (check 12.14), and a run with no bound whose reading has that cause prints read 3 as failed with it. Where the probe's
   reader cannot open the segment or the marker device at its construction, it takes one reading and waits for
   none as well: that input stays absent for the reader's life, so read 3 fails at that reading.
 - **Deviation:** a host of a deployment enabled for warm recovery runs on AArch64 and lacks one of the three
@@ -2110,7 +2110,7 @@ blocked for a host that lacks one of the three conditions of its Pass.
   body store behind the even generation's store or a non-temporal store, its digest cannot be read, or its digest
   is read and differs from the digest of the executable whose writer was read; on x86-64, the owner's executable is built
   from a revision that does not hold the commit at which a reader that refuses a read spanning a restart of the
-  daemon landed, no such reader has landed, or the record names no such commit; an owner process runs an
+  daemon landed, the record names no such commit, or the segment's file stands on another file system than a tmpfs; an owner process runs an
   executable whose digest, source revision or repair commit the record does not hold, or whose digest differs
   from the one its launch record binds; a supervisor would start for an owner process a build that the record
   does not hold, or, on x86-64, one whose revision does not hold the repair's commit; the daemon starts after the
@@ -2279,9 +2279,9 @@ blocked for a host that lacks one of the three conditions of its Pass.
     daemon's arguments and configuration files; and on x86-64 the reading of the executable in machine order whose
     digest the running executable's digest equals, with the order it shows.
   - 12.14: on x86-64, for each owner process's executable, the revision it is built from and the commit at which a
-    reader that refuses a read spanning a restart of the daemon landed, with the line read blocked where no such
-    reader has landed, where that revision does not hold the commit, where the record names no such commit, or
-    where either cannot be read.
+    reader that refuses a read spanning a restart of the daemon landed, and what `stat -f -c %T` printed for the segment's path, with the line read blocked where
+    that revision does not hold the commit, where the record names no such commit, where the file system is no tmpfs, or
+    where one of them cannot be read.
 
 ### Step 13: Decide
 
