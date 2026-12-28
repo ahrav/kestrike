@@ -385,6 +385,12 @@ unsafe impl<D: Disk> Disk for Timing<'_, D> {
         self.refill();
     }
 
+    /// The timing driver hands nothing over here, as the trait's default does: its pick refills its own load,
+    /// which is a submission, and the cycles it times make no deadline collection.
+    fn pick_arrived(&mut self, _sink: &mut CompletionSink<'_>) -> usize {
+        0
+    }
+
     fn admit_medium(&mut self, gate: &Fenced) {
         self.disk.admit_medium(gate);
         if let Some(load) = &mut self.load {

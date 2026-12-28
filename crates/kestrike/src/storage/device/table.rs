@@ -662,6 +662,82 @@ pub(crate) fn check_reserve(
     Ok(())
 }
 
+/// The body of [`CommandTable::poll`] and [`CommandTable::poll_arrived`], which differ in the driver's pick alone.
+///
+/// `$pick` names the pick of [`Disk`] the poll makes. `$none` stands for that pick's answer where the poll makes no
+/// pick: where the table's admission no longer reaches the driver, so the poll hands over the stopped table's
+/// terminals and asks the driver nothing, and where `out` has no spare slot or the table no record, so the limit
+/// is 0. `$answer` is the poll's result, an expression over the report, bound to `$report`, and the pick's answer,
+/// bound to `$taken`.
+///
+/// The body is a macro and no function generic over the pick: the ordinary poll then compiles to the instructions
+/// it had before the second poll existed. Behind a generic helper its callers inline differently, in functions
+/// that no line of the change touches.
+macro_rules! poll_through {
+    ($table:ident, $out:ident, $pick:ident, $none:expr, |$report:ident, $taken:ident| $answer:expr) => {{
+        if !custody::reaches_driver($table.admission) {
+            let delivered = $table.deliver_stopped($out);
+            let ($report, $taken) = (
+                PollReport {
+                    delivered,
+                    stale: 0,
+                    limit: 0,
+                    drained: false,
+                },
+                $none,
+            );
+            return $answer;
+        }
+        let spare = $out.capacity() - $out.len();
+        let limit = spare.min($table.records.len());
+        if limit == 0 {
+            let ($report, $taken) = (
+                PollReport {
+                    delivered: 0,
+                    stale: 0,
+                    limit: 0,
+                    drained: false,
+                },
+                $none,
+            );
+            return $answer;
+        }
+        // The sink holds entries only after a pick that found completions, so a poll after an empty one reads the sink's length and leaves it as it is.
+        if !$table.scratch.is_empty() {
+            $table.scratch.clear();
+        }
+        let recorded = $table.recorded_loss();
+        let picked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let taken = $table
+                .disk
+                .$pick(&mut CompletionSink::new(&mut $table.scratch, limit));
+            let drained = $table.disk.drained();
+            // The poll's one query of the driver's loss runs inside the pick's unwind boundary. A table that recorded its loss answers from the record.
+            (drained, !recorded && $table.disk.lost(), taken)
+        }));
+        // Only a table whose admission has left `Open` can have `gone` set. A poll that finds no loss leaves the record unchanged. The table records a loss if the pick, its `drained` read or the loss query unwinds.
+        let (drained, lost, $taken) = match picked {
+            Ok(answered) => answered,
+            Err(payload) => $table.unwound_pick($out, payload),
+        };
+        if lost {
+            $table.record_loss();
+        }
+        let (delivered, stale) = if $table.scratch.is_empty() {
+            (0, 0)
+        } else {
+            $table.deliver($out)
+        };
+        let $report = PollReport {
+            delivered,
+            stale,
+            limit,
+            drained,
+        };
+        $answer
+    }};
+}
+
 impl<'a, D: Disk> CommandTable<'a, D> {
     /// Combine this per-slot charge with [`reservation_metadata_bytes`](Self::reservation_metadata_bytes) when budgeting a table.
     pub fn metadata_bytes(depth: u16) -> usize {
@@ -1363,56 +1439,14 @@ impl<'a, D: Disk> CommandTable<'a, D> {
 
     /// Delivers finished commands into `out`, within its spare capacity; see the module documentation.
     pub fn poll(&mut self, out: &mut Vec<Terminal<'a>>) -> PollReport {
-        if !custody::reaches_driver(self.admission) {
-            let delivered = self.deliver_stopped(out);
-            return PollReport {
-                delivered,
-                stale: 0,
-                limit: 0,
-                drained: false,
-            };
-        }
-        let spare = out.capacity() - out.len();
-        let limit = spare.min(self.records.len());
-        if limit == 0 {
-            return PollReport {
-                delivered: 0,
-                stale: 0,
-                limit: 0,
-                drained: false,
-            };
-        }
-        // The sink holds entries only after a pick that found completions, so a poll after an empty one reads the sink's length and leaves it as it is.
-        if !self.scratch.is_empty() {
-            self.scratch.clear();
-        }
-        let recorded = self.recorded_loss();
-        let picked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.disk
-                .pick_completions(&mut CompletionSink::new(&mut self.scratch, limit));
-            let drained = self.disk.drained();
-            // The poll's one query of the driver's loss runs inside the pick's unwind boundary. A table that recorded its loss answers from the record.
-            (drained, !recorded && self.disk.lost())
-        }));
-        // Only a table whose admission has left `Open` can have `gone` set. A poll that finds no loss leaves the record unchanged. The table records a loss if the pick, its `drained` read or the loss query unwinds.
-        let (drained, lost) = match picked {
-            Ok(answered) => answered,
-            Err(payload) => self.unwound_pick(out, payload),
-        };
-        if lost {
-            self.record_loss();
-        }
-        let (delivered, stale) = if self.scratch.is_empty() {
-            (0, 0)
-        } else {
-            self.deliver(out)
-        };
-        PollReport {
-            delivered,
-            stale,
-            limit,
-            drained,
-        }
+        poll_through!(self, out, pick_completions, (), |report, _taken| report)
+    }
+
+    /// [`poll`](Self::poll) through the driver's [`pick_arrived`](Disk::pick_arrived), which releases no
+    /// submission: custody, the stale count, the loss record and an unwound pick are `poll`'s. Returns the poll's
+    /// report and how many completions the driver's pick took from the device, 0 where the table made no pick.
+    pub(crate) fn poll_arrived(&mut self, out: &mut Vec<Terminal<'a>>) -> (PollReport, usize) {
+        poll_through!(self, out, pick_arrived, 0, |report, taken| (report, taken))
     }
 
     /// `unwound_pick` runs when the pick, its `drained` read or its loss query unwinds. It records the loss, passes the completions the pick pushed to [`deliver`](Self::deliver) and resumes the unwind into the caller of `poll`.

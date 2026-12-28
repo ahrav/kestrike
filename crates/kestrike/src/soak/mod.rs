@@ -1451,23 +1451,30 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
     /// One poll and the judgment of the reads' deadlines behind it, at the later of `limit` and a reading of the
     /// soak's clock.
     ///
-    /// Where no live read's deadline has come at the poll's reading and `whole` is false, the judgment has
-    /// nothing to mark and the call ends behind the poll. Otherwise the soak takes what the device hands over
-    /// ([`take`](Self::take)) before it judges. It goes on while a take applies a terminal, of any command, or
-    /// leaves a completion it took waiting, and ends at the first take that does neither, or once the ledger holds
-    /// no read. The takes number at most the command slots the table holds occupied behind the poll, attached and
-    /// abandoned alike, and one: no take submits a command, so no slot yields a second terminal.
+    /// The poll ([`gather`](Self::gather)) is one whole poll and may dispatch: it gives a waiting read its command
+    /// and submits what the volume's turn submits, as any poll does. Where no live read's deadline has come at the
+    /// poll's reading and `whole` is false, the judgment has nothing to mark and the call ends behind the poll.
+    /// Otherwise the soak takes what the device hands over ([`take`](Self::take)) before it judges, and no take
+    /// releases a submission: a take's pick reaps the device's completions and leaves each command the driver
+    /// holds written and not yet released as it stands, one the poll wrote among them.
+    ///
+    /// The taking ends at the first idle take, or once the ledger holds no read, where no verdict is left for a
+    /// take to change. A take is idle where its pick took no completion from the device, of a command or of none,
+    /// it applied no terminal, and it left no completion it took waiting. The takes number at most the command
+    /// slots the table holds occupied behind the poll, attached and abandoned alike, and one: no take submits a
+    /// command, so no slot yields a second terminal.
     ///
     /// The judgment reads the clock behind the last take. A read that stands with no verdict and is due at that
-    /// reading ends Stalled, one that crossed its deadline while the soak took among them, and one whose next
-    /// command waits for a grant or for a command slot. The soak holds no time of a completion's arrival: a
-    /// completion the device hands over while the soak takes is credited whenever it arrived, and one that first
-    /// stands ready behind the take that handed over nothing is not asked for. A pick that hands over nothing while
-    /// a completion waits at the device ends the taking as an idle device does, and so does a pick of completions
-    /// that match no command.
+    /// reading ends Stalled, one that crossed its deadline while the soak took among them, one whose next command
+    /// waits for a grant or for a command slot, and one whose command the poll wrote, which no take released. The
+    /// soak holds no time of a completion's arrival: a completion the device hands over while the soak takes is
+    /// credited whenever it arrived, and one that first stands ready behind the idle take is not asked for. A
+    /// driver whose reaping pick hands nothing over while a completion waits, as the default of
+    /// [`Disk::pick_arrived`] does, ends the taking as an idle device does.
     ///
-    /// The grants the takes held back follow the judgment, except where `whole` is set: the close cancels its reads
-    /// next, and a grant there would submit a command for the close to abandon.
+    /// The grants the takes held back follow the judgment, each to a read the ledger still holds and the judgment
+    /// did not end Stalled, except where `whole` is set: the close cancels its reads next, and a grant there would
+    /// submit a command for the close to abandon.
     fn collect_ready(
         &mut self,
         records: Option<&mut Renewal<'_>>,
@@ -1488,9 +1495,9 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             if self.reads.is_empty() {
                 break;
             }
-            let handed_over = self.take(now, &mut ungranted);
+            let busy = self.take(now, &mut ungranted);
             now = self.now();
-            if !handed_over {
+            if !busy {
                 break;
             }
         }
@@ -1498,16 +1505,21 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         self.overdue(at(now));
         if !whole {
             for op in ungranted {
-                let _ = self.volume.grant_read(op);
+                // A grant goes to a read the ledger still holds and the judgment did not end Stalled: a command
+                // for any other would be device work for a read with a verdict.
+                if (self.reads.iter()).any(|read| read.op == op && !read.stalled) {
+                    let _ = self.volume.grant_read(op);
+                }
             }
         }
     }
 
-    /// One take of what the device hands over, with no device work begun: the volume applies the terminals one
-    /// pick gives and verifies what arrived ([`Volume::take_arrived`]), a chunk's bytes join their read, and an
-    /// outcome settles its read as at a poll. The take submits no command, advances no fill and runs no
-    /// maintenance, and the grant a chunk's read is due joins `ungranted` in place of being given. `now` is the
-    /// soak's last reading of its clock. Returns whether the take applied a terminal or left a completion it took
+    /// One take of what the device hands over, with no device work begun and no submission released: the volume
+    /// applies the terminals one reaping pick gives and verifies what arrived ([`Volume::take_arrived`]), a chunk's
+    /// bytes join their read, and an outcome settles its read as at a poll. The take submits no command, advances
+    /// no fill and runs no maintenance, and the grant a chunk's read is due joins `ungranted` in place of being
+    /// given. `now` is the soak's last reading of its clock. Returns whether the take was busy, the reverse of
+    /// idle: its pick took a completion from the device, it applied a terminal, or it left a completion it took
     /// waiting for its verification or its outcome.
     fn take(&mut self, now: u64, ungranted: &mut Vec<ReadOp>) -> bool {
         let mut events = std::mem::take(&mut self.events);
@@ -1525,7 +1537,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             }
         }
         self.events = events;
-        taken.terminals > 0 || taken.waiting
+        taken.terminals > 0 || taken.waiting || taken.reaped > 0
     }
 
     fn now(&self) -> u64 {
@@ -1877,7 +1889,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
     }
 
     /// `close` releases every held lease, reads back, and cuts the window when a step ran or an entry settled since the last cut.
-    /// Before it requests read cancellation, `close` polls, takes what the device hands over until a take hands over nothing, and judges the reads at the clock it reads behind the last take ([`collect_ready`](Self::collect_ready)): a read whose bytes had arrived is compared and not cancelled, a read past its deadline at that reading ends Stalled, and the cancels then go to every read the ledger still holds. Live reads and the open fill share one `patience` window to drain. The volume gets a separate `patience` window to quiesce.
+    /// Before it requests read cancellation, `close` polls, takes what the device hands over until a take is idle, and judges the reads at the clock it reads behind the last take ([`collect_ready`](Self::collect_ready)): a read whose bytes had arrived is compared and not cancelled, a read past its deadline at that reading ends Stalled, and the cancels then go to every read the ledger still holds. Live reads and the open fill share one `patience` window to drain. The volume gets a separate `patience` window to quiesce.
     ///
     /// The drain polls while a read is live or the open fill has write
     /// commands outstanding, up to the drain's `patience`.

@@ -45,6 +45,8 @@ pub(crate) enum Call {
     RegisterTimeout,
     Submit,
     Poll,
+    /// `spdk_nvme_qpair_reap_completions`: the completion poll that rings no submission doorbell.
+    Reap,
     Failed,
     Disconnect,
     Admin,
@@ -65,7 +67,7 @@ impl Call {
     pub(super) fn of_an_io_pick(self) -> bool {
         matches!(
             self,
-            Self::Submit | Self::Poll | Self::Failed | Self::Requested
+            Self::Submit | Self::Poll | Self::Reap | Self::Failed | Self::Requested
         )
     }
 }
@@ -172,6 +174,12 @@ pub(super) struct Script {
     pub(super) fanout: bool,
     /// Commands the device has finished by each of the next completion polls that run callbacks, oldest first; an empty queue finishes every queued command.
     pub(super) finished: VecDeque<usize>,
+    /// How many of the commands it reaps, oldest first, each of the next completion polls that reaps a queued command retries in place of running its callback; an empty queue retries none.
+    pub(super) retries: VecDeque<usize>,
+    /// Commands a poll wrote again for a retry that no `Call::Poll` has rung since, oldest first.
+    pub(super) unrung: Vec<usize>,
+    /// For each `Call::Poll`, in order, the retried commands its ring released.
+    pub(super) rings: Vec<usize>,
     /// Answers for the next failure-flag reads; an empty queue answers false.
     pub(super) failed: VecDeque<bool>,
     /// Each removal-flag read on this thread returns `requested`, which defaults to `false`.
@@ -992,54 +1000,11 @@ unsafe impl Native for Scripted {
     }
 
     unsafe fn process_completions(qpair: *mut sys::spdk_nvme_qpair, limit: u32) -> i32 {
-        record(Call::Poll, qpair.addr());
-        if SCRIPT.with_borrow_mut(|script| std::mem::take(&mut script.poll_unwinds)) {
-            panic!("the scripted completion poll unwinds");
-        }
-        SCRIPT.with_borrow_mut(|script| script.poll_limits.push(limit));
-        let replay: Vec<_> = SCRIPT.with_borrow_mut(|script| script.replay.drain(..).collect());
-        for (submission, status) in replay {
-            run_io(submission, status);
-        }
-        let budget = limit.min(qpair_cap());
-        let (scripted, ready, children, room): (Option<i32>, Vec<usize>, u32, u32) = SCRIPT
-            .with_borrow_mut(|script| {
-                let (rc, runs) = script
-                    .poll
-                    .pop_front()
-                    .map_or((None, true), |(rc, runs)| (Some(rc), runs));
-                let children = if runs { script.children.min(budget) } else { 0 };
-                script.children -= children;
-                let room = match children {
-                    0 => limit,
-                    _ => budget - children,
-                };
-                let count = if runs {
-                    let finished = script.finished.pop_front().unwrap_or(usize::MAX);
-                    let reaped = if script.fanout {
-                        usize::MAX
-                    } else {
-                        room as usize
-                    };
-                    script.queued.len().min(reaped).min(finished)
-                } else {
-                    0
-                };
-                (rc, script.queued.drain(..count).collect(), children, room)
-            });
-        let reaped = ready.len().min(room as usize);
-        for (position, &submission) in ready.iter().enumerate() {
-            let raw = if position < reaped {
-                SCRIPT.with_borrow_mut(|script| script.status.pop_front().unwrap_or(0))
-            } else {
-                ABORTED_BY_REQUEST
-            };
-            run_io(submission, Some(raw));
-        }
-        let rc = scripted.unwrap_or(i32::try_from(children).unwrap() + reaped as i32);
-        within_the_cap(limit, rc);
-        SCRIPT.with_borrow_mut(|script| script.poll_returns.push(rc));
-        answered(rc, Answer::Rc(rc))
+        completion_poll(Call::Poll, qpair, limit)
+    }
+
+    unsafe fn reap_completions(qpair: *mut sys::spdk_nvme_qpair, limit: u32) -> i32 {
+        completion_poll(Call::Reap, qpair, limit)
     }
 
     unsafe fn is_failed(ctrlr: *mut sys::spdk_nvme_ctrlr) -> bool {
@@ -1322,6 +1287,79 @@ unsafe impl Native for Scripted {
         });
         answered(rc, Answer::Rc(rc))
     }
+}
+
+/// The completion poll both native calls make, logged as `call`: [`Call::Poll`] for
+/// `spdk_nvme_qpair_process_completions` and [`Call::Reap`] for `spdk_nvme_qpair_reap_completions`.
+///
+/// Both reap alike. Where the script retries, the layer takes the completion entry of the oldest finished
+/// commands, runs no callback for them and writes each command again, unrung, as the library does for a status it
+/// retries; each counts in the poll's result. A [`Call::Poll`] then rings: it returns every unrung command to
+/// the queued ones, for a later poll to finish, and notes how many it released. A [`Call::Reap`] rings nothing.
+fn completion_poll(call: Call, qpair: *mut sys::spdk_nvme_qpair, limit: u32) -> i32 {
+    record(call, qpair.addr());
+    if SCRIPT.with_borrow_mut(|script| std::mem::take(&mut script.poll_unwinds)) {
+        panic!("the scripted completion poll unwinds");
+    }
+    SCRIPT.with_borrow_mut(|script| script.poll_limits.push(limit));
+    let replay: Vec<_> = SCRIPT.with_borrow_mut(|script| script.replay.drain(..).collect());
+    for (submission, status) in replay {
+        run_io(submission, status);
+    }
+    let budget = limit.min(qpair_cap());
+    let (scripted, ready, children, room): (Option<i32>, Vec<usize>, u32, u32) = SCRIPT
+        .with_borrow_mut(|script| {
+            let (rc, runs) = script
+                .poll
+                .pop_front()
+                .map_or((None, true), |(rc, runs)| (Some(rc), runs));
+            let children = if runs { script.children.min(budget) } else { 0 };
+            script.children -= children;
+            let room = match children {
+                0 => limit,
+                _ => budget - children,
+            };
+            let count = if runs {
+                let finished = script.finished.pop_front().unwrap_or(usize::MAX);
+                let reaped = if script.fanout {
+                    usize::MAX
+                } else {
+                    room as usize
+                };
+                script.queued.len().min(reaped).min(finished)
+            } else {
+                0
+            };
+            (rc, script.queued.drain(..count).collect(), children, room)
+        });
+    let reaped = ready.len().min(room as usize);
+    let retried = match ready.is_empty() {
+        true => 0,
+        false => SCRIPT.with_borrow_mut(|script| script.retries.pop_front().unwrap_or(0)),
+    };
+    for (position, &submission) in ready.iter().enumerate() {
+        if position < retried.min(reaped) {
+            SCRIPT.with_borrow_mut(|script| script.unrung.push(submission));
+            continue;
+        }
+        let raw = if position < reaped {
+            SCRIPT.with_borrow_mut(|script| script.status.pop_front().unwrap_or(0))
+        } else {
+            ABORTED_BY_REQUEST
+        };
+        run_io(submission, Some(raw));
+    }
+    if call == Call::Poll {
+        SCRIPT.with_borrow_mut(|script| {
+            let released = std::mem::take(&mut script.unrung);
+            script.rings.push(released.len());
+            script.queued.extend(released);
+        });
+    }
+    let rc = scripted.unwrap_or(i32::try_from(children).unwrap() + reaped as i32);
+    within_the_cap(limit, rc);
+    SCRIPT.with_borrow_mut(|script| script.poll_returns.push(rc));
+    answered(rc, Answer::Rc(rc))
 }
 
 pub(super) fn limits(depth: u32) -> Limits {
@@ -3121,6 +3159,55 @@ fn two_submits_and_two_picks_reach_the_native_layer_as_two_submits_and_then_two_
         "(the completions each pick handed over, the driver's calls on the I/O queue)"
     );
     stop_and_detach(disk, "scripted:call-order");
+}
+
+/// The driver's reaping pick polls through the library's reap alone, which rings nothing, and a command the
+/// library writes again inside that reap stays unrung until an ordinary pick. Two commands are out and both
+/// have finished; the library retries the older one. The first reaping pick takes both completion entries and
+/// hands over the newer command's terminal alone: a reap that took two and delivered one. The second finds
+/// nothing, since the retried command stands written and unrung. An ordinary pick then rings it, and the pick
+/// behind that hands its terminal over. The driver's calls on the I/O queue read reap, reap, poll, poll, and the
+/// one ring that released a command is the first ordinary poll's. A reaping pick that polled through the
+/// ordinary poll would ring the retried command at once and hand its terminal over one pick earlier.
+#[test]
+fn the_reaping_pick_polls_through_the_reap_alone_and_a_retry_it_writes_waits_for_an_ordinary_pick()
+{
+    SCRIPT.take();
+    let mut disk = SpdkDisk::<Scripted>::scripted("scripted:reap", limits(8));
+    submit_one(&mut disk, 0).unwrap();
+    submit_one(&mut disk, 1).unwrap();
+    SCRIPT.with_borrow_mut(|script| script.retries.push_back(1));
+    let before = calls().len();
+    let reap = |disk: &mut SpdkDisk<'_, Scripted>| {
+        let mut out = Vec::with_capacity(8);
+        let took = disk.pick_arrived(&mut CompletionSink::new(&mut out, 8));
+        let tokens: Vec<u64> = out.iter().map(|done| done.token.raw()).collect();
+        (took, tokens)
+    };
+    let first = reap(&mut disk);
+    let second = reap(&mut disk);
+    let unrung = SCRIPT.with_borrow(|script| script.unrung.len());
+    assert_eq!(
+        (first, second, unrung),
+        ((2, vec![1]), (0, vec![]), 1),
+        "(what each reaping pick took and handed over, the commands that stand unrung behind them)"
+    );
+    let picked = [(); 2].map(|()| drained_pick(&mut disk, 8).0);
+    let queue: Vec<Call> = (calls()[before..].iter().copied())
+        .filter(|call| matches!(call, Call::Submit | Call::Poll | Call::Reap))
+        .collect();
+    let rings = SCRIPT.with_borrow(|script| script.rings.clone());
+    assert_eq!(
+        (picked, queue.as_slice(), rings.as_slice()),
+        (
+            [0, 1],
+            &[Call::Reap, Call::Reap, Call::Poll, Call::Poll][..],
+            &[1, 0][..]
+        ),
+        "(the completions each ordinary pick handed over, the driver's calls on the I/O queue, the retried \
+         commands each ordinary poll's ring released)"
+    );
+    stop_and_detach(disk, "scripted:reap");
 }
 
 #[test]

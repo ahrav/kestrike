@@ -2824,6 +2824,63 @@ impl<N: Native> SpdkDisk<'_, N> {
     }
 }
 
+/// The body of the driver's two picks, [`Disk::pick_completions`] and [`Disk::pick_arrived`], which differ in
+/// their one native completion poll of the I/O qpair alone.
+///
+/// The pick delivers certified terminals, then, on a running driver with commands awaiting terminals and room
+/// left in the sink, makes the poll `$poll` of [`Native`] once with a limit no larger than that room or the
+/// depth; a healthy poll certifies every staged terminal and the pick delivers again. Each delivery requires a
+/// certified terminal (`certified() > 0`). `$none` is the pick's result where it makes no poll, and `$answer` its
+/// result behind one, an expression over the poll's own result, bound to `$rc`.
+///
+/// The body is a macro and no function generic over the poll: the ordinary pick then compiles to the
+/// instructions it had before the second pick existed.
+macro_rules! pick_through {
+    ($disk:ident, $sink:ident, $poll:ident, $none:expr, |$rc:ident| $answer:expr) => {{
+        $disk.drained = false;
+        if $sink.remaining() == 0 {
+            return $none;
+        }
+        if $disk.picks_to_removal_read == 0 {
+            $disk.read_removal_flag();
+        } else {
+            $disk.picks_to_removal_read -= 1;
+        }
+        if $disk.staging().certified() > 0 {
+            $disk.deliver($sink);
+        }
+        let waiting = $disk.staging().accepted() > $disk.staging().staged();
+        if $sink.remaining() > 0 && $disk.state == State::Running && waiting {
+            let limit = u32::try_from($sink.remaining())
+                .unwrap_or(u32::MAX)
+                .min($disk.limits.depth);
+            // SAFETY: the qpair is live and polled only on this thread; the callbacks either poll runs, `complete` and `timed_out` of `staging`, reach only the staging cell, and neither frees a queue pair, which the reaping poll requires.
+            let $rc = unsafe { N::$poll($disk.qpair.as_ptr(), limit) };
+            // SAFETY: reads the controller's failure flag, which only a successful poll consults.
+            let failed = $rc >= 0 && unsafe { N::is_failed($disk.ctrlr.as_ptr()) };
+            $disk.latch_staged_event();
+            let healthy = certify::certifies($rc, failed);
+            if healthy {
+                $disk.staging().certify();
+            } else {
+                $disk.failed(ControllerEvent::Reset, ($rc < 0).then_some(-$rc));
+            }
+            if $disk.staging().certified() > 0 {
+                $disk.deliver($sink);
+            }
+            // SPDK's PCIe poll reaps at most `min(limit, completion_cap(entries))` entries, so a poll that reaches that budget leaves queue exhaustion unconfirmed.
+            let budget = limit.min(completion_cap($disk.limits.io_queue_size));
+            $disk.drained = healthy
+                && $disk.state == State::Running
+                && u32::try_from($rc).is_ok_and(|reaped| reaped < budget)
+                && $disk.staging().certified() == 0;
+            $answer
+        } else {
+            $none
+        }
+    }};
+}
+
 // SAFETY: the driver upholds I1 to I10: a refusal returns before SPDK queues
 // anything; one terminal per accepted token comes from its record; SPDK
 // transfers within the given range; a terminal is delivered only after a
@@ -2839,6 +2896,7 @@ impl<N: Native> SpdkDisk<'_, N> {
 // controller reads enabled and ready with CSTS.CFS and the failure flag
 // clear, and only for `own`, the pair `admit_medium` opens for.
 // I12: Each successful sink push counts as the token's sole report even if the pick later unwinds. On unwind, the driver retains the remaining queued terminals for a later pick.
+// I13: `pick_arrived` is the same pick over the library's reaping poll, which writes no submission doorbell, so it reports under the rules above and leaves each entry a submit or a retry wrote unrung until the next `pick_completions`.
 unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
     fn geometry(&self) -> DeviceGeometry {
         DeviceGeometry {
@@ -3039,53 +3097,23 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
         unsafe { self.submit(true, token, device, memory, false) }
     }
 
-    /// Delivers certified terminals, then, on a running driver with commands
-    /// awaiting terminals and room left in the sink, polls the I/O qpair once
-    /// with a limit no larger than that room or the depth. The poll rings the
-    /// submission doorbell for entries written since the last ring; a healthy
-    /// poll certifies every staged terminal and the pick delivers again. Each
-    /// delivery requires a certified terminal (`certified() > 0`).
+    /// The driver's pick (`pick_through`) over `spdk_nvme_qpair_process_completions`, which reaps and then rings
+    /// the submission doorbell for entries written since the last ring.
     /// [`quiesce`](Disk::quiesce) and [`service`](Disk::service) handle the
     /// admin queue.
     fn pick_completions(&mut self, sink: &mut CompletionSink<'_>) {
-        self.drained = false;
-        if sink.remaining() == 0 {
-            return;
-        }
-        if self.picks_to_removal_read == 0 {
-            self.read_removal_flag();
-        } else {
-            self.picks_to_removal_read -= 1;
-        }
-        if self.staging().certified() > 0 {
-            self.deliver(sink);
-        }
-        let waiting = self.staging().accepted() > self.staging().staged();
-        if sink.remaining() > 0 && self.state == State::Running && waiting {
-            let limit = u32::try_from(sink.remaining())
-                .unwrap_or(u32::MAX)
-                .min(self.limits.depth);
-            // SAFETY: the qpair is live and polled only on this thread; callbacks reach only the staging cell.
-            let rc = unsafe { N::process_completions(self.qpair.as_ptr(), limit) };
-            // SAFETY: reads the controller's failure flag, which only a successful poll consults.
-            let failed = rc >= 0 && unsafe { N::is_failed(self.ctrlr.as_ptr()) };
-            self.latch_staged_event();
-            let healthy = certify::certifies(rc, failed);
-            if healthy {
-                self.staging().certify();
-            } else {
-                self.failed(ControllerEvent::Reset, (rc < 0).then_some(-rc));
-            }
-            if self.staging().certified() > 0 {
-                self.deliver(sink);
-            }
-            // SPDK's PCIe poll reaps at most `min(limit, completion_cap(entries))` entries, so a poll that reaches that budget leaves queue exhaustion unconfirmed.
-            let budget = limit.min(completion_cap(self.limits.io_queue_size));
-            self.drained = healthy
-                && self.state == State::Running
-                && u32::try_from(rc).is_ok_and(|reaped| reaped < budget)
-                && self.staging().certified() == 0;
-        }
+        pick_through!(self, sink, process_completions, (), |rc| ())
+    }
+
+    /// The driver's pick (`pick_through`) over `spdk_nvme_qpair_reap_completions`, which reaps and rings
+    /// nothing: an entry a submit wrote since the last `pick_completions` stays unrung, and so does one the
+    /// library writes inside the poll for a completion it retries (I13). Certification, the failure flag, a
+    /// staged controller event and `drained` are the ordinary pick's. The count is the poll's own, so a poll of
+    /// retries alone counts them and delivers nothing; a pick that made no poll, or whose poll returned an error,
+    /// counts 0.
+    fn pick_arrived(&mut self, sink: &mut CompletionSink<'_>) -> usize {
+        pick_through!(self, sink, reap_completions, 0, |rc| usize::try_from(rc)
+            .unwrap_or(0))
     }
 
     fn drained(&self) -> bool {

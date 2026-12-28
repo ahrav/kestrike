@@ -68,6 +68,8 @@ pub(crate) struct Taken {
     pub(crate) terminals: u32,
     /// Whether the call left a terminal it took unapplied, or a read in the ready set, with arrived bytes to verify or a decided outcome to deliver. A call whose output keeps two spare slots through its last pass leaves neither.
     pub(crate) waiting: bool,
+    /// The completions the call's pick took from the device ([`Disk::pick_arrived`]), of any kind: one that matched no command and one the driver's layer answered with a retry count here and in no terminal. 0 where the device's queue held none or the call made no pick.
+    pub(crate) reaped: usize,
 }
 
 impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
@@ -131,15 +133,15 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         self.poll_storage_turn(now, out, false)
     }
 
-    /// Takes the terminals the device hands over, applies each, verifies every arrived read to its end and delivers the outcomes, and submits nothing.
+    /// Takes the terminals the device hands over, applies each, verifies what is verifiable of the reads that arrived and delivers the outcomes, and releases no submission.
     ///
     /// The soak's deadline collection is its one caller: behind a poll at or past a read's deadline it takes what stood ready at the device and judges its reads with no device work begun in between.
-    /// The call makes one pick, of at most `terminal_burst` terminals, and applies each terminal it took while the output has two spare slots.
+    /// The call makes one pick, of at most `terminal_burst` terminals, through the table's reaping poll ([`CommandTable::poll_arrived`]): the driver's [`pick_arrived`](Disk::pick_arrived) reaps the device's completions and releases no command the driver holds written and not yet released, one that the poll ahead of the call submitted among them. The call applies each terminal it took while the output has two spare slots.
     /// It then serves the reads with a submit quota of zero, pass after pass, until the ready set is empty, the output has fewer than two spare slots, or a pass pushed no event and folded no byte; each earlier pass pushed an event or folded a byte, and both are finite.
     /// It is no bounded tick: one call folds every arrived byte, at the most `read_ops * (1 + read_ahead)` read-response buffers, so the owner's turn does not call it.
     ///
-    /// The call submits no command: no joined run, no Report, no metadata command, no command of a kept grant or of a waiting read and no following read. It grants no read a command, and it cancels no read.
-    /// A pass ends a read as a tick's does: `TimedOut` at or past the read's own deadline, which detaches that read's outstanding commands in the table, `Lost` on a lost volume and `Quiesced` on a closed one.
+    /// The call submits no command: no joined run, no Report, no metadata command, no command of a kept grant or of a waiting read and no following read. It grants no read a command.
+    /// It ends a command in two ways, each a local expiry with no submission and no driver abort. Its deadline passes abandon a Report past its deadline ([`authority_deadlines`](Self::authority_deadlines)). A pass ends a read as a tick's does: `TimedOut` at or past the read's own deadline, which detaches that read's outstanding commands in the table, `Lost` on a lost volume and `Quiesced` on a closed one.
     /// The next whole tick keeps the flush of the open runs, a due Report, the metadata step, a following read, and the proof of a quiesce with the failing of the unwound writes behind it.
     /// A loss the call observes withdraws readiness where it halts the metadata, at the call's start and behind its pick.
     /// `now` is a tick value as [`poll_storage`](Self::poll_storage) takes it.
@@ -156,9 +158,12 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             self.halt_metadata();
         }
         let mut terminals = 0;
+        let mut reaped = 0;
         if spare(out) >= 2 {
             self.mark_waiting_at_full_share();
-            self.pick();
+            let (picked, taken) = self.table.poll_arrived(&mut self.scratch);
+            self.report.stale += picked.stale as u64;
+            reaped = taken;
             self.observe_recorded_loss();
             // Collected terminals apply after a deadline pass that follows their collection.
             if !self.scratch.is_empty() {
@@ -184,6 +189,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         Taken {
             terminals,
             waiting: !self.scratch.is_empty() || self.ready.any(),
+            reaped,
         }
     }
 

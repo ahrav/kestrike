@@ -301,6 +301,12 @@ unsafe impl<N: Native> Native for Seam<N> {
         unsafe { N::process_completions(qpair, limit) }
     }
 
+    unsafe fn reap_completions(qpair: *mut sys::spdk_nvme_qpair, limit: u32) -> i32 {
+        passed();
+        // SAFETY: the caller's contract.
+        unsafe { N::reap_completions(qpair, limit) }
+    }
+
     unsafe fn is_failed(ctrlr: *mut sys::spdk_nvme_ctrlr) -> bool {
         passed();
         // SAFETY: the caller's contract.
