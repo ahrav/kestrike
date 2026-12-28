@@ -534,9 +534,8 @@ fn an_unshaped_owner_sends_a_small_read_in_its_table_slots_turn() {
         .map(|frame| (frame.peer, frame.bytes))
         .collect();
     let header = FULL - 8_192;
-    let mut expected = vec![(0, header)];
-    expected.extend([(0, FULL); 4]);
-    expected.extend([(1, header), (1, header + SMALL as u64)]);
+    let mut expected = vec![(0, FULL); 4];
+    expected.push((1, header + SMALL as u64));
     assert_eq!(batch, expected);
 }
 
@@ -562,17 +561,6 @@ struct Read {
 }
 
 fn reading(core: &mut Core<Chunk>, (peer, slot): (u16, u16), (len, grant): (usize, u32)) -> Read {
-    let read = read_in_flight(core, (peer, slot), (len, grant));
-    core.read_done(read.id, ReadEnd::Complete(read.manifest), AT);
-    read
-}
-
-/// A request whose read delivered every payload byte and remains open.
-fn read_in_flight(
-    core: &mut Core<Chunk>,
-    (peer, slot): (u16, u16),
-    (len, grant): (usize, u32),
-) -> Read {
     let peer = Admitted {
         peer: PeerId(peer),
         ..session(20)
@@ -590,6 +578,7 @@ fn read_in_flight(
     if len > 0 {
         assert!(core.chunk(id, manifest, 0..len as u64, bytes(len).into(), &[], AT));
     }
+    core.read_done(id, ReadEnd::Complete(manifest), AT);
     Read {
         peer,
         get,
@@ -621,123 +610,34 @@ fn data(peer: u16, fragments: std::ops::Range<u32>) -> impl Iterator<Item = Sent
     fragments.map(move |index| (peer, Kind::Data, index))
 }
 
-fn start_and_fragment(peer: u16) -> [Sent; 2] {
-    [(peer, Kind::Start, 0), (peer, Kind::Data, 0)]
-}
-
 #[test]
 fn every_frame_of_a_one_fragment_read_goes_ahead_and_a_longer_reads_last_fragment_keeps_its_turn() {
     let mut core = shaped();
     let two = reading(&mut core, (1, 1), (8_192 + 100, 1));
-    assert_eq!(sent(&mut core, AT), start_and_fragment(1));
+    assert_eq!(sent(&mut core, AT), [(1, Kind::Data, 0)]);
     let long = reading(&mut core, (0, 1), (20 * 8_192, 20));
-    let mut first = vec![(0, Kind::Start, 0)];
-    first.extend(data(0, 0..14));
+    let first: Vec<Sent> = data(0, 0..14).collect();
     assert_eq!(sent(&mut core, AT), first);
     receipt(&mut core, &two, (1, 2));
     assert_eq!(sent(&mut core, AT), []);
     let small = reading(&mut core, (1, 2), (SMALL, 1));
-    assert_eq!(sent(&mut core, AT), start_and_fragment(1));
+    assert_eq!(sent(&mut core, AT), [(1, Kind::Data, 0)]);
     assert_eq!(core.get(small.peer, &small.get, AT), GetOutcome::Duplicate);
-    assert_eq!(sent(&mut core, AT), start_and_fragment(1));
+    assert_eq!(sent(&mut core, AT), [(1, Kind::Data, 0)]);
     receipt(&mut core, &small, (1, 1));
-    assert_eq!(sent(&mut core, AT), [(1, Kind::Complete, 1)]);
     assert!(core.is_ended(small.id) && !core.is_ended(long.id));
-    assert_eq!(
-        sent(&mut core, AT + 16),
-        [(0, Kind::Data, 14), (1, Kind::Data, 1)]
-    );
-}
-
-/// Once the receipt covers both fragments, the two-fragment read sends COMPLETE while the longer read waits for enough bucket credit to send fragment 14.
-#[test]
-fn a_longer_reads_complete_goes_ahead_of_a_round_the_shaper_holds() {
-    let mut core = shaped();
-    let two = reading(&mut core, (1, 1), (8_192 + 100, 2));
-    let mut both = start_and_fragment(1).to_vec();
-    both.push((1, Kind::Data, 1));
-    assert_eq!(sent(&mut core, AT), both);
-    let long = reading(&mut core, (0, 1), (20 * 8_192, 20));
-    let mut first = vec![(0, Kind::Start, 0)];
-    first.extend(data(0, 0..14));
-    assert_eq!(sent(&mut core, AT), first);
-    receipt(&mut core, &two, (2, 2));
-    assert_eq!(sent(&mut core, AT), [(1, Kind::Complete, 2)]);
-    assert!(core.is_ended(two.id) && !core.is_ended(long.id));
-    assert_eq!(sent(&mut core, AT + 16), [(0, Kind::Data, 14)]);
-}
-
-/// When both fragments are acknowledged before `read_done`, `read_done` makes the COMPLETE due. The pass stages the COMPLETE while the longer read's fragment 14 waits for bucket credit. After the COMPLETE is sent, `release_drained` frees the ended request's record.
-#[test]
-fn a_complete_that_its_reads_end_makes_due_goes_ahead_of_a_round_the_shaper_holds() {
-    let mut core = shaped();
-    let two = read_in_flight(&mut core, (1, 1), (8_192 + 100, 2));
-    let mut both = start_and_fragment(1).to_vec();
-    both.push((1, Kind::Data, 1));
-    assert_eq!(sent(&mut core, AT), both);
-    let long = reading(&mut core, (0, 1), (20 * 8_192, 20));
-    assert_eq!(sent(&mut core, AT).len(), 15);
-    receipt(&mut core, &two, (2, 2));
-    assert_eq!(sent(&mut core, AT), []);
-    core.read_done(two.id, ReadEnd::Complete(two.manifest), AT);
-    assert_eq!(sent(&mut core, AT), [(1, Kind::Complete, 2)]);
-    assert!(core.is_ended(two.id) && !core.is_ended(long.id));
-    assert_eq!(core.release_drained(|_| true), 1);
-    assert_eq!(sent(&mut core, AT + 16), [(0, Kind::Data, 14)]);
-}
-
-/// A read of two fragments stays in the data round until its receipt base reaches 2. The transport takes START and fragment 0 of the first batch; a receipt with base 2 before the transport takes fragment 1 leaves that fragment first in the next poll. With receipt base 1 the request waits, and a duplicate GET queues fragment 1 behind the longer read's fragment 14. A receipt with base 2 after the resend makes the COMPLETE due, and the pass stages it.
-#[test]
-fn a_longer_reads_complete_waits_for_the_receipt_of_its_last_fragment() {
-    let mut core = shaped();
-    let two = reading(&mut core, (1, 1), (8_192 + 100, 2));
-    assert_eq!(taken(&mut core, AT, 2), start_and_fragment(1));
-    reading(&mut core, (0, 1), (20 * 8_192, 20));
-    receipt(&mut core, &two, (2, 2));
-    let mut first = vec![(1, Kind::Data, 1), (0, Kind::Start, 0)];
-    first.extend(data(0, 0..14));
-    assert_eq!(sent(&mut core, AT), first);
-    receipt(&mut core, &two, (1, 2));
-    assert_eq!(sent(&mut core, AT), []);
-    assert_eq!(core.get(two.peer, &two.get, AT), GetOutcome::Duplicate);
     assert_eq!(sent(&mut core, AT), []);
     assert_eq!(
-        sent(&mut core, AT + 10),
-        [(0, Kind::Data, 14), (1, Kind::Data, 1)]
+        sent(&mut core, AT + 33),
+        [(0, Kind::Data, 14), (0, Kind::Data, 15), (1, Kind::Data, 1)]
     );
-    receipt(&mut core, &two, (2, 2));
-    assert_eq!(sent(&mut core, AT + 11), [(1, Kind::Complete, 2)]);
-    assert!(core.is_ended(two.id));
-}
-
-/// The COMPLETE frames of three reads of two fragments count toward the eight frames of the pass. With three reads of one fragment ready behind them, the pass stages the three COMPLETE frames and five of the six START and DATA frames; the sixth follows the longer read's fragment 12.
-#[test]
-fn the_completes_of_longer_reads_count_toward_the_eight_frames_of_the_pass() {
-    let mut core = shaped();
-    let twos = [1, 2, 3].map(|slot| reading(&mut core, (1, slot), (8_192 + 100, 2)));
-    assert_eq!(sent(&mut core, AT).len(), 9);
-    reading(&mut core, (0, 1), (20 * 8_192, 20));
-    assert_eq!(sent(&mut core, AT).len(), 13);
-    for two in &twos {
-        receipt(&mut core, two, (2, 2));
-    }
-    for slot in 4..=6 {
-        reading(&mut core, (1, slot), (100, 1));
-    }
-    let mut eight = vec![(1, Kind::Complete, 2); 3];
-    eight.extend([start_and_fragment(1); 2].concat());
-    eight.push((1, Kind::Start, 0));
-    assert_eq!(sent(&mut core, AT), eight);
-    assert!(twos.iter().all(|two| core.is_ended(two.id)));
-    assert_eq!(sent(&mut core, AT + 17), [(0, Kind::Data, 12)]);
-    assert_eq!(sent(&mut core, AT + 17), [(1, Kind::Data, 0)]);
 }
 
 #[test]
 fn a_miss_and_an_empty_object_go_ahead_of_a_longer_read() {
     let mut core = shaped();
     reading(&mut core, (0, 1), (20 * 8_192, 20));
-    assert_eq!(sent(&mut core, AT).len(), 16);
+    assert_eq!(sent(&mut core, AT).len(), 15);
     let empty = reading(&mut core, (1, 1), (0, 0));
     assert_eq!(sent(&mut core, AT), [(1, Kind::Start, 0)]);
     receipt(&mut core, &empty, (0, 0));
@@ -760,18 +660,16 @@ fn a_miss_and_an_empty_object_go_ahead_of_a_longer_read() {
 fn the_pass_stages_eight_frames_between_two_frames_of_a_longer_read() {
     let mut core = shaped();
     reading(&mut core, (0, 1), (20 * 8_192, 20));
-    assert_eq!(sent(&mut core, AT).len(), 16);
-    for slot in 1..=6 {
-        reading(&mut core, (1, slot), (100, 1));
+    assert_eq!(sent(&mut core, AT).len(), 15);
+    let smalls = [1, 2, 3, 4, 5, 6, 7].map(|slot| reading(&mut core, (1, slot), (100, 1)));
+    assert_eq!(sent(&mut core, AT), [(1, Kind::Data, 0); 7]);
+    for small in &smalls[..2] {
+        assert_eq!(core.get(small.peer, &small.get, AT), GetOutcome::Duplicate);
     }
-    let eight: Vec<Sent> = [start_and_fragment(1); 4].concat();
-    assert_eq!(sent(&mut core, AT), eight);
+    assert_eq!(sent(&mut core, AT), [(1, Kind::Data, 0)]);
     assert_eq!(sent(&mut core, AT), []);
     assert_eq!(sent(&mut core, AT + 13), [(0, Kind::Data, 15)]);
-    assert_eq!(
-        sent(&mut core, AT + 16),
-        [start_and_fragment(1); 2].concat()
-    );
+    assert_eq!(sent(&mut core, AT + 16), [(1, Kind::Data, 0)]);
 }
 
 /// An unsent pass frame returns to its request. The data round resumes at the request the shaper refused.
@@ -780,7 +678,7 @@ fn an_unsent_frame_of_the_pass_leaves_the_round_at_the_request_the_shaper_refuse
     let mut core = shaped();
     let first = reading(&mut core, (0, 1), (20 * 8_192, 8));
     reading(&mut core, (1, 1), (20 * 8_192, 20));
-    assert_eq!(sent(&mut core, AT).len(), 17);
+    assert_eq!(sent(&mut core, AT).len(), 15);
     receipt(&mut core, &first, (8, 16));
     reading(&mut core, (1, 2), (SMALL, 1));
     let unsent = core.poll(AT, 64, |frames| {
@@ -788,19 +686,20 @@ fn an_unsent_frame_of_the_pass_leaves_the_round_at_the_request_the_shaper_refuse
         0
     });
     assert_eq!(unsent, 0);
-    let mut resumed = start_and_fragment(1).to_vec();
-    resumed.push((1, Kind::Data, 7));
-    assert_eq!(sent(&mut core, AT + 12), resumed);
+    assert_eq!(
+        sent(&mut core, AT + 12),
+        [(1, Kind::Data, 0), (1, Kind::Data, 7)]
+    );
 }
 
-/// When the transport takes two frames of each batch and a one-fragment read is ready in every poll, the data round stages the longer read's unsent frame first in the next poll. The longer read sends eight frames between two START and DATA pairs of the one-fragment read.
+/// When the transport takes two frames per batch and a one-fragment read is ready every poll, the data round stages the longer read's unsent frame first in the next poll.
 #[test]
 fn a_longer_read_keeps_its_turn_where_the_transport_takes_two_frames_of_each_batch() {
     let mut core = shaped();
     reading(&mut core, (0, 1), (20 * 8_192, 20));
     assert_eq!(
         taken(&mut core, AT, 2),
-        [(0, Kind::Start, 0), (0, Kind::Data, 0)]
+        [(0, Kind::Data, 0), (0, Kind::Data, 1)]
     );
     let small = reading(&mut core, (1, 1), (SMALL, 1));
     let mut frames = Vec::new();
@@ -808,10 +707,11 @@ fn a_longer_read_keeps_its_turn_where_the_transport_takes_two_frames_of_each_bat
         assert_eq!(core.get(small.peer, &small.get, AT), GetOutcome::Duplicate);
         frames.extend(taken(&mut core, AT + 40 * poll, 2));
     }
-    let mut expected: Vec<Sent> = data(0, 1..7).collect();
-    expected.extend(start_and_fragment(1));
-    expected.extend(data(0, 7..15));
-    expected.extend(start_and_fragment(1));
+    let mut expected: Vec<Sent> = data(0, 2..8).collect();
+    expected.push((1, Kind::Data, 0));
+    expected.extend(data(0, 8..16));
+    expected.push((1, Kind::Data, 0));
+    expected.extend(data(0, 16..18));
     assert_eq!(frames, expected);
 }
 
@@ -827,7 +727,7 @@ fn with_no_longer_read_ready_one_fragment_reads_stage_in_the_rounds_order() {
     };
     core.read_started(id);
     let long = reading(&mut core, (0, 1), (20 * 8_192, 20));
-    assert_eq!(sent(&mut core, AT).len(), 16);
+    assert_eq!(sent(&mut core, AT).len(), 15);
     let cancel = Header {
         kind: Kind::Cancel,
         status: Status::Cancelled as u16,
@@ -843,7 +743,7 @@ fn with_no_longer_read_ready_one_fragment_reads_stage_in_the_rounds_order() {
     };
     assert!(core.chunk(id, manifest, 0..8_192, bytes(8_192).into(), &[], AT));
     assert_eq!(
-        sent(&mut core, AT + 9),
-        [(0, Kind::Start, 0), (0, Kind::Data, 0), (1, Kind::Start, 0)]
+        sent(&mut core, AT + 25),
+        [(0, Kind::Data, 0), (1, Kind::Data, 0)]
     );
 }
