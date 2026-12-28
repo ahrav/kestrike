@@ -3,7 +3,8 @@
 //! can keep writing to reassigned memory after its process is killed.
 
 use std::fs::{self, DirBuilder, File, OpenOptions};
-use std::io::{self, Read, Seek};
+use std::io;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
@@ -12,9 +13,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::super::bounded::until;
+use super::super::state;
 use super::asked::{MIB, Spdk};
 use super::climb::ClimbLimits;
-use super::command::stated;
+use super::command::{own_s, stated};
 use super::drive::{Controller, Drive, Host};
 use super::rung::{Engine, Group, Job, groups_on};
 use crate::measure::input;
@@ -29,17 +31,29 @@ const MEMORY_SPARE_MIB: u64 = 512;
 const PAGE_SIZES: &str = "sys/kernel/mm/hugepages";
 const PAGES: &str = "sys/kernel/mm/hugepages/hugepages-2048kB";
 const ASK_AGAIN: Duration = Duration::from_millis(200);
-const SAID_MAX_BYTES: u64 = 4096;
-const MAPPINGS: &str = "mappings";
-const EBS_MODEL: &str = "Amazon Elastic Block Store";
+pub(super) const MAPPINGS: &str = "mappings";
+pub(super) const EBS_MODEL: &str = "Amazon Elastic Block Store";
 const ENV: &str = "/usr/bin/env";
 const PLUGIN_MAX_BYTES: u64 = 1 << 30;
 const RECORD_MAX_BYTES: u64 = 1 << 20;
+const OUTPUT_MAX_BYTES: u64 = 1 << 26;
+const ENGINE: &str = "SPDK v25.05.1 git sha1 44b23be";
+/// A drive may still be writing when none of the `UNSTOPPED` lines appear.
+const UNSTOPPED: [&str; 6] = [
+    "failed to start",
+    "did not shutdown within",
+    "Failed to write CC.SHN",
+    "Failed to read the CC register",
+    "Failed to read the CSTS register",
+    "is still attached at shutdown",
+];
 const REBOOT: &str = "reboot the host ahead of the next bind";
-const REFUSALS: [&str; 3] = [
-    "kestrike-bind: identity: kind-model",
-    "kestrike-bind: identity: kind-pci",
-    "kestrike-bind: identity: namespaces",
+pub(super) const NOTICES: [&str; 2] = ["owner lock: ", "identity: asked again "];
+pub(super) const IN_USE: [&str; 2] = ["identity: in-use ", "Identity(OpenFile("];
+pub(super) const REFUSALS: [&str; 3] = [
+    "identity: kind-model ",
+    "identity: kind-pci ",
+    "identity: namespaces ",
 ];
 
 #[derive(Debug, PartialEq, Eq)]
@@ -66,6 +80,8 @@ impl From<Stop> for String {
         }
     }
 }
+
+type Told = (Answer, String);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stands {
@@ -105,24 +121,23 @@ enum Answer {
 pub(super) struct Seats<'c> {
     host: &'c Host,
     asked: &'c Spdk,
-    plugin: Stamp,
+    plugin: File,
+    plugin_stamp: (i64, i64),
     plugin_sha256: String,
     seats: Vec<Seat>,
     overstayed: Option<u32>,
     killed_by: Option<i32>,
+    unstopped: Option<String>,
     interrupt: &'c Interrupt,
 }
 
-type Stamp = (u64, u64, i64, i64);
+fn stamp(file: &File) -> io::Result<(i64, i64)> {
+    let status = file.metadata()?;
+    Ok((status.ctime(), status.ctime_nsec()))
+}
 
-fn stamp(path: &str) -> Result<Stamp, String> {
-    let status = fs::metadata(path).map_err(|error| format!("--plugin {path:?}: {error}"))?;
-    Ok((
-        status.dev(),
-        status.ino(),
-        status.ctime(),
-        status.ctime_nsec(),
-    ))
+fn pinned(file: &File) -> String {
+    format!("/proc/{}/fd/{}", std::process::id(), file.as_raw_fd())
 }
 
 /// `Seats::run` requires `pooled` to succeed before it binds drives when `allow_no_iommu` is set.
@@ -132,6 +147,7 @@ fn pooled(host: &Host) -> Result<(), String> {
         count => Err(format!("--allow-no-iommu: {name} reads {count} and not 0")),
     };
     none("proc/sys/vm/nr_overcommit_hugepages")?;
+    none(&format!("{PAGES}/nr_overcommit_hugepages"))?;
     let sizes = host.root.join(PAGE_SIZES);
     let unread = |error: io::Error| format!("{sizes:?} does not read: {error}");
     for size in fs::read_dir(&sizes).map_err(unread)? {
@@ -141,6 +157,11 @@ fn pooled(host: &Host) -> Result<(), String> {
         none(&format!("{size}/surplus_hugepages"))?;
     }
     Ok(())
+}
+
+fn opens(line: &str, codes: &[&str]) -> bool {
+    let line = line.strip_prefix("kestrike-bind: ").unwrap_or_default();
+    codes.iter().any(|code| line.starts_with(code))
 }
 
 fn interrupted(child: &Child) -> io::Result<()> {
@@ -183,17 +204,9 @@ impl Started {
         Ok(Started { child, out, err })
     }
 
-    fn said(&mut self) -> String {
-        let mut said = Vec::new();
-        let read = self.err.rewind();
-        let read = read.and_then(|()| (&self.err).take(SAID_MAX_BYTES).read_to_end(&mut said));
-        match read {
-            Ok(_) => {
-                let said = String::from_utf8_lossy(&said);
-                said.lines().map(str::trim).collect::<Vec<_>>().join("; ")
-            }
-            Err(error) => format!("its standard error is not read: {error}"),
-        }
+    fn log(&self) -> Result<String, String> {
+        let log = input::file(Path::new(&pinned(&self.err)), RECORD_MAX_BYTES)?;
+        Ok(String::from_utf8_lossy(&log).trim().replace('\n', "; "))
     }
 }
 
@@ -208,7 +221,7 @@ impl Seat {
                 drive.path
             ));
         }
-        let (volume, stated) = match controller.model == EBS_MODEL {
+        let (volume, serial) = match controller.model == EBS_MODEL {
             true => {
                 let id = serial.strip_prefix("vol");
                 let id = id.ok_or_else(|| format!("the EBS volume {serial:?} states no ID"))?;
@@ -226,7 +239,7 @@ impl Seat {
         Ok(Seat {
             controller,
             entries,
-            serial: stated,
+            serial,
             state,
             volume,
             stands: Stands::Kernel,
@@ -235,22 +248,23 @@ impl Seat {
         })
     }
 
-    fn bind(&mut self, asked: &Spdk, ended: &dyn Fn() -> bool) -> Result<(), (Answer, String)> {
+    fn bind(&mut self, asked: &Spdk, allowed: &dyn Fn() -> Result<(), String>) -> Result<(), Told> {
         let cutoff = Instant::now() + asked.settle;
         loop {
             self.asks += 1;
             let bound = self.bind_once(asked);
-            if !matches!(bound, Err((Answer::InUse, _))) {
+            let Err((Answer::InUse, said)) = &bound else {
                 return bound;
-            }
+            };
             thread::sleep(ASK_AGAIN);
-            if Instant::now() >= cutoff || ended() {
+            allowed().map_err(|cause| (Answer::InUse, format!("{cause} behind {said}")))?;
+            if Instant::now() >= cutoff {
                 return bound;
             }
         }
     }
 
-    fn bind_once(&self, asked: &Spdk) -> Result<(), (Answer, String)> {
+    fn bind_once(&self, asked: &Spdk) -> Result<(), Told> {
         let mut command = Command::new(&asked.bind);
         command.arg("--wc-manifest").arg(&asked.manifest);
         command.args(["--volume", &self.volume, "--kind", &asked.kind]);
@@ -263,24 +277,26 @@ impl Seat {
         self.answered(command, asked.answer)
     }
 
-    fn release(&self, asked: &Spdk) -> Result<(), (Answer, String)> {
+    fn release(&self, asked: &Spdk) -> Result<(), Told> {
         let mut command = Command::new(&asked.bind);
         command.args(["--release", "--volume", &self.volume]);
         self.answered(command, asked.answer)
     }
 
-    fn answered(&self, mut command: Command, within: Duration) -> Result<(), (Answer, String)> {
+    fn answered(&self, mut command: Command, within: Duration) -> Result<(), Told> {
         command.arg("--state-dir").arg(&self.state);
         let started = Started::new(command, &self.state, "kestrike-bind");
         let mut binder = started.map_err(|reason| (Answer::Silent, reason))?;
         let unseen = match exited_within(&mut binder.child, within, None) {
             Ok(Some(status)) if status.success() => return Ok(()),
             Ok(Some(status)) => {
-                let said = binder.said();
-                let says = |codes: &[&str]| codes.iter().any(|code| said.contains(code));
+                let said = binder.log().unwrap_or_else(|unread| unread);
+                let own = said.split("; ").find(|line| !opens(line, &NOTICES));
+                let own = own.filter(|line| !line.ends_with("unreadable"));
+                let own = own.unwrap_or_default();
                 let answer = match status.code() {
-                    Some(1) if says(&["identity: in-use", "Identity(OpenFile("]) => Answer::InUse,
-                    Some(1) if says(&REFUSALS) && !says(&["=unreadable"]) => Answer::Refused,
+                    Some(1) if opens(own, &IN_USE) => Answer::InUse,
+                    Some(1) if opens(own, &REFUSALS) => Answer::Refused,
                     _ => Answer::Silent,
                 };
                 return Err((answer, format!("{status}: {said}")));
@@ -302,7 +318,7 @@ impl Seat {
     }
 
     fn holds(&self, drive: &Drive) -> Result<(), String> {
-        let record = input::file(&self.state.join(MAPPINGS), RECORD_MAX_BYTES);
+        let record = state::file(&self.state.join(MAPPINGS), RECORD_MAX_BYTES);
         let record = record.map_err(|reason| format!("the record of the bind: {reason}"))?;
         let record = String::from_utf8_lossy(&record);
         let (address, serial) = (&self.controller.address, &drive.facts.serial);
@@ -313,10 +329,10 @@ impl Seat {
             ("nvme.capacity=", &drive.bytes.to_string()),
         ] {
             let lines = record.lines().filter_map(|line| line.strip_prefix(key));
-            let stated: Vec<&str> = lines.collect();
-            if stated != [own.as_str()] {
+            let held: Vec<&str> = lines.collect();
+            if held != [own.as_str()] {
                 return Err(format!(
-                    "kestrike-bind bound another drive: its record states {key}{stated:?} and the \
+                    "kestrike-bind bound another drive: its record states {key}{held:?} and the \
                      marked drive has {own:?}"
                 ));
             }
@@ -344,7 +360,7 @@ impl Seat {
             self.asks,
             quoted(stands),
             stated(binder),
-            self.refused.as_deref().map_or("null".to_owned(), quoted)
+            stated(self.refused.as_deref().map(quoted))
         )
     }
 }
@@ -356,27 +372,31 @@ impl<'c> Seats<'c> {
         drives: &[Drive],
         interrupt: &'c Interrupt,
     ) -> Result<Seats<'c>, String> {
-        for (flag, path) in [("--bind", &asked.bind), ("--wc-manifest", &asked.manifest)] {
-            let status = fs::metadata(path).map_err(|error| format!("{flag} {path:?}: {error}"))?;
-            if !status.is_file() {
-                return Err(format!("{flag} {path:?} is no regular file"));
-            }
-        }
+        let manifest = input::open_regular(&asked.manifest);
+        manifest.map_err(|error| format!("--wc-manifest {:?}: {error}", asked.manifest))?;
+        (host.program)(&asked.bind).map_err(|why| why.replacen("--fio", "--bind", 1))?;
         if asked.allow_no_iommu {
             pooled(host)?;
         }
-        let stamp = stamp(&asked.plugin)?;
-        let plugin = input::file(Path::new(&asked.plugin), PLUGIN_MAX_BYTES);
-        let plugin = plugin.map_err(|reason| format!("--plugin {:?}: {reason}", asked.plugin))?;
+        let named = |reason: String| format!("--plugin {:?}: {reason}", asked.plugin);
+        let unread = |error: io::Error| named(error.to_string());
+        let plugin = input::open_regular(Path::new(&asked.plugin)).map_err(unread)?;
+        let plugin_stamp = stamp(&plugin).map_err(unread)?;
+        let bytes = input::file(Path::new(&pinned(&plugin)), PLUGIN_MAX_BYTES).map_err(named)?;
+        if !String::from_utf8_lossy(&bytes).contains(ENGINE) {
+            return Err(named(format!("it holds no text {ENGINE:?}")));
+        }
         let seats = drives.iter().map(|drive| Seat::of(host, drive));
         Ok(Seats {
             host,
             asked,
-            plugin: stamp,
-            plugin_sha256: sha256::hex(&plugin),
+            plugin,
+            plugin_stamp,
+            plugin_sha256: sha256::hex(&bytes),
             seats: seats.collect::<Result<_, _>>()?,
             overstayed: None,
             killed_by: None,
+            unstopped: None,
             interrupt,
         })
     }
@@ -391,12 +411,8 @@ impl<'c> Seats<'c> {
     }
 
     pub(super) fn grants(&self, queues: u64) -> Result<(), String> {
-        let least = self
-            .seats
-            .iter()
-            .map(|seat| seat.controller.io_queues)
-            .min();
-        match least.filter(|least| *least < queues) {
+        let seats = self.seats.iter().map(|seat| seat.controller.io_queues);
+        match seats.min().filter(|least| *least < queues) {
             Some(least) => Err(format!(
                 "the point takes {queues} I/O queues of a drive, and one grants {least}"
             )),
@@ -448,12 +464,13 @@ impl<'c> Seats<'c> {
     ) -> Result<(), Stop> {
         for (seat, drive) in self.seats.iter_mut().zip(drives) {
             if seat.stands == Stands::Bound {
+                seat.holds(drive)?;
                 continue;
             }
             allowed()?;
             drive.let_go();
             seat.stands = Stands::Bound;
-            let Err((answer, reason)) = seat.bind(self.asked, &|| allowed().is_err()) else {
+            let Err((answer, reason)) = seat.bind(self.asked, allowed) else {
                 seat.holds(drive)?;
                 continue;
             };
@@ -482,13 +499,20 @@ impl<'c> Seats<'c> {
         buffers: u64,
         allowed: impl Fn() -> Result<(Duration, String), String>,
     ) -> Result<Vec<Group>, Stop> {
+        let mut stands = self.seats.iter().map(|seat| seat.stands);
+        let lost = stands.any(|stands| !matches!(stands, Stands::Kernel | Stands::Bound));
+        if lost || self.unproven() {
+            let lost = "an earlier act left a drive on which no fio may start";
+            return Err(Stop::Failed(lost.to_owned()));
+        }
         self.pages(buffers)?;
         self.bind(drives, &|| allowed().map(drop))?;
         let memory_mib = self.pages(buffers)?;
         let engine = Engine::Spdk { memory_mib };
         let mut arguments = vec![
             "--ignore-signal=XFSZ".to_owned(),
-            format!("LD_PRELOAD={}", self.asked.plugin),
+            "--default-signal=INT".to_owned(),
+            format!("LD_PRELOAD={}", pinned(&self.plugin)),
             fio.to_owned(),
             "--output-format=json+".to_owned(),
         ];
@@ -497,23 +521,37 @@ impl<'c> Seats<'c> {
         let (limit, reached) = allowed()?;
         let begun = Instant::now();
         let mut run = Started::new(command, &self.seats[0].state, "fio")?;
-        let status = self.watched(&mut run.child, limit, reached)?;
-        let elapsed = begun.elapsed();
+        let ended = self.watched(&mut run.child, begun + limit, reached);
+        let elapsed = (self.host.clock)(begun, own_s(jobs).unwrap_or_default());
+        let log = run.log();
+        let line = match &log {
+            Ok(log) => UNSTOPPED.into_iter().find(|line| log.contains(line)),
+            Err(unread) => Some(unread.as_str()),
+        };
+        if let Some(line) = line.filter(|_| !self.unproven()) {
+            self.unstopped = Some(line.to_owned());
+            let cause =
+                ended.map_or_else(|cause| cause, |status| format!("fio ended with {status}"));
+            let bound = format!("so its drives stay bound: {REBOOT}");
+            let told = format!("{cause}; its standard error reads {line:?}, {bound}");
+            return Err(Stop::Failed(told));
+        }
+        let status = ended?;
         if !status.success() {
-            let killed = self.killed(status);
-            let ended = killed.unwrap_or_else(|| format!("fio ended with {status}"));
-            return Err(Stop::Failed(format!("{ended}: {}", run.said())));
+            let log = log.unwrap_or_default();
+            return Err(Stop::Failed(format!("fio ended with {status}: {log}")));
         }
-        if stamp(&self.asked.plugin)? != self.plugin {
-            let plugin = &self.asked.plugin;
-            let changed = format!("--plugin {plugin:?} is another file than the one digested");
-            return Err(Stop::Failed(changed));
+        if stamp(&self.plugin).ok() != Some(self.plugin_stamp) {
+            let changed = "--plugin changed behind its digest";
+            return Err(Stop::Failed(changed.to_owned()));
         }
-        let mut output = Vec::new();
-        let read = run.out.rewind();
-        read.and_then(|()| run.out.read_to_end(&mut output))
-            .map_err(|error| format!("fio's output is not read: {error}"))?;
+        let output = input::file(Path::new(&pinned(&run.out)), OUTPUT_MAX_BYTES);
+        let output = output.map_err(|reason| format!("fio's output is not read: {reason}"))?;
         Ok(groups_on(engine, &output, jobs, elapsed)?)
+    }
+
+    fn unproven(&self) -> bool {
+        self.overstayed.is_some() || self.killed_by.is_some() || self.unstopped.is_some()
     }
 
     fn killed(&mut self, status: ExitStatus) -> Option<String> {
@@ -525,30 +563,29 @@ impl<'c> Seats<'c> {
     pub(super) fn watched(
         &mut self,
         fio: &mut Child,
-        limit: Duration,
+        cutoff: Instant,
         reached: String,
     ) -> Result<ExitStatus, String> {
         let grace = self.asked.grace;
-        let cause = match exited_within(fio, limit, Some(self.interrupt)) {
-            Ok(Some(status)) => {
-                let signal = self.interrupt.recorded().filter(|_| status.success());
-                return signal.map_or(Ok(status), |signal| {
-                    Err(format!("signal {signal} arrived ahead of fio's end"))
-                });
+        let limit = cutoff.saturating_duration_since(Instant::now());
+        let ended = exited_within(fio, limit, Some(self.interrupt));
+        let signal = self.interrupt.recorded();
+        let cut = signal.is_some() || Instant::now() >= cutoff;
+        let cause = signal.map_or(reached, |signal| format!("signal {signal} arrived"));
+        let cause = match ended {
+            Ok(Some(status)) if cut && status.success() => {
+                return Err(format!("{cause} ahead of fio's end"));
             }
-            Ok(None) => {
-                let signal = self.interrupt.recorded();
-                let cause = signal.map_or(reached, |signal| format!("signal {signal} arrived"));
-                match interrupted(fio).and_then(|()| exited_within(fio, grace, None)) {
-                    Ok(Some(status)) => {
-                        let killed = self.killed(status);
-                        let ended = killed.unwrap_or_else(|| "SIGINT ended fio".to_owned());
-                        return Err(format!("{cause}, and {ended}"));
-                    }
-                    Ok(None) => format!("{cause}, and SIGINT did not end fio in {grace:?}"),
-                    Err(error) => format!("{cause}, and fio's end is not known: {error}"),
+            Ok(Some(status)) => return self.killed(status).map_or(Ok(status), Err),
+            Ok(None) => match interrupted(fio).and_then(|()| exited_within(fio, grace, None)) {
+                Ok(Some(status)) => {
+                    let killed = self.killed(status);
+                    let ended = killed.unwrap_or_else(|| "SIGINT ended fio".to_owned());
+                    return Err(format!("{cause}, and {ended}"));
                 }
-            }
+                Ok(None) => format!("{cause}, and SIGINT did not end fio in {grace:?}"),
+                Err(error) => format!("{cause}, and fio's end is not known: {error}"),
+            },
             Err(error) => format!("fio's exit is not read: {error}"),
         };
         let id = fio.id();
@@ -559,7 +596,7 @@ impl<'c> Seats<'c> {
     }
 
     pub(super) fn release(&mut self, drives: &mut [Drive]) -> Result<bool, String> {
-        if self.overstayed.is_some() || self.killed_by.is_some() {
+        if self.unproven() {
             return Ok(false);
         }
         let (mut returned, mut left) = (false, Vec::new());
@@ -604,14 +641,15 @@ impl<'c> Seats<'c> {
                 }
                 _ => {
                     left.push(format!(
-                        "the drive of serial {serial:?} stands bound in {state:?}: {absent}"
+                        "{state:?} may hold a bind of the drive of serial {serial:?}, and the \
+                         command cannot hold it again: {absent}"
                     ));
                     Stands::Bound
                 }
             };
         }
         match left.is_empty() {
-            true => Ok(returned),
+            true => Ok(returned && self.seats.iter().all(|seat| seat.stands == Stands::Kernel)),
             false => Err(left.join("; ")),
         }
     }
@@ -628,11 +666,12 @@ impl<'c> Seats<'c> {
     pub(super) fn text(&self) -> String {
         format!(
             "{{\"kind\": {}, \"plugin_sha256\": {}, \"overstayed_fio\": {}, \
-             \"fio_killed_by\": {}}}",
+             \"fio_killed_by\": {}, \"fio_unstopped\": {}}}",
             quoted(&self.asked.kind),
             quoted(&self.plugin_sha256),
             stated(self.overstayed),
-            stated(self.killed_by)
+            stated(self.killed_by),
+            stated(self.unstopped.as_deref().map(quoted))
         )
     }
 }

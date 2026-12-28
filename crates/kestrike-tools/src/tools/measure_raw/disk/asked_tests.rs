@@ -107,6 +107,11 @@ fn a_line_that_a_word_does_not_take_is_refused_by_its_cause() {
         ),
         (
             Word::Condition,
+            format!("{made} --drive"),
+            "\"--condition\" takes a value",
+        ),
+        (
+            Word::Condition,
             format!("{made} fresh --depth 4"),
             "condition takes no --depth",
         ),
@@ -185,7 +190,7 @@ fn a_line_that_a_word_does_not_take_is_refused_by_its_cause() {
 const ROAD: &str = "--kind nvme --plugin /p.so --bind /b --wc-manifest /m";
 
 #[test]
-fn the_road_through_spdk_reads_its_options_and_gives_each_wait_a_minute() {
+fn the_road_through_spdk_reads_its_options_and_sets_the_bound_of_each_wait() {
     let rest = format!("--drive {DRIVE} --cpus 1 --limit-s 60 --fio /f --record r");
     let point = "--load random-read --size 4096 --depth 1 --queues 1";
     let point = |road: &str| read(Word::Point, &words(&format!("{rest} {point} {road}")));
@@ -275,16 +280,8 @@ fn a_road_with_an_option_missing_or_misplaced_is_refused_by_its_cause() {
         ),
         (
             Word::Point,
-            format!("{point} --road spdk {}", ROAD.replace("/p.so", "/p:q.so")),
-            "holds a colon, a dollar sign or white space",
-        ),
-        (
-            Word::Point,
-            format!(
-                "{point} --road spdk {}",
-                ROAD.replace("/p.so", "/${LIB}/p.so")
-            ),
-            "holds a colon, a dollar sign or white space",
+            format!("{point} --road spdk {}", ROAD.replace("/p.so", "p.so")),
+            "--plugin \"p.so\" is no absolute path",
         ),
         (
             Word::Point,
