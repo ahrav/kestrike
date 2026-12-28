@@ -120,7 +120,15 @@ pub(in crate::host) fn configured() -> Config {
         engine_bytes: ENGINE_BYTES,
         volume_iops: None,
         volume_bytes_per_sec: None,
+        owners: 1,
         attachment: InstanceId::new("i-0123456789abcdef0").unwrap(),
+    }
+}
+
+pub(in crate::host) fn shared_by(owners: u8) -> Config {
+    Config {
+        owners,
+        ..configured()
     }
 }
 

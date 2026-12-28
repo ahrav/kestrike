@@ -5567,7 +5567,13 @@
             "host::ranges::tests::a_start_that_is_no_first_start_and_a_start_of_another_kind_make_no_read",
             "host::ranges::tests::a_whole_drive_s_first_start_over_a_live_range_is_refused_with_the_other_range_never_formatted",
             "host::recover_reach_tests::a_single_reach_tenure_carries_the_head_its_inputs_state_and_none_where_they_state_none",
-            "host::incarnation::tests::a_first_start_on_a_drive_that_is_live_under_another_layout_ends_ahead_of_every_write_and_of_the_connect"
+            "host::incarnation::tests::a_first_start_on_a_drive_that_is_live_under_another_layout_ends_ahead_of_every_write_and_of_the_connect",
+            "host::config::tests::the_key_owners_is_a_count_of_1_to_255_and_a_file_without_it_names_one_owner",
+            "host::config::tests::owner_k_of_several_keeps_its_state_under_owner_k_and_answers_at_the_endpoint_plus_k",
+            "host::plan::owners_tests::one_owner_plans_through_the_owner_s_entry_the_whole_plan_of_a_start",
+            "host::plan::owners_tests::owner_k_of_n_plans_range_k_of_n_under_the_range_s_name_at_the_endpoint_plus_k",
+            "host::plan::owners_tests::a_count_above_the_kind_s_most_is_refused_by_the_key_the_kind_and_both_numbers",
+            "host::plan::owners_tests::a_plan_of_a_whole_device_refuses_several_owners_and_a_range_refuses_another_count"
           ]
         },
         "inspect_cli": {

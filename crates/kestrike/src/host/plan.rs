@@ -175,7 +175,7 @@ use super::config::Config;
 use super::duties::{Composes, Filed, Periods};
 use super::incarnation::Serving;
 use super::lane::Plane;
-use crate::bind::{NvmeBinding, identity_reach};
+use crate::bind::{DeviceKind, NvmeBinding, identity_reach};
 use crate::failover::bounds::Bounds;
 use crate::failover::identity::Split;
 use crate::failover::planned::Deadline;
@@ -230,6 +230,7 @@ const RESERVATIONS: [&str; 1] = ["registrant_max"];
 const WIRE: [&str; 2] = ["port", "client"];
 /// The key the endpoint's peers are counted from, a peer for each `client.<n>`.
 const CLIENTS: [&str; 1] = ["client"];
+const OWNERS: [&str; 1] = ["owners"];
 
 /// The inclusive metadata length cap of an object.
 const METADATA_CAP: usize = 64;
@@ -432,6 +433,27 @@ impl fmt::Display for Refused {
 
 fn refused(keys: &'static [&'static str]) -> impl Fn(String) -> Refused {
     move |refusal| Refused { keys, refusal }
+}
+
+fn kind_of(mapped: Option<&NvmeBinding>) -> DeviceKind {
+    mapped.map_or(AttachShape::UNMAPPED, |entry| entry.kind)
+}
+
+fn counted(kind: DeviceKind, owners: u8) -> Result<(), Refused> {
+    let most = AttachShape::owners_most(kind);
+    if owners <= most {
+        return Ok(());
+    }
+    Err(refused(&OWNERS)(format!(
+        "{owners} owners pass the {most} that share one device of kind `{kind}`"
+    )))
+}
+
+fn unrated(config: &Config) -> Result<(), Refused> {
+    if config.volume_iops.is_some() || config.volume_bytes_per_sec.is_some() {
+        return Err(refused(&STATED)(RATE_WAITS.to_owned()));
+    }
+    Ok(())
 }
 
 /// Returns the calling thread's permitted CPUs other than the returned CPU, and that CPU. The returned CPU is the
@@ -907,10 +929,58 @@ impl Plan {
         recovery: CpuSet,
         mapped: Option<&NvmeBinding>,
     ) -> Result<Self, Refused> {
-        if config.volume_iops.is_some() || config.volume_bytes_per_sec.is_some() {
-            return Err(refused(&STATED)(RATE_WAITS.to_owned()));
-        }
+        unrated(config)?;
         Self::of(config, recovery, mapped)
+    }
+
+    /// Plans owner `index` of the loaded `config`. A single owner can use `mapped = None`, and `of_owner`
+    /// returns the result of [`Plan::starting`] for the owner configuration selected by [`Config::owner`].
+    /// Multiple owners require a mapped drive: `of_owner` plans that owner configuration over range `index`
+    /// of the drive, under the range's name.
+    ///
+    /// # Errors
+    ///
+    /// `of_owner` returns a refusal keyed by `owners` when the count exceeds [`AttachShape::owners_most`] for
+    /// the device kind or when [`Config::owner`] refuses `index`. For multiple owners, `of_owner` also keys
+    /// split failures by `owners`: splitting requires 2 to 4 owners and a mapped volume named `vol-` followed
+    /// by 15 digits. The single-owner path propagates refusals from [`Plan::starting`]; the multi-owner path
+    /// propagates refusals from `unrated` and [`Plan::of_range`].
+    pub fn of_owner(
+        config: &Config,
+        recovery: CpuSet,
+        mapped: Option<&NvmeBinding>,
+        index: u8,
+    ) -> Result<Self, Refused> {
+        let owners = config.owners;
+        counted(kind_of(mapped), owners)?;
+        let Some(own) = config.owner(index) else {
+            return Err(refused(&OWNERS)(format!(
+                "owner {index} is none of the {owners} owners, or its endpoint number passes 32 bits"
+            )));
+        };
+        if owners == 1 {
+            return Self::starting(&own, recovery, mapped);
+        }
+        let range = Split::new(owners, index)
+            .zip(mapped)
+            .and_then(|(split, drive)| {
+                let volume = split.name(&drive.volume)?;
+                Some((
+                    split,
+                    NvmeBinding {
+                        volume,
+                        ..drive.clone()
+                    },
+                ))
+            });
+        let Some((split, range)) = range else {
+            return Err(refused(&OWNERS)(format!(
+                "the mapped entry names no drive that splits into {owners} ranges: a drive of several owners \
+                 is named `vol-` and 15 digits, and its count is 2 to 4"
+            )));
+        };
+        unrated(&own)?;
+        Self::of_range(&own, recovery, &range, split)
     }
 
     /// The plan of `config`, whose recovery helpers run on `recovery`.
@@ -951,7 +1021,23 @@ impl Plan {
         recovery: CpuSet,
         mapped: Option<&NvmeBinding>,
     ) -> Result<Self, Refused> {
-        let kind = mapped.map_or(AttachShape::UNMAPPED, |entry| entry.kind);
+        let owners = config.owners;
+        counted(kind_of(mapped), owners)?;
+        if owners != 1 {
+            return Err(refused(&OWNERS)(format!(
+                "{owners} owners share the device, each over a range of its own, and this plan is one \
+                 owner's over the whole device"
+            )));
+        }
+        Self::sized(config, recovery, mapped)
+    }
+
+    fn sized(
+        config: &Config,
+        recovery: CpuSet,
+        mapped: Option<&NvmeBinding>,
+    ) -> Result<Self, Refused> {
+        let kind = kind_of(mapped);
         let flush_ns = AttachShape::suffix_flush_ns(kind);
         let reach = mapped.map_or(Reach::Shared, |entry| identity_reach(entry.kind, entry.pci));
         let queue_pairs = mapped.map_or(1, |entry| AttachShape::queue_pairs(entry.kind));
@@ -1181,6 +1267,15 @@ impl Plan {
                 split.count()
             )));
         }
+        let owners = config.owners;
+        counted(mapped.kind, owners)?;
+        if split.count() != owners {
+            return Err(refused(&OWNERS)(format!(
+                "range {} of {} stands under an `owners` of {owners}, and a range's count is that key's",
+                split.index(),
+                split.count()
+            )));
+        }
         let Some((base, length)) = split.span(mapped.capacity) else {
             return Err(refused(&VOLUME)(format!(
                 "a drive of {} bytes leaves one of {} ranges no whole GiB",
@@ -1198,7 +1293,7 @@ impl Plan {
                 mapped.capacity
             )));
         }
-        let mut planned = Self::of(config, recovery, Some(mapped))?;
+        let mut planned = Self::sized(config, recovery, Some(mapped))?;
         planned.range = Some((split, Slice { base, length }));
         Ok(planned)
     }
@@ -1785,6 +1880,9 @@ pub mod sizing;
 pub(super) mod tests;
 #[cfg(test)]
 pub(crate) use tests::planned_shape;
+#[cfg(test)]
+#[path = "plan_owners_tests.rs"]
+mod owners_tests;
 #[cfg(test)]
 #[path = "plan_range_tests.rs"]
 mod range_tests;

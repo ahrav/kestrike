@@ -6,7 +6,7 @@ use crate::failover::records::{
     Label, LabelState, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
 };
 use crate::host::plan::Plan;
-use crate::host::plan::tests::{configured, cpus};
+use crate::host::plan::tests::{configured, cpus, shared_by};
 use crate::host::recover::Role;
 use crate::host::recover_reach_tests::mapped;
 use crate::net::ownership::Shard;
@@ -30,7 +30,13 @@ fn entry(kind: DeviceKind, name: &str) -> NvmeBinding {
 
 fn ranged(name: &str) -> Plan {
     let (_, split) = Split::of(name).expect("a range's name");
-    Plan::of_range(&configured(), cpus(), &entry(DeviceKind::Nvme, name), split).unwrap()
+    Plan::of_range(
+        &shared_by(split.count()),
+        cpus(),
+        &entry(DeviceKind::Nvme, name),
+        split,
+    )
+    .unwrap()
 }
 
 fn whole(kind: DeviceKind, name: &str) -> Plan {
