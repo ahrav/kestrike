@@ -7804,8 +7804,10 @@ pull request that cites a mutation report, follow
   `GIT_OBJECT_DIRECTORY` at its start, so its reads are of the checkout it
   starts in. They sample the source at the start and at the end and hold it at
   no point between, so make a run of record in a checkout that nobody else
-  uses, with no edit, commit or checkout until its `credit` step. A lane
-  whose checkout is at no one commit, with a tracked change among them, writes
+  uses and that holds no untracked file under `crates/`, with no edit, commit or
+  checkout until its `credit` step. A lane
+  whose checkout is at no one commit, with a tracked change or such a file among
+  the causes, writes
   none and runs on. The `workspace`, `loom`, `long-run`, `campaigns`, search and
   ISA lanes run `cargo-config check` ahead of their first build and fail where
   an inherited variable or a Cargo configuration file names a compiler, a
