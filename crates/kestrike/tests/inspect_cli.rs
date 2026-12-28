@@ -172,7 +172,11 @@ fn version_answers_with_the_build_s_revision_and_the_formats_of_its_commands_ahe
     let below = read.reads.0.checked_sub(1).unwrap();
     assert!(below >= 1, "premise: a format below this build's stands");
     for other in [below, above] {
-        fs::write(dir.join("mappings"), format!("format={other}\n")).unwrap();
+        // The record stands at mode 0600 whatever the umask: the word reads no record that another user can write.
+        let mappings = dir.join("mappings");
+        fs::write(&mappings, format!("format={other}\n")).unwrap();
+        let closed = std::os::unix::fs::PermissionsExt::from_mode(0o600);
+        fs::set_permissions(&mappings, closed).unwrap();
         let record = inspect(&[
             "bind-record".as_ref(),
             "--state-dir".as_ref(),

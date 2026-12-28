@@ -2,7 +2,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink};
 use std::path::{Component, Path, PathBuf};
 
 use super::{
@@ -88,8 +88,13 @@ fn answered(root: &Path, name: &str, got: Result<PathBuf, String>, answer: &Answ
     }
 }
 
+/// A new directory at mode 0755 whatever the umask: the rule refuses a directory that its group can write, which one made at the mode a umask of 002 leaves is.
+fn admitted_dir(directory: &Path) {
+    fs::DirBuilder::new().mode(0o755).create(directory).unwrap();
+}
+
 fn fixture(root: &Path) {
-    fs::create_dir(root.join("empty")).unwrap();
+    admitted_dir(&root.join("empty"));
     symlink("empty", root.join("link-to-empty")).unwrap();
     fs::create_dir(root.join("hidden-entry")).unwrap();
     fs::write(root.join("hidden-entry/.keep"), "").unwrap();
@@ -418,7 +423,7 @@ fn a_prefix_is_refused_where_the_user_cannot_list_search_or_write_it() {
 fn the_word_prints_the_resolved_path_and_a_line_feed_and_refuses_at_exit_1() {
     let scratch = Scratch::new("prefix-word");
     let root = &scratch.0;
-    fs::create_dir(root.join("empty")).unwrap();
+    admitted_dir(&root.join("empty"));
     fs::write(root.join("file"), "").unwrap();
     if !in_list(root) {
         eprintln!(
@@ -456,7 +461,7 @@ fn the_word_prints_the_resolved_path_and_a_line_feed_and_refuses_at_exit_1() {
 fn identity_prints_the_numbers_of_a_directory_and_of_a_link_to_it_as_the_second_line_holds_them() {
     let scratch = Scratch::new("prefix-identity");
     let root = &scratch.0;
-    fs::create_dir(root.join("empty")).unwrap();
+    admitted_dir(&root.join("empty"));
     symlink("empty", root.join("link")).unwrap();
     let found = fs::metadata(root.join("empty")).unwrap();
     let numbers = format!("{} {}\n", found.dev(), found.ino());
@@ -485,7 +490,7 @@ fn identity_prints_the_numbers_of_a_directory_and_of_a_link_to_it_as_the_second_
 fn a_prefix_is_refused_where_its_walk_reaches_a_name_the_kernel_resolves_per_process() {
     let scratch = Scratch::new("prefix-per-process");
     let root = &scratch.0;
-    fs::create_dir(root.join("empty")).unwrap();
+    admitted_dir(&root.join("empty"));
     if !in_list(root) {
         return;
     }

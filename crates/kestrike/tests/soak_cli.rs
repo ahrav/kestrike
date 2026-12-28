@@ -60,6 +60,20 @@ impl Drop for Scratch {
     }
 }
 
+/// Writes `bytes` as the mappings record at `path`, at mode 0600 whatever the umask: the run refuses a mappings
+/// file that another user can write, which a file made at the mode a umask of 002 leaves is.
+fn mappings_record(path: &Path, bytes: impl AsRef<[u8]>) {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut record = fs::OpenOptions::new();
+    record.write(true).create(true).truncate(true).mode(0o600);
+    record
+        .open(path)
+        .unwrap()
+        .write_all(bytes.as_ref())
+        .unwrap();
+}
+
 fn soak_command(mappings: &Path, receipt: &Path, seconds: &str) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-soak"));
     command
@@ -288,7 +302,7 @@ fn the_largest_registrant_count_passes_the_input_checks_and_reaches_the_owner_lo
 fn a_receipt_that_aliases_the_mappings_record_is_refused_before_truncation() {
     let dir = scratch("alias");
     let mappings = dir.join("mappings");
-    fs::write(&mappings, b"the binding record").unwrap();
+    mappings_record(&mappings, b"the binding record");
     let link = dir.join("receipt-link");
     std::os::unix::fs::symlink(&mappings, &link).unwrap();
     for receipt in [mappings.clone(), link] {
@@ -308,7 +322,7 @@ fn a_receipt_that_aliases_the_mappings_record_is_refused_before_truncation() {
 fn a_mappings_path_that_is_not_the_state_directory_s_record_is_refused_before_the_receipt() {
     let dir = scratch("sibling");
     let record = dir.join("mappings");
-    fs::write(&record, b"the binding record").unwrap();
+    mappings_record(&record, b"the binding record");
     let sibling = dir.join("notes");
     fs::write(&sibling, b"a sibling file").unwrap();
     let output = soak(&sibling, &record, "1");
@@ -322,7 +336,7 @@ fn a_mappings_path_that_is_not_the_state_directory_s_record_is_refused_before_th
 fn a_run_refused_the_owner_lock_leaves_the_active_receipt_untouched() {
     let dir = scratch("locked");
     let record = dir.join("mappings");
-    fs::write(&record, b"the binding record").unwrap();
+    mappings_record(&record, b"the binding record");
     let receipt = dir.join("receipt");
     fs::write(&receipt, b"{\"line\": \"the active run's evidence\"}\n").unwrap();
     let held = fs::OpenOptions::new()
@@ -357,7 +371,7 @@ fn a_run_refused_behind_the_receipt_s_open_keeps_the_receipt_of_an_earlier_run()
         let dir = scratch("kept-receipt");
         let record = dir.join("mappings");
         if let Some(bytes) = mappings {
-            fs::write(&record, bytes).unwrap();
+            mappings_record(&record, bytes);
         }
         let receipt = dir.join("receipt");
         fs::write(&receipt, EARLIER).unwrap();
@@ -380,7 +394,7 @@ fn a_run_refused_behind_the_receipt_s_open_keeps_the_receipt_of_an_earlier_run()
 fn a_receipt_on_a_character_device_streams_without_truncation() {
     let dir = scratch("device");
     let record = dir.join("mappings");
-    fs::write(&record, b"not a mappings record").unwrap();
+    mappings_record(&record, b"not a mappings record");
     let output = soak(&record, Path::new("/dev/null"), "1");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(2), "{stderr}");
@@ -422,7 +436,7 @@ fn a_receipt_on_a_block_device_is_refused() {
     };
     let dir = scratch("block");
     let record = dir.join("mappings");
-    fs::write(&record, b"not a mappings record").unwrap();
+    mappings_record(&record, b"not a mappings record");
     let output = soak(&record, &device, "1");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(2), "{stderr}");
@@ -434,7 +448,7 @@ fn missing_or_invalid_reservation_and_serving_inputs_preserve_the_receipt_before
     let dir = scratch("reservation-inputs");
     let record = dir.join("mappings");
     let receipt = dir.join("receipt");
-    fs::write(&record, b"the binding record").unwrap();
+    mappings_record(&record, b"the binding record");
     fs::write(&receipt, b"the previous receipt").unwrap();
     for (name, invalid) in [
         ("KESTRIKE_N_REG", None),
@@ -475,7 +489,7 @@ fn receipt_aliases_preserve_each_authority_file_before_truncation() {
         let dir = scratch(name);
         let mappings = dir.join("mappings");
         let record = dir.join(name);
-        fs::write(&mappings, b"the binding record").unwrap();
+        mappings_record(&mappings, b"the binding record");
         fs::write(&record, b"private authority bytes").unwrap();
         let symlink = dir.join("receipt-symlink");
         let hardlink = dir.join("receipt-hardlink");
@@ -497,7 +511,7 @@ fn receipt_aliases_preserve_each_soak_store_record_before_truncation() {
     for name in ["shard-1", "page-1-0", "watermark"] {
         let dir = scratch(&format!("store-{name}"));
         let mappings = dir.join("mappings");
-        fs::write(&mappings, b"the binding record").unwrap();
+        mappings_record(&mappings, b"the binding record");
         fs::create_dir(dir.join("soak-store")).unwrap();
         let record = dir.join("soak-store").join(name);
         fs::write(&record, b"soak store bytes").unwrap();
@@ -520,7 +534,7 @@ fn receipt_aliases_preserve_each_soak_store_record_before_truncation() {
 fn a_receipt_inside_the_soak_store_is_refused_before_it_is_created() {
     let dir = scratch("store-new");
     let mappings = dir.join("mappings");
-    fs::write(&mappings, b"the binding record").unwrap();
+    mappings_record(&mappings, b"the binding record");
     let store = dir.join("soak-store");
     fs::create_dir(&store).unwrap();
     let record = store.join("shard-1");
@@ -543,7 +557,7 @@ fn a_receipt_inside_the_soak_store_is_refused_before_it_is_created() {
 fn a_receipt_naming_the_target_of_a_linked_soak_store_entry_is_refused() {
     let dir = scratch("store-link");
     let mappings = dir.join("mappings");
-    fs::write(&mappings, b"the binding record").unwrap();
+    mappings_record(&mappings, b"the binding record");
     let store = dir.join("soak-store");
     fs::create_dir(&store).unwrap();
     let target = dir.join("elsewhere");
@@ -560,7 +574,7 @@ fn a_receipt_naming_the_target_of_a_linked_soak_store_entry_is_refused() {
 fn an_unlistable_soak_store_refuses_the_receipt_before_truncation() {
     let dir = scratch("store-unlistable");
     let mappings = dir.join("mappings");
-    fs::write(&mappings, b"the binding record").unwrap();
+    mappings_record(&mappings, b"the binding record");
     // A regular file in the store directory's place fails the listing for every user, root included.
     fs::write(dir.join("soak-store"), b"not a directory").unwrap();
     let receipt = dir.join("receipt");
@@ -576,7 +590,7 @@ fn an_unlistable_soak_store_refuses_the_receipt_before_truncation() {
 fn a_receipt_through_a_dangling_link_is_refused_before_any_file_appears() {
     let dir = scratch("store-dangling");
     let mappings = dir.join("mappings");
-    fs::write(&mappings, b"the binding record").unwrap();
+    mappings_record(&mappings, b"the binding record");
     fs::create_dir(dir.join("soak-store")).unwrap();
     let target = dir.join("soak-store").join("shard-1");
     let link = dir.join("receipt-link");
@@ -595,7 +609,7 @@ fn a_receipt_through_a_dangling_link_is_refused_before_any_file_appears() {
 fn a_receipt_at_a_staging_name_is_refused_before_it_is_created() {
     let dir = scratch("staging");
     let mappings = dir.join("mappings");
-    fs::write(&mappings, b"the binding record").unwrap();
+    mappings_record(&mappings, b"the binding record");
     let staging = dir.join("authority.tmp");
     let output = soak(&mappings, &staging, "1");
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -609,7 +623,7 @@ fn a_receipt_at_the_legacy_name_of_a_kept_staging_entry_or_at_another_name_of_it
  {
     let dir = scratch("kept");
     let mappings = dir.join("mappings");
-    fs::write(&mappings, b"the binding record").unwrap();
+    mappings_record(&mappings, b"the binding record");
     let kept = dir.join("authority.tmp.legacy");
     fs::write(&kept, b"a kept record").unwrap();
     let outside = scratch("kept-receipts");
@@ -636,7 +650,7 @@ fn a_state_directory_open_to_others_refuses_before_the_receipt() {
     use std::os::unix::fs::PermissionsExt;
     let dir = scratch("shared-state");
     let mappings = dir.join("mappings");
-    fs::write(&mappings, b"the binding record").unwrap();
+    mappings_record(&mappings, b"the binding record");
     fs::set_permissions(&*dir, fs::Permissions::from_mode(0o755)).unwrap();
     let receipt = dir.join("receipt");
     let output = soak(&mappings, &receipt, "1");
@@ -659,7 +673,7 @@ fn an_unreadable_store_entry_refuses_the_receipt_before_truncation() {
     }
     let dir = scratch("store-unreadable");
     let mappings = dir.join("mappings");
-    fs::write(&mappings, b"the binding record").unwrap();
+    mappings_record(&mappings, b"the binding record");
     let store = dir.join("soak-store");
     fs::create_dir(&store).unwrap();
     let record = store.join("shard-1");
@@ -1077,7 +1091,7 @@ fn entries(dir: &Path) -> Vec<std::ffi::OsString> {
 fn the_acceptance_mode_refuses_another_selector_value_and_a_missing_mappings_path_with_its_usage_line()
  {
     let dir = scratch("acceptance-usage");
-    fs::write(dir.join("mappings"), b"the binding record").unwrap();
+    mappings_record(&dir.join("mappings"), b"the binding record");
     fs::write(dir.join("notes"), b"a sibling file").unwrap();
     let before = entries(&dir);
     let mappings = dir.join("mappings");
@@ -1118,7 +1132,7 @@ fn the_acceptance_mode_refuses_a_held_lock_a_refused_state_directory_and_a_file_
     for case in ["held-lock", "open-directory", "open-held", "no-record"] {
         let dir = scratch(&format!("acceptance-{case}"));
         let mappings = dir.join("mappings");
-        fs::write(&mappings, b"not a mappings record").unwrap();
+        mappings_record(&mappings, b"not a mappings record");
         let held = matches!(case, "held-lock" | "open-held").then(|| {
             let lock = fs::OpenOptions::new()
                 .write(true)
@@ -1166,7 +1180,7 @@ fn the_acceptance_mode_refuses_a_held_lock_a_refused_state_directory_and_a_file_
 fn a_bare_mappings_name_locks_the_working_directory_in_both_runs() {
     for mode in ["soak", "acceptance"] {
         let dir = scratch(&format!("bare-{mode}"));
-        fs::write(dir.join("mappings"), b"not a mappings record").unwrap();
+        mappings_record(&dir.join("mappings"), b"not a mappings record");
         let mut command = match mode {
             "soak" => soak_command(Path::new("mappings"), &dir.join("receipt"), "1"),
             _ => acceptance_command("1", Some(Path::new("mappings"))),
@@ -1309,7 +1323,7 @@ fn a_record_of_another_format_names_its_format_this_build_s_and_the_build_that_w
         let dir = scratch(&format!("other-format-{name}"));
         let mappings = dir.join("mappings");
         let text = format!("{first}instance=i-0\n");
-        fs::write(&mappings, &text).unwrap();
+        mappings_record(&mappings, &text);
         let expected = match stated {
             Some(format) => other_format_refusal(&dir, format),
             None => "kestrike-soak: mappings: Version\n".to_owned(),
@@ -1441,7 +1455,7 @@ const HELP: &str = include_str!("../help/kestrike-soak.txt");
 #[test]
 fn the_clock_reading_word_prints_one_line_and_leaves_the_state_directory_unchanged() {
     let dir = scratch("clock-reading");
-    fs::write(dir.join("mappings"), b"not a mappings record").unwrap();
+    mappings_record(&dir.join("mappings"), b"not a mappings record");
     let before = entries(&dir);
     let output = Command::new(env!("CARGO_BIN_EXE_kestrike-soak"))
         .env_clear()
@@ -1549,7 +1563,7 @@ fn a_word_of_the_command_line_ends_both_modes_ahead_of_the_mappings_the_receipt_
     for mode in ["soak", "acceptance"] {
         let dir = scratch(&format!("words-{mode}"));
         let (record, receipt) = (dir.join("mappings"), dir.join("receipt"));
-        fs::write(&record, RECORD).unwrap();
+        mappings_record(&record, RECORD);
         fs::write(&receipt, STANDING).unwrap();
         let stand = entries(&dir);
         for (words, refused) in rows {
@@ -1719,7 +1733,7 @@ fn the_help_s_exit_status_table_holds_for_an_absent_input_a_refused_word_and_a_c
     let dir = scratch("statuses");
     let record = dir.join("mappings");
     let (standing, fresh) = (dir.join("receipt"), dir.join("fresh-receipt"));
-    fs::write(&record, b"not a mappings record").unwrap();
+    mappings_record(&record, b"not a mappings record");
     fs::write(&standing, STANDING).unwrap();
     let stand = entries(&dir);
     let table = status_rows(HELP);
@@ -1881,7 +1895,7 @@ fn a_receipt_at_dev_stderr_on_a_regular_file_writes_at_an_offset_of_its_own_as_t
     assert!(stood.len() > LINES.len(), "premise: they outlast its lines");
     let dir = scratch("stderr-receipt");
     let record = dir.join("mappings");
-    fs::write(&record, b"not a mappings record").unwrap();
+    mappings_record(&record, b"not a mappings record");
     let errors = dir.join("errors");
     fs::write(&errors, &stood).unwrap();
     let stream = fs::OpenOptions::new().write(true).open(&errors).unwrap();
@@ -2239,7 +2253,7 @@ mod chaos {
 fn a_misspelled_input_name_is_a_usage_error_that_names_both_names_and_touches_no_file() {
     let dir = scratch("misspelled");
     let record = dir.join("mappings");
-    fs::write(&record, b"the binding record").unwrap();
+    mappings_record(&record, b"the binding record");
     let receipt = dir.join("receipt");
     for (given, input) in [
         ("KESTRIKE_SOAK_SECOND", "KESTRIKE_SOAK_SECONDS"),
@@ -2278,7 +2292,7 @@ fn a_misspelled_input_name_is_a_usage_error_that_names_both_names_and_touches_no
 fn a_misspelled_no_iommu_switch_is_refused_beside_the_acceptance_selector() {
     let dir = scratch("selector");
     let record = dir.join("mappings");
-    fs::write(&record, b"the binding record").unwrap();
+    mappings_record(&record, b"the binding record");
     let output = acceptance_command("1", Some(&record))
         .env("KESTRIKE_ALLOW_NO_IOMU", "1")
         .output()
@@ -2300,7 +2314,7 @@ fn a_near_name_of_bytes_that_are_not_ascii_or_not_utf_8_is_a_usage_error_that_to
     use std::os::unix::ffi::OsStrExt;
     let dir = scratch("near-bytes");
     let record = dir.join("mappings");
-    fs::write(&record, b"the binding record").unwrap();
+    mappings_record(&record, b"the binding record");
     for (name, given, input) in [
         (
             &b"KESTRIKE_SOAK_SECOND\xff"[..],
@@ -2340,7 +2354,7 @@ fn a_near_name_of_bytes_that_are_not_ascii_or_not_utf_8_is_a_usage_error_that_to
 fn the_acceptance_selector_beside_an_input_of_the_soak_run_is_a_usage_error_that_touches_no_file() {
     let dir = scratch("selector-beside");
     let record = dir.join("mappings");
-    fs::write(&record, b"the binding record").unwrap();
+    mappings_record(&record, b"the binding record");
     let receipt = dir.join("receipt");
     let output = soak_command(&record, &receipt, "1")
         .env("KESTRIKE_DEVICE_ACCEPTANCE", "1")
@@ -2385,7 +2399,7 @@ fn the_device_acceptance_mode_refuses_a_record_of_another_format_as_the_soak_run
     let dir = scratch("acceptance-other-format");
     let record = dir.join("mappings");
     let text = "format=3\nan earlier build's mappings record\n";
-    fs::write(&record, text).unwrap();
+    mappings_record(&record, text);
     let output = acceptance("1", Some(&record));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(2), "{stderr}");
@@ -2416,7 +2430,7 @@ fn a_run_past_its_owner_lock_prints_its_inputs_in_force_and_a_refused_one_keeps_
         ),
     ] {
         if let Some(text) = text {
-            fs::write(&record, text).unwrap();
+            mappings_record(&record, text);
         }
         let output = soak_command(&record, &receipt, "1")
             .env_remove("KESTRIKE_SOAK_SECONDS")
@@ -2460,7 +2474,7 @@ fn within(mut child: std::process::Child, limit: std::time::Duration) -> Output 
 fn a_receipt_that_takes_no_byte_leaves_a_refused_run_its_refusal_with_no_wait() {
     let dir = scratch("receipt-takes-nothing");
     let record = dir.join("mappings");
-    fs::write(&record, b"not a mappings record").unwrap();
+    mappings_record(&record, b"not a mappings record");
     let (_reader, writer) = stalled();
     use std::os::fd::AsRawFd;
     let full = PathBuf::from(format!(
@@ -2493,7 +2507,7 @@ fn a_stalled_standard_error_holds_a_refused_run_for_its_notice_s_second_and_its_
 {
     let dir = scratch("stalled-notice");
     let record = dir.join("mappings");
-    fs::write(&record, b"not a mappings record").unwrap();
+    mappings_record(&record, b"not a mappings record");
     let (_reader, writer) = stalled();
     let bound = kestrike::soak::SMOKE.patience;
     let started = std::time::Instant::now();
@@ -2517,7 +2531,7 @@ fn a_receipt_whose_file_takes_no_further_block_exits_2_at_the_open_and_keeps_an_
     use std::os::unix::process::CommandExt;
     let dir = scratch("receipt-no-room");
     let record = dir.join("mappings");
-    fs::write(&record, b"not a mappings record").unwrap();
+    mappings_record(&record, b"not a mappings record");
     let earlier = b"{\"line\": \"an earlier run's receipt\"}\n";
     let bytes = earlier.len() as libc::rlim_t;
     let (standing, fresh) = (dir.join("receipt"), dir.join("fresh"));
