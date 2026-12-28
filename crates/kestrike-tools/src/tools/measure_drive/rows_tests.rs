@@ -14,8 +14,8 @@ use std::io::{self, Write};
 
 use super::samples::{Pair, Patches};
 use super::support_tests::{
-    Asked, CONCURRENCY, Call, Case, Change, File, MEMBER, ORIGIN_US, POPULATION, RATE, Rig, Sample,
-    Span, UNIX_US, WORKLOAD, content, drive, engine, owner,
+    Asked, CONCURRENCY, Call, Case, Change, File, MEMBER, ORIGIN_US, POPULATION, Rig, Sample, Span,
+    UNIX_US, WORKLOAD, at_rate, content, drive, engine, owner,
 };
 use super::{Decision, Stop, TURN_US};
 use crate::measure::sha256;
@@ -428,9 +428,7 @@ fn saturating_for(seconds: u64) -> String {
 /// requests of its two seconds, in the tape's order and 25,000 microseconds apart.
 #[test]
 fn a_case_of_another_rate_holds_one_get_row_for_each_request_of_its_steady_phase() {
-    let found = WORKLOAD.split_once("\"requests_per_second\": 30,");
-    let (ahead, behind) = found.expect("the workload sends 30 requests a second");
-    let case = Case::of(&format!("{ahead}\"requests_per_second\": 40,{behind}"));
+    let case = Case::of(&at_rate(40));
     let file = case.closes(&mut Rig::default());
     let (begin_us, gets) = (file.span("steady").begin_us, file.steady_gets());
     let rows: Vec<(u64, u64)> = gets.iter().map(|row| (row.key, row.intended_us)).collect();
@@ -597,7 +595,7 @@ fn a_phase_ends_at_the_end_of_its_last_turn_whatever_time_the_writer_takes() {
     let closed = |requests: usize| requests.div_ceil(CONCURRENCY);
     let last = case.steady.len() - 1;
     assert!(case.steady[last].key < POPULATION, "the last request hits");
-    let offered = (last as u64 * 1_000_000 / RATE).div_ceil(TURN_US) as usize;
+    let offered = case.due_us(0, last).div_ceil(TURN_US) as usize;
     let missed = |asked: &&Asked| asked.key >= POPULATION;
     let read_back = closed(case.steady.iter().filter(missed).count());
     let load = closed(case.load.len());

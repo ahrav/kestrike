@@ -3,8 +3,9 @@
 //! reader of the samples file the driver wrote.
 //!
 //! A case takes a request's key and its sizes from the tape's rows, read through the repository's
-//! JSON reader, a steady request's tape time from its place among the steady requests and
-//! [`RATE`], and a key's content from a second copy of the rule, so those expected values come
+//! JSON reader, a steady request's tape time from its place among the steady requests and the
+//! rate of its case's workload, and a key's content from a second copy of the rule, so those
+//! expected values come
 //! from code apart from the driver's own files. The rows a stopped run leaves and some stamps of
 //! the schedule cases are compared with a run of the driver on a rig with no fault.
 
@@ -24,6 +25,8 @@ use crate::measure::tape;
 use crate::measure::workload::Workload;
 
 pub(super) const SEED: u64 = 1;
+/// The steady requests a second of [`WORKLOAD`]. A case reads the rate of the workload it runs
+/// through [`Case::due_us`]; this names the fixture's own for [`at_rate`], which replaces it.
 pub(super) const RATE: u64 = 30;
 pub(super) const CONCURRENCY: usize = 3;
 pub(super) const POPULATION: u64 = 12;
@@ -91,6 +94,8 @@ impl Asked {
 
 pub(super) struct Case {
     pub(super) tape: Tape,
+    /// The steady requests a second, as the workload's `requests_per_second` gives them.
+    rate: u64,
     /// The span in which the saturation phase sends, as the workload's `saturation_s` gives it.
     pub(super) saturation_us: u64,
     pub(super) load: Vec<Asked>,
@@ -171,11 +176,18 @@ impl Case {
         );
         Case {
             tape,
+            rate: workload.requests_per_second(),
             saturation_us: workload.saturation_s() * 1_000_000,
             load,
             steady,
             saturation,
         }
+    }
+
+    /// The tape time of steady request `at` of a phase that begins at `begin_us`, by the rate
+    /// of this case's workload: `begin_us` plus `floor(at * 1,000,000 / rate)`.
+    pub(super) fn due_us(&self, begin_us: u64, at: usize) -> u64 {
+        begin_us + at as u64 * 1_000_000 / self.rate
     }
 
     /// Runs `drive` on `rig` and returns the file it wrote with how it ended. A rig's clock, its
@@ -944,4 +956,12 @@ pub(super) fn differences_with_no_metadata(asked: &Asked) -> [(Change, usize); 6
         (Change::LongMetadata, 0),
         (Change::SplitLate, 0),
     ]
+}
+
+/// [`WORKLOAD`] at `rate` requests a second in the place of its [`RATE`].
+pub(super) fn at_rate(rate: u64) -> String {
+    let stated = format!("\"requests_per_second\": {RATE},");
+    let found = WORKLOAD.split_once(&stated);
+    let (ahead, behind) = found.expect("the workload states its requests a second");
+    format!("{ahead}\"requests_per_second\": {rate},{behind}")
 }
