@@ -524,45 +524,38 @@ fn an_object_published_behind_a_first_reading_that_is_short_is_spared() {
 
 #[test]
 fn an_object_published_while_expiry_defers_the_stage_s_first_reading_is_spared() {
-    let storage = volume();
-    let expiring = [9, 10, 11, 28];
+    let low = Some(watermarks(10, 1));
+    let storage = storage_capped(UNITS, low, KEPT as usize * IO_UNIT - 2048);
     for n in 1..=31u8 {
-        let deadline = match expiring.contains(&n) {
-            true => 2_000_000,
-            false => u64::MAX,
+        let deadline = match n {
+            28 => 2_000_000,
+            _ => u64::MAX,
         };
         let id = publish(&storage, key(n), deadline, &[n; 100]);
         assert_eq!(held_units(&storage, id), (u64::from(n) - 1, 1));
     }
     free(&storage, &[16, 21, 26, 30]);
     refuse_four(&storage);
-    ticks(&storage, &[Some(3_000_000)]);
-    let mut gone = 0;
-    while runs(&storage).1 < 3 {
-        let report = maintain(&storage);
-        assert_eq!(
-            (report.expired, report.evicted),
-            (1, 0),
-            "call {gone}: {report:?}"
-        );
-        gone += 1;
-        let _ = storage.certify(&mut generous()).unwrap();
-        storage.service(&mut generous()).unwrap();
-    }
-    assert!(
-        gone < expiring.len(),
-        "an expired member stands while units 8 to 10 are free: {gone}"
+    free(&storage, &[9, 10, 11, 12]);
+    assert_eq!(
+        runs(&storage),
+        (9, KEPT, 0),
+        "the run of units 8 to 11 stands"
     );
+    ticks(&storage, &[Some(3_000_000)]);
+    let report = maintain(&storage);
+    assert_eq!((report.expired, report.evicted), (1, 0), "{report:?}");
     let id = publish(&storage, key(40), u64::MAX, &resident(2));
     assert_eq!(held_units(&storage, id), (8, 2));
     assert_eq!(
         evicted_by(&storage, 60),
-        3,
-        "the windows at units 7, 8 and 9 hold the new object, and the one at 10 three older residents"
+        4,
+        "two up to the low mark, and the window at unit 10 for its two older residents, where the \
+         windows at units 7, 8 and 9 hold the new object"
     );
     assert_eq!(
         missing(&storage, 1..=31),
-        [9, 10, 11, 12, 13, 14, 16, 21, 26, 28, 30]
+        [1, 2, 9, 10, 11, 12, 13, 14, 16, 21, 26, 28, 30]
     );
     assert_eq!(
         missing(&storage, 40..=40),
@@ -1884,3 +1877,6 @@ fn an_object_of_the_largest_size_outlasts_a_warm_load_and_an_idle_owner_on_the_l
 
 #[path = "turned_volume_tests.rs"]
 mod turned_volume;
+
+#[path = "expired_pool_tests.rs"]
+mod expired_pool;
