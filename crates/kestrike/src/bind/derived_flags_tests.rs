@@ -14,12 +14,13 @@ use std::fs;
 use super::binder::{BindError, mappings_path};
 use super::binder_tests::{between_checks, bind_eni, new_binder, observed, untouched};
 use super::eni::NetState;
+use super::fake_links::{self, Address, FOREVER};
 use super::fixture::{ENI_BDF, FakeKernel, FakeMetadata, Fixture};
 use super::mappings::Mappings;
 
 // The two command lines the fake kernel answers for the ENI's addresses and
 // routes.
-const SHOW_ADDR: &str = "ip -4 -o addr show dev ens6";
+const SHOW_ADDR: &str = "ip -json -details -N addr show dev ens6";
 const SHOW_ROUTE: &str = "ip -4 -o route show table all dev ens6";
 
 // The route listing every bind's first check reads: the address's prefix
@@ -43,16 +44,23 @@ const RECORDED_ROUTES: [&str; 3] = [
 const ON_VFIO: (Option<&str>, Option<&str>) = (Some("vfio-pci"), Some("vfio-pci"));
 const ON_ENA: (Option<&str>, Option<&str>) = (Some("ena"), None);
 
-// The listing of the ENI's two addresses, 10.0.1.5 and 10.0.1.6, each with
-// the flags and the lifetime given, as `ip -4 -o addr show dev ens6` prints
-// them.
-fn address_lines(first: (&str, &str), second: (&str, &str)) -> String {
-    let line = |address: &str, attributes: &str, (flags, lifetime): (&str, &str)| {
-        format!(
-            "3: ens6    inet {address}{attributes} scope global {flags}ens6\\       valid_lft {lifetime} preferred_lft {lifetime}\n"
-        )
+fn addresses(first: (&[&str], u32), second: (&[&str], u32)) -> [Address; 2] {
+    let with = |address: Address, (flags, lifetime): (&[&str], u32)| {
+        (flags.iter())
+            .fold(address, |address, flag| address.flag(flag))
+            .lifetimes(lifetime, lifetime)
     };
-    line("10.0.1.5/24", " metric 1003 brd 10.0.1.255", first) + &line("10.0.1.6/24", "", second)
+    let leased = Address::inet("10.0.1.5", 24, "ens6")
+        .metric(1003)
+        .broadcast("10.0.1.255");
+    [
+        with(leased, first),
+        with(Address::inet("10.0.1.6", 24, "ens6"), second),
+    ]
+}
+
+fn listed(addresses: &[Address]) -> String {
+    fake_links::addressed(&fake_links::ens6(), addresses)
 }
 
 // What one bind left behind, read before the fixture goes.
@@ -153,8 +161,11 @@ fn assert_refused_changed(case: &str, outcome: &Outcome) {
 // lifetimes and without those flags.
 #[test]
 fn lifetimes_and_derived_flags_changing_between_the_checks_still_bind() {
-    let first = address_lines(("dynamic ", "3000sec"), ("", "forever"));
-    let second = address_lines(("", "forever"), ("secondary dynamic ", "2990sec"));
+    let first = listed(&addresses((&["dynamic"], 3000), (&[], FOREVER)));
+    let second = listed(&addresses(
+        (&[], FOREVER),
+        (&["secondary", "dynamic"], 2990),
+    ));
     let marked = ROUTES
         .replace(
             "10.9.0.0/16 via 10.0.1.1",
@@ -174,8 +185,11 @@ fn lifetimes_and_derived_flags_changing_between_the_checks_still_bind() {
 // first check read are gone at the second. The record is the same one.
 #[test]
 fn lifetimes_and_derived_flags_going_between_the_checks_still_bind() {
-    let first = address_lines(("dynamic ", "3000sec"), ("secondary dynamic ", "600sec"));
-    let second = address_lines(("", "forever"), ("", "forever"));
+    let first = listed(&addresses(
+        (&["dynamic"], 3000),
+        (&["secondary", "dynamic"], 600),
+    ));
+    let second = listed(&addresses((&[], FOREVER), (&[], FOREVER)));
     let marked = ROUTES
         .replace("10.9.0.0/16 via 10.0.1.1", "10.9.0.0/16 via 10.0.1.1 dead")
         .replace(
@@ -197,7 +211,10 @@ fn lifetimes_and_derived_flags_going_between_the_checks_still_bind() {
 // lifetimes, so release replays neither a state flag nor a lease.
 #[test]
 fn flags_present_at_both_checks_are_not_recorded() {
-    let addresses = address_lines(("dynamic ", "3000sec"), ("secondary dynamic ", "600sec"));
+    let addresses = listed(&addresses(
+        (&["dynamic"], 3000),
+        (&["secondary", "dynamic"], 600),
+    ));
     let marked = ROUTES
         .replace(
             "10.9.0.0/16 via 10.0.1.1",
@@ -236,9 +253,12 @@ fn a_carrier_flag_changing_between_the_checks_still_binds() {
 // no driver write and no mappings file, and the ENI stays on `ena`.
 #[test]
 fn a_changed_configuration_between_the_checks_refuses_changed() {
-    let addresses = address_lines(("dynamic ", "3000sec"), ("", "forever"));
-    let one_address = addresses.lines().next().unwrap().to_owned() + "\n";
-    let other_prefix = addresses.replace("10.0.1.6/24", "10.0.1.6/25");
+    let both = addresses((&["dynamic"], 3000), (&[], FOREVER));
+    let addresses = listed(&both);
+    let one_address = listed(&both[..1]);
+    let mut narrower = both.clone();
+    narrower[1].prefix = 25;
+    let other_prefix = listed(&narrower);
     let one_route_less = ROUTES.replace("10.8.0.0/16 via 10.0.1.1\n", "");
     let outcomes = [
         (

@@ -740,9 +740,13 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             return Some(exit);
         }
         self.inbound(owner, now);
-        self.intake(owner, now);
+        if !self.delivered.is_empty() {
+            self.intake(owner, now);
+        }
         self.acknowledged.clear();
-        self.reclaimed = None;
+        if self.reclaimed.is_some() {
+            self.reclaimed = None;
+        }
         let mut paged = false;
         let mut stepped = false;
         if let Some(done) = self.lane.poll() {

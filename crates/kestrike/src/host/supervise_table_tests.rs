@@ -60,6 +60,10 @@ pub(super) enum Plant {
     WorkingTerms,
     DropsTakeover,
     HidesHold,
+    /// A planned end of a child that ran 50 s or longer gets the first backoff.
+    RollWaits,
+    /// Every planned end gets zero backoff.
+    EveryPlannedAtOnce,
 }
 
 /// A core as a case steps it: sound, or with one planted defect.
@@ -166,6 +170,33 @@ impl Subject {
             (Some(Plant::FlatBackoff), _, Event::End { .. }) if own => {
                 self.core.streak = 0;
                 self.core.step(event)
+            }
+            (
+                Some(plant @ (Plant::RollWaits | Plant::EveryPlannedAtOnce)),
+                State::Running { started_us, .. },
+                Event::End {
+                    now_us,
+                    planned: true,
+                    ..
+                },
+            ) if own => {
+                let output = self.core.step(event);
+                let wait_us = match plant {
+                    Plant::RollWaits => self.core.policy.backoff_us(self.core.streak),
+                    _ => 0,
+                };
+                let planted = now_us.max(started_us).checked_add(wait_us);
+                match &mut self.core.state {
+                    State::Backoff { until_us } => {
+                        *until_us = planted;
+                        planted.map(|at_us| Output::Wake { at_us })
+                    }
+                    State::HandingOver { until_us, .. } => {
+                        *until_us = planted;
+                        output
+                    }
+                    _ => output,
+                }
             }
             (
                 Some(Plant::AnyEnd),
@@ -531,6 +562,19 @@ fn early_rows() -> Vec<Row> {
                 planned_end(7, 100 * S),
             ),
             (core(backoff(Some(U)), 7, 0, rerun), wake(U)),
+        )
+    }));
+    let rolls = [(50 * S, 100 * S), (50 * S + 1, U), (0, 100 * S)];
+    rows.extend(rolls.map(|(started_us, until_us)| {
+        let rerun = Some(Ended::Rerun);
+        row(
+            "a planned end of a run of 50 s or longer backs off zero, and of a shorter run the first value",
+            (rules::BACKOFF, Arm::End),
+            (
+                core(begun(7, started_us), 7, 3, held),
+                planned_end(7, 100 * S),
+            ),
+            (core(backoff(Some(until_us)), 7, 0, rerun), wake(until_us)),
         )
     }));
     let changed = Some(Ended::RoleChanged);
@@ -1331,6 +1375,30 @@ fn control_a_start_short_of_the_backoff_and_a_wake_outside_it_fail_the_backoff_r
         refused(&[unticked]),
         Err("a backoff above zero precedes each start")
     );
+    let rerun = Some(Ended::Rerun);
+    let rolled = (planned_end(3 * S, 53 * S), wake(53 * S));
+    let at_once = (tick(53 * S), start(53 * S, rerun));
+    assert_eq!(refused(&[begun, rolled, at_once]), Ok(()));
+    let capped = (planned_end(3 * S, 53 * S), wake(61 * S));
+    assert_eq!(refused(&[begun, capped]), Ok(()));
+    let short = planned_end(3 * S, 53 * S - 1);
+    let waited = (short, wake(54 * S - 1));
+    let due = (tick(54 * S - 1), start(54 * S - 1, rerun));
+    assert_eq!(refused(&[begun, waited, due]), Ok(()));
+    let early = (tick(54 * S - 2), start(54 * S - 2, rerun));
+    let unowed = [
+        vec![begun, (short, wake(53 * S - 1))],
+        vec![begun, waited, early],
+        vec![begun, (end(3 * S, 53 * S, fault, None), wake(53 * S))],
+        vec![begun, (planned_end(3 * S, 53 * S), wake(61 * S + 1))],
+    ];
+    for pairs in unowed {
+        assert_eq!(
+            refused(&pairs),
+            Err("a backoff above zero precedes each start"),
+            "{pairs:?}"
+        );
+    }
 }
 
 /// Control of rule 4's publish window: the judge refuses a publish try that answers neither a refused try nor
