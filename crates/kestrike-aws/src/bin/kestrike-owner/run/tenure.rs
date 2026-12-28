@@ -534,7 +534,7 @@ where
     let cycle = Cell::new(None::<CycleEnd>);
     let (parking, parked) = (Cell::new(Parking::Unstopped), Cell::new(0_u64));
     let mut checked = 0_u64;
-    let mut held = None::<&'static str>;
+    let mut held = None::<(&'static str, Option<String>)>;
     // The relay runs for as long as the incarnation holds this sender, which it drops at its return and
     // where it unwinds (STATUSES-RELAYED).
     let (publishing, published) = mpsc::channel::<Infallible>();
@@ -585,22 +585,19 @@ where
                     return None;
                 }
                 checked = now;
-                let refused = duties.start_refused();
-                let stage = refused.map(|refusal| refusal.stage());
-                if stage != held {
-                    held = stage;
-                    if let Some(refusal) = refused {
-                        let words = duties.start_words().map(|words| format!(": {words}"));
-                        said(
-                            err,
-                            format_args!(
-                                "a planned restart is held: the next start is refused at its stage \
-                                 {}: {refusal:?}{}",
-                                refusal.stage(),
-                                words.as_deref().unwrap_or("")
-                            ),
-                        );
-                    }
+                if duties.start_changed(&mut held)
+                    && let Some(refusal) = duties.start_refused()
+                {
+                    let words = duties.start_words().map(|words| format!(": {words}"));
+                    said(
+                        err,
+                        format_args!(
+                            "a planned restart is held: the next start is refused at its stage \
+                             {}: {refusal:?}{}",
+                            refusal.stage(),
+                            words.as_deref().unwrap_or("")
+                        ),
+                    );
                 }
                 let end = duties.observed().store.as_ref().and_then(CycleEnd::of)?;
                 cycle.set(Some(end));

@@ -308,6 +308,22 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         self.start_words.as_deref().filter(|_| filed)
     }
 
+    /// `start_changed` returns `true` when the refused start admission's stage or [`Duties::start_words`] differ
+    /// from `told`, and then stores that stage and those words in `told`, or `None` with no refusal.
+    pub fn start_changed(&self, told: &mut Option<(&'static str, Option<String>)>) -> bool {
+        let stage = self.start_refused.map(|refusal| refusal.stage());
+        let words = self.start_words();
+        let same = match (told.as_ref(), stage) {
+            (None, None) => true,
+            (Some((held, with)), Some(stage)) => *held == stage && with.as_deref() == words,
+            _ => false,
+        };
+        if !same {
+            *told = stage.map(|stage| (stage, words.map(str::to_owned)));
+        }
+        !same
+    }
+
     #[cfg(test)]
     pub(crate) fn shaped(&self) -> bool {
         self.shaped

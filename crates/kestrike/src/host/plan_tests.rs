@@ -1754,6 +1754,8 @@ thread_local! {
     static READS: Cell<(u64, u32)> = const { Cell::new((0, 0)) };
     static READS_FROM: Cell<u64> = const { Cell::new(0) };
     static WORDS: RefCell<Option<String>> = const { RefCell::new(None) };
+    static TOLD: RefCell<Option<(&'static str, Option<String>)>> = const { RefCell::new(None) };
+    static LINES: RefCell<Vec<(&'static str, Option<String>)>> = const { RefCell::new(Vec::new()) };
 }
 
 fn served<D: Disk, S: Store, L: WatermarkLog>(
@@ -1986,6 +1988,13 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
                         let exit = duties.turn(owner, now);
                         REFUSED.set(duties.start_refused());
                         WORDS.set(duties.start_words().map(str::to_owned));
+                        TOLD.with_borrow_mut(|told| {
+                            if duties.start_changed(told)
+                                && let Some(line) = told.clone()
+                            {
+                                LINES.with_borrow_mut(|lines| lines.push(line));
+                            }
+                        });
                         if held.is_some_and(|held| !held.load(Ordering::Acquire)) {
                             landed(duties.lane());
                         }

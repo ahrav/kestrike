@@ -7,9 +7,9 @@ use std::rc::Rc;
 use std::sync::atomic::Ordering;
 
 use super::{
-    ALLOWANCE, JUDGE, LAB, Plan, READS, READS_FROM, REFUSED, Round, Volume, WORDS, configured,
-    cpus, get, journal_at_rest, media, nvme_facts, planned, planned_on, put, single_reach_served,
-    six_keys, tenure,
+    ALLOWANCE, JUDGE, LAB, LINES, Plan, READS, READS_FROM, REFUSED, Round, Volume, WORDS,
+    configured, cpus, get, journal_at_rest, media, nvme_facts, planned, planned_on, put,
+    single_reach_served, six_keys, tenure,
 };
 use crate::bind::DeviceKind;
 use crate::failover::fresh::tests as fresh_tests;
@@ -356,6 +356,44 @@ fn a_file_that_the_next_start_refuses_holds_the_plan_s_roll_in_the_start_s_words
         (corrected..corrected + 1_000_000).contains(&started),
         "the roll starts behind the read that took the corrected file: {started} against {corrected}"
     );
+}
+
+#[test]
+fn a_second_fault_in_the_file_of_a_held_roll_is_told_once_under_the_one_stage_with_its_own_words() {
+    let scratch = Scratch::new("next-start");
+    let first = edited(VALID, "object_bytes", Some("253889"));
+    let path = scratch.file("owner.conf", first.as_bytes(), 0o600);
+    let second = edited(VALID, "keys_max", None);
+    let second = scratch.file("owner.conf.next", second.as_bytes(), 0o600);
+    let loader = Config::load(&second).expect_err("the loader refuses a file with no keys_max");
+    let changes_at = LEAST_US + 3_000_000;
+    let mut changed = false;
+    JUDGE.set(Some(Box::new(move |now| {
+        if now >= changes_at && !changed {
+            std::fs::rename(&second, &path).expect("the second fault takes the name");
+            changed = true;
+        }
+        judged(&path, cpus(), None)
+    })));
+    let (plan, bytes, volume) = no_standby_named();
+    let until = Cut::At(changes_at + 3_000_000);
+    let left = stream(&plan, bytes, (Role::Fresh, &volume), (0, 1), until);
+    assert_eq!(left.exit, Exit::Stopped);
+    assert_eq!(left.started.len(), 0, "a roll started over a refused file");
+    let (_, reads) = READS.get();
+    assert!(
+        reads >= 6,
+        "premise: each fault is read three times or more: {reads}"
+    );
+    let lines = LINES.take();
+    let stages: Vec<_> = lines.iter().map(|(stage, _)| *stage).collect();
+    assert_eq!(
+        stages, ["configuration"; 2],
+        "one line for each fault: {lines:?}"
+    );
+    let words = |line: usize| lines[line].1.as_deref().expect("the file's words");
+    assert!(words(0).starts_with(OBJECT_REFUSED), "{}", words(0));
+    assert_eq!(words(1), format!("{loader:?}"));
 }
 
 #[test]
