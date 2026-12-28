@@ -376,8 +376,8 @@ impl<P: Platform, D> Tenure<'_, P, D> {
         self.authority.warm()
     }
 
-    pub(crate) fn capturing(&mut self, captures: bool) {
-        self.authority.capturing(captures);
+    pub(crate) fn capturing(&mut self, until: Option<u64>) {
+        self.authority.capturing(until);
     }
 }
 
@@ -2143,6 +2143,7 @@ pub(crate) fn single_exit(
         _ => Exit::Rerun(Rerun::Unactivated),
     };
     let exit = match &refused.check {
+        C::Reread(StoreError::Unavailable | StoreError::Unknown) => rerun,
         C::Persist(AdmissionError::Retained) => parked(),
         C::Deposed | C::Superseded => Exit::Deposed,
         C::Records(_) | C::Reach(_) | C::Fresh | C::Restart | C::Local(Local::Unreadable) => {

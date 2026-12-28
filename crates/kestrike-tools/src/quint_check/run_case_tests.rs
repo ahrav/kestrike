@@ -1030,7 +1030,7 @@ fn a_caller_s_force_color_reaches_no_quint_command_of_the_runner() {
 #[test]
 fn the_suffix_replay_s_result_states_each_trace_s_bounds_in_the_place_of_the_case_s_constants() {
     let bin = Scratch::new("quint-cargo");
-    let report = "core replay: traces=30 actions=221 agreement=all\ntest result: ok. 1 passed;";
+    let report = "core replay: traces=32 actions=255 agreement=all\ntest result: ok. 1 passed;";
     script(
         &bin.0.join("cargo"),
         &format!("#!/bin/sh\necho '{report}'\n"),

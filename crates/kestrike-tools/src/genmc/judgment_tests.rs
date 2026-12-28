@@ -876,6 +876,16 @@ fn revision_names_the_commit_head_names_and_null_outside_a_repository() {
     );
 }
 
+#[test]
+fn a_copy_below_another_repository_has_no_revision() {
+    let repository = Scratch::new("genmc-copy");
+    let copy = crate::kani::top::tests::copy_below_a_repository(&repository);
+    let environ = crate::measurement_frame::tracked_tree::environ();
+    let revision = |top: &Path| super::revision(top, &environ).expect("git runs");
+    assert_eq!(revision(&copy), Value::Null);
+    assert_ne!(revision(&repository.0), Value::Null);
+}
+
 fn written_file(path: &Path, text: &str) {
     let mut file = fs::OpenOptions::new()
         .write(true)
