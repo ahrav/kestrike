@@ -143,6 +143,15 @@ pub(super) struct Probe {
     faults: Faults,
     hook: Hook,
     after: After,
+    clock: Rc<std::cell::Cell<Option<u64>>>,
+    cost_us: Rc<std::cell::Cell<u64>>,
+}
+
+impl Probe {
+    fn spend(&self) {
+        let past = |stood: u64| stood.saturating_add(self.cost_us.get());
+        self.clock.set(self.clock.get().map(past));
+    }
 }
 
 impl Store for Probe {
@@ -160,6 +169,7 @@ impl Store for Probe {
         if let Some((_, then)) = armed {
             then();
         }
+        self.spend();
         self.inner.read(key)
     }
 
@@ -189,6 +199,7 @@ impl Store for Probe {
         if let Some(arm) = self.faults.borrow_mut().effect(Site::Write(*key)) {
             self.store.schedule(arm);
         }
+        self.spend();
         let outcome = self.inner.write(key, write);
         if self.store.0.borrow().commit_count(key) > commits {
             self.early.borrow_mut().extend(early);
@@ -532,6 +543,8 @@ impl Cell {
             faults: faults.clone(),
             hook: hook.clone(),
             after: after.clone(),
+            clock: fixture.world.clock.clone(),
+            cost_us: fixture.world.cost_us.clone(),
         }
     }
 
@@ -592,6 +605,10 @@ impl Cell {
     }
 
     pub(super) fn actuate(&mut self, survey: &Survey) -> Vec<Outcome> {
+        self.try_actuate(survey).unwrap()
+    }
+
+    pub(super) fn try_actuate(&mut self, survey: &Survey) -> Result<Vec<Outcome>, Discard> {
         let gate = StandbyGate::qualified();
         let before = self.snapshot();
         self.breaks.extend(plan_breaks(survey));
@@ -633,7 +650,7 @@ impl Cell {
         self.breaks.extend(order_breaks(&before, &after));
         self.breaks
             .extend(self.fixture.early.borrow_mut().drain(..));
-        outcomes.unwrap()
+        outcomes
     }
 
     pub(super) fn tick(&mut self) -> (Survey, Vec<Outcome>) {

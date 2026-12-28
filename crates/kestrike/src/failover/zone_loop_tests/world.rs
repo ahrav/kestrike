@@ -135,6 +135,8 @@ pub(crate) struct World {
     /// The replies of the next deliveries, oldest first; a delivery past the queue reads `Delivered`.
     pub(crate) deliveries: std::collections::VecDeque<Delivery>,
     pub(crate) clock: Rc<std::cell::Cell<Option<u64>>>,
+    /// The time each store request of the loop takes, which `clock` counts.
+    pub(crate) cost_us: Rc<std::cell::Cell<u64>>,
 }
 
 pub(crate) struct Standing(pub(crate) u64, pub(crate) Rc<std::cell::Cell<Option<u64>>>);
@@ -168,6 +170,7 @@ impl World {
             requests: Vec::new(),
             deliveries: std::collections::VecDeque::new(),
             clock: Rc::new(std::cell::Cell::new(Some(0))),
+            cost_us: Rc::default(),
         }
     }
 
