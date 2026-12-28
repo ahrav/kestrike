@@ -2958,7 +2958,11 @@ of the directory that holds that directory, where a sweep puts the log by
 default. A receipt of a role run with no `--observer`, or with one named
 elsewhere, a receipt of a run whose run id, profile or role holds a path
 separator, and a receipt moved away from its run directory draw no credit
-from `judge`. A hardware
+from `judge`. The reads hold two rules more, which
+`crates/kestrike-tools/src/hardware_lane/judge/run_files.rs` states at its
+head: a case that is a release is held to its start event and its two
+observations of the released record in that log, and the receipts of one
+judgment are held to one run. A hardware
 host names its row in `KESTRIKE_HARDWARE_PLATFORM`; a sweep on a host
 without one refuses, and so do the FIS job and the FIS controller, whose lane
 runs read the same variable. While a custody marker under `/var/tmp/kestrike-hardware-custody`
