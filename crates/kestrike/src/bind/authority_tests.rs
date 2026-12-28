@@ -2119,13 +2119,11 @@ fn a_fresh_record_under_another_key_than_entry_0s_refuses_before_any_write() {
         "the kept record replays"
     );
     assert_eq!(store.0.borrow().commit_count(&Key::Volume(volume)), 1);
-    // The passing run sends the store the bump and the Confirm of the shard record and the fence's one write of
-    // each coverage page. A write of the volume record, committed or refused, would be one request more.
     let pages = usize::from(tests::shard_record(0).pages.get());
     assert_eq!(
         requests.seen().1,
-        2 + pages,
-        "no enrollment write: the store's write requests are the bump, the Confirm and one a coverage page"
+        3 + pages,
+        "no enrollment write: the store's write requests are the bump, the Confirm, one a coverage page and the close"
     );
 }
 
@@ -5940,7 +5938,8 @@ fn a_reservation_fresh_start_and_restart_write_no_hold_file_and_keep_their_reque
                     (true, shard),
                     (true, shard)
                 ],
-                fence.to_vec()
+                fence.to_vec(),
+                vec![(true, shard)]
             ]
             .concat(),
             vec![
@@ -5965,7 +5964,8 @@ fn a_reservation_fresh_start_and_restart_write_no_hold_file_and_keep_their_reque
                     (true, shard),
                     (false, volume)
                 ],
-                fence.to_vec()
+                fence.to_vec(),
+                vec![(true, shard)]
             ]
             .concat(),
             vec!["start", "ready", "host", "report", "preempt", "report"]
