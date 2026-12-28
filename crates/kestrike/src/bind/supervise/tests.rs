@@ -3040,7 +3040,7 @@ fn the_exercise_s_kill_ends_the_recorded_child_alone_and_its_note_names_that_chi
 /// whole: a run that stopped reading behind the first line would leave the command waiting on its pipe,
 /// and the case's process would pass its deadline, and a run that closed its end of the pipe there would
 /// end the write short and the command at another status. The command runs in the caller's working
-/// directory and with its search path. A command that prints nothing returns an empty line, a first line
+/// directory and with its search path, and its standard input is the null device. A command that prints nothing returns an empty line, a first line
 /// longer than the function's bound is cut at 65,536 bytes, a command that a signal ends returns no exit
 /// code, and a program that does not stand is the start's error.
 #[test]
@@ -3064,6 +3064,7 @@ fn a_bind_command_s_run_returns_its_status_and_its_first_line_and_reads_its_outp
             );
             let path = std::env::var_os("PATH").expect("a search path");
             assert_eq!(shell("printf %s \"$PATH\"").1, path.as_encoded_bytes());
+            assert_eq!(shell("readlink /proc/self/fd/0").1, b"/dev/null");
             let (status, line) = shell("exit 0");
             assert_eq!((status.code(), line), (Some(0), Vec::new()));
             let (status, line) = shell("head -c 70000 /dev/zero | tr '\\0' x; echo; echo behind");
