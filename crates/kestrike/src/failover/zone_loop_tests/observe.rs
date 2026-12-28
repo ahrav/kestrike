@@ -469,10 +469,10 @@ fn observe_reads_the_evidence_then_the_census_then_each_shard_before_its_volumes
         Event::Volumes,
         Event::Read(Key::Standbys(ZONE)),
         Event::Read(Key::Shard(id(1))),
-        Event::Read(Key::Volume(volume(1))),
-        Event::Read(Key::Replacement(id(1))),
         Event::Read(Key::Shard(id(2))),
+        Event::Read(Key::Volume(volume(1))),
         Event::Read(Key::Volume(volume(2))),
+        Event::Read(Key::Replacement(id(1))),
         Event::Read(Key::Replacement(id(2))),
     ];
     assert_eq!(fixture.world.events(), expected);
@@ -840,15 +840,18 @@ fn a_failed_shard_read_leaves_that_shard_alone_unobserved() {
 
 #[test]
 fn a_log_failure_withdraws_the_client_for_every_later_read() {
-    let mut fixture = Fixture::new(2, 2);
+    let mut fixture = Fixture::new(2, 17);
     fixture.log.fail.set(true);
     let observation = fixture.observe(START);
     let shards = &zone(&observation).shards;
     let failed = |error| Some(Source::Store(error));
-    let first = shards[0].records.as_ref().err().copied();
-    assert_eq!(first, failed(StoreError::Log));
+    let read = |at: usize| shards[at].records.as_ref().err().copied();
+    assert!(
+        (0..16).all(|at| read(at) == failed(StoreError::Log)),
+        "the sixteen shard records of the first call raise their marks in one log write"
+    );
     let withdrawn = failed(StoreError::Withdrawn);
-    assert_eq!(shards[1].records.as_ref().err().copied(), withdrawn);
+    assert_eq!(read(16), withdrawn, "the shard of the second call");
     fixture.log.fail.set(false);
     let observation = fixture.observe(START + 10 * S);
     assert_eq!(observation.unobserved(), withdrawn);
@@ -1111,7 +1114,7 @@ fn a_report_in_another_hosts_slot_is_dropped() {
 }
 
 #[test]
-fn observe_reads_each_shard_record_then_its_volumes_then_its_receipt() {
+fn observe_reads_the_shard_records_then_their_volumes_then_their_receipts() {
     let mut fixture = Fixture::new(2, 2);
     let spare = fixture.spare();
     fixture.world.log.borrow_mut().clear();
@@ -1122,11 +1125,11 @@ fn observe_reads_each_shard_record_then_its_volumes_then_its_receipt() {
     let expected = [
         Key::Standbys(ZONE),
         Key::Shard(id(1)),
-        Key::Volume(volume(1)),
-        Key::Replacement(id(1)),
         Key::Shard(id(2)),
+        Key::Volume(volume(1)),
         Key::Volume(volume(2)),
         Key::Volume(spare),
+        Key::Replacement(id(1)),
         Key::Replacement(id(2)),
     ];
     assert_eq!(reads, expected.map(Event::Read));
@@ -1168,17 +1171,17 @@ fn only_an_unnamed_volume_of_a_later_generation_receipt_is_read_as_a_replacement
     let first = [
         Key::Standbys(ZONE),
         Key::Shard(id(1)),
-        Key::Volume(volume(1)),
-        Key::Replacement(id(1)),
         Key::Shard(id(2)),
+        Key::Volume(volume(1)),
         Key::Volume(volume(2)),
     ];
+    let receipts = [Key::Replacement(id(1)), Key::Replacement(id(2))];
 
     let mut served = Fixture::new(2, 2);
     created(&served, false, VolumeId::new("vol-0e").unwrap());
     let (observation, read) = reads(&mut served);
     let mut expected = first.to_vec();
-    expected.push(Key::Replacement(id(2)));
+    expected.extend(receipts);
     assert_eq!(
         read,
         expected
@@ -1195,7 +1198,8 @@ fn only_an_unnamed_volume_of_a_later_generation_receipt_is_read_as_a_replacement
     created(&named, true, spare);
     let (observation, read) = reads(&mut named);
     let mut expected = first.to_vec();
-    expected.extend([Key::Volume(spare), Key::Replacement(id(2))]);
+    expected.push(Key::Volume(spare));
+    expected.extend(receipts);
     assert_eq!(
         read,
         expected
@@ -1211,7 +1215,7 @@ fn only_an_unnamed_volume_of_a_later_generation_receipt_is_read_as_a_replacement
 
 #[test]
 fn a_failed_spare_or_receipt_read_fails_its_shard_alone() {
-    for (passes, failed) in [(6, 1), (3, 0)] {
+    for (passes, failed) in [(5, 1), (6, 0)] {
         let mut fixture = Fixture::new(2, 2);
         fixture.spare();
         for _ in 0..passes {
@@ -1226,6 +1230,32 @@ fn a_failed_spare_or_receipt_read_fails_its_shard_alone() {
         assert!(sibling.is_ok_and(Option::is_some));
         assert!(!observation.complete.store);
     }
+}
+
+#[test]
+fn a_shard_whose_active_volume_read_failed_sends_no_read_of_its_spare() {
+    let mut fixture = Fixture::new(2, 2);
+    let spare = fixture.spare();
+    for _ in 0..4 {
+        fixture.store.schedule(Arm::Pass);
+    }
+    fixture.store.schedule(Arm::Unavailable);
+    fixture.world.log.borrow_mut().clear();
+    let observation = fixture.observe(START);
+    let shards = &zone(&observation).shards;
+    let unavailable = Source::Store(StoreError::Unavailable);
+    assert_eq!(
+        shards[1].records.as_ref().err(),
+        Some(&unavailable),
+        "the fifth request is the read of shard 2's active volume, behind the census, two shard records and \
+         shard 1's active volume"
+    );
+    assert!(shards[0].records.as_ref().is_ok_and(Option::is_some));
+    let reads = fixture.world.events();
+    assert!(
+        !reads.contains(&Event::Read(Key::Volume(spare))),
+        "a call that asks for the spares beside the active volumes sends this read: {reads:?}"
+    );
 }
 
 #[test]
@@ -1259,7 +1289,7 @@ fn observe_returns_the_stored_census_and_receipt() {
 #[test]
 fn a_failed_volume_read_fails_its_shard_and_an_absent_shard_record_is_none() {
     let mut fixture = Fixture::new(2, 2);
-    for arm in [Arm::Pass, Arm::Pass, Arm::Unavailable] {
+    for arm in [Arm::Pass, Arm::Pass, Arm::Pass, Arm::Unavailable] {
         fixture.store.schedule(arm);
     }
     let observation = fixture.observe(START);
@@ -2186,7 +2216,7 @@ fn each_tick_starts_its_shard_reads_one_shard_on_and_a_short_store_leaves_anothe
     assert_eq!(shard_reads(&fixture), [1, 2, 3], "a repeat inside the tick");
     let mut unread = Vec::new();
     for step in 4..8 {
-        for _ in 0..7 {
+        for _ in 0..3 {
             fixture.store.schedule(Arm::Pass);
         }
         fixture.store.schedule(Arm::Unavailable);
@@ -2228,10 +2258,10 @@ impl Store for Short {
     }
 }
 
-/// The shards whose records each of ten ticks read, over a zone of five shards and a store that answers seven
-/// reads a tick, the census and the three reads of each of two shards, and no read of `silent`.
-fn read_by_a_short_store(silent: Option<Key>) -> Vec<Vec<u32>> {
-    let mut fixture = Fixture::new(4, 5);
+/// Each tick has a 49-read budget: one census read and three reads per shard for up to 16 shards. When `silent`
+/// names a key, the store leaves reads of that key unanswered.
+fn read_by_a_short_store(shards: u32, silent: Option<Key>) -> Vec<Vec<u32>> {
+    let mut fixture = Fixture::new(4, shards);
     let left = Rc::new(RefCell::new(0));
     let short = Short {
         inner: AsReconciler(fixture.store.clone()),
@@ -2242,7 +2272,7 @@ fn read_by_a_short_store(silent: Option<Key>) -> Vec<Vec<u32>> {
     let mut zone_loop = ZoneLoop::new(Reconciler::new(client), bounds());
     let mut read = Vec::new();
     for tick in 0..10 {
-        *left.borrow_mut() = 7;
+        *left.borrow_mut() = 49;
         let directory = Ok(fixture.directory());
         let observation = zone_loop.observe(directory, &mut fixture.world, START + tick * 10 * S);
         let shards = zone(&observation).shards.iter();
@@ -2252,32 +2282,26 @@ fn read_by_a_short_store(silent: Option<Key>) -> Vec<Vec<u32>> {
     read
 }
 
-/// Five shards at two a tick take three ticks. A start that moves one shard a tick reads shards 1 to 4 in the
-/// first three ticks and shard 5 in the fourth.
 #[test]
-fn a_store_that_answers_two_of_five_shards_a_tick_reads_every_shard_in_each_three_ticks() {
-    let read = read_by_a_short_store(None);
-    assert_eq!(read[..3], [[1, 2], [3, 4], [1, 5]]);
+fn a_store_that_answers_sixteen_of_forty_shards_a_tick_reads_every_shard_in_each_three_ticks() {
+    let read = read_by_a_short_store(40, None);
+    let third: Vec<u32> = (1..=8).chain(33..=40).collect();
+    let first: [Vec<u32>; 3] = [(1..=16).collect(), (17..=32).collect(), third];
+    assert_eq!(read[..3], first);
     for (at, ticks) in read.windows(3).enumerate() {
         let seen: BTreeSet<u32> = ticks.iter().flatten().copied().collect();
-        assert_eq!(
-            seen,
-            BTreeSet::from([1, 2, 3, 4, 5]),
-            "from tick {}",
-            at + 1
-        );
+        assert_eq!(seen, (1..=40).collect(), "from tick {}", at + 1);
     }
 }
 
-/// Shard 3 answers no tick. A start that stood on the first unread shard would stand on shard 3 from the second
-/// tick and read shards 4 and 5 alone from then on, and a start that moves one shard a tick leaves shard 1 unread
-/// on the second, third and fourth tick.
 #[test]
 fn a_shard_that_never_answers_starts_no_two_ticks_and_the_others_read_in_each_two_ticks() {
-    let read = read_by_a_short_store(Some(Key::Shard(id(3))));
-    assert_eq!(read[..4], [[1, 2], [4, 5], [1, 2], [4, 5]]);
+    let read = read_by_a_short_store(32, Some(Key::Shard(id(17))));
+    let (low, high): (Vec<u32>, Vec<u32>) = ((1..=16).collect(), (18..=32).collect());
+    assert_eq!(read[..4], [low.clone(), high.clone(), low, high]);
+    let others: BTreeSet<u32> = (1..=32).filter(|&shard| shard != 17).collect();
     for (at, ticks) in read.windows(2).enumerate() {
         let seen: BTreeSet<u32> = ticks.iter().flatten().copied().collect();
-        assert_eq!(seen, BTreeSet::from([1, 2, 4, 5]), "from tick {}", at + 1);
+        assert_eq!(seen, others, "from tick {}", at + 1);
     }
 }

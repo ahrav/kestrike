@@ -130,6 +130,39 @@ pub enum Filed {
     Refused(String),
 }
 
+/// [`StrayedRoll`] describes how tenure age affects a due bound roll when storage reports a write failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StrayedRoll {
+    AtOnce,
+    /// The roll starts once the tenure is `least_us` old.
+    Aged {
+        least_us: u64,
+    },
+}
+
+impl StrayedRoll {
+    pub const CAUSE: &'static str = "journal-write-failed";
+}
+
+impl std::fmt::Display for StrayedRoll {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let cause = Self::CAUSE;
+        write!(
+            f,
+            "a roll is due behind a failed write of the metadata area ({cause}): "
+        )?;
+        match *self {
+            Self::AtOnce => write!(f, "it starts with no wait for the tenure's age"),
+            Self::Aged { least_us } => write!(
+                f,
+                "it starts once the tenure is {} s old, since its starter read no such time between this \
+                 start and the start before it",
+                least_us / 1_000_000
+            ),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Admission {
     Admitted,
@@ -158,6 +191,7 @@ pub(super) struct Roll {
     /// bound roll.
     roll_deadline: Option<Deadline>,
     pub(super) least_us: u64,
+    spaced: bool,
     planned: Option<Planned>,
     pub(super) start_at: u64,
     ask_at: u64,
@@ -215,6 +249,7 @@ impl Roll {
         Self {
             roll_deadline: None,
             least_us: 0,
+            spaced: false,
             planned: None,
             start_at: 0,
             ask_at: 0,
@@ -273,6 +308,30 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         super::tests::building(super::tests::Builder::Rolling);
         let roll = self.rolling.get_or_insert_with(|| Box::new(Roll::new()));
         (roll.roll_deadline, roll.least_us) = (Some(deadline), least_us);
+    }
+
+    /// The starter attests that this is the first start or that it follows the previous start by at least
+    /// `least_us`.
+    pub(in crate::host) fn set_spaced(&mut self) {
+        let roll = self.rolling.get_or_insert_with(|| Box::new(Roll::new()));
+        roll.spaced = true;
+    }
+
+    pub fn strayed_roll<'a, D: Disk, T: Datagrams<'a>>(
+        &self,
+        owner: &Owner<'_, 'a, '_, P, D, T>,
+    ) -> Option<StrayedRoll> {
+        let roll = self.rolling.as_deref()?;
+        if !self.rolls_at_the_bound() || !owner.storage().write_failed() {
+            return None;
+        }
+        let standby = (roll.seen.as_ref()).is_some_and(|(record, _)| record.standby.is_some());
+        Some(match standby || roll.spaced {
+            true => StrayedRoll::AtOnce,
+            false => StrayedRoll::Aged {
+                least_us: roll.least_us,
+            },
+        })
     }
 
     /// Takes planned requests sealed for this host under `key` as the owner's one request intake, each requested exit
@@ -346,6 +405,11 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
     pub(crate) fn roll_least_us(&self) -> Option<u64> {
         let roll = self.rolling.as_deref()?;
         roll.roll_deadline.map(|_| roll.least_us)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn roll_spaced(&self) -> bool {
+        (self.rolling.as_deref()).is_some_and(|roll| roll.spaced)
     }
 
     /// When `self.composing` is `None`, `admits` admits a planned same-host restart exactly when `record` names a
@@ -776,7 +840,8 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         };
         let standby = record.standby.is_some();
         let aged = standby
-            || (self.open_from).is_some_and(|from| now >= from.saturating_add(roll.least_us));
+            || (self.open_from).is_some_and(|from| now >= from.saturating_add(roll.least_us))
+            || (roll.spaced && owner.storage().write_failed());
         let composed = standby || self.composing.is_some();
         let spared = record.attempts.saturating_add(2) <= ATTEMPTS_MAX;
         let suffixes = || {
@@ -1241,6 +1306,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                 *roll = Roll {
                     roll_deadline: roll.roll_deadline,
                     least_us: roll.least_us,
+                    spaced: roll.spaced,
                     start_at: now.saturating_add(self.periods.view_us),
                     attempt: roll.attempt,
                     certifying: roll.certifying,

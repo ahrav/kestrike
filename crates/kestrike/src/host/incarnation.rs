@@ -1251,6 +1251,7 @@ pub struct Serving {
     ///
     /// The tuple stores the roll cap and the `least_us` of `Duties::rolling` in microseconds.
     pub roll: Option<(Deadline, u64)>,
+    pub spaced: bool,
     /// The key planned requests are sealed under and the cap of each requested exit (`Duties::requesting`). A
     /// request drains only under a capture policy: without `capture` an accepted request resumes before any
     /// drain stage.
@@ -1340,6 +1341,7 @@ where
         periods,
         capture,
         roll,
+        spaced,
         requests,
         status_us,
         next_start,
@@ -1360,6 +1362,9 @@ where
     }
     if let Some((deadline, least_us)) = roll {
         duties.set_rolling(deadline, least_us);
+        if spaced {
+            duties.set_spaced();
+        }
     }
     if let Some((key, deadline)) = requests {
         duties.set_requesting(key, deadline);
