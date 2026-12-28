@@ -13597,6 +13597,7 @@
         "failover::fresh::tests::resume::a_hold_reruns_behind_a_read_that_returned_nothing_or_one_holder_and_parks_behind_every_other",
         "failover::fresh::tests::resume::a_record_that_a_cold_clear_emptied_holds_the_resume_at_its_fenced_page_0",
         "failover::fresh::tests::twin::a_paused_first_start_that_wakes_at_any_act_of_the_resume_leaves_one_owner",
+        "failover::fresh::tests::twin::a_paused_first_start_whose_bump_landed_behind_a_lost_reply_leaves_the_shard_to_the_resume",
         "failover::fresh::tests::twin::a_first_start_paused_behind_its_confirm_leaves_the_shard_to_the_resume_wherever_it_wakes",
         "host::first_end_tests::ends::a_first_bump_that_landed_behind_its_lost_reply_is_finished_by_the_next_start",
         "host::first_end_tests::ends::a_resume_whose_admission_observed_nothing_ends_for_a_rerun_and_the_next_start_serves",
