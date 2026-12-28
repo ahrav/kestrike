@@ -153,9 +153,12 @@ pub(super) fn shell_in(dir: &Path) -> PathBuf {
     shell
 }
 
+/// `shell_pinned` returns `Ok` with a pinned scratch-directory copy of `/bin/sh` on success and panics on failure.
+///
 /// # Panics
 ///
-/// `shell_pinned` panics if [`Tools::pinned`] refuses the copy.
+/// `shell_pinned` panics if [`shell_in`] cannot copy `/bin/sh` or set the copy's mode, or if [`Tools::pinned`]
+/// refuses the copy.
 pub(super) fn shell_pinned() -> Result<Tools, String> {
     let dir = Dir::new();
     let pinned = Tools::pinned(&shell_in(dir.path()));
@@ -954,6 +957,30 @@ fn the_five_phases_run_unchanged_behind_the_capture_tenure_on_one_device() {
 
 /// A whole capture samples file is published and its text freed ahead of the capture samples' judge run, which a run reaches behind the arm "none"'s verdict, and the tenure stands behind that as it stood; a samples file with a phase open is not published and keeps its text.
 #[test]
+fn the_record_states_the_count_that_the_five_phases_held_in_flight() {
+    let run = Run::new(None);
+    let mut wide = plan();
+    assert_eq!((wide.shape.concurrency, run.none.concurrency), (2, 2));
+    wide.shape.concurrency = 3;
+    let arena = wide.shape.arena(TestPlatform::heap(4096));
+    let mut sim = Sim::shaped(&arena, &wide.shape);
+    let (dir, now, tape) = (Dir::new(), Cell::new(FIRST_US), Tape::parse(TAPE).unwrap());
+    let ran = five_phases(&mut sim, dir.path(), &wide, &tape, || {
+        now.set(now.get() + STEP_US);
+        Some(now.get())
+    });
+    assert!(ran.cut.is_none() && ran.samples.whole(), "{:?}", ran.cut);
+    assert_eq!(ran.concurrency, 3);
+    let inputs = inputs(run.state.path(), false);
+    stand_in(&inputs, &CAPTURE_LINES, 0);
+    let stated =
+        |ran: Result<&Ran, String>| run.ended(&inputs, ran, false).record["concurrency"].clone();
+    assert_eq!(stated(Ok(&ran)), json!(3));
+    assert_eq!(stated(Ok(&run.none)), json!(2));
+    assert_eq!(stated(Err("no tenure".to_owned())), Value::Null);
+}
+
+#[test]
 fn a_whole_capture_samples_file_is_published_and_its_text_freed() {
     let (state, device) = (Dir::new(), Dir::new());
     let lock = OwnerLock::acquire(state.path()).unwrap();
@@ -1598,7 +1625,7 @@ fn an_input_that_is_the_claim_mark_s_entry_by_device_and_inode_is_refused_inside
     let mark = format!("{IDENTITY}.tmp");
     let mappings = crate::bind::MAPPINGS_NAME;
     let staged = format!("{mappings}.tmp");
-    let added = ["cell-unstopped", OWNER, SCOPE, HANDOFF];
+    let added = ["cell-unstopped", OWNER, SCOPE, HANDOFF, "cell-discard"];
     let added_staging = added.map(|name| format!("{name}.tmp"));
     let first = [IDENTITY, mark.as_str(), mappings, staged.as_str()];
     let rows = (first.into_iter().chain(added)).chain(added_staging.iter().map(String::as_str));
@@ -1618,7 +1645,7 @@ fn an_input_that_is_the_claim_mark_s_entry_by_device_and_inode_is_refused_inside
         std::fs::remove_file(&entry).unwrap();
         refusals += 1;
     }
-    assert_eq!(refusals, 12, "each name and its staging name");
+    assert_eq!(refusals, 14, "each name and its staging name");
 
     let names = |all: &[Entry]| -> Vec<PathBuf> {
         all.iter()
@@ -2103,9 +2130,8 @@ fn an_input_that_is_a_hard_link_of_a_record_of_the_store_is_refused_ahead_of_the
     assert_eq!((named.get(), read.get()), (None, 1), "other numbers");
 }
 
-/// When an entry at a reserved name or its `.tmp` form shares the input's device and inode, `aliased_input` returns `None` for `cell-measures`, `cell-tape`, `bind.lock`, `cell-discard`, and their `.tmp` forms. For the remaining reserved names and their `.tmp` forms, it returns the input's variable name.
 #[test]
-fn the_names_compared_by_device_and_inode_are_the_cell_s_reserved_names_but_four() {
+fn the_names_compared_by_device_and_inode_are_the_cell_s_reserved_names_but_three() {
     use super::super::cell::binding::HANDOFF;
     use super::super::cell::record::{IDENTITY, RECORD, SAMPLES};
     use super::super::cell::state::{OWNER, SCOPE};
@@ -2140,7 +2166,7 @@ fn the_names_compared_by_device_and_inode_are_the_cell_s_reserved_names_but_four
     };
     let items = listed.split(',').map(str::trim);
     let reserved: Vec<&str> = items.filter(|item| !item.is_empty()).map(named).collect();
-    let left_out = [MEASURES, TOOL_TAPE, "bind.lock", "cell-discard"];
+    let left_out = [MEASURES, TOOL_TAPE, "bind.lock"];
     for name in [RECORD, "mappings"].into_iter().chain(left_out) {
         assert!(reserved.contains(&name), "{name}: {reserved:?}");
     }

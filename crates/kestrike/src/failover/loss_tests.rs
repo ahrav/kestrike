@@ -1629,6 +1629,7 @@ fn only_a_lost_owner_of_an_unserved_shared_record_starts_the_exit() {
 fn a_receipt_of_the_exit_encodes_format_four_with_its_owner_attempts_and_run() {
     let base = Receipt {
         phase: created("vol-0c"),
+        released: true,
         ..receipt()
     };
     let caused = Receipt {
@@ -1749,16 +1750,21 @@ fn the_hand_written_bytes_of_a_format_four_receipt_decode_to_its_cause_and_encod
 
 #[test]
 fn a_receipt_of_the_exit_decodes_only_with_a_run_its_generation_allows() {
-    let at = |generation: u64, run: u32| {
+    let flagged = |generation: u64, run: u32, (held, released): (bool, bool)| {
         let mut caused = receipt();
         caused.request.generation = ShardGeneration::new(generation).unwrap();
         caused.cause = exit(run);
+        (caused.held, caused.released) = (held, released);
         (Receipt::decode(&caused.encode()), caused)
     };
+    let at = |generation: u64, run: u32| flagged(generation, run, (run > 1, false));
     for (generation, run) in [(3, 1), (4, 1), (4, 2)] {
         let (decoded, caused) = at(generation, run);
         assert_eq!(decoded, Ok(caused), "generation {generation}, run {run}");
     }
+    let (released, caused) = flagged(4, 2, (false, true));
+    assert_eq!(released, Ok(caused));
+    assert_eq!(flagged(4, 2, (false, false)).0, Err(CodecError::Flag));
     for (generation, run) in [(2, 1), (3, 2), (4, 3), (4, u32::MAX)] {
         let refused = Err(CodecError::Field);
         assert_eq!(
@@ -1849,4 +1855,35 @@ fn a_receipt_of_the_exit_follows_the_replaced_generation_s_receipt_one_run_above
     };
     assert_eq!(issued.succeeds(&first_made), state);
     assert_eq!(raised.succeeds(&ended), state);
+    let loss_at = |attempt: u32| Receipt {
+        attempt,
+        cause: Cause::Loss,
+        ..first.clone()
+    };
+    assert_eq!(loss_at(1).succeeds(&first), Ok(()));
+    assert_eq!(loss_at(2).succeeds(&first), state);
+    let sent = Receipt {
+        phase: Phase::Issued,
+        ..first.clone()
+    };
+    for attempt in [1, 2] {
+        assert_eq!(loss_at(attempt).succeeds(&sent), state, "{attempt}");
+    }
+    assert_eq!(loss_at(3).succeeds(&first_made), state);
+    let marked = Receipt {
+        judged: Some(judged(11, 1, true)),
+        ..first_made.clone()
+    };
+    assert_eq!(marked.succeeds(&first_made), state);
+    assert_eq!(held(&loss_at(1)).succeeds(&first), state);
+    assert_eq!(held(&loss_at(1)).succeeds(&release(&first)), Ok(()));
+    assert_eq!(held(&ended).succeeds(&released), Ok(()));
+    let judged_end = Receipt {
+        judged: Some(judged(11, 1, true)),
+        ..held(&loss_at(1))
+    };
+    assert_eq!(judged_end.succeeds(&release(&first)), state);
+    assert_eq!(release(&loss_at(1)).succeeds(&first), state);
+    assert_eq!(loss_at(1).succeeds(&held(&first)), state);
+    assert_eq!(first.succeeds(&loss_at(1)), state);
 }

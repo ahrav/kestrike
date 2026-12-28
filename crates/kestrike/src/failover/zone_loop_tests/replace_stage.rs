@@ -375,6 +375,38 @@ fn a_read_that_shows_a_hold_a_flip_or_a_later_attempt_keeps_its_own_verdict_past
 }
 
 #[test]
+fn a_flip_that_commits_past_the_stage_s_bound_keeps_the_verdict_of_its_failed_retirement() {
+    use crate::failover::zone_loop::replace::Replaced;
+    use crate::storage::store::Key;
+    let (mut cell, lost) = lingering();
+    let bound = past_the_stage(&mut cell, &lost);
+    cell.fixture.world.faults.detach.clear();
+    clean(&mut cell, lost.active);
+    let mut flip = None;
+    for _ in 0..FLIP_TICKS {
+        let written = Some(Key::Shard(shard(1)));
+        super::fail_next_write_to(&cell, Key::Volume(lost.active), written);
+        let at = cell.now_us;
+        let (_, outcomes) = cell.tick();
+        if flipped(&cell, &lost) {
+            let step = replace_of(&outcomes, 1).map(|step| (step.verdict, step.replaced));
+            flip = Some((at, step));
+            break;
+        }
+    }
+    let (at, step) = flip.expect("the flip");
+    assert!(at >= bound, "{at} {bound}");
+    let state = super::record_of(&cell, lost.active).state;
+    assert_eq!(
+        state,
+        VolumeState::Active,
+        "the retirement's write timed out"
+    );
+    let waits = (Verdict::Wait(Reason::Unknown), Some(Replaced::Flipped));
+    assert_eq!(step, Some(waits), "the step that committed the flip");
+}
+
+#[test]
 fn an_abandon_behind_the_loop_s_own_detach_alarms_fence_on_each_wait_of_the_next_attempt() {
     for (requests, made, healthy) in [
         (true, false, false),

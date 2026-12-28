@@ -62,6 +62,8 @@ mod run_lines;
 mod scripted;
 #[cfg(test)]
 mod second_failure_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod second_host_tests;
 #[cfg(test)]
 mod second_store_tests;
 #[cfg(test)]
@@ -75,7 +77,8 @@ mod unserving_tests;
 mod writer_tests;
 
 pub use acceptance::{
-    Judged, Selected, Unjudged, device_acceptance, exit_status, helped, limits_as_errors, selected,
+    CORE_AT_ZERO, Judged, Selected, Unjudged, core_bounded, device_acceptance, exit_status, helped,
+    limits_as_errors, selected,
 };
 #[cfg(test)]
 pub(crate) use bound::complain_within;
@@ -100,7 +103,9 @@ pub(crate) use store::{
 };
 
 #[cfg(any(test, feature = "measure"))]
-pub(crate) use store::{Draw, Records, RecordsRefused, Tenancy, draw};
+pub(crate) use store::{
+    Draw, Records, RecordsRefused, Tenancy, bounded_limits, draw, draw_bounded,
+};
 pub use store::{Locked, STORE_DIR};
 
 use std::io::Write;
@@ -1844,7 +1849,8 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                 AbortSite::FinalTake,
             );
         }
-        let begun = self.now();
+        let mut begun = self.now();
+        let mut waited_behind = false;
         let quiesced = loop {
             #[cfg(test)]
             AT_QUIESCE.with_borrow_mut(|hook| {
@@ -1853,13 +1859,25 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                 }
             });
             let progress = self.volume.close();
+            // The stop's `patience` counts from the `close` that ends the volume's wait for following reads.
+            let waits = self.volume.close_waits();
+            if waited_behind && !waits {
+                begun = self.now();
+            }
+            waited_behind = waits;
             let quiesced = matches!(progress, QuiesceProgress::Quiesced(_));
             // `AllReturned` can leave a final Report pending in the volume, which a poll applies.
             let collected = progress == QuiesceProgress::Quiesced(Quiesced::AllReturned)
                 && self.volume.holds_terminals();
             let waited = u128::from(self.now().saturating_sub(begun));
-            if (quiesced && !collected) || self.past(waited) {
+            if quiesced && !collected {
                 break quiesced;
+            }
+            if self.past(waited) {
+                if !waits {
+                    break quiesced;
+                }
+                self.volume.close_reaches_quiesce();
             }
             self.poll();
         };

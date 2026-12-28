@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-second-open-refused-unordered-closes",
+  "kind": "contract-change",
+  "changed": "The limit of a-second-open-refused on a lock that goes back at the process's end said that the kernel then releases the function, which put the lock's return ahead of that release. At a process's end the kernel closes the lock's file and the function's VFIO device, and neither the driver nor this record orders the two closes. The limit now says that the kernel closes the lock's file and releases the function at that end, in no order this record states. Every other clause of the invariant stands as it was, and no case changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-second-open-refused",
+    "reason": "The limit's words stated an order of two closes that no code makes, so a reader took the lock's return for an event ahead of the function's release. The record's cases are unchanged: none runs a process's end, as the limit says."
+  }
+}

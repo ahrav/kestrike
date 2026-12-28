@@ -76,12 +76,15 @@ use crate::storage::portable::{self, Untrusted};
 use crate::storage::store::sim::{Arm, AsReconciler, MemLog, Recorder, Request, Shared};
 use crate::storage::store::{Client, Item, Key, Outcome, Store, StoreError, Unavailable, Write};
 use crate::storage::store_tests::shard;
-use crate::storage::test_platform::TestPlatform;
+use crate::storage::test_platform::{Fail, Op, TestPlatform};
 use crate::storage::warm_sim::{object_key, storage};
 use crate::storage::{
-    AttachError, CaptureConfig, EngineBudget, LoadCause, LoadRefusal, OpenReason, QuiesceProgress,
-    ServingClock, SpdkAttachError, Storage, WarmSource,
+    AttachError, BufferArena, CaptureConfig, EngineBudget, LoadCause, LoadRefusal, OpenReason,
+    OsCode, QuiesceProgress, ServingClock, SpdkAttachError, Storage, WarmSource,
 };
+
+#[path = "incarnation_program_lock_tests.rs"]
+mod program_lock;
 
 #[path = "incarnation_standby_tests.rs"]
 mod standby;
@@ -91,6 +94,9 @@ mod envelope;
 
 #[path = "incarnation_early_end_tests.rs"]
 mod early_end;
+
+#[path = "incarnation_uncompletable_tests.rs"]
+mod uncompletable;
 
 #[path = "incarnation_target_tests.rs"]
 mod target;
@@ -428,6 +434,8 @@ struct Drive<'d> {
     storage: fn() -> Storage<TestPlatform>,
     keyed: Option<(Keys<'d>, [u8; KEY_LEN])>,
     attached: Box<dyn FnMut() -> bool>,
+    /// The code with which the arena's platform refuses `lock_program`.
+    unlocked: Option<OsCode>,
 }
 
 /// A whole line of another tag than the open line's, as another writer of the same stream gives beside an open.
@@ -508,6 +516,7 @@ impl Drive<'_> {
             storage: || storage(1),
             keyed: None,
             attached: Box::new(|| true),
+            unlocked: None,
         }
     }
 }
@@ -554,6 +563,10 @@ struct Ran {
     duty_ends: Vec<usize>,
     charged: usize,
     client: Option<(SessionState, Option<Fetched>)>,
+    /// The first two fields count `lock_program` calls on the arena's platform as of the first turn-clock
+    /// reading and the incarnation's end, respectively. The third is true where the first such call follows
+    /// the arena's last map or populate call.
+    locks: (usize, usize, bool),
 }
 
 /// The custody a caller's stop was handed.
@@ -723,6 +736,15 @@ where
 /// held to [`one_line`] unless its case planted a second write of the open's line. The rule reads what the
 /// driver offered, so it holds a run over a writer that refuses as well; what such a writer took is its case's
 /// to hold.
+fn built_then_locked(arena: &BufferArena<TestPlatform>) -> bool {
+    let calls = arena.platform().log().all();
+    let built = calls
+        .iter()
+        .rposition(|call| matches!(call.op, Op::Map | Op::MapHuge(_) | Op::Populate));
+    let locked = calls.iter().position(|call| call.op == Op::LockProgram);
+    built.is_some() && locked > built
+}
+
 fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
     let Drive {
         exit,
@@ -776,10 +798,21 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         storage: stored,
         keyed,
         mut attached,
+        unlocked,
     } = drive;
     let (disk, control) = world.driver();
     let pair = world.pair();
     let arena = arena_with(16, 9);
+    if let Some(code) = unlocked {
+        arena.platform().fail_at(Fail {
+            op: Op::LockProgram,
+            ordinal: 1,
+            code,
+            region: None,
+        });
+    }
+    let locks = || arena.platform().log().calls(Op::LockProgram).len();
+    let locked_early = Cell::new(0);
     let steps: Box<dyn ServingClock> = match world.media {
         Some(_) => Box::new(Ticking::default()),
         None => Box::new(Driving::new(&control, [])),
@@ -997,6 +1030,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
                     volume,
                     shard,
                     sent_at,
+                    paired: false,
                 };
                 assert!(lane.submit(view).is_ok(), "the lane takes one view");
                 Ok(lane)
@@ -1105,6 +1139,9 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         let (short, drained) = (Rc::clone(&events), Cell::new(0_u32));
         let now = || {
             readings += 1;
+            if readings == 1 {
+                locked_early.set(locks());
+            }
             order.borrow_mut().push("clock");
             reading(readings, &control, &stop);
             if over.take() {
@@ -1180,6 +1217,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         duty_ends: duty_ends.take(),
         charged: budget.used(),
         client: client_end.take(),
+        locks: (locked_early.get(), locks(), built_then_locked(&arena)),
     };
     if !twice {
         assert_eq!(one_line(&ran), Ok(()), "{:?}", ran.order);
@@ -1421,7 +1459,7 @@ fn refused_serving() -> [(&'static str, (Serving, Stored), Serving); 11] {
     let plain: Stored = || storage(1);
     let captured = |change: fn(&mut CaptureConfig, &mut EngineBudget)| {
         let mut serving = capturing();
-        let (config, headroom) = serving
+        let (config, headroom, _) = serving
             .capture
             .as_mut()
             .expect("the capture builder's inputs");
@@ -1732,9 +1770,24 @@ fn a_restart_role_over_a_record_that_names_no_checkpoint_runs_through_a_cold_ope
 type Seen = Rc<RefCell<Vec<(&'static str, Option<Phase>)>>>;
 
 /// `Watched` invokes `first` once, before forwarding the first read of any key to its [`Shared`] store.
-struct Watched {
-    inner: Shared,
-    first: Option<Box<dyn FnOnce()>>,
+pub(crate) struct Watched {
+    pub(crate) inner: Shared,
+    pub(crate) first: Option<Box<dyn FnOnce()>>,
+    pub(crate) slow: Option<Slow>,
+}
+
+pub(crate) struct Slow {
+    pub(crate) now_us: u64,
+    pub(crate) call_us: u64,
+    pub(crate) throttles: u32,
+}
+
+impl Watched {
+    fn called(&mut self) {
+        if let Some(slow) = &mut self.slow {
+            slow.now_us += slow.call_us;
+        }
+    }
 }
 
 impl Store for Watched {
@@ -1742,11 +1795,25 @@ impl Store for Watched {
         if let Some(first) = self.first.take() {
             first();
         }
+        self.called();
         self.inner.read(key)
     }
 
     fn write(&mut self, key: &Key, write: &Write) -> Outcome {
+        self.called();
+        if let (Some(slow), Key::Page(_, 1)) = (&mut self.slow, key)
+            && slow.throttles > 0
+        {
+            slow.throttles -= 1;
+            return Outcome::Throttled;
+        }
         self.inner.write(key, write)
+    }
+
+    fn pause(&mut self, us: u64) -> Option<u64> {
+        let slow = self.slow.as_mut()?;
+        slow.now_us += us;
+        Some(slow.now_us)
     }
 
     fn namespace(&self) -> Namespace {
@@ -1789,6 +1856,17 @@ fn begun_under(
     phase: impl Fn() -> Option<Phase> + Clone + 'static,
     drive: impl FnOnce(&mut Client<Watched, MemLog>),
 ) -> (Noted, Option<(Exit, Cause)>, u32) {
+    begun_over(time, link, tries, phase, None, drive)
+}
+
+fn begun_over(
+    time: &Source<'_>,
+    link: &'static Link,
+    tries: u32,
+    phase: impl Fn() -> Option<Phase> + Clone + 'static,
+    slow: Option<Slow>,
+    drive: impl FnOnce(&mut Client<Watched, MemLog>),
+) -> (Noted, Option<(Exit, Cause)>, u32) {
     let world = World::warm(false);
     let seen = Seen::default();
     let (read, at_read) = (Rc::clone(&seen), phase.clone());
@@ -1796,6 +1874,7 @@ fn begun_under(
     let store = Watched {
         inner: world.store.clone(),
         first: Some(Box::new(noted)),
+        slow,
     };
     let mut client = Client::open(store, MemLog::default()).unwrap();
     drive(&mut client);
@@ -1899,6 +1978,25 @@ fn control_a_shard_read_ahead_of_the_starting_status_fails_the_starting_order() 
         Err("Starting precedes recovery"),
         "{seen:?}"
     );
+}
+
+#[test]
+fn a_restart_whose_fence_fenced_a_page_a_status_period_behind_its_begin_publishes_a_recovering_status_and_a_quicker_one_none()
+ {
+    for (call_us, phase) in [(STATUS_US, Phase::Recovering), (1, Phase::Starting)] {
+        let link: &'static Link = Box::leak(Box::default());
+        let slow = Slow {
+            now_us: 0,
+            call_us,
+            throttles: 1,
+        };
+        let (_, ended, _) = begun_over(&Source::INITIAL, link, 1, || None, Some(slow), |_| {});
+        assert_eq!(ended.map(|(exit, _)| exit), None, "calls of {call_us} us");
+        let last = link.status.take().expect("a status");
+        let read = (last.phase, last.run(), last.ended, last.entry);
+        assert_eq!(read, (phase, run(2), None, None), "calls of {call_us} us");
+        assert_eq!(link.status.take(), None, "calls of {call_us} us");
+    }
 }
 
 /// A cell that refuses the `Starting` status on every try ends the incarnation before any store read or connect.
@@ -3064,7 +3162,7 @@ fn settle_hands_the_fallback_the_checkpoint_its_caller_gave_it() {
         if handed == given {
             assert!(
                 matches!(settled.fallback, Fell::Back(Fallback::Dropped(_))),
-                "{:?}",
+                "settle falls back ahead of the teardown that closes the owner, and a fallback behind that close holds: {:?}",
                 settled.fallback
             );
             assert_eq!((asked, after.checkpoint), (at + 1, None), "one clear");
@@ -3102,7 +3200,7 @@ fn builder(mask: [bool; 4]) -> Serving {
         Box::new(Fixed(composition)) as Box<dyn crate::host::duties::Composes>
     });
     Serving {
-        capture: mask[0].then(|| (capture, EngineBudget::unlimited())),
+        capture: mask[0].then(|| (capture, EngineBudget::unlimited(), ONE_UNIT)),
         roll: mask[1].then_some((cap, 0)),
         requests: mask[2].then(|| (RequestKey::derive(&[0x42; 32]), cap)),
         status_us: mask[3].then_some(STATUS_US),
@@ -3112,6 +3210,9 @@ fn builder(mask: [bool; 4]) -> Serving {
 }
 
 /// The inputs of the capture builder alone.
+/// A pass of one unit a command and one unit's entries a walk turn.
+const ONE_UNIT: (u32, u32) = (1, crate::failover::records::UNIT_ENTRIES as u32);
+
 fn capturing() -> Serving {
     builder([true, false, false, false])
 }
@@ -3211,7 +3312,7 @@ fn the_capture_policy_s_side_list_is_charged_to_the_engine_budget() {
 fn a_refused_capture_policy_leaves_the_engine_budget_at_its_old_figure() {
     use crate::storage::warm_sim::sequence_storage;
     const HELD: usize = 4096;
-    let (config, headroom) = capturing().capture.expect("the capture builder's inputs");
+    let (config, headroom, _) = capturing().capture.expect("the capture builder's inputs");
     let under_floor = CaptureConfig {
         q_cap: config.q_cap - 1,
         ..config
@@ -3221,11 +3322,11 @@ fn a_refused_capture_policy_leaves_the_engine_budget_at_its_old_figure() {
         ("SequenceArena", sequence_storage(), (config, headroom)),
         ("Budget", storage(1), (config, EngineBudget::new(0))),
     ];
-    for (cause, volume, capture) in cases {
+    for (cause, volume, (config, headroom)) in cases {
         let mut engine = EngineBudget::new(1 << 26);
         engine.charge(HELD).expect("the budget holds the charge");
         let serving = Serving {
-            capture: Some(capture),
+            capture: Some((config, headroom, ONE_UNIT)),
             ..linked()
         };
         let refused = build_on(volume, serving, (&mut engine, 0), |_| ());
@@ -3258,13 +3359,13 @@ fn a_refused_capture_policy_leaves_the_engine_budget_at_its_old_figure() {
 #[test]
 fn the_capture_policy_s_time_ceiling_starts_at_the_reading_the_duties_were_built_at() {
     let (built_us, ceiling_us) = (5_000_u64, 3_000_u64);
-    let (config, headroom) = capturing().capture.expect("the capture builder's inputs");
+    let (config, headroom, _) = capturing().capture.expect("the capture builder's inputs");
     let config = CaptureConfig {
         time_ceiling_ns: ceiling_us * 1_000,
         ..config
     };
     let serving = Serving {
-        capture: Some((config, headroom)),
+        capture: Some((config, headroom, ONE_UNIT)),
         ..linked()
     };
     let due = build_at(
@@ -3308,6 +3409,24 @@ fn the_duties_take_the_next_start_s_composition_only_where_the_caller_gave_one()
     assert_eq!(composes(given), Ok(true));
     assert_eq!(composes(linked()), Ok(false));
     assert_eq!(composes(builder([true; 4])), Ok(true));
+}
+
+#[test]
+fn the_duties_take_the_roll_cap_s_least_period_as_the_caller_gave_it() {
+    let least = |serving: Serving| {
+        build_at(serving, &mut EngineBudget::unlimited(), 0, |duties| {
+            duties.roll_least_us()
+        })
+    };
+    let cap = crate::failover::planned::Deadline::new(1 << 40).expect("a roll cap above zero");
+    for least_us in [0, 50_000_000, u64::MAX] {
+        let given = Serving {
+            roll: Some((cap, least_us)),
+            ..linked()
+        };
+        assert_eq!(least(given), Ok(Some(least_us)));
+    }
+    assert_eq!(least(linked()), Ok(None));
 }
 
 #[test]
@@ -4279,12 +4398,12 @@ fn control_a_planted_second_print_of_the_open_line_fails_the_one_line_rule() {
 fn whole_engine() -> Serving {
     let capture = capturing().capture;
     Serving {
-        capture: capture.map(|(config, headroom)| {
+        capture: capture.map(|(config, headroom, run_units)| {
             let config = CaptureConfig {
                 extent_words: 8_335_202,
                 ..config
             };
-            (config, headroom)
+            (config, headroom, run_units)
         }),
         ..linked()
     }

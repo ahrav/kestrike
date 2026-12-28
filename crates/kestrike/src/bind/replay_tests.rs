@@ -784,8 +784,8 @@ impl Replay {
     fn network(&self) -> Result<i64, String> {
         let net = self.fixture.host.sys.join("class/net").join(ENI_NETDEV);
         let neighbors = self.fixture.root.join("neigh").join(ENI_NETDEV);
-        let hops = "10.0.1.9 lladdr 0a:00:00:00:01:09 REACHABLE\n\
-                    10.0.1.1 lladdr 0a:00:00:00:01:01 REACHABLE\n";
+        let hops = "{\"dst\":\"10.0.1.9\",\"lladdr\":\"0a:00:00:00:01:09\",\"state\":[\"REACHABLE\"]}\n\
+                    {\"dst\":\"10.0.1.1\",\"lladdr\":\"0a:00:00:00:01:01\",\"state\":[\"REACHABLE\"]}\n";
         let mut code = 0;
         for (bit, path, reset, restored) in [
             (1, net.join("mtu"), "1500\n", "9001\n"),

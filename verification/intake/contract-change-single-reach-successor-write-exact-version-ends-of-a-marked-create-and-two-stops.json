@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-single-reach-successor-write-exact-version-ends-of-a-marked-create-and-two-stops",
+  "kind": "contract-change",
+  "changed": "The invariant of single-reach-successor-write-exact-version states four things more, and its transition names the histories behind two of them; no product code changes with them. Under a mark the create of an admitted attempt answers each of its ends with the receipt that the next attempt reads: Stale, Layout, Settle, Create(Failed) and Create(Unknown), and a repeat over a created receipt calls no provider and writes nothing. A caller with empty memory ends a history at one generation also behind two callers that each stopped at a lost reply, and behind a write in flight that lands at any request of the next caller. The witness of the shard write names the record's shard and generation. Reason: the cases of the create ran over receipts with no mark, the histories stopped one caller, and the check of the write read the store and dropped the value that the write returned. Cases, of failover::supersede_tests: under_a_mark_each_end_of_a_create_leaves_the_receipt_that_the_next_attempt_reads, a_repeat_over_a_created_receipt_returns_its_volume_with_no_create_and_no_write, a_third_caller_finishes_behind_two_that_stopped_over_one_receipt, a_write_in_flight_lands_at_any_request_of_the_next_caller_and_one_generation_follows and the_successor_write_commits_once_over_its_read_and_keeps_every_coverage_page.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "single-reach-successor-write-exact-version",
+    "reason": "That record holds each step of a single-reach shard's replacement under its receipt, the create, the shard write and the order of their writes among them."
+  }
+}

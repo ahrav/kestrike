@@ -273,7 +273,17 @@ pub(crate) fn storage_with_read_share(
     read_ops: u32,
     read_commands: u32,
 ) -> Storage<TestPlatform> {
-    let mut config = sized_config((8, chunk_len, 0, 64), read_ops, shape);
+    storage_sharing_reads(shape, chunk_len, (read_ops, read_commands), 0)
+}
+
+/// [`storage_with_read_share`] whose volume reads `read_ahead` commands ahead of a read's current one.
+pub(crate) fn storage_sharing_reads(
+    shape: Shape,
+    chunk_len: u32,
+    (read_ops, read_commands): (u32, u32),
+    read_ahead: u8,
+) -> Storage<TestPlatform> {
+    let mut config = sized_config((8, chunk_len, read_ahead, 64), read_ops, shape);
     config.volume.read_commands = read_commands;
     indexed(&config, super::publish_tests::BATCH_MAX, shape.slots)
 }

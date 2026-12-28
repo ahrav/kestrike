@@ -103,6 +103,11 @@ pub(crate) struct SimStore {
     pub(crate) flips: Vec<u64>,
     /// The store counts each read and write on receipt, regardless of arm or outcome.
     requests: BTreeMap<Key, u64>,
+    /// While set, the requests of one [`Store::read_all`] or [`Store::write_all`] call reach the store in an order
+    /// drawn from this generator. Each request takes the next scheduled arm on arrival, and the results return in
+    /// the call's order.
+    #[cfg(test)]
+    pub(crate) shuffled: Option<crate::storage::seeded::SplitMix64>,
 }
 
 impl SimStore {
@@ -123,7 +128,22 @@ impl SimStore {
             acknowledged: BTreeMap::new(),
             flips: Vec::new(),
             requests: BTreeMap::new(),
+            #[cfg(test)]
+            shuffled: None,
         }
+    }
+
+    /// `arrivals` returns the positions `0..count` in the order in which the requests of one call reach the store:
+    /// ascending, or drawn from `shuffled` while it is set.
+    #[cfg(test)]
+    fn arrivals(&mut self, count: usize) -> Vec<usize> {
+        let mut order: Vec<usize> = (0..count).collect();
+        if let Some(drawn) = &mut self.shuffled {
+            for at in (1..count).rev() {
+                order.swap(at, drawn.below(at as u64 + 1) as usize);
+            }
+        }
+        order
     }
 
     #[cfg(test)]
@@ -323,8 +343,31 @@ impl Store for SimStore {
         outcome
     }
 
+    #[cfg(test)]
+    fn read_all(&mut self, keys: &[Key]) -> Vec<Result<Option<Item>, Unavailable>> {
+        let mut read: Vec<_> = keys.iter().map(|_| Err(Unavailable)).collect();
+        for at in self.arrivals(keys.len()) {
+            read[at] = self.read(&keys[at]);
+        }
+        read
+    }
+
+    #[cfg(test)]
+    fn write_all(&mut self, writes: &[(Key, Write)]) -> Vec<Outcome> {
+        let mut written = vec![Outcome::Unknown; writes.len()];
+        for at in self.arrivals(writes.len()) {
+            let (key, write) = &writes[at];
+            written[at] = self.write(key, write);
+        }
+        written
+    }
+
     fn namespace(&self) -> Namespace {
         self.namespace
+    }
+
+    fn limit(&self, _key: &Key) -> usize {
+        self.limit
     }
 }
 
@@ -428,8 +471,22 @@ impl Store for Shared {
         self.0.borrow_mut().write(key, write)
     }
 
+    #[cfg(test)]
+    fn read_all(&mut self, keys: &[Key]) -> Vec<Result<Option<Item>, Unavailable>> {
+        self.0.borrow_mut().read_all(keys)
+    }
+
+    #[cfg(test)]
+    fn write_all(&mut self, writes: &[(Key, Write)]) -> Vec<Outcome> {
+        self.0.borrow_mut().write_all(writes)
+    }
+
     fn namespace(&self) -> Namespace {
         self.0.borrow().namespace
+    }
+
+    fn limit(&self, key: &Key) -> usize {
+        self.0.borrow().limit(key)
     }
 }
 
@@ -441,6 +498,10 @@ pub(crate) trait Armed: Store {
 
     /// Removes the arm [`Armed::arm_next`] scheduled when no request took it, given the count that call returned.
     fn disarm(&mut self, before: usize);
+
+    /// A wrapper that forwards individual reads from [`Store::read_all`] calls `batch(true)` before the first read
+    /// and `batch(false)` after the last.
+    fn batch(&mut self, _open: bool) {}
 }
 
 #[cfg(test)]
@@ -716,6 +777,13 @@ impl<S: Armed> Faulted<S> {
 impl<S: Armed> Store for Faulted<S> {
     fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
         self.reach((key, false), Err(Unavailable), |inner| inner.read(key))
+    }
+
+    fn read_all(&mut self, keys: &[Key]) -> Vec<Result<Option<Item>, Unavailable>> {
+        self.inner.batch(true);
+        let reads = keys.iter().map(|key| self.read(key)).collect();
+        self.inner.batch(false);
+        reads
     }
 
     fn write(&mut self, key: &Key, write: &Write) -> Outcome {
@@ -1025,6 +1093,10 @@ impl Drop for PageZeroGranted {
 
 #[cfg(test)]
 impl<S: Store> Store for AsReconciler<S> {
+    fn limit(&self, key: &Key) -> usize {
+        self.0.limit(key)
+    }
+
     fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
         self.0.read(key)
     }
@@ -1049,6 +1121,10 @@ pub(crate) struct AsProvisioner<S>(pub(crate) S);
 
 #[cfg(test)]
 impl<S: Store> Store for AsProvisioner<S> {
+    fn limit(&self, key: &Key) -> usize {
+        self.0.limit(key)
+    }
+
     fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
         match key {
             Key::Volume(_) | Key::Standbys(_) | Key::Replacement(_) => Err(Unavailable),
