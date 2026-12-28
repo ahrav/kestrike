@@ -528,7 +528,8 @@ pub(super) fn live<D: super::super::super::device::Disk>(
     storage: &Storage<TestPlatform>,
     volume: &mut super::super::Volume<'_, '_, TestPlatform, D>,
 ) {
-    match volume.begin_replay(storage.feed_contract(), 0) {
+    assert_eq!(storage.feed_contract(), volume.storage().feed_contract());
+    match crate::storage::store_tests::replay_fixture(volume) {
         Ok(State::Replaying) => assert_eq!(volume.complete_replay(), Ok(State::Live)),
         Ok(State::Live) => assert_eq!(
             volume.metadata.warm.as_ref().map(|warm| warm.rows()),
