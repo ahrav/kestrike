@@ -321,8 +321,14 @@ impl Unit {
             let (asked, held) = (queue.number("pairs_requested")?, queue.number("pairs")?);
             if asked != held {
                 let why = format!("{RECORD} states {held} queue pairs where {asked} were asked");
-                return Err(refusal("unlike", why));
+                return Err(refusal("queue", why));
             }
+            let counts = [("pairs_requested", asked), ("pairs", held)];
+            let counts = counts.map(|(name, count)| (name.to_owned(), Value::Integer(count)));
+            record.1.retain(|(name, _)| name != "queue");
+            record
+                .1
+                .push(("queue".to_owned(), Value::Object(counts.into())));
         }
         let cpus = record.object("cpus")?;
         let cpus = cpus.ok_or(format!("{RECORD} names no owner processor"))?;
@@ -340,8 +346,11 @@ impl Unit {
     }
 
     pub(super) fn stated(&self, key: &str) -> String {
-        let held = self.record.member(key).or(self.identity.member(key));
-        held.map_or("null".to_owned(), shown)
+        let of = match key {
+            "serial" | "namespace" | "bytes" => &self.identity,
+            _ => &self.record,
+        };
+        of.member(key).map_or("null".to_owned(), shown)
     }
 
     fn distinct(&self, other: &Unit, named: &str, kind: &str) -> Result<(), Refusal> {

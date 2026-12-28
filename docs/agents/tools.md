@@ -4834,8 +4834,8 @@ who owns the state directories. It starts no owner, and no program of the reposi
 - An owner's `clock` and `shape_selected` in the record are those of its `cell-record`, null where that has no
   such member. No `cell-record` of this build states `shape_selected`, and units that differ in it are not
   refused.
-- An owner's `queue` in the record is that of its `cell-record`, null where that has none. The command refuses, as
-  `unlike`, an owner whose `queue.pairs` is not its `queue.pairs_requested`: such an owner ran another shape than
+- An owner's `queue` in the record holds the two counts of its `cell-record`, null where that has none, and no other
+  member. The command refuses, as `queue`, an owner whose `queue.pairs` is not its `queue.pairs_requested`: such an owner ran another shape than
   the record's `shape` says.
 - An owner's `measures` and `notes` in the record are what this command's own judge gives for its samples file,
   over each whole phase, `restart` and `refill` among them. They are not the lines that the unit printed: no
@@ -4844,7 +4844,7 @@ who owns the state directories. It starts no owner, and no program of the reposi
   a whole run's `origin-load` counts each fill that ended inside its restart span, whatever its outcome.
 - A refusal prints one word, the unit's SERIAL as the call names it and the reason at exit 1, with `no unit` in
   the serial's place where the count of the units is the fault. The record then holds the refusal and
-  no figure. The words are `missing`, `doubled`, `another-drive`, `stale`, `unlike`, `generator`, `judge`,
+  no figure. The words are `missing`, `doubled`, `another-drive`, `stale`, `unlike`, `queue`, `generator`, `judge`,
   `apart` and `idle`. `measure-host` without words prints what each refuses and the exit codes. A unit that
   exited other than 0 reads `missing` ahead of its generator and its samples, with each failure its record names.
 - `exit` in the record is the judgment, 0 or 1. It does not say that the lines were written: where that fails
@@ -4858,7 +4858,10 @@ who owns the state directories. It starts no owner, and no program of the reposi
   `CLOCK_MONOTONIC`.
 - Under each of the three phases `requests` counts the requests that ended in the shared window: `all`, and of them
   `refused` and `failed` (outcome `error`). A get that misses and the fill that answers it are one request of
-  `all`, and a refused or failed answer still counts under its word.
+  `all`, which counts where the fill ended and by the fill's outcome. A miss that no fill answers counts in none:
+  the cell starts no answer behind a saturation's cutoff.
+- `extent` is the first begin and the last end of any owner over all its phases, where a phase's own window is the
+  part that all owners share.
 - `settled` under a phase is its rate behind a drive's burst, the rate above the held one that a drive can serve
   to the first load that asks for more, with each owner's part under `owners`. It leaves out `--burst-s` seconds of
   the shared window, or for `load` the bytes that ended up to the request that brought `--burst-bytes` together.
