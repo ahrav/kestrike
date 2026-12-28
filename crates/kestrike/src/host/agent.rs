@@ -1128,7 +1128,10 @@ impl Agent {
     }
 
     fn own_entry(status: &Status) -> Option<VolumeEntry> {
-        let entry = status.entry?;
+        let entry = VolumeEntry {
+            ended_exit: None,
+            ..status.entry?
+        };
         let tenure = match status.tenure {
             Some(tenure) => entry.tenure == Some(tenure),
             None if status.phase == Phase::Held && entry.tenure.is_some() => {
