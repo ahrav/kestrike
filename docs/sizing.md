@@ -1318,6 +1318,13 @@ tenure at 1,667 changes a second it refused 4,297 of 20,684.
 - The rule has no row for deletes, for an owner whose record names no
   standby, for the first tenure behind a takeover, for a cold start, or for
   a rate that changes inside a tenure.
+- The rule counts no deploy wave. The deploy gate counts a host as a host in
+  flight while a report of it shows an owner in its roll, so the owners a
+  host holds, their tenure and the length of their roll bound the host cap
+  a wave of the zone takes, and where an owner's host and its standby's
+  host stand in their rolls together on most ticks no cap gives the wave
+  its admissions ([RB-wave](runbooks/failover/RB-wave.md), What the code
+  does, gives the rule at the host cap).
 - No device ran, and a device's answer times are its own.
 
 ## A worked example
