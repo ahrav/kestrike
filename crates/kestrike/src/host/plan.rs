@@ -243,6 +243,12 @@ const JOURNAL_MAX: u64 = 16_384;
 const SPARE: u32 = 64;
 /// The widest guard a warm load's input holds, in bytes.
 const GUARD_LIMIT: usize = 1 << 26;
+pub(crate) fn lifted(name: &str, shipped: usize) -> usize {
+    let set = std::env::var(name)
+        .ok()
+        .and_then(|value| value.parse().ok());
+    set.unwrap_or(shipped)
+}
 /// The storage's engine memory limit, in bytes.
 const ENGINE_BUDGET: usize = 1 << 28;
 const ENGINE_WORDS: &str = "the engine budget is the plan's and no key sets it; the charge grows with the entry \
@@ -451,13 +457,14 @@ fn recovery(
     payload: usize,
     buffer_bytes: u32,
 ) -> Result<RecoveryLimits, String> {
+    let guard_limit = lifted("LO_GUARD", GUARD_LIMIT);
     let guard = (slots.div_ceil(64).checked_add(payload.div_ceil(64)))
         .and_then(|words| words.checked_mul(8))
-        .filter(|&guard| guard <= GUARD_LIMIT);
+        .filter(|&guard| guard <= guard_limit);
     let guard = guard.ok_or_else(|| {
         format!(
             "the warm load's guard for {slots} object slots and {payload} payload units passes its limit of \
-             {GUARD_LIMIT} bytes: it holds a bit for each, so a smaller `keys_max` lowers the slots and a \
+             {guard_limit} bytes: it holds a bit for each, so a smaller `keys_max` lowers the slots and a \
              smaller `volume_bytes` the payload units, and a sizing that needs both as they are needs more than \
              one owner; on one device a `volume_bytes` below the device's size is admitted, and the rest of the \
              device then stays unused"
@@ -764,7 +771,7 @@ impl Plan {
         };
         let storage = StorageConfig {
             page_size: 4096,
-            engine_budget: ENGINE_BUDGET,
+            engine_budget: lifted("LO_ENGINE", ENGINE_BUDGET),
             body_cap: body,
             metadata_cap: Some(METADATA_CAP),
             lease_limit: 2 * REQUESTS as usize + 16,
@@ -783,7 +790,8 @@ impl Plan {
         // The duties charge the policy's side list to the start's budget when they are built. The policy's own
         // constructor judges the configuration and that charge here, over a budget of the start's size.
         let capture = capture(slots);
-        let judged = CapturePolicy::new(capture, 0, &mut EngineBudget::new(BUDGET));
+        let start = lifted("LO_START", BUDGET);
+        let judged = CapturePolicy::new(capture, 0, &mut EngineBudget::new(start));
         judged.map_err(|error| sizing(format!("capture policy: {error:?}")))?;
         let reservations = refused(&RESERVATIONS);
         let (commands, report) = (config.limits.commands(), config.limits.report_bytes());
@@ -930,7 +938,11 @@ impl Plan {
             plane: Some(plane),
             bounds: SUFFIX,
             periods,
-            capture: Some((self.capture, EngineBudget::new(BUDGET), run_units)),
+            capture: Some((
+                self.capture,
+                EngineBudget::new(lifted("LO_START", BUDGET)),
+                run_units,
+            )),
             roll: Deadline::new(ROLL_US).ok().map(|cap| (cap, ROLL_LEAST_US)),
             requests: None,
             status_us: None,

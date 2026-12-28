@@ -1346,7 +1346,7 @@ fn slot_run<'a, S: Store, L: WatermarkLog, D: Disk, T: crate::net::Datagrams<'a>
 ) -> Option<Exit> {
     use crate::host::duties::capture_tests::{SlotPass, slot_pass};
     let (units, mut run) = WHOLE_SLOT.get()?;
-    let give = run.given.is_none().then_some(units);
+    let give = (run.given.is_none() && units > 0).then_some(units);
     match slot_pass(duties, owner, give) {
         SlotPass::Idle => {}
         SlotPass::Running => _ = run.started_us.get_or_insert(now),
@@ -1354,10 +1354,11 @@ fn slot_run<'a, S: Store, L: WatermarkLog, D: Disk, T: crate::net::Datagrams<'a>
             run.started_us.get_or_insert(now);
             run.given = Some((now, slot, units));
         }
+        SlotPass::Proved(verified) if units == 0 => _ = run.proved.get_or_insert((now, verified)),
         SlotPass::Proved(verified) => run.proved = Some((now, verified)),
     }
     WHOLE_SLOT.set(Some((units, run)));
-    run.proved.map(|_| Exit::Stopped)
+    run.proved.filter(|_| units > 0).map(|_| Exit::Stopped)
 }
 
 /// The key pairs of the index's hasher in a tenure of the cases: the first for a fresh tenure, the second for
@@ -1734,11 +1735,11 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
         receive: &receive,
     };
     let side = serving.map_or(0, |_| {
-        let mut priced = EngineBudget::new(BUDGET);
+        let mut priced = EngineBudget::new(super::lifted("LO_START", BUDGET));
         CapturePolicy::new(plan.capture, 0, &mut priced).expect("the plan's side list alone");
         priced.used()
     });
-    let mut budget = EngineBudget::new(BUDGET).stating(side);
+    let mut budget = EngineBudget::new(super::lifted("LO_START", BUDGET)).stating(side);
     let round = || {
         let now = (turn.get() + 1) * ROUND_US;
         turn.set(turn.get() + 1);
@@ -1753,7 +1754,8 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
     };
     let bootstrap = || {
         assert!(
-            turn.get() < 4_000 + delta_blocks(&plan.layout()),
+            turn.get()
+                < 4_000 + delta_blocks(&plan.layout()) + super::lifted("LO_ROUNDS", 0) as u64,
             "the bootstrap never ended"
         );
         control.tick(64);
@@ -1856,7 +1858,10 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
                         }
                     }
                     let now = round();
-                    assert!(turn.get() < live + ROUNDS, "the tenure never ended");
+                    assert!(
+                        turn.get() < live + ROUNDS.max(super::lifted("LO_ROUNDS", 0) as u64),
+                        "the tenure never ended"
+                    );
                     set_clock(storage, &[Some(now * 1_000)]);
                     script(&mut Round {
                         now,
@@ -6189,3 +6194,6 @@ fn a_fill_at_the_cap_over_a_pool_of_one_unit_objects_takes_two_runs_of_residents
         "premise: twelve fills at the cap in a warm tenure over a pool of {pool} one-unit objects: {each:?}"
     );
 }
+
+#[path = "plan_large_owner_tests.rs"]
+mod large_owner;

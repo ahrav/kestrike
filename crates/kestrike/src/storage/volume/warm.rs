@@ -854,7 +854,10 @@ fn pieces(shards: Vec<Vec<Chunk>>, lanes: usize) -> Vec<(usize, Vec<Chunk>)> {
 #[cfg(not(test))]
 const RUN_BITS: u32 = 12;
 #[cfg(test)]
-const RUN_BITS: u32 = 2;
+const RUN_BITS: u32 = match option_env!("KESTRIKE_MEASURE_INSTALL_RUN") {
+    None => 2,
+    Some(_) => 12,
+};
 
 /// The first publication group of each enabled shard of `index`, by position, and the group count, at least one: a
 /// shard has one group for each run of `2^RUN_BITS` base buckets.
@@ -1113,7 +1116,10 @@ fn spread<I: Send, T: Send>(
 #[cfg(not(test))]
 const PUBLISH_RUN: usize = 1 << 12;
 #[cfg(test)]
-const PUBLISH_RUN: usize = 4;
+const PUBLISH_RUN: usize = match option_env!("KESTRIKE_MEASURE_INSTALL_RUN") {
+    None => 4,
+    Some(_) => 1 << 12,
+};
 
 /// The slots of one merge window: one word of the free set.
 const WINDOW: usize = 64;
