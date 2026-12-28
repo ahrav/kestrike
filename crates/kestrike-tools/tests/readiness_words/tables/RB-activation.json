@@ -186,7 +186,7 @@
   {"case": "a_committed_activation_waits_for_a_retirement_that_proves_its_volume_is_its_shards",
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"row": "Revision"}],
-   "equals": "166"},
+   "equals": "167"},
   {"case": "a_committed_activation_keeps_a_staged_watermark_in_place_beside_a_watermark_the_reset_did_not_read",
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"after": "store that holds no shard record, `reset` reads, before its first removal"}, {"before": "For a second name of the watermark's file the line asks for the removal"}],
@@ -1790,7 +1790,7 @@
    "in": ["until a successor serves; the final status of a bring-up held on a `collided` or `metadata-failed` load takes no status row, so the agent counts that end as held for host health only if it keeps a successor row carrying the inherited `held` label and the row's phase is not `Serving`."]},
   {"case": "a_committed_activation_lists_each_blocked_read_ahead_of_step_1_and_numbers_step_12_s_checks",
    "hand": "marks",
-   "words": {"document": "docs/runbooks/failover/RB-activation.md", "mark": "TBD - BLOCKS EXECUTION", "head": "| What the mark waits for | Step | Line | The read, proof or condition |", "others": [["Global abort", 11], ["Global abort", 11], ["Ahead of step 1", 35], ["Step 5", 720], ["Step 5", 803], ["Step 8", 1026], ["Step 11", 1318], ["Step 11", 1625], ["Step 13", 2293]]}},
+   "words": {"document": "docs/runbooks/failover/RB-activation.md", "mark": "TBD - BLOCKS EXECUTION", "head": "| What the mark waits for | Step | Line | The read, proof or condition |", "others": [["Global abort", 11], ["Global abort", 11], ["Ahead of step 1", 35], ["Step 5", 720], ["Step 5", 821], ["Step 8", 1054], ["Step 11", 1346], ["Step 11", 1653], ["Step 13", 2321]]}},
   {"case": "a_committed_activation_counts_the_wait_of_a_new_single_reach_generation_in_the_silent_stretch",
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"step": "1", "field": "Action"}],
@@ -2315,5 +2315,9 @@
   {"case": "a_committed_activation_says_what_a_client_that_outlives_a_lab_reset_sends_the_new_owner",
    "document": "crates/kestrike/src/storage/cache/coverage.rs",
    "region": [{"after": "pub fn admits(&self, key: &[u8; 32], version: CacheVersion) -> bool {"}, {"before": "\n    }\n"}],
-   "in": [".is_some_and(|coverage| !coverage.excludes(key, version))"]}
+   "in": [".is_some_and(|coverage| !coverage.excludes(key, version))"]},
+  {"case": "the_committed_runbooks_hold_the_gate_to_a_road_out_of_a_retained_refusal_of_a_first_acquisition", "document": "docs/runbooks/failover/RB-activation.md", "region": [{"step": "5", "field": "Action"}], "in": ["A first acquisition whose activation write ends with a medium status, or with none, leaves its refusal marker, and each later start asks for a flip. While neither its volume nor its owner's host reads lost, no writer of this tree gives such a shard a spare", "carries a road out of the refusal, with a passing case for a new shard and one for a shard whose first acquisition runs on the spare of a flip.", "the further spare inherits and fences the coverage of every invalidation that was acknowledged ahead of the first flip, it starts a new generation, and the volume that is retained serves never again.", "one that never flipped, where a strongly consistent read shows that nobody served from it. An attempt of 1 with no fence is no such reading until the change shows that it is one.", "lands ahead of that change or with it. Its flip takes the spare that the two persons approved as an input and refuses another one at its first read of the shard record as at a later one, where `Reconciler::flip_for` takes none on this tree and holds its later reads to the spare that the first one named;", "The change also shows whether an ordinary crash or a power cut inside the activation write can leave the marker over a healthy device. Where one can, that conflict with the rule that a healthy device opens again by itself is an entry of its own in `docs/DECISIONS.md`, and the gate stays closed until it is ruled."]},
+  {"case": "the_committed_runbooks_hold_the_gate_to_a_road_out_of_a_retained_refusal_of_a_first_acquisition", "document": "docs/runbooks/failover/RB-activation.md", "region": [{"step": "5", "field": "Deviation"}], "in": ["lands ahead of the approved spare or of one of the two operator's commands, or shows nothing on a crash or a power cut inside the activation write: the gate stays closed."]},
+  {"case": "the_committed_runbooks_hold_the_gate_to_a_road_out_of_a_retained_refusal_of_a_first_acquisition", "document": "docs/runbooks/failover/RB-retirement.md", "region": [{"flat": true}], "in": ["While neither its volume nor its owner's host reads lost, neither gets a further spare on this tree. No one makes the records of a shard again that has served, on this volume or on another, and a new shard's records stand as they are until the tree holds the road"]},
+  {"case": "the_committed_runbooks_hold_the_gate_to_a_road_out_of_a_retained_refusal_of_a_first_acquisition", "document": "crates/kestrike/src/failover/reconcile.rs", "region": [{"after": "pub fn flip_for("}, {"before": "\n    }\n"}], "in": ["_release: &OperatorRelease,", "request: &Retirement,", "if *first_spare.get_or_insert(read.value().spare) != read.value().spare {"]}
 ]}
