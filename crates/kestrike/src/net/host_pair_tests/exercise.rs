@@ -1202,7 +1202,7 @@ fn a_load_that_is_asked_to_stop_starts_no_further_put_and_its_closing_line_names
         assert_eq!(pump.owner.answered(), 3);
     });
     let refused = "fill: key 2 generation 7: Failed(PermissionDenied)";
-    let rows: [(Result<Ended, String>, Result<(), String>, &str, bool); 6] = [
+    let rows = [
         (
             Ok(Ended::Written),
             Ok(()),
