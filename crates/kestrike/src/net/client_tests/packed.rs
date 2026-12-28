@@ -212,10 +212,6 @@ fn a_moved_cursor_starts_the_block_at_its_slot() {
     );
 }
 
-/// A client of the 8-slot fixture with a window of 2 over `transport`, after one poll sent eight GETs at slots 0 to 7 as one packed
-/// datagram and the test owner answered them: the GETs at `kept` name the owner's object and the rest a missing key,
-/// and the START of each GET at `kept` is taken off the link, with every other frame toward the client cleared. The
-/// poll leaves the cursor at slot 0, after slot 7.
 struct Answered<'m, D> {
     client: Client<'m, D>,
     net: Rc<RefCell<Net<'m>>>,
@@ -240,7 +236,7 @@ fn eight_answered<'m, D: Datagrams<'m>>(
     kept: &[usize],
 ) -> Answered<'m, D> {
     let (client_end, mut owner_end, net) = network(64, 8384, 23, [Faults::default(); 2]);
-    let mut owner = Owner::new(vec![([1; 32], object(1_000, 23))]);
+    let mut owner = Owner::new(vec![([1; 32], object(10_000, 23))]);
     let config = ClientConfig {
         fetch: FetchConfig {
             window: 2,
@@ -272,7 +268,7 @@ fn eight_answered<'m, D: Datagrams<'m>>(
     owner_turn(&mut owner, &mut owner_end, &net, turn + 1);
     let starts = kept
         .iter()
-        .map(|&n| take_start(&net, client.get_wire(ids[n]).unwrap()))
+        .map(|&n| take_first(&net, client.get_wire(ids[n]).unwrap()))
         .collect();
     net.borrow_mut().clear(0);
     Answered {
