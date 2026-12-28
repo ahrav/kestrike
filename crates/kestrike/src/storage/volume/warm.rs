@@ -2277,6 +2277,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let committed = storage.readiness.apply(Event::LoadComplete) == Ok(State::Loaded);
         if committed {
             pool.commit_warm();
+            pool.list_places();
         }
         access.release();
         if !committed {

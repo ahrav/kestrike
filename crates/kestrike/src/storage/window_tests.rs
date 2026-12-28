@@ -13,12 +13,12 @@ use super::maintain_tests::{
 };
 use super::owner::Storage;
 use super::owner_fixture::{held_units, poison_shard};
-use super::place::PlaceLists;
+use super::place::{PlaceLists, REFUSED};
 use super::publish_tests::RETRIES;
 use super::reserve::ReserveError;
 use super::tables::release_extent;
 use super::test_platform::TestPlatform;
-use super::window::{REST_PASSES, ROUND, Stepped};
+use super::window::{REST_CALLS, ROUND, Stepped};
 use crate::index::ShardIndex;
 
 const UNITS: usize = 32;
@@ -163,7 +163,7 @@ fn a_span_with_a_leased_resident_in_every_position_passes_the_round_to_the_volum
 }
 
 #[test]
-fn a_round_of_four_spans_with_no_position_rests_for_twelve_passes_of_steps() {
+fn a_round_of_four_spans_with_no_position_rests_for_twelve_calls() {
     let storage = filled(&[11, 12, 21, 26]);
     let mut reader = storage.register().unwrap();
     let leases: Vec<_> = (1..=31u8)
@@ -186,8 +186,6 @@ fn a_round_of_four_spans_with_no_position_rests_for_twelve_passes_of_steps() {
         (stepped, scanned)
     };
     let members = 27;
-    let rest = REST_PASSES as usize * SLOTS / 10;
-    assert_eq!(rest, 48);
     for cycle in 0..2 {
         let build = if cycle == 0 { SLOTS } else { 0 };
         let records = build + ROUND as usize * members;
@@ -200,11 +198,11 @@ fn a_round_of_four_spans_with_no_position_rests_for_twelve_passes_of_steps() {
             };
             assert_eq!(step(), expected, "cycle {cycle}, step {n} of the round");
         }
-        for n in 1..=rest {
+        for n in 2..=REST_CALLS {
             assert_eq!(
                 step(),
                 (Stepped::Resting, 0),
-                "cycle {cycle}, step {n} of the rest"
+                "cycle {cycle}, call {n} of the rest, whose first is the round's last step"
             );
         }
     }
@@ -482,7 +480,7 @@ fn a_window_s_victim_that_the_journal_refuses_leaves_the_call_with_no_more_work(
 }
 
 #[test]
-fn a_new_object_stays_new_while_evictions_in_flight_stand_for_the_kept_run() {
+fn a_new_object_stays_new_while_evictions_in_flight_stand_for_the_low_unit_mark() {
     let storage = filled(&[11, 12, 21, 26]);
     refuse_four(&storage);
     assert_eq!(evicted_by(&storage, 60), 2, "the window at unit 8");
@@ -502,20 +500,21 @@ fn a_new_object_stays_new_while_evictions_in_flight_stand_for_the_kept_run() {
     assert_eq!(runs(&storage), (3, 2, 0), "two units under the low mark");
     assert_eq!(
         evicted_by(&storage, 200),
-        2,
-        "the hand passes the read keys 1, 2 and 4 and takes keys 3 and 5 for the low mark"
+        4,
+        "the hand passes the read keys 1, 2 and 4 and takes keys 3 and 5 for the low mark, and the window at \
+         unit 10 takes two older residents for the kept run"
     );
     assert_eq!(
         runs(&storage),
-        (3, 2, 2),
-        "the two units in flight stand for the low mark and for the kept run"
+        (3, 2, 4),
+        "two units in flight stand for the low mark and two for the kept run"
     );
     drop(protected);
     drop(pinned);
     assert_eq!(
         evicted_by(&storage, 60),
-        2,
-        "units 2 and 4 return apart, and the window at unit 10 holds two older residents"
+        0,
+        "units 2 and 4 return apart, and units 12 and 13 return beside the free units 10 and 11"
     );
     assert_eq!(
         missing(&storage, 1..=31),
@@ -841,7 +840,7 @@ fn the_lists_follow_each_fill_and_each_return_behind_the_build_s_cursor() {
     let live = storage.live_pool().unwrap();
     lists_equal_the_scan(&storage);
     let access = live.lock().unwrap();
-    assert_eq!(live.place.build(live.records(), 64), 64);
+    assert_eq!(live.place.build(live.records(), 64), Some(64));
     access.release();
     assert!(live.place.cursor() == 64 && !live.place.built());
     lists_equal_the_scan(&storage);
@@ -853,7 +852,7 @@ fn the_lists_follow_each_fill_and_each_return_behind_the_build_s_cursor() {
     let access = live.lock().unwrap();
     assert_eq!(
         live.place.build(live.records(), WIDE_SLOTS),
-        WIDE_SLOTS - 64
+        Some(WIDE_SLOTS - 64)
     );
     access.release();
     assert!(live.place.built());
@@ -956,4 +955,119 @@ fn a_pass_paused_on_a_holder_that_returns_reads_the_span_s_holders_again() {
         "the windows at units 8 and 9 each hold one resident beside three free units, and the lower is named: \
          the pass read the holder of unit 8, which stood behind the returned holder in its list"
     );
+}
+
+#[test]
+fn a_refused_allocation_of_the_lists_rests_the_window_and_a_later_call_builds_them() {
+    let storage = filled(&[11, 12, 21, 26]);
+    read(&storage, &[9, 10, 13]);
+    refuse_four(&storage);
+    let live = storage.live_pool().unwrap();
+    REFUSED.with(|refused| refused.set(true));
+    assert_eq!(
+        evicted_by(&storage, 60),
+        0,
+        "each window that opens finds the lists' allocation refused and rests"
+    );
+    assert_eq!(
+        (live.place.cursor(), storage.maintain_totals().placed),
+        (0, 0)
+    );
+    REFUSED.with(|refused| refused.set(false));
+    assert_eq!(
+        evicted_by(&storage, 60),
+        2,
+        "the first window behind the rest lists the slots and forms the run"
+    );
+    assert!(live.place.built());
+    assert_eq!(missing(&storage, 1..=31), [11, 12, 13, 14, 21, 26]);
+    assert_eq!(runs(&storage), (7, 4, 0), "units 10 to 13 are one run");
+    lists_equal_the_scan(&storage);
+}
+
+#[test]
+fn a_list_that_names_one_of_its_slots_twice_rests_the_window_behind_512_holders() {
+    let storage = filled(&[11, 12, 21, 26]);
+    refuse_four(&storage);
+    let live = storage.live_pool().unwrap();
+    let access = live.lock().unwrap();
+    assert_eq!(live.place.build(live.records(), SLOTS), Some(SLOTS));
+    let first = live.place.first(0).expect("region 0 lists a slot");
+    let listed = live.place.listed();
+    let last = (listed[0].1.iter())
+        .find(|&&slot| live.place.behind(slot).is_none())
+        .expect("the list ends");
+    live.place.tie(*last, first);
+    access.release();
+    let step = || {
+        let mut access = live.lock().unwrap();
+        let (stepped, scanned, named) = storage.maintain.window().step(
+            &mut access.tables(),
+            live,
+            KEPT as u32,
+            4096,
+            (u64::MAX, &|_| false),
+        );
+        access.release();
+        assert!(named.is_none(), "{named:?}");
+        (stepped, scanned)
+    };
+    for round in 0..2 {
+        assert_eq!(
+            step(),
+            (Stepped::Resting, 512),
+            "round {round}: the pass reads the most holders two regions list and rests"
+        );
+        for call in 2..=REST_CALLS {
+            assert_eq!(step(), (Stepped::Resting, 0), "round {round}, call {call}");
+        }
+    }
+    assert_eq!(storage.maintain_totals().evicted, 0);
+}
+
+#[test]
+fn a_kept_run_short_beside_units_in_flight_that_the_low_unit_mark_needs_opens_a_window() {
+    let storage = storage_capped(
+        UNITS,
+        Some(watermarks(10, 1)),
+        KEPT as usize * IO_UNIT - 2048,
+    );
+    for n in 1..=31u8 {
+        let id = publish(&storage, key(n), u64::MAX, &[n; 100]);
+        assert_eq!(held_units(&storage, id), (u64::from(n) - 1, 1));
+    }
+    free(&storage, &[11, 13, 21, 26]);
+    read(&storage, &[2, 4, 6, 8]);
+    let mut pinned = storage.register().unwrap();
+    let protected = pinned.enter().unwrap();
+    assert_eq!(
+        (evicted_by(&storage, 60), missing(&storage, 1..=10)),
+        (5, vec![1, 3, 5, 7, 9]),
+        "premise: five free units stand under a low-unit mark of ten, and the hand takes five unread members"
+    );
+    assert_eq!(
+        runs(&storage),
+        (5, 1, 5),
+        "premise: the five units in flight are those the low-unit mark needs"
+    );
+    refuse_four(&storage);
+    assert_eq!(
+        (evicted_by(&storage, 60), storage.maintain_totals().placed),
+        (2, 2),
+        "no unit in flight stands for the kept run, so a window opens: the one at unit 10 holds the unread \
+         residents of units 11 and 13 beside the free units 10 and 12"
+    );
+    assert_eq!(
+        missing(&storage, 1..=31),
+        [1, 3, 5, 7, 9, 11, 12, 13, 14, 21, 26]
+    );
+    assert_eq!(
+        runs(&storage),
+        (5, 1, 7),
+        "the window's two units in flight stand for the kept run, and the window waits for them"
+    );
+    drop(protected);
+    drop(pinned);
+    assert_eq!(evicted_by(&storage, 60), 0);
+    assert_eq!(runs(&storage), (12, 4, 0), "units 10 to 13 are one run");
 }

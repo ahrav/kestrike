@@ -6740,3 +6740,34 @@ fn a_restart_value_over_a_device_gone_before_the_gate_step_admits_no_medium() {
         );
     }
 }
+
+#[test]
+fn a_warm_load_s_commit_lists_its_restored_slots_by_place_ahead_of_the_first_request() {
+    use super::super::super::place::PlaceLists;
+    let (store, entries, _) = written(3);
+    relaunch(
+        &store,
+        |storage, reader| decoded(storage, &entries, reader, false),
+        |storage, volume, control| {
+            let live = storage.live_pool().unwrap();
+            assert_eq!(
+                live.place.cursor(),
+                0,
+                "premise: no slot is listed ahead of the load"
+            );
+            settle(volume, control);
+            assert_eq!(volume.readiness(), State::Loaded);
+            let access = live.lock().unwrap();
+            assert!(live.place.built(), "the commit lists every slot");
+            let listed = live.place.listed();
+            let slots = live.records().len();
+            assert_eq!(listed, PlaceLists::scanned(live.records(), slots));
+            let restored: usize = listed.iter().map(|(_, slots)| slots.len()).sum();
+            assert_eq!(
+                restored, 3,
+                "each restored slot stands in its region's list"
+            );
+            access.release();
+        },
+    );
+}

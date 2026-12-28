@@ -2,6 +2,8 @@
 //!
 //! Below the `built` cursor, the lists index slots that hold direct extents.
 
+use std::alloc::{Layout, alloc_zeroed};
+use std::ptr::NonNull;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
@@ -12,11 +14,12 @@ use super::word::STATE;
 
 pub(super) const REGION_UNITS: u64 = 256;
 
-/// `heads` and `links` encode slot indices as `slot + 1`; zero denotes an empty head or link.
+/// `heads` and `links` encode slot indices as `slot + 1`; zero denotes an empty head or link. `links[2 * slot]`
+/// names the slot before `slot` and `links[2 * slot + 1]` the slot behind it.
 #[derive(Debug)]
 struct Lists {
     heads: Box<[AtomicU32]>,
-    links: Box<[[AtomicU32; 2]]>,
+    links: Box<[AtomicU32]>,
 }
 
 #[derive(Debug)]
@@ -27,24 +30,60 @@ pub(super) struct PlaceLists {
     built: AtomicUsize,
 }
 
-fn words<T>(count: usize, zero: impl Fn() -> T) -> Box<[T]> {
-    (0..count).map(|_| zero()).collect()
+/// `zeroed` returns `None` if `count` exceeds the array layout limit or allocation fails.
+fn zeroed(count: usize) -> Option<Box<[AtomicU32]>> {
+    #[cfg(test)]
+    if REFUSED.with(std::cell::Cell::get) {
+        return None;
+    }
+    if count == 0 {
+        return Some(Box::default());
+    }
+    let layout = Layout::array::<AtomicU32>(count).ok()?;
+    // SAFETY: `count != 0`, so `layout` has a nonzero size.
+    let base = NonNull::new(unsafe { alloc_zeroed(layout) })?.cast::<AtomicU32>();
+    let words = NonNull::slice_from_raw_parts(base, count);
+    // SAFETY: `alloc_zeroed` returned `count` words under `layout`, the layout with which `Box<[AtomicU32]>` frees
+    // a slice of `count` words, and an all-zero `AtomicU32` is `AtomicU32::new(0)`.
+    Some(unsafe { Box::from_raw(words.as_ptr()) })
+}
+
+#[cfg(test)]
+thread_local! {
+    /// While `REFUSED` is set, `zeroed` returns `None` on this thread.
+    pub(super) static REFUSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 impl Lists {
+    fn zeroed(regions: usize, slots: usize) -> Option<Self> {
+        Some(Self {
+            heads: zeroed(regions)?,
+            links: zeroed(slots.checked_mul(2)?)?,
+        })
+    }
+
+    fn before(&self, slot: usize) -> &AtomicU32 {
+        &self.links[2 * slot]
+    }
+
+    fn behind(&self, slot: usize) -> &AtomicU32 {
+        &self.links[2 * slot + 1]
+    }
+
     fn push(&self, slot: usize, start_unit: u64) {
         let head = &self.heads[PlaceLists::region(start_unit)];
         let (named, first) = (slot as u32 + 1, head.load(Ordering::Relaxed));
-        self.links[slot][0].store(0, Ordering::Relaxed);
-        self.links[slot][1].store(first, Ordering::Relaxed);
+        self.before(slot).store(0, Ordering::Relaxed);
+        self.behind(slot).store(first, Ordering::Relaxed);
         if first != 0 {
-            self.links[first as usize - 1][0].store(named, Ordering::Relaxed);
+            self.before(first as usize - 1)
+                .store(named, Ordering::Relaxed);
         }
         head.store(named, Ordering::Relaxed);
     }
 
     fn holds(&self, slot: usize, region: usize) -> bool {
-        self.links[slot][0].load(Ordering::Relaxed) != 0
+        self.before(slot).load(Ordering::Relaxed) != 0
             || self.heads[region].load(Ordering::Relaxed) == slot as u32 + 1
     }
 }
@@ -97,28 +136,58 @@ impl PlaceLists {
         let Some(lists) = self.lists.get().filter(|lists| lists.holds(slot, region)) else {
             return;
         };
-        let (head, links) = (&lists.heads[region], &lists.links);
-        let before = links[slot][0].load(Ordering::Relaxed);
-        let behind = links[slot][1].load(Ordering::Relaxed);
-        links[slot][0].store(0, Ordering::Relaxed);
-        links[slot][1].store(0, Ordering::Relaxed);
+        let head = &lists.heads[region];
+        let before = lists.before(slot).load(Ordering::Relaxed);
+        let behind = lists.behind(slot).load(Ordering::Relaxed);
+        lists.before(slot).store(0, Ordering::Relaxed);
+        lists.behind(slot).store(0, Ordering::Relaxed);
         if before == 0 {
             head.store(behind, Ordering::Relaxed);
         } else {
-            links[before as usize - 1][1].store(behind, Ordering::Relaxed);
+            lists
+                .behind(before as usize - 1)
+                .store(behind, Ordering::Relaxed);
         }
         if behind != 0 {
-            links[behind as usize - 1][0].store(before, Ordering::Relaxed);
+            lists
+                .before(behind as usize - 1)
+                .store(before, Ordering::Relaxed);
         }
     }
 
+    /// The first call for which [`Lists::zeroed`] returns `Some` caches the lists for subsequent calls.
+    fn allocated(&self) -> Option<&Lists> {
+        match self.lists.get() {
+            Some(lists) => Some(lists),
+            None => {
+                let lists = Lists::zeroed(self.regions, self.slots)?;
+                Some(self.lists.get_or_init(|| lists))
+            }
+        }
+    }
+
+    pub(super) fn allocate(&self) -> bool {
+        self.allocated().is_some()
+    }
+
     /// Lists the holders of a direct extent among the next `run` slots and returns the count of slots read.
-    pub(super) fn build(&self, records: &[Record], run: usize) -> usize {
-        let lists = self.lists.get_or_init(|| Lists {
-            heads: words(self.regions, || AtomicU32::new(0)),
-            links: words(self.slots, || [AtomicU32::new(0), AtomicU32::new(0)]),
-        });
-        let from = self.built.load(Ordering::Relaxed);
+    /// Returns `None` and leaves the cursor unchanged if [`Lists::zeroed`] returns `None`.
+    pub(super) fn build(&self, records: &[Record], run: usize) -> Option<usize> {
+        Some(Self::list(self.allocated()?, &self.built, records, run))
+    }
+
+    /// With allocated lists, `build_allocated` scans all remaining slots, records direct-extent holders whose
+    /// state is neither `Free` nor `Quarantined`, and returns `true`.
+    pub(super) fn build_allocated(&self, records: &[Record]) -> bool {
+        let Some(lists) = self.lists.get() else {
+            return false;
+        };
+        Self::list(lists, &self.built, records, usize::MAX);
+        true
+    }
+
+    fn list(lists: &Lists, built: &AtomicUsize, records: &[Record], run: usize) -> usize {
+        let from = built.load(Ordering::Relaxed);
         let run = run.min(records.len() - from);
         for (slot, record) in records.iter().enumerate().skip(from).take(run) {
             let state = record.ident.load(Ordering::Relaxed) & STATE;
@@ -129,8 +198,21 @@ impl PlaceLists {
                 lists.push(slot, extent.start_unit());
             }
         }
-        self.built.store(from + run, Ordering::Relaxed);
+        built.store(from + run, Ordering::Relaxed);
         run
+    }
+
+    /// Empties every list and resets the `built` cursor to zero, so the next [`PlaceLists::build`] call starts at
+    /// slot 0.
+    pub(super) fn rebuild(&self) {
+        if self.built.swap(0, Ordering::Relaxed) == 0 {
+            return;
+        }
+        if let Some(lists) = self.lists.get() {
+            for word in lists.heads.iter().chain(lists.links.iter()) {
+                word.store(0, Ordering::Relaxed);
+            }
+        }
     }
 
     pub(super) fn first(&self, region: usize) -> Option<usize> {
@@ -139,7 +221,7 @@ impl PlaceLists {
     }
 
     pub(super) fn behind(&self, slot: usize) -> Option<usize> {
-        let named = self.lists.get()?.links[slot][1].load(Ordering::Relaxed);
+        let named = (self.lists.get()?.behind(slot)).load(Ordering::Relaxed);
         (named != 0).then(|| named as usize - 1)
     }
 }
@@ -152,7 +234,7 @@ impl PlaceLists {
             let (mut slots, mut before, mut at) = (Vec::new(), 0, self.first(region));
             while let Some(slot) = at {
                 assert_eq!(
-                    self.lists.get().unwrap().links[slot][0].load(Ordering::Relaxed),
+                    (self.lists.get().unwrap().before(slot)).load(Ordering::Relaxed),
                     before,
                     "slot {slot} of region {region} names another slot before it"
                 );
@@ -185,5 +267,10 @@ impl PlaceLists {
 
     pub(super) fn cursor(&self) -> usize {
         self.built.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn tie(&self, slot: usize, behind: usize) {
+        let lists = self.lists.get().expect("the lists are built");
+        (lists.behind(slot)).store(behind as u32 + 1, Ordering::Relaxed);
     }
 }

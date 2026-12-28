@@ -2401,10 +2401,12 @@ fn within_one_victim(
     victim: u64,
 ) -> bool {
     let domain = storage.domain_report().unwrap();
+    let free = domain.free_units.saturating_sub(domain.escrow_units);
+    let owed = domain.low_units.saturating_sub(free);
+    let credit = domain.in_flight_units.saturating_sub(owed);
     report.evicted == 0
-        || domain.free_units.saturating_sub(domain.escrow_units) + domain.in_flight_units
-            < domain.low_units + victim
-        || domain.longest_run + domain.in_flight_units < domain.kept_run + victim
+        || free + domain.in_flight_units < domain.low_units + victim
+        || domain.longest_run + credit < domain.kept_run + victim
 }
 
 /// A waiting builder's refused extent sets `kept_run`.
@@ -3915,4 +3917,23 @@ fn a_call_whose_allowance_ends_behind_its_expiry_leaves_headroom_deferred() {
     for n in (1..=15).filter(|n| ![2, 3].contains(n)) {
         drop(lookup(&mut reader, &key(n), RETRIES).unwrap());
     }
+}
+
+#[test]
+fn the_hand_keeps_at_most_sixty_four_members_at_the_head_under_a_free_slot_floor_of_a_hundred() {
+    let burst = Burst::at_rest(2, 100, false);
+    let mut reader = burst.storage.register().unwrap();
+    let leases = [0, 1].map(|n| lookup(&mut reader, &burst_key(n), RETRIES).unwrap());
+    burst.publish(100);
+    let mut removed = Vec::new();
+    for _ in 0..8 {
+        removed.extend(burst.call(&mut generous()).1);
+    }
+    assert_eq!(
+        removed,
+        (2..38).collect::<Vec<u32>>(),
+        "102 objects were bound and no call read the watermarks as met. The hand keeps the 64 newest, \
+         so it takes the 36 older members that no lease holds"
+    );
+    drop(leases);
 }

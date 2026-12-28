@@ -5,18 +5,22 @@ use std::sync::atomic::Ordering;
 use super::evict::{Victim, room_beside};
 use super::held::{DIRECT_UNITS, Held};
 use super::owner::Pool;
-use super::place::PlaceLists;
+use super::place::{PlaceLists, REGION_UNITS};
 use super::slot::Record;
 use super::tables::{SlotState, Tables};
 use super::word::{self, ABANDONED, RESERVED, STATE, VISITED, WRITE_MARKS};
 
 const SPAN: usize = 2 * DIRECT_UNITS as usize;
 
-pub(super) const PASS: usize = 4096;
+pub(super) const PASS: usize = 512;
 
 pub(super) const ROUND: u32 = 4;
 
-pub(super) const REST_PASSES: u64 = 12;
+pub(super) const REST_CALLS: u32 = 12;
+
+const LISTED: u32 = 2 * REGION_UNITS as u32;
+
+const _: () = assert!(SPAN + DIRECT_UNITS as usize - 1 <= REGION_UNITS as usize);
 
 const UNNAMED: u8 = u8::MAX;
 
@@ -38,6 +42,13 @@ enum Phase {
     Commit,
     Wait,
     Rest,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Passed {
+    Paused,
+    Whole,
+    Refused,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -78,6 +89,7 @@ pub(super) struct Window {
     len: u32,
     cursor: usize,
     paused: u32,
+    listed: u32,
     class: [u8; SPAN],
     holders: [Holder; SPAN],
     count: usize,
@@ -86,7 +98,7 @@ pub(super) struct Window {
     chosen: u128,
     tried: u32,
     rotor: u64,
-    rest: u64,
+    rest: u32,
     origin: (u32, u32),
     spared: bool,
     yielding: bool,
@@ -101,6 +113,7 @@ impl Window {
             len: 0,
             cursor: 0,
             paused: 0,
+            listed: 0,
             class: [UNNAMED; SPAN],
             holders: [Holder {
                 slot: 0,
@@ -125,10 +138,10 @@ impl Window {
         (self.spared, self.yielding) = (false, false);
     }
 
-    pub(super) fn refuse(&mut self, slots: usize) {
+    pub(super) fn refuse(&mut self) {
         self.victims = 0;
         self.chosen = 0;
-        self.rest(slots);
+        self.rest();
     }
 }
 
@@ -137,15 +150,15 @@ impl Window {
         (self.start, self.len) = (start, len);
         self.origin = (0, 0);
         self.class = [UNNAMED; SPAN];
-        (self.count, self.cursor) = (0, 0);
+        (self.count, self.cursor, self.listed) = (0, 0, 0);
         self.phase = Phase::Pass;
     }
 
-    fn rest(&mut self, slots: usize) {
+    fn rest(&mut self) {
         self.phase = Phase::Rest;
         self.tried = 0;
         (self.spared, self.yielding) = (false, false);
-        self.rest = REST_PASSES.saturating_mul(slots as u64);
+        self.rest = REST_CALLS;
     }
 
     fn open(&mut self, tables: &mut Tables<'_>, slots: usize, units: u32) {
@@ -154,7 +167,7 @@ impl Window {
         let wide = u64::from(units);
         (self.units, self.payload, self.tried) = (units, payload, 0);
         if units == 0 || units > DIRECT_UNITS || wide > payload || slots == 0 {
-            self.rest(slots);
+            self.rest();
             return;
         }
         let (at, run) = extents.longest_run_at().unwrap_or((0, 0));
@@ -174,7 +187,7 @@ impl Window {
                 self.open(tables, slots, self.units);
                 return;
             }
-            self.rest(slots);
+            self.rest();
             return;
         }
         let wide = u64::from(self.units);
@@ -186,13 +199,16 @@ impl Window {
         self.span(start, self.units);
     }
 
-    fn pass(&mut self, live: &Pool, run: usize) -> (usize, bool) {
+    fn pass(&mut self, live: &Pool, run: usize) -> (usize, Passed) {
         let (records, place) = (live.records(), &live.place);
         let mut read = 0;
         if !place.built() {
-            read = place.build(records, run);
+            let Some(built) = place.build(records, run) else {
+                return (0, Passed::Refused);
+            };
+            read = built;
             if !place.built() {
-                return (read, false);
+                return (read, Passed::Paused);
             }
         }
         let end = self.start + u64::from(self.len);
@@ -208,7 +224,7 @@ impl Window {
                     Some(slot)
                 } else {
                     self.class = [UNNAMED; SPAN];
-                    self.count = 0;
+                    (self.count, self.listed) = (0, 0);
                     region = first;
                     place.first(first)
                 }
@@ -218,18 +234,22 @@ impl Window {
             let Some(slot) = member else {
                 if region >= last {
                     self.order();
-                    return (read, true);
+                    return (read, Passed::Whole);
                 }
                 region += 1;
                 member = place.first(region);
                 continue;
             };
+            if self.listed == LISTED {
+                return (read, Passed::Refused);
+            }
             if read == run {
                 self.cursor = (region - first) << 32 | (slot + 1);
                 self.paused = word::incarnation(records[slot].ident.load(Ordering::Relaxed));
-                return (read, false);
+                return (read, Passed::Paused);
             }
             read += 1;
+            self.listed += 1;
             self.sight(slot, &records[slot], end);
             member = place.behind(slot);
         }
@@ -439,12 +459,13 @@ impl Window {
             match self.phase {
                 Phase::Idle => self.open(tables, slots, units),
                 Phase::Pass => {
-                    let (read, whole) = self.pass(live, steps - scanned);
+                    let (read, passed) = self.pass(live, steps - scanned);
                     scanned += read;
-                    if !whole {
-                        return (Stepped::Passing, scanned, None);
+                    match passed {
+                        Passed::Paused => return (Stepped::Passing, scanned, None),
+                        Passed::Whole => self.decide(tables, live, held),
+                        Passed::Refused => self.rest(),
                     }
-                    self.decide(tables, live, held);
                 }
                 Phase::Commit => {
                     if let Some((stepped, named)) = self.name(tables, live) {
@@ -458,7 +479,7 @@ impl Window {
                     self.end();
                 }
                 Phase::Rest => {
-                    self.rest = self.rest.saturating_sub((steps - scanned).max(1) as u64);
+                    self.rest = self.rest.saturating_sub(1);
                     if self.rest == 0 {
                         self.end();
                     }

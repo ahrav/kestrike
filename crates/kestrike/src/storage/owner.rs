@@ -191,6 +191,11 @@ impl Pool {
     pub(super) fn commit_warm(&self) {
         self.warm_hold.store(false, Ordering::Release);
     }
+
+    /// `list_places` attempts to build place lists for every slot.
+    pub(super) fn list_places(&self) {
+        let _ = self.place.build_allocated(self.records());
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

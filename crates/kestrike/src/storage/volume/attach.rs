@@ -576,6 +576,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let Some(publication) = words.claim() else {
             return Err((AttachError::AlreadyAttached, disk));
         };
+        let _ = storage.pool().place.allocate();
         let mut authority = lent.take().expect("the checks read the lent authority");
         if let Some(limits) = limits {
             let pair = crate::failover::evidence::Pair {
