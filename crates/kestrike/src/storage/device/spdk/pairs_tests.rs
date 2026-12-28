@@ -9,6 +9,7 @@ use super::attach_tests::{CONFIG, configure_with, script, stop};
 use super::disk::{SCRIPTED_QPAIR, SpdkAttachError, SpdkConfig, SpdkDisk};
 use super::disk_tests::{Call, Kind, SCRIPT, Scripted, calls, count, facts, register};
 use super::limits::{Limits, NamespaceFacts};
+use crate::bind::DeviceKind;
 use crate::native::{Environment, registration_tests};
 use crate::storage::{ControllerEvent, QueueGrant, ReservationLimits};
 
@@ -102,6 +103,126 @@ fn pick(disk: &mut SpdkDisk<'_, Scripted>, room: usize) -> Vec<u64> {
     out.iter()
         .map(|completion| completion.token.raw())
         .collect()
+}
+
+fn of_kind(mut disk: SpdkDisk<'static, Scripted>, kind: DeviceKind) -> SpdkDisk<'static, Scripted> {
+    let facts = disk.attach_facts().cloned().unwrap();
+    disk.set_facts_as(kind, facts);
+    disk
+}
+
+fn reached() -> Vec<(bool, u64)> {
+    let sectors = (PAGE / 512) as u64;
+    SCRIPT.with_borrow(|script| {
+        (script.submits.iter())
+            .filter(|submitted| submitted.rc == 0)
+            .map(|submitted| (submitted.write, submitted.lba / sectors))
+            .collect()
+    })
+}
+
+#[test]
+fn on_nvme_the_second_of_two_reads_that_touch_reaches_the_native_layer_ahead_of_the_first() {
+    use Kind::{Read, Write};
+    let mut pages = vec![0u8; 8 * PAGE];
+    let disk = driver("scripted:pairs-turned", limits_of(8, 10, 2), 2, &mut pages);
+    let mut disk = of_kind(disk, DeviceKind::Nvme);
+    let steps = [
+        (
+            Read,
+            0,
+            vec![],
+            "a read waits for the next read or the next pick",
+        ),
+        (
+            Read,
+            1,
+            vec![(false, 1), (false, 0)],
+            "the read behind it goes ahead of it",
+        ),
+        (Read, 5, vec![], "a read alone waits"),
+        (
+            Read,
+            9,
+            vec![(false, 5)],
+            "a read that touches none sends the waiting one",
+        ),
+        (
+            Write,
+            20,
+            vec![(true, 20)],
+            "a write goes at once, past the waiting read",
+        ),
+    ];
+    let mut expected = Vec::new();
+    for (token, (kind, unit, sent, why)) in steps.into_iter().enumerate() {
+        let taken = submit_at(&mut disk, kind, (token as u64, unit), &mut pages);
+        assert_eq!(taken, Ok(()), "{why}");
+        expected.extend(sent);
+        assert_eq!(reached(), expected, "{why}");
+    }
+    let mut picked = pick(&mut disk, 8);
+    picked.sort_unstable();
+    expected.push((false, 9));
+    assert_eq!(
+        reached(),
+        expected,
+        "a pick sends the waiting read ahead of its polls"
+    );
+    assert_eq!(picked, [0, 1, 2, 3, 4], "each command is reported once");
+
+    let mut pages = vec![0u8; 8 * PAGE];
+    let mut ebs = driver(
+        "scripted:pairs-unturned",
+        limits_of(8, 10, 2),
+        2,
+        &mut pages,
+    );
+    for (token, unit) in [(0, 0), (1, 1)] {
+        assert_eq!(submit_at(&mut ebs, Read, (token, unit), &mut pages), Ok(()));
+    }
+    assert_eq!(
+        reached(),
+        [(false, 0), (false, 1)],
+        "on ebs each read goes at its submit, in the order of the submits"
+    );
+}
+
+#[test]
+fn on_nvme_a_refused_second_read_leaves_the_first_waiting_and_a_failed_late_submit_ends_the_driver()
+{
+    use Kind::Read;
+    let mut pages = vec![0u8; 8 * PAGE];
+    let disk = driver("scripted:pairs-late", limits_of(8, 10, 2), 2, &mut pages);
+    let mut disk = of_kind(disk, DeviceKind::Nvme);
+    assert_eq!(submit_at(&mut disk, Read, (0, 0), &mut pages), Ok(()));
+    SCRIPT.with_borrow_mut(|script| script.submit_rc.push_back(-libc::ENOMEM));
+    assert_eq!(
+        submit_at(&mut disk, Read, (1, 1), &mut pages),
+        Err(RefusalReason::QueueFull),
+        "the native layer refused the read that goes ahead"
+    );
+    assert!(reached().is_empty(), "the first read still waits");
+    assert_eq!(submit_at(&mut disk, Read, (1, 1), &mut pages), Ok(()));
+    assert_eq!(
+        reached(),
+        [(false, 1), (false, 0)],
+        "the refused token is taken again"
+    );
+    assert_eq!(submit_at(&mut disk, Read, (2, 5), &mut pages), Ok(()));
+    SCRIPT.with_borrow_mut(|script| script.submit_rc.push_back(-libc::ENXIO));
+    let mut picked = pick(&mut disk, 8);
+    picked.sort_unstable();
+    assert!(
+        disk.lost(),
+        "the native layer refused a read the driver had accepted"
+    );
+    assert_eq!(disk.controller_event(), Some(ControllerEvent::Reset));
+    assert!(picked.is_empty(), "a gone driver polls no pair");
+    assert_eq!(
+        submit_at(&mut disk, Read, (3, 9), &mut pages),
+        Err(RefusalReason::DeviceGone)
+    );
 }
 
 #[test]
