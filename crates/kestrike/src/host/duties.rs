@@ -204,7 +204,7 @@ use crate::failover::flip::volume_state;
 use crate::failover::poll::{self, Holder, Verdict};
 use crate::failover::reconcile::{LISTING_HOLD_US, StandbyGate};
 use crate::failover::records::{
-    Host, Layout, NamedCheckpoint, ShardRecord, VolumeRecord, VolumeState,
+    Host, Layout, NamedCheckpoint, Reach, ShardRecord, VolumeRecord, VolumeState,
 };
 use crate::failover::report::{Enumeration, Gauge};
 use crate::failover::retire::{Target, Trigger};
@@ -578,6 +578,14 @@ pub struct Duties<'l, S, L, P: Platform> {
     rolling: Option<Box<roll::Roll>>,
     composing: Option<Box<dyn roll::Composes>>,
     start_refused: Option<crate::storage::StartRefusal>,
+    /// The words of the last refusal of the next start's configuration file, beside `StartRefusal::File`.
+    start_words: Option<String>,
+    /// A judgment of the next start's configuration file admitted the start that is being asked for.
+    filed: bool,
+    /// The composition holds a read of the next start's configuration file whose judgment an admission awaits.
+    asked: bool,
+    /// The roll's turn asked for an admission of the next start, or waited for the time of its next ask.
+    polled: bool,
     shaped: bool,
     /// The open settled with the log closed; the next committed Publish runs the open again.
     open_again: bool,
@@ -698,6 +706,10 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             rolling: None,
             composing: None,
             start_refused: None,
+            start_words: None,
+            filed: false,
+            asked: false,
+            polled: false,
             shaped: gate.shaped(),
             open_again: false,
             spent: false,
@@ -769,6 +781,11 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 self.publish(owner, now, true);
                 return Some(exit);
             }
+        }
+        if let Set::Here(set) = &mut self.possible
+            && owner.storage().strayed()
+        {
+            set.stray();
         }
         if !matches!(self.open, Open::Opened | Open::Stopped) {
             self.advance(owner, now);
@@ -1070,7 +1087,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 let ended = write_withdrew(owner, &stepped, now);
                 self.stepped(possible, stepped, due);
                 if lost.sample > 0 {
+                    // A missed sample invalidates `suffix_seen`.
                     self.need_at = 0;
+                    self.suffix_seen = !self.lane.storage().suffix_stamp();
                 }
                 if ended {
                     return Some(Exit::Rerun(Rerun::Withdrawn));
@@ -1236,6 +1255,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 let (volume, shard) = (volume.value(), shard.value());
                 roll.standby_enrolled = volume.volume == shard.active
                     && (shard.standby).is_some_and(|standby| volume.enrolled(standby).is_some());
+                roll.stated = (shard.standby)
+                    .filter(|_| volume.volume == shard.active)
+                    .and_then(|standby| Some((standby, volume.stated(standby)?)));
             }
             roll.seen = shard.as_ref().map(|read| (*read.value(), self.views));
         }
@@ -1479,7 +1501,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             let session = owner.tenure().get();
             let named = record.checkpoint;
             let tenure = (owner.tenure().shard(), session);
-            self.possible = Set::Here(PossiblyNamed::new(tenure, layout, named));
+            let alone = record.reach != Reach::Shared;
+            let set = PossiblyNamed::new(tenure, layout, named).drained(alone);
+            self.possible = Set::Here(set);
         }
         self.read = Some(shard);
         self.open = Open::Confirming;
@@ -2138,7 +2162,7 @@ pub(super) mod read_fault_tests;
 mod reclaim_tests;
 #[path = "duties_roll.rs"]
 mod roll;
-pub use roll::Composes;
+pub use roll::{Composes, Filed};
 #[cfg(test)]
 #[path = "duties_roll_tests.rs"]
 pub(crate) mod roll_tests;

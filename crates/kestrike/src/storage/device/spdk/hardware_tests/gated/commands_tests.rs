@@ -21,7 +21,9 @@ use super::super::cell::sim::{CYCLE, RUN, Sim};
 use super::super::cell::state;
 use super::ops::{Link, PLANT, Plant};
 use super::owner::{BOUNDS, Inside, SERVICING, Tenured};
-use super::owner_tests::{Doubled, Paced, Run, SEED, WATCHDOG, rig, shape, tenured_by, widened};
+use super::owner_tests::{
+    Doubled, Paced, PacedTicks, Run, SEED, WATCHDOG, rig, shape, tenured_by, widened,
+};
 use super::sizing;
 use crate::bind::authority_tests::{Setup, owner_setup};
 use crate::storage::device::sim::{SimControl, Stage};
@@ -244,12 +246,14 @@ pub(super) fn killed<'a, W: Inside<'a, Sim<'a>>>(
             let session = opening(&dir, 1).session.ok_or("no session")?;
             fill(&mut remote, &dir, (&header(), session), &acts)
         });
+        let turns = PacedTicks::default();
         let run = Run {
             pattern,
             stop: Some(&stop),
             stops_at_open: false,
             patience_us: 200_000,
             serving_clock: &Paced::open,
+            ticks_ns: &|| turns.read(),
             ..Run::of(1)
         };
         let tenured = {
@@ -3591,6 +3595,7 @@ fn a_wipe_removes_nothing_beside_a_holder_a_unit_a_mappings_record_or_a_custody_
     use super::super::cell::exercise::OWNER_LOCK;
     use super::super::cell::measure::UNSTOPPED;
     use super::super::cell::units::{Live, unit_name};
+    use super::super::io2::tenure_tests::{acquired_once_free, lifecycle_once_free};
     use super::commands::{unused, wiped};
     let cycle = custody::Cycle::new();
     let (base, dir) = (cycle.base(), cycle.state.as_path());
@@ -3629,7 +3634,7 @@ fn a_wipe_removes_nothing_beside_a_holder_a_unit_a_mappings_record_or_a_custody_
         why.expect("a reason")
     };
 
-    let owner = OwnerLock::acquire(dir).unwrap();
+    let owner = acquired_once_free(dir).unwrap();
     let why = refused(&mut idle(), boot);
     assert!(why.starts_with("the owner lock: WouldBlock: "), "{why}");
     drop(owner);
@@ -3652,7 +3657,7 @@ fn a_wipe_removes_nothing_beside_a_holder_a_unit_a_mappings_record_or_a_custody_
     );
     assert_eq!(why, unread);
 
-    let start = lifecycle(dir).unwrap();
+    let start = lifecycle_once_free(dir).unwrap();
     let why = refused(&mut idle(), boot);
     assert_eq!(why, format!("the lifecycle lock is held: {BUSY}"));
     drop(start);
@@ -3680,8 +3685,35 @@ fn a_wipe_removes_nothing_beside_a_holder_a_unit_a_mappings_record_or_a_custody_
     );
     assert_eq!(String::from_utf8(out).unwrap(), line);
     assert!(outside.is_file(), "a link's target stays");
-    drop(lifecycle(dir).unwrap());
-    drop(OwnerLock::acquire(dir).unwrap());
+    drop(lifecycle_once_free(dir).unwrap());
+    drop(acquired_once_free(dir).unwrap());
+}
+
+#[test]
+fn a_released_lifecycle_lock_that_a_copy_of_its_descriptor_keeps_for_300_ms_reads_held_once_and_free_asked_again()
+ {
+    use super::super::cell::commands::lifecycle;
+    use super::super::io2::tenure_tests::lifecycle_once_free;
+    let cycle = custody::Cycle::new();
+    let dir = cycle.state.as_path();
+    let held = lifecycle(dir).unwrap();
+    let copy = held.try_clone().unwrap();
+    drop(held);
+    let plain = lifecycle(dir).map(drop).map_err(|error| error.kind());
+    assert_eq!(
+        plain,
+        Err(std::io::ErrorKind::WouldBlock),
+        "the copy of the released lock's descriptor keeps the lock"
+    );
+    let keeper = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        drop(copy);
+    });
+    let asked = lifecycle_once_free(dir)
+        .map(drop)
+        .map_err(|error| error.kind());
+    keeper.join().unwrap();
+    assert_eq!(asked, Ok(()), "asked again until the copy is closed");
 }
 
 pub(super) struct Lingering {

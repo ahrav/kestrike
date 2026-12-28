@@ -2085,6 +2085,85 @@ fn the_open_block_gathers_the_records_behind_two_waiting_blocks_and_the_queue_dr
     assert_eq!(ends(), (6, 5), "block 2 took the REMOVEs of three polls");
 }
 
+/// A log that turns, behind a settled floor four blocks under its region's end: the recovery I/O share refuses the
+/// journal's block through 40 polls while one REMOVE comes each poll. The open block gathers the 40 records behind
+/// the one waiting block, so the log refuses none, and behind the share's drain the blocks go out, the first past
+/// the region's count on the unit of block 0.
+#[test]
+fn a_log_that_turns_takes_a_record_a_poll_while_the_share_refuses_its_block_and_none_is_refused() {
+    use crate::storage::recovery::IoClass;
+    use crate::storage::recovery::delta::UNIT_LEN;
+    let storage = storage(1);
+    let buffers = arena_with(4, 9);
+    let mut dev = tenure(&storage, &buffers, 16);
+    open_flushing(&storage);
+    storage.with_suffix(|log| log.turns()).unwrap();
+    let mut now = 1;
+    storage.platform.ticks(&[Some(now)]);
+    let ends = || {
+        storage
+            .with_suffix(|log| (log.head(), log.durable()))
+            .unwrap()
+    };
+    // A poll at tick 0 drains nothing from the share's bucket, and one at `LATER` drains all of it.
+    const LATER: u64 = 1 << 40;
+    let mut poll = |dev: &mut Device<'_, '_>, refusing: bool, at: u64| {
+        let taken = storage.probe_append(now);
+        assert!(
+            matches!(taken, Some(Ok(_))),
+            "the record at {now}: {taken:?}"
+        );
+        now += 20;
+        storage.platform.ticks(&[Some(now)]);
+        if refusing {
+            let (share, _) = dev.volume.recovery_io();
+            for shift in (0..48).rev() {
+                while share.admit(at, (UNIT_LEN as u64) << shift, IoClass::Suffix) {}
+            }
+        }
+        dev.control.tick(64);
+        let _ = (dev.volume).poll_storage(at, &mut Vec::with_capacity(16));
+        // The store's part: the durable prefix certified and the reserved end eight blocks past it.
+        let stepped = storage.with_suffix(|log| {
+            let durable = log.durable();
+            log.certified(durable);
+            log.extend(durable + 8);
+        });
+        stepped.unwrap();
+    };
+    let region = prefix() - DELTA;
+    while ends().1 < region - 4 {
+        poll(&mut dev, false, 0);
+    }
+    (storage.with_suffix(|log| log.covered(region - 4))).unwrap();
+    // The block in flight completes, and the next one sealed finds the bucket full.
+    for _ in 0..3 {
+        poll(&mut dev, true, 0);
+    }
+    let (waiting, durable) = ends();
+    assert_eq!(waiting, durable + 1, "one sealed block waits for the share");
+    for _ in 0..40 {
+        poll(&mut dev, true, 0);
+        assert_eq!(
+            ends(),
+            (waiting, durable),
+            "one block waits and one gathers"
+        );
+    }
+    while ends().1 < region + 2 {
+        poll(&mut dev, false, LATER);
+    }
+    let written = delta_units(&dev.control);
+    let (firsts, turned) = written.split_at(region as usize);
+    let once: Vec<u64> = (DELTA..prefix()).collect();
+    assert_eq!(firsts, &once[..], "the region's blocks, each once");
+    assert_eq!(
+        turned[..2],
+        [DELTA, DELTA + 1],
+        "the next two blocks on the units of blocks 0 and 1"
+    );
+}
+
 #[test]
 fn an_open_block_behind_a_failed_block_write_is_sealed_once_the_resent_block_persists() {
     let storage = storage(1);
@@ -7630,6 +7709,41 @@ fn three_sealed_blocks<'s, 'a>(
     }
     assert_eq!(storage.with_suffix(|log| log.head()), Ok(first + 3));
     (dev, possible, stage, first)
+}
+
+fn unit_write_charge(price: Option<(u64, u64)>) -> u64 {
+    let storage = storage(1);
+    let buffers = arena_with(4, 9);
+    let (mut dev, possible, mut stage, _) = three_sealed_blocks(&storage, &buffers);
+    settle(&storage, &mut dev.volume, &dev.control);
+    let before = dev.volume.recovery_io_peak().0;
+    dev.volume.price_units(price);
+    assert!(dev.volume.unit_share_holds(1));
+    dev.volume
+        .stage_unit_write(&possible, &mut stage, 0)
+        .unwrap();
+    let done = (0..64).find_map(|_| {
+        tick(&mut dev.volume, &dev.control);
+        dev.volume.take_unit()
+    });
+    assert!(
+        matches!(done, Some(UnitDone::Written { count: 1, .. })),
+        "{done:?}"
+    );
+    dev.volume.recovery_io_peak().0 - before
+}
+
+#[test]
+fn a_pressed_pass_s_unit_write_is_charged_the_fast_interval_s_part_of_its_bytes() {
+    assert_eq!(
+        unit_write_charge(None),
+        4_096,
+        "control: a unit write under no price is charged its 4,096 bytes"
+    );
+    assert_eq!(unit_write_charge(Some((20_480, 40_960))), 2_048);
+    assert_eq!(unit_write_charge(Some((1, 3))), 1_366);
+    assert_eq!(unit_write_charge(Some((40_960, 40_960))), 4_096);
+    assert_eq!(unit_write_charge(Some((40_960, 20_480))), 4_096);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

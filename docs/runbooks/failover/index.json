@@ -1342,6 +1342,21 @@
      "path": "crates/kestrike/src/soak/bound.rs",
      "symbol": "pub(super) fn started_within",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/bind/boot_mark.rs",
+     "symbol": "pub enum BootMarkRefusal",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/device/spdk/marked_start.rs",
+     "symbol": "pub fn quiet_boot",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/bind/supervise/shell.rs",
+     "symbol": "pub const POLICY",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -2364,6 +2379,11 @@
      "path": "crates/kestrike/src/net/owner.rs",
      "symbol": "pub enum DropReason",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/bind/supervise/shell.rs",
+     "symbol": "fn framed",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -2373,6 +2393,7 @@
     "handoff-due",
     "report-label",
     "report-schema",
+    "statuses-other-version",
     "wave-halted",
     "wave-held"
    ],
@@ -2464,8 +2485,10 @@
     "block-disputed",
     "owner-report-stale",
     "read-defect",
+    "read-failed",
     "unit-disputed",
-    "volume-lost"
+    "volume-lost",
+    "write-failed"
    ],
    "status": "DRAFT",
    "verified_sha256": null,
@@ -2638,6 +2661,16 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/host/agent.rs",
+     "symbol": "fn keep_refused",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/capture.rs",
+     "symbol": "pub fn hold_capture",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/failover/standbys.rs",
      "symbol": "pub fn need",
      "sha256": null
@@ -2700,6 +2733,7 @@
     "publication-stuck",
     "replacement-exhausted",
     "replacement-issued",
+    "replacement-refused",
     "retention-damage",
     "suffix-backlog-full",
     "suffix-flush-lag"
@@ -2893,6 +2927,11 @@
     {
      "path": "crates/kestrike/src/host/exit.rs",
      "symbol": "pub enum Rerun",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/incarnation.rs",
+     "symbol": "pub fn begin",
      "sha256": null
     },
     {

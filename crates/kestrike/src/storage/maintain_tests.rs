@@ -2401,10 +2401,10 @@ fn within_one_victim(
     victim: u64,
 ) -> bool {
     let domain = storage.domain_report().unwrap();
+    let free = domain.free_units.saturating_sub(domain.escrow_units);
     report.evicted == 0
-        || domain.free_units.saturating_sub(domain.escrow_units) + domain.in_flight_units
-            < domain.low_units + victim
-        || domain.longest_run + domain.in_flight_units < domain.kept_run + victim
+        || free + domain.in_flight_units < domain.low_units + victim
+        || domain.longest_run < domain.kept_run + victim
 }
 
 /// A waiting builder's refused extent sets `kept_run`.
@@ -3538,8 +3538,8 @@ fn a_volume_whose_older_members_are_leased_stays_short_and_refuses_a_claim_until
              reads the volume short, takes none and names the readers: {report:?}"
         );
         assert_eq!(
-            report.headroom.visited, 4,
-            "call {call}: one pass over the four members: {report:?}"
+            report.headroom.visited, 3,
+            "call {call}: the hand passes the two leased members and returns to the tail at the older kept one: {report:?}"
         );
     }
     let claim = burst.storage.reserve(Some(4), Some(100), &mut generous());
@@ -3918,12 +3918,11 @@ fn a_call_whose_allowance_ends_behind_its_expiry_leaves_headroom_deferred() {
 }
 
 #[test]
-fn the_low_unit_mark_counts_whole_charges_between_its_three_bounds() {
+fn the_low_unit_mark_counts_whole_charges_up_to_a_thirty_second_of_the_volume() {
     let base = DomainReport {
         members: 1_000,
         charge_units: 63,
-        used_units: 17_000,
-        slots: 4_097,
+        used_units: 100_000,
         low_units: 758,
         min_free_slots: 0,
         ..ready(6).domain_report().unwrap()
@@ -3932,59 +3931,59 @@ fn the_low_unit_mark_counts_whole_charges_between_its_three_bounds() {
         (base.kept_run, base.escrow_units, base.in_flight_units),
         (0, 0, 0)
     );
+    let placed = DomainReport {
+        ordered: true,
+        ..base
+    };
     let rows = [
         ("one free run as long as the mark", base, 758, 756, false),
         ("one free run a unit under the mark", base, 757, 756, true),
-        ("twelve charges", base, 1_000, 756, false),
-        ("eleven charges", base, 1_000, 693, true),
         (
-            "a table of one step",
-            DomainReport {
-                slots: 4_096,
-                ..base
-            },
+            "no whole charge on a volume whose victims leave by the policy's order",
+            base,
             1_000,
             0,
             false,
         ),
+        ("twelve charges", placed, 1_000, 756, false),
+        ("eleven charges", placed, 1_000, 693, true),
         (
-            "a table of one step whose victims leave by place",
+            "members under an eighth on a volume whose victims leave by place",
             DomainReport {
-                slots: 4_096,
-                ordered: true,
-                ..base
+                members: 12_699,
+                ..placed
             },
             1_000,
             0,
             true,
         ),
         (
-            "members of an eighth",
+            "free units past a thirty-second on a volume whose victims leave by place",
             DomainReport {
-                members: 2_158,
-                ..base
+                members: 100,
+                used_units: 23_400,
+                ..placed
             },
-            1_000,
-            0,
-            true,
-        ),
-        (
-            "members under an eighth",
-            DomainReport {
-                members: 2_159,
-                ..base
-            },
-            1_000,
+            758,
             0,
             false,
         ),
-        ("free units of two marks", base, 1_516, 0, true),
-        ("free units past two marks", base, 1_517, 0, false),
+        (
+            "a volume whose thirty-second is under the mark",
+            DomainReport {
+                members: 100,
+                used_units: 23_400,
+                ..base
+            },
+            758,
+            0,
+            false,
+        ),
         (
             "a thirty-second of the volume",
             DomainReport {
                 used_units: 96_875,
-                ..base
+                ..placed
             },
             3_125,
             0,
@@ -3994,7 +3993,7 @@ fn the_low_unit_mark_counts_whole_charges_between_its_three_bounds() {
             "past a thirty-second",
             DomainReport {
                 used_units: 96_874,
-                ..base
+                ..placed
             },
             3_126,
             0,
@@ -4008,5 +4007,421 @@ fn the_low_unit_mark_counts_whole_charges_between_its_three_bounds() {
             ..base
         };
         assert_eq!(read.short(), short, "{row}: {read:?}");
+    }
+}
+
+#[test]
+fn the_hand_keeps_at_most_sixty_four_members_at_the_head_under_a_free_slot_floor_of_a_hundred() {
+    let burst = Burst::at_rest(2, 100, false);
+    let mut reader = burst.storage.register().unwrap();
+    let leases = [0, 1].map(|n| lookup(&mut reader, &burst_key(n), RETRIES).unwrap());
+    burst.publish(100);
+    let mut removed = Vec::new();
+    for _ in 0..8 {
+        removed.extend(burst.call(&mut generous()).1);
+    }
+    assert_eq!(
+        removed,
+        (2..38).collect::<Vec<u32>>(),
+        "102 objects were bound and no call read the watermarks as met. The hand keeps the 64 newest, \
+         so it takes the 36 older members that no lease holds"
+    );
+    drop(leases);
+}
+
+fn read_behind(residents: u32, fills: u32, every: u32, behind: u32) -> Vec<bool> {
+    let burst = Burst::at_rest(residents, 4, true);
+    let mut reads = Vec::new();
+    for fill in 0..fills {
+        let published = burst.publish(1).start;
+        burst.call(&mut generous());
+        if fill >= behind && (fill - behind).is_multiple_of(every) {
+            reads.push(burst.found(published - behind));
+        }
+    }
+    let members = burst.storage.domain_report().unwrap().members;
+    assert!(
+        members <= residents as usize + 1,
+        "premise: the pool stays full: {members} members"
+    );
+    reads
+}
+
+#[test]
+fn a_reader_inside_a_tenth_of_the_pool_behind_each_fourth_fill_never_finds_its_key_gone() {
+    let reads = read_behind(60, 60 * 40, 4, 3);
+    let gone = reads.iter().filter(|hit| !**hit).count();
+    assert_eq!(
+        (reads.len(), gone),
+        (600, 0),
+        "the hand returns to the tail at the newest six members, so a fill three fills old stands at its read"
+    );
+}
+
+#[test]
+fn a_reader_a_third_of_the_pool_behind_each_fourth_fill_hits_in_every_stretch_of_six_pool_lengths()
+{
+    let reads = read_behind(60, 60 * 40, 4, 20);
+    let stretch = 6 * 60 / 4;
+    for (at, reads) in reads.chunks(stretch).enumerate().skip(1) {
+        let hits = reads.iter().filter(|hit| **hit).count();
+        assert!(
+            5 * hits >= reads.len(),
+            "stretch {at}: {hits} of {} reads hit. The hand returns to the tail behind four victims a member \
+             taken from members bound since it left, so no stretch of six pool lengths passes with every \
+             fill gone ahead of its read",
+            reads.len()
+        );
+    }
+}
+
+fn stands(storage: &Storage<TestPlatform>, id: super::allocation::AllocationId) -> bool {
+    use super::word::{ABANDONED, STATE, incarnation};
+    let live = storage.live_pool().unwrap();
+    let current = live.records()[id.slot_index()]
+        .ident
+        .load(std::sync::atomic::Ordering::Relaxed);
+    current & (STATE | ABANDONED) == super::tables::SlotState::Resident.bits()
+        && incarnation(current) == id.incarnation()
+}
+
+fn met_reading(storage: &Storage<TestPlatform>) -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    let clock = storage.live_pool().unwrap().insert_step.load(Relaxed);
+    storage.maintain.met_step.load(Relaxed) == clock
+}
+
+fn read_keys(storage: &Storage<TestPlatform>, keys: impl IntoIterator<Item = u8>) {
+    let mut reader = storage.register().unwrap();
+    for n in keys {
+        drop(lookup(&mut reader, &key(n), RETRIES).unwrap());
+    }
+}
+
+fn gone(storage: &Storage<TestPlatform>, keys: impl IntoIterator<Item = u8>) -> Vec<u8> {
+    let mut reader = storage.register().unwrap();
+    let absent = |n: &u8| lookup(&mut reader, &key(*n), RETRIES).is_err();
+    keys.into_iter().filter(absent).collect()
+}
+
+fn published_into_a_short_volume(
+    storage: &Storage<TestPlatform>,
+    n: u8,
+    body: &[u8],
+) -> (usize, usize) {
+    let id = super::lookup_tests::publish(storage, key(n), u64::MAX, body);
+    assert!(
+        !met_reading(storage),
+        "premise: key {n} is bound behind the last met reading"
+    );
+    let members = storage.domain_report().unwrap().members;
+    let (mut first, mut all) = (None, 0);
+    for call in 0..64 {
+        let report = maintain(storage);
+        assert!(
+            stands(storage, id),
+            "call {call}: the object just published under key {n} stands: {report:?}"
+        );
+        assert!(
+            report.headroom.visited <= 2 * members + 2,
+            "call {call}: the hand ends inside two turns of {members} members: {report:?}"
+        );
+        first.get_or_insert(report.evicted);
+        all += report.evicted;
+        if report.evicted == 0 && met_reading(storage) {
+            return (first.unwrap(), all);
+        }
+    }
+    panic!(
+        "key {n}: no reading is met inside 64 calls: {:?}",
+        storage.domain_report()
+    );
+}
+
+#[test]
+fn tables_short_at_their_first_reading_evict_from_the_tail_and_keep_the_next_publish_until_a_met_reading()
+ {
+    let storage = storage_with(Some(watermarks(4, 2)));
+    let keys = fill_big(&storage);
+    assert_eq!(keys.len(), 15);
+    assert_eq!(
+        storage
+            .maintain
+            .met_step
+            .load(std::sync::atomic::Ordering::Relaxed),
+        u64::MAX,
+        "premise: no reading stands, as behind a start that served no client"
+    );
+    let first = maintain(&storage);
+    assert_eq!(
+        (first.evicted, first.headroom.visited),
+        (3, 3),
+        "one unit is free under a mark of four: the hand takes the three oldest, one visit each: {first:?}"
+    );
+    for _ in 0..8 {
+        maintain(&storage);
+    }
+    assert_eq!(storage.maintain_totals().evicted, 3);
+    assert_eq!(
+        published_into_a_short_volume(&storage, 16, &[16; 100]),
+        (1, 1),
+        "the publish leaves three units free, and the first call takes one member"
+    );
+    assert_eq!(gone(&storage, 1..=16), [1, 2, 3, 4]);
+}
+
+#[test]
+fn a_volume_whose_every_object_was_read_keeps_the_one_just_published_and_takes_the_oldest() {
+    let storage = storage_with(Some(watermarks(3, 2)));
+    for n in 1..=13 {
+        publish_big(&storage, n);
+    }
+    assert_eq!(maintain(&storage).evicted, 0, "three units are free");
+    assert!(met_reading(&storage));
+    read_keys(&storage, 1..=13);
+    assert_eq!(
+        published_into_a_short_volume(&storage, 14, &[14; 100]),
+        (1, 1),
+        "the hand clears thirteen bits, passes the object just published and takes the oldest"
+    );
+    assert_eq!(gone(&storage, 1..=14), [1]);
+}
+
+fn spread_marks(low_units: u64, retired_units: u64) -> VolumeWatermarks {
+    VolumeWatermarks {
+        low_units,
+        min_free_slots: 2,
+        retired_units,
+        apart_units: u64::MAX,
+        read_units: 0,
+        spare_rights: 0,
+    }
+}
+
+#[test]
+fn sizes_from_one_unit_to_the_largest_keep_each_object_just_published_until_a_met_reading() {
+    let largest = 8;
+    let cap = resident(largest).len();
+    let storage = storage_arena(64, Some(spread_marks(9, 9)), cap, 1, 0, SLOTS);
+    let sizes = [8, 1, 4, 2];
+    let mut n = 0u8;
+    let mut evicted = 0;
+    for round in 0..24 {
+        n += 1;
+        let units = sizes[round % sizes.len()];
+        let free = storage.domain_report().unwrap().free_units;
+        assert!(
+            free >= 9,
+            "round {round}: the met reading left room for the largest: {free}"
+        );
+        let (_, all) = published_into_a_short_volume(&storage, n, &resident(units));
+        evicted += all;
+    }
+    assert!(
+        evicted >= 5,
+        "the volume of 64 units took 90 units of objects: {evicted} evictions"
+    );
+}
+
+#[test]
+fn one_large_object_the_allowance_refuses_among_read_small_ones_keeps_the_object_just_published() {
+    let cap = resident(8).len();
+    let storage = storage_arena(32, Some(spread_marks(11, 9)), cap, 1, 0, SLOTS);
+    publish_big(&storage, 1);
+    let large = super::lookup_tests::publish(&storage, key(2), u64::MAX, &resident(8));
+    for n in 3..=14 {
+        publish_big(&storage, n);
+    }
+    let mut reader = storage.register().unwrap();
+    let lease = lookup(&mut reader, &key(14), RETRIES).unwrap();
+    super::attempt_tests::invalidate(&storage, &key(14)).unwrap();
+    assert_eq!(maintain(&storage).evicted, 0, "eleven units are free");
+    assert!(met_reading(&storage));
+    let domain = storage.domain_report().unwrap();
+    assert_eq!(
+        (
+            domain.retired_units,
+            domain.in_flight_units,
+            domain.free_units
+        ),
+        (1, 0, 11),
+        "premise: the lease holds one retired unit that no service returns"
+    );
+    read_keys(&storage, 3..=13);
+    let (first, all) = published_into_a_short_volume(&storage, 15, &resident(2));
+    assert_eq!(
+        (first, all),
+        (2, 2),
+        "nine units are free under a mark of eleven: the oldest small object goes, the large one exceeds the \
+         room that two retired units leave of an allowance of nine, and of the members that fit the first \
+         read one goes"
+    );
+    assert!(stands(&storage, large), "the large object stands");
+    assert_eq!(gone(&storage, 1..=15), [1, 3, 14]);
+    drop(lease);
+}
+
+#[test]
+fn a_met_reading_ends_the_keeping_of_the_members_bound_ahead_of_it() {
+    let storage = storage_with(Some(watermarks(12, 4)));
+    assert_eq!(
+        maintain(&storage).evicted,
+        0,
+        "the empty volume's reading is met"
+    );
+    for n in 1..=4 {
+        publish_big(&storage, n);
+    }
+    assert_eq!(maintain(&storage).evicted, 0, "twelve units are free");
+    assert!(met_reading(&storage));
+    read_keys(&storage, [1]);
+    assert_eq!(
+        published_into_a_short_volume(&storage, 5, &[5; 100]),
+        (1, 1)
+    );
+    assert_eq!(
+        gone(&storage, 1..=5),
+        [2],
+        "the oldest was read and the four at rest were bound ahead of the met reading, so the second oldest \
+         goes; a clock never stored at a met reading would keep it among the four newest and take the oldest"
+    );
+}
+
+#[test]
+fn a_member_bound_ahead_of_the_met_reading_is_not_kept_in_the_place_of_a_newer_one_that_left() {
+    let storage = storage_with(Some(watermarks(3, 2)));
+    for n in 1..=13 {
+        publish_big(&storage, n);
+    }
+    assert_eq!(maintain(&storage).evicted, 0, "three units are free");
+    assert!(met_reading(&storage));
+    read_keys(&storage, 1..=12);
+    let kept = super::lookup_tests::publish(&storage, key(14), u64::MAX, &[14; 100]);
+    publish_big(&storage, 15);
+    super::attempt_tests::invalidate(&storage, &key(15)).unwrap();
+    let _ = storage.certify(&mut generous()).unwrap();
+    storage.service(&mut generous()).unwrap();
+    assert_eq!(storage.domain_report().unwrap().free_units, 2);
+    let report = maintain(&storage);
+    assert_eq!(report.evicted, 1, "{report:?}");
+    assert!(
+        stands(&storage, kept),
+        "key 14 was bound behind the met reading"
+    );
+    assert_eq!(
+        gone(&storage, 1..=15),
+        [13, 15],
+        "keys 1 to 12 were read and key 13 was bound ahead of the met reading, so it goes; the two binds \
+         behind the reading keep key 14, and key 15 left"
+    );
+}
+
+#[test]
+fn a_pool_that_nobody_reads_goes_from_the_tail_uncounted_and_a_read_tail_stays_at_the_next_fill() {
+    let burst = Burst::at_rest(20, 4, true);
+    let sweep = |burst: &Burst| {
+        let domain = burst.storage.domain_report().unwrap();
+        (domain.sweep_step, domain.sweep_taken)
+    };
+    let mut removed = Vec::new();
+    for _ in 0..400 {
+        burst.publish(1);
+        removed.extend(burst.call(&mut generous()).1);
+    }
+    assert_eq!(
+        removed,
+        (0..400).collect::<Vec<u32>>(),
+        "each fill sends the oldest member"
+    );
+    let counted = sweep(&burst);
+    assert!(burst.found(400), "premise: one read of the tail finds it");
+    burst.publish(1);
+    let removed = burst.call(&mut generous()).1;
+    assert_eq!(
+        (removed, burst.found(400)),
+        (vec![401], true),
+        "the hand clears the read tail's bit and takes the unread member beside it; the tail stands"
+    );
+    assert_eq!(
+        counted,
+        (21, 0),
+        "the sweep began at the first victim, behind 21 publications; each of the 400 victims was the tail when \
+         the hand chose it, so the sweep counted none"
+    );
+}
+
+#[test]
+fn a_candidate_the_allowance_refuses_call_after_call_counts_in_the_sweep_once_when_it_leaves() {
+    let cap = resident(8).len();
+    let storage = storage_arena(32, Some(spread_marks(11, 9)), cap, 1, 0, SLOTS);
+    let sweep = || {
+        let domain = storage.domain_report().unwrap();
+        (domain.sweep_step, domain.sweep_taken)
+    };
+    for n in 1..=22 {
+        publish_big(&storage, n);
+    }
+    assert_eq!(
+        maintain(&storage).evicted,
+        1,
+        "ten units are free of eleven"
+    );
+    assert_eq!(sweep(), (22, 0), "premise: the sweep began behind 22 binds");
+    let mut reader = storage.register().unwrap();
+    let lease = lookup(&mut reader, &key(22), RETRIES).unwrap();
+    super::attempt_tests::invalidate(&storage, &key(22)).unwrap();
+    assert_eq!(maintain(&storage).evicted, 0, "eleven units are free");
+    read_keys(&storage, 2..=21);
+    let large = super::lookup_tests::publish(&storage, key(23), u64::MAX, &resident(8));
+    for n in 24..=25 {
+        publish_big(&storage, n);
+    }
+    let mut evicted = 0;
+    for call in 0..2 {
+        let report = maintain(&storage);
+        evicted += report.evicted;
+        assert!(
+            stands(&storage, large),
+            "call {call}: eight units exceed the room the lease's retired unit leaves of an allowance of \
+             nine: {report:?}"
+        );
+    }
+    assert!(
+        evicted >= 2,
+        "premise: the hand chose the large object ahead of {evicted} victims"
+    );
+    assert_eq!(
+        (sweep(), gone(&storage, [24, 25])),
+        ((22, 0), vec![]),
+        "the large object was bound behind the sweep's start and stands, and each victim was bound ahead of it, \
+         so the sweep counts none"
+    );
+    drop(lease);
+    let _ = storage.certify(&mut generous()).unwrap();
+    storage.service(&mut generous()).unwrap();
+    let free = storage.domain_report().unwrap().free_units;
+    for n in 0..free.saturating_sub(10) {
+        publish_big(&storage, 26 + n as u8);
+    }
+    let report = maintain(&storage);
+    assert!(
+        !stands(&storage, large),
+        "the large object fits: {report:?}"
+    );
+    assert_eq!(sweep(), (22, 1), "the large object counts at its commit");
+}
+
+#[test]
+fn every_fill_read_inside_a_tenth_of_the_pool_behind_its_publication_is_found() {
+    for (residents, behind) in [(60, 3), (60, 5), (200, 5), (200, 15)] {
+        let reads = read_behind(residents, residents * 30, 1, behind);
+        let gone = reads.iter().filter(|hit| !**hit).count();
+        assert_eq!(
+            gone,
+            0,
+            "a pool of {residents} members, each fill read {behind} fills behind its publication: {gone} of {} \
+             reads found the key gone",
+            reads.len()
+        );
     }
 }
