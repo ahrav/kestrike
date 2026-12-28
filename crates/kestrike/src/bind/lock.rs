@@ -1262,8 +1262,10 @@ impl DeviceLock {
 /// `dir`, making it where the first open fails, holds the opened directory to the checks of [`DeviceLock::acquire`],
 /// and opens the entry through that descriptor's `/proc/thread-self/fd` path: an entry that stands is pinned, its
 /// type is read on the pin and a regular file is opened for writing alone through the pin, and an absent entry is
-/// made with mode `0o600` by a create that fails where an entry stands by then. Each lock of the directory takes its
-/// lock on the file this returns, so each opens its entry in the checked directory.
+/// made with mode `0o600` by a create that fails where an entry stands by then. A device lock, the route-step lock
+/// and the table's `budgets.lock` each take their lock on the file this returns, so each opens its entry in the
+/// checked directory. A budget entry is a lock of the directory too, and the table opens it through a descriptor
+/// of its own (`table` of `owner_budgets.rs`).
 ///
 /// Callers supply a single normal path component as `name`: a canonical PCI address with `.lock`,
 /// [`ROUTE_STEP_LOCK`], or the table's `budgets.lock`.

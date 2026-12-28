@@ -135,7 +135,7 @@
 //!   reply that the transport leaves goes back to its ring with its pacing
 //!   token refunded. The answers a
 //!   ring queues at one time take one pacing token each, at most one for
-//!   each parked GET. A pacer
+//!   each parked GET and each GET that waits on its read. A pacer
 //!   that frees no more of the peer's frames in a capped retry wait than
 //!   its parked GETs draw answers there, by its rate or by a burst that
 //!   caps what one poll can spend, leaves no token for the peer's other
@@ -299,8 +299,10 @@ pub struct ParkedReport {
     pub high_water: u32,
     /// PARKED answers the reply rings took.
     pub answers: u64,
-    /// GET frames of a parked request that found the request's PARKED answer
-    /// still queued on the ring, which answers them too.
+    /// Frames that found their request's PARKED answer still queued on the
+    /// ring, which answers them too: GET frames of a parked request, and
+    /// duplicate GET and repeated ACK frames of a request that waits on its
+    /// read, where an answer was due.
     pub answers_shared: u64,
     /// PARKED answers a full reply ring dropped.
     pub answers_dropped: u64,
