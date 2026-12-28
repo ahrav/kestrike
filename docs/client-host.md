@@ -280,7 +280,9 @@ and a service that links the library has no state directory.
 
 `--state`, the directory of `--mappings` and every directory above them are
 root's or the unit's user's and writable by them alone. Each stands on one of
-these file system types, by the `f_type` that `fstatfs` reports:
+these file system types, by the `f_type` that `fstatfs` reports, and so does
+the `mappings` file itself, which a start (`serve`, `start-fail`) judges by
+its own file system under the lock of its directory:
 
 | File system | `f_type` |
 | --- | --- |
@@ -343,7 +345,7 @@ ran.
 | `... <path> came to lead to another directory between this step's walk of the path and its lock ...`, from a start or behind `check:state: --state:` | The directory was renamed, or a link on its path changed its target, while the step ran. The step locked the directory it had checked, found another at the path, removed and read none of its records and gave the lock back. The line names both directories by device and inode. Where a mount came to stand on the path and shows the same directory, the line names the inode once with both mount IDs, and `findmnt -T <path>` prints the mount the path leads through now. Before the step runs again, read which directory the path leads to (`stat -L <path>` prints its device and inode) and hold it against the directory this client's records stand in: a step that runs again works in the directory the path names then. |
 | ``the start failed: the host: its instance and boot identities could not be read as `kestrike-bind` reads them ...`` | The start could not read the two IDs the way the bind stamps them: one of the two files named under "The unit" is unreadable or stands under a mount, or the mount table is unreadable or fails its check. A table whose records all read can fail the check: it asks each mount ID once, no cycle of parents, each mount point at or below its parent's, at most one parent that the table leaves out, and a root mount the reading can verify. Read the unit's mount namespace. The mappings and the state directory are not at fault. |
 | ``check:state: --state: taking the lock `bind.lock`: <error>`` | Do not remove, replace or give away the lock file. Step 3's Deviation of the bind runbook has the reads of a lock. |
-| `check:state: --state: this thread's user: ...`, `... the rule of owner: ...`, `... the mount table: ...` | The step could not read the host. No entry of the state directory is at fault. |
+| `check:state: --state: this thread's user: ...`, `... the rule of owner: ...` | The step could not read the host. No entry of the state directory is at fault. |
 | `check:count ...` | The host's counts could not be read. The line's tail says what was read of the records. Where the tail begins `the end record names run=`, read `held` in that record as well. |
 | `check:first ...`, `check:unequal ...` | Read the fact the line names. Each stands ahead of `check:release`, so read `held` in the `end` record as well. On a host that runs another hosted client, read "Hugepages" for `check:unequal`. |
 | `check:release ... the release held at <stage>` | The release did not run to its end: the stop is unresolved (see "The stop timeout"). |
