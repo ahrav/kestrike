@@ -809,8 +809,8 @@ mutation of the invariant it serves:
 | `Finished` | `recovery` | `NoWithheld`, `NoExhausted` | none |
 
 Every case of this mode runs in the `pr` tier: the 45 cases take about a minute
-together with eight workers, the positive cases about 6 to 10 seconds each, far
-inside the lane's allowance.
+and a half together with eight workers, the positive cases about 7 to 15
+seconds each, far inside the lane's allowance.
 
 ## Reopening one device
 
