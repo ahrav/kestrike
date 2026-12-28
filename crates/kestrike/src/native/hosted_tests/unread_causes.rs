@@ -47,7 +47,7 @@ fn a_read_that_fails_behind_the_open_is_no_absent_record() {
     let state = scratch("unread");
     let (directory, rule) = (held(&state), trusted());
     let absent = check(Ok((&directory, rule)), &mut || free(10));
-    std::fs::write(state.join("end"), "format=1\n").unwrap();
+    private_file(&state.join("end"), "format=1\n");
     let mut failed = Vec::new();
     for (operation, passed) in [("fstat", 0), ("fstat", 1), ("read", 0)] {
         let mut asks = 0;

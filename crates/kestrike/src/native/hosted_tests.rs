@@ -3942,10 +3942,15 @@ impl Drop for Client {
 fn key_file(directory: &Path, text: &str) -> PathBuf {
     let path = directory.join("principal.key");
     let _ = std::fs::remove_file(&path);
-    let mut options = std::fs::OpenOptions::new();
-    let created = options.write(true).create_new(true).mode(0o600).open(&path);
-    created.unwrap().write_all(text.as_bytes()).unwrap();
+    private_file(&path, text);
     path
+}
+
+/// A new file of `text` at `path`, at mode 0600 whatever the umask: a step that judges an entry's mode reads the file the same under a umask of 002 as under 022.
+fn private_file(path: &Path, text: &str) {
+    let mut options = std::fs::OpenOptions::new();
+    let created = options.write(true).create_new(true).mode(0o600).open(path);
+    created.unwrap().write_all(text.as_bytes()).unwrap();
 }
 
 /// The words' credential comes from the key file's one line through the owner's loader, with the words' principal as the loader's one peer: a 0600 file of that principal's line gives its key at epoch 1, the epoch stated here apart from the loader's constant. A file that holds a second principal's line is refused by that principal's number, and one that holds another principal's line alone by that number too; neither refusal shows a digit of a key. A file its group can read and a relative path are refused by the loader's file rules.

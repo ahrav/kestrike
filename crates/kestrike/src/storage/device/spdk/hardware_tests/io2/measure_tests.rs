@@ -3396,11 +3396,12 @@ fn the_admission_s_lock_is_held_to_the_directory_the_guard_was_taken_on() {
 fn a_state_path_led_elsewhere_behind_the_input_check_leaves_the_other_directory_s_lock_file_as_it_stood()
  {
     use super::measure::{GUARDED_ELSEWHERE, entered_beside, locked_input};
-    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink};
     let (root, outside) = (Dir::new(), Dir::new());
     let private = |path: &Path| {
-        std::fs::create_dir_all(path).unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        // The store's rule judges the directory above the state directory too, so each directory made here stands at 0700 whatever the umask.
+        let mut made = std::fs::DirBuilder::new();
+        made.recursive(true).mode(0o700).create(path).unwrap();
     };
     let (first, second) = (root.path().join("first"), root.path().join("second"));
     private(&first.join("state"));
@@ -3469,12 +3470,13 @@ fn a_state_path_led_elsewhere_behind_the_input_check_leaves_the_other_directory_
 #[test]
 fn an_input_in_the_directory_the_state_path_is_led_to_ahead_of_the_entry_stays_the_entry_it_was() {
     use super::super::cell::record::IDENTITY;
-    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, symlink};
     device_dir_listed();
     let root = Dir::new();
     let private = |path: &Path| {
-        std::fs::create_dir_all(path).unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        // The store's rule judges the directory above the state directory too, so each directory made here stands at 0700 whatever the umask.
+        let mut made = std::fs::DirBuilder::new();
+        made.recursive(true).mode(0o700).create(path).unwrap();
     };
     let (first, second) = (root.path().join("first"), root.path().join("second"));
     private(&first.join("state"));
@@ -6795,11 +6797,12 @@ fn a_release_s_retry_ends_with_the_last_busy_answer_where_its_pause_outlasts_the
 fn a_directory_at_the_given_state_path_behind_the_admission_is_neither_bound_nor_released_in() {
     use super::super::cell::binding::mappings_path;
     use super::measure::{RELEASED_ELSEWHERE, released_in, steps_behind, unwound};
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::os::unix::fs::{DirBuilderExt, symlink};
     let (root, sys) = (Dir::new(), Dir::new());
     let private = |path: &Path| {
-        std::fs::create_dir_all(path).unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        // The store's rule judges the directory above the state directory too, so each directory made here stands at 0700 whatever the umask.
+        let mut made = std::fs::DirBuilder::new();
+        made.recursive(true).mode(0o700).create(path).unwrap();
     };
     let (first, second) = (root.path().join("first"), root.path().join("second"));
     let (state, other) = (first.join("state"), second.join("state"));

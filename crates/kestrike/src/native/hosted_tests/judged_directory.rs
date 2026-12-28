@@ -426,11 +426,11 @@ fn a_stop_reads_the_records_of_the_directory_its_walk_judged() {
         let served = |directory: &Path| {
             private_dir(directory);
             let ready = "format=1\nword=serve\nrun=0f8fad5b-d9cb-469f-a165-70867728950a\nfirst=2048kB:10,1048576kB:0\nsecond=2048kB:6,1048576kB:0\nstart_us=1500\nus.Arena=700\nus.Burst=40\n";
-            std::fs::write(directory.join("ready"), ready).unwrap();
+            private_file(&directory.join("ready"), ready);
         };
         let ended = |directory: &Path| {
             private_dir(directory);
-            std::fs::write(directory.join("end"), "format=1\n").unwrap();
+            private_file(&directory.join("end"), "format=1\n");
         };
         let unended = "the state directory holds no whole end record: none stands";
         let stood = "an end record stood ahead of the stop's words: no served start was up";
@@ -472,7 +472,7 @@ fn a_stop_reads_the_records_of_the_directory_its_walk_judged() {
         assert_eq!(stop_of(&link), answer(stood), "the link's own answer");
 
         let file = root.join("file");
-        std::fs::write(&file, "").unwrap();
+        private_file(&file, "");
         let unheld = "--state: Not a directory (os error 20)";
         assert_eq!(stop_of(&file), answer(unheld), "a regular file");
         UNFOLLOWED.set(Some(libc::ELOOP));
@@ -602,7 +602,7 @@ fn a_path_that_names_a_regular_file_keeps_each_step_s_refusal() {
     let _live = Live::enter();
     let client = Client::new("serve", false);
     std::fs::remove_dir(&client.bound).unwrap();
-    std::fs::write(&client.bound, "").unwrap();
+    private_file(&client.bound, "");
     let file = &client.bound;
     let unheld = "Not a directory (os error 20)";
 

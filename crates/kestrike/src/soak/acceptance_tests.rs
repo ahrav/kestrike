@@ -3817,7 +3817,10 @@ fn the_owner_lock_refuses_a_path_through_a_proc_mount_under_a_home_behind_a_link
 fn through_a_proc_mount(base: &Path) {
     let state = state_dir(base, 0o700);
     let mount = base.join("else where");
-    std::fs::create_dir_all(mount.join("self/fd")).unwrap();
+    // The lock's rule judges each directory on the way to the link, so each stands at 0700 whatever the umask.
+    let mut private = std::fs::DirBuilder::new();
+    std::os::unix::fs::DirBuilderExt::mode(private.recursive(true), 0o700);
+    private.create(mount.join("self/fd")).unwrap();
     let through = mount.join("self/fd/7");
     std::os::unix::fs::symlink(&state, &through).unwrap();
     std::os::unix::fs::symlink(&through, base.join("link")).unwrap();
