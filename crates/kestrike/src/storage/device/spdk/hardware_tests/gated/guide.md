@@ -1855,10 +1855,16 @@ either. Behind those the rules of a point's cycle hold as they stand, and the re
 the trip record's member. The second start runs no load, so `reuse` and the check read and refill one key at
 a time, as in every cycle.
 
-An owner that is killed with many writes open can meet a volume that is not ready at once: the next `start` may
-be refused by the device. The cell then asks for `start` again. The check judges the cycle's last start, and a
-judged open that reads refused is no result, with the open's word and code under `no_result`: a start the device
-refused is so kept apart from a failure of the cache, which is a `RESULT` whose `ok` reads false.
+**How a kill's rounds count.** Three rules of the judges hold for the kill at a full table. Its rounds are
+counted by volume, and the rule of the count is fixed ahead of the run: the caller states, before the first
+`start`, how many cycles each volume runs and which of them count, and counts no cycle in or out by its outcome.
+A start that the device refuses is reported as such, by its name: that start's open record states the refusal's
+code, `check` repeats the judged open's word and code under `no_result`, and the round's record keeps the open
+record of each refused start. And a trial passes only where a later start opens with nobody's act: the cell asks
+for `start` again, with the same words, and nothing else acts on the host or on the volume between the kill and
+that start but the restart a host with no IOMMU needs. `check` judges that last start, and its judged open must
+read warm. A refused start is expected in no round. Where one comes it is a finding, and it stays apart from a
+failure of the cache, which is a `RESULT` whose `ok` reads false.
 
 **The takeover.** The steps are those of "The takeover's cases", with the three words on the former's `start`
 and `fill`, on `mark` and on the successor's `successor_start`, and no point. The former's `fill` is the crash
@@ -1885,18 +1891,19 @@ host's system disk, which the detach does not reach, and the file outlives the o
 loses its power may lose the last lines. The closing line states the window of the turns ahead of the ending
 turn, and that turn's own count enters no line.
 
-`mark` judges the record ahead of its boundary record. Where its words state a load, it takes the record of
-the last start only where the first line states that start and the rule's count under `mark`'s own words, the
-last line is a closing line that states no requested stop, that line's `high` reaches the count, and
-`ended_us` stands at most 20,000 us behind `to_us`. It then prints one line `TABLE` ahead of `BOUNDARY`: the
-count, the closing window's `low`, `high`, `last` and `turns`, `age_us` (`ended_us` less `to_us`) and `load`.
-Every other record is void: `mark` prints the reason, which opens with `void: `, on the error stream, exits 1
-and lays no boundary record, so no `check` on the successor's host has a boundary to pass the takeover by. A
-`mark` whose words state no load beside a `cell-table` of the last start exits 2. The `check` on the
-successor's host is the cell's, unchanged: the former's pattern stands whole in its ledger ahead of the load,
-so the check excuses no key for a cut act and owes a hit of every key whose last line is a fill. An open
-refill at the detach left the old copy or the new one of the same key, version and bytes, and is no ground to
-excuse a miss.
+`mark` judges the record ahead of its boundary record. Where its words state a load, it takes the record of the
+last start only where the first line states that start and the rule's count under `mark`'s own words, the last
+line is a closing line that states no requested stop, that line's `high` reaches the count, and `ended_us`
+stands at most 20,000 us behind `to_us`. It then prints one line `TABLE` ahead of `BOUNDARY`: the count, the
+closing window's `low`, `high`, `last` and `turns`, `age_us` (`ended_us` less `to_us`) and `load`. Every other
+record is void: `mark` prints the reason, which opens with `void: `, on the error stream, exits 1 and lays no
+boundary record, so no `check` on the successor's host has a boundary to pass the takeover by. A `mark` whose
+words state no load beside a `cell-table` of the last start exits 2. The `check` on the successor's host is the
+cell's, unchanged: the former's pattern stands whole in its ledger ahead of the load, so the check excuses no
+key for a cut act and owes a hit of every key whose last line is a fill. An open refill at the detach left the
+old copy or the new one of the same key, version and bytes, and is no ground to excuse a miss. The successor's
+attach time belongs to the run's record all the same: `cell-successor.<ordinal>` of the successor's host states
+each act of its start with `at_us`, and the caller keeps that record beside the `TABLE` and the `BOUNDARY` line.
 
 A takeover reads full only where the device leaves while the refills last. At a full table the payload writes
 complete at about a fifth of the volume's commands, so 3,835 refills last about 5 s on a volume of 4,000
@@ -1910,12 +1917,13 @@ that cycle is void as well.
 **One run of each on `ebs`.** Both take `KESTRIKE_CELL_KEYS=54`, the two words of the rate as the volume was
 created, and the cell's own words. For the kill: `KESTRIKE_CELL_POINT=segment-write
 KESTRIKE_CELL_LOAD_FILLS=512` on both starts and on `fill`; `fill` until its `INSTANT` line, then `kill`, the
-restart where the host has no IOMMU, `start`, and `start` again where the device refused it, `reuse`, `check`,
-`stop`. The run is one at a full table where `check` exits 0 and the `point.table` of its report states `reads`
-and `writes` that sum to the count. For the takeover, on a volume of 4,000 operations a second:
-`KESTRIKE_CELL_VOLUME_IOPS=4000 KESTRIKE_CELL_VOLUME_BYTES_PER_SEC=1048576000 KESTRIKE_CELL_LOAD_FILLS=3835` on
-the former's `start` and `fill`, on `mark` and on `successor_start`; the detach is asked at the `FULL` line of
-the former's `fill`; `mark` must print `TABLE`, and the first `check` on the successor's host must exit 0.
+restart where the host has no IOMMU, `start`, and `start` again with nothing else between where the device
+refused it, `reuse`, `check`, `stop`. The run is one at a full table where `check` exits 0 and the `point.table`
+of its report states `reads` and `writes` that sum to the count. For the takeover, on a volume of 4,000
+operations a second: `KESTRIKE_CELL_VOLUME_IOPS=4000 KESTRIKE_CELL_VOLUME_BYTES_PER_SEC=1048576000
+KESTRIKE_CELL_LOAD_FILLS=3835` on the former's `start` and `fill`, on `mark` and on `successor_start`; the
+detach is asked at the `FULL` line of the former's `fill`; `mark` must print `TABLE`, and the first `check` on
+the successor's host must exit 0.
 
 ## The cases on a disk that one host reaches
 
