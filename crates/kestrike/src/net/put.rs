@@ -679,24 +679,14 @@ impl<'m> PutCore<'m> {
     }
 
     /// Sends one ACK to every PUT that received or consumed fragments this turn and is still ready, with its receipt base, mask and grant as they stand now; a PUT that ended this turn sent its own terminal reply.
-    #[inline]
     pub(super) fn flush_acks<C, P: Platform>(
         &mut self,
         requests: &mut Requests<C, Put<'_, '_, P>>,
         serve: &mut ServeCore,
     ) {
-        if self.acks_pending != 0 {
-            self.flush_pending_acks(requests, serve);
+        if self.acks_pending == 0 {
+            return;
         }
-    }
-
-    /// Out-of-line sends keep the hot path in [`flush_acks`](Self::flush_acks) small.
-    #[inline(never)]
-    fn flush_pending_acks<C, P: Platform>(
-        &mut self,
-        requests: &mut Requests<C, Put<'_, '_, P>>,
-        serve: &mut ServeCore,
-    ) {
         let mut from = 0;
         while let Some(slot) = next_set(&self.acks, from) {
             from = slot + 1;
