@@ -217,6 +217,7 @@
 {"family": "detect", "name": "detect-mutant-one-vote-nominates", "after": "detect-mutant-untrusted-clock-nominates"},
 {"family": "detect", "name": "detect-mutant-brake-ignores-the-observer", "after": "detect-mutant-one-vote-nominates"},
 {"family": "coverage", "name": "coverage-replay", "after": "coverage-mutant-repeat-before-fenced"},
-{"family": "prefix", "name": "prefix-replay", "after": "prefix-mutant-timeout-frees-slot"}
+{"family": "prefix", "name": "prefix-replay", "after": "prefix-mutant-timeout-frees-slot"},
+{"family": "preserve", "name": "preserve-replay", "after": "preserve-mutant-fallback-keeps-cold-cut"}
 ]
 }
