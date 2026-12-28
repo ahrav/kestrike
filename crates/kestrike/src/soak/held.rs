@@ -245,16 +245,17 @@ impl Start<'_> {
 
     pub(super) fn build(&mut self) -> Result<(), String> {
         let made = self.files.as_ref().and_then(HeldStart::made);
-        if let (true, Some(made)) = (std::mem::replace(&mut self.built, true), made) {
-            self.attached = false;
-            made.unlink_released(ARENA).map_err(|error| {
-                format!(
-                    "held memory: the first arena's file in {} stays: {error}",
-                    made.path().display()
-                )
-            })?;
+        let (true, Some(made)) = (std::mem::replace(&mut self.built, true), made) else {
+            return Ok(());
+        };
+        let stays = |why: &dyn fmt::Display| {
+            let at = made.path().display();
+            format!("held memory: the first arena's file in {at} stays: {why}")
+        };
+        if self.attached {
+            return Err(stays(&"its controller's stop is not proven"));
         }
-        Ok(())
+        made.unlink_released(ARENA).map_err(|error| stays(&error))
     }
 
     pub(super) fn mark(&mut self) -> Result<(), String> {

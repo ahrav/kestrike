@@ -151,6 +151,10 @@ struct Ran {
 }
 
 fn ran(rig: &Rig, start: &mut Start<'_>) -> Ran {
+    ran_in(rig, start, false)
+}
+
+fn ran_in(rig: &Rig, start: &mut Start<'_>, record_behind: bool) -> Ran {
     let arena = memory(start);
     start.mark().unwrap();
     let env = Environment::detached();
@@ -169,7 +173,7 @@ fn ran(rig: &Rig, start: &mut Start<'_>) -> Ran {
     let mut out = Vec::new();
     let device = (Named::of(&rig.nvme).unwrap(), None);
     let limits = limits().unwrap();
-    let stepped = start.opening(&rig.nvme, || {
+    let open = || {
         step::<Scripted>(
             host,
             lock,
@@ -180,7 +184,16 @@ fn ran(rig: &Rig, start: &mut Start<'_>) -> Ran {
             &mut out,
             reserved,
         )
-    });
+    };
+    let stepped = match record_behind {
+        false => start.opening(&rig.nvme, open),
+        true => {
+            start.attached = true;
+            let opened = open();
+            start.record(&rig.nvme).unwrap();
+            opened
+        }
+    };
     drop(mapped);
     let judged = stepped
         .and_then(|stepped| concluded(stepped, |watchdog| env.finish(watchdog), || release(arena)));
@@ -199,7 +212,7 @@ fn ran(rig: &Rig, start: &mut Start<'_>) -> Ran {
 #[test]
 fn a_start_stands_marked_and_recorded_at_its_connect_and_its_clean_end_leaves_no_mark_and_nothing_held()
  {
-    let rig = Rig::new("0000:5c:1b.1");
+    let rig = Rig::new("0000:6a:19.1");
     assert_eq!(rig.stands(), (None, None), "premise");
     let mut start = start(&rig);
     let ran = ran(&rig, &mut start);
@@ -222,7 +235,7 @@ fn a_start_stands_marked_and_recorded_at_its_connect_and_its_clean_end_leaves_no
 #[test]
 fn a_start_beside_a_killed_start_goes_on_in_its_own_directory_and_leaves_the_killed_start_s_files()
 {
-    let rig = Rig::new("0000:5c:1b.2");
+    let rig = Rig::new("0000:6a:19.2");
     killed(&rig);
     let dead = rig.record(&[(0, &FILES)]);
     let left = ((Some(rig.boot.clone()), Some(dead)), vec![listed("0")]);
@@ -261,7 +274,7 @@ fn a_start_is_refused_in_its_own_words_where_the_memory_behind_the_mark_is_not_s
     let pool = |rig: &Rig| rig.pool.display().to_string();
     let reboot = "reboot the host before the next run on this state directory";
 
-    let rig = Rig::new("0000:5c:1b.3");
+    let rig = Rig::new("0000:6a:19.3");
     fs::write(rig.setup.state.join(BOOT_MARK_NAME), &rig.boot).unwrap();
     assert_eq!(
         refusal(&rig, 1).to_string(),
@@ -279,7 +292,7 @@ fn a_start_is_refused_in_its_own_words_where_the_memory_behind_the_mark_is_not_s
         "the refused start made no directory"
     );
 
-    let rig = Rig::new("0000:5c:1b.4");
+    let rig = Rig::new("0000:6a:19.4");
     killed(&rig);
     let record = rig.setup.state.join(HELD_RECORD_NAME);
     let whole = fs::read_to_string(&record).unwrap();
@@ -333,7 +346,7 @@ fn a_bound_run_s_attach_stands_marked_and_recorded_at_each_connect_and_its_secon
     use super::super::bound_tests::shipped;
     use crate::storage::device::connect::stop;
     use crate::storage::device::recorded_serving_attach;
-    let rig = Rig::over(recorded_serving_attach("0000:5c:1b.5"));
+    let rig = Rig::over(recorded_serving_attach("0000:6a:19.5"));
     let mut start = start(&rig);
     start.build().unwrap();
     let made = start.files().unwrap().made().unwrap().clone();
@@ -358,6 +371,18 @@ fn a_bound_run_s_attach_stands_marked_and_recorded_at_each_connect_and_its_secon
         .attach(&mut registration, SPDK)
         .expect("the first attach");
     drop(stop(disk, registration, SMOKE.patience).expect("the proven stop"));
+    let unproven = steps.held.as_deref_mut().unwrap().build();
+    let stays = format!(
+        "held memory: the first arena's file in {} stays: its controller's stop is not proven",
+        made.path().display()
+    );
+    let both = vec![("arena".to_owned(), 8192), (LIBRARY.to_owned(), 4096)];
+    assert_eq!(
+        (unproven, rig.held()),
+        (Err(stays), vec![("0".to_owned(), both)]),
+        "a second build that hears of no proven stop is refused, and the first arena's file stands"
+    );
+    steps.stopped();
     let rebuilt = steps.held.as_deref_mut().unwrap().build();
     assert_eq!(
         (rebuilt, rig.held()),
@@ -365,7 +390,8 @@ fn a_bound_run_s_attach_stands_marked_and_recorded_at_each_connect_and_its_secon
             Ok(()),
             vec![("0".to_owned(), vec![(LIBRARY.to_owned(), 4096)])]
         ),
-        "the second build drops the first arena's file and leaves the library's"
+        "behind the word of the proven stop the second build drops the first arena's file and leaves \
+         the library's"
     );
     made.mapped("arena", 4096, |_| Ok(())).unwrap();
     watch();
@@ -396,7 +422,7 @@ fn a_bound_run_s_attach_stands_marked_and_recorded_at_each_connect_and_its_secon
 
 #[test]
 fn a_start_beside_held_files_is_refused_in_its_own_words_where_node_0_has_too_few_free_pages() {
-    let rig = Rig::new("0000:5c:1b.6");
+    let rig = Rig::new("0000:6a:19.6");
     let free = |count: &str| {
         let node = "devices/system/node/node0/hugepages/hugepages-2048kB";
         let node = rig.setup.host().sys.join(node);
@@ -430,5 +456,45 @@ fn a_start_beside_held_files_is_refused_in_its_own_words_where_node_0_has_too_fe
         enough.files().unwrap().made().unwrap().number(),
         "2",
         "four free pages admit the start"
+    );
+}
+
+#[test]
+fn negative_control_a_start_that_writes_its_record_behind_its_open_stands_unrecorded_at_the_connect()
+ {
+    let rig = Rig::new("0000:6a:19.7");
+    let mut start = start(&rig);
+    let ran = ran_in(&rig, &mut start, true);
+    let found = match ran.at_connect {
+        Some((Some(mark), None)) if mark == rig.boot => {
+            "the mark of the boot stands at the connect and no record stands beside it"
+        }
+        Some((_, Some(_))) => "a record stands at the connect",
+        _ => "the connect was not seen under the mark",
+    };
+    assert_eq!(
+        found,
+        "the mark of the boot stands at the connect and no record stands beside it"
+    );
+    assert_eq!((ran.judged, ran.ended), (Ok(Judged::Accepted), Ok(())));
+}
+
+#[test]
+fn negative_control_a_killed_start_s_directory_removed_behind_the_next_start_is_told_by_the_listing()
+ {
+    let rig = Rig::new("0000:6a:19.0");
+    killed(&rig);
+    let mut next = start(&rig);
+    let ran = ran(&rig, &mut next);
+    assert_eq!((ran.judged, ran.ended), (Ok(Judged::Accepted), Ok(())));
+    let owner = rig.pool.join(names(&rig.pool).remove(0));
+    fs::remove_dir_all(owner.join("0")).unwrap();
+    let found = match rig.held()[..] {
+        [] => "no start directory stands behind the next start's end",
+        _ => "a start directory stands",
+    };
+    assert_eq!(
+        found,
+        "no start directory stands behind the next start's end"
     );
 }

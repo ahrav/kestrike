@@ -26735,6 +26735,39 @@
       "reference": "controlled monotonic microsecond samples, per-read admitted_at and deadline, before-control overdue observer and held device tokens"
     },
     {
+      "id": "soak-holds-its-device-memory-until-a-proven-stop-or-the-boot",
+      "property": "I1; a killed soak's device memory stays held (soak::held, bind::held_record)",
+      "transition": "a start of the soak's acceptance step, and of a bound run's shipped steps, over the scripted native driver, under a state directory and a pool directory of an ordinary file system with the page size given: a first start; a start beside a start that a kill ended behind its record; a start under a mark with no record, with a record cut by one byte, with a recorded file one byte short and with a recorded file gone; a start beside a recorded start under three and under four free 2 MiB pages of node 0 for an arena of four; and the two attaches of one bound run's steps, with the first controller's proven stop between them and a second build asked ahead of the word of that stop and behind it",
+      "invariant": "no page that a device of a killed soak can still write is given to another owner of memory in that boot: a start that may run with no IOMMU maps its arena from a file of a numbered directory of its own under the state directory's name in the pool, and the mark of the boot and the whole held-memory record stand at each connect, the record naming for each start of the boot that holds memory its number, the volume's PCI address and serial and each file of its directory with its length; a start under a mark of the running boot goes on only where the record names a start and each file it names stands at its recorded length or longer, and ends with its own words for a record that does not read, a missing file, a short file, a mark with no recorded start and too few free pages for the arena beside a recorded start, each ahead of any directory of its own; a start unlinks no entry of another start's directory; two functions unlink a start's own entries, HeldStart::clear_behind behind a clean end and HeldMemory::unlink_released for the first arena's file behind the first controller's proven stop, and Start::build refuses that unlink, with the file left, while the start has heard of no proven stop, which a bound run's steps tell it once, behind a stop, an arena release and a drain that each succeeded; a clean end, a proven stop with its teardown, leaves no mark, no record and no directory of the start, and an end with the start attached leaves all three",
+      "job": "workspace",
+      "tests": [
+        "soak::held::tests::a_start_stands_marked_and_recorded_at_its_connect_and_its_clean_end_leaves_no_mark_and_nothing_held",
+        "soak::held::tests::a_start_beside_a_killed_start_goes_on_in_its_own_directory_and_leaves_the_killed_start_s_files",
+        "soak::held::tests::a_start_is_refused_in_its_own_words_where_the_memory_behind_the_mark_is_not_shown_held",
+        "soak::held::tests::a_start_beside_held_files_is_refused_in_its_own_words_where_node_0_has_too_few_free_pages",
+        "soak::held::tests::a_bound_run_s_attach_stands_marked_and_recorded_at_each_connect_and_its_second_build_drops_the_first_arena_s_file",
+        "soak::bound_tests::a_failed_stop_between_the_attaches_ends_the_run_with_its_error_and_no_second_attach",
+        "soak::bound_tests::a_failed_release_between_the_attaches_ends_the_run_with_its_error_and_no_second_attach",
+        "soak::bound_tests::a_failed_drain_between_the_attaches_ends_the_run_with_its_error_and_no_second_attach",
+        "soak::bound_tests::a_run_of_the_ebs_kind_over_a_131_072_grant_attaches_twice_the_second_at_24_and_drains",
+        "bind::held_record::tests::a_record_of_two_starts_encodes_to_its_text_and_the_text_decodes_to_the_record",
+        "bind::held_record::tests::a_text_that_departs_from_the_record_s_form_in_one_place_decodes_to_no_record",
+        "bind::held_record::tests::a_written_record_stands_whole_at_its_name_and_reads_back_and_a_removal_leaves_none",
+        "bind::held_record::tests::an_entry_at_the_record_s_name_that_holds_another_text_reads_as_invalid_data"
+      ],
+      "controls": [
+        {
+          "test": "soak::held::tests::negative_control_a_start_that_writes_its_record_behind_its_open_stands_unrecorded_at_the_connect",
+          "violation": "the mark of the boot stands at the connect and no record stands beside it"
+        },
+        {
+          "test": "soak::held::tests::negative_control_a_killed_start_s_directory_removed_behind_the_next_start_is_told_by_the_listing",
+          "violation": "no start directory stands behind the next start's end"
+        }
+      ],
+      "reference": "the state directory's entries and the pool directory's listing as std::fs reads them, the scripted driver's connect hook, and literals worked from the fixture's mappings record and by hand: the boot's id, the volume's address and serial, one 2 MiB page for the acceptance arena, 4,096 bytes for the stand-in of the native library's file, and each refusal's sentence written out"
+    },
+    {
       "id": "soak-line-writer-bounds-its-kind-probe-and-its-write-by-one-deadline",
       "property": "O5.137",
       "transition": "one line for the soak's bounded line writer (soak::output) over a pipe whose probe of the output's kind, the read of the descriptor's file type, is armed to wait at the writer's test hook ahead of that read until the case drops its release, or five seconds, with a line bound of 100 ms: the line given to the writer's own entry (said), which builds a sink for it, and the line given to the entry the hardware cases use (soak::complain_within), which calls that one",

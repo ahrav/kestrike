@@ -965,6 +965,8 @@ pub(super) trait Attaching<'l, P: Platform, N: Native> {
 
     fn build(&mut self, shape: &AttachShape) -> Result<(Storage<P>, BufferArena<P>), String>;
 
+    fn stopped(&mut self) {}
+
     /// The caller must use this shape to build the storage and arena for [`attach_and_drive`].
     fn first_shape(&self) -> AttachShape;
 }
@@ -1056,6 +1058,12 @@ impl<'l, N: Native> Attaching<'l, LinuxPlatform, N> for Shipped<'l, '_, N> {
         }
     }
 
+    fn stopped(&mut self) {
+        if let Some(start) = self.held.as_deref_mut() {
+            start.stopped();
+        }
+    }
+
     fn first_shape(&self) -> AttachShape {
         AttachShape::expected(self.nvme.kind, CHUNK)
     }
@@ -1126,6 +1134,7 @@ pub(super) fn attach_and_drive<'l, 'c, P: Platform, N: Native, W: Write>(
         return Err(cleaned.join("; "));
     }
     drop(storage);
+    steps.stopped();
     let (mut storage, arena) = steps.build(&selected)?;
     let mut registration = steps.register(env, &arena)?;
     unasked()?;

@@ -4951,6 +4951,7 @@ struct Steps {
     leases: Vec<crate::native::DeviceLease>,
     requests: Vec<u32>,
     builds: Vec<(AttachShape, Log)>,
+    stops: Vec<usize>,
     first: Log,
     first_shape: AttachShape,
     receipt: Vec<u8>,
@@ -4996,6 +4997,7 @@ impl Steps {
             leases: Vec::new(),
             requests: Vec::new(),
             builds: Vec::new(),
+            stops: Vec::new(),
             first: first.clone(),
             first_shape: EBS,
             receipt: Vec::new(),
@@ -5066,6 +5068,10 @@ impl Attaching<'static, TestPlatform, crate::storage::device::Scripted> for Step
             assert_eq!(unsafe { libc::raise(signal) }, 0);
         }
         Ok(disk)
+    }
+
+    fn stopped(&mut self) {
+        self.stops.push(self.builds.len());
     }
 
     fn build(
@@ -5249,6 +5255,11 @@ fn attaches_twice(
         "the soak ran its workload over the silent driver and closed its volume"
     );
     assert_eq!(built_shapes(&steps), [first, selected(granted)]);
+    assert_eq!(
+        steps.stops,
+        [1],
+        "the steps hear of the first proven stop once, ahead of the second build"
+    );
     assert_first_drained_before_the_second_attach(&steps);
     assert_eq!(
         steps.watchdogs_at_second,
@@ -5560,6 +5571,7 @@ fn a_failed_stop_between_the_attaches_ends_the_run_with_its_error_and_no_second_
     assert!(error.starts_with("unregister: "), "{error}");
     assert_eq!(steps.requests, [16], "no second attach");
     assert!(steps.builds.is_empty(), "no rebuild");
+    assert_eq!(steps.stops, [0; 0], "and no word of a proven stop");
     assert_no_run_line(&steps);
     assert!(
         steps.first.calls(Op::Unmap).is_empty(),
@@ -5582,6 +5594,7 @@ fn cleanup_refused_between_the_attaches(
         .expect_err("a cleanup that failed between the attaches ends the run");
     assert_eq!(steps.requests, [16], "no second attach");
     assert!(steps.builds.is_empty(), "no rebuild");
+    assert_eq!(steps.stops, [0; 0], "and no word of a proven stop");
     assert_no_run_line(&steps);
     assert!(!scripted_attached(address));
     (error, steps)
