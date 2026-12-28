@@ -694,9 +694,10 @@ impl SuffixLog {
     /// # Errors
     ///
     /// `Closed` for a required log that never opened. For an open log, `Body`, `Exhausted`, `Capacity`, `Reserved`
-    /// or `Uncertified`, as `record` reads the planned body, compares its last block with the tenure's bound and
-    /// the payload it would bring the tenure's records to with the payload cap, and compares its last block with
-    /// the log's three ends, in that order.
+    /// or `Uncertified`, as `record` reads the planned body, compares its last block with the tenure's bound,
+    /// compares that block with the capacity and, in the same step, the payload the log counts plus the record's
+    /// with the payload cap, and compares the block with the reserved end and with the certified end plus the
+    /// uncertified allowance, in that order.
     pub fn admits_fill(&self, extents: usize) -> Result<(), SuffixRefusal> {
         if !self.required {
             return Ok(());
