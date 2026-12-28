@@ -1436,17 +1436,17 @@ fn a_change_of_the_file_s_length_ahead_of_an_in_place_raise_or_behind_its_sync_r
         Err((NotFound, text.to_owned()))
     };
     let rows = [
-        ("ahead", 4_159, invalid(), Some(1)),
-        ("ahead", 4_161, invalid(), Some(1)),
+        ("ahead", 8_319, invalid(), Some(1)),
+        ("ahead", 8_321, invalid(), Some(1)),
         ("ahead", 0, invalid(), Some(1)),
-        ("ahead, linked", 4_159, linked(), Some(1)),
-        ("ahead, renamed", 4_159, lost(), Some(1)),
-        ("behind", 4_159, invalid(), Some(2)),
-        ("behind", 4_161, invalid(), Some(2)),
-        ("behind", 4_224, invalid(), Some(2)),
+        ("ahead, linked", 8_319, linked(), Some(1)),
+        ("ahead, renamed", 8_319, lost(), Some(1)),
+        ("behind", 8_319, invalid(), Some(2)),
+        ("behind", 8_321, invalid(), Some(2)),
+        ("behind", 8_448, invalid(), Some(2)),
         ("behind", 0, invalid(), Some(1)),
-        ("behind, a new mark", 4_159, invalid(), Some(2)),
-        ("behind, renamed", 4_159, lost(), Some(2)),
+        ("behind, a new mark", 8_319, invalid(), Some(2)),
+        ("behind, renamed", 8_319, lost(), Some(2)),
     ];
     let mut seen = Vec::new();
     for &(case, length, ..) in &rows {
@@ -1459,8 +1459,8 @@ fn a_change_of_the_file_s_length_ahead_of_an_in_place_raise_or_behind_its_sync_r
         let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
         assert_eq!(
             file.metadata().unwrap().len(),
-            4_160,
-            "a header and 64 slots of 64 bytes each"
+            8_320,
+            "a header and 64 slots of 128 bytes each"
         );
         let (from, to) = (path.clone(), aside.clone());
         let change = move || {

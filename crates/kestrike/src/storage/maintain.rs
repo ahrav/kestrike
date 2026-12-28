@@ -5,12 +5,11 @@
 //! Stages, in the persistent cycle Fills, Certify, Reclaim, Expiry,
 //! Headroom, one bounded unit each per call: fill service on a run of
 //! shards' tables from the shard cursor, at most one certification call, slot
-//! service on the volume (Reclaim), one expiry step on the volume, and
+//! service on the volume (Reclaim), and
 //! headroom steps in the volume's one domain, a further one behind each
 //! recorded eviction while admission is open, the suffix queue admits it and
 //! the allowance funds the stage's minimum. The last three do nothing while
-//! an attach is unfinished, and no headroom step runs behind an expiry step
-//! of the same call that removed a resident. The Fills run covers every
+//! an attach is unfinished. The Fills run covers every
 //! shard the allowance funds beyond the minima of the stages still to run
 //! in the call, at most once around the shards, so a call funded for the
 //! whole run covers every shard and a smaller allowance covers a prefix and
@@ -152,7 +151,9 @@ use super::allocation::{AllocationId, RetireOutcome};
 use super::attempt::{FILL_SERVICE_PER_RECORD, FillServiceError};
 use super::budget::{BudgetDimension, WorkBudget, WorkKind};
 use super::closing::{CloseError, ClosingReport};
-use super::evict::{Admit, AllowanceRound, Commit, EvictError, EvictReport, SELECT_MIN};
+use super::evict::{
+    Admit, AllowanceRound, Commit, EvictError, EvictReport, SELECT_MIN, SweepWords,
+};
 use super::fill;
 use super::finalize::Phase;
 use super::gate::{GateError, RootGate};
@@ -232,14 +233,11 @@ pub(super) struct MaintainCursor {
     /// shorter than two passes over the domain's members.
     refused_commits: AtomicUsize,
     pub(super) allowance: AllowanceRound,
+    pub(super) sweep: SweepWords,
     pub(super) restart_at_tail: std::sync::atomic::AtomicBool,
     /// `kept_limit` holds `1` until the Headroom stage's first reading, then
     /// stores each reading's `min_free_slots` capped at [`KEPT_MOST`].
     pub(super) kept_limit: std::sync::atomic::AtomicU32,
-    /// `met_step` holds `u64::MAX` until the Headroom stage's first reading, then
-    /// stores the pool's insertion clock at that reading and at each later
-    /// reading that is not short while the longest free run holds the kept run.
-    pub(super) met_step: AtomicU64,
     /// Saturating totals over every call; they decide nothing.
     pub(super) evicted: AtomicU64,
     pub(super) expired: AtomicU64,
@@ -259,9 +257,9 @@ impl MaintainCursor {
             certify_stalled: std::sync::atomic::AtomicBool::new(false),
             refused_commits: AtomicUsize::new(0),
             allowance: AllowanceRound::none(),
+            sweep: SweepWords::none(),
             restart_at_tail: std::sync::atomic::AtomicBool::new(false),
             kept_limit: std::sync::atomic::AtomicU32::new(1),
-            met_step: AtomicU64::new(u64::MAX),
             evicted: AtomicU64::new(0),
             expired: AtomicU64::new(0),
             short_stages: AtomicU64::new(0),
@@ -377,6 +375,8 @@ pub struct DomainReport {
     pub longest_run: u64,
     /// KEPT-RUN's threshold in units.
     pub kept_run: u64,
+    pub sweep_step: u64,
+    pub sweep_taken: u32,
 }
 
 impl DomainReport {
@@ -393,8 +393,7 @@ impl DomainReport {
     /// When `policy_keeps_runs` returns true, `low_short` uses `placeable_units` as its free-unit baseline.
     fn policy_keeps_runs(&self) -> bool {
         let payload_units = self.used_units + self.free_units;
-        self.free_units <= payload_units / 32
-            && (self.ordered || self.members as u64 * self.charge_units <= 8 * self.used_units)
+        self.ordered && self.free_units <= payload_units / 32
     }
 
     /// LOW-UNITS treats `escrow_units` as consumed because builders have a claim on those units.
@@ -410,6 +409,12 @@ impl DomainReport {
 
     pub(super) fn short(&self) -> bool {
         self.members > 0 && (self.units_short() || self.slots_short())
+    }
+
+    pub(super) fn pressed(&self) -> bool {
+        self.longest_run < self.kept_run
+            || 2 * self.free_slots < self.min_free_slots
+            || 2 * self.free_units.saturating_sub(self.escrow_units) < self.low_units
     }
 
     fn admit(&self) -> Admit {
@@ -697,6 +702,7 @@ impl<P: Platform> Storage<P> {
         let io_before = (budget.operations_used(), budget.bytes_used());
         let mut stage = MaintainStage::ALL[cursor.stage.load(Ordering::Relaxed)];
         report.started_in = stage;
+        let mut pressed = false;
         for position in 0..MaintainStage::ALL.len() {
             #[cfg(test)]
             if let Some(interpose) = INTERPOSE_BEFORE_STAGE.with(std::cell::Cell::get) {
@@ -712,7 +718,8 @@ impl<P: Platform> Storage<P> {
                 report.more_work = true;
                 break;
             }
-            let deferred = matches!(stage, MaintainStage::Headroom) && report.expired != 0;
+            let deferred =
+                matches!(stage, MaintainStage::Headroom) && report.expired != 0 && !pressed;
             // A stage's operation and byte minima are zero, so only CPU can
             // leave it short.
             if !deferred && budget.remaining() < minima[stage as usize] {
@@ -734,8 +741,12 @@ impl<P: Platform> Storage<P> {
                 }
                 MaintainStage::Certify => self.certify_stage(budget, report),
                 MaintainStage::Reclaim => self.reclaim_stage(budget, report),
-                MaintainStage::Expiry => self.expiry_stage(budget, report, removed),
-                MaintainStage::Headroom if deferred => report.more_work = true,
+                MaintainStage::Expiry => {
+                    pressed = self.expiry_stage(minima[stage as usize], budget, report, removed);
+                }
+                MaintainStage::Headroom if deferred => {
+                    report.more_work = true;
+                }
                 MaintainStage::Headroom => {
                     self.headroom_stage(marks, minima[stage as usize], budget, report, removed);
                 }
@@ -1012,49 +1023,66 @@ impl<P: Platform> Storage<P> {
     #[inline(never)]
     fn expiry_stage(
         &self,
+        minimum: usize,
         budget: &mut WorkBudget,
         report: &mut MaintainReport,
         removed: &mut dyn FnMut(RemovedMember),
-    ) {
+    ) -> bool {
         report.expiry.ran = true;
-        match self.expire_step(budget) {
-            Ok(swept) => {
-                report.expiry.visited = swept.visited;
-                report.expiry.done = !swept.budget_exhausted
-                    && !swept.clock_unavailable
-                    && !matches!(
-                        swept.commit,
-                        Some(Commit::Contended | Commit::Poisoned | Commit::Corrupt)
-                    );
-                report.clock_unavailable |= swept.clock_unavailable;
-                report.tally(
-                    Retention {
-                        held: swept.held,
-                        unpublished: swept.unpublished,
-                        detached_seen: swept.detached_seen,
-                        stale_marks: swept.stale_marks,
-                    },
+        let mut pressed = false;
+        loop {
+            let swept = match self.expire_step(budget) {
+                Ok(swept) => swept,
+                Err(error) => {
+                    report.contended += 1;
+                    report.more_work |= error == EvictError::Gate(GateError::Contended);
+                    return pressed;
+                }
+            };
+            pressed |= swept.pressed;
+            report.expiry.visited += swept.visited;
+            report.expiry.done = !swept.budget_exhausted
+                && !swept.clock_unavailable
+                && !matches!(
                     swept.commit,
-                    false,
-                    removed,
+                    Some(Commit::Contended | Commit::Poisoned | Commit::Corrupt)
                 );
-                // A removal that happened, here or by another caller, or
-                // may happen soon leaves more to sweep, as the sweep stopped
-                // at its candidate; a poisoned or malformed shard never will.
-                let pending = matches!(
-                    swept.commit,
-                    Some(
-                        Commit::Evicted { .. }
-                            | Commit::Absent
-                            | Commit::Replacing
-                            | Commit::Contended
-                    )
-                );
-                report.more_work |= swept.budget_exhausted || pending;
-            }
-            Err(error) => {
-                report.contended += 1;
-                report.more_work |= error == EvictError::Gate(GateError::Contended);
+            report.clock_unavailable |= swept.clock_unavailable;
+            report.tally(
+                Retention {
+                    held: swept.held,
+                    unpublished: swept.unpublished,
+                    detached_seen: swept.detached_seen,
+                    stale_marks: swept.stale_marks,
+                },
+                swept.commit,
+                false,
+                removed,
+            );
+            // A removal that happened, here or by another caller, or
+            // may happen soon leaves more to sweep, as the sweep stopped
+            // at its candidate; a poisoned or malformed shard never will.
+            let pending = matches!(
+                swept.commit,
+                Some(
+                    Commit::Evicted { .. } | Commit::Absent | Commit::Replacing | Commit::Contended
+                )
+            );
+            report.more_work |= swept.budget_exhausted || pending;
+            let recorded = matches!(
+                swept.commit,
+                Some(Commit::Evicted {
+                    retirement: RetireOutcome::Recorded,
+                    ..
+                })
+            );
+            let again = recorded
+                && !self.closed().load(Ordering::Relaxed)
+                && !self.maintain.window().chosen()
+                && self.queue_admits_repeat() == Ok(true)
+                && budget.remaining() >= minimum;
+            if !again {
+                return pressed;
             }
         }
     }
@@ -1095,11 +1123,6 @@ impl<P: Platform> Storage<P> {
                 let met = !short && read.longest_run >= read.kept_run;
                 if met {
                     tables.domain.bound_since = 0;
-                }
-                let met_step = &self.maintain.met_step;
-                if met || met_step.load(Ordering::Relaxed) == u64::MAX {
-                    let clock = self.pool.insert_step.load(Ordering::Relaxed);
-                    met_step.store(clock, Ordering::Relaxed);
                 }
                 if read.kept_run != 0 && read.longest_run >= read.kept_run {
                     self.maintain.window().end();
@@ -1328,6 +1351,7 @@ impl<P: Platform> Storage<P> {
         // One escrow sample prices both fields, so a gate-free refund
         // between two reads cannot leave them disagreeing.
         let escrow_units = self.pool.telemetry().escrow();
+        let sweep = self.sweep();
         DomainReport {
             free_units,
             placeable_units,
@@ -1353,6 +1377,8 @@ impl<P: Platform> Storage<P> {
             read_limit: marks.read_units,
             longest_run: tables.longest_free_run(),
             kept_run: self.pool.telemetry().kept_run(),
+            sweep_step: sweep.start,
+            sweep_taken: sweep.victims,
         }
     }
 }
