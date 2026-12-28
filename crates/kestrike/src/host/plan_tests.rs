@@ -3795,11 +3795,19 @@ struct Popular {
     gap: u64,
     rolls: bool,
     through: bool,
-    first: bool,
     ttl_ms: u32,
 }
 
-fn popular_reads(cell: &Popular) -> (u64, u64) {
+/// PUTs in [`popular_reads`] request a one-hour object lifetime when `cell.ttl_ms` equals `POPULAR_TTL_MS`.
+const POPULAR_TTL_MS: u32 = 3_600_000;
+
+/// Across all counted tenures, at most one in `FIRST_READS_A_MISS` of the first `popular` GETs per tenure ends
+/// `Missing`.
+const FIRST_READS_A_MISS: u64 = 4;
+
+/// `popular_reads` returns `(GETs, Missing, (GETs, Missing))` for counted tenures. The inner pair counts each
+/// tenure's first `popular` GETs.
+fn popular_reads(cell: &Popular) -> (u64, u64, (u64, u64)) {
     use crate::failover::takeover::tests::designate;
     const TENURES: (usize, usize) = (6, 8);
     let config = Config {
@@ -3815,13 +3823,14 @@ fn popular_reads(cell: &Popular) -> (u64, u64) {
     let object = vec![0x5A_u8; 1024];
     let (mut clock, mut due, mut next, mut unread) = (0_u64, 0_u64, 0_u32, 1_u32 << 21);
     let mut owed = std::collections::VecDeque::new();
-    let (mut reads, mut missing) = (0_u64, 0_u64);
+    let (mut reads, mut missing, mut first) = (0_u64, 0_u64, (0_u64, 0_u64));
+    let object = (object.as_slice(), cell.ttl_ms);
     for turn in 0..TENURES.0 + TENURES.1 {
+        let begun = next;
         let (mut rounds, mut open, mut refused) = (0_u64, false, 0_u32);
         let (mut fetch, mut upload, mut refill) = (None, None, None);
         let (mut getting, mut putting) = (None::<u32>, None::<u32>);
         let (mut rest, mut held, mut cut) = (0_u64, 0_u64, None::<Volume>);
-        let mut gets = 0_u32;
         let script = &mut |round: &mut Round<'_, '_>| {
             (rounds, clock) = (rounds + 1, clock + 1);
             open = open || matches!(round.storage.with_suffix(|log| log.is_open()), Ok(true));
@@ -3836,7 +3845,7 @@ fn popular_reads(cell: &Popular) -> (u64, u64) {
             let reader = &mut round.clients[1];
             if let Some(index) = putting {
                 let key = (turning_key(index), 0);
-                match put_for(reader, &mut refill, key, (&object, cell.ttl_ms), round.now).0 {
+                match put_for(reader, &mut refill, key, object, round.now).0 {
                     None => {}
                     Some(UploadOutcome::Published) => putting = None,
                     Some(_) => {
@@ -3847,13 +3856,13 @@ fn popular_reads(cell: &Popular) -> (u64, u64) {
             } else if let Some(index) = getting {
                 if let Some((outcome, _)) = get(reader, &mut fetch, turning_key(index), round.now) {
                     getting = None;
-                    gets += 1;
-                    let passed = cell.first && gets > cell.popular;
-                    let counted = u64::from(turn >= TENURES.0 && !passed);
+                    let counted = u64::from(turn >= TENURES.0);
+                    let early = counted * u64::from(next - begun <= cell.popular);
                     match outcome {
-                        Fetched::Complete => reads += counted,
+                        Fetched::Complete => (reads, first.0) = (reads + counted, first.0 + early),
                         Fetched::Missing => {
                             (reads, missing) = (reads + counted, missing + counted);
+                            first = (first.0 + early, first.1 + early);
                             owed.push_back(index);
                         }
                         _ => {}
@@ -3876,8 +3885,7 @@ fn popular_reads(cell: &Popular) -> (u64, u64) {
                 rest -= 1;
             } else {
                 let key = (turning_key(unread), 0);
-                let lived = (&object[..], cell.ttl_ms);
-                match put_for(&mut round.clients[0], &mut upload, key, lived, round.now).0 {
+                match put_for(&mut round.clients[0], &mut upload, key, object, round.now).0 {
                     None => {}
                     Some(UploadOutcome::Published) => {
                         (unread, refused, rest) = (unread + 1, 0, cell.gap);
@@ -3904,7 +3912,7 @@ fn popular_reads(cell: &Popular) -> (u64, u64) {
             }
         }
     }
-    (reads, missing)
+    (reads, missing, first)
 }
 
 #[test]
@@ -3917,10 +3925,9 @@ fn an_owner_that_rolls_as_its_plan_does_reads_every_key_of_a_popular_set_at_each
             gap: 0,
             rolls: true,
             through: false,
-            first: false,
-            ttl_ms: 60_000,
+            ttl_ms: POPULAR_TTL_MS,
         };
-        let (reads, missing) = popular_reads(&cell);
+        let (reads, missing, _) = popular_reads(&cell);
         assert!(
             reads >= 900 && missing == 0,
             "{popular} keys, a GET each {every} rounds: {missing} of {reads} reads ended Missing"
@@ -3937,10 +3944,9 @@ fn an_owner_that_serves_reads_through_its_rolls_keeps_forty_nine_reads_in_fifty_
             gap: 0,
             rolls: true,
             through: true,
-            first: false,
-            ttl_ms: 60_000,
+            ttl_ms: POPULAR_TTL_MS,
         };
-        let (reads, missing) = popular_reads(&cell);
+        let (reads, missing, _) = popular_reads(&cell);
         assert!(
             reads >= 900 && 50 * missing <= reads,
             "{popular} keys, a GET each {every} rounds: {missing} of {reads} reads ended Missing"
@@ -3956,17 +3962,25 @@ fn an_owner_whose_tenures_end_in_a_power_cut_keeps_four_reads_in_five_of_a_popul
         gap: 40,
         rolls: false,
         through: false,
-        first: false,
-        ttl_ms: 60_000,
+        ttl_ms: POPULAR_TTL_MS,
     };
-    let (reads, missing) = popular_reads(&cell);
+    let (reads, missing, (first, lost)) = popular_reads(&cell);
     assert!(
         reads >= 5_000 && 5 * missing <= reads,
         "{missing} of {reads} reads ended Missing"
     );
+    assert_eq!(
+        missing - lost,
+        0,
+        "reads of a key ended Missing behind a read of it in the same tenure"
+    );
+    assert!(
+        FIRST_READS_A_MISS * lost <= first,
+        "{lost} of {first} first reads of a key in its tenure ended Missing"
+    );
 }
 
-fn popular_reads_keyed(cell: &Popular) -> (u64, u64) {
+fn popular_reads_keyed(cell: &Popular) -> (u64, u64, (u64, u64)) {
     use crate::host::duties::capture_tests::KEYED_ALONE;
     KEYED_ALONE.set(true);
     let read = popular_reads(cell);
@@ -3983,11 +3997,10 @@ fn an_owner_whose_tenures_end_in_a_power_cut_ends_no_more_reads_missing_than_a_w
         gap: 40,
         rolls: false,
         through: false,
-        first: false,
         ttl_ms: 60_000,
     };
-    let (reads, missing) = popular_reads(&cell);
-    let (keyed_reads, keyed_missing) = popular_reads_keyed(&cell);
+    let (reads, missing, _) = popular_reads(&cell);
+    let (keyed_reads, keyed_missing, _) = popular_reads_keyed(&cell);
     assert!(
         reads >= 5_000 && keyed_reads >= 5_000 && missing <= keyed_missing,
         "{missing} of {reads} reads ended Missing, and {keyed_missing} of {keyed_reads} with no hand stated"
@@ -4003,11 +4016,10 @@ fn an_owner_cut_beside_a_fill_each_ten_rounds_ends_a_twentieth_fewer_reads_missi
         gap: 10,
         rolls: false,
         through: false,
-        first: false,
         ttl_ms: 60_000,
     };
-    let (reads, missing) = popular_reads(&cell);
-    let (keyed_reads, keyed_missing) = popular_reads_keyed(&cell);
+    let (reads, missing, _) = popular_reads(&cell);
+    let (keyed_reads, keyed_missing, _) = popular_reads_keyed(&cell);
     assert!(
         reads >= 5_000 && keyed_reads >= 5_000 && 20 * missing <= 19 * keyed_missing,
         "{missing} of {reads} reads ended Missing, and {keyed_missing} of {keyed_reads} with no mark set"
@@ -4023,11 +4035,10 @@ fn an_owner_of_hour_long_objects_cut_at_each_tenure_ends_a_read_in_a_thousand_mi
         gap: 40,
         rolls: false,
         through: false,
-        first: false,
-        ttl_ms: 3_600_000,
+        ttl_ms: POPULAR_TTL_MS,
     };
-    let (reads, missing) = popular_reads(&cell);
-    let (keyed_reads, keyed_missing) = popular_reads_keyed(&cell);
+    let (reads, missing, _) = popular_reads(&cell);
+    let (keyed_reads, keyed_missing, _) = popular_reads_keyed(&cell);
     assert!(
         reads >= 5_000 && 1_000 * missing <= reads && 100 * keyed_missing >= keyed_reads,
         "{missing} of {reads} reads ended Missing, and {keyed_missing} of {keyed_reads} with no mark set"
@@ -4043,11 +4054,10 @@ fn an_owner_that_rolls_beside_fills_at_half_its_read_rate_gives_up_a_tenth_of_th
         gap: 40,
         rolls: true,
         through: false,
-        first: true,
         ttl_ms: 60_000,
     };
-    let (reads, missing) = popular_reads(&cell);
-    let (keyed_reads, keyed_missing) = popular_reads_keyed(&cell);
+    let (_, _, (reads, missing)) = popular_reads(&cell);
+    let (_, _, (keyed_reads, keyed_missing)) = popular_reads_keyed(&cell);
     assert!(
         reads == 8 * 410
             && keyed_reads == reads
