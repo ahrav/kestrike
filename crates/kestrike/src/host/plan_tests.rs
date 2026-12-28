@@ -6716,6 +6716,46 @@ fn a_full_shard_of_each_sizing_passes_a_chain_in_under_one_placement_in_a_millio
     }
 }
 
+/// A shard of at most 14,336 entries holds an overflow bucket for each fourteen of them, and a larger one a
+/// bucket for each fifty-six. The counts are worked by hand: `14336 / 14`, `ceil(14337 / 56)`, `28672 / 56`,
+/// `ceil(1000064 / 56)` and `1835008 / 56`.
+///
+/// For each larger shard the pool stands above the entries that the sizing model places in overflow buckets at
+/// the mean: an entry is placed there only where the `N - 1` other entries left fourteen or more in its base
+/// bucket, which the model gives a probability below 0.0129, the tail of a Poisson count of mean 7 from 14 on
+/// (0.01281), and the pool holds 1.38 times `0.0129 * N` buckets. A pool of a bucket for each eighty entries
+/// fails the last comparison.
+#[test]
+fn a_shard_past_one_link_holds_a_quarter_of_the_overflow_buckets_above_the_model_s_mean() {
+    use crate::index::tail_above;
+    let rows = [
+        (1_984_u64, 2_048_usize, 147_usize),
+        (14_272, 14_336, 1_024),
+        (14_273, 14_337, 257),
+        (28_608, 28_672, 512),
+        (1_000_000, 1_000_064, 17_859),
+        (1_834_944, 1_835_008, 32_768),
+    ];
+    for (keys, slots, pool) in rows {
+        let (_, plan) = of_keys(keys);
+        let shard = plan.index.shards()[0];
+        assert_eq!(
+            (shard.visible, shard.overflow),
+            (slots, pool),
+            "{keys} keys"
+        );
+        if slots <= 14_336 {
+            continue;
+        }
+        let full = tail_above(slots as u64 - 1, shard.base as u64, 13);
+        assert!(full < 0.0129, "{keys} keys: {full}");
+        assert!(
+            pool as f64 >= 1.38 * 0.0129 * slots as f64,
+            "{keys} keys: {pool}"
+        );
+    }
+}
+
 fn chained(plan: &Plan, pair: (u64, u64), count: usize) -> Vec<[u8; 32]> {
     let hasher = KeyHasher::with_key_pair(pair.0, pair.1);
     let bucket = |key: &[u8; 32]| {

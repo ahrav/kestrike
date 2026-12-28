@@ -814,6 +814,31 @@ fn links(limit: usize) -> usize {
     }
 }
 
+/// `limit` counts visible entries per shard. The return value is the shard's overflow pool as a share of the
+/// buckets that would hold every entry, one for each fourteen.
+///
+/// A shard that admits at most [`ONE_LINK`] entries keeps the whole share, which is at most 1,024 buckets. A
+/// larger shard keeps a quarter of it, a bucket for each fifty-six entries.
+///
+/// Under the sizing model of [`links`], and with removals that do not depend on a key's bucket, a publication
+/// is placed in an overflow bucket only where the fourteen pairs of its base bucket are held, which has
+/// probability `P(Bin(N - 1, 1 / B) >= 14)`, below 0.0129 at `N = 7 * B`, the fullest shard the load admits.
+/// A full shard so holds at most `0.0129 * N` entries in overflow buckets at the mean, and no more linked
+/// overflow buckets that hold an entry than that. The quarter is `N / 56` buckets, 1.38 times `0.0129 * N`.
+/// A publication that needs an overflow bucket while the pool holds none is refused as `IndexFull`, as one
+/// whose chain holds `D` links is.
+fn pool(limit: usize) -> Ratio {
+    let denominator = if limit.saturating_mul(SHARDS) > ONE_LINK {
+        4
+    } else {
+        1
+    };
+    Ratio {
+        numerator: 1,
+        denominator,
+    }
+}
+
 /// The index's validated configuration over `storage`: [`SHARDS`] shards that admit as many visible entries
 /// each as `storage` holds object slots, with `fills` fill records, one for each PUT of the plan's shape: a PUT
 /// takes one at its BEGIN, and maintenance returns it behind the fill. A tenure bounds the history a later load
@@ -837,10 +862,7 @@ fn shard_config<'a>(limits: &'a [usize; SHARDS], fills: &'a [usize; SHARDS]) -> 
             numerator: 1,
             denominator: 2,
         },
-        overflow: Ratio {
-            numerator: 1,
-            denominator: 1,
-        },
+        overflow: pool(limits[0]),
         depth: links(limits[0]),
         batch_max: 4,
         fills,
