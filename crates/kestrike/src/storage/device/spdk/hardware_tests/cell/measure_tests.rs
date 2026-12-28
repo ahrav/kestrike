@@ -1157,9 +1157,9 @@ fn a_whole_run_whose_generator_is_null_ends_with_exit_1_and_the_cut_generator() 
     let usage = USAGE.replace('\n', " ");
     let sentences = [
         "The probe's form of generator is an object of exactly those six members, each an integer from 0 to 18446744073709551615.",
-        "A run whose five phases ran with no cut and whose generator is null or of any other form ends with exit 1 and the cut generator, with no judge and no MEASURE line, so a record of exit 0 holds a generator of the probe's form.",
+        "A run whose phases ran with no cut and whose generator is null or of any other form ends with exit 1 and the cut generator, with no judge and no MEASURE line, so a record of exit 0 holds a generator of the probe's form.",
         "The generator's cut, behind the last phase and ahead of the judge: generator, where the five phases ran with no cut and generator is null or of another form.",
-        "a phase was cut, generator is null or of another form behind five uncut phases (the cut generator),",
+        "a phase was cut, generator is null or of another form behind uncut phases (the cut generator),",
         "a step of the teardown failed or left a driver or the environment standing,",
         "Exit 0: every phase ran, generator is of the probe's form, the samples file was published, and the judge exited 0 inside the limit with standard output the command takes, where none of the ends of exit 1 below stands. Where no end of exit 1 stands, a judge that exits 0 and prints no MEASURE line ends the command with exit 0, no MEASURE line and a RECORD whose measures is 0 and whose verdict is none.",
         "The command runs the judge without its flag --gets. In that run a tools build that meets the condition under KESTRIKE_CELL_TOOLS prints MEASURE lines alone, and the command takes no other line: a GETS line there ends the command with exit 1. A tools build that takes --gets prints, in a run of `measure-judge samples --gets` over the published samples file that exits 0, one GETS line for each phase behind its MEASURE lines: the phase's gets and those of them that ended refused and error. A run of it that exits 1 gives no count, and it exits 1 for a file with a phase left open or absent, for one in which a get ended mismatched and for one in which one measure counts more than 2^25 rows, the judge's limit of rows of one measure. A GETS line counts every get row of its phase, and its counts are held to no limit of rows.",
@@ -4753,11 +4753,19 @@ fn a_run_that_ends_behind_its_saturation_with_a_mismatched_get_is_refused_by_its
     let counted = "let mismatched = ran.as_ref().map_or(0, |ran| ran.samples.mismatched());";
     let (ahead, behind) = source.split_once(counted).expect("the command counts them");
     assert!(!ahead.contains("ran.map(shed)") && behind.contains("ran.map(shed)"));
-    let judged = "if end == End::Saturation {\n                return short_held(mismatched);";
+    let judged = "if end == End::Saturation {\n                binding::state_held(sealing.as_ref(), &inputs.state)?;\n                return short_held(mismatched);";
     assert!(
         behind.contains(judged),
         "the short run's judge reads the count"
     );
+    let wired = [
+        "pooled(compare, tape.header().seed, &plan).map_err(Untenured::refused)?;",
+        "Some(_) => generator_timed(&ran.samples),",
+        "            compare: compare.word(),\n            end,\n",
+    ];
+    for line in wired {
+        assert_eq!(source.matches(line).count(), 1, "{line}");
+    }
 }
 
 #[test]

@@ -336,8 +336,8 @@ RECORD states the word under compare.
 Under whole the owner's thread draws each fill's body ahead of the fill's start and compares every byte of
 every hit with a stream it draws again. Under edges the command draws a pool of bytes from the seed once,
 behind the bind and ahead of the first zeroing, and makes no byte of a body in a phase: the pool holds 8192
-blocks of 64 bytes and a run of 524288 bytes more than the largest record less 64. An object of a key and a
-version is one of the blocks and then a slice of the run that starts at a multiple of 64 bytes: the pair of the
+blocks of 64 bytes and a run of 67108864 bytes more than the largest record less 64. An object of a key and a
+version is one of the blocks and then a slice of the run that starts at a multiple of 8192 bytes: the pair of the
 block and the slice's start is one of 67108864, by the key times 4 plus the version's remainder by 4, so two
 objects of keys below 16777216 whose keys differ, or whose versions differ by 1 to 3, hold different pairs.
 Every record of the workload holds 128 bytes or more, a block and 64 bytes of the run: a workload with a
@@ -345,7 +345,7 @@ shorter record is refused under edges behind the bind, with the cut pool. A fill
 pieces of the pool.
 The compare of a get reads, for every get, the first 64 bytes and the last 64 bytes that the read hands off
 against the object of the asked key, of the version of the read's first chunk and of the asked class's length,
-and for one get in 64, drawn from the seed and the get's number in its phase's loop, every byte. The key, the
+and for about one get in 64, each drawn from the seed and the get's number in its phase's loop, every byte. The key, the
 split and the length that the read completes with are held to the asked ones, and the version to the one of
 the read's first chunk, under either word,
 and the product verifies each byte it hands off against its own checksums under either word. The edges
@@ -355,7 +355,7 @@ mismatched.
 Under edges the generator's reading is of the edges compare, and no pattern is compared behind the last
 phase: the saturation's loop reads CLOCK_MONOTONIC in nanoseconds ahead of and behind each compare of a chunk
 and sums the differences. compared_bytes is the count of the bytes that the compare read for the saturation's
-gets, the two ends of each and every byte of one in 64, which stands below hit_bytes; pattern_us is the time
+gets, the two ends of each and every byte of about one in 64, which can stand below hit_bytes; pattern_us is the time
 that 67108864 bytes take at that rate, in whole microseconds rounded up and at least 1, and share_ppm is the
 stated quotient. A reading that fails, or a sum past 64 bits, leaves generator null.
 A run of the class candidate, baseline or noise takes the whole compare and five phases alone, since the
@@ -370,11 +370,14 @@ three words and ends behind the third; and no judge starts, which takes a file o
 of exit 1 the command ends with exit 0, no MEASURE line, its BUSY line and a RECORD whose measures is 0 and
 whose verdict is none. A run of three phases in which a get ended mismatched ends with exit 1, and RECORD
 states under judge the count of those gets. Such a run leaves the owner file of its clean stop in the state
-directory, where a full run's second zeroing removes it. No figure of such a run shows anything of a restart or a refill, so none shows
-anything of the invariants I2, I4 or I6. RECORD
+directory, where a full run's second zeroing removes it. No figure of such a run shows anything of a
+restart or a refill. The trace tool measure-trace takes a run of five phases: under
+KESTRIKE_CELL_ENDS=saturation the measure ends well and the trace tool then fails for the judge that did not
+run. RECORD
 states under phases the names of the phases whose timed loop ran to its closing line, in their order: the
 five of a run that ran to its end, load, steady and saturation of a run that ended behind its saturation,
-and fewer for a run that was cut; in the record of a run under KESTRIKE_CELL_ENDS=saturation,
+and fewer for a run that was cut ahead of a phase's closing line; in the record of a run under
+KESTRIKE_CELL_ENDS=saturation,
 gets_reported_from_draining and payload_writes hold those three phases' keys and no key of restart or refill.
 Optional: KESTRIKE_CELL_CLOCK, the clock provider of each tenure's volume: segment, which is also what an
 unset variable reads, or scripted. Another word, an empty one included, is refused at the input check. Under
@@ -385,31 +388,39 @@ arguments (smeared UTC, 4 read attempts, a bracket of 1 ms), and its storage tak
 (10 ms, 200 ppm); each turn of the owner reads CLOCK_MONOTONIC once, hands the reading to the storage as its
 tick and polls the volume with it in microseconds. Each reader is opened and read once at the draw of its
 session, ahead of the phase that opens its tenure, two readers an open. A reader waits until the daemon has
-written once more, about a second where the files stand and no writer shows. Each open of RECORD states under
+written once more, about a second where the files stand and no writer shows, and ends that wait at the
+command's limit; a draw behind the limit cuts the run as limit. Each open of RECORD states under
 clock_wait_us the wait of the reader whose attach stands, in microseconds on CLOCK_MONOTONIC around its opening
 and first read, and null under scripted. A shipped start pays that wait inside its restart: read a restart's
 row with that figure beside it.
 RECORD states under clock the word scripted, or, under the shipped provider, segment where the volume's clock
 report behind every phase states the provider's last reading trusted and counts no publication without a
-portable deadline, and segment-untrusted where one phase's report does not or the run closed no phase.
+portable deadline, and segment-untrusted where one phase's report does not, where an open refused its warm
+load for its clock, or where the run closed no phase.
 clock_cause is null beside scripted and segment, and beside segment-untrusted the first such cause: unread, the
-reader's cause, or absent and the cause of the count.
+reader's cause, absent and the cause of the count, or warm load and that load's clock reason.
+A run of the class candidate, baseline or noise whose RECORD reads segment-untrusted starts no judge: it ends
+with exit 1, no MEASURE line and the cause under judge, since the runs of those classes give a sealed row its
+values and a MEASURE line states no clock. Such a run takes a trusted provider or KESTRIKE_CELL_CLOCK=scripted.
+A run of the class characterization is judged under either reading.
 A run that reads segment-untrusted serves for tuning and gives no restart figure of a shipped owner. An
 untrusted reading stores a fill with no portable deadline, the warm load of restart omits each such entry, and
 the open falls back to a cold one with the code Installed, so first-recovered-hit reads the whole restart span.
 The provider reads trusted on a host whose bounded-clock daemon writes the segment: on AArch64 the daemon of
 crates/kestrike/clock-daemon, installed as /usr/local/bin/kestrike-clockbound under the units
 kestrike-clock.service and kestrike-clock-record.service, with /dev/vmclock0 and chrony's maxclockerror 50; on
-x86-64 the vendor's clockbound daemon. kestrike-inspect clock-probe shows that it stands: it prints
-writer=admitted and a trusted reading.
+x86-64 the vendor's clockbound daemon. kestrike-inspect clock-probe with the reader's arguments (--scale
+utc-smeared --read-attempts 4 --bracket-limit-ns 1000000 --max-uncertainty-ns 10000000 --wait-ms 30000) shows
+that it stands: it prints writer=admitted and a reading of trust=trusted, and exits 0.
 Each open of RECORD states under label the label that the open stood under: shared where the tenure holds the
 shared reach's session alone, else committed or pending by the enrolled record's label, or unlabeled; a
 refused open states null.
 RECORD states under journal the word closed, since the measured owner acknowledges a fill with no suffix log
 open. A shipped owner writes a block of its journal for its fills, so no fill figure and no mixed figure of
 this command is a shipped owner's.
-The two words are the measure command's own: the composed measure and the measure of io2 read neither, compare
-whole, draw each body ahead of its fill and run five phases.
+KESTRIKE_CELL_COMPARE, KESTRIKE_CELL_ENDS and KESTRIKE_CELL_CLOCK are the measure command's own: the composed
+measure and the measure of io2 read none of them, compare whole, draw each body ahead of its fill, run five
+phases, attach the cases' clock and keep the harness's bounds where KESTRIKE_CELL_SHAPE is unset.
 Behind its last phase, while its environment stands, the owner's thread compares 67108864 pattern bytes that it
 made first, in pieces of the shape's buffer_bytes, between two readings of the clock; the compare's pattern is
 set up ahead of the first of them. It makes those bytes only
@@ -424,7 +435,7 @@ the pattern's bytes were not made, a reading of the compare failed or stands at 
 reading is not above
 the first, the compare found other bytes, the hit bytes reach the largest 64-bit
 count, or the compared bytes or the share pass it. The probe's form of generator is an object of exactly those
-six members, each an integer from 0 to 18446744073709551615. A run whose five phases ran with no cut and whose
+six members, each an integer from 0 to 18446744073709551615. A run whose phases ran with no cut and whose
 generator is null or of any other form ends with exit 1 and the cut generator, with no judge and no MEASURE
 line, so a record of exit 0 holds a generator of the probe's form.
 The timed loop of each phase counts its turns. A turn runs from the loop's clock reading ahead of one poll of
@@ -522,7 +533,7 @@ link (an earlier claim that ended unresolved or stopped before the mark's remova
 unread, or had an unproven removal behind a claimed verdict or by the admission (the cut identity-unsynced in
 each; a refusal of the identity record comes first and exits 2), the tools binary is above 1 GiB or the kernel
 refused its sealed copy, the bind
-or the tape was refused, a phase was cut, generator is null or of another form behind five uncut phases (the cut
+or the tape was refused, a phase was cut, generator is null or of another form behind uncut phases (the cut
 generator), an open or the release was refused, a step of the teardown failed or left a driver or the environment
 standing, the command's clock read at or past the limit, or its reading failed, at the reading behind the samples
 file's publication step, which each run that reaches its record takes, or at the reading behind the judging step,

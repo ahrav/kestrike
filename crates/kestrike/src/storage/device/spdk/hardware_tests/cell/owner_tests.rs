@@ -12986,6 +12986,21 @@ fn the_edges_compare_reads_the_first_and_last_64_bytes_and_the_whole_compare_eve
         let expected: Vec<bool> = (0..chunks.len()).map(|k| k != wrong).collect();
         assert_eq!(matched, expected, "the chunk that holds byte {at}");
     }
+    for (at, piece) in own
+        .chunks(8_192)
+        .enumerate()
+        .map(|(k, piece)| (k * 8_192, piece))
+    {
+        for whole in [false, true] {
+            let (_, read) = slice.compared(&pool, at, piece, whole);
+            assert_eq!(
+                slice.reads(at, piece.len(), whole),
+                read > 0,
+                "{at} {whole}"
+            );
+        }
+    }
+    assert!(!slice.reads(0, 0, true) && !slice.reads(len - 1, 2, true));
     for at in [64, len / 2, len - 65] {
         let bytes = flipped(at);
         assert!(slice.matches(&pool, 0, &bytes, false), "an inner byte {at}");
