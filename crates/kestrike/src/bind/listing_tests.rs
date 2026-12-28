@@ -1,5 +1,6 @@
 //! The closed form of `ip`'s texts, row by row: the line of `ip -V`, the
-//! JSON of a listing, a link object and an entry of a neighbor listing.
+//! JSON of a listing, a link object, an address of an address listing and
+//! an entry of a neighbor listing.
 //!
 //! Each case holds one row of the form's table in `listing.rs` to texts in
 //! it and texts outside it. The texts of a listing are written out, since
@@ -9,8 +10,8 @@
 //! host's.
 
 use super::listing::{
-    FLOOR, Neighbor, Refusal, Value, Version, admitted, arrays, device_at, links, neighbors,
-    proxies,
+    FLOOR, Neighbor, Refusal, Value, Version, addressed, admitted, arrays, device_at, links,
+    neighbors, proxies,
 };
 
 /// The link listing of iproute2 6.1.0 for a host with a loopback device
@@ -446,6 +447,226 @@ fn a_bridge_s_timers_and_a_link_netnsid_of_minus_one_leave_the_listing_its_devic
         named_in(&[own, &holder]),
         Err(Refusal::Held { index: 6, by: 11 })
     );
+}
+
+/// The IPv4 addresses the reader records for `ens6` where the `addr_info`
+/// of its address listing holds `objects`.
+fn addresses_of(objects: &str) -> Result<Vec<String>, Refusal> {
+    let output = format!("[{{\"ifindex\":6,\"ifname\":\"ens6\",\"addr_info\":[{objects}]}}]\n");
+    let [device] = arrays(&output)?;
+    addressed(&device, "ens6").map(|device| device.addresses)
+}
+
+/// An object of the family `inet` with `members`, each led by its comma.
+fn inet(members: &str) -> String {
+    format!("{{\"family\":\"inet\"{members}}}")
+}
+
+/// The members of the smallest address the row takes: the local address,
+/// the prefix length, the global scope as `-N` prints it and the device's
+/// label.
+const PLAIN: &str = ",\"local\":\"10.0.1.5\",\"prefixlen\":24,\"scope\":\"0\",\"label\":\"ens6\"";
+
+/// An IPv4 address of `addr_info` is recorded as the words a release
+/// replays: the local address and the prefix length, then `brd`, `metric`
+/// and `noprefixroute` where the object holds them. `secondary`, `dynamic`
+/// and the two lifetimes are read and recorded as no word, a lifetime as
+/// any JSON number. An `inet6` object is passed over with every member it
+/// holds, between two IPv4 addresses and alone, and an empty `addr_info`
+/// is a device with no address. The first object is what iproute2 prints
+/// for an address a DHCP client leased, and the second for a secondary
+/// address with no end of its lifetime.
+#[test]
+fn an_address_of_addr_info_is_taken_member_by_member_with_its_recorded_words() {
+    let leased = inet(
+        ",\"local\":\"10.0.1.5\",\"prefixlen\":24,\"metric\":1003,\"broadcast\":\"10.0.1.255\",\
+         \"scope\":\"0\",\"dynamic\":true,\"noprefixroute\":true,\"label\":\"ens6\",\
+         \"valid_life_time\":3000,\"preferred_life_time\":3000",
+    );
+    let second = inet(
+        ",\"local\":\"10.0.1.6\",\"prefixlen\":32,\"scope\":\"0\",\"secondary\":true,\
+         \"label\":\"ens6\",\"valid_life_time\":4294967295,\"preferred_life_time\":-1",
+    );
+    let link_local = "{\"family\":\"inet6\",\"local\":\"fe80::811:22ff:fe33:4455\",\
+                      \"prefixlen\":64,\"scope\":\"253\",\"protocol\":\"3\",\"deprecated\":true}";
+    let taken = |objects: &str, words: &[&str]| {
+        let expected: Vec<String> = words.iter().map(|word| (*word).to_owned()).collect();
+        assert_eq!(addresses_of(objects), Ok(expected), "{objects}");
+    };
+    taken("", &[]);
+    taken(
+        &leased,
+        &["10.0.1.5/24 brd 10.0.1.255 metric 1003 noprefixroute"],
+    );
+    taken(
+        &format!("{leased},{link_local},{second}"),
+        &[
+            "10.0.1.5/24 brd 10.0.1.255 metric 1003 noprefixroute",
+            "10.0.1.6/32",
+        ],
+    );
+    taken(link_local, &[]);
+    taken(&inet(PLAIN), &["10.0.1.5/24"]);
+    taken(
+        &inet(",\"local\":\"10.0.1.5\",\"prefixlen\":0,\"scope\":\"0\",\"label\":\"ens6\""),
+        &["10.0.1.5/0"],
+    );
+    taken(
+        &inet(&format!("{PLAIN},\"metric\":4294967295")),
+        &["10.0.1.5/24 metric 4294967295"],
+    );
+    taken(
+        &inet(&format!("{PLAIN},\"valid_life_time\":1.5e3")),
+        &["10.0.1.5/24"],
+    );
+}
+
+/// An address outside its row refuses under one word, the word of its
+/// first fault in this order: an element that is no object of a family the
+/// reader knows (`addresses`); the label (`label`); a local address that
+/// is missing or no IPv4 address (`addresses`) or stands
+/// inside 127.0.0.0/8 (`scope`); each member as printed, a peer's address
+/// as `peer`, `deprecated` as `deprecated`, a scope other than `0` as
+/// `scope` and every other member outside the row, or of another type or
+/// range than the row's, as `addresses`; a missing scope (`scope`); a
+/// missing prefix length (`addresses`). The rows with
+/// two faults hold the order: a prefix length of 33 answers `addresses`
+/// where the scope is missing as well, since the member is judged where
+/// it is printed and the missing scope behind every member. Behind them, the listing's own object: one
+/// object, of the device's name, with `addr_info` an array.
+#[test]
+fn an_address_outside_its_row_refuses_under_the_word_of_its_first_fault() {
+    let with = |members: &str| inet(&format!("{PLAIN}{members}"));
+    let less = |member: &str| {
+        let kept: Vec<&str> = (PLAIN.split(',').skip(1))
+            .filter(|kept| !kept.starts_with(&format!("\"{member}\"")))
+            .collect();
+        inet(&format!(",{}", kept.join(",")))
+    };
+    let swapped = |from: &str, to: &str| inet(&PLAIN.replace(from, to));
+    let loopback = ",\"local\":\"127.0.0.2\",\"prefixlen\":8,\"scope\":\"0\"";
+    let rows: Vec<(String, &str)> = vec![
+        ("7".to_owned(), "addresses"),
+        ("\"inet\"".to_owned(), "addresses"),
+        (format!("{{{}}}", &PLAIN[1..]), "addresses"),
+        (format!("{{\"family\":2{PLAIN}}}"), "addresses"),
+        (format!("{{\"family\":\"link\"{PLAIN}}}"), "addresses"),
+        (less("label"), "label"),
+        (
+            swapped("\"label\":\"ens6\"", "\"label\":\"ens6:1\""),
+            "label",
+        ),
+        (swapped("\"label\":\"ens6\"", "\"label\":6"), "label"),
+        (
+            inet(&format!("{loopback},\"deprecated\":true,\"label\":\"lo\"")),
+            "label",
+        ),
+        (
+            inet(&format!(
+                "{loopback},\"deprecated\":true,\"label\":\"ens6\""
+            )),
+            "scope",
+        ),
+        (
+            swapped("\"local\":\"10.0.1.5\"", "\"local\":167772421"),
+            "addresses",
+        ),
+        (
+            swapped("\"local\":\"10.0.1.5\"", "\"local\":\"10.0.1\""),
+            "addresses",
+        ),
+        (
+            swapped("\"local\":\"10.0.1.5\"", "\"local\":\"fe80::1\""),
+            "addresses",
+        ),
+        (swapped("\"prefixlen\":24", "\"prefixlen\":33"), "addresses"),
+        (
+            swapped("\"prefixlen\":24", "\"prefixlen\":\"24\""),
+            "addresses",
+        ),
+        (swapped("\"prefixlen\":24", "\"prefixlen\":-1"), "addresses"),
+        (
+            swapped("\"prefixlen\":24", "\"prefixlen\":24.0"),
+            "addresses",
+        ),
+        (with(",\"metric\":4294967296"), "addresses"),
+        (with(",\"metric\":\"5\""), "addresses"),
+        (with(",\"metric\":1.5"), "addresses"),
+        (with(",\"broadcast\":\"10.0.1\""), "addresses"),
+        (with(",\"broadcast\":167772671"), "addresses"),
+        (swapped("\"scope\":\"0\"", "\"scope\":\"253\""), "scope"),
+        (swapped("\"scope\":\"0\"", "\"scope\":\"global\""), "scope"),
+        (swapped("\"scope\":\"0\"", "\"scope\":0"), "scope"),
+        (less("scope"), "scope"),
+        (with(",\"noprefixroute\":false"), "addresses"),
+        (with(",\"secondary\":\"true\""), "addresses"),
+        (with(",\"dynamic\":false"), "addresses"),
+        (with(",\"valid_life_time\":\"forever\""), "addresses"),
+        (with(",\"preferred_life_time\":true"), "addresses"),
+        (with(",\"address\":\"10.0.1.6\""), "peer"),
+        (with(",\"deprecated\":true"), "deprecated"),
+        (with(",\"deprecated\":false"), "deprecated"),
+        (with(",\"anycast\":\"10.0.1.0\""), "addresses"),
+        (with(",\"protocol\":\"5\""), "addresses"),
+        (with(",\"tentative\":true"), "addresses"),
+        (with(",\"ifa_flags\":\"800\""), "addresses"),
+        (with(",\"stable-privacy\":true"), "addresses"),
+        (
+            with(",\"deprecated\":true,\"address\":\"10.0.1.6\""),
+            "deprecated",
+        ),
+        (
+            with(",\"address\":\"10.0.1.6\",\"deprecated\":true"),
+            "peer",
+        ),
+        (with(",\"tentative\":true,\"deprecated\":true"), "addresses"),
+        (
+            inet(",\"local\":\"10.0.1.5\",\"prefixlen\":24,\"label\":\"ens6\",\"tentative\":true"),
+            "addresses",
+        ),
+        (inet(",\"local\":\"10.0.1.5\",\"label\":\"ens6\""), "scope"),
+        (
+            inet(",\"local\":\"10.0.1.5\",\"prefixlen\":33,\"label\":\"ens6\""),
+            "addresses",
+        ),
+        (less("local"), "addresses"),
+        (less("prefixlen"), "addresses"),
+    ];
+    for (object, word) in rows {
+        assert_eq!(
+            addresses_of(&object),
+            Err(Refusal::Address(word)),
+            "{object}"
+        );
+    }
+    let listed = |output: &str| {
+        let [device] = arrays(output)?;
+        addressed(&device, "ens6").map(|device| device.altnames)
+    };
+    let own = "{\"ifindex\":6,\"ifname\":\"ens6\",\"altnames\":[\"enp0s6\"],\"addr_info\":[]}";
+    assert_eq!(listed(&format!("[{own}]\n")), Ok(vec!["enp0s6".to_owned()]));
+    for (output, refusal) in [
+        ("[]\n".to_owned(), Refusal::Device),
+        (format!("[{own},{own}]\n"), Refusal::Device),
+        (
+            "[{\"ifindex\":7,\"ifname\":\"ens7\",\"addr_info\":[]}]\n".to_owned(),
+            Refusal::Device,
+        ),
+        (
+            "[{\"ifindex\":6,\"ifname\":\"ens6\"}]\n".to_owned(),
+            Refusal::Member("addr_info"),
+        ),
+        (
+            "[{\"ifindex\":6,\"ifname\":\"ens6\",\"addr_info\":{}}]\n".to_owned(),
+            Refusal::Member("addr_info"),
+        ),
+        (
+            "[{\"ifname\":\"ens6\",\"addr_info\":[]}]\n".to_owned(),
+            Refusal::Member("ifindex"),
+        ),
+    ] {
+        assert_eq!(listed(&output), Err(refusal), "{output}");
+    }
 }
 
 /// An entry of a neighbor listing by device gives its address as an IPv4

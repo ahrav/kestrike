@@ -118,7 +118,7 @@ fn found(section: &str, row: &Object, place: &str) -> Result<Value, Refusal> {
     let arg = |at: usize| &items(member(row, "args"))[at];
     match section {
         "authority_gaps" => authority_gaps(arg(0), arg(1), arg(2)).map(|gaps| texts(&gaps)),
-        "cited" => citation(cited(&target_in(row, place))),
+        "cited" => citation(cited(&target_in(row, place), false)),
         "reader_verdicts" => reader_verdicts(arg(0), arg(1), arg(2))
             .map(|(readers, reasons)| Value::Array(vec![Value::Object(readers), texts(&reasons)])),
         "improvement" => improvement(arg(0), arg(1)).map(|reasons| texts(&reasons)),
@@ -658,7 +658,7 @@ fn a_receipt_in_utf_16_is_a_problem_and_its_utf_8_bytes_a_citation() {
         let mut target = Object::new();
         target.insert("receipt", Value::Object(reference));
         target.insert("cell", cell.clone());
-        let found = cited(&Value::Object(target)).expect("the citation is judged");
+        let found = cited(&Value::Object(target), false).expect("the citation is judged");
         match found {
             Ok(_) => assert!(resolves, "the UTF-16 receipt resolves"),
             Err(problem) => {
@@ -1124,7 +1124,7 @@ fn cited_opens_the_receipt_once_and_a_null_target_opens_nothing() {
     let target = target_in(named("cited", CITED), place);
     let mut opens = Opens::own(&scratch.0);
     assert!(
-        matches!(cited(&target), Ok(Ok(_))),
+        matches!(cited(&target, false), Ok(Ok(_))),
         "the cited row resolves"
     );
     assert_eq!(opens.counted(), counts(&[("cited.json", 1)]));
@@ -1136,12 +1136,12 @@ fn cited_opens_the_receipt_once_and_a_null_target_opens_nothing() {
         ),
     ] {
         let row = named("cited", name);
-        let found = citation(cited(&placed(member(row, "target"), place)));
+        let found = citation(cited(&placed(member(row, "target"), place), false));
         assert_eq!(found, Ok(expected(row, place)), "{name}");
         assert_eq!(opens.counted(), opened, "{name}");
     }
     assert!(
-        matches!(cited(&Value::Null), Ok(Err(_))),
+        matches!(cited(&Value::Null, false), Ok(Err(_))),
         "a null target is a problem"
     );
     assert_eq!(opens.counted(), counts(&[]));
@@ -1151,7 +1151,7 @@ fn cited_opens_the_receipt_once_and_a_null_target_opens_nothing() {
     let row = named("cited", "a receipt whose bytes are no JSON");
     let target = target_in(row, place);
     let mut opens = Opens::own(&unparsed.0);
-    let found = cited(&target).expect("the citation is judged");
+    let found = cited(&target, false).expect("the citation is judged");
     assert_eq!(opens.counted(), counts(&[("cited.json", 1)]));
     let (result, kept) = cut(
         citation(Ok(found.clone())),
@@ -1181,7 +1181,7 @@ fn cited_passes_on_the_fault_of_its_receipts_read() {
         );
         Value::Object(target)
     };
-    let fault = cited(&target("/proc/self/mem")).expect_err("the read faults");
+    let fault = cited(&target("/proc/self/mem"), false).expect_err("the read faults");
     let called = evidence_problem(&reference("/proc/self/mem"), &Text::from("target receipt"))
         .expect_err("the read faults");
     assert_eq!(
@@ -1194,7 +1194,7 @@ fn cited_passes_on_the_fault_of_its_receipts_read() {
     let problem = evidence_problem(&reference(absent), &Text::from("target receipt"))
         .expect("the read is judged")
         .expect_err("an absent receipt is a problem");
-    assert_eq!(cited(&target(absent)), Ok(Err(problem)));
+    assert_eq!(cited(&target(absent), false), Ok(Err(problem)));
 }
 
 #[test]
