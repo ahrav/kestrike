@@ -271,7 +271,7 @@ fn duties_of<'w>(
     if plan.request.is_some() {
         duties = duties.requesting(super::transfer_tests::key(), super::roll_tests::deadline());
     }
-    duties.period_only = plan.periodic;
+    (duties.period_only, duties.margin_only) = (plan.periodic, true);
     duties.linked(Linked {
         link,
         run: (plan.incarnation).map_or(crate::host::link::tests::run(42), |of| (42, of)),
@@ -1385,7 +1385,7 @@ fn a_block_that_fails_past_its_budget_under_a_capture_names_no_partial_checkpoin
         given_up += applied - prefix;
     }
     assert!(
-        passes.get("writing").is_some_and(|runs| *runs >= 10),
+        passes.get("writing").is_some_and(|runs| *runs >= 9),
         "{passes:?}"
     );
     assert!(

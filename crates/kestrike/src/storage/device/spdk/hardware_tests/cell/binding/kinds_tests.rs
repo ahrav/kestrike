@@ -7187,6 +7187,29 @@ fn a_start_wrapped_for_a_hold_states_the_volume_that_its_kind_states() {
     assert_eq!(owner.stated_volume(), Some(CACHE_NAME.to_owned()));
 }
 
+#[test]
+fn the_gated_fill_reuse_and_check_hold_an_nvme_cycle_to_the_one_reading_of_the_kind_s_word() {
+    let nvme = [(VOLUME, CACHE_NAME), (SERIAL, LOCAL_SERIAL), (KIND, "nvme")];
+    let cycle = Cycle::of("nvme", &nvme, LOCAL_SERIAL);
+    Record::local().write(&cycle.held());
+    let given = |name: &str| cycle.vars.get(name).map(std::ffi::OsString::from);
+    let base = Reader(&given).base().unwrap();
+    let held = |var| super::gated::held_to_cycle(var, &base, cycle.binder());
+    assert_eq!(held(&given), Ok(()), "premise: the cycle's own words pass");
+    let (kind, asked) = (Reader::name(KIND), std::cell::Cell::new(0_u32));
+    let changing = |name: &str| match name == kind {
+        true => {
+            asked.set(asked.get() + 1);
+            (asked.get() == 1).then(|| "hdd".into())
+        }
+        false => given(name),
+    };
+    let refused = held(&changing).expect_err("a kind that the record does not hold");
+    let another = "the mappings file records another kind";
+    assert!(refused.contains(another), "{refused}");
+    assert_eq!(asked.get(), 1, "the lookups of the kind's word");
+}
+
 /// The gated cases' `fill`, `reuse` and `check` hold the stated kind, serial and volume to the cycle's identity
 /// record and to the record its start wrote, ahead of their first request. A wrong implementation that reads
 /// the words for the label alone passes each refused row here.
