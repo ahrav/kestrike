@@ -1384,9 +1384,10 @@ fn other_owner_slip(
                 "{other} is of the earlier boot {boot} of this instance and names the PCI \
                  address {bdf}, which the record {own} of this release names for another \
                  device, and this release does not hold what stands there to its record: the \
-                 address is empty, or its function is on no driver, on a driver that is \
-                 neither vfio-pci nor the kernel driver of its kind, or a controller on nvme \
-                 that the host does not show under the recorded volume's serial"
+                 address is empty, or its function carries no vfio-pci override and is on no \
+                 driver, on a driver that is neither vfio-pci nor the kernel driver of its \
+                 kind, or a controller on nvme that the host does not show under the recorded \
+                 volume's serial"
             ),
             format!(
                 "a function at that address can be the device that record names, so restore \
@@ -6576,10 +6577,10 @@ mod tests {
                 "is of the earlier boot 6f2a9a1c-0000-4000-8000-000000000001 of this instance \
                  and names the PCI address 0000:00:1f.0, which the record /run/kb/mappings of \
                  this release names for another device, and this release does not hold what \
-                 stands there to its record: the address is empty, or its function is on no \
-                 driver, on a driver that is neither vfio-pci nor the kernel driver of its \
-                 kind, or a controller on nvme that the host does not show under the recorded \
-                 volume's serial",
+                 stands there to its record: the address is empty, or its function carries no \
+                 vfio-pci override and is on no driver, on a driver that is neither vfio-pci \
+                 nor the kernel driver of its kind, or a controller on nvme that the host does \
+                 not show under the recorded volume's serial",
             ],
             &[
                 "restore nothing by hand; where that record's volume or ENI stands at another \
