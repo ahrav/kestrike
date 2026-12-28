@@ -4211,7 +4211,7 @@ fn resends_of_two_peers_in_one_group_compare_under_their_own_keys() {
 fn resend_comparisons_spend_the_copy_budget() {
     let config = OwnerConfig {
         put: PutConfig {
-            copy_bytes: 2 * MAX_DATAGRAM,
+            copy_bytes: 4 * MAX_DATAGRAM,
             ..OWNER.put
         },
         ..OWNER
@@ -4258,7 +4258,7 @@ fn resend_comparisons_spend_the_copy_budget() {
 fn held_resend_comparisons_spend_the_copy_budget() {
     let config = OwnerConfig {
         put: PutConfig {
-            copy_bytes: 2 * MAX_DATAGRAM,
+            copy_bytes: 4 * MAX_DATAGRAM,
             ..OWNER.put
         },
         ..OWNER
@@ -4291,6 +4291,50 @@ fn held_resend_comparisons_spend_the_copy_budget() {
         scene.inject_edited(1, &header, &body, |_| {});
         scene.turns(20);
         assert_eq!(scene.fetch(5), object);
+    });
+}
+
+#[test]
+fn a_peer_that_resends_its_share_of_each_batch_leaves_the_other_peer_s_upload_its_copies() {
+    let fragment = FRAGMENT_LEN as usize;
+    let resends = OWNER.batch as usize / PRINCIPALS.len();
+    let config = OwnerConfig {
+        put: PutConfig {
+            copy_bytes: resends * fragment,
+            ..OWNER.put
+        },
+        ..OWNER
+    };
+    scene_with(config, &PRINCIPALS, |mut scene| {
+        let (other, object) = (payload(4 * fragment, 29), payload(4 * fragment, 23));
+        let from = request(1, 1);
+        let resent = ready_upload_from(&mut scene, 0, from, 6, &other);
+        let (header, body) = scene.fragment_from(0, from, resent, 6, &other, 0);
+        scene.inject_edited(0, &header, &body, |_| {});
+        scene.turns(4);
+        let (at, serial) = ready_upload(&mut scene, &object);
+        for turn in 0..40 {
+            if turn < 4 {
+                let (header, body) = scene.fragment(at, serial, &object, turn);
+                scene.inject_edited(1, &header, &body, |_| {});
+            }
+            for _ in 0..resends {
+                let (header, body) = scene.fragment_from(0, from, resent, 6, &other, 0);
+                scene.inject_edited(0, &header, &body, |_| {});
+            }
+            scene.turns(1);
+        }
+        let errors = [0, 1].map(|peer| {
+            let replies = scene.replies(peer);
+            replies.iter().filter_map(error).collect::<Vec<_>>()
+        });
+        assert_eq!(errors, [[], []], "premise: both uploads stay open");
+        assert!(
+            scene.visible(5),
+            "peer 1 delivered its four fragments in the first four turns, and 36 turns later its upload is \
+             published, while peer 0 resends a consumed fragment {resends} times a turn, its link's half of a \
+             receive batch, under a copy budget of {resends} fragments"
+        );
     });
 }
 
