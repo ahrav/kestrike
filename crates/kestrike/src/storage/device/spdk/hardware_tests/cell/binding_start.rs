@@ -2207,6 +2207,10 @@ pub(crate) fn label(_records: Option<&Records>) -> &'static str {
     "shared"
 }
 
+pub(crate) fn arrival_turn(_kind: &str) -> Option<(u32, usize)> {
+    None
+}
+
 pub(crate) fn selected(_kind: &str) -> Option<serde_json::Value> {
     None
 }

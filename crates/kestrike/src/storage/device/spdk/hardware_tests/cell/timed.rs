@@ -148,6 +148,8 @@ pub(crate) fn run(
 }
 
 /// `counted` runs the loop that [`run`] documents and returns its [`Turns`] beside the `end_us`. The loop calls `Ops::found` once per turn, between `Ops::poll` and `Ops::settle`. A busy turn's time holds that poll, the settle behind it and the starts that follow, up to the next reading ahead of a poll or the loop's last reading. The first turn begins at the reading ahead of the loop's first poll, behind the starts that precede it.
+///
+/// The loop hands `Ops::turn` the reading ahead of each poll. An operation that `Ops::start` accepted takes its `start_us` from `Ops::begins`, which answers the reading ahead of the start unless the implementation states a later instant; a row of a section with no origin takes that instant as its `intended_us` too.
 pub(crate) fn counted(
     ops: &mut impl Ops,
     clock: &mut impl FnMut() -> Option<u64>,
@@ -287,9 +289,10 @@ pub(crate) fn counted(
                 break;
             }
             next += usize::from(taped);
+            let own = taped && origin.is_none();
             let flight = Flight {
                 id,
-                intended_us: match taped && origin.is_none() {
+                intended_us: match own {
                     true => start_us,
                     false => intended_us,
                 },
@@ -315,7 +318,15 @@ pub(crate) fn counted(
                 None => {
                     (accepted, barren) = (true, None);
                     writes += usize::from(request.op != Op::Get);
-                    flights.push(flight);
+                    let begins_us = ops.begins(id, start_us);
+                    flights.push(Flight {
+                        intended_us: match own {
+                            true => begins_us,
+                            false => flight.intended_us,
+                        },
+                        start_us: begins_us,
+                        ..flight
+                    });
                 }
             }
         }
@@ -330,6 +341,7 @@ pub(crate) fn counted(
             let end_us = closed(at, last, (ids, next), accepted)?;
             return Ok((end_us, Turns { hits, ..turns }));
         }
+        ops.turn(at);
         ops.poll();
         open.polled(at, ops.found(), &mut turns);
         if let Some(failure) = ops.failed() {

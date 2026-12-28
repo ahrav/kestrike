@@ -820,6 +820,9 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         let written = ops.written();
         let counted = ops.pool.map(|_| ops.compared());
         drop(ops);
+        if let Some(arrival) = self.pool.and_then(|pool| pool.arrival.as_ref()) {
+            arrival.closed(span.phase);
+        }
         self.drained.push((span.phase, drained));
         self.written.push((span.phase, written));
         let ended = match ran {

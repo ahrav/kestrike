@@ -2202,6 +2202,14 @@ pub(crate) fn buffers(kind: &str) -> Option<(u32, u32)> {
     shaped.map(|shaped| (shaped.read_buffers, shaped.write_buffers))
 }
 
+/// One turn of the host's plan for a volume of `kind`: the datagrams it receives, and the bytes it copies into the storage, which the plan sets to that batch and one fragment more.
+pub(crate) fn arrival_turn(kind: &str) -> Option<(u32, usize)> {
+    let batch = plan_of(DeviceKind::parse(kind)?).dataplane().batch;
+    let fragment = crate::net::FRAGMENT_LEN as usize;
+    let copy_bytes = batch.checked_add(1)?.checked_mul(fragment)?;
+    Some((u32::try_from(batch).ok()?, copy_bytes))
+}
+
 pub(crate) fn selected(kind: &str) -> Option<serde_json::Value> {
     DeviceKind::parse(kind).map(|kind| members_of(&shape_of(kind)))
 }

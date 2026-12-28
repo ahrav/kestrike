@@ -6912,6 +6912,7 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
         tools,
         shape,
         compare,
+        arrival,
         end,
         clock,
         cpus,

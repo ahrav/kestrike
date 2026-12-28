@@ -2829,7 +2829,7 @@ fn a_merge_whose_run_or_unit_directory_overlaps_the_device_directory_is_refused_
     assert_eq!(of_unit(Overlap::StateUnread(denied)), listed);
 }
 
-const RECORD_KEYS: [&str; 51] = [
+const RECORD_KEYS: [&str; 52] = [
     "form",
     "run",
     "cycle",
@@ -2880,6 +2880,7 @@ const RECORD_KEYS: [&str; 51] = [
     "pool_bytes",
     "concurrency",
     "journal",
+    "bodies",
     "phases",
 ];
 const IDENTITY_KEYS: [&str; 6] = ["form", "run", "cycle", "bytes", "serial", "namespace"];
@@ -4253,7 +4254,7 @@ fn a_run_s_record_of_the_merge_s_keys_with_one_value_the_merge_never_writes_remo
     assert_eq!((exit, &merged["refusal"]), (0, &Value::Null), "{merged}");
     drop(golden);
     let unitless: Value = serde_json::from_str(&earlier_record()).unwrap();
-    assert_eq!(keys_of(&unitless).len(), 22);
+    assert_eq!(keys_of(&unitless).len(), 23);
     let form = unitless["form"].as_u64().unwrap();
     let rows: [(&str, Value); 17] = [
         ("exit", "0".into()),
@@ -7283,4 +7284,163 @@ fn a_merge_frees_the_owner_lock_ahead_of_the_stalled_line_of_its_refusal() {
     let exit = std::fs::read_to_string(root.join("ended"));
     assert_eq!(exit.as_deref().ok(), Some("2"), "the child's end: {ended}");
     assert!(ended.success(), "{ended}");
+}
+
+/// The `bodies` and `fragments` members of a run whose fills took their bodies in fragments, each ready at its offer.
+fn fragments() -> (Value, Value) {
+    let bodies = json!({
+        "word": "fragments",
+        "begins": "at the offer, every fragment ready",
+        "arrival": "in the turn",
+        "pace_us": 0,
+        "gap_ns": 0,
+        "buffer_bytes": 16_384,
+        "arena_bytes": 4_295_458_816_u64,
+        "turn_fragments": 32,
+        "turn_copy_bytes": 270_336,
+    });
+    let counts = json!({
+        "bodies": 3, "checked": 90, "mismatched": 0, "ahead": 0, "checks_us": 12, "checks_us_max": 7,
+    });
+    (bodies, json!({"load": counts}))
+}
+
+/// The same run at a pace of 100 us over thirty fragments, 3,333 ns apart.
+fn paced() -> (Value, Value) {
+    let (mut bodies, counts) = fragments();
+    bodies["begins"] = json!("when the last fragment landed");
+    bodies["arrival"] = json!("paced, a diagnostic");
+    (bodies["pace_us"], bodies["gap_ns"]) = (json!(100), json!(3_333));
+    (bodies, counts)
+}
+
+/// Sets unit `at` to the edges compare of a characterization run with `bodies`, and with `counts` where they are not null.
+fn bodied(pair: &mut Pair, at: usize, (bodies, counts): (Value, Value)) {
+    set(pair, at, "class", json!("characterization"));
+    set(pair, at, "compare", json!("edges"));
+    set(pair, at, "pool_bytes", json!(1_u64 << 31));
+    set(pair, at, "bodies", bodies);
+    let (dir, record) = pair.unit(at);
+    match counts.is_null() {
+        true => drop(record.as_object_mut().unwrap().remove("fragments")),
+        false => record["fragments"] = counts,
+    }
+    rewritten(dir, record);
+}
+
+/// A merge that reads the word alone, or that takes a unit's record by its word with no look at the compare beside it, joins a counted unit with a paced one and takes a unit whose fragments no pool could lay.
+#[test]
+fn units_of_two_forms_of_bodies_are_refused_and_a_unit_s_bodies_are_held_to_the_form_the_measure_command_writes()
+ {
+    let other = "cell-record is not of the form the measure command writes";
+    let unlike = "differs from unit 1 in bodies";
+    let mut pair = Pair::golden();
+    bodied(&mut pair, 0, (json!({"word": "whole"}), Value::Null));
+    bodied(&mut pair, 1, fragments());
+    let refusal = refused(&pair, None);
+    assert!(refusal.contains(unlike), "two words: {refusal}");
+    bodied(&mut pair, 0, paced());
+    let refusal = refused(&pair, None);
+    assert!(refusal.contains(unlike), "a pace beside none: {refusal}");
+    let (bodies, _) = fragments();
+    bodied(&mut pair, 0, (bodies.clone(), json!({})));
+    let (exit, record) = pair.merged(None);
+    assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
+    assert_eq!(record["bodies"], bodies, "the run's record states them");
+    for at in 0..2 {
+        bodied(&mut pair, at, paced());
+    }
+    let (exit, record) = pair.merged(None);
+    assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
+    assert_eq!(record["bodies"], paced().0, "a diagnostic run's record");
+    drop(pair);
+    let pair = Pair::golden();
+    let (_, record) = pair.merged(None);
+    assert_eq!(record["bodies"], json!({"word": "whole"}));
+    drop(pair);
+
+    let refused_as = |name: &str, change: &dyn Fn(&mut Value, &mut Value)| {
+        let mut pair = Pair::golden();
+        for at in 0..2 {
+            let (mut bodies, mut counts) = fragments();
+            change(&mut bodies, &mut counts);
+            bodied(&mut pair, at, (bodies, counts));
+        }
+        let refusal = refused(&pair, None);
+        assert!(refusal.ends_with(other), "{name}: {refusal}");
+    };
+    type Change = fn(&mut Value, &mut Value);
+    let changes: [(&str, Change); 17] = [
+        ("another word", |bodies, _| bodies["word"] = json!("pieces")),
+        ("the whole word beside a turn", |bodies, _| {
+            bodies["word"] = json!("whole");
+        }),
+        ("a word of a number", |bodies, _| bodies["word"] = json!(1)),
+        ("no beginning", |bodies, _| {
+            bodies.as_object_mut().unwrap().remove("begins");
+        }),
+        ("a beginning of null", |bodies, _| {
+            bodies["begins"] = Value::Null;
+        }),
+        ("the paced beginning with no pace", |bodies, _| {
+            bodies["begins"] = json!("when the last fragment landed");
+        }),
+        ("the paced arrival with no pace", |bodies, _| {
+            bodies["arrival"] = json!("paced, a diagnostic");
+        }),
+        ("the counted words beside a pace", |bodies, _| {
+            (bodies["pace_us"], bodies["gap_ns"]) = (json!(100), json!(3_333));
+        }),
+        ("a gap with no pace", |bodies, _| {
+            bodies["gap_ns"] = json!(1)
+        }),
+        ("a pace above a second", |bodies, _| {
+            *bodies = paced().0;
+            bodies["pace_us"] = json!(1_000_001);
+        }),
+        ("a pace with no gap", |bodies, _| {
+            *bodies = paced().0;
+            bodies["gap_ns"] = json!(0);
+        }),
+        ("a gap above the pace", |bodies, _| {
+            *bodies = paced().0;
+            bodies["gap_ns"] = json!(100_001);
+        }),
+        ("a buffer below a header and a fragment", |bodies, _| {
+            bodies["buffer_bytes"] = json!(8_383);
+        }),
+        ("an arena below a buffer", |bodies, _| {
+            bodies["arena_bytes"] = json!(16_383);
+        }),
+        ("a turn of no fragment", |bodies, _| {
+            bodies["turn_fragments"] = json!(0);
+        }),
+        ("a turn that copies no whole fragment", |bodies, _| {
+            bodies["turn_copy_bytes"] = json!(8_191);
+        }),
+        ("a phase's counts of another member", |_, counts| {
+            counts["load"]["late"] = json!(0);
+        }),
+    ];
+    for (name, change) in changes {
+        refused_as(name, &change);
+    }
+    refused_as("no counts beside fragments", &|_, counts| {
+        *counts = Value::Null
+    });
+    let mut unpooled = Pair::golden();
+    for at in 0..2 {
+        bodied(&mut unpooled, at, fragments());
+        set(&mut unpooled, at, "compare", json!("whole"));
+        set(&mut unpooled, at, "pool_bytes", Value::Null);
+    }
+    let refusal = refused(&unpooled, None);
+    assert!(refusal.ends_with(other), "the whole compare: {refusal}");
+    drop(unpooled);
+    let mut counted = Pair::golden();
+    for at in 0..2 {
+        set(&mut counted, at, "fragments", fragments().1);
+    }
+    let refusal = refused(&counted, None);
+    assert!(refusal.ends_with(other), "counts beside whole: {refusal}");
 }

@@ -1343,7 +1343,7 @@ fn the_command_hands_ended_the_generator_as_the_probe_states_it() {
     let order = [
         "        generator: serde_json::Value::Null,\n",
         run,
-        "                tenures(&of, &mut provenance.io, &mut custody, run, last)\n",
+        "                let ran = tenures(&of, &mut provenance.io, &mut custody, run, last);\n",
         "    let ended = cell_ended(\n",
         "        judge,\n        provenance,\n        Attached {\n",
     ];
@@ -1364,7 +1364,7 @@ fn the_command_hands_ended_the_generator_as_the_probe_states_it() {
     let lines = [
         "    let mut provenance = Provenance {",
         "                let generated = &mut provenance.generator;",
-        "                tenures(&of, &mut provenance.io, &mut custody, run, last)",
+        "                let ran = tenures(&of, &mut provenance.io, &mut custody, run, last);",
         "    (provenance.teardown, provenance.unstopped) = (teardown, unstopped);",
         "    provenance.samples_sha256 = digest;",
         "    provenance.load_end = load();",
@@ -3977,7 +3977,7 @@ fn a_run_with_no_get_reported_from_the_draining_state_reads_zeros_in_every_phase
     let workload = digest();
     let generator = stated_generator();
     let ahead = format!(
-        r#"{{"authority":"fixture","class":"baseline","clock":"scripted","clock_cause":null,"commit":"0123456789abcdef0123456789abcdef01234567","commit_patches":"{committed}","compare":"whole","concurrency":2,"coverage":"harness","cpus":{{"owner":5,"recovery":3}},"cut":null,"cycle":0,"executable_sha256":"{e}","exit":0,"form":1,"generator":{generator},"#
+        r#"{{"authority":"fixture","bodies":{{"word":"whole"}},"class":"baseline","clock":"scripted","clock_cause":null,"commit":"0123456789abcdef0123456789abcdef01234567","commit_patches":"{committed}","compare":"whole","concurrency":2,"coverage":"harness","cpus":{{"owner":5,"recovery":3}},"cut":null,"cycle":0,"executable_sha256":"{e}","exit":0,"form":1,"generator":{generator},"#
     );
     let opens = r#"[{"authority":"fixture","coverage":"harness","fallback":null,"format_version":32772,"generation":3,"open":"cold","owner_file":false,"reason_code":"Open","session":12884901894,"warm_reads_peak":null},{"authority":"fixture","coverage":"harness","fallback":"harness","format_version":32772,"generation":3,"open":"cold","owner_file":true,"reason_code":"Unloadable","session":12884901898,"warm_reads_peak":null},{"authority":"fixture","coverage":"harness","fallback":null,"format_version":32772,"generation":3,"open":"cold","owner_file":false,"reason_code":"Open","session":12884901900,"warm_reads_peak":null}]"#;
     let behind = format!(
@@ -4246,7 +4246,7 @@ fn a_get_in_error_reported_from_the_draining_state_is_counted_in_the_record_of_a
 }
 
 #[test]
-fn the_record_line_stays_within_5822_bytes_with_every_count_and_both_patch_sets_at_their_largest() {
+fn the_record_line_stays_within_7166_bytes_with_every_count_and_both_patch_sets_at_their_largest() {
     let storage = plan().shape.storage(false).unwrap();
     let arena = plan().shape.arena(TestPlatform::heap(4096));
     let scratch = Scratch::new();
@@ -4291,6 +4291,9 @@ fn the_record_line_stays_within_5822_bytes_with_every_count_and_both_patch_sets_
         wait_us: Some(u64::MAX),
         label: Some("committed"),
     };
+    let arrival = r#"{"arena_bytes":18446744073709551615,"arrival":"paced, a diagnostic","begins":"when the last fragment landed","buffer_bytes":18446744073709551615,"gap_ns":18446744073709551615,"pace_us":18446744073709551615,"turn_copy_bytes":18446744073709551615,"turn_fragments":4294967295,"word":"fragments"}"#;
+    let waits = r#"{"load":{"ahead":18446744073709551615,"bodies":18446744073709551615,"checked":18446744073709551615,"checks_us":18446744073709551615,"checks_us_max":18446744073709551615,"mismatched":18446744073709551615},"refill":{"ahead":18446744073709551615,"bodies":18446744073709551615,"checked":18446744073709551615,"checks_us":18446744073709551615,"checks_us_max":18446744073709551615,"mismatched":18446744073709551615},"restart":{"ahead":18446744073709551615,"bodies":18446744073709551615,"checked":18446744073709551615,"checks_us":18446744073709551615,"checks_us_max":18446744073709551615,"mismatched":18446744073709551615},"saturation":{"ahead":18446744073709551615,"bodies":18446744073709551615,"checked":18446744073709551615,"checks_us":18446744073709551615,"checks_us_max":18446744073709551615,"mismatched":18446744073709551615},"steady":{"ahead":18446744073709551615,"bodies":18446744073709551615,"checked":18446744073709551615,"checks_us":18446744073709551615,"checks_us_max":18446744073709551615,"mismatched":18446744073709551615}}"#;
+    let parsed = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
     let attached = Attached {
         clock: "segment-untrusted",
         clock_cause: Some(long.clone()),
@@ -4298,6 +4301,10 @@ fn the_record_line_stays_within_5822_bytes_with_every_count_and_both_patch_sets_
         compared: Some((bounds(), bounds())),
         notes: vec![note; 3],
         pool_bytes: Some(u64::MAX),
+        bodies: (
+            super::arrival::Word::Fragments,
+            Some((parsed(arrival), parsed(waits))),
+        ),
         ..Attached::scripted()
     };
     let end = super::record::ended_attached(sets, run, &ran, refused, (noted, attached));
@@ -4345,13 +4352,20 @@ fn the_record_line_stays_within_5822_bytes_with_every_count_and_both_patch_sets_
     assert_eq!(amended.record["clock_cause"], amended.record["cut"]);
     let objects = format!("\"shape_product\":{0},\"shape_run\":{0}", bounds());
     assert_eq!(line.matches(&objects).count(), 1, "{objects}");
+    let bodies = format!("\"bodies\":{arrival},");
+    let fragments = format!("\"fragments\":{waits},");
+    for member in [&bodies, &fragments] {
+        assert_eq!(line.matches(member.as_str()).count(), 1, "{member}");
+    }
     let added: usize = (members.iter())
         .map(|(member, times)| times * (member.len() + 1))
         .sum::<usize>()
         + caused.len()
         + objects.len()
-        + 2;
-    assert!((1596..=1598).contains(&added), "{added}");
+        + 2
+        + bodies.len()
+        + fragments.len();
+    assert!((2940..=2942).contains(&added), "{added}");
     assert_eq!(line.matches(&caused).count(), 1, "{caused}");
     for (member, times) in members {
         assert_eq!(line.matches(member).count(), times, "{member}");
@@ -4684,6 +4698,25 @@ fn the_input_check_reads_the_two_words_beside_the_class_characterization_alone()
         let sealed = checked(&[("CLASS", class), ("ENDS", "saturation")]).err();
         assert_eq!(sealed, Some(refused.clone()), "{class}");
     }
+    use super::arrival::{PACE_WHOLE, PLANNED, POOLED, SEALED};
+    assert_eq!(checked(&[]).unwrap().arrival, None);
+    assert_eq!(checked(&[("BODIES", "whole")]).unwrap().arrival, None);
+    let named = |rule: &str| Some(format!("KESTRIKE_CELL_BODIES: fragments: {rule}"));
+    let fragments = ("BODIES", "fragments");
+    let sealed = [candidate[0], candidate[1], fragments];
+    assert_eq!(checked(&sealed).err(), named(SEALED));
+    for class in ["baseline", "noise"] {
+        let sealed = checked(&[("CLASS", class), fragments]).err();
+        assert_eq!(sealed, named(SEALED), "{class}");
+    }
+    assert_eq!(checked(&[pairs, fragments]).err(), named(POOLED));
+    // The fixture's workload is of a kind the host plans no start for.
+    let pooled = [pairs, ("COMPARE", "edges"), fragments];
+    assert_eq!(checked(&pooled).err(), named(PLANNED));
+    let other = Some("KESTRIKE_CELL_BODIES: pieces: whole or fragments".to_owned());
+    assert_eq!(checked(&[pairs, ("BODIES", "pieces")]).err(), other);
+    let paced = Some(format!("KESTRIKE_CELL_ARRIVAL_US: 10: {PACE_WHOLE}"));
+    assert_eq!(checked(&[pairs, ("ARRIVAL_US", "10")]).err(), paced);
 }
 
 #[test]
@@ -4738,6 +4771,7 @@ fn the_record_states_the_clock_the_compare_the_phases_and_the_journal() {
         notes: Vec::new(),
         pool_bytes: Some(1 << 31),
         concurrency: None,
+        bodies: (super::arrival::Word::Whole, None),
         compare: "edges",
         end: super::phases::End::Saturation,
     };
@@ -4771,6 +4805,26 @@ fn the_record_states_the_clock_the_compare_the_phases_and_the_journal() {
         Attached::scripted(),
     );
     assert_eq!(member(&refused, "phases"), serde_json::json!([]));
+    use super::arrival::Word;
+    let stated = |bodies| {
+        let attached = Attached {
+            bodies,
+            ..Attached::scripted()
+        };
+        let ended = cell_ended(run, Ok(&ran), released(), judge, provenance(), attached);
+        (
+            member(&ended, "bodies"),
+            ended.record.get("fragments").cloned(),
+        )
+    };
+    let word = |word: &str| serde_json::json!({"word": word});
+    assert_eq!(stated((Word::Whole, None)), (word("whole"), None));
+    let unlaid = stated((Word::Fragments, None));
+    assert_eq!(unlaid, (word("fragments"), None), "a run with no arena");
+    let settings = serde_json::json!({"word": "fragments", "pace_us": 0});
+    let waits = serde_json::json!({"load": {"bodies": 1}});
+    let laid = stated((Word::Fragments, Some((settings.clone(), waits.clone()))));
+    assert_eq!(laid, (settings, Some(waits)));
 }
 
 #[test]

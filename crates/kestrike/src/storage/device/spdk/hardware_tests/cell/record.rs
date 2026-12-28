@@ -2,6 +2,7 @@
 
 use serde_json::{Value, json};
 
+use super::arrival::Word;
 use super::clocked::Note;
 use super::inputs::{Base, Inputs};
 use super::ops::{Drained, Written};
@@ -132,6 +133,8 @@ pub(crate) struct Attached {
     pub(crate) notes: Vec<Note>,
     pub(crate) pool_bytes: Option<u64>,
     pub(crate) concurrency: Option<u32>,
+    /// The bodies' word as the run was asked, and the `bodies` and `fragments` members of a run that laid its fragments.
+    pub(crate) bodies: (Word, Option<(Value, Value)>),
 }
 
 pub(crate) const JOURNAL: &str = "closed";
@@ -149,6 +152,7 @@ impl Attached {
             notes: Vec::new(),
             pool_bytes: None,
             concurrency: None,
+            bodies: (Word::Whole, None),
         }
     }
 
@@ -393,6 +397,12 @@ fn ended_with(
     let slots = ran.map(|ran| ran.concurrency).or(attached.concurrency);
     record["concurrency"] = json!(slots);
     record["journal"] = json!(JOURNAL);
+    let (word, laid) = &attached.bodies;
+    let (bodies, fragments) = laid.clone().unzip();
+    record["bodies"] = bodies.unwrap_or_else(|| json!({"word": word.word()}));
+    if let Some(fragments) = fragments {
+        record["fragments"] = fragments;
+    }
     let closed: Vec<&str> = ran.map_or(Vec::new(), |ran| {
         ran.busy.iter().map(|(phase, _)| *phase).collect()
     });
