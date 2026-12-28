@@ -76,6 +76,20 @@ impl DmaObserved {
         }
     }
 
+    /// Whether a registration on this posture can give a device a page's
+    /// frame as its address: the rule admits the no-IOMMU mode for these
+    /// observations under a policy that allows the mode. The environment
+    /// and a start pin device memory on such a posture.
+    pub(crate) fn gives_frames(self) -> bool {
+        let allowing = DmaPolicy {
+            allow_no_iommu: true,
+        };
+        self.guest_iommu.is_some_and(|guest_iommu| {
+            let mode = DmaMode::select(IovaMode::Pa, guest_iommu, self.vfio_no_iommu, allowing);
+            mode == Some(DmaMode::NoIommu)
+        })
+    }
+
     /// Whether [`DmaMode::select`] admits a decided address mode, VA or PA,
     /// for these observations under `policy`. An unreadable IOMMU class
     /// admits nothing, as at the registration's mode step. Where this is
@@ -157,9 +171,12 @@ pub(crate) trait DmaPort {
     /// by the calling thread is charged against; memory the process already
     /// locked counts against the same ceiling.
     fn memlock_limit(&self) -> u64;
-    /// Whether the process's pin holds every page of `va..va + len` at its
-    /// frame for the lifetime of the pin.
-    fn pinned(&self, va: usize, len: usize) -> bool;
+    /// Pins every page of `va..va + len` at its frame in the process's
+    /// table, where the table does not hold the range already. An error
+    /// holds the error number, and the range is then outside the table.
+    fn pin(&mut self, va: usize, len: usize) -> Result<(), i32>;
+    /// Ends the pin of `va..va + len`.
+    fn unpin(&mut self, va: usize, len: usize);
     /// The physical address backing each of `pages` addresses `page` bytes
     /// apart from `va`. An error holds the index of the first address
     /// without one, or 0 when the lookup cannot start.
@@ -387,8 +404,12 @@ impl DmaPort for NativeDma {
         lock_limit(soft, &status, initial_user_ns)
     }
 
-    fn pinned(&self, va: usize, len: usize) -> bool {
-        super::pin::covers(va, len)
+    fn pin(&mut self, va: usize, len: usize) -> Result<(), i32> {
+        super::pin::arena(va, len)
+    }
+
+    fn unpin(&mut self, va: usize, len: usize) {
+        super::pin::release(va, len);
     }
 
     fn physical_addresses(&self, va: usize, page: usize, pages: usize) -> Result<Vec<u64>, usize> {
@@ -660,6 +681,30 @@ mod tests {
         assert_eq!(spdk_status(0), Ok(()));
         assert_eq!(spdk_status(-libc::ENOMEM), Err(libc::ENOMEM));
         assert_eq!(spdk_status(-libc::EBUSY), Err(libc::EBUSY));
+    }
+
+    /// A registration gives a device frames on one posture alone, by the
+    /// rule's one no-IOMMU row: no guest IOMMU unit, with VFIO in its
+    /// no-IOMMU mode. An unreadable observation gives none, since the
+    /// registration refuses it.
+    #[test]
+    fn a_device_is_given_frames_with_no_guest_iommu_and_vfio_in_its_no_iommu_mode_alone() {
+        let rows = [
+            (Some(false), Some(true), true),
+            (Some(false), Some(false), false),
+            (Some(false), None, false),
+            (Some(true), Some(true), false),
+            (Some(true), Some(false), false),
+            (None, Some(true), false),
+            (None, None, false),
+        ];
+        for (guest_iommu, vfio_no_iommu, frames) in rows {
+            let observed = DmaObserved {
+                guest_iommu,
+                vfio_no_iommu,
+            };
+            assert_eq!(observed.gives_frames(), frames, "{observed:?}");
+        }
     }
 
     const BASE_PAGE: usize = 4096;

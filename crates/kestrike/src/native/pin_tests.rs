@@ -377,49 +377,78 @@ fn an_unpin_takes_whole_pieces_and_a_stuck_slot_is_used_no_more() {
     assert_eq!(journal.events(), slots, "the second pin took another slot");
 }
 
-/// The registration reads no frame of an arena the process's pin does not
-/// hold: on a host with no IOMMU it refuses at its `Pin` step, ahead of the
-/// frame lookup, and leaves the arena releasable. Under a port that
-/// answers the range pinned, the same registration reads the arena's frames.
+/// In no-IOMMU mode the registration pins the arena's range ahead of its
+/// read of the arena's frames, and its undo, which stands behind every
+/// leased device's stop proof, ends that pin. A pin that fails ends the
+/// registration at its `Pin` step with the pin's error number, with no
+/// frame read and the arena releasable. A refusal behind the pin, here a
+/// page with no frame, gives the range back.
+///
+/// The case rejects a registration that reads the frames first: its record
+/// then opens with the read.
 #[test]
-fn the_registration_reads_no_frame_of_an_arena_outside_the_pin() {
+fn the_registration_pins_the_arena_ahead_of_its_frame_read_and_its_undo_unpins_it() {
     use super::dma::DmaPolicy;
     use super::env::Environment;
     use super::registration::{RegistrationError, RegistrationStep};
-    use super::registration_tests::{Fake, new_arena, register};
+    use super::registration_tests::{Fake, PinScript, new_arena, register, watchdog};
     use crate::storage::Released;
 
     let policy = DmaPolicy {
         allow_no_iommu: true,
     };
-    let port = |pinned: bool| {
+    let port = |refused: Option<i32>, frames: bool| {
         let (fake, journal) = (Fake::iommu(), Journal::default());
         fake.physical();
-        let read = journal.clone();
-        fake.pins(move |_, _| pinned, move |va, len| read.frame(va, len));
+        if !frames {
+            fake.frameless();
+        }
+        let (pin, unpin, read) = (journal.clone(), journal.clone(), journal.clone());
+        fake.pins(PinScript {
+            pin: Box::new(move |va, len| match refused {
+                Some(code) => Err(code),
+                None => {
+                    pin.push(Event::Pin(va, len));
+                    Ok(())
+                }
+            }),
+            unpin: Box::new(move |va, len| unpin.push(Event::Unpin(va, len))),
+            read: Box::new(move |va, len| read.frame(va, len)),
+        });
         (fake, journal)
     };
-    let env = Environment::detached();
-    let arena = new_arena();
-    let (fake, journal) = port(false);
-    let refused = RegistrationError {
-        step: RegistrationStep::Pin,
-        code: None,
+    let refusal = |step, code| RegistrationError {
+        step,
+        code,
         page: None,
         retained: false,
     };
+    let env = Environment::detached();
+    let arena = new_arena();
+    let backing = arena.backing();
+    let (base, extent) = (backing.base().as_ptr().addr(), backing.extent());
+    let (pin, frame) = (Event::Pin(base, extent), Event::Frame(base, extent));
+    let unpin = Event::Unpin(base, extent);
+
+    let (fake, journal) = port(Some(libc::ENOMEM), true);
+    let refused = refusal(RegistrationStep::Pin, Some(libc::ENOMEM));
     assert_eq!(register(&env, &arena, &fake, policy).err(), Some(refused));
     assert_eq!(journal.events(), []);
+
+    let (fake, journal) = port(None, false);
+    let refused = RegistrationError {
+        page: Some(0),
+        ..refusal(RegistrationStep::Address, None)
+    };
+    assert_eq!(register(&env, &arena, &fake, policy).err(), Some(refused));
+    assert_eq!(journal.events(), [pin, frame, unpin]);
+
+    let (fake, journal) = port(None, true);
+    let registration = register(&env, &arena, &fake, policy).expect("a pinned arena registers");
+    assert_eq!(journal.events(), [pin, frame]);
+    assert!(registration.unregister(&watchdog()).is_ok());
+    assert_eq!(journal.events(), [pin, frame, unpin]);
     assert!(matches!(arena.release(), Ok(Released::Complete)));
-    // The control's registration, arena and environment stay for the life of the process, as a registration that is not undone keeps them.
-    let env = Box::leak(Box::new(Environment::detached()));
-    let arena = Box::leak(Box::new(new_arena()));
-    let (fake, journal) = port(true);
-    let registration = register(env, arena, &fake, policy).expect("a pinned arena registers");
-    let backing = arena.backing();
-    let whole = Event::Frame(backing.base().as_ptr().addr(), backing.extent());
-    assert_eq!(journal.events(), [whole]);
-    std::mem::forget(registration);
 }
 
 const CHILD: Duration = Duration::from_secs(120);

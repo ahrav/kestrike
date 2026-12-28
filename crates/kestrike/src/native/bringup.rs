@@ -1737,7 +1737,7 @@ where
         platform: PhantomData,
     };
     // With the guest IOMMU disabled, devices address physical frames directly. Pinning before environment initialization keeps those addresses stable during probing.
-    let pinned = observed.guest_iommu == Some(false);
+    let pinned = observed.gives_frames();
     let unpinned = pinned.then(|| start.stages.pin(&arena).err()).flatten();
     let environment = unpinned.map(StartError::Pin).map_or_else(
         || {

@@ -47,7 +47,9 @@ use super::registration::{
     ArenaRegistration, DeviceId, DeviceLease, DeviceStopped, RegistrationError, RegistrationStep,
     Retained, Unregistered,
 };
-use super::registration_tests::{Call, Fake, Recorder, new_arena, ready, register, watchdog};
+use super::registration_tests::{
+    Call, Fake, PinScript, Recorder, new_arena, ready, register, watchdog,
+};
 use super::watchdog::{Supervisor, Watchdog};
 use super::watchdog_tests::{self, scripted};
 use super::wire::{Station, Wire, WireError};
@@ -1113,8 +1115,11 @@ impl Stages<TestPlatform> for Scripted {
             return Ok(());
         };
         let journal = made.journal.clone();
-        self.fake
-            .pins(pin::covers, move |va, len| journal.frame(va, len));
+        self.fake.pins(PinScript {
+            pin: Box::new(pin::arena),
+            unpin: Box::new(pin::release),
+            read: Box::new(move |va, len| journal.frame(va, len)),
+        });
         let backing = arena.backing();
         made.begin(backing.base().as_ptr().addr(), backing.extent())
     }

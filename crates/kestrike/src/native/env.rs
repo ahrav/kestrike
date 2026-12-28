@@ -36,8 +36,14 @@ use crate::bind::HeldStart;
 /// destination is set up first, ahead of every native call that can log.
 /// Mempool ops register next, before any pool exists, because a pool
 /// resolves its ops by name when it is created and cannot change them
-/// afterward.
-const PRE_INIT: &[fn() -> Result<(), i32>] = &[super::log::install, super::mempool::register];
+/// afterward. The page pin stands last: on a posture in which a device is
+/// given frames it gives the EAL its page hold, ahead of the EAL's first
+/// mapped page.
+const PRE_INIT: &[fn() -> Result<(), i32>] = &[
+    super::log::install,
+    super::mempool::register,
+    super::pin::install,
+];
 
 /// A PCI address, `domain:bus:device.function`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
