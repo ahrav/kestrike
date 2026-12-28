@@ -141,6 +141,11 @@ mod helpers_cancel_tests;
 mod helpers_model;
 #[cfg(test)]
 mod helpers_tests;
+mod hit_checks;
+#[cfg(all(test, loom))]
+mod hit_checks_model;
+#[cfg(test)]
+mod hit_checks_tests;
 #[cfg(test)]
 mod journal_tests;
 #[cfg(test)]
@@ -332,6 +337,7 @@ pub(crate) use helpers::{INLINE as INLINE_RECOVERY, PARK as PARK_RECOVERY};
 pub(crate) use helpers_tests::helpers_run_on_one_thread;
 #[cfg(test)]
 pub(crate) use helpers_tests::{Bomb, Dropped};
+pub use hit_checks::{ChecksApartRefusal, HitTaker};
 #[cfg(test)]
 pub(crate) use read::RawRead;
 pub(crate) use read::ReadSpan;
