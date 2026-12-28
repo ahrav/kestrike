@@ -804,9 +804,8 @@ pub(crate) fn hdd_on_ebs(facts: &AttachFacts) -> bool {
         && (facts.identify.decoded()).is_ok_and(|identify| identify.model == model)
 }
 
-/// Facts of the kind `hdd` state a device whose reads and writes share one queue.
 pub(crate) fn one_queue(facts: &AttachFacts) -> bool {
-    facts.kind == DeviceKind::Hdd
+    facts.kind == DeviceKind::Hdd && !hdd_on_ebs(facts)
 }
 
 /// `instance` and `boot` identify the mappings file the attach read.
