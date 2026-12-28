@@ -408,22 +408,41 @@ fn an_entry_outside_its_row_refuses_the_read() {
 }
 
 /// An output outside the closed form refuses the read with `neighbors` and
-/// nothing flushed or solicited: no output, another count of arrays than
-/// the two
-/// commands, text
+/// nothing flushed or solicited: no output of either listing, another
+/// count of arrays than one in either, text
 /// between or behind them, a member name twice, a raw control byte, a
 /// container past the form's bound of six, each of the three in either
 /// listing, and the words the tool prints
-/// without `-json`.
+/// without `-json`. Each fault of the ordinary listing stands beside a
+/// proxy listing inside the form, so that listing's own read refuses it;
+/// its two arrays hold the hop's reachable entry in the first, which a
+/// read of the first array alone would resolve the hop from.
 #[test]
 fn an_output_outside_the_form_refuses_the_read() {
     let own = format!("{{\"dst\":\"10.0.1.9\",\"lladdr\":\"{LLADDR}\",\"state\":[\"REACHABLE\"]}}");
     // An entry of the proxy listing, of an address no peer routes through.
     let proxy = "{\"dst\":\"10.0.1.40\",\"proxy\":null}";
     let outside = [
-        ("no output", String::new(), String::new()),
-        ("one array", String::new(), format!("[{own}]\n")),
-        ("three arrays", "[]\n[]\n".to_owned(), format!("[{own}]\n")),
+        (
+            "no output of the proxy listing",
+            String::new(),
+            format!("[{own}]\n"),
+        ),
+        (
+            "no output of the ordinary listing",
+            "[]\n".to_owned(),
+            String::new(),
+        ),
+        (
+            "two arrays in the proxy listing",
+            "[]\n[]\n".to_owned(),
+            format!("[{own}]\n"),
+        ),
+        (
+            "two arrays in the ordinary listing",
+            "[]\n".to_owned(),
+            format!("[{own}]\n[]\n"),
+        ),
         (
             "no newline behind the last array",
             "[]\n".to_owned(),
@@ -476,7 +495,7 @@ fn an_output_outside_the_form_refuses_the_read() {
         ),
         (
             "printed words",
-            String::new(),
+            "[]\n".to_owned(),
             format!("10.0.1.9 lladdr {LLADDR} REACHABLE \n"),
         ),
     ];
