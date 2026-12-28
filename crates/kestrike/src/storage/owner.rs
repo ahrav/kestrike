@@ -135,6 +135,9 @@ pub(super) struct Pool {
     /// block waits, the open block's flush time, and `u64::MAX` while nothing waits.
     pub(super) suffix_due: std::sync::atomic::AtomicU64,
     pub(super) suffix_stamp: std::sync::atomic::AtomicU64,
+    /// Whether the log's open block holds an eviction's record, which the pace does not hold (BLOCKS-ON-PACE in
+    /// `recovery::suffix`): written beside `suffix_due`, and read by the delta writer's wake outside the mutex.
+    pub(super) suffix_evicts: AtomicBool,
     /// The [`CaptureEpoch`](super::recovery::CaptureEpoch): the count of wholesale membership replacements.
     pub(super) capture_epoch: std::sync::atomic::AtomicU64,
     /// Tries of the capture mutex that takers on the owner thread found held ([`PoolReport::capture_lost`]). A

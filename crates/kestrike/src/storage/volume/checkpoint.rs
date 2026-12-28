@@ -493,8 +493,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     }
 
     /// The delta writer's one wake condition, which the tick's readiness and the writer share: a delta result waits,
-    /// or the journal cell is empty and the log's published due time, and any retry time, passed. An idle log costs
-    /// one relaxed load; a waiting one adds one clock sample and no mutex try.
+    /// or the journal cell is empty and the log's published due time, and any retry time, passed, and with them the
+    /// pace's time for an open block that holds no eviction (BLOCKS-ON-PACE). An idle log costs one relaxed load; a
+    /// waiting one adds one clock sample and no mutex try.
     pub(super) fn delta_wake(&self) -> bool {
         self.delta_woken().is_some()
     }
@@ -511,8 +512,16 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if due == u64::MAX || self.metadata.commands[JOURNAL].is_some() {
             return None;
         }
+        // A published time of 0 is a sealed block that waits for its write, which no pace holds, and the pace's
+        // time is the writer's last reading of it, which an eviction recorded since has ended.
+        let unheld = |now| {
+            due == 0
+                || now >= self.metadata.delta_pace.1
+                || pool.suffix_evicts.load(Ordering::Relaxed)
+        };
         (self.storage.platform.now_ticks())
             .filter(|&now| now >= due.max(self.metadata.delta_retry.0))
+            .filter(|&now| unheld(now))
             .map(Some)
     }
 
@@ -559,7 +568,15 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let now = self.storage.platform.now_ticks().or(woken_at);
         let mut retry = match now {
             Some(now) => {
-                log.flush_due(now);
+                // BLOCKS-ON-PACE: the open block seals by its age from its turn on, counted from this writer's
+                // first look at a log that holds a record. The volume attaches under one tenure, so the count
+                // is that tenure's.
+                let first = *self.metadata.delta_pace.0.get_or_insert(now);
+                let turn = log.pace_due(first);
+                if now >= turn {
+                    log.flush_due(now);
+                }
+                self.metadata.delta_pace.1 = turn;
                 0
             }
             None => self.metadata.delta_retry.0,

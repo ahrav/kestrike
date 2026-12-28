@@ -89,8 +89,14 @@ const APART_NS: u64 = 20_000;
 /// appending one REMOVE per round. From the first REMOVE the script advances the storage's clock, which the
 /// journal reads, by [`APART_NS`] a round.
 fn blocks_of(bounds: SuffixBounds) -> u64 {
+    blocks_under(configured().keys_max, APART_NS, bounds)
+}
+
+/// [`blocks_of`] for a sizing of `keys_max` keys, with the storage's clock advanced `apart_ns` a round.
+fn blocks_under(keys_max: u64, apart_ns: u64, bounds: SuffixBounds) -> u64 {
     let config = Config {
         endpoint: OWNER.endpoint,
+        keys_max,
         ..configured()
     };
     let plan = planned(&config).expect("the lab configuration plans");
@@ -116,7 +122,7 @@ fn blocks_of(bounds: SuffixBounds) -> u64 {
             None if at_rest => *from.insert((rounds, round.now * 1_000, head)),
             None => return,
         };
-        let now = base + (rounds - began) * APART_NS;
+        let now = base + (rounds - began) * apart_ns;
         set_clock(round.storage, &[Some(now)]);
         if taken < CHANGES {
             let appended = round.storage.probe_append(now);
@@ -147,6 +153,21 @@ fn changes_twenty_microseconds_apart_share_a_block_by_fourteen_on_nvme_and_by_tw
     for kind in [None, Some(DeviceKind::Hdd)] {
         assert_eq!(blocks(kind), CHANGES / 2, "{kind:?}");
     }
+}
+
+/// BLOCKS-ON-PACE at the plan. On a shared volume a tenure takes each delta block once, so the owner of 4,096
+/// keys, whose region holds 16,387 blocks, lets a block seal by its age each 14,645,755 ns, 240 s over the region.
+/// The 700 changes come 5,600,000 ns apart, as the changes of an owner that takes 178.6 a second do. The writer
+/// first finds a record in the round of the second change, 5,600,000 ns behind the first, so block `k` turns
+/// `5,600,000 + k · 14,645,755` ns behind the first change, which the round `⌈ 1 + k · 2.6153 ⌉` is the first to
+/// reach: block 266 seals in round 697, and block 267, which holds the last two changes, in round 700. That is
+/// 268 blocks, where two changes a block, the script's count with no pace, are 350. A sizing of 1,024 keys shows
+/// those 350: its region of 4,099 blocks has no pace.
+#[test]
+fn changes_5600_microseconds_apart_take_268_blocks_over_a_shared_region_of_16387_and_350_over_one_with_no_pace()
+ {
+    assert_eq!(blocks_under(4_096, 5_600_000, SUFFIX), 268);
+    assert_eq!(blocks_under(1_024, 5_600_000, SUFFIX), CHANGES / 2);
 }
 
 const PACE_ROUNDS: u64 = 1_800;

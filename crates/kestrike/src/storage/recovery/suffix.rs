@@ -42,6 +42,16 @@
 //! - HOLD-UNTIL-DURABLE, the caller's obligation: an append returns the position of its record's last block, and the
 //!   caller holds a retired slot until [`reusable`](super::reusable) admits that position against
 //!   [`durable`](SuffixLog::durable). A refused removal removes nothing, so its entry stays live.
+//! - BLOCKS-ON-PACE, which the delta writer keeps with [`pace_due`](SuffixLog::pace_due): a tenure that takes each
+//!   delta block once, over a region whose [`pace_ns`] is `p`, has its open block sealed by the block's age only
+//!   from the block's turn on, `p` nanoseconds for each block the tenure took behind the writer's first look at a
+//!   log of the tenure that holds a record, or from the time the block's oldest record is `p` old, whichever comes
+//!   first. A block that fills, a cut and a caller's seal take a block at once, and a block that holds an
+//!   eviction's record has no turn to wait for: the evicted object's slot and units return only once that block is
+//!   durable (HOLD-UNTIL-DURABLE), and a fill may wait for them. So a tenure whose blocks are all sealed by their
+//!   age and hold no eviction takes `k` blocks no sooner than `k · p` behind its first record, an open block waits
+//!   at most `p` for the pace, and a block of a tenure that took fewer blocks than its time allows waits for none.
+//!   The pace reads no refusal and changes none: a record is admitted or refused as it is with no pace.
 
 use std::collections::VecDeque;
 
@@ -61,7 +71,8 @@ use super::super::record::Crc32c;
 #[cfg(test)]
 use super::delta::Record;
 use super::delta::{
-    Block, Change, Frame, PART_HEADER, Packer, UNIT_LEN, blocks, payload_cap, room, seal_under,
+    Block, Cause, Change, Frame, PART_HEADER, Packer, UNIT_LEN, blocks, payload_cap, room,
+    seal_under,
 };
 use super::durable::{LSN_LIMIT, advance, position};
 use crate::failover::records::{Layout, Suffix};
@@ -92,6 +103,23 @@ impl SuffixLimits {
 
 pub fn widest_span() -> u64 {
     Packer::widest(BlockWrite::Atomic).max(Packer::widest(BlockWrite::Sealed)) as u64
+}
+
+/// The time a paced tenure's delta blocks last from its first record where each block is sealed by its age: the 240
+/// seconds behind which a tenure that publishes a checkpoint each 60 seconds has named its four checkpoint slots.
+pub const PACE_SPAN_NS: u64 = 240_000_000_000;
+
+/// The longest pace: a region whose blocks would each wait longer than this is not paced.
+pub const PACE_CEILING_NS: u64 = 15_000_000;
+
+/// The pace of a tenure that takes each of `region` delta blocks once: [`PACE_SPAN_NS`] over the region's blocks, or
+/// 0, no pace, for an empty region and for one whose pace would pass [`PACE_CEILING_NS`].
+pub const fn pace_ns(region: u64) -> u64 {
+    if region == 0 {
+        return 0;
+    }
+    let pace = PACE_SPAN_NS / region;
+    if pace > PACE_CEILING_NS { 0 } else { pace }
 }
 
 /// A tenure's suffix blocks not yet durable, of the queue bound, and the age in nanoseconds of the oldest one's first
@@ -205,6 +233,9 @@ pub struct SuffixLog {
     /// The head the last `seal_cut` during open admission returned.
     cut: u64,
     ring: Ring,
+    /// Whether the open block holds bytes of an eviction's record, a REMOVE of cause `Evict`, which the pace does
+    /// not hold (BLOCKS-ON-PACE).
+    evicts: bool,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -359,6 +390,7 @@ impl SuffixLog {
     pub fn close(&mut self) {
         let packer = Packer::under(self.packer.write());
         (self.open, self.opened, self.packer) = (None, None, packer);
+        self.evicts = false;
     }
 
     pub fn covered(&mut self, floor: u64) {
@@ -484,6 +516,29 @@ impl SuffixLog {
         }
         self.opened
             .map(|opened| opened.saturating_add(self.flush_ns()))
+    }
+
+    /// The time from which the pace lets the open block seal by its age, for a tenure whose first record came at
+    /// `first` (BLOCKS-ON-PACE): the region's pace for each block the tenure took, behind `first`, and at most one
+    /// pace behind the open block's first record. 0, no wait, for a log that holds no open block with a record, for
+    /// an open block that holds an eviction's record, for a log that takes its blocks again and for a region with
+    /// no pace.
+    pub fn pace_due(&self, first: u64) -> u64 {
+        let (Some((_, j)), Some(opened)) = (self.open, self.opened) else {
+            return 0;
+        };
+        let pace = pace_ns(j);
+        if pace == 0 || self.evicts || self.ring == Ring::Turns {
+            return 0;
+        }
+        let taken = self.head.saturating_sub(self.start);
+        let turn = first.saturating_add(taken.saturating_mul(pace));
+        turn.min(opened.saturating_add(pace))
+    }
+
+    /// Whether the open block holds an eviction's record, so that it waits for no pace.
+    pub fn evicts(&self) -> bool {
+        self.evicts
     }
 
     /// A checkpoint is due when advancing the floor could relieve either bound. The capacity bound applies when the
@@ -670,11 +725,19 @@ impl SuffixLog {
             return Err(SuffixRefusal::Stalled);
         }
         self.opened.get_or_insert(now);
+        let head = self.head;
         self.packer
             .push(self.seq, (kind, len), |out| change.write(out));
         self.seq += 1;
         self.paid = held as u32;
         self.collect(now);
+        // The open block holds this record's last bytes, and what it held before only where the record sealed no
+        // block.
+        let evicts = matches!(
+            (change.removed, change.inserted),
+            (Some((_, Cause::Evict)), None)
+        );
+        self.evicts = self.opened.is_some() && (evicts || (self.evicts && self.head == head));
         Ok(position(last, 0))
     }
 
@@ -705,6 +768,7 @@ impl SuffixLog {
     pub(crate) fn seal(&mut self) {
         self.packer.seal();
         self.collect(self.opened.unwrap_or_default());
+        self.evicts = false;
     }
 
     /// Seals the open block when its oldest record has waited the flush interval and no sealed block awaits

@@ -1055,6 +1055,106 @@ fn a_record_that_does_not_fit_and_a_cut_each_seal_the_open_block_behind_a_sealed
     assert_eq!(take(&mut log).map(|(lsn, _)| lsn), Some(0));
 }
 
+/// Writes the log's one sealed block, which leaves the queue empty for the next seal by age.
+fn drained(log: &mut SuffixLog) {
+    let (lsn, _) = take(log).expect("a sealed block waits");
+    log.written(lsn);
+}
+
+/// BLOCKS-ON-PACE over a region of 16,387 blocks, whose pace is 14,645,755 ns, with the tenure's first record at
+/// 10. The times are worked by hand from the rule: block `k` turns at `10 + 14,645,755 · k`, or one pace behind its
+/// own first record where that comes sooner, and a block that holds an eviction has no turn to wait for. A rule
+/// that counted each block's turn from the block's own first record would give block 2 the time `quiet + PACE`,
+/// one without the bound of one pace would give block 8 the time `10 + 8 · PACE`, one that held an eviction
+/// would keep block 8 its time, one that let every removal through would lift it at the replacement or the
+/// invalidation, and one that read no ring would pace a log that takes its blocks again.
+#[test]
+fn the_pace_gives_a_block_its_turn_behind_the_first_record_or_one_pace_behind_its_own_and_none_to_an_eviction()
+ {
+    const PACE: u64 = 14_645_755;
+    let limits = SuffixLimits {
+        flush_ns: 1,
+        ..LIMITS
+    };
+    let mut log = opened((limits, 16_387), (0, 64), 0);
+    assert_eq!(log.pace_due(10), 0, "no open block waits");
+    // Block 0 turns at the first record's time.
+    log.append(10, &insert(0, 0)).unwrap();
+    assert_eq!(log.pace_due(10), 10);
+    log.flush_due(11);
+    drained(&mut log);
+    // Block 1 turns one pace behind the first record.
+    log.append(20, &insert(1, 8)).unwrap();
+    assert_eq!(log.pace_due(10), 10 + PACE);
+    log.flush_due(10 + PACE);
+    drained(&mut log);
+    // Block 2 turned two paces behind the first record, which a record behind a quiet time finds passed.
+    let quiet = 10 + 5 * PACE;
+    log.append(quiet, &insert(2, 16)).unwrap();
+    assert_eq!(log.pace_due(10), 10 + 2 * PACE);
+    log.flush_due(quiet + 1);
+    drained(&mut log);
+    // Five cuts take blocks 3 to 7 ahead of their turns, and block 8 waits one pace behind its own first record.
+    for slot in 3..8 {
+        log.append(quiet + 2, &insert(slot, 8 * slot as u64))
+            .unwrap();
+        log.seal_cut();
+        drained(&mut log);
+    }
+    assert_eq!(log.head(), 8, "premise: the tenure took eight blocks");
+    log.append(quiet + 3, &insert(8, 64)).unwrap();
+    assert_eq!(log.pace_due(10), quiet + 3 + PACE);
+    // A replacement and an invalidation leave block 8 its time, and an eviction takes it.
+    let replace = Record::Replace {
+        old: identity_of(&wide(8, 64, 1)),
+        cause: Cause::Evict,
+        new: wide(9, 72, 1),
+    };
+    log.append(quiet + 4, &replace).unwrap();
+    log.append(quiet + 4, &remove(&wide(1, 8, 1), Cause::Invalidate))
+        .unwrap();
+    assert_eq!(log.pace_due(10), quiet + 3 + PACE);
+    log.append(quiet + 5, &remove(&wide(2, 16, 1), Cause::Evict))
+        .unwrap();
+    assert_eq!(log.pace_due(10), 0, "an eviction's block waits for no pace");
+    // Block 9 holds no eviction and waits one pace behind its own first record.
+    log.flush_due(quiet + 6);
+    drained(&mut log);
+    log.append(quiet + 7, &insert(10, 80)).unwrap();
+    assert_eq!(log.pace_due(10), quiet + 7 + PACE);
+    // A log that takes its blocks again has no pace.
+    log.turns();
+    assert_eq!(log.pace_due(10), 0);
+}
+
+/// A region whose blocks would each wait more than 15 milliseconds has no pace: the 4,099 blocks of a sizing of
+/// 1,024 keys would wait 58 milliseconds each.
+#[test]
+fn a_log_over_a_region_with_no_pace_gives_its_open_block_no_turn() {
+    let limits = SuffixLimits {
+        flush_ns: 1,
+        ..LIMITS
+    };
+    let mut log = opened((limits, 4_099), (0, 64), 0);
+    log.append(10, &insert(0, 0)).unwrap();
+    log.flush_due(11);
+    drained(&mut log);
+    log.append(20, &insert(1, 8)).unwrap();
+    assert_eq!(log.pace_due(10), 0);
+}
+
+/// The pace of a region is 240 seconds over its blocks, and a region whose blocks would each wait more than 15
+/// milliseconds has none: 240 s over 16,387 blocks is 14,645,755 ns with 12,815 ns left over, over 16,000 blocks
+/// it is the ceiling itself, and over 15,999 it passes the ceiling.
+#[test]
+fn a_region_s_pace_is_240_seconds_over_its_blocks_and_none_past_15_milliseconds_a_block() {
+    assert_eq!(pace_ns(16_387), 14_645_755);
+    assert_eq!(pace_ns(16_000), 15_000_000);
+    for region in [0, 1, 259, 1_027, 4_099, 15_999] {
+        assert_eq!(pace_ns(region), 0, "{region}");
+    }
+}
+
 /// The delta region of a volume: `J` units, each holding at most one block, with the write attempts that may still
 /// land on them. A write issues an attempt; `land` applies the attempt's bytes, and a fence ends every attempt.
 struct Region {

@@ -200,6 +200,11 @@ pub(super) struct Metadata<'a> {
     /// or of the serving table's admission, and the failed writes of the block at the head of the queue. The count
     /// is a `u64`, so it holds `retries + 1` for every `u32` value of `retries`.
     pub(super) delta_retry: (u64, u64),
+    /// The time at which the delta writer first looked at a log of the tenure that held a record, which it counts
+    /// the pace from, and the time from which the pace lets the log's open block seal by its age, as the writer
+    /// last read it (BLOCKS-ON-PACE in `recovery::suffix`). A later block's time is no earlier, and an eviction
+    /// ends the open block's, which the pool publishes for the writer's wake.
+    pub(super) delta_pace: (Option<u64>, u64),
     /// `turn` records which contender has priority when a checkpoint-unit command and a suffix block both need the
     /// journal cell.
     pub(super) turn: Turn,
@@ -638,6 +643,7 @@ impl<'a> Metadata<'a> {
             unit_unwound: false,
             delta: None,
             delta_retry: (0, 0),
+            delta_pace: (None, 0),
             turn: Turn::Journal,
         }
     }
