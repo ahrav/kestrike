@@ -1325,10 +1325,10 @@ pub(crate) use recovery::label_tests::Reset as RootPlant;
 pub(crate) use recovery::look::first as first_look;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use recovery::look::{HeldBack, Unwritten};
-#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-pub(crate) use recovery::suffix::SuffixRefusal;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::suffix::{SuffixBacklog, SuffixLog};
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use recovery::suffix::{SuffixRefusal, sealed_cut};
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::unwritten_tests::armed as unwritten_armed;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
