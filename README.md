@@ -55,17 +55,26 @@ A build needs Linux on x86-64 or AArch64 and, on the host:
 
 `crates/spdk-sys/native/install.sh build PREFIX` makes that install: it clones
 SPDK and builds it, and it starts through `scripts/tool.sh`, which needs Bash
-4.4 or later. Before the command, the host needs the programs and libraries
+4.4 or later. At its first start in a checkout `scripts/tool.sh` builds the
+tools crate and prints no line while it does, so the command's first answer,
+a refusal among them, waits for that build.
+Before the command, the host needs the programs and libraries
 SPDK's own build needs, which `scripts/pkgdep.sh` of an SPDK tree at the pinned
 tag installs. One of them is the Python module `elftools` (the package
 `pyelftools`): `build` reads ahead of its clone whether the host holds it where
 a Python reads it with no variable set, and where it tells the module absent
-the command ends there with a line that names the module. Run the command as
+the command ends there with a line that names the module. The host's package
+`python3-pyelftools` puts the module there, and so does `pyelftools` installed
+for the user who runs the command, under that user's `~/.local/lib`.
+Run the command as
 the user who owns the checkout. `PREFIX` is an
 absolute path to an empty directory that this user owns, or to an absent name
 in a directory that this user owns;
 [docs/agents/tools.md](docs/agents/tools.md#the-tool-native-install) states
-the whole rule of `PREFIX`. A build accepts an install only where a record
+the whole rule of `PREFIX`. A `/usr/local` that holds an entry is no such
+`PREFIX`: on that host the command makes the install at another prefix, and
+each build names it in `SPDK_PKG_CONFIG_PATH`.
+A build accepts an install only where a record
 under `crates/spdk-sys/src/generated/installs/` holds the install's target and
 compile flags, which name its core, and the digest of its headers. Where such
 a record stands, the command ends by recording the install's lineage in it, a
