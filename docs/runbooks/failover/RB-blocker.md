@@ -58,13 +58,14 @@ A restart refusal requests a retirement, holds, or does neither (`fn disposition
   A restart sequence can park on `Exit::Retire` without
   publishing another status after `Starting`, and the standby can receive a nomination on the failure that the
   false bit declares. A fresh acquisition or a
-  bring-up short of `Live` that parks on `Exit::Retire` offers `Parked` labelled `retire`, which
-  the same rule sets aside while it is fresh, with the entry of its
-  request ahead of each of its waits: a fresh acquisition's entry names no
-  tenure, and a bring-up's names its own. A report carries that entry only while the agent's last receipt of the
+  bring-up short of `Live` that parks on `Exit::Retire` offers `Parked` labelled `retire`, with the entry of its
+  request, as its park begins and ahead of each of its waits: a fresh acquisition's entry names no
+  tenure, and a bring-up's names its own. An agent's receipt of that status at most `STALE_US` old sets this row
+  aside from silence by the same rule, and another role of the host can still read the host unhealthy. A report
+  carries that entry only while the agent's last receipt of the
   status is within `STALE_US`, no later status of the volume has replaced it and the entry fits under the cap of 128
   entries, so a report without the entry does not show that the park ended. The restart's park on that exit supplies no owner entry for this volume: its incarnation hands the
-  request to the caller of the driver, and the command that reads a kept handover is `TBD - BLOCKS EXECUTION`. For
+  request to the caller of the driver, which has no effect on the host's health, and the command that reads a kept handover is `TBD - BLOCKS EXECUTION`. For
   either retirement request, make
   [the target check](RB-retirement.md#step-1-confirm-the-request) without waiting for an entry.
   A restart parked on a shard record that no host can complete on publishes a parked status with the entry of

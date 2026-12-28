@@ -64,9 +64,13 @@
 //!   `STALE_US`, no later status of the volume has replaced it and the entry fits under the report's cap of 128
 //!   entries, and the agent counts a sealed entry as the owned role's, since the process still runs. A report
 //!   without the entry does not show that the park ended. A fresh request behind a bump whose reply is unknown
-//!   and that committed parks over a record at `E = 1`: the park's first role read returns the restart role and
-//!   ends the park (ONE-EXIT), so the park offers the status once and the entry may reach no report, while the
-//!   request stays admissible at `E + 1`. The
+//!   and that committed parks in the fresh role over a record at `E = 1`. Where the park's first role read
+//!   returns the restart role, its wait ends for a changed role ahead of the first period, behind one offer of
+//!   the status, so the entry may reach no report; the incarnation's end reports `Rerun::RoleChanged` for a run
+//!   announced settled and `Rerun::RoleUnsettled` otherwise (`Settling::changed`), and the next run surveys anew.
+//!   The commit alone does not give that read: a first read that fails on a usable client keeps the park, and so
+//!   does a volume record that names another shard, which reads as the retired role and leaves the request's
+//!   status as it stands. The request stays admissible at `E + 1` in each case. The
 //!   status confers nothing, as every report entry (`ReportsConferNoAuthority`). A restart's request to retire
 //!   parks on no such status: its incarnation hands the request to its caller (RETIRE-HANDED in `incarnation`).
 

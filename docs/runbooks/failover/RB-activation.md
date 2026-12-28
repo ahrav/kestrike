@@ -747,7 +747,7 @@ blocked for an x86-64 host that lacks a condition of its Pass.
   whose Entry points row names a state that only a report entry shows. Six such states exist today, and a row of
   the alarm catalog reads each, at ticket severity. `retirement-parked-fresh` reads a fresh acquisition that
   parked at `E = 0` with a retirement request: its entry reads `entries.ended` `retire`, kind `fresh`, `next`
-  `flip` and `entries.flip` false, names no tenure and so joins no shard and sets no class, and its shard reads class `fresh` by its record at `E = 0`, so neither `retirement-requested` nor `shard-blocked` fires on
+  `flip` and `entries.flip` false, names no tenure and so joins no shard and sets no class; the row tests neither the record's `E` nor the shard's class, and it fires as well on a fresh acquisition that parked behind its own bump, over a record at `E = 1`; so neither `retirement-requested` nor `shard-blocked` fires on
   it ([RB-retirement](RB-retirement.md)). The row reads `next` `flip` so that it stays silent on the successor of
   the parked incarnation, which carries the label `retire` on its own entry and requests nothing once it acquires
   its tenure. `fresh-refused` reads a fresh acquisition that refuses with no retirement request and reruns at

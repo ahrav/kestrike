@@ -4938,9 +4938,10 @@ fn counting_intake() -> (Intake, Rc<Cell<u32>>) {
 }
 
 /// A fresh acquisition that ends with a request to retire parks on a status that carries the request's entry, and
-/// the host's agent seals that entry in every report while the park stands. The agent turns once in each call of
-/// `park`, a status period apart, over the status the link's cell holds, for eight periods, which pass its
-/// staleness bound: each turn takes the parked status, whose target is the exit's, and each report seals the one
+/// its park offers that status as it begins and ahead of each of its waits. In this case the host's agent holds
+/// the one volume and turns once in each call of `park`, a status period apart, over the status the link's cell
+/// holds, for eight periods, which pass its staleness bound: each turn takes the parked status, whose target is
+/// the exit's, its report has room, and so each report seals the one
 /// entry of the volume, written out here on the report cases' own fixture. The entry reads the role `owner`, the
 /// phase `parked`, the label `retire` and the recovery part of the refusal, kind `fresh`, outcome `refused`, the
 /// check, the next step `flip`, the store class of a check that has one, one attempt, and the 100 microseconds
@@ -5088,11 +5089,16 @@ fn a_fresh_request_parks_on_an_entry_a_report_seals() {
 }
 
 /// A bring-up that ends short of `Live` with a request to retire parks on a status that carries the entry of its
-/// own tenure, and the host's agent seals that entry in every report while the park stands. The warm volume holds
+/// own tenure, and its park offers that status as it begins and ahead of each of its waits. The warm volume holds
 /// an earlier build's format here, so the attach refuses it under an authority that stands. At the caller's stop
-/// the cell still holds the `Starting` status: the request's status is the park's to publish. Each of eight
-/// turns of the agent, a status period apart, then takes the parked status, whose target is the exit's, the
-/// tenure's `(g, owner, E)`, and each report seals the one entry of the volume: the role `owner`, the tenure's
+/// the cell still holds the last status the start published, which is the `Starting` status here: the coverage
+/// fence of this fixture's restart passes inside one status period, and a start that published a `Recovering`
+/// status of its progress behind it leaves that one there. The request's status is the park's to publish. In
+/// this case the host's agent holds
+/// the one volume and turns once in each call of `park`: each of eight
+/// turns, a status period apart, takes the parked status, whose target is the exit's, the
+/// tenure's `(g, owner, E)`, its report has room, and so each report seals the one entry of the volume: the role
+/// `owner`, the tenure's
 /// `(g, 2E)`, the serving state `recovering` of the authority that stood at the refusal, no flip flag and no
 /// withdrawal, metadata `foreign-format`, the phase `parked`, the label `retire`, and the recovery part of the
 /// restart that acquired the tenure, dated from the turn clock's first reading to the rise's last one at 100

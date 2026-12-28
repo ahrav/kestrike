@@ -203,8 +203,10 @@ later record that closed either. With no such record, or where one of the reads 
   that carries the request's entry and its target. A report carries that entry only while the host agent's last
   receipt of the status is within `STALE_US`, no later status of the volume has replaced it and the entry fits under
   the cap of 128 entries, so a report without the entry does not show that the park ended. A fresh acquisition whose
-  `bump` of unknown reply committed parks over a record at `E = 1`: the park's first role read returns the restart
-  role and ends the park, so the park offers its status once, and the entry may reach no report. That request stays
+  `bump` of unknown reply committed parks over a record at `E = 1`. If the park's first role read returns the
+  restart role, the park ends ahead of its first wait, after one offer of its status, and the entry may reach no
+  report. A first read that fails on a usable store client, or that finds another shard's name on the volume,
+  keeps the park and its entry. That request stays
   admissible at `E + 1` (Target proof). A fresh acquisition's
   entry names no tenure at any `E` and reads kind `fresh` with `next` `flip` and `entries.flip` false. A bring-up's
   names the bring-up's own tenure and reads its authority's state, its flip flag and its withdrawal beside
@@ -377,8 +379,8 @@ later record that closed either. With no such record, or where one of the reads 
     refuses and parks on this request, the report has no entry for the refusal, not an entry with
     `entries.registrants` null: the refusal's check and store class stand in the handover its incarnation gives the
     caller of the driver, and the command that reads a kept handover is `TBD - BLOCKS EXECUTION` (step 1). A fresh
-    acquisition that refuses and parks on this request reports its parked entry, and the entry fields below describe
-    that refusal.
+    acquisition that refuses and parks on this request offers its parked entry, and a report that includes it
+    describes that refusal by the entry fields below.
     For a `NotHolding` or `NotSole` request, reading the device's registrants is `TBD - BLOCKS EXECUTION`
     ([RB-hold-device step F1](RB-hold-device.md#step-f1-find-the-registration-under-an-ended-key)); until that read
     exists the request stands, and the operator escalates to `{escalation_owner}`. For a fresh acquisition every check
@@ -386,8 +388,9 @@ later record that closed either. With no such record, or where one of the reads 
     `retirement-parked-fresh` fires on its parked entry, which reads `entries.ended` `retire` beside kind `fresh` and
     `next` `flip`. A parked entry whose `entries.recovery.store` reads `unknown`, as a fresh bump of unknown outcome
     leaves it, pages `unknown-recovery-write` as well, and [RB-unknown-write](RB-unknown-write.md) comes first for it.
-    Where that bump committed, the park ends at its first role read and its entry, offered once, may reach no report
-    (step 1): neither row then fires on it, and the request stays admissible at `E + 1`.
+    Where that bump committed and the park's first role read returns the restart role, the park ends at that read
+    and its entry, offered once, may reach no report (step 1): neither row then fires on it, and the request stays
+    admissible at `E + 1`.
     The check names the cause, where the cause sits, and whether the fresh path retained the refusal, and step 3
     chooses by all three:
     - Before the bump, where this run wrote no marker. The volume, its record or its attachment listing:

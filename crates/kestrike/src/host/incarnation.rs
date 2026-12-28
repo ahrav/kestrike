@@ -22,15 +22,19 @@
 //!   `Starting` status as parked, with the exit's label and no entry. With no served tenure it publishes
 //!   nothing behind its `Starting` status, so the agent's
 //!   silence rule reads the host as it reads a process that holds no tenure; the exceptions publish a parked
-//!   status with the exit's label. Behind an end of [`begin`] the park takes the first of three that stands.
-//!   First, a refusal's status ([`Unbegun::unheld`]): [`incarnate`] parks a restart refused `Unheld` on the status
+//!   status with the exit's label. Behind an end of [`begin`] the park chooses what it begins on in one order
+//!   and takes the first that stands. First, the status of a shared-reach restart's refusal of a shard record
+//!   that no host can complete on ([`Unbegun::unrepaired`]): the park begins on it and judges no role read for
+//!   a name, as the further exception below states. Second, another refusal's status ([`Unbegun::unheld`]):
+//!   [`incarnate`] parks a restart refused `Unheld` on the status
 //!   of `recover::unheld_status`, and a restart or a fresh role refused [`Refusal::SingleReach`] over a record of
 //!   `Instance` or `Attached` reach on the status [`begin`] builds for that refusal; the entry of each carries
 //!   the refusal. That status determines what the park publishes regardless of the shard named by a role read:
 //!   the park publishes it from its start and keeps it while another shard's name comes and goes on the volume's
-//!   record, since it judges no role read for the name. Second, a fresh acquisition's request to retire
+//!   record, since it judges no role read for the name. Third, a fresh acquisition's request to retire
 //!   ([`Unbegun::requested`]): its park publishes the status that carries the entry of that request (REQUEST-PARK
-//!   in [`recover`](mod@super::recover)), which [`begin`] builds for a role read of `Role::Fresh` alone. Third, a
+//!   in [`recover`](mod@super::recover)), which [`begin`] builds for a role read of `Role::Fresh` alone. With none
+//!   of the three, the rule of another shard's name decides: a
 //!   volume record that names
 //!   another shard while the shard record still names this
 //!   host owner and that volume active: its park publishes a parked status with no entry, since a known local
@@ -63,12 +67,15 @@
 //!   device parks on the status of that refusal (`recover::device_status`). Apart from it, a request to retire
 //!   parks on the status that carries the entry of that request (REQUEST-PARK), which is built from the owner in
 //!   the bring-up's custody and kept only where [`settle`] leaves the exit the request. The park
-//!   offers a request's status to the cell as it begins and ahead of each call of `park`, as every parked status. A report carries
+//!   offers a request's status to the cell as it begins and ahead of each call of `park`, as every parked status;
+//!   an offer is no receipt, and a cell that the link side holds takes none. A report can carry
 //!   the entry only while the agent's last receipt of that status is within its staleness bound
 //!   ([`STALE_US`](super::agent::STALE_US)), no later status of the volume has replaced it in the agent's table and
-//!   the entry fits under the report's cap of 128 entries, so a report without the entry does not show that the
-//!   park ended; once the process ends the entry leaves the reports with that bound, three status periods behind
-//!   the agent's last receipt. A standby's wait that
+//!   the entry fits under the report's cap of 128 entries. Each of the three is needed and none promises a
+//!   report that carries the entry, so a report without the entry does not show that the
+//!   park ended. A status the agent received is not taken back where the park ends or clears its own: with no
+//!   later status of the volume and room under the cap, the entry leaves the reports once that receipt is older
+//!   than the bound, three status periods, and a receipt of exactly that age is still fresh. A standby's wait that
 //!   ends ahead
 //!   of a tenure ends
 //!   through an exit that does not park. A park reads the role through the store client: an exit that parks
@@ -138,8 +145,11 @@
 //!   `Starting` status, but for the park under another shard's name (ONE-EXIT), and [`incarnate`] hands the
 //!   request to its caller instead: a [`Retiring`], built from the exit, the volume's recovery status and the
 //!   shard record the role read returned, given once to the caller's intake inside an unwind boundary, behind
-//!   the caller's stop and ahead of the park. The handover is no status: it passes no status cell and nothing
-//!   the agent's health reads, so the park behind it reads silent to the agent as before. The intake's answer is
+//!   the caller's stop and ahead of the park. The handover is no status: it passes no status cell and has no
+//!   effect on the host's health. The park behind it is read as ONE-EXIT states for a park with no handover:
+//!   with no parked status its `Starting` status stays under the agent's silence clock, and under another
+//!   shard's name its entryless parked status stands aside from that clock while the agent's receipt of it is
+//!   fresh. The intake's answer is
 //!   the receipt. A request the intake refuses, or whose intake unwinds, comes back in [`Ending::unreceived`],
 //!   becomes no status, and no answer starts or bars the park. A fresh acquisition's request and a bring-up's
 //!   are handed to no intake: their park publishes them (REQUEST-PARK).
@@ -1624,8 +1634,11 @@ pub struct Ending<S, L, Z, T> {
 /// whether or not that run hands a request over, so it stands only while `run` is the volume's latest run; an
 /// incarnation number orders a volume's runs within one host boot alone. The request is current while the shard
 /// record holds `target` with `volume` active: a restart's request names its exact tenure and takes no later
-/// attempt. `observed` records what the role read returned and decides no currency: it can equal `target`, as
-/// where the restart refused ahead of its bump, and it stands an attempt below `target` behind that bump.
+/// attempt. `observed` is the `(g, owner, E)` of the record the role read returned and decides no currency. It is
+/// no value derived from `target`: it equals `target` where the restart refused ahead of its bump; where nothing
+/// else moved the record between the role read and the sequence's own read, the restart's bump accounts for a
+/// difference of one attempt; and it stands further below `target` where another write moved the record between
+/// those two reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Retiring {
     pub host: Host,
