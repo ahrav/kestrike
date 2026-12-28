@@ -2694,7 +2694,6 @@ impl<'m> PutCore<'m> {
                     .as_ref()
                     .is_some_and(|held| raw_index(held.bytes()) == put.consumed);
             if commands == 0 {
-                // The PUT has a write to submit when the next fragment in order is received (`consumed` below the receipt base), when a refused submit left a segment staged, or when it consumed every fragment and a staged segment still waits. The progress pass calls with every fragment consumed only for a staged segment, so the fill is read only after this pass consumed the last fragment.
                 let held = put.consumed < put.base || ahead;
                 if held {
                     self.report.command_waits += 1;
@@ -2760,8 +2759,7 @@ impl<'m> PutCore<'m> {
             } else if lends {
                 let checksum = raw_body_crc(held.bytes());
                 let piece = receive.hold(&mut held, BODY_AT..BODY_AT + len);
-                // The lane holds the buffer exclusively, so `receive.hold` can acquire a reference.
-                let piece = piece.expect("a packet the lane alone holds takes a reference");
+                let piece = piece.expect("a packet the lane holds takes a reference");
                 self.receive(put, volume, commands, Piece::Lent(piece, checksum))
             } else {
                 let rest = &held.bytes()[BODY_AT + put.offset..][..room];

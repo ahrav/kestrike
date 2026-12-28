@@ -549,3 +549,67 @@ fn a_verdict_of_a_later_turn_is_settled_behind_that_turn_s_reading_of_the_author
         assert!(!scene.visible(5));
     });
 }
+
+#[test]
+fn an_altered_header_tag_a_replay_and_a_repeat_of_an_owed_place_cause_no_command() {
+    scene_roomy(OWNER, &PRINCIPALS, |mut scene| {
+        scene.owner.lend_ahead(true);
+        let object = payload(45_000, 4213);
+        let (upload, _) = ready(&mut scene, PEER, request(1, 1), 5, &object);
+        let before = written(&scene);
+        let _held = Held::hold();
+        let frames: Vec<_> = (0..4)
+            .map(|index| {
+                let (header, body) = piece(&mut scene, upload, &object, index);
+                scene.sealed(PEER, &header, &body, |_| {})
+            })
+            .collect();
+        let mut altered = frames[3].clone();
+        altered[200] ^= 1;
+        for frame in frames[..3].iter().chain([&altered]) {
+            scene.nets[PEER].borrow_mut().inject(1, frame);
+            scene.polls(2);
+        }
+        let dropped = scene.owner.report().dropped;
+        assert_eq!(
+            (written(&scene) - before, free(&scene)),
+            (0, scene.owner.receive_pool().report().count - 3),
+            "three pieces are lent and the frame with the altered header tag claims no place"
+        );
+        scene.nets[PEER].borrow_mut().inject(1, &frames[1]);
+        let (header, body) = piece(&mut scene, upload, &object, 2);
+        scene.inject_edited(PEER, &header, &body, |_| {});
+        scene.polls(2);
+        assert_eq!(
+            scene.owner.report().dropped - dropped,
+            2,
+            "the replay and the repeat"
+        );
+        assert_eq!(written(&scene) - before, 0, "neither causes a command");
+        scene.nets[PEER].borrow_mut().inject(1, &frames[3]);
+        scene.polls(2);
+        assert_eq!(
+            written(&scene) - before,
+            1,
+            "the fourth piece under its true header tag fills the segment"
+        );
+    });
+}
+
+#[test]
+fn the_next_job_is_the_first_staged_one_for_the_checker_that_owes_the_fewer_bytes() {
+    use super::checkers::next_job;
+    assert_eq!(next_job(0, &[0, 0]), None, "nothing is staged");
+    assert_eq!(next_job(3, &[8192, 4096]), Some((0, 1)));
+    assert_eq!(next_job(3, &[4096, 8192]), Some((0, 0)));
+    assert_eq!(
+        next_job(1, &[4096, 4096]),
+        Some((0, 0)),
+        "a tie takes the first"
+    );
+    assert_eq!(
+        next_job(2, &[0]),
+        Some((0, 0)),
+        "one checker takes every job"
+    );
+}
