@@ -473,6 +473,27 @@ fn a_build_withdraws_the_earlier_executables_ahead_of_a_sync_that_fails() {
     }
 }
 
+/// Mode 0300 lets a non-root owner remove entries but denies the read access needed to open the
+/// directory for a sync.
+#[test]
+fn a_build_withdraws_the_earlier_executables_where_no_directory_can_be_opened_for_a_sync() {
+    let scratch = Scratch::new("unreadable");
+    let (top, out) = (scratch.0.clone(), earlier(&scratch));
+    let set = |mode: u32| {
+        for path in [&top, &top.join("target"), &out] {
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("its mode is set");
+        }
+    };
+    set(0o300);
+    let limit = Duration::from_secs(30);
+    let refusal = built_by(&top, Path::new("absent.md"), false, limit, |_| {
+        Err("no sync".to_owned())
+    });
+    set(0o700);
+    assert_eq!(refusal, Err("no sync".to_owned()));
+    assert_eq!(standing(&out), NONE);
+}
+
 #[test]
 fn a_sync_opens_a_directory_alone_and_waits_for_no_writer() {
     let scratch = Scratch::new("sync");
@@ -575,14 +596,11 @@ fn a_build_waits_on_the_turn_another_build_holds_and_leaves_its_executables() {
         );
     }
     drop(held);
-    let refusal = built(
-        &scratch.0,
-        Path::new("absent.md"),
-        false,
-        Duration::from_secs(30),
-    )
-    .expect_err("the recipe is absent, or the environment is refused ahead of it");
-    assert!(!refusal.contains("another holder held"), "{refusal}");
+    let limit = Duration::from_secs(30);
+    let refusal = built_by(&scratch.0, Path::new("absent.md"), false, limit, |_| {
+        Err("no sync".to_owned())
+    });
+    assert_eq!(refusal, Err("no sync".to_owned()));
     assert!(NAMES.iter().all(|name| !out.join(name).exists()));
 }
 
@@ -1061,6 +1079,9 @@ fn a_build_over_stand_ins_for_cargo_publishes_what_the_recipe_s_line_builds() {
             let place = path.strip_prefix(&top).expect("a path of the checkout");
             let line = format!("{} {stand:?}\n", place.display());
             syncs.borrow_mut().push_str(&line);
+            let turn = Lock::take(&top.join("target").join(TURN), Duration::ZERO).err();
+            let turn = turn.expect("the build holds its turn at each sync");
+            assert!(turn.contains("another holder held"), "{turn}");
             sync_directory(path)
         };
         let result = built_by(&top, Path::new("recipe.md"), survey, limit, sync);

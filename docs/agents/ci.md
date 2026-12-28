@@ -779,8 +779,12 @@ Pull requests and pushes to `main` run, in dependency order:
    `CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG`,
    `CARGO_PROFILE_DEV_CODEGEN_UNITS` and `CARGO_INCREMENTAL`, which the
    lane exports. No case needs that: the check's build refuses an
-   environment that sets one of the three, and its cases either run it in
-   a child with a cleared environment or take that refusal. Neither
+   environment that sets one of the three, and a case that calls it does
+   one of three things. It runs the build in a child with a cleared
+   environment, or it takes that refusal, or its call in the test process
+   ends ahead of the environment check: at a `target` that is no
+   directory, at a turn that another holder keeps, or at a sync that the
+   case makes fail. Neither
    package holds a build script or a procedural macro, so the first
    variable changes no unit of theirs. In three runs of the step's text from an
    empty target directory, on an aarch64 host of 32 CPUs (Neoverse V2),
