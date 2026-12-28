@@ -6,7 +6,7 @@
 use std::cell::{Cell, RefCell};
 use std::fs;
 use std::io;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use super::super::disk_tests::{Call, calls};
@@ -54,6 +54,7 @@ impl Place {
     fn pool(&self) -> PathBuf {
         let pool = self.rig.setup.state.with_extension("pool");
         fs::create_dir_all(&pool).unwrap();
+        fs::set_permissions(&pool, fs::Permissions::from_mode(0o700)).unwrap();
         pool
     }
 
