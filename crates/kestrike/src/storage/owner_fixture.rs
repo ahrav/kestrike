@@ -1472,3 +1472,10 @@ fn the_fixture_s_root_readers_refuse_a_drained_storage_ahead_of_its_root_mapping
         "registration_records"
     );
 }
+
+/// The free runs the extent bitmap holds, as `(start, len)` in unit order.
+pub(crate) fn free_runs(storage: &Storage<TestPlatform>) -> Vec<(u64, u64)> {
+    let live = storage.live_pool().expect("a live pool");
+    let mut access = live.lock().expect("the pool gate");
+    access.tables().extents().free_set()
+}

@@ -236,7 +236,7 @@ pub(crate) fn storage_with_fills(
 }
 
 /// The payload units of [`sequence_storage`].
-const SEQUENCE_UNITS: u64 = 512;
+pub(crate) const SEQUENCE_UNITS: u64 = 512;
 
 /// [`storage`] over [`SEQUENCE_UNITS`] payload units with a sequence arena of one root and a body cap one unit past
 /// [`EXTENT_PAYLOAD`](super::super::super::EXTENT_PAYLOAD), so a FILL whose body passes one extent's payload is

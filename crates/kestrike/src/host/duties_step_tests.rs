@@ -54,6 +54,9 @@ mod need_sample_tests;
 #[path = "duties_slot_return_tests.rs"]
 mod slot_return_tests;
 
+#[path = "duties_outside_years_tests.rs"]
+mod outside_years_tests;
+
 #[path = "duties_reuse_tests.rs"]
 mod reuse_tests;
 

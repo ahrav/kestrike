@@ -403,6 +403,20 @@ thread_local! {
     static VOLUME_FIRST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// The takeover by `host` of the shard on `volume`, for the nomination of `target`.
+pub(crate) fn takeover_on(
+    target: Target,
+    volume: crate::failover::records::VolumeId,
+    host: Host,
+) -> Takeover<'static> {
+    let holder = holder_on(volume, host, instance_of(host));
+    Takeover {
+        restart: restart_tests::restart_of(shard(), holder),
+        target,
+        attachments: UNREAD,
+    }
+}
+
 pub(crate) fn volume_first() -> bool {
     VOLUME_FIRST.with(std::cell::Cell::get)
 }
