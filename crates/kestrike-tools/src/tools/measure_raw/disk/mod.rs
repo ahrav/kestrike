@@ -6,4 +6,5 @@ mod rung;
 mod split;
 
 pub(super) use asked::Word;
+pub(in crate::tools) use asked::processors;
 pub(super) use command::run;

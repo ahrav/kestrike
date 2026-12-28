@@ -60,6 +60,12 @@ mod state;
     target_pointer_width = "64",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
+pub(super) use disk::processors;
+#[cfg(all(
+    target_os = "linux",
+    target_pointer_width = "64",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
 pub use run::run;
 
 #[cfg(not(all(

@@ -6,3 +6,4 @@ mod series;
 mod settings;
 
 pub(super) use command::run;
+pub(super) use rows::members;

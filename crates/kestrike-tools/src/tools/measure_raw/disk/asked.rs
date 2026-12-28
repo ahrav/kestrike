@@ -107,7 +107,7 @@ pub(super) struct Asked {
 
 /// `processors` parses a CPU list such as `0-3,8`. It returns `None` for a malformed list and for a
 /// list that names a processor twice.
-pub(super) fn processors(list: &str) -> Option<Vec<u32>> {
+pub(in crate::tools) fn processors(list: &str) -> Option<Vec<u32>> {
     let read = |text: &str| {
         number("", text)
             .ok()

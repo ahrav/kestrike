@@ -4771,7 +4771,7 @@ bash scripts/tool.sh measure-host judge --owners N --unit DIR=SERIAL [--unit DIR
 
 `judge` gives one figure for the owners that ran in step on one host, each a run of `kestrike-measure measure`
 or `kinds-measure` on a drive of its own. Run it on that host in that boot, behind the last owner, as the user
-who owns the state directories. It starts no owner, and no program of the repository starts several in step.
+who owns the state directories. It starts no owner: [`start`](#owners-in-step) starts several in step.
 
 - DIR holds `cell-record`, `cell-identity` and `cell-samples` as its owner left them. No file states the host,
   the boot or the clock of its run. Each owner and this command must read the host's own `CLOCK_MONOTONIC`: the
@@ -4860,6 +4860,26 @@ who owns the state directories. It starts no owner, and no program of the reposi
   slower side takes less of the burst in the same seconds. It is null where under five seconds stand behind.
 - Compare two records only where `instance_type`, the drives, `workload_sha256` and `shape` agree and
   `instance_type` is not null. The record states no condition of the drives, so the caller holds it alike.
+
+### Owners in step
+
+```sh
+bash scripts/tool.sh measure-host start --owner DEVICE=SERIAL@CPUS [--owner DEVICE=SERIAL@CPUS]... --dir DIR \
+  [--load-at-us N] -- PROGRAM [ARGUMENT]...
+```
+
+`start` runs one program for each owner of a host and releases them phase by phase through the step gate of
+`kestrike-measure measure`. The variables that the owners share stand in the command's own environment, and it adds
+each owner's drive, state directory, gate and share of node 0's free 2 MiB pages.
+
+- Run it as root, as the measure asks, with a DIR whose ancestors root alone can write.
+- Give each owner processors of its own. The command refuses two owners that share one, or a drive.
+- `--load-at-us` holds the first phase until an instant of `CLOCK_MONOTONIC`, so the binds and the zeroing stand
+  inside a rest that both sides of a pair take. An owner that is ready later delays the release for all.
+- The command signals no owner, at a fault and at its own limit alike: on a host with no IOMMU a killed owner leaves
+  its drive able to write to memory. It closes the gates, and each owner ends by its own rules. Where `start-record`
+  names an owner that still runs, wait for its end before you bind its drive again.
+- `start-record` states no figure. `judge` reads the state directories `owner-N` that it names.
 
 ### The cache's share of the ceiling
 

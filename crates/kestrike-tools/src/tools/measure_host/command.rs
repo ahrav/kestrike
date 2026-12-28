@@ -10,6 +10,7 @@ use super::NAME;
 use super::figure::Figures;
 use super::record;
 use super::share;
+use super::start;
 use super::unit::{self, Host};
 use crate::measure::workload::Workload;
 use crate::measure::{input, sha256};
@@ -37,7 +38,9 @@ usage: measure-host judge --owners N --unit DIR=SERIAL [--unit DIR=SERIAL]... --
                           --cycle CYCLE --workload FILE --commit COMMIT --executable SHA256
                           --record FILE [--generator-ppm PPM] [--burst-s N] [--burst-bytes N]
        measure-host share --series FILE [--series FILE]... --record FILE
-share judges the cache's share of the drives' ceiling, and measure-host share alone prints its text.
+       measure-host start --owner DEVICE=SERIAL@CPUS [--owner ...]... --dir DIR [--load-at-us N] -- PROGRAM
+share judges the cache's share of the drives' ceiling and start runs owners in step. measure-host share and
+measure-host start alone print their texts.
 On the measurement road this tool stands behind kestrike-measure and ahead of measure-trace:
 docs/agents/tools.md, section The measurement road.
 judge gives one figure for the N owners that ran in step on this host in this boot, each one run of
@@ -109,7 +112,7 @@ fn unit(word: &OsString) -> Option<(PathBuf, String)> {
 
 fn arguments(args: &[OsString]) -> Result<Asked, String> {
     let Some((_, rest)) = args.split_first().filter(|(word, _)| *word == "judge") else {
-        return Err("the first word is not judge or share".to_owned());
+        return Err("the first word is not judge, share or start".to_owned());
     };
     let (mut units, mut others) = (Vec::new(), Vec::new());
     let mut words = rest.iter();
@@ -195,8 +198,10 @@ pub(super) fn said(text: &str) {
 }
 
 pub fn run(_top: &Path, args: &[OsString]) -> u8 {
-    if let Some((_, rest)) = args.split_first().filter(|(word, _)| *word == "share") {
-        return share::run(rest);
+    match args.split_first() {
+        Some((word, rest)) if word == "share" => return share::run(rest),
+        Some((word, rest)) if word == "start" => return start::run(rest),
+        _ => {}
     }
     let call = match prepared(args) {
         Ok(call) => call,

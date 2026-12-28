@@ -42,7 +42,7 @@ const LARGE: Figure = Figure::Latency {
     large: true,
 };
 
-pub(super) fn members<'m>(members: impl IntoIterator<Item = (&'m str, String)>) -> String {
+pub(in super::super) fn members<'m>(members: impl IntoIterator<Item = (&'m str, String)>) -> String {
     let members = members.into_iter();
     object(members.map(|(name, value)| (name.to_owned(), value)))
 }
