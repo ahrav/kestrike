@@ -5277,8 +5277,10 @@ enum Between {
 /// Surveys `one_slot_recorded`'s zone, its first replacement requested and its attachment gone from the listing,
 /// through one history: a whole listing that omits the debtor's instance, `between`'s reply one tick behind it,
 /// a refused listing with no sighting on each later tick, and a whole listing that omits the instance a settle
-/// time behind the first. Returns the cell at that second whole listing, the debtor and the `Replace` hosts of
-/// the survey there.
+/// time behind the first. A reply that shows no attachment of the debt's volume to its debtor comes once more,
+/// at that settle time and ahead of the whole listing, where the debt must still stand: a refused listing is no
+/// absence, whatever its sightings hold. Returns the cell at that second whole listing, the debtor and the
+/// `Replace` hosts of the survey there.
 fn refused_between(between: Between) -> (Cell, Host, Vec<(u32, Option<Host>)>) {
     let OneSlot {
         mut cell,
@@ -5316,6 +5318,9 @@ fn refused_between(between: Between) -> (Cell, Host, Vec<(u32, Option<Host>)>) {
         Between::Unsighted => Some(Vec::new()),
         Between::Unreadable => Some(on(first, "")),
     };
+    let again = sightings
+        .clone()
+        .filter(|_| !matches!(between, Between::Sighted));
     if let Some(sightings) = sightings {
         (world.faults.volumes, world.faults.sightings) = (true, sightings);
     }
@@ -5327,8 +5332,13 @@ fn refused_between(between: Between) -> (Cell, Host, Vec<(u32, Option<Host>)>) {
         let refused = replace_hosts(&cell.survey());
         assert_eq!(refused, held, "{between:?}: a refused listing");
     }
-    cell.fixture.world.faults.volumes = false;
     cell.now_us = first_us + settle_us;
+    if let Some(sightings) = again {
+        cell.fixture.world.faults.sightings = sightings;
+        let refused = replace_hosts(&cell.survey());
+        assert_eq!(refused, held, "{between:?}: refused at the settle time");
+    }
+    cell.fixture.world.faults.volumes = false;
     let second = replace_hosts(&cell.survey());
     (cell, owner, second)
 }
