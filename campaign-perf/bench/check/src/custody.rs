@@ -10,6 +10,12 @@ use std::time::{Duration, Instant};
 /// Linux's `O_NONBLOCK` on x86_64 and aarch64: an open of a FIFO returns at once.
 pub(crate) const NONBLOCK: i32 = 0o4000;
 
+/// Linux's `O_DIRECTORY`: an open of anything but a directory is refused.
+#[cfg(target_arch = "aarch64")]
+pub(crate) const DIRECTORY: i32 = 0o40000;
+#[cfg(target_arch = "x86_64")]
+pub(crate) const DIRECTORY: i32 = 0o200000;
+
 pub(crate) fn plain(path: &str) -> bool {
     path.starts_with('/')
         && path

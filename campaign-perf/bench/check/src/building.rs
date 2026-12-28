@@ -65,10 +65,23 @@ pub(crate) fn built(
     survey: bool,
     limit: Duration,
 ) -> Result<(), String> {
-    let target = directory(&top.join("target"))?;
+    built_by(top, recipe, survey, limit, sync_directory)
+}
+
+/// `built_by` withdraws the published executables ahead of its first sync.
+pub(crate) fn built_by(
+    top: &Path,
+    recipe: &Path,
+    survey: bool,
+    limit: Duration,
+    sync: impl Fn(&Path) -> Result<(), String>,
+) -> Result<(), String> {
+    let target = made(&top.join("target"))?;
     let turn = Lock::take(&target.join(TURN), limit)?;
-    let out = directory(&top.join(OUT))?;
-    unpublish(&out)?;
+    let out = made(&top.join(OUT))?;
+    withdraw(&out, &NAMES, &sync)?;
+    sync(top)?;
+    sync(&target)?;
     let mut names = std::env::vars_os().filter_map(|(name, _)| name.into_string().ok());
     if let Some(name) = names.find(|name| refused(name)) {
         return Err(format!(
@@ -103,7 +116,8 @@ pub(crate) fn built(
         "driver",
     ];
     regulars(top, &["Cargo.toml", "Cargo.lock"])?;
-    let native = directory(&target.join(NATIVE))?;
+    let native = made(&target.join(NATIVE))?;
+    sync(&target)?;
     let tools = cargo(top, &native, TOOLS_NAME, &tools_arguments, &held)?;
     let tools = Staged::copy(&tools, &out, TOOLS_NAME)?;
     configured(top, &tools.path)?;
@@ -115,7 +129,8 @@ pub(crate) fn built(
     let exe = std::env::current_exe()
         .map_err(|error| format!("the check's own executable cannot be found: {error}"))?;
     let check = Staged::copy(&exe, &out, CHECK_NAME)?;
-    finish(&out, vec![measure, tools, check], &held, || {
+    let core = vec![measure, tools, check];
+    let driver = || {
         if survey {
             return Ok(None);
         }
@@ -124,25 +139,18 @@ pub(crate) fn built(
             top,
             &["Cargo.lock", "src/main.rs"].map(|name| bench.join(name)),
         )?;
-        let driver_target = directory(&target.join("campaign-perf-bench"))?;
+        let driver_target = made(&target.join("campaign-perf-bench"))?;
+        sync(&target)?;
         let driver = cargo(top, &driver_target, DRIVER_NAME, &driver_arguments, &held)?;
         Staged::copy(&driver, &out, DRIVER_NAME).map(Some)
-    })?;
+    };
+    finish_by(&out, core, &held, driver, &sync)?;
     drop(held);
     drop(turn);
     Ok(())
 }
 
 /// If the driver step refuses to run, `measure`, `kestrike-tools`, and `check` remain published.
-pub(crate) fn finish(
-    out: &Path,
-    staged: Vec<Staged>,
-    held: &Link,
-    driver: impl FnOnce() -> Result<Option<Staged>, String>,
-) -> Result<(), String> {
-    finish_by(out, staged, held, driver, sync_directory)
-}
-
 /// `finish_by` withdraws what a failed publication or a failed sync behind it leaves: every name for the first three, and `driver` alone for the driver.
 pub(crate) fn finish_by(
     out: &Path,
@@ -151,22 +159,21 @@ pub(crate) fn finish_by(
     driver: impl FnOnce() -> Result<Option<Staged>, String>,
     sync: impl Fn(&Path) -> Result<(), String>,
 ) -> Result<(), String> {
-    let withdrawn = |cause: String, left: Result<(), String>| match left {
+    let withdrawn = |cause: String, names: &[&str]| match withdraw(out, names, &sync) {
         Ok(()) => cause,
         Err(left) => format!("{cause}; the withdrawal behind it failed: {left}"),
     };
     held.unmoved()?;
     let published = staged.into_iter().try_for_each(Staged::publish);
     let published = published.and_then(|()| sync(out));
-    published.map_err(|cause| withdrawn(cause, unpublish(out)))?;
+    published.map_err(|cause| withdrawn(cause, &NAMES))?;
     let driver = driver().map_err(|cause| {
         format!("the driver step: {cause}; {MEASURE_NAME}, {TOOLS_NAME} and {CHECK_NAME} stand published")
     })?;
     if let Some(driver) = driver {
         held.unmoved()?;
         let published = driver.publish().and_then(|()| sync(out));
-        published
-            .map_err(|cause| withdrawn(cause, custody::remove_entry(&out.join(DRIVER_NAME))))?;
+        published.map_err(|cause| withdrawn(cause, &[DRIVER_NAME]))?;
     }
     Ok(())
 }
@@ -548,7 +555,8 @@ fn ended(child: &mut std::process::Child, group: u32, reason: String) -> String 
     }
 }
 
-fn directory(path: &Path) -> Result<PathBuf, String> {
+/// `made` leaves the sync of the parent to its caller.
+fn made(path: &Path) -> Result<PathBuf, String> {
     match fs::symlink_metadata(path) {
         Ok(found) if found.is_dir() => {}
         Ok(_) => return Err(format!("{} is no directory", path.display())),
@@ -556,21 +564,29 @@ fn directory(path: &Path) -> Result<PathBuf, String> {
             .map_err(|error| format!("{} cannot be made: {error}", path.display()))?,
         Err(error) => return Err(format!("{} cannot be read: {error}", path.display())),
     }
-    sync_directory(path.parent().unwrap_or(path))?;
     Ok(path.to_owned())
 }
 
-fn sync_directory(path: &Path) -> Result<(), String> {
-    fs::File::open(path)
+pub(crate) fn sync_directory(path: &Path) -> Result<(), String> {
+    let flags = custody::DIRECTORY | custody::NONBLOCK;
+    let mut options = fs::OpenOptions::new();
+    let opened = options.read(true).custom_flags(flags).open(path);
+    opened
         .and_then(|directory| directory.sync_all())
         .map_err(|error| format!("{} cannot be synced: {error}", path.display()))
 }
 
-/// `unpublish` tries every name and the sync, and returns each fault.
-pub(crate) fn unpublish(out: &Path) -> Result<(), String> {
-    let left = NAMES.map(|name| custody::remove_entry(&out.join(name)));
-    let faults = left.into_iter().chain([sync_directory(out)]);
-    let faults: Vec<String> = faults.filter_map(Result::err).collect();
+/// `withdraw` tries to remove each of `names` and then syncs `out`, and returns each fault.
+pub(crate) fn withdraw(
+    out: &Path,
+    names: &[&str],
+    sync: impl Fn(&Path) -> Result<(), String>,
+) -> Result<(), String> {
+    let removed = names
+        .iter()
+        .map(|name| custody::remove_entry(&out.join(name)));
+    let mut faults: Vec<String> = removed.filter_map(Result::err).collect();
+    faults.extend(sync(out).err());
     match faults.is_empty() {
         true => Ok(()),
         false => Err(faults.join("; ")),
