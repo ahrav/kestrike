@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 48 |
+| Revision | 49 |
 | Status | DRAFT |
 | Outcome | The operator knows which tenure the shard record names, and the writer reaches the step that record decides: its same-host restart when its next incarnation reads its volume active and itself owner at `E > 0`, or its standby wait on that volume when it still reads the predecessor owner and itself standby after a takeover write; after a transfer write the target that reads itself owner on the active volume reaches its restart on rerun, or the withdrawn owner's transfer calls for one rerun if a view issued after the unknown outcome still names its tenure (the next incarnation reads its role again); a fresh acquisition's unknown bump on a shard record of shared reach is handed to [RB-retirement](RB-retirement.md) while its request covers the record's tenure; on a shard record of single reach (`Reach::Instance` or `Reach::Attached`) it opens no retirement, and the writer reaches its fresh acquisition again on a rerun as owner of the active volume at `E = 0`, continues a fresh acquisition on its own acknowledged bump to `E = 1` while that incarnation runs, or reaches its same-host restart on a new incarnation as owner of the active volume at `E > 0`; where step 3 cannot compare the held bump, the recorded owner's entry passes step 4's serving check; or step 3 records its later-tenure deviation and stops, or the procedure stops at the indicated handoff or escalation, including the [recovery blocker procedure](RB-blocker.md). The operator retries no write. |
 | Applies to / excludes | A restart's attempt bump or closing write, a takeover's compare-and-swap, a fresh first acquisition's writes or a planned transfer write whose store reply was lost or timed out. Excludes a write the store refused (see [RB-hold-store](RB-blocker.md#a-restart-held-on-a-store-error)). |
@@ -450,10 +450,17 @@ values at equal versions as bytes by the `Item.val.B` strings of the two saved r
   acknowledged and carry the start on. The work ahead of the settlement and the last pass of the coverage fence stand
   outside them too, so a start that settled its bump can show no serving status for longer than the restart grace of
   60 seconds. A store with no clock has the count of rounds alone. So an unknown first bump (`check` `bump`, `next`
-  `flip`) shows one of four ends: a read found another tenure, `E = 1` included; a read found a volume record or a
-  listing that a first acquisition refuses, as behind a second host's attach; the rounds or the 20 seconds ran out
-  with no acknowledged bump; or the host's store client withdrew. At `E = 1` the start cannot tell its own bump from
-  the bump of a paused incarnation of its host, so it takes no session. This entry keeps its refusal and parks with a
+  `flip`) shows one of four ends: a read found another tenure than attempt 1 of the start's own; a read found a volume
+  record or a listing that a first acquisition refuses, as behind a second host's attach; the rounds or the 20 seconds
+  ran out with no acknowledged bump; or the host's store client withdrew. Where a read finds attempt 1 of the start's
+  own generation, host and volume with no checkpoint and no suffix, a bump committed, and the start cannot tell its own
+  from the bump of a paused incarnation of its host, so it takes no session. It then leaves no request and no marker:
+  its entry reads `check` `restart` with `next` `restart`, no alarm row reads that entry, and the host's next start is
+  the restart, which finishes the acquisition where nobody holds
+  ([RB-blocker](RB-blocker.md#what-the-start-tries-by-itself)). Take no step for it. An unknown bump with `next` `stop`
+  on a shard record of shared reach is the bump of such a finishing start, at an `E` above 0. It leaves no request and
+  no marker either, and the next start reads the record again and bumps from the `E` that it finds. The entry with
+  `next` `flip` keeps its refusal and parks with a
   retirement request that holds whether or not a bump committed; open [RB-retirement](RB-retirement.md). Where the
   store client withdrew, the first role read that the park attempts ends it and the request with it, unless a stop
   request ends it ahead of that read, and RB-retirement step 3 names that road beside the `confirm` of the same kind.
