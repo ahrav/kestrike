@@ -521,6 +521,7 @@ fn an_attribute_is_read_in_each_spelling_and_ahead_of_each_form_of_fn() {
         ("#[ test ]\n", "fn second"),
         ("# [r#test] ", "fn second"),
         ("#[/* a */ test]\n", "#[cfg(unix)]\nfn second"),
+        ("#[test]\u{200e}\n\u{200f}", "fn second"),
     ] {
         repo.change(&[(path, "#[test]\nfn second() {}\n")]);
         let kept = repo.change(&[(path, &format!("{mark}{rest}() {{}}\n"))]);
@@ -571,6 +572,12 @@ fn a_lost_attribute_is_counted_over_the_fns_of_one_name_and_of_one_cfg() {
             "one of two under one cfg",
             &[test.as_str(), &test].concat(),
             twin(a, "") + &test,
+            lost,
+        ),
+        (
+            "one of two under one cfg, and a third takes it",
+            &[test.as_str(), &test, &plain].concat(),
+            twin(a, "") + &test + &twin(b, "#[test]\n"),
             lost,
         ),
         ("a literal", &quoted("#[test] "), quoted(""), ""),
