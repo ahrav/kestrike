@@ -5,10 +5,13 @@
 //!
 //! A case describes the host's devices once, and both link listings a
 //! restore reads show the same host; a capture's case describes the ENI's
-//! link and its addresses once. The JSON follows the member order and the
-//! string escapes of iproute2's writer from 6.2.0 to 6.10.0: `"`, `\` and
-//! the five control characters it names print as escapes, and every other
-//! byte as it stands.
+//! link and its addresses once. The JSON follows the string escapes of
+//! iproute2's writer from 6.2.0 to 6.10.0: `"`, `\` and the five control
+//! characters it names print as escapes, and every other byte as it
+//! stands. It follows the writer's member order for the members a link
+//! or an address holds as fields. The members a case gives raw, through
+//! the two `members` fields, are written as given at one fixed place,
+//! which can be another place than the tool prints them at.
 
 use std::fmt::Write as _;
 
@@ -286,7 +289,8 @@ pub(super) fn quoted(text: &str) -> String {
 }
 
 /// What `ip -json -details link show` prints for `links`: one array and a
-/// newline, each device an object whose members stand in the tool's order.
+/// newline, each device an object whose typed members stand in the tool's
+/// order, with the members a case gave raw at their fixed place.
 pub(super) fn json(links: &[Link]) -> String {
     let devices: Vec<String> = links.iter().map(|link| object(link, None)).collect();
     format!("[{}]\n", devices.join(","))
