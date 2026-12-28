@@ -20,14 +20,15 @@ use super::super::dataplane_tests::{REFUSED_VALUES, mappings, written_with};
 use super::super::ena::{CAUSE_TURNS, Cadence, holds_frame};
 use super::super::env::Reservation;
 use super::super::hosted_tests::{LIVE, QUIET, private_scratch};
-use super::super::mempool::{MempoolError, mbuf_room};
+use super::super::mempool::{MempoolError, PacketMempool, mbuf_room};
 use super::config::{Charged, Config, ConfigError, DROPPED, FIXED_BYTES, PrincipalKey, Slot};
 use super::config_tests::{self, config, whole};
 use super::handle::{Completion, Handle, LeftBehind, PeerRow, Refusal, Shell, Taken, Ticket};
 use super::lock::Tell;
 use super::runtime::{
     Failure, OnLoan, PLANT, Parts, Plant, Polling, Runtime, Silent, Stage, StageRefusal,
-    StartError, StopReport, Wire, native, placed, reserved, returned, serve, source_slots, spawn,
+    StartError, StopReport, Wire, driver_charge, native, placed, reserved, returned, route_places,
+    serve, source_slots, spawn,
 };
 use super::trust::client_inventory;
 use crate::bind::fixture::Live;
@@ -40,8 +41,9 @@ use crate::net::ownership::Shard;
 use crate::net::rules::Message;
 use crate::net::{
     ClientError, ClientRequest, DatagramError, Datagrams, EndpointConfig, EndpointConfigError,
-    EntropyError, FRAGMENT_LEN, FetchCoreError, Kind, Outgoing, PacketLease, PacketPool, Received,
-    SessionObserved, SessionState, SourcesError, Status,
+    EntropyError, FRAGMENT_LEN, FetchCore, FetchCoreError, KeyRing, Kind, Outgoing, PacketLease,
+    PacketPool, Received, Releases, SessionObserved, SessionState, Sessions, ShardRoutes,
+    SourceSlot, SourcesError, Status,
 };
 use crate::storage::{CpuSet, EngineBudget, EngineBudgetExceeded, PoolKind, PoolSpec};
 
@@ -1615,21 +1617,22 @@ fn negative_control_a_sum_without_the_entries_fixed_bytes_fails_the_start_at_the
 #[test]
 #[should_panic(expected = "a stage's charge passed the sum: Stage(")]
 fn negative_control_a_sum_without_the_driver_s_request_table_fails_the_start_at_the_sum() {
-    let fixture = config();
-    let arena = fixture.dataplane.config().arena.validate();
-    let client = &fixture.clients[0];
+    started_without("request table", request_table_s_charge(&config()));
+}
+
+/// The charge of the client's request table under `config`, by the engine's own validator over the configuration's arena and the client's shape, formed apart from the sum.
+fn request_table_s_charge(config: &Config) -> usize {
+    let arena = config.dataplane.config().arena.validate();
+    let client = &config.clients[0];
     let shape = EndpointConfig {
         peers: 1,
         request_slots: client.caps.slots,
         peer_requests: client.caps.slots,
-        receive_reserve: fixture.dataplane.reserve,
+        receive_reserve: config.dataplane.reserve,
         batch: client.batch,
     };
-    let table = shape.validate::<ClientRequest>(&arena.expect("the fixture's arena"));
-    started_without(
-        "request table",
-        table.expect("the fixture's shape").charge(),
-    );
+    let table = shape.validate::<ClientRequest>(&arena.expect("a valid arena"));
+    table.expect("a valid shape").charge()
 }
 
 /// The parts of what a start charges, in the order the start charges them, as a refusal names them: the case's own list, read from the start's body.
@@ -1657,7 +1660,46 @@ const PARTS: [&str; 21] = [
     "upload core",
 ];
 
-/// THE FIRST PART PAST THE LIMIT, as one table: a limit one byte under the sum of the parts through a part names that part, for each of the 21 parts in the start's order, with the limit and the bytes needed. The case walks the table from its end: each refusal gives the bytes of the parts ahead of the named part, which are the sum through the part before it. Five sums of the walk are held to figures formed apart from the sum: through the entries, the case's own arithmetic, and through the receive pool, the wire, the station table and the burst, the bring-up cases' four figures for the stages. The twelve parts behind the burst have no figure apart from the sum: the walk holds their names and their order, and the equality holds their bytes together.
+/// Each part's own bytes under `config`, in the order of [`PARTS`]: the case's own arithmetic for the entries and the source slots, the bring-up cases' figures for the wire, the station table and the burst, and for every other part the size function its own constructor charges by, called here under the case's own name for the part. The figures bind a part's name to its bytes apart from the sum's composition; that each constructor charges its figure is the equality's to hold, as a total.
+fn each_part_s_bytes(config: &Config) -> [usize; 21] {
+    let sized = |size: Option<usize>| size.expect("the fixture's part has a size");
+    let entries = config_tests::entry_bytes(config) + config_tests::fixed_bytes(config);
+    let arena = config.dataplane.config().arena.validate();
+    let arena = arena.expect("a valid arena");
+    let [backing, pool_records] = arena.charges();
+    let payload = sized(PacketMempool::payload_charge(config.dataplane.descriptors));
+    let [_, wire, stations, burst] = bringup_tests::charges(config.dataplane.peers.len());
+    let client = &config.clients[0];
+    let slots = client.caps.slots;
+    let buffers = arena.pool(PoolKind::ReadResponse).count;
+    let sources = buffers.min(1 << 16) as usize * size_of::<SourceSlot<'_>>();
+    let (scratch, wires, upload) = client.charges(slots, 1, slots);
+    [
+        entries,
+        backing,
+        pool_records,
+        PacketMempool::ARENA_CHARGE,
+        payload,
+        PacketMempool::ARENA_CHARGE,
+        wire,
+        stations,
+        burst,
+        Releases::charge(slots),
+        sized(Polling::bytes(config.entries)),
+        sources,
+        ShardRoutes::charge(route_places(config)),
+        driver_charge(config),
+        request_table_s_charge(config),
+        KeyRing::charge(1),
+        Sessions::charge(1, client.caps.window),
+        scratch,
+        sized(wires),
+        sized(FetchCore::charge(&client.fetch, slots)),
+        upload,
+    ]
+}
+
+/// THE FIRST PART PAST THE LIMIT, as one table: a limit one byte under the sum of the parts through a part names that part, for each of the 21 parts in the start's order, with the limit and the bytes needed. The case walks the table from its end: each refusal gives the bytes of the parts ahead of the named part, which are the sum through the part before it, and the step between two refusals is the named part's own bytes. Each part's bytes are held to a figure formed apart from the sum's composition, by `each_part_s_bytes`: a sum that put one part's bytes under another part's name keeps its total and its names and misses a figure here, but for the header pool and the receive pool, which charge the same figure. Five sums of the walk are held as well to the case's own arithmetic through the entries and to the bring-up cases' four figures through the receive pool, the wire, the station table and the burst. That each constructor charges its part's figure, and in this order, is held by the equality as a total and by the stages' own cases.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -1668,8 +1710,9 @@ fn a_limit_one_byte_under_the_sum_through_a_part_names_that_part_in_the_start_s_
     let sum = whole(&config);
     let entries = config_tests::entry_bytes(&config) + config_tests::fixed_bytes(&config);
     let [arena, wire, stations, burst] = bringup_tests::charges(config.dataplane.peers.len());
+    let figures = each_part_s_bytes(&config);
     let mut through = sum;
-    for part in PARTS.iter().rev() {
+    for (part, figure) in PARTS.iter().zip(figures).rev() {
         // The bring-up cases' first figure is the arena with its three pools.
         let apart = match *part {
             "entries" => Some(entries),
@@ -1700,6 +1743,7 @@ fn a_limit_one_byte_under_the_sum_through_a_part_names_that_part_in_the_start_s_
             "{part}: the limit and the bytes needed"
         );
         assert!(exceeded.used < through, "{part} holds a byte");
+        assert_eq!(through - exceeded.used, figure, "{part}'s own bytes");
         through = exceeded.used;
     }
     assert_eq!(through, 0, "no part stands ahead of the first");
