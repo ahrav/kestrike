@@ -7,8 +7,8 @@
 
 use std::fs;
 use std::path::Path;
-use std::process::{Command, Output};
-use std::time::Duration;
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 use crate::paths::tests::Scratch;
 use crate::restart::{bounded, executable};
@@ -17,7 +17,8 @@ use crate::scratch_support::scratch_root;
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 
 /// The stand-in. A start that holds the case `delta` counts it as failed and exits 101 where the
-/// file `fails` stands beside the stand-in; every other start counts its cases as passed.
+/// file `fails` stands beside the stand-in; every other start counts its cases as passed. Where
+/// the file `waits` stands there, a start becomes a `sleep` of a minute behind its two records.
 const STAND_IN: &str = r#"#!/bin/sh
 here=${0%/*}
 if [ "$1" = --list ]; then
@@ -28,6 +29,7 @@ fi
 printf '%s\n' "$@" > "$here/runs/$$"
 read -r _ _ _ _ group _ < "/proc/$$/stat"
 echo "$group" > "$here/groups/$$"
+if [ -e "$here/waits" ]; then exec sleep 60; fi
 passed=0 failed=0
 for word in "$@"; do
   case $word in
@@ -154,6 +156,70 @@ fn each_shard_leads_a_process_group_of_its_own() {
     for (id, group) in &groups {
         assert_eq!(id, group, "{groups:?}");
     }
+}
+
+/// `ended` holds where no process stands at `id` or the one that does has ended and waits for its
+/// parent's read of its status.
+fn ended(id: &str) -> bool {
+    let Ok(stat) = fs::read_to_string(format!("/proc/{id}/stat")) else {
+        return true;
+    };
+    let state = stat.rsplit_once(") ").map(|(_, rest)| rest.as_bytes()[0]);
+    state == Some(b'Z')
+}
+
+/// `within` reads `look` every 10 ms until it returns a value or `limit` has passed.
+fn within<T>(limit: Duration, look: impl Fn() -> Option<T>) -> Option<T> {
+    let begun = Instant::now();
+    loop {
+        if let Some(found) = look() {
+            return Some(found);
+        }
+        if begun.elapsed() >= limit {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// The tool dies by `SIGKILL` while its three shards sleep. Each shard asked for `SIGKILL` at
+/// the end of the thread that started it, so each has ended within ten seconds. Shards that asked
+/// for nothing would sleep out their minute as children of another process.
+#[test]
+fn a_tool_that_is_killed_takes_its_shards_with_it() {
+    let scratch = made();
+    fs::write(scratch.0.join("waits"), "").expect("the mark of the waiting starts is written");
+    let mut tool = Command::new(BINARY);
+    tool.arg(&scratch.0)
+        .args(["suite-shards", "3", "2", "./suite"])
+        .current_dir(&scratch.0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut tool = tool.spawn().expect("the tool starts");
+    let shards = within(Duration::from_secs(10), || {
+        let listed = fs::read_dir(scratch.0.join("groups")).expect("the groups list");
+        let ids: Vec<String> = listed
+            .map(|entry| entry.expect("the groups list").file_name())
+            .map(|name| name.into_string().expect("a process id"))
+            .collect();
+        (ids.len() == 3).then_some(ids)
+    });
+    tool.kill().expect("the tool takes SIGKILL");
+    tool.wait().expect("the tool is reaped");
+    let shards = shards.expect("three shards started within ten seconds");
+    let gone = within(Duration::from_secs(10), || {
+        shards.iter().all(|id| ended(id)).then_some(())
+    });
+    if gone.is_none() {
+        for id in &shards {
+            let id: libc::pid_t = id.parse().expect("a process id");
+            // SAFETY: `kill` receives a process id and a signal number by value. The id names a
+            // shard that this case started and found alive at its last read.
+            unsafe { libc::kill(id, libc::SIGKILL) };
+        }
+    }
+    assert!(gone.is_some(), "the shards {shards:?} outlive the tool");
 }
 
 /// `--skip` takes a value, which the tool cannot tell from a filter, so the word is refused with
