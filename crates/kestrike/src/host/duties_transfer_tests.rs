@@ -1470,10 +1470,6 @@ fn a_request_sealed_for_the_session_owner_is_accepted_whatever_host_the_records_
     }
 }
 
-/// Requests that resume before the withdrawal change nothing: a restart request for a record that names no standby
-/// starts its machine on its first view and resumes `standby`, and a transfer request whose 1 µs deadline passes
-/// before its first view resumes `deadline` with no machine started. Each leaves admission open, keeps `E`, and its
-/// exit reads `resumed`.
 #[test]
 fn a_request_that_fails_before_the_withdrawal_resumes_in_place_with_e_unchanged() {
     use crate::failover::report::{ExitStatus, Resume};
@@ -1487,7 +1483,7 @@ fn a_request_that_fails_before_the_withdrawal_resumes_in_place_with_e_unchanged(
             unnamed,
             restart_request,
             super::roll_tests::deadline(),
-            Resume::Standby,
+            Resume::Store,
         ),
         (
             renamed,
@@ -1514,7 +1510,7 @@ fn a_request_that_fails_before_the_withdrawal_resumes_in_place_with_e_unchanged(
         assert!(left.admission_open, "{reason:?}: admission reopened");
         assert_eq!(
             left.started.is_some(),
-            reason == Resume::Standby,
+            reason != Resume::Deadline,
             "{reason:?}: only a request past its first view starts a machine"
         );
         assert_eq!(
@@ -4683,11 +4679,6 @@ fn a_put_result_lost_before_the_transfer_leaves_the_upload_unknown_and_the_objec
     }
 }
 
-/// ONE-LEDGER at the driver: only a request the ledger accepts starts an exit. A transfer sealed for the tenure's
-/// earlier `E` binds `Stale` and starts no machine, enters no drain stage and records no exit, under a cap that
-/// would let it drain. After a restart request resumed `standby` over a record naming no standby, the same request
-/// delivered again binds `Repeat` and a new operation under an earlier sequence binds `LowSequence`; neither starts
-/// a second machine, and `E` stays.
 #[test]
 fn a_request_the_ledger_refuses_starts_no_exit() {
     use crate::failover::report::{ExitStatus, Resume};
@@ -4765,7 +4756,7 @@ fn a_request_the_ledger_refuses_starts_no_exit() {
         1,
         "only the accepted request started a machine"
     );
-    assert_eq!(left.status, Some(ExitStatus::Resumed(Resume::Standby)));
+    assert_eq!(left.status, Some(ExitStatus::Resumed(Resume::Store)));
     assert_eq!(left.record.attempts, before.attempts + 1);
 }
 
@@ -6011,7 +6002,7 @@ fn a_short_restart_beside_a_running_exit_or_roll_binds_busy_and_leaves_no_mark()
         marks(),
         [
             (1, ExitStatus::Received),
-            (1, ExitStatus::Resumed(Resume::Standby)),
+            (1, ExitStatus::Resumed(Resume::Store)),
             (2, ExitStatus::Received),
             (2, ExitStatus::Resumed(Resume::Deadline))
         ]
@@ -6308,7 +6299,7 @@ fn a_short_transfer_to_the_owner_meets_a_roll_a_resume_and_a_wanted_request_as_t
         marks(),
         [
             (1, ExitStatus::Received),
-            (1, ExitStatus::Resumed(Resume::Standby)),
+            (1, ExitStatus::Resumed(Resume::Store)),
             (2, ExitStatus::Received),
             (2, ExitStatus::Resumed(Resume::Deadline))
         ]

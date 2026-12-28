@@ -1432,7 +1432,7 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   and clears when the exit restarts the tenure or resumes it in place. `entries.roll_due` clears by itself only
   where that owner's duties hold a capture policy and a roll cap: the owner starts its bound roll, and the tenure
   the roll starts reports the flag unavailable or false until it reaches a bound of its own. That roll starts
-  over a record that names a standby. Over a record that states `Instance` or `Attached` reach it starts where
+  over a record that names a standby. Over a record that names none, of any reach, it starts where
   the owner's duties hold a composition of its next start, and no sooner than the least period behind the
   tenure's open (`roll_starts` in `host/duties_roll.rs`). An owner built
   without `Duties::capturing` or `Duties::rolling` starts no roll, and no turn of its tenure lowers

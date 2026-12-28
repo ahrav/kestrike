@@ -603,7 +603,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "The roll is due {margin} blocks ahead of the last."
     ));
     page.states(&format!(
-        "there it starts {} seconds or more behind the tenure's open",
+        "Where the record names none it starts {} seconds or more behind the tenure's open",
         ROLL_LEAST_US / 1_000_000
     ));
 

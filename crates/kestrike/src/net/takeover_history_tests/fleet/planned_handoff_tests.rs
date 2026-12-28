@@ -412,7 +412,6 @@ fn the_draining_run_refuses_an_armed_plant_of_the_planned_machine_or_the_restart
         machine::Plant::TransferBeforeCertify,
         machine::Plant::WaitOnBlockers,
         machine::Plant::OwnSuffixRequired,
-        machine::Plant::StandbyIgnored,
     ]
     .into_iter()
     .map(|plant| {

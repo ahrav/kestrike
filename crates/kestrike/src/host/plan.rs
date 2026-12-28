@@ -280,8 +280,8 @@ const _: () = assert!(ROLL_US > 0);
 /// A capture pass can write at most this many entries within the roll cap.
 const ROLL_PASS_ENTRIES: u64 = ROLL_US * 1_000 / CAPTURE_UNIT_NS * UNIT_ENTRIES;
 const _: () = assert!(ROLL_PASS_ENTRIES == 4_100_000);
-/// A bound roll that a record's `Instance` or `Attached` reach admits starts at least `ROLL_LEAST_US` microseconds
-/// after the tenure opens. The least wait is 50 seconds; `CAPTURE_CEILING_NS` is 60 seconds.
+/// When `record.standby` is `None`, `roll_starts` requires the tenure to have been open for at least `roll.least_us`
+/// microseconds. `ROLL_LEAST_US` is 50 seconds; `CAPTURE_CEILING_NS` is 60 seconds.
 const ROLL_LEAST_US: u64 = 50_000_000;
 
 /// The work of one storage poll.
