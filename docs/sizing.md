@@ -238,8 +238,8 @@ each takes:
   bound a role's charges at 2,415,919,104 bytes together, and the hugepages
   stand beside that sum. Near the most keys of the first table a warm
   start's charges pass the start budget: at 1,834,944 keys of 1,024 bytes
-  on 1 GiB the start's allowance is 1,088,066,046 bytes and the three
-  budgets hold 2,430,243,326 bytes. A larger owner's three budgets are larger, and so
+  on 1 GiB the start's allowance is 1,088,066,079 bytes and the three
+  budgets hold 2,430,243,359 bytes. A larger owner's three budgets are larger, and so
   is the start budget of a volume whose guard lifts a warm start's charges
   past that size ([A larger owner](#a-larger-owner)). An owner's coverage stands beside both: at most
   208 bytes for each entry of its shard's pages (56 more while its table
