@@ -526,7 +526,7 @@ impl VfioUnbind<'_> {
 pub const RELEASE_SCOPE: &str = "kestrike-bind release revalidates the recorded BDF, the host's \
 instance and boot identity, the module manifest, the controller's PCI vendor and device ID against the \
 record and the identity table of the recorded kind, the ENI's PCI vendor and device ID against the \
-supported ENA IDs, the driver state, the network device of an ENI on its recorded driver against the recorded MAC, and the guards, and refuses a device another given owner's state directory records; a controller on \
+supported ENA IDs, the driver state, the network device of an ENI on its recorded driver against the recorded MAC, and the guards, and refuses a device another given owner's state directory records, except that over a record of format 5 a device whose function has left its address is passed over with no question to another record; a controller on \
 vfio-pci reports no NVMe serial, so over a record of format 4 release identifies the volume by those facts \
 alone, and over one of format 5 by the record's mark as well";
 
@@ -3195,7 +3195,11 @@ impl<K: Kernel> Binder<K> {
         detached: bool,
         mut left: Vec<Left>,
     ) -> Result<Vec<Left>, BindError> {
-        if let Some(eni) = &mappings.eni {
+        let restored = |left: &[Left]| {
+            let stands = |eni: &&EniBinding| !left.iter().any(|left| left.bdf == eni.eni.bdf);
+            mappings.eni.as_ref().filter(stands)
+        };
+        if let Some(eni) = restored(&left) {
             (self.host.leader_network("network")).map_err(BindError::Eni)?;
             let named = names::check(&self.host)
                 .map_err(|refusal| BindError::Eni(EniError::Names(refusal)))?;
@@ -3262,9 +3266,7 @@ impl<K: Kernel> Binder<K> {
             .iter()
             .map(|bdf| checkpoint::guard(bdf, || self.host.guard_group(&self.kernel, bdf)))
             .collect::<Result<Vec<File>, _>>()?;
-        if let Some(binding) = (mappings.eni.as_ref())
-            .filter(|binding| !left.iter().any(|left| left.bdf == binding.eni.bdf))
-        {
+        if let Some(binding) = restored(&left) {
             self.admit_ip()
                 .map_err(|error| self.network_failed(binding, error))?;
         }
