@@ -5892,6 +5892,33 @@ fn a_deferred_draw_of_a_kind_the_driver_does_not_attach_ends_at_its_take_ahead_o
 }
 
 #[test]
+fn an_older_copy_of_a_single_reach_store_is_refused_until_its_attempt_passes_the_roots_and_then_opens_cold()
+ {
+    use super::shared_store_tests::{copied, restored};
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    let (state, mut lock, device) = formatted("single-older-copy");
+    let older = copied(&state);
+    for attempt in [2, 3] {
+        let run = run_over(&mut lock, &device, WIDE, soak_for(300)).unwrap();
+        assert_eq!((run.failure, run.attempts.0), (None, attempt), "{run:?}");
+    }
+    restored(&state, &older);
+    for attempt in [2, 3] {
+        let refused = refused_with_no_write(&mut lock, &device, MetadataOutcome::StaleSession);
+        assert_eq!(refused.attempts.0, attempt, "{refused:?}");
+    }
+    let opened = run_over(&mut lock, &device, WIDE, soak_for(300)).unwrap();
+    assert_eq!(
+        (opened.failure, opened.attempts.0),
+        (None, 4),
+        "the first attempt above the roots of attempt 3: {opened:?}"
+    );
+    assert!(code(&opened.line, "opened cold"), "{opened:?}");
+    drop(lock);
+    remove(&state);
+}
+
+#[test]
 fn a_second_store_over_a_single_reach_device_is_refused_at_every_run() {
     let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     let (other_state, mut other_lock, other) = formatted("single-second-source");

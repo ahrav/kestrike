@@ -306,7 +306,7 @@ fn a_store_directory_that_refuses_the_create_s_rename_is_named_and_holds_no_reco
                 assert_eq!((complained, left), (Vec::new(), Vec::new()), "{name}");
             }
             _ => {
-                assert_eq!(first, "soak store: Unknown", "{name}");
+                assert!(named(&first, "soak store: Unknown: "), "{first}");
                 let [line] = &complained[..] else {
                     panic!("{name}: one line is said: {complained:?}");
                 };
@@ -323,6 +323,120 @@ fn a_store_directory_that_refuses_the_create_s_rename_is_named_and_holds_no_reco
             "{name}: the run behind it, with the rename taken"
         );
     }
+}
+
+#[test]
+fn a_start_over_a_full_file_system_names_the_file_and_the_cause_at_each_of_its_writes() {
+    use crate::bind::DeviceKind;
+    use crate::bind::record_step::{SCRIPT, Script};
+    use crate::soak::bound_tests::binding;
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    let shared = binding(DeviceKind::Ebs, 0x8061, "vol0a");
+    let single = binding(DeviceKind::Nvme, 0xcd01, "AWS1F2E3D4C5B6A7980");
+    let watermark = "soak watermark: ";
+    let label = "soak store: the label record: ";
+    let page = "soak store: Unknown: STORE/page-1-0: ";
+    let shard = "soak store: Unknown: STORE/shard-1: ";
+    let renewed = "soak store: Unavailable: STORE/shard-1: ";
+    let rows: [(&NvmeBinding, bool, &[&str]); 4] = [
+        (&shared, false, &[watermark, label, watermark, page, shard]),
+        (&shared, true, &[watermark, renewed]),
+        (&single, false, &[watermark, watermark, page, shard]),
+        (&single, true, &[watermark, renewed]),
+    ];
+    for (nvme, ran, writes) in rows {
+        for step in [RecordStep::Create, RecordStep::Write, RecordStep::FileSync] {
+            for ahead in 0..=writes.len() {
+                let state = state("full-start");
+                let store = state.join(STORE_DIR).display().to_string();
+                let mut lock = Held::acquire(&state).unwrap();
+                if ran {
+                    open(&mut lock, nvme)
+                        .map(drop)
+                        .expect("premise: a first run");
+                }
+                let mut outcomes = vec![(step, Scripted::Pass); ahead];
+                outcomes.push((step, Scripted::Errno(libc::ENOSPC)));
+                SCRIPT.set(Some(Script {
+                    outcomes,
+                    reached: Vec::new(),
+                    observe: Box::new(|_| {}),
+                }));
+                let opened = open(&mut lock, nvme).map(drop);
+                let refused = SCRIPT.take().unwrap().outcomes.is_empty();
+                drop(lock);
+                remove(&state);
+                let expected = match writes.get(ahead) {
+                    Some(named) => Err(format!(
+                        "{}No space left on device (os error 28)",
+                        named.replace("STORE", &store)
+                    )),
+                    None => Ok(()),
+                };
+                assert_eq!(
+                    (opened, refused),
+                    (expected, ahead < writes.len()),
+                    "kind {}, ran before: {ran}, {step:?} {ahead}",
+                    nvme.kind
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_mark_the_watermark_refused_behind_the_bump_names_the_watermark_and_the_cause() {
+    let (state, mut lock) = ran_once("mark-refused");
+    let store = state.join(STORE_DIR);
+    let watermark = store.join("watermark");
+    let (log, second) = (watermark.clone(), store.join("second"));
+    LOADED.set(Some(Box::new(move || fs::hard_link(log, second).unwrap())));
+    let refused = volume_session(&mut lock, "vol-0a").map(drop);
+    drop(lock);
+    remove(&state);
+    assert_eq!(
+        refused,
+        Err(format!(
+            "soak store: Log: {}: the watermark file has more than one hard link",
+            watermark.display()
+        ))
+    );
+}
+
+#[test]
+fn a_refusal_with_no_system_error_names_no_cause_of_an_earlier_call() {
+    let (state, lock) = ran_once("cause-of-one-call");
+    let (dir, owner) = store_dir(&lock).unwrap();
+    let mut store = LocalStore::over(dir, owner).unwrap();
+    let held = store.read(&key()).unwrap().unwrap();
+    UNWRITABLE.set(Some(libc::EIO));
+    let read = store.read(&key()).map(drop);
+    UNWRITABLE.set(None);
+    let unavailable = store.failed.worded(StoreError::Unavailable);
+    let stale = Write::Exact {
+        expect: Version::FIRST,
+        value: held.value,
+    };
+    let written = store.write(&key(), &stale);
+    let refused = store.failed.worded(StoreError::Refused(Refusal::Condition));
+    let shard = state.join(STORE_DIR).join("shard-1");
+    drop((store, lock));
+    remove(&state);
+    assert_eq!(
+        (read, written),
+        (Err(Unavailable), Outcome::NotCommitted(Refusal::Condition)),
+        "premise: a read that failed, then a write over another version"
+    );
+    assert_eq!(
+        (unavailable, refused),
+        (
+            format!(
+                "soak store: Unavailable: {}: Input/output error (os error 5)",
+                shard.display()
+            ),
+            "soak store: Refused(Condition)".to_owned()
+        )
+    );
 }
 
 fn names(dir: &std::path::Path) -> Vec<String> {

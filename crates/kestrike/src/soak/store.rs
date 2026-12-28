@@ -372,6 +372,30 @@ impl std::ops::Deref for Locked<'_> {
     }
 }
 
+/// `Failed` preserves the file path and I/O error for inclusion in [`StoreError`] diagnostics.
+#[derive(Clone, Default)]
+struct Failed(Arc<std::sync::Mutex<Option<String>>>);
+
+impl Failed {
+    fn held(&self) -> std::sync::MutexGuard<'_, Option<String>> {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn note(&self, dir: &HeldDir, name: impl AsRef<Path>, error: &io::Error) {
+        let file = dir.shown().join(name);
+        *self.held() = Some(format!("{}: {}", file.display(), worded(error)));
+    }
+
+    fn worded(&self, error: StoreError) -> String {
+        match self.held().as_ref() {
+            Some(cause) => format!("soak store: {error:?}: {cause}"),
+            None => format!("soak store: {error:?}"),
+        }
+    }
+}
+
 /// Records in the held directory `dir`, one file per key named by the key. Each file belongs to the user `owner`, has
 /// mode 0600 and exactly one hard link, stands on the mount of `dir` (RECORD-MOUNT), and holds two slots, at offset zero and at [`SECOND`]. A slot the file ends before or inside, or one whose
 /// version is zero, whose length passes [`ITEM_LIMIT`] or whose digest fails, holds no item; the record is the item
@@ -394,6 +418,7 @@ pub(super) struct LocalStore {
     unsynced: BTreeSet<Key>,
     /// `entered` holds each key whose directory entry this store value wrote, in a create or in [`LocalStore::renewed`].
     entered: BTreeSet<Key>,
+    failed: Failed,
     /// DIRECTORY-LOCK: `_locked` holds the store directory lock for the lifetime of `LocalStore`.
     _locked: DirectoryLock,
 }
@@ -415,8 +440,14 @@ impl LocalStore {
             unnamed: BTreeSet::new(),
             unsynced: BTreeSet::new(),
             entered: BTreeSet::new(),
+            failed: Failed::default(),
             _locked: locked,
         })
+    }
+
+    fn unsent(&self, key: &Key, error: &io::Error) -> Outcome {
+        self.failed.note(&self.dir, record_name(key), error);
+        Outcome::NotCommitted(Refusal::Unsent)
     }
 
     #[cfg(test)]
@@ -985,7 +1016,11 @@ fn slot(at: u64, item: &Item) -> Vec<u8> {
 
 impl Store for LocalStore {
     fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
-        self.read_settled(key).map_err(|_| Unavailable)
+        *self.failed.held() = None;
+        self.read_settled(key).map_err(|error| {
+            self.failed.note(&self.dir, record_name(key), &error);
+            Unavailable
+        })
     }
 
     /// One value for the whole class of file stores. It tells a file store's records from a production table's,
@@ -1018,6 +1053,7 @@ impl Store for LocalStore {
         // device may lack the record's current slot. While `key` is outside `settled`, `read_settled` must write back
         // and sync the slot before returning `Ok(Some(item))`.
         let kept = self.settled.remove(key);
+        *self.failed.held() = None;
         if self.unsynced.contains(key) {
             return Outcome::NotCommitted(Refusal::Unsent);
         }
@@ -1031,10 +1067,11 @@ impl Store for LocalStore {
             Err(error) if UnfitRecord::link_count(&error) => {
                 return Outcome::NotCommitted(Refusal::Denied);
             }
-            Err(_) => return Outcome::NotCommitted(Refusal::Unsent),
+            Err(error) => return self.unsent(key, &error),
         };
-        let Ok(held) = file.as_ref().map(current).transpose() else {
-            return Outcome::NotCommitted(Refusal::Unsent);
+        let held = match file.as_ref().map(current).transpose() {
+            Ok(held) => held,
+            Err(error) => return self.unsent(key, &error),
         };
         let done = match (write, file.as_ref(), held) {
             (Write::Create(value), None, None) => self.created(key, value),
@@ -1057,7 +1094,7 @@ impl Store for LocalStore {
                 match self.unshared(&name, file) {
                     Ok(true) => {}
                     Ok(false) => return Outcome::NotCommitted(Refusal::Denied),
-                    Err(_) => return Outcome::NotCommitted(Refusal::Unsent),
+                    Err(error) => return self.unsent(key, &error),
                 }
                 // SETTLED-READ: an unsettled base slot may exist only in clean cache pages while the target slot
                 // holds the device's only copy of the record. The base slot reaches the device before the write
@@ -1067,16 +1104,15 @@ impl Store for LocalStore {
                     .then(|| self.renewed(key, file, &held));
                 let file = match &renewed {
                     Some(Ok(renewed)) => renewed,
-                    Some(Err(_)) => return Outcome::NotCommitted(Refusal::Unsent),
+                    Some(Err(error)) => return self.unsent(key, error),
                     None => file,
                 };
-                let based = settled
-                    || renewed.is_some()
-                    || write_slot(file, &slot(at, &held), at)
-                        .and_then(|()| sync_slots(file))
-                        .is_ok();
-                if !based || self.named(key).is_err() {
-                    return Outcome::NotCommitted(Refusal::Unsent);
+                let based = match settled || renewed.is_some() {
+                    true => Ok(()),
+                    false => write_slot(file, &slot(at, &held), at).and_then(|()| sync_slots(file)),
+                };
+                if let Err(error) = based.and_then(|()| self.named(key)) {
+                    return self.unsent(key, &error);
                 }
                 write_slot(file, &bytes, target)
                     .and_then(|()| sync_slots(file))
@@ -1096,7 +1132,10 @@ impl Store for LocalStore {
             Err(error) if crate::bind::Taken::of(&error) => {
                 Outcome::NotCommitted(Refusal::Condition)
             }
-            Err(_) => Outcome::Unknown,
+            Err(error) => {
+                self.failed.note(&self.dir, record_name(key), &error);
+                Outcome::Unknown
+            }
         }
     }
 }
@@ -1319,6 +1358,7 @@ fn headed(at: u64) {
 pub(super) struct HeldLog {
     log: FileLog,
     dir: HeldDir,
+    failed: Failed,
 }
 
 impl HeldLog {
@@ -1353,7 +1393,15 @@ impl HeldLog {
             }));
         }
         let dir = dir.clone();
-        Ok(Self { log, dir })
+        Ok(Self {
+            log,
+            dir,
+            failed: Failed::default(),
+        })
+    }
+
+    fn noted(&self, called: io::Result<()>) -> io::Result<()> {
+        called.inspect_err(|error| self.failed.note(&self.dir, "watermark", error))
     }
 
     fn seed(&mut self) -> io::Result<()> {
@@ -1373,11 +1421,13 @@ impl WatermarkLog for HeldLog {
     }
 
     fn record(&mut self, mark: &Watermark) -> io::Result<()> {
-        self.log.record(mark)
+        let recorded = self.log.record(mark);
+        self.noted(recorded)
     }
 
     fn raise(&mut self, mark: &Watermark, keys: &[Key]) -> io::Result<()> {
-        self.log.raise(mark, keys)
+        let raised = self.log.raise(mark, keys);
+        self.noted(raised)
     }
 
     fn reload(&mut self) -> io::Result<Watermark> {
@@ -1401,6 +1451,7 @@ pub(super) struct Prepared<S = LocalStore, L = HeldLog> {
     client: Client<S, L>,
     read: Read<ShardRecord>,
     label: Option<VolumeLabel>,
+    failed: Failed,
 }
 
 impl<S: Store, L: WatermarkLog> Prepared<S, L> {
@@ -1414,10 +1465,9 @@ impl<S: Store, L: WatermarkLog> Prepared<S, L> {
             mut client,
             read,
             label,
+            failed,
         } = self;
-        let bumped = client
-            .bump(&read)
-            .map_err(|error| format!("soak store: {error:?}"))?;
+        let bumped = client.bump(&read).map_err(|error| failed.worded(error))?;
         let read = crate::host::recover::Enrollment::of(bumped.enrolled());
         let session =
             Session::activate(bumped).map_err(|error| format!("soak session: {error:?}"))?;
@@ -1603,8 +1653,8 @@ fn open_typed(
         true => Some(labelled(dir, owner, first)?),
         false => None,
     };
-    let shown = log.dir.shown();
-    let prepared = open_over((store, log), first, &shown, volume, reach)?;
+    let (shown, failed) = (log.dir.shown(), log.failed.clone());
+    let prepared = open_over((store, log), first, (&shown, failed), volume, reach)?;
     Ok(Prepared { label, ..prepared })
 }
 
@@ -1612,6 +1662,7 @@ fn seeded(store: &LocalStore) -> Result<(HeldLog, bool), Unopened> {
     reported(&store.swept(), &store.dir);
     let mut log = HeldLog::in_dir(&store.dir)
         .map_err(|error| Unopened::other(format!("soak watermark: {error}")))?;
+    log.failed = store.failed.clone();
     let first = first_run(store, &mut log, HeldLog::seed)?;
     Ok((log, first))
 }
@@ -1656,14 +1707,14 @@ fn first_run<L: WatermarkLog>(
 fn open_over<S: Store, L: WatermarkLog>(
     (store, log): (S, L),
     first: bool,
-    shown: &Path,
+    (shown, failed_call): (&Path, Failed),
     volume: &VolumeId,
     reach: Reach,
 ) -> Result<Prepared<S, L>, Unopened> {
     let shard = Shard::new(SHARD).expect("nonzero shard");
     let host = Host::new(HOST).expect("nonzero host");
     let mut client = Client::open(store, log).map_err(|error| unopened(error, shown))?;
-    let failed = |error: StoreError| Unopened::other(format!("soak store: {error:?}"));
+    let failed = |error: StoreError| Unopened::other(failed_call.worded(error));
     let own = |record: &ShardRecord| {
         if record.active != *volume {
             return Err(Unopened::Records(format!(
@@ -1730,6 +1781,7 @@ fn open_over<S: Store, L: WatermarkLog>(
         client,
         read,
         label: None,
+        failed: failed_call,
     })
 }
 
@@ -1968,7 +2020,8 @@ fn shared_opened(lock: &OwnerLock, nvme: &NvmeBinding) -> Result<Opened<Shared, 
     let (dir, owner) = store_dir(lock).map_err(Unopened::other)?;
     let shown = dir.shown();
     let (store, first) = Shared::over(dir, owner)?;
-    open_over((store.clone(), store), first, &shown, &volume, reach(nvme))?
+    let shown = (&*shown, store.with(|held| held.store.failed.clone()));
+    open_over((store.clone(), store), first, shown, &volume, reach(nvme))?
         .activate()
         .map_err(Unopened::other)
 }

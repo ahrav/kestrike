@@ -2866,7 +2866,11 @@ exit status, which the receipt does not hold. A receipt that ends `passed` is a 
   cannot open, carries no act: change no mode and restore nothing on it alone, and escalate with it. On a line
   `kestrike-soak: soak store: Refused(Condition)` and on a line
   `kestrike-soak: soak watermark: the record's name is taken, and the entry under it stands as it stood`, keep
-  `soak-store` as it stands, start no run, and escalate to `{escalation_owner}` with the line. The store
+  `soak-store` as it stands, start no run, and escalate to `{escalation_owner}` with the line. A line
+  `kestrike-soak: soak store: <word>: <file>: <error>`, with `Unavailable`, `Unknown`, `Log` or `Refused(Unsent)` as
+  its word, names the store's file whose read or write failed and the system's error: behind
+  `No space left on device` give that file system room and run again, and behind any other error keep
+  `soak-store` as it stands and escalate with the line. The store
   stays with the volume for its whole life: copy `soak-store` with `cp -a` behind each run, and restore only
   the last copy. Make and restore a copy with no run, bind or owner at work on the state directory, whole,
   into an absent `soak-store`. A run bumps its attempt counter behind its last attach, the comparison of the
@@ -4412,7 +4416,8 @@ statements, and what does not:
   `Service has RestartForceExitStatus= set, which isn't allowed for Type=oneshot services`, in 2 starts. The
   tool ran in none of these: the case of its table of exit statuses holds exit 75 to `identity: not-found`,
   to `identity: namespaces count=0` and to the causes `rings-listing` and `processes-listing` under
-  `--earlier-boot`. The repository records no boot that met a controller with no namespace listed. No run
+  `--earlier-boot`, and a second case holds it to a record and a lock's file that found no room or a read-only
+  file system. The repository records no boot that met a controller with no namespace listed. No run
   stands behind the
   install's statement on a unit
   directory that the boot mounts. The walk of the install's second condition ran once,

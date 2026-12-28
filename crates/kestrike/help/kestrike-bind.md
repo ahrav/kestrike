@@ -1213,8 +1213,8 @@ directory. A bind and a release print the kept line behind `owner lock:`.
 of the state directory, and behind `kestrike-soak: soak store:` and
 `kestrike-soak: soak watermark:` for an entry of the state directory's
 `soak-store`; it ends at exit 2 behind the watermark's line, and behind
-`kestrike-soak: soak store: Unknown` where the entry holds the staging
-name of a record the run creates. `kestrike-client` prints it behind
+`kestrike-soak: soak store: Unknown: <file>: <error>` where the entry
+holds the staging name of a record the run creates. `kestrike-client` prints it behind
 `kestrike-client: the state directory:` for `ready.tmp` and `end.tmp` of
 its `--state` directory and ends at exit 1, and behind
 `kestrike-client: the mappings' directory:` for an entry of the directory

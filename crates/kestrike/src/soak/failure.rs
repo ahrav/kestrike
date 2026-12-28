@@ -194,7 +194,15 @@ const KEEP: &str = "keep the receipt, the file of its name with .partial behind 
 
 const RECEIPT: &str = "this run is no verdict on the volume: a line of its receipt did not reach the file, and the run ended at that line. Clear the cause the line above names: give the receipt's file system room, make the receipt writable, or give its pipe a reader that stays. Then run again once this process has exited. Where the receipt is a file, give that run a receipt path of its own: a run at this path replaces what this run wrote, and it is refused while the file of this receipt's name with .partial behind it stands";
 
-const STALE_SESSION: &str = "a valid root slot of the volume holds a session at or above the one this run took from the soak store in the state directory's soak-store directory, so that store is not the one that last attached the volume. A further run under this store is no remedy: a store that did not format the volume is refused at every run, whatever its session count. Restore the soak-store of the state directory that last attached the volume, or bind a replacement volume into a new state directory; zeroing the root slots leaves its payload records under sessions a new store would issue again";
+macro_rules! stale_session {
+    ($further:literal) => {
+        concat!(
+            "a valid root slot of the volume holds a session at or above the one this run took from the soak store in the state directory's soak-store directory, so that store is not the one that last attached the volume. ",
+            $further,
+            " Restore the soak-store of the state directory that last attached the volume, or bind a replacement volume into a new state directory; zeroing the root slots leaves its payload records under sessions a new store would issue again"
+        )
+    };
+}
 
 const OTHER_STORE: &str = "this run wrote nothing to the volume: a valid root slot carries another format ID than the label record of the soak store in the state directory's soak-store directory, or that record states that the store formatted no volume. Another store formatted the volume, or this soak-store is an older copy of the store that did, as a restore of the state directory's disk leaves it, or it ended StaleSession at an earlier run, which marked it as a store that formatted no volume. A further run under this store is no remedy: its label refuses the volume at every run. For an older copy, and for a store that ended StaleSession before, restore whole, into an absent soak-store, the copy of this soak-store made behind the last run that opened the volume; a copy made behind a refused run holds the refusal's label. For a volume that another store formatted, run the soak under the state directory whose soak store formatted it. Where neither can be done, or the restored store is refused again, bind a replacement volume into a new state directory. A soak store that an earlier build made holds no label record: its first run under this build adopts the volume where its earlier sessions cover the volume's roots, and a store that is refused once is refused from then on. Where two state directories ever ran on one volume, the first to run under this build keeps it, so run the right one first and move the other aside";
 
@@ -266,7 +274,12 @@ impl SoakFailure {
                 MetadataOutcome::BlankDevice if single => {
                     "the volume's root slots are blank while the soak store in the state directory's soak-store directory holds a committed label of this volume, as a zeroing behind that label leaves it. The label stays with the store: restore the volume the store last attached, or replace the volume, and its replacement takes a new state directory; zeroing the root slots leaves its payload records under sessions a new store would issue again"
                 }
-                MetadataOutcome::StaleSession => STALE_SESSION,
+                MetadataOutcome::StaleSession if single => stale_session!(
+                    "On a device that one host reaches this run wrote nothing to the volume, and a further run under this store raises the store's attempt by one: it is refused the same way until that attempt passes both roots, and then it opens the volume cold."
+                ),
+                MetadataOutcome::StaleSession => stale_session!(
+                    "A further run under this store is no remedy: a store that did not format the volume is refused at every run, whatever its session count."
+                ),
                 MetadataOutcome::Unformatted => HELD_BACK,
                 MetadataOutcome::OtherDevice if !single => OTHER_STORE,
                 MetadataOutcome::Bootstrapping

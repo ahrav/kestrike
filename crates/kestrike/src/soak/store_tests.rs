@@ -4304,7 +4304,7 @@ fn a_failed_sync_behind_a_publication_refuses_with_the_watermark_in_place_and_a_
             renamed,
             unlinked,
             vec!["watermark"],
-            "soak store: Unknown".to_owned(),
+            format!("soak store: Unknown: STORE/page-1-0: {eio}"),
         ),
     ] {
         let state = state(&format!("sync-{passed}"));
@@ -4334,8 +4334,10 @@ fn a_failed_sync_behind_a_publication_refuses_with_the_watermark_in_place_and_a_
             Some(&last[..]),
             "{passed}: the run's last steps: a publication's faulted sync follows its rename, the reload's its unlink of the file it read, and a record's create unlinks its name behind its faulted sync"
         );
+        let store = state.join(STORE_DIR);
+        let refusal = refusal.replace("STORE", store.to_str().unwrap());
         assert_eq!(refused, Err(refusal), "{passed}");
-        let standing = entries(&state.join(STORE_DIR));
+        let standing = entries(&store);
         assert_eq!(
             standing.keys().map(|name| &**name).collect::<Vec<_>>(),
             published,
@@ -4402,7 +4404,7 @@ fn a_run_behind_a_shard_publication_whose_directory_sync_failed_publishes_the_re
     assert_eq!(
         behind,
         (
-            Err("soak store: Unknown".to_owned()),
+            Err(unknown(&store)),
             vec!["page-1-0".to_owned(), "watermark".to_owned()],
             Ok(false)
         ),
@@ -4449,6 +4451,13 @@ fn entry_steps<T>(
     (done, seen.take())
 }
 
+fn unknown(store: &Path) -> String {
+    format!(
+        "soak store: Unknown: {}: Input/output error (os error 5)",
+        store.join("shard-1").display()
+    )
+}
+
 /// Whether the entry that `steps` start from is replaced and a directory sync follows with the shard still unmarked.
 /// Behind a failed directory sync only a changed entry is dirty again, so a sync ahead of the change proves nothing.
 fn synced_again(first: u64, steps: &[(RecordStep, Option<u64>, bool)]) -> bool {
@@ -4491,7 +4500,7 @@ fn a_run_over_a_shard_name_that_outlived_a_failed_directory_sync_syncs_a_new_ent
     remove(&state);
     assert_eq!(
         (failed, left, attempts),
-        (Err("soak store: Unknown".to_owned()), false, 0),
+        (Err(unknown(&store)), false, 0),
         "premise: the first run's directory sync and its unlink failed, and the shard record stands unmarked"
     );
     assert_eq!(
