@@ -168,3 +168,40 @@ pub mod instrument;
 
 #[cfg(test)]
 mod isa_witness;
+#[allow(dead_code)]
+pub(crate) mod xt {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::Instant;
+
+    pub(crate) static MUX_NS: AtomicU64 = AtomicU64::new(0);
+    pub(crate) static DISK_NS: AtomicU64 = AtomicU64::new(0);
+    pub(crate) static MAINT_NS: AtomicU64 = AtomicU64::new(0);
+    pub(crate) static MAINT: [AtomicU64; 24] = [const { AtomicU64::new(0) }; 24];
+
+    pub(crate) fn bump(at: usize, by: u64) {
+        MAINT[at].fetch_add(by, Ordering::Relaxed);
+    }
+
+    pub(crate) fn put(at: usize, to: u64) {
+        MAINT[at].store(to, Ordering::Relaxed);
+    }
+
+    pub(crate) fn read(at: usize) -> u64 {
+        MAINT[at].load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn add(into: &AtomicU64, from: Instant) {
+        into.fetch_add(from.elapsed().as_nanos() as u64, Ordering::Relaxed);
+    }
+
+    pub(crate) fn kept_floor() -> u32 {
+        static FLOOR: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+        *FLOOR.get_or_init(|| {
+            (std::env::var("XE_NEWEST").ok()).and_then(|value| value.parse().ok()).unwrap_or(0)
+        })
+    }
+
+    pub(crate) fn take(from: &AtomicU64) -> u64 {
+        from.swap(0, Ordering::Relaxed)
+    }
+}

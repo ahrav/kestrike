@@ -84,6 +84,12 @@ pub(crate) struct ShapeHeld {
     pub(crate) chunk: u32,
 }
 
+fn shape_knob(name: &str, default: u32) -> u32 {
+    (std::env::var(name).ok())
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(default)
+}
+
 impl AttachShape {
     /// The `ebs` shape supports eight concurrent whole-object reads of single-extent objects.
     ///
@@ -168,7 +174,7 @@ impl AttachShape {
     ///
     /// [`ShapeRefusal::HeaderFit`]: the largest buffer the arena can use under the grant is too small for the
     /// record's header chunk.
-    pub const fn select(granted: u32, chunk: u32) -> Result<Self, ShapeRefusal> {
+    pub fn select(granted: u32, chunk: u32) -> Result<Self, ShapeRefusal> {
         if granted >= Self::EBS.buffer_bytes {
             return Ok(Self::EBS);
         }
@@ -181,10 +187,10 @@ impl AttachShape {
         }
         Ok(Self {
             read_ops: 8,
-            read_commands: 16,
+            read_commands: shape_knob("XS_READS", 16),
             read_ahead: 1,
             buffer_bytes: buffer,
-            table_depth: 24,
+            table_depth: shape_knob("XS_DEPTH", 24) as u16,
             metadata_commands: 1,
             write_join: 0,
         })
@@ -225,7 +231,7 @@ impl AttachShape {
         }
     }
 
-    pub(crate) const fn expected(kind: DeviceKind, chunk: u32) -> Self {
+    pub(crate) fn expected(kind: DeviceKind, chunk: u32) -> Self {
         match Self::select(Self::expected_grant(kind), chunk) {
             Ok(shape) => shape,
             Err(_) => Self::EBS,

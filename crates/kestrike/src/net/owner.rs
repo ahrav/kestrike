@@ -2979,6 +2979,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         }
         if let Some(until) = self.maintain_rest_until_us {
             if now_us < until {
+                crate::xt::bump(1, 1);
                 return;
             }
             self.maintain_rest_until_us = None;
@@ -3002,6 +3003,31 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             Ok(maintained) => {
                 self.report.maintained += 1;
                 if let Maintained::Open(report) = maintained {
+                    crate::xt::bump(0, 1);
+                    crate::xt::bump(2, report.evicted as u64);
+                    crate::xt::bump(3, report.expired as u64);
+                    crate::xt::bump(4, report.suffix_refused as u64);
+                    crate::xt::bump(5, report.contended as u64);
+                    crate::xt::bump(6, u64::from(report.more_work));
+                    crate::xt::bump(7, u64::from(report.budget_exhausted));
+                    crate::xt::bump(8, report.headroom.visited as u64);
+                    crate::xt::bump(9, u64::from(report.headroom.ran && !report.headroom.done));
+                    crate::xt::bump(10, u64::from(report.reclaim.ran && !report.reclaim.done));
+                    crate::xt::bump(11, report.held as u64);
+                    crate::xt::bump(12, report.unpublished as u64);
+                    crate::xt::bump(13, report.stale_marks as u64);
+                    if let Some(domain) = report.domain.as_ref() {
+                        crate::xt::put(14, domain.low_units);
+                        crate::xt::put(15, domain.free_units);
+                        crate::xt::put(16, domain.claimable_units);
+                        crate::xt::put(17, domain.in_flight_units);
+                        crate::xt::put(18, domain.retired_units);
+                        crate::xt::put(19, domain.retired_limit);
+                        crate::xt::put(20, u64::from(domain.pending_mark));
+                        crate::xt::put(21, domain.placeable_units);
+                        crate::xt::put(22, domain.escrow_units);
+                        crate::xt::put(23, domain.in_flight as u64);
+                    }
                     self.report.maintenance_clock_unavailable +=
                         u64::from(report.clock_unavailable);
                     self.report.maintenance_contended += report.contended as u64;

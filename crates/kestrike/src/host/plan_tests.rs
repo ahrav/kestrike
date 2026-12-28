@@ -1736,22 +1736,40 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
     let caps = plan
         .owner(storage)
         .expect("the plan's caps over its own storage");
+    MAINTAIN_SEEN.set((storage.maintain_minimum(), caps.maintain_work));
     // The endpoint's start requires a control reserve of at least its batch. 128 packets serve data.
     let kept = KEPT.get().unwrap_or(caps.batch);
-    let wire = Wire::holding(128 + kept);
+    let wire = Wire::holding(env_knob("XD_PACKETS", 128) as u32 + kept);
     let receive = wire.reserving(kept);
     let entries = entries();
-    let client_wires: Vec<Wire> = (0..peers).map(|_| Wire::new()).collect();
-    let client_pools: Vec<_> = client_wires.iter().map(Wire::pool).collect();
+    let client_wires: Vec<Wire> = (0..peers)
+        .map(|_| Wire::holding(env_knob("XC_PACKETS", 32) as u32))
+        .collect();
+    let client_pools: Vec<_> = client_wires
+        .iter()
+        .map(|wire| wire.reserving(env_knob("XC_RESERVE", 8) as u32))
+        .collect();
     let slots = SLOTS.get();
     let board = slots.unwrap_or(4);
     let releases = |_| Releases::new(board, &mut EngineBudget::new(1 << 20)).unwrap();
     let releases: Vec<Releases> = (0..peers).map(releases).collect();
-    let sourcing: Vec<_> = (0..peers).map(|_| arena_with(8, 4)).collect();
+    let source_slots = env_knob("XC_SOURCES", 4) as u32;
+    let sourcing: Vec<_> = (0..peers)
+        .map(|_| arena_with(source_slots.max(8), 4))
+        .collect();
     let (mut owner_ends, mut nets, mut clients) = (Vec::new(), Vec::new(), Vec::new());
     for peer in 0..peers {
-        let (client_end, owner_end, net) = network(64, 8384, 21, [Faults::default(); 2]);
-        let sources = crate::net::sources(&sourcing[peer], 4, &mut EngineBudget::new(1 << 20));
+        let (client_end, owner_end, net) = network(
+            env_knob("XL_LINK", 64) as usize,
+            8384,
+            21,
+            [Faults::default(); 2],
+        );
+        let sources = crate::net::sources(
+            &sourcing[peer],
+            source_slots,
+            &mut EngineBudget::new(1 << 24),
+        );
         let nonce = move |nonce: &mut [u8; 16]| {
             nonce[0] = 2 + peer as u8;
             Ok(())
@@ -1796,10 +1814,12 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
     };
     let bootstrap = || {
         assert!(
-            turn.get() < 4_000 + delta_blocks(&plan.layout()),
+            turn.get() < boot_bound() + delta_blocks(&plan.layout()),
             "the bootstrap never ended"
         );
-        control.tick(64);
+        if turn.get().is_multiple_of(boot_pace()) {
+            control.tick(64);
+        }
         round()
     };
     let link = crate::host::link::Link::default();
@@ -1881,6 +1901,7 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
         let mut free_at = 0_u64;
         let mut started = None::<Instant>;
         let pace = Cell::new(1_u64);
+        let tick_most = env_knob("XL_TICK", 64) as u32;
         let served = inline(|| {
             serve(
                 &gate,
@@ -1898,8 +1919,14 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
                             None => {}
                         }
                     }
+                    if let Some(from) = TURN_FROM.take() {
+                        TURN_LAST.set(from.elapsed().as_nanos() as u64);
+                        MUX_LAST.set(crate::xt::take(&crate::xt::MUX_NS));
+                        DISK_LAST.set(crate::xt::take(&crate::xt::DISK_NS));
+                        MAINT_LAST.set(crate::xt::take(&crate::xt::MAINT_NS));
+                    }
                     let now = round();
-                    assert!(turn.get() < live + ROUNDS, "the tenure never ended");
+                    assert!(turn.get() < live + rounds_bound(), "the tenure never ended");
                     set_clock(storage, &[Some(now * 1_000)]);
                     script(&mut Round {
                         now,
@@ -1920,12 +1947,34 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
                         client.poll(now);
                     }
                     if turn.get().is_multiple_of(pace.get()) {
-                        control.tick(64);
+                        control.tick(tick_most);
                     }
+                    crate::xt::take(&crate::xt::MUX_NS);
+                    crate::xt::take(&crate::xt::DISK_NS);
+                    crate::xt::take(&crate::xt::MAINT_NS);
+                    TURN_FROM.set(Some(Instant::now()));
                     now
                 },
                 |owner, now| {
+                    PUT_SEEN.with(|seen| *seen.borrow_mut() = Some(owner.put_report()));
+                    ROOM_LAST.set(owner.volume_write_room());
+                    let serve = owner.serve_report();
+                    SERVE_SEEN.set((
+                        serve.dropped_replies,
+                        serve.reply_high_water,
+                        serve.reply_capacity,
+                    ));
+                    if HOLD.with(Cell::get) {
+                        return None;
+                    }
                     let duties = duties.as_mut()?;
+                    let captures = duties.captures();
+                    DUTY_SEEN.set((
+                        duties.roll_due(),
+                        duties.roll_active(),
+                        captures.refused.unwrap_or(0),
+                        captures.abandoned.unwrap_or(0),
+                    ));
                     if store_us == 0 {
                         let exit = duties.turn(owner, now);
                         if held.is_some_and(|held| !held.load(Ordering::Acquire)) {
@@ -6886,3 +6935,90 @@ fn a_fill_of_five_units_taken_from_the_kept_run_is_found_behind_the_run_s_repair
         &each[13..]
     );
 }
+thread_local! {
+    static HOLD: Cell<bool> = const { Cell::new(false) };
+    static PUT_SEEN: RefCell<Option<crate::net::PutReport>> = const { RefCell::new(None) };
+    static TURN_FROM: Cell<Option<Instant>> = const { Cell::new(None) };
+    static TURN_LAST: Cell<u64> = const { Cell::new(0) };
+    static MUX_LAST: Cell<u64> = const { Cell::new(0) };
+    static DISK_LAST: Cell<u64> = const { Cell::new(0) };
+    static ROOM_LAST: Cell<usize> = const { Cell::new(usize::MAX) };
+    static SERVE_SEEN: Cell<(u64, u32, u32)> = const { Cell::new((0, 0, 0)) };
+    static DUTY_SEEN: Cell<(bool, bool, u64, u64)> = const { Cell::new((false, false, 0, 0)) };
+    static MAINTAIN_SEEN: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+    static MAINT_LAST: Cell<u64> = const { Cell::new(0) };
+}
+
+fn env_knob(name: &str, default: u64) -> u64 {
+    (std::env::var(name).ok())
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(default)
+}
+
+fn rounds_bound() -> u64 {
+    env_knob("XL_ROUNDS", ROUNDS)
+}
+
+fn boot_bound() -> u64 {
+    env_knob("XL_BOOT", 4_000)
+}
+
+fn boot_pace() -> u64 {
+    env_knob("XL_BOOT_PACE", 1).max(1)
+}
+
+fn pace_tenure(
+    (kind, facts): (DeviceKind, AttachFacts),
+    plan: &Plan,
+    bytes: u64,
+    volume: &Volume,
+    script: &mut dyn for<'r, 'm> FnMut(&mut Round<'r, 'm>),
+    serving: bool,
+) -> Exit {
+    let _assumed = assume_label(kind);
+    let (storage, arena) = initialized(plan, Role::Fresh);
+    let sim = SimConfig {
+        seed: 7,
+        capacity: bytes,
+        queue_depth: plan.spdk().queue_depth,
+        max_transfer: AttachShape::expected_grant(kind),
+        form: StatusForm::Kernel,
+        mode: Mode::Direct,
+        script: SCRIPT,
+    };
+    let (disk, control) = sim_attached(sim, Rc::clone(&volume.media), facts);
+    let (record, own) = (volume.shard(), fresh_own());
+    control.state_single_reach(own, record.reach);
+    let connect = Admitted(move |_| Ok((disk, own, compared())));
+    let time = Rc::new(Cell::new(0_u64));
+    let log = fresh_tests::Log::default();
+    let recovered = recovered_clocked(
+        &volume.store,
+        (Role::Fresh, record),
+        (&inputs(), &mut fresh_tests::records(&log)),
+        connect,
+        (&arena, serving_clock(&time)),
+    );
+    let mut records = client(&volume.store);
+    let mut renewal = Renewal::new(&mut records);
+    let acquired = Acquired {
+        tenure: recover_reach_tests::tenure(recovered),
+        control,
+        time,
+        renewal: Some(&mut renewal),
+    };
+    served(
+        plan,
+        &storage,
+        acquired,
+        (2, serving.then_some(LAB)),
+        script,
+        |_, _, storage| {
+            let client = StoreClient::open(volume.store.clone(), MemLog::default());
+            Lane::inline(client.unwrap(), storage)
+        },
+        None,
+    )
+}
+#[path = "plan_pace_tests.rs"]
+mod pace;

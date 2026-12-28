@@ -1308,7 +1308,7 @@ pub(super) fn walk_turn<P: Platform>(
     mut cut: Cut,
 ) -> Walked {
     let mut copied = true;
-    let visited = storage.capture_visit_marked(counter, UNIT_ENTRIES as usize, |entry| {
+    let visited = storage.capture_visit_marked(counter, walk_batch(), |entry| {
         copied = copied && cut.push(entry, &budget).is_ok();
     });
     match visited {
@@ -1347,4 +1347,13 @@ pub(super) fn walk_turn<P: Platform>(
 /// The capture policy's nanoseconds for the duties' turn time `now` in microseconds.
 pub(super) fn nanos(now: u64) -> u64 {
     now.saturating_mul(1_000)
+}
+
+fn walk_batch() -> usize {
+    static LIFT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *LIFT.get_or_init(|| {
+        (std::env::var("XW_WALK").ok())
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(UNIT_ENTRIES as usize)
+    })
 }

@@ -369,6 +369,7 @@ pub struct DomainReport {
     pub longest_run: u64,
     /// Minimum run length in units, including credit for in-flight evictions.
     pub kept_run: u64,
+    pub longest_at: u64,
 }
 
 impl DomainReport {
@@ -1322,6 +1323,10 @@ impl<P: Platform> Storage<P> {
             read_limit: marks.read_units,
             longest_run: tables.longest_free_run(),
             kept_run: self.pool.telemetry().kept_run(),
+            longest_at: tables
+                .extents()
+                .longest_run_at()
+                .map_or(u64::MAX, |(at, _)| at),
         }
     }
 }

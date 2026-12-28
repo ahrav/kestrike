@@ -358,7 +358,11 @@ impl<P: Platform> Storage<P> {
             let (visits, spare) = (steps / SELECT_PER_VISIT, steps % SELECT_PER_VISIT);
             let round = &self.maintain.allowance;
             let limit = self.maintain.kept_limit.load(Ordering::Relaxed);
-            let newest = tables.domain.bound_since.clamp(1, limit.max(1));
+            let newest = tables
+                .domain
+                .bound_since
+                .clamp(1, limit.max(1))
+                .max(crate::xt::kept_floor());
             let chosen = select_within_allowance(
                 tables,
                 live,

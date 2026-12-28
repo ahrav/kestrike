@@ -131,11 +131,20 @@ pub(crate) const WIDE_OWNER: OwnerConfig = OwnerConfig {
     ..OWNER
 };
 
+fn lifted<T: std::str::FromStr>(name: &str, default: T) -> T {
+    (std::env::var(name).ok())
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(default)
+}
+
 pub(super) fn client_config(peer: usize) -> ClientConfig {
     ClientConfig {
         endpoint: ENDPOINT,
         principal: PRINCIPALS[peer],
-        caps: CAPS,
+        caps: Caps {
+            window: lifted("XC_WINDOW", CAPS.window),
+            ..CAPS
+        },
         fetch: FetchConfig {
             retry_us: 3_000,
             attempts: 30,
@@ -148,7 +157,7 @@ pub(super) fn client_config(peer: usize) -> ClientConfig {
         },
         bootstrap_retry_us: 5_000,
         bootstrap_attempts: 4,
-        batch: 8,
+        batch: lifted("XC_BATCH", 8),
     }
 }
 
@@ -316,6 +325,7 @@ impl<'a> Datagrams<'a> for Mux<'a> {
         meta: &mut [Received],
     ) -> Result<usize, DatagramError> {
         self.receives += 1;
+        let xt_from = std::time::Instant::now();
         self.receives_after_reclaim += u64::from(std::mem::take(&mut self.reclaimed));
         // Each link takes an equal share of the batch, as a socket interleaves its senders' datagrams.
         let links = self.ends.len() + self.strangers.len();
@@ -353,6 +363,7 @@ impl<'a> Datagrams<'a> for Mux<'a> {
                 Relabel::Surplus => got = into.len() + 1,
             }
         }
+        crate::xt::add(&crate::xt::MUX_NS, xt_from);
         Ok(got)
     }
 
@@ -402,7 +413,10 @@ impl<'a> Datagrams<'a> for Mux<'a> {
         let answer = if due {
             Err(DatagramError::RecoveryDue)
         } else {
-            self.pass(batch)
+            let xt_from = std::time::Instant::now();
+            let passed = self.pass(batch);
+            crate::xt::add(&crate::xt::MUX_NS, xt_from);
+            passed
         };
         if let (Some(calls), Some(first)) = (&mut self.calls, batch.first()) {
             let kind = first.header.get(super::frame::KIND_AT).copied();

@@ -2075,9 +2075,13 @@ unsafe impl Disk for SimDisk {
         device: DeviceRange,
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal> {
-        self.0
+        let xt_from = std::time::Instant::now();
+        let answer = self
+            .0
             .borrow_mut()
-            .submit(Operation::Read, token, device, memory)
+            .submit(Operation::Read, token, device, memory);
+        crate::xt::add(&crate::xt::DISK_NS, xt_from);
+        answer
     }
 
     unsafe fn submit_write(
@@ -2086,12 +2090,17 @@ unsafe impl Disk for SimDisk {
         device: DeviceRange,
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal> {
-        self.0
+        let xt_from = std::time::Instant::now();
+        let answer = self
+            .0
             .borrow_mut()
-            .submit(Operation::Write, token, device, memory)
+            .submit(Operation::Write, token, device, memory);
+        crate::xt::add(&crate::xt::DISK_NS, xt_from);
+        answer
     }
 
     fn pick_completions(&mut self, sink: &mut CompletionSink<'_>) {
+        let xt_from = std::time::Instant::now();
         let mut core = self.0.borrow_mut();
         core.calls += 1;
         core.drained = false;
@@ -2137,6 +2146,7 @@ unsafe impl Disk for SimDisk {
         }
         core.unwind_at(Unwind::Pushed);
         core.drained = !left;
+        crate::xt::add(&crate::xt::DISK_NS, xt_from);
     }
 
     /// Returns `true` if the last pick delivered every open posted completion, even where closed completions remain posted.

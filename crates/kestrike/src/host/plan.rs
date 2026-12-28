@@ -385,15 +385,15 @@ fn layout(keys: u64, largest: u64, spare: u32) -> Result<Layout, String> {
         .and_then(|objects| objects.checked_mul(extents))
         .ok_or("the entry cap passes its type")?;
     let entries = u32::try_from(cap).map_err(|_| "the entry cap passes its type")?;
-    let floor = prefix_floor(SLOTS, cap).ok_or("the entry cap has no prefix floor")?;
+    let floor = prefix_floor(slots(), cap).ok_or("the entry cap has no prefix floor")?;
     let slot = u32::try_from(slot_units(cap)).map_err(|_| "the slot's units pass their type")?;
-    let journal = (keys.saturating_mul(CHANGES_A_KEY)).clamp(JOURNAL_MIN, JOURNAL_MAX);
+    let journal = (keys.saturating_mul(CHANGES_A_KEY)).clamp(JOURNAL_MIN, journal_max());
     let units = (floor.checked_add(journal))
         .and_then(|units| units.checked_next_multiple_of(MAX_ROOT_UNIT / IO_UNIT as u64))
         .ok_or("the metadata prefix passes its type")?;
     Ok(Layout {
         units,
-        slots: SLOTS as u32,
+        slots: slots() as u32,
         slot_units: slot,
         entries,
     })
@@ -415,8 +415,8 @@ fn capture(slots: usize) -> CaptureConfig {
         slot_bound: slots,
         byte_trigger: u64::MAX,
         time_ceiling_ns: CAPTURE_CEILING_NS,
-        paced_unit_ns: CAPTURE_UNIT_NS,
-        fast_unit_ns: CAPTURE_UNIT_NS,
+        paced_unit_ns: lifted("XD_UNIT_NS", CAPTURE_UNIT_NS),
+        fast_unit_ns: lifted("XD_UNIT_NS", CAPTURE_UNIT_NS),
         decision_ns: 1,
         max_removals_per_second: 1,
         q_cap: slots,
@@ -464,7 +464,7 @@ fn recovery(
         output_bytes,
         adopt: jobs,
         io: HostShare {
-            bytes: 64 << 20,
+            bytes: lifted("XD_SHARE", 64_u64 << 20),
             interval: 1_000_000,
             owners: 1,
         },
@@ -547,8 +547,8 @@ fn owner(endpoint: u32, clients: usize) -> OwnerConfig {
     OwnerConfig {
         endpoint,
         caps: Caps {
-            slots: SESSION_GETS + PEER_PUTS,
-            window: 16,
+            slots: SESSION_GETS + peer_puts(),
+            window: lifted("XD_WINDOW", 16),
         },
         serve: ServeConfig {
             retry_us: 2_000,
@@ -556,29 +556,29 @@ fn owner(endpoint: u32, clients: usize) -> OwnerConfig {
             linger_us: 50_000,
             rate_per_sec: 10_000_000,
             burst: 64,
-            slots: SESSION_GETS + PEER_PUTS,
-            replies: 12,
+            slots: SESSION_GETS + peer_puts(),
+            replies: lifted("XD_REPLIES", 12),
             max_wait_us: 30_000_000,
         },
-        batch: 16,
+        batch: lifted("XD_BATCH", 16),
         lookup_retries: 3,
         lookup_work: 1024,
-        request_slots: REQUESTS,
-        peer_requests: peer_gets + PEER_PUTS,
+        request_slots: requests(),
+        peer_requests: peer_gets + peer_puts(),
         get_reserve: 1,
         peer_get_reserve: 1,
-        peer_put_reserve: PEER_PUTS,
+        peer_put_reserve: peer_puts(),
         maintain_work: 0,
         caller_maintains: false,
         put: PutConfig {
-            puts: PUTS,
-            peer_puts: PEER_PUTS,
+            puts: puts(),
+            peer_puts: peer_puts(),
             run_waiters: 2,
             get_backlog: u32::MAX,
-            commands: 8,
-            command_bytes: 1 << 20,
-            window: 16,
-            copy_bytes: 1 << 16,
+            commands: lifted("XD_COMMANDS", 8),
+            command_bytes: lifted("XD_COMMAND_BYTES", 1 << 20),
+            window: lifted("XD_WINDOW", 16),
+            copy_bytes: lifted("XD_COPY_BYTES", 1 << 16),
             publish_tries: 4,
             publish_work: 1 << 12,
         },
@@ -616,7 +616,7 @@ fn watermarked(
     let retired = (u64::from(puts).checked_mul(2))
         .and_then(|victims| victims.checked_mul(largest))
         .and_then(|units| units.checked_add(1));
-    let apart = (u64::from(REQUESTS) + 1).checked_mul(largest);
+    let apart = (u64::from(requests()) + 1).checked_mul(largest);
     let free = config.volume.slot_count.checked_sub(keys);
     let (Some(retired_units), Some(apart_units), Some(min_free_slots)) = (retired, apart, free)
     else {
@@ -668,7 +668,7 @@ fn links(limit: usize) -> usize {
 /// two counts equal, no plan a layout fits refuses a load for its index's limit of visible entries.
 fn index(storage: &ValidatedConfig) -> Result<ValidatedIndex, String> {
     let room = shard_room(storage.volume().slot_count, SHARDS);
-    let (limits, fills) = ([room; SHARDS], [FILLS; SHARDS]);
+    let (limits, fills) = ([room; SHARDS], [fills(); SHARDS]);
     let index = IndexConfig {
         shards: ShardLimits::Explicit(&limits),
         load: Ratio {
@@ -821,8 +821,8 @@ impl Plan {
             engine_budget,
             body_cap: body,
             metadata_cap: Some(METADATA_CAP),
-            lease_limit: 2 * REQUESTS as usize + 16,
-            object_rights: (REQUESTS as usize + 1).max(8),
+            lease_limit: 2 * requests() as usize + 16,
+            object_rights: (requests() as usize + 1).max(8),
             reader_limit: 2,
             volume,
         };
@@ -1039,7 +1039,7 @@ impl Plan {
         match storage.floor_terms().and_then(|terms| terms.marks) {
             None => Err("the storage answers no maintenance watermarks".to_owned()),
             marks if marks == planned => Ok(OwnerConfig {
-                maintain_work: storage.maintain_minimum(),
+                maintain_work: lifted("XD_MAINTAIN", 1_usize).max(1) * storage.maintain_minimum(),
                 ..self.owner
             }),
             marks => Err(format!(
@@ -1157,6 +1157,36 @@ fn node_zero() -> NodeMask {
 /// The arena's pools: the volume's read and receive-write buffers and its maintenance buffers, one for each of
 /// the warm load's [`warm_windows`], each of the attach shape's length, `commands` buffers for the reservation
 /// commands, each long enough for a report of `report` bytes, and the two packet kinds.
+fn lifted<T: std::str::FromStr>(name: &str, default: T) -> T {
+    (std::env::var(name).ok())
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(default)
+}
+
+fn journal_max() -> u64 {
+    lifted("XD_JOURNAL_MAX", JOURNAL_MAX)
+}
+
+fn slots() -> u64 {
+    lifted("XD_SLOTS", SLOTS)
+}
+
+fn puts() -> u32 {
+    lifted("XD_PUTS", PUTS)
+}
+
+fn peer_puts() -> u32 {
+    lifted("XD_PEER_PUTS", PEER_PUTS)
+}
+
+fn fills() -> usize {
+    lifted("XD_FILLS", FILLS)
+}
+
+fn requests() -> u32 {
+    REQUESTS - PUTS + puts()
+}
+
 fn pools(commands: u32, report: u32, buffer_bytes: u32) -> Vec<PoolSpec> {
     let pool = |kind, count, buffer_len| PoolSpec {
         kind,
@@ -1166,7 +1196,11 @@ fn pools(commands: u32, report: u32, buffer_bytes: u32) -> Vec<PoolSpec> {
     let report = (report.max(4096)).next_power_of_two();
     vec![
         pool(PoolKind::ReadResponse, 64, buffer_bytes),
-        pool(PoolKind::ReceiveWrite, 8, buffer_bytes),
+        pool(
+            PoolKind::ReceiveWrite,
+            lifted("XD_RECEIVE_WRITE", 8),
+            buffer_bytes,
+        ),
         pool(
             PoolKind::Maintenance,
             warm_windows(buffer_bytes) as u32,
