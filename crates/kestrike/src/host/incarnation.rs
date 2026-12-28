@@ -1347,6 +1347,13 @@ pub struct Composition<'r, 's, 'a, 'm, 'l, P: Platform, C, T, S: Store, L: Water
     /// of what it answers or in the drop of the payload of an unwind of either, as [`Composition::opens`]
     /// states for its own writer; for a writer that reaches a descriptor of the process the caller owes the
     /// signals' dispositions that field names as well.
+    ///
+    /// Before reading the role, [`incarnate`] calls `write` once on the writer with the refusal record from
+    /// [`Platform::lock_program`]:
+    ///
+    /// ```text
+    /// line=program-unlocked shard=<s> volume=<id> pid=<pid> incarnation=<n> step=<maps|lock> errno=<code> locked=<bytes> unlocked=<bytes|unread> memlock_soft=<bytes|unlimited|unread> memlock_hard=<bytes|unlimited|unread>
+    /// ```
     pub sink: &'r mut dyn std::io::Write,
     /// Takes the open line, one for each open (ONE-LINE), offered whole with its line feed in one `write` call
     /// directly ahead of the call of `opened`:
@@ -1811,6 +1818,15 @@ where
             persist,
             attached,
         };
+        // The incarnation attempts `lock_program` before reading the role.
+        if let Err(unlocked) = device.arena.platform().lock_program() {
+            let (pid, started) = (run.0, run.1.get());
+            let (shard, volume) = (shard.get(), holder.volume.as_str());
+            let line = format!(
+                "line=program-unlocked shard={shard} volume={volume} pid={pid} incarnation={started} {unlocked}\n"
+            );
+            let _ = contain(|| drop(sink.write(line.as_bytes())));
+        }
         let gates = (gate, &standby, time);
         // An unwind of the caller's code inside a standby's wait leaves `begin` (ONE-EXIT) with the vetting step
         // uncalled. The step would then drop in this frame as the unwind passes it, where a drop that unwinds

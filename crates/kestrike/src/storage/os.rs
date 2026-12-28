@@ -90,7 +90,7 @@ impl HugepageSize {
 ///
 /// ```compile_fail,E0200
 /// use std::ptr::NonNull;
-/// use kestrike::storage::{HugepageSize, NodeMask, OsCode, Platform, Topology};
+/// use kestrike::storage::{HugepageSize, NodeMask, OsCode, Platform, ProgramUnlocked, Topology};
 ///
 /// struct Bogus;
 ///
@@ -145,6 +145,9 @@ impl HugepageSize {
 ///     fn now_ticks(&self) -> Option<u64> {
 ///         Some(0)
 ///     }
+///     fn lock_program(&self) -> Result<u64, ProgramUnlocked> {
+///         Ok(0)
+///     }
 /// }
 /// ```
 ///
@@ -152,7 +155,7 @@ impl HugepageSize {
 ///
 /// ```
 /// use std::ptr::NonNull;
-/// use kestrike::storage::{HugepageSize, NodeMask, OsCode, Platform, Topology};
+/// use kestrike::storage::{HugepageSize, NodeMask, OsCode, Platform, ProgramUnlocked, Topology};
 ///
 /// struct Bogus;
 ///
@@ -207,6 +210,9 @@ impl HugepageSize {
 ///     }
 ///     fn now_ticks(&self) -> Option<u64> {
 ///         Some(0)
+///     }
+///     fn lock_program(&self) -> Result<u64, ProgramUnlocked> {
+///         Ok(0)
 ///     }
 /// }
 /// ```
@@ -435,6 +441,8 @@ pub unsafe trait Platform: Sync {
         self.now_ticks()
     }
 
+    fn lock_program(&self) -> Result<u64, ProgramUnlocked>;
+
     /// Fault-injection point for phases that are not kernel calls (control
     /// initialization, transfer). The production platform always succeeds; a
     /// test platform may refuse to exercise rollback at that cut.
@@ -527,6 +535,12 @@ pub(crate) fn order_loads() {
 
 #[cfg(all(test, target_os = "linux"))]
 mod fault_tests;
+
+mod program;
+pub use program::{LockStep, ProgramUnlocked};
+
+#[cfg(all(test, target_os = "linux"))]
+mod program_tests;
 
 #[cfg(test)]
 mod raw_words_tests;
@@ -1054,6 +1068,34 @@ unsafe impl Platform for LinuxPlatform {
         }
         usize::try_from(node).map_err(|_| OsCode(libc::EIO))
     }
+
+    fn lock_program(&self) -> Result<u64, ProgramUnlocked> {
+        let list = std::fs::read(MAPS_PATH)
+            .map_err(|error| OsCode(error.raw_os_error().unwrap_or(libc::EIO)));
+        let lock = |start: usize, len: usize| {
+            // SAFETY: `mlock` uses `start` as a numeric virtual address, and the kernel answers `ENOMEM` for a
+            // range that has left the address space since the list read.
+            match unsafe { libc::mlock(std::ptr::without_provenance(start), len) } {
+                0 => Ok(()),
+                _ => Err(last_os_code()),
+            }
+        };
+        program::lock(list, lock, memlock_limit)
+    }
+}
+
+const MAPS_PATH: &str = "/proc/self/maps";
+
+/// The tuple gives the soft and hard limits of locked memory in bytes, in that order. `u64::MAX` represents
+/// `RLIM_INFINITY`.
+fn memlock_limit() -> Option<(u64, u64)> {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `getrlimit` writes one `rlimit` record, which `limit` holds.
+    let read = unsafe { libc::getrlimit(libc::RLIMIT_MEMLOCK, &raw mut limit) };
+    (read == 0).then_some((limit.rlim_cur, limit.rlim_max))
 }
 
 #[cfg(test)]
