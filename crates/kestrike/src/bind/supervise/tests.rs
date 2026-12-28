@@ -3047,7 +3047,10 @@ fn wall_us() -> u64 {
 /// from its cell, an agent built under another key, and a turn that installed no seal each leave no such
 /// report; a turn that gave its agent no wall clock stamps its seals 0, an agent that sealed the
 /// configuration's instance names another than the host shows, and an agent built with no build identity
-/// seals no digest.
+/// seals no digest. What the host shows of itself is the run's own host's: the agent's construction reads
+/// it with no fixture a case can set. On a host that shows an instance the case holds the sealed one to it;
+/// on a host that shows none it holds the report to none, and cannot tell there an agent that seals what
+/// the host shows from one that seals no instance.
 #[test]
 fn an_early_end_s_entry_reads_in_the_report_file_as_the_report_s_reader_accepts_it() {
     exact_child::run(
