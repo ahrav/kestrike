@@ -609,6 +609,7 @@ pub(crate) use mappings::{
 };
 pub use mappings::{
     CROSSING, EniBinding, KEPT_ACT, KeptStaging, Mappings, MappingsError, NvmeBinding,
+    left_in_place,
 };
 pub(crate) use mappings::{
     Family, MAPPINGS_NAME, STAGING_SUFFIX, check_record_name, staged_record, sweep, sweep_at,

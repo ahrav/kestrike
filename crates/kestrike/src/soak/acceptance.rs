@@ -12,8 +12,8 @@ use std::time::Duration;
 
 use super::SMOKE;
 use super::bound::{
-    Recorded, SPDK, core_below, inspection_arena, owner_lock, recorded, release, started_within,
-    startup_notice, torn_down,
+    Recorded, SPDK, core_below, inspection_arena, owner_lock, recorded, registration_refusal,
+    release, started_within, startup_notice, torn_down,
 };
 use super::inputs::{Given, InForce};
 use super::output::{Sink, Threaded, sink};
@@ -345,7 +345,7 @@ pub(super) fn opened(
         Ok(registration) => registration,
         Err(error) => {
             let failure = unstepped(
-                format!("registration: {}", error.refusal()),
+                registration_refusal(&error, allow_no_iommu),
                 teardown_watchdog,
                 |watchdog| env.finish(watchdog),
                 || release(arena),

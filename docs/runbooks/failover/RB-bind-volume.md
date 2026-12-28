@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 118 |
+| Revision | 119 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host on which the volume's controller reports the PCI pair `1d0f:8061`, a hardware lane's host included. Under kind `ebs` the tool binds a controller of the EBS model on that pair and on no other, and refuses one on another pair with `identity: kind-pci`, whose item in step 3's Deviation gives the stop: a virtualized instance showed `1d0f:8061`, and one bare-metal instance showed `1d0f:0065` on its data volume and `1d0f:0061` on its root volume. The entry conditions read that pair ahead of the stop of every service that opens the volume's namespace. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). A bind of an instance's NVMe disk, kind `nvme`, takes both options and has a section of its own, [The bind of an instance's NVMe disk](#the-bind-of-an-instances-nvme-disk), apart from step 3. Excludes a bind of kind `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals and the section on an ENI that the image's network service configures, and a release, whose procedure this runbook does not hold. The release of a host's build change across a mappings format step is item 6 of [RB-wave](RB-wave.md) step 9, made under the conditions of step 3's Rollback. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its command alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. Step U1 applies ahead of an upgrade of the binaries and holds no bind. The section The bind at boot serves a bind of each kind that the unit `crates/kestrike/kestrike-bind.service` makes again behind a reboot, by `kestrike-bind --earlier-boot`: it states the unit's install, its read-back, its ends and its removal, and it sends a line of a bind of kind `ebs` to step 3's Deviation; for a unit of kind `nvme` or `hdd` that ends `failed` it gives the escalation and no read or act of steps 1 to 3. |
@@ -959,7 +959,8 @@ What the read does not see:
   may pass later. A bind with `--earlier-boot`, which this step's command is in the item on `AlreadyBound`
   alone, ends at `75` behind
   `identity: not-found`, `identity: namespaces count=0` and the causes `rings-listing` and `processes-listing`
-  as well ([The bind at boot](#the-bind-at-boot)). Status `75` is necessary for a new start and does not permit one by itself: follow the line's
+  as well, and behind a `mappings failed` or a `Lock(..)` line whose cause names a file and no storage space, a
+  quota or a read-only file system ([The bind at boot](#the-bind-at-boot)). Status `75` is necessary for a new start and does not permit one by itself: follow the line's
   item below, and start the command again only as that item states. Status `1`: no caller starts a bind or a
   release again on the status, and the line's item below names the check or the repair. Status `2`: the request was
   refused with the usage line, and the tool read nothing. A unit or a script starts the tool again on no status
@@ -1538,6 +1539,9 @@ What the read does not see:
     with no record removed, no count read and no stage called, and a service that hosts the client through
     the library reads the same refusal from its start. That line is a reason to keep custody and lifts
     nothing: do not remove the file, which a start in the next boot removes itself.
+    Put neither `{bind_state_dir}` nor a client's state directory back from a copy while the boot runs in
+    which one of their processes ended, since a copy from ahead of that process's start holds no mark and the
+    next start is admitted, and behind a restore of either reboot the host ahead of the first start.
     A start whose own state directory holds an `end` record that names a held stage, as the same unit's next
     start does where the held release published its record, ends first with that record's line,
     `kestrike-client: the state directory: its end record names run=<run>, whose release held at <stage>: that stop is unresolved, and a start begins here only once that record is gone`,
@@ -2938,7 +2942,14 @@ exit status, which the receipt does not hold. A receipt that ends `passed` is a 
   with it, and with a line that holds those words as well. A `registration:` line with `Capacity`
   names each cause that held: no free external memseg list (escalate) or, in IOMMU mode, a memlock limit below
   the extent (raise it to the extent and run again); where both held, run again only once a list is free as
-  well.
+  well. `kestrike-soak: registration: Mode` says that the soak's DMA policy and the host's IOMMU and VFIO modes
+  admit no address mode. A cause line and a remedy line follow it in the words that `kestrike-bind` prints behind
+  `Posture`, with `KESTRIKE_ALLOW_NO_IOMMU=1` in the place of `--allow-no-iommu`: give that word only on a host of
+  the no-IOMMU allowlist, and change the module's parameter only once every binding of the host is released.
+- A run names one CPU to the native environment, which takes a CPU below 128 alone. A start that stands on a
+  higher CPU takes an allowed one below 128. Where its thread is allowed none, the line
+  `kestrike-soak: environment core: this thread runs on CPU <n> and may use no CPU below 128` ends with the act:
+  allow the run a CPU below 128 and one CPU more, and run again.
 - An `attach shape:` line words a largest transfer of the driver's whose buffer is below the record chunk, and an
   effective queue that takes fewer commands than the selected shape's table, which holds 16 at a largest
   transfer of 262,144 bytes or more and 24 at a smaller one whose buffer holds the record chunk; where both hold, the
@@ -2965,6 +2976,9 @@ exit status, which the receipt does not hold. A receipt that ends `passed` is a 
   step 3's `AlreadyBound` item, behind that item's reads and under its conditions. The remedy says that a
   release is not the act where a hosted client ran on this boot, as the Entry conditions state: release
   nothing there and escalate with the output.
+  `kestrike-soak: mappings: Instance` names a record of another instance, as a host made from an image of a bound
+  host holds one. Its cause line names the record and its remedy line the act: give `KESTRIKE_MAPPINGS` the
+  mappings path of this host's own binding, or leave the record in place and escalate with the output.
 - The `attach:` line keeps its code, and behind a refusal of the attach's authority a second line names the
   state file at fault: `host.key` (the key
   that verifies the assignment), `assignment` (signed by that key for this instance, volume and attachment) or
@@ -2985,7 +2999,11 @@ exit status, which the receipt does not hold. A receipt that ends `passed` is a 
   cannot open, carries no act: change no mode and restore nothing on it alone, and escalate with it. On a line
   `kestrike-soak: soak store: Refused(Condition)` and on a line
   `kestrike-soak: soak watermark: the record's name is taken, and the entry under it stands as it stood`, keep
-  `soak-store` as it stands, start no run, and escalate to `{escalation_owner}` with the line. The store
+  `soak-store` as it stands, start no run, and escalate to `{escalation_owner}` with the line. A line
+  `kestrike-soak: soak store: <word>: <file>: <error>`, with `Unavailable`, `Unknown`, `Log` or `Refused(Unsent)` as
+  its word, names the store's file whose read or write failed and the system's error: behind
+  `No space left on device` give that file system room and run again, and behind any other error keep
+  `soak-store` as it stands and escalate with the line. The store
   stays with the volume for its whole life: copy `soak-store` with `cp -a` behind each run, and restore only
   the last copy. Make and restore a copy with no run, bind or owner at work on the state directory, whole,
   into an absent `soak-store`. A run bumps its attempt counter behind its last attach, the comparison of the
@@ -3565,7 +3583,8 @@ route:
   `Lock(Custom { kind: WouldBlock, error: DirectoryLockRefusal })`, where another holder has a lock the tool takes,
   `instance metadata: <error>`, where the service gave the token request no answer, and, at this unit's bind
   with `--earlier-boot`, `identity: not-found`, `identity: namespaces count=0` and the causes `rings-listing`
-  and `processes-listing`. A volume that
+  and `processes-listing`, and a `mappings failed` or a `Lock(..)` line whose cause names a file and no storage
+  space, a quota or a read-only file system. A volume that
   is attached late is waited for through three such pauses and the time of the runs, and no longer: a run
   that finds no controller of the serial ends at `identity: not-found`, and a run that finds the controller
   with no namespace listed ends at `identity: namespaces count=0`. A host
@@ -3573,7 +3592,8 @@ route:
   the cause `rings-listing` or `processes-listing` of step 3's Deviation, and the unit's next start makes the
   check again. Behind
   each of these four refusals the run made no driver write and no count, and the record of the earlier boot
-  stands. A file that names a volume which is never attached ends each run at `identity: not-found`, so the
+  stands. The same holds behind a `mappings failed` line at exit 75, and a `Lock(..)` line there comes ahead of
+  every read of the record. A file that names a volume which is never attached ends each run at `identity: not-found`, so the
   unit runs its four starts and ends `failed`. Every other refusal of a bind exits 1, one that an operator has
   to rule on among them, and the unit makes no further start behind it. A network interface that is attached
   late is among them: its run ends at `Eni(NotFound)`, and the unit ends `failed` at that run.
@@ -3712,6 +3732,11 @@ route:
     that replaced the disk in the place of the attachment listing. While a function of other PCI IDs
     stands at that address, as another owner's EBS volume, no release ends it and the directory takes no
     bind: it waits for the address to stand free.
+  - `mappings failed: <error>` or `Lock(<error>)` beside `ExecMainStatus=75`, with a cause that names a file and
+    no storage space, a quota or a read-only file system: that file system took no write at the unit's fourth
+    run. Give it room, or mount it for writing, and start the unit by hand as below. Beside
+    `ExecMainStatus=1` a `mappings failed` line can stand over a record of this boot: escalate
+    to `{escalation_owner}` with the journal.
   - `identity: in-use device=<name>`: a process held the namespace, and the run wrote no driver attribute.
     Step 3's Deviation states the line, and step 2's read, by an operator, names the holder.
   - `Request`: the cause line names the `--peer` addresses of `KESTRIKE_BIND_ENI` that name no single station,
@@ -4709,7 +4734,8 @@ statements, and what does not:
   `Service has RestartForceExitStatus= set, which isn't allowed for Type=oneshot services`, in 2 starts. The
   tool ran in none of these: the case of its table of exit statuses holds exit 75 to `identity: not-found`,
   to `identity: namespaces count=0` and to the causes `rings-listing` and `processes-listing` under
-  `--earlier-boot`. The repository records no boot that met a controller with no namespace listed. No run
+  `--earlier-boot`, and a second case holds it to a record and a lock's file that found no room or a read-only
+  file system. The repository records no boot that met a controller with no namespace listed. No run
   stands behind the
   install's statement on a unit
   directory that the boot mounts. The walk of the install's second condition ran once,
