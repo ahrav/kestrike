@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 195 |
+| Revision | 197 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) on a shard of shared reach is retired to the spare through [RB-retirement](RB-retirement.md) exit B, unless [step M1](#step-m1-recognise-the-refusal) holds its request, which is then escalated; every other refusal is escalated, with the volume retained and unchanged. For a single-reach open that ends parked `other-device` or `blank-device`, or held `format-mismatch`, the operator retains both root slots (on an atomic area the whole root area, the device's first 32,768 bytes) and the shard record and escalates to `{escalation_owner}` with the owner entry and the shard record item, and for `format-mismatch` also with the device's persistence unit where read and the last serving build's `build.digest`. The record's label prints in the `label:` line of `kestrike-record 'shard#<shard>'` ([reading a store record](README.md#reading-a-store-record)), by its state and its format ID in hexadecimal; reading a root's format ID from the device waits for its command (`TBD - BLOCKS EXECUTION`), as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a single-reach shard whose owner's host does not answer, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a parked owner over a single-reach device whose entry reads `entries.metadata` `other-device` or `blank-device` ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). No alarm row reads the label; at `E > 0` a held or parked owner entry at the record's tenure on a fresh owner report classes its shard blocked where the shard's state fixes no class and the loop does not read the owner lost (step 1's Action states the order), so `shard-blocked` can ticket it through step 1. One such entry is the exception: the entry of a restart held on a bump that was not sent ([A restart held on a store error](#a-restart-held-on-a-store-error)) gives its shard no class, so the shard reads `silent` unless its state, a lost owner or a successor's entry fixes another class, and `hold-store` is its page. |
@@ -3799,9 +3799,8 @@ command or requests a flip, so no refusal of one reads `next` `flip` and none op
 - A park (`entries.ended` `refused`, `next` `stop`): `records` with no store label for one of the two causes
   below, `volume` for a volume-record trigger, `exhausted`,
   `suffix-only`, `origin`, every other host-local refusal (`local`), `enroll-refused`, `persist` on a retained
-  refusal marker, `named` at any `E`, `confirm` where the fresh acquisition's read of the shard record behind a
-  confirming write that was refused or whose reply was lost did not judge the record
-  (`SingleReachCheck::Reread`; a `confirm` that reruns reads `entries.ended` `rerun`), `driver` where
+  refusal marker, `named` at any `E`, `confirm` where the fresh acquisition's confirming reread found a record
+  or client fault (below), `driver` where
   the SPDK configuration was refused (`SpdkAttachError::Config`), by the fresh acquisition's admission or by the
   restart's connect, each before its bump, or where the fencer refused the mapped kind or
   `begin` refused the mapped entry's volume (both below), `window` where the owner's serving window is above 10 s (below),
@@ -3810,21 +3809,16 @@ command or requests a flip, so no refusal of one reads `next` `flip` and none op
   the volume record's layout, which bounds a named checkpoint's slot and unit count. A `named` park behind a
   bump is decided before the record's other fields are compared with the acquisition's bump, so the record may
   also differ from that bump in its page count, page cap, namespace, binding, label, standby or reach: name
-  each such field in the escalation, since the restart that follows reads the record as it stands. A parked `confirm` reads one of two store classes.
-  With a read failure (`unavailable`, for example) the record is unread. With `successor` the read succeeded and
-  found a record of this tenure that breaks a successor rule, a changed page count or page cap for example.
-  Read the shard record first in both cases, and name in the escalation its page count and page cap and whether
-  it names a checkpoint or journal ancestry. The same-host restart loads a checkpoint the record names only
-  where no hold stands (below) and its predicate passes: a session of the record's generation with an even epoch in `2..=2E`, a capture
-  above zero, a slot and a unit count inside the volume record's layout, and a byte range that fits: the layout
-  passes its floor, and the end of the named units and the layout's end each leave one read window inside
-  64 bits. The fresh acquisition reads the
-  record once with no retry, so one failed read (`unavailable`) on an otherwise healthy store parks the first
-  acquisition, and that class leaves the store client usable: the park then holds until a stop or a changed
-  role. To end it, read the shard record, and where it is as the acquisition's bump left it, stop the owner
-  process under the two approvals of the Decision authority row; its next start runs the single-reach restart. The
-  command of that stop, bound to the parked incarnation: `TBD - BLOCKS EXECUTION`. Step T2 stops a serving tenure
-  and does not apply: escalate with the entry and the shard record. A `coverage` park that a single-reach sequence took in its record step, before any
+  each such field in the escalation, since the restart that follows reads the record as it stands. A parked
+  `confirm` with store class `successor` found a record of this tenure that breaks a successor rule, such as a
+  changed page count or page cap. A confirming reread also parks on a codec or missing-record fault, or a
+  withdrawn client, including log, namespace and regression faults. Read the shard record and include the
+  store class, page count, page cap and any checkpoint or journal ancestry in the escalation. If the record
+  read fails, include the failure. The same-host restart loads a checkpoint the record names only where no
+  hold stands (below) and its predicate passes: a session of the record's generation with an even epoch in
+  `2..=2E`, a capture above zero, a slot and a unit count inside the volume record's layout, and a byte range
+  that fits: the layout passes its floor, and the end of the named units and the layout's end each leave one
+  read window inside 64 bits. A `coverage` park that a single-reach sequence took in its record step, before any
   device call, names no malformed page: the shard record's `page_cap` is below the encoded empty page
   (`FencingRefusal::PageCap`); escalate with the entry and the record's `page_cap`. A mapped
   single-reach kind that no serving sequence of this build takes refuses where the fencer is built, before any sequence runs
@@ -3920,8 +3914,13 @@ command or requests a flip, so no refusal of one reads `next` `flip` and none op
   where the refusal left the record at `E = 0`, and the next incarnation runs the fresh acquisition again;
   `volume` with `entries.ended` `rerun` is a volume that holds no attach event yet, and the acquisition passes
   once the reconciler records the first attach. `next` reads `restart` where the bump committed, and the next
-  incarnation runs the same-host restart at `E = 1`. `hold` is a failed write of the hold's file, before the
-  enrollment and the bump, and `release` a failed removal of it behind the acknowledged confirming write; both
+  incarnation runs the same-host restart at `E = 1`. A fresh `confirm` with store class `unavailable` or
+  `unknown` reads `entries.ended` `rerun` and `next` `restart`. The confirmation hold stays in place. Let the
+  supervisor restart the owner and follow [RB-store-degraded](RB-store-degraded.md) if the outage continues.
+  Once the store answers again, if the record still names this owner and volume, names no checkpoint or ancestry,
+  and the other restart checks pass, the restart acknowledges its own bump, releases the hold and opens cold.
+  `hold` is a failed write of the hold's file, before the enrollment and the bump, and `release` a failed removal
+  of it behind the acknowledged confirming write; both
   rerun. The rerun behind `release` is a restart at `E = 1`, and it refuses at its local-record step, ahead of
   any connect or bump, while the stored host-local record is absent or cannot be read or the state directory
   fails its check. A refusal of the fresh acquisition's admission, which runs ahead of the bump
