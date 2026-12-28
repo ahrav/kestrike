@@ -256,7 +256,7 @@ there where it is absent. `quint-check cases` starts neither program and
 makes none of these checks.
 
 The tool `quint-check` runs on Linux. `scripts/tool.sh` builds it with the
-pinned Rust toolchain. `quint-check cases` lists the 3,066 cases from all 47
+pinned Rust toolchain. `quint-check cases` lists the 3,068 cases from all 47
 families in declaration order, each with its input texts; `cases --fields`
 lists them without the texts, and `cases --case NAME` lists the named cases
 alone. The `--fields` form alone adds the member `stepped` to each case: for
@@ -1714,8 +1714,8 @@ shard record then names the host owner at `E > 0` with nobody holding, and
 every restart's Report #1 refuses `refusedUnheld`. `Fresh::resume`
 (`failover/fresh_resume.rs`) completes such an acquisition, and the model
 takes the same path through the restart's processes. `host::recover` calls
-`Fresh::resume` only while the test build's switch `host::recover::RESUMES`
-is set. A build that runs on a host holds that switch at the constant
+`Fresh::resume` only while the test build's switch in
+`failover/fresh_resume.rs` is set. A build that runs on a host holds that switch at the constant
 `false` and parks on the `Unheld` refusal. The model's cases change no
 switch.
 
@@ -1941,18 +1941,22 @@ bump behind it as one step: where the record still names the start's
 generation, volume and owner at `E = 0`, attempt `p` ends `refused`, its
 request stays outstanding, and the start goes on as the next attempt under a
 bump of its own. That attempt activates only on its own acknowledged commit.
+Where the record names attempt 1 of that tenure, `p` ends `refused` with no
+activation, and the host's restart follows. The code takes that end only with
+the resume's switch set.
 `timeout` stands for the other ends: a read that shows another record, a store
 silent past the code's bound, and the end of the process.
 
 The restart schedule alone steps `settle`: the searches of the other schedules
 run close to their time limit without it. So no search holds a settling start
-beside a second host's first acquisition at the next generation, beside a
-foreign attachment, or ahead of a standby's takeover. The restart schedule's
+beside a second host's first acquisition at the next generation, which one
+directed run holds, beside a foreign attachment, or ahead of a standby's
+takeover. The restart schedule's
 six searches report 8,631,770 distinct states with the step, where they
 reported 6,327,461. Every other schedule keeps its counts.
 
 [The settlement's table](../crates/kestrike-tools/src/quint_check/tenure/settle.rs)
-declares four cases, the last of the family:
+declares six cases, the last of the family:
 
 | Case | Outcome |
 | --- | --- |
@@ -1960,6 +1964,13 @@ declares four cases, the last of the family:
 | `tenure-run-settleReachesFbAheadOfTheLateCopy` | The second bump commits, the start reaches FB and writes, and the store then refuses the first bump. |
 | `tenure-run-settleRefusesBehindTheLateCopy` | The first bump commits ahead of the second. The second is refused, and the start activates nothing and issues no device command. |
 | `tenure-run-settleRefusesBesideAPausedTwin` | Another attempt of the same host commits between the settling read and the second bump. It alone activates. |
+| `tenure-run-settleEndsForTheResumeOfALandedBump` | The first bump committed. The settling read ends the start, and the host's restart resumes, reaches FB at `E = 2` and writes. |
+| `tenure-run-settleRefusesBehindASecondHostsBoundary` | A flip and the second host's first acquisition reach FB at the next generation while both bumps of the first host are outstanding. The store then refuses both. |
+
+No restart of the model starts beside a paused process of its host
+(`restartRecords`), and the model holds no Confirm and no coverage page. So a
+paused start beside the resume is a Rust test boundary
+(`failover/fresh_twin_tests.rs`).
 
 The model conditions a bump on the record's fields and holds no version, so a
 late copy that meets a changed spare at `E = 0` is a Rust test boundary

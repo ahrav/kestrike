@@ -182,6 +182,8 @@
 {"family": "tenure", "name": "tenure-run-settleReachesFbAheadOfTheLateCopy", "after": "tenure-mutant-settle-adopts-record"},
 {"family": "tenure", "name": "tenure-run-settleRefusesBehindTheLateCopy", "after": "tenure-run-settleReachesFbAheadOfTheLateCopy"},
 {"family": "tenure", "name": "tenure-run-settleRefusesBesideAPausedTwin", "after": "tenure-run-settleRefusesBehindTheLateCopy"},
+{"family": "tenure", "name": "tenure-run-settleEndsForTheResumeOfALandedBump", "after": "tenure-run-settleRefusesBesideAPausedTwin"},
+{"family": "tenure", "name": "tenure-run-settleRefusesBehindASecondHostsBoundary", "after": "tenure-run-settleEndsForTheResumeOfALandedBump"},
 {"family": "overlap", "name": "overlap-W-H3", "after": "overlap-U-bound"},
 {"family": "overlap", "name": "overlap-W-H4", "after": "overlap-W-H3"},
 {"family": "overlap", "name": "overlap-W-end", "after": "overlap-W-H4"},
