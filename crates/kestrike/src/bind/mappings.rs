@@ -686,6 +686,13 @@ impl MappingsError {
 
 pub const CROSSING: &str = "step 9 of RB-wave";
 
+pub const NOT_THE_WRITER: &str = "this build did not write the record, and that step withholds a host whose \
+                                  installed build is not the writer: release nothing, install nothing and \
+                                  escalate with this output and a listing of the state directory to the \
+                                  owner of the host's bindings; within that step the release is the act of \
+                                  the build that wrote the record, and the escalation rules whether that \
+                                  build is installed again";
+
 /// The cause a record write carries when the entry it checked is another file than the one it wrote, or than the
 /// one its caller read, or, behind the publication of a write with a file read, no entry. The write
 /// reports it as the payload of its `io::Error`, so a caller tells these refusals from every other error of the

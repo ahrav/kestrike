@@ -9,8 +9,8 @@ use super::run_lines::{RecordedHost, concluded_line, run_line};
 use super::store::{Hold, Locked, Opened, Prepared, SoakClient, VolumeLabel};
 use super::{Closed, Ended, Receipt, ReceiptError, SMOKE, Soak, SoakConfig, SoakFailure};
 use crate::bind::{
-    CROSSING, Host, InstanceMark, MAPPINGS_NAME, Mappings, MappingsError, NvmeBinding, OwnerLock,
-    Trusted, held_authority_directory, shell_word,
+    CROSSING, Host, InstanceMark, MAPPINGS_NAME, Mappings, MappingsError, NOT_THE_WRITER,
+    NvmeBinding, OwnerLock, Trusted, held_authority_directory, shell_word,
 };
 use crate::failover::bounds::{Bounds, BoundsError, Parameter};
 use crate::failover::records::Reach;
@@ -1556,12 +1556,7 @@ fn unread_record(lock: &OwnerLock, error: &MappingsError) -> String {
                 "{first}\nkestrike-soak: remedy: the record {formats}; this line clears \
                  no release and no bind: run no reset and take no other state directory to get past \
                  it; {CROSSING} states when a host crosses and when it is withheld, a host on which a hosted client ran on this boot and a host whose record \
-                 names a network interface among them; this build did not write the record, and that \
-                 step withholds a host whose installed build is not the writer: release nothing, \
-                 install nothing and escalate with this output and a listing of the state directory \
-                 to the owner of the host's bindings; within that step the release is the act of the \
-                 build that wrote the record, and the escalation rules whether that build is \
-                 installed again; the record is {state}/mappings, and a kestrike-bind that writes format \
+                 names a network interface among them; {NOT_THE_WRITER}; the record is {state}/mappings, and a kestrike-bind that writes format \
                  {record} and answers --version prints family=Mappings with writes={record}-{record}, \
                  and a build from before that answer refuses --version with a usage line and exit \
                  status 2"
