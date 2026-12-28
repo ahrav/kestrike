@@ -35,6 +35,10 @@
 //! fails the role by its path, and the entry then holds none of the five: an unread stream is not
 //! recorded as one that printed nothing.
 //!
+//! The abrupt-death evidence is opened only at the path the environment holds under the name of
+//! the profile's `evidence`. With that variable unset the case is unrun, as where the path names
+//! no regular file, and the lane opens no path for it.
+//!
 //! A case whose entry records a mappings file starts with [`RECORD_SHA256`] set to the digest of
 //! the read ahead of its start, the `sha256` of the entry's `mappings`, so the case can hold the
 //! record it acts on to the one the lane read. The lane sets the variable itself, as it sets
@@ -227,17 +231,17 @@ impl Execution<'_> {
         if let Some(Value::String(evidence)) = self.profile().get("evidence").cloned()
             && !evidence.is_empty()
         {
-            let path =
-                value_of(&environment, &evidence).unwrap_or_else(|| Text::from("/nonexistent"));
-            let file = match evidence_file(&path) {
-                Ok(Some(file)) => file,
-                Ok(None) => {
+            let path = value_of(&environment, &evidence);
+            let (path, file) = match (path.as_ref().map_or(Ok(None), evidence_file), path) {
+                (Ok(Some(file)), Some(path)) => (path, file),
+                (Err(error), Some(path)) => return Err(self.faulted(unread(&path, &error))),
+                // No variable, which names no path to open, or no regular file at its path.
+                _ => {
                     let unrun = text!("no abrupt-death evidence named by ", &evidence);
                     entry.insert("unrun", Value::String(unrun.clone()));
                     self.fail(text!(id, " unrun: ", unrun));
                     return Ok(());
                 }
-                Err(error) => return Err(self.faulted(unread(&path, &error))),
             };
             let digest = match crate::guest_binder::sha256(&file) {
                 Ok(digest) => digest,
