@@ -249,8 +249,14 @@ pub trait Kernel {
     /// the later one's, with no run that counts between them. A run the
     /// census moved across does not count, and its lines still bind the
     /// answer, which lacks no line that any run of the read printed. A
-    /// reading that fails ends the read with its error. A run that is fed
-    /// no command lists nothing, and no reading is taken around it. With
+    /// reading that fails ends the read with its error. A census is valid
+    /// only for a program that takes every listing command on its standard
+    /// input and reads the kernel behind its feed: a program that lists by
+    /// its arguments reads the kernel from its start, ahead of the first
+    /// reading, and must not be started with one. An input of zero bytes
+    /// is the one form that means no command: such a run lists nothing,
+    /// and no reading is taken around it. Every other input takes the
+    /// readings. With
     /// no census every run counts. A capture holds its IPv6 program to the
     /// census of the IPv6 route tables: the kernel begins a listing of
     /// those tables again at the root once the tree changed between two
@@ -597,13 +603,13 @@ struct SettledListing<'c> {
     input: String,
     census: Option<Box<Census<'c>>>,
     /// The reading ahead of the first run, which the feed takes: none
-    /// with no census and for an input of no command.
+    /// with no census and for an input of zero bytes.
     ahead: Option<io::Result<[u32; 7]>>,
 }
 
 impl Started for SettledListing<'_> {
     /// Takes the census's reading ahead of the first run, where `input`
-    /// holds a command, then feeds that run, as [`Running`]'s feed does,
+    /// is not empty, then feeds that run, as [`Running`]'s feed does,
     /// and keeps `input` for the runs behind it. The program reads the
     /// kernel from its feed on, so the reading stands ahead of what the
     /// first run lists.

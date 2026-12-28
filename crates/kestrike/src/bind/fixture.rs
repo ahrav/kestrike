@@ -2016,11 +2016,11 @@ impl Fed for Ran {
 /// The settled listing run of a kernel that answers a listing itself, in
 /// one answer: `listed`, that kernel's listing run, held to `census` as
 /// [`Kernel::start_settled_listing`] holds a run. The reading is taken
-/// ahead of the feed of an input that holds a command and behind the
+/// ahead of the feed of an input that is not empty and behind the
 /// answer, and the answer counts only where the two are equal. An answer
 /// the census moved across fails the read, and so does a reading that
 /// fails: the kernel has no second answer to give in its place. With no
-/// census, and for an input of no command, the run is `listed` as it
+/// census, and for an input of zero bytes, the run is `listed` as it
 /// stands.
 #[cfg(test)]
 pub(crate) fn one_answer<'k>(

@@ -1314,8 +1314,8 @@ impl Host {
     /// mount table read then, ahead of its open of the census, so a mount
     /// placed between two readings fails the later one; a mount placed
     /// between a judgment and its open is not judged. The
-    /// capture feeds its IPv6 program no command in a namespace without
-    /// `if_inet6`, and a run that is fed none takes no reading, so a host
+    /// capture feeds its IPv6 program an input of zero bytes in a namespace
+    /// without `if_inet6`, and such a run takes no reading, so a host
     /// without IPv6, which has no census, is asked for none.
     ///
     /// A reading fails with the error of the mount table's read, with an

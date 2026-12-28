@@ -2198,8 +2198,8 @@ fn a_bind_whose_proxy_listing_s_first_run_lacks_the_hop_s_entry_reads_again_and_
 
 /// A host without IPv6 has no route census, and a capture asks it for
 /// none. Such a host has neither `if_inet6` nor `rt6_stats`, and the
-/// fixture's is taken away here. The capture feeds its IPv6 program no
-/// command there, and a run that is fed none takes no reading: each of the
+/// fixture's is taken away here. The capture feeds its IPv6 program an
+/// input of zero bytes there, and such a run takes no reading: each of the
 /// bind's two captures settles in two runs of that program, which print
 /// nothing, and the bind succeeds. A settled listing run that took a
 /// reading around every run would fail the IPv6 read for the census it
