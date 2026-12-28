@@ -2926,9 +2926,11 @@ campaign that declares a class or revision contrast also carries its C2
 calibration, seeded ABBA and BAAB blocks and AWS safety manifest, and its
 receipt holds the bounds and, for a revision contrast, the bound verdict.
 `bash scripts/tool.sh measurement-frame ticket` reports the campaign again,
-refuses a receipt file it does not derive and prints the verdict above a
-`Gate head:` line with the receipt's SHA-256. Only PASS merges as a
-performance change. A revision contrast's bound verdict is `PASS`,
+refuses a receipt file it does not derive and prints a block for the change's
+ticket: the verdict, then the reasons and the frozen rules, the receipt's SHA-256
+on its `Retained receipt SHA-256:` line, and the judged head commit on the last
+line, `Gate head:`. Only PASS merges as a performance change. A revision
+contrast's bound verdict is `PASS`,
 `UNACCEPTABLE_REGRESSION` or `INCONCLUSIVE`, and `ticket` prints
 `Merges as a performance change: yes` for `PASS` alone and `no` for the other
 two. A change that lands on an `INCONCLUSIVE` receipt under the performance
