@@ -74,6 +74,8 @@ The loop refuses a reopen at or below its open phase's `started_s` and a command
 
 An authorization's expiry orders nothing. `a_late_copy_of_a_start_a_rollback_or_a_resume_installs_nothing_and_clears_no_halt` in `crates/kestrike/src/failover/rollout_tests/order.rs` and `a_successor_whose_clock_stands_three_days_below_takes_a_new_rollback_at_once` in `crates/kestrike/src/failover/rollout_tests/release.rs` show a late copy refused and a new command taken under two clocks.
 
+From the decision to return, the controller sends no `Start` of the release that the return leaves. A `Start` of that release under a higher order installs over the accepted `Rollback` while no action of the rollback stands unreleased (`Gate::start`), which under the operator's zone hold of [RB-rollback](../runbooks/failover/RB-rollback.md) step 2 is the whole time between the rollback's install and the hold's clear. The rule is read from the code, and no case of this tree holds it.
+
 ### 9. A successor takes the record, and a log that goes alone holds one tenure a shard
 
 A gate rebuilt from the log alone records the admitted owner and tenure of each row it restores as that shard's owner (`Gate::rebuild`). A logged restart whose shard a released handoff has since moved then reads as an owner change that no transfer of the gate explains: the first tick latches `takeover`, and a `Start` that would renew the wave reads `halted`. That reading is of the code; no case drives exactly this history from a log alone.
