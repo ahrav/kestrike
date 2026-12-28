@@ -117,7 +117,7 @@ fn sample(
 fn banded(
     law: &Law,
     (payload, requests, seed): (u64, u64, u64),
-    (settle, every): (usize, usize),
+    (settle, every, span): (usize, usize, u32),
     slots: u64,
 ) -> (Bands, [u64; 6]) {
     let sized = |volume_bytes| Config {
@@ -167,7 +167,7 @@ fn banded(
             if !open || cut.is_some() {
                 return;
             }
-            if refused >= 2 || left == 0 || filled >= 1_027 {
+            if refused >= 2 || left == 0 || filled >= span {
                 if left == 0 || journal_at_rest(round) {
                     round.control.cut(7);
                     cut = Some(volume.copied());
@@ -279,6 +279,9 @@ fn outside_the_share_of_a_band_that_was_read_within_a_span_of_writes() {
     let (slots, payload, requests, seed) = (number(), number(), number(), number());
     let (settle, every) = (number() as usize, number() as usize);
     let (share, hot, cold) = (number(), number() as u32, number() as u32);
+    let tenure = parts
+        .next()
+        .map_or(1_027, |word| word.parse().expect("digits"));
     let body = match name {
         "spread" => spread_units as fn(u32) -> usize,
         "unit" => one_unit,
@@ -291,7 +294,12 @@ fn outside_the_share_of_a_band_that_was_read_within_a_span_of_writes() {
         body,
     };
     let start = Instant::now();
-    let (bands, counts) = banded(&law, (payload, requests, seed), (settle, every), slots);
+    let (bands, counts) = banded(
+        &law,
+        (payload, requests, seed),
+        (settle, every, tenure),
+        slots,
+    );
     let seconds = start.elapsed().as_secs_f64();
     let whole = bands.samples.max(1) * payload;
     let charges = bands.charges.values();
