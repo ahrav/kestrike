@@ -6,7 +6,7 @@ use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap};
 
 use crate::heap::limited;
-use crate::hit_gate::test_support::UNFIT_LIMIT;
+use crate::hit_gate::test_support::{UNFIT_LIMIT, padded as padded_object};
 use crate::hit_gate::{Counts, Refusal, schedule};
 use crate::json::{self, Integer, Object, Value};
 use crate::measurement_frame::binding::tests::COMMIT;
@@ -22,7 +22,7 @@ use crate::measurement_frame::report::comparison_support::{
     scored_campaign,
 };
 use crate::measurement_frame::report_support::{
-    CLAIMED, Seams, at, at_mut, held, manifest, supported, word,
+    CLAIMED, Seams, at, at_mut, bound, held, manifest, only, pinned, supported, word,
 };
 use crate::measurement_frame::samples_support::samples_file;
 use crate::measurement_frame::test_support::{items, members, padded_key};
@@ -131,16 +131,6 @@ fn report_held(
 ) -> Result<Value, Refusal> {
     let seams = Seams::default().held(held).pair(passing_gate());
     campaign.report(log, &supported(), seams)
-}
-
-/// The files of [`held`] for `records` without the record of a registered target: what the held
-/// read serves of a commit that registers no target.
-fn unclaimed(records: &Records) -> HashMap<Text, Vec<u8>> {
-    let mut files = held(records);
-    files
-        .remove(&Text::from(CLAIMED))
-        .expect("the support's held read serves a registered target");
-    files
 }
 
 /// A held read that serves `files` at every commit and counts in `reads` each read of [`CLAIMED`].
@@ -421,7 +411,7 @@ fn a_revision_contrast_cites_a_resolving_artifact_and_cell() {
     let reads = Cell::new(0_u32);
     let served = [
         crate::measurement_frame::report_support::held(&records),
-        unclaimed(&records),
+        pinned(&records),
     ];
     for files in served {
         let found = report_held(&mut campaign, &log, counting(files, &reads));
@@ -575,8 +565,8 @@ fn relist(campaign: &mut Comparison, id: &str) {
 
 /// The blocks of each arm stand in the order the scored campaign's id seeds, and each arm cites a
 /// receipt that holds a judged entry for the cell it names, so every target resolves. The commit of
-/// every arm but the last form of a changed arm registers the term of the scored cell,
-/// `warm-takeover/rto/all`.
+/// every arm registers the term of the scored cell, `warm-takeover/rto/all`, but for the last two
+/// forms of a changed arm, whose commit registers the changed term.
 ///
 /// The control arms keep the term: the scheduled cell, the same three words on another host, and a
 /// stratum that is no phase in the place of another. Each reads the regression with no reason on the
@@ -600,9 +590,17 @@ fn relist(campaign: &mut Comparison, id: &str) {
 /// `merges` false. That rejects a judge that reads no registered target, one that compares fewer
 /// than the three words and one that reads `all` for a phase.
 ///
-/// The fourth form is the third over a commit that registers the changed term. It reads the
+/// The fourth form is the second over a commit that registers the changed term: the id and the
+/// tag rewritten, the blocks left as they were listed. No reason names the id or the registered
+/// target, a block stands off its seeded order, and that reason alone leaves the ticket undecided.
+/// That rejects a judge whose reason for a block off its order stays out of the ticket.
+///
+/// The fifth form is the third over a commit that registers the changed term. It reads the
 /// regression of the blocks under the changed target with no reason on the id, the registered
 /// target or the order: another term stands at a commit that registers it.
+///
+/// In every form the ticket's own reasons hold the registered term's reason and a block off its
+/// order exactly where the receipt and the comparison hold them.
 ///
 /// The last arm writes a target behind blocks that were scheduled with none: the campaign is built
 /// to cite nothing, holds the seven-part id when its blocks are made, and then cites the scored
@@ -678,73 +676,99 @@ fn a_term_changed_or_added_behind_these_blocks_holds_them_off_the_order_its_id_s
             r#"{"class": "warm-takeover", "field": "rto", "stratum": "publish"}"#,
         ),
     ];
+    // Each form of a changed arm: its name; whether the file's id and safety tag are rewritten to
+    // the changed id, whether the whole blocks are relisted in the order that id seeds and whether
+    // the commit registers the changed term; then what the report holds: a reason on the id, the
+    // reason on the registered term, a block off its order, and the ticket's verdict.
+    let forms = [
+        (
+            "the file's id left",
+            [false, false, false],
+            [true, true, true],
+            UNDECIDED,
+        ),
+        (
+            "the file's id and tag rewritten",
+            [true, false, false],
+            [false, true, true],
+            UNDECIDED,
+        ),
+        (
+            "the id and tag rewritten and the blocks relisted",
+            [true, true, false],
+            [false, true, false],
+            UNDECIDED,
+        ),
+        (
+            "the id and tag rewritten over a commit that registers the changed term",
+            [true, false, true],
+            [false, false, true],
+            UNDECIDED,
+        ),
+        (
+            "relisted over a commit that registers the changed term",
+            [true, true, true],
+            [false, false, false],
+            REGRESSION,
+        ),
+    ];
     for (arm, cell, [class, field, stratum], record) in changed {
-        for form in ["left", "rewritten", "relisted", "registered"] {
+        for (form, [rewritten, relisted, registers], [id_named, term_named, off], verdict) in forms
+        {
             let (mut campaign, records, log, _) = citing(&cell);
             let id = worked(
                 &records,
                 &[COMMIT, PATCH, BASE, PATCH, class, field, stratum],
             );
-            if form != "left" {
+            if rewritten {
                 identified(&mut campaign.value, &id);
             }
-            if form == "relisted" || form == "registered" {
+            if relisted {
                 relist(&mut campaign, &id);
             }
-            let receipt = if form == "registered" {
-                let mut files = held(&records);
+            let mut files = held(&records);
+            if registers {
                 files.insert(Text::from(CLAIMED), record.as_bytes().to_vec());
-                report_held(&mut campaign, &log, move |_, _, path| {
-                    Ok(files.get(path).cloned())
-                })
-                .unwrap_or_else(|refusal| panic!("the campaign reports: {refusal}"))
-            } else {
-                report(&mut campaign, &records, &log)
-            };
+            }
+            let receipt = report_held(&mut campaign, &log, move |_, _, path| {
+                Ok(files.get(path).cloned())
+            })
+            .unwrap_or_else(|refusal| panic!("the campaign reports: {refusal}"));
+            let name = format!("{arm}, {form}");
             assert_eq!(
                 string(at(at(ticket_of(&receipt), "target"), "cell")),
                 cell,
-                "{arm}, {form}"
+                "{name}"
             );
-            if form == "relisted" {
-                let reasons = reasons_of(ticket_of(&receipt));
-                assert!(
-                    reasons.contains(&unnamed),
-                    "{arm}, {form}: {unnamed:?} stands in the ticket's {reasons:?}"
-                );
-            }
-            let row = match form {
-                "left" => Scheduling::expected(
-                    format!("{arm}, the file's id left"),
-                    vec![mismatch(&id)],
-                    vec![unnamed.clone()],
-                    true,
-                    UNDECIDED,
-                ),
-                "rewritten" => Scheduling::expected(
-                    format!("{arm}, the file's id and tag rewritten"),
-                    Vec::new(),
-                    vec![unnamed.clone()],
-                    true,
-                    UNDECIDED,
-                ),
-                "relisted" => Scheduling::expected(
-                    format!("{arm}, the id and tag rewritten and the blocks relisted"),
-                    Vec::new(),
-                    vec![unnamed.clone()],
-                    false,
-                    UNDECIDED,
-                ),
-                _ => Scheduling::expected(
-                    format!("{arm}, relisted over a commit that registers the changed term"),
-                    Vec::new(),
-                    Vec::new(),
-                    false,
-                    REGRESSION,
-                ),
-            };
-            found.push(Scheduling::of(row.arm.clone(), &receipt));
-            expected.push(row);
+            // The ticket's own reasons hold what withholds its verdict: the registered term and
+            // a block's order stand there exactly where the form expects them.
+            let withheld = reasons_of(ticket_of(&receipt));
+            assert_eq!(
+                withheld.contains(&unnamed),
+                term_named,
+                "{name}: the registered term in the ticket's {withheld:?}"
+            );
+            assert_eq!(
+                withheld.iter().any(|reason| off_order(reason)),
+                off,
+                "{name}: a block off its order in the ticket's {withheld:?}"
+            );
+            found.push(Scheduling::of(name.clone(), &receipt));
+            expected.push(Scheduling::expected(
+                name,
+                if id_named {
+                    vec![mismatch(&id)]
+                } else {
+                    Vec::new()
+                },
+                if term_named {
+                    vec![unnamed.clone()]
+                } else {
+                    Vec::new()
+                },
+                off,
+                verdict,
+            ));
         }
     }
     let (records, log) = scored(None, &[&warm_idle()]);
@@ -785,11 +809,14 @@ fn a_term_changed_or_added_behind_these_blocks_holds_them_off_the_order_its_id_s
 /// takes a passing receipt for it.
 ///
 /// The regressing campaign of the scored cell at [`COMMIT`] holds no reason on what a commit
-/// registers, and its ticket reads `PASS` for H.
+/// registers, that of a refused read among them: its ticket reads the regression of the blocks,
+/// and `PASS` for H. That rejects a reader that answers the first commit with a refused read,
+/// under which H still reads the gate's pass.
 ///
 /// The same blocks are then reported at the second commit under the goodput cell, with the file's
 /// id and safety tag rewritten to the id that commit and term derive and the whole blocks relisted
-/// in the order it seeds. No reason of the receipt opens with `commit ` or names the id, and no
+/// in the order it seeds. No reason of the receipt speaks of what a commit registers or names the
+/// id, and no
 /// block stands off its order: the ticket reads the regression of the blocks under the other term.
 /// Its H is undecided and the gate's result names the other candidate, with `merges` false. That
 /// rejects a judge that reads the record at the gate's candidate in the place of the campaign's
@@ -811,7 +838,7 @@ fn a_second_commit_that_registers_another_term_takes_the_blocks_without_a_gate_o
     object(&mut passed).insert("main", word(BASE));
     assert_eq!(at(&passed, "candidate"), &word(COMMIT));
     let judge = Text::from(GATE_JUDGE);
-    let files = unclaimed(&records);
+    let files = pinned(&records);
     let seams = || {
         Seams::default()
             .held(|_, commit, path| {
@@ -849,10 +876,15 @@ fn a_second_commit_that_registers_another_term_takes_the_blocks_without_a_gate_o
                 )
             })
     };
+    // The receipt's reasons on what a commit registers: those that open with the commit, and the
+    // one of a refused read, which opens with the refusal's own sentence.
     let commit_reasons = |receipt: &Value| -> Vec<String> {
         reasons_of(receipt)
             .into_iter()
-            .filter(|reason| reason.starts_with("commit "))
+            .filter(|reason| {
+                reason.starts_with("commit ")
+                    || reason.ends_with(", so the registered target is unestablished")
+            })
             .collect()
     };
     let h_of = |receipt: &Value| string(at(at(ticket_of(receipt), "members"), H));
@@ -860,6 +892,7 @@ fn a_second_commit_that_registers_another_term_takes_the_blocks_without_a_gate_o
         .report(&log, &document, seams())
         .unwrap_or_else(|refusal| panic!("the campaign reports: {refusal}"));
     assert_eq!(commit_reasons(&receipt), Vec::<String>::new());
+    assert_eq!(at(ticket_of(&receipt), "verdict"), &word(REGRESSION));
     assert_eq!(h_of(&receipt), PASS);
     object(at_mut(&mut campaign.value, "revision")).insert("commit", word(SECOND));
     let goodput = TARGET.replace(r#""rto""#, r#""goodput""#);
@@ -2075,7 +2108,8 @@ fn each_validity_source_alone_withholds_a_regression() {
 /// Each row reports the regressing scored campaign, whose target names `warm-takeover/rto/all`,
 /// over a held read that answers for the record of the registered target as the row states. The
 /// receipt holds the row's reason, the ticket holds it too and is undecided while rto still bounds
-/// as a regression, and the report read the record once, at the campaign's commit.
+/// as a regression, the hit gate's result holds the report's sentence for an unestablished
+/// registration, and the report read the record once, at the campaign's commit.
 ///
 /// A commit with no record and a refused read each withhold the verdict, which rejects absence or
 /// a failed read taken as nothing to check. A record off its form registers no target: bytes that
@@ -2087,12 +2121,17 @@ fn each_validity_source_alone_withholds_a_regression() {
 /// record of another term, which the reason names as the record spells it.
 ///
 /// The controls: the registered term with its members in another order and a line feed behind
-/// them reads the regression with no reason on the commit, which rejects a comparison of bytes;
-/// and a read that faults ends the report with that fault.
+/// them reads the regression with no reason on the commit and no such sentence of the gate, which
+/// rejects a comparison of bytes; and a read that faults ends the report with that fault.
+///
+/// The campaign then gains one hit-latency cell whose samples a run of the gate binds. Over the
+/// registered term the cell holds that run and its summary, and over a commit with no record it
+/// holds neither. With the gate's sentence, that rejects a reason that stands in the receipt and
+/// the ticket and is kept out of what demotes the gate and unbinds its samples.
 #[test]
 fn a_commit_that_does_not_register_the_target_s_term_withholds_a_regression() {
     let (mut campaign, records, log) = scored_default(&number(regressing));
-    let files = unclaimed(&records);
+    let files = pinned(&records);
     let malformed = format!(
         "commit {COMMIT} holds a verification/measurement/claimed-improvement.json that is not \
          one object of a class, a field and a stratum, so it registers no target"
@@ -2201,6 +2240,9 @@ fn a_commit_that_does_not_register_the_target_s_term_withholds_a_regression() {
                 .map(|bytes| bytes.map(|bytes| bytes.as_bytes().to_vec()))
         }
     };
+    let demoted = "the campaign's registration or id is unestablished, so the hit gate's samples \
+                   bind nothing and its verdict decides nothing";
+    let gate_reasons = |receipt: &Value| strings(at(at(receipt, "hit_gate"), "reasons"));
     for (name, answer, reason) in &rows {
         reads.set(0);
         let receipt = report_held(&mut campaign, &log, answering(answer))
@@ -2208,6 +2250,7 @@ fn a_commit_that_does_not_register_the_target_s_term_withholds_a_regression() {
         assert_eq!(reads.get(), 1, "{name}: one read of the record");
         holds(&reasons_of(&receipt), reason);
         assert_withheld(&receipt, reason);
+        holds(&gate_reasons(&receipt), demoted);
     }
     reads.set(0);
     let reordered = "{\"stratum\": \"all\", \"field\": \"rto\", \"class\": \"warm-takeover\"}\n";
@@ -2220,12 +2263,28 @@ fn a_commit_that_does_not_register_the_target_s_term_withholds_a_regression() {
         .collect();
     assert_eq!(named, Vec::<String>::new());
     assert_eq!(at(ticket_of(&receipt), "verdict"), &word(REGRESSION));
+    lacks(&gate_reasons(&receipt), demoted);
     let fault = Refusal::fault(Text::from("the read faults"));
     let ended = report_held(&mut campaign, &log, answering(&Err(fault.clone())));
     assert!(
         ended == Err(fault),
         "a fault of the record's read is the report's own"
     );
+    let cell = campaign.hit(None, &[]);
+    let registered = r#"{"class": "warm-takeover", "field": "rto", "stratum": "all"}"#;
+    for (answer, binds) in [(Ok(Some(registered)), true), (Ok(None), false)] {
+        let seams = Seams::default().held(answering(&answer)).pair(bound(&cell));
+        let receipt = campaign
+            .report(&log, &supported(), seams)
+            .unwrap_or_else(|refusal| panic!("the campaign reports: {refusal}"));
+        for key in ["run", "summary"] {
+            assert_eq!(
+                members(only(&receipt)).get(key).is_some(),
+                binds,
+                "{key} of the bound cell where the commit's record reads {answer:?}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -2345,7 +2404,7 @@ fn a_campaign_under_the_first_versions_is_retained_and_not_rejudged() {
     let gate = passing_gate();
     let seams = || {
         Seams::default()
-            .held(counting(unclaimed(records), &reads))
+            .held(counting(pinned(records), &reads))
             .binding(|_, _, _| {
                 calls.set(calls.get() + 1);
                 Ok(gate.clone())
@@ -2410,12 +2469,12 @@ fn a_campaign_under_the_first_versions_is_retained_and_not_rejudged() {
 /// policy is the records'.
 ///
 /// Three more campaigns each read `inconclusive` with one reason alone, so none of them is
-/// retained. The changed field under the id and the safety tag it derives names the registered
-/// term, which rejects a registration held against the id alone. The first campaign over a commit
-/// that holds no record names the missing record, which rejects a reason that a ticket alone
-/// carries, since this receipt holds none. A target whose key `row` names no term, under the
-/// seven-part id that such a key derives, names the registered term, which rejects a check that
-/// passes over a key with no term.
+/// retained. For the changed field under the id and the safety tag it derives, the reason names
+/// the registered term, which rejects a registration held against the id alone. The first campaign
+/// over a commit that holds no record names the missing record, which rejects a reason that a
+/// ticket alone carries, since this receipt holds none. For a target whose key `row` names no
+/// term, under the seven-part id that such a key derives, the reason names the registered term as
+/// well, which rejects a check that passes over a key with no term.
 ///
 /// The decode of the target's key stands ahead of the `retained` return. Under the limit the plain
 /// campaign reads `retained`, so the limit alone refuses nothing of this report, and the campaign
@@ -2424,6 +2483,15 @@ fn a_campaign_under_the_first_versions_is_retained_and_not_rejudged() {
 /// receipt equals the plain one. That rejects a refusal raised only behind the return for another
 /// policy, and a failed reservation read as a key with no term, which reads `inconclusive` with a
 /// reason on the id.
+///
+/// The read and the parse of the registered target stand ahead of that return as well. A record
+/// that repeats a member of 6 MiB of U+007F parses in requests under the limit, and the printed
+/// form of that member would take one above it: under the limit the campaign reads `inconclusive`
+/// with the one reason of a record off its form. That rejects a reader that words the repeated
+/// member it then drops, which ends the process there. A record padded so that its parse asks for
+/// one reservation above the limit returns the marked refusal and no receipt under the limit, and
+/// with room, where it holds a fourth member, the reason of a record off its form. That rejects a
+/// failed reservation of the parse read as a record off its form.
 #[test]
 fn a_retained_campaign_keeps_the_target_in_the_id_of_its_own_policy_version() {
     let twice = |policy: &mut Value| {
@@ -2495,7 +2563,7 @@ fn a_retained_campaign_keeps_the_target_in_the_id_of_its_own_policy_version() {
             "{arm}"
         );
     }
-    let files = unclaimed(&own);
+    let files = pinned(&own);
     let seams = Seams::default()
         .held(move |_, _, path| Ok(files.get(path).cloned()))
         .binding(|_, _, _| panic!("a campaign under an earlier policy reaches no hit gate"));
@@ -2543,6 +2611,47 @@ fn a_retained_campaign_keeps_the_target_in_the_id_of_its_own_policy_version() {
         roomy.as_ref() == Ok(&plain),
         "with room the padded key gives the plain campaign's retained receipt"
     );
+    let off_form = format!(
+        "commit {COMMIT} holds a verification/measurement/claimed-improvement.json that is not \
+         one object of a class, a field and a stratum, so it registers no target"
+    );
+    let serving = |record: Vec<u8>| {
+        let mut files = pinned(&own);
+        files.insert(Text::from(CLAIMED), record);
+        Seams::default()
+            .held(move |_, _, path| Ok(files.get(path).cloned()))
+            .binding(|_, _, _| panic!("a campaign under an earlier policy reaches no hit gate"))
+    };
+    let withheld = |found: Result<Value, Refusal>, arm: &str| {
+        let receipt =
+            found.unwrap_or_else(|refusal| panic!("{arm}: the campaign reports: {refusal}"));
+        assert_eq!(
+            (string(at(&receipt, "verdict")), reasons_of(&receipt)),
+            ("inconclusive".to_owned(), vec![off_form.clone()]),
+            "{arm}"
+        );
+    };
+    let member = "\u{7f}".repeat(6 << 20);
+    let repeating = serving(format!(r#"{{"{member}": 0, "{member}": 0}}"#).into_bytes());
+    let found = limited(UNFIT_LIMIT, || {
+        campaign.report_value(&later, &log, &value, manifest(), repeating)
+    });
+    withheld(found, "a repeated member of 6 MiB under the limit");
+    let record = padded_object(
+        r#"{"class": "warm-takeover", "field": "rto", "stratum": "all"}"#,
+        "pad",
+    )
+    .into_bytes();
+    let (tight, roomy) = (serving(record.clone()), serving(record));
+    let found = limited(UNFIT_LIMIT, || {
+        campaign.report_value(&later, &log, &value, manifest(), tight)
+    });
+    assert!(
+        found == Err(Refusal::unfit()),
+        "a record whose parse finds no room ends the report with the marked fault"
+    );
+    let found = campaign.report_value(&later, &log, &value, manifest(), roomy);
+    withheld(found, "the padded record with room");
 }
 
 /// A campaign reads `retained` only where the policy record at its commit states the version its pin
@@ -2734,7 +2843,7 @@ fn the_id_and_the_citation_take_the_target_s_rules_above_the_last_targetless_ver
             "a policy pin of {version}"
         );
         let reads = Cell::new(0_u32);
-        let bare = report_held(&mut campaign, log, counting(unclaimed(records), &reads));
+        let bare = report_held(&mut campaign, log, counting(pinned(records), &reads));
         if version == 5 {
             assert!(
                 bare.as_ref() == Ok(&receipt),

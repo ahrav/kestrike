@@ -14,8 +14,9 @@ use super::vocabulary::{
     CAMPAIGN_KEYS, CLAIMED_IMPROVEMENT, CONTRASTS, HEADER, KINDS, MAX_CELLS, MAX_HOSTS, ORDERS,
     RECORDS_PATH, SETS,
 };
-use crate::hit_gate::{Kind, PHASES, Refusal, integer, parse_unique};
-use crate::json::{Integer, Object, Value};
+use crate::hit_gate::parse::decoded;
+use crate::hit_gate::{Kind, PHASES, Refusal, integer};
+use crate::json::{self, Integer, Object, Value};
 use crate::python::{equal, hexdigest, repr, str_of};
 use crate::text::{Text, text};
 
@@ -61,12 +62,13 @@ fn projected<'t>([class, field, stratum]: [&'t Text; 3], all: &'t Text) -> [&'t 
 /// The id seeds the order of every block. A campaign that lists its blocks in the order one target
 /// seeds holds blocks off the order another target seeds wherever the two orders differ. The listed
 /// order is the driver's declaration, so blocks in the seeded order do not show that they ran in
-/// that order. For a campaign whose id takes its target, the tree of the measured commit fixes one
-/// term, as [`unregistered`] states: a campaign that names another term there draws a reason, also
-/// where its whole blocks are relisted in the order that term's id seeds. The registered term can
-/// be one the commit inherits and no choice made anew, and it dates neither the commit nor the
-/// blocks. A second commit that registers the other term gives no such reason, and the bound
-/// verdict of a campaign at that commit leaves H undecided without gate runs of its own.
+/// that order. For a campaign whose id takes its target, the tree of the measured commit fixes at
+/// most one term, as `unregistered` states: a campaign that names another term there draws a
+/// reason, also where its whole blocks are relisted in the order that term's id seeds. The
+/// registered term can be one the commit inherits and no choice made anew, and it dates neither
+/// the commit nor the blocks. A second commit that registers the other term gives no such reason,
+/// and the bound verdict of a campaign at that commit leaves H undecided without gate runs of its
+/// own.
 ///
 /// # Errors
 ///
@@ -644,23 +646,31 @@ fn pin_of<'a>(campaign: &'a Value, kind: &str) -> Option<(&'a Integer, &'a Text)
 /// `held` keeps the bound on the blob's size.
 ///
 /// The record is one JSON object of exactly the members `class`, `field` and `stratum`, each a
-/// [`text()`] taken as written, the stratum one of [`PHASES`] or `all`; [`parse_unique`] reads it,
-/// so an object that repeats a member is off that form. The commit registers the campaign's term
-/// where the record's three words equal the key's class, its field and the projection of its
-/// stratum that [`campaign_id`] hashes. The record's own stratum is compared as it stands, and its
-/// class is held to no list. The reasons: a commit that holds no record; a [`Kind::Refused`]
-/// refusal of `held`, whose sentence opens the reason; bytes off the record's form; and a record
-/// of another term, which the reason names.
+/// [`text()`] taken as written, the stratum one of [`PHASES`] or `all`. `unregistered` decodes the
+/// bytes with [`decoded`], one byte order mark dropped and then UTF-8, and reads the text with
+/// [`json::try_parse_unique`], so an object that repeats a member, at any depth, is off that form.
+/// Bytes that are no UTF-8, a syntax error and a repeated member each give the one reason of a
+/// record off its form: the reader's error is dropped as it stands, with no sentence built from
+/// it, and the sentence of a few dozen bytes that [`decoded`] words for bytes that are no UTF-8 is
+/// dropped with it. The commit registers the campaign's term where the record's three words equal
+/// the key's class, its field and the projection of its stratum that [`campaign_id`] hashes. The
+/// record's own stratum is compared as it stands, and its class is held to no list. The reasons:
+/// a commit that holds no record; a [`Kind::Refused`] refusal of `held`, whose sentence opens the
+/// reason; bytes off the record's form; and a record of another term, which the reason names.
 ///
 /// The record is a file of the commit's tree like any other: a commit holds the one its parent
 /// held until a change replaces or removes it, so a registered term shows neither that it was
-/// chosen anew for this commit nor when, and it dates no block. It fixes one term for each
-/// campaign that measures the commit, so naming another term takes another commit.
+/// chosen anew for this commit nor when, and it dates no block. A commit registers at most one
+/// term: none where it holds no record or one off the form. The check binds each campaign that
+/// measures the commit and names a target under a policy pin above
+/// [`LAST_TARGETLESS`](super::vocabulary::LAST_TARGETLESS), for which naming another term takes
+/// another commit; no other campaign reads the record.
 ///
 /// # Errors
 ///
-/// `unregistered` returns the fault a read of `held` returns, and the [`Refusal::unfit`] of
-/// [`parse_unique`] where the record's parse fails a reservation.
+/// `unregistered` returns the fault a read of `held` returns, and [`Refusal::unfit`] where the
+/// reader of the record's text is refused a reservation that [`json::try_parse_unique`] lists
+/// under its errors.
 pub(super) fn unregistered(
     commit: &Text,
     named: Option<[&Text; 3]>,
@@ -686,18 +696,19 @@ pub(super) fn unregistered(
         }
         Err(fault) => return Err(fault),
     };
-    let record = match parse_unique(&data, &path) {
-        Ok(record) => Some(record),
+    let record = match decoded(&data, &path) {
+        Ok((_, text)) => json::try_parse_unique(text)?.ok(),
         Err(refusal) if refusal.kind() == Kind::Refused => None,
         Err(fault) => return Err(fault),
     };
-    let word = |name: &str| match &record {
+    let members = match &record {
         Some(Value::Object(members)) if exact(members, &["class", "field", "stratum"]) => {
-            match members.get(name).filter(|word| text(word)) {
-                Some(Value::String(word)) => Some(word),
-                _ => None,
-            }
+            Some(members)
         }
+        _ => None,
+    };
+    let word = |name: &str| match members?.get(name).filter(|word| text(word)) {
+        Some(Value::String(word)) => Some(word),
         _ => None,
     };
     let stratum = word("stratum").filter(|stratum| is_phase(stratum) || **stratum == ALL);

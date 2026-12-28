@@ -73,8 +73,9 @@ pub(crate) const REGISTERED: &str =
 
 /// `pinned` maps each record path to the bytes its pin names: the committed file's for a record
 /// whose SHA-256 matches the committed record's, else [`json::dump`] of the document, whose
-/// SHA-256 [`build`] pins.
-fn pinned(records: &Records) -> HashMap<Text, Vec<u8>> {
+/// SHA-256 [`build`] pins. The map holds no file at [`CLAIMED`]: it is what the held read serves of
+/// a commit that registers no target.
+pub(crate) fn pinned(records: &Records) -> HashMap<Text, Vec<u8>> {
     let (committed, _) = committed();
     RecordKind::ALL
         .into_iter()
@@ -92,6 +93,8 @@ fn pinned(records: &Records) -> HashMap<Text, Vec<u8>> {
 }
 
 /// `held` maps each record path to the bytes [`pinned`] gives it, and [`CLAIMED`] to [`REGISTERED`].
+/// The record at [`CLAIMED`] is a fixture of the held read alone: no commit of a campaign's tree
+/// holds it.
 pub(crate) fn held(records: &Records) -> HashMap<Text, Vec<u8>> {
     let mut files = pinned(records);
     files.insert(Text::from(CLAIMED), REGISTERED.as_bytes().to_vec());
@@ -175,7 +178,8 @@ pub(crate) fn only(receipt: &Value) -> &Value {
     cell
 }
 
-/// An unset seam uses the committed records' held read, the binding's own [`hit_gate`] under the
+/// An unset seam uses the held read of [`held`] for the committed records, which serves them and
+/// the fixture's registered target at every commit, the binding's own [`hit_gate`] under the
 /// report's manifest, or [`per_request`].
 #[derive(Default)]
 pub(crate) struct Seams<'s> {
@@ -445,8 +449,8 @@ impl Campaign {
     }
 
     /// `reported` judges the campaign under the committed log and manifest and the held read of
-    /// the committed records, whatever records the campaign was built under, and panics on a
-    /// refusal.
+    /// [`held`] for the committed records, whatever records the campaign was built under, and
+    /// panics on a refusal.
     pub(crate) fn reported(&mut self) -> Value {
         self.report(&committed().1, manifest(), Seams::default())
             .unwrap_or_else(|refusal| panic!("the campaign reports: {refusal}"))
@@ -500,8 +504,8 @@ impl Campaign {
 
 /// `judged` reports `value` through [`report_by`] over `sources` with the digests
 /// [`CAMPAIGN_SHA256`] and [`digest`] and [`JUDGE`] as the frame judge's. An unset seam of `seams`
-/// takes the held read of the committed records, the binding's [`hit_gate`] under `document`,
-/// [`digest`] and [`GATE_JUDGE`], or [`per_request`].
+/// takes the held read of [`held`] for the committed records, the binding's [`hit_gate`] under
+/// `document`, [`digest`] and [`GATE_JUDGE`], or [`per_request`].
 fn judged(
     sources: &mut super::Sources,
     records: &Records,
