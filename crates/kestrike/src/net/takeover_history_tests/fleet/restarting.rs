@@ -285,6 +285,7 @@ pub(crate) struct RestartLog {
     /// around each run of an owner process, so the two agree when every request of an owner actor lies inside a
     /// logged incarnation.
     pub(crate) totals: Vec<((u32, Key), Sent)>,
+    pub(crate) last_dispatch: u64,
 }
 
 /// The recovery check and the store class a restart's report names for `refusal`.
@@ -442,7 +443,16 @@ impl Fleet<'_> {
     /// `host::survey`, and takes the second, the step-1 read of `host::recover`. Above both reaches,
     /// `owners::Returning` keeps in the fleet's owner replies the first value each read returned to the process.
     pub(super) fn owner_store(&mut self, member: usize, at: usize) -> OwnerStore {
-        let arm = self.faults.restart_arms.remove(&member).map(|arm| {
+        let ring = (
+            self.cells[at].placement.shard.get(),
+            self.topology.members[member].host.get(),
+        );
+        let aimed = self.config.scenario != super::hosts::Scenario::HeldRing
+            || super::hosts::RING.contains(&ring);
+        let pending = aimed
+            .then(|| self.faults.restart_arms.remove(&member))
+            .flatten();
+        let arm = pending.map(|arm| {
             let key = Key::Shard(self.cells[at].placement.shard);
             let read = matches!(
                 arm,
@@ -745,6 +755,14 @@ impl Fleet<'_> {
         {
             let since = self.round - self.host_start;
             self.degraded.restarts.boots.push(since);
+        }
+    }
+
+    /// In a restart cell, `RestartLog::last_dispatch` records when the host loop last checked for a due rerun, in
+    /// rounds since `host_start`.
+    pub(super) fn restart_looked(&mut self) {
+        if self.config.scenario.restart_cell().is_some() {
+            self.degraded.restarts.last_dispatch = self.round - self.host_start;
         }
     }
 

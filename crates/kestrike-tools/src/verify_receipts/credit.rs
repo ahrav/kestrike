@@ -18,12 +18,13 @@ use super::envelope::{
     ARCHIVE_ROWS, Executed, console_gaps, evidence_text, filled, get, iterated, namespace_ids,
     qualification_gaps, shown,
 };
-use super::evidence::{opened, read_once};
+use super::evidence::{opened, read_or_none};
 use super::fault::Fault;
+use super::lane_end::end_gap;
 use super::peak::{peak_gap, run_gap};
 use super::shared::{QUOTED, READ_LIMIT, cut, cut_note, line_cut, pin_lines};
 use super::values::{items, key, member, members, said};
-use super::workspace::{contract_passed, raw_gaps};
+use super::workspace::{bound_bytes, contract_passed, raw_gaps};
 use crate::json::{Integer, Object, Text, Value};
 use crate::qualified_envelope::{Domain, archive_rows_gap};
 use crate::text::text;
@@ -259,13 +260,16 @@ pub fn blocked_lines(withheld: &Object) -> Result<Vec<Text>, Fault> {
     Ok(lines)
 }
 
-/// `bound` returns `Some(bytes)` when `read_once` reads a regular file at `name` below `holder`
-/// within [`READ_LIMIT`] and the SHA-256 hex digest of the bytes is the text `digest`. Otherwise,
-/// `bound` returns `None`, including when a component of `name` is a symbolic link.
-fn bound(holder: &Path, name: &OsStr, digest: &Value) -> Option<Vec<u8>> {
-    read_once(holder, name, READ_LIMIT)
-        .ok()
-        .filter(|bytes| is_text(digest, &python::hexdigest(bytes)))
+/// `bound` returns `Some(bytes)` when `read_or_none` reads a regular file at `name` below
+/// `holder` within [`READ_LIMIT`] and the SHA-256 hex digest of the bytes is the text `digest`.
+/// Otherwise, `bound` returns `None`, including when a component of `name` is a symbolic link.
+///
+/// # Errors
+///
+/// `bound` returns the fault of `read_or_none` for a read buffer that finds no room.
+fn bound(holder: &Path, name: &OsStr, digest: &Value) -> Result<Option<Vec<u8>>, Fault> {
+    let read = read_or_none(holder, name, READ_LIMIT)?;
+    Ok(read.filter(|bytes| is_text(digest, &python::hexdigest(bytes))))
 }
 
 /// `Read` is the outcome of [`input_refusals`] for an evidence file that a later rule judges.
@@ -292,13 +296,18 @@ struct Judged {
 /// holds a `/` and is neither a committed name nor a required one. A committed name and a name
 /// with a `/` stand below the lane's `top`, and every other name in its evidence directory. A
 /// name with a symbolic link at one of its components is refused as a file that differs.
+///
+/// # Errors
+///
+/// `input_refusals` returns the fault of [`bound`]: a file whose read buffer finds no room is
+/// refused under no code.
 fn input_refusals(
     lane: &Lane<'_>,
     inputs: &Object,
     required: &[&Text],
     console: bool,
     refusals: &mut Refusals,
-) -> Judged {
+) -> Result<Judged, Fault> {
     let mut judged = Judged {
         pins: Read::Unnamed,
         console: Read::Unnamed,
@@ -335,7 +344,10 @@ fn input_refusals(
         } else {
             lane.evidence
         };
-        let read = name.to_os().and_then(|name| bound(holder, &name, digest));
+        let read = match name.to_os() {
+            Some(name) => bound(holder, &name, digest)?,
+            None => None,
+        };
         if read.is_none() {
             refusals.refuse(
                 "unbound-input",
@@ -352,7 +364,7 @@ fn input_refusals(
             *kept = read.map_or(Read::Refused, Read::Bound);
         }
     }
-    judged
+    Ok(judged)
 }
 
 const COMPLETIONS: [Completion; 8] = [
@@ -633,7 +645,9 @@ fn bound_inputs(receipt: &Object) -> Result<Value, Fault> {
 ///    receipt, its evidence files. A Quint receipt that binds `quint-shards.json` binds
 ///    [`QUINT_JOIN`] in their place.
 /// 4. For a receipt that neither completed nor met a violation, its completion's code with the
-///    receipt's `detail`; else the refusals of `selection_refusals`.
+///    receipt's `detail`; else the refusals of `selection_refusals`. If those rules add no
+///    refusal to a completed receipt, `tool-failure` for the gap of [`end_gap`]. A completed
+///    Loom receipt triggers a `tool-failure` refusal if it binds a nonempty `loom-env.txt`.
 /// 5. `raw-failed` for a Python-truthy `failed`, `missing-provenance` by `provenance_gap`, and
 ///    `zero-executions` for a Python-falsy `executions`.
 /// 6. For a completed workspace receipt, `missing-result` for a contract case with no passing
@@ -645,8 +659,9 @@ fn bound_inputs(receipt: &Object) -> Result<Value, Fault> {
 ///    `lane.workspace.unheld_gap`.
 /// 9. The refusals of `record_refusals` for each record.
 ///
-/// `credit` refuses an input as changed if `read_once` cannot read its file within
-/// [`READ_LIMIT`].
+/// `credit` refuses an input as changed if `read_or_none` cannot read its file within
+/// [`READ_LIMIT`]; a read buffer that finds no room is that reader's fault and refuses no
+/// input.
 ///
 /// The caller keeps every other writer out of the trees of `lane.evidence` and `lane.top` during
 /// the call. `credit` reads each bound input, and [`qualification_gaps`] the install record, by
@@ -721,15 +736,31 @@ pub fn credit<'a>(
     let inputs = bound_inputs(held)?;
     let bound = members(&inputs)?;
     let join: Vec<Text> = QUINT_JOIN.into_iter().map(Text::from).collect();
-    let files = match job == "quint" && bound.get(QUINT_JOIN[2]).is_some() {
+    let joined = job == "quint" && bound.get(QUINT_JOIN[2]).is_some();
+    let files = match joined {
         true => join.as_slice(),
         false => lane.evidence_files,
     };
     let files = if completed { files } else { &[] };
     let required: Vec<&Text> = lane.committed.iter().chain(files).collect();
-    let judged = input_refusals(lane, bound, &required, job == "qemu", &mut refusals);
+    let judged = input_refusals(lane, bound, &required, job == "qemu", &mut refusals)?;
     if completed || violation {
+        let ahead = refusals.0.len();
         selection_refusals(lane, receipt, completed, &mut refusals)?;
+        if completed
+            && refusals.0.len() == ahead
+            && let Some(reason) = end_gap(job, joined, lane.evidence)?
+        {
+            refusals.refuse("tool-failure", reason);
+        }
+        if completed
+            && job == "loom"
+            && bound_bytes(lane.evidence, &inputs, "loom-env.txt")?
+                .is_some_and(|kept| !kept.is_empty())
+        {
+            let reason = "loom-env.txt holds a LOOM_ variable that the lane's environment kept";
+            refusals.refuse("tool-failure", reason);
+        }
     } else {
         let detail = held.get("detail").filter(|detail| python::truthy(detail));
         let reason = detail

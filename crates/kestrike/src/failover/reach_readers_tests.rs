@@ -1,7 +1,10 @@
 //! Where `Reach` is read: a non-test source under `crates/*/src` names `Reach::Shared`, `Reach::Instance`,
 //! `Reach::Attached`, `records::Reach` or `failover::Reach` only under the bind, storage device, failover, host and
-//! soak modules of `crates/kestrike/src`, so code differs by reach in those five modules alone.
+//! soak modules of `crates/kestrike/src`, so code differs by reach in those five modules alone. The scan reads each
+//! file that a binary takes from outside the `src` trees by a followed `path` attribute
+//! (`clients_closed_tests::reached`) as a source outside the five modules.
 
+use crate::clients_closed_tests::{REACHED, reached, reached_outside, reaching};
 use crate::oracle::guard_tests::{
     sources_within, test_source, tokens, workspace, workspace_within,
 };
@@ -52,7 +55,16 @@ fn reach_tokens_appear_only_under_the_five_reader_modules() {
             .iter()
             .any(|(path, text)| path == "crates/kestrike/src/soak/store.rs" && reads_reach(text))
     );
-    assert_eq!(readers(sources), Vec::<String>::new());
+    // The readers among the workspace's sources and `outside`, the files that a binary takes from outside the
+    // `src` trees.
+    let scan = |outside: &[(String, String)]| [readers(sources), readers(outside)].concat();
+    assert_eq!(scan(reached()), Vec::<String>::new());
+    let taken = reaching("fn f(r: &ShardRecord) -> bool { r.reach == Reach::Instance }");
+    assert_eq!(
+        scan(&reached_outside(&taken)),
+        [REACHED],
+        "a file that a binary takes from outside `src`, which a scan of the `src` trees alone passes"
+    );
     let planted = "crates/kestrike/src/index/planted.rs";
     let plant = |text: &str| [(planted.to_owned(), text.to_owned())];
     for read in [
@@ -177,6 +189,9 @@ fn the_source_scan_ends_at_an_entry_replaced_behind_the_read_of_its_type() {
     std::fs::remove_dir_all(&aside).unwrap();
 }
 
+/// `workspace_within` panics at a symbolic link in `crates` and at one named `src` in a crate's directory, so no file
+/// outside the workspace is read as a source of it. A directory of `crates` with neither a manifest nor `src`, and
+/// a file in `crates`, are passed over.
 #[test]
 fn the_workspace_scan_ends_at_a_linked_crate_or_a_linked_src() {
     let root = crate::scratch::own_dir(&std::env::temp_dir(), "workspace-links", 0o700);
@@ -206,17 +221,26 @@ fn the_workspace_scan_ends_at_a_linked_crate_or_a_linked_src() {
 }
 
 #[test]
-fn the_workspace_scan_ends_at_a_package_with_a_manifest_until_it_holds_a_src_directory() {
+fn the_workspace_scan_ends_at_a_package_with_a_manifest_until_its_src_directory_holds_a_source() {
     let root = crate::scratch::own_dir(&std::env::temp_dir(), "workspace-manifest", 0o700);
     std::fs::create_dir_all(root.join("crates/kept/src")).unwrap();
     std::fs::write(root.join("crates/kept/src/lib.rs"), "fn a(){}").unwrap();
     std::fs::create_dir(root.join("crates/pack")).unwrap();
     std::fs::write(root.join("crates/pack/Cargo.toml"), "[package]").unwrap();
-    let scanned = std::panic::catch_unwind(|| workspace_within(&root));
-    let message = scanned.expect_err("a package with a manifest alone");
-    let message = message.downcast_ref::<String>().unwrap();
-    assert_eq!(message, "crates/pack: a manifest and no src directory");
+    let ends = |why: &str| {
+        let scanned = std::panic::catch_unwind(|| workspace_within(&root));
+        let message = scanned.expect_err(why);
+        assert_eq!(message.downcast_ref::<String>().unwrap(), why);
+    };
+    ends("crates/pack: a manifest and no src directory");
+    std::fs::write(root.join("crates/pack/src"), "fn b(){}").unwrap();
+    ends("crates/pack: a manifest and no src directory");
+    std::fs::remove_file(root.join("crates/pack/src")).unwrap();
     std::fs::create_dir(root.join("crates/pack/src")).unwrap();
+    ends("crates/pack: a src directory with no Rust source");
+    std::fs::create_dir(root.join("crates/pack/src/inner")).unwrap();
+    std::fs::write(root.join("crates/pack/src/inner/notes.txt"), "fn b(){}").unwrap();
+    ends("crates/pack: a src directory with no Rust source");
     std::fs::write(root.join("crates/pack/src/lib.rs"), "fn b(){}").unwrap();
     let kept = ("crates/kept/src/lib.rs".to_owned(), "fn a(){}".to_owned());
     let pack = ("crates/pack/src/lib.rs".to_owned(), "fn b(){}".to_owned());

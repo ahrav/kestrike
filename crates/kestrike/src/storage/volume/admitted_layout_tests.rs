@@ -15,13 +15,14 @@
 //! Each case checks which commands the device accepted inside the metadata prefix and reads the prefix's bytes.
 //! Its control runs the same steps under the bound layout.
 
-use super::super::sim_tests::{PREFIX, storage};
+use super::super::sim_tests::{prefix, storage};
 use super::super::tests::{live, tick};
 use super::entry_cap::{
     BOUNDS, ENTRIES, First, Published, first_publish, first_tenure, layout, records_naming,
 };
 use crate::failover::records::{Layout, NamedCheckpoint, ShardRecord, Suffix, UNIT_ENTRIES};
-use crate::storage::checkpoint::tests::open_suffix;
+use crate::failover::restart::tests as restart_tests;
+use crate::storage::checkpoint::tests::{open_loaded, open_suffix_under_refused_bounds};
 use crate::storage::checkpoint::{Checkpoint, PossiblyNamed, StagedCheckpoint, WriteRefused};
 use crate::storage::device::sim::{Capture, Media, media};
 use crate::storage::device::{BufferArena, Operation};
@@ -29,7 +30,7 @@ use crate::storage::ledger::EngineBudget;
 use crate::storage::record::Crc32c;
 use crate::storage::recovery::capture_tests::entry;
 use crate::storage::recovery::delta::{Record, blocks};
-use crate::storage::recovery::session_at;
+use crate::storage::recovery::{session_at, session_over};
 use crate::storage::store::Key as StoreKey;
 use crate::storage::store::sim::Shared;
 use crate::storage::store_tests::{client, shard};
@@ -37,7 +38,7 @@ use crate::storage::test_platform::TestPlatform;
 use crate::storage::volume::bootstrap_tests::submitted_in;
 use crate::storage::volume::checkpoint::{UnitDone, UnitRefused};
 use crate::storage::volume_fixture::{Device, MEDIA, arena_with, attach_under, bootstrap, fenced};
-use crate::storage::{IO_UNIT, MetadataOutcome, ServingAuthority, Storage, WarmSource};
+use crate::storage::{IO_UNIT, LoadedEnds, MetadataOutcome, ServingAuthority, Storage, WarmSource};
 
 /// After staging or sealing a block, 64 ticks cover command submission and completion.
 const TICKS: usize = 64;
@@ -83,7 +84,8 @@ fn attached<'s, 'a>(
         .bump(&read)
         .expect("premise: the successor's bump of E");
     let record = *bumped.committed().value();
-    let mut authority = ServingAuthority::fixture_under(session_at(3, 4));
+    let mut authority =
+        ServingAuthority::fixture_under(session_over(restart_tests::shard_record(4)));
     authority.warm =
         WarmSource::new(&record, layout(), authority.session(), &fenced(&[])).map(Box::new);
     assert!(
@@ -192,7 +194,7 @@ fn prefix_units(capture: &Capture, operation: Operation) -> Vec<u64> {
     );
     let unit = IO_UNIT as u64;
     submitted_in(capture, operation)
-        .filter_map(|(_, start)| (start < PREFIX * unit).then_some(start / unit))
+        .filter_map(|(_, start)| (start < prefix() * unit).then_some(start / unit))
         .collect()
 }
 
@@ -354,7 +356,11 @@ fn a_set_under_another_layout_than_the_attach_bound_stages_no_read_back() {
             unit_command(attach, loaded, true),
             Staged {
                 staged: Ok(()),
-                ended: Some(UnitDone::Read { slot: 1, unit: 0 }),
+                ended: Some(UnitDone::Read {
+                    slot: 1,
+                    unit: 0,
+                    count: 1
+                }),
                 accepted: (Vec::new(), vec![13]),
                 named_kept: true,
                 marked_written: false,
@@ -520,7 +526,8 @@ fn opening_on(
         .expect("premise: the shard record reads");
     assert_eq!(current.value().checkpoint, Some(named), "premise");
     let own = crate::failover::retire::Target::of(current.value());
-    let ends = dev.volume.certified().unwrap_or_default();
+    let ends = (dev.volume.certified())
+        .unwrap_or_else(|| LoadedEnds::assumed(dev.pair(), current.value().active, &[]));
     let state = || {
         let store = records.0.borrow();
         let key = StoreKey::Shard(shard());
@@ -535,7 +542,7 @@ fn opening_on(
     };
     let found = whole();
     let mut possible = PossiblyNamed::new(dev.pair(), over, Some(named));
-    let opened = open_suffix(
+    let opened = open_loaded(
         &mut host,
         &mut possible,
         (current, own),
@@ -628,7 +635,8 @@ fn an_attach_admits_the_layout_it_bound_alone_before_its_first_poll() {
     );
     let cold_storage = storage(1);
     let buffers = arena_with(4, 9);
-    let authority = ServingAuthority::fixture_under(session_at(3, 3)).laid_out(loaded);
+    let authority = ServingAuthority::fixture_under(session_over(restart_tests::shard_record(3)))
+        .laid_out(loaded);
     assert!(
         authority.warm.is_none(),
         "premise: the authority carries no warm source"
@@ -686,7 +694,8 @@ fn a_cold_attach_under_a_layout_over_other_units_than_the_storages_admits_none()
     let storage = storage(1);
     let buffers = arena_with(4, 9);
     let medium = media(MEDIA);
-    let authority = ServingAuthority::fixture_under(session_at(3, 3)).laid_out(wider);
+    let authority = ServingAuthority::fixture_under(session_over(restart_tests::shard_record(3)))
+        .laid_out(wider);
     let (mut volume, control) =
         attach_under(&storage, &buffers, &medium, authority).expect("premise: the cold attach");
     bootstrap(&mut volume, &control);
@@ -724,7 +733,7 @@ fn a_cold_attach_that_carried_no_layout_stages_no_unit_opens_no_suffix_and_drain
     let storage = storage(1);
     let buffers = arena_with(4, 9);
     let medium = media(MEDIA);
-    let authority = ServingAuthority::fixture_under(session_at(3, 3));
+    let authority = ServingAuthority::fixture_under(session_over(restart_tests::shard_record(3)));
     assert!(
         authority.bound_layout().is_none(),
         "premise: the authority carries no layout"
@@ -826,7 +835,7 @@ type StepRow = (&'static str, Option<Layout>, Layout, Option<Layout>);
 fn a_store_step_under_another_layout_than_the_attach_bound_sends_no_request_and_leaves_the_log() {
     use super::{Cause, Own, Record, key, named, restart_tests, take};
     use crate::failover::records::Ancestry;
-    use crate::storage::checkpoint::tests::suffix_step;
+    use crate::storage::checkpoint::tests::suffix_step_under_refused_bounds;
     use crate::storage::checkpoint::{SuffixBounds, SuffixDue};
     use crate::storage::device::BlockWrite;
     use crate::storage::recovery::delta::Identity;
@@ -935,7 +944,7 @@ fn a_store_step_under_another_layout_than_the_attach_bound_sends_no_request_and_
             let own = Own::of(read.value());
             let requests = || records.0.borrow().requests(&record);
             let before = (whole(), packer(), stored(&mut host), requests());
-            let (stepped, due) = suffix_step(
+            let (stepped, due) = suffix_step_under_refused_bounds(
                 &mut host,
                 &mut possible,
                 (read.clone(), own),
@@ -981,10 +990,121 @@ fn a_store_step_under_another_layout_than_the_attach_bound_sends_no_request_and_
             );
             assert_eq!(
                 (due.is_some(), sent),
-                (true, 2),
-                "{arm}: the signals and the two requests"
+                (true, 1),
+                "{arm}: the signals and the one request for both ends"
             );
             assert_eq!(stored(&mut host).1.ancestry.as_slice(), [extended], "{arm}");
+        }
+    }
+}
+
+/// `suffix_step` judges the layout the hook publishes for `tenure` before the capture mutex attempt. For `bound`, the step samples the unused log, applies the published `BlockWrite` to its packer, and returns the clear signal while preserving the store request count. For `other` or an unbound layout, the step returns `Layout` and preserves the log. In the control row, the step returns the original read and `None` for the signals.
+#[test]
+fn a_store_step_that_an_attach_publishes_inside_judges_the_layout_that_attach_bound() {
+    use super::{Own, named, restart_tests};
+    use crate::failover::records::Ancestry;
+    use crate::storage::capture::AHEAD_OF_SUFFIX_LOCK;
+    use crate::storage::checkpoint::{SuffixBounds, SuffixDue, suffix_step};
+    use crate::storage::device::BlockWrite;
+    use crate::storage::recovery::JournalWords;
+    use crate::storage::volume::warm::sim_tests::{SUFFIX_LIMITS, predecessor_session};
+    let (bound, other) = layouts();
+    let session = predecessor_session().get();
+    let tenure = (shard(), session);
+    let mine = Suffix {
+        session,
+        start: 4,
+        certified: 4,
+        end: 9,
+    };
+    let bounds = SuffixBounds {
+        limits: SUFFIX_LIMITS,
+        step: blocks(&bound),
+        margin: 8,
+    };
+    let record = StoreKey::Shard(shard());
+    let rows: [(&str, Option<Option<Layout>>); 4] = [
+        ("the attach binds the set's layout", Some(Some(bound))),
+        ("the attach binds another layout", Some(Some(other))),
+        ("the attach binds no layout", Some(None)),
+        ("no attach publishes", None),
+    ];
+    for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
+        for (name, published) in rows {
+            let arm = format!("{write:?}, {name}");
+            let storage = storage(1);
+            let records = restart_tests::store(
+                ShardRecord {
+                    checkpoint: Some(named()),
+                    cut: 4,
+                    ancestry: Ancestry::new(&[mine]).unwrap(),
+                    ..restart_tests::shard_record(4)
+                },
+                restart_tests::volume_record(),
+            );
+            let mut host = client(&records);
+            let mut possible = PossiblyNamed::new(tenure, bound, Some(named()));
+            let read = host.read::<ShardRecord>(record).unwrap();
+            let own = Own::of(read.value());
+            let words = storage.pool().journal_words();
+            assert_eq!(
+                (words.attachment(), storage.admits_layout(&bound)),
+                (None, false),
+                "{arm}: premise: the words hold no verdict when the step starts"
+            );
+            // Inspecting `suffix` through the capture guard preserves the unused log's packer.
+            let whole = || format!("{:?}", storage.pool().capture_lock().unwrap().suffix);
+            let packer = || storage.pool().capture_lock().unwrap().suffix.block_write();
+            let requests = || records.0.borrow().requests(&record);
+            let before = (whole(), packer(), requests());
+            if let Some(layout) = published {
+                let publish = move |words: &JournalWords| {
+                    let publication = words.claim().expect("the words' first claim");
+                    publication.publish(tenure, layout, write);
+                };
+                AHEAD_OF_SUFFIX_LOCK.with(|ahead| *ahead.borrow_mut() = Some(Box::new(publish)));
+            }
+            let (stepped, due) = suffix_step(
+                &mut host,
+                &mut possible,
+                (read.clone(), own),
+                &storage,
+                bounds,
+                &mut Default::default(),
+            );
+            assert!(
+                AHEAD_OF_SUFFIX_LOCK.with(|ahead| ahead.borrow().is_none()),
+                "{arm}: the step ran the publication ahead of its try of the mutex"
+            );
+            assert_eq!(
+                (words.attachment(), storage.admits_layout(&bound)),
+                (
+                    published.map(|_| (write, Some(tenure))),
+                    published == Some(Some(bound))
+                ),
+                "{arm}: the words behind the step"
+            );
+            let stepped =
+                stepped.map(|read| (read.version(), read.value().ancestry.as_slice().to_vec()));
+            let unchanged = Ok((read.version(), vec![mine]));
+            assert_eq!(requests() - before.2, 0, "{arm}: no store request");
+            match published {
+                Some(Some(layout)) if layout == bound => assert_eq!(
+                    (stepped, due, packer()),
+                    (unchanged, Some(SuffixDue::default()), write),
+                    "{arm}: the step samples the unused log under the layout the attach bound"
+                ),
+                Some(_) => assert_eq!(
+                    (stepped, due, whole(), packer()),
+                    (Err(WriteRefused::Layout), None, before.0, before.1),
+                    "{arm}: the step refuses the layout and leaves the log and its packer"
+                ),
+                None => assert_eq!(
+                    (stepped, due, whole(), packer()),
+                    (unchanged, None, before.0, before.1),
+                    "{arm}: a step on a storage with no verdict samples nothing"
+                ),
+            }
         }
     }
 }
@@ -1051,7 +1171,7 @@ fn an_opening_refused_for_its_layout_leaves_an_unused_logs_packer_as_the_guard_r
                 (BlockWrite::Atomic, false),
                 "{arm}: premise: an unused log packs under `Atomic`"
             );
-            let opened = open_suffix(
+            let opened = open_suffix_under_refused_bounds(
                 &mut host,
                 &mut possible,
                 (read, own),
@@ -1159,7 +1279,9 @@ fn an_attach_over_words_another_publication_claimed_is_refused_and_leaves_them()
             publication.publish(pairs[0], Some(first), BlockWrite::Atomic);
         }
         let before = words_read(words, [first, second]);
-        let authority = ServingAuthority::fixture_under(session_at(3, 4)).laid_out(second);
+        let authority =
+            ServingAuthority::fixture_under(session_over(restart_tests::shard_record(4)))
+                .laid_out(second);
         let attach = attach_under(&storage, &buffers, &media(MEDIA), authority);
         let (refusal, after) = (
             attach.as_ref().err().copied(),

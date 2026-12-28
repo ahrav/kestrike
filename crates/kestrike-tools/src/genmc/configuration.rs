@@ -21,13 +21,14 @@ pub const SHAPING_TABLES: [&str; 9] = [
     "target-applies-to-host",
 ];
 
-pub const SHAPING_BUILD_KEYS: [&str; 8] = [
+pub const SHAPING_BUILD_KEYS: [&str; 9] = [
     "rustc",
     "rustc-wrapper",
     "rustc-workspace-wrapper",
     "target",
     "target-dir",
     "build-dir",
+    "dep-info-basedir",
     "rustflags",
     "rustdocflags",
 ];

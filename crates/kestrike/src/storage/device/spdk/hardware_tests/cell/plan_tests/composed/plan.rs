@@ -1,6 +1,7 @@
+use super::cell::binding::watermarks;
 use super::cell::owner::Shape;
 use crate::index::ValidatedIndex;
-use crate::storage::{ConfigError, StorageConfig, ValidatedConfig, VolumeWatermarks};
+use crate::storage::{ConfigError, StorageConfig, ValidatedConfig};
 
 const MIN_FREE_SLOTS: usize = 1;
 
@@ -36,11 +37,7 @@ pub(super) fn watermarked(
 ) -> Result<Watermarked, String> {
     let (_, planned, index) = shape.plan(warm)?;
     let refused = |error: ConfigError| format!("storage config: {error:?}");
-    let marks = |low_units| VolumeWatermarks {
-        low_units,
-        min_free_slots: MIN_FREE_SLOTS,
-        retired_units,
-    };
+    let marks = |low_units| watermarks(low_units, MIN_FREE_SLOTS, retired_units);
     let mut config = restated(&planned);
     let ceiling = planned.placeable_ceiling();
     config.volume.maintenance = Some(marks(ceiling));

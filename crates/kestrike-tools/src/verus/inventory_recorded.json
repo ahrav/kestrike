@@ -3043,7 +3043,13 @@
    },
    "exit": 0,
    "stdout": "judge-verus: the trust inventory matches its sources\n",
-   "stderr": ""
+   "stderr": "",
+   "differs": "v",
+   "entry": {
+    "exit": 2,
+    "stdout": "",
+    "stderr": "judge-verus: Permission denied (os error 13)\n"
+   }
   },
   {
    "name": "reads-package-link-to-a-directory-not-entered",

@@ -116,8 +116,11 @@ pub(crate) unsafe fn sent(place: *const libc::c_char, digits: &[u8]) -> bool {
         let regular = libc::fstat(file, status.as_mut_ptr()) == 0
             && status.assume_init().st_mode & libc::S_IFMT == libc::S_IFREG;
         let mut limit = MaybeUninit::<libc::rlimit>::zeroed();
-        let admitted = libc::getrlimit(libc::RLIMIT_FSIZE, limit.as_mut_ptr()) == 0
-            && limit.assume_init().rlim_cur >= digits.len() as libc::rlim_t;
+        let admitted = libc::getrlimit(libc::RLIMIT_FSIZE, limit.as_mut_ptr()) == 0 && {
+            let soft = limit.assume_init().rlim_cur;
+            soft == libc::RLIM_INFINITY
+                || (digits.len() as libc::rlim_t..=i64::MAX as libc::rlim_t).contains(&soft)
+        };
         let raised = regular
             && admitted
             && libc::write(file, digits.as_ptr().cast(), digits.len()) < 0

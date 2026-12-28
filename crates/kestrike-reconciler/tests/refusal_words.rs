@@ -71,7 +71,7 @@ fn camel_case(member: &str) -> String {
 fn a_refused_zone_value_states_the_requirement_of_the_check_it_fails() {
     let hold = |numerator: u32| json!({ "numerator": numerator, "denominator": 4 });
     let above_a_third = || json!(u64::MAX / 3 + 1);
-    let rows: [(&[&str], Value, &str, &str); 24] = [
+    let rows: [(&[&str], Value, &str, &str); 23] = [
         (
             &["name"],
             json!("US-EAST-1A"),
@@ -89,12 +89,6 @@ fn a_refused_zone_value_states_the_requirement_of_the_check_it_fails() {
             json!(2),
             "PairCap",
             "`owner.registrant_max` must be 3 or more",
-        ),
-        (
-            &["replacement", "slots"],
-            json!(1),
-            "Layout(TooFewSlots { slots: 1 })",
-            "`replacement` refused: TooFewSlots { slots: 1 }",
         ),
         (
             &["fresh_periods"],
@@ -221,6 +215,14 @@ fn a_refused_zone_value_states_the_requirement_of_the_check_it_fails() {
     for (member, value, name, requirement) in rows {
         assert_requirement(&scratch, member, value, name, requirement);
     }
+    let floored = scratch.config(|config| {
+        config["tick_us"] = json!(1_000_000);
+        config["report_period_us"] = json!(3_000_000);
+    });
+    assert_eq!(
+        refused(&floored, "ReportPeriod"),
+        "zone configuration refused: ReportPeriod: `report_period_us` must be above 3000000"
+    );
 }
 
 #[test]

@@ -707,6 +707,12 @@ impl<'a> ArenaRegistration<'a> {
         self.unregister_within(watchdog, || {})
     }
 
+    /// Before each native undo step, `undo` runs `gate` and then checks `watchdog.due()`. If `gate` parks
+    /// the caller, the parked frame retains the registration with its remaining undo steps.
+    ///
+    /// # Errors
+    ///
+    /// See [`unregister`](Self::unregister) for the conditions that return [`Retained`].
     pub(crate) fn unregister_within(
         mut self,
         watchdog: &Watchdog,

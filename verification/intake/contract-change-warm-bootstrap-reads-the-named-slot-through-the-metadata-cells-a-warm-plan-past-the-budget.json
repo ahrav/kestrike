@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-warm-bootstrap-reads-the-named-slot-through-the-metadata-cells-a-warm-plan-past-the-budget",
+  "kind": "contract-change",
+  "changed": "One clause is added to the invariant of warm-bootstrap-reads-the-named-slot-through-the-metadata-cells in verification/obligations.json; no code, test, rule text, model or linked item changes. The invariant said that under the shared label every root pair the gate lets pass goes on to the load, and named no end of that load ahead of its slot reads. Where the engine budget holds the attach's cold plan and not its warm plan, the attach charges the cold plan and marks the warm one unfit (plan in crates/kestrike/src/storage/volume/attach.rs), the tick at Phase::Rooted (crates/kestrike/src/storage/volume/metadata.rs) calls Volume::refuse_unfit (crates/kestrike/src/storage/volume/warm.rs), and the load ends Unloadable(Memory) behind the root reads with no slot read. The clause names that end and the record that holds its cases, a-warm-plan-past-the-engine-budget-opens-cold.",
+  "property_action": {
+    "action": "none",
+    "reason": "The clause states what the code does, and the property of that end stands in the record a-warm-plan-past-the-engine-budget-opens-cold with its cases: no property is added, removed or re-pointed."
+  }
+}

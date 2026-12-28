@@ -8,7 +8,7 @@
 //!   earlier block was written.
 //! - BARRIER-GATED-REUSE: the tenure's LSNs lie below `min(floor, start) + J`, `J` the layout's delta blocks and
 //!   `floor` the lowest LSN a replay of the settled record reads. LSN `L` reuses the unit of `L - J`, below the floor
-//!   and the start: an earlier tenure wrote it and its fence ended that write. A tenure writes at most `J` blocks.
+//!   and the start: an earlier tenure wrote it and its fence ended that write.
 //! - LSN-WITHIN-LIMIT: a log opens only at a start at or below `LSN_LIMIT` (`recovery::durable`), and an
 //!   append is admitted only when its last block lies below the tenure's bound, at most `LSN_LIMIT + 1`. The last
 //!   block is the head plus the record's block offset, computed with a saturating add: when the exact sum exceeds
@@ -46,6 +46,15 @@ use std::collections::VecDeque;
 
 use crate::net::ownership::Shard;
 
+pub(crate) fn past_cap(inherited: bool, (rows, slots): (u64, usize), entry_cap: u64) -> bool {
+    let replayed = if inherited {
+        rows.max(slots as u64)
+    } else {
+        rows
+    };
+    replayed > entry_cap
+}
+
 use super::super::device::BlockWrite;
 use super::super::record::Crc32c;
 #[cfg(test)]
@@ -60,7 +69,8 @@ use crate::failover::records::{Layout, Suffix};
 /// blocks already pending.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SuffixLimits {
-    /// An open block is sealed once its oldest record is this old.
+    /// With the sealed queue empty, `flush_due` seals the open block when its oldest record reaches or exceeds
+    /// `flush_ns` nanoseconds of age.
     pub flush_ns: u64,
     /// Most blocks not yet durable, the open block included.
     pub queue_blocks: usize,
@@ -98,10 +108,11 @@ pub enum SuffixRefusal {
     /// The record never fits: no body, more blocks than the queue, the region or the uncertified bound holds, or
     /// parts past `u16::MAX`.
     Body,
-    /// The record's last block would pass the tenure's `J` blocks, which a handoff to a new tenure clears, or
+    /// The record's last block would pass the tenure's bound, which a handoff to a new tenure clears, or
     /// `LSN_LIMIT`.
     Exhausted,
-    /// The record's last block would reach the capacity; a settled publication raising the floor clears it.
+    /// The record's last block would reach or exceed `capacity`. Raising the settled floor can free capacity up to the
+    /// tenure's bound.
     Capacity,
     /// The record's last block would reach the reserved end; an extension clears it.
     Reserved,
@@ -129,6 +140,13 @@ thread_local! {
     /// A planted defect: the capacity ignores the floor, so the tenure's blocks reuse units of history a replay of
     /// the settled record still reads, as a release of that history by elapsed time would allow.
     pub(crate) static FLOORLESS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static SEALED_CUT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// `sealed_cut` returns the cut that the last [`SuffixLog::seal_cut`] on this thread returned.
+#[cfg(test)]
+pub(crate) fn sealed_cut() -> u64 {
+    SEALED_CUT.with(std::cell::Cell::get)
 }
 
 /// A sealed block awaiting durability, with the time its first record was appended. The delta writer's
@@ -161,8 +179,6 @@ pub struct SuffixLog {
     region: (u64, u64, u64),
     /// The block identity's crc and shard, kept after a close so the sealed blocks still encode.
     identity: Option<(Crc32c, Shard)>,
-    /// The entry cap `N_max` of the layout the log opened over; `0` before the open.
-    entry_cap: u64,
     /// The layout the log opened over, whose delta region maps each block to its prefix unit; kept after a close,
     /// so the delta writer checks it against the layout its volume admits for every block it drains.
     layout: Option<Layout>,
@@ -186,6 +202,15 @@ pub struct SuffixLog {
     durable: u64,
     /// The end the store records as certified for this tenure's suffix.
     certified: u64,
+    ring: Ring,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum Ring {
+    #[default]
+    Once,
+    Turns,
+    Ended,
 }
 
 impl SuffixLog {
@@ -195,7 +220,7 @@ impl SuffixLog {
     /// block, a stall bound at or below the flush interval, a suffix of session 0, one certified past its start,
     /// whose blocks this log never wrote, or one that starts below `floor`, whose first blocks no replay from that
     /// floor reads, place the log at `suffix.start` with admission closed and leave it unopened, still required when
-    /// it was. If `suffix.start` exceeds `LSN_LIMIT`, the highest LSN a position names, the log sets its head to
+    /// it was. If `suffix.start` exceeds `LSN_LIMIT`, the highest LSN a tenure's journal issues, the log sets its head to
     /// `suffix.start` and stays closed (LSN-WITHIN-LIMIT). A used log is unchanged.
     pub fn open(
         &mut self,
@@ -220,7 +245,6 @@ impl SuffixLog {
             self.session = suffix.session;
             self.region = (j, layout.units - j, limits.flush_ns);
             self.identity = Some((crc, shard));
-            self.entry_cap = u64::from(layout.entries);
             self.layout = Some(*layout);
         }
         self.covered(floor);
@@ -322,12 +346,8 @@ impl SuffixLog {
     /// tenure it is also at least `slots`, the entries a replay keeps, which share no slot. False while admission
     /// is not open, when `record` refuses every change.
     pub fn past_entry_cap(&self, rows: u64, slots: usize) -> bool {
-        let replayed = if self.inherited {
-            rows.max(slots as u64)
-        } else {
-            rows
-        };
-        self.open.is_some() && replayed > self.entry_cap
+        let entry_cap = self.layout.map_or(0, |layout| u64::from(layout.entries));
+        self.open.is_some() && past_cap(self.inherited, (rows, slots), entry_cap)
     }
 
     /// Closes admission and drops the open block with every record in it; the sealed blocks keep draining through
@@ -337,7 +357,6 @@ impl SuffixLog {
         (self.open, self.opened, self.packer) = (None, None, packer);
     }
 
-    /// Raises the capacity to `min(floor, start) + J` for `floor`, the floor a settled record names.
     pub fn covered(&mut self, floor: u64) {
         #[cfg(test)]
         let floor = if FLOORLESS.with(std::cell::Cell::get) {
@@ -346,7 +365,11 @@ impl SuffixLog {
             floor
         };
         if let Some((_, j)) = self.open {
-            let capacity = floor.min(self.start).saturating_add(j);
+            let base = match self.ring {
+                Ring::Turns => floor,
+                Ring::Once | Ring::Ended => floor.min(self.start),
+            };
+            let capacity = base.saturating_add(j);
             self.capacity = self.capacity.max(capacity.min(LSN_LIMIT + 1));
         }
     }
@@ -425,8 +448,14 @@ impl SuffixLog {
         self.opened.is_none() && self.sealed.is_empty()
     }
 
-    /// Whether a sealed block waits for its write and none is outstanding: the delta write goes before any
-    /// checkpoint-unit command.
+    /// A start replays `head - cut` sealed blocks plus the open block if it holds a record. `blocks_from` returns
+    /// `None` if the log is closed or `head < cut`.
+    pub fn blocks_from(&self, cut: u64) -> Option<u64> {
+        let sealed = self.head.checked_sub(cut)?;
+        (self.open.is_some()).then(|| sealed.saturating_add(u64::from(self.opened.is_some())))
+    }
+
+    /// Returns `true` when a sealed block awaits its write and the outstanding write count is zero.
     pub fn pending(&self) -> bool {
         self.outstanding.is_none() && !self.sealed.is_empty()
     }
@@ -448,9 +477,9 @@ impl SuffixLog {
             .map(|opened| opened.saturating_add(self.flush_ns()))
     }
 
-    /// Whether the tenure should publish a checkpoint: the reserved end reached the capacity a settled floor
-    /// allows, which lies below `start + J`, and the head is within `margin` blocks of it; only a settled publish
-    /// raising the floor clears it.
+    /// A checkpoint is due when advancing the floor could raise the capacity: the reserved end has reached the
+    /// capacity allowed by a settled floor, that capacity is below the tenure's bound, and the head is within
+    /// `margin` blocks of capacity.
     pub fn publication_due(&self, margin: u64) -> bool {
         self.open.is_some_and(|(_, j)| {
             self.reserved >= self.capacity
@@ -464,35 +493,86 @@ impl SuffixLog {
         self.region.2
     }
 
-    /// The highest end the log admits: `min(floor, start) + J` for the settled floor.
+    #[cfg(test)]
     pub fn capacity(&self) -> u64 {
         self.capacity
     }
 
-    /// Whether the tenure should hand off: the head lies within `margin` blocks of the tenure's bound of `J`
-    /// blocks from its start, which only a new tenure clears.
     pub fn handoff_due(&self, margin: u64) -> bool {
-        self.open
-            .is_some_and(|(_, j)| self.head.saturating_add(margin) >= self.exhausted(j))
+        self.open.is_some_and(|(_, j)| {
+            let bound = self.exhausted(j);
+            self.head.saturating_add(margin) >= bound
+                || (self.capacity.saturating_add(margin) >= bound && self.publication_due(margin))
+        })
     }
 
     /// The tenure's bound: `J` blocks from its start, at most `LSN_LIMIT + 1`.
     fn exhausted(&self, j: u64) -> u64 {
-        self.start.saturating_add(j).min(LSN_LIMIT + 1)
+        match self.ring {
+            Ring::Turns => LSN_LIMIT + 1,
+            Ring::Once | Ring::Ended => self.start.saturating_add(j).min(LSN_LIMIT + 1),
+        }
     }
 
-    /// The tenure's bound over the region's `J` blocks, which a close keeps: `J` blocks from the log's start, at most
-    /// `LSN_LIMIT + 1`.
     pub fn bound(&self) -> u64 {
         self.exhausted(self.region.0)
     }
 
+    /// For a log that turns, the floor its capacity counts: the capacity less the region's `J` blocks.
+    pub fn turning(&self) -> Option<u64> {
+        let (_, j) = self.open?;
+        (self.ring == Ring::Turns).then(|| self.capacity.saturating_sub(j))
+    }
+
+    pub fn exit_reach(&self) -> u64 {
+        self.region.0 / 2
+    }
+
+    pub fn headroom(&self) -> Option<(u64, u64)> {
+        let (_, j) = self.open?;
+        let bound = self.exhausted(j);
+        let short = bound.saturating_sub(self.capacity);
+        Some((self.capacity.min(bound).saturating_sub(self.head), short))
+    }
+
     /// Whether the tenure should record a higher reserved end: the head is within `margin` blocks of it and the
     /// capacity admits more.
+    #[cfg(test)]
     pub fn needs_extension(&self, margin: u64) -> bool {
         self.open.is_some()
             && self.reserved < self.capacity
             && self.head.saturating_add(margin) >= self.reserved
+    }
+
+    pub fn extension(&self, step: u64, margin: u64) -> Option<u64> {
+        self.extension_at((self.head, self.durable), step, margin)
+    }
+
+    pub fn extension_at(&self, (head, durable): (u64, u64), step: u64, margin: u64) -> Option<u64> {
+        let end = head.saturating_add(step).min(self.capacity);
+        let near = self.open.is_some()
+            && self.reserved < self.capacity
+            && head.saturating_add(margin) >= self.reserved;
+        let due = near || self.certification_due_at((head, durable), margin);
+        (due && end > self.reserved).then_some(end)
+    }
+
+    pub fn certification_due(&self, margin: u64) -> bool {
+        self.certification_due_at((self.head, self.durable), margin)
+    }
+
+    fn certification_due_at(&self, (head, durable): (u64, u64), margin: u64) -> bool {
+        self.open.is_some_and(|(limits, _)| {
+            durable > self.certified
+                && head.saturating_add(margin) >= self.certified.saturating_add(limits.uncertified)
+        })
+    }
+
+    /// Different stamps imply that `head`, `durable`, `certified`, `reserved`, or `capacity` changed between reads.
+    pub fn ends_stamp(&self) -> u64 {
+        [self.durable, self.certified, self.reserved, self.capacity]
+            .iter()
+            .fold(self.head, |sum, end| sum.wrapping_add(*end))
     }
 
     #[cfg(test)]
@@ -578,17 +658,25 @@ impl SuffixLog {
 
     /// Seals the open block and returns the cut: the head, which every later record lies at or above.
     pub fn seal_cut(&mut self) -> u64 {
-        self.packer.seal();
-        self.collect(self.opened.unwrap_or_default());
+        self.seal();
+        #[cfg(test)]
+        SEALED_CUT.with(|cut| cut.set(self.head));
         self.head
     }
 
-    /// Seals the open block when its oldest record has waited the flush interval.
+    pub(crate) fn seal(&mut self) {
+        self.packer.seal();
+        self.collect(self.opened.unwrap_or_default());
+    }
+
+    /// Seals the open block when its oldest record has waited the flush interval and no sealed block awaits
+    /// durability.
     pub fn flush_due(&mut self, now: u64) {
         if let (Some((limits, _)), Some(opened)) = (self.open, self.opened)
+            && self.sealed.is_empty()
             && now.saturating_sub(opened) >= limits.flush_ns
         {
-            self.seal_cut();
+            self.seal();
         }
     }
 
@@ -597,6 +685,13 @@ impl SuffixLog {
     pub(crate) fn queued(&self) -> (usize, usize) {
         let open = self.packer.open.len();
         (self.sealed.len() + usize::from(open > 0), open)
+    }
+
+    /// `last_block` identifies the block containing the latest record's final bytes.
+    #[cfg(test)]
+    pub(crate) fn last_block(&self) -> u64 {
+        self.head
+            .saturating_sub(u64::from(self.packer.open.is_empty()))
     }
 
     #[cfg(test)]
@@ -658,5 +753,21 @@ impl SuffixLog {
     /// Takes the failed write of block `lsn`: the block stays queued with its payload for the next `take_within`.
     pub fn failed(&mut self, lsn: u64) {
         self.outstanding = self.outstanding.filter(|&sent| sent != lsn);
+        if self.ring == Ring::Turns {
+            self.ring = Ring::Ended;
+        }
+    }
+
+    pub fn turns(&mut self) {
+        let fits = self
+            .open
+            .is_some_and(|(limits, j)| limits.queue_blocks as u64 <= j);
+        if self.ring == Ring::Once && fits {
+            self.ring = Ring::Turns;
+        }
+    }
+
+    pub fn strayed(&mut self) {
+        self.ring = Ring::Ended;
     }
 }

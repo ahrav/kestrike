@@ -2,28 +2,29 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use super::super::Tenure;
-use super::{enrolled, held_short, live_from, live_then};
+use super::{device_refused, enrolled, held_short, live_from, live_moving, live_then};
 use crate::failover::admission::AdmissionError;
 use crate::failover::fresh::LocalRecords;
 use crate::failover::fresh::tests as fresh_tests;
 use crate::failover::loss::Evidence;
+use crate::failover::loss::tests::single_reach::opened;
 use crate::failover::poll::Holder;
-use crate::failover::reconcile::{Reconciler, Successor, Supersession};
 use crate::failover::record::{Binding, LocalRecord};
 use crate::failover::records::{LabelState, Reach, ShardRecord, VolumeId};
 use crate::failover::restart::tests::shard_now;
 use crate::failover::restart::{Local, LocalSource};
 use crate::failover::retire::Target;
-use crate::failover::single_reach::tests::{fenced_under, fresh_store, single};
-use crate::failover::single_reach::{HoldRecords, HoldSource};
-use crate::failover::supersede_tests::assert_started;
+use crate::failover::single_reach::tests::{fenced_under, first_generation, fresh_store, single};
+use crate::failover::single_reach::{HoldRecords, HoldSource, WINDOW_MAX_US};
+use crate::failover::supersede_tests::{Disk, replace};
 use crate::host::recover::{Role, survey};
-use crate::host::recover_reach_tests::{recovered, recovered_as, tenure};
+use crate::host::recover_reach_tests::{
+    recovered, recovered_past_the_wait, recovered_under, tenure,
+};
 use crate::host::serve::Rising;
 use crate::host::{Exit, Inputs};
-use crate::net::ownership::ShardGeneration;
 use crate::storage::device::sim::{Media, SimControl, SimDisk, media};
-use crate::storage::gate_fixture::{arena_with, bounds_of, limits};
+use crate::storage::gate_fixture::{ZeroClock, arena_with, bounds_with, limits};
 use crate::storage::page_coverage::{Interval, Progress};
 use crate::storage::store::sim::{AsReconciler, MemLog, Shared};
 use crate::storage::store::{Client, Key};
@@ -107,17 +108,17 @@ pub(crate) fn successor_inputs() -> Inputs {
         volume: successor_volume(),
         ..*crate::host::recover_tests::inputs().holder()
     };
-    Inputs::new(shard(), holder, bounds_of(limits()), limits(), 4).unwrap()
+    let bounds = bounds_with(limits(), WINDOW_MAX_US, 0);
+    Inputs::new(shard(), holder, bounds, limits(), 4).unwrap()
 }
 
-pub(crate) fn successor(held: &ShardRecord) -> Successor {
-    let attached = fresh_tests::volume_record();
-    Successor {
-        generation: ShardGeneration::new(held.generation.get() + 1).unwrap(),
+pub(crate) fn successor() -> Disk {
+    let holder = *crate::host::recover_tests::inputs().holder();
+    Disk {
         volume: successor_volume(),
-        host: crate::host::recover_tests::inputs().holder().host,
-        layout: attached.layout,
-        era: attached.events[0].era,
+        host: holder.host,
+        era: fresh_tests::volume_record().events[0].era,
+        instance: holder.instance,
     }
 }
 
@@ -136,10 +137,6 @@ fn entry(low: u64, high: u64) -> ([u8; 32], Interval) {
     (key_bytes(), interval)
 }
 
-pub(crate) fn reconciler(store: &Shared) -> Reconciler<AsReconciler<Shared>, MemLog> {
-    Reconciler::new(Client::open(AsReconciler(store.clone()), MemLog::default()).unwrap())
-}
-
 struct Lost {
     store: Shared,
     old: Media,
@@ -154,7 +151,10 @@ fn lost_then<T>(
     arena: &crate::storage::BufferArena<TestPlatform>,
     then: impl FnOnce(&Lost, Evidence) -> T,
 ) -> (Lost, T) {
-    let store = fresh_store(single(fresh_tests::shard_record(0), reach));
+    let store = fresh_store(first_generation(single(
+        fresh_tests::shard_record(0),
+        reach,
+    )));
     let old = media(MEDIA);
     let (recovery, control) = recovered(&store, (&old, true), arena);
     let mut first = tenure(recovery);
@@ -167,9 +167,12 @@ fn lost_then<T>(
     let (recovery, control) = recovered(&store, (&blank, true), arena);
     let (_, made) = live_then(tenure(recovery), &control, &store, |run| {
         assert_eq!(run.outcome, MetadataOutcome::BlankDevice, "{reach:?}");
-        assert!(held_short(run), "{reach:?}: {run:?}");
+        assert!(device_refused(run), "{reach:?}: {run:?}");
         assert_eq!(run.writes, 0, "{reach:?}");
-        let Rising::Short(Exit::Held { recovery: refusing }) = run.rising else {
+        let Rising::Short(Exit::Refused(crate::host::Refusal::Device {
+            tenure: refusing, ..
+        })) = run.rising
+        else {
             panic!("{reach:?}: {run:?}");
         };
         let held = shard_now(&store);
@@ -186,7 +189,7 @@ fn lost_then<T>(
             held,
             outcome: run.outcome,
         };
-        let evidence = Evidence::opened(run.outcome, run.label, refusing).unwrap();
+        let evidence = opened(&held);
         let then = then(&lost, evidence);
         (lost, then)
     });
@@ -197,8 +200,10 @@ fn superseded_record(lost: &Lost, evidence: Evidence) -> ShardRecord {
     let before = commits(&lost.store);
     let superseded = Key::Volume(lost.held.active);
     let left = lost.store.0.borrow().commit_count(&superseded);
-    let started = reconciler(&lost.store).supersede(shard(), evidence, successor(&lost.held));
-    assert_started(&started, successor(&lost.held));
+    assert!(matches!(
+        replace(&lost.store, &evidence, successor()),
+        Ok(Some(_))
+    ));
     assert_eq!(commits(&lost.store), before + 1, "one write starts g + 1");
     assert_eq!(
         lost.store.0.borrow().commit_count(&superseded),
@@ -228,10 +233,10 @@ fn successor_tenure<'a>(
     local: &mut Locals,
     arena: &'a crate::storage::BufferArena<TestPlatform>,
 ) -> (Owned<'a>, SimControl) {
-    let (recovery, control) = recovered_as(
+    let (recovery, control) = recovered_past_the_wait(
         &lost.store,
         (device, true),
-        arena,
+        (arena, Box::new(ZeroClock)),
         (&successor_inputs(), |_| local.clone()),
     );
     (tenure(recovery), control)
@@ -285,6 +290,108 @@ fn a_stop_and_start_reads_blank_device_and_one_write_starts_a_generation_that_en
 }
 
 #[test]
+fn a_stop_inside_the_wait_leaves_no_label_and_the_next_owner_waits_the_whole_length() {
+    use super::super::{World, turn};
+    use crate::failover::serving::State;
+    use crate::host::HostGate;
+    use crate::host::renewal::Renewal;
+    use crate::host::serve::start_up;
+    use crate::host::serve::tests::{Wire, attachment, endpoint, inline};
+    use crate::storage::Operation;
+    use crate::storage::gate_fixture::{OwnerClock, Strategy};
+    const READ_PERIOD: u64 = 100;
+    let arena = arena_with(16, 9);
+    let (lost, _) = lost_then(Reach::Instance, &arena, superseded);
+    let local = Locals::default();
+    let now = Rc::new(Cell::new(0));
+    for (attempts, mark, inside) in [
+        (1, 20_001_000, &[1_000][..]),
+        (2, 35_000_000, &[15_000_000, 34_999_900, 35_000_000]),
+    ] {
+        now.set(inside[0]);
+        let strategy = Strategy::Honest {
+            offset_us: 0,
+            error_us: 0,
+        };
+        let serving = OwnerClock {
+            strategy,
+            now: Rc::clone(&now),
+        };
+        let clocked: (_, Box<dyn crate::storage::ServingClock>) = (&arena, Box::new(serving));
+        let sources = (&successor_inputs(), |_| local.clone());
+        let (recovery, control) =
+            recovered_under(&lost.store, (&lost.blank, true), clocked, sources);
+        let world = World::over(lost.store.clone());
+        let mut client = world.client();
+        let mut renewal = Renewal::new(&mut client);
+        let (storage, wire) = (crate::storage::warm_sim::storage(1), Wire::new());
+        let receive = wire.pool();
+        let mut budget = crate::storage::EngineBudget::new(1 << 26);
+        let gate = HostGate::qualified();
+        let started = start_up(
+            &gate,
+            tenure(recovery),
+            attachment(&storage),
+            endpoint(&wire, &receive),
+            &mut budget,
+            Some(&mut renewal),
+        );
+        let mut owner =
+            started.unwrap_or_else(|unbrought| panic!("the start ended {:?}", unbrought.exit));
+        inline(|| {
+            let interval = Interval::new(CacheVersion(0), CacheVersion(5)).unwrap();
+            let entry = (key_bytes(), interval);
+            let mut work = crate::storage::WorkBudget::new(1 << 20);
+            let held = owner.invalidate_interval(&entry.0, interval, 4, &mut work);
+            assert!(held.is_ok(), "premise: the INVALIDATE is held: {held:?}");
+            let mut pages = world.client();
+            let mut acknowledged = Vec::new();
+            for &at in inside {
+                now.set(at);
+                for _ in 0..64 {
+                    let rising = turn(&mut owner, &control, &gate, Some(&mut renewal), &world);
+                    assert_eq!(rising, Rising::Initializing, "E = {attempts}, at {at}");
+                }
+                assert_eq!(
+                    owner.serving_window(),
+                    (None, None, Some(mark)),
+                    "E = {attempts}, at {at}"
+                );
+                assert_eq!(renewal.sent_at(), Some(at), "a naming read was sent");
+                assert_eq!(owner.authority_state(), State::Recovering);
+                let covered = owner.cover_pending(&mut pages, &mut acknowledged, at);
+                assert_eq!(covered, Ok(()));
+                assert_eq!(
+                    (owner.held_invalidations(), acknowledged.len()),
+                    (1, 0),
+                    "E = {attempts}, at {at}: no acknowledgment inside the wait"
+                );
+                let record = shard_now(&lost.store);
+                assert_eq!((record.attempts, record.label), (attempts, None));
+                let commands = [Operation::Read, Operation::Write].map(|op| control.accepted(op));
+                assert_eq!(commands, [0, 0], "no device command inside the wait");
+            }
+            if attempts == 1 {
+                return;
+            }
+            now.set(mark + READ_PERIOD);
+            let risen = (0..4_000)
+                .map(|_| turn(&mut owner, &control, &gate, Some(&mut renewal), &world))
+                .find(|rising| *rising != Rising::Initializing);
+            assert_eq!(risen, Some(Rising::Live), "the wait ends by the clock");
+            let covered = owner.cover_pending(&mut pages, &mut acknowledged, now.get());
+            assert_eq!((covered, acknowledged), (Ok(()), vec![entry]));
+            let label = shard_now(&lost.store).label;
+            assert_eq!(
+                label.map(|label| label.state),
+                Some(LabelState::Committed),
+                "the label is written behind the wait"
+            );
+        });
+    }
+}
+
+#[test]
 fn an_open_outcome_names_the_attempt_that_read_it_and_retains_a_later_attempt_of_the_owner() {
     let arena = arena_with(16, 9);
     let (lost, retained) = lost_then(Reach::Instance, &arena, |lost, evidence| {
@@ -293,11 +400,11 @@ fn an_open_outcome_names_the_attempt_that_read_it_and_retains_a_later_attempt_of
             ..held
         });
         let before = commits(&lost.store);
-        let retained = reconciler(&lost.store).supersede(shard(), evidence, successor(&lost.held));
+        let retained = replace(&lost.store, &evidence, successor());
         assert_eq!(commits(&lost.store), before);
         retained
     });
-    assert_eq!(retained, Ok(Supersession::Retained));
+    assert_eq!(retained, Ok(None));
     let now = shard_now(&lost.store);
     assert_eq!(
         (now.generation, now.attempts, now.label),
@@ -311,7 +418,6 @@ fn an_open_outcome_names_the_attempt_that_read_it_and_retains_a_later_attempt_of
 
 fn old_owner_behind_a_successor(renewal_read: bool) {
     use super::super::{DELTA, live_with_duties, next_view};
-    use crate::failover::loss::tests::single_reach::lost_alone;
     use crate::failover::serving::State;
     use crate::failover::takeover::tests::rewrite;
     use crate::storage::page_coverage::Fencing;
@@ -328,9 +434,8 @@ fn old_owner_behind_a_successor(renewal_read: bool) {
             "premise: the old owner renewed its window on the record of Attached reach"
         );
         let held = shard_now(&world.store);
-        let started =
-            reconciler(&world.store).supersede(shard(), lost_alone(&held), successor(&held));
-        assert_started(&started, successor(&held));
+        let started = replace(&world.store, &opened(&held), successor());
+        assert!(matches!(started, Ok(Some(_))), "{started:?}");
         rewrite(&world.store, |next| ShardRecord {
             attempts: 1,
             ..next
@@ -475,7 +580,7 @@ fn old_device_refused(reach: Reach, relabelled: bool) -> Result<(), &'static str
     assert_eq!(
         (
             first.outcome,
-            held_short(&first),
+            device_refused(&first),
             shard_now(&lost.store).attempts,
             shard_now(&lost.store).label
         ),
@@ -490,7 +595,7 @@ fn old_device_refused(reach: Reach, relabelled: bool) -> Result<(), &'static str
     }
     let (owned, control) = successor_tenure(&lost, &lost.old, &mut local, &arena);
     let run = live_from(owned, &control, &lost.store);
-    if run.outcome == MetadataOutcome::OtherDevice && held_short(&run) {
+    if run.outcome == MetadataOutcome::OtherDevice && device_refused(&run) {
         return Ok(());
     }
     assert_eq!(
@@ -513,33 +618,29 @@ fn negative_control_a_successor_record_that_names_the_label_of_g() {
 #[test]
 fn a_successor_write_that_keeps_the_label_is_refused_before_any_write_request() {
     use crate::failover::loss::tests::{Plant, with_plant};
-    use crate::failover::reconcile::ReconcileError;
     use crate::failover::records::CodecError;
     use crate::storage::store::StoreError;
     use crate::storage::store::sim::{Recorder, Request};
     for reach in [Reach::Instance, Reach::Attached] {
         let arena = arena_with(16, 9);
-        lost_then(reach, &arena, |lost, evidence| {
+        lost_then(reach, &arena, |lost, _| {
             let before = commits(&lost.store);
             let recorder = Recorder::new(&lost.store);
             let recorded = Client::open(AsReconciler(recorder.clone()), MemLog::default());
-            let mut step = Reconciler::new(recorded.unwrap());
-            let started = with_plant(Plant::KeepsLabel, || {
-                step.supersede(shard(), evidence, successor(&lost.held))
-            });
+            let mut writer = recorded.unwrap();
+            let read = writer.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+            let Disk { volume, host, .. } = successor();
+            let written = with_plant(Plant::KeepsLabel, || writer.supersede(&read, volume, host));
             assert_eq!(
-                started,
-                Err(ReconcileError::Store(StoreError::Codec(CodecError::Field))),
+                written,
+                Err(StoreError::Codec(CodecError::Field)),
                 "{reach:?}: the record codec refuses a label at E = 0"
             );
             let sent = recorder.take();
             assert_eq!(
                 sent,
-                [
-                    Request::Read(Key::Shard(shard())),
-                    Request::Read(Key::Volume(successor(&lost.held).volume))
-                ],
-                "{reach:?}: the step reads the shard record and the successor volume's key and sends no write request"
+                [Request::Read(Key::Shard(shard()))],
+                "{reach:?}: the client sends the read of the shard record and no write request"
             );
             assert_eq!(commits(&lost.store), before, "{reach:?}: no write commits");
             assert_eq!(shard_now(&lost.store), lost.held, "{reach:?}");
@@ -553,11 +654,9 @@ fn the_old_device_under_the_new_name_ends_other_device_before_and_after_the_labe
         let arena = arena_with(16, 9);
         let (lost, next) = lost_then(reach, &arena, |lost, evidence| {
             let next = superseded(lost, evidence);
-            let again = Evidence::opened(lost.outcome, lost.held.label, Target::of(&lost.held));
             let written = commits(&lost.store);
-            let rerun =
-                reconciler(&lost.store).supersede(shard(), again.unwrap(), successor(&lost.held));
-            assert_started(&rerun, successor(&lost.held));
+            let rerun = replace(&lost.store, &opened(&lost.held), successor());
+            assert_eq!(rerun, Ok(None));
             assert_eq!(commits(&lost.store), written, "and writes no shard record");
             next
         });
@@ -566,14 +665,14 @@ fn the_old_device_under_the_new_name_ends_other_device_before_and_after_the_labe
         let (owned, control) = successor_tenure(&lost, &lost.old, &mut local, &arena);
         let before = live_from(owned, &control, &lost.store);
         assert_eq!(before.outcome, MetadataOutcome::OtherDevice, "{reach:?}");
-        assert!(held_short(&before), "{reach:?}: {before:?}");
+        assert!(device_refused(&before), "{reach:?}: {before:?}");
         assert_eq!((before.writes, before.label), (0, None), "{reach:?}");
         let (owned, control) = successor_tenure(&lost, &lost.blank, &mut local, &arena);
         let id = enrolled(&live_from(owned, &control, &lost.store));
         let (owned, control) = successor_tenure(&lost, &lost.old, &mut local, &arena);
         let after = live_from(owned, &control, &lost.store);
         assert_eq!(after.outcome, MetadataOutcome::OtherDevice, "{reach:?}");
-        assert!(held_short(&after), "{reach:?}: {after:?}");
+        assert!(device_refused(&after), "{reach:?}: {after:?}");
         assert_eq!(after.writes, 0, "{reach:?}");
         assert_eq!(
             after.label.map(|label| (label.state, label.id)),
@@ -589,13 +688,39 @@ fn the_old_device_under_the_new_name_ends_other_device_before_and_after_the_labe
             (now.checkpoint, now.cut, now.ancestry.as_slice().len()),
             (None, 0, 0)
         );
-        let superseded = Target::of(&lost.held);
-        let stale = Evidence::opened(lost.outcome, lost.held.label, superseded).unwrap();
         assert_eq!(
-            reconciler(&lost.store).supersede(shard(), stale, successor(&lost.held)),
-            Ok(Supersession::Retained),
+            replace(&lost.store, &opened(&lost.held), successor()),
+            Ok(None),
             "a made value that repeats the superseded tenure's refusal retains the successor"
         );
         assert_eq!(shard_now(&lost.store), now);
+    }
+}
+
+#[test]
+fn a_write_back_ahead_of_each_label_write_ends_that_start_and_the_next_one_serves_at_the_same_generation()
+ {
+    for committing in [false, true] {
+        let arena = arena_with(16, 9);
+        let record = first_generation(single(fresh_tests::shard_record(0), Reach::Instance));
+        let store = fresh_store(record);
+        let device = media(MEDIA);
+        let (recovery, control) = recovered(&store, (&device, true), &arena);
+        let started = tenure(recovery);
+        if !committing {
+            crate::failover::takeover::tests::rewrite(&store, |held| held);
+        }
+        let (run, ()) = live_moving(started, &control, &store, committing, |_| ());
+        assert!(held_short(&run), "committing {committing}: {run:?}");
+        let state = shard_now(&store).label.map(|label| label.state);
+        assert_eq!(state, committing.then_some(LabelState::Pending));
+        let (recovery, control) = recovered(&store, (&device, true), &arena);
+        enrolled(&live_from(tenure(recovery), &control, &store));
+        let now = shard_now(&store);
+        assert_eq!(
+            (now.generation, now.active),
+            (record.generation, record.active),
+            "committing {committing}"
+        );
     }
 }

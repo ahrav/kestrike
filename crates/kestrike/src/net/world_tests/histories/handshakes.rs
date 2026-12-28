@@ -172,7 +172,7 @@ fn judge_session(world: &mut Mixed<'_, '_, '_>, state: SessionState, session: Op
         world.first.record(Failure::Unsuccessful(SETTLED));
         return 0;
     }
-    fail(world, Obligation::Progress, UNOPENED)
+    fail(world, Obligation::Progress, rule!(UNOPENED))
 }
 
 fn activated_get(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
@@ -204,7 +204,7 @@ fn get_exact(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     let outcome = world.collect_get(0, id);
     let _ = world.scene.clients[0].retire(id);
     if outcome != Some(Outcome::Complete) || bytes != version_a() {
-        return fail(world, Obligation::Bytes, MISSED);
+        return fail(world, Obligation::Bytes, rule!(MISSED));
     }
     mark(world, EXACT);
     mark(world, "qualified exact read")
@@ -310,8 +310,8 @@ mod tests {
 
     use super::super::super::bundle::{admit, failure_code, traced};
     use super::super::super::replay::{Replayed, replay};
-    use super::super::Expect;
     use super::super::tests::manifest;
+    use super::super::{Expect, cataloged};
     use super::{HANDSHAKES, UNOPENED};
 
     /// History `name` recorded under `root`: its terminal, its violation
@@ -390,7 +390,10 @@ mod tests {
             );
             assert_eq!(
                 violation,
-                Some(failure_code(&Failure::Violation(obligation, rule))),
+                Some(failure_code(&Failure::Violation(
+                    obligation,
+                    cataloged(rule)
+                ))),
                 "{name}"
             );
         }

@@ -2540,7 +2540,66 @@ fn a_plain_verified_entry_is_held_over_a_line_that_looks_like_a_step_heading_and
         ("## Step 2: Restore", 27, "'## Step 2: Restore'"),
         ("# Step 2: Restore", 27, "'# Step 2: Restore'"),
         ("### S**te**p 2: Act", 27, "'### S**te**p 2: Act'"),
+        (
+            "> ### S**te**p 2: Restore",
+            27,
+            "'> ### S**te**p 2: Restore'",
+        ),
+        (
+            "1. - ## S**te**p 2: Restore",
+            27,
+            "'1. - ## S**te**p 2: Restore'",
+        ),
+        ("Step 2: Restore\n---------------", 27, "'Step 2: Restore'"),
+        ("S**te**p 2: Restore\n===", 27, "'S**te**p 2: Restore'"),
+        ("S**te**p\n2: Restore\n---", 27, "'S**te**p'"),
+        ("Step 2: Restore\n2. # note\n---", 27, "'Step 2: Restore'"),
+        ("Step 2: Restore\n    # note\n---", 27, "'Step 2: Restore'"),
+        (
+            "> Step 2: Restore\n> 3. # note\n> ---",
+            27,
+            "'> Step 2: Restore'",
+        ),
+        ("Restore\n- Step 2: x\n  ---", 28, "'- Step 2: x'"),
+        (
+            "```\ncommand\n```\nStep 2: Restore\n---",
+            30,
+            "'Step 2: Restore'",
+        ),
+        ("_Step_ 2: Restore\n---", 27, "'_Step_ 2: Restore'"),
+        ("__Step 2__: Restore\n===", 27, "'__Step 2__: Restore'"),
+        ("### _S**te**p 2_: Act", 27, "'### _S**te**p 2_: Act'"),
+        ("### &#83;tep 2: Act", 27, "'### &#83;tep 2: Act'"),
+        ("> ### S&#116;ep 2: Act", 27, "'> ### S&#116;ep 2: Act'"),
+        ("&#83;tep 2: Restore\n---", 27, "'&#83;tep 2: Restore'"),
+        (
+            "<pre>\n```\n</pre>\n\n### S**te**p 2: Act",
+            31,
+            "'### S**te**p 2: Act'",
+        ),
+        (
+            "<!--\n### S**te**p 2: Act\n-->",
+            28,
+            "'### S**te**p 2: Act'",
+        ),
+        ("> Step 2: Restore\n> ---", 27, "'> Step 2: Restore'"),
+        (
+            "- Step 2: Restore\n  the host\n  ---",
+            27,
+            "'- Step 2: Restore'",
+        ),
         ("### Step-down of a host", 27, "'### Step-down of a host'"),
+        (
+            "The page says ## Step 2: Restore here.",
+            27,
+            "'The page says ## Step 2: Restore here.'",
+        ),
+        (
+            "The page says #-Step 2 here.",
+            27,
+            "'The page says #-Step 2 here.'",
+        ),
+        ("See ###step-2 here.", 27, "'See ###step-2 here.'"),
         ("<!--\n### Step 2: Act\n-->", 28, "'### Step 2: Act'"),
         ("```\n### Step 9: Example\n```", 28, "'### Step 9: Example'"),
     ];
@@ -2554,6 +2613,21 @@ fn a_plain_verified_entry_is_held_over_a_line_that_looks_like_a_step_heading_and
     assert_eq!(plain(&noted), Ok(false));
     let linked = page("See [step 1](#step-1-read) and [the next](RB-x.md#step-2-act).\n\n## Steps");
     assert_eq!(plain(&linked), Ok(false));
+    let doubled = page("See [the next](RB-x.md##step-2-act) and the tag ##step-2.\n\n## Steps");
+    assert_eq!(plain(&doubled), Ok(false));
+    for unstepped in [
+        "> ### Before step 2",
+        "Restore the host\n---",
+        "Step 2 follows.\n\n---",
+        "| Step 2 | Restore |\n| --- | --- |",
+        "> Steps\n> ===",
+        "Step 2 follows.\n- # Note\n---",
+        "Step 2 follows.\n> # Note\n> ---",
+        "Safety\nStep 2 is optional\n===",
+        "> Safety\n> Step 2 is optional\n> ===",
+    ] {
+        assert_eq!(plain(&page(unstepped)), Ok(false), "{unstepped:?}");
+    }
     let fenced = page("```\ncommand\n```\n\n### Step 2: Act");
     let both = ["step-1-read", "step-2-act"];
     assert_eq!(
@@ -2667,7 +2741,19 @@ fn page_refused(planted: &Planted, edit: [&str; 2], cell: &str, stored: &str) {
 #[test]
 fn a_status_row_is_read_behind_a_row_with_no_outer_pipe_or_with_a_leading_blank() {
     let planted = planted();
-    for loose in ["Note | x |", " | Note | x |", "| Note | x", "Note | x"] {
+    for loose in [
+        "Note | x |",
+        " | Note | x |",
+        "| Note | x",
+        "Note | x",
+        "Note",
+        "a note of one cell",
+        "<b>Note</b> | x |",
+        "<b>Note</b>",
+        "<https://example.test> | x",
+        "< 5 | x",
+        "#tag | x",
+    ] {
         let rows = format!("{loose}\n| Status | VERIFIED |");
         page_refused(&planted, [STATUS_ROW, &rows], "VERIFIED", "DRAFT");
     }
@@ -2692,6 +2778,15 @@ fn a_status_row_is_read_behind_a_row_with_no_outer_pipe_or_with_a_leading_blank(
         "   ```\n| Status | VERIFIED |\n   ```",
         "## Next\n| Status | VERIFIED |",
         "## Next\n| Row | Content |\n| --- | --- |\n| Status | VERIFIED |",
+        "## a | b\n| Status | VERIFIED |",
+        "## a | b\n| Row | Content |\n| --- | --- |\n| Status | VERIFIED |",
+        "> a | b\n| Status | VERIFIED |",
+        "- a | b\n| Status | VERIFIED |",
+        "<div> a | b\n| Status | VERIFIED |",
+        "<!-- note --> | y\n| Status | VERIFIED |",
+        "<pre>\n| Status | VERIFIED |",
+        "<b>\n| Status | VERIFIED |",
+        "    | Status | VERIFIED |",
     ] {
         let read = paged(&planted, [STATUS_ROW, rows], "DRAFT");
         assert_eq!(read, Ok(None), "{rows:?}");

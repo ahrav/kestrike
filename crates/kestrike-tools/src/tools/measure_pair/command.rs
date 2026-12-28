@@ -45,6 +45,8 @@ const USAGE: &str =
     "usage: measure-pair lines --workload FILE --samples FILE [--samples-sha256 DIGEST]
                            [--plan FILE] [--sustained-bits-per-second N] [--targets FILE]
                            [--record FILE] [--member NAME=NUMBER]...
+On the measurement road this tool stands last, behind measure-drive:
+docs/agents/tools.md, section The measurement road.
 Prints the MEASURE lines of one samples file of the host pair on standard output and its notes on
 standard error. The first line of the samples file names its form: an object whose form is 2 is a
 measuring driver's file, which gives a line for each of seven rows, and an object with workload,
@@ -645,8 +647,7 @@ fn judged(asked: &Asked) -> Result<(Ended, Vec<String>), String> {
     // it, so no computation of the run stands between a record that is linked and the return.
     if let Some(path) = &asked.record {
         let text = record::text(&workload, &run, &taken, plan.as_deref(), wire);
-        let write = |record: &mut dyn Write| record.write_all(text.as_bytes());
-        created(path, write, File::sync_all, linked, File::metadata)?;
+        published(path, &text)?;
     }
     Ok((ended, observed))
 }
@@ -736,6 +737,11 @@ fn planned(path: &Path, workload: &Workload, run: &str) -> Result<String, String
             "the plan holds bytes behind its seventh line".to_owned(),
         )),
     }
+}
+
+pub(crate) fn published(path: &Path, text: &str) -> Result<(), String> {
+    let write = |record: &mut dyn Write| record.write_all(text.as_bytes());
+    created(path, write, File::sync_all, linked, File::metadata)
 }
 
 /// Publishes the record at `path`, which holds no entry: the record's directory is opened once

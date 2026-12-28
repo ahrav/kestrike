@@ -36,7 +36,7 @@ fn install_restored(
         (tables.lanes(live, &capture, len, &[1]).next()).expect("one reservation splits one lane");
     let installed = lane.install(restored, writer);
     let fold = lane.done();
-    if tables.fold_lanes(live, &capture, [fold]) {
+    if tables.fold_lanes(live, &capture, [fold], None) {
         live.publish_deadline_bound(tables.state.earliest_deadline);
     }
     installed

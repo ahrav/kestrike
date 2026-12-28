@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-deploy-gate-admission-grading-and-halts-command-order",
+  "kind": "contract-change",
+  "changed": "One clause of the invariant of deploy-gate-admission-grading-and-halts in verification/obligations.json is replaced. The clause on the highest expiry that the gate kept for a release id and color, with its list of eight expiries and its floor, goes. In its place a Start, a Rollback and a Resume each carry an order, the pair of a started_s and a counter, and the gate keeps the highest order it decided with that command and its answer: a command above it is decided and becomes the highest, the same command at that order reads its first answer and changes nothing, and every other command at or below it is refused Overtaken, on the gate, on each successor that takes its record and on the gate of a reopen. A successor whose clock stands below the earlier one installs a new Rollback at once where its authorization is current on the successor's own clock and the gate's other checks pass, and a command under a new order installs under an end below, at or above the held one. The gate of a first open that names its predecessor unread holds the order of that open's started_s with the counter 0 as a floor, and a gate that takes a record behind such an open holds the higher of the floor and the record's order, and at one order the floor. A gate that has completed no rebuild records no order above the one it holds: it answers such a command Rebuilding, on a fitting tick and on a refused one, with none of its other checks run, that answer decides nothing, and behind the first rebuild the same command under the same order is decided as one never sent, while a gate that rebuilt once and waits for a later rebuild decides the order it refuses. Four cases of the expiry rule leave the record's tests and nineteen cases join them.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "deploy-gate-admission-grading-and-halts"
+  }
+}

@@ -9,7 +9,7 @@
 
 use super::super::device::IO_UNIT;
 use super::super::record::Crc32c;
-use super::super::recovery::{Session, field, zero};
+use super::super::recovery::{Session, Unwritten, field, zero};
 use crate::failover::records::{ACTIVATION_UNIT, VOLUME, VolumeId};
 use crate::net::ownership::{ActivatedEpoch, ShardGeneration, session_of};
 
@@ -165,6 +165,8 @@ pub enum Fault {
     Damaged(Damage),
     /// The read-back decoded the record of another volume or another tenure `(g, a)`.
     Foreign(Activation),
+    /// A look that holds ends the fresh acquisition before the fencer sends the activation write.
+    Held(Unwritten),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -115,6 +115,7 @@ fn the_relay_reads_a_loss_the_inner_driver_latched_between_its_calls() {
 #[test]
 fn the_relay_reads_a_loss_query_that_unwinds_as_a_loss_and_keeps_it() {
     let (mut disk, control) = relayed();
+    let earlier = disk.loss_word().expect("the inner driver's loss handle");
     control.unwind_next(Some(Unwind::LossQuery));
     let asked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| disk.lost()));
     assert_eq!(
@@ -122,10 +123,17 @@ fn the_relay_reads_a_loss_query_that_unwinds_as_a_loss_and_keeps_it() {
         (Some(true), false),
         "the relay contains the unwound query and reads it as a loss on a live device"
     );
+    let word = disk.loss_word().expect("the relay's loss handle");
+    assert_eq!(
+        (word.is_lost(), earlier.is_lost()),
+        (true, false),
+        "a handle taken behind the unwound query reads the relay's loss, and one taken ahead of it reads the inner driver's latch alone"
+    );
     pick(&mut disk);
+    let kept = disk.loss_word().is_some_and(|word| word.is_lost());
     assert!(
-        disk.lost(),
-        "a later sample that reads no loss keeps the loss the relay recorded"
+        disk.lost() && kept,
+        "a later sample that reads no loss keeps the loss the relay recorded, and so does its loss handle"
     );
 }
 
@@ -225,7 +233,7 @@ fn each_sampled_call_of_the_relay_keeps_the_loss_its_one_sample_reads() {
         for unwinds in [true, false] {
             let (disk, control) = sim(config(modeled));
             let (disk, registry) = gate_fixture::reserving(disk);
-            let capped = Capped::new(disk, 32 * u64::from(BLOCK))
+            let capped = Capped::new(disk.with_medium_open(), 32 * u64::from(BLOCK))
                 .unwrap_or_else(|(refusal, _)| panic!("the cap fits the device: {refusal:?}"));
             let mut disk = Relayed::over(capped);
             let buffer = arena.acquire(PoolKind::ReadResponse).unwrap();

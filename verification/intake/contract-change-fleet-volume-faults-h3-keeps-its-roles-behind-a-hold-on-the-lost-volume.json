@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-fleet-volume-faults-h3-keeps-its-roles-behind-a-hold-on-the-lost-volume",
+  "kind": "contract-change",
+  "changed": "fleet-volume-faults-retain-an-impaired-volume-and-replace-a-lone-loss-once changes in the clause on the takeover over a replacement, on the tree where the fleet builds a hold's status with the product's host::recover::held_status. The final status of a restart that holds at a device check moves no health bit, so H3 reads healthy while it holds s3 on the lost volume and the loop names no other host standby of shards 1 and 2. The host that takes s3 over on the replacement is H0 as before, and the two cases of that takeover are unchanged. It read: \"while H3 holds s3 on the lost volume and its roles of shards 1 and 2 have moved:\" It reads: \"while H3 holds s3 on the lost volume and keeps its roles of shards 1 and 2:\" net::takeover_history_tests::fleet::tests::a_first_fresh_activation_ends_each_recovery_status_of_the_displaced_volume and the_end_of_a_live_attach_is_due_for_a_down_host_outside_the_shard_record_s_roles read the kept roles: no pair of another host is enrolled on s0's volume, and no end of H3's attaches of shards 1 and 2 is due while H3 is down.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "fleet-volume-faults-retain-an-impaired-volume-and-replace-a-lone-loss-once",
+    "reason": "That record states what H3's hold on the lost volume leaves of its standby roles, and now states what the joined tree's cases read."
+  }
+}

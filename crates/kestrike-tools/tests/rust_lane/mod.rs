@@ -28,6 +28,8 @@
 #![cfg(target_os = "linux")]
 
 pub(crate) mod cancel;
+mod commit;
+mod evidence;
 pub(crate) mod fixture;
 pub(crate) mod lock;
 pub(crate) mod peak_attempt;
@@ -78,9 +80,8 @@ const PASS: Duration = Duration::from_millis(10);
 pub(crate) const STUB_CARGO: &str = r#"#!/usr/bin/env bash
 [ -z "${STUB_ENV_DUMP:-}" ] || env > "$STUB_ENV_DUMP"
 if [ -n "${STUB_WATCH:-}" ]; then
-  env -0 > "$STUB_WATCH_LOG.env" || exit 98
   for watched in $STUB_WATCH; do
-    grep -qz -- "^$watched=" "$STUB_WATCH_LOG.env"
+    grep -qz -- "^$watched=" "/proc/$$/environ"
     case $? in
       0) echo "$watched set $*" ;;
       1) echo "$watched unset $*" ;;

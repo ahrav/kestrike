@@ -19,7 +19,7 @@ use crate::restart::{bounded, executable};
 
 /// The Quint stand-in that ends each command at once with an empty log, after it writes its arguments to
 /// `argv` beside itself, each followed by a NUL byte.
-const SILENT: &str = "#!/bin/sh\n[ \"$1\" != --version ] || exec echo 0.33.0\nprintf '%s\\0' \"$@\" > \"${0%/*}/argv\"\nexit 0\n";
+pub(super) const SILENT: &str = "#!/bin/sh\n[ \"$1\" != --version ] || exec echo 0.33.0\nprintf '%s\\0' \"$@\" > \"${0%/*}/argv\"\nexit 0\n";
 /// The Quint stand-in whose every command fails.
 const FAILS: &str = "#!/bin/sh\n[ \"$1\" != --version ] || exec echo 0.33.0\nexit 1\n";
 /// The Git stand-in that answers the two reads of the tool's heading, the head's revision and the changed
@@ -29,7 +29,7 @@ const GIT: &str =
 
 /// What one run of `case` over the stand-in `quint` left, and the arguments the stand-in's last command
 /// took, if it wrote them, each as [`stated`] gives it.
-fn run(quint: &str, case: &str) -> (Outcome, Option<Vec<String>>) {
+pub(super) fn run(quint: &str, case: &str) -> (Outcome, Option<Vec<String>>) {
     let dir = scratch(quint);
     executable(&dir.0.join("bin/git"), GIT);
     let mut command = tool(&tree());
@@ -343,7 +343,7 @@ const CASES: [(&str, &str); 34] = [
     ),
 ];
 
-fn listing(operands: &[&str]) -> (Option<i32>, String, String) {
+pub(super) fn listing(operands: &[&str]) -> (Option<i32>, String, String) {
     let mut command = tool(&tree());
     command.arg("cases").args(operands).stdin(Stdio::null());
     let ended = bounded(command, Duration::from_secs(300));
@@ -351,7 +351,7 @@ fn listing(operands: &[&str]) -> (Option<i32>, String, String) {
     (ended.status.code(), text(ended.stdout), text(ended.stderr))
 }
 
-fn declared(case: &Object) -> String {
+pub(super) fn declared(case: &Object) -> String {
     let word = |key: &str| match member(case, key) {
         Value::String(text) => text.to_string(),
         other => panic!("{key} is a text: {other:?}"),

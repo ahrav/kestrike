@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-a-get-waits-on-its-read-while-its-owner-answers-the-mixed-peer-s-ring-of-four",
+  "kind": "contract-change",
+  "changed": "The invariant of the record a-get-waits-on-its-read-while-its-owner-answers said that two parked and two reading GETs of one peer outlive their ladders over a ring of three entries. The clause now says a ring of four, the narrowest that start admits for that peer, and names what the four are for: one PUT, two GETs parked beside it and one GET more on a read.",
+  "property_action": {
+    "action": "none",
+    "reason": "Since the commit 872ec902010d the case parked_and_reading_gets_of_one_peer_outlive_their_ladders_over_the_narrowest_ring_start_admits reads four as the narrowest ring that start admits, and all four GETs complete over it. The clause kept the older width, so a reader took a ring of three for one that start admits. The case and the code are unchanged."
+  }
+}

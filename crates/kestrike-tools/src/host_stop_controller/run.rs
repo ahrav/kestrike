@@ -16,20 +16,23 @@
 //! attempts to remove `injection/` while holding the lock.
 
 use std::ffi::OsStr;
+use std::fs::File;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::context::{Command, Context, Stream, beside, list_repr, pure, seconds};
 use super::controller::{Controller, Kind, Preflight, ascii, window};
 use super::fault::{Fault, Halt};
 use crate::gameday::{FleetBounds, TBD, exact, roles_reach, shown};
 use crate::host_stop::{
-    DETAIL_MAX, Departure, Files, Links, LockError, Number, ProbeError, Run, SKEW_SECONDS,
-    STEPS_LINE, Seam, USER_SHUTDOWN, USER_STOP, build_roles, check_run, encoded, gd2_of, in_memory,
-    kept_outside, lock, package_placed, posix_seconds, probe, read_bytes, read_json, read_operator,
-    read_snapshot, stands, steps_tail, sync_directory,
+    DETAIL_MAX, Departure, Files, Links, LockError, Number, ProbeError, Run, SKEW_SECONDS, SPENT,
+    STEPS_LINE, Seam, Step, USER_SHUTDOWN, USER_STOP, Unwritten, build_roles, check_run, encoded,
+    gd2_of, in_memory, kept_outside, launch_time, lock, package_placed, posix_seconds, probe,
+    publish, read_bytes, read_json, read_operator, read_snapshot, stands, steps_tail,
+    sync_directory, within,
 };
 use crate::json::{Object, Value};
 use crate::plants::files::strerror;
@@ -37,6 +40,12 @@ use crate::python::{repr, repr_float};
 use crate::text::{Text, push_backslashed, text};
 
 pub(super) const TOOL: &str = "host-stop-controller: ";
+
+struct Place {
+    root: PathBuf,
+    held: File,
+    approvals: File,
+}
 
 /// Runs `command` on `cx` and returns the exit code. For `run`: 0 for a run that ends with the
 /// restoration pending, 1 for an abort, 2 for a refusal or a signal raised before the run starts to
@@ -66,6 +75,7 @@ pub(super) const TOOL: &str = "host-stop-controller: ";
 /// panic the entry catches has already passed the process's panic hook, which the process owns.
 pub fn entry<S: Seam, F: Files>(command: &Command, cx: &mut Context<'_, S, F>) -> u8 {
     let (Command::Run { operator, .. }
+    | Command::Watch { operator, .. }
     | Command::Restore { operator, .. }
     | Command::Seal { operator, .. }) = command;
     let mut written = Vec::new();
@@ -79,6 +89,7 @@ pub fn entry<S: Seam, F: Files>(command: &Command, cx: &mut Context<'_, S, F>) -
             Command::Run {
                 package, evidence, ..
             } => controller.run(package, evidence),
+            Command::Watch { evidence, .. } => controller.watch(evidence),
             Command::Restore {
                 evidence, reviewed, ..
             } => controller.restore(evidence, reviewed.as_deref()),
@@ -118,9 +129,7 @@ pub fn entry<S: Seam, F: Files>(command: &Command, cx: &mut Context<'_, S, F>) -
                     "signal {raised} before the seal's mark; this seal wrote no collected.json and \
                      the run's marks stand as they were"
                 ),
-                // `restore` returns 1 for a signal its armed span raises, so of these two commands
-                // `run` alone reaches this arm.
-                Command::Run { .. } | Command::Restore { .. } => {
+                Command::Run { .. } | Command::Watch { .. } | Command::Restore { .. } => {
                     format!("signal {raised} before any mark; nothing written")
                 }
             };
@@ -165,10 +174,12 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         if !self.written.is_empty() {
             return Err(Halt::order("a run starts with marks written"));
         }
-        let (root, run, roles) = self.armed(|c| c.before_injection(package, evidence))?;
-        let injection = beside(&root, "injection");
+        let (place, run, roles) = self.armed(|c| c.before_injection(package, evidence))?;
+        let injection = beside(&place.root, "injection");
+        let root = within(&place.held);
+        let made = beside(&root, "injection");
         self.cx.record.hold();
-        if let Err(error) = self.cx.files.mkdir(&injection) {
+        if let Err(error) = self.cx.files.mkdir(&made) {
             self.cx.record.end_hold();
             return Err(Halt::refused(text!(
                 Text::from_os(injection.as_os_str()),
@@ -177,15 +188,15 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
             )));
         }
         self.injection = Some(injection.clone());
-        let mut held = None;
         let ended = caught(|| {
-            let lock = lock(self.cx.files, &injection)
+            let lock = lock(self.cx.files, &made)
                 .map_err(|error| Fault::Refusal(lock_sentence(&injection, &error)))?;
             let kind = lock.file_system(self.cx.files);
-            held = Some(lock);
-            if let Some(sentence) = memory_refusal(&injection, kind) {
+            self.held = Some(lock);
+            if let Some(sentence) = memory_refusal(&injection, kind, MARKS) {
                 return Err(Halt::Fault(Fault::Refusal(sentence)));
             }
+            self.spend(&place.approvals)?;
             self.inject(&root, &run, &roles)
         });
         self.cx.record.disarm();
@@ -210,16 +221,16 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         };
         if self.written.contains(&"roles") {
             let code = self.abort(cause, guardrail, &detail, may_stand);
-            drop(held);
+            self.held = None;
             return Ok(code);
         }
         let mut what = detail;
         what.push_str(" before roles.json stood; ");
         what.push_text(&Text::from_os(injection.as_os_str()));
-        let Some(held) = held else {
+        let Some(held) = self.held.take() else {
             what.push_str(
                 " is left as it stands, since this run never held its lock: remove it before \
-                 another run, once no run, restore or seal holds it",
+                 another run, once no run, watch, restore or seal holds it",
             );
             return Err(Halt::Refused {
                 sentence: what,
@@ -229,12 +240,22 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         let files = self.cx.files;
         let removed = caught(|| {
             Ok(files
-                .rmdir(&injection)
+                .rmdir(&made)
                 .and_then(|()| sync_directory(files, &root)))
         });
         drop(held);
+        let spent = self.spent.take();
         let failed = match removed {
-            Ok(Ok(())) => return Err(Halt::refused(text!(what, " is removed"))),
+            Ok(Ok(())) => {
+                let removed = text!(what, " is removed");
+                return Err(match spent {
+                    Some(spent) => Halt::Refused {
+                        sentence: text!(removed, spent),
+                        may_stand: true,
+                    },
+                    None => Halt::refused(removed),
+                });
+            }
             Ok(Err(error)) => Text::from(strerror(&error)),
             Err(halt) => halt_text(halt),
         };
@@ -244,6 +265,7 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
                 " may stand, since its removal failed or is unsynced (",
                 failed,
                 "): remove it before another run",
+                spent.unwrap_or_default(),
             ),
             may_stand: true,
         })
@@ -269,7 +291,7 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         &mut self,
         package: &Path,
         evidence: &OsStr,
-    ) -> Result<(std::path::PathBuf, Run, Value), Halt> {
+    ) -> Result<(Place, Run, Value), Halt> {
         self.cx.record.release()?;
         let at = self.monotonic();
         let start = self.wall();
@@ -331,26 +353,156 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         package_placed(&root, package)?;
         probe(self.cx.files, &root).map_err(|error| probe_refusal(&root, &error))?;
         let files = self.cx.files;
-        let kind = files
-            .open_directory(&root, Links::Refuse)
-            .and_then(|directory| files.file_system(&directory));
-        if let Some(sentence) = memory_refusal(&root, kind) {
+        let (held, kind) = match files.open_directory(&root, Links::Refuse) {
+            Ok(held) => {
+                let kind = files.file_system(&held);
+                (Some(held), kind)
+            }
+            Err(error) => (None, Err(error)),
+        };
+        if let Some(sentence) = memory_refusal(&root, kind, MARKS) {
             return Err(Halt::refused(sentence));
         }
+        let held = held.expect("a file system's type is read from an open directory");
         let copy = beside(&root, "package.json");
-        if read_bytes(&copy, &Text::from_os(copy.as_os_str()), limit)? != raw {
+        let read = beside(&within(&held), "package.json");
+        if read_bytes(&read, &Text::from_os(copy.as_os_str()), limit)? != raw {
             return Err(Halt::refused(text!(
                 Text::from_os(copy.as_os_str()),
                 " holds other bytes than --package, so the judge would refuse the run's evidence",
             )));
         }
+        let approvals = self.unspent(&root, &held)?;
         match self.before_roles(&run, (start, at)) {
             Err(Halt::Aborted(aborted)) => Err(Halt::refused(text!(
                 aborted.detail(),
                 " before injection/ was made",
             ))),
-            Ok(roles) => Ok((root, run, roles)),
+            Ok(roles) => {
+                let place = Place {
+                    root,
+                    held,
+                    approvals,
+                };
+                Ok((place, run, roles))
+            }
             Err(other) => Err(other),
+        }
+    }
+
+    fn unspent(&self, root: &Path, held: &File) -> Result<File, Halt> {
+        let (named, spent) = self.approved();
+        let files = self.cx.files;
+        let directory = self.operator.directory();
+        let approvals = files
+            .open_directory(directory, Links::Refuse)
+            .map_err(|error| {
+                Halt::refused(text!(
+                    Text::from_os(directory.as_os_str()),
+                    ", the operator file's directory, cannot be opened, so whether the approval \
+                     is spent is unknown: ",
+                    &strerror(&error),
+                ))
+            })?;
+        let kind = files.file_system(&approvals);
+        if let Some(sentence) = memory_refusal(directory, kind, SPENT_MARK) {
+            return Err(Halt::refused(sentence));
+        }
+        let through = within(&approvals);
+        probe(files, &through).map_err(|error| probe_refusal(directory, &error))?;
+        let entry = |path: &Path| {
+            let name = path.file_name().expect("an approved name is one component");
+            through.join(name)
+        };
+        let same = match (held.metadata(), files.lstat(&entry(&named))) {
+            (Ok(given), Ok(approved)) => {
+                (given.dev(), given.ino()) == (approved.dev(), approved.ino())
+            }
+            _ => false,
+        };
+        if !same {
+            return Err(Halt::refused(text!(
+                "the approval names the evidence directory ",
+                Text::from_os(named.as_os_str()),
+                ", and ",
+                Text::from_os(root.as_os_str()),
+                " is no such directory or another one",
+            )));
+        }
+        match stands(files, &entry(&spent)) {
+            Ok(false) => Ok(approvals),
+            Ok(true) => Err(Halt::refused(spent_sentence(&spent))),
+            Err(error) => Err(Halt::refused(text!(
+                Text::from_os(spent.as_os_str()),
+                " cannot be looked up, so whether the approval is spent is unknown: ",
+                &strerror(&error),
+            ))),
+        }
+    }
+
+    /// `approved` returns the approved evidence directory and the spent mark's path, both in the
+    /// operator file's directory.
+    fn approved(&self) -> (PathBuf, PathBuf) {
+        let name = self.operator.approval().evidence();
+        let name = name.to_str().expect("an approved evidence name is ASCII");
+        let directory = self.operator.directory();
+        (
+            beside(directory, name),
+            beside(directory, &format!("{name}{SPENT}")),
+        )
+    }
+
+    fn spend(&mut self, approvals: &File) -> Result<(), Halt> {
+        let (_, spent) = self.approved();
+        let approval = self.operator.approval();
+        let mut mark = Object::new();
+        for (key, value) in [
+            ("approver", approval.approver()),
+            ("package_sha256", approval.package_sha256()),
+            ("instance", approval.instance()),
+            ("not_after", approval.not_after()),
+            ("evidence", approval.evidence()),
+        ] {
+            mark.insert(key, Value::String(value.clone()));
+        }
+        mark.insert("time", Value::Float(self.wall()));
+        let what = Text::from_os(spent.as_os_str());
+        let data = encoded(&Value::Object(mark), &what, self.cx.mark_bound())
+            .map_err(|refusal| Fault::Refusal(refusal.message().clone()))?;
+        let name = spent.file_name().expect("a spent mark has a name");
+        let clause = |stands: &str| {
+            text!(
+                "; the approval ",
+                stands,
+                &what,
+                ", and where that mark stands another run needs the owner's new approval",
+            )
+        };
+        self.spent = Some(clause("may be spent by "));
+        let written = publish(self.cx.files, &within(approvals), name, &data);
+        self.spent = match &written {
+            Ok(()) => Some(clause("is spent by ")),
+            Err(Unwritten::Failed { .. } | Unwritten::Stalled | Unwritten::Removed { .. }) => None,
+            Err(
+                Unwritten::MayStand { .. }
+                | Unwritten::RemovalUnsynced { .. }
+                | Unwritten::Stands { .. },
+            ) => Some(clause("may be spent by ")),
+        };
+        match written {
+            Ok(()) => Ok(()),
+            Err(Unwritten::Failed {
+                step: Step::Link,
+                error,
+            }) if error.raw_os_error() == Some(libc::EEXIST) => {
+                Err(Halt::Fault(Fault::Refusal(spent_sentence(&spent))))
+            }
+            Err(unwritten) => Err(Halt::Fault(Fault::Refusal(text!(
+                "the approval's spent mark ",
+                what,
+                " is not known to stand synced, so no run starts under the approval: ",
+                unwritten.sentence(&spent),
+            )))),
         }
     }
 
@@ -430,8 +582,10 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         let mut line = Text::from(TOOL);
         line.push_text(run.instance());
         line.push_str(&format!(
-            " stopped and observed for {} s; the restoration is pending and the alarms are no \
-             longer watched: {ahead}",
+            " stopped and observed for {} s; the restoration is pending, and from here no \
+             command reads the alarms: run watch now, which reads the target's state, and no \
+             alarm, to the run window's end; where an alarm fires, end watch and follow GD-2's \
+             restoration steps before any start; {ahead}",
             self.operator.observe_seconds()
         ));
         self.cx.say(Stream::Out, &line);
@@ -450,10 +604,9 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         }
         self.quiet(None)?;
         let request_at = self.monotonic();
-        self.request_at = Some(request_at);
         let effect = seconds(self.operator.effect_timeout_seconds());
-        let requested = self.ready()?;
-        self.requested = Some(requested);
+        let (requested, checked_at) = self.ready()?;
+        self.requested = Some((requested, checked_at));
         let mut request = Object::new();
         request.insert("instance", Value::String(run.instance().clone()));
         request.insert("time", Value::Float(requested));
@@ -593,11 +746,21 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
                 break;
             }
             if self.confirms(&record, seconds(requested)) {
+                let last_launch = match launch_time(record.launch()) {
+                    Ok(last_launch) => last_launch,
+                    Err(failed) => {
+                        seen =
+                            Text::from("the target reads stopped and its record dates no launch: ");
+                        seen.push_text(&failed.sentence());
+                        continue;
+                    }
+                };
                 let mut stopped = Object::new();
                 stopped.insert("instance", Value::String(instance.clone()));
                 stopped.insert("state", Value::String(Text::from("stopped")));
                 stopped.insert("time", Value::Float(at));
                 stopped.insert("request", request.clone());
+                stopped.insert("launch", last_launch.value());
                 return Ok(Value::Object(stopped));
             }
             seen = Text::from("the target reads stopped and its record ");
@@ -630,14 +793,14 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         let Some(at) = posix_seconds(second) else {
             return false;
         };
-        let (Some(launched), Some(returned), Some(request_at)) =
-            (self.launched, self.returned, self.request_at)
+        let (Some(launched), Some(returned), Some((_, checked_at))) =
+            (self.launched, self.returned, self.requested)
         else {
             return false;
         };
         let skew = SKEW_SECONDS as f64;
-        let lower = requested + (launched - request_at) - skew;
-        let upper = requested + (returned - request_at) + skew;
+        let lower = requested + (launched - checked_at) - skew;
+        let upper = requested + (returned - checked_at) + skew;
         lower <= at as f64 && (at + 1) as f64 <= upper
     }
 
@@ -759,16 +922,11 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
 }
 
 impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
-    /// The abort mark uses wall time unless `sent` is true and both `requested` and `request_at`
-    /// are present. It then uses the later of the wall time and `requested` plus the monotonic
-    /// seconds since `request_at`.
     fn abort_time(&self) -> f64 {
         let wall = self.wall();
-        match (self.sent, self.requested, self.request_at) {
-            (true, Some(requested), Some(request_at)) => {
-                wall.max(requested + (self.monotonic() - request_at))
-            }
-            _ => wall,
+        match self.requested {
+            Some((requested, checked_at)) => wall.max(requested + (self.monotonic() - checked_at)),
+            None => wall,
         }
     }
 
@@ -806,6 +964,15 @@ fn halt_text(halt: Halt) -> Text {
     }
 }
 
+fn spent_sentence(spent: &Path) -> Text {
+    text!(
+        "the approval admits no run: an entry stands at ",
+        Text::from_os(spent.as_os_str()),
+        ", the name of its spent mark, and a run needs the owner's new approval, which names \
+         another evidence directory",
+    )
+}
+
 pub(super) fn lock_sentence(directory: &Path, error: &LockError) -> Text {
     let mut sentence = Text::from_os(directory.as_os_str());
     match error {
@@ -813,7 +980,7 @@ pub(super) fn lock_sentence(directory: &Path, error: &LockError) -> Text {
             sentence.push_str(&format!(" cannot be opened: {}", strerror(error)));
         }
         LockError::Taken(error) => sentence.push_str(&format!(
-            " is held by a run, restore or seal that has not ended: {}",
+            " is held by a run, watch, restore or seal that has not ended: {}",
             strerror(error)
         )),
     }
@@ -836,20 +1003,31 @@ pub(super) fn probe_refusal(root: &Path, error: &ProbeError) -> Halt {
     }
 }
 
-fn memory_refusal(directory: &Path, kind: io::Result<u32>) -> Option<Text> {
+const MARKS: (&str, &str) = ("the run's marks", "the evidence directory");
+const SPENT_MARK: (&str, &str) = ("the approval's spent mark", "the operator file's directory");
+
+fn memory_refusal(
+    directory: &Path,
+    kind: io::Result<u32>,
+    (lost, kept): (&str, &str),
+) -> Option<Text> {
     match kind.map(in_memory) {
         Ok(None) => None,
         Ok(Some(name)) => Some(text!(
             Text::from_os(directory.as_os_str()),
             " is on ",
             name,
-            ", which keeps its files in memory, so a restart of the host would lose the run's \
-             marks; keep the evidence directory on a disk file system",
+            ", which keeps its files in memory, so a restart of the host would lose ",
+            lost,
+            "; keep ",
+            kept,
+            " on a disk file system",
         )),
         Err(error) => Some(text!(
             Text::from_os(directory.as_os_str()),
-            "'s file system cannot be read, so whether the run's marks would hold across a \
-             restart of the host is unknown: ",
+            "'s file system cannot be read, so whether ",
+            lost,
+            " would hold across a restart of the host is unknown: ",
             &strerror(&error),
         )),
     }
@@ -859,15 +1037,15 @@ fn start_words(left: f64, late: &str) -> String {
     let bound = format!(
         "A start before {late} may end the judge's observation before the run window's end"
     );
+    let start = "start the instance and run restore once watch has exited 0";
     let wait = left.ceil();
     if wait.is_finite() && wait >= 1.0 {
         format!(
-            "wait {wait:.0} s, then start the instance and run restore. {bound}. The wait counts \
-             from this line on this host's wall clock, and the bound is a POSIX second on that \
-             clock"
+            "{start} and {wait:.0} s have passed. {bound}. The wait counts from this line on \
+             this host's wall clock, and the bound is a POSIX second on that clock"
         )
     } else {
-        format!("start the instance, then run restore. {bound}")
+        format!("{start}. {bound}")
     }
 }
 

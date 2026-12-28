@@ -640,7 +640,7 @@ fn naming_other_than(kind: Device) -> Vec<Cause> {
 #[test]
 fn an_unaccounted_device_fault_kind_fails_the_link_guard() {
     let table = fault_kinds(SIM).expect("the committed documentation parses");
-    assert_eq!(table.len(), 16, "{table:?}");
+    assert_eq!(table.len(), 17, "{table:?}");
     assert!(
         table
             .iter()

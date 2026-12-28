@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-volume-replacement-actuation-detach-ends-first",
+  "kind": "contract-change",
+  "changed": "A loss attempt ends the entry of each host but the owner that it detaches ahead of the detach, by one write of the displaced volume's record at the version its witness read, and each detach requires that record at the version the write left. The attempt and a same-volume takeover so contend for one version, where a takeover whose mark committed behind the barrier's last read could lose its device to the detach. An attempt over a volume that reads available again is withdrawn within the attempt bound, and a shard with a pending receipt and no named spare enrolls a standby over such a volume. A step whose clock reading is absent writes no fence mark. The invariant's limit on the takeover inside the detach's window is gone, and it states two limits in its place: a detach of an instance that a gone entry alone binds, and an owner's mark beside a named spare whose standby is lost over a lost volume.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-volume-replacement-actuation",
+    "reason": "The invariant states the change in the clause DETACH-ENDS-FIRST and in WITHDRAW-HEALTHY and RESUMES. The case the_barrier_s_volume_write_and_the_takeover_s_compare_and_swap_commit_in_one_order runs the loop's step beside the takeover at six places of the step; with the barrier's end taken out it finds a detach of the new tenure's device. The cases of failover/zone_loop_tests/replace_closure.rs park the real writers at the same places for the mark, the abandon, the rejection, the flip, the hold, a stop of the loop and a lost reply."
+  }
+}

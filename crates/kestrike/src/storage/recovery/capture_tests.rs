@@ -64,6 +64,7 @@ pub(crate) fn limits() -> LoadLimits {
         slot_count: 8,
         n_max: 8,
         record_chunk_len: 8192,
+        extents: crate::storage::geometry::EXTENT_LIMIT as usize,
     }
 }
 pub(crate) fn drain(s: &Storage<TestPlatform>) -> Vec<CaptureEntry> {
@@ -158,6 +159,25 @@ pub(crate) fn pass_standing<R>(
             during(&s, counter)
         }
     }
+}
+/// `during` sees the capture before the walk begins. The side list has room for all `members` one-extent members and contains the first `removed`.
+pub(crate) fn pass_removed<R>(
+    members: u8,
+    removed: u8,
+    during: impl FnOnce(&Storage<TestPlatform>, u32) -> R,
+) -> R {
+    let slots = usize::from(members);
+    let s = storage(slots, &index_config(&[slots], (1, 1), 2));
+    let ids: Vec<_> = (0..members)
+        .map(|n| completed(&s, key(n)).publish(TRIES, &mut budget()).unwrap())
+        .collect();
+    let counter = s.start_capture(slots, true, slots).unwrap();
+    for n in 0..removed {
+        s.remove(&key(n), ids[usize::from(n)], TRIES, &mut budget())
+            .unwrap();
+    }
+    assert_eq!(s.capture_side_len(counter), Ok(usize::from(removed)));
+    during(&s, counter)
 }
 /// When a snapshot member is removed before the cursor reaches it, the checkpoint preserves its pre-removal ownership and disjoint member extents across unit reuse and reload.
 #[test]
@@ -1018,6 +1038,38 @@ fn config() -> CaptureConfig {
     }
 }
 #[test]
+fn a_pressed_pass_writes_at_the_fast_interval_and_the_next_pass_starts_paced() {
+    let covering = CaptureConfig {
+        paced_unit_ns: 40_960,
+        fast_unit_ns: 20_480,
+        q_cap: 65536,
+        ..config()
+    };
+    let mut p = CapturePolicy::new(covering, 0, &mut engine()).unwrap();
+    p.press(0);
+    assert_eq!(p.unit_price(), None, "no pass is in flight");
+    p.started(1_000).unwrap();
+    assert!(p.unit_due(1_000, 65536) && p.unit_price().is_none());
+    p.submitted_run(1_000, 32).unwrap();
+    let paced = 1_000 + 32 * 40_960;
+    assert!(!p.unit_due(paced - 1, 65536) && p.unit_due(paced, 65536));
+    p.submitted_run(paced, 32).unwrap();
+    let pressed = paced + 10;
+    assert!(!p.unit_due(pressed, 65536));
+    p.press(pressed);
+    assert_eq!(p.unit_price(), Some((20_480, 40_960)));
+    assert!(p.unit_due(pressed, 65536));
+    p.submitted_run(pressed, 32).unwrap();
+    let fast = pressed + 32 * 20_480;
+    assert!(!p.unit_due(fast - 1, 65536) && p.unit_due(fast, 65536));
+    p.finished();
+    assert_eq!(p.unit_price(), None);
+    p.started(fast).unwrap();
+    assert_eq!(p.unit_price(), None);
+    p.submitted_run(fast, 32).unwrap();
+    assert!(!p.unit_due(fast + 32 * 40_960 - 1, 65536));
+}
+#[test]
 fn q_cap_rule_survives_paced_burst() {
     let cfg = config();
     let mut policy = CapturePolicy::new(cfg, 0, &mut engine()).unwrap();
@@ -1187,6 +1239,37 @@ fn capture_triggers() {
     assert!(!p.due(0, true, false));
     assert!(p.due(0, true, true));
 }
+
+#[test]
+fn unchanged_restarts_the_ceiling_and_clears_the_bytes_of_an_idle_policy() {
+    let cfg = config();
+    let mut p = CapturePolicy::new(cfg, 0, &mut engine()).unwrap();
+    p.changed_bytes(cfg.byte_trigger);
+    assert!(p.due(0, false, false));
+    p.unchanged(700);
+    assert!(!p.due(700, false, false), "the byte count is cleared");
+    assert!(!p.due(700 + cfg.time_ceiling_ns - 1, false, false));
+    assert!(
+        p.due(700 + cfg.time_ceiling_ns, false, false),
+        "the ceiling counts from the call"
+    );
+    p.started(2_000).unwrap();
+    p.unchanged(5_000);
+    p.finished();
+    assert!(!p.due(2_000 + cfg.time_ceiling_ns - 1, false, false));
+    assert!(
+        p.due(2_000 + cfg.time_ceiling_ns, false, false),
+        "a call during a pass keeps the ceiling at the pass's start"
+    );
+    p.started(4_000).unwrap();
+    p.changed_bytes(cfg.byte_trigger);
+    p.unchanged(4_500);
+    p.finished();
+    assert!(
+        p.due(4_000, false, false),
+        "a call during a pass keeps the bytes fed during it"
+    );
+}
 #[test]
 fn load_guard_refuses() {
     let a = entry(0, 1, 0);
@@ -1322,6 +1405,7 @@ pub(crate) fn recorded(seed: u64) -> CaptureTrace {
             .volume
             .record
             .chunk_len,
+        extents: crate::storage::geometry::EXTENT_LIMIT as usize,
     };
     let loaded = guarded_load(decoded, limit, &engine());
     let load_events = loaded.events().collect();
@@ -1931,6 +2015,220 @@ fn a_proof_on_a_storage_whose_words_bind_no_layout_is_refused_ahead_of_the_suffi
         assert!(
             removed.is_ok(),
             "{name}: a removal behind the refused proof: {removed:?}"
+        );
+    }
+}
+
+/// `cut_intact` and the next capture start return `NoFreeCheckpointSlot` when the bound layout holds zero delta blocks or fails `Layout::check_floor`. A subsequent fill and removal both succeed.
+#[test]
+fn a_proof_on_a_storage_whose_bound_layout_holds_no_delta_block_is_refused_and_requires_no_suffix()
+{
+    use super::super::config::StorageConfig;
+    use super::super::device::BlockWrite;
+    use super::super::publish_tests::{PAGE, storage_config, storage_from};
+    use super::super::volume_fixture::prefix_layout;
+    use crate::failover::records::{Layout, LayoutRefusal, delta_blocks};
+    use crate::storage::IO_UNIT;
+    let tenure = (crate::net::ownership::Shard::new(7).unwrap(), 2);
+    let floor = Layout {
+        units: 16,
+        slots: 7,
+        slot_units: 1,
+        entries: 0,
+    };
+    assert_eq!(
+        (floor.check_floor(), floor.check_created()),
+        (
+            Ok(()),
+            Err(LayoutRefusal::TooFewDeltaBlocks {
+                units: 16,
+                least: 22
+            })
+        ),
+        "premise: the layout stands at its floor"
+    );
+    let few = Layout { slots: 2, ..floor };
+    assert_eq!(
+        (few.check_floor(), delta_blocks(&few)),
+        (Err(LayoutRefusal::TooFewSlots { slots: 2 }), 5),
+        "premise: the layout fails its floor and holds delta blocks"
+    );
+    let rows = [
+        ("at its floor", floor, false),
+        ("one more unit", Layout { units: 17, ..floor }, true),
+        ("below its floor's slots", few, false),
+        ("at the fewest slots", Layout { slots: 3, ..floor }, true),
+    ];
+    for (name, bound, proves) in rows {
+        assert_eq!(
+            bound.check_floor().is_ok() && delta_blocks(&bound) > 0,
+            proves,
+            "{name}: premise: {bound:?}"
+        );
+        let config = StorageConfig {
+            volume: crate::storage::test_volume_with(5 * IO_UNIT, bound.units, 4),
+            ..storage_config(4)
+        };
+        let index = index_config(&[4], (1, 1), 2);
+        let s = storage_from(&config, &index, TestPlatform::heap(PAGE));
+        let (own, units) = (prefix_layout(&s).units, bound.units);
+        assert_eq!(
+            own, units,
+            "{name}: premise: the layout spans the storage's metadata units"
+        );
+        completed(&s, key(1)).publish(TRIES, &mut budget()).unwrap();
+        let counter = s.start_capture(8, true, 8).unwrap();
+        assert_eq!(drain(&s).len(), 1, "{name}: premise: the pass walked");
+        s.set_attached_layout(bound).unwrap();
+        s.set_block_write(BlockWrite::Atomic).unwrap();
+        let required = || s.pool().capture_lock().unwrap().suffix.required();
+        let proof = s.cut_intact(tenure, counter).map(CutIntact::counter);
+        if proves {
+            assert_eq!(proof, Ok(counter), "{name}");
+            assert!(required(), "{name}: the proof requires the suffix");
+            continue;
+        }
+        assert_eq!(proof, Err(CaptureError::NoFreeCheckpointSlot), "{name}");
+        assert!(!required(), "{name}: the refused proof requires no suffix");
+        finish(&s, counter).unwrap();
+        assert_eq!(
+            s.start_capture(8, true, 8),
+            Err(CaptureError::NoFreeCheckpointSlot),
+            "{name}: a start behind the attach"
+        );
+        assert!(!required(), "{name}: the refused start requires no suffix");
+        let published = completed(&s, key(2)).publish(TRIES, &mut budget());
+        let published = published.unwrap_or_else(|refused| panic!("{name}: {refused:?}"));
+        let removed = s.remove(&key(2), published, TRIES, &mut budget());
+        assert!(
+            removed.is_ok(),
+            "{name}: a removal behind the refused proof: {removed:?}"
+        );
+    }
+}
+
+/// The returned closure models attach ordering: the pool advances its capture epoch before publishing `tenure` and `layout` together with `BlockWrite::Atomic`.
+fn attach_ahead_of_the_words(
+    tenure: (crate::net::ownership::Shard, u64),
+    layout: crate::failover::records::Layout,
+) -> impl FnOnce(&super::super::owner::Pool) {
+    move |pool| {
+        pool.replaced();
+        let publication = (pool.journal_words().claim()).expect("the words' first claim");
+        publication.publish(
+            tenure,
+            Some(layout),
+            super::super::device::BlockWrite::Atomic,
+        );
+    }
+}
+
+fn words_hook_armed() -> bool {
+    super::super::capture::AHEAD_OF_WORDS.with(|ahead| ahead.borrow().is_some())
+}
+
+/// `cut_intact` returns `Replaced` and leaves the suffix log unrequired when the hook's attach runs inside the call. In the control row the same attach runs before the pass starts, and the proof requires the suffix.
+#[test]
+fn a_proof_that_an_attach_lands_inside_is_judged_under_the_attach_s_epoch() {
+    use super::super::capture::AHEAD_OF_WORDS;
+    use super::super::volume_fixture::prefix_layout;
+    use crate::failover::records::Layout;
+    let tenure = (crate::net::ownership::Shard::new(7).unwrap(), 2);
+    let rows = [
+        ("an attach lands inside the proof", true, true),
+        (
+            "an attach over other units lands inside the proof",
+            true,
+            false,
+        ),
+        (
+            "the control: the attach lands ahead of the pass",
+            false,
+            true,
+        ),
+    ];
+    for (name, inside, usable) in rows {
+        let s = storage(4, &index_config(&[4], (1, 1), 2));
+        completed(&s, key(1)).publish(TRIES, &mut budget()).unwrap();
+        let own = prefix_layout(&s);
+        let bound = Layout {
+            units: own.units + u64::from(!usable),
+            ..own
+        };
+        let attach = attach_ahead_of_the_words(tenure, bound);
+        let armed = if inside {
+            Some(attach)
+        } else {
+            attach(s.pool());
+            None
+        };
+        let counter = s.start_capture(8, true, 8).unwrap();
+        assert_eq!(drain(&s).len(), 1, "{name}: premise: the pass walked");
+        let started_under = s.capture_epoch();
+        if let Some(attach) = armed {
+            AHEAD_OF_WORDS.with(|ahead| *ahead.borrow_mut() = Some(Box::new(attach)));
+        }
+        let required = || s.pool().capture_lock().unwrap().suffix.required();
+        let proof = s.cut_intact(tenure, counter).map(CutIntact::counter);
+        assert!(!words_hook_armed(), "{name}: the hook ran inside the call");
+        assert_eq!(
+            (s.admits_layout(&own), s.capture_epoch() != started_under),
+            (usable, inside),
+            "{name}: premise: the layout the attach bound, and whether the epoch advanced behind the pass's start"
+        );
+        if !inside {
+            assert_eq!(proof, Ok(counter), "{name}");
+            assert!(required(), "{name}: the proof requires the suffix");
+            continue;
+        }
+        assert_eq!(
+            proof,
+            Err(CaptureError::Replaced),
+            "{name}: a pass from ahead of the attach gets no proof"
+        );
+        assert!(!required(), "{name}: the refused proof requires no suffix");
+        finish(&s, counter).unwrap();
+        assert!(!required(), "{name}: the finished pass requires no suffix");
+    }
+}
+
+/// When the hook attaches a layout with a different unit count during `start_capture`, the call returns `Unavailable` before starting a pass. The next start returns `NoFreeCheckpointSlot`.
+#[test]
+fn a_capture_start_that_an_attach_lands_inside_is_refused_for_the_epoch_ahead_of_the_layout() {
+    use super::super::capture::AHEAD_OF_WORDS;
+    use super::super::volume_fixture::prefix_layout;
+    use crate::failover::records::Layout;
+    let tenure = (crate::net::ownership::Shard::new(7).unwrap(), 2);
+    for (name, inside) in [
+        ("an attach over other units lands inside the start", true),
+        ("the control: no attach", false),
+    ] {
+        let s = storage(4, &index_config(&[4], (1, 1), 2));
+        let own = prefix_layout(&s);
+        let other = Layout {
+            units: own.units + 1,
+            ..own
+        };
+        let passes = || s.pool().capture_lock().unwrap().counter();
+        if inside {
+            let attach = attach_ahead_of_the_words(tenure, other);
+            AHEAD_OF_WORDS.with(|ahead| *ahead.borrow_mut() = Some(Box::new(attach)));
+        }
+        let started = s.start_capture(8, true, 8);
+        assert!(!words_hook_armed(), "{name}: the hook ran inside the call");
+        if !inside {
+            assert_eq!((started, passes()), (Ok(1), 1), "{name}: the pass starts");
+            continue;
+        }
+        assert_eq!(
+            (started, passes()),
+            (Err(CaptureError::Unavailable), 0),
+            "{name}: the start is refused for the epoch and starts no pass"
+        );
+        assert_eq!(
+            (s.start_capture(8, true, 8), passes()),
+            (Err(CaptureError::NoFreeCheckpointSlot), 0),
+            "{name}: premise: the next start reads the attach's layout, which admits no suffix"
         );
     }
 }

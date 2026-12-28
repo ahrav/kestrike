@@ -10,7 +10,7 @@ use super::super::device::sim::{
 };
 use super::super::device::{
     Admission, AttachFacts, BufferArena, DeviceAcceptance, DeviceStatus, IO_UNIT, Operation,
-    PoolKind, QuiesceProgress, Quiesced, Refusal, RefusalReason, SubmitRefusal,
+    PoolKind, QuiesceProgress, Quiesced, ReadShare, Refusal, RefusalReason, SubmitRefusal,
 };
 use super::super::owner::Storage;
 use super::super::record::RecordConfig;
@@ -61,6 +61,7 @@ const FLAT: Memory = Memory {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Row {
     Ebs,
+    EbsKept,
     Nvme,
     DirectHdd,
     NetworkHdd,
@@ -70,7 +71,7 @@ const EBS_PCI: (u16, u16) = (0x1d0f, 0x8061);
 
 fn facts(row: Row, max_transfer: u32) -> AttachFacts {
     let (kind, pci, instance) = match row {
-        Row::Ebs => (DeviceKind::Ebs, EBS_PCI, false),
+        Row::Ebs | Row::EbsKept => (DeviceKind::Ebs, EBS_PCI, false),
         Row::Nvme => (DeviceKind::Nvme, (0x1d0f, 0xcd01), true),
         Row::DirectHdd => (DeviceKind::Hdd, (0x1d0f, 0xcd02), true),
         Row::NetworkHdd => (DeviceKind::Hdd, EBS_PCI, false),
@@ -82,7 +83,12 @@ fn facts(row: Row, max_transfer: u32) -> AttachFacts {
             controller[24..24 + INSTANCE_MODEL.len()].copy_from_slice(INSTANCE_MODEL.as_bytes());
         });
     }
-    DeviceAcceptance::form_over(kind, String::new(), String::new(), pci, stated, true).0
+    let mut formed =
+        DeviceAcceptance::form_over(kind, String::new(), String::new(), pci, stated, true).0;
+    if row == Row::EbsKept {
+        formed.read_share = ReadShare::Kept;
+    }
+    formed
 }
 
 fn device(row: Row, max_transfer: u32) -> (SimDisk, SimControl) {
@@ -423,6 +429,31 @@ fn the_ebs_nvme_and_direct_hdd_rows_send_the_stream_s_own_commands_alone() {
     }
 }
 
+/// `DeviceKind::Ebs` and `DeviceKind::Hdd` facts can share `ReadShare::Kept` and the EBS model, so `hdd_on_ebs` must distinguish them by `kind`.
+#[test]
+fn ebs_facts_with_a_kept_read_share_send_the_short_get_alone() {
+    for (row, following) in [(Row::EbsKept, None), (Row::NetworkHdd, Some(FOLLOWING))] {
+        let storage = storage(4, 4);
+        let arena = arena_sized(BUFFERS, FOLLOWING, 4);
+        let mut scene = Scene::new(&storage, &arena, row, FLAT, FOLLOWING);
+        let small = scene.place(0, SMALL, 1);
+        scene.get(&small);
+        scene.settle();
+        let start = scene.device_start(&small);
+        let commands: Vec<_> = [Some(SMALL), following]
+            .into_iter()
+            .flatten()
+            .map(|len| (start, len))
+            .collect();
+        assert_eq!(scene.read_commands(), commands, "{row:?}");
+        assert_eq!(
+            scene.volume.following.is_some(),
+            following.is_some(),
+            "{row:?}"
+        );
+    }
+}
+
 fn following_reads_beside_a_client_read(control: &SimControl) -> usize {
     let capture = control.capture();
     assert!(!capture.overflow, "premise: the capture holds every event");
@@ -651,6 +682,111 @@ fn a_segment_longer_than_the_join_that_waits_behind_a_run_holds_the_following_re
         "the run and the segment are two commands, and the send the gate refused is dropped"
     );
     drop((short, long));
+}
+
+#[test]
+fn a_refused_segment_goes_out_behind_no_following_read_at_a_join_of_one_buffer_and_behind_one_as_its_own_command()
+ {
+    for join in [MEDIUM, 0] {
+        let storage = storage_joining(4, 4, join);
+        let arena = arena_sized(BUFFERS, FOLLOWING, 4);
+        let mut scene = Scene::new(&storage, &arena, Row::NetworkHdd, FLAT, FOLLOWING);
+        let small = scene.place(0, SMALL, 1);
+        let (reservation, set) = write_set(&storage, &mut scene.volume, 1);
+        scene.control.clear_capture();
+
+        scene.get(&small);
+        if join > 0 {
+            assert_eq!(offer(&arena, &mut scene, set), Ok(()));
+            assert_eq!(
+                scene.volume.open_runs.len(),
+                1,
+                "premise: the segment joins a run that waits for the tick's flush"
+            );
+            scene.control.refuse_next(super::volume_tests::queue_full());
+        } else {
+            scene.control.refuse_next(super::volume_tests::queue_full());
+            let refused = offer(&arena, &mut scene, set);
+            assert!(
+                matches!(
+                    refused,
+                    Err(Refusal::Device(SubmitRefusal {
+                        reason: RefusalReason::QueueFull,
+                        ..
+                    }))
+                ),
+                "premise: the device refuses the segment's own command: {refused:?}"
+            );
+            assert_eq!(
+                (
+                    scene.volume.open_runs.len(),
+                    scene.volume.write_outstanding(set)
+                ),
+                (0, Some(0)),
+                "premise: the refused segment waits with its caller"
+            );
+        }
+
+        let followed = u64::from(join == 0);
+        scene.run_to(1_000);
+        assert_eq!(
+            (
+                scene.finished.len(),
+                scene.control.accepted(Operation::Write),
+                scene.volume.open_runs.len(),
+                scene.sent()
+            ),
+            (1, 0, usize::from(join > 0), followed),
+            "join {join}: the tick that ends the short read and leaves the segment unwritten"
+        );
+        for turn in 1..=3 {
+            scene.run_to(1_000 + turn);
+            assert_eq!(
+                scene.sent(),
+                followed,
+                "join {join}, turn {turn}: one short read's end sends at most one following read"
+            );
+        }
+        if join == 0 {
+            assert_eq!(
+                offer(&arena, &mut scene, set),
+                Ok(()),
+                "the caller's next offer is accepted beside the following read"
+            );
+        }
+        let capture = scene.control.capture();
+        assert!(!capture.overflow, "premise: the capture holds every event");
+        let submitted: Vec<(Operation, u32)> = (capture.events.iter())
+            .filter_map(|event| match event {
+                Captured::Submitted {
+                    operation, device, ..
+                } => Some((*operation, device.byte_len())),
+                _ => None,
+            })
+            .collect();
+        let segment = (Operation::Write, IO_UNIT as u32);
+        let order = match join {
+            0 => vec![
+                (Operation::Read, SMALL),
+                (Operation::Read, FOLLOWING),
+                segment,
+            ],
+            _ => vec![(Operation::Read, SMALL), segment],
+        };
+        assert_eq!(
+            submitted, order,
+            "join {join}: the commands the device takes, in order"
+        );
+        scene.settle();
+        assert_eq!(
+            (scene.sent(), scene.control.accepted(Operation::Write)),
+            (followed, 1),
+            "join {join}: the following reads that pass the segment"
+        );
+        let progress = scene.volume.write_progress(set).expect("live");
+        assert!(progress.is_ready(), "join {join}: {progress:?}");
+        drop(reservation);
+    }
 }
 
 /// An outstanding following read occupies one of two read-share slots. The volume accepts the first arriving GET's command during its own `read` call, and the GET reads its requested bytes. A second GET waits for a slot.

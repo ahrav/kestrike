@@ -624,6 +624,10 @@ pub(super) const CLOSINGS: usize = 300;
 /// entering a task in the process table, and among its process's threads,
 /// and counting it, within this span of copying a descriptor table for it.
 pub(super) const ENTRY: Duration = Duration::from_millis(100);
+/// A test creates [`PLANTED_ENTRY`] in its fixture's `proc` directory to
+/// enable the closing pass's [`ENTRY`] wait.
+#[cfg(test)]
+pub(super) const PLANTED_ENTRY: &str = ".entry-wait";
 /// Interrupts in a row, each of which leaves a wait no less than the span
 /// it asked for, at which [`slept`] gives the wait up. The kernel reports
 /// what a sleep's timer had left on its clock, so a signal that ends a
@@ -668,9 +672,10 @@ pub(crate) enum Unanswered {
     /// number the walk had yet to read.
     Descriptors,
     /// Each read a ring pass allows of one ring's `fdinfo` showed no whole
-    /// listing of the ring's table: no count, or a count above zero with
-    /// no slot line where the kernel's release reads as one that prints
-    /// the count outside the ring's lock.
+    /// listing of the ring's table: no count, in a record that is empty or
+    /// ends at a line's end, or a count above zero with no slot line where
+    /// the kernel's release reads as one that prints the count outside the
+    /// ring's lock.
     Reads,
     /// Each pass a ring pass allows over one task's descriptor table showed
     /// a sign of a moved ring.
@@ -684,7 +689,9 @@ pub(crate) enum Unanswered {
     Walker,
     /// Any other read failed or returned malformed data, the count of
     /// entered tasks among them, a listing found a process without a
-    /// start tick under an ID an earlier listing found without one, or the
+    /// start tick under an ID an earlier listing found without one, a
+    /// ring's record held a slot that the kernel prints as a root, `/` or
+    /// `/\040(deleted)` and no more, which shows no name, or the
     /// wait behind a closing pass failed, as [`slept`] states: the host
     /// refused it, or interrupted it to its bound with no fall of the span
     /// left.
@@ -1205,11 +1212,23 @@ pub(super) fn closed(
 /// them, whatever PID namespace `proc` numbers tasks in, and a sleep of
 /// [`ENTRY`] as [`slept`] makes it, which fails where the host refuses
 /// the sleep or interrupts it to the bound [`slept`] states.
+///
+/// In a test build the wait sleeps where `proc` is `/proc` or holds
+/// [`PLANTED_ENTRY`] when the guard is made, and returns at once over every
+/// other `proc`.
 pub(super) fn entry_guard(
     proc: &Path,
 ) -> (impl Fn() -> Option<u64>, impl FnMut() -> io::Result<()>) {
     let count = || Host::read(&proc.join("stat")).and_then(|stat| entered(&stat));
-    (count, || slept(ENTRY))
+    #[cfg(test)]
+    let sleeps = proc == Path::new("/proc") || proc.join(PLANTED_ENTRY).exists();
+    (count, move || {
+        #[cfg(test)]
+        if !sleeps {
+            return Ok(());
+        }
+        slept(ENTRY)
+    })
 }
 
 /// Sleeps `span` in `nanosleep(2)`, called directly, and sleeps on through
@@ -2574,10 +2593,20 @@ impl Directory {
     /// The status the kernel reports for `path` relative to this directory,
     /// or the error when it cannot be read.
     pub(super) fn stat_of(&self, path: &CStr) -> io::Result<libc::stat> {
+        self.stat_with(path, 0)
+    }
+
+    /// Like [`stat_of`](Self::stat_of), except that a symbolic link at
+    /// `path` reports its own status.
+    pub(super) fn entry_stat_of(&self, path: &CStr) -> io::Result<libc::stat> {
+        self.stat_with(path, libc::AT_SYMLINK_NOFOLLOW)
+    }
+
+    fn stat_with(&self, path: &CStr, flags: c_int) -> io::Result<libc::stat> {
         let mut stat = MaybeUninit::<libc::stat>::uninit();
         // SAFETY: `path` is NUL-terminated and `stat` is writable for one `stat` record.
         let result =
-            unsafe { libc::fstatat(self.as_raw_fd(), path.as_ptr(), stat.as_mut_ptr(), 0) };
+            unsafe { libc::fstatat(self.as_raw_fd(), path.as_ptr(), stat.as_mut_ptr(), flags) };
         if result != 0 {
             return Err(io::Error::last_os_error());
         }
