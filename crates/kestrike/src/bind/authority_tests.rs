@@ -8182,3 +8182,9 @@ pub(crate) fn scratch_state() -> PathBuf {
     fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
     state
 }
+
+impl Setup {
+    pub(super) fn fixture(&self) -> &Fixture {
+        &self.host
+    }
+}

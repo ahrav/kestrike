@@ -509,3 +509,67 @@ fn week_binder_moved_and_modes() {
         say(&what, "release", release(&fixture, &binder));
     }
 }
+
+/// The boot changes under a bound device, and the soak starts ahead of and behind the acts its line names.
+#[test]
+fn week_soak_across_a_boot() {
+    for by_unit in [true, false] {
+        let what = match by_unit {
+            true => "soak across a boot, bind --earlier-boot",
+            false => "soak across a boot, a release and a bind",
+        };
+        let host = crate::soak::week::Host::new();
+        let state = host.state().to_owned();
+        let fixture = host.setup.fixture();
+        let mut binder = new_binder(fixture);
+        binder.state_dir = state.clone();
+        fs::remove_file(mappings_path(&state)).unwrap();
+        say(what, "bind", bind(fixture, &binder, false));
+        note(&binder);
+        let (device, table) = crate::soak::week::healthy(&host, 1);
+        let soak = |at: &str| {
+            let ended = crate::soak::week::start(&host, &state, &device, &table);
+            crate::soak::week::row(what, at, &ended);
+        };
+        reboot(fixture, &binder, LATER_BOOT);
+        soak("the soak behind the boot");
+        if by_unit {
+            say(what, "bind --earlier-boot", bind(fixture, &binder, true));
+        } else {
+            say(what, "release", release(fixture, &binder));
+            say(what, "bind", bind(fixture, &binder, false));
+        }
+        soak("the soak behind the bind");
+    }
+}
+
+/// The steps the writer of the host key and the assignment takes, and what a restart reads behind a refusal that a
+/// full file system kept from being retained.
+#[test]
+fn week_writer_steps_and_a_lost_retention() {
+    use super::mappings::Mappings;
+    use super::record_step::{RecordStep, Scripted, scripted_run};
+    use crate::failover::fresh::LocalRecords;
+    use crate::failover::restart::LocalSource;
+    let setup = Setup::new();
+    for name in ["host.key", "assignment"] {
+        let bytes = fs::read(setup.state.join(name)).unwrap();
+        fs::remove_file(setup.state.join(name)).unwrap();
+        let written = || Mappings::create_bytes_in(setup.lock.directory(), name.as_ref(), &bytes);
+        let (ended, reached) = scripted_run(&[], |_| {}, written);
+        let steps: Vec<_> = reached.iter().map(|(step, _)| *step).collect();
+        say(name, "the writer's steps", format!("{ended:?} {steps:?}"));
+    }
+    let own = super::authority_tests::seeded_record();
+    let full = [(RecordStep::Create, Scripted::Errno(libc::ENOSPC))];
+    let refused = || fresh_records(&setup).retain_refusal(&own);
+    let (kept, _) = scripted_run(&full, |_| {}, refused);
+    let restart = setup.lock.local().map(|_| "admits");
+    let attach = setup.lock.prepare_authority(setup.host(), &Placement);
+    let cause = attach.err().map(super::state_file_cause);
+    say(
+        "a refused first acquisition, full",
+        "behind room",
+        format!("retention {kept:?}; restart {restart:?}; attach refused by: {cause:?}"),
+    );
+}

@@ -119,7 +119,7 @@ impl Drop for Host {
 
 /// One whole start of the soak over `state`: the owner lock, the record, the store, the attachment's record and
 /// the run over the simulated device.
-fn start(host: &Host, state: &Path, device: &Media, table: &Control) -> Ended {
+pub(crate) fn start(host: &Host, state: &Path, device: &Media, table: &Control) -> Ended {
     COMPLAINED.set(Some(Vec::new()));
     Ended::of(started(host, state, device, table), Reach::Shared)
 }
@@ -198,7 +198,7 @@ fn started(
     Ok((ended.failure, word))
 }
 
-fn healthy(host: &Host, runs: usize) -> (Media, Control) {
+pub(crate) fn healthy(host: &Host, runs: usize) -> (Media, Control) {
     let (device, table) = (media(MEDIA), registry());
     for _ in 0..runs {
         let ran = start(host, host.state(), &device, &table);
@@ -567,4 +567,21 @@ fn week_owners() {
         let ended = start(&host, host.state(), &device, &table);
         row(&what, "the owner as it stood", &ended);
     }
+}
+
+/// An assignment whose first field states the version ahead of this build's.
+#[test]
+fn week_earlier_assignment() {
+    let host = Host::new();
+    let (device, table) = healthy(&host, 1);
+    let path = host.state().join("assignment");
+    let (bytes, mode) = (fs::read(&path).unwrap(), mode_of(&path));
+    let mut earlier = bytes.clone();
+    earlier[..4].copy_from_slice(&2u32.to_le_bytes());
+    put(&path, &earlier, mode);
+    let ended = start(&host, host.state(), &device, &table);
+    row("shared, assignment, earlier version", "start 1", &ended);
+    put(&path, &bytes, mode);
+    let ended = start(&host, host.state(), &device, &table);
+    row("shared, assignment, earlier version", "as it stood", &ended);
 }
