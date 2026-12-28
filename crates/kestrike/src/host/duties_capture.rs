@@ -1571,11 +1571,18 @@ pub(crate) fn publish_ahead_due(
     let outside = unpublished || behind.is_some_and(|behind| behind > reach);
     let for_capacity = match turning {
         // A log that turns has no bound: each pass leads the capacity by the blocks it lets in and the margin,
-        // once the capacity counts the recorded cut. An unpublished tenure starts a pass regardless of `left`
-        // when the turning floor lies more than the margin under the log's start.
+        // once the capacity counts the recorded cut. When `blocks_in >= reach.saturating_mul(2)`, the `margin`
+        // lead for a counted cut lets the pass start with at most `margin` blocks left and free the region less
+        // the margin. An unpublished tenure starts a pass regardless of `left` when the turning floor lies more
+        // than the margin under the log's start.
         Some((floor, under)) => {
             let counted = cut.is_some_and(|cut| cut <= floor);
-            (unpublished && under > margin) || ((unpublished || counted) && left <= lets)
+            let lead = match blocks_in >= reach.saturating_mul(2) {
+                true => margin,
+                false => lets,
+            };
+            let led = (unpublished && left <= lets) || (counted && left <= lead);
+            (unpublished && under > margin) || led
         }
         None => unpublished && short > margin,
     };

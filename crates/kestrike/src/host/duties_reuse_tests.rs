@@ -1,9 +1,10 @@
 use super::*;
 use crate::failover::records::{FIRST_SLOT_UNIT, Reach};
 use crate::host::duties::Set;
-use crate::storage::IO_UNIT;
+use crate::host::duties::capture::{Ahead, publish_ahead_due};
 use crate::storage::device::sim::{Captured, Fault};
 use crate::storage::device::{DeviceStatus, Operation};
+use crate::storage::{IO_UNIT, LSN_LIMIT};
 
 #[derive(Debug, Default)]
 struct Passes {
@@ -213,5 +214,157 @@ fn a_tenure_stages_no_slot_and_writes_no_unit_or_block_while_a_unit_write_s_comp
         (3, 0, (5_000, 0)),
         "through 5,000 turns with the completion out the pass holds its stage and the tenure submits no write \
          of a slot unit or a delta block; the pass publishes behind the completion: {seen:?}"
+    );
+}
+
+/// The delta region of [`carried`]'s log in blocks, the duties' margin and the time of one pass.
+const REGION: u64 = 4_096;
+const MARGIN: u64 = 128;
+const PASS_US: u64 = 12_000_000;
+/// One step of [`carried`]'s clock.
+const TICK_US: u64 = 1_000;
+
+/// What ten passes of [`carried`]'s tenure left.
+#[derive(Debug, PartialEq, Eq)]
+struct Carried {
+    /// The blocks by which each pass raised the floor that the log's capacity counts.
+    freed: [u64; 10],
+    /// The blocks the log took until the tenth pass ended, and that time in microseconds.
+    taken: (u64, u64),
+    /// The longest time over which the log took no block, in microseconds.
+    longest_stop_us: u64,
+}
+
+/// Runs a tenure over a log that turns through ten passes, on a clock of [`TICK_US`] steps, and asks
+/// [`publish_ahead_due`] at each step that has no pass in flight. The load offers `blocks_a_pass` blocks over each
+/// [`PASS_US`], the rate that each of the three windows states. The log takes a block while its capacity admits
+/// one, and a block that meets a full log is offered once the log has room. A pass cuts at the head of its start
+/// and ends one [`PASS_US`] later, where the capacity counts its cut.
+fn carried(blocks_a_pass: u64) -> Carried {
+    let start = 1_000;
+    let (mut floor, mut head, mut now) = (start, start, 0);
+    let mut pass: Option<(u64, u64)> = None;
+    let (mut freed, mut passes) = ([0; 10], 0);
+    let (mut offered, mut stop_us, mut longest_stop_us) = (0, 0, 0);
+    loop {
+        if let Some((cut, _)) = pass.take_if(|(_, ends)| *ends <= now) {
+            (freed[passes], floor) = (cut - floor, cut);
+            passes += 1;
+        }
+        if passes == freed.len() {
+            break;
+        }
+        let capacity = floor + REGION;
+        if pass.is_none() {
+            let log = Ahead {
+                head,
+                room: Some((capacity - head, LSN_LIMIT + 1 - capacity)),
+                turning: Some((floor, 0)),
+                reach: REGION / 2,
+            };
+            let windows = [(blocks_a_pass, PASS_US); 3];
+            let pass_us = u128::from(PASS_US);
+            if publish_ahead_due(&log, (true, Some(floor)), MARGIN, pass_us, windows) {
+                pass = Some((head, now + PASS_US));
+            }
+        }
+        stop_us = match capacity - head {
+            0 => stop_us + TICK_US,
+            _ => 0,
+        };
+        longest_stop_us = longest_stop_us.max(stop_us);
+        offered += blocks_a_pass * TICK_US;
+        let came = (offered / PASS_US).min(capacity - head);
+        head += came;
+        offered = match capacity - head {
+            0 => 0,
+            _ => offered - came * PASS_US,
+        };
+        now += TICK_US;
+    }
+    Carried {
+        freed,
+        taken: (head - start, now),
+        longest_stop_us,
+    }
+}
+
+#[test]
+fn a_log_that_fills_in_a_quarter_of_a_pass_starts_each_pass_at_its_margin_and_frees_the_region_less_the_margin()
+ {
+    let seen = carried(4 * REGION);
+    assert!(
+        seen.freed.iter().all(|&freed| freed >= REGION - MARGIN),
+        "each pass starts with at most the margin left, so its cut frees the region less the margin, above the \
+         four fifths of a region that are wanted; a pass that leads the capacity by the blocks it lets in starts \
+         at once and frees nothing or the whole region in turn, half a region a pass: {seen:?}"
+    );
+    let (taken, span_us) = seen.taken;
+    let fill_us = PASS_US / 4;
+    assert!(
+        taken >= 10 * (REGION - MARGIN) && span_us <= 10 * (PASS_US + fill_us),
+        "ten passes take ten regions less the margin within ten passes and ten fills of the log, J / (P + J / r) \
+         where passes back to back take J / (2 P): {seen:?}"
+    );
+    assert!(
+        seen.longest_stop_us <= PASS_US,
+        "the log stands full from the margin's fill to the pass's end, one pass at the most: {seen:?}"
+    );
+}
+
+#[test]
+fn a_log_that_fills_in_more_than_one_pass_leads_its_capacity_by_the_blocks_a_pass_lets_in_and_the_margin()
+ {
+    let [quarter, half, under_one] = [REGION / 4, REGION / 2, REGION - 1].map(carried);
+    assert_eq!(
+        quarter,
+        Carried {
+            freed: [REGION - REGION / 4 - MARGIN; 10],
+            taken: (30_464, 357_000_000),
+            longest_stop_us: 0,
+        },
+        "each pass starts with the quarter it lets in and the margin left and ends with the margin left, so the \
+         log takes every offered block: 2,944 a pass and the tenth pass's 1,024"
+    );
+    assert_eq!(
+        half,
+        Carried {
+            freed: [
+                1_920, 2_048, 2_048, 2_048, 2_048, 2_048, 2_048, 2_048, 2_048, 2_048
+            ],
+            taken: (22_400, 131_250_000),
+            longest_stop_us: 0,
+        },
+        "the first pass starts with a half and the margin left; each later one starts where the last ended and \
+         fills the log at its own end"
+    );
+    assert_eq!(
+        under_one,
+        Carried {
+            freed: [0, 4_095, 1, 4_095, 1, 4_095, 1, 4_095, 1, 4_095],
+            taken: (20_480, 120_000_000),
+            longest_stop_us: 11_997_000,
+        },
+        "the passes run back to back and take five regions in ten passes, J / (2 P), which a pass at a full log \
+         does not better while a pass lets in less than the region"
+    );
+}
+
+#[test]
+fn a_tenure_that_published_no_checkpoint_starts_its_pass_at_once_over_a_log_that_fills_within_a_pass()
+ {
+    let log = Ahead {
+        head: 1_000,
+        room: Some((REGION, LSN_LIMIT + 1 - (1_000 + REGION))),
+        turning: Some((1_000, 0)),
+        reach: REGION / 2,
+    };
+    let windows = [(4 * REGION, PASS_US); 3];
+    let due = |cut| publish_ahead_due(&log, (true, cut), MARGIN, u128::from(PASS_US), windows);
+    assert_eq!(
+        (due(None), due(Some(1_000))),
+        (true, false),
+        "over an empty log the tenure's first pass is due at once, and a pass behind its own checkpoint waits \
+         for the margin"
     );
 }
