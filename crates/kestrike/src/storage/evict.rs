@@ -413,21 +413,24 @@ impl<P: Platform> Storage<P> {
 
     pub(super) fn leave_step(
         &self,
-        object: AllocationId,
+        (slot, low): (usize, u32),
         budget: &mut WorkBudget,
     ) -> Result<Option<Commit>, EvictError> {
         let live = self.live_pool().ok_or(EvictError::TornDown)?;
         budget.preflight(SELECT_MIN + self.commit_bundle())?;
         let refuse_replacing = true;
         let framed = self.framed_step(live, refuse_replacing, budget, |tables, _| {
-            let slot = object.slot().0;
+            if slot >= live.records().len() {
+                return None;
+            }
             let current = word::checked(tables.word(slot));
-            let stands = tables.owner(slot) == object
+            let incarnation = word::incarnation(current);
+            let stands = incarnation & super::failed_writes::INCARNATION == low
                 && current & (ABANDONED | STATE) == SlotState::Resident.bits()
                 && word::refs(current) != 0;
             stands.then(|| {
                 prefetch_retirement_lines(tables, live, slot);
-                Victim::read(live, slot, object.incarnation())
+                Victim::read(live, slot, incarnation)
             })
         })?;
         Ok(framed.commit)

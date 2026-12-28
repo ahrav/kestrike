@@ -6,7 +6,6 @@
 //! Invariants:
 //! - An empty entry is zero. A recorded entry holds the bits of a locator of at least one unit, which are nonzero.
 //! - `record` writes an entry by a compare-exchange from zero, and `take` clears an entry it read, so each clear removes the range its take matched.
-//! - Bit `i` of `read` is set only while entry `i` holds a range that `record_read` recorded, and bit `i` of `leaving` is set only while bit `i` of `read` is set. `take` and `take_read` clear both bits of an entry before they clear the entry.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -14,23 +13,21 @@ use super::allocation::AllocationId;
 use super::extent::{ExtentLocator, HOLD_LIMIT};
 
 pub(crate) const FAILED_WRITE_LIMIT: usize = HOLD_LIMIT;
-const _: () = assert!(FAILED_WRITE_LIMIT <= u64::BITS as usize);
+
+const READ: u64 = 1 << 37;
+const OBJECT: u64 = 1 << 39;
+const SLOT: u64 = (1 << 37) - 1;
+pub(crate) const INCARNATION: u32 = (1 << 23) - 1;
 
 #[derive(Debug)]
 pub(crate) struct FailedWrites {
     ranges: [AtomicU64; FAILED_WRITE_LIMIT],
-    objects: [AtomicU64; FAILED_WRITE_LIMIT],
-    read: AtomicU64,
-    leaving: AtomicU64,
 }
 
 impl FailedWrites {
     pub(crate) fn new() -> Self {
         Self {
             ranges: [const { AtomicU64::new(0) }; FAILED_WRITE_LIMIT],
-            objects: [const { AtomicU64::new(0) }; FAILED_WRITE_LIMIT],
-            read: AtomicU64::new(0),
-            leaving: AtomicU64::new(0),
         }
     }
 
@@ -51,64 +48,51 @@ impl FailedWrites {
     ///
     /// The caller holds the pool gate and returns `extent` from a slot whose count is zero.
     pub(crate) fn take(&self, extent: ExtentLocator) -> bool {
-        self.take_where(extent, u64::MAX)
+        self.take_where(extent, 0)
     }
 
     /// Returns false when every entry holds another range and `span` is dropped.
     ///
     /// The caller holds a counted read right of `object` through the call.
     pub(crate) fn record_read(&self, span: ExtentLocator, object: AllocationId) -> bool {
-        let bits = span.bits();
-        let holds = |at: &usize| self.ranges[*at].load(Ordering::Relaxed) == bits;
-        let found = (0..FAILED_WRITE_LIMIT).find(holds).or_else(|| {
-            self.record(span)
-                .then(|| (0..FAILED_WRITE_LIMIT).find(holds))
-                .flatten()
-        });
-        let Some(at) = found else {
-            return false;
+        let slot = object.slot().0 as u64;
+        let low = u64::from(object.incarnation() & INCARNATION);
+        let named = OBJECT | (slot & SLOT) | (1 << 63) | (low << 40);
+        let holds = |bits: u64| {
+            (self.ranges.iter()).any(|entry| entry.load(Ordering::Relaxed) == bits)
+                || self.record(ExtentLocator::from_bits(bits))
         };
-        self.objects[at].store(object.record_tag(), Ordering::Relaxed);
-        self.read.fetch_or(1 << at, Ordering::Relaxed);
-        self.leaving.fetch_or(1 << at, Ordering::Release);
-        true
+        slot <= SLOT && holds(span.bits() | READ) && holds(named)
     }
 
     pub(crate) fn take_read(&self, extent: ExtentLocator) -> bool {
-        let read = self.read.load(Ordering::Relaxed);
-        read != 0 && self.take_where(extent, read)
+        self.take_where(extent, READ)
     }
 
-    pub(crate) fn leaving(&self, from: usize) -> Option<(usize, AllocationId)> {
-        let rest = self.leaving.load(Ordering::Acquire) & u64::MAX.checked_shl(from as u32)?;
-        if rest == 0 {
-            return None;
-        }
-        let at = rest.trailing_zeros() as usize;
-        let tag = self.objects[at].load(Ordering::Relaxed);
-        Some((at, AllocationId::of_record_tag(tag)))
+    pub(crate) fn leaving(&self, from: usize) -> Option<(usize, u64, usize, u32)> {
+        (from..FAILED_WRITE_LIMIT).find_map(|at| {
+            let bits = self.ranges[at].load(Ordering::Relaxed);
+            let low = (bits >> 40) as u32 & INCARNATION;
+            (bits & OBJECT != 0).then_some((at, bits, (bits & SLOT) as usize, low))
+        })
     }
 
-    pub(crate) fn left(&self, at: usize, object: AllocationId) {
-        if self.objects[at].load(Ordering::Relaxed) == object.record_tag() {
-            self.leaving.fetch_and(!(1 << at), Ordering::Release);
+    pub(crate) fn left(&self, at: usize, bits: u64) {
+        if self.ranges[at].load(Ordering::Relaxed) == bits {
+            self.ranges[at].store(0, Ordering::Relaxed);
         }
     }
 
-    fn take_where(&self, extent: ExtentLocator, among: u64) -> bool {
+    fn take_where(&self, extent: ExtentLocator, tagged: u64) -> bool {
         let (start, end) = bounds(extent);
         let mut taken = false;
-        for (at, entry) in self.ranges.iter().enumerate() {
+        for entry in &self.ranges {
             let bits = entry.load(Ordering::Relaxed);
-            if bits == 0 || among >> at & 1 == 0 {
+            if bits == 0 || bits & OBJECT != 0 || bits & tagged != tagged {
                 continue;
             }
             let (low, high) = bounds(ExtentLocator::from_bits(bits));
             if low < end && start < high {
-                if self.read.load(Ordering::Relaxed) >> at & 1 == 1 {
-                    self.leaving.fetch_and(!(1 << at), Ordering::Release);
-                    self.read.fetch_and(!(1 << at), Ordering::Relaxed);
-                }
                 entry.store(0, Ordering::Relaxed);
                 taken = true;
             }

@@ -259,7 +259,8 @@ fn an_older_versions_second_failed_read_leaves_the_newer_fill_of_its_key_in_plac
     let ends = run(&mut dev, from, |_| Some(Fault::Status(UNRECOVERED)));
     assert_eq!(ends, [ReadStatus::DeviceError]);
     let pending = storage.live_pool().unwrap().failed_writes.leaving(0);
-    assert_eq!(pending.map(|(_, object)| object), Some(older.id()));
+    let named = (older.id().slot_index(), older.id().incarnation());
+    assert_eq!(pending.map(|(_, _, slot, low)| (slot, low)), Some(named));
     let newer = published(&storage, &mut dev, &key(1), 0, &bytes(PAYLOAD, 9));
     assert_ne!(newer.id(), older.id());
     drop(older);

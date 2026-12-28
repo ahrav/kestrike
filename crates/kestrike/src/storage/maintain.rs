@@ -1033,7 +1033,7 @@ impl<P: Platform> Storage<P> {
             return;
         };
         let mut from = 0;
-        while let Some((at, object)) = live.failed_writes.leaving(from) {
+        while let Some((at, bits, slot, low)) = live.failed_writes.leaving(from) {
             from = at + 1;
             let kept = Retention {
                 held: 0,
@@ -1041,14 +1041,14 @@ impl<P: Platform> Storage<P> {
                 detached_seen: 0,
                 stale_marks: 0,
             };
-            match self.leave_step(object, budget) {
+            match self.leave_step((slot, low), budget) {
                 Ok(commit @ Some(Commit::Contended | Commit::History)) => {
                     report.tally(kept, commit, true, removed);
                     report.more_work = true;
                 }
                 Ok(commit) => {
                     report.tally(kept, commit, true, removed);
-                    live.failed_writes.left(at, object);
+                    live.failed_writes.left(at, bits);
                 }
                 Err(_) => {
                     report.more_work = true;
