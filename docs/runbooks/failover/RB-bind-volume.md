@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 126 |
+| Revision | 127 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host on which the volume's controller reports the PCI pair `1d0f:8061`, a hardware lane's host included. Under kind `ebs` the tool binds a controller of the EBS model on that pair and on no other, and refuses one on another pair with `identity: kind-pci`, whose item in step 3's Deviation gives the stop: a virtualized instance showed `1d0f:8061`, and one bare-metal instance showed `1d0f:0065` on its data volume and `1d0f:0061` on its root volume. The entry conditions read that pair ahead of the stop of every service that opens the volume's namespace. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). A bind of an instance's NVMe disk, kind `nvme`, takes both options and has a section of its own, [The bind of an instance's NVMe disk](#the-bind-of-an-instances-nvme-disk), apart from step 3. Excludes a bind of kind `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals and the section on an ENI that the image's network service configures, and a release, whose procedure this runbook does not hold. The release of a host's build change across a mappings format step is item 6 of [RB-wave](RB-wave.md) step 9, made under the conditions of step 3's Rollback. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its command alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. Step U1 applies ahead of an upgrade of the binaries and holds no bind. The section The bind at boot serves a bind of each kind that the unit `crates/kestrike/kestrike-bind.service` makes again behind a reboot, by `kestrike-bind --earlier-boot`: it states the unit's install, its read-back, its ends and its removal, and it sends a line of a bind of kind `ebs` to step 3's Deviation; for a unit of kind `nvme` or `hdd` that ends `failed` it gives the escalation and no read or act of steps 1 to 3. |
@@ -377,7 +377,7 @@ the bind has its inputs, its refusals and its verdict in
   parameter or writes the manifest. One output has an act of its own in the place of that escalation: with no
   guest IOMMU, a count above 0 behind `CmaTotal:`, another text than `0` behind
   `/proc/sys/vm/enable_soft_offline:`, that file absent beside a `memory_failure_recovery` that reads, or an error of
-  the read of one of the three. Make no bind, and take
+  the read of `/proc/meminfo` or of the switch. Make no bind, and take
   [the act for a host whose kernel can move its huge pages](#a-host-whose-kernel-can-move-its-huge-pages): the tool
   would bind on such a host, and each start behind the bind would refuse it. Each other such output shows a state the tool refuses ahead of every driver write, but
   for a mount under `/sys/bus`, `/sys/class` or `/sys/module` over no path the tool reads and a second sysfs mount
@@ -3266,15 +3266,15 @@ step 3: an operator who meets one of the refusals escalates, as step 3's Deviati
 With no guest IOMMU nothing pins a huge page, and a device keeps the physical address that the start read of it
 once. The kernel moves such a page by itself on two roads:
 
-- **Contiguous memory (CMA).** A kernel driver that asks for more than one page of device memory takes them from
-  such an area, and the kernel first moves what stands there. On a host with two memory nodes, a change of a network
+- **Contiguous memory (CMA).** A kernel driver that asks for more than one page of device memory can be given them
+  from such an area, and the kernel first moves what stands there. On a host with two memory nodes, a change of a network
   card's rings moved two huge pages of a running pool. An image of Amazon Linux 2023 for aarch64 with kernel
   6.12 has two such areas on a host with a memory node 1: the kernel's default one, and the one that `numa_cma=1:64M`
   on its kernel's command line makes on that node. `CmaTotal` counts both.
 - **Soft offline.** The firmware reports a page with many corrected memory errors, and
   `vm.enable_soft_offline` is 1, its default.
 
-Behind such a move the device reads and writes memory of another owner. So the start of an owner, of
+Behind such a move the device can read and write memory of another owner. So the start of an owner, of
 `kestrike-client` and of `kestrike-soak` refuses such a host, ahead of every device. The line of the refusal holds
 `no IOMMU pins a huge page here`, what stood and the act. A host with a guest IOMMU needs none of this.
 
@@ -3287,7 +3287,7 @@ boot: such an owner is of a build that did not ask, or a setting changed behind 
 while it serves.
 
 1. As root, keep the switch across boots and set it now:
-   `printf 'vm.enable_soft_offline = 0\n' > /etc/sysctl.d/90-kestrike-huge-pages.conf; sysctl -w vm.enable_soft_offline=0`.
+   `printf 'vm.enable_soft_offline = 0\n' > /etc/sysctl.d/90-kestrike-huge-pages.conf && sysctl -w vm.enable_soft_offline=0`.
    Where `/proc/sys/vm/enable_soft_offline` is absent beside a `memory_failure_recovery` that reads, the kernel
    offlines such pages and has no switch: Linux 6.11 is the first release with one. Boot a kernel that has it in
    item 4.
@@ -3301,7 +3301,7 @@ while it serves.
 4. Boot the host.
 5. Run the second block of [step 1](#step-1-read-the-volumes-type-and-name-the-controller-and-the-namespace) again.
    Its Expected invariant states both readings. Where `CmaTotal` still counts above 0, `cat /proc/cmdline` shows
-   whether the host booted with the changed command line; where it did, the area is the platform's own: keep the host
+   whether the host booted with the changed command line; where it did, another argument or the platform made the area: keep the host
    out of service and escalate to `{escalation_owner}` with both outputs.
 
 The boot ends each bind of the host, so a bind behind it is made again, by step 3 or by the unit of
