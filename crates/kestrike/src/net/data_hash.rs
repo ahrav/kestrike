@@ -112,6 +112,19 @@ impl DataHash {
         crc: &mut RunningCrc,
         bytes: &[u8],
     ) {
+        #[cfg(target_arch = "aarch64")]
+        if let Engine::Pmull(powers) = &self.engine
+            && let Some(register) = crc.instruction_register()
+        {
+            // SAFETY: `instruction_register` returned the register, so the CPU implements the CRC extension.
+            return unsafe { powers.absorb_and_fold(absorbed, register, bytes) };
+        }
+        self.absorb_and_update(absorbed, crc, bytes);
+    }
+
+    /// Keeping `absorb_and_update` out of line isolates fallback register pressure from the `Engine::Pmull` path that uses the CRC register.
+    #[inline(never)]
+    fn absorb_and_update(&self, absorbed: &mut Absorbed, crc: &mut RunningCrc, bytes: &[u8]) {
         let mut rest = bytes;
         let mut completed = None;
         if absorbed.held > 0 {
@@ -145,13 +158,6 @@ impl DataHash {
         first: Option<&[u8; BLOCK]>,
         blocks: &[u8],
     ) -> [u8; BLOCK] {
-        #[cfg(target_arch = "aarch64")]
-        if let Engine::Pmull(powers) = &self.engine
-            && let Some(register) = crc.instruction_register()
-        {
-            // SAFETY: `instruction_register` returned the register, so the CPU implements the CRC extension.
-            return unsafe { powers.blocks_and_fold(sum, register, first, blocks) };
-        }
         crc.update(blocks);
         let (first, after) = match (first, blocks.split_first_chunk::<BLOCK>()) {
             (Some(first), _) => (first, blocks),
@@ -219,7 +225,7 @@ mod pmull {
 
     use crate::storage::RunningCrc;
 
-    use super::{BLOCK, DATA_DIGEST_LEN};
+    use super::{Absorbed, BLOCK, DATA_DIGEST_LEN};
 
     /// Blocks per step, and powers a hash keeps.
     const STEP: usize = 64;
@@ -269,19 +275,18 @@ mod pmull {
             unsafe { digest(self, body) }
         }
 
-        /// The function extends `sum` over `first` (when present), then `blocks`, and returns the result. CRC instructions update `register` over `blocks` only.
+        /// CRC instructions extend `register` over all of `bytes`, including bytes buffered in `absorbed.pending`.
         ///
         /// # Safety
         ///
         /// The CPU implements the CRC extension.
-        pub(super) unsafe fn blocks_and_fold(
+        pub(super) unsafe fn absorb_and_fold(
             &self,
-            sum: [u8; BLOCK],
+            absorbed: &mut Absorbed,
             register: &mut u32,
-            first: Option<&[u8; BLOCK]>,
-            blocks: &[u8],
-        ) -> [u8; BLOCK] {
-            unsafe { blocks_and_fold(self, sum, register, first, blocks) }
+            bytes: &[u8],
+        ) {
+            unsafe { absorb_and_fold(self, absorbed, register, bytes) }
         }
     }
 
@@ -856,7 +861,7 @@ mod pmull {
         u128::from(low) | u128::from(high) << 64
     }
 
-    /// `steps_eor3_crc` returns the [`steps_eor3`] accumulator and the CRC register after `count` whole steps. Each pair's slot folds 32 bytes through four CRC instructions. Separate CRC chains process the two 512-byte halves.
+    /// `steps_eor3_crc` leaves the [`steps_eor3`] accumulator in `sum` and returns the CRC register after `count` whole steps. Each pair's slot folds 32 bytes through four CRC instructions. Separate CRC chains process the two 512-byte halves.
     ///
     /// # Safety
     ///
@@ -865,11 +870,12 @@ mod pmull {
     #[target_feature(enable = "neon,aes,sha3,crc")]
     unsafe fn steps_eor3_crc(
         entries: &[Entry; PAIRS],
-        sum: u128,
+        sum: &mut [u8; BLOCK],
         crc: u32,
         steps: *const u8,
         count: usize,
-    ) -> (u128, u32) {
+    ) -> u32 {
+        let before = u128::from_le_bytes(*sum);
         let (low, high): (u64, u64);
         let (first, second): (u32, u32);
         let mut slot = 0u32;
@@ -877,8 +883,8 @@ mod pmull {
         unsafe {
             steps_asm!(
                 crc_pair,
-                low = inout(reg) sum as u64 => low,
-                high = inout(reg) (sum >> 64) as u64 => high,
+                low = inout(reg) before as u64 => low,
+                high = inout(reg) (before >> 64) as u64 => high,
                 data = inout(reg) steps => _,
                 pair = out(reg) _,
                 last = in(reg) steps.wrapping_add(count * STEP_LEN - PAIR_LEN),
@@ -897,8 +903,8 @@ mod pmull {
                 out("v14") _, out("v15") _,
             );
         }
-        let digest = u128::from(low) | u128::from(high) << 64;
-        (digest, RunningCrc::past_words(first, HALF_WORDS) ^ second)
+        *sum = (u128::from(low) | u128::from(high) << 64).to_le_bytes();
+        RunningCrc::past_words(first, HALF_WORDS) ^ second
     }
 
     macro_rules! fold_pair {
@@ -953,26 +959,24 @@ mod pmull {
         };
     }
 
-    /// When present, `first` precedes `run`, and `crc` already covers it. `first` and `run` together hold 1 to 64 whole blocks. The function returns the [`fold`] accumulator over them and the CRC after `run`.
+    /// When present, `first` precedes `run`, and `crc` already covers `first`. `first` and `run` together hold 1 to 64 whole blocks.
     #[inline(never)]
     #[target_feature(enable = "neon,aes,sha3,crc")]
     fn fold_and_crc(
         entries: &[Entry; PAIRS],
-        sum: u128,
+        sum: &mut [u8; BLOCK],
         crc: u32,
         first: Option<&[u8; BLOCK]>,
         run: &[u8],
-    ) -> (u128, u32) {
+    ) -> u32 {
         let blocks = run.len() / BLOCK;
         let total = blocks + usize::from(first.is_some());
         assert!((1..=STEP).contains(&total) && run.len().is_multiple_of(BLOCK));
-        let (low, high): (u64, u64);
         let register: u32;
-        // SAFETY: `first` is null or points to one block. `run` contains `blocks` whole blocks. Counting both inputs, `total` ranges from 1 to 64 blocks. Fold loads stay within those inputs; CRC loads stay within `run`. Key loads read three vectors per entry from the final `total.div_ceil(2)` entries. The asm declares every written register as an output or clobber and preserves the stack pointer.
+        // SAFETY: `sum` points to one block, which the asm reads on entry and writes at its end. `first` is null or points to one block. `run` contains `blocks` whole blocks. Counting both inputs, `total` ranges from 1 to 64 blocks. Fold loads stay within those inputs; CRC loads stay within `run`. Key loads read three vectors per entry from the final `total.div_ceil(2)` entries. The asm declares every written register as an output or clobber and preserves the stack pointer.
         unsafe {
             std::arch::asm!(
-                "fmov d3, {low}",
-                "mov v3.d[1], {high}",
+                "ldr q3, [{sum}]",
                 "fmov d11, {p1}",
                 "movi v8.2d, #0",
                 "movi v9.2d, #0",
@@ -1040,10 +1044,8 @@ mod pmull {
                 "b.ne 5b",
                 "6:",
                 reduce!(),
-                "fmov {low}, d3",
-                "mov {high}, v3.d[1]",
-                low = inout(reg) sum as u64 => low,
-                high = inout(reg) (sum >> 64) as u64 => high,
+                "str q3, [{sum}]",
+                sum = in(reg) sum.as_mut_ptr(),
                 data = inout(reg) run.as_ptr() => _,
                 keys = inout(reg) entries.as_ptr().wrapping_add(PAIRS - total.div_ceil(2)) => _,
                 n = inout(reg) blocks => _,
@@ -1056,36 +1058,54 @@ mod pmull {
                 out("v8") _, out("v9") _, out("v10") _, out("v11") _, out("v12") _, out("v13") _,
                 out("v22") _, out("v23") _, out("v24") _, out("v25") _, out("v26") _, out("v27") _,
                 out("v28") _, out("v29") _, out("v30") _,
-                options(readonly, nostack),
+                options(nostack),
             );
         }
-        (u128::from(low) | u128::from(high) << 64, register)
+        register
     }
 
-    /// `first`, when given, and `blocks` continue the input accumulated in `sum`. [`fold_and_crc`] handles `first` and the blocks beyond a multiple of 64; [`steps_eor3_crc`] then handles 64-block steps.
+    /// CRC covers each byte on arrival; folding waits for a complete block. [`fold_and_crc`] folds the completed pending block, if any, and the first `count % STEP` whole blocks. [`steps_eor3_crc`] handles the rest in 64-block steps.
     #[target_feature(enable = "neon,aes,sha3,crc")]
-    fn blocks_and_fold(
-        powers: &Powers,
-        sum: [u8; BLOCK],
-        register: &mut u32,
-        first: Option<&[u8; BLOCK]>,
-        blocks: &[u8],
-    ) -> [u8; BLOCK] {
+    fn absorb_and_fold(powers: &Powers, absorbed: &mut Absorbed, register: &mut u32, bytes: &[u8]) {
         #[cfg(test)]
         crate::isa_witness::ran(crate::isa_witness::Kernel::PolyvalCrc);
-        debug_assert!(blocks.len().is_multiple_of(BLOCK));
-        let count = blocks.len() / BLOCK;
-        let (head, steps) = blocks.split_at(count % STEP * BLOCK);
-        let (mut sum, mut crc) = (u128::from_le_bytes(sum), *register);
+        let mut crc = *register;
+        let mut rest = bytes;
+        let mut first = None;
+        if absorbed.held > 0 {
+            let (head, after) = rest.split_at((BLOCK - absorbed.held).min(rest.len()));
+            let pending =
+                u128::from_le_bytes(absorbed.pending) | short(head) << (8 * absorbed.held);
+            absorbed.pending = pending.to_le_bytes();
+            absorbed.held += head.len();
+            crc = RunningCrc::through_instructions(crc, head);
+            rest = after;
+            if absorbed.held < BLOCK {
+                *register = crc;
+                return;
+            }
+            first = Some(&absorbed.pending);
+        }
+        let (whole, tail) = rest.split_at(rest.len() / BLOCK * BLOCK);
+        let count = whole.len() / BLOCK;
+        let (head, steps) = whole.split_at(count % STEP * BLOCK);
         if first.is_some() || !head.is_empty() {
-            (sum, crc) = fold_and_crc(&powers.entries, sum, crc, first, head);
+            crc = fold_and_crc(&powers.entries, &mut absorbed.sum, crc, first, head);
         }
         if count >= STEP {
-            (sum, crc) =
-                unsafe { steps_eor3_crc(&powers.entries, sum, crc, steps.as_ptr(), count / STEP) };
+            crc = unsafe {
+                steps_eor3_crc(
+                    &powers.entries,
+                    &mut absorbed.sum,
+                    crc,
+                    steps.as_ptr(),
+                    count / STEP,
+                )
+            };
         }
-        *register = crc;
-        sum.to_le_bytes()
+        absorbed.pending = short(tail).to_le_bytes();
+        absorbed.held = tail.len();
+        *register = RunningCrc::through_instructions(crc, tail);
     }
 
     /// The accumulator's bytes after `run` then `more`, as [`absorb`] defines them, or `sum`'s when both are empty, for a run of at most a step. The run is one step of `n` blocks, the last one zero-padded when partial: the accumulator joins the first block, block `k` takes H^(n - k), and the products reduce once. The blocks go pair by pair from the table entry that holds the first block's power; when that power is its entry's second, which an odd `n` makes it, the first block goes alone through [`Sums::lone`].
