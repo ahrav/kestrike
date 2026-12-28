@@ -541,3 +541,64 @@ fn a_run_that_the_count_would_hold_is_sealed_where_a_read_command_stands_and_goe
         );
     }
 }
+
+#[test]
+fn a_flush_that_a_read_command_stops_at_an_older_run_leaves_the_newest_run_open() {
+    use super::write::{HOLD_WRITES, RunState};
+    let storage = storage_changed(2, |config| {
+        config.write_join = BUFFER;
+        config.slot_count = 2 * HOLD_WRITES as usize + 6;
+    })
+    .expect("valid");
+    let arena = arena_with(4, HOLD_WRITES + 6);
+    let (mut volume, control) = attach_rotating(&storage, &arena);
+    storage.platform.ticks(&[Some(SAMPLE)]);
+    let sets: Vec<_> = (0..2 * HOLD_WRITES + 3)
+        .map(|_| write_set(&storage, &mut volume, 1))
+        .collect();
+    assert!(
+        volume.write_room() > HOLD_WRITES + 1,
+        "premise: the writes' room holds the count and two runs"
+    );
+    let accepted = control.accepted(Operation::Write);
+    for at in 0..HOLD_WRITES as usize {
+        assert_eq!(attempt(&mut volume, &arena, sets[2 * at].1), SENT);
+        volume.flush_writes();
+        control.hold(last_submitted(&control));
+    }
+    let standing = read_held(&storage, &mut volume, &control, 0);
+    let (older, newer) = (2 * HOLD_WRITES as usize, 2 * HOLD_WRITES as usize + 2);
+    assert_eq!(attempt(&mut volume, &arena, sets[older].1), SENT);
+    volume.flush_writes();
+    assert_eq!(attempt(&mut volume, &arena, sets[newer].1), SENT);
+    let states = |volume: &TestVolume<'_, '_>| -> Vec<RunState> {
+        (volume.open_runs.iter())
+            .map(|index| volume.runs[*index as usize].state)
+            .collect()
+    };
+    assert_eq!(
+        states(&volume),
+        [RunState::Sealed, RunState::Open],
+        "premise: the round sealed the first run, and the second opened behind it"
+    );
+    volume.flush_writes();
+    assert_eq!(
+        (
+            states(&volume),
+            control.accepted(Operation::Write) - accepted
+        ),
+        (vec![RunState::Sealed, RunState::Open], HOLD_WRITES as usize),
+        "the flush stops at the older run and leaves the newest as it stood"
+    );
+    let mut out = Vec::with_capacity(16);
+    end_read(&mut volume, &control, standing, &mut out);
+    step(&mut volume, &control, &mut out);
+    assert_eq!(
+        (
+            states(&volume),
+            control.accepted(Operation::Write) - accepted
+        ),
+        (vec![RunState::Open], HOLD_WRITES as usize + 1),
+        "behind the read the older run goes out, and the count at the device holds the newest open"
+    );
+}

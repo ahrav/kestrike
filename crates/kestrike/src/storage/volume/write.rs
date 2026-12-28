@@ -918,12 +918,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 self.end_run(index, Ending::Refused);
                 continue;
             }
-            // The owner turn's allowance is spent: this run and the runs behind it wait, sealed, for the next turn.
+            // The owner turn's allowance is spent: this run waits, sealed, for the next turn.
             if self.turn_writes == Some(0) {
                 self.runs[index as usize].state = RunState::Sealed;
                 return (submitted, false);
             }
-            // READ-ORDER: a held run and the runs behind it wait, sealed, for a later flush.
+            // READ-ORDER: a held run waits, sealed, for a later flush.
             let share = (self.read_commands, self.read_free);
             let standing = ReadOrder::stands(share);
             if (self.order).keeps(standing, &mut self.report, &self.storage.platform) {
