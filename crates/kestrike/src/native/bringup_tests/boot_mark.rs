@@ -317,3 +317,36 @@ fn a_refused_start_with_no_function_left_running_lifts_its_mark() {
         assert_eq!(state.mark(), None, "{fail:?}: the mark is lifted");
     }
 }
+
+/// A start that keeps the boot's mark itself and that its DMA policy refuses on the host's posture reads no mark and lays none: it takes no record step, and its directory holds no mark behind it. With the port back in the IOMMU posture, the directory's next start in the same boot is admitted, and lifts its own mark behind its port's proven stop.
+///
+/// The case rejects a start that lays its mark ahead of its read of the posture. No release lifts a mark behind that refusal, so the directory then holds this boot's mark and the next start is refused for it.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_that_the_posture_refuses_lays_no_mark_and_the_boot_s_next_start_is_admitted() {
+    let _live = Live::enter();
+    let state = State::new();
+    let mut process = state.process();
+    let taken = watched(&process, Vec::new());
+    // The no-IOMMU posture on the scripted DMA port, under the bring-up cases' policy, which admits no such host.
+    process.stages.fake.physical();
+    let (ended, log) = process.served(None, None);
+    SCRIPT.set(None);
+    let refused = ended.body.expect_err("the policy admits no address mode");
+    assert!(matches!(refused, StartError::Dma(_)), "{refused:?}");
+    assert_eq!(log, [], "no stage is called");
+    assert_eq!(*taken.borrow(), [], "no record step");
+    assert_eq!(state.mark(), None, "the refused start laid no mark");
+    // The port back in the IOMMU posture: VA, a guest IOMMU, VFIO out of no-IOMMU mode.
+    process
+        .stages
+        .fake
+        .observe(IovaMode::Va, Some(true), Some(false));
+    let (ended, _) = process.served(None, None);
+    ended.body.expect("no mark refuses the boot's next start");
+    ended.release.expect("the release ran to its end");
+    assert_eq!(state.mark(), None, "a proven stop lifts the mark");
+}
