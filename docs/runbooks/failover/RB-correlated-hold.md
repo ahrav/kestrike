@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 62 |
+| Revision | 63 |
 | Status | DRAFT |
 | Outcome | After diagnosis of the zone, either the held replacement is released once and goes on to start the shard cold on a new volume, or the hold stays and no later create, spare naming or flip advances it. Behind a shard row that reads `RetirementRequested` a release ends otherwise: the row stays as it reads and the release shows in the receipt alone, no replacement advances while the request stands (`assess` and `replacements` in `failover/zone_loop/plan.rs`), and step 3 of [RB-retirement](RB-retirement.md) decides by the receipt's phase, so that behind its exit B the flip raises the shard record to the receipt's generation, the released replacement creates no volume and the shard goes on with the spare as its active volume, and behind neither exit the receipt stays released, counts as one of the zone's `replacements_inflight_max` replacements in flight while the request stands, so that another shard's released replacement at `Open` waits behind it, and goes on only once the request ends. A receipt held at `Created` records its volume, which is no orphan. A receipt held at `Issued` records the attempt's token and no volume: a volume its create made carries that token in the tag `kestrike:create-token`, and a repeat under the token returns that volume while EC2 retains the token, for a time EC2 does not state; once EC2 drops the token a repeat makes another volume under it, and once the receipt records one of the token's volumes, each other volume under the token is a candidate of the orphan cleanup ([RB-orphan-cleanup](RB-orphan-cleanup.md)). For a volume lost alone, the operator watches the replacement the loop provisions and acts on nothing; a replacement that has not completed within `{replacement_wait}` is escalated. For a shard of single reach a volume in state `error` by itself is no loss: the shard keeps it, its row reads `Protected`, or `Initial` at `E = 0`, while its owner's host answers, and `LossUnconfirmed` while it does not, the escalation is recorded, and the page stays with the table of the device guide's step G1. With the evidence of a lost tenure, step L1 watches the replacement on a listed disk, and step L2 lists a disk where none fits. For an exhausted generation, the operator confirms the record's generation and escalates; nothing is provisioned. |
 | Applies to / excludes | A replacement receipt held by CORRELATED-HOLD: a volume lost beside another impaired or lost volume of the zone. Its last three sections cover a loss observed alone, which provisions without an operator, a lost disk that one host reaches, and an exhausted generation. |
@@ -23,7 +23,7 @@ under the cause it was released for (`failover/loss.rs`, CORRELATED-HOLD), and t
 by the fresh path at `E = 0`, a cold start on a new volume. Nothing returns the shard to its retained volume after
 that. One write ends a release: a receipt whose `cause:` reads `owner-lost-unfenced` and that ends, since the
 record's owner fenced page 0, the record names another owner, or the active volume is lost while the loop holds
-no release for that cause, is written again with `cause: loss`, `held: false` and `released: false`
+no release for that cause, is written again with `cause: loss` and `released: false`, and with `held: true` where a release stood on it and the loop reads the active volume lost: a release of an exit never serves the loss behind it
 (`Reconciler::end_exit` and `Reconciler::abandon` in `failover/reconcile.rs`). A volume loss behind it is held on
 its own evidence, and that hold takes a diagnosis and a release of its own: the release of the ended receipt,
 sent again, is refused `Stale`.
@@ -162,10 +162,12 @@ pending receipt step 2 admits, does not wait for it.
   the attempt are equal, and the label's word is `committed` where the record's label reads committed and
   `uncommitted` where it reads pending or `none`, as in `judged: owner 11 attempts 3 label committed` beside
   `owner: 11`, `attempts: 3` and a `label:` line that opens with `committed`.
-  The release of step 4 names the request and the cause read here: a receipt whose `cause:` reads
-  `owner-lost-unfenced` was held by
+  The release of step 4 names the request and the cause read here. A receipt whose `cause:` reads
+  `owner-lost-unfenced` was held in one of two states, which the `cause:` line alone does not tell apart: by
   [RB-route-ownership step U3](RB-route-ownership.md#step-u3-read-the-cause-of-a-candidates-receipts), over an
-  active volume that can read available, and step 4 takes that step's diagnosis in place of step 3's.
+  active volume that can read available, where step 4 takes that step's diagnosis in place of step 3's; or,
+  where its exit is over by one of the three states of step 4's Precondition, beside the loss of the active
+  volume, where step 3's diagnosis stands.
 - **Expected invariant:** `held: true`, `released: false`, and the request's generation is one above the shard
   record's; and the shard record states shared reach (`Reach::Shared`), or it states single reach and the receipt's
   mark reads as the record does.
@@ -266,7 +268,7 @@ pending receipt step 2 admits, does not wait for it.
 - **Effect:** IRREVERSIBLE, TWO-PERSON-REQUIRED
 - **Precondition:** step 3 concluded the volume is lost, or, for a receipt whose `cause:` reads
   `owner-lost-unfenced`, step U3 of [RB-route-ownership](RB-route-ownership.md) concluded the release;
-  `{approver}` is not the requester. Where that `cause:` names another owner than the shard record, the exit is over and step 3's conclusion that the volume is lost is the precondition. On a shard of shared
+  `{approver}` is not the requester. Where the exit of such a receipt is over, step 3's conclusion that the present active volume is lost is the precondition. The exit is over in three states, each read from the records and none inferred from the owner's name: the shard record names another owner than the `cause:` line; coverage page 0 holds a session's fence of the record's generation, as step U2 of RB-route-ownership splits its `fence:` line, which a returned owner writes with the attempt counter raised; or the loop holds no release for that cause, where the loss of the active volume alone ends the exit. On a shard of shared
   reach whose row reads `RetirementRequested` on step 1's reads or on their repeat for the Target proof, this
   step releases every held receipt whose request's generation is one above the shard record's, at `Open`, at
   `Issued` and at `Created` alike, once step 3 found the shard's active volume lost and the Target proof holds:
@@ -278,9 +280,9 @@ pending receipt step 2 admits, does not wait for it.
   of step 2 (namespace, shard, generation), states the `cause:` and the `attempt:` step 2 read and still reads `held: true`; the shard record is one generation below
   the request and states shared reach, or states single reach and reads as the receipt's mark does (step 2), read again now; step 1's reads repeated now still show the held volume lost; and both persons confirm that step 3's
   diagnosis still applies to the same namespace, shard, active volume and request. For a receipt whose `cause:`
-  reads `owner-lost-unfenced` and names the shard record's owner the proof of a lost volume does not apply: in its place the shard record still
+  reads `owner-lost-unfenced` and whose exit still runs, by none of the Precondition's three states, the proof of a lost volume does not apply: in its place the shard record still
   names the owner and the attempt counter of the `cause:` line, and both persons confirm that step U3's
-  diagnosis of the lost owners still applies. Where the `cause:` line names another owner than the shard record, the exit is over, whatever coverage page 0 reads: the loop held the receipt beside the loss of the shard's active volume (`hold_due` in `failover/zone_loop/plan.rs`), the proof of the lost volume applies as it stands above, and the release names the receipt's own `cause:` and `attempt:` lines. Behind that release the loop ends the receipt as `cause: loss`, unreleased, and a peer that still reads impaired then holds it a second time under that cause, which takes this step again with a release that names `cause: loss`. A receipt that states another cause than the one diagnosed is
+  diagnosis of the lost owners still applies. Where the exit is over, by one of the Precondition's three states read again now, the loop held the receipt beside the loss of the shard's active volume (`hold_due` in `failover/zone_loop/plan.rs`): the proof of the lost volume applies as it stands above, to the active volume that the shard record names now, and the release names the receipt's own request, `cause:` and `attempt:` lines. A release of an exit never serves the loss behind it: the write that ends the released receipt beside the confirmed loss stores the loss's hold (`end_hold_due` in the same file), at the same attempt where the receipt stood open and at the next attempt behind a created volume, which the loop retires first. The receipt then reads `cause: loss`, `held: true` and `released: false`, and takes this step once more with a release that names `cause: loss` and that attempt. A receipt that states another cause than the one diagnosed is
   another hold: release nothing and return to step 2. If any read moved, is
   incomplete, or the diagnosis changed, keep the hold and return to step 3.
   For a receipt at `Open`, the adapter's answer to the receipt's `layout:` line is read ahead of the release as
