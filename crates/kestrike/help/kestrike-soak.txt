@@ -268,8 +268,9 @@ until someone has read them; the store that opens the volume is the
 first host's. A run under a second store is no probe of a volume: a
 volume on which no root has landed, as one whose first format another
 host's store has recorded and not yet written, is formatted by the
-first store that runs over it, and the other store's next run then
-fails `OtherDevice` with no byte written.
+first store that runs over it with no label of its own and passes its
+first-format checks, and the other store's next run then fails
+`OtherDevice` with no byte written.
 
 The mappings file is a regular file that root or the running user owns and
 no other user can write. The run refuses any other file at exit status 2,

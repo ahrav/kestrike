@@ -1597,7 +1597,9 @@
     `/proc/thread-self/fd` in the unit's mount namespace, and with the failure's own error where the path's open
     or the comparison failed. The line opens with `state directory <path>:`, the configured directory, and
     `<n>` is a descriptor number of the service's process: look it up in no shell. The line shows no fault of
-    `{state_dir}` or of an entry in it. Restore nothing and run no `init`; keep the unit stopped and escalate to
+    `{state_dir}` or of an entry in it. A line of this form that ends with `Too many open files (os error 24)`
+    is this branch's and takes no start: read the unit's descriptor limit by the `Log` branch's command and
+    add the reply to the escalation. Restore nothing and run no `init`; keep the unit stopped and escalate to
     `{escalation_owner}` with the journal's line.
   - 4 with
     `the file watermark.tmp stands on another mount (mount ID <m>) than its directory (mount ID <n>)` or
@@ -1690,8 +1692,8 @@
     `{state_dir}` is read, moved or removed here: keep the unit stopped and escalate to `{escalation_owner}`
     with the line.
   - 4 with `Too many open files (os error 24)`, behind the path alone, behind the name of a status file, as
-    `status.json:`, or at the end of another cause than a kept staging entry's, whose branch stands
-    above: an open of the run met the unit's descriptor limit, at the start's opens in `{state_dir}` or at a tick's publish, and the line shows no damage of the directory. Read
+    `status.json:`, or at the end of another cause than a kept staging entry's or the descriptor path's
+    (`/proc/thread-self/fd/<n>/.`), whose branches stand above: an open of the run met the unit's descriptor limit, at the start's opens in `{state_dir}` or at a tick's publish, and the line shows no damage of the directory. Read
     the limit by the `Log` branch's command,
     `systemctl show -p LimitNOFILESoft -p LimitNOFILE kestrike-reconciler`, and the lines of the ended run
     ahead of the exit, as the branch below for any other exit status reads a run's own lines, by its

@@ -1401,8 +1401,9 @@ two cases apart ahead of part 1:
 
 - **An edit under a running unit** goes by the six parts below, one proof ahead of the change and one end behind it.
 - **The zone's first file** goes by [its own rule](#the-zones-first-file), and only where both of its conditions are
-  shown: the unit has never started on this host for this zone, by `{host_change_record}`, and `{state_dir}` holds
-  no `status.json`. A file that is missing under a running unit reads `unread` with `kind` `NotFound` and is never a
+  shown: the unit has never started on this host for this zone, by a `{host_change_record}` that covers the host's
+  whole time since its provisioning and names no start of the unit, and `{state_dir}` holds no `status.json`. A
+  record that is missing or covers less leaves the first condition open: change nothing and escalate. A file that is missing under a running unit reads `unread` with `kind` `NotFound` and is never a
   first file: change nothing and escalate.
 
 A unit that stopped on exit 2 over this file takes neither: [its repair](#a-unit-stopped-over-this-file) changes the
@@ -1662,6 +1663,10 @@ The parts change so:
 - The repair ends at the `installed` line, exit 0 and the digest on disk, as a first file does.
 
 ### The zone's first file
+
+Take this rule only where both of its conditions are shown: `{host_change_record}` covers the host's whole time since
+its provisioning and names no start of the unit for this zone, and `{state_dir}` holds no `status.json`. Where the
+record is missing or covers less, or a `status.json` stands, change nothing and escalate.
 
 Run part 1, and leave out part 2 and the reading of part 5. Part 3 writes the approved file whole into `$new`, in the
 place of what `jq` prints. Go on from part 4 only where its first line reads, behind `candidate <path>: `,
