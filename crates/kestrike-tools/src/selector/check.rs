@@ -3211,11 +3211,9 @@ impl Parents {
     }
 
     fn of(loaded: &Loaded) -> Result<Self, Error> {
-        let wraps = loaded.wraps()?;
-        Ok(Self {
-            wraps,
-            ..Self::new()
-        })
+        let mut parents = Self::new();
+        parents.wraps = loaded.wraps()?;
+        Ok(parents)
     }
 }
 
@@ -4358,25 +4356,23 @@ const DIRECT: &str = " holds a name that ends in _unit_test, as each root macro'
 /// root macro does, with no `$crate::` ahead of it, or is `unit_test` where the file neither defines nor
 /// calls that macro, as an import that renames it. A `unit_test!` definition names its root macro behind
 /// `$crate::`, and [`unit_tests`] reads that form; another macro's body that holds it is read by neither. A
-/// Rust file that does not tokenize is a fault, in the words of [`rust_source`] where that refuses it.
+/// text that is no Rust is a fault in a `.rs` file alone, and groups that nest too deep are one in any file.
 fn names_root(path: &Path) -> Result<bool, Error> {
     let text = read(path).unwrap_or_default();
-    if !text.contains("unit_test") {
+    let prose = || !rust_file(path) && rust_tokens::read(&text).is_err();
+    if !text.contains("unit_test") || prose() {
         return Ok(false);
     }
-    let tokens = match tokens_of(path, &text) {
-        Err(_) if !rust_file(path) => return Ok(false),
-        Err(fault) => return Err(rust_source(path).err().unwrap_or(fault)),
-        Ok(tokens) => tokens,
-    };
+    let refused = |fault| rust_source(path).err().unwrap_or(fault);
+    let tokens = tokens_of(path, &text).map_err(refused)?;
     let all = tokens.entries();
-    let mark = |at: usize| all.get(at).is_some_and(|entry| word(&text, entry) == "!");
+    let word_at = |at: usize| all.get(at).map_or("", |entry| word(&text, entry));
     Ok((0..all.len()).any(|at| {
-        let name = unraw(word(&text, &all[at]));
-        let ahead = &text[..all[at].range().start];
+        let name = unraw(word_at(at));
+        let ahead = [3, 2, 1].map(|back| word_at(at.wrapping_sub(back)));
         matches!(all[at].kind(), Token::Ident { .. })
-            && (name.ends_with("_unit_test") && !ahead.ends_with("$crate::")
-                || name == "unit_test" && !mark(at + 1) && !mark(at.wrapping_sub(1)))
+            && (name.ends_with("_unit_test") && ahead != ["$", "crate", "::"]
+                || name == "unit_test" && ahead[2] != "!" && word_at(at + 1) != "!")
     }))
 }
 

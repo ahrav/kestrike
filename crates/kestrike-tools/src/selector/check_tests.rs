@@ -10983,11 +10983,13 @@ fn a_test_handed_to_a_root_macro_by_name_is_a_problem() {
     const CALL: &str = "crate::library_unit_test! { fn direct() {} }\n";
     let quoted = "// library_unit_test!\nconst A: &str = \"library_unit_test\";\n";
     let root = format!("{NET_ROOT}#[cfg(test)]\ntest_module! {{ mod probe; }}\n");
+    let root = root.replace("$crate::", "$crate /* A note. */ :: ");
+    let renamed = format!("{root}pub(crate) use unit_test as a;\n");
     let rows = [
         ("net/probe.rs", CALL),
         ("net/cases.inc", CALL),
         ("net/probe.rs", "use crate::{net_unit_test as a};\n"),
-        ("net/probe.rs", "pub(crate) use unit_test as a;\n"),
+        ("net/mod.rs", &renamed),
     ];
     for (file, text) in rows {
         let (net, probe) = (("net/mod.rs", &*root), ("net/probe.rs", quoted));
@@ -10997,17 +10999,20 @@ fn a_test_handed_to_a_root_macro_by_name_is_a_problem() {
     }
 }
 
-/// The crate's roots define the root macros by name, and no other file names one so: none that quotes a
-/// root's `include!`, and none with a root's name in another directory. One nested too deep to read is a fault.
+/// The crate's roots define the root macros by name. No other file may name one so, whatever it quotes and
+/// wherever it stands. Prose names none, and groups that nest too deep to read are a fault.
 #[test]
 fn a_root_macro_named_outside_the_four_trees_is_a_problem() {
     assert_eq!(rule(&Top::new(), super::outside_keepers), [""; 0]);
     let named = "/*\n::core::include!(\"mod.rs\");\n*/\nuse crate::net_unit_test as a;\n";
     let files = ["beside.rs", "cases.inc", "mod.rs", "sim/lib.rs"];
     let scratch = crate_of(&files.map(|file| (file, named)));
+    let source = scratch.scratch.0.join("crates/kestrike/src");
+    put(&source, "notes.txt", b"A note on 'net_unit_test'.\n");
     let problems = files.map(|file| format!("crates/kestrike/src/{file}{}", super::DIRECT));
     assert_eq!(rule(&scratch, super::outside_keepers), problems);
     let deep = format!("{named}{}{}", "(".repeat(129), ")".repeat(129));
-    let scratch = crate_of(&[("beside.rs", &deep)]);
-    assert!(super::outside_keepers(&scratch.loaded()).is_err());
+    let read = |file| super::outside_keepers(&crate_of(&[(file, &deep)]).loaded());
+    let faults = ["beside.rs", "cases.inc"].map(read);
+    assert!(faults.iter().all(Result::is_err));
 }
