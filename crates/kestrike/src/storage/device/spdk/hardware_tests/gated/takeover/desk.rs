@@ -75,7 +75,8 @@ pub(crate) fn turned() {
 /// `asked` is what the last look found, until the disk's next pick takes it or leaves it for a later look, and
 /// `answered` is the number of the last ask the disk took. `looked_us` is the reading at which the last look was handed
 /// over. `refused` is set once an ask that the disk does not take was told. `waits` holds at most one record of a kind.
-/// `unconfirmed` is set once a record's publication failed.
+/// `unconfirmed` is set once a record's publication failed. `unwound` holds what a pick of the driver said that unwound
+/// at the hand-back.
 pub(super) struct Desk {
     pub(super) clock: fn() -> Option<u64>,
     pub(super) patience_us: u64,
@@ -86,6 +87,7 @@ pub(super) struct Desk {
     refused: bool,
     waits: Vec<(Act, String)>,
     pub(super) unconfirmed: bool,
+    pub(super) unwound: Option<String>,
 }
 
 /// `laid` lays the desk of a tenure that `armed` arms, with the worker that serves it once a thread runs it.
@@ -101,6 +103,7 @@ pub(super) fn laid(armed: Armed) -> (Shared, Worker) {
         refused: false,
         waits: Vec::new(),
         unconfirmed: false,
+        unwound: None,
     };
     (Rc::new(RefCell::new(desk)), worker)
 }

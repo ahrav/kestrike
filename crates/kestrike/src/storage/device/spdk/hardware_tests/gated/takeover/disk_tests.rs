@@ -1,6 +1,6 @@
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
-use std::panic::AssertUnwindSafe;
+use std::panic::{AssertUnwindSafe, resume_unwind};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -925,8 +925,9 @@ fn a_pick_for_an_answer_that_unwinds_hands_on_what_the_driver_pushed_ahead_of_th
     left(&setup, &kept, (&arena, whole), 1);
 }
 
-/// A pick of the driver that unwinds at the hand-back ends the wait there: the terminals it pushed are counted, the
-/// closing record stands, and the buffer of each write with none is with the adapter by the time the unwind leaves.
+/// A pick of the driver that unwinds at the hand-back is the last one there: the terminals it pushed are counted, the
+/// closing record stands, and the buffer of each write with none is with the adapter. The same driver comes back, for
+/// the rig to stop, and beside it what the pick said.
 #[test]
 fn a_pick_that_unwinds_at_the_hand_back_leaves_the_closing_record_and_the_kept_buffers() {
     let arena = shape().arena(TestPlatform::heap(4096));
@@ -941,8 +942,65 @@ fn a_pick_that_unwinds_at_the_hand_back_leaves_the_closing_record_and_the_kept_b
     let pushed = three(inner.own(0)[0]);
     inner.0.borrow_mut().ready.extend(pushed);
     inner.0.borrow_mut().pick_unwinds = true;
-    assert_eq!(unwound(|| disk.returned()), UNWOUND);
+    let (driver, picked) = disk.returned();
+    assert_eq!(
+        unwound(|| picked.unwrap_or_else(|said| resume_unwind(said))),
+        UNWOUND
+    );
+    assert!(Rc::ptr_eq(&driver.0, &inner.0), "the driver that unwound");
     left(&setup, &kept, (&arena, whole), 1);
+}
+
+/// A stream that an unwound pick ended goes on counting: a terminal that a later pick brings, in the tenure or at the
+/// hand-back, is in the closing record, and the writes with none are its outstanding ones. No write takes the place of
+/// one that ended, and a later ask begins no stream. The buffers of the three writes that were out as the pick unwound
+/// stay with the adapter, also that of the counted one and also where the driver then calls itself stopped: its word
+/// proves nothing behind that pick. A disk that dropped the count with the unwind would state one terminal and three
+/// outstanding here.
+#[test]
+fn a_stream_that_an_unwound_pick_ended_counts_each_terminal_that_comes_behind_it() {
+    for (at_the_hand_back, stops) in [(false, false), (true, false), (false, true)] {
+        let row = format!("at the hand-back {at_the_hand_back}, a stop {stops}");
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let Streaming {
+            setup,
+            inner,
+            kept,
+            whole,
+            mut disk,
+        } = Streaming::over(&arena, true);
+        let tokens = inner.own(0);
+        let ended = |landed: u64| {
+            json!({
+                "submitted": 4, "terminals": [{"status": {"nvme": 0}, "count": landed}],
+                "outstanding": 4 - landed,
+            })
+        };
+        inner.ends(tokens[0], LANDED);
+        inner.0.borrow_mut().pick_unwinds = true;
+        assert_eq!(unwound(|| picked(&mut disk, 8)), UNWOUND, "{row}");
+        turn(&disk.desk);
+        assert_eq!(standing(&setup).unwrap()["ended"], ended(1), "{row}");
+        asks(&setup.state, 2);
+        turned(&mut disk, 8);
+        inner.ends(tokens[1], LANDED);
+        if !at_the_hand_back {
+            turned(&mut disk, 8);
+        }
+        if stops {
+            inner.0.borrow_mut().stops = true;
+            assert_eq!(disk.quiesce(), QuiesceStatus::Stopped);
+        }
+        assert!(disk.returned().1.is_ok(), "{row}");
+        let record = standing(&setup).unwrap();
+        assert_eq!(
+            (&record["ask"], &record["ended"]),
+            (&json!(1), &ended(2)),
+            "{row}"
+        );
+        assert_eq!(inner.own(EXTENTS), [], "{row}");
+        assert_eq!((kept.borrow().len(), free(&arena)), (3, whole - 3), "{row}");
+    }
 }
 
 thread_local! {

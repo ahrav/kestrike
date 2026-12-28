@@ -54,17 +54,19 @@ impl ServingClock for Moved {
 /// The barrier of one tenure's worker. `held` is set once the worker stands at it, `freed` once the case let it go and
 /// `expired` where [`LIMIT`] did. `lines` are the records that were handed over, in their order.
 #[derive(Default)]
-struct Barrier {
+pub(super) struct Barrier {
     held: AtomicBool,
     freed: AtomicBool,
     expired: AtomicBool,
-    lines: Mutex<Vec<Value>>,
+    pub(super) lines: Mutex<Vec<Value>>,
 }
 
 impl Barrier {
     /// Holds the worker of this thread's next armed tenure ahead of the first piece that `which` picks, until the
     /// returned sender sends.
-    fn ahead_of(which: impl Fn(&Piece) -> bool + Send + 'static) -> (Arc<Self>, Sender<()>) {
+    pub(super) fn ahead_of(
+        which: impl Fn(&Piece) -> bool + Send + 'static,
+    ) -> (Arc<Self>, Sender<()>) {
         let (free, freed) = channel();
         let barrier = Arc::<Self>::default();
         let at = Arc::clone(&barrier);
@@ -82,7 +84,7 @@ impl Barrier {
     }
 }
 
-fn waits(met: impl Fn() -> bool) {
+pub(super) fn waits(met: impl Fn() -> bool) {
     let begun = Instant::now();
     while !met() && begun.elapsed() < LIMIT {
         std::thread::sleep(Duration::from_millis(1));
@@ -220,13 +222,13 @@ fn serves(tenured: &Tenured, barrier: &Barrier, seen: &Seen) {
     );
 }
 
-fn standing(dir: &Path) -> Option<Value> {
+pub(super) fn standing(dir: &Path) -> Option<Value> {
     let text = state::read(dir, &record_name("pending", 1)).unwrap();
     text.map(|text| serde_json::from_str(&text).unwrap())
 }
 
 /// Leaves the ask 1 of the start's accepted open in the directory.
-fn asked(cycle: &Exercise, dir: &Path) {
+pub(super) fn asked(cycle: &Exercise, dir: &Path) {
     let (open, _) = opening(dir, 1, &cycle.base).unwrap().unwrap();
     asks_as(dir, 1, open.session.unwrap());
 }

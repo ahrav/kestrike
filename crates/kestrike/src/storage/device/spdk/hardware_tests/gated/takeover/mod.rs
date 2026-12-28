@@ -25,6 +25,7 @@
 //!   record as well. So a record of the disk stands beside that open record.
 
 mod adapter;
+mod adapter_tests;
 
 mod block;
 mod block_tests;
