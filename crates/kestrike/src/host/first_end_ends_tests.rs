@@ -70,7 +70,7 @@ struct Ran {
     cause: Option<Cause>,
     part: Part,
     parked: Option<Status>,
-    held: Option<Status>,
+    handed: Option<Status>,
     sent: Vec<&'static str>,
     release: &'static str,
     marked: bool,
@@ -110,7 +110,8 @@ fn started(volume: &Volume, mut start: Start) -> Ran {
     let part = attempts.recovery(0);
     let key = (&fresh_tests::holder(), shard(), run(1));
     let parked = super::super::recover::unheld_status(key, &ended.exit, &attempts);
-    let held = super::super::recover::held_status(key, &ended.exit, &attempts, 0);
+    let handed = super::super::recover::held_status(key, &ended.exit, &attempts, 0)
+        .or_else(|| super::super::recover::fresh_rerun_status(key, &ended.exit, &attempts, 0));
     assert_eq!(
         class_of(ended.refusal),
         part.check.zip(part.next),
@@ -135,7 +136,7 @@ fn started(volume: &Volume, mut start: Start) -> Ran {
             part.attempts,
         ),
         parked,
-        held,
+        handed,
         sent: commands(&volume.registry)[issued..].to_vec(),
         release,
         marked: marker_path(&volume.setup, &fresh_tests::local_record()).exists(),
@@ -726,21 +727,21 @@ fn a_start_whose_close_is_refused_or_unanswered_takes_no_tenure_and_the_next_sta
         (
             Closes::AnotherWriteLanded,
             StoreError::Refused(Rejected::Condition),
-            "hold-store",
+            [Some("hold-store"), None],
         ),
         (
             Closes::Unanswered { commit: false },
             StoreError::Unknown,
-            "unknown-recovery-write",
+            [Some("unknown-recovery-write"); 2],
         ),
         (
             Closes::Unanswered { commit: true },
             StoreError::Unknown,
-            "unknown-recovery-write",
+            [Some("unknown-recovery-write"); 2],
         ),
     ];
     for behind in [None, Some(Behind::Bump), Some(Behind::Report)] {
-        for (close, error, page) in closes {
+        for (close, error, [held, rerun]) in closes {
             for cleared in [false, true] {
                 let name = format!("{behind:?}, {close:?}, registration cleared: {cleared}");
                 let (role, volume, first) = match behind {
@@ -764,7 +765,7 @@ fn a_start_whose_close_is_refused_or_unanswered_takes_no_tenure_and_the_next_sta
                         ..Start::of(role)
                     },
                 );
-                let (exit, cause, kind, next, attempts, handed) = match behind {
+                let (exit, cause, kind, next, attempts, page) = match behind {
                     Some(Behind::Report) => (
                         Exit::Held {
                             recovery: Target::of(&fresh_tests::shard_record(first)),
@@ -773,7 +774,7 @@ fn a_start_whose_close_is_refused_or_unanswered_takes_no_tenure_and_the_next_sta
                         RecoveryKind::Restart,
                         RecoveryNext::Hold,
                         1,
-                        Some(vec![page.to_owned()]),
+                        held,
                     ),
                     _ => (
                         Exit::Rerun(Rerun::Unactivated),
@@ -781,15 +782,16 @@ fn a_start_whose_close_is_refused_or_unanswered_takes_no_tenure_and_the_next_sta
                         RecoveryKind::Fresh,
                         RecoveryNext::Restart,
                         first,
-                        None,
+                        rerun,
                     ),
                 };
                 assert_eq!(ran.exit, exit, "{name}");
                 assert_eq!(ran.cause, Some(cause), "{name}");
                 let part = refused(kind, RecoveryCheck::Confirm, next, attempts);
                 assert_eq!(ran.part, part, "{name}");
-                let paged = ran.held.map(|status| pages(status.entry.unwrap()));
-                assert_eq!(paged, handed, "{name}");
+                let handed = ran.handed.and_then(|status| status.entry);
+                let paged = pages(handed.expect("the end hands an entry over"));
+                assert_eq!(paged, Vec::from_iter(page), "{name}");
                 assert_eq!(
                     (ran.release, ran.marked, ran.parked),
                     ("driver", false, None),
