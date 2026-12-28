@@ -682,6 +682,97 @@ fn a_reservation_plans_a_replace_of_the_fill_s_extents_to_the_byte() {
     );
 }
 
+/// A tenure's suffix holds the payload of 1,027 blocks, 1,027 × 3,980 = 4,087,460 bytes of record bodies and
+/// part headers, and the log refuses a record that would pass it as it refuses one past the tenure's bound. The
+/// reservation's question reads that payload. A REPLACE of one extent, the widest record of a one-extent FILL,
+/// takes 137 body bytes and one part header of 16, 153 bytes. With each record sealed into a block of its own,
+/// 26,714 of them take 4,087,242 bytes and leave 218, one such record's room and no more: the log answers the
+/// question `Ok` and the storage answers `Ok`. The log takes that record, which leaves 65 bytes: the log answers
+/// `Exhausted`, the storage `HistoryFull`, and the log's own append of a further record is refused `Exhausted`.
+/// The region, the reserved end and the uncertified allowance lie far past these blocks, so the payload alone
+/// refuses.
+#[test]
+fn a_reservation_is_refused_as_full_where_the_fill_s_widest_record_would_pass_the_tenure_s_payload()
+{
+    use super::FillReserveError::HistoryFull;
+    use super::recovery::delta::{Cause, Record, UNIT_LEN, identity_of, payload_cap};
+    use super::recovery::delta_tests::{SESSION, shard, wide};
+    use super::recovery::suffix::{SuffixLimits, SuffixRefusal as Refusal};
+    use crate::failover::records::{FIRST_SLOT_UNIT, Layout, Suffix};
+    const REGION: u64 = 32_768;
+    const RECORDS: u64 = 26_714;
+    assert_eq!(
+        payload_cap(),
+        4_087_460,
+        "premise: the payload of 1,027 blocks"
+    );
+    let replace = Record::Replace {
+        old: identity_of(&wide(0, 0, 1)),
+        cause: Cause::Evict,
+        new: wide(1, 100, 1),
+    };
+    let s = storage(16, &index_config(&[16], (1, 1), 2));
+    let limits = SuffixLimits {
+        flush_ns: 1 << 40,
+        queue_blocks: 4,
+        oldest_ns: 1 << 50,
+        uncertified: 1 << 40,
+    };
+    let layout = Layout {
+        units: FIRST_SLOT_UNIT + REGION,
+        slots: 0,
+        slot_units: 0,
+        entries: 0,
+    };
+    let own = Suffix {
+        session: SESSION,
+        start: 0,
+        certified: 0,
+        end: REGION,
+    };
+    let identity = (crate::storage::record::Crc32c::detect(), shard());
+    s.with_suffix(|log| log.require()).unwrap();
+    let opened = s.with_suffix(|log| log.open(identity, (limits, &layout), own, 0));
+    assert_eq!(opened, Ok(true), "premise: the log opens");
+    // One record a block: each append is sealed and its block written, so no record shares a part's header.
+    let mut unit = Box::new([0; UNIT_LEN]);
+    let mut sealed = |now: u64| {
+        s.with_suffix(|log| {
+            let appended = log.append(now, &replace).map(drop);
+            log.seal_cut();
+            while let Some(lsn) = log.take(&mut unit) {
+                log.written(lsn);
+            }
+            appended
+        })
+    };
+    for now in 0..RECORDS {
+        assert_eq!(sealed(now), Ok(Ok(())), "premise: record {now} lands");
+    }
+    assert_eq!(
+        (
+            s.with_suffix(|log| (log.head(), log.admits_fill(1))),
+            s.admits_fill_record(1)
+        ),
+        (Ok((RECORDS, Ok(()))), Ok(())),
+        "218 bytes of the payload are left, one such record's room"
+    );
+    assert_eq!(sealed(RECORDS), Ok(Ok(())), "the log takes that record");
+    assert_eq!(
+        (
+            s.with_suffix(|log| log.admits_fill(1)),
+            s.admits_fill_record(1)
+        ),
+        (Ok(Err(Refusal::Exhausted)), Err(HistoryFull)),
+        "65 bytes of the payload are left"
+    );
+    assert_eq!(
+        sealed(RECORDS + 1),
+        Ok(Err(Refusal::Exhausted)),
+        "the log's own verdict on a further record"
+    );
+}
+
 /// A poisoned capture leaves a PUT's reservation to the publication's guard. Under a required log that never
 /// opened, which the reservation answers `HistoryUnready` while the capture is whole, the reservation behind the
 /// poison reads no log and answers `Ok`, and the try counts as no lost one.
