@@ -490,7 +490,7 @@ pub(crate) fn mistranslated<'a>(
     register(env, arena, &fake, IOMMU).unwrap()
 }
 
-/// Undoes `registration` under a generous watchdog.
+/// Undoes `registration` under a watchdog whose deadline stays running.
 pub(crate) fn undone(registration: ArenaRegistration<'_>) -> Unregistered<'_> {
     registration.unregister(&watchdog()).unwrap()
 }
@@ -758,7 +758,16 @@ fn only_a_complete_verified_registration_earns_the_address_witness() {
 }
 
 pub(super) fn watchdog() -> Watchdog {
-    Watchdog::arm(Duration::from_secs(60), Arc::new(Recorder::new())).unwrap()
+    Watchdog::standing()
+}
+
+#[test]
+fn the_cases_watchdog_starts_no_worker_and_each_check_finds_its_deadline_running() {
+    let watchdog = watchdog();
+    assert!(!watchdog.watched());
+    assert!(watchdog.running() && !watchdog.due() && !watchdog.expired());
+    assert_eq!(watchdog.disarm(), super::watchdog::Disarm::Ended);
+    assert!(!watchdog.expired());
 }
 
 const FULL: [Call; 6] = [
@@ -2019,7 +2028,10 @@ fn undo_at(mode: DmaMode, cut: Cut) -> Undo {
         _ => None,
     };
     let supervisor = Arc::new(Recorder::new());
-    let live = || Watchdog::arm(Duration::from_secs(60), supervisor.clone()).unwrap();
+    let live = || {
+        let still = Scripted(Arc::new(AtomicU64::new(0)));
+        Watchdog::arm_with(Duration::from_secs(60), supervisor.clone(), still).unwrap()
+    };
     let watchdog = match cut {
         Cut::ExpiredBeforeUndo | Cut::LeasedExpired | Cut::ReturnedExpired => {
             expired_over(supervisor.clone())

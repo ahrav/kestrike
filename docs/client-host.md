@@ -31,7 +31,14 @@ aborts the dump ahead of that start under 1 byte
 ([the reconciler guide](agents/reconciler.md#deployment) gives the rule and
 the host it was read on). A start sets the same limit for itself ahead of
 its read of the key file, so a `serve` started by hand, or by a unit that
-lacks the line, holds it too. A dump that a host holds of this process
+lacks the line, holds it too. Where the hard limit is zero and the start
+may not raise it, as a start without `CAP_SYS_RESOURCE` may not, the limit
+stays zero, under which the kernel writes no core file and still starts a
+collector that the core pattern pipes to. The start then writes one line
+on standard error,
+`kestrike-client: the core limit: the hard limit of 0 bytes stays, since this process may not raise it: where the core pattern pipes to a collector, the kernel still hands it this process's memory`,
+and goes on. `/proc/<pid>/limits` shows the limit that a running client
+holds. A dump that a host holds of this process
 stays on that host and is sent to nobody.
 
 `--peer` and `--endpoint` name one owner process: its address, its base port

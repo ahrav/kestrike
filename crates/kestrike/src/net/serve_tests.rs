@@ -100,6 +100,9 @@ impl<C: Retaining> Core<C> {
                 range,
                 chunk,
                 window_crcs,
+                body_crcs: &[],
+                digests: &[],
+                digest_valid: 0,
             },
             now_us,
         )
@@ -857,6 +860,121 @@ fn a_start_leaves_in_the_poll_that_takes_its_first_fragment() {
         round(&mut core, 3),
         [(1, Kind::Start), (1, Kind::Data), (2, Kind::Start)],
         "an empty object's START has no fragment to wait for"
+    );
+}
+
+/// When only one frame fits, the scheduler holds the next request's START and preserves its turn for the next poll.
+#[test]
+fn a_held_start_opens_the_next_round() {
+    let mut core = Core::<Chunk>::new(
+        CONFIG,
+        RequestTable::new(4, 1, 4),
+        1,
+        8,
+        0,
+        4,
+        &mut EngineBudget::new(1 << 20),
+    )
+    .unwrap();
+    let manifest = Manifest {
+        allocation: 7,
+        metadata_len: 0,
+        body_len: 3 * 8192,
+    };
+    for slot in 1..=3 {
+        let id = started(&mut core, &get(slot, 0, 8), 8);
+        core.chunk(id, manifest, 0..3 * 8192, payload(3 * 8192).into(), &[], 0);
+    }
+    let frame = |out: Out<'_, '_>| {
+        (
+            RequestId::from_wire(out.header.request).slot(),
+            out.header.kind,
+            out.header.index,
+        )
+    };
+    for slot in 1..=3 {
+        assert_eq!(
+            offer(&mut core, 5, 5, frame),
+            [
+                (slot, Kind::Start, 0),
+                (slot, Kind::Data, 0),
+                (slot, Kind::Data, 1),
+                (slot, Kind::Data, 2)
+            ],
+            "the round of request {slot}"
+        );
+    }
+}
+
+/// When a peer exhausts its pacing tokens, the scheduler skips that peer's START and offers the round's last frame to another peer.
+#[test]
+fn a_start_whose_peer_is_out_of_tokens_leaves_the_last_frame_to_another_peer() {
+    let mut core = Core::<Chunk>::new(
+        ServeConfig {
+            rate_per_sec: 1,
+            burst: 4,
+            ..CONFIG
+        },
+        RequestTable::new(8, 2, 4),
+        2,
+        64,
+        0,
+        4,
+        &mut EngineBudget::new(1 << 20),
+    )
+    .unwrap();
+    let near = session(8);
+    let far = Admitted {
+        peer: PeerId(1),
+        ..session(8)
+    };
+    let one = Manifest {
+        allocation: 7,
+        metadata_len: 100,
+        body_len: 900,
+    };
+    let none = Manifest {
+        allocation: 7,
+        metadata_len: 0,
+        body_len: 0,
+    };
+    let data = payload(1000);
+    let read = |core: &mut Core<Chunk>, session: Admitted, slot: u16, manifest: Manifest| {
+        let GetOutcome::Read { id, .. } = core.get(session, &get(slot, 0, 8), 0) else {
+            panic!("a new request");
+        };
+        core.read_started(id);
+        if manifest.count() == 1 {
+            assert!(core.chunk(id, manifest, 0..1000, data[..].into(), &[], 0));
+        }
+        core.read_done(id, ReadEnd::Complete(manifest), 0);
+    };
+    let frame = |out: Out<'_, '_>| {
+        (
+            out.peer.0,
+            RequestId::from_wire(out.header.request).slot(),
+            out.header.kind,
+        )
+    };
+    read(&mut core, far, 1, one);
+    read(&mut core, far, 2, one);
+    assert_eq!(
+        offer(&mut core, 64, 64, frame),
+        [
+            (1, 1, Kind::Start),
+            (1, 1, Kind::Data),
+            (1, 2, Kind::Start),
+            (1, 2, Kind::Data)
+        ],
+        "peer 1 spends its burst of four"
+    );
+    read(&mut core, near, 1, one);
+    read(&mut core, far, 3, one);
+    read(&mut core, near, 2, none);
+    assert_eq!(
+        offer(&mut core, 3, 3, frame),
+        [(0, 1, Kind::Start), (0, 1, Kind::Data), (0, 2, Kind::Start)],
+        "the third frame is peer 0's, behind peer 1's paced START"
     );
 }
 
@@ -3301,14 +3419,26 @@ fn a_delivered_chunk_caches_the_digests_of_its_whole_fragments() {
     for split in [None, Some(12_288u64)] {
         let mut core = core();
         let id = started(&mut core, &get(1, 0, 8), 8);
-        let mut digest = |bytes: &[u8]| Some(stand_in_digest(bytes));
         let chunks: Vec<std::ops::Range<u64>> = match split {
             None => std::iter::once(0..body as u64).collect(),
             Some(at) => vec![0..at, at..body as u64],
         };
         for range in chunks {
             let bytes: Chunk = payload[range.start as usize..range.end as usize].into();
-            assert!(core.serve.chunk_with_digests(
+            let first = range.start / 8192;
+            let (mut digests, mut digest_valid) = (Vec::new(), 0_u64);
+            for index in first..range.end.div_ceil(8192) {
+                let (start, end) = (index * 8192, ((index + 1) * 8192).min(body as u64));
+                let whole = start >= range.start && end <= range.end;
+                let held = &payload[start as usize..end as usize];
+                digests.push(if whole {
+                    stand_in_digest(held)
+                } else {
+                    [0; 16]
+                });
+                digest_valid |= u64::from(whole) << (index - first);
+            }
+            assert!(core.serve.chunk(
                 &mut core.requests,
                 id,
                 manifest,
@@ -3316,9 +3446,11 @@ fn a_delivered_chunk_caches_the_digests_of_its_whole_fragments() {
                     range,
                     chunk: bytes,
                     window_crcs: &[],
+                    body_crcs: &[],
+                    digests: &digests,
+                    digest_valid,
                 },
                 0,
-                Some(&mut digest),
             ));
         }
         let sent = frames(&mut core);
