@@ -349,7 +349,8 @@ fn a_start_reads_no_key_file_where_its_walk_holds_no_directory() {
         WALKED.set(None);
         loaded
     };
-    let unopened = Err("--key-file: File(Open)".to_owned());
+    let unopened =
+        Err("--key-file: File(Open): the file does not stand or cannot be opened".to_owned());
 
     let (keys, other) = (root.join("keys"), root.join("other"));
     private_dir(&other);
@@ -395,7 +396,7 @@ fn a_key_file_path_spelled_past_its_name_names_no_regular_file() {
     };
     for name in ["principal.key/", "principal.key/.", "absent/", "..", ""] {
         let spelled = PathBuf::from(format!("{}/{name}", keys.display()));
-        let refused = Err("--key-file: File(Kind)".to_owned());
+        let refused = Err("--key-file: File(Kind): the path names no regular file".to_owned());
         assert_eq!(key(&spelled), refused, "{spelled:?}");
     }
     assert_eq!(key(&path), Ok([0x6B; 32]), "the file by its name");

@@ -4040,7 +4040,7 @@ fn key_file(directory: &Path, text: &str) -> PathBuf {
     path
 }
 
-/// The words' credential comes from the key file's one line through the owner's loader, with the words' principal as the loader's one peer: a 0600 file of that principal's line gives its key at epoch 1, the epoch stated here apart from the loader's constant. A file that holds a second principal's line is refused by that principal's number, and one that holds another principal's line alone by that number too; neither refusal shows a digit of a key. A file its group can read and a relative path are refused by the loader's file rules.
+/// The words' credential comes from the key file's one line through the owner's loader, with the words' principal as the loader's one peer: a 0600 file of that principal's line gives its key at epoch 1, the epoch stated here apart from the loader's constant. A file that holds a second principal's line is refused by that principal's number, and one that holds another principal's line alone by that number too; neither refusal shows a digit of a key. A file its group can read and a relative path are refused by the loader's file rules. Each refusal's line holds the refusal's name and, behind it, what the name says of the file: the line that is no principal's, the principal with no line, and the mode that closes the file.
 #[test]
 fn a_key_file_of_the_words_principal_alone_gives_the_credential_and_any_other_is_refused() {
     let client = Client::new("serve", true);
@@ -4049,18 +4049,32 @@ fn a_key_file_of_the_words_principal_alone_gives_the_credential_and_any_other_is
     assert_eq!((loaded.key.bytes(), loaded.epoch), (&[0x6B; 32], 1));
     let two = format!("3089={}\n3090={}\n", digits("6b"), digits("6c"));
     let other = format!("3090={}\n", digits("6c"));
-    for text in [two, other] {
+    let unknown = "--key-file: Ring(Unknown { principal: 3090 }): the file holds a line of \
+                   principal 3090, which is not the words' principal";
+    let unnamed = "--key-file: Line(1): line 1 does not open with a principal's number and `=`, \
+                   or holds a malformed key of another principal; the file holds the one line \
+                   <principal>=<64 hexadecimal digits>";
+    let missing = "--key-file: Ring(Missing { principal: 3089 }): the file holds no line of \
+                   principal 3089";
+    let refusals = [
+        (two, unknown),
+        (other, unknown),
+        (format!("{}\n", digits("6b")), unnamed),
+        (String::new(), missing),
+    ];
+    for (text, line) in refusals {
         key_file(&client.root, &text);
         let refused = credential_of(&client.start).map(drop).unwrap_err();
-        let named = refused.contains("Unknown { principal: 3090 }");
-        assert!(refused.starts_with("--key-file: ") && named, "{refused}");
+        assert_eq!(refused, line);
         let shown = refused.contains(&digits("6b")) || refused.contains(&digits("6c"));
         assert!(!shown, "{refused}");
     }
     let open = key_file(&client.root, &format!("3089={}\n", digits("6b")));
     std::fs::set_permissions(&open, Permissions::from_mode(0o640)).unwrap();
     let refused = credential_of(&client.start).map(drop).unwrap_err();
-    assert!(refused.contains("Mode"), "{refused}");
+    let closed = "--key-file: File(Mode): the file's mode grants access to its group or to \
+                  others; mode 0600 closes it to both";
+    assert_eq!(refused, closed);
     let relative = Start {
         key_file: PathBuf::from("principal.key"),
         ..client.start.clone()

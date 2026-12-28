@@ -444,11 +444,11 @@ use crate::bind::{
     Alias, BootMarkRefusal, HeldDirectory, Host, LOCK_NAME, MAPPINGS_NAME, Mappings, MappingsError,
     Misplaced, OtherDirectory, OwnerLock, Trusted,
 };
-use crate::host::config::FileError;
+use crate::host::config::{FILE_BYTES, FileError};
 use crate::host::keys::{KeysError, PrincipalKeys};
 use crate::net::driver::INVALIDATED_INBOX;
 use crate::net::serving::Serving;
-use crate::net::{CONFIRM_REPEATS, Caps, ClientConfig, FetchConfig, UploadConfig};
+use crate::net::{CONFIRM_REPEATS, Caps, ClientConfig, FetchConfig, KeyError, UploadConfig};
 use crate::storage::device::connect::{file_size_signal_blocked, hold_once};
 use crate::storage::{
     BufferConfig, HugepageSize, LinuxPlatform, NodeMask, Platform, PoolKind, PoolSpec,
@@ -872,7 +872,7 @@ pub(crate) fn credential(words: &Start) -> Result<Credential, String> {
         (Err(_), _) => Err(KeysError::File(FileError::Open)),
         (Ok(_), Err(_)) => Err(KeysError::File(FileError::Kind)),
     };
-    let keys = keys.map_err(|error| refused(&format_args!("{error:?}")))?;
+    let keys = keys.map_err(|error| refused(&key_file_refusal(&error)))?;
     keys.with_view(|view| {
         let key = view.entries.first();
         let key = key.and_then(|entry| <[u8; 32]>::try_from(entry.key).ok());
@@ -882,6 +882,61 @@ pub(crate) fn credential(words: &Start) -> Result<Credential, String> {
             epoch: view.epoch,
         })
     })
+}
+
+/// The loader's refusal of a key file as the start's line states it: the
+/// refusal's name and, behind it, what that name says of the file. The
+/// words stand for each refusal the loader gives a file read in a held
+/// directory for one principal with no PUT grant; any other refusal keeps
+/// its name alone. They hold a line's number or a principal's and no key
+/// text.
+fn key_file_refusal(refused: &KeysError) -> String {
+    let says = match refused {
+        KeysError::File(FileError::Link) => {
+            "the file's name is a symbolic link, which the loader does not follow".to_owned()
+        }
+        KeysError::File(FileError::Open) => {
+            "the file does not stand or cannot be opened".to_owned()
+        }
+        KeysError::File(FileError::Kind) => "the path names no regular file".to_owned(),
+        KeysError::File(FileError::Owner) => "the file belongs to neither root nor this user, \
+             or this user cannot be told from an unmapped one"
+            .to_owned(),
+        KeysError::File(FileError::Mode) => "the file's mode grants access to its group or to \
+             others; mode 0600 closes it to both"
+            .to_owned(),
+        KeysError::File(FileError::Size) => {
+            format!("the file holds more than {FILE_BYTES} bytes")
+        }
+        KeysError::File(FileError::Read) => "the file cannot be read".to_owned(),
+        KeysError::Line(line) => format!(
+            "line {line} does not open with a principal's number and `=`, or holds a malformed \
+             key of another principal; the file holds the one line \
+             <principal>=<64 hexadecimal digits>"
+        ),
+        KeysError::Malformed { principal } => {
+            format!("the value of principal {principal} is not 64 hexadecimal digits")
+        }
+        KeysError::Ring(KeyError::Missing { principal }) => {
+            format!("the file holds no line of principal {principal}")
+        }
+        KeysError::Ring(KeyError::Unknown { principal }) => format!(
+            "the file holds a line of principal {principal}, which is not the words' principal"
+        ),
+        KeysError::Ring(KeyError::Duplicate { principal }) => {
+            format!("the file holds two lines of principal {principal}")
+        }
+        KeysError::File(FileError::Relative | FileError::Above(_))
+        | KeysError::Ring(
+            KeyError::Malformed { .. }
+            | KeyError::Shared { .. }
+            | KeyError::SameEpoch { .. }
+            | KeyError::Count { .. }
+            | KeyError::Budget(_),
+        )
+        | KeysError::Put(_) => return format!("{refused:?}"),
+    };
+    format!("{refused:?}: {says}")
 }
 
 /// The words behind a step's name: each option with its value, in order,
