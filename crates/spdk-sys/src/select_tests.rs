@@ -3434,6 +3434,170 @@ fn generated(krate: &Path) -> (BTreeMap<String, String>, BTreeSet<String>) {
     (records, names("outputs"))
 }
 
+/// Puts a `pkg-config` ahead of the regeneration's stand-in in `stub`, which stays beside it as
+/// `pkg-config-of-the-install`: it runs the shell text `body` for the query `query`, where
+/// `"$real" "$@"` starts the stand-in on the query, and hands every other query to the stand-in.
+fn regeneration_answering(stub: &Path, query: &str, body: &str) {
+    let real = stub.join("pkg-config-of-the-install");
+    if !real.exists() {
+        std::fs::rename(stub.join("pkg-config"), &real).unwrap();
+    }
+    let text = std::format!(
+        "real=$0-of-the-install\nif [ \"$*\" = '{query}' ]; then\n{body}\nfi\nexec \"$real\" \"$@\"\n"
+    );
+    executable(stub, "pkg-config", &text);
+}
+
+/// The regeneration asks `pkg-config` through the tool's word `answer`, which holds each answer to
+/// the reader's table, and stops at the word's exit status. A query that printed its line and then
+/// exited 1 gave a reader of a here-string, which keeps no exit status, that line as the
+/// install's flags, and a tab between two flags parted them for a reader of every blank. The
+/// regeneration stops at each of its three queries that fails behind its line, and at flags that
+/// hold a tab, with the word's line, which names the query and the row, and writes no record and
+/// no output. With the stand-in as it stands the same tree regenerates.
+#[test]
+fn the_regeneration_stops_at_a_query_that_failed_behind_its_line_and_at_flags_outside_the_table() {
+    const FLAGS: &str = "--cflags libdpdk spdk_nvme spdk_env_dpdk";
+    let tree = Tree::new("regenerate-answers-table");
+    let root = &tree.0;
+    let stub = regeneration_tree(root, &["own"]);
+    let own = root.join("own");
+    let krate = own.join("crates/spdk-sys");
+    let failed = r#""$real" "$@"; exit 1"#;
+    let tabbed = r#"printf -- '-I/x/include\t-mcpu=stand-in\n'; exit"#;
+    for (query, body, held, table) in [
+        (FLAGS, failed, "ended with status 1 ", "A1"),
+        (
+            "--variable=includedir libdpdk",
+            failed,
+            "ended with status 1 ",
+            "A1",
+        ),
+        (
+            "--static --libs libdpdk",
+            failed,
+            "ended with status 1 ",
+            "A1",
+        ),
+        (FLAGS, tabbed, "answered the byte 0x09 at offset 12, ", "A4"),
+    ] {
+        regeneration_answering(&stub, query, body);
+        let refused = regeneration(&own, &stub, &[]);
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        let line = std::format!("native-install: pkg-config {query} {held}");
+        assert_eq!(refused.status.code(), Some(1), "{query}: {stderr}");
+        assert!(
+            stderr.contains(&line) && stderr.contains(&row(table)),
+            "{query}: {stderr}"
+        );
+        let written = generated(&krate);
+        assert!(
+            written.0.is_empty() && written.1.is_empty(),
+            "{query}: {written:?}"
+        );
+    }
+    regeneration_answering(&stub, "no query", "exit");
+    regenerated(&own, &stub, &[]);
+    let (records, outputs) = generated(&krate);
+    assert!(records.len() == 1 && outputs.len() == 1, "{records:?}");
+}
+
+/// The regeneration takes `SPDK_PKG_CONFIG_PATH` by the build's rule: absent, it asks over the
+/// default `/usr/local/lib/pkgconfig`; an empty value and a value with an entry that is no
+/// absolute path, an empty entry among them, are refused by the variable's name ahead of any
+/// query, where the build refuses them, and no record and no output is written. The stand-in
+/// writes the two search paths of each of its starts beside itself: none stands behind a
+/// refusal, and behind a run each of the three queries was asked over the default, or over the
+/// value as it stands.
+#[test]
+fn the_regeneration_takes_the_metadata_path_variable_by_the_build_s_rule() {
+    let tree = Tree::new("regenerate-metadata-path");
+    let root = &tree.0;
+    let stub = regeneration_tree(root, &["own"]);
+    let own = root.join("own");
+    let krate = own.join("crates/spdk-sys");
+    let asked = stub.join("asked");
+    std::fs::rename(
+        stub.join("pkg-config"),
+        stub.join("pkg-config-of-the-install"),
+    )
+    .unwrap();
+    let noting = "printf '%s %s\\n' \"$PKG_CONFIG_PATH\" \"$PKG_CONFIG_LIBDIR\" >> \
+                  \"${0%/*}/asked\"\nexec \"$0-of-the-install\" \"$@\"\n";
+    executable(&stub, "pkg-config", noting);
+    for value in ["", "relative/pkgconfig", "/a:relative", "/a::/b"] {
+        let variables = [("SPDK_PKG_CONFIG_PATH", OsStr::new(value))];
+        let refused = regeneration(&own, &stub, &variables);
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        let line = std::format!("regenerate.sh: SPDK_PKG_CONFIG_PATH is `{value}`");
+        assert_eq!(refused.status.code(), Some(1), "{value:?}: {stderr}");
+        assert!(stderr.contains(&line), "{value:?}: {stderr}");
+        assert!(
+            !asked.exists(),
+            "{value:?}: the regeneration asked pkg-config"
+        );
+        let written = generated(&krate);
+        assert!(
+            written.0.is_empty() && written.1.is_empty(),
+            "{value:?}: {written:?}"
+        );
+    }
+    for (value, over) in [
+        (None, "/usr/local/lib/pkgconfig"),
+        (Some("/x/pkgconfig:/y"), "/x/pkgconfig:/y"),
+    ] {
+        let variable = value.map(|value| ("SPDK_PKG_CONFIG_PATH", OsStr::new(value)));
+        regenerated(&own, &stub, variable.as_slice());
+        let starts = std::fs::read_to_string(&asked).unwrap();
+        assert_eq!(
+            starts,
+            std::format!("{over} {over}\n").repeat(3),
+            "{value:?}"
+        );
+        std::fs::remove_file(&asked).unwrap();
+    }
+}
+
+/// Under an inherited `nocasematch` a pattern of the shell matches without regard to case, and a
+/// library `-lASAN` of libdpdk would read as the sanitizer's `-lasan`. The regeneration turns the
+/// option off at its start: under a start-up file that sets it, an install whose libdpdk links
+/// `-lASAN` gives the record of an ordinary install, and one that links `-lasan` the record of a
+/// sanitized install, so the libraries' words are read and by their bytes.
+#[test]
+fn the_regeneration_reads_libdpdk_s_libraries_by_their_bytes_under_an_inherited_nocasematch() {
+    let tree = Tree::new("regenerate-nocasematch");
+    let root = &tree.0;
+    let stub = regeneration_tree(root, &["own"]);
+    let own = root.join("own");
+    let krate = own.join("crates/spdk-sys");
+    let startup = root.join("startup.sh");
+    std::fs::write(&startup, "shopt -s nocasematch\n").unwrap();
+    let ordinary = std::format!("{}-unknown-linux-gnu-stand-in", std::env::consts::ARCH);
+    for (library, name, sanitizer) in [
+        ("-lASAN", ordinary.clone(), ""),
+        (
+            "-lasan",
+            std::format!("{ordinary}-asan"),
+            " Sanitizer: address.",
+        ),
+    ] {
+        let libraries = std::format!("echo '-lrte_eal {library}'; exit");
+        regeneration_answering(&stub, "--static --libs libdpdk", &libraries);
+        regenerated(&own, &stub, &[("BASH_ENV", startup.as_os_str())]);
+        let (records, _) = generated(&krate);
+        let target = std::format!(
+            "Target: {}-unknown-linux-gnu.{sanitizer} Flags: ",
+            std::env::consts::ARCH
+        );
+        let record = records.get(&name);
+        assert!(
+            record.is_some_and(|text| text.starts_with(&target)),
+            "{library}: {records:?}"
+        );
+        std::fs::remove_file(krate.join("src/generated/installs").join(&name)).unwrap();
+    }
+}
+
 /// `own` and `decoy` hold the same relative paths, which makes directory selection through `CDPATH`
 /// observable in where the record and the output land.
 #[test]
