@@ -731,6 +731,9 @@ fn a_detached_release_writes_nothing_where_another_volume_s_controller_stands_on
     let before = world.bytes(Owner::A);
     let outcome = world.call(Op::Detached(Owner::A), true);
     kept(&world, &before, &outcome, X, "a controller on nvme");
+    fs::remove_file(world.fixture.host.pci(X).join("driver")).unwrap();
+    let outcome = world.call(Op::Detached(Owner::A), true);
+    kept(&world, &before, &outcome, X, "a controller on no driver");
 }
 
 /// `Owner::B`'s idle [`V2`] controller occupies [`X`] on `vfio-pci`. When the release omits `Owner::B`'s
