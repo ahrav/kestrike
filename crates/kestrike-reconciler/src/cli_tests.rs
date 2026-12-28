@@ -250,6 +250,87 @@ fn check_and_install_take_their_optional_words_in_any_order_and_each_at_most_onc
     assert!(install(&short).is_ok());
 }
 
+/// A refused `check` or `install` opens with the first word that departs from the command's form, ahead of the
+/// sentence of that form. A parse that answers every departure with that sentence alone, and one that names a
+/// later departure than the first, each fail a row.
+#[test]
+fn a_refused_check_or_install_opens_with_the_first_word_that_departs_from_its_form() {
+    const DIGEST: &str = "`--prior-sha256` takes 64 lowercase hexadecimal digits";
+    const HOST: &str = "`--retire` takes a host's number in decimal digits, 1 or more";
+    let digest = "ab".repeat(32);
+    let upper = digest.to_uppercase();
+    let check = ["check", "--config", "/c", "--candidate", "/n"];
+    let install = ["install", "--config", "/c", "--candidate", "/n"];
+    let rows: [(&[&str], &[&str], &str); 19] = [
+        (&check[..1], &[], "`--config` is missing"),
+        (&check[..2], &[], "`--config` has no value"),
+        (&check[..3], &[], "`--candidate` is missing"),
+        (&check[..4], &[], "`--candidate` has no value"),
+        (
+            &check[..1],
+            &["--candidate", "/n", "--config", "/c"],
+            "\"--candidate\" stands where `--config` is expected",
+        ),
+        (
+            &check,
+            &["--dry-run"],
+            "\"--dry-run\" is no word of the command",
+        ),
+        (&check, &["--prior"], "`--prior` has no value"),
+        (
+            &check,
+            &["--prior", "/k"],
+            "`--prior` stands without `--prior-sha256`",
+        ),
+        (
+            &check,
+            &["--prior-sha256", &digest],
+            "`--prior-sha256` stands without `--prior`",
+        ),
+        (&check, &["--prior", "/k", "--prior-sha256", &upper], DIGEST),
+        (&check, &["--prior", "/k", "--prior-sha256", "abc"], DIGEST),
+        (&check, &["--retire", "0"], HOST),
+        (&check, &["--retire", "i-0000000000000000c"], HOST),
+        (
+            &check,
+            &["--retire", "13", "--retire", "13"],
+            "`--retire` is given twice",
+        ),
+        (
+            &check,
+            &["--uncompared", "--prior", "/k", "--prior-sha256", &digest],
+            "`--uncompared` excludes `--prior`",
+        ),
+        (&check, &["--retire", "0", "--dry-run"], HOST),
+        (
+            &install,
+            &["--lock", "/l", "--sha256", &digest, "--directory", "/d"],
+            "\"--lock\" stands where `--sha256` is expected",
+        ),
+        (
+            &install,
+            &["--sha256", &upper, "--lock", "/l", "--directory", "/d"],
+            "`--sha256` takes 64 lowercase hexadecimal digits",
+        ),
+        (
+            &install,
+            &["--sha256", &digest, "--lock", "/l"],
+            "`--directory` is missing",
+        ),
+    ];
+    for (head, tail, departure) in rows {
+        let words: Vec<String> = (head.iter().chain(tail))
+            .map(|word| (*word).to_owned())
+            .collect();
+        let refusal = parse(&words).expect_err("a refused command line");
+        let form = ": expected `--config <file> --candidate <file>";
+        let opening = refusal.split_once(form).map(|(opening, _)| opening);
+        assert_eq!(opening, Some(departure), "{words:?}: {refusal}");
+        let command = format!(" after {}", head[0]);
+        assert!(refusal.ends_with(&command), "{words:?}: {refusal}");
+    }
+}
+
 #[test]
 fn an_argument_that_holds_a_control_character_is_refused_and_not_printed() {
     let forged = "/etc/kestrike\ntick=1 zone=1 /config.json";

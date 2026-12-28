@@ -405,7 +405,10 @@ configuration, and no command ends by that signal.
   the command.
 
   Every other outcome exits 2 with one
-  line on standard error: a refused command line, with the usage; a
+  line on standard error: a refused command line, whose line opens with
+  its first departure from the command's form, an option that is missing,
+  out of place, given twice or given a value of another form, ahead of the
+  usage; a
   configuration file that fails its read, behind its path; and behind
   `candidate <path>: `, `failed a check of the directory file: ...` for a
   candidate that fails one, its zone included,
