@@ -220,7 +220,7 @@ pub const NO_PATCH: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495
 /// entry's verdict and the equality of the key's campaign with the receipt's. A campaign whose own
 /// policy pin names a later version derives its id from its target's class, field and projected
 /// stratum as well, and its target resolves only on an entry that holds an evidence kind, under a
-/// key that names a campaign, as [`cited`](super::cited) states.
+/// key that names a campaign as a nonempty text, as [`cited`](super::cited) states.
 pub(super) const LAST_TARGETLESS: u64 = 6;
 
 pub const GATE_PROVENANCE: [&str; 8] = [

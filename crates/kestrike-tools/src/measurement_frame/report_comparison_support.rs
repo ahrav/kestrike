@@ -307,8 +307,7 @@ impl Comparison {
 
 /// A measurement-frame receipt of the campaign `measure-0000000000000000` that holds the judged
 /// rto cell [`TARGET`]. Its entry is the one a report writes for an rto cell of hardware evidence
-/// on an admitted host with a trusted clock: the evidence kind, the effective hardware header,
-/// the degraded flag, the verdict and the reason of a field that no judge reads.
+/// on an admitted host with a trusted clock, with the reason of a field that has no cell reader.
 pub(crate) fn cited_receipt() -> Value {
     let cell = parsed(&format!(
         r#"{{"evidence": "hardware",

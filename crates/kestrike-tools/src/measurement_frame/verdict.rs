@@ -7,7 +7,7 @@
 use std::collections::BTreeSet;
 
 use super::bound::{bound_entries, decide, fault, index, member_keys, object, ordered};
-use super::campaign::is_phase;
+use super::campaign::{among, is_phase};
 use super::columns::identity_values;
 use super::records::evidence_problem;
 use super::values::{digest, text};
@@ -176,9 +176,9 @@ pub(super) struct Term {
 /// it carries the key's `campaign` as the key holds it. [`cited`] applies it to the cell its target
 /// names in the receipt it read, gives a citation problem for a key with no term, and tests the
 /// campaign of a key with one itself. A report applies `term` to the cell of the campaign's own
-/// target, with no file read, for the words that [`campaign_id`](super::campaign_id) takes, so an id
-/// depends on those three words alone. Dropping the parsed key recurses through its levels, as
-/// [`identity_values`] states.
+/// target, with no file read, for the three words that [`campaign_id`](super::campaign_id) takes
+/// from the target. Dropping the parsed key recurses through its levels, as [`identity_values`]
+/// states.
 pub(super) fn term(cell: &Text) -> Option<Term> {
     let named = identity_values(cell);
     let word = |name: &str| match named.get(name) {
@@ -219,18 +219,21 @@ pub(super) fn term(cell: &Text) -> Option<Term> {
 /// [`crate::json::MAX_DEPTH`] levels or holding an integer of more than 4,300 digits
 /// (`json::MAX_INTEGER_DIGITS`).
 ///
-/// The `evidence` member tells the entry of a cell a report judged from every other entry:
-/// [`judge_cell`](super::judge_cell) writes the kind into the entry of a cell whose field, class and
-/// kind it knows and whose field admits that kind, and writes `verdict` and `reasons` alone for
-/// every other cell. The test reads the entry's own `evidence` member alone. A key whose `campaign`
-/// is no text gets the problem of a key with no term, since a report writes its campaign id, a
-/// text, into every key of its cells; the comparison reads a receipt with no `campaign` as naming
-/// null, which equals a null in the key.
+/// The kind's test is one more condition beside the verdict's, and it follows what a report writes.
+/// For each cell it returns an entry for, [`judge_cell`](super::judge_cell) writes `evidence` where
+/// it knows the cell's field, class and kind and the field admits that kind, and `verdict` and
+/// `reasons` alone otherwise; where it faults, the report ends with no entry. The campaign's problem
+/// is reached only with `targeted` and behind an entry that passes both tests: a key whose
+/// `campaign` is no [`text()`], a nonempty text, then gets the problem of a key with no term, since
+/// a report writes its campaign id, a nonempty text, into every key of its cells. The comparison
+/// stands in both modes and reads a receipt with no `campaign` as naming null, so without
+/// `targeted` a null in the key resolves against such a receipt.
 ///
 /// The test of the key's class, field and stratum is `term`, which a report applies to the same
 /// text: a key that names a citable cell is a key whose class, field and stratum
 /// [`campaign_id`](super::campaign_id) takes for a campaign whose id holds its target. The test of
-/// the key's campaign stands in `cited`, behind the entry's, and the id takes the three words alone.
+/// the key's campaign stands in `cited`, behind the entry's; those three words are all that the id
+/// takes from the target.
 ///
 /// # Errors
 ///
@@ -285,14 +288,10 @@ pub fn cited(target: &Value, targeted: bool) -> Result<Result<Object, Text>, Ref
     let Some(named) = term(cell) else {
         return Ok(Err(unnamed()));
     };
-    let among = |entry: &Object, member: &str, names: &[&str]| {
-        names
-            .iter()
-            .any(|name| is_word(entry.get(member).unwrap_or(&NULL), name))
-    };
     let judged = matches!(entry, Value::Object(entry)
-        if among(entry, "verdict", &VERDICT_NAMES)
-            && (!targeted || among(entry, "evidence", &EVIDENCE)));
+        if entry.get("verdict").is_some_and(|verdict| among(verdict, &VERDICT_NAMES))
+            && (!targeted
+                || entry.get("evidence").is_some_and(|kind| among(kind, &EVIDENCE))));
     if !judged {
         return Ok(Err(text!(
             "the target receipt holds no judged entry for cell ",

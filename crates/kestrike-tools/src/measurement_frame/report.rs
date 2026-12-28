@@ -76,8 +76,8 @@ const UNHELD: &str = "the campaign's policy record is not JSON: the JSON object 
 /// the field and the projected stratum of the cell key its `target` names, where that key passes the
 /// test [`cited`] applies to those three words of a cited cell's key. For such a campaign [`cited`]
 /// also resolves the target only where the cited receipt's entry for the cell holds one of the four
-/// evidence kinds and the key names the receipt's campaign as a text; the id takes the three words
-/// alone. The pin decides the id's form and those two conditions, whatever policy
+/// evidence kinds and the key names the receipt's campaign as a nonempty text; those three words
+/// are all that the id takes from the target. The pin decides the id's form, whatever policy
 /// `records` hold, so a later policy alone leaves a campaign's id as it was; a build that changes
 /// which strata are phases can change it. A pin whose version differs from the one the policy record
 /// at the campaign's commit states is a reason of the receipt, and so is a pin above
