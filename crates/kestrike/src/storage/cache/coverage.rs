@@ -70,6 +70,9 @@ use crate::storage::{CacheVersion, Session};
 mod ack_tests;
 #[cfg(test)]
 mod crash_tests;
+mod floor;
+#[cfg(test)]
+mod floor_tests;
 #[cfg(test)]
 mod index_tests;
 #[cfg(test)]

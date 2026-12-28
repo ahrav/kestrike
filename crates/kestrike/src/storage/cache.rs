@@ -93,7 +93,7 @@ use crate::index::Key;
     not(test),
     expect(
         dead_code,
-        reason = "only tests call the entry codec, `merged`, `absorb` and `Fencing::growth`"
+        reason = "only tests call the entry codec, `merged`, `floored`, `absorb` and `Fencing::growth`"
     )
 )]
 pub(crate) mod coverage;
