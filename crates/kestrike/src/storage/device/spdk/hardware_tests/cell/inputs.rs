@@ -315,8 +315,10 @@ RECORD states the word under compare.
 Under whole the owner's thread draws each fill's body ahead of the fill's start and compares every byte of
 every hit with a stream it draws again. Under edges the command draws a pool of bytes from the seed once,
 behind the bind and ahead of the first zeroing, and makes no byte of a body in a phase: the pool holds 8192
-blocks of 64 bytes and a run of 67108864 bytes more than the largest record less 64. An object of a key and a
-version is one of the blocks and then a slice of the run that starts at a multiple of 8192 bytes: the pair of the
+blocks of 64 bytes and a run of 2147483648 bytes more than the largest record less 64, so that a fill reads
+its body from memory outside the host's shared cache; RECORD states the run's length under pool_bytes, and null
+under whole. An object of a key and a
+version is one of the blocks and then a slice of the run that starts at a multiple of 262144 bytes: the pair of the
 block and the slice's start is one of 67108864, by the key times 4 plus the version's remainder by 4, so two
 objects of keys below 16777216 whose keys differ, or whose versions differ by 1 to 3, hold different pairs.
 Every record of the workload holds 128 bytes or more, a block and 64 bytes of the run: a workload with a
