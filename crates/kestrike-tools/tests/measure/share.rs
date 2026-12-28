@@ -1271,3 +1271,19 @@ fn an_untrusted_clock_voids_its_own_pair_alone() {
     let (_, record) = judged(&edited("hit", "saturation", each));
     stated(&record, &[("rows.0.builds.0.pairs", "10")]);
 }
+
+#[test]
+fn a_first_request_up_to_ten_seconds_behind_its_release_leaves_the_side_whole() {
+    let opened: Edit = |name, text| match name {
+        "series" => swapped(text, "\"first_us\": 661000900", "\"first_us\": 671000000"),
+        _ => text,
+    };
+    let (_, record) = judged(&edited("hit", "saturation", opened));
+    stated(&record, &[("rows.0.builds.0.pairs", "10")]);
+    let slow: Edit = |name, text| match name {
+        "series" => swapped(text, "\"first_us\": 661000900", "\"first_us\": 671000001"),
+        _ => text,
+    };
+    let (_, record) = judged(&edited("hit", "saturation", slow));
+    stated(&record, &[("series.0.voids.0.word", "late")]);
+}
