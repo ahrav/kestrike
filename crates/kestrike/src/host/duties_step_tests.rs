@@ -4310,31 +4310,28 @@ fn a_tenure_behind_publications_made_by_hand(publications: u64, measured: (u64, 
 }
 
 #[test]
-fn a_pass_that_lets_in_more_than_half_the_region_starts_half_the_region_ahead_of_the_bound() {
-    let (margin, half) = (wide().margin, region() / 2);
-    assert!(margin < half && half + margin < 64, "the premise");
-    let ahead = a_tenure_behind_publications_made_by_hand(1, (0, 64));
-    assert_eq!(
-        ahead.started_with_blocks_left,
-        Some(half),
-        "the blocks left to the bound where the second pass starts: the case sets the tenure's measure by hand, \
-         to a pass that lets in 64 blocks at a block a microsecond, more than half the region, and a roll takes \
-         a cut that lies at most half the region under the bound"
-    );
-}
-
-#[test]
-fn a_publication_ahead_of_the_bound_leads_by_the_margin_the_time_beside_the_units_and_each_unit() {
+fn a_tenure_whose_cut_lies_outside_the_reach_publishes_twice_its_pass_ahead_of_the_bound_within_the_reach()
+ {
     const UNITS: u64 = 2;
-    let margin = wide().margin;
-    let ahead = a_tenure_behind_publications_made_by_hand(1, (4 / UNITS, 2));
-    assert_eq!(
-        ahead.started_with_blocks_left,
-        Some(margin + 2 + 4),
-        "the blocks left to the bound where the second pass starts: the case sets the tenure's measure by hand, \
-         at a block a microsecond, to a time beside the units that lets in 2 blocks and to a unit's time that \
-         lets in 4 blocks over {UNITS} units, one for the pool's four members and one more"
-    );
+    let (margin, half) = (wide().margin, region() / 2);
+    let fits = 2 * half - margin;
+    assert!(margin + 2 < half && 2 * UNITS < fits, "the premise");
+    for ((a_unit_us, beside_us), started) in [
+        ((0, 1), Some(margin + 2)),
+        ((2, fits - 2 * UNITS), Some(half)),
+        ((2, fits - 2 * UNITS + 1), None),
+    ] {
+        let lets_in = beside_us + UNITS * a_unit_us;
+        let ahead = a_tenure_behind_publications_made_by_hand(1, (a_unit_us, beside_us));
+        assert_eq!(
+            ahead.started_with_blocks_left, started,
+            "the blocks left to the bound where the second pass starts: the case sets the tenure's measure by \
+             hand, at a block a microsecond, to {beside_us} microseconds beside the units and {a_unit_us} for \
+             each of {UNITS} units, one for the pool's four members and one more, so a pass lets in {lets_in} \
+             blocks; the pass starts twice that and the margin of {margin} ahead of the bound, at most half \
+             the region, {half} blocks, and no pass starts where it lets in more than {fits}"
+        );
+    }
 }
 
 #[test]

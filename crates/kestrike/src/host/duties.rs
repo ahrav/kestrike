@@ -1883,6 +1883,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 let committed = slot.is_some() && slot == self.settling;
                 if committed {
                     self.fulfilled();
+                    self.step_behind_publish();
                 }
                 (self.read, self.settling, self.unsettled) = (Some(read), None, None);
                 committed

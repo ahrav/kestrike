@@ -255,7 +255,8 @@ the device posted:
   of 32 blocks ahead of that bound, at 3,960,100 bytes, and the settled
   publication of that pass gives the tenure the bytes below its cut again.
   Where a second checkpoint slot is free the pass is due sooner, by the
-  bytes it lets in at the pace of the tenure's record bytes (`publish_ahead` in
+  bytes it lets in at the pace of the tenure's record bytes, where the
+  bytes end ahead of the tenure's last block (`publish_ahead` in
   `crates/kestrike/src/host/duties_capture.rs`).
   While that pass runs the tenure takes the bytes that were left and refuses
   each change past them, until the publication settles. At 95,000 fills a
@@ -283,35 +284,48 @@ command at a time, in commands of up to 64 units on an EBS volume: 4 commands
 for 4,096 residents, 100 for 131,072 and 700 for 917,504. The recovery share
 of 64 MiB a second admits the units of the larger two in 0.4 and 2.7 seconds,
 beside the walk of the pool's slots. A
-tenure publishes a checkpoint ahead of the end that comes first, its last
-block or its records' bytes, while PUTs go on, by
-the changes that such a pass lets in at the tenure's own pace, the highest of
+tenure publishes a checkpoint ahead of the end that comes first, while PUTs
+go on. A tenure that opens with its capacity more than 32 blocks under its
+last block, because its predecessor's roll took a checkpoint that far
+behind, has published nothing of its own and starts a pass at its open,
+which gives it its whole region. Ahead of its last block a tenure whose own
+checkpoint lies more than half the delta blocks behind starts a pass where
+the blocks left are 32 and twice what a pass lets in, and at most half the
+delta blocks. Ahead of its records' bytes it starts one where the bytes left
+are the room of 32 blocks and what a pass lets in, and only where the bytes
+end ahead of the last block at the tenure's pace. What a pass lets in is its
+time at the tenure's own pace, the highest of
 its last two view periods and the one that runs. Ahead of a tenure's first
 pass the pass's time is what its units take at the paced interval of 100
 microseconds a unit or under the recovery share, whichever is longer, with a
-turn of the owner for each unit of the walk and the publication's two store
-calls; behind it, the measured time of that pass. Its
+turn of the owner for each 41 key slots of the walk and the publication's
+two store calls; behind it, the measured time of that pass. Its
 roll then takes that checkpoint and runs no pass: it stops changes, seals
 the open block and certifies the journal's end in the store
 (`host::plan::tests::roll::a_tenure_publishes_while_fills_go_on_and_its_roll_starts_no_capture_pass`).
 A roll that finds no checkpoint of its tenure within half the delta blocks of
 the journal's head, 8,193 at 4,096 keys or more, runs the pass itself and
 refuses each PUT for its length. A tenure whose pass lets in more changes
-than those blocks hold starts it where its cut lies half the delta blocks
+than those blocks hold, and no more than the whole region, starts it where
+its cut lies half the delta blocks
 under the bound: its roll waits for that pass's end and takes its checkpoint,
 and each PUT from the last block to that end is refused, the pass's length
 less the time those blocks take
 (`host::plan::tests::roll::a_roll_that_comes_due_over_a_running_pass_waits_for_it_and_takes_its_publication`).
+A tenure whose pass lets in more than the whole region starts none ahead of
+its last block, and its roll runs the pass.
 No device was read for these figures.
 
 The end of a tenure costs a client two stops: the changes refused while a
 pass runs at the end, and the time the next start answers nothing while it
 replays the changes above the checkpoint it loads. A roll that takes a
 standing checkpoint removes the first and lengthens the second by the blocks
-between that checkpoint's cut and the journal's end. Half the delta blocks
-bound that trade: the next start replays at most half a region more, inside
-the start's budget, and the next tenure's capacity leaves it half a region
-ahead of a publication of its own.
+between that checkpoint's cut and the journal's end. A tenure with no stop
+runs two passes, the first in the blocks ahead of its capacity and the
+second in the blocks ahead of its last block within the roll's reach; half
+the delta blocks give both the same room, so that reach admits the longest
+pass. The next start replays at most half a region more, inside the start's
+budget.
 
 So the delta blocks bound what an owner takes in the long run:
 

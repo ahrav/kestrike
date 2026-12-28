@@ -537,6 +537,10 @@ impl SuffixLog {
         payload_cap().saturating_sub(u64::from(self.paid))
     }
 
+    pub fn cut(&self) -> u64 {
+        self.cut
+    }
+
     pub fn payload_ahead(&self) -> u64 {
         let above = self.paid.saturating_sub(self.below);
         payload_cap().saturating_sub(u64::from(above))
