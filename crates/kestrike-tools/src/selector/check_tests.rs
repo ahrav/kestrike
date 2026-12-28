@@ -9245,15 +9245,16 @@ fn lane_lines(rows: impl IntoIterator<Item = (String, bool)>) -> (Read, Read) {
 /// - A list on one line that ends in CR LF is a declaration, as on a line that ends in a line
 ///   feed.
 /// - A list left open over two lines that end in CR LF, whose closing `)` is a word of its own
-///   on the second, is one declaration.
+///   on the second, is one declaration, as the same two lines are with line feeds.
 /// - With two carriage returns ahead of the line feed, one belongs to the line's end and one
 ///   stays glued behind the `)`, so the line declares nothing. A reader that takes every
 ///   carriage return off a line's end reads a declaration there.
 /// - As the script's last line, with a carriage return and no line feed behind it, the list
 ///   declares nothing. A reader that takes a carriage return off each piece of a split at line
 ///   feeds reads a declaration there.
-/// - A backslash ahead of a line's end leaves the list with CR LF as it does with a line feed:
-///   the list ends ahead of the backslash, and the name on the next line stands in no
+/// - A backslash ahead of a line's end leaves the list with CR LF as it does with a line feed,
+///   by the reader's own rule, which follows no backslash into the next line where Bash joins
+///   the two: the list ends ahead of the backslash, and the name on the next line stands in no
 ///   declaration. A reader that takes the carriage return off a line's end behind a closing
 ///   parenthesis alone reads the backslash as taking the carriage return, the list as open and
 ///   the name as declared.
@@ -9296,6 +9297,7 @@ fn a_carriage_return_in_a_lane_script_line_ends_no_line() {
             format!("TSAN_FILTERS=(\r\n{CHURN_CASE} )\r\n"),
             vec![],
         ),
+        (false, format!("TSAN_FILTERS=(\n{CHURN_CASE} )\n"), vec![]),
         (
             true,
             format!("TSAN_FILTERS=({CHURN_CASE})\r\r\n"),
@@ -9304,6 +9306,11 @@ fn a_carriage_return_in_a_lane_script_line_ends_no_line() {
         (
             true,
             format!("TSAN_FILTERS=({CHURN_CASE})\r"),
+            refused.clone(),
+        ),
+        (
+            false,
+            format!("TSAN_FILTERS=(index:: \\\n{CHURN_CASE}\n)\n"),
             refused.clone(),
         ),
         (
