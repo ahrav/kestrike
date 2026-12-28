@@ -533,7 +533,10 @@ ends the tenure short of `live`, so its entry never reads `serving`.
 - **Deviation:** no rate from before the outage can be read: the budget cannot be judged; start no batch and
   escalate to `{escalation_owner}`. An owner's restart holds or parks on another shard than a named row's: the batch
   is not verified (step 4); start
-  no further batch, keep the operator hold, and open [RB-blocker](RB-blocker.md) for the shard. The start itself
+  no further batch, keep the operator hold, and open [RB-blocker](RB-blocker.md) for the shard. A restart of an
+  owner ahead of the bind of its volume refuses `driver` and holds until the bind, which the unit of
+  [the bind at boot](RB-bind-volume.md#the-bind-at-boot) makes where it is enabled and a person as that section
+  states where it is not: that hold is no fault of the device. The start itself
   can bring that park to a shard of shared reach whose owner's instance had stopped, where the stop or the start
   ended the holder's registration: on the kernel's driver a stopped holder's registration was gone at that host's
   next start; on the cache's own driver, the one an owner's restart admits (`Driver::KernelBinding` in
