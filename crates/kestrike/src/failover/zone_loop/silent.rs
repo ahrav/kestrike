@@ -376,8 +376,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             let whole = reports.whole_beside(standby);
             let slot = census.and_then(|census| census.slot(held.shard));
             let slot = slot.filter(|slot| slot.host != standby && slot.host != holder);
+            let failed_us = (self.survey.slots).failed_us(held.shard, standby);
+            let since_us = now_us.saturating_sub(failed_us.unwrap_or(0));
             let older = self.survey.slots.failed(held.shard, standby)
-                && unlisted_standby(view, records, standby, waits);
+                && unlisted_standby(&self.bounds, view, records, standby, (since_us, waits));
             let withheld = slot.is_some() && !older;
             let slot = slot.filter(|slot| records.active.enrolled(slot.host).is_none());
             let slot = slot.map(|slot| slot.host);
