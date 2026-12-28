@@ -226,8 +226,9 @@ impl std::error::Error for FactsError {}
 /// `read` opens `path` in its pure POSIX form, with empty and `.` components dropped, and decodes the
 /// bytes as UTF-8, replacing each invalid sequence with U+FFFD. It converts `\r\n` and `\r` to `\n`
 /// and strips Python whitespace from both ends. The open follows links in nonblocking mode. `read`
-/// returns `None` for a non-regular target, a FIFO or a directory included, and when the open, the
-/// read or the close fails. It is [`read_within`] with no bound on the file's length.
+/// returns `None` for an absent path, for a non-regular target, a FIFO or a directory included,
+/// and when the open, the read or the close fails. It is [`read_within`] with no bound on the
+/// file's length.
 pub fn read(path: &Path) -> Option<Text> {
     read_within(path, usize::MAX).unwrap_or(None)
 }
