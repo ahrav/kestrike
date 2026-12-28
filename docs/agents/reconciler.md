@@ -5062,15 +5062,19 @@ deaths of 9, and the journal's line of its end read `code=killed`; under
 `LimitCORE=0` each of 9 left an entry with no core file, and the line read
 `code=dumped`. The process was a `sleep` under a user's service manager,
 and a host of another kernel or collector is read on that host. The
-program sets the same limit for itself first in `main`, ahead of its read
-of the command line, so `init`, `verdict`, `check`, `install` and `marks` run by
+program sets the same limit for itself in `main`, behind its disposition
+of `SIGXFSZ` and ahead of its read of the command line, so `init`,
+`verdict`, `check`, `install` and `marks` run by
 hand hold it whatever limit their shell holds, and so does a `run` under a
 unit whose limit a drop-in raised. A shell's own word sets another value:
 `ulimit -c 1` of Bash 5.2 sets 1,024 bytes, and 512 in its POSIX mode,
 where `prlimit --core=1:1` sets 1 byte (one run each on that host). Where
 the hard limit is zero and the process may not raise it, as under a
 drop-in's `LimitCORE=0`, the limit stays zero, under which the kernel
-writes no core file and still starts a collector. A dump for a diagnosis
+writes no core file and still starts a collector. A `run` then writes
+one line on standard error ahead of its read of the configuration,
+`kestrike-reconciler: core limit: the hard limit of 0 bytes stays, since this process may not raise it: where the core pattern pipes to a collector, the kernel still hands it this process's memory`,
+and goes on, and each other command goes on with no line of it. A dump for a diagnosis
 therefore takes a privileged change of the running process's limit
 (prlimit(2)), which no run here made, on an
 isolated host whose directory file, status key and credentials are
