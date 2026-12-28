@@ -88,8 +88,8 @@ fn version_answers_with_the_build_s_revision_and_the_client_s_formats_ahead_of_e
             "{words:?}: {stderr}"
         );
         assert!(
-            stderr.ends_with(
-                "; --version or -V ahead of -- prints the build's revision and formats, and a word behind -- belongs to the stop's command\n"
+            stderr.contains(
+                "; --version or -V ahead of -- prints the build's revision and formats, and a word behind -- belongs to the stop's command\nkestrike-client: "
             ),
             "{words:?}: {stderr}"
         );
@@ -783,10 +783,15 @@ fn every_refused_command_line_exits_two_with_the_usage_before_any_effect() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             let row = format!("{step} {name} {value}: {stderr}");
             assert_eq!(output.status.code(), Some(2), "{row}");
-            let named = format!(
-                "kestrike-client: {name} does not take \"{value}\"\nusage: kestrike-client serve|start-fail"
+            let named = format!("\nkestrike-client: {name} does not take \"{value}\"\n");
+            assert!(
+                stderr.starts_with("kestrike-client: usage: kestrike-client serve|start-fail"),
+                "{row}"
             );
-            assert!(stderr.starts_with(&named), "{row}");
+            assert!(
+                stderr.ends_with(&named),
+                "the cause is the last line: {row}"
+            );
             assert!(output.stdout.is_empty(), "{row}");
             assert_eq!(entries(&dir), ["end", "ready"], "{row}");
             assert_eq!(files(&dir), stood, "{row}");
@@ -819,8 +824,8 @@ fn format_set_prints_the_client_s_set_and_addresses_no_client() {
         assert_eq!(unknown.status.code(), Some(2));
         assert_eq!(unknown.stdout, b"");
         assert!(
-            String::from_utf8_lossy(&unknown.stderr).starts_with(
-                "kestrike-client: the first word is serve, stop, start-fail, check, fill, put, get, miss, concurrent-gets, status, loaded-stop or format-set\n"
+            String::from_utf8_lossy(&unknown.stderr).ends_with(
+                "\nkestrike-client: the first word is serve, stop, start-fail, check, fill, put, get, miss, concurrent-gets, status, loaded-stop or format-set\n"
             ),
             "{unknown:?}"
         );

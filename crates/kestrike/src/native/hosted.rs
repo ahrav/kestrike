@@ -3565,7 +3565,9 @@ pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsStr
             // SIGNAL: the usage goes out on a helper thread that blocks SIGXFSZ, SIGPIPE and SIGTTOU on itself ahead of its write (`within`), behind the block of SIGXFSZ on this thread: a line that meets the file size limit, or a pipe whose reader closed, fails as a write, a line of a background job goes to its terminal, and the refused words end at 2. A thread whose mask the kernel did not change writes no line, and neither does a helper that could not block the three.
             // STATUS: the line is a best effort, as a start's last lines are. The helper writes it through a duplicate of the error stream, its handle goes to `HELPERS`, and this thread waits on it for at most `SAID`, so a stream whose reader takes no byte keeps the line and never the status.
             if file_size_signal_blocked() {
-                complained(vec![format!("{error}\n{USAGE}")]);
+                // The cause stands last, behind the usage, which is longer than a screen: the last line is the
+                // one a terminal keeps above its prompt and the one that ends a unit's journal.
+                complained(vec![format!("{USAGE}\n{PROGRAM}: {error}")]);
             }
             return 2;
         }
