@@ -939,13 +939,8 @@ impl KeyRing {
         };
         let (first_digest, first_crc, first_copied) =
             self.frame_digest_with_crc(first.0, first.1, endpoint, direction, targets.target(0));
-        let (second_digest, second_crc, second_copied) = self.frame_digest_with_crc(
-            second.0,
-            second.1,
-            endpoint,
-            direction,
-            targets.target(1),
-        );
+        let (second_digest, second_crc, second_copied) =
+            self.frame_digest_with_crc(second.0, second.1, endpoint, direction, targets.target(1));
         let mut digests = (first_digest, second_digest);
         let inputs = (
             input_of(first.0, &digests.0.bytes, endpoint, direction),

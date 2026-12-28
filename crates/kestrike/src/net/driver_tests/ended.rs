@@ -704,7 +704,10 @@ fn a_get_that_fails_behind_fragments_held_out_of_order_gives_no_byte() {
     scene_with(0x1AD, slot_zero, &[(key(1), 0, &stored)], |mut scene| {
         scene.open(1);
         let first_data = Selector::All(vec![Selector::Kind(Kind::Data), Selector::Toward(0)]);
-        install(&scene, vec![Rule::new(first_data, Effect::Drop).window(0, 1)]);
+        install(
+            &scene,
+            vec![Rule::new(first_data, Effect::Drop).window(0, 1)],
+        );
         let id = scene.submit(key(1), Request::Get, &vec![MARK; 6 * fragment], 40_000);
         for _ in 0..8 {
             scene.round();
@@ -723,7 +726,19 @@ fn a_get_that_fails_behind_fragments_held_out_of_order_gives_no_byte() {
             (reached(0), reached(1)),
             (0, 1),
             "premise: the driver holds fragment 1 and never took fragment 0: {:?}",
-            scene.net.borrow().rules().captures().iter().map(|seen| (seen.kind, seen.toward, seen.index, seen.decision.drop.is_some())).collect::<Vec<_>>()
+            scene
+                .net
+                .borrow()
+                .rules()
+                .captures()
+                .iter()
+                .map(|seen| (
+                    seen.kind,
+                    seen.toward,
+                    seen.index,
+                    seen.decision.drop.is_some()
+                ))
+                .collect::<Vec<_>>()
         );
         scene.cut_replies();
         let now = scene.now();

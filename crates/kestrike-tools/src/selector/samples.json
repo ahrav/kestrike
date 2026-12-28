@@ -796,7 +796,7 @@
       "isa: polyval-crc ran 398336 times; aarch64 neon=true aes=true sha3=true crc=true"
     ],
     "aarch64-polyval-copy": [
-      "isa: polyval-copy ran 72072 times; aarch64 neon=true aes=true sha3=true crc=true"
+      "isa: polyval-copy ran 56016 times; aarch64 neon=true aes=true sha3=true crc=true"
     ],
     "aarch64-hmac-quad": [
       "isa: hmac-quad-16 ran 528 times; aarch64 sha2=true"

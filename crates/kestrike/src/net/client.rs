@@ -25,7 +25,8 @@ use std::sync::Arc;
 use crate::storage::{CacheVersion, Crc32c, EngineBudget, EngineBudgetExceeded, SourceRange};
 
 use super::auth::{
-    Authenticated, BodyTargets, EntropyError, KeyEntry, KeyError, KeyRing, TAG_LEN, nonce_from, os_entropy,
+    Authenticated, BodyTargets, EntropyError, KeyEntry, KeyError, KeyRing, TAG_LEN, nonce_from,
+    os_entropy,
 };
 use super::client_namespace::{ClientRequest, ClientRequests};
 use super::datagram::{

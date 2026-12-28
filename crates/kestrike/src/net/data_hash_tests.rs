@@ -233,7 +233,11 @@ fn digest_with_crc_into_copies_the_body_exactly_where_it_returns_a_checksum() {
             let (written, after) = rest.split_at(len);
             let kept = |bytes: &[u8]| bytes.iter().all(|&byte| byte == 0x5A);
             assert!(
-                if copies { written == body } else { kept(written) },
+                if copies {
+                    written == body
+                } else {
+                    kept(written)
+                },
                 "length {len} alignment {alignment}: the target"
             );
             assert!(

@@ -3408,7 +3408,15 @@ fn lodged_get(
     let mut owner = Owner::new(vec![([1; 32], source.clone())]);
     let mut client = client(&pool, &releases, client_end);
     client.session(0);
-    let start = drive(&mut client, &mut owner, &mut owner_end, &net, 0, 1_000, active);
+    let start = drive(
+        &mut client,
+        &mut owner,
+        &mut owner_end,
+        &net,
+        0,
+        1_000,
+        active,
+    );
     let id = client
         .get([1; 32], 0, 1 << 20, start * 100, 1_000_000)
         .unwrap();
@@ -3433,7 +3441,12 @@ fn lodged_get(
         "premise: the session's first DATA frame derives the data key, and its pass copies nothing"
     );
     drop(first);
-    run(&mut client, &net, &owner, (&mut lodged, &source, &queued, now + 100));
+    run(
+        &mut client,
+        &net,
+        &owner,
+        (&mut lodged, &source, &queued, now + 100),
+    );
 }
 
 /// When the client verifies two DATA frames as a pair, each body fills its fragment's destination range.
@@ -3494,9 +3507,15 @@ fn a_data_frame_whose_tag_fails_leaves_no_byte_of_its_body_at_the_destination() 
             assert!(client.take(id).is_none(), "the gap holds the next fragment");
             net.borrow_mut().inject(0, &queued[2]);
             let report = client.poll_into(now + 100, lodged);
-            assert_eq!(report.accepted, 1, "the honest frame is taken: {position:?}");
+            assert_eq!(
+                report.accepted, 1,
+                "the honest frame is taken: {position:?}"
+            );
             let lease = client.take(id).expect("the honest fragment is delivered");
-            assert_eq!(lease.bytes(), &source[FRAGMENT_LEN as usize..2 * FRAGMENT_LEN as usize]);
+            assert_eq!(
+                lease.bytes(),
+                &source[FRAGMENT_LEN as usize..2 * FRAGMENT_LEN as usize]
+            );
             assert_eq!(
                 (lease.copied(), fragment_lodged(lodged, source, 1)),
                 (copies_bodies(), copies_bodies()),
@@ -3520,7 +3539,10 @@ fn a_data_frame_sealed_over_a_wrong_body_crc_leaves_no_byte_at_the_destination()
                 net.borrow_mut().inject(0, &queued[3]);
             }
             let report = client.poll_into(now, lodged);
-            assert_eq!(report.dropped, 1, "the sealed frame is dropped: alone {alone}");
+            assert_eq!(
+                report.dropped, 1,
+                "the sealed frame is dropped: alone {alone}"
+            );
             let cleared = if copies_bodies() { 0 } else { MARK };
             assert!(
                 fragment_reads(lodged, 1, cleared),
@@ -3552,13 +3574,18 @@ fn two_frames_of_one_fragment_in_a_pair_leave_the_verified_body_at_the_destinati
                 "the altered frame first: {bad_first}"
             );
             let lease = client.take(id).expect("the honest fragment is delivered");
-            assert_eq!(lease.bytes(), &source[FRAGMENT_LEN as usize..2 * FRAGMENT_LEN as usize]);
+            assert_eq!(
+                lease.bytes(),
+                &source[FRAGMENT_LEN as usize..2 * FRAGMENT_LEN as usize]
+            );
             assert!(
                 !lease.copied() || fragment_lodged(lodged, source, 1),
                 "a fragment the engine reports copied stands at the destination: {bad_first}"
             );
             assert!(
-                fragment_lodged(lodged, source, 1) || fragment_reads(lodged, 1, 0) || fragment_reads(lodged, 1, MARK),
+                fragment_lodged(lodged, source, 1)
+                    || fragment_reads(lodged, 1, 0)
+                    || fragment_reads(lodged, 1, MARK),
                 "no byte of the altered body stands at the destination: {bad_first}"
             );
         });
@@ -3583,7 +3610,10 @@ fn an_altered_frame_of_a_held_fragment_leaves_the_held_fragment_s_bytes() {
             "the held fragment's bytes stand as they did"
         );
         let lease = client.take(id).expect("the held fragment is delivered");
-        assert_eq!(lease.bytes(), &source[FRAGMENT_LEN as usize..2 * FRAGMENT_LEN as usize]);
+        assert_eq!(
+            lease.bytes(),
+            &source[FRAGMENT_LEN as usize..2 * FRAGMENT_LEN as usize]
+        );
     });
 }
 
