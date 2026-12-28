@@ -97,8 +97,9 @@ For the four credential fences
 of the contract's base both strings start `bash scripts/tool.sh chaos-reach-probe` from the
 working tree, which builds the probe from the checkout's sources. The commands the probe
 starts, `id`, `aws` and `gh`, inherit the environment, which `trusted_base` lists. The probe
-writes `<role>` for the name of the campaign's AWS role and `<instance>` for an EC2 instance
-id in each line it writes, so a fence receipt holds those words in its identity line and in
+writes `<role>` for the name of the campaign's AWS role, `<instance>` for an EC2 instance
+id and `<session>` for a role session's name that is no instance id in each line it writes, so
+a fence receipt holds those words in its identity line and in
 its recorded refusal. The identity line also holds `<user>` for the Unix user's name, and it
 names the GitHub credential by its kind, a login or an App installation on one repository, and
 as reduced where that credential may not write workflow files.
@@ -269,7 +270,8 @@ in the same command's output at the push's base: the ref's commit on the remote 
 ref, the tip's merge base with `refs/remotes/origin/main`. That rule holds for a base that the
 tip's history holds and for two complete reports; a base the hook skips counts as an empty
 report, as [the pre-push checks](ci.md#pre-push-checks) state. While a finding other than `stale-claim` stands the validator compares no
-claim, so equal outputs say nothing about the claim. A `stale-claim` line names the claim file and
+claim and, where `--check-claim` names one, says so in a last line, `claim: claim-not-compared: another finding stands, so the claim was
+not compared with what this contract renders`; its exit stays 1. Equal outputs then say nothing about the claim. A `stale-claim` line names the claim file and
 reads the same at each tree whose claim differs from that tree's own render, so a tip and a base
 that both print it pass the comparison, and the tip's claim still needs a new render. The pre-push hook's tool `pre-push-checks` runs it as
 [the pre-push checks](ci.md#pre-push-checks) describe.
