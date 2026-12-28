@@ -18,7 +18,7 @@
     "net::geometry::verification::span_count_is_the_quotient_for_every_admitted_span": 4,
     "net::geometry::verification::the_constructor_refuses_a_chunk_length_off_the_unit": 2,
     "storage::recovery::checkpoint::verification::unit_identity_is_injective": 2,
-    "storage::recovery::checkpoint::verification::row_codec_round_trips_and_refuses_reserved_bytes": 2,
+    "storage::recovery::checkpoint::verification::row_codec_round_trips_and_refuses_reserved_bytes": 3,
     "storage::held_kani::verification::the_locator_codec_decodes_each_form_alone_and_refuses_every_other_word": 8,
     "storage::recovery::load_guard_kani::verification::the_extent_bounds_rule_admits_exactly_the_short_nonempty_extents_inside_the_payload": 7,
     "storage::recovery::sector_kani::verification::the_stamp_predicate_admits_a_unit_exactly_when_its_later_sectors_name_the_identity": 3,

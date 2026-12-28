@@ -745,7 +745,7 @@ impl<T: Timer> Shared<T> {
         }
     }
 
-    /// Discharges what the polling side owes each entry, as [`Table::discharge`] does, for the stop of a runtime whose polling thread is joined and whose driver is dropped with every request it took. The section writes no terminal and moves no entry into or out of a request with no terminal, so it owes no wake and no entry's mark. It writes the word where it dropped the last cancel of an open table; behind the table's stop, where the runtime calls it, the table is closed and holds no cancel, and the word stays as it stood.
+    /// Discharges what the polling side owes each entry, as [`Table::discharge`] does, for the stop of a runtime whose polling thread is joined and whose driver is closed, or dropped behind a turn's unwind, and gone with every request it took. The section writes no terminal and moves no entry into or out of a request with no terminal, so it owes no wake and no entry's mark. It writes the word where it dropped the last cancel of an open table; behind the table's stop, where the runtime calls it, the table is closed and holds no cancel, and the word stays as it stood.
     pub(crate) fn discharge(&self) {
         let mut table = self.lock();
         let had = table.waiting();

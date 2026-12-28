@@ -393,6 +393,8 @@ struct Scene {
     readied: std::sync::atomic::AtomicBool,
     unwritable: bool,
     physical: bool,
+    /// Both roads on which the kernel moves a huge page stand open on the scripted host.
+    movable: bool,
     /// The mount table the scripted host shows the start: `Some(Some(text))` writes `text` as its table, and `Some(None)` removes the table.
     table: Option<Option<String>>,
 }
@@ -551,6 +553,7 @@ fn run_scene(
             process.script.seen.set(scene.seen);
             process.script.unwritable.set(scene.unwritable);
             process.script.physical.set(scene.physical);
+            process.script.movable.set(scene.movable);
             process.script.table.replace(scene.table.clone());
             scene.keep(process);
             Hooks::default()
@@ -7138,4 +7141,34 @@ fn a_start_refuses_a_staged_record_cut_at_a_pair_boundary_by_name() {
             assert_eq!(left, stood, "{name} cut at {cut}");
         }
     }
+}
+
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_client_with_no_iommu_on_a_host_that_moves_its_pages_prints_what_stood_and_its_acts() {
+    let state = scratch("movable");
+    let (kind, start) = start_with("serve", &state, ROUTED, &[("--no-iommu", "allowed")]);
+    let scene = Arc::new(Scene {
+        physical: true,
+        movable: true,
+        ..Scene::default()
+    });
+    let shown = run_scene(
+        &scene,
+        (kind, &start),
+        &held(&state),
+        &mappings(false),
+        (None, None),
+        &[free(10), free(10)],
+        true,
+    );
+    assert!(!shown.ok && !shown.reported);
+    let line = "the start failed: Dma(DmaObserved { guest_iommu: Some(false), vfio_no_iommu: Some(true), movable: Some(no IOMMU pins a huge page here, and the kernel may move one that a device addresses: CmaTotal: 65536 kB: take numa_cma= off the kernel's command line, add cma=0 there and boot the host; and vm.enable_soft_offline = 1: set vm.enable_soft_offline=0) })";
+    assert_eq!(shown.said.first().map(String::as_str), Some(line));
+    assert_eq!(shown.reads, [(0, 0), (0, 0)], "no stage called");
+    assert_eq!(value(&record(&state, "end"), "failed"), "unstarted");
+    let _ = std::fs::remove_dir_all(&state);
 }

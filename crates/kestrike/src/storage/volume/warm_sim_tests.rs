@@ -1467,11 +1467,26 @@ pub(crate) fn shard_store_with(
         standby: Some(c_host()),
         ..restart_tests::shard_record(attempts)
     };
-    let volume = VolumeRecord {
+    let volume = stating(VolumeRecord {
         layout: layout(),
         ..if with_b { with_c_and_b() } else { with_c() }
-    };
+    });
     restart_tests::store(shard, volume)
+}
+
+pub(crate) fn stating(mut record: VolumeRecord) -> VolumeRecord {
+    let limits = stated(&storage(1));
+    (record.pairs.iter_mut()).for_each(|pair| pair.limits = Some(limits));
+    record
+}
+
+/// A restarting standby reports `storage`'s limits at enrollment.
+pub(crate) fn stated(storage: &Storage<TestPlatform>) -> crate::failover::records::StatedLimits {
+    let atomic = crate::storage::device::BlockWrite::Atomic;
+    crate::failover::records::StatedLimits {
+        admitted: true,
+        ..storage.stated_limits(atomic).expect("a live storage")
+    }
 }
 
 pub(crate) type Manifest = (

@@ -33,6 +33,7 @@ use super::dma::{DmaObserved, DmaPolicy, DmaReport, IovaMode};
 use super::ena::{EnaPort, Llq, PortError, PortReading, Unclosed};
 use super::ena_reset_log_tests::dpdk_lines_leave_standard_error;
 use super::env::{EnvConfig, EnvError, Environment, Reservation, Unfinished};
+use super::frame_held_tests;
 use super::handoff::Handoff;
 use super::handoff::tests::{DEADLINE, Kept, tally};
 use super::hosted::{self, Counts, Given, Locked, Ran, Record, Streams};
@@ -60,6 +61,7 @@ use crate::storage::{
 };
 
 mod boot_mark;
+mod frame_held;
 mod runner;
 
 /// The acquisition order.
@@ -320,6 +322,8 @@ pub(super) struct Script {
     pub(super) unwritable: Cell<bool>,
     /// Whether the scripted host stands in the physical-address posture, where a case sets it: no IOMMU, with a physical address for every page. The registration's stage then expects the policy that admits that posture.
     pub(super) physical: Cell<bool>,
+    /// Whether both roads on which the kernel moves a huge page stand open on the scripted host, where a case sets it: the scripted DMA port then judges that host's own kernel files.
+    pub(super) movable: Cell<bool>,
     /// The supervisor a hosted start's rig gives the start, where a case sets one; else the start's recording supervisor.
     pub(super) supervisor: RefCell<Option<Arc<dyn Supervisor>>>,
     /// The mount table the scripted claim writes over its own, where a case sets one: `Some(None)` removes the table.
@@ -568,6 +572,10 @@ impl Stages<TestPlatform> for Scripted {
         // The physical-address posture is the host's, so it stands on the scripted DMA port from the start's first read of the port on, ahead of the registration's.
         if self.script.physical.get() {
             self.fake.physical();
+        }
+        if self.script.movable.get() {
+            frame_held_tests::open(&self.host.0);
+            self.fake.over(&self.host.0);
         }
         self.observations += 1;
         DmaObserved::read(&self.fake)
@@ -3095,6 +3103,7 @@ fn a_dma_policy_that_admits_no_address_mode_refuses_the_start_ahead_of_every_sta
     let forbidden = StartError::Dma(DmaObserved {
         guest_iommu: Some(false),
         vfio_no_iommu: Some(true),
+        movable: None,
     });
     assert_eq!(forbidden.stage(), None);
     assert_eq!(refused, forbidden);
@@ -4414,6 +4423,7 @@ fn the_native_binding_refuses_a_stale_inventory_and_a_second_start_with_nothing_
                 config,
                 inventory,
                 MarkKeeper::Start(&lock),
+                None,
                 Arc::new(Recorder::new()),
                 &lines,
                 platform,

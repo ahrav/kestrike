@@ -210,6 +210,7 @@ use super::host::{Host, Kernel, Started, SysfsKernel, batch};
 use super::identity::Mounts;
 use super::listing;
 use super::metadata::Metadata;
+use super::names::{self, NamesRefusal};
 
 /// The ENA PCI vendor and device IDs the pinned driver probes.
 pub(crate) const ENA_PCI: [(u16, u16); 2] = [(0x1d0f, 0xec20), (0x1d0f, 0xec21)];
@@ -757,6 +758,9 @@ pub enum EniError {
     /// `"deadline"` for a batch of requests that ended past
     /// `DISCOVERY_LIMIT`.
     Limit(&'static str),
+    /// The host's names files of `ip` are outside the closed form of `names.rs`, which a bind that names the
+    /// interface and a release that restores it judge ahead of their first `ip` process.
+    Names(NamesRefusal),
 }
 
 /// One distinct next hop while `next_hops` resolves it.
@@ -1485,13 +1489,11 @@ impl Host {
         // Sysfs links each device stacked on this one in its network namespace as `upper_<name>` in this
         // directory. An entry that cannot be read refuses as a link does, and a missing directory refuses
         // at the flags.
-        let stacked = match self.kernel(&net).and_then(fs::read_dir) {
+        let stacked = match self.shown_names(&net) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-            entries => entries.and_then(|mut entries| {
-                entries.try_fold(false, |found, entry| {
-                    let upper = entry?.file_name().as_encoded_bytes().starts_with(b"upper_");
-                    io::Result::Ok(found || upper)
-                })
+            names => names.map(|names| {
+                let mut names = names.iter().map(|name| name.as_encoded_bytes());
+                names.any(|name| name.starts_with(b"upper_"))
             }),
         };
         if !matches!(stacked, Ok(false)) {
@@ -2528,7 +2530,7 @@ impl<'r> RouteWords<'r> {
     /// annotation, which may run on over further words, so the read marks
     /// such a route ([`annotated`](Self::annotated)).
     fn read(listed: &[&'r str], strict: bool) -> Option<Self> {
-        Self::parse(listed, strict, false)
+        Self::parse(listed, strict, false, &mut |_| ())
     }
 
     /// `captured` returns `None` where a `strict` read does, and for a
@@ -2538,12 +2540,19 @@ impl<'r> RouteWords<'r> {
     /// 255, for a `realm` above 65535, and for a `hoplimit` above
     /// 255, an `mtu` above 65520 or an `advmss` above 65495.
     fn captured(listed: &[&'r str]) -> Option<Self> {
-        Self::parse(listed, true, true)
+        Self::parse(listed, true, true, &mut |_| ())
     }
 
     /// With `exact`, strict parsing applies the capture-time replay
     /// constraints of [`captured`](Self::captured).
-    fn parse(listed: &[&'r str], strict: bool, exact: bool) -> Option<Self> {
+    /// `parse` hands `judge` each word it takes as a type of service, behind `tos`, at
+    /// the word: ahead of a later word that ends the read with no route or writes over the type of service.
+    fn parse(
+        listed: &[&'r str],
+        strict: bool,
+        exact: bool,
+        judge: &mut dyn FnMut(&'r str),
+    ) -> Option<Self> {
         let number = |text: &str| match exact {
             true => canonical(text),
             false => text.parse::<u32>().ok(),
@@ -2674,7 +2683,11 @@ impl<'r> RouteWords<'r> {
                     }
                     route.metric = Some(metric);
                 }
-                "tos" => route.tos = Some(*words.next()?),
+                "tos" => {
+                    let tos = *words.next()?;
+                    judge(tos);
+                    route.tos = Some(tos);
+                }
                 "onlink" => route.onlink = true,
                 "realm" => {
                     let realm = *words.next()?;
@@ -3082,7 +3095,7 @@ impl Reach {
             let typed = host.kind.is_some_and(|kind| !DEVICE_LESS.contains(&kind));
             let local_table = matches!(host.table, Some("local" | "255"));
             let counts = match typed {
-                true => host.encap || local_table,
+                true => host.encap || local_table || host.table.is_none(),
                 false => local_table && !host.encap && host.tos.is_none(),
             };
             let metric = host.metric.map_or(Some(0), |metric| metric.parse().ok());
@@ -3283,6 +3296,19 @@ impl Reach {
 pub(crate) fn replay_order(route: &str) -> u8 {
     let words: Vec<&str> = route.split_whitespace().collect();
     RouteWords::read(&words, false).map_or(2, |route| route.order())
+}
+
+/// Whether `ip` reads a word the recorded route `route` holds behind `tos` as a number in another form than
+/// `0x` and hexadecimal digits, on a host whose files of `rt_dsfield` name the types of service `named`
+/// ([`names::respells_number`]). Each such word is judged where the route's read takes it, whatever the read
+/// makes of the words behind it.
+pub(crate) fn respells_tos(route: &str, named: &std::collections::BTreeMap<Vec<u8>, u32>) -> bool {
+    let words: Vec<&str> = route.split_whitespace().collect();
+    let mut respelled = false;
+    RouteWords::parse(&words, false, false, &mut |tos| {
+        respelled |= names::respells_number(tos, named);
+    });
+    respelled
 }
 
 /// What a release reads of the host's IPv4 routes between its replay of the
@@ -3508,35 +3534,33 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 ///   release replays the record onto the device that holds the index
 ///   there, and removes the record where its commands succeed.
 /// - A recorded route is one a capture wrote. A record another hand wrote,
-///   with a `table` word or a type of service in another spelling than `ip`
-///   lists, is outside what the read compares: it holds a recorded key
+///   with a `table` word, or with a type of service behind another word
+///   than `tos` or under another name than `ip` lists, is outside what the
+///   read compares (a release refuses, ahead of its first command, the
+///   record whose word behind `tos` `ip` reads as a number in another form
+///   than it lists, [`respells_tos`]): it holds a recorded key
 ///   against main-table routes, whatever table the recorded route names.
 ///   A recorded route with a `table` word is replaced in that table where
 ///   no main-table route that is not the ENI's holds its key, under a key
 ///   the read compared with no route of that table; where one holds it,
 ///   the route is appended in that table, or gets no command where the
 ///   ENI's own listing holds it in the record's words.
-/// - A names file of the host in which two values share a printed
-///   spelling makes equal words pass for equal values: the read compares a
-///   protocol, a scope, a realm and a type of service as `ip` prints them.
-///   Two values share one where a file gives both one name, in a file
-///   unchanged since the bind as in a changed one, and where a name spells
-///   another value's number. The deployment keeps each name of a names
-///   file to one value and gives no value a name that spells another
-///   value's number. Where another device's route holds a recorded key
-///   and the ENI's own listing holds a route in the recorded words under
-///   another value, the recorded route gets no command: the release ends
-///   `Ok` with that route missing and removes the record.
-/// - A name that stands for another value at the release than at the
-///   bind. `ip` prints a protocol or a scope under its built-in name
-///   without reading the names file, and reads every name through the
-///   file first: a file that gives a built-in name to another value,
-///   unchanged since the bind, makes the capture record one value and the
-///   release write another, as a recorded name whose value changed behind
-///   the bind does. The deployment keeps each built-in name of a protocol
-///   and of a scope its built-in value, and each recorded name its value
+/// - A recorded name that stands for another value at the release than
+///   at the bind, and a names file that changes behind its check. A bind
+///   and a release judge the host's names files ahead of their first `ip`
+///   process (`names.rs`): no name spells a number, each name stands for
+///   one value, and each built-in name of a protocol and of a scope stands
+///   for its built-in value, so equal words of the read stand for equal
+///   values while the files stay as judged. Each `ip` reads the files
+///   again by itself. The deployment keeps the files as judged through the
+///   bind and through the release, and each recorded name at its value
 ///   from the bind through the release's last replay. Where one does not
-///   hold, the release replays the route under the value the name has at
+///   hold, two values can share a printed spelling at the release's read:
+///   where another device's route holds a recorded key and the ENI's own
+///   listing holds a route in the recorded words under another value, the
+///   recorded route gets no command, and the release ends `Ok` with that
+///   route missing and removes the record. Otherwise the release replays
+///   the route under the value the name has at
 ///   the replay: where the kernel takes it, the release ends `Ok` with the
 ///   route under another protocol, scope, realm or type of service than
 ///   the capture found, and removes the record; where the name stands for
