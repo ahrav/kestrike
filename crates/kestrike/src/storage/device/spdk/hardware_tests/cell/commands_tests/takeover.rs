@@ -579,21 +579,6 @@ fn a_peer_ledger_that_gains_a_row_behind_the_check_s_read_of_it_is_held_to_the_b
 fn a_later_open_of_the_successor_s_cell_passes_by_the_boundary_of_its_first_open() {
     const LATER: u64 = (3 << 32) + 4;
     let (mut cell, mut mem) = taken_over(Opened::Warm, true);
-    let base = cell.exercise.base.clone();
-    let held = cell.held();
-    let publish = |kind: &str, line: String| {
-        state::publish(&held, &record_name(kind, 2), line.as_bytes()).unwrap();
-    };
-    publish(
-        "start",
-        start_record(&base, 2, "b1", (2_000_000, None, None), true),
-    );
-    publish("tenure", tenure_record(&base, 2));
-    let ready = super::super::inputs::Base {
-        state: held.clone(),
-        ..base.clone()
-    };
-    super::readied(&ready, 2, &loaded_digest()).unwrap();
     let reopened = OpenRecord {
         reason_code: OPENED_WARM.to_owned(),
         owner_file: false,
@@ -602,11 +587,12 @@ fn a_later_open_of_the_successor_s_cell_passes_by_the_boundary_of_its_first_open
         ..opened(Opened::Warm)
     };
     let words = composing(Composition::Cache { named: None });
-    publish("open", open_record(&base, 2, &reopened));
+    cell.second_start(&reopened);
     drop(words);
     let mut noted = gated_start(&cell, true);
     noted["ordinal"] = json!(2);
-    publish("gated", format!("{noted}\n"));
+    let noted = format!("{noted}\n");
+    state::publish(&cell.held(), &record_name("gated", 2), noted.as_bytes()).unwrap();
     mem.session = LATER;
 
     let first = probed(&cell, &ANSWERED);

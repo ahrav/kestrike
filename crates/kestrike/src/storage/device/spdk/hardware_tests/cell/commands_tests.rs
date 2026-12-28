@@ -9979,6 +9979,20 @@ impl Cell {
         self._scratch.held_at(self.dir())
     }
 
+    fn second_start(&self, open: &OpenRecord) {
+        let (base, held) = (&self.exercise.base, self.held());
+        let start = start_record(base, 2, "b1", (2_000_000, None, None), true);
+        state::publish(&held, &record_name("start", 2), start.as_bytes()).unwrap();
+        let open = open_record(base, 2, open);
+        state::publish(&held, &record_name("open", 2), open.as_bytes()).unwrap();
+        tenured(&held, base, 2);
+        let ready = super::inputs::Base {
+            state: held,
+            ..base.clone()
+        };
+        readied(&ready, 2, &loaded_digest()).unwrap();
+    }
+
     fn held_at(&self, path: &Path) -> std::path::PathBuf {
         self._scratch.held_at(path)
     }
@@ -13549,14 +13563,8 @@ fn fill_and_check_refuse_a_torn_start_record_of_the_last_start_ahead_of_any_requ
 #[test]
 fn fill_refuses_an_earlier_start_that_check_refuses_ahead_of_any_request() {
     let cell = Cell::new(Opened::Warm);
-    let (base, dir) = (&cell.exercise.base, cell.dir());
-    let start = start_record(base, 2, "b1", (2_000_000, None, None), true);
-    state::publish(&cell.held(), &record_name("start", 2), start.as_bytes()).unwrap();
-    let open = open_record(base, 2, &opened(Opened::Cold));
-    state::publish(&cell.held(), &record_name("open", 2), open.as_bytes()).unwrap();
-    let entry = super::exercise::tenure_record(base, 2);
-    state::publish(&cell.held(), &record_name("tenure", 2), entry.as_bytes()).unwrap();
-    readied(base, 2, &loaded_digest()).unwrap();
+    let dir = cell.dir();
+    cell.second_start(&opened(Opened::Cold));
     let first = dir.join(record_name("start", 1));
     let whole = std::fs::read(&first).unwrap();
     std::fs::write(&first, b"{").unwrap();
@@ -22463,14 +22471,7 @@ fn a_control_check_behind_an_event_check_of_one_replace_start_exits_2_and_the_fi
         session: Some(session),
         ..opened(Opened::Warm)
     };
-    let base = &cell.exercise.base;
-    let start = start_record(base, 2, "b1", (2_000_000, None, None), true);
-    state::publish(&cell.held(), &record_name("start", 2), start.as_bytes()).unwrap();
-    let line = open_record(base, 2, &planted);
-    state::publish(&cell.held(), &record_name("open", 2), line.as_bytes()).unwrap();
-    let entry = super::exercise::tenure_record(base, 2);
-    state::publish(&cell.held(), &record_name("tenure", 2), entry.as_bytes()).unwrap();
-    readied(base, 2, &loaded_digest()).unwrap();
+    cell.second_start(&planted);
     mem.session = session;
     let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
     assert_eq!(exit, 0, "the event arm's check: {out}");
@@ -23786,8 +23787,13 @@ fn a_cell_whose_root_names_another_directory_writes_its_records_into_the_state_d
     let held = super::device_tests::beside_a_substitute(&root, Path::new("state"), || {
         state::publish(&cell.held(), "cell-pattern", b"made\n").unwrap();
         std::fs::write(cell.held_at(&cell.dir().join("aside")), b"made").unwrap();
+        cell.second_start(&opened(Opened::Cold));
     });
-    for name in ["cell-pattern", "aside"] {
+    let second = ["start", "open", "tenure", "ready"].map(|kind| format!("cell-{kind}.2"));
+    for name in ["cell-pattern", "aside"]
+        .into_iter()
+        .chain(second.iter().map(String::as_str))
+    {
         assert!(held.contains(&name.into()), "{name}: {held:?}");
     }
 }

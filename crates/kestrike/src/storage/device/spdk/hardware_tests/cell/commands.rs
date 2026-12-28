@@ -403,15 +403,18 @@ fn passed_env(var: Var<'_>) -> Vec<(String, String)> {
 
 /// `passed_once` reads each `PASSED` variable from `var` once at call time. The returned closure reuses those results, including `None`, and delegates each other lookup to `var`.
 pub(crate) fn passed_once(var: Var<'_>) -> impl Fn(&str) -> Option<std::ffi::OsString> + '_ {
-    let observed: Vec<(String, Option<std::ffi::OsString>)> = (PASSED.iter())
-        .map(|short| {
-            let name = Reader::name(short);
-            let word = var(&name);
-            (name, word)
-        })
-        .collect();
-    move |asked| match observed.iter().find(|(name, _)| name == asked) {
-        Some((_, word)) => word.clone(),
+    once_each(var, PASSED.map(Reader::name).to_vec())
+}
+
+/// `once_each` calls `var` once for each of `names`, in order. For one of those names the returned closure gives
+/// that first result, including `None`; it hands every other name to `var`.
+pub(crate) fn once_each(
+    var: Var<'_>,
+    names: Vec<String>,
+) -> impl Fn(&str) -> Option<std::ffi::OsString> + '_ {
+    let words: Vec<_> = names.iter().map(|name| var(name)).collect();
+    move |asked| match names.iter().position(|name| name == asked) {
+        Some(at) => words[at].clone(),
         None => var(asked),
     }
 }
