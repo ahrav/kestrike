@@ -4,7 +4,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -144,6 +144,25 @@ struct State {
     /// The address and length each SPDK call and the external memory's unregister named, in call order.
     ranges: Vec<(Call, usize, usize)>,
     spdk: bool,
+    table: Option<Arc<TableCalls>>,
+}
+
+/// Fakes on different threads can share `TableCalls` to detect overlapping external-memory table calls.
+#[derive(Default)]
+pub(super) struct TableCalls {
+    open: AtomicU32,
+    pub(super) ran: AtomicU32,
+    pub(super) overlapped: AtomicBool,
+}
+
+struct Noted(Option<Arc<TableCalls>>);
+
+impl Drop for Noted {
+    fn drop(&mut self) {
+        if let Some(calls) = &self.0 {
+            calls.open.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -174,7 +193,25 @@ impl Fake {
             unmaps: Vec::new(),
             ranges: Vec::new(),
             spdk: false,
+            table: None,
         })))
+    }
+
+    pub(super) fn noting(&self, calls: &Arc<TableCalls>) {
+        self.0.borrow_mut().table = Some(calls.clone());
+    }
+
+    /// The one-millisecond sleep widens the window for another thread's table call to overlap.
+    fn table_call(&self) -> Noted {
+        let calls = self.0.borrow().table.clone();
+        if let Some(calls) = &calls {
+            if calls.open.fetch_add(1, Ordering::SeqCst) != 0 {
+                calls.overlapped.store(true, Ordering::SeqCst);
+            }
+            calls.ran.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Noted(calls)
     }
 
     fn no_iommu() -> Self {
@@ -272,6 +309,7 @@ impl DmaPort for Fake {
         self.0.borrow().no_iommu
     }
     fn free_memseg_lists(&self) -> u32 {
+        let _noted = self.table_call();
         self.0.borrow().free_lists
     }
     fn memlock_limit(&self) -> u64 {
@@ -295,6 +333,7 @@ impl DmaPort for Fake {
         page: usize,
     ) -> Result<(), i32> {
         assert_eq!(page, PAGE);
+        let _noted = self.table_call();
         let result = self.run(Call::ExtmemRegister { pages: iovas.len() });
         if result.is_ok() {
             let mut s = self.0.borrow_mut();
@@ -309,6 +348,7 @@ impl DmaPort for Fake {
             "SPDK must unregister while the external memory exists"
         );
         self.named(Call::ExtmemUnregister, va, len);
+        let _noted = self.table_call();
         let result = self.run(Call::ExtmemUnregister);
         if result.is_ok() {
             let mut s = self.0.borrow_mut();
@@ -325,6 +365,7 @@ impl DmaPort for Fake {
         self.named(Call::SpdkRegister, va, len);
         // SPDK records the region even when a later map callback fails, but
         // not when it refuses a busy or malformed range.
+        let _noted = self.table_call();
         let result = self.run(Call::SpdkRegister);
         self.0.borrow_mut().spdk = !matches!(result, Err(libc::EBUSY));
         result
@@ -335,6 +376,7 @@ impl DmaPort for Fake {
             "SPDK unregisters while the external memory exists"
         );
         self.named(Call::SpdkUnregister, va, len);
+        let _noted = self.table_call();
         let result = self.run(Call::SpdkUnregister);
         if result.is_ok() {
             self.0.borrow_mut().spdk = false;
@@ -356,6 +398,7 @@ impl DmaPort for Fake {
     /// page continues the length when its translation follows this one's by
     /// a page.
     fn spdk_translate(&self, va: usize, len: usize) -> Option<(u64, usize)> {
+        let _noted = self.table_call();
         let s = self.0.borrow();
         if !s.spdk {
             return None;
@@ -390,6 +433,7 @@ impl DmaPort for Fake {
         Some((iova + (va - start) as u64, size.min(len)))
     }
     fn dpdk_translations(&self, va: usize, page: usize, out: &mut [Option<u64>]) {
+        let _noted = self.table_call();
         let s = self.0.borrow();
         for (at, slot) in out.iter_mut().enumerate() {
             *slot = self
@@ -428,7 +472,7 @@ pub(super) fn register<'a>(
     policy: DmaPolicy,
 ) -> Result<ArenaRegistration<'a>, RegistrationError> {
     ArenaRegistration::register_with(
-        env,
+        env.registrations(),
         arena.hold_registration(),
         policy,
         Box::new(fake.clone()),
@@ -2304,7 +2348,8 @@ fn mapping_covers(pages: usize) {
 
     let fake = Fake::iommu();
     let mut registration =
-        ArenaRegistration::register_with(&env, hold, IOMMU, Box::new(fake.clone())).unwrap();
+        ArenaRegistration::register_with(env.registrations(), hold, IOMMU, Box::new(fake.clone()))
+            .unwrap();
     assert_eq!(registration.report().mode, DmaMode::Iommu);
     assert_eq!(
         fake.0.borrow().registered,

@@ -1055,7 +1055,8 @@ impl FileLog {
         file: &File,
         accept: impl FnOnce(&std::fs::Metadata) -> bool,
     ) -> io::Result<Vec<u8>> {
-        crate::bind::Mappings::read_opened(file, LOAD_LIMIT, accept)
+        let linked = |meta: &std::fs::Metadata| meta.len() == 0 || private(meta, meta.uid());
+        crate::bind::Mappings::read_opened(file, LOAD_LIMIT, |meta| linked(meta) && accept(meta))
     }
 
     /// `directory` must be the directory that holds the log's file. The caller must exclude all log writers during
