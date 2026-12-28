@@ -9666,7 +9666,7 @@
             "storage::window_tests::a_kept_run_evicts_the_least_read_window_beside_its_longest_free_run",
             "storage::window_tests::a_kept_run_evicts_the_window_of_the_fewest_residents_whatever_they_were_read",
             "storage::window_tests::a_leased_resident_moves_the_window_to_a_position_clear_of_it",
-            "storage::window_tests::a_round_of_four_spans_with_no_position_rests_for_twelve_passes_of_steps",
+            "storage::window_tests::a_round_of_four_spans_with_no_position_rests_for_twelve_calls",
             "storage::window_tests::a_span_with_a_leased_resident_in_every_position_passes_the_round_to_the_volume_s_first_units",
             "storage::window_tests::a_unit_that_no_slot_holds_keeps_the_window_clear_of_it",
             "storage::window_tests::a_window_whose_extents_are_in_flight_is_the_one_window_of_its_run",
