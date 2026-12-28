@@ -1676,6 +1676,7 @@ impl Coverage {
             .filter(|value| !value.saturated)
             .map(|value| value.entries.len() / ENTRY_LEN)
             .sum();
+        self.advance(usize::MAX);
         self.reserve(entries);
         self.advance(usize::MAX);
     }

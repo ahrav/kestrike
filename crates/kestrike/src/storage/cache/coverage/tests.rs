@@ -747,6 +747,37 @@ fn a_reservation_for_a_load_s_pages_leaves_one_table() {
     assert_eq!(coverage.entries().len(), 448);
 }
 
+#[test]
+fn a_reservation_for_a_load_s_pages_that_arrives_while_a_move_runs_leaves_one_table() {
+    let limits = Limits {
+        intervals: 4,
+        page_bytes: usize::MAX,
+    };
+    let mut rng = SplitMix64::new(0x1695_0009);
+    let mut coverage = Coverage::new(MANY, limits);
+    for n in 0..452 {
+        coverage.insert((key_among(&mut rng, MANY, 1 + n % 63), interval(1, 1)));
+    }
+    assert!(
+        coverage.control.len() == 128 && coverage.old.slots.len() == 60 * 8,
+        "premise: the table of 64 groups drains, 60 of them still held"
+    );
+    let loaded: Vec<Entry> = (0..448)
+        .map(|_| (key_among(&mut rng, MANY, 0), interval(1, 1)))
+        .collect();
+    let page = CoveragePage {
+        entries: encode_entries(&loaded),
+        ..CoveragePage::default()
+    };
+    coverage.reserve_for([&page]);
+    assert_eq!(
+        coverage.heap_bytes(),
+        coverage.successor_bytes(452 + 448, false),
+        "900 entries pass the 896 that 128 groups hold once their move has ended"
+    );
+    assert_eq!(coverage.entries().len(), 452);
+}
+
 /// At the single 64-group table's 448-entry limit, rereading page 0's 100 held entries preserves `heap_bytes()` and `entries()`. Adding three fresh entries to that reread starts a 128-group table.
 #[test]
 fn a_reread_of_held_entries_keeps_one_table() {
