@@ -12,12 +12,12 @@ use super::cell::commands::{Var, crosses, own_euid, within};
 use super::cell::device::{Bound, Spdk};
 use super::cell::inputs::{Inputs, Reader};
 use super::cell::measure::{
-    Admitted, Claim, Concluded, Device, MARK_PAUSE, SEALED_FIVE, SEALED_WHOLE, Standing, Tenures,
-    Untenured, admitted_alone, approved, begun, bind, clock_held, clock_us, collides, concluded,
-    device_of, finished_held, free_pages_of, generator, generator_timed, guarded, hugepaged,
-    inside, kind_gate, load_of, mark_written, parted, pooled, published_pinned, queued, regular,
-    release, runnable, sealing_inputs, settled, shaped, shed, short_held, stopped_in, tenures,
-    timely, unwound,
+    Admitted, Claim, Concluded, Device, Granted, MARK_PAUSE, SEALED_FIVE, SEALED_WHOLE, Standing,
+    Tenures, Untenured, admitted_alone, approved, begun, bind, clock_held, clock_us, collides,
+    concluded, device_of, finished_held, free_pages_of, generator, generator_timed, guarded,
+    hugepaged, inside, kind_gate, load_of, mark_written, parted, pooled, published_pinned, queued,
+    regular, release, runnable, sealing_inputs, settled, shaped, shed, short_held, stopped_in,
+    tenures, timely, unwound,
 };
 use super::cell::ops::{Compare, Pool, RUN_BYTES};
 use super::cell::owner::{Cpus, Cut, RETIRING, cpus, startable};
@@ -48,9 +48,15 @@ KESTRIKE_CELL_SHAPE and KESTRIKE_CELL_CLOCK among them: with no shape named each
 that the product selects for the file's kind, and with no clock word it attaches the shipped provider. RECORD
 states shape_selected, shape_run, shape_product, clock, clock_cause and concurrency as that command's RECORD
 does. It ignores KESTRIKE_CELL_JOURNAL and KESTRIKE_CELL_FILLS_IN_FLIGHT: it keeps the journal closed and fills
-at rates.concurrency. It refuses a set KESTRIKE_CELL_STEP. It refuses a stated rate of the volume by both names,
-KESTRIKE_CELL_VOLUME_IOPS and KESTRIKE_CELL_VOLUME_BYTES_PER_SEC, ahead of the state directory: its attach
-derives no shape from a rate. The file's kind picks the binder: ebs binds
+at rates.concurrency. It refuses a set KESTRIKE_CELL_STEP. It reads KESTRIKE_CELL_VOLUME_IOPS and
+KESTRIKE_CELL_VOLUME_BYTES_PER_SEC as that command does and asks an owner's start for the pair, under the
+reservation limits of the bounded tenancy: a pair the start refuses is refused in the plan's words behind both
+names, and a pair it plans gives the run the plan of those rates. With no shape named each tenure then attaches
+that plan's shape, poll and buffers, each attach is bound to that plan's open writes, and shape_product and
+shape_selected are read under it. A run at stated rates serves under the bounded tenancy as the measure command's
+owner does: its sessions are drawn bounded, each turn looks at the serving window, and RECORD states serving. A
+run that states no rate draws the fixture's authority and states no serving. The file's kind picks the binder:
+ebs binds
 an EBS volume as the cell's measure command does, and nvme and hdd bind a local NVMe disk, an st1 volume or a
 directly attached HDD through the entry binding::kinds, which reads KESTRIKE_CELL_VOLUME, KESTRIKE_CELL_SERIAL
 and KESTRIKE_CELL_KIND as that entry's note states them. The case selects that entry's label at open for the
@@ -102,7 +108,8 @@ ends otherwise or a cut ends the loop, and gives one row that spans every attemp
 waiting for its next attempt gives no row, and a fill of load that ends in error cuts the run.
 Optional: KESTRIKE_CELL_TURN, the owner's turn of each phase's loop: cell, which is also what an unset variable
 reads, or plan. Under cell the turn is the one the other paragraphs of this text state. Under plan it is the
-turn of the owner that the host plans over a volume of the workload's kind with no rate stated. The input
+turn of the plan that the run's attach takes: the owner that the host plans over a volume of the workload's
+kind at the stated rates, or with no rate stated where the run states none. The input
 check refuses plan beside a class other than characterization, whose runs give a sealed row its values, and
 for a kind that the host plans no owner over:
 - each tenure's storage holds the plan's watermarks for the plan's PUTs, its request slots and the tenure's
@@ -131,8 +138,10 @@ for a kind that the host plans no owner over:
 - a phase's line holds waits beside its other members: the claims that found no free run, one where a wait
   begins and one for each later turn's claim that leaves its fill waiting.
 RECORD states under turn an object: word, and under plan also maintain (the multiple), rest_us, puts,
-run_waiters, run_wait_us, requests (the request slots) and watermarks, the six members of the plan's
-watermarks. The plain measure reads no KESTRIKE_CELL_TURN and its RECORD holds no turn.
+run_waiters, run_wait_us, requests (the request slots), watermarks, the six members of the plan's
+watermarks, and shape_selected, the record's shape_selected: a run under plan whose attach did not hold the
+product's shape for its rates states false or null there, and measure-composed record refuses it. The plain
+measure reads no KESTRIKE_CELL_TURN and its RECORD holds no turn.
 The run counts each refusal by its cause. For a refusal at a start the storage is asked once more and the
 cause is the call and its error: lookup, or read where the lookup passes; begin, admission or reserve for a
 fill or a replace, or unrepeated where the second call passes. A refused invalidation or publication counts as
@@ -235,6 +244,8 @@ pub(super) struct Checked {
     pub(super) end: End,
     pub(super) fills: Fills,
     pub(super) clock: Provider,
+    /// The plan's grant for the rates stated of the volume, `None` where none is stated.
+    pub(super) rated: Option<binding::Rated>,
     executable_sha256: String,
     tools: Result<Tools, String>,
     shape: Option<serde_json::Value>,
@@ -270,17 +281,16 @@ fn free_pages(count: &Path) -> Option<u64> {
 }
 
 pub(super) fn checked(var: Var<'_>) -> Result<Checked, String> {
+    checked_over(var, binding::granted)
+}
+
+/// The input check with `granted` as the function that answers a stated rate of the volume.
+pub(super) fn checked_over(var: Var<'_>, granted: Granted) -> Result<Checked, String> {
     let cpus = cpus()?;
     startable(&cpus)?;
     let inputs = Inputs::read(var)?;
     if inputs.step.is_some() {
         return Err("KESTRIKE_CELL_STEP: the composed measure takes no step gate".to_owned());
-    }
-    if inputs.volume_rates.is_some() {
-        let names = binding::RATES;
-        return Err(format!(
-            "{names}: the composed measure takes no rate of its volume: its attach derives no shape from one"
-        ));
     }
     let (compare, end, fills) = (Compare::named(var)?, End::named(var)?, Fills::named(var)?);
     let clock = Provider::named(var)?;
@@ -343,8 +353,10 @@ pub(super) fn checked(var: Var<'_>) -> Result<Checked, String> {
         return Err("KESTRIKE_CELL_BYTES".to_owned());
     }
     (plan.shape.prefix()).map_err(|error| format!("KESTRIKE_CELL_WORKLOAD: {error}"))?;
-    plan.shape.record = shaped(inputs.shape.as_deref(), &composed.workload.kind, None)?;
-    let turn = turn::named(var, (&composed.workload.kind, &inputs.class))?;
+    let kind = composed.workload.kind.as_str();
+    let rated = granted(kind, inputs.volume_rates, binding::bounded_limits())?;
+    plan.shape.record = shaped(inputs.shape.as_deref(), kind, rated.as_ref())?;
+    let turn = turn::named(var, (kind, &inputs.class), rated.as_ref())?;
     if let Some(turn) = &turn {
         let filled = |record: Record| record.filling(turn.puts);
         plan.shape.record = plan.shape.record.take().map(filled);
@@ -383,6 +395,7 @@ pub(super) fn checked(var: Var<'_>) -> Result<Checked, String> {
         end,
         fills,
         clock,
+        rated,
         executable_sha256,
         tools,
         shape,
@@ -674,6 +687,7 @@ fn measured(var: Var<'_>) -> i32 {
         end,
         fills,
         clock,
+        rated,
         executable_sha256,
         tools,
         shape,
@@ -691,7 +705,8 @@ fn measured(var: Var<'_>) -> i32 {
         return usage("measure runs as root in the host's PID namespace");
     }
     let concurrency = plan.shape.concurrency;
-    let clocks = Clocks::under(clock, Box::new(move || !inside(clock_us(), limit_us)));
+    let late = Box::new(move || !inside(clock_us(), limit_us));
+    let clocks = Clocks::under(clock, late).rated(rated);
     let kind_word = composed.workload.kind.as_str();
     let kind = |binder| binding::by_kind(var, kind_word, binder);
     let binder = match kind_gate(var, host, &inputs.state, kind_word, &kind) {
@@ -817,6 +832,9 @@ fn measured(var: Var<'_>) -> i32 {
                         pool: pool.as_ref(),
                         clocks: Some(&clocks),
                     };
+                    if rated.is_some() {
+                        bench.bounded();
+                    }
                     let ran = run::five_phases(bench, &inputs.state, &given, clock_us);
                     let (buffer, seed) = (plan.shape.values().buffer_bytes, tape.header().seed);
                     let clock: Clock<'_> = (&mut clock_us, plan.limit_us);
@@ -887,6 +905,7 @@ fn measured(var: Var<'_>) -> i32 {
         shape_selected: clocks.selected(),
         compared: clocks.compared(),
         notes: clocks.notes(),
+        serving: binding::serving_member(),
         pool_bytes,
         concurrency: Some(concurrency),
         ..Attached::scripted()
@@ -899,7 +918,7 @@ fn measured(var: Var<'_>) -> i32 {
         provenance,
         attached,
     );
-    ended.record["turn"] = turn::stated(turn.as_ref());
+    ended.record["turn"] = turn::stated(turn.as_ref(), clocks.selected());
     ended.record["full"] = full(&device, inputs.bytes, stated);
     if turn.is_some() {
         ended.record["full"]["marks"] = turn::MARKS.into();

@@ -333,29 +333,29 @@ fn the_word_reads_cell_where_it_is_unset_takes_plan_for_a_characterization_of_a_
         }
     };
     let read = ("ebs", "characterization");
-    assert_eq!(named(&var(None), read), Ok(None));
-    assert_eq!(named(&var(Some("cell")), read), Ok(None));
-    assert_eq!(stated(None), json!({"word": "cell"}));
+    assert_eq!(named(&var(None), read, None), Ok(None));
+    assert_eq!(named(&var(Some("cell")), read, None), Ok(None));
+    assert_eq!(stated(None, Some(true)), json!({"word": "cell"}));
     for other in ["", "Plan", "plan ", "shipped"] {
-        let refused = named(&var(Some(other)), read).unwrap_err();
+        let refused = named(&var(Some(other)), read, None).unwrap_err();
         assert!(refused.starts_with("KESTRIKE_CELL_TURN: "), "{refused}");
         assert!(refused.ends_with(": cell or plan"), "{refused}");
     }
     for class in ["candidate", "baseline", "noise"] {
-        assert_eq!(named(&var(None), ("ebs", class)), Ok(None), "{class}");
-        let refused = named(&var(Some("plan")), ("ebs", class)).unwrap_err();
+        assert_eq!(named(&var(None), ("ebs", class), None), Ok(None), "{class}");
+        let refused = named(&var(Some("plan")), ("ebs", class), None).unwrap_err();
         let sealed = "KESTRIKE_CELL_TURN: plan: cell beside the classes candidate, baseline and noise, whose runs give a sealed row its values, and a sealed row is read under the cell's turn";
         assert_eq!(refused, sealed, "{class}");
     }
     super::cell::binding::head_form! {
-        let turn = named(&var(Some("plan")), read).unwrap().expect("the plan's turn");
+        let turn = named(&var(Some("plan")), read, None).unwrap().expect("the plan's turn");
         assert_eq!(Ok(Some(turn)), owner_turn("ebs", None));
         assert_eq!(
             (turn.maintain, turn.rest_us, turn.run_waiters, turn.requests),
             (1, 1_000, turn.puts, 8 + turn.puts),
             "an ebs volume with no stated rate: the least work, the owner's rest, a waiter for each PUT and a slot for each GET and PUT"
         );
-        let refused = named(&var(Some("plan")), ("made-full", read.1)).unwrap_err();
+        let refused = named(&var(Some("plan")), ("made-full", read.1), None).unwrap_err();
         assert!(refused.contains("the host plans no owner"), "{refused}");
         for kind in ["ebs", "nvme", "hdd"] {
             let turn = owner_turn(kind, None).unwrap().expect("the plan's turn");
@@ -531,6 +531,105 @@ fn a_full_volume_s_load_under_the_planned_turn_acks_each_fill_behind_evictions_w
 }
 
 /// A tape of the full workload whose `steady` rows are gets of the population's keys alone, from the first key up, and whose `saturation` rows name each key once, from the last key down.
+super::cell::binding::head_form! {
+    /// The fills in flight at the start of each fill of `phase`, at most.
+    fn most_in_flight(ran: &Ran, phase: &str) -> usize {
+        let samples = ran.cell.samples.text();
+        let opening = format!("{{\"phase\":\"{phase}\",\"begin_us\"");
+        let rows = (samples.lines()).skip_while(|line| !line.starts_with(&opening));
+        let rows: Vec<Vec<u64>> = (rows.skip(1).take_while(|line| line.starts_with('[')))
+            .map(|line| {
+                let times = line.trim_start_matches('[').split(',').take(3);
+                times.map(|time| time.parse().unwrap()).collect()
+            })
+            .collect();
+        let most = rows.iter().map(|row| {
+            let open = |other: &&Vec<u64>| other[1] <= row[1] && row[1] < other[2];
+            rows.iter().filter(open).count()
+        });
+        most.max().unwrap_or(0)
+    }
+
+    /// A composed run of five phases over the simulated device of `ebs` at the rates of a volume of 256,000 operations and 4,194,304,000 bytes a second, with 128 requests in flight, under the planned turn and under authorities of the bounded tenancy's limits whose Report window ends behind the run. The turn is the plan's of those rates, so its PUTs are more than the 4 of the plan of no rate, and the load, a phase of fills alone, holds exactly that many at once: a turn planned with no rate holds 4. The attach runs the rated table of 192 and the product's shape check admits it. The rig's look reads the serving window each turn, so the run states `serving` with the tenancy's Report deadline and the count of ended Reports, which is 0 over a device that answers none.
+    #[test]
+    fn a_composed_run_at_stated_rates_takes_its_turn_and_its_attach_from_the_rated_plan_and_states_serving() {
+        use std::rc::Rc;
+
+        use super::cell::binding;
+        use super::cell::clocked::Clocks;
+        use super::cell::shape::Record;
+        use super::input::Composed as File;
+        use crate::storage::gate_fixture::{OwnerClock, Strategy, bounds_with, own};
+        use crate::storage::volume_fixture::facts_for;
+        use crate::storage::{AttachFacts, QueueGrant, ServingAuthority};
+        fn facts(capacity: u64) -> Option<AttachFacts> {
+            let (kind, shape) = crate::host::plan::planned_shape("ebs");
+            let mut facts = facts_for(capacity, shape.buffer_bytes);
+            facts.kind = kind;
+            let (entries, commands, pairs) = (256, 192, 1);
+            facts.identify.grant(QueueGrant { entries, commands, pairs });
+            Some(facts)
+        }
+        let limits = binding::bounded_limits();
+        let rates = Some((256_000, 4_194_304_000));
+        let rated = binding::granted_by("ebs", rates, limits, crate::host::plan::Plan::of).unwrap();
+        let turn = owner_turn("ebs", rated.as_ref()).unwrap().expect("the rated plan's turn");
+        let unrated = owner_turn("ebs", None).unwrap().expect("the plan's turn");
+        assert!(turn.puts > unrated.puts, "{} PUTs at the rates", turn.puts);
+        let (population, gets) = (600, 128);
+        assert!(turn.puts < gets, "the loop bounds its fills by the PUTs");
+        let text = full_workload(population, 531, gets);
+        let composed = File::parse(text.as_bytes()).unwrap();
+        let mut plan = (composed.workload).plan("made-full-1", 256 << 20, 3_600_000_000);
+        let record = Record::selected("ebs", rated.as_ref()).unwrap();
+        plan.shape.record = record.map(|record| record.filling(turn.puts));
+        let tape = Taped::read(&full_tape(&text, population), None).unwrap();
+        let plan = composed.sized(&plan, &tape).unwrap();
+        let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
+        let mut rig = Sim::shaped(&arena, &plan.shape);
+        rig.facts = Some(facts);
+        let (mut now, serving) = (FIRST_US, Rc::new(Cell::new(FIRST_US)));
+        let bounds = bounds_with(limits, u64::MAX / 4, 0);
+        let authority = |attempts| {
+            let session = binding::session_at(3, attempts);
+            let (offset_us, error_us) = (0, 0);
+            let strategy = Strategy::Honest { offset_us, error_us };
+            let clock = Box::new(OwnerClock { strategy, now: Rc::clone(&serving) });
+            let machine = crate::failover::serving::Machine::issued(bounds, &session, own());
+            Ok(ServingAuthority::new(bounds, machine, clock, session))
+        };
+        rig.drawn = Some((2..12).map(authority).collect());
+        let clocks = Clocks::scripted().rated(rated);
+        let given = Given {
+            plan: &plan,
+            tape: &tape,
+            turn: Some(turn),
+            member: Some(composed.member),
+            fills: Fills::default(),
+            end: End::Refill,
+            pool: None,
+            clocks: Some(&clocks),
+        };
+        drop(binding::serving_member());
+        let ran = five_phases(&mut rig, Scratch::new().path(), &given, || {
+            now += STEP_US;
+            serving.set(now);
+            Some(now)
+        });
+        assert_eq!(ran.cell.cut, None);
+        assert_eq!(clocks.selected(), Some(true));
+        let (shape_run, shape_product) = clocks.compared().expect("both objects");
+        assert_eq!(shape_run, shape_product);
+        assert_eq!((&shape_run["table_depth"], &shape_run["open_writes"]), (&json!(192), &json!(turn.puts)));
+        let load = phased(&ran, "load");
+        assert_eq!(count(&load["ended"]["fill"]["acked"]), population, "{load}");
+        assert_eq!(most_in_flight(&ran, "load"), turn.puts as usize, "the load's fills in flight");
+        let served = binding::serving_member().expect("a look on the Report basis");
+        assert_eq!(served["deadline_us"], 1_000_000, "{served}");
+        assert_eq!(served["reports"]["ended"], 0, "{served}");
+    }
+}
+
 fn hit_tape(workload: &str, population: u64) -> String {
     let class = |key: u64| SplitMix64::new(key ^ 0x5eed).next_u64() % 4;
     let digest = sha256_of(workload.as_bytes());

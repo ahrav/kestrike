@@ -282,30 +282,61 @@ fn with_no_shape_named_the_input_check_takes_the_product_s_shape_of_the_file_s_k
     );
 }
 
-#[test]
-fn under_the_planned_turn_the_input_check_takes_the_product_s_shape_with_a_fill_record_for_each_put_and_the_attach_runs_it()
- {
+binding::head_form! {
+/// What the planned turn's input check and the attach of its shape state for one kind.
+struct Planned {
+    /// The plan's turn for the kind at the stated rates.
+    turn: binding::OwnerTurn,
+    /// The members of the product's shape for the kind at the stated rates.
+    product: super::cell::shape::Values,
+    /// The members of the checked shape's record.
+    checked: super::cell::shape::Values,
+    /// The record's `turn.puts`.
+    stated_puts: serde_json::Value,
+    shape_run: serde_json::Value,
+    shape_product: serde_json::Value,
+    selected: Option<bool>,
+    /// The writes the attached volume admits ahead of its first.
+    write_room: u32,
+}
+
+/// The plan's answer to a stated rate, by the constructor that plans the table of a rate.
+fn granted_of(
+    kind: &str,
+    rates: Option<(u64, u64)>,
+    limits: crate::storage::ReservationLimits,
+) -> Result<Option<binding::Rated>, String> {
+    binding::granted_by(kind, rates, limits, crate::host::plan::Plan::of)
+}
+
+/// The input check of a workload of the kind `word` with `gets` requests in flight under `KESTRIKE_CELL_TURN=plan`, with no shape named and the two `rates` where given, and the attach of the checked shape over a simulated device whose driver grants 192 commands.
+fn planned(
+    scratch: &Scratch,
+    word: &'static str,
+    gets: Option<u32>,
+    rates: Option<[&str; 2]>,
+) -> Result<Planned, String> {
     use super::cell::clocked::{Clocked, Clocks};
     use super::cell::owner::{CellRig, shut};
-    use super::cell::shape::{Record, Values};
+    use super::cell::shape::Record;
     use super::cell::sim::Sim;
+    use super::measure::checked_over;
     use super::rig::{Composed, Opening};
     use crate::storage::test_platform::TestPlatform;
     use crate::storage::volume_fixture::facts_for;
     use crate::storage::{AttachFacts, QueueGrant};
-    fn facts_of(word: &str, capacity: u64) -> Option<AttachFacts> {
-        let (kind, shape) = crate::host::plan::planned_shape(word);
-        let mut facts = facts_for(capacity, shape.buffer_bytes);
+    fn facts_of(word: &str, capacity: u64, buffer: u32) -> Option<AttachFacts> {
+        let (kind, _) = crate::host::plan::planned_shape(word);
+        let mut facts = facts_for(capacity, buffer);
         facts.kind = kind;
         facts.identify.grant(QueueGrant {
-            entries: 128,
-            commands: 96,
+            entries: 256,
+            commands: 192,
             pairs: crate::storage::AttachShape::queue_pairs(kind),
         });
         Some(facts)
     }
-    let scratch = Scratch::new();
-    let whole = composed_inputs(&scratch);
+    let whole = composed_inputs(scratch);
     let members = [
         "\"kind\": \"made-composed\"",
         "\"concurrency\": 2",
@@ -314,77 +345,153 @@ fn under_the_planned_turn_the_input_check_takes_the_product_s_shape_with_a_fill_
     for member in members {
         assert_eq!(WORKLOAD.matches(member).count(), 1, "{member}");
     }
+    let mut changes = vec![("TURN", "plan"), ("CLASS", "characterization")];
+    if let Some([operations, bytes]) = rates {
+        changes.push(("VOLUME_IOPS", operations));
+        changes.push(("VOLUME_BYTES_PER_SEC", bytes));
+    }
+    let stated = rates.map(|rates| rates.map(|rate| rate.parse::<u64>().unwrap()));
+    let limits = binding::bounded_limits();
+    let rated = granted_of(
+        word,
+        stated.map(|[operations, bytes]| (operations, bytes)),
+        limits,
+    )?;
+    let turn = binding::owner_turn(word, rated.as_ref())?.expect("the plan's turn");
+    let product = Record::selected(word, rated.as_ref())?.expect("the product's shape");
+    let gets = gets.unwrap_or(product.values().read_ops);
+    let retired = (u64::from(gets) + 1) * 64;
+    let text = WORKLOAD
+        .replace(members[0], &format!("\"kind\": \"{word}\""))
+        .replace(members[1], &format!("\"concurrency\": {gets}"))
+        .replace(members[2], &format!("\"retired_units\": {retired}"));
+    let workload = scratch.path().join(format!("{word}-{gets}-turn.json"));
+    std::fs::write(&workload, text).unwrap();
+    changes.push(("WORKLOAD", workload.to_str().unwrap()));
+    let changed = given(&whole, &changes);
+    let var = |name: &str| changed.get(name).cloned().map(Into::into);
+    let read = on_low_cpus(|| checked_over(&var, granted_of))?;
+    assert_eq!(read.rated, rated, "{word}: the checked grant");
+    let (turned, stated_turn) = read.turn.expect("the planned turn");
+    assert_eq!(turned, turn, "{word}: the checked turn");
+    let shape = read.plan.shape;
+
+    let arena = shape.cell_arena(TestPlatform::heap(4096));
+    let storage = shape.storage(false).unwrap();
+    let mut rig = Sim::shaped(&arena, &shape);
+    rig.facts = Some(match (word, shape.values().buffer_bytes) {
+        ("nvme", 131_072) => |capacity| facts_of("nvme", capacity, 131_072),
+        ("hdd", 262_144) => |capacity| facts_of("hdd", capacity, 262_144),
+        ("ebs", 262_144) => |capacity| facts_of("ebs", capacity, 262_144),
+        other => panic!("no row of the case: {other:?}"),
+    });
+    let clocks = Clocks::scripted().rated(read.rated);
+    let mut wrapped = Composed::over(&mut rig, &shape, read.composed.member);
+    wrapped.turn = Some(turn);
+    let mut wrapped = wrapped.clocked(Some(&clocks));
+    wrapped.opening(false);
+    let mut clocked = Clocked::over(&mut wrapped, &clocks);
+    let authority = clocked.authority().unwrap();
+    let volume = clocked.try_attach(&storage, authority);
+    let volume = volume.map_err(|refused| format!("the attach: {:?}", refused.reason))?;
+    let write_room = volume.write_room();
+    shut(&mut clocked, volume).unwrap();
+    let (shape_run, shape_product) = clocks.compared().expect("both objects");
+    Ok(Planned {
+        turn,
+        product: product.values(),
+        checked: shape.values(),
+        stated_puts: stated_turn["puts"].clone(),
+        shape_run,
+        shape_product,
+        selected: clocks.selected(),
+        write_room,
+    })
+}
+
+/// With no shape named, the planned turn's input check takes the product's shape of each kind at the gets of its plan and states one fill record for each of the plan's PUTs. A check that leaves the record's fills unset plans a fill record for each request in flight, and the attach, which asks one write buffer more than fill records, refuses `ebs` at 8 gets beside 8 write buffers and `nvme` at 72 beside 64.
+#[test]
+fn under_the_planned_turn_the_input_check_takes_the_product_s_shape_with_a_fill_record_for_each_put_and_the_attach_runs_it()
+ {
+    use super::cell::shape::Values;
+    let scratch = Scratch::new();
     for word in ["ebs", "nvme", "hdd"] {
-        let turn = binding::owner_turn(word, None).unwrap().unwrap();
-        let product = Record::selected(word, None).unwrap().unwrap().values();
-        let (gets, puts) = (product.read_ops, turn.puts);
+        let run = planned(&scratch, word, None, None).unwrap_or_else(|why| panic!("{word}: {why}"));
+        let (gets, puts) = (run.product.read_ops, run.turn.puts);
         if word == "ebs" {
-            assert_eq!((gets, puts, product.write_buffers), (8, 4, Some(8)));
+            assert_eq!((gets, puts, run.product.write_buffers), (8, 4, Some(8)));
         }
-        let retired = (u64::from(gets) + 1) * 64;
-        let text = WORKLOAD
-            .replace(members[0], &format!("\"kind\": \"{word}\""))
-            .replace(members[1], &format!("\"concurrency\": {gets}"))
-            .replace(members[2], &format!("\"retired_units\": {retired}"));
-        let workload = scratch.path().join(format!("{word}-turn.json"));
-        std::fs::write(&workload, text).unwrap();
-        let path = workload.to_str().unwrap();
-        let changes = [
-            ("WORKLOAD", path),
-            ("TURN", "plan"),
-            ("CLASS", "characterization"),
-        ];
-        let changed = given(&whole, &changes);
-        let read = on_low_cpus(|| checked(&|name| changed.get(name).cloned().map(Into::into)))
-            .unwrap_or_else(|why| panic!("{word}: {why}"));
-        let shape = read.plan.shape;
         let filled = Values {
             fills: Some(puts),
-            ..product
+            ..run.product
         };
-        assert_eq!(shape.values(), filled, "{word}");
-
-        let arena = shape.cell_arena(TestPlatform::heap(4096));
-        let storage = shape.storage(false).unwrap();
-        let mut rig = Sim::shaped(&arena, &shape);
-        rig.facts = Some(match word {
-            "nvme" => |capacity| facts_of("nvme", capacity),
-            "hdd" => |capacity| facts_of("hdd", capacity),
-            _ => |capacity| facts_of("ebs", capacity),
-        });
-        let clocks = Clocks::scripted();
-        let mut wrapped = Composed::over(&mut rig, &shape, read.composed.member);
-        wrapped.turn = Some(turn);
-        let mut wrapped = wrapped.clocked(Some(&clocks));
-        wrapped.opening(false);
-        let mut clocked = Clocked::over(&mut wrapped, &clocks);
-        let authority = clocked.authority().unwrap();
-        let volume = (clocked.try_attach(&storage, authority))
-            .unwrap_or_else(|refused| panic!("{word}: {:?}", refused.reason));
-        shut(&mut clocked, volume).unwrap();
-        let (shape_run, shape_product) = clocks.compared().expect("both objects");
-        assert_eq!(shape_run, shape_product, "{word}");
-        assert_eq!(shape_run["read_ops"], gets, "{word}");
-        assert_eq!(clocks.selected(), Some(true), "{word}");
+        assert_eq!(run.checked, filled, "{word}");
+        assert_eq!(run.shape_run, run.shape_product, "{word}");
+        assert_eq!(run.shape_run["read_ops"], gets, "{word}");
+        assert_eq!(run.selected, Some(true), "{word}");
     }
 }
 
+/// A volume of 256,000 operations and 4,194,304,000 bytes a second: the composed input check takes the pair, and its attach runs the plan of those rates at 8 requests in flight and at 128. Worked from the plan of the rates: a table of 192 commands with 128 reads, the poll's bursts of that table, and one open write for each of the plan's PUTs, so the write behind the last of them finds no room. An input check that selects its shape with no rate attaches the table of 16 with the poll of 16; a turn planned with no rate states 4 PUTs; an attach that is not bounded again from the rates admits the 191 writes the table lends.
 #[test]
-fn the_input_check_refuses_a_stated_rate_by_both_names_ahead_of_the_state_directory() {
+fn at_stated_rates_the_composed_input_check_and_attach_run_the_rated_plan_s_table_poll_turn_and_open_writes()
+ {
+    use super::cell::shape::Values;
+    let scratch = Scratch::new();
+    let rates = Some(["256000", "4194304000"]);
+    let unrated = planned(&scratch, "ebs", Some(8), None).unwrap();
+    assert_eq!((unrated.turn.puts, unrated.product.table_depth), (4, 16));
+    for gets in [8, 128] {
+        let run = planned(&scratch, "ebs", Some(gets), rates)
+            .unwrap_or_else(|why| panic!("{gets} gets: {why}"));
+        let puts = run.turn.puts;
+        assert!(puts > unrated.turn.puts, "{puts} PUTs at the stated rates");
+        assert_eq!(run.stated_puts, puts, "the record's turn.puts");
+        let filled = Values {
+            fills: Some(puts),
+            ..run.product
+        };
+        assert_eq!(run.checked, filled, "{gets} gets");
+        assert_eq!(run.selected, Some(true), "{gets} gets");
+        assert_eq!(run.shape_run, run.shape_product, "{gets} gets");
+        let members = ["table_depth", "read_commands", "read_ops", "submit_burst"];
+        let stated: Vec<_> = (members.iter())
+            .map(|member| &run.shape_run[*member])
+            .collect();
+        assert_eq!(stated, [192, 128, 128, 192], "{gets} gets");
+        assert_eq!(run.shape_run["open_writes"], puts, "{gets} gets");
+        assert_eq!(run.write_room, puts, "{gets} gets: no room behind the PUTs");
+    }
+}
+
+/// The command's own input check hands a stated rate to `granted` of the binding file, which asks an owner's start for the workload's kind, and gives the start's answer: its refusal behind the two variables' names, or the run where the start plans the rate. A check that dropped the pair would take a rate the start refuses. The pair is judged behind the state path, at the shape's selection.
+#[test]
+fn the_input_check_gives_a_stated_rate_the_answer_of_an_owner_s_start_for_the_workload_s_kind() {
     let scratch = Scratch::new();
     let whole = composed_inputs(&scratch);
-    let rates = [
+    let kind = "\"kind\": \"made-composed\"";
+    assert_eq!(WORKLOAD.matches(kind).count(), 1);
+    let workload = scratch.path().join("ebs-rated.json");
+    std::fs::write(&workload, WORKLOAD.replace(kind, "\"kind\": \"ebs\"")).unwrap();
+    let rated = [
+        ("WORKLOAD", workload.to_str().unwrap()),
         ("VOLUME_IOPS", "256000"),
         ("VOLUME_BYTES_PER_SEC", "4194304000"),
     ];
-    let named = "KESTRIKE_CELL_VOLUME_IOPS, KESTRIKE_CELL_VOLUME_BYTES_PER_SEC: the composed measure \
-                 takes no rate of its volume: its attach derives no shape from one";
-    assert_eq!(refusal(&whole, &rates), named);
+    let changed = given(&whole, &rated);
+    let read = on_low_cpus(|| checked(&|name| changed.get(name).cloned().map(Into::into)));
+    let started = crate::host::plan::start_refusal("ebs", (256_000, 4_194_304_000));
+    let answered = read.map(|read| read.rated.is_some());
+    let expected = match started {
+        Some(refusal) => Err(format!("{}: {refusal}", binding::RATES)),
+        None => Ok(true),
+    };
+    assert_eq!(answered, expected);
     let upward = scratch.path().join("state/../state");
     let upward = ("STATE", upward.to_str().unwrap());
-    assert_eq!(refusal(&whole, &[upward]), "KESTRIKE_CELL_STATE");
-    assert_eq!(refusal(&whole, &[rates[0], rates[1], upward]), named);
-    assert!(!scratch.path().join("state").exists());
+    let both = [rated[0], rated[1], rated[2], upward];
+    assert_eq!(refusal(&whole, &both), "KESTRIKE_CELL_STATE");
+}
 }
 
 #[test]

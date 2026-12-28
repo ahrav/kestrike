@@ -48,6 +48,8 @@ pub(crate) struct Sim<'a> {
     pub(crate) store_refuses: bool,
     /// While set, `authority` takes the front of this queue and refuses with `store` once it is empty.
     pub(crate) drawn: Option<VecDeque<Result<ServingAuthority, Refused>>>,
+    /// The stop reason of the first look that found the serving window of a drawn authority ended.
+    window: Option<&'static str>,
     pub(crate) halted: bool,
     pub(crate) quiesce: Option<QuiesceMode>,
     pub(crate) contained: u32,
@@ -104,6 +106,7 @@ impl<'a> Sim<'a> {
             cycle: CYCLE,
             store_refuses: false,
             drawn: None,
+            window: None,
             halted: false,
             quiesce: None,
             contained: 0,
@@ -199,7 +202,8 @@ impl<'a> Rig<'a> for Sim<'a> {
     }
 
     fn read_failure(&self) -> Option<String> {
-        self.reach.as_ref().and_then(|reach| reach.failed.clone())
+        let ended = self.window.map(str::to_owned);
+        ended.or_else(|| self.reach.as_ref().and_then(|reach| reach.failed.clone()))
     }
 
     fn fault(&mut self, volume: RigVolume<'_, 'a, Self::Disk>, _: Captured) {
@@ -382,6 +386,9 @@ impl<'a> CellRig<'a> for Sim<'a> {
         if let Some(polls) = &mut self.polls {
             let tick = crate::storage::Platform::now_ticks(&volume.storage().platform);
             polls.push((now_us, tick));
+        }
+        if self.drawn.is_some() && self.window.is_none() {
+            self.window = super::binding::window_ended(volume);
         }
         if let Some(reach) = &mut self.reach
             && let (Some(turn), Some(records)) = (&mut reach.turn, &mut reach.records)

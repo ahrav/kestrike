@@ -36,6 +36,7 @@ pub(super) const PUTS: &str = "puts";
 pub(super) fn named(
     var: &dyn Fn(&str) -> Option<OsString>,
     (kind, class): (&str, &str),
+    rated: Option<&binding::Rated>,
 ) -> Result<Option<OwnerTurn>, String> {
     match Reader(var).set(VARIABLE)?.as_deref() {
         None | Some("cell") => Ok(None),
@@ -43,7 +44,7 @@ pub(super) fn named(
             Err(Reader::refused(VARIABLE, "plan", SEALED))
         }
         Some("plan") => {
-            let planned = binding::owner_turn(kind, None);
+            let planned = binding::owner_turn(kind, rated);
             let turn = planned.map_err(|refused| Reader::refused(VARIABLE, "plan", &refused))?;
             (turn.map(Some)).ok_or_else(|| Reader::refused(VARIABLE, "plan", UNPLANNED))
         }
@@ -76,9 +77,14 @@ pub(super) fn marked(
     Ok((turn, stated))
 }
 
-/// `stated` returns the record's `turn` member.
-pub(super) fn stated(turn: Option<&(OwnerTurn, Value)>) -> Value {
-    turn.map_or_else(|| json!({"word": "cell"}), |(_, stated)| stated.clone())
+/// `stated` returns the record's `turn` member. Under the planned turn it holds `shape_selected`, whether every attach of the run held the product's shape for the run's rates: the turn is that plan's, so a run whose attach held another shape states `false` or `null` there.
+pub(super) fn stated(turn: Option<&(OwnerTurn, Value)>, selected: Option<bool>) -> Value {
+    let Some((_, stated)) = turn else {
+        return json!({"word": "cell"});
+    };
+    let mut stated = stated.clone();
+    stated["shape_selected"] = json!(selected);
+    stated
 }
 
 pub(super) struct Shipped {

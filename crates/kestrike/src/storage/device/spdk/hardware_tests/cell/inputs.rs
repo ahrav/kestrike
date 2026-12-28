@@ -507,7 +507,8 @@ of the load that the ended window refuses ahead of that turn's look cuts the run
 Two things stay unlike the shipped owner: the pair that holds the registration is the fixture's, and no Report
 is compared with the volume's record in a store. A record of the kind ebs that holds no serving is one of an
 owner whose serving clock stands at 0 under a window with no end, which sends the three commands of its attach
-gate and no Report behind them: a run of the start form, the composed measure and the measure of io2. The kinds
+gate and no Report behind them: a run of the start form, a composed measure that states no rate of its volume
+and the measure of io2. A composed measure at stated rates serves under the bounded tenancy and states serving. The kinds
 nvme and hdd send no Report, renew their window by reads of their shard record, and hold no serving.
 The record that the merge writes for a run's units is the exception: it holds no serving whichever owner its
 units ran, and each unit's own record shows which.
