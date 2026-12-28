@@ -742,7 +742,7 @@ fn a_state_directory_s_records_are_held_to_the_attach_entry_of_the_run() {
 /// The records helper leaves a directory's standing records as they are, another attach entry's among them: the
 /// production attach case shares the helper and attaches under the pair its directory records. The fixture's
 /// records are entry 0's. Called for entry 1, the helper writes nothing over them and refuses nothing; the hold
-/// to an entry is a pair's case's own, behind the helper, and refuses the directory there.
+/// to an entry is a pair's case's own (`recorded_as`), and refuses the directory behind the helper as ahead of it.
 #[test]
 fn the_records_helper_keeps_another_entry_s_records_and_the_hold_to_an_entry_is_the_pair_s_own() {
     let mut rig = rig("0000:d2:02.0", left_enabled);

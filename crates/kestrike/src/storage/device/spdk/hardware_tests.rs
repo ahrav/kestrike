@@ -3456,7 +3456,7 @@ fn arena_on<P: crate::storage::Platform>(platform: P, read: u32, receive: u32) -
 /// at attempt 0. The state directory is the owner lock's: a 0700 directory of this user outside `/run`. Records
 /// that stood before the call are kept as they are, another attach entry's among them, and the attach behind the
 /// call then takes the pair they record. A case that attaches as `entry` and as no other holds the directory to
-/// it behind this call ([`held_to_entry`]).
+/// it ahead of this call and behind it ([`recorded_as`]).
 #[cfg(test)]
 fn recorded(lock: &mut OwnerLock, host: &Host, metadata: &dyn crate::bind::Metadata, entry: u32) {
     use crate::failover::assignment::{Assignment, Content};
@@ -3543,13 +3543,15 @@ fn held_to_entry(lock: &OwnerLock, entry: u32) -> Result<(), String> {
     ))
 }
 
-/// The records' step of a case that attaches as `entry` and as no other: `connect`, the case's connection to
-/// the metadata service, then [`recorded`], then the hold of the directory to the entry ([`held_to_entry`]).
-/// Returns the connected metadata.
+/// [`recorded`] for a case that attaches as `entry` and as no other, held to that entry on both sides of the
+/// write ([`held_to_entry`]): the case's check ahead of its environment's start
+/// ([`fence_premise::start_behind`]). A local record that stands in the directory is held to the entry first,
+/// so a directory of another attach entry is refused ahead of `connect`, the case's connection to the metadata
+/// service, and with no file written or changed. Returns the connected metadata.
 ///
 /// # Errors
 ///
-/// The refusal of [`held_to_entry`].
+/// The refusal of [`held_to_entry`], ahead of the write or behind it.
 #[cfg(test)]
 fn recorded_as<M: crate::bind::Metadata>(
     lock: &mut OwnerLock,
@@ -3557,6 +3559,10 @@ fn recorded_as<M: crate::bind::Metadata>(
     entry: u32,
     connect: impl FnOnce() -> M,
 ) -> Result<M, String> {
+    use crate::failover::restart::{Local, LocalSource};
+    if lock.local() != Err(Local::Absent) {
+        held_to_entry(lock, entry)?;
+    }
     let metadata = connect();
     recorded(lock, host, &metadata, entry);
     held_to_entry(lock, entry)?;
