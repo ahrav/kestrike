@@ -138,8 +138,9 @@ reboot.
 An owner binds its volume and its ENI; a client binds its ENI alone. Each
 `--peer` names a peer's IPv4 address, whose next-hop MAC the bind records.
 Each `--other-state-dir` names another owner's state directory on this
-host; a bind or release of a device its mappings file records refuses
-before any driver write or record change. A read error on such a
+host; a bind or release of a device that its mappings file holds, by
+the rule under `OtherOwner`, refuses before any driver write or record
+change. A read error on such a
 mappings file also fails the bind or release before any driver write.
 For each such directory the kernel must report a local file system type,
 as for the state directory: the tool reads the type on the directory it
@@ -1295,11 +1296,13 @@ text, as in `Lock(Kind(WouldBlock)): operation would block`:
   `--other-state-dir` holds the device of this command at that address.
   A record of the running boot of this instance holds the device at each
   address it names. A record of an earlier boot of this instance, where
-  its boot ID and the host's have the kernel's form, holds the device
-  that carries each serial or ENI ID it names, wherever that device
-  stands, and a bind or a release that names another serial and another
-  ENI ID passes at an address it names. One release is held to such an
-  address as well: a release of a record of the running boot that does
+  its boot ID and the host's have the kernel's form, holds against a
+  bind the device that carries each serial or ENI ID it names, wherever
+  that device stands, and a bind that names another serial and another
+  ENI ID passes at an address it names. A release passes such a record
+  where it names the release's own serial or ENI ID. Where it names an
+  address of the release for another device, one release is held to
+  that address: a release of a record of the running boot that does
   not hold what stands there to its own record. It holds a function on
   `vfio-pci`, a function whose `driver_override` names `vfio-pci`, as a
   bind that was killed between its driver writes leaves it, a controller
@@ -1310,9 +1313,9 @@ text, as in `Lock(Kind(WouldBlock)): operation would block`:
   under another override on no driver or on any other driver, and for a
   controller on `nvme` that the host does not show under that serial. A
   release that clears a record of an earlier boot passes each record of
-  an earlier boot, and is compared by serial and ENI ID with a record of
-  the running boot: it refuses for one that names its own serial or ENI
-  ID and passes one that names its address for another device. Every
+  an earlier boot, and refuses for a record of the running boot only
+  where that record names its own serial or ENI ID at its own address:
+  it passes one that names its address for another device. Every
   other record, as one of another instance, holds the device at each
   address it names. The `cause:` line names the record, its boot and
   what it names, and the `remedy:` line names what opens the way. Where
@@ -1553,9 +1556,9 @@ exits 0. The bind then runs in that directory as a first bind does. The
 release takes the state directory's lock, whose taking removes a whole or
 empty staging file of the directory's records as for every bind and
 every release that takes the lock, and the lock of each recorded
-device, and refuses a device that the record of an `--other-state-dir`
-names, as every release does: on a host with other owners, give it their
-directories as the bind gives them. A release decides by the record it
+device, and holds each to the record of each `--other-state-dir` as
+the item on `OtherOwner` states: on a host with other owners, give it
+their directories as the bind gives them. A release decides by the record it
 reads under the state directory's lock: where a bind of this boot has put
 its record there since the read that showed the record of the earlier
 boot, the same command restores that record's devices and prints
