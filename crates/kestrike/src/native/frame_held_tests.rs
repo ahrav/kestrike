@@ -129,10 +129,9 @@ fn mounted(host: &Host, record: &str) {
     fs::write(table, format!("{own}{record}")).unwrap();
 }
 
-/// A read that gives no value refuses, and its refusal names the setting, the cause and that cause's own act: no
-/// change of the kernel's command line or of the switch lifts a mount over the file. In each row the file's own
-/// text, or its absence, reads as a closed road to a reader that takes a failed read as 0, that takes a cut text
-/// as whole, or that ignores the mount over the file.
+/// A read that gives no value refuses, and its refusal names the setting. In each row the file's own text, or its
+/// absence, reads as a closed road to a reader that takes a failed read as 0, that takes a cut text as whole, or
+/// that ignores the mount over the file.
 #[test]
 fn a_reading_that_fails_is_malformed_or_stands_under_a_mount_is_refused_by_its_setting() {
     let area = "CmaTotal of /proc/meminfo gives no reading, since ";

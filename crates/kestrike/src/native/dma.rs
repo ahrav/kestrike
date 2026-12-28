@@ -71,7 +71,6 @@ impl fmt::Display for OpenRoad {
         let area =
             "take numa_cma= off the kernel's command line, add cma=0 there and boot the host";
         let switch = "set vm.enable_soft_offline=0";
-        // A failed reading shows no open road, so neither act above lifts it.
         let unread = "lift that cause and start where the kernel's own";
         let why = |error| match error {
             io::ErrorKind::Other => {
@@ -265,19 +264,19 @@ impl DmaMode {
     }
 }
 
-/// The four readings of a host's posture that [`DmaObserved::read`] and
-/// [`frames_held`] take. A start makes them ahead of its environment, so an
-/// implementation needs no initialized environment and acquires nothing.
-/// A [`Host`] gives the four of its own files.
+/// A start calls [`guest_iommu`](Self::guest_iommu) and
+/// [`vfio_no_iommu`](Self::vfio_no_iommu) ahead of its environment as well
+/// ([`DmaObserved::read`]), so an implementation of those two needs no
+/// initialized environment and acquires nothing.
 pub(crate) trait PosturePort {
     /// Whether the kernel's IOMMU class lists a guest IOMMU unit; `None`
     /// when the class cannot be read or a mount covers it.
     fn guest_iommu(&self) -> Option<bool>;
     /// Whether VFIO runs in no-IOMMU mode; `None` when the mode cannot be read.
     fn vfio_no_iommu(&self) -> Option<bool>;
-    /// [`Host::contiguous_memory`] of this host.
+    /// [`Host::contiguous_memory`] of this host, which needs no environment.
     fn contiguous_memory(&self) -> io::Result<u64>;
-    /// [`Host::soft_offline`] of this host.
+    /// [`Host::soft_offline`] of this host, which needs no environment.
     fn soft_offline(&self) -> io::Result<Option<bool>>;
 }
 
@@ -327,8 +326,7 @@ pub(crate) trait DmaPort: PosturePort {
 }
 
 /// The production [`DmaPort`]: the native calls of the initialized
-/// environment. Its four readers of [`PosturePort`] are those of the running
-/// host, [`Host::system`]: they need no environment and read no state of
+/// environment. Four of its readers need no environment and read no state of
 /// one, so a start calls them ahead of its environment's stage
 /// ([`DmaObserved::read`]). [`guest_iommu`](PosturePort::guest_iommu) reads the
 /// calling thread's mount table, by which no mount covers the kernel's
@@ -346,10 +344,9 @@ pub(crate) trait DmaPort: PosturePort {
 /// The other calls into DPDK and SPDK need the initialized environment.
 pub(crate) struct NativeDma;
 
-/// VFIO's module parameter for its no-IOMMU mode, below a host's `/sys`.
-/// Below the running host's it is the path the pinned DPDK's
-/// `rte_vfio_noiommu_is_enabled` opens, its `VFIO_NOIOMMU_MODE`.
-const VFIO_NO_IOMMU: &str = "module/vfio/parameters/enable_unsafe_noiommu_mode";
+/// VFIO's module parameter for its no-IOMMU mode: the path the pinned
+/// DPDK's `rte_vfio_noiommu_is_enabled` opens, its `VFIO_NOIOMMU_MODE`.
+const VFIO_NO_IOMMU: &str = "/sys/module/vfio/parameters/enable_unsafe_noiommu_mode";
 
 /// VFIO's no-IOMMU mode as the parameter at `path` reads, with the four
 /// readings of the pinned DPDK's `rte_vfio_noiommu_is_enabled` and none of
@@ -481,7 +478,7 @@ impl PosturePort for Host {
     }
 
     fn vfio_no_iommu(&self) -> Option<bool> {
-        vfio_no_iommu_at(&self.sys.join(VFIO_NO_IOMMU))
+        vfio_no_iommu_at(&self.sys.join(VFIO_NO_IOMMU.trim_start_matches("/sys/")))
     }
 
     fn contiguous_memory(&self) -> io::Result<u64> {

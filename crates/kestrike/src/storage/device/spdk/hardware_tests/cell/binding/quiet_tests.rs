@@ -1,13 +1,12 @@
 //! The cell's start under a stop mark of this boot: the proof of a quiet controller ahead of the environment, the mark's lift by that proof alone, and the host's hugepage counts.
 //!
-//! The cases run the start path's own function, `unmarked`, with the read a start makes of the mark, [`proved`], over the scripted controller of the proof's own cases, and with the environment's start behind [`pooled`], on a host rooted in a scratch directory. They hold seven obligations:
+//! The cases run the start path's own function, `unmarked`, with the read a start makes of the mark, [`proved`], over the scripted controller of the proof's own cases, and with the environment's start behind [`pooled`], on a host rooted in a scratch directory. They hold six obligations:
 //!
 //! - ADMITTED-BEHIND-THE-PROOF: a start under a mark of this boot starts its environment only behind the proof's whole order, with the mark removed by the proof's last step and the lock of the controller's address given back.
 //! - REFUSED-WITH-THE-MARK: each refusal, of a step of the proof, of a competing lock or of a hugepage count, leaves the mark with its bytes and starts no environment, in a line that names what refused and ends with the standing words on the reboot.
 //! - COMPETING-LOCK: a second incarnation, which holds the owner lock, and a bind, which holds the lock of the controller's address, each keep the proof from its first call of the controller.
 //! - IDENTITY: a function at the recorded address whose PCI pair is not the record's, or cannot be read, is refused ahead of any call of it, with the mark kept.
 //! - HUGEPAGE-COUNTS: a count of hugepages outside a reserved pool that reads above 0, or reads as no count, refuses the proof, and refuses the environment of a start on a host with no IOMMU, which writes no mark.
-//! - FRAME-HELD: a start on a host with no IOMMU whose kernel can move a huge page by itself is refused ahead of its environment, by the product's rule and in its words, and writes no mark.
 //! - STANDING-READS: every other reading of the mark is as it was: no mark and another boot's mark pass with the mark untouched, a malformed mark refuses, and nothing but the proof's certificate reaches the removal of a mark of this boot.
 
 use std::cell::Cell;
@@ -459,9 +458,6 @@ fn a_hugepage_count_above_0_refuses_the_environment_on_a_host_with_no_iommu_and_
     assert_eq!(unlisted, (Err(Untenured::refused(none)), 0, None));
 }
 
-/// FRAME-HELD: a start on a host with no IOMMU asks the product's rule ahead of its environment. The host shows no guest IOMMU and VFIO's no-IOMMU mode. With an area of contiguous memory, with the soft-offline switch at 1, or with both, a start with no mark is refused by the rule's own words for what stood, with no environment started and no mark written. The same host with both roads open starts its environment where a guest IOMMU unit stands and where `early` is clear, and with both roads closed it starts.
-///
-/// The case rejects a `pooled` that starts the environment and leaves the question to the registration, which stands behind the cell's bind.
 #[test]
 fn a_start_with_no_iommu_is_refused_ahead_of_its_environment_where_the_kernel_can_move_a_huge_page()
 {

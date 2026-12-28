@@ -4620,11 +4620,6 @@ fn the_bound_run_s_source_installs_its_sigterm_guard_behind_the_environment_s_st
     );
 }
 
-/// The soak's two starts of an environment each ask FRAME-HELD once, of the production port and under the
-/// start's own allowance, in a statement that stands ahead of every statement that takes memory for a device:
-/// the run's ahead of its environment's start, and the acceptance mode's ahead of its arena. The case reads the
-/// two sources and rejects a start that drops the question or asks it behind that statement. It runs no read
-/// of a host.
 #[test]
 fn the_soak_s_two_sources_ask_frame_held_ahead_of_the_memory_a_device_is_given() {
     let rows = [

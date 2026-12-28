@@ -367,7 +367,7 @@ pub(crate) fn started(
     initialized(cpus, Environment::initialize)
 }
 
-/// `pooled` holds `start`, an environment's start, behind the host's hugepage counts and behind FRAME-HELD where `early` is set, which is custody on a host with no IOMMU behind the volume. The environment starts only where [`hugepages_pooled`] holds and the host's posture, read as a product's start reads it ([`DmaObserved::read`]), shows no road on which the kernel moves a huge page by itself. A count or a road that refuses is the start's refusal by its line, with no environment and no mark written. A road's line is the registration's refusal of such a host, `registration: Frames:` ahead of the rule's words. Where `early` is clear it reads nothing and is `start`.
+/// `pooled` holds `start`, an environment's start, behind the host's hugepage counts where `early` is set, which is custody on a host with no IOMMU behind the volume: the environment starts only where [`hugepages_pooled`] holds, and a count it refuses is the start's refusal by its line, with no environment and no mark written. Where `early` is clear it reads nothing and is `start`.
 pub(crate) fn pooled<E>(
     host: &Host,
     early: bool,
