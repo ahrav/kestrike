@@ -26,7 +26,7 @@ pub(super) fn climbed<E>(
     whole: impl Fn(u64, u64) -> bool,
     mut rung: impl FnMut(u64, u64) -> Result<u64, E>,
 ) -> Result<Bound, E> {
-    let (mut depth, mut queues, mut repeats) = (1, 1, 0);
+    let (mut depth, mut queues, mut repeats, mut halved) = (1, 1, 0, 0);
     let mut rate = rung(depth, queues)?;
     'climb: loop {
         let mut most = 0;
@@ -74,10 +74,13 @@ pub(super) fn climbed<E>(
         if depth < DEPTH_MAX {
             return Ok(Bound::Drive);
         }
-        let half = rung(DEPTH_MAX / 2, queues)?;
-        if repeats < REPEATS_MAX && !rises(half, held) {
-            (depth, rate, repeats) = (DEPTH_MAX / 2, half, repeats + 1);
-            continue;
+        if halved < queues {
+            halved = queues;
+            let half = rung(DEPTH_MAX / 2, queues)?;
+            if !rises(half, held) {
+                (depth, rate) = (DEPTH_MAX / 2, half);
+                continue;
+            }
         }
         let traded = rung(DEPTH_MAX / 2, 2 * queues)?;
         if rises(traded, held) {

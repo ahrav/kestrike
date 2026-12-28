@@ -519,7 +519,7 @@ fn a_drive_with_no_block_device_is_refused_as_absent_ahead_of_any_act() {
     fs::remove_file(cell.at("drive0")).expect("the node goes");
     let line = format!("{} --condition fresh {COMMON} {POINT}", cell.drive(0));
     let refusal = ran(&cell, Word::Point, "spdk", &line).expect_err("an absent drive");
-    let absent = format!("{:?}: No such file", cell.at("drive0"));
+    let absent = format!("{:?} does not open: No such file", cell.at("drive0"));
     assert!(refusal.starts_with(&absent), "{refusal}");
     assert!(lines(&cell, "order").is_empty() && !cell.at("record").exists());
 }
@@ -1173,6 +1173,7 @@ fn a_signal_or_a_bound_that_came_ahead_of_fio_s_end_refuses_the_run() {
 fn each_size_of_a_paced_point_polls_on_processors_of_its_own() {
     let cell = seated("measure-raw-apart");
     cell.write("proc/self/status", "Cpus_allowed_list:\t0-5\n");
+    cell.write("sys/devices/system/cpu/online", "0-5\n");
     for cpu in 2..6 {
         cell.fact(0, &format!("mq/{}/cpu{cpu}", cpu % 2), "");
     }
@@ -1213,6 +1214,7 @@ fn each_size_of_a_paced_point_polls_on_processors_of_its_own() {
     let shared = seated("measure-raw-shared-queue");
     shared.write("queue-ids", "1 2 1 4 5 6\n");
     shared.write("proc/self/status", "Cpus_allowed_list:\t0-5\n");
+    shared.write("sys/devices/system/cpu/online", "0-5\n");
     for cpu in 2..6 {
         shared.fact(0, &format!("mq/{}/cpu{cpu}", cpu % 2), "");
     }

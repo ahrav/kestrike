@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use super::super::bounded::until;
 use super::super::state;
 use super::asked::{MIB, Spdk};
-use super::command::stated;
+use super::command::{own_s, stated};
 use super::drive::{Controller, Drive, Host};
 use super::rung::{Engine, Group, Job, groups_on};
 use crate::measure::input;
@@ -463,7 +463,8 @@ impl<'c> Seats<'c> {
         let begun = Instant::now();
         let mut run = Started::new(command, &self.seats[0].state, "fio")?;
         let ended = self.watched(&mut run.child, begun + limit, reached);
-        let (elapsed, log) = (begun.elapsed(), run.log());
+        let elapsed = (self.host.clock)(begun, own_s(jobs).unwrap_or_default());
+        let log = run.log();
         let line = match &log {
             Ok(log) => UNSTOPPED.into_iter().find(|line| log.contains(line)),
             Err(unread) => Some(unread.as_str()),

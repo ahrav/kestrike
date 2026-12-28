@@ -90,11 +90,20 @@ fn the_rung_that_ends_a_climb_is_the_base_rung_once_more_behind_its_burst() {
         "a gain gives a climb no third time"
     );
     let deeper = [4_342, 4_260, 4_080, 4_080, 4_080, 4_080, 4_080];
+    let (bound, _, left) = drawn(&deeper);
+    let alone = "a doubled depth alone above the repeat";
+    assert_eq!((bound, left), (Bound::Drive, 0), "{alone}");
+    let wider = [
+        4_342, 4_280, 4_260, 4_080, 4_080, 4_280, 4_280, 4_280, 4_100, 4_170, 4_170, 4_080,
+    ];
+    let mut left = wider.iter();
+    let bound = climbed(4, |_, _| true, |_, _| left.next().copied().ok_or(()));
     assert_eq!(
-        drawn(&deeper).0,
-        Bound::Drive,
-        "a doubled depth alone above the repeat"
+        bound,
+        Ok(Bound::Unsettled("repeats")),
+        "nor does more queues"
     );
+    assert_eq!(left.len(), 0);
 }
 
 #[test]
@@ -143,6 +152,20 @@ fn a_gain_in_queues_at_the_greatest_depth_goes_on_from_half_of_it_where_that_hol
     assert_eq!(bound, Bound::Drive);
     let ends = [(256, 1), (256, 2), (128, 2), (256, 2), (128, 4), (128, 2)];
     assert_eq!(rungs[rungs.len() - 6..], ends);
+}
+
+#[test]
+fn two_repeats_leave_a_climb_its_step_to_half_the_greatest_depth() {
+    let next = |rates: &std::cell::RefCell<Vec<u64>>| rates.borrow_mut().pop().unwrap_or(3_878);
+    let one = std::cell::RefCell::new(vec![3_900, 4_000, 4_200]);
+    let two = std::cell::RefCell::new(vec![4_070, 4_150]);
+    let (bound, rungs) = walked(2, |depth, queues| match (depth, queues) {
+        (256, 1) => next(&one),
+        (256, 2) => next(&two),
+        _ => (30 * depth * queues).min(3_878),
+    });
+    assert_eq!(bound, Bound::Drive);
+    assert_eq!(rungs.last(), Some(&(128, 1)));
 }
 
 #[test]
