@@ -9437,6 +9437,7 @@
             "storage::volume::warm::tests::an_overlap_across_a_mark_band_edge_refuses_before_any_table_write",
             "storage::volume::warm::tests::an_overlapping_restored_extent_refuses_before_any_table_write",
             "storage::volume::warm::tests::an_unrestorable_entry_refuses_the_attempt_and_frees_no_unit",
+            "storage::volume::warm::tests::control_a_stage_that_reads_a_withheld_entry_ahead_of_the_other_encoding_fails_both_rows",
             "storage::volume::warm::tests::coverage_omits_an_entry_only_at_a_covered_version",
             "storage::volume::warm::tests::each_refusal_the_stage_chooses_records_its_cause_and_the_reason_prints_it",
             "storage::volume::warm::tests::every_conversion_piece_s_vectors_fit_the_warm_bytes_estimate",

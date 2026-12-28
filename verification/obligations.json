@@ -24675,9 +24675,13 @@
         {
           "test": "storage::volume::sealed_bounds_tests::a_sealed_cold_bootstrap_above_the_recovery_io_share_defers_its_candidate_reads",
           "violation": "control: an ignored share issues a candidate read before the bucket drained"
+        },
+        {
+          "test": "storage::volume::warm::tests::control_a_stage_that_reads_a_withheld_entry_ahead_of_the_other_encoding_fails_both_rows",
+          "violation": "a withheld entry was read ahead of a block of the other encoding"
         }
       ],
-      "reference": "the three images of each block kind built by the production encoders, compared byte for byte with each landing a decode admits; the simulated disk's unqualified landing, which picks each sector by seed; the golden root in crates/kestrike/src/sim/fixtures, encoded before the area took a verdict, with its crc32c checked by an independent implementation"
+      "reference": "the three images of each block kind built by the production encoders, compared byte for byte with each landing a decode admits; the simulated disk's unqualified landing, which picks each sector by seed; the golden root in crates/kestrike/src/sim/fixtures, encoded before the area took a verdict, with its crc32c checked by an independent implementation; the table case each_refusal_the_stage_chooses_records_its_cause_and_the_reason_prints_it of storage/volume/warm_tests.rs hands the stage a load that holds a block of the other encoding beside a withheld slot entry, and one beside a withheld suffix entry, and states OtherEncoding with the cause Limit for both from the order above, and its control arms a planted stage of the test build that refuses Unrestorable for the withheld entry of such a load: both rows then end Unrestorable with the cause Saved, and the three loads that hold one of the two alone end as they do unarmed"
     },
     {
       "id": "sealed-sector-stamp-predicate-verified",
