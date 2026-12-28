@@ -14757,11 +14757,12 @@
       "id": "hit-chunk-ring-returns-sums-behind-their-count-and-holds-a-job-s-bytes-until-it-is-back",
       "property": "a-hit-s-arrived-bytes-stay-in-place-while-the-checking-thread-reads-them",
       "transition": "the volume's owner hands the chunks of a read's arrived bytes to the ring of hit chunks (Lent::hand over HitChecks), one taker thread folds one chunk a call (HitTaker::step) and stores the chunk's sum and then the job's count, and the owner takes the sums back (Lent::settle), ends the read early, gives the bytes to their next writer, or hands the same place over again; the taker's drop ends the ring",
-      "invariant": "in the model, over the schedules of one owner and one taker within four preemptions: the owner reads a job's sums only behind the count that names the job's last chunk, and each sum is the fold of the job's own bytes; no write of a buffer races a read of it by the taker, where the buffer is written once its hold has seen the job back or the taker's drop, and where a hold that is dropped with its job out keeps its bytes from that writer; a place takes its next job only once the job before is settled, and the count the taker left for the earlier job does not read as the later job's; a taker that ends with a job out leaves the job to the owner, which reads Ended and then uses the bytes alone, and the ended ring takes no further job. LIMITS: one place of the ring, jobs of one or two chunks of one byte, one taker; the buffer is a model cell that the fold reads where production reads the read-response buffer through a raw pointer, and its return to the pool is a write of that cell; the volume's records, the read's stages and the device are not in the model, and the cases of storage::volume::hit_checks_tests cover them on the simulated device",
+      "invariant": "in the model, over the schedules of one owner and one taker within four preemptions: the owner reads a job's sums only behind the count that names the job's last chunk, and each sum is the fold of the job's own bytes; a job handed over with a note comes back with the result its fold wrote, read behind that same count; no write of a buffer races a read of it by the taker, where the buffer is written once its hold has seen the job back or the taker's drop, and where a hold that is dropped with its job out keeps its bytes from that writer; a place takes its next job only once the job before is settled, and the count the taker left for the earlier job does not read as the later job's; a taker that ends with a job out leaves the job to the owner, which reads Ended and then uses the bytes alone, and the ended ring takes no further job. LIMITS: one place of the ring, jobs of one or two chunks of one byte, one taker; the buffer is a model cell that the fold reads where production reads the read-response buffer through a raw pointer, and its return to the pool is a write of that cell; the volume's records, the read's stages and the device are not in the model, and the cases of storage::volume::hit_checks_tests cover them on the simulated device",
       "job": "loom",
       "module": "hit_checks_model",
       "tests": [
         "storage::volume::hit_checks_model::a_job_s_sums_come_back_behind_its_last_count_and_its_place_then_takes_the_next_job",
+        "storage::volume::hit_checks_model::a_job_s_result_comes_back_behind_its_last_count",
         "storage::volume::hit_checks_model::a_hold_keeps_its_bytes_until_the_job_is_back_and_then_lends_them_again",
         "storage::volume::hit_checks_model::a_hold_dropped_with_its_job_out_keeps_its_bytes_from_their_next_writer",
         "storage::volume::hit_checks_model::a_place_takes_its_second_job_once_the_first_is_back",
@@ -14771,6 +14772,10 @@
         {
           "test": "storage::volume::hit_checks_model::negative_control_a_count_stored_ahead_of_its_sum_lets_the_owner_read_the_sum_early",
           "violation": "a sum was read ahead of its write"
+        },
+        {
+          "test": "storage::volume::hit_checks_model::negative_control_a_count_stored_ahead_of_its_result_lets_the_owner_read_the_result_early",
+          "violation": "was read ahead of its write"
         },
         {
           "test": "storage::volume::hit_checks_model::negative_control_a_hold_that_gives_its_bytes_back_with_the_job_out_lets_a_write_race_the_taker",

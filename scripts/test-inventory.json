@@ -109,6 +109,8 @@
       "tests": [
         "storage::volume::hit_checks_model::a_job_s_sums_come_back_behind_its_last_count_and_its_place_then_takes_the_next_job",
         "storage::volume::hit_checks_model::negative_control_a_count_stored_ahead_of_its_sum_lets_the_owner_read_the_sum_early",
+        "storage::volume::hit_checks_model::a_job_s_result_comes_back_behind_its_last_count",
+        "storage::volume::hit_checks_model::negative_control_a_count_stored_ahead_of_its_result_lets_the_owner_read_the_result_early",
         "storage::volume::hit_checks_model::a_hold_keeps_its_bytes_until_the_job_is_back_and_then_lends_them_again",
         "storage::volume::hit_checks_model::a_hold_dropped_with_its_job_out_keeps_its_bytes_from_their_next_writer",
         "storage::volume::hit_checks_model::negative_control_a_hold_that_gives_its_bytes_back_with_the_job_out_lets_a_write_race_the_taker",
