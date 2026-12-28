@@ -54,7 +54,7 @@
 //! Work. Every stage is CPU work, so a stage's minimum is CPU steps and its
 //! operation and byte minima are zero: reclaiming an extent returns it to
 //! the allocator and coalesces it. A Headroom step that forms the kept run
-//! (KEPT-RUN) also scans the zones of up to 4,096 slots, two bytes a slot,
+//! (KEPT-RUN) also scans the zones of up to 65,536 slots, two bytes a slot,
 //! with the record of each slot whose zone its span names, and reads the
 //! records of the window's holders, at most 128, again at each decision, and
 //! the CPU allowance is debited for none of these reads. The report's `operations` and
