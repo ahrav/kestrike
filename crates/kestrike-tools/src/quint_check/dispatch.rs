@@ -232,7 +232,7 @@ impl Dispatch {
 
     /// The member of a case's result and of its receipt that states what the case ran under, with its name:
     /// `constants`, the case's [`Dispatch::stated_constants`]. Those of the suffix replay describe its own case text and
-    /// not the thirty traces, so that replay states `trace_bounds`, each trace's own from the declaration that binds
+    /// not the traces, so that replay states `trace_bounds`, each trace's own from the declaration that binds
     /// the fixtures.
     ///
     /// # Errors
