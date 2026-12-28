@@ -5,7 +5,9 @@ use super::frame::{Header, Kind};
 use super::owner::{OwnerConfig, Step, TURN_STEPS};
 use super::owner_tests::{OWNER, PRINCIPALS, payload};
 use super::put::{PutConfig, take_fill_reads};
-use super::put_tests::{Scene, lending_storage, prepare, request, scene_roomy, scene_roomy_over};
+use super::put_tests::{
+    Scene, cancel, lending_storage, prepare, request, scene_roomy, scene_roomy_over,
+};
 use super::serve::ServeConfig;
 
 const PEER: usize = 1;
@@ -428,5 +430,122 @@ fn a_fill_answers_its_client_behind_its_last_verdict_and_its_last_terminal() {
         scene.turns(2);
         assert_eq!(results(&scene.replies(PEER)), 1);
         assert_eq!(scene.fetch(5), object);
+    });
+}
+
+#[derive(Debug, Clone, Copy)]
+enum End {
+    Cancel,
+    Expiry,
+    Close,
+}
+
+#[test]
+fn an_upload_that_ends_with_pieces_at_the_drive_and_at_the_checker_gets_its_packets_back_behind_both()
+ {
+    for end in [End::Cancel, End::Expiry, End::Close] {
+        scene_roomy(OWNER, &PRINCIPALS, |mut scene| {
+            scene.owner.lend_ahead(true);
+            let idle = free(&scene);
+            let object = payload(45_000, 4211);
+            let at = request(1, 1);
+            let begin = scene.frame(PEER, Kind::PutBegin, at, 5, |header| {
+                if matches!(end, End::Expiry) {
+                    header.remaining_ms = 20;
+                }
+            });
+            let serial = scene.one(PEER, &begin).allocation;
+            let header = scene.frame(
+                PEER,
+                Kind::PutPrepare,
+                at,
+                5,
+                prepare(serial, 45_000, 60_000),
+            );
+            let ready = scene.one(PEER, &header);
+            assert_eq!(ready.kind, Kind::PutReady, "{end:?}: {ready:?}");
+            let upload = Upload {
+                peer: PEER,
+                at,
+                serial,
+                name: 5,
+                first: 8192 - ready.offset as usize,
+            };
+            let before = written(&scene);
+            let held = Held::hold();
+            send(&mut scene, upload, &object, 0..4);
+            assert_eq!(written(&scene) - before, 1, "{end:?}: a command left ahead");
+            assert_eq!(writes_out(&scene), 1, "{end:?}");
+            match end {
+                End::Cancel => {
+                    let stop = scene.frame(PEER, Kind::PutCancel, at, 5, cancel(serial));
+                    scene.inject(PEER, &stop);
+                    scene.polls(2);
+                }
+                End::Expiry => {
+                    while scene.owner.put_report().failed_timed_out == 0 {
+                        scene.polls(1);
+                        assert!(scene.turn < 10_000);
+                    }
+                }
+                End::Close => {
+                    scene.owner.close(scene.turn * 100);
+                    scene.polls(2);
+                }
+            }
+            assert_eq!(writes_out(&scene), 1, "{end:?}: the write is still out");
+            assert!(free(&scene) < idle, "{end:?}: the packets stay out");
+            scene.turns(3);
+            assert_eq!(writes_out(&scene), 0, "{end:?}: the terminal came");
+            assert!(
+                free(&scene) < idle,
+                "{end:?}: the checker still holds the packets behind the terminal"
+            );
+            drop(held);
+            scene.turns(3);
+            assert_eq!(free(&scene), idle, "{end:?}: every packet is back");
+            assert_eq!(scene.owner.put_report().published, 0, "{end:?}");
+            assert!(!scene.visible(5), "{end:?}: nothing is stored");
+            assert_eq!(
+                written(&scene) - before,
+                1,
+                "{end:?}: no command behind the end"
+            );
+        });
+    }
+}
+
+#[test]
+fn a_verdict_of_a_later_turn_is_settled_behind_that_turn_s_reading_of_the_authority() {
+    scene_roomy(OWNER, &PRINCIPALS, |mut scene| {
+        let time = std::rc::Rc::new(std::cell::Cell::new(0));
+        scene
+            .owner
+            .set_serving_clock(Box::new(crate::storage::volume_fixture::ServingTime(
+                std::rc::Rc::clone(&time),
+            )));
+        scene.owner.lend_ahead(true);
+        let object = payload(12_000, 4212);
+        let (upload, count) = ready(&mut scene, PEER, request(1, 1), 5, &object);
+        let before = written(&scene);
+        let failed = scene.owner.put_report().failed_other;
+        let held = Held::hold();
+        send(&mut scene, upload, &object, 0..count);
+        assert_eq!(written(&scene) - before, 0, "the header's command waits");
+        scene.replies(PEER);
+        time.set(u64::MAX);
+        drop(held);
+        scene.polls(1);
+        assert_eq!(
+            written(&scene) - before,
+            0,
+            "the turn reads the authority ahead of the verdicts, so the counts release no command"
+        );
+        scene.turns(4);
+        let replies = scene.replies(PEER);
+        assert_eq!(results(&replies), 0, "{replies:?}");
+        assert_eq!(scene.owner.put_report().published, 0);
+        assert_eq!(scene.owner.put_report().failed_other, failed + 1);
+        assert!(!scene.visible(5));
     });
 }
