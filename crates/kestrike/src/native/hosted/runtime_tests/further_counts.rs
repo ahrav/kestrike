@@ -563,19 +563,22 @@ fn a_snapshot_inside_a_recovery_holds_the_turn_s_report_beside_the_port_s_two_of
     }
 }
 
-/// The port's two and its link stand behind the stop as the last look wrote them. A runtime's polling thread writes them through the shell, three recoveries begun, two that left the link up and the link down, tells its starter and returns a release that shows the port's stop proven, so the stop ends the runtime. A handle kept across the stop reads the three ahead of the stop and the same three behind it.
+/// The port's two and its link stand behind the stop as the last look wrote them. A runtime's polling thread writes them through the shell, tells its starter and returns a release that shows the port's stop proven, so the stop ends the runtime. A handle kept across the stop reads the three ahead of the stop and the same three behind it, in a run for each link a look writes: up behind three recoveries that each left it up, and down and lost behind three of which two did.
 ///
-/// The case rejects a stop that clears the port's two, one that sets them back to zero, and one that sets the link back to up.
+/// The case rejects a stop that clears the port's two, one that sets them back to zero, and one that writes a link of its own, whichever it writes: up, down for the port it stopped, or lost.
 #[test]
 fn the_port_s_two_stand_behind_the_stop_as_the_last_look_wrote_them() {
-    let written = Recoveries {
-        begun: 3,
-        left_up: 2,
-    };
+    for (left_up, link) in [(3, Link::Up), (2, Link::Down), (2, Link::Lost)] {
+        stands_behind_the_stop(Recoveries { begun: 3, left_up }, link);
+    }
+}
+
+/// One run of the stop's case: a runtime whose polling thread writes `written` and `link` through the shell, and a handle that reads them ahead of the stop and behind it.
+fn stands_behind_the_stop(written: Recoveries, link: Link) {
     let started = spawn(
         Shell::new(Table::new(1, WORD_ONLY), 1),
         move |shell, tell| {
-            shell.port(None, written, Link::Down);
+            shell.port(None, written, link);
             tell.send(Ok(Vec::new()));
             Ok(ReleaseReport {
                 stages: vec![ReleaseStage::PortStop],
@@ -592,7 +595,7 @@ fn the_port_s_two_stand_behind_the_stop_as_the_last_look_wrote_them() {
             counters.link,
         )
     };
-    let stands = (Some(3), Some(2), Link::Down);
+    let stands = (Some(written.begun), Some(written.left_up), link);
     assert_eq!(read(), stands, "ahead of the stop");
     assert_eq!(
         runtime.stop().outcome,
