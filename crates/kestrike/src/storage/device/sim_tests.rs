@@ -2957,3 +2957,81 @@ fn drained_reads_true_only_after_a_pick_that_took_every_open_posted_completion()
     drop((buffers, held));
     assert!(arena.release().is_ok());
 }
+
+#[test]
+fn a_disable_over_more_pending_writes_than_the_rule_s_count_doubles_the_host_id_wait() {
+    use super::sim::AttachRule;
+    #[derive(Debug, Clone, Copy)]
+    enum End {
+        Disable,
+        Kill,
+        Attach,
+    }
+    let arena = arena();
+    let buffers: Vec<_> = [PoolKind::ReceiveWrite, PoolKind::ReadResponse]
+        .into_iter()
+        .flat_map(|kind| (0..8).map(move |_| kind))
+        .map(|kind| arena.acquire(kind).unwrap())
+        .collect();
+    let next = || SimConfig {
+        queue_depth: 16,
+        ..config(
+            31,
+            Mode::Modeled {
+                backing_len: TWO_MIB,
+            },
+        )
+    };
+    let (mut disk, mut control) = sim(next());
+    assert_eq!(control.host_id_wait_us(), None, "a device with no rule");
+    control.set_attach_rule(AttachRule {
+        first_us: 50_000,
+        open_max: 8,
+    });
+    assert_eq!(control.host_id_wait_us(), Some(50_000));
+    let steps = [
+        (16, End::Disable, 100_000, "sixteen open at the disable"),
+        (9, End::Disable, 200_000, "nine open at the disable"),
+        (8, End::Disable, 200_000, "eight open at the disable"),
+        (0, End::Disable, 200_000, "none open at the disable"),
+        (16, End::Kill, 200_000, "sixteen open and no disable"),
+        (16, End::Disable, 400_000, "sixteen open at the disable"),
+        (0, End::Attach, 50_000, "a new attach of the volume"),
+        (16, End::Disable, 100_000, "sixteen open at the disable"),
+    ];
+    for (open, end, wait_us, step) in steps {
+        for (at, buffer) in buffers.iter().take(open).enumerate() {
+            submit(
+                &mut disk,
+                Operation::Write,
+                at as u64,
+                block(at as u64),
+                buffer,
+            )
+            .unwrap();
+        }
+        if matches!(end, End::Disable | End::Attach) {
+            control.set_quiesce(QuiesceMode::Reset);
+            assert_eq!(disk.quiesce(), QuiesceStatus::Stopped, "{step}");
+        }
+        if matches!(end, End::Attach) {
+            control.attach_anew();
+        }
+        (disk, control) = control.reattach(next());
+        assert_eq!(control.host_id_wait_us(), Some(wait_us), "{step}");
+    }
+    control.set_attach_rule(AttachRule {
+        first_us: 1 << 63,
+        open_max: 0,
+    });
+    submit(&mut disk, Operation::Write, 0, block(0), &buffers[0]).unwrap();
+    control.set_quiesce(QuiesceMode::Reset);
+    assert_eq!(disk.quiesce(), QuiesceStatus::Stopped);
+    assert_eq!(
+        control.host_id_wait_us(),
+        Some(u64::MAX),
+        "a doubling past u64"
+    );
+    drop(buffers);
+    assert!(arena.release().is_ok());
+}

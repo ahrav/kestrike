@@ -727,6 +727,24 @@ struct Core {
     statement_reads: usize,
     /// `admissions` counts every [`Disk::admit_medium`] call over the device's lifetime.
     admissions: usize,
+    /// The volume carries its configured attach rule and timing state across controllers.
+    attach: Option<Attach>,
+}
+
+/// [`SimControl::host_id_wait_us`] returns `None` for `attach == None`. With a rule, it returns `Some(u64::MAX)`
+/// if `doublings > first_us.leading_zeros()`; otherwise it evaluates `first_us << doublings` for the wait. With an
+/// attach rule, a [`QuiesceMode::Reset`] quiesce that drops more than `open_max` pending writes increments
+/// `doublings` up to `u32::MAX`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct AttachRule {
+    pub(crate) first_us: u64,
+    pub(crate) open_max: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Attach {
+    rule: AttachRule,
+    doublings: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1075,6 +1093,7 @@ pub(crate) fn sim_over(config: SimConfig, store: Media) -> (SimDisk, SimControl)
         reach: Reach::Unstated,
         statement_reads: 0,
         admissions: 0,
+        attach: None,
         config,
     }));
     (SimDisk(Rc::clone(&core), None), SimControl(core))
@@ -2213,6 +2232,16 @@ unsafe impl Disk for SimDisk {
                 QuiesceStatus::Stopped
             }
             QuiesceMode::Reset => {
+                let writes = core
+                    .pending
+                    .iter()
+                    .filter(|held| held.op == Operation::Write);
+                let open = writes.count();
+                if let Some(attach) = &mut core.attach
+                    && open > attach.rule.open_max as usize
+                {
+                    attach.doublings = attach.doublings.saturating_add(1);
+                }
                 core.reset();
                 QuiesceStatus::Stopped
             }
@@ -2460,13 +2489,34 @@ impl SimControl {
     /// `reattach` drops every pending or posted command on the old controller. Pending commands may already have
     /// moved bytes. `reattach` flushes any write cache before returning a device under `config` over the same medium.
     pub(crate) fn reattach(&self, config: SimConfig) -> (SimDisk, SimControl) {
-        let store = {
+        let (store, attach) = {
             let mut core = self.0.borrow_mut();
             core.reset();
             core.quiesce = QuiesceMode::Reset;
-            Rc::clone(&core.store)
+            (Rc::clone(&core.store), core.attach)
         };
-        sim_over(config, store)
+        let (disk, control) = sim_over(config, store);
+        control.0.borrow_mut().attach = attach;
+        (disk, control)
+    }
+
+    pub(crate) fn set_attach_rule(&self, rule: AttachRule) {
+        self.0.borrow_mut().attach = Some(Attach { rule, doublings: 0 });
+    }
+
+    pub(crate) fn attach_anew(&self) {
+        if let Some(attach) = &mut self.0.borrow_mut().attach {
+            attach.doublings = 0;
+        }
+    }
+
+    pub(crate) fn host_id_wait_us(&self) -> Option<u64> {
+        let attach = self.0.borrow().attach?;
+        let first_us = attach.rule.first_us;
+        Some(match attach.doublings > first_us.leading_zeros() {
+            true => u64::MAX,
+            false => first_us << attach.doublings,
+        })
     }
 
     /// Pending commands whose bytes already moved.
