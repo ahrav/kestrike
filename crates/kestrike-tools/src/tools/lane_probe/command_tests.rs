@@ -217,12 +217,16 @@ fn the_relay_says_whether_its_copy_ends_inside_a_line() {
 /// A write that takes a part of its piece and then fails leaves the copy at the last byte it took,
 /// and the relay's answer is of that byte: a part that ends inside a line behind a piece that
 /// ended one, and a part that ends a line behind a piece that left one open. Behind the failed
-/// write the relay still reads the stream to its end and hands the reader each piece.
+/// write the relay still reads the stream to its end and hands the reader each piece. In the third
+/// row the part is of the stream's last piece, so no later write can fail in its place: the write's
+/// error comes only from the retry of the rest of that piece, and a copy that reports the whole
+/// piece as taken where it took a part gives no error there.
 #[test]
 fn the_relay_s_answer_is_of_the_last_byte_a_failed_write_took() {
-    let rows: [(&[&str], usize, &str, bool); 2] = [
+    let rows: [(&[&str], usize, &str, bool); 3] = [
         (&["a\n", "bc", "\nd\n"], 1, "a\nb", true),
         (&["a", "b\nc", "\nd\n"], 2, "ab\n", false),
+        (&["d\n", "bc"], 1, "d\nb", true),
     ];
     for (pieces, part, kept, expected) in rows {
         let mut stream = Pieces(pieces.iter().copied().map(piece).collect());
