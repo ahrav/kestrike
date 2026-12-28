@@ -659,6 +659,23 @@ fn the_plan_s_next_start_states_the_owner_s_bytes_the_duties_stated_last_and_its
 }
 
 #[test]
+fn the_plan_s_next_start_states_the_queue_the_duties_stated_last_and_no_queue_ahead_of_it() {
+    use crate::host::duties::Composes;
+    use crate::host::plan::Next;
+    let plan = planned(&configured()).expect("the lab configuration plans");
+    let mut next = Next::of(&plan, super::hosted(&plan, &std::rc::Rc::default()));
+    let stated = |next: &mut Next| {
+        let start = next.next_start();
+        (start.queue_depth, start.depth)
+    };
+    assert_eq!(stated(&mut next), (0, plan.depth()));
+    for queue in [u32::from(plan.depth()), 8, 4_096] {
+        next.driver_granted(queue);
+        assert_eq!(stated(&mut next), (queue, plan.depth()));
+    }
+}
+
+#[test]
 fn a_tenure_whose_records_fill_their_bytes_behind_its_last_slot_rolls_and_no_sooner() {
     const ROOM: u64 = 4_087_460 / 73;
     roll_tests::reset();
@@ -1011,6 +1028,65 @@ fn nine_tenures_in_a_row_refuse_no_put_ahead_of_their_rolls_and_open_the_same_bl
             MARGIN < opened && opened <= 3 * MARGIN,
             "tenure {tenure} opens {opened} blocks under its bound: the margin and twice what a pass lets \
              in, and the stage's pass of one run lets in fewer blocks than the margin"
+        );
+    }
+}
+
+#[test]
+fn a_roll_s_next_start_states_the_queue_its_owner_s_driver_keeps_and_the_restart_serves_with_that_queue()
+ {
+    use super::{LIMITS, QUEUE, STATED};
+    let config = Config {
+        volume_iops: Some(16_000),
+        endpoint: OWNER.endpoint,
+        keys_max: 4096,
+        ..configured()
+    };
+    let plan = planned(&config).expect("the rated lab configuration plans");
+    assert_eq!((plan.depth(), plan.spdk().queue_depth), (192, 192));
+    for (kept, stated, slots) in [(None, (192, 192), 32), (Some(128), (128, 192), 31)] {
+        roll_tests::reset();
+        QUEUE.set(kept);
+        STATED.set(None);
+        REFUSED.set(None);
+        LIMITS.set(Some(config.limits));
+        let volume = Volume::fresh(&plan, config.volume_bytes);
+        designate(&volume.store, Some(d_host()));
+        let (mut rounds, mut open, mut room) = (0_u64, false, None);
+        let script = &mut |round: &mut Round<'_, '_>| {
+            rounds += 1;
+            room = Some(round.write_room);
+            if !open {
+                open = rounds % 50 == 0 && super::opened(&volume);
+                return;
+            }
+            for _ in 0..8 {
+                let _ = round.storage.probe_append(round.now * 1_000);
+            }
+        };
+        let fresh = (Role::Fresh, &volume);
+        let (exit, _) = tenure(&plan, config.volume_bytes, fresh, (1, true), script);
+        assert_eq!(exit, Exit::Rerun(Rerun::Planned), "{kept:?}");
+        assert_eq!(REFUSED.get(), None, "{kept:?}: the roll's admission");
+        assert_eq!(
+            STATED.get(),
+            Some(stated),
+            "{kept:?}: the queue and the table of the start the admission judged"
+        );
+        let mut again = None;
+        let script = &mut |round: &mut Round<'_, '_>| {
+            again = Some(round.write_room);
+            round.stop.store(true, Ordering::Relaxed);
+        };
+        let restart = (Role::Restart, &volume);
+        let (exit, _) = tenure(&plan, config.volume_bytes, restart, (1, true), script);
+        QUEUE.set(None);
+        LIMITS.set(None);
+        assert_eq!(exit, Exit::Stopped, "{kept:?}: the restart");
+        assert_eq!(
+            (room, again),
+            (Some(slots), Some(slots)),
+            "{kept:?}: the write room of the tenure and of its restart"
         );
     }
 }

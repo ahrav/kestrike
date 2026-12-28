@@ -5054,6 +5054,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         Self::charges(&self.config, &self.volume, peers)?.total()
     }
 
+    pub(crate) fn granted_queue(&self) -> u32 {
+        self.volume.granted_queue()
+    }
+
     pub(crate) fn admit_reserving(
         &self,
         next: &crate::storage::NextStart<'_>,

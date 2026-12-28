@@ -1503,6 +1503,7 @@ struct Next {
     fills: [usize; SHARDS],
     side_list_bytes: usize,
     owner_bytes: usize,
+    queue: u32,
     hosted: Hosted,
 }
 
@@ -1521,6 +1522,7 @@ impl Next {
             fills,
             side_list_bytes,
             owner_bytes: usize::MAX,
+            queue: 0,
             hosted,
         }
     }
@@ -1550,7 +1552,7 @@ impl Composes for Next {
                 Reach::Instance | Reach::Attached => None,
             },
             limits: plan.limits,
-            queue_depth: u32::from(plan.depth()),
+            queue_depth: self.queue,
             bounds: plan.bounds,
             intervals: INTERVALS,
             reading,
@@ -1560,6 +1562,10 @@ impl Composes for Next {
 
     fn owner_charged(&mut self, bytes: Option<usize>) {
         self.owner_bytes = bytes.unwrap_or(usize::MAX);
+    }
+
+    fn driver_granted(&mut self, queue: u32) {
+        self.queue = queue;
     }
 
     fn filed(&mut self, again: bool) -> Filed {

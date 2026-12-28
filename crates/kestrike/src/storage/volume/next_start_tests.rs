@@ -1513,8 +1513,7 @@ fn a_start_whose_poll_takes_its_table_is_admitted_on_a_smaller_queue_where_its_b
 
 type QueueRow = ((u32, u16), u32, TickConfig, Result<(), StartRefusal>);
 
-fn starts_and_is_admitted_alike(rows: &[QueueRow]) {
-    let written = written();
+fn rated((reads, depth): (u32, u16), queue: u32, tick: TickConfig, budget: usize) -> Composition {
     let grant = HostGrant {
         read_bytes: 64 << 20,
         write_bytes: 24 << 20,
@@ -1524,24 +1523,25 @@ fn starts_and_is_admitted_alike(rows: &[QueueRow]) {
         extents: 1,
         open_writes: None,
     };
-    let shaped = |(reads, depth): (u32, u16), queue: u32, tick: TickConfig| {
-        let pools = specs_with((4, 262_144), (9, 262_144), maintenance_len(), 0);
-        Composition::over(pools, BUDGET).changed(|c| {
-            let volume = &mut c.storage.volume;
-            (volume.read_ops, volume.read_commands, volume.read_ahead) = (reads, reads, 0);
-            (c.depth, c.queue_depth, c.grant) = (depth, queue, grant);
-            (c.shaped, c.tick) = (true, tick);
-        })
-    };
+    let pools = specs_with((4, 262_144), (9, 262_144), maintenance_len(), 0);
+    Composition::over(pools, budget).changed(|c| {
+        let volume = &mut c.storage.volume;
+        (volume.read_ops, volume.read_commands, volume.read_ahead) = (reads, reads, 0);
+        (c.depth, c.queue_depth, c.grant) = (depth, queue, grant);
+        (c.shaped, c.tick) = (true, tick);
+    })
+}
+
+fn over_a_table_of_eight(written: &Written, judged: impl FnOnce(&TestVolume<'_, '_>)) {
     let (storage, arena) = (
         storage(1),
         super::super::volume_fixture::arena_with(POOLS.0, POOLS.1),
     );
-    let authority = authority(&written, layout(), None).expect("the record names a checkpoint");
+    let authority = authority(written, layout(), None).expect("the record names a checkpoint");
     let attached = Volume::attach(
         &storage,
         &arena,
-        wide_of(DeviceKind::Ebs, &written, u32::from(DEPTH)),
+        wide_of(DeviceKind::Ebs, written, u32::from(DEPTH)),
         ScriptedClock::trusted(),
         authority,
         DEPTH,
@@ -1549,20 +1549,67 @@ fn starts_and_is_admitted_alike(rows: &[QueueRow]) {
         &mut EngineBudget::new(BUDGET),
     );
     let volume = attached.map_err(|(refused, _)| refused);
-    let volume = volume.expect("the serving composition attaches");
-    let layout = layout();
-    for &(members, queue, tick, expected) in rows {
-        let next = shaped(members, queue, tick);
-        let disk = wide_of(DeviceKind::Ebs, &written, queue);
-        let started = started_on(&next, &written, disk);
-        let burst = tick.submit_burst;
+    judged(&volume.expect("the serving composition attaches"));
+}
+
+fn starts_and_is_admitted_alike(rows: &[QueueRow]) {
+    let written = written();
+    over_a_table_of_eight(&written, |volume| {
+        let layout = layout();
+        for &(members, queue, tick, expected) in rows {
+            let next = rated(members, queue, tick, BUDGET);
+            let disk = wide_of(DeviceKind::Ebs, &written, queue);
+            let started = started_on(&next, &written, disk);
+            let burst = tick.submit_burst;
+            assert_eq!(
+                started, expected,
+                "the start on a queue of {queue} with a poll of {burst}"
+            );
+            let admitted = volume.admit_start(&next.start(), Some(sourced(&written, &layout)));
+            assert_eq!(admitted, expected, "the admission of that start");
+        }
+    });
+}
+
+#[test]
+fn a_start_that_states_the_table_it_asks_as_its_driver_s_queue_is_refused_for_memory_where_it_attaches()
+ {
+    let written = written();
+    let bursts = TickConfig {
+        submit_burst: 192,
+        terminal_burst: 192,
+        ..TICK
+    };
+    let stating = |queue: u32, budget: usize| rated((128, 192), queue, bursts, budget);
+    let on = |queue: u32, next: &Composition| {
+        started_on(next, &written, wide_of(DeviceKind::Ebs, &written, queue))
+    };
+    let on_64 = |next: &Composition| on(64, next);
+    let least_of_64 = least(BUDGET, |budget| on_64(&stating(64, budget)).is_ok());
+    let least_of_192 = least(BUDGET, |budget| on(192, &stating(192, budget)).is_ok());
+    assert!(
+        least_of_64 < least_of_192,
+        "the counts of 64 commands charge less than those of 192: {least_of_64} and {least_of_192}"
+    );
+    over_a_table_of_eight(&written, |volume| {
+        let layout = layout();
+        let admitted = |next: &Composition| {
+            volume.admit_start(&next.start(), Some(sourced(&written, &layout)))
+        };
+        let (kept, asked) = (stating(64, least_of_64), stating(192, least_of_64));
+        assert_eq!(on_64(&kept), Ok(()), "the start over 64 commands");
+        assert_eq!(admitted(&kept), Ok(()), "the start that states 64");
         assert_eq!(
-            started, expected,
-            "the start on a queue of {queue} with a poll of {burst}"
+            on_64(&asked),
+            Ok(()),
+            "the start reads its driver itself, whatever queue its composition states"
         );
-        let admitted = volume.admit_start(&next.start(), Some(sourced(&written, &layout)));
-        assert_eq!(admitted, expected, "the admission of that start");
-    }
+        let refused = admitted(&asked);
+        assert!(
+            matches!(refused, Err(StartRefusal::Attach(AttachError::Envelope(_)))),
+            "the start that states 192: {refused:?}"
+        );
+    });
 }
 
 /// The counts an attach takes stand at or under its storage's. A shape of the storage's own read share gives
