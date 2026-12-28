@@ -31,7 +31,11 @@
 //!   such names of every process and judges each entry there as it judges the mark: it refuses the start
 //!   unless the entry is stale, by a refusal that names the entry, and it leaves a stale one where it stands,
 //!   since it writes at no name of another process. A stale entry gives no refusal of its own; one at this
-//!   process's own name still refuses this process's removals (REMOVES-ITS-FILE). A state directory that
+//!   process's own name still refuses this process's removals (REMOVES-ITS-FILE). Each entry is judged only
+//!   as the directory's own entry on the directory's mount: one that stands on another mount, as a file
+//!   mounted over the name does, one whose mount ID the kernel does not give and one whose mount does not
+//!   read refuse the start at the read, whatever the file there holds, and count neither as stale nor as
+//!   absent. A state directory that
 //!   does not list refuses the start, ahead of the look at the mark's name: a listing that was not made shows
 //!   no such name free of a mark. The listing stands first, so an entry that a removal returns to the mark's
 //!   name between the two reads is read at that name. The two reads are no state of the whole directory: an
@@ -260,14 +264,16 @@ fn refused(standing: MarkedBoot) -> Option<BootMarkRefusal> {
 /// Judges the entry at `name` as a mark in the boot whose id reads `boot`, or `None` where the host's boot id
 /// was not read (REFUSED-BY-BOOT): `None` for a name that links nothing, and for a stale entry the file read
 /// with the running boot's id. Every other entry is refused, and stands as it stood: [`BootMarkRefusal::Step`]
-/// for one that is no regular file or does not read, [`BootMarkRefusal::Unread`] for one beside no boot id,
-/// and the refusal of its [`MarkedBoot`].
+/// for one that is no regular file or does not read, and for one that the directory's mount does not hold,
+/// ahead of its bytes: an entry on another mount, one whose mount ID the kernel does not give and one whose
+/// mount does not read; [`BootMarkRefusal::Unread`] for one beside no boot id; and the refusal of its
+/// [`MarkedBoot`].
 fn judged<'b>(
     directory: &HeldDirectory,
     name: &OsStr,
     boot: Option<&'b str>,
 ) -> Result<Option<(File, &'b str)>, BootMarkRefusal> {
-    let file = match directory.regular(name, false) {
+    let file = match directory.regular_placed(name, false) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(BootMarkRefusal::Step("read", error)),
@@ -338,11 +344,14 @@ impl OwnerLock {
     /// With every entry left as it stood and the mark's name not read: [`BootMarkRefusal::Step`] for a state
     /// directory that does not list, and [`BootMarkRefusal::Aside`] for an entry at a process's name of a
     /// removal that is not stale. It holds that name and the refusal a mark of the same bytes meets: `Unread`,
-    /// `Current`, `Malformed`, `Unbooted`, or `Step` for an entry that is no regular file or does not read.
+    /// `Current`, `Malformed`, `Unbooted`, or `Step` for an entry that is no regular file, does not read or is
+    /// not held by the directory's mount (it stands on another mount, the kernel gives no mount ID for it, or
+    /// its mount does not read).
     /// With the mark left as it stood: [`BootMarkRefusal::Unread`] for a mark beside no boot id;
     /// [`BootMarkRefusal::Current`], [`BootMarkRefusal::Malformed`] or [`BootMarkRefusal::Unbooted`] by the
-    /// mark's [`MarkedBoot`]; and [`BootMarkRefusal::Step`] for an entry that is no regular file or does not
-    /// read. For a stale mark, the refusals of its removal: [`BootMarkRefusal::Displaced`] where the name
+    /// mark's [`MarkedBoot`]; and [`BootMarkRefusal::Step`] for an entry that is no regular file, does not
+    /// read or is not held by the directory's mount. For a stale mark, the refusals of its removal:
+    /// [`BootMarkRefusal::Displaced`] where the name
     /// links another file than the one read, which stays; `Current` or `Malformed` where the file, read a
     /// second time at the process's name, is stale no longer, with the entry back at the mark's name; and
     /// `Step` for a step that failed, behind which the stale mark stands at its name, stands at the
