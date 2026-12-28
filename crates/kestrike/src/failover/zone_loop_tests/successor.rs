@@ -2180,6 +2180,46 @@ fn a_slot_that_waits_for_the_one_unit_past_the_stuck_bound_times_out_no_host() {
 }
 
 #[test]
+fn a_recorded_slot_fails_at_the_attach_bound_under_an_unread_listing_and_another_shard_takes_its_unit()
+ {
+    let mut config = config_of(2);
+    config.enroll_inflight_max = 1;
+    let mut cell = Cell::with(6, 2, true, config.validate().unwrap());
+    let recorded = |cell: &Cell| {
+        let host = slot_host(cell, 1)?;
+        cell.volume(1).live(host).map(|_| host)
+    };
+    cell.run_until(8, |cell| recorded(cell).is_some());
+    let host = recorded(&cell).unwrap();
+    assert_eq!(cell.attach_calls(), []);
+    assert_eq!((slot_host(&cell, 2), cell.shard(2).standby), (None, None));
+    let mut rows = cell.fixture.world.volumes.iter_mut();
+    let row = rows.find(|row| row.volume == super::observe::volume(1));
+    row.unwrap().attachments.push(String::new());
+    let unavailable = Some(Blocker::ControlPlaneUnavailable);
+    let stuck = cell.bounds.config().attach_stuck_us / (10 * super::observe::S);
+    for round in 0..=stuck {
+        let (survey, _) = cell.tick();
+        assert_eq!(state_of(survey.plan(), 1).1, unavailable, "{round}");
+        assert_eq!(kinds(&survey), [], "{round}");
+        assert!(!cell.zone.survey.slots.failed(shard(1), host), "{round}");
+        assert_eq!(slot_host(&cell, 2), None, "{round}");
+    }
+    let (survey, _) = cell.tick();
+    assert!(cell.zone.survey.slots.failed(shard(1), host));
+    let other = slot_host(&cell, 2).unwrap();
+    assert_eq!(kinds(&survey), [("reserve", other)]);
+    for _ in 0..4 {
+        let (survey, _) = cell.tick();
+        assert_eq!(state_of(survey.plan(), 1).1, unavailable);
+    }
+    assert_eq!(cell.shard(2).standby, Some(other));
+    let calls = cell.attach_calls();
+    let second = super::observe::volume(2);
+    assert!(!calls.is_empty() && calls.iter().all(|call| call.0 == second));
+}
+
+#[test]
 fn every_shard_of_a_zone_names_a_standby_beside_a_host_that_holds_each_slot_it_draws() {
     for (hosts, draws) in [(6, 2), (30, 1)] {
         let mut cell = Cell::with(hosts, 24, true, config_of(24).validate().unwrap());
