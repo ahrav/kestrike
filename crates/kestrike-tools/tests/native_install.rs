@@ -260,12 +260,7 @@ fn answered_under(path: &OsStr, query: &[&str]) -> (Option<i32>, String, String)
 
 /// [`answered_under`] a `PATH` that `bin`, a directory that holds a stand-in `pkg-config`, leads.
 fn answered(bin: &Path, query: &[&str]) -> (Option<i32>, String, String) {
-    let path = std::env::var_os("PATH").expect("the test process has a PATH");
-    let led = std::env::join_paths(
-        std::iter::once(bin.to_path_buf()).chain(std::env::split_paths(&path)),
-    )
-    .unwrap_or_else(|error| panic!("{} cannot stand in PATH: {error}", bin.display()));
-    answered_under(&led, query)
+    answered_under(&crate::rust_lane::led_by(bin), query)
 }
 
 /// `answer METADATA ARGUMENT...` starts `pkg-config` with the ARGUMENTs and with both of its
