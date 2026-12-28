@@ -9549,6 +9549,84 @@ fn the_store_s_open_refuses_over_a_log_at_the_displaced_name_whose_marks_its_wat
     );
 }
 
+/// The store's open over an entry at the watermark's displaced name that its reload keeps, a log of marks
+/// the watermark lacks: the reload refuses over the entry, and the open's line holds the record writer's
+/// refusal, which tells the move of the entry only once the record is shown to hold what its owner last
+/// wrote and names no place for it, with the store's step behind it: under that condition the entry goes to
+/// a place outside the store directory, since a reset removes the store directory's entries. The reload
+/// meets the entry on two roads, and the line ends in the step on both: beside a watermark of format 2 the
+/// move of the conversion's file finds the name taken, and beside a watermark of format 3 the link of the
+/// reload's copy does. The step follows that refusal alone. A link of a conversion's staging file that
+/// fails over an entry is an error of the same kind, and its line ends at the writer's text.
+#[test]
+fn the_store_s_open_over_a_taken_displaced_name_sends_the_moved_entry_out_of_the_store_directory() {
+    const AHEAD: &[u8] = include_bytes!("../storage/store/fixtures/watermark-v3.marks");
+    let renewed = unmarked_format_3();
+    let converted = format_2_of(&renewed);
+    let opened_over = |name: &str, watermark: &[u8], entry: Option<&[u8]>, link: Option<i32>| {
+        let (state, mut lock) = shardless(name);
+        let store = state.join(STORE_DIR);
+        fs::remove_file(store.join("watermark")).unwrap();
+        staged(&store.join("watermark"), watermark);
+        if let Some(entry) = entry {
+            staged(&store.join("watermark.displaced"), entry);
+        }
+        let linked: Vec<_> = link
+            .map(|errno| (RecordStep::Link, Scripted::Errno(errno)))
+            .into_iter()
+            .collect();
+        let (opened, _) = scripted_run(
+            &linked,
+            |_| {},
+            || volume_session(&mut lock, "vol-0a").map(drop),
+        );
+        drop(lock);
+        remove(&state);
+        opened
+    };
+    let named = "soak watermark: the displaced name \"watermark.displaced\" holds an entry, and this write \
+                 changed nothing";
+    let condition = "only once the record is shown to hold what its owner last wrote";
+    let told = [
+        ("displaced-open-line-converted", &converted),
+        ("displaced-open-line-renewed", &renewed),
+    ]
+    .map(|(name, watermark)| {
+        let refused = opened_over(name, watermark, Some(AHEAD), None).unwrap_err();
+        let (text, step) = refused.rsplit_once("; ").expect("a step behind the text");
+        (
+            text.starts_with(named),
+            text.contains(condition),
+            step.to_owned(),
+        )
+    });
+    let step = "move that entry, under the condition above and no other, to a place outside the store \
+                directory: a lab build's reset removes every entry of the store directory, one moved aside \
+                inside it among them";
+    assert_eq!(
+        told,
+        [(true, true, step.to_owned()), (true, true, step.to_owned())],
+        "(beside a watermark of format 2, which the reload converts; beside one of format 3, which it \
+         renews): whether the line opens with the writer's refusal, whether the refusal states the move's \
+         condition, and the step behind it"
+    );
+    let staging = opened_over(
+        "displaced-open-line-staging",
+        &converted,
+        None,
+        Some(libc::EEXIST),
+    );
+    assert_eq!(
+        staging,
+        Err(
+            "soak watermark: the staging name \"watermark.tmp\" holds an entry this write did not make; \
+             the write leaves that entry and the record as they stand"
+                .to_owned()
+        ),
+        "control: the line of a conversion's staging link that fails over an entry"
+    );
+}
+
 #[test]
 fn a_fifo_at_a_record_s_name_takes_no_data_open_from_the_store_s_read_or_its_exact_write() {
     let state = state("record-fifo");

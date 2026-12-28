@@ -836,6 +836,39 @@ impl std::fmt::Display for Unsynced {
 
 impl std::error::Error for Unsynced {}
 
+/// The cause under the text of a record write's refusal over an entry at the record's displaced name, with
+/// the error of the call that found the entry: the move of [`Mappings::write_kept_over`]'s file to that name,
+/// or the link of [`Mappings::renewed_in`]'s copy at it. The write changed nothing, and the entry stands until
+/// an operator moves it. The refusal's text tells that move and names no place for the entry, so a caller
+/// whose directory has a rule for that place tells this refusal by the cause and states the place behind the
+/// text. The error's kind is `AlreadyExists`, which the link of a staging file over an entry returns as well.
+#[derive(Debug)]
+pub(crate) struct DisplacedTaken(io::Error);
+
+impl DisplacedTaken {
+    /// Whether `error` is a record write's refusal over an entry at the record's displaced name.
+    pub(crate) fn under(error: &io::Error) -> bool {
+        let text = (error.get_ref()).and_then(|cause| cause.downcast_ref::<Precondition>());
+        text.and_then(|text| text.error.get_ref())
+            .is_some_and(|cause| cause.is::<Self>())
+    }
+
+    /// The refusal over the entry at `displaced`, a record's displaced name, which `taken`, the error of the
+    /// move or of the link, found there: the text of [`occupied`] over this cause, with `taken`'s kind.
+    fn refusal(displaced: &OsStr, taken: io::Error) -> io::Error {
+        let cause = io::Error::new(taken.kind(), Self(taken));
+        Precondition::error(occupied(displaced), cause)
+    }
+}
+
+impl std::fmt::Display for DisplacedTaken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::error::Error for DisplacedTaken {}
+
 #[derive(Debug)]
 pub(crate) struct Unlooked(io::Error, bool);
 
@@ -1687,8 +1720,9 @@ impl Mappings {
     ///   unlink failed: the write's file may then stand, at the staging name behind step 1 and at the
     ///   displaced name behind steps 3 and 4. The sweep of the watermark log's next open keeps a staged file
     ///   that holds marks beside an absent log, over which that open is refused.
-    /// - `AlreadyExists`, with a text that names the displaced name, where an entry stands there at step 2.
-    ///   Nothing is changed, and the write's file is unlinked at the staging name.
+    /// - `AlreadyExists`, with a text that names the displaced name and [`DisplacedTaken`] under it, where an
+    ///   entry stands there at step 2. Nothing is changed, and the write's file is unlinked at the staging
+    ///   name.
     /// - The exchange's own error, with a text that names the flags where it is `EINVAL` or `ENOSYS`, and the
     ///   error of the look of step 4. The record's name links what it linked, and the write's file is unlinked
     ///   at the displaced name.
@@ -1973,7 +2007,8 @@ impl Mappings {
     /// # Errors
     ///
     /// [`Unconfirmed::Displaced`] where `name` links another file than `read` or none, and the look's own
-    /// error, each with nothing renamed. `AlreadyExists`, with a text that names the displaced name, where an
+    /// error, each with nothing renamed. `AlreadyExists`, with a text that names the displaced name and
+    /// [`DisplacedTaken`] under it, where an
     /// entry stands there: the move leaves it as it stood. The move's own error otherwise, with a text that
     /// names the flag where it is `EINVAL` or `ENOSYS`. Behind each the write's file stands at `staging`.
     fn moved(
@@ -1998,7 +2033,7 @@ impl Mappings {
         match moved {
             Ok(()) => Ok(displaced),
             Err(taken) if taken.kind() == io::ErrorKind::AlreadyExists => {
-                Err(Precondition::error(occupied(&displaced), taken))
+                Err(DisplacedTaken::refusal(&displaced, taken))
             }
             Err(error) => Err(unflagged(error)),
         }
@@ -2137,8 +2172,10 @@ impl Mappings {
     /// # Errors
     ///
     /// When a link fails and the identity check returns `Ok(false)` or an error, `linked` reports the staging name
-    /// for `EEXIST`, and for `ENOENT` a missing procfs at `/proc` or a removed record directory. It returns other
-    /// link errors unchanged.
+    /// for `EEXIST`, and for `ENOENT` a missing procfs at `/proc` or a removed record directory. Where `staging`
+    /// is a record's displaced name, as [`renewed_in`](Self::renewed_in) passes for a copy it links there, the
+    /// `EEXIST` is the refusal over an entry at that name, with [`DisplacedTaken`] under its text. It returns
+    /// other link errors unchanged.
     fn linked(directory: &HeldDirectory, staging: &OsStr, file: &File) -> io::Result<()> {
         let Err(error) = step(RecordStep::Link, || directory.link(file, staging)) else {
             return Ok(());
@@ -2150,7 +2187,9 @@ impl Mappings {
             .as_encoded_bytes()
             .ends_with(DISPLACED_SUFFIX.as_bytes());
         let text = match error.raw_os_error() {
-            Some(libc::EEXIST) if displaced => occupied(staging),
+            Some(libc::EEXIST) if displaced => {
+                return Err(DisplacedTaken::refusal(staging, error));
+            }
             Some(libc::EEXIST) => format!(
                 "the staging name {staging:?} holds an entry this write did not make; the write leaves that entry \
                  and the record as they stand"
