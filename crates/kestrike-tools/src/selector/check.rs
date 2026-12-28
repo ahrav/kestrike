@@ -1750,7 +1750,7 @@ fn item_start(text: &str, entries: &[(usize, &Entry)], place: usize) -> usize {
 }
 
 /// `lines` returns the `mod` items of one scope and, where `wraps` is true, the item of each call that
-/// [`wrapped`] admits, which stands as the same declaration would stand plain at that place.
+/// [`wrapper_call`] reads, which stands as the same declaration would stand plain at that place.
 fn lines(tokens: &Tokens, text: &str, scope: Option<usize>, wraps: bool) -> Vec<Line> {
     let entries = siblings(tokens, scope);
     let is = |place: usize, expected: &str| {
@@ -1806,11 +1806,11 @@ fn lines(tokens: &Tokens, text: &str, scope: Option<usize>, wraps: bool) -> Vec<
                     .unwrap_or_default(),
                 wrapped: false,
             });
-        } else if wraps && let Some((attribute, name)) = wrapped(tokens, text, &entries, place) {
+        } else if wraps && let Some(call) = wrapper_call(tokens, text, &entries, place) {
             found.push(Line {
                 start: entries[place].1.range().start,
-                name: listed_name(name),
-                attributes: vec![attribute],
+                name: listed_name(call.name),
+                attributes: vec![call.attribute.to_owned()],
                 paths: Vec::new(),
                 moved: false,
                 file: true,
@@ -1867,8 +1867,9 @@ fn outside_ascii(path: &Path, text: &str, at: usize, name: &str) -> Error {
 /// `calls_macro` is true where the token at `place` of `entries`, the tokens of one scope, names a
 /// macro call that stands as an item: a name, `!` and a group, where the name's path opens the
 /// scope or follows `;`, a braced group, an attribute or a doc comment. Such a call expands to
-/// items this check does not read, a test or a `mod` item among them. The definition of a macro,
-/// `macro_rules! name { .. }`, has a name in the group's place and is no call. A reserved word
+/// items this check does not read, a test or a `mod` item among them, save one of [`WRAPPER`] that
+/// [`wrapper_call`] reads. The definition of a macro, `macro_rules! name { .. }`, has a name in the
+/// group's place and is no call. A reserved word
 /// other than `crate`, `self`, `super` and `Self` is no segment of the path, so the type macro of
 /// a cast, `as ::a::ty!()`, is no call.
 fn calls_macro(text: &str, entries: &[(usize, &Entry)], place: usize) -> bool {
@@ -1942,20 +1943,20 @@ const WRAPPER_RULES: &str = "($visibility:vismod$name:ident;)=>{unit_test!{#[cfg
 /// holds in a test build alone and names no `loom`, since the module leaves the library's target.
 const WRAPPER_LINES: [&str; 2] = [ORDINARY_LINES[0], ORDINARY_LINES[1]];
 
-/// A call of [`WRAPPER`] in its one form: the bracket group of its attribute, the name of the module it
-/// declares and the byte offset of its `mod`.
+/// A call of [`WRAPPER`] in its one form: its attribute as [`spelled`] joins the tokens, the name of the
+/// module it declares and the byte offset of its `mod`.
 pub(crate) struct WrapperCall<'a> {
-    attribute: usize,
+    attribute: &'static str,
     pub(crate) name: &'a str,
     pub(crate) keyword: usize,
 }
 
 /// `wrapper_call` reads the call of [`WRAPPER`] at `place` of `entries`, the tokens of one scope of
 /// `text`, and returns `None` for a call of another form and for every other token. The call is an item
-/// under one attribute and no doc comment of its own, and is written `test_module! { VISIBILITY mod NAME; }` on one
-/// line with single spaces, the visibility and its space left out where there is none. No formatter
-/// reads the tokens between a call's braces, so this form is what holds their layout. The caller judges
-/// the attribute.
+/// under one attribute, a form of [`WRAPPER_LINES`], and no doc comment of its own. It is written
+/// `test_module! { VISIBILITY mod NAME; }` on one line with single spaces, the visibility and its space
+/// left out where there is none. No formatter reads the tokens between a call's braces, so this form is
+/// what holds their layout.
 pub(crate) fn wrapper_call<'a>(
     tokens: &Tokens,
     text: &'a str,
@@ -1976,6 +1977,8 @@ pub(crate) fn wrapper_call<'a>(
     if entries[place - 1].0 != attribute || (place > 2 && documented(place - 3)) {
         return None;
     }
+    let attribute = spelled(tokens, text, attribute);
+    let attribute = WRAPPER_LINES.into_iter().find(|line| *line == attribute)?;
     let inside = siblings(tokens, Some(entries[place + 2].0));
     let at = inside.len().checked_sub(3)?;
     let visible = match at {
@@ -2026,24 +2029,11 @@ pub(crate) fn wrapper_definitions(tokens: &Tokens, text: &str) -> Vec<(usize, bo
         .collect()
 }
 
-/// `wrapped` returns the attribute and the module's name of the call of [`WRAPPER`] at `place` that the
-/// check admits: one that [`wrapper_call`] reads under a form of [`WRAPPER_LINES`].
-fn wrapped<'a>(
-    tokens: &Tokens,
-    text: &'a str,
-    entries: &[(usize, &Entry)],
-    place: usize,
-) -> Option<(String, &'a str)> {
-    let call = wrapper_call(tokens, text, entries, place)?;
-    let attribute = spelled(tokens, text, call.attribute);
-    WRAPPER_LINES
-        .contains(&attribute.as_str())
-        .then_some((attribute, call.name))
-}
-
 /// `wrapper_held` is true where the sources below `source` define [`WRAPPER`] once, in their `mod.rs`
 /// and in the form that [`wrapper_definitions`] holds. A source that does not read leaves the count
-/// open, so the answer is then false.
+/// open, so the answer is then false. The walk passes over a link to a directory and a file whose name
+/// does not end in `.rs`; the ordering check's scope rule stops at such a link, and at a path attribute
+/// or an `include!` that names such a file.
 fn wrapper_held(source: &Path) -> Result<bool, Error> {
     let root = source.join("mod.rs");
     if !read(&root).is_ok_and(|text| text.contains(WRAPPER)) {
@@ -2087,7 +2077,7 @@ impl Loaded<'_> {
 
 /// `unlisted_call` returns the name of the first macro call among `entries` whose expansion can declare
 /// a module: a call of a macro outside [`ITEM_MACROS`], or of one whose arguments hold a `mod` token.
-/// Where `wraps` is true it passes over a call that [`wrapped`] admits, whose one module [`lines`] gives.
+/// Where `wraps` is true it passes over a call that [`wrapper_call`] reads, whose module [`lines`] gives.
 fn unlisted_call(
     tokens: &Tokens,
     text: &str,
@@ -2097,7 +2087,7 @@ fn unlisted_call(
     let all = tokens.entries();
     (0..entries.len())
         .filter(|place| calls_macro(text, entries, *place))
-        .filter(|place| !wraps || wrapped(tokens, text, entries, *place).is_none())
+        .filter(|place| !wraps || wrapper_call(tokens, text, entries, *place).is_none())
         .find(|place| {
             let called = unraw(word(text, entries[*place].1));
             !ITEM_MACROS.iter().any(|(name, _)| *name == called)
@@ -4121,7 +4111,7 @@ const NET: &str = "crates/kestrike/src/net/";
 
 /// `calls_below` returns a problem for each macro call that stands as an item of `text`'s top level
 /// below `definition`: its expansion can declare a module this check does not read. Where `wraps` is true,
-/// a call that [`wrapped`] admits is none of them: it declares the one module that [`lines`] gives.
+/// a call that [`wrapper_call`] reads is none of them: it declares the one module that [`lines`] gives.
 fn calls_below(
     shown: &str,
     text: &str,
@@ -4133,7 +4123,7 @@ fn calls_below(
     let mut problems = Vec::new();
     for place in 0..top.len() {
         let name = top[place].1;
-        let read = wraps && wrapped(tokens, text, &top, place).is_some();
+        let read = wraps && wrapper_call(tokens, text, &top, place).is_some();
         if name.range().start > definition.start && calls_macro(text, &top, place) && !read {
             problems.push(text!(
                 shown,

@@ -10771,6 +10771,12 @@ fn a_wrapped_declaration_excludes_its_file_as_the_plain_one_does() {
             }
         }
     }
+    let inline = |declared: &str| {
+        let inner = format!("#[cfg(test)]\nmod inner {{\n    #[cfg(test)]\n    {declared}\n}}\n");
+        wrapping(WRAPPER, &inner, "")
+    };
+    assert_eq!(inline("test_module! { mod held; }"), inline("mod held;"));
+    assert_ne!(inline("mod held;"), excluded, "it loads sub/inner/held.rs");
 }
 
 /// Each row breaks one thing that the scope rule holds a wrap to: the macro's one definition, or the
@@ -10796,6 +10802,7 @@ fn a_wrap_outside_the_form_the_scope_rule_holds_stops_the_classification() {
     let calls = [
         "test_module! { mod probe; }\n",
         "#[cfg(any(test, feature = \"measure\"))]\ntest_module! { mod probe; }\n",
+        "#[cfg(all(test, loom))]\ntest_module! { mod probe; }\n",
         "#[cfg(test)]\nmod inner {\n    #[cfg(unix)]\n    test_module! { mod probe; }\n}\n",
         "#[cfg(test)]\n#[allow(dead_code)]\ntest_module! { mod probe; }\n",
         "/// A line.\n#[cfg(test)]\ntest_module! { mod probe; }\n",
@@ -10857,13 +10864,14 @@ fn the_wrapping_macros_name_at_another_place_stops_the_classification() {
 
 /// The lookup of a Loom model's source passes over an admitted call beside the model's declaration in
 /// `storage/mod.rs`, and follows a wrapped declaration of the model as a plain one. It finds no source
-/// where the call is no declaration, where a file of the walk names the macro at another place, and
-/// where the scope declares the model both plain and wrapped.
+/// where the call is no declaration, as one under a `cfg` that names `loom`, where a file of the walk
+/// names the macro at another place, and where the scope declares the model both plain and wrapped.
 #[test]
 fn a_loom_model_source_is_found_beside_a_wrapped_declaration() {
     const MODEL: &str = "crates/kestrike/src/storage/fill_model.rs";
     const PLAIN: &str = "#[cfg(all(test, loom))]\nmod fill_model;\n";
-    const CALL: &str = "#[cfg(all(test, loom))]\ntest_module! { mod fill_model; }\n";
+    const CALL: &str = "#[cfg(test)]\ntest_module! { mod fill_model; }\n";
+    let loom = CALL.replace("cfg(test)", "cfg(all(test, loom))");
     let beside = "#[cfg(test)]\ntest_module! { mod probe; }\n";
     let root = committed(TREE);
     let undefined = planted(TREE, WRAPPER, "");
@@ -10872,6 +10880,7 @@ fn a_loom_model_source_is_found_beside_a_wrapped_declaration() {
     let rows = [
         (&root, with(beside), true),
         (&root, planted(STORAGE, PLAIN, CALL), true),
+        (&root, planted(STORAGE, PLAIN, &loom), false),
         (&root, with(CALL), false),
         (&undefined, with(beside), false),
         (&no_cfg, with(beside), false),

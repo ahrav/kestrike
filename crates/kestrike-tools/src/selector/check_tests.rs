@@ -10756,10 +10756,11 @@ fn a_wrap_outside_the_form_the_check_holds_is_an_unread_macro_call() {
     let wider_cfg = WRAPPER.replace("cfg(test)", "cfg(any(test, feature = \"measure\"))");
     let twice = format!("{WRAPPER}{WRAPPER}");
     let nested = format!("#[cfg(test)]\nmod inner {{\n{WRAPPER}}}\n");
-    let other_rules = "macro_rules! test_module { () => {}; }\n";
+    let other_rules = "mod inner {\n    macro_rules! test_module { () => {}; }\n}\n";
+    let elsewhere = "// test_module! stands in another file.\n";
     let definitions = [
         ("", ""),
-        ("", WRAPPER),
+        (elsewhere, WRAPPER),
         (WRAPPER, WRAPPER),
         (WRAPPER, other_rules),
         (&twice, ""),
@@ -10772,6 +10773,7 @@ fn a_wrap_outside_the_form_the_check_holds_is_an_unread_macro_call() {
         "test_module! { mod probe; }\n",
         "#[cfg(any(test, feature = \"measure\"))]\ntest_module! { mod probe; }\n",
         "#[cfg(all(test, loom))]\ntest_module! { mod probe; }\n",
+        "#[cfg(all(test, not(loom), target_os = \"linux\", target_pointer_width = \"64\"))]\ntest_module! { mod probe; }\n",
         "#[cfg(test)]\n#[allow(dead_code)]\ntest_module! { mod probe; }\n",
         "/// A line.\n#[cfg(test)]\ntest_module! { mod probe; }\n",
         "#[cfg(test)]\n/// A line.\ntest_module! { mod probe; }\n",
@@ -10927,21 +10929,9 @@ fn a_wrap_above_the_unit_test_of_a_tree_is_a_problem() {
         ("net/mod.rs", &root),
         ("net/probe.rs", ""),
     ];
-    let behind = |tree: &str| {
-        format!(
-            "the unit_test! of crates/kestrike/src/{tree}/mod.rs{}",
-            super::BEHIND_TEST
-        )
-    };
-    assert_eq!(net_library_of(&files).0, [behind("net")]);
-
-    let scratch = Top::new();
-    let storage = with_storage(&scratch);
-    fs::write(storage.with_file_name("mod.rs"), WRAPPER).expect("the root is written");
-    let own = format!("#[cfg(test)]\n{UNIT_TEST}");
-    replace_in(&storage.join("mod.rs"), &own, &format!("{CALL}{own}"));
-    assert_eq!(
-        rule(&scratch, super::storage_unit_cited),
-        [behind("storage")]
+    let behind = format!(
+        "the unit_test! of crates/kestrike/src/net/mod.rs{}",
+        super::BEHIND_TEST
     );
+    assert_eq!(net_library_of(&files).0, [behind]);
 }
