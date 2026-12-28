@@ -130,7 +130,8 @@
 //! trial 0's region, each later trial's lying two region lengths further; `KESTRIKE_FENCE_SEED`, a whole number
 //! that enters each side's nonce and each form's seeded wait; and, with defaults, `KESTRIKE_FENCE_REGION_BYTES`
 //! (1,048,576), the bytes of each trial's region, at most 268,435,456, since a scanning side keeps two scans of
-//! a region in memory; `KESTRIKE_FENCE_TRIALS` (1); `KESTRIKE_FENCE_WINDOW_MS`
+//! a region in memory; `KESTRIKE_FENCE_TRIALS` (1); `KESTRIKE_FENCE_DEPTH` (64), the stamped writes a writer
+//! keeps in flight where its region and its attach grant as many, from 1 to 1,024; `KESTRIKE_FENCE_WINDOW_MS`
 //! (120,000), the time behind a fence through which the fencing side scans, which sets how long the holder waits
 //! for its fence, the window and a minute, and how soon its next trial or its stop follows, the window and five
 //! seconds behind the fence's meeting; `KESTRIKE_FENCE_INTERVAL_MS` (100), the time between two planned

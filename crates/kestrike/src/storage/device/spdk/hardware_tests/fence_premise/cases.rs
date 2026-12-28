@@ -51,8 +51,38 @@ mod restart_form;
 pub(super) use own_key::own_key;
 pub(super) use restart_form::{ended, last_stop, restart, tapped};
 
-/// The stamped writes a writer keeps in flight, where its region and its attach grant as many.
-const DEPTH: u32 = 64;
+/// The variable that names the stamped writes a writer keeps in flight.
+const DEPTH_VARIABLE: &str = "KESTRIKE_FENCE_DEPTH";
+/// The most stamped writes the variable names.
+const DEPTH_MOST: u32 = 1024;
+
+/// The stamped writes a writer keeps in flight, where its region and its attach grant as many: the count
+/// `value` holds, the value of [`DEPTH_VARIABLE`], or 64 where the variable is unset.
+///
+/// # Errors
+///
+/// In words that name the variable: a value that is no whole number from 1 to [`DEPTH_MOST`], text that is no
+/// UTF-8 among it.
+pub(super) fn depth_of(value: Option<std::ffi::OsString>) -> Result<u32, String> {
+    let Some(value) = value else {
+        return Ok(64);
+    };
+    let count = value.to_str().and_then(|text| text.parse::<u32>().ok());
+    count
+        .filter(|count| (1..=DEPTH_MOST).contains(count))
+        .ok_or(format!(
+            "{DEPTH_VARIABLE} is a whole number from 1 to {DEPTH_MOST}"
+        ))
+}
+
+/// [`depth_of`] the environment's [`DEPTH_VARIABLE`]. Each case reads it ahead of its attach.
+///
+/// # Panics
+///
+/// With the refusal of [`depth_of`], which names the variable.
+fn depth() -> u32 {
+    depth_of(std::env::var_os(DEPTH_VARIABLE)).unwrap_or_else(|refusal| panic!("{refusal}"))
+}
 const POLICY: DmaPolicy = DmaPolicy {
     allow_no_iommu: true,
 };
@@ -142,7 +172,7 @@ pub(in super::super) fn recorded_pair(
     }
 }
 
-/// A writer's driver under `own`, in a table as deep as the attach grants up to [`DEPTH`] writes beside the
+/// A writer's driver under `own`, in a table as deep as the attach grants up to [`depth`] writes beside the
 /// reservation commands, and the count of writes the table keeps in flight.
 ///
 /// # Errors
@@ -160,7 +190,7 @@ fn writing<'a, 'l>(
     (own, limits): (Pair, ReservationLimits),
 ) -> Result<(ArenaRegistration<'a>, CommandTable<'a, SpdkDisk<'l>>, usize), String> {
     let config = SpdkConfig {
-        queue_depth: DEPTH.saturating_add(limits.commands()),
+        queue_depth: depth().saturating_add(limits.commands()),
         ..CONFIG
     };
     let refused = Refused::Stops(STOP);
@@ -297,7 +327,7 @@ pub(super) fn holder() {
     let (pace, own, issuer) = (Wall(Instant::now()), pair(1), pair(2));
     let pairs = [("holder", own), ("issuer", issuer)];
     let mut side = open((Form::OtherKeys, "holder"), (own, limits()), &pace, &pairs);
-    let arena = arena_on(TestPlatform::linux(), 16, DEPTH);
+    let arena = arena_on(TestPlatform::linux(), 16, depth());
     let written = writing((&lock, &env, &arena), (own, limits()));
     let (registration, mut table, in_flight) = written.unwrap_or_else(|unready| {
         // No trial on a failed bring-up: the record ends behind its header, and `RESULT` counts nothing.
