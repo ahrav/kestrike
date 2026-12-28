@@ -4,7 +4,7 @@ use super::super::device::sim::SimControl;
 use super::super::device::{PoolKind, Refusal};
 use super::super::test_platform::TestPlatform;
 use super::super::volume_fixture::{ample_io, open_stepping};
-use super::authority::{AuthorityRefusal, Unsent};
+use super::authority::{AuthorityRefusal, ReportCounts, Unsent};
 use super::authority_tests::Clock;
 use super::gate_fixture::{
     Control, Reserving, arena, attach_reserving, bounds_with, foreign, limits, own, ticks,
@@ -133,6 +133,11 @@ fn serving<'s, 'a>(
         tenure.shown(arena),
         open(token, None, 0),
         "premise: the Report submitted at GOOD opened [GOOD, END) and every gate admits"
+    );
+    assert_eq!(
+        tenure.volume.authority_report_counts(),
+        counts(2, 2, 0),
+        "premise: the gate's Report and the Report of GOOD were submitted and certified"
     );
     tenure
 }
@@ -325,7 +330,17 @@ fn a_report_never_answered_ends_admission_at_the_window_s_end_and_keeps_the_tenu
     let mut tenure = serving(&storage, &arena);
     let token = tenure.token;
     tenure.silent(ASKED);
+    assert_eq!(
+        tenure.volume.authority_report_counts(),
+        counts(3, 2, 0),
+        "the Report of ASKED is pending: submitted, and neither certified nor given up"
+    );
     tenure.silent(TIMED);
+    assert_eq!(
+        tenure.volume.authority_report_counts(),
+        counts(4, 2, 1),
+        "the pass gave up the Report of ASKED and the turn submitted the next one"
+    );
     let held = Shown {
         detached: 2,
         quarantined: 2,
@@ -334,6 +349,11 @@ fn a_report_never_answered_ends_admission_at_the_window_s_end_and_keeps_the_tenu
     for now in [FILLED, FILLED + PERIOD, END / 2, END - 1] {
         tenure.silent(now);
         assert_eq!(tenure.shown(&arena), held, "{now}: inside [GOOD, END)");
+        assert_eq!(
+            tenure.volume.authority_report_counts(),
+            counts(4, 2, 2),
+            "{now}: both Reports of the silence are given up and the full reserve takes no third"
+        );
         assert_eq!(
             tenure.volume.authority_report().report_age_us,
             Some(now - GOOD),
@@ -378,7 +398,20 @@ fn a_report_never_answered_ends_admission_at_the_window_s_end_and_keeps_the_tenu
         "once the device answers, the next Report that shows the own pair holding opens a window from its \
          own submission"
     );
+    assert_eq!(
+        tenure.volume.authority_report_counts(),
+        counts(5, 3, 2),
+        "the late terminals certify nothing, and the Report behind them is submitted and certified"
+    );
     tenure.volume.close();
+}
+
+fn counts(submitted: u64, certified: u64, given_up: u64) -> ReportCounts {
+    ReportCounts {
+        submitted,
+        certified,
+        given_up,
+    }
 }
 
 fn held_by_another(tenure: &Tenure<'_, '_>) {
