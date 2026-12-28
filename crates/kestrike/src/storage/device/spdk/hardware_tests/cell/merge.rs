@@ -814,6 +814,10 @@ struct Readied {
     arena_bytes: u64,
     lies: String,
     fragment_at: u64,
+    check: String,
+    edged: [bool; 2],
+    #[serde(deserialize_with = "stated")]
+    checker_cpu: Option<u64>,
     turn_fragments: u32,
     turn_copy_bytes: u64,
 }
@@ -835,6 +839,13 @@ struct Checked {
     lists: u64,
     copied: u64,
     unlisted: u64,
+    by_checker: u64,
+    by_owner: u64,
+    waited: u64,
+    first_lent: u64,
+    first_copied: u64,
+    last_lent: u64,
+    last_copied: u64,
 }
 
 pub(crate) const ONE_COUNT: &str = "one count";
@@ -903,7 +914,9 @@ impl Bodied {
 
     /// Whether the member is one the measure command writes beside `compare`. `fragments` stands beside the edges compare alone, with a buffer that holds a header and a fragment, an arena of a buffer or more and a turn of one fragment or more. With no pace and no gap it begins at the offer and arrives in the turn; with a pace of 1 to 1000000 us and a gap of 1 ns or more within it, it begins at the last landing and is a diagnostic.
     fn held(&self, compare: &str) -> bool {
-        use super::arrival::{AT, AT_LANDING, AT_OFFER, FRAGMENT, IN_TURN, LIES, PACED, Word};
+        use super::arrival::{
+            AT, AT_LANDING, AT_OFFER, FRAGMENT, IN_TURN, LIES, PACED, TAGGED, Word,
+        };
         let (fragment, at) = (FRAGMENT as u64, AT as u64);
         match self {
             Self::Whole(Keyed(whole)) => whole.word == Word::Whole.word(),
@@ -924,6 +937,8 @@ impl Bodied {
                     && readied.arena_bytes >= readied.buffer_bytes
                     && readied.lies == LIES
                     && readied.fragment_at == at
+                    && readied.check == TAGGED
+                    && readied.checker_cpu.is_none_or(|cpu| cpu < 1 << 16)
                     && readied.turn_fragments > 0
                     && readied.turn_copy_bytes >= fragment
             }

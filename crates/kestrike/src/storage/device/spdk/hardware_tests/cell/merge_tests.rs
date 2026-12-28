@@ -8062,12 +8062,16 @@ fn fragments() -> (Value, Value) {
         "arena_bytes": 4_429_676_544_u64,
         "lies": "the volume's arena, pool packet-receive",
         "fragment_at": 4096,
+        "check": "tag and crc32c",
+        "edged": [false, true],
+        "checker_cpu": 7,
         "turn_fragments": 32,
         "turn_copy_bytes": 270_336,
     });
     let counts = json!({
         "bodies": 3, "checked": 90, "mismatched": 0, "ahead": 0, "checks_us": 12, "checks_us_max": 7,
-        "lists": 6, "copied": 0, "unlisted": 0,
+        "lists": 6, "copied": 0, "unlisted": 0, "by_checker": 90, "by_owner": 0, "waited": 0,
+        "first_lent": 0, "first_copied": 3, "last_lent": 0, "last_copied": 3,
     });
     (bodies, json!({"load": counts}))
 }
@@ -8137,7 +8141,7 @@ fn units_of_two_forms_of_bodies_are_refused_and_a_unit_s_bodies_are_held_to_the_
         assert!(refusal.ends_with(other), "{name}: {refusal}");
     };
     type Change = fn(&mut Value, &mut Value);
-    let changes: [(&str, Change); 20] = [
+    let changes: [(&str, Change); 22] = [
         ("another word", |bodies, _| bodies["word"] = json!("pieces")),
         ("the whole word beside a turn", |bodies, _| {
             bodies["word"] = json!("whole");
@@ -8184,6 +8188,12 @@ fn units_of_two_forms_of_bodies_are_refused_and_a_unit_s_bodies_are_held_to_the_
         }),
         ("a phase's counts with no lists", |_, counts| {
             counts["load"].as_object_mut().unwrap().remove("lists");
+        }),
+        ("a check of another name", |bodies, _| {
+            bodies["check"] = json!("none");
+        }),
+        ("a phase's counts with no checker's share", |_, counts| {
+            counts["load"].as_object_mut().unwrap().remove("by_checker");
         }),
         ("an arena below a buffer", |bodies, _| {
             bodies["arena_bytes"] = json!(16_383);

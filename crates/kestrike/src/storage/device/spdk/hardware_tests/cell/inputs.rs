@@ -604,38 +604,57 @@ For a run of 2048 MiB and four classes these are 270,366 buffers, 2,113 pages of
 shape states. RECORD states the buffer's length, the arena's bytes, where the arena lies (lies) and the
 fragment's byte (fragment_at).
 A fill begins at the instant at which the load offers the whole object with every fragment of it ready in
-memory: its row starts at the loop's reading ahead of that offer, and the storage has no part in the fill ahead
-of it. A turn of this run has this order, which one function of the owner gives: the storage's poll, which takes
-the drive's ends; the checks of the fragments that are ready; the offer of each checked fill's fragments to
-the storage, with their commands; and the end of each fill whose writes the drive has acknowledged.
-In a check the owner's thread folds a fragment's crc32c by the product's function, where the fragment lies, and
-holds it to the laid one; a fill's fragments stand ahead of a later offer's, and a turn takes at most as many
-fragments as the host's plan receives datagrams (turn_fragments). A fragment whose checksum differs ends its
-fill mismatched with no part in the storage, which cuts the run. A fill whose last fragment passed begins in
-the storage in that turn: the owner offers its fragments in order by the storage's lend_offer, each with the
-checksum the turn folded, and states each one the storage took as checked. The storage sends a fragment to the
-drive from the buffer it lies in, in a list of one write command, and copies one where its own rule says so:
-the one fragment of a record of one chunk, and a first or a last fragment whose buffer another fill in flight
-holds. A fill that lends nothing, as an object of several extents does, takes its fragments by the storage's
-copy, within the bytes a turn of the host's plan copies (turn_copy_bytes). A fill is acknowledged as a whole
-body's fill is. No fill of such a run hands the storage a body in one piece: one with no checked fragments ends
-in error.
+memory: its row starts at the loop's reading ahead of that offer, and the fill begins in the storage at that
+offer, as a PUT stands in the storage ahead of its DATA frames. A turn of this run has the order of the
+owner's turn: the poll, which takes the drive's ends; the publish of each fill whose writes the drive has
+acknowledged and whose every fragment is counted, with one look for arrived fragments behind each publish, up
+to three a turn; the arrival of the fragments that are ready, at most as many as the host's plan receives
+datagrams (turn_fragments), each handed to the checker as a job; the verdicts the checker has ready, each
+counted on its fill, and the publish of the fills they complete; the hits' answers; and the offer of each
+fill's arrived fragments to the storage, with their commands. The poll of this command takes the ends of
+writes and of reads in one call, where the owner takes them in two.
+The checker is the product's own (net::body_check). It verifies a fragment's frame, a PUT DATA header that
+the command sealed at the laying under a key of its own, and the fragment's bytes: the keyed hash of the body,
+the tag's compare, and the body's crc32c against the header's. RECORD states that as check, the words tag and
+crc32c. Where the host's plan asks a thread for the body checks, as the plan of nvme does, the checker runs on
+a thread of its own, bound to the highest processor of the owner's recovery set beside its lowest, which
+RECORD states as checker_cpu; where the plan asks none, or the set holds one processor, each check runs on
+the owner's thread when its verdict is taken. The owner checks at once a job that the checker's queue, of the
+plan's length, refuses.
+The owner offers a fill's arrived fragments in their order by the storage's lend_offer, the first alone and
+the later ones in runs of up to 32, each with the checksum its frame states and with no wait for a verdict.
+The storage sends a fill's commands ahead of its checks where the volume says so (Volume::sends_ahead): a
+cold tenure of this command names no checkpoint and no suffix of another tenure and sends ahead, and the
+fills of a warm tenure wait for their checks, which RECORD counts as waited. The header's command goes once
+every fragment is counted, and the fill is published behind its end. A verdict that fails ends its fill
+mismatched: the storage sends no header of that fill, its key stays a miss, and the run is cut.
+The owner holds each piece as the product's owner does at this build, which RECORD states as edged, for the
+first and the last fragment. From a plain hold the storage copies a first fragment, within the bytes a turn of
+the host's plan copies (turn_copy_bytes), and a last fragment that ends inside a unit. From an edged hold it
+reads both in place, with the record's header written ahead of the first and zeros behind the last. The
+storage reads the whole chunks between in place from either hold, and copies the one fragment of a record of
+one chunk. A fill that lends nothing, as an object of several extents does, takes its counted fragments by the
+storage's copy, within the turn's copy bytes. A fill is acknowledged as a whole body's fill is. No fill of
+such a run hands the storage a body in one piece.
 RECORD states under bodies, beside the word: begins, the words at the offer, every fragment ready, stated only
-where no fill's first check ran at a reading below its start, and null otherwise; arrival, the words in the
-turn; pace_us and gap_ns, both 0; and the turn's two bounds. RECORD states under fragments, for each phase whose
-loop ran, the bodies that passed their checks, the fragments checked, the fills that ended mismatched, the fills
-whose first check ran below their start (ahead, which reads 0), and the sum and the longest of the times from a
-fill's start to the turn of its last check, which the fill's latency holds; then lists, the write commands
-that went to the drive as a list; copied, the bodies of which the drive refused a list, which the storage then
-copies, or whose fill lends nothing; and unlisted, the other bodies that went in no list.
+where no fill's first fragment arrived at a reading below its start, and null otherwise; arrival, the words in
+the turn; pace_us and gap_ns, both 0; the turn's two bounds; check, edged and checker_cpu. RECORD states under
+fragments, for each phase whose loop ran: bodies, the fills whose every fragment passed; checked, the verdicts
+taken; mismatched, the verdicts that failed; ahead, the fills whose first fragment arrived below their start,
+which reads 0; checks_us and checks_us_max, the sum and the longest of the times from a fill's start to the
+turn of its last verdict, which the fill's latency holds; lists, the write commands that went to the drive as
+a list; copied, the bodies of which the drive refused a list, which the storage then copies, or whose fill
+lends nothing; unlisted, the other bodies that went in no list; by_checker and by_owner, the checks the
+checker's thread and the owner's took; waited; and first_lent, first_copied, last_lent and last_copied, the
+lending fills whose first and whose last fragment the storage read in place or copied.
 KESTRIKE_CELL_ARRIVAL_US, a whole number from 0 to 1000000 and 0 where unset, paces the fragments for a
 diagnostic run. Above 0, a fill's first fragment lands one gap behind its offer and each later one a gap behind
 the one before it, the gap being the stated microseconds over the fragment count of the workload's longest
 record; a turn checks the fragments that landed by its reading; the row starts at the microsecond the last
 fragment landed in; and RECORD states begins as when the last fragment landed and arrival as paced, a
 diagnostic. The variable is refused beside whole bodies.
-The run leaves out the network card, the ring of a PUT's packets, the answers, and a frame's header with its
-parse, its tag and its session.
+The run leaves out the network card, the ring of a PUT's packets, the answers, and the owner's own pass over
+a frame's header: its parse, its header tag and its session.
 fragments is refused at the input check beside the whole compare, whose bodies no pool holds, beside a class
 other than characterization, and beside a workload of a kind the host plans no turn for.
 KESTRIKE_CELL_BODIES is the measure command's own: the composed measure and the measure of io2 take whole

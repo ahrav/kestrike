@@ -2399,6 +2399,11 @@ pub(crate) fn arrival_turn(kind: &str) -> Option<(u32, usize)> {
     Some((u32::try_from(batch).ok()?, copy_bytes))
 }
 
+pub(crate) fn body_checks(kind: &str) -> Option<(u32, bool)> {
+    let plan = unrated(DeviceKind::parse(kind)?);
+    Some((plan.body_checks(), plan.body_check_shortfall().is_some()))
+}
+
 pub(crate) fn share(kind: &str) -> Option<crate::storage::HostShare> {
     DeviceKind::parse(kind).map(|kind| crate::host::plan::sizing::share(&unrated(kind)))
 }

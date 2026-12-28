@@ -2252,6 +2252,10 @@ pub(crate) fn arrival_turn(_kind: &str) -> Option<(u32, usize)> {
     None
 }
 
+pub(crate) fn body_checks(_kind: &str) -> Option<(u32, bool)> {
+    None
+}
+
 /// A type with no value: the start commit's crate plans no start, so no start-form run states a rate.
 pub(crate) enum Rated {}
 

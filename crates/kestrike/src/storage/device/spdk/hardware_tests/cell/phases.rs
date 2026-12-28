@@ -920,7 +920,8 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         };
         ops.holds_version = true;
         ops.pool = self.pool;
-        if let Err(why) = ops.lay(arena) {
+        let recovery = shape.cpus.map(|cpus| cpus.recovery());
+        if let Err(why) = ops.lay(arena, recovery) {
             drop(ops);
             return Err(halt(rig, tenure, Cut::new(why)));
         }
@@ -959,8 +960,10 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         let written = ops.written();
         let counted = ops.pool.map(|_| ops.compared());
         let pending = ops.pending();
+        let waited = ops.waited();
         drop(ops);
         if let Some(arrival) = self.pool.and_then(|pool| pool.arrival.as_ref()) {
+            arrival.waited(waited);
             arrival.closed(span.phase);
         }
         self.drained.push((span.phase, drained));

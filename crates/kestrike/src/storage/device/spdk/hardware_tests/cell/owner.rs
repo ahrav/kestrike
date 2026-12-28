@@ -1735,11 +1735,13 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
         })?;
         hooks.attach.observe();
         // The cold tenure writes its checkpoint under the shape's layout, which its attach binds.
-        let volume = cold(
+        let mut volume = cold(
             rig,
             storage,
             super::binding::cold_authority(authority, layout),
         )?;
+        volume.lend_ahead(true);
+        volume.certify_to(0);
         record.open = Opened::Cold;
         if !record.fallback {
             record.reason_code = label(&MetadataOutcome::Open);

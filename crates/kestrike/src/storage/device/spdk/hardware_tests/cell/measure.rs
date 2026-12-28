@@ -3151,7 +3151,8 @@ pub(crate) fn checked_over(
     let arrival = match arena {
         Arena::Cell => {
             let turn = binding::arrival_turn(&workload.kind);
-            arrival::asked(var, bodies, compare == Compare::Edges, turn)?
+            let checks = binding::body_checks(&workload.kind);
+            arrival::asked(var, bodies, compare == Compare::Edges, (turn, checks))?
         }
         #[cfg(test)]
         Arena::Stand => None,
