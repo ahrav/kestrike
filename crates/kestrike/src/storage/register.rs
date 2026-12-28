@@ -14,10 +14,7 @@
 //! the caller's work, not promised.
 //!
 //! Admission is ordered against close through the one `SeqCst` cutoff, read
-//! twice on the way into protection. A record is claimed by one `AcqRel`
-//! `swap`, then the cutoff is read, and a close that landed first
-//! gives the record back and refuses; that read yields the refund, not an
-//! ordered witness, since the claim is not `SeqCst`. Entry pins the era with
+//! twice on the way into protection. Entry pins the era with
 //! `grace::pin`: a `Relaxed` load that refuses unless the record's pin is
 //! the inactive zero, then a `SeqCst` store of the era; entry then reads the
 //! cutoff with `SeqCst`, and a close that landed first clears the new pin
@@ -121,7 +118,7 @@ pub struct RegistrationIndex(pub usize);
 /// Why no registration was issued. Nothing changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RegisterError {
-    /// Every one of the `R` records is claimed.
+    /// The scan read all `R` records as claimed.
     ReaderLimit,
     /// Admission is closed, or the storage is drained.
     Closed,
@@ -209,8 +206,10 @@ impl<P: Platform> Storage<P> {
     ///
     /// # Errors
     ///
-    /// `ReaderLimit` if every record is claimed; `Closed` if admission is
-    /// closed or the storage is drained. Nothing is claimed on error.
+    /// `ReaderLimit` if the scan read every record as claimed; `Closed` if
+    /// admission is closed or the storage is drained. On error, `register`
+    /// releases any record it claimed. A `ReaderLimit` return follows an
+    /// instant at which the held registrations and the calls in progress together exceed `R`.
     pub fn register(&self) -> Result<Registration<'_, P>, RegisterError> {
         if !self.is_live() || self.is_closed() {
             return Err(RegisterError::Closed);
@@ -222,8 +221,12 @@ impl<P: Platform> Storage<P> {
         let index = records
             .iter()
             .position(|record| {
-                !record.claimed.load(Ordering::Relaxed)
-                    && !record.claimed.swap(true, Ordering::AcqRel)
+                // The load, the swap and the stores that return a record are
+                // `SeqCst`: the scan reads the records in index order, and
+                // each load returns the value last stored before it in the
+                // `SeqCst` order.
+                !record.claimed.load(Ordering::SeqCst)
+                    && !record.claimed.swap(true, Ordering::SeqCst)
             })
             .ok_or(RegisterError::ReaderLimit)?;
         // The claimed bound covers this record before any pin it can take,
@@ -247,7 +250,7 @@ impl<P: Platform> Storage<P> {
         // carries the open-admission witness; a close that landed first
         // takes the record back.
         if self.is_closed() {
-            records[index].claimed.store(false, Ordering::Release);
+            records[index].claimed.store(false, Ordering::SeqCst);
             return Err(RegisterError::Closed);
         }
         Ok(Registration {
@@ -384,7 +387,7 @@ impl<P: Platform> Drop for Registration<'_, P> {
             let previous = storage.leases().reserved.fetch_sub(lent, Ordering::Release);
             debug_assert!(previous >= lent, "idle credits beyond the reservation");
         }
-        record.claimed.store(false, Ordering::Release);
+        record.claimed.store(false, Ordering::SeqCst);
     }
 }
 
