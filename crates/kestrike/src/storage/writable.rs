@@ -271,6 +271,7 @@ pub struct WritableFill<'s, 'a, P: Platform> {
     check: u32,
     /// [`lend`](Self::lend) caches [`Volume::lends_ahead`] on the first call that passes the refutation and fragment-length checks.
     ahead: Option<bool>,
+    admitted: bool,
     refuted: bool,
 }
 
@@ -592,6 +593,7 @@ fn revalidated<'s, 'a, P: Platform>(
                 checked: 0,
                 check: 0,
                 ahead: None,
+                admitted: false,
                 refuted: false,
             })
         }
@@ -952,6 +954,43 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         checksum: u32,
         budget: &mut WorkBudget,
     ) -> Result<(), (NicHold<'a>, ReceiveError)> {
+        self.admitted = false;
+        self.lend_piece(volume, piece, checksum, budget)
+    }
+
+    /// [`lend_offer`](Self::lend_offer) processes `pieces` in iterator order and returns the number taken on success.
+    ///
+    /// # Errors
+    ///
+    /// The count of pieces taken before the refused one, that piece, and its refusal as [`lend`](Self::lend) gives it. Later pieces stay in `pieces`.
+    ///
+    /// # Panics
+    ///
+    /// As [`receive`](Self::receive).
+    pub fn lend_offer<D: Disk, I: Iterator<Item = (NicHold<'a>, u32)>>(
+        &mut self,
+        volume: &mut Volume<'s, 'a, P, D>,
+        pieces: &mut I,
+        budget: &mut WorkBudget,
+    ) -> Result<usize, (usize, NicHold<'a>, ReceiveError)> {
+        self.admitted = false;
+        let mut taken = 0;
+        for (piece, checksum) in pieces {
+            if let Err((piece, refusal)) = self.lend_piece(volume, piece, checksum, budget) {
+                return Err((taken, piece, refusal));
+            }
+            taken += 1;
+        }
+        Ok(taken)
+    }
+
+    fn lend_piece<D: Disk>(
+        &mut self,
+        volume: &mut Volume<'s, 'a, P, D>,
+        piece: NicHold<'a>,
+        checksum: u32,
+        budget: &mut WorkBudget,
+    ) -> Result<(), (NicHold<'a>, ReceiveError)> {
         let len = piece.bytes().len();
         if self.refuted {
             return Err((piece, ReceiveError::Refuted));
@@ -976,7 +1015,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         if (self.received == 0 && !fronts) || !whole || joins {
             return self.copy_lent(volume, piece, checksum, budget);
         }
-        if let Err(refusal) = self.receive_piece(volume, &[], None, budget) {
+        if let Err(refusal) = self.offered(volume, budget) {
             return Err((piece, refusal));
         }
         let extent = self.extent;
@@ -1080,6 +1119,47 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
     /// Call `refuted` when a lent piece fails its CRC32C check. Subsequent [`lend`](Self::lend) calls return `Refuted` with the original piece. The receive path returns `Revoked` if the record is revoked and `Refuted` otherwise, before consuming input. [`verified`](Self::verified) and [`is_ready`](Self::is_ready) return `false`.
     pub fn refuted(&mut self) {
         self.refuted = true;
+    }
+
+    fn offered<D: Disk>(
+        &mut self,
+        volume: &mut Volume<'s, 'a, P, D>,
+        budget: &mut WorkBudget,
+    ) -> Result<(), ReceiveError> {
+        if !self.admitted {
+            self.receive_piece(volume, &[], None, budget)?;
+            self.admitted = true;
+            return Ok(());
+        }
+        self.submit_refused = false;
+        let owed = self.stated != self.checked;
+        self.retry_staged(volume, (owed, self.ahead == Some(true)), budget)
+    }
+
+    #[inline(always)]
+    fn retry_staged<D: Disk>(
+        &mut self,
+        volume: &mut Volume<'s, 'a, P, D>,
+        (owed, ahead): (bool, bool),
+        budget: &mut WorkBudget,
+    ) -> Result<(), ReceiveError> {
+        let (extent, staging) = (self.extent, self.staging.as_mut().expect("staged above"));
+        let received = self.received - extent.offset;
+        let at = extent.layout.header_bytes() as u64 + received;
+        if (staging.current.is_some() && at == Cut::of(volume).end(&extent.layout, staging.index))
+            || received == extent.layout.payload_len()
+        {
+            flush(
+                staging,
+                &mut self.reservation,
+                &self.record,
+                volume,
+                &extent,
+                (received, owed, ahead),
+                budget,
+            )?;
+        }
+        Ok(())
     }
 
     fn copy_lent<D: Disk>(
@@ -1195,25 +1275,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
             ));
         }
         // A later segment submits once full, so a staged buffer is retried only when its segment ended at `at`; the first segment submits once the extent's payload is complete.
-        {
-            let (extent, staging) = (self.extent, self.staging.as_mut().expect("staged above"));
-            let received = self.received - extent.offset;
-            let at = extent.layout.header_bytes() as u64 + received;
-            if (staging.current.is_some()
-                && at == Cut::of(volume).end(&extent.layout, staging.index))
-                || received == extent.layout.payload_len()
-            {
-                flush(
-                    staging,
-                    &mut self.reservation,
-                    &self.record,
-                    volume,
-                    &extent,
-                    (received, owed, ahead),
-                    budget,
-                )?;
-            }
-        }
+        self.retry_staged(volume, (owed, ahead), budget)?;
         let mut taken = 0;
         while taken < input.len() {
             if volume.is_lost() {

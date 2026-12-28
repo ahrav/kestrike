@@ -1119,7 +1119,8 @@ fn the_bar_refuses_and_counts_each_command_but_a_report_ahead_of_the_driver() {
     ));
     let packet = arena.acquire(PoolKind::ReadResponse).unwrap();
     let piece = packet.source(BLOCK as usize..2 * BLOCK as usize).unwrap();
-    let mut holds = vec![piece.hold().unwrap()];
+    let mut holds = crate::storage::device::ListRun::with_capacity(1);
+    assert!(table.list(&mut holds, piece.hold().unwrap()).is_ok());
     let lead = arena.acquire(PoolKind::ReceiveWrite).unwrap();
     let two = DeviceRange::new(0, 2 * BLOCK).unwrap();
     let listed = table

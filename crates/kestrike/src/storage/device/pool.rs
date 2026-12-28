@@ -1334,6 +1334,16 @@ impl NicHold<'_> {
             && (self.offset + self.len).is_multiple_of(unit)
     }
 
+    /// The header length that [`fronts`](Self::fronts) accepts, or zero when it accepts none.
+    #[inline]
+    pub(crate) fn fronting(&self) -> u32 {
+        match self.front {
+            NO_EDGES | 0 => 0,
+            front if self.fronts(front) => front,
+            _ => 0,
+        }
+    }
+
     /// Whether [`pad_back`](Self::pad_back) would pad the range: it begins at an [`IO_UNIT`] boundary, its end rounded up to one lies inside the buffer, and the hold has write access to its edges and is its buffer's sole device reference.
     #[inline]
     pub(crate) fn backs(&self) -> bool {

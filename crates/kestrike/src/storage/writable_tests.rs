@@ -3457,6 +3457,121 @@ fn a_drive_that_refuses_a_list_gets_the_segment_copied_and_holds_the_same_record
     retire_all(&storage, &[k]);
 }
 
+#[test]
+fn a_piece_that_fails_its_own_check_is_copied_alone_and_the_pieces_around_it_stay_lent() {
+    let config = StorageConfig {
+        body_cap: 241_011,
+        ..wide_config(8, 512)
+    };
+    let storage = wide_from(2, &config);
+    let buffers = arena_with(32, 4);
+    let other = arena_with(2, 1);
+    let mut dev = Device::new(&storage, &buffers);
+    dev.volume.replaced();
+    let len = 241_011;
+    let payload = bytes(len, 96);
+    let crc = Crc32c::detect();
+    let k = key(1);
+    let mut fill = reserve(&storage, &k, 0, len).unwrap();
+    let first = fill.lends(&dev.volume).unwrap();
+    let fragments = cut(len, first);
+    assert_eq!(fragments.len(), 30, "premise: thirty pieces");
+    let before = dev.volume.report();
+    let mut lent = Vec::new();
+    for (n, range) in fragments.into_iter().enumerate() {
+        let fragment = &payload[range];
+        let from = if n == 2 { &other } else { &buffers };
+        let placed = (IO_UNIT, crc.checksum(fragment));
+        lent.push(lend_one(&mut dev, from, &mut fill, fragment, placed));
+        if n == 2 {
+            assert_eq!(
+                (lent[1].device_held(), lent[2].device_held()),
+                (true, false),
+                "the second piece's reference stays with its run, and the third, of another arena, is copied at its lend"
+            );
+        }
+    }
+    super::volume_fixture::receive_all(&mut fill, &mut dev.volume, &dev.control, &[], 1);
+    settle(&mut dev.volume, &dev.control);
+    let after = dev.volume.report();
+    assert_eq!(
+        (
+            after.write_lists - before.write_lists,
+            after.write_lists_copied - before.write_lists_copied
+        ),
+        (15, 0),
+        "every command carries a lent piece, the third piece's own among them, and no run is copied back"
+    );
+    assert_eq!(
+        first_difference_from_the_encoded_record(&storage, &dev, &fill, k, &payload),
+        None
+    );
+    let lease = fill
+        .publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())
+        .unwrap();
+    assert!(dev.read(&lease) == payload);
+    drop((lease, lent));
+    retire_all(&storage, &[k]);
+}
+
+#[test]
+fn a_volume_that_closes_between_two_offers_takes_no_piece_of_the_second_and_sends_no_command() {
+    let storage = wide(2, 8);
+    let buffers = arena_with(8, 4);
+    let mut dev = Device::new(&storage, &buffers);
+    dev.volume.replaced();
+    let len = 2 * BUFFER as usize + 6000;
+    let payload = bytes(len, 97);
+    let crc = Crc32c::detect();
+    let mut fill = reserve(&storage, &key(1), 0, len).unwrap();
+    let first = fill.lends(&dev.volume).unwrap();
+    let before = super::volume_fixture::writes(&dev.control);
+    let (mut packets, mut pieces) = (Vec::new(), Vec::new());
+    for range in cut(len, first).into_iter().take(4) {
+        let fragment = &payload[range];
+        let mut packet = buffers
+            .acquire(super::device::PoolKind::ReadResponse)
+            .unwrap();
+        packet.bytes_mut()[IO_UNIT..IO_UNIT + fragment.len()].copy_from_slice(fragment);
+        let piece = packet.source(IO_UNIT..IO_UNIT + fragment.len()).unwrap();
+        pieces.push((piece.hold().unwrap(), crc.checksum(fragment)));
+        packets.push(packet);
+    }
+    let second = pieces.split_off(3);
+    let offered = fill.lend_offer(&mut dev.volume, &mut pieces.into_iter(), &mut ample_io());
+    assert_eq!(
+        (
+            offered.map_err(|(taken, _, refusal)| (taken, refusal)),
+            super::volume_fixture::writes(&dev.control) - before
+        ),
+        (Ok(3), 0),
+        "premise: the first offer's three pieces fill no command, and the fourth would fill one"
+    );
+    let _ = dev.volume.close();
+    let mut second = second.into_iter();
+    let refused = fill.lend_offer(&mut dev.volume, &mut second, &mut ample_io());
+    let (taken, piece, refusal) = refused.unwrap_err();
+    assert_eq!((taken, refusal), (0, ReceiveError::Closed));
+    assert_eq!(fill.received(), cut(len, first)[2].end as u64);
+    assert_eq!(
+        fill.receive(&mut dev.volume, &[], &mut ample_io()),
+        Err(ReceiveError::Closed)
+    );
+    settle(&mut dev.volume, &dev.control);
+    assert_eq!(
+        super::volume_fixture::writes(&dev.control) - before,
+        0,
+        "the closed volume sends no command of the fill"
+    );
+    assert!(packets[3].device_held(), "the refusal hands the piece back");
+    drop(piece);
+    assert!(!packets[3].device_held());
+    fill.abort();
+    let mut out = Vec::with_capacity(16);
+    let _ = dev.volume.poll_storage(0, &mut out);
+    assert!(packets.iter().all(|packet| !packet.device_held()));
+}
+
 /// A submit the device refuses at a segment's end ends a verified input there: the call returns the bytes before the segment end, and the bytes after it, which the input's crc32c also covers, then arrive through `receive`.
 /// The device still holds the record the header encoder builds, both when the bytes the call took are the longer part of the input and when they are the shorter.
 #[test]
