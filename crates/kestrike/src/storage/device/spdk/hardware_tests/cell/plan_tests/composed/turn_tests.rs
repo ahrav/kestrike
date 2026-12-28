@@ -595,8 +595,20 @@ fn a_full_volume_s_load_under_the_planned_turn_acks_each_fill_behind_evictions_w
     let load = phased(&cell, "load");
     assert!(load.get("waits").is_none(), "{load}");
     assert!(load.get("record_waits").is_none(), "{load}");
-    let (_, plan) = run_under(Some(turn), 3_000);
+    let (sized, plan) = run_under(Some(turn), 3_000);
     assert_eq!(plan.cell.cut, None);
+    let (_, stated) = super::turn::marked(&sized, turn, 0).unwrap();
+    let settings = plan.settings.as_ref().expect("the run's settings");
+    assert_eq!(
+        settings["applied"], stated["watermarks"],
+        "the settings state the plan's marks that the storage held"
+    );
+    assert_ne!(
+        settings["applied"]["retired_units"], settings["retired_units"],
+        "beside the member's own"
+    );
+    let own = cell.settings.as_ref().expect("the run's settings");
+    assert!(own.get("applied").is_none(), "{own}");
     for phase in ["load", "refill"] {
         let line = phased(&plan, phase);
         assert_eq!(count(&line["ended"]["fill"]["acked"]), 3_000, "{line}");
@@ -1102,11 +1114,11 @@ super::cell::binding::head_form! {
         seen
     }
 
-    /// One history over a volume with no free run of more than 41 units, in turns of 100 us with a run wait of 2,000 us. Fills of 60, 20, 50 and 45 units start in turns 2, 3, 4 and 4: the first waits, the second queues behind it and begins in turn 4, and the other two wait. A fifth fill starts in turn 6 while four are open. A run of 60 units returns ahead of turn 9 and the first fill takes it. The last two fills end refused in turn 24.
+    /// The case compares three things between a serving owner and the cell's planned turn, turn by turn: the maintenance calls, the run waits and the refusals. It compares no transport, no payload allowance, no completion pick and no grant of the wire, which the cell does not have. Both run one script of fills over a volume with no free run of more than 41 units, in turns of 100 us with a run wait of 2,000 us. Fills of 60, 20, 50 and 45 units start in turns 2, 3, 4 and 4: the first waits, the second queues behind it and begins in turn 4, and the other two wait. A fifth fill starts in turn 6 while four are open. A run of 60 units returns ahead of turn 9 and the first fill takes it. The last two fills end refused in turn 24.
     ///
     /// The owner makes its maintenance call at the end of a turn and the cell's loop at the start of the next, so the owner's call of turn `k` is the cell's of turn `k + 1`.
     #[test]
-    fn the_cell_s_planned_turn_and_an_owner_s_make_the_same_calls_waits_and_refusals_over_one_history()
+    fn an_owner_and_the_cell_s_planned_turn_make_the_same_maintenance_calls_waits_and_refusals_for_one_script_of_fills()
      {
         let (owner, cell) = (owner_history(), cell_history());
         assert!(cell[0].called, "premise: the cell's first turn calls");

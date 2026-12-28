@@ -19,7 +19,7 @@ use super::cell::timed::{Bounds, Ends, Mode, Row, Sample, Turns, counted, forwar
 use super::file::{Figures, Lines, Phased};
 use super::input::{Fills, Member};
 use super::ops::{Counted, Ended, Tally, Word, taken};
-use super::plan::marked;
+use super::plan::{marked, planned};
 use super::rig::{Budgeted, Composed, Opening};
 use super::tape::Taped;
 use crate::storage::Storage;
@@ -570,14 +570,19 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
                 ..member
             });
             let marks = (member.retired_units, member.spare_slots);
-            let planned = marked(&plan.shape, false, marks, self.turn.as_ref()).map_err(shaped)?;
+            let held = match self.turn.as_ref() {
+                Some(turn) => planned(&plan.shape, false, turn, member.spare_slots)
+                    .map(|(held, applied)| (held, Some(applied))),
+                None => marked(&plan.shape, false, marks, None).map(|held| (held, None)),
+            };
+            let (held, applied) = held.map_err(shaped)?;
             let figures = Figures {
                 retired_units: member.retired_units,
-                reserve_units: planned.config.volume().reserve_units,
-                low_units: planned.low_units[1],
+                reserve_units: held.config.volume().reserve_units,
+                low_units: held.low_units[1],
                 attach_budget: member.attach_budget,
             };
-            self.settings = Some(serde_json::json!({
+            let mut settings = serde_json::json!({
                 "ends": match self.end {
                     End::Refill => "refill",
                     End::Saturation => "saturation",
@@ -590,7 +595,12 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
                 "reserve_units": figures.reserve_units,
                 "low_units": figures.low_units,
                 "attach_budget_bytes": figures.attach_budget,
-            }));
+            });
+            // Under the planned turn the storage holds the plan's watermarks in the place of the member's, and the settings state both.
+            if let Some(applied) = applied {
+                settings["applied"] = applied;
+            }
+            self.settings = Some(settings);
             self.lines = Some(Lines::begun(tape.header(), &plan.run, &figures));
         }
         Ok(())

@@ -144,6 +144,17 @@ for a kind that the host plans no owner over:
 - a phase's line holds waits and record_waits beside its other members: waits counts the claims that found no
   free run, one where a wait begins and one for each later turn's claim that leaves its fill waiting, and
   record_waits the starts that found every fill record held.
+The word plan names the turn of the plan's maintenance, waits and bounds, and no more of an owner's turn. The
+stages of a shipped owner's turn that the cell does not have, or has in another order:
+  stage of an owner's turn            | under plan in the cell
+  the transport and its buffers       | none: a request starts and ends in the loop, with no connection
+  the payload allowance of a turn     | none: a fill writes its whole body as the volume's write room admits
+  the second pick of completions      | none: one poll of the volume and one settle a turn
+  the wire's grants                   | none: the loop holds rates.concurrency requests, and the plan's PUTs of fills
+  the place of maintenance in a turn  | ahead of the turn's starts, where an owner calls it at the turn's end
+A case holds the cell's turn to a serving owner's for one script of fills: it compares the maintenance calls,
+the run waits and the refusals of each turn, and nothing of the five stages above. The shipped owner behind a
+real card is measured beside this measure, not by it.
 RECORD states under turn an object: word, and under plan also maintain (the multiple), rest_us, puts,
 run_waiters, run_wait_us, requests (the request slots), watermarks, the six members of the plan's
 watermarks, and shape_selected, the record's shape_selected: a run under plan whose attach did not hold the
@@ -230,7 +241,8 @@ watermarks or the attach charge refuse the plan of that count, with the largest 
 Its refusal of a population names the largest population that fits.
 cell-record holds the member full: drive, the serial and the namespace; boot; span_bytes; condition; marks;
 settings, of ends, fills, fills_s, spare_slots, min_free_slots, retired_units, reserve_units, low_units and
-attach_budget_bytes; and commands, the read commands and the payload write commands of each phase under its
+attach_budget_bytes, and under KESTRIKE_CELL_TURN=plan also applied, the six members of the plan's watermarks
+that each tenure's storage held in the place of the member's marks; and commands, the read commands and the payload write commands of each phase under its
 name. The marks are the measuring cell's and not the product's, which keeps free every slot that its keys do
 not take. measure-composed record prints a run's one record from the workload file, cell-samples,
 cell-composed and cell-record.

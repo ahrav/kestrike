@@ -11,7 +11,8 @@ use super::NAME;
 use super::member::{Member, Split, split};
 use super::tape::{self, Refusal, mutation};
 use super::third::{
-    ACKED, Composed, Fills, FillsName, PRESSURES, REFUSED, WORDS, counts, exactly, number, text,
+    ACKED, CAUSES, Composed, Fills, FillsName, PRESSURES, REFUSED, WORDS, counts, exactly, number,
+    text,
 };
 use crate::json;
 use crate::measure::judge::{self, Line, MEASURES, Unit, Verdict};
@@ -106,6 +107,23 @@ evicted, replaces (its acknowledged replaces), removals (its held keys), refused
 its name), read_commands and write_commands (the record's counts for the phase), hit_bytes and fill_bytes (the
 summed bytes of the phase's hit gets and of its acknowledged fills in the samples file; for a phase of fills 0
 and the line's fill_bytes) and elapsed_us.
+record reads the record's turn, the owner's turn of the run's loops. A record that states no turn is read as a
+run under the cell's own turn, which record names on standard error, and one whose turn is an object of the
+word cell alone is such a run as well: either gives the line above. A turn of the word plan is an object of
+word, of the whole numbers maintain, rest_us, puts, run_waiters, run_wait_us and requests, of watermarks, an
+object of the whole numbers low_units, min_free_slots, retired_units, apart_units, read_units and
+spare_rights, and of shape_selected. record prints it as turn ahead of phases, with the marks that each
+tenure's storage held under watermarks, and prints each phase's waits, the claims of its fills that found no
+free run, and its record_waits, where the lines hold one, behind the phase's elapsed_us. Where the record's
+full.settings state applied, the six marks of the plan beside the workload's own, settings holds both.
+record refuses, each by the name of what it met: a turn that is no object, a word other than cell and plan, a
+member beside the word cell, a member of a planned turn that is missing, of another type or unknown; a planned
+turn whose shape_selected, or the record's where the turn states none, is not true, since the turn is the
+plan's that the attach did not hold and such a run is no counted form; phase lines that state waits beside
+phase lines that state none; waits under the cell's turn and none under the planned turn; a record_waits on a
+line with no waits; and applied marks under the cell's turn. Both judge and record refuse a phase line that
+names a cause of refusal other than read, invalidate, publication, revoked, unrepeated, staged, admission,
+class, run wait, puts, and lookup, begin or reserve with an error of that call.
 A workload, targets or record file is read up to 1 MiB, a samples file up to 8 GiB and a composed file up to
 2 GiB, of which each line holds at most 65536 bytes. tape writes its lines as it draws them, and judge and
 record write theirs once they have read their files.
@@ -325,6 +343,13 @@ fn held(workload: &[u8], samples: &mut [u8], composed: &[u8], short: bool) -> Re
     }
     for phase in &third.phases {
         let word = phase.name.word();
+        let known = |(cause, _): &&(String, u64)| CAUSES.contains(&cause.as_str());
+        if let Some((cause, _)) = phase.causes.iter().find(|cause| !known(cause)) {
+            return stated(&format!(
+                "names the cause {cause:?} in phase {word}, and a phase counts these causes alone: {}",
+                CAUSES.join(", ")
+            ));
+        }
         let held = sampled.phase(phase.name);
         let rows = held.map_or(&[][..], |phase| phase.rows());
         let mut ended = [[0u64; 6]; 4];
@@ -611,6 +636,84 @@ fn written(value: &Value) -> String {
     }
 }
 
+/// The six members of the plan's watermarks, as a record states them under `turn.watermarks` and under `full.settings.applied`.
+const MARKS: [&str; 6] = [
+    "low_units",
+    "min_free_slots",
+    "retired_units",
+    "apart_units",
+    "read_units",
+    "spare_rights",
+];
+
+/// The whole numbers of a planned turn, as a record states them under `turn`.
+const TURN_COUNTS: [&str; 6] = [
+    "maintain",
+    "rest_us",
+    "puts",
+    "run_waiters",
+    "run_wait_us",
+    "requests",
+];
+
+/// The record's `turn` as `record` prints it: `None` for the cell's own turn, which a record with no `turn` and one whose `turn` holds the word `cell` alone state, and the planned turn's members otherwise. `selected` is the record's own `shape_selected`, which a planned turn that states none of its own is held to.
+///
+/// # Errors
+///
+/// Each refusal names the member `turn`: a value that is no object, a word other than `cell` and `plan`, a member beside the word `cell`, a member of a planned turn that is missing, of another type or unknown, and a planned turn whose attach was not `shape_selected`.
+fn turned(turn: Option<&Value>, selected: Option<&Value>) -> Result<Option<String>, String> {
+    let named = |form: &str| format!("the record: the member turn {form}");
+    let Some(turn) = turn else {
+        return Ok(None);
+    };
+    let Value::Object(members) = turn else {
+        return Err(named(
+            "is no object: a record states its turn as an object of its word and, under plan, the plan's members",
+        ));
+    };
+    let member = |key: &str| {
+        let found = members.iter().find(|(name, _)| name == key);
+        found.map(|(_, value)| value)
+    };
+    match member("word").and_then(text) {
+        Some("cell") if members.len() == 1 => return Ok(None),
+        Some("cell") => return Err(named("states a member beside the word cell")),
+        Some("plan") => {}
+        Some(other) => return Err(named(&format!("states the word {other:?}: cell or plan"))),
+        None => return Err(named("states no word")),
+    }
+    for key in TURN_COUNTS {
+        if member(key).and_then(number).is_none() {
+            return Err(named(&format!("states no whole number under {key}")));
+        }
+    }
+    if member("watermarks")
+        .and_then(|marks| counts(marks, MARKS))
+        .is_none()
+    {
+        return Err(named(&format!(
+            "states its watermarks otherwise than as the whole numbers {}",
+            MARKS.join(", ")
+        )));
+    }
+    let known = |key: &str| {
+        let fixed = ["word", "watermarks", "shape_selected"];
+        fixed.contains(&key) || TURN_COUNTS.contains(&key)
+    };
+    if let Some((key, _)) = members.iter().find(|(key, _)| !known(key)) {
+        return Err(named(&format!("states the unknown member {key}")));
+    }
+    match member("shape_selected").or(selected) {
+        Some(Value::Bool(true)) => Ok(Some(written(turn))),
+        Some(Value::Bool(false) | Value::Null) => Err(named(
+            "states the planned turn beside an attach that was not shape_selected: the turn is the plan's that the attach did not hold, and such a run is no counted form",
+        )),
+        _ => Err(named(
+            "states the planned turn and no shape_selected of true, false or null, in the turn or in the record",
+        )),
+    }
+}
+
 struct Full<'v> {
     drive: String,
     boot: &'v str,
@@ -618,6 +721,8 @@ struct Full<'v> {
     condition: &'v str,
     marks: &'v str,
     settings: String,
+    /// Whether the settings state `applied`, the watermarks a run under the planned turn held in the place of the member's.
+    applied: bool,
     stated: Stated<'v>,
     commands: Vec<(&'v str, [u64; 2])>,
 }
@@ -664,7 +769,25 @@ fn full(value: &Value) -> Option<Full<'_>> {
         "low_units",
         "attach_budget_bytes",
     ];
-    let [ends, fills, fills_s, units @ ..] = exactly(settings, keys)?;
+    let Value::Object(stated_settings) = settings else {
+        return None;
+    };
+    let member = |key: &str| {
+        let found = stated_settings.iter().find(|(name, _)| name == key);
+        found.map(|(_, value)| value)
+    };
+    let applied = match member("applied") {
+        Some(marks) => Some(counts(marks, MARKS)?),
+        None => None,
+    };
+    if stated_settings.len() != keys.len() + usize::from(applied.is_some()) {
+        return None;
+    }
+    let mut found = [&Value::Null; 9];
+    for (held, key) in found.iter_mut().zip(keys) {
+        *held = member(key)?;
+    }
+    let [ends, fills, fills_s, units @ ..] = found;
     let Value::Array(fills) = fills else {
         return None;
     };
@@ -688,6 +811,14 @@ fn full(value: &Value) -> Option<Full<'_>> {
         *stated = number(units)?;
         settings.push((*key, stated.to_string()));
     }
+    if let Some(applied) = applied {
+        let marks: Vec<(&str, String)> = MARKS
+            .iter()
+            .zip(applied)
+            .map(|(key, units)| (*key, units.to_string()))
+            .collect();
+        settings.push(("applied", object(&marks)));
+    }
     let Value::Object(commands) = commands else {
         return None;
     };
@@ -702,6 +833,7 @@ fn full(value: &Value) -> Option<Full<'_>> {
         condition: text(condition)?,
         marks: text(marks)?,
         settings: object(&settings),
+        applied: applied.is_some(),
         stated: Stated {
             ends,
             fills,
@@ -749,12 +881,31 @@ fn settled(stated: &Stated<'_>, third: &Composed) -> Result<(), String> {
     }
 }
 
+#[cfg(test)]
 pub fn recorded(
     workload: &[u8],
     samples: &mut [u8],
     composed: &[u8],
     record: &[u8],
 ) -> Result<String, String> {
+    recorded_noted(workload, samples, composed, record).map(|(line, _)| line)
+}
+
+/// The cell's turn of a record that states no `turn`.
+pub const UNTURNED: &str =
+    "the record states no turn: it is read as a run under the cell's own turn";
+
+/// [`recorded`] with the notes for standard error: [`UNTURNED`] for a record that states no `turn`.
+///
+/// # Errors
+///
+/// Those of [`recorded`].
+pub fn recorded_noted(
+    workload: &[u8],
+    samples: &mut [u8],
+    composed: &[u8],
+    record: &[u8],
+) -> Result<(String, Vec<&'static str>), String> {
     let held = held(workload, samples, composed, true)?;
     let (member, third, sampled) = (held.member, held.third, held.sampled);
     let record = reader::parse(record).map_err(|fault| format!("the record: {fault}"))?;
@@ -772,6 +923,26 @@ pub fn recorded(
         Some(Value::Text(text)) => Ok(Some(text.as_str())),
         _ => Err(other(key)),
     };
+    let notes: Vec<&'static str> = match field("turn") {
+        None => vec![UNTURNED],
+        Some(_) => Vec::new(),
+    };
+    let turn = turned(field("turn"), field("shape_selected"))?;
+    match (turn.is_some(), third.waited()) {
+        (false, true) => {
+            return Err(
+                "the composed file's phase lines state waits under the cell's turn of the record"
+                    .to_owned(),
+            );
+        }
+        (true, false) => {
+            return Err(
+                "the composed file's phase lines state no waits under the planned turn of the record"
+                    .to_owned(),
+            );
+        }
+        _ => {}
+    }
     let run = &third.run;
     let seed = field("seed")
         .and_then(number)
@@ -818,6 +989,12 @@ pub fn recorded(
     };
     let executable = optional("executable_sha256")?.map_or("null".to_owned(), quoted);
     let full = field("full").and_then(full).ok_or_else(|| other("full"))?;
+    if full.applied && turn.is_none() {
+        return Err(
+            "the record's full.settings state applied marks under the cell's turn, whose marks are the settings' own"
+                .to_owned(),
+        );
+    }
     let lines = third.phases.len() + third.fills.len();
     let unnamed = || {
         "the record's full.commands names other phases than the composed file's phase lines"
@@ -847,7 +1024,7 @@ pub fn recorded(
                 summed(Op::Get, Outcome::Hit)?,
                 summed(Op::Fill, Outcome::Acked)?,
             ],
-            phase.elapsed_us,
+            (phase.elapsed_us, phase.waits),
         ));
         let behind = |fills: &&Fills| fills.name.behind() == phase.name;
         for fills in third.fills.iter().filter(behind) {
@@ -857,7 +1034,7 @@ pub fn recorded(
                 &fills.causes,
                 commanded(fills.name.word())?,
                 [0, fills.fill_bytes],
-                fills.elapsed_us,
+                (fills.elapsed_us, fills.waits),
             ));
         }
     }
@@ -872,7 +1049,7 @@ pub fn recorded(
         0 => {}
         gets => return Err(format!("{gets} gets ended mismatched")),
     }
-    let line = object(&[
+    let mut line = vec![
         ("form", RECORD_FORM.to_string()),
         ("kind", quoted(&run.kind)),
         ("run", quoted(&run.run)),
@@ -890,9 +1067,10 @@ pub fn recorded(
         ("condition", quoted(full.condition)),
         ("marks", quoted(full.marks)),
         ("settings", full.settings),
-        ("phases", format!("[{}]", phases.join(","))),
-    ]);
-    Ok(line + "\n")
+    ];
+    line.extend(turn.map(|turn| ("turn", turn)));
+    line.push(("phases", format!("[{}]", phases.join(","))));
+    Ok((object(&line) + "\n", notes))
 }
 
 fn entry(
@@ -901,13 +1079,13 @@ fn entry(
     causes: &[(String, u64)],
     [reads, writes]: [u64; 2],
     [hit_bytes, fill_bytes]: [u64; 2],
-    elapsed_us: Option<u64>,
+    (elapsed_us, waits): (Option<u64>, [Option<u64>; 2]),
 ) -> String {
     let causes: Vec<(&str, String)> = causes
         .iter()
         .map(|(cause, count)| (cause.as_str(), count.to_string()))
         .collect();
-    object(&[
+    let mut members = vec![
         ("phase", quoted(word)),
         ("open", open.to_string()),
         ("evicted", evicted.to_string()),
@@ -922,7 +1100,11 @@ fn entry(
             "elapsed_us",
             elapsed_us.map_or("null".to_owned(), |us| us.to_string()),
         ),
-    ])
+    ];
+    for (key, waits) in ["waits", "record_waits"].into_iter().zip(waits) {
+        members.extend(waits.map(|waits| (key, waits.to_string())));
+    }
+    object(&members)
 }
 
 fn printed(text: &[u8]) -> io::Result<()> {
@@ -999,7 +1181,10 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
             let composed = read(composed, COMPOSED_MAX_BYTES)?;
             let record = read(record, FILE_MAX_BYTES)?;
             let mut samples = read(samples, SAMPLES_MAX_BYTES)?;
-            let line = recorded(&workload, &mut samples, &composed, &record)?;
+            let (line, notes) = recorded_noted(&workload, &mut samples, &composed, &record)?;
+            for note in notes {
+                let _ = writeln!(err, "{NAME}: {note}");
+            }
             Ok(line.into_bytes())
         })(),
     };
