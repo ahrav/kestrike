@@ -75,6 +75,7 @@ mod clock_tests;
 #[cfg(test)]
 mod closed_cursor_tests;
 mod composed;
+pub(crate) use composed::Counts;
 mod config;
 #[cfg(test)]
 mod config_tests;

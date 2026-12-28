@@ -86,6 +86,7 @@ pub struct WarmReport {
     /// Slot units that failed their identity, crc or content check; the entries with a row on them are lost.
     pub failed_units: u32,
     /// Slot units the device could not read.
+    /// `unread_units` also counts a slot unit whose second read differs from its first (`Window::held`).
     pub unread_units: u32,
     pub failed_reads: FailedReads,
     /// The first damage of the slot, which outranks the rest.
@@ -98,6 +99,7 @@ pub struct WarmReport {
     /// Whole suffix inserts behind their suffix's first hole, and the replay's unread markers: the LSNs whose read
     /// failed, the region end of each suffix recorded longer than its region, and the first LSN a replay that refused
     /// its limits leaves unread.
+    /// `suffix_unread` also counts an LSN whose second read differs from its first (`SuffixReport::withhold`).
     pub suffix_dropped: u64,
     pub suffix_unread: u64,
     /// `suffix_missed` counts suffix blocks whose decode returned `BlockHole::Unread`.
