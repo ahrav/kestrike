@@ -1248,6 +1248,40 @@ fn a_length_or_a_cutoff_of_two_forms_and_rungs_that_count_other_seconds_are_unre
 }
 
 #[test]
+fn a_ceiling_point_s_payload_rate_that_its_rungs_do_not_sum_to_is_unread() {
+    let point: Edit = |name, text| match name {
+        "ceiling-point" => swapped(
+            text,
+            "\"payload_bytes_per_s\": 13107200000, \"bytes_per_s\"",
+            "\"payload_bytes_per_s\": 26214400000, \"bytes_per_s\"",
+        ),
+        _ => text,
+    };
+    let reasons = [
+        "ceiling-point gives 13107200000 payload bytes a second over its rungs",
+        "26214400000 settled",
+    ];
+    refused("unread", &reasons, &two("hit", "saturation", point));
+}
+
+#[test]
+fn a_sweep_s_ceiling_that_its_held_rung_did_not_give_is_unread() {
+    let sweep: Edit = |name, text| match name {
+        "sweep-0" => swapped(
+            text,
+            "\"ceiling\": {\"payload_bytes_per_s\": 6553600000}",
+            "\"ceiling\": {\"payload_bytes_per_s\": 13107200000}",
+        ),
+        _ => text,
+    };
+    let reasons = [
+        "sweep-0: its random-read climb states a ceiling of 13107200000",
+        "its held rung gave 6553600000",
+    ];
+    refused("unread", &reasons, &edited("hit", "saturation", sweep));
+}
+
+#[test]
 fn a_rung_over_device_queues_of_one_half_is_unlike_one_over_both() {
     let one_half: Edit = |name, text| match name.split_once('-') {
         Some(("raw", at)) if !at.starts_with("state") => {
