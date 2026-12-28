@@ -606,6 +606,8 @@ pub struct Owner<'s, 'a, 'm, P: Platform, D: Disk, T> {
     /// Receive slots for one batch, empty between turns.
     scratch: Box<[Option<PacketLease<'m>>]>,
     meta: Box<[Received]>,
+    /// `held_data` holds pending PUT DATA datagrams in arrival order.
+    held_data: std::collections::VecDeque<(PacketLease<'m>, Received)>,
     /// The keys of the receive window being handled; its length is [`window_width`]'s capacity, zero when `min(batch, BatchMax)` is below two or `lookup_work` is below `AHEAD`.
     window: Box<[Key]>,
     /// The tag the window computed for each of its frames under its peer's key, at the frame's window position.
@@ -1800,6 +1802,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             receive,
             scratch: std::iter::repeat_with(|| None).take(batch).collect(),
             meta: vec![Received::default(); batch].into_boxed_slice(),
+            held_data: std::collections::VecDeque::new(),
             window: vec![[0; 32]; window].into_boxed_slice(),
             tags: vec![[0; TAG_LEN]; window].into_boxed_slice(),
             preparation: Preparation::new(storage),
@@ -3165,7 +3168,80 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         }
     }
 
+    /// Returns the count of datagrams the turn handles. PUT DATA datagrams follow the other kinds, and each kind keeps its arrival order. A nonzero `put_turn` bounds the PUT DATA datagrams of a turn.
+    fn receive_ahead(&mut self, put_turn: usize) -> usize {
+        const PARK_MOST: usize = 2_048;
+        let rx = self.scratch.len();
+        let (mut kept, mut vacant, mut arrived) = (0, 0_u64, 0_u64);
+        while kept < rx {
+            let asked = rx - kept;
+            let received = {
+                let _p = crate::probe::scope(crate::probe::LINK);
+                self.transport.receive(
+                    self.receive,
+                    &mut self.scratch[kept..rx],
+                    &mut self.meta[kept..rx],
+                )
+            };
+            let got = match received {
+                Ok(got) => got.min(asked),
+                Err(DatagramError::Closed) => {
+                    self.transport_closed = true;
+                    0
+                }
+                Err(DatagramError::Failed { .. } | DatagramError::RecoveryDue) => 0,
+            };
+            if got == 0 {
+                break;
+            }
+            arrived += got as u64;
+            let mut write = kept;
+            for at in kept..kept + got {
+                let meta = self.meta[at];
+                match self.scratch[at].take() {
+                    Some(lease) if is_put_data(lease.bytes()) => {
+                        self.held_data.push_back((lease, meta));
+                    }
+                    Some(lease) => {
+                        self.meta[write] = meta;
+                        self.scratch[write] = Some(lease);
+                        write += 1;
+                    }
+                    None => vacant += 1,
+                }
+            }
+            kept = write;
+            if got < asked || self.held_data.len() >= PARK_MOST {
+                break;
+            }
+        }
+        self.report.received += arrived;
+        self.drop_as(DropReason::Vacant, vacant);
+        let room = match put_turn {
+            0 => rx - kept,
+            most => most.min(rx - kept),
+        };
+        for _ in 0..room {
+            let Some((lease, meta)) = self.held_data.pop_front() else {
+                break;
+            };
+            self.meta[kept] = meta;
+            self.scratch[kept] = Some(lease);
+            kept += 1;
+        }
+        crate::probe::count(crate::probe::C_RECV, kept as u64);
+        kept
+    }
+
     fn receive_batch(&mut self, now_us: u64) {
+        let (get_ahead, put_turn) = crate::probe::get_ahead();
+        if get_ahead {
+            let end = self.receive_ahead(put_turn);
+            if end > 0 {
+                self.handle_batch(end, now_us);
+            }
+            return;
+        }
         let received = {
             let _p = crate::probe::scope(crate::probe::LINK);
             let rx = crate::probe::rx_batch_or(self.scratch.len());
@@ -3188,6 +3264,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         if end == 0 {
             return;
         }
+        self.handle_batch(end, now_us);
+    }
+
+    fn handle_batch(&mut self, end: usize, now_us: u64) {
         // The ordinals of the frames of the window being handled; its keys lead `window`.
         let mut run = 0..0;
         // The ordinal of the next frame: one per lone datagram and one per frame of a packed datagram.

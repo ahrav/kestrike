@@ -1888,3 +1888,16 @@ pub fn rx_data_or(shipped: u32) -> u32 {
     });
     if set == 0 { shipped } else { set }
 }
+
+pub fn get_ahead() -> (bool, usize) {
+    static SET: std::sync::OnceLock<(bool, usize)> = std::sync::OnceLock::new();
+    *SET.get_or_init(|| {
+        let read = |name: &str| {
+            std::env::var(name)
+                .ok()
+                .and_then(|value| value.parse::<usize>().ok())
+                .unwrap_or(0)
+        };
+        (read("HB_GET_AHEAD") != 0, read("HB_PUT_TURN"))
+    })
+}
