@@ -110,7 +110,7 @@ impl Journal {
         let units = members.div_ceil(UNIT_ENTRIES).saturating_add(1);
         let paced_us = units.saturating_mul(self.policy.paced_unit_ns().div_ceil(1_000));
         let shared_us = volume.unit_share_span(units.saturating_mul(2));
-        let walks = (self.policy.n_max() as u64).div_ceil(UNIT_ENTRIES);
+        let walks = (self.policy.n_max() as u64).div_ceil(u64::from(self.policy.walk_slots()));
         let asked_us = walks
             .saturating_mul(self.pace.turn_us)
             .saturating_add(paced_us.max(shared_us));

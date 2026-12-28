@@ -19,7 +19,7 @@ use crate::storage::store::Key;
 use crate::storage::store::sim::Arm;
 use crate::storage::{CacheVersion, CaptureConfig, DeviceStatus, IO_UNIT, Operation, Storage};
 
-const SEED: u64 = 9;
+pub(super) const SEED: u64 = 9;
 const KEYS: u64 = 12;
 const TURNS: usize = 4096;
 
@@ -85,7 +85,7 @@ fn clocks() -> (Rc<Cell<u64>>, Clocks) {
     clocks_stepping(1)
 }
 
-fn clocks_stepping(every: u64) -> (Rc<Cell<u64>>, Clocks) {
+pub(super) fn clocks_stepping(every: u64) -> (Rc<Cell<u64>>, Clocks) {
     let (tick, ticks) = ticking(every);
     let open = Box::new(|_: &dyn Fn() -> bool| Ok(ScriptedClock::trusted()));
     (tick, Clocks::over(open, ticks))
@@ -102,7 +102,7 @@ fn watched(rig: &mut Sim<'_>) -> Rc<RefCell<Option<SimControl>>> {
     kept
 }
 
-fn fill(key: u64, version: u64) -> Request {
+pub(super) fn fill(key: u64, version: u64) -> Request {
     Request {
         op: Op::Fill,
         key,
@@ -706,7 +706,7 @@ fn a_run_under_the_plan_s_journal_ends_whole_and_its_restart_opens_warm_from_the
     assert_eq!(load["fill_bytes_acknowledged"], load["fill_bytes_staged"]);
 }
 
-fn planned_shape(keys: u64) -> Shape {
+pub(super) fn planned_shape(keys: u64) -> Shape {
     let shape = Shape {
         bytes: 512 << 20,
         keys,

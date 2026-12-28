@@ -7,7 +7,7 @@ use self::pass::{Pass, driven};
 use super::super::journal::{Admit, Cause, Clock, Counts, Ended, Planned, Refused, Stored};
 use super::super::owner::{CellRig, Cut};
 use super::planned_record;
-use crate::failover::records::{CoveragePage, Layout, ShardRecord};
+use crate::failover::records::{CoveragePage, Layout, Reach, ShardRecord, UNIT_ENTRIES};
 use crate::failover::restart::FENCE_ROUNDS;
 use crate::failover::retire::Target;
 use crate::host::plan::INTERVALS;
@@ -39,7 +39,7 @@ const PAGE_CAP: std::num::NonZeroU32 =
 impl Store {
     fn seeded<D: Disk>(
         volume: &RigVolume<'_, '_, D>,
-        layout: Layout,
+        (layout, alone): (Layout, bool),
         stored: Option<&Stored>,
     ) -> Result<Self, Cut> {
         let session = volume.tenure();
@@ -75,9 +75,10 @@ impl Store {
             }
         }
         let fencing = Fencing::fenced(&mut client, read.value(), session, INTERVALS, FENCE_ROUNDS);
+        let possible = PossiblyNamed::new((seed.shard, session.get()), layout, checkpoint);
         Ok(Self {
             read,
-            possible: PossiblyNamed::new((seed.shard, session.get()), layout, checkpoint),
+            possible: possible.drained(alone),
             client,
             own,
             fencing: fencing.map_err(|refused| Cut::new(format!("coverage {refused:?}")))?,
@@ -130,16 +131,21 @@ impl Journal {
     }
 
     fn seeded<D: Disk>(
-        volume: &RigVolume<'_, '_, D>,
+        volume: &mut RigVolume<'_, '_, D>,
         (layout, bounds, capture): Planned,
         stored: Option<&Stored>,
         (now, admit): (Clock<'_>, Admit<'_>),
     ) -> Result<Self, Cut> {
-        let store = Store::seeded(volume, layout, stored)?;
+        let table = volume.table_mut();
+        let kind = table.attach_facts().map(|facts| facts.kind);
+        let walk = kind.map_or(UNIT_ENTRIES as u32, crate::storage::AttachShape::walk_slots);
+        let alone = (table.single_reach()).is_some_and(|stated| stated.reach() != Reach::Shared);
+        let store = Store::seeded(volume, (layout, alone), stored)?;
         admit()?;
         let at = now().ok_or_else(|| Cut::new("clock"))?;
         let policy = CapturePolicy::new(capture, at, &mut EngineBudget::new(usize::MAX))
             .and_then(|policy| policy.in_runs(volume.pass_run()))
+            .and_then(|policy| policy.walking(walk))
             .map_err(|error| Cut::new(format!("capture-policy {error:?}")))?;
         Ok(Self {
             store,
@@ -262,6 +268,7 @@ impl Journal {
                 self.pace.due = true;
                 Refused::By(Cause::Capacity)
             }
+            Ok(Some(Cause::Capacity)) if !self.frees() => Refused::By(Cause::Region),
             Ok(Some(cause)) => Refused::By(cause),
             Ok(None) => Refused::Closed,
             Err(_) => Refused::Unread,
