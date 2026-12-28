@@ -15,6 +15,7 @@ use super::authority::{
 };
 use super::commands::local_records;
 use super::commands_tests::custody::Cycle;
+use super::instant_tests::heard;
 use super::owner::Tenured;
 use super::owner_tests::{Doubled, Run, entry as device, rig, shape, tenured_by};
 use crate::bind::authority_tests::{Placement, Setup, owner_records, owner_setup};
@@ -617,6 +618,74 @@ fn an_entry_placed_between_the_look_and_the_publish_stays_byte_for_byte_and_prep
         ended, expected,
         "for each form of the command: its status, whether the planted bytes stand under the planted inode, \
          the state directory's names, what it printed, and the last step its write reached"
+    );
+}
+
+/// The single-host command holds the state directory to the local record's check again ahead of the record's
+/// write, behind its writes of `host.key` and `assignment`. The step script's observer stands in for a writer
+/// that holds no owner lock: at the rename step that finds the assignment's staging entry standing, which lies
+/// behind the look that admitted the directory and ahead of the record's write, it sets the state directory
+/// to mode 0750, which that check refuses. The command then ends 1, tells the refused directory as the
+/// record's write names it, with the wipe's words the reasons share, and prints nothing. It makes no third
+/// file: its write reaches two creations, and the directory holds the lock file and the two other files, with
+/// no entry under the record's name or its staging name. A command that checked the directory at its look
+/// alone writes and syncs the record there and refuses only its read back, with the record left standing. The
+/// command runs in a child whose standard error the case reads.
+#[test]
+fn a_directory_refused_behind_the_two_other_writes_ends_prepare_1_ahead_of_the_record_s_write() {
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::gated::authority_tests::a_directory_refused_behind_the_two_other_writes_ends_prepare_1_ahead_of_the_record_s_write",
+        std::time::Duration::from_secs(120),
+        || {
+            let _live = Live::enter();
+            let words = taken();
+            let signed = Assigned::new("us-east-1a".to_owned(), Reach::Instance).unwrap();
+            let mut cycle = Cycle::new();
+            handed(&mut cycle, words.each_ref().map(String::as_str));
+            wiped(&mut cycle);
+            let (state, lay) = stated(&cycle.var()).unwrap();
+            let dir = held(&state);
+            let staging = state.join(format!("assignment{STAGING_SUFFIX}"));
+            let held_state = state.clone();
+            SCRIPT.set(Some(Script {
+                outcomes: Vec::new(),
+                reached: Vec::new(),
+                observe: Box::new(move |step| {
+                    if step == RecordStep::Rename && staging.exists() {
+                        let mode = std::fs::Permissions::from_mode(0o750);
+                        std::fs::set_permissions(&held_state, mode).unwrap();
+                    }
+                }),
+            }));
+            let mut out = Vec::new();
+            let signing = Some((&signed, &KEYS[0]));
+            let (status, told) = heard(|| locked_by(&dir, (&lay, signing), &mut out));
+            let script = SCRIPT.take().expect("the script the case set");
+            let creations = script.reached.iter();
+            let creations = creations.filter(|(step, _)| *step == RecordStep::Create);
+            let names = std::fs::read_dir(&state).unwrap();
+            let mut names: Vec<_> = names.map(|entry| entry.unwrap().file_name()).collect();
+            names.sort();
+            let ended = (
+                status,
+                told,
+                entry(&state).2 & 0o7777,
+                creations.count(),
+                names,
+                String::from_utf8(out).unwrap(),
+            );
+            let reason = format!(
+                "cell: the authority record: StateDirectory; its entry may stand, and a wipe removes it, only \
+                 {QUIET}\n"
+            );
+            let others = ["assignment", "bind.lock", "host.key"].map(std::ffi::OsString::from);
+            let expected = (Some(1), reason, 0o750, 2, others.to_vec(), String::new());
+            assert_eq!(
+                ended, expected,
+                "the command's status, what it told, the state directory's mode, the creations its write \
+                 reached, the state directory's names, and what it printed"
+            );
+        },
     );
 }
 
