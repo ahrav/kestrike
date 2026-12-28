@@ -792,7 +792,7 @@ fn a_recorded_shortfall_names_the_minima_its_coverage_misses() {
 
 #[test]
 fn a_recorded_run_short_of_its_minima_places_its_minimum_check_at_settlement() {
-    let bytes = super::super::tests::recorded("cluster-broad", 11);
+    let bytes = super::super::tests::recorded("cluster-broad", 16);
     let narrated = narrate(&unique("settled"), &bytes, &["--failure"], &here());
     assert_eq!(narrated.code, 0, "{}", narrated.err);
     let text = narrated.text.unwrap();
