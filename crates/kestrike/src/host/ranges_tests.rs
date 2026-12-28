@@ -1,7 +1,6 @@
-use super::{first_range, first_start, other_layouts};
+use super::{first_start, head, other_layouts, vet};
 use crate::bind::{DeviceKind, NvmeBinding};
 use crate::failover::fresh::tests as fresh_tests;
-use crate::failover::identity::Split;
 use crate::failover::records::{
     Label, LabelState, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
 };
@@ -10,10 +9,10 @@ use crate::host::plan::tests::{configured, cpus};
 use crate::host::recover::Role;
 use crate::host::recover_reach_tests::mapped;
 use crate::net::ownership::Shard;
-use crate::storage::FormatId;
 use crate::storage::store::Key;
 use crate::storage::store::sim::{Arm, Shared};
 use crate::storage::store_tests::{client, seed_shard};
+use crate::storage::{FormatId, Head, HeadSlots, Labeled};
 
 const DRIVE: &str = "vol-0123456789abcde";
 const FIRST: &str = "vol-0123456789abcde20";
@@ -29,8 +28,7 @@ fn entry(kind: DeviceKind, name: &str) -> NvmeBinding {
 }
 
 fn ranged(name: &str) -> Plan {
-    let (_, split) = Split::of(name).expect("a range's name");
-    Plan::of_range(&configured(), cpus(), &entry(DeviceKind::Nvme, name), split).unwrap()
+    Plan::of_range(&configured(), cpus(), &entry(DeviceKind::Nvme, name)).unwrap()
 }
 
 fn whole(kind: DeviceKind, name: &str) -> Plan {
@@ -248,14 +246,23 @@ fn named(state: LabelState) -> Option<Label> {
     Some(Label { state, id: ID })
 }
 
+const SLOTS: HeadSlots = HeadSlots::Roots(ID, None);
+
+fn handed(first: Labeled) -> Result<Option<Head>, String> {
+    Ok(Some(Head {
+        slots: SLOTS,
+        first,
+    }))
+}
+
 #[test]
 fn a_range_above_the_first_reads_the_first_range_s_label_from_the_shard_record_that_names_it_active()
  {
     let plan = ranged(LAST);
-    let naming = |shard: Option<ShardRecord>| {
+    let naming = |state: VolumeState, shard: Option<ShardRecord>| {
         let record = VolumeRecord {
             shard: shard.map(|shard| shard.shard),
-            ..volume(FIRST, VolumeState::Active)
+            ..volume(FIRST, state)
         };
         let store = stored(&[record]);
         if let Some(shard) = shard {
@@ -263,41 +270,55 @@ fn a_range_above_the_first_reads_the_first_range_s_label_from_the_shard_record_t
         }
         store
     };
-    let read = |store: &Shared| first_range(&plan, &mut client(store), LAST);
-    assert_eq!(read(&stored(&[])), Ok(None), "no record of the first range");
+    let read = |store: &Shared| head(&plan, &mut client(store), LAST, SLOTS);
+    let unrecorded = handed(Labeled::Unlabeled);
     assert_eq!(
-        read(&naming(None)),
-        Ok(None),
+        read(&stored(&[])),
+        unrecorded,
+        "no record of the first range"
+    );
+    assert_eq!(
+        read(&naming(VolumeState::Active, None)),
+        unrecorded,
         "a record that names no shard"
     );
-    for state in [LabelState::Pending, LabelState::Committed] {
-        let store = naming(Some(first_shard(FIRST, named(state))));
-        assert_eq!(read(&store), Ok(Some(ID)), "{state:?}");
-    }
+    let live = |label| naming(VolumeState::Active, Some(first_shard(FIRST, label)));
     assert_eq!(
-        read(&naming(Some(first_shard(FIRST, None)))),
-        Ok(None),
-        "no label"
+        read(&live(named(LabelState::Pending))),
+        handed(Labeled::Pending(ID))
     );
+    assert_eq!(
+        read(&live(named(LabelState::Committed))),
+        handed(Labeled::Committed(ID))
+    );
+    assert_eq!(read(&live(None)), unrecorded, "no label");
     let elsewhere = first_shard("vol-0123456789abcde30", named(LabelState::Committed));
     assert_eq!(
-        read(&naming(Some(elsewhere))),
+        read(&naming(VolumeState::Active, Some(elsewhere))),
         Ok(None),
-        "another active volume"
+        "the first range's shard moved to another volume, and the roots it left are recorded ones"
     );
-    let store = naming(Some(first_shard(FIRST, named(LabelState::Committed))));
+    for retired in [VolumeState::Retired, VolumeState::Deleted] {
+        let kept = first_shard(FIRST, named(LabelState::Committed));
+        assert_eq!(
+            read(&naming(retired, Some(kept))),
+            Ok(None),
+            "{retired:?}: a retired first range hands on no head"
+        );
+    }
+    let store = live(named(LabelState::Committed));
     for nth in 0..2 {
         let mut reader = client(&store);
         (0..nth).for_each(|_| store.schedule(Arm::Pass));
         store.schedule(Arm::Unavailable);
-        let refused = first_range(&plan, &mut reader, LAST).unwrap_err();
+        let refused = head(&plan, &mut reader, LAST, SLOTS).unwrap_err();
         assert!(
             refused.ends_with("failed: Unavailable"),
             "read {nth}: {refused}"
         );
         assert_eq!(
-            first_range(&plan, &mut reader, LAST),
-            Ok(Some(ID)),
+            head(&plan, &mut reader, LAST, SLOTS),
+            handed(Labeled::Committed(ID)),
             "read {nth}"
         );
     }
@@ -308,11 +329,48 @@ fn the_first_range_and_a_whole_drive_read_no_label() {
     let store = stored(&[volume(FIRST, VolumeState::Active)]);
     let before = asked(&store);
     assert_eq!(
-        first_range(&ranged(FIRST), &mut client(&store), FIRST),
+        head(&ranged(FIRST), &mut client(&store), FIRST, SLOTS),
         Ok(None)
     );
     let drive = whole(DeviceKind::Nvme, DRIVE);
-    assert_eq!(first_range(&drive, &mut client(&store), DRIVE), Ok(None));
-    assert_eq!(first_range(&drive, &mut client(&store), LAST), Ok(None));
+    assert_eq!(head(&drive, &mut client(&store), DRIVE, SLOTS), Ok(None));
+    assert_eq!(head(&drive, &mut client(&store), LAST, SLOTS), Ok(None));
     assert_eq!(asked(&store), before);
+}
+
+#[test]
+fn the_vetting_step_holds_the_records_check_and_the_read_of_the_drive_s_other_layouts() {
+    let plan = whole(DeviceKind::Nvme, DRIVE);
+    let own = VolumeRecord {
+        layout: plan.layout(),
+        ..volume(DRIVE, VolumeState::Active)
+    };
+    let shard = ShardRecord {
+        reach: Reach::Instance,
+        ..fresh_tests::shard_record(0)
+    };
+    let store = stored(&[own.clone(), volume(LAST, VolumeState::Active)]);
+    assert_eq!(
+        plan.vet(&own, &shard),
+        Ok(()),
+        "premise: the plan's own records admit a whole drive over a live range"
+    );
+    let words = "the drive is live under another layout: the volume record of vol-0123456789abcde21 is Active";
+    assert_eq!(
+        vet(&plan, &mut client(&store), Role::Fresh, &own, &shard),
+        Err(words.to_owned())
+    );
+    let before = asked(&store);
+    let misnamed = VolumeRecord {
+        layout: plan.layout(),
+        ..volume(LAST, VolumeState::Active)
+    };
+    let refused = vet(&plan, &mut client(&store), Role::Fresh, &misnamed, &shard);
+    assert_eq!(
+        refused,
+        plan.vet(&misnamed, &shard),
+        "the records' refusal comes first"
+    );
+    assert!(refused.is_err());
+    assert_eq!(asked(&store), before, "and no read follows it");
 }

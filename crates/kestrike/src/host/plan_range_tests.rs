@@ -19,9 +19,10 @@ fn entry(kind: DeviceKind, name: &str, capacity: u64) -> NvmeBinding {
 }
 
 fn ranged(name: &str, count: u8, index: u8) -> Plan {
-    let split = Split::new(count, index).unwrap();
     let entry = entry(DeviceKind::Nvme, name, CAPACITY);
-    Plan::of_range(&configured(), cpus(), &entry, split).expect("the range plans")
+    let plan = Plan::of_range(&configured(), cpus(), &entry).expect("the range plans");
+    assert_eq!(plan.range(), Split::new(count, index), "{name}");
+    plan
 }
 
 fn whole(kind: DeviceKind, name: &str) -> Plan {
@@ -102,18 +103,15 @@ fn a_plan_of_a_whole_device_hands_the_driver_no_slice_on_every_kind_and_length_o
 
 #[test]
 fn a_plan_refuses_a_range_that_its_entry_does_not_name_and_a_volume_longer_than_the_range() {
-    let last = Split::new(2, 1).unwrap();
     let refused = |kind, name: &str, capacity, config: &Config| {
         let entry = entry(kind, name, capacity);
-        Plan::of_range(config, cpus(), &entry, last)
+        Plan::of_range(config, cpus(), &entry)
             .map(drop)
             .map_err(|refused| refused.keys)
     };
     let config = configured();
     let none: &[&str] = &[];
     let unnamed = [
-        (DeviceKind::Nvme, "vol-0123456789abcde20"),
-        (DeviceKind::Nvme, "vol-0123456789abcde31"),
         (DeviceKind::Nvme, "vol-0123456789abcde"),
         (DeviceKind::Nvme, "vol-0123456789abcd21"),
         (DeviceKind::Nvme, "vol-0123456789abcde22"),

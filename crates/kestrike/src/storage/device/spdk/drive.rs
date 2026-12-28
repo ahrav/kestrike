@@ -9,14 +9,14 @@
 //!   clear.
 //! - DISABLE-LAST: the holder starts the controller's disable only while every range reads [`SeatPhase::Free`],
 //!   [`SeatPhase::Quiet`], [`SeatPhase::Drained`] or [`SeatPhase::Ended`].
-//! - ONE-TENURE: each lend numbers its tenure in the range's phase word. A driver moves the phase only while
-//!   the word holds its own tenure, and a driver that proved its stop swaps the range's cell for one of its own
-//!   before the phase reads [`SeatPhase::Drained`].
+//! - ONE-TENURE: each lend numbers its tenure in the range's phase word. A driver changes the phase only while
+//!   the phase word holds the driver's tenure. After storing [`SeatPhase::Quiet`] or [`SeatPhase::Drained`],
+//!   the driver uses its own cell.
 
 use std::ffi::c_void;
 use std::ptr::NonNull;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use spdk_sys as sys;
 
@@ -31,6 +31,7 @@ use super::super::staging::{self, Slots};
 use super::{SpdkAttachError, SpdkConfig, SpdkDisk, State, off_grain};
 use crate::bind::{BootMark, DeviceLock, Host, NvmeBinding, OwnerLock};
 use crate::failover::admission::AdmissionError;
+use crate::failover::identity::Split;
 use crate::failover::record::LocalRecord;
 use crate::native::{ArenaRegistration, DeviceLease, DeviceStopped, RangeTenure};
 use crate::storage::HeadSlots;
@@ -45,6 +46,8 @@ pub struct Shared {
     disabled: AtomicBool,
     /// One word a range: its [`SeatPhase`] in the low three bits and the count of its lends above them.
     phases: Box<[AtomicU64]>,
+    /// Each range retains its driver's `DeviceLease` after the driver drops.
+    leases: Box<[Mutex<Option<DeviceLease>>]>,
 }
 
 impl Shared {
@@ -116,12 +119,12 @@ impl Holder for Lent {
         }
     }
 
-    fn turned(&self, phase: SeatPhase) {
+    fn turned(&self, phase: SeatPhase) -> bool {
         let from: &[SeatPhase] = match phase {
             SeatPhase::Stopping => &[SeatPhase::Lent],
             _ => &CALLING,
         };
-        (self.shared).turn(self.range, Some(self.tenure), from, phase);
+        (self.shared).turn(self.range, Some(self.tenure), from, phase)
     }
 
     fn disabled(&self) -> bool {
@@ -140,6 +143,11 @@ impl Holder for Lent {
 
     fn proof(&self, lease: DeviceLease) -> DeviceStopped {
         lease.drained(self.tenure())
+    }
+
+    fn left(&self, lease: DeviceLease) {
+        let slot = &self.shared.leases[self.range];
+        *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(lease);
     }
 }
 
@@ -239,8 +247,8 @@ pub enum LendRefusal {
         ranges: u32,
     },
     Slice(LimitsError),
-    /// Two ranges share a byte of the namespace.
-    Overlap,
+    Config,
+    Split,
     /// The range is lent, or the drive has no range of that index.
     Taken,
     /// The drive closes: a range did not drain, or the controller is lost.
@@ -287,16 +295,26 @@ pub struct Seat<N: Native = Spdk> {
     acceptance: DeviceAcceptance,
     device: DeviceLock,
     entry: NvmeBinding,
-    /// The holder's one reading of the drive's first two root slots, made ahead of its first lend.
+    /// `head` holds the holder's reading of the drive's first two root slots.
     head: HeadSlots,
     _native: std::marker::PhantomData<N>,
 }
 
-// SAFETY: a seat's queue pairs and staging cell belong to its tenure's thread while the range reads a phase of
-// `CALLING` or `SeatPhase::Quiet`. The holder uses them only while the range reads `SeatPhase::Ended`, which the
-// driver's drop stored, or `SeatPhase::Free`, which follows a driver that swapped the cell for its own
-// (ONE-TENURE). The controller, namespace and PCI handles stay allocated until the holder detaches, which
-// DISABLE-LAST places after every driver's last native call.
+// SAFETY: one thread uses a range's queue pairs and staging cell in each phase of the range's word. The
+// thread that gives them up stores the next phase after its last use of them, and the thread that takes
+// them reads that phase before its first use.
+//
+// | Phase word                    | Exclusive user of the range's queue pairs and staging cell          |
+// |-------------------------------|---------------------------------------------------------------------|
+// | `Free`                        | the holder, which lends them                                        |
+// | `Lent`, `Stopping`, `Overdue` | the tenure's thread: the seat, and the driver made of it            |
+// | `Quiet`                       | the holder, whose disable completes the open commands into the cell |
+// | `Drained`                     | the holder, which frees the range                                   |
+// | `Ended`                       | the holder, which polls the pairs and reads the cell                |
+//
+// The tenure's driver stores `Quiet` and `Drained`, and after either store it uses an empty cell of its own
+// (`SpdkDisk::leave`). The driver's drop stores `Ended`. The controller, namespace and PCI handles stay
+// allocated until the holder detaches, which DISABLE-LAST places after every driver's last native call.
 unsafe impl<N: Native> Send for Seat<N> {}
 
 impl<N: Native> Seat<N> {
@@ -322,15 +340,25 @@ pub struct Drive<'l, N: Native = Spdk> {
     per: usize,
     limits: Limits,
     entry: NvmeBinding,
-    /// The holder's one reading of the drive's first two root slots, made ahead of its first lend.
-    head: HeadSlots,
     closing: Option<u64>,
     disabling: Option<u64>,
     mark: Option<BootMark>,
+    _end: LossAtDrop,
+}
+
+struct LossAtDrop(Arc<Shared>);
+
+impl Drop for LossAtDrop {
+    fn drop(&mut self) {
+        if !self.0.disabled.load(Ordering::Acquire) {
+            self.0.lost.store(true, Ordering::Release);
+        }
+    }
 }
 
 impl<'l, N: Native> Drive<'l, N> {
-    /// Splits the queue pairs of `disk` evenly over `ranges`, each a name and a slice, gives each range a
+    /// Splits the namespace of `disk` into `count` ranges, each named and placed by [`Split`] from
+    /// `entry.volume` and `entry.capacity`, splits the queue pairs evenly over them, gives each range a
     /// staging cell for `config.queue_depth` commands, and registers the controller's timeout callback over
     /// the table from queue pair to cell. `disk` attached the whole namespace of `entry` with no pair and no
     /// authority, and holds no command.
@@ -342,13 +370,15 @@ impl<'l, N: Native> Drive<'l, N> {
         mut disk: SpdkDisk<'l, N>,
         config: SpdkConfig,
         entry: &NvmeBinding,
-        ranges: &[(&str, Slice)],
-        head: HeadSlots,
+        count: u8,
     ) -> Result<Self, (LendRefusal, Box<SpdkDisk<'l, N>>)> {
         let split = |disk: &mut SpdkDisk<'l, N>| {
             let idle = disk.state == State::Running && disk.staging().accepted() == 0;
             if !idle || disk.own.is_some() || disk.authority.is_some() {
                 return Err(LendRefusal::Driver);
+            }
+            if !config.is_valid() {
+                return Err(LendRefusal::Config);
             }
             let held = &disk.facts.identity;
             let named = (entry.bdf.as_str(), entry.nsid, entry.serial.as_str());
@@ -357,32 +387,33 @@ impl<'l, N: Native> Drive<'l, N> {
             {
                 return Err(LendRefusal::Entry);
             }
+            let range = |index| {
+                let split = Split::new(count, index)?;
+                let (base, length) = split.span(entry.capacity)?;
+                Some((split.name(&entry.volume)?, Slice { base, length }))
+            };
+            let ranges: Option<Vec<(String, Slice)>> = (0..count.max(1)).map(range).collect();
+            let ranges = ranges.ok_or(LendRefusal::Split)?;
             let granted = disk.pairs.len();
-            let per = granted.checked_div(ranges.len()).unwrap_or(0);
+            let per = granted / ranges.len();
             if per == 0 {
                 let (granted, ranges) = (granted as u32, ranges.len() as u32);
                 return Err(LendRefusal::Pairs { granted, ranges });
             }
-            for (index, (_, slice)) in ranges.iter().enumerate() {
+            for (_, slice) in &ranges {
                 let placed = slice.on(disk.limits.capacity, |base| off_grain(&disk.facts, base));
-                let slice = placed.map_err(LendRefusal::Slice)?;
-                let end = slice.base + slice.length;
-                let apart =
-                    |other: &Slice| other.base >= end || other.base + other.length <= slice.base;
-                if !ranges[..index].iter().all(|(_, other)| apart(other)) {
-                    return Err(LendRefusal::Overlap);
-                }
+                placed.map_err(LendRefusal::Slice)?;
             }
-            Ok(per)
+            Ok((per, ranges))
         };
-        let per = match split(&mut disk) {
-            Ok(per) => per,
+        let (per, ranges) = match split(&mut disk) {
+            Ok(split) => split,
             Err(refusal) => return Err((refusal, Box::new(disk))),
         };
         let limits = disk.limits.over(config.queue_depth, per as u32);
-        let ranges: Box<[Range]> = (ranges.iter())
-            .map(|&(name, slice)| Range {
-                name: name.to_owned(),
+        let ranges: Box<[Range]> = (ranges.into_iter())
+            .map(|(name, slice)| Range {
+                name,
                 slice,
                 slots: Slots::over(limits.depth, per as u32, limits.commands),
                 since: None,
@@ -418,15 +449,16 @@ impl<'l, N: Native> Drive<'l, N> {
             lost: Arc::default(),
             disabled: AtomicBool::new(false),
             phases: phases.collect(),
+            leases: ranges.iter().map(|_| Mutex::default()).collect(),
         });
         Ok(Self {
             disk,
+            _end: LossAtDrop(Arc::clone(&shared)),
             shared,
             ranges,
             per,
             limits,
             entry: entry.clone(),
-            head,
             closing: None,
             disabling: None,
             mark: None,
@@ -447,7 +479,7 @@ impl<'l, N: Native> Drive<'l, N> {
     ///
     /// `Closed` for a drive that closes, `Lock` where the device lock gives no share, and `Taken` for a
     /// range that is not [`SeatPhase::Free`].
-    pub fn lend(&mut self, range: usize) -> Result<Seat<N>, LendRefusal> {
+    pub fn lend(&mut self, range: usize, head: HeadSlots) -> Result<Seat<N>, LendRefusal> {
         if self.closing.is_some() || self.shared.lost.load(Ordering::Acquire) {
             return Err(LendRefusal::Closed);
         }
@@ -484,9 +516,22 @@ impl<'l, N: Native> Drive<'l, N> {
                 volume: held.name.clone(),
                 ..self.entry.clone()
             },
-            head: self.head,
+            head,
             _native: std::marker::PhantomData,
         })
+    }
+
+    pub fn close(&mut self, now: u64) {
+        self.closing.get_or_insert(now);
+    }
+
+    pub fn ended_proof(&mut self, range: usize) -> Option<DeviceStopped> {
+        let slot = self.shared.leases.get(range)?;
+        let word = self.shared.phases[range].load(Ordering::Acquire);
+        let ended = self.disk.state == State::Stopped || word & 7 == SeatPhase::Free as u64;
+        let lease = slot.lock().unwrap_or_else(PoisonError::into_inner);
+        let tenure = word >> 3;
+        (ended.then_some(lease)?.take()).map(|lease| lease.drained(RangeTenure { range, tenure }))
     }
 }
 

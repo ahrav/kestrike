@@ -12598,9 +12598,10 @@ in one process. Each owner has a range of the drive's units for itself and
 serves it in tenures. The holder, the thread that connected the controller
 and lends each owner its queue pairs, disables the controller and ends the
 process. The model states the rules by which one owner stops, ends or loses
-the drive beside the other, and by which the process ends. The tree runs one
-owner on a controller, so the model stands by itself: no case replays it
-against an implementation.
+the drive beside the other, and by which the process ends. The drive that
+lends its ranges
+([drive.rs](../crates/kestrike/src/storage/device/spdk/drive.rs)) runs these
+rules, and no case replays the model against it.
 
 The finite instance has two ranges, at most three tenures a range, at most
 two writes a range that can still land, and one restart of the process. An
@@ -12664,6 +12665,13 @@ Abstractions:
 - A completion is read only while the owner serves or stops. A quiet owner's
   range drains no further.
 - A disable is one whose stop the driver proved.
+- The model holds writes alone. The code's drain waits for every accepted
+  command, a read among them, and no property speaks of a read that still
+  fills an owner's arena.
+- `submit` writes its own range's unit, so `writesStayInRange` holds in the
+  unchanged model by its own form. The rule rests on the proof of `place`
+  for a command inside its slice, and on the table case of a range's name
+  for the slice.
 - The host's IOMMU and the boot's mark, the time of the drain's bound, the
   shard records, the serving window, the bytes of a record and an owner of a
   whole drive, whose stop stays the controller's, are outside the model.

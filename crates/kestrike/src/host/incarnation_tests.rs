@@ -9474,7 +9474,6 @@ fn an_incarnation_whose_time_namespace_is_unread_ends_the_same_way() {
 fn a_first_start_on_a_drive_that_is_live_under_another_layout_ends_ahead_of_every_write_and_of_the_connect()
  {
     use crate::bind::DeviceKind;
-    use crate::failover::identity::Split;
     use crate::host::plan::Plan;
     use crate::host::plan::tests::{configured, cpus};
     use crate::host::ranges::first_start;
@@ -9488,8 +9487,7 @@ fn a_first_start_on_a_drive_that_is_live_under_another_layout_ends_ahead_of_ever
         ..mapped(DeviceKind::Nvme)
     };
     let whole = Plan::of(&configured(), cpus(), Some(&entry(DRIVE))).unwrap();
-    let last = Split::new(2, 1).unwrap();
-    let ranged = Plan::of_range(&configured(), cpus(), &entry(LAST), last).unwrap();
+    let ranged = Plan::of_range(&configured(), cpus(), &entry(LAST)).unwrap();
     for (plan, own, other) in [(&whole, DRIVE, LAST), (&ranged, LAST, DRIVE)] {
         let named = |name: &str| VolumeRecord {
             volume: VolumeId::new(name).unwrap(),

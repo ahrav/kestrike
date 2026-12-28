@@ -3406,7 +3406,7 @@ fn a_single_reach_tenure_carries_the_head_its_inputs_state_and_none_where_they_s
     use crate::storage::{FormatId, Head, HeadSlots};
     let head = Head {
         slots: HeadSlots::Roots(FormatId([0x22; 16]), None),
-        first: Some(FormatId([0x44; 16])),
+        first: crate::storage::Labeled::Committed(FormatId([0x44; 16])),
     };
     for reach in reaches() {
         for stated in [None, Some(head)] {

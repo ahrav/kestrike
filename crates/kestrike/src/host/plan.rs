@@ -1168,19 +1168,15 @@ impl Plan {
         config: &Config,
         recovery: CpuSet,
         mapped: &NvmeBinding,
-        split: Split,
     ) -> Result<Self, Refused> {
-        let named = Split::of(&mapped.volume).map(|(_, named)| named);
-        if !AttachShape::splits(mapped.kind) || named != Some(split) {
+        let named = Split::of(&mapped.volume).filter(|_| AttachShape::splits(mapped.kind));
+        let Some((_, split)) = named else {
             return Err(refused(&[])(format!(
-                "the mapped entry of kind {:?} under the name {} is not range {} of {} of an `nvme` drive: a \
+                "the mapped entry of kind {:?} under the name {} is no range of an `nvme` drive: a \
                  range's name is `vol-`, 15 digits, the count and the index",
-                mapped.kind,
-                mapped.volume,
-                split.index(),
-                split.count()
+                mapped.kind, mapped.volume
             )));
-        }
+        };
         let Some((base, length)) = split.span(mapped.capacity) else {
             return Err(refused(&VOLUME)(format!(
                 "a drive of {} bytes leaves one of {} ranges no whole GiB",
@@ -1445,7 +1441,7 @@ impl Plan {
     /// `vet` reports mismatches in this order: reach, volume name, layout. A plan of a range requires the volume's
     /// name to encode the planned range's count and index. For a local whole-drive plan, `vet` rejects a volume
     /// name that encodes a `Split`.
-    pub fn vet(&self, volume: &VolumeRecord, shard: &ShardRecord) -> Result<(), String> {
+    pub(crate) fn vet(&self, volume: &VolumeRecord, shard: &ShardRecord) -> Result<(), String> {
         if shard.reach != self.reach {
             let (recorded, planned) = (shard.reach, self.reach);
             return Err(format!(
