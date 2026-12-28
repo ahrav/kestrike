@@ -897,6 +897,8 @@ pub mod portable;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod prefetch;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod prefix_replay_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod prefix_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod prepare;
@@ -1181,7 +1183,7 @@ pub use device::{
 pub use device::{
     AtomicsRefusal, AttachFacts, AttachedIdentity, Boundary, DeriveRefusal, IDENTIFY_LEN,
     IdentifyFacts, IdentifyMalformed, IdentifyRaw, IdentifyRecord, IdentifySnapshot,
-    NamespaceAtomics, NvmeVersion, PersistenceProfile, ProfileKind, ProfileRefusal,
+    NamespaceAtomics, NvmeVersion, PersistenceProfile, ProfileKind, ProfileRefusal, QueueGrant,
     TornWriteFields, TransferLimits, UnitSource, VolatileWriteCache, completion_is_durable,
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -1366,8 +1368,6 @@ pub(crate) use volume::ENCODE_PANIC;
 pub use volume::WarmSource;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::checkpoint::{Encode, Encoded, Leftovers, Panicked, UnitDone, UnitRefused};
-#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-pub(crate) use volume::contain;
 #[cfg(all(test, not(loom), target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::helpers_run_on_one_thread;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -1382,6 +1382,8 @@ pub use volume::{
 };
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::{Bomb, Bound, Dropped, INLINE_RECOVERY, PARK_RECOVERY};
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use volume::{ChunkFold, contain};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::{Holder, JoinedRefusal, KeyRead};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -1424,7 +1426,7 @@ pub(crate) use volume::write_guard;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use volume::{
     AuthorityRefusal, AuthorityReport, BootClock, HoldState, PolledRefusal, PolledReport,
-    RegistrantJudgment, ServingAuthority, ServingClock,
+    RegistrantJudgment, ReportCounts, ServingAuthority, ServingClock,
 };
 #[cfg(all(
     any(test, feature = "measure"),

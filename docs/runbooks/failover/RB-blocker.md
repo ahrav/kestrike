@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 186 |
+| Revision | 189 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) on a shard of shared reach is retired to the spare through [RB-retirement](RB-retirement.md) exit B, unless [step M1](#step-m1-recognise-the-refusal) holds its request, which is then escalated; every other refusal is escalated, with the volume retained and unchanged. For a single-reach open that ends parked `other-device` or `blank-device`, or held `format-mismatch`, the operator retains both root slots (on an atomic area the whole root area, the device's first 32,768 bytes) and the shard record and escalates to `{escalation_owner}` with the owner entry and the shard record item, and for `format-mismatch` also with the device's persistence unit where read and the last serving build's `build.digest`. The record's label prints in the `label:` line of `kestrike-record 'shard#<shard>'` ([reading a store record](README.md#reading-a-store-record)), by its state and its format ID in hexadecimal; reading a root's format ID from the device waits for its command (`TBD - BLOCKS EXECUTION`), as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a single-reach shard whose owner's host does not answer, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a parked owner over a single-reach device whose entry reads `entries.metadata` `other-device` or `blank-device` ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). No alarm row reads the label; at `E > 0` a held or parked owner entry at the record's tenure on a fresh owner report classes its shard blocked where the shard's state fixes no class and the loop does not read the owner lost (step 1's Action states the order), so `shard-blocked` can ticket it through step 1. One such entry is the exception: the entry of a restart held on a bump that was not sent ([A restart held on a store error](#a-restart-held-on-a-store-error)) gives its shard no class, so the shard reads `silent` unless its state, a lost owner or a successor's entry fixes another class, and `hold-store` is its page. |
@@ -134,7 +134,7 @@ with the agent, which keeps it in memory.
   state and each row this step reads outside the list: no second read supplies them, since a second read can meet
   the next tick's document. A row's `class` is the class its tick
   counted for the shard, so the list names every shard that tick counted as blocked, not only the one an entry
-  point named. `shard-blocked` counts a zone: while one shard of the zone reads `Blocked` a second one fires nothing on that row, so take the list again from each document read under a standing firing. Hold the document's time and the alarm's time as counts of whole seconds since the Unix epoch,
+  point named. `shard-blocked` counts a zone: while one shard of the zone reads `Blocked` a second one fires nothing on that row, so take the list again from each document read under a standing firing. The row fires on the third status in a row that counts a blocked shard and again only once 30 statuses in a row have counted none (`again` of the row in `failover/report/alarms.json`), so a second shard that turns `Blocked` meanwhile raises no ticket of its own: read every row of the list at each visit, not the first one alone, and of the other rows `shard-unserved` still pages for a second blocked shard that nobody serves, since `zones.events.begun.unserved` rises for each shard that passes its bound while another shard's alarm stands ([RB-shard-unserved](RB-shard-unserved.md)). Hold the document's time and the alarm's time as counts of whole seconds since the Unix epoch,
   which read the same in every time zone, and record each count with its time in UTC. `observed_at_us` counts
   microseconds since that epoch, and `jq -r '.tick, (.observed_at_us / 1000000 | floor, todate)'` prints a
   document's `tick`, its whole seconds and its time in UTC, a line each. Take those lines from the one read
@@ -1048,7 +1048,10 @@ and fewer than `self_suspect` declarations stand (DECLARED-BRAKE in `failover/de
 health bit bars no nomination and a prober's own bit bars no DEAD vote, against a host that reads declared and
 against one that reads silent; a host that suspects its own link, or whose clock is untrusted, does neither. The
 standby's own declaration counts as one toward the brake, and a fault that a host does not declare is outside the
-brake. A DEAD vote that
+brake. A declaration counts from its first declared reading until the host's healthy heartbeat, and a record that
+names the standby for one more shard of the declaring host leaves it counted. `D` windows in a row with no
+heartbeat of the host leave it out until the host's next heartbeat. The host's next boot, a directory that replaces
+its heartbeat key or moves it to another partition, and records that name the host no more end it. A DEAD vote that
 reads declared counts toward no quorum beside a silent reading: a standby that stops hearing the declaring host
 nominates no shard of it until its own reading turns declared again. The declaration
 nominates the held shard and each other shard of the host whose tenure the host's unhealthy heartbeat leaves
@@ -1056,6 +1059,22 @@ out. That heartbeat lists each tenure whose last Report is younger than the rest
 tenure it lists on an active volume keeps its owner (`Watch::kept` in the same file). The takeover's
 compare-and-swap clears the standby's name, so one nomination yields at most one takeover (NAMED-STANDBY in
 `failover/takeover.rs`).
+
+The brake counts a host's declaration whatever the host still owns. A host's agent sets its health bit from the
+roles of its last accepted sync (`Agent::healthy` in `host/agent.rs`), so a host whose restart holds and that then
+reads no record keeps declaring after its standby has taken the held shard over, and every host that tracks it
+goes on counting the declaration. At the threshold of three (`SELF_SUSPECT` in `host/agent.rs`), while two such
+hosts declare, each later owner that holds is the third declaration at its own standby: that standby nominates
+nothing on declared evidence, and the later shard stays with its held owner for as long as the two read no record.
+The later hold pages as a hold does where no brake stands: at once by the row that reads its cause, on the first
+report that carries its entry (`hold-store`, `hold-device`, `hold-no-holder`, `hold-recorded-holder` and
+`unknown-recovery-write` in `failover/report/alarms.json`), and through `shard-unserved` once nobody has served
+the shard for longer than its bound. Either of two acts ends the count. Restore the two hosts' reads of the store
+([RB-store-degraded](RB-store-degraded.md)): each then accepts a sync whose records name another owner for the
+shard it lost, and its bit turns true where none of its other roles holds. Or start the two hosts' agents again:
+an agent that has accepted no sync sends no heartbeat (`Agent::beat` in `host/agent.rs`), and `D` windows in a row
+with no heartbeat of a host leave its declaration out of the count, so one host so restarted takes the count below
+three. The command that starts a host's agent again reads `TBD - BLOCKS EXECUTION`.
 
 ### Step H1: Read the hold's cause and the standby's readiness
 
@@ -1077,7 +1096,8 @@ compare-and-swap clears the standby's name, so one nomination yields at most one
   once, the standby's own host among them: the brake holds, and a correlated declaration nominates only with a
   second observer class; the only
   production observer class is the host agents' (`PROBER_CLASS`, `host/agent.rs`). Escalate to
-  `{escalation_owner}`. The record names no standby: no takeover ends the hold. The shard's need reads standby, not
+  `{escalation_owner}`, and name in the escalation each declaring host whose held shard the record shows moved:
+  the section's second paragraph gives the two acts that end such a host's count. The record names no standby: no takeover ends the hold. The shard's need reads standby, not
   fresh, while the owner's host reads live with a live attach of the active volume (`need_of` in
   `zone_loop/plan.rs`), so `need-fresh` stays quiet. The shard's row reads `Enrolling` while the loop plans a
   standby's enrollment, or `OwnerUnknown`, `NoCandidate` or `Closed` with the blocker that withholds it; the
@@ -2431,8 +2451,8 @@ While the remedy is open, the operator does not:
   is unread. On an `nvme` or `hdd` device the version follows
   the block-write verdict of each attach, which the report does not carry, and a test build or a `measure` build
   can seal a root above the range it declares; where the version a build wrote on the volume cannot be
-  established, it is unread. That digest is of the process that sealed the report, and an owner process of the host can run another build: where this runbook or the recovery guide names the `build.digest` of a build that served or refused a volume, it names that report's digest. A build's `kestrike-inspect format-set` prints its format set under the SHA-256 of the `kestrike-inspect` file alone, the `RecoveryBlock` row among its lines with each bound in decimal, `0x8004` as 32772 and `0x8005` as 32773. The last observed serving tenure is the last tenure that served only where no later tenure served the volume ahead of the refusal. The reports do not show that: the agent seals one report a report period from the last status it holds of each volume, so a `serving` status that a later one replaced within the period reaches no report, and the whole archive of sealed reports can lack a tenure that served. The read that binds the entry's volume and tenure to the executable of the owner that served it, the read that binds that executable to the build whose
-  `kestrike-inspect` printed a set, and the read that shows that no later tenure served the volume ahead of the refusal, read `TBD - BLOCKS EXECUTION`: until all three exist the last serving build's version is unread.  For an entry that reads
+  established, it is unread. That digest is of the process that sealed the report, and an owner process of the host can run another build: where this runbook or the recovery guide names the `build.digest` of a build that served or refused a volume, it names that report's digest. A build's `kestrike-inspect format-set` prints its format set under the SHA-256 of the `kestrike-inspect` file alone, the `RecoveryBlock` row among its lines with each bound in decimal, `0x8004` as 32772 and `0x8005` as 32773. A build earlier than the word answers it with `unknown argument format-set` at exit 2 ([RB-activation](RB-activation.md) step 11): the read of such a build's declared set, and the access to a build's `kestrike-inspect` file, read `TBD - BLOCKS EXECUTION`. The last observed serving tenure is the last tenure that served only where no later tenure served the volume ahead of the refusal. The reports do not show that: the agent seals one report a report period from the last status it holds of each volume, so a `serving` status that a later one replaced within the period reaches no report, and the whole archive of sealed reports can lack a tenure that served. The read that binds the entry's volume and tenure to the executable of the owner that served it, the read that binds that executable to the build whose
+  `kestrike-inspect` printed a set, and the read that shows that no later tenure served the volume ahead of the refusal, read `TBD - BLOCKS EXECUTION`: until all three exist the last serving build's version is unread. The first two of those reads, made for the refusing entry, give the root version that the refusing owner's own build writes on that area, and they are blocked for the same reason, since that entry's report names the digest of the process that sealed it: until they exist that version is unread as well.  For an entry that reads
   `unloadable` with `stale-write`, read also `entries.load_cause` and, where the entry carries it,
   `entries.retention` (`first_damage`, `failed_units`, `unread_units`, `suffix_damage`) from the same entry, and
   record each as read or unread. Two digests that differ show that processes of different bytes sealed the two reports. That alone shows no deploy and no change of the owner's recovery block version: the two reports can come from two hosts on two builds, and every rebuild changes
@@ -2618,7 +2638,7 @@ While the remedy is open, the operator does not:
   that names `RootArea`, or `Layout`, with a unit above 16384 bytes. Mark in the list each entry whose last serving
   build's version is unread: the two reads that bind an owner's entry to a build's printed format set, and the read that shows that no later tenure served the volume ahead of the refusal, read `TBD - BLOCKS EXECUTION` (step M1), so
   until all three exist the list holds every such `stale-write` and `unreadable` entry of the zone with that mark and the
-  two builds' `build.digest`. Mark each `foreign-format` entry that held, with `entries.serving` `withdrawn` or
+  two builds' `build.digest`. The mark covers the refusing owner's own version as well, which rests on the same two binding reads made for the refusing entry and is unread until they exist (step M1). Mark each `foreign-format` entry that held, with `entries.serving` `withdrawn` or
   `closed` and `entries.flip` false: it raised no request (step M1). Mark each `foreign-format` entry of a shard
   whose record states single reach: it raised no request, its row reads `RetirementRequested` only where
   `entries.flip` reads true, and step M3 does not serve it (step M1). List apart again every shard whose entry
@@ -4310,9 +4330,11 @@ stopped or its wait seals the entry of a refused local check. The second cause r
 states `detector.clock` `trusted`, or no clock, gives the blocker all the same once the bound passes with no
 wait entry. The wait entry is the proof of a wait (`evidence::waits` of the zone loop): an entry of the
 shard and its active volume with `entries.phase` `standby`, `entries.role` `standby`, `entries.named` true and
-`entries.readiness` other than `detached`. The blocker names the condition: the loop plans no
-step for it, reserves no other host and moves no ownership, and no alarm row reads its count,
-`zones.blockers.standby-stalled`. The shard is unserved, so the rows of an unserved shard fire for it:
+`entries.readiness` other than `detached`. The blocker names the condition and moves no ownership, and no
+alarm row reads its count, `zones.blockers.standby-stalled`. Inside the bound of the third cause the loop plans
+no step for it. Past that bound the loop names another host for the standby's place
+([the loop names another host](#the-loop-names-another-host-for-the-standbys-place)), whichever of the three
+causes holds. The shard is unserved, so the rows of an unserved shard fire for it:
 `shard-unserved` pages for it at its own bound, 1,083 s at the default configuration. A row
 under QUORUM-PREMISE reads `SelfSuspect` or `QuorumUnreachable` ahead of this blocker
 ([a lost owner whose standby cannot gather a quorum](#a-lost-owner-whose-standby-cannot-gather-a-quorum)), and a
@@ -4334,8 +4356,8 @@ one fresh window on the loop's clock, 150 s at a report period of 10 s (`ZoneBou
 the standby from one. The loop counts that time for one record `(g, owner, E)`, one standby and one active
 volume. It counts under an owner that reads lost alone: a silent owner, which the quorum premise takes with a
 lost one ([a lost owner whose standby cannot gather a quorum](#a-lost-owner-whose-standby-cannot-gather-a-quorum)),
-starts no count, and neither does an owner that the directory lists `retired` while its instance runs and its
-reports arrive. The count starts at the first tick that reads the owner lost and the standby live with its pair
+starts no count, and neither does an owner that the directory lists `retired` while its instance runs with
+passing checks, whether or not its reports arrive. The count starts at the first tick that reads the owner lost and the standby live with its pair
 enrolled, where the standby's report states no nomination that the takeover's fence would act on and the owner's attach
 of the active volume has not ended (`takes_over` in `failover/zone_loop/plan.rs`, `ZoneLoop::silent`). The time between two ticks in a row counts where both
 read that state and lie at most one fresh window apart. A tick that reads the owner other than lost or the
@@ -4374,12 +4396,67 @@ it answers a DEAD reading UNKNOWN, so the standby counts no DEAD vote from it
 ([a host that suspects itself](#a-host-that-suspects-itself)). A `detector.peers` that counts more suspected
 peers than the hosts the loop reads lost, on each host that tracks the standby, fits a standby whose heartbeats
 and probe requests reach no peer while its reports reach the store; the count names no host, so it shows that
-and proves nothing more. No decision names the operator's act for any of the three repairs: each reads
+and proves nothing more. Where the row reads `Enrolling` with the need `Fresh`, the loop is naming another host
+and the shard is served once that host's takeover commits; read the row again one bound later. Where it reads
+`Protected` with the blocker past the bound, one of the four states of the next subsection holds. No decision names the operator's act for any of the three repairs: each reads
 `TBD - BLOCKS EXECUTION`; escalate to `{escalation_owner}` with the
 shard's `target` from step 1, the standby's host and the readings. The row loses the blocker of the first two
 causes once the standby's report holds the wait entry and states no `untrusted` clock, and of the third once
 that report states the nomination or the count ends as stated above. A standby that nominates then takes
 the shard over on its detector's nomination.
+
+### The loop names another host for the standby's place
+
+Past the same bound the loop acts (LOST-OWNER-SUCCESSOR in `ZoneLoop::silent`, `Zone::need` in
+`failover/zone_loop/plan.rs`). The act and the
+blocker share the bound because both wait for one thing, a sound standby's stated nomination, and a standby
+that has stated none for that time is the one the row names. A shorter bound for the act, one silent window
+and one fresh window, names another host beside a standby that is heard again and takes its shard inside the
+blocker's bound (`a_standby_that_is_heard_again_inside_the_bound_takes_its_shard_with_no_blocker` in the fleet's
+`lost_owner_tests`). The act's clock is the stricter of the
+two. It counts an unbroken run of ticks that each read the state of the third cause and the report source whole
+beside the standby's host: every report read answered, and every other host heard inside the fresh window or
+read lost. A gap between two ticks past the fresh window, one read that fails or is refused, a second host that
+is silent, another record, standby, volume, enrollment or boot of the standby's reports, a tick that reads the
+shard in another state than `Protected` or `OwnerUnknown`, and a reconciler that starts each start the whole
+bound anew. So an outage of the reports, whole or in part, moves no standby, and the row can carry the blocker
+while the act still waits. A report that shows the standby's own suspicion ends the blocker's count and not the
+act's: such a row reads `SelfSuspect`, and the loop acts on it once the bound has passed.
+
+The act fails the standby for its census slot and nothing else. The loop reserves a host that holds no attach
+entry in the active volume's record, records and requests its attach, and designates it by the shard record's
+exact-version write once its pair is enrolled and its report holds its own wait entry; the row reads
+`Enrolling` with the need `Fresh` and keeps the blocker until that write. Each step is planned on a tick that
+reads the state again, and the reservation and the designation each read the record again: a standby that
+states its nomination ahead of the designation keeps its name, the fence ends the owner's attach for it, and the
+reserved host is designated for nobody. A standby that the record no longer names takes nothing over, since its
+takeover's compare-and-swap names it and the fence follows the named standby alone. The record's
+compare-and-swap, the detector's quorum, the device's generation and the takeover's fence decide who owns, as
+before. The new standby has the whole bound for its own first nomination.
+
+The active volume's record is the loop's memory of the hosts it tried. A lost owner drops no pair and this rule
+ends no attach, so each host the record named standby under the loss keeps its entry until the takeover's
+fence, and a reconciler that restarts reads the same entries. No host is named a second time, the first standby
+among them. A volume holds three live attaches, the lost owner's, the first standby's and one successor's, so
+one loss takes one successor; where a standby was replaced once beside a live owner
+([a standby whose host is silent beside a healthy instance](#a-standby-whose-host-is-silent-beside-a-healthy-instance))
+that replacement holds the third place, and a later loss beside a successor that states nothing gets no host.
+That limit of one replacement a shard stands as it is for a live owner, where the capacity end frees a place.
+The act's starts count with those of a silent standby's successor against one share of the attach start
+window, half of `attach_starts_per_window`.
+
+Four states stay with a person, and the row keeps the blocker of each:
+
+- **The time inside the bound.** 150 s at the default, counted anew behind each gap. Nobody serves the shard.
+- **A lost owner beside a standby whose host reads unknown.** The row reads `StandbyUnknown` with
+  `LossUnconfirmed`, and the loop names nobody ([step 1](#step-1-find-the-blocked-shard)).
+- **No eligible host.** Every other host is lost, retired, draining, under a move, at a limit, or holds an entry
+  of the volume. The row reads `Protected` with `StandbyStalled` and an empty plan.
+- **No free attach.** The volume holds three live attaches. The row reads the same, and the loop ends no attach
+  for it: an attach leaves by the takeover's fence, or by the end of a host that reads lost or is retired.
+
+A row under QUORUM-PREMISE, a row whose `closed` reads `EntryCap` and a shard at its move bound keep their own
+blocker and get no successor.
 
 ## A standby whose host is silent beside a healthy instance
 

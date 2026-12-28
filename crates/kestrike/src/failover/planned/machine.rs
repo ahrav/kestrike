@@ -18,8 +18,8 @@
 //!   a record holds ends above its cut, so a record with no own-session suffix whose ancestry still holds a
 //!   predecessor's suffix fails W3: its checkpoint does not cover that suffix;
 //! - W4: the newest coverage reading, fed after mutations stopped, shows no write that can still be acknowledged;
-//! - W5: the record names the transfer's target as standby; for a restart or roll, [`standby_met`] holds for the
-//!   record: it names a standby, or its reach is `Instance` or `Attached`;
+//! - W5: a transfer's record names the transfer's target as standby. [`Planned::refusal`] checks W5 for a transfer
+//!   alone;
 //! - W6: the deadline has not passed.
 //!
 //! A suffix that moved past the certified end while the certify ran certifies again at its settled end; the
@@ -34,8 +34,8 @@
 //!
 //! RESUME-BEFORE-WITHDRAWAL: from `Received`, `FillsStopped` and `Sealed` the machine leaves by [`Step::Resume`] or
 //! [`Step::Withdraw`]. A passed deadline resumes `deadline`; a record naming another tenure or leaving no room for
-//! the exit's attempt bumps, and a failed store request, resume `store`; a record without the required standby resumes
-//! `standby`; a refused or unusable Publish or certify, a transfer whose capture finds no free slot, and a W1 to W4
+//! the exit's attempt bumps, and a failed store request, resume `store`; a transfer's record whose standby is not its
+//! target resumes `standby`; a refused or unusable Publish or certify, a transfer whose capture finds no free slot, and a W1 to W4
 //! failure resume `cut`. WITHDRAWN-EXITS-ONLY-TO-CLOSED: from `Withdrawn` the machine leaves only by an exit or one
 //! restart.
 //!
@@ -44,7 +44,7 @@
 use std::num::{NonZeroU32, NonZeroU64};
 
 use crate::failover::planned::request::AuthenticatedRequest;
-use crate::failover::records::{ATTEMPTS_MAX, Host, NamedCheckpoint, Reach, ShardRecord};
+use crate::failover::records::{ATTEMPTS_MAX, Host, NamedCheckpoint, ShardRecord};
 use crate::failover::report::{ExitStatus, Restart, Resume};
 use crate::failover::retire::Target;
 use crate::net::ownership::Shard;
@@ -285,19 +285,6 @@ pub enum Step {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StartError {
     Tenure,
-}
-
-/// Whether `record` meets W5 for a restart or roll: `record.standby` is set, or `record.reach` is
-/// [`Reach::Instance`] or [`Reach::Attached`].
-pub(crate) fn standby_met(record: &ShardRecord) -> bool {
-    let alone = match record.reach {
-        Reach::Instance | Reach::Attached => true,
-        Reach::Shared => false,
-    };
-    let met = record.standby.is_some() || alone;
-    #[cfg(test)]
-    let met = met || tests::planted(tests::Plant::StandbyIgnored);
-    met
 }
 
 /// The planned-exit machine of one serving tenure; see the module documentation for its rules.
@@ -711,9 +698,8 @@ impl Planned {
     }
 
     /// The resume `record` forces before the withdrawal. [`Resume::Store`] comes first: the record names another
-    /// shard or tenure, or `self.budgeted()` returns false. [`Resume::Standby`] follows for a record that fails W5:
-    /// a transfer's record whose standby is not the target, and a restart's or roll's record that fails
-    /// [`standby_met`].
+    /// shard or tenure, or `self.budgeted()` returns false. [`Resume::Standby`] follows for a transfer's record whose
+    /// standby is not the target (W5).
     fn refusal(&self, record: &ShardRecord) -> Option<Resume> {
         let own = record.shard == self.shard && Target::of(record) == self.own;
         if !own || !self.budgeted() {
@@ -721,7 +707,7 @@ impl Planned {
         }
         let standby = match self.kind {
             ExitKind::Transfer { target } => record.standby == Some(target),
-            ExitKind::Restart | ExitKind::Roll { .. } => standby_met(record),
+            ExitKind::Restart | ExitKind::Roll { .. } => true,
         };
         (!standby).then_some(Resume::Standby)
     }
