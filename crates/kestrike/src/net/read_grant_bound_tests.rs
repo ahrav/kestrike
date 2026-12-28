@@ -385,3 +385,67 @@ fn a_read_inside_its_buffers_takes_its_next_command_past_the_clients_grant() {
         "the released buffer takes the next command although its first fragment is outside the grant"
     );
 }
+
+/// Nine retained chunks fill the slots of a request that reads `MAX_READ_AHEAD` commands ahead, and devices read
+/// the fourth and the ninth. The receipt of all eighteen fragments keeps those two chunks, and each later reap
+/// drops the chunk whose device returned it.
+#[test]
+fn a_full_request_keeps_the_chunk_of_its_last_slot_until_the_reap_after_its_device_returns_it() {
+    const FULL: usize = BUFFERS_PER_READ as usize + MAX_READ_AHEAD as usize;
+    let mut read = Read::<Tx>::start(MAX_READ_AHEAD, OPEN);
+    let held: Vec<Rc<Cell<bool>>> = (0..FULL)
+        .map(|at| Rc::new(Cell::new(at == 3 || at == FULL - 1)))
+        .collect();
+    let shares = |held: &[Rc<Cell<bool>>]| held.iter().map(Rc::strong_count).collect::<Vec<_>>();
+    for _ in 0..MAX_READ_AHEAD {
+        read.grant();
+    }
+    for (at, flag) in held.iter().enumerate() {
+        read.hand_off(Tx(plain(), flag.clone()));
+        if at == 0 {
+            read.grant();
+        }
+    }
+    assert_eq!(
+        (read.core.retained(read.id), read.commands),
+        (FULL, 0),
+        "premise: nine retained chunks fill the request's slots"
+    );
+    assert_eq!(
+        shares(&held),
+        vec![2; FULL],
+        "premise: each chunk is retained"
+    );
+    read.receipt(FULL as u32 * PER_CHUNK, OPEN);
+    let mut expected = vec![1; FULL];
+    (expected[3], expected[FULL - 1]) = (2, 2);
+    assert_eq!(
+        (read.core.retained(read.id), shares(&held)),
+        (2, expected.clone()),
+        "the receipt drops the seven passed chunks outside a device's read"
+    );
+    held[3].set(false);
+    assert_eq!(
+        read.core.reap(),
+        0,
+        "the request holds on for the chunk of its last slot"
+    );
+    expected[3] = 1;
+    assert_eq!(
+        (read.core.retained(read.id), shares(&held)),
+        (1, expected.clone()),
+        "the reap drops the fourth chunk alone"
+    );
+    held[FULL - 1].set(false);
+    assert_eq!(
+        read.core.reap(),
+        1,
+        "the last return ends the request's hold"
+    );
+    assert_eq!(
+        (read.core.retained(read.id), shares(&held)),
+        (0, vec![1; FULL]),
+        "the reap drops the ninth chunk"
+    );
+    assert_eq!(read.core.reap(), 0, "the request holds no chunk");
+}
