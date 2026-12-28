@@ -196,6 +196,7 @@ fn a_cut_whose_tail_can_open_no_run_is_refused_table_full_with_nothing_changed()
             volume.write_progress(cut),
             slot_refs(&storage, &sets[runs].0),
             arena.report(PoolKind::ReceiveWrite).free,
+            volume.opening_claim,
         );
         assert_eq!(
             (before.1.0, before.1.2),
@@ -214,6 +215,7 @@ fn a_cut_whose_tail_can_open_no_run_is_refused_table_full_with_nothing_changed()
             volume.write_progress(cut),
             slot_refs(&storage, &sets[runs].0),
             arena.report(PoolKind::ReceiveWrite).free,
+            volume.opening_claim,
         );
         assert_eq!(after, before, "{short:?}: the refusal changes nothing");
         let newest = volume.open_runs[runs - 1] as usize;
@@ -347,6 +349,18 @@ fn an_unwound_submit_of_either_part_fails_the_cut_segment_s_set_at_the_proven_st
             "part {unwinding}: the set counts both parts under its one right"
         );
         held_matches_census(&volume, "the unwind");
+        if unwinding == 0 {
+            poll(&mut volume, &mut out);
+            assert_eq!(
+                (
+                    volume.open_runs.len(),
+                    volume.write_outstanding(sets[1].1),
+                    slot_refs(&storage, &sets[1].0)
+                ),
+                (0, Some(1), 1),
+                "the flush on the lost volume ends the tail's run, and the unwound head keeps the set's right"
+            );
+        }
         close_to_the_proven_stop(&mut volume, &control, &mut out, "the unwound part");
         every_member_failed(&storage, &volume, &sets, "the proven stop");
         for (_, set) in &sets {
@@ -427,4 +441,42 @@ fn a_segment_at_the_end_of_a_sealed_run_or_of_a_run_in_a_short_buffer_opens_its_
         assert_eq!(volume.write_outstanding(sets[1].1), Some(1));
         held_matches_census(&volume, "the two runs");
     }
+}
+
+#[test]
+fn a_segment_that_an_older_run_takes_whole_at_its_front_joins_it_and_the_newest_run_stays() {
+    let storage = joined_storage(JOIN);
+    let arena = arena_with(4, 8);
+    let (mut volume, _control) = attach(&storage, &arena, TICK);
+    let sets = adjacent(&storage, &mut volume, &[3, 2, 1]);
+    let first = device_byte(&storage, sets[0].0.locator()) as u64;
+    let unit = u64::from(UNIT);
+    assert_eq!(offer(&mut volume, &arena, sets[2].1, 1, 0x30), Ok(()));
+    assert_eq!(offer(&mut volume, &arena, sets[0].1, 3, 0x10), Ok(()));
+    assert_eq!(offer(&mut volume, &arena, sets[1].1, 2, 0x20), Ok(()));
+    assert_eq!(
+        volume.open_runs.len(),
+        2,
+        "the segment opens no run: the older run takes it whole"
+    );
+    assert_eq!(
+        run_of(&volume, 0),
+        (
+            RunState::Open,
+            first + 3 * unit,
+            3 * UNIT,
+            vec![
+                (sets[2].1, 1, first + 5 * unit),
+                (sets[1].1, 2, first + 3 * unit)
+            ]
+        ),
+        "the older run takes the segment at its front"
+    );
+    assert_eq!(
+        run_of(&volume, 1),
+        (RunState::Open, first, 3 * UNIT, vec![(sets[0].1, 3, first)]),
+        "the newest run, which the segment would overflow, is unchanged"
+    );
+    assert_eq!(volume.write_outstanding(sets[1].1), Some(1));
+    held_matches_census(&volume, "the whole join");
 }

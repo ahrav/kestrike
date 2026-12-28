@@ -390,11 +390,15 @@ fn the_plan_and_the_serving_gate_agree_on_the_shape_of_each_kind() {
         metadata_commands: 1,
         write_join: 0,
     };
+    let hdd = AttachShape {
+        write_join: 262_144,
+        ..ebs
+    };
     for (entry, granted, shape) in [
         (mapped(DeviceKind::Ebs), 262_144, ebs),
         (mapped(DeviceKind::Nvme), 131_072, nvme),
-        (mapped(DeviceKind::Hdd), 262_144, ebs),
-        (direct_hdd(), 262_144, ebs),
+        (mapped(DeviceKind::Hdd), 262_144, hdd),
+        (direct_hdd(), 262_144, hdd),
     ] {
         let composed = Composed::over(&configured(), &entry);
         assert_eq!(composed.shape(), shape, "{entry:?}");
