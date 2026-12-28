@@ -2205,7 +2205,7 @@
   {"case": "the_committed_recovery_guide_tickets_a_suffix_block_that_has_waited_past_the_assumed_number",
    "document": "crates/kestrike/src/storage/volume/checkpoint.rs",
    "region": [],
-   "in": ["let buffer = (self.metadata_authorized(MetadataKind::CheckpointUnit))", "now.filter(|_| !fatal && self.metadata.commands[JOURNAL].is_none() && log.pending());"]},
+   "in": ["let buffer = (self.metadata_authorized(MetadataKind::CheckpointUnit))", "!fatal && !shut && self.metadata.commands[JOURNAL].is_none() && log.pending()"]},
   {"case": "the_committed_recovery_guide_pages_a_capture_start_refused_while_a_publication_is_owed",
    "document": "docs/runbooks/failover/RB-route-recovery.md",
    "region": [{"row": "Entry points"}],
