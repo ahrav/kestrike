@@ -716,11 +716,11 @@ no receipt and the reads go on. Each added read has its condition (`shard_record
   first survey behind a directory snapshot and on a survey that reads an
   active volume of a single-reach shard for the first time or changed. It
   keeps each answer, a record, an absence or bytes that do not decode,
-  and reads no disk twice that has one. A survey that reads a changed
-  active volume of a single-reach shard keeps no earlier answer. A read
-  that fails ends the pass's
-  reads of that tick, as a shard's reads end, and the next tick reads the
-  disks that have no answer yet, from the disk behind the failed one
+  and reads no disk twice that has one. A survey that reads an active
+  volume of a single-reach shard for the first time or changed keeps no
+  earlier answer. A read that fails ends the pass's reads of that tick, as
+  a shard's reads end, and the next tick reads the disks that have no
+  answer yet, from the disk behind the failed one
   round the list. The pass ends on the tick on which every listed disk
   has an answer and the tick read the records of each listed
   single-reach shard that an answer names. An answer that shows a volume
