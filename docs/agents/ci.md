@@ -1679,8 +1679,8 @@ when the step's test selection or the nightly pin changes.
   x86-64 with eight processors. This repository states no swap setting of
   the runner; these runs had no swap.
   With the stamp predicate's four harnesses and the single-reach
-  generation proof together, the profile holds 52 harnesses. The budget of
-  39 cuts five batches of 13, 8, 2, 13 and 16. The first batch holds two
+  generation proof together, the profile held 52 harnesses. The budget of
+  39 cut five batches of 13, 8, 2, 13 and 16. The first batch holds two
   proofs of weight 14, the tenure writers' proof
   (`every_tenure_writer_keeps_the_tenure_and_names_a_standby_or_raises_g_and_e`)
   beside the ancestry codec proof
