@@ -5,22 +5,34 @@
 
 use std::cell::Cell;
 use std::fs;
+use std::io;
 use std::path::Path;
 
 use super::super::OwnerLock;
 use super::super::authority::{ASSIGNMENT_READS, KEY_READS};
 use super::super::authority_tests::private;
+use super::super::held_directory::HeldDirectory;
 use super::super::mappings_tests;
 use super::Stopped;
-use super::read::{KEPT, Refused, keyed};
+use super::keyed::{KEPT, Refused, read};
+use super::report::REPORT_NAME;
 use super::shell::{PLANT, Plant};
-use super::tests::{CHILD_DEADLINE, Stage, supervised_with, until};
+use super::tests::{CHILD_DEADLINE, Stage, fixture_pair, instance, supervised_with, until};
 use crate::exact_child;
-use crate::failover::assignment::Assignment;
-use crate::failover::assignment_tests::{HOST_KEY, sample, verified};
+use crate::failover::assignment::{Assignment, AuthenticatedAssignment};
+use crate::failover::assignment_tests::{HOST_KEY, sample};
 
 /// A key the stage's assignment was not signed under.
 const OTHER_KEY: [u8; 32] = [0x24; 32];
+/// A volume neither the stage's supervision nor its fixture names.
+const OTHER_VOLUME: &str = "vol-0fffffffffffffff0";
+
+/// The read over `stage`, as a supervision over it makes it: in the directory the path `state` names when
+/// the call opens it, for the instance and the volume the stage's supervision names.
+fn keyed(stage: &Stage) -> Result<([u8; 32], AuthenticatedAssignment), Refused> {
+    let held = HeldDirectory::open(&stage.state).expect("the state directory's descriptor");
+    read(&held, &stage.state, (instance(), stage.volume()))
+}
 
 /// Replaces the file `name` of `state` with `bytes`, as a private file.
 fn replaced(state: &Path, name: &str, bytes: &[u8]) {
@@ -62,21 +74,29 @@ fn free_behind_the_read(state: &Path) -> Result<(), String> {
 
 /// Over a state directory as a lab host holds it, the read returns the bytes of `host.key` beside the
 /// assignment that verified under them, from one read of the assignment file, leaves no entry but the
-/// lock's file, and leaves the owner lock free. A path that names no directory refuses as the lock's class.
-/// A read that returned another key than the file's, or that kept its guard, fails here.
+/// lock's file, and leaves the owner lock free. Where the state directory's path names no directory, or
+/// another one than the held one, the read refuses as the lock's class and makes no lock file in the other
+/// directory. A read that returned another key than the file's, that kept its guard, or that took the lock
+/// of whatever directory the path names fails here.
 #[test]
 fn the_read_returns_the_host_key_with_its_verified_assignment_and_leaves_the_owner_lock_free() {
     exact_child::run(
-        "bind::supervise::read_tests::the_read_returns_the_host_key_with_its_verified_assignment_and_leaves_the_owner_lock_free",
+        "bind::supervise::keyed_tests::the_read_returns_the_host_key_with_its_verified_assignment_and_leaves_the_owner_lock_free",
         CHILD_DEADLINE,
         || {
-            let stage = Stage::new("read-keyed");
+            let stage = Stage::keyed("read-keyed");
             let (stood, reads) = (entries(&stage.state), ASSIGNMENT_READS.get());
-            assert_eq!(keyed(&stage.state), Ok((HOST_KEY, verified(&sample()))));
+            assert_eq!(keyed(&stage), Ok(fixture_pair()));
             assert_eq!(ASSIGNMENT_READS.get() - reads, 1);
             assert_eq!(entries(&stage.state), stood);
             assert_eq!(free_behind_the_read(&stage.state), Ok(()));
-            assert_eq!(keyed(&stage.dir.join("absent")), Err(Refused::Lock));
+            let held = HeldDirectory::open(&stage.state).expect("the state directory's descriptor");
+            let named = (instance(), stage.volume());
+            let absent = stage.dir.join("absent");
+            assert_eq!(read(&held, &absent, named), Err(Refused::Lock));
+            let other = Stage::keyed("read-other");
+            assert_eq!(read(&held, &other.state, named), Err(Refused::Lock));
+            assert!(!other.state.join("bind.lock").exists());
         },
     );
 }
@@ -85,12 +105,12 @@ fn the_read_returns_the_host_key_with_its_verified_assignment_and_leaves_the_own
 #[test]
 fn control_a_read_that_keeps_its_guard_fails_the_owner_lock_is_free_behind_the_read() {
     exact_child::run(
-        "bind::supervise::read_tests::control_a_read_that_keeps_its_guard_fails_the_owner_lock_is_free_behind_the_read",
+        "bind::supervise::keyed_tests::control_a_read_that_keeps_its_guard_fails_the_owner_lock_is_free_behind_the_read",
         CHILD_DEADLINE,
         || {
-            let stage = Stage::new("read-kept");
+            let stage = Stage::keyed("read-kept");
             PLANT.set(Some(Plant::KeepsTheGuard));
-            assert_eq!(keyed(&stage.state), Ok((HOST_KEY, verified(&sample()))));
+            assert_eq!(keyed(&stage), Ok(fixture_pair()));
             PLANT.set(None);
             assert_eq!(
                 free_behind_the_read(&stage.state),
@@ -108,9 +128,11 @@ type Fault<'a> = &'a dyn Fn(&Path) -> Option<OwnerLock>;
 /// The faults of a state directory, each with the class the read refuses it as and that class's word: a lock
 /// another holder has, an absent and a short host key, an absent assignment, another key than the one the
 /// assignment was signed under, a changed byte of the assignment's tag, a signed assignment of another
-/// volume than the mappings record binds, an absent mappings record, a mappings record that binds a network
-/// interface and no volume, and a directory its group and others can read.
-fn faults() -> [(&'static str, Fault<'static>, Refused, &'static str); 10] {
+/// instance than the supervision names, a signed assignment of another volume than the mappings record
+/// binds, an assignment and a mappings record that agree on another volume than the supervision names, an
+/// absent mappings record, a mappings record that binds a network interface and no volume, and a directory
+/// its group and others can read.
+fn faults() -> [(&'static str, Fault<'static>, Refused, &'static str); 12] {
     [
         (
             "a lock another holder has",
@@ -164,13 +186,43 @@ fn faults() -> [(&'static str, Fault<'static>, Refused, &'static str); 10] {
             "verification",
         ),
         (
-            "an assignment of another volume",
+            "an assignment of another instance",
             &|state| {
                 let elsewhere = Assignment {
-                    volume: "vol-0fffffffffffffff0".into(),
+                    instance: "i-0fedcba9876543210".into(),
                     ..sample()
                 };
                 replaced(state, "assignment", &elsewhere.sign(&HOST_KEY).unwrap());
+                None
+            },
+            Refused::Instance,
+            "instance",
+        ),
+        (
+            "an assignment of another volume",
+            &|state| {
+                let elsewhere = Assignment {
+                    volume: OTHER_VOLUME.into(),
+                    ..sample()
+                };
+                replaced(state, "assignment", &elsewhere.sign(&HOST_KEY).unwrap());
+                None
+            },
+            Refused::Volume,
+            "volume",
+        ),
+        (
+            "an assignment and a mappings record of another volume than the supervision's",
+            &|state| {
+                let elsewhere = Assignment {
+                    volume: OTHER_VOLUME.into(),
+                    ..sample()
+                };
+                replaced(state, "assignment", &elsewhere.sign(&HOST_KEY).unwrap());
+                let mut bound = mappings_tests::sample(None);
+                let nvme = bound.nvme.as_mut().expect("the sample's volume");
+                nvme.volume = OTHER_VOLUME.into();
+                bound.write(&state.join("mappings")).unwrap();
                 None
             },
             Refused::Volume,
@@ -217,14 +269,14 @@ fn faults() -> [(&'static str, Fault<'static>, Refused, &'static str); 10] {
 #[test]
 fn each_fault_of_the_state_directory_refuses_the_read_as_its_class() {
     exact_child::run(
-        "bind::supervise::read_tests::each_fault_of_the_state_directory_refuses_the_read_as_its_class",
+        "bind::supervise::keyed_tests::each_fault_of_the_state_directory_refuses_the_read_as_its_class",
         CHILD_DEADLINE,
         || {
             for (row, fault, class, word) in faults() {
-                let stage = Stage::new("read-refused");
+                let stage = Stage::keyed("read-refused");
                 let held = fault(&stage.state);
                 let stood = entries(&stage.state);
-                assert_eq!(keyed(&stage.state), Err(class), "{row}");
+                assert_eq!(keyed(&stage), Err(class), "{row}");
                 assert_eq!(class.to_string(), word, "{row}");
                 assert_eq!(entries(&stage.state), stood, "{row}");
                 drop(held);
@@ -232,6 +284,58 @@ fn each_fault_of_the_state_directory_refuses_the_read_as_its_class() {
             }
         },
     );
+}
+
+/// The faults a supervision is run behind: a wrong key, a changed tag, an absent key, an absent assignment
+/// and a held lock, by their rows of [`faults`].
+const SUPERVISED: [&str; 5] = [
+    "another key than the assignment's",
+    "a changed tag",
+    "no host key",
+    "no assignment",
+    "a lock another holder has",
+];
+
+/// One supervision over a keyed stage behind the fault `row` of [`faults`]: the first child exits, the
+/// second serves, and the supervision stops at the second start. Returns the stage, what the shell said,
+/// the word of the fault's class, and whether the two files' read counts stand at the supervision's end as
+/// they stood when the shell asked for its first start's words.
+fn supervised_behind(row: &str) -> (Stage, String, &'static str, bool) {
+    let rows = faults();
+    let (_, fault, _, word) = (rows.iter())
+        .find(|(name, ..)| *name == row)
+        .expect("a row of the faults");
+    let stage = Stage::keyed("read-said");
+    let held = fault(&stage.state);
+    let reads = || (KEY_READS.get(), ASSIGNMENT_READS.get());
+    let at_first = Cell::new(None);
+    let ahead = |starts: usize| {
+        if starts == 0 {
+            at_first.set(Some(reads()));
+        }
+    };
+    let acts = ["exit-1", "serve"];
+    let (ended, said) = supervised_with(&stage, &acts, &ahead, |stage| {
+        until("the second start", || stage.starts().get(1).cloned());
+    });
+    drop(held);
+    assert!(matches!(ended, Ok(Stopped::Requested)), "{row}: {ended:?}");
+    let stood = at_first.get() == Some(reads());
+    (stage, said, word, stood)
+}
+
+/// The judge of a refused read's supervision: no entry stands at the report file's name.
+fn no_report_stands(stage: &Stage) -> Result<(), String> {
+    match fs::symlink_metadata(stage.state.join(REPORT_NAME)) {
+        Err(absent) if absent.kind() == io::ErrorKind::NotFound => Ok(()),
+        looked => Err(format!(
+            "a report file stands behind a refused read: {}",
+            looked.map_or_else(
+                |error| error.to_string(),
+                |entry| format!("{} bytes", entry.len())
+            )
+        )),
+    }
 }
 
 /// A refused read changes nothing of a supervision but one line: for a wrong key, a changed tag, an absent
@@ -244,43 +348,17 @@ fn each_fault_of_the_state_directory_refuses_the_read_as_its_class() {
 #[test]
 fn a_refused_read_is_said_in_one_line_and_the_child_is_supervised_as_any_other() {
     exact_child::run(
-        "bind::supervise::read_tests::a_refused_read_is_said_in_one_line_and_the_child_is_supervised_as_any_other",
+        "bind::supervise::keyed_tests::a_refused_read_is_said_in_one_line_and_the_child_is_supervised_as_any_other",
         CHILD_DEADLINE,
         || {
-            let said_rows = [
-                "another key than the assignment's",
-                "a changed tag",
-                "no host key",
-                "no assignment",
-                "a lock another holder has",
-            ];
-            let rows = faults();
-            for row in said_rows {
-                let (_, fault, _, word) = rows
-                    .iter()
-                    .find(|(name, ..)| *name == row)
-                    .expect("a row of the faults");
-                let stage = Stage::new("read-said");
-                let held = fault(&stage.state);
-                let reads = || (KEY_READS.get(), ASSIGNMENT_READS.get());
-                let at_first = Cell::new(None);
-                let ahead = |starts: usize| {
-                    if starts == 0 {
-                        at_first.set(Some(reads()));
-                    }
-                };
-                let acts = ["exit-1", "serve"];
-                let (ended, said) = supervised_with(&stage, &acts, &ahead, |stage| {
-                    until("the second start", || stage.starts().get(1).cloned());
-                });
-                drop(held);
-                assert!(matches!(ended, Ok(Stopped::Requested)), "{row}: {ended:?}");
+            for row in SUPERVISED {
+                let (stage, said, word, reads_stood) = supervised_behind(row);
                 assert_eq!(
                     said,
                     format!("kestrike-owner: supervise: agent none: {word}\n"),
                     "{row}"
                 );
-                assert_eq!(at_first.get(), Some(reads()), "{row}");
+                assert!(reads_stood, "{row}: a read behind the first start's words");
                 assert_eq!(stage.starts().len(), 2, "{row}");
                 let record = stage.record();
                 let [first, ended_first, second, ended_second] = &record[..] else {
@@ -296,9 +374,30 @@ fn a_refused_read_is_said_in_one_line_and_the_child_is_supervised_as_any_other()
                     ended_second.ends_with(" exit=0 label=stopped"),
                     "{row}: {ended_second}"
                 );
+                assert_eq!(no_report_stands(&stage), Ok(()), "{row}");
+            }
+        },
+    );
+}
+
+/// The control of the judge above: a shell that builds its agent ahead of the verification, from a key and
+/// an assignment the state directory's files did not give it, says no refusal, seals at its first turn and
+/// writes the report file, behind each of the five faults.
+#[test]
+fn control_a_shell_that_builds_its_agent_ahead_of_the_verification_fails_no_report_stands() {
+    exact_child::run(
+        "bind::supervise::keyed_tests::control_a_shell_that_builds_its_agent_ahead_of_the_verification_fails_no_report_stands",
+        CHILD_DEADLINE,
+        || {
+            for row in SUPERVISED {
+                PLANT.set(Some(Plant::BuildsUnverified));
+                let (stage, said, ..) = supervised_behind(row);
+                PLANT.set(None);
+                assert_eq!(said, "", "{row}");
+                let stands = no_report_stands(&stage).expect_err("a report file");
                 assert!(
-                    !entries(&stage.state).iter().any(|name| name == "report"),
-                    "{row}: a report file stands behind a refused read"
+                    stands.starts_with("a report file stands behind a refused read: "),
+                    "{row}: {stands}"
                 );
             }
         },
@@ -343,15 +442,16 @@ fn each_child_took_the_owner_lock(stage: &Stage) -> Result<(), String> {
 
 /// A child that takes the owner lock at its start succeeds, at the first start and at the restart, and the
 /// restart repeats nothing of the read: the supervision has read the assignment file once when it asks for
-/// its first start's words, and once at its end, and says nothing. A shell that read behind its first
-/// launch would count none at that start, and one that read again at each start would count two.
+/// its first start's words, and once at its end, and says nothing, its agent built. A shell that read
+/// behind its first launch would count none at that start, and one that read again at each start would
+/// count two.
 #[test]
 fn a_child_takes_the_owner_lock_at_each_start_and_a_restart_repeats_no_read() {
     exact_child::run(
-        "bind::supervise::read_tests::a_child_takes_the_owner_lock_at_each_start_and_a_restart_repeats_no_read",
+        "bind::supervise::keyed_tests::a_child_takes_the_owner_lock_at_each_start_and_a_restart_repeats_no_read",
         CHILD_DEADLINE,
         || {
-            let stage = Stage::new("read-lock");
+            let stage = Stage::keyed("read-lock");
             let (said, reads, at_first) = restarted_under_the_lock(&stage);
             assert_eq!(said, "");
             assert_eq!(stage.starts().len(), 2);
@@ -366,10 +466,10 @@ fn a_child_takes_the_owner_lock_at_each_start_and_a_restart_repeats_no_read() {
 #[test]
 fn control_a_shell_that_keeps_the_guard_across_a_start_fails_each_child_took_the_owner_lock() {
     exact_child::run(
-        "bind::supervise::read_tests::control_a_shell_that_keeps_the_guard_across_a_start_fails_each_child_took_the_owner_lock",
+        "bind::supervise::keyed_tests::control_a_shell_that_keeps_the_guard_across_a_start_fails_each_child_took_the_owner_lock",
         CHILD_DEADLINE,
         || {
-            let stage = Stage::new("read-guard");
+            let stage = Stage::keyed("read-guard");
             PLANT.set(Some(Plant::KeepsTheGuard));
             let (said, ..) = restarted_under_the_lock(&stage);
             PLANT.set(None);

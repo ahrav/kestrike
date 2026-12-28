@@ -26,9 +26,10 @@
 //!   alone, so the agent's order of incarnations orders every status of the supervised volume.
 //! - LATEST-INSTALLED: a turn that sealed a report installs its bytes as the report file of the state
 //!   directory the supervisor's record holds (`report::install`). The period is the status period, one
-//!   second, a lab host's working value. The agent seals no status twice into a file's history: the file
-//!   holds the latest seal alone. A refused seal and a failed install are returned as an [`Unsealed`] for
-//!   the shell to say, and change no later turn.
+//!   second, a lab host's working value. The file holds the latest seal alone: an entry stands in it only
+//!   where a seal was due while the agent held the entry's status fresh and unreplaced, and no seal is made
+//!   for a status's sake. A refused seal and a failed install are returned as an [`Unsealed`] for the shell
+//!   to say, and change no later turn.
 
 use std::fmt;
 use std::io;
@@ -127,6 +128,7 @@ impl Sealer {
         assignment: &AuthenticatedAssignment,
         time: &Source<'_>,
     ) -> Result<Self, Refused> {
+        // The store's host number is a nonzero constant, which a case of the store holds.
         let own = Host::new(HOST).expect("nonzero host");
         let boot = nonce_from(os_entropy).map_err(|_| Refused::Nonce)?;
         let writer = Writer::new(own, key, PERIOD).map_err(|_| Refused::Nonce)?;

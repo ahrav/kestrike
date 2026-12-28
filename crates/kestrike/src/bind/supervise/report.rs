@@ -30,7 +30,7 @@ use super::super::held_directory::HeldDirectory;
 use super::super::mappings::STAGING_SUFFIX;
 
 /// The name of the report file in the state directory.
-pub(super) const REPORT_NAME: &str = "report";
+pub const REPORT_NAME: &str = "report";
 
 /// Replaces the report file of `state` with `report`, the bytes of one sealed host report (REPORT-WHOLE). An
 /// entry at the staging name that is no directory is one an earlier install left ahead of its rename, and is

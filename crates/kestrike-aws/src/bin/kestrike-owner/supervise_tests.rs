@@ -18,6 +18,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use kept_threads::child;
+use kestrike::bind::LOCK_NAME;
 use kestrike::bind::supervise::{Exited, Failed, LABELS, RECORD_NAME, Stopped};
 use kestrike::failover::report::Ended as Label;
 use kestrike::host::config::Config;
@@ -32,6 +33,10 @@ use crate::supervise::{CYCLE, FAILED, REFUSED, STOPPED, Supervise, ended_as, own
 
 /// The unit file of the supervisor, beside the binary's crate.
 const UNIT: &str = include_str!("../../../kestrike-owner@.service");
+
+/// The one line the shell says over a lab host's state directory that holds the mappings alone: its one
+/// read refuses for the host key, and the supervision builds no agent.
+const NO_AGENT: &str = "kestrike-owner: supervise: agent none: host key\n";
 
 /// Only a refusal and the cycle's end suppress the next child start.
 #[test]
@@ -329,9 +334,12 @@ fn status_prints_the_record_s_newest_start_and_end_and_fails_where_no_record_sta
 /// `supervise` that finds its stop request set ahead of its first start ends with status 0, and one over a
 /// state directory whose lock another supervisor holds ends with status 1 and the line that says so: neither
 /// starts a child, so the program, which does not exist, is never started, and the record holds no line.
+/// The first has taken the supervisor's lock, so it makes its one read ahead of the stop: over a state
+/// directory with no host key it says the refused read's line and leaves the owner lock's file. The second
+/// is refused ahead of the read and says its refusal alone.
 /// The case holds the directory's lock as a supervisor does, on a descriptor of the directory, and the
 /// supervision behind the held lock has its stop asked as well: a word that went on behind a held lock would
-/// find the stop, end with status 0 and say nothing.
+/// find the stop, end with status 0 and say the read's line.
 #[test]
 fn supervise_starts_no_child_behind_a_held_state_directory_or_a_stop_request_ahead_of_its_first_start()
  {
@@ -348,7 +356,8 @@ fn supervise_starts_no_child_behind_a_held_state_directory_or_a_stop_request_ahe
         let ended = word.run(&config, &loaded);
         (ended, String::from_utf8(err).expect("lines of text"))
     };
-    assert_eq!(supervised(true), (0, String::new()));
+    assert_eq!(supervised(true), (0, NO_AGENT.to_owned()));
+    assert!(state.join(LOCK_NAME).exists(), "the owner lock's file");
     let record = state.join(RECORD_NAME);
     let made = std::fs::read(&record).expect("the record the first supervision made");
     assert_eq!(made, b"");
@@ -408,11 +417,17 @@ fn tabled() {
         let ended = word.run(&config, &loaded);
         let written = format!("{}.words", program.display());
         let written = std::fs::read_to_string(written).expect("the stub's words");
-        (
-            ended,
-            String::from_utf8(err).expect("a line of text"),
-            written,
-        )
+        // The state directory holds no host key, so the shell's first line is the refused read's, whole and
+        // once, and the case is handed what the word said behind it.
+        let said = String::from_utf8(err).expect("a line of text");
+        let behind = said.strip_prefix(NO_AGENT).map(str::to_owned);
+        let behind =
+            behind.unwrap_or_else(|| panic!("the first line is not the refused read's: {said}"));
+        assert!(
+            !behind.contains(NO_AGENT),
+            "the refused read's line twice: {said}"
+        );
+        (ended, behind, written)
     };
     let held_then_refused = supervised("held-then-refused", "4 2");
     let cycle = supervised("cycle", "9");

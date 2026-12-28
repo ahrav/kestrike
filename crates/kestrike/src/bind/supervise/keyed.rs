@@ -26,7 +26,9 @@
 //!   beside an assignment of that instance and that volume. That the instance is the one the process runs
 //!   on is no part of the read: a child's own admission confirms it.
 //! - CLASS-NAMED: a refusal is a [`Refused`], whose text names the step that refused and holds no byte of a
-//!   file. A held lock is a refusal as every other is: the read has no form without the lock. The shell
+//!   file. A held lock is a refusal as every other is: the read has no form without the lock. The type
+//!   holds the steps of the agent's construction behind a read that passed as well (`agent`), so one type
+//!   names every way a supervisor ends with no agent. The shell
 //!   says a refusal through `Shell::say`, on the stream a supervision hands it for its own lines
 //!   (`Supervision::err`), and writes nothing of it into the record, whose kinds of line gain none. The line
 //!   is the prefix of every line of the shell, `agent none:` and the class's word, closed by one line feed
@@ -43,7 +45,8 @@ use crate::failover::assignment::{AssignmentError, AuthenticatedAssignment};
 use crate::failover::attachments::InstanceId;
 use crate::failover::records::VolumeId;
 
-/// The step of the read that refused (CLASS-NAMED).
+/// The step that refused and left the supervisor with no agent (CLASS-NAMED): a step of the read, or behind
+/// a read that passed, a step of the agent's construction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Refused {
     /// The owner lock was not taken: another process holds it, its acquisition failed, or the state
@@ -63,6 +66,12 @@ pub(super) enum Refused {
     /// The mappings record did not read, binds no volume, or binds another volume than the assignment names;
     /// or the assignment names another volume than the supervision.
     Volume,
+    /// The agent's constructor refused the time namespace of the supervisor's process.
+    TimeNamespace,
+    /// The agent's constructor built no detector over its bounds.
+    Watch,
+    /// The draw of the agent's boot nonce or of the report writer's failed.
+    Nonce,
 }
 
 impl fmt::Display for Refused {
@@ -75,6 +84,9 @@ impl fmt::Display for Refused {
             Self::Verification => "verification",
             Self::Instance => "instance",
             Self::Volume => "volume",
+            Self::TimeNamespace => "time namespace",
+            Self::Watch => "watch",
+            Self::Nonce => "nonce",
         })
     }
 }

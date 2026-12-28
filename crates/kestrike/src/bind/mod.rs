@@ -603,3 +603,47 @@ pub fn canonical_number<T: std::str::FromStr + ToString>(digits: &[u8]) -> Optio
     let spelled = digits.first().is_some_and(u8::is_ascii_digit);
     (spelled && number.to_string().as_bytes() == digits).then_some(number)
 }
+
+/// The host agent of a supervisor's process (`supervise::agent`), for a supervisor whose one read
+/// (`supervise::keyed`) returned `assignment`, verified under its host's key: the agent's constructor over
+/// this build's gate and `time`, with its other inputs as that constructor takes them.
+///
+/// The gate is a local of this function and goes to that one call (HOST-GATE of `host::gate`): a lab build
+/// makes it from the assignment's qualification, and a build without the lab cfg, which compiles this
+/// function for its tests alone, takes the fixture's gate behind the same verified assignment. Nothing else
+/// of the shell holds, takes or returns a gate.
+///
+/// What the gate's caller owes, as `host::gate` states it, and how the shell meets it. The key is this
+/// host's own: the read took it under the owner lock from the state directory the supervisor holds. The
+/// assignment names the instance the supervision's configuration names for the attachment and the volume
+/// the directory's mappings record binds (AS-INTENDED of `supervise::keyed`). That the instance is the
+/// running one is a child's admission to confirm, and nothing rests on it here: the gate reaches this
+/// constructor alone, and the agent issues no device command and writes no store.
+///
+/// # Errors
+///
+/// The constructor's.
+#[cfg(any(test, kestrike_lab))]
+fn supervised_agent(
+    assignment: &crate::failover::assignment::AuthenticatedAssignment,
+    time: &crate::host::time_namespace::Source<'_>,
+    host: (crate::failover::records::Host, [u8; 16], u64),
+    (watch, keys): (
+        crate::failover::detect::host::WatchBounds,
+        crate::host::agent::Keys,
+    ),
+    report: (
+        crate::failover::report::Writer,
+        crate::failover::report::BuildIdentity,
+        Option<crate::failover::attachments::InstanceId>,
+    ),
+) -> Result<crate::host::agent::Agent, crate::host::agent::Unbuilt> {
+    #[cfg(kestrike_lab)]
+    let gate = crate::host::HostGate::lab(&crate::host::LabQualification::new(assignment));
+    #[cfg(not(kestrike_lab))]
+    let gate = {
+        let _ = assignment;
+        crate::host::HostGate::qualified()
+    };
+    crate::host::agent::Agent::new((&gate, time), host, watch, keys, report)
+}

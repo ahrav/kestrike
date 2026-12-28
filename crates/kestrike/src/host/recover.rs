@@ -1646,7 +1646,7 @@ pub(super) fn device_status(key: (&Holder, Shard, Run), exit: &Exit) -> Option<S
 /// entry holds the role
 /// `Owner`, since the run's own sequence acquired the tenure, and no recovery part: this end reads no clock, so
 /// it has no reading to date one at. `None` for every other exit.
-pub(super) fn setup_fault_status(key: (&Holder, Shard, Run), exit: &Exit) -> Option<Status> {
+pub(crate) fn setup_fault_status(key: (&Holder, Shard, Run), exit: &Exit) -> Option<Status> {
     let unobserved = (None, RecoveryPart::UNAVAILABLE);
     matches!(exit, Exit::Fault(_))
         .then(|| early_end(key, (Phase::Starting, exit), None, unobserved))

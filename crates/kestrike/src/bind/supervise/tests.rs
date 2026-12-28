@@ -32,8 +32,8 @@ use std::io;
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use super::super::authority_tests::{private, states};
@@ -44,24 +44,33 @@ use super::super::mappings_tests;
 use super::super::tool_tests::refuse;
 use super::child::{Child, Launch, launch};
 use super::record::{Record, label_form};
+use super::report::REPORT_NAME;
 use super::shell::{DRAIN, LEFT, PLANT, Plant, reading};
 use super::{
     EndLabel, Exited, Failed, LABELS, OPEN_NAME, POLICY, Program, RECORD_NAME, Stopped,
     Supervision, Waited, newest, supervise, word,
 };
 use crate::exact_child;
-use crate::failover::assignment_tests::{HOST_KEY, sample};
+use crate::failover::assignment::AuthenticatedAssignment;
+use crate::failover::assignment_tests::{HOST_KEY, sample, verified};
 use crate::failover::attachments::InstanceId;
-use crate::failover::records::VolumeId;
+use crate::failover::poll::Holder;
+use crate::failover::records::{Host, VolumeId};
 use crate::failover::report::tests::bare;
-use crate::failover::report::{Ended, Phase, RecordedRole, VolumeEntry, Withdrawal};
+use crate::failover::report::{
+    Ended, HostReport, Members, Phase, Reader, RecordedRole, ReportKey, VolumeEntry, Withdrawal,
+};
 use crate::failover::serving;
+use crate::host::Exit;
 use crate::host::agent::RESTART_GRACE_US;
+use crate::host::duties::STATUS_US;
 use crate::host::link::{Incarnation, STATUS_LEN, Status, StatusCell, encode_status};
+use crate::host::recover::setup_fault_status;
 use crate::host::supervise::{Policy, Terms};
 use crate::host::time_namespace::Source;
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
 use crate::oracle::guard_tests::tokens;
+use crate::soak::store::HOST;
 use crate::storage::{BootClock, ServingClock};
 
 /// Bounds each case's fresh process from its spawn.
@@ -70,6 +79,37 @@ pub(super) const CHILD_DEADLINE: Duration = Duration::from_secs(60);
 const REACHED: Duration = Duration::from_secs(30);
 /// The first backoff of the cases' policy, 10 ms.
 const BACKOFF_US: u64 = 10_000;
+/// The one line the shell says over a stage with no key file ([`Stage::new`]): its read refuses for the host
+/// key, and the supervision builds no agent.
+const NO_AGENT: &str = "kestrike-owner: supervise: agent none: host key\n";
+
+/// The harness's judge of a supervision over a stage with no key file: what the shell said opens with
+/// [`NO_AGENT`], whole, and holds it once. Returns what the shell said behind that line, which is what a
+/// shell with no read says.
+fn behind_the_refusal(said: &str) -> Result<&str, String> {
+    let Some(behind) = said.strip_prefix(NO_AGENT) else {
+        return Err(format!(
+            "the shell's first line is not the refused read's: {said:?}"
+        ));
+    };
+    match behind.contains(NO_AGENT) {
+        false => Ok(behind),
+        true => Err(format!(
+            "the shell said the refused read's line twice: {said:?}"
+        )),
+    }
+}
+
+/// The instance the cases' supervisions name for their attachment: the one a keyed stage's assignment names.
+pub(super) fn instance() -> InstanceId {
+    InstanceId::new(&sample().instance).unwrap()
+}
+
+/// The host key and the verified assignment of a keyed stage, as its files hold them: what the shell's one
+/// read returns over one, and what a planted shell builds its agent from over any stage.
+pub(super) fn fixture_pair() -> ([u8; 32], AuthenticatedAssignment) {
+    (HOST_KEY, verified(&sample()))
+}
 
 /// The stub child: `sh -c STUB stub <directory> <incarnation> <label> <act> <status descriptor>`. An act
 /// that begins `lock:` first takes the owner lock of the state directory with no wait, by `flock` on a
@@ -362,6 +402,9 @@ struct Staging<'s> {
     ahead: &'s dyn Fn(usize),
     /// The volume's cell.
     cell: &'s StatusCell,
+    /// The table that reads each child's exit code, called on the shell's thread behind the wait that returned
+    /// the end.
+    exited: &'s dyn Fn(i32, Option<Ended>) -> Exited,
     /// The frames laid out in the stage's directory ahead of each start.
     laid: Laid<'s>,
     policy: Policy,
@@ -407,6 +450,7 @@ pub(super) fn supervised_with(
     let staging = Staging {
         ahead,
         cell: &StatusCell::default(),
+        exited: &exited,
         laid: &|_, _| Vec::new(),
         policy: policy(),
         said: &|_| (),
@@ -426,6 +470,7 @@ fn staged(
     let staging = Staging {
         ahead: &|_| (),
         cell,
+        exited: &exited,
         laid,
         policy: policy(),
         said: &|_| (),
@@ -434,7 +479,9 @@ fn staged(
 }
 
 /// [`supervised`] over `staging`. Each frame of a start is laid out as the link's encoder writes it, and
-/// beside it, as `short`, a frame cut one byte short, which the shell refuses.
+/// beside it, as `short`, a frame cut one byte short, which the shell refuses. Over a stage with no key file
+/// the shell's first line is held to the refused read's ([`behind_the_refusal`]) and the case is handed what
+/// the shell said behind it; over a keyed stage the case is handed every line.
 fn ran(
     stage: &Stage,
     acts: &[&str],
@@ -471,11 +518,12 @@ fn ran(
         });
         supervise(Supervision {
             state: &stage.state,
-            volume: VolumeId::new("vol-0a").unwrap(),
+            volume: stage.volume(),
+            instance: instance(),
             program: Program {
                 path: Path::new("/bin/sh"),
                 words: &words,
-                exited: &exited,
+                exited: staging.exited,
             },
             policy: staging.policy,
             time: &Source::INITIAL,
@@ -484,7 +532,14 @@ fn ran(
             err: &mut err,
         })
     });
-    (ended, String::from_utf8(err.0).unwrap())
+    let said = String::from_utf8(err.0).unwrap();
+    let said = match stage.keyed {
+        true => said,
+        false => behind_the_refusal(&said)
+            .unwrap_or_else(|refused| panic!("{refused}"))
+            .to_owned(),
+    };
+    (ended, said)
 }
 
 /// The judge of a reap ahead of a start: a wait through `process` that consumes nothing answers `ECHILD`,
@@ -1029,6 +1084,10 @@ fn a_child_that_ends_as_planned_starts_again_behind_the_first_backoff() {
     );
 }
 
+/// A supervision over a stage with no key file whose program is a link to `sh` that is gone from the second
+/// start on, each child taking the act `first`, stopped once `starts` starts were asked for. Returns the
+/// stage, each start's incarnation and label, and the shell's writes behind its first, which is held to the
+/// refused read's line, whole in one write.
 fn unstarted(name: &str, first: &str, starts: usize) -> (Stage, Vec<(u64, Option<Ended>)>, Writes) {
     let stage = Stage::new(name);
     let program = stage.dir.join("sh");
@@ -1053,7 +1112,8 @@ fn unstarted(name: &str, first: &str, starts: usize) -> (Stage, Vec<(u64, Option
     let mut err = Writes::default();
     let ended = supervise(Supervision {
         state: &stage.state,
-        volume: VolumeId::new("vol-0a").unwrap(),
+        volume: stage.volume(),
+        instance: instance(),
         program: Program {
             path: &program,
             words: &words,
@@ -1066,6 +1126,15 @@ fn unstarted(name: &str, first: &str, starts: usize) -> (Stage, Vec<(u64, Option
         err: &mut err,
     });
     assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+    let first = err.0.first().map(|write| String::from_utf8_lossy(write));
+    assert_eq!(
+        first.as_deref(),
+        Some(NO_AGENT),
+        "the shell's first write is the refused read's line"
+    );
+    err.0.remove(0);
+    let again = err.0.iter().any(|write| write == NO_AGENT.as_bytes());
+    assert!(!again, "the shell said the refused read's line twice");
     (stage, asked.into_inner(), err)
 }
 
@@ -1183,6 +1252,7 @@ fn each_start_s_words_take_the_core_s_label_and_its_unsettled_state() {
             let ended = supervise(Supervision {
                 state: &stage.state,
                 volume: VolumeId::new("vol-0a").unwrap(),
+                instance: instance(),
                 program: Program {
                     path: Path::new("/bin/sh"),
                     words: &words,
@@ -1245,7 +1315,7 @@ fn a_proc_that_refuses_the_descriptor_s_checks_makes_no_child() {
 /// counts as an open line nor is dropped: it goes into the record as the child wrote it. An entry that
 /// stands at the open file's staging name ahead of the supervision, as a replacement that was cut short
 /// leaves one, does not keep the open file from being replaced, and behind it the state directory holds,
-/// beside what the stage laid in it and the owner lock's file, the record and the open file alone. The
+/// beside the owner lock's file that the shell's one read made, the record and the open file alone. The
 /// script stops the supervision once the stub's start line stands, which the stub writes behind its lines
 /// and its trap.
 #[test]
@@ -1289,9 +1359,7 @@ fn the_open_file_holds_the_newest_open_line_and_a_line_of_another_tag_goes_into_
                 .map(|entry| entry.expect("an entry of the state directory").file_name())
                 .collect();
             names.sort();
-            let laid = ["assignment", "bind.lock", "host.key", "mappings"];
-            assert_eq!(names[..4], laid);
-            assert_eq!(names[4..], [OPEN_NAME, RECORD_NAME]);
+            assert_eq!(names, ["bind.lock", OPEN_NAME, RECORD_NAME]);
         },
     );
 }
@@ -1318,6 +1386,7 @@ fn a_second_supervisor_of_one_state_directory_is_refused_ahead_of_its_first_chil
                 let ended = supervise(Supervision {
                     state: &stage.state,
                     volume,
+                    instance: instance(),
                     program: Program {
                         path: Path::new("/bin/sh"),
                         words: &|_, _, _, _| panic!("a refused supervisor starts no child"),
@@ -1357,6 +1426,7 @@ fn a_supervisor_in_another_time_namespace_is_refused_ahead_of_its_record() {
     let ended = supervise(Supervision {
         state: &stage.state,
         volume: VolumeId::new("vol-0a").unwrap(),
+        instance: instance(),
         program: Program {
             path: Path::new("/bin/sh"),
             words: &|_, _, _, _| panic!("a refused supervisor starts no child"),
@@ -2260,6 +2330,7 @@ fn a_second_supervisor_is_refused_while_the_first_one_s_child_serves_and_that_ch
                 let refused = supervise(Supervision {
                     state: &stage.state,
                     volume: VolumeId::new("vol-0a").unwrap(),
+                    instance: instance(),
                     program: Program {
                         path: Path::new("/bin/sh"),
                         words: &|_, _, _, _| panic!("a refused supervisor starts no child"),
@@ -2667,6 +2738,7 @@ fn the_frames_a_child_left_behind_a_blocked_line_are_taken_whole_at_its_end() {
             let staging = Staging {
                 ahead: &|_| (),
                 cell: &cell,
+                exited: &exited,
                 laid: &laid,
                 policy: policy(),
                 said: &blocked,
@@ -2731,6 +2803,7 @@ fn the_backoff_starts_over_behind_each_incarnation_that_served() {
             let staging = Staging {
                 ahead: &|_| (),
                 cell: &StatusCell::default(),
+                exited: &exited,
                 laid: &laid,
                 policy: Policy::new(terms, None).unwrap(),
                 said: &|_| (),
@@ -2819,6 +2892,352 @@ fn the_backoff_doubles_behind_each_incarnation_that_published_no_serving_status(
     );
 }
 
+/// The harness's judge of a supervision over a stage with no key file refuses a shell that says no line,
+/// that says another line ahead of the refused read's, that says another class's line, and that says the
+/// refused read's line twice, and hands on what a shell says behind the one line. A judge that looked for
+/// the line anywhere in what the shell said, or that took any line of a refused read for it, would pass a
+/// shell that no longer says this line first and once.
+#[test]
+fn the_harness_holds_a_stage_with_no_key_file_to_the_refused_read_s_one_line() {
+    assert_eq!(behind_the_refusal(NO_AGENT), Ok(""));
+    let followed = format!("{NO_AGENT}a line of the shell\n");
+    assert_eq!(behind_the_refusal(&followed), Ok("a line of the shell\n"));
+    let other_class = NO_AGENT.replace("host key", "state directory");
+    let late = format!("a line of the shell\n{NO_AGENT}");
+    for said in ["", "a line of the shell\n", &other_class, &late] {
+        let refused = behind_the_refusal(said).expect_err("a shell with another first line");
+        let opens = "the shell's first line is not the refused read's: ";
+        assert!(refused.starts_with(opens), "{said:?}: {refused}");
+    }
+    for said in [
+        format!("{NO_AGENT}{NO_AGENT}"),
+        format!("{followed}{NO_AGENT}"),
+    ] {
+        let refused = behind_the_refusal(&said).expect_err("a shell that says the line twice");
+        let opens = "the shell said the refused read's line twice: ";
+        assert!(refused.starts_with(opens), "{said:?}: {refused}");
+    }
+}
+
+/// The report the file of `stage`'s state directory holds, as the report's reader accepts its bytes under
+/// the report key of the stage's host key, and `None` where no file stands. Each read is judged by a reader
+/// of its own, so a seal read twice is accepted twice.
+fn sealed(stage: &Stage) -> Option<HostReport> {
+    let bytes = match fs::read(stage.state.join(REPORT_NAME)) {
+        Ok(bytes) => bytes,
+        Err(absent) if absent.kind() == io::ErrorKind::NotFound => return None,
+        Err(error) => panic!("read the report file: {error}"),
+    };
+    let accepted = Reader::default().accept(&bytes, |_| Some(ReportKey::derive(&HOST_KEY)));
+    Some(
+        accepted
+            .unwrap_or_else(|refused| panic!("the report's reader refuses the file: {refused:?}")),
+    )
+}
+
+/// The first status of the run `incarnation` on a keyed stage's volume: `Starting`, with the label the start
+/// carried and no entry.
+fn starting(stage: &Stage, incarnation: Incarnation, ended: Option<Ended>) -> Status {
+    let shard = Shard::new(1).unwrap();
+    Status {
+        ended,
+        ..Status::idle(shard, stage.volume(), (1, incarnation), Phase::Starting)
+    }
+}
+
+/// The final status of the run `incarnation` on a keyed stage's volume whose bring-up ended on a setup fault,
+/// as that end's own builder makes it (`host::recover::setup_fault_status`).
+fn setup_fault(stage: &Stage, incarnation: Incarnation) -> Status {
+    let holder = Holder {
+        volume: stage.volume(),
+        host: Host::new(HOST).unwrap(),
+        instance: instance(),
+    };
+    let key = (&holder, Shard::new(1).unwrap(), (1, incarnation));
+    let fault = Exit::Fault("volume attach: Closed".to_owned());
+    setup_fault_status(key, &fault).expect("a setup fault's final status")
+}
+
+/// What a report carries of `status`: its entry, under the status's phase and exit label.
+fn carried(status: &Status) -> VolumeEntry {
+    VolumeEntry {
+        phase: Some(status.phase),
+        ended: status.ended,
+        ..status.entry.expect("a status with an entry")
+    }
+}
+
+/// An early end's entry reaches the report file through a child, the status pipe, the shell's turn and the
+/// agent's seal: a stub child writes its `Starting` status and then the final status the setup fault's own
+/// builder made for its run, and exits as a fault; the next child serves and writes no status. The file
+/// then holds a report that the report's reader accepts under the key derived from the state directory's
+/// host key, whose one entry is the builder's, under the phase and the label of the final status, and whose
+/// writer is the host of the store's host number. The report reads its detector 0 of 0 and its producer
+/// gauge unavailable, as an agent with no sync does. A shell that took nothing from its cell, an agent
+/// built under another key, and a turn that installed no seal each leave no such report.
+#[test]
+fn an_early_end_s_entry_reads_in_the_report_file_as_the_report_s_reader_accepts_it() {
+    exact_child::run(
+        "bind::supervise::tests::an_early_end_s_entry_reads_in_the_report_file_as_the_report_s_reader_accepts_it",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::keyed("supervise-early-end");
+            let cell = StatusCell::default();
+            let laid = |incarnation: Incarnation, ended: Option<Ended>| {
+                vec![
+                    ("starting", starting(&stage, incarnation, ended)),
+                    ("final", setup_fault(&stage, incarnation)),
+                ]
+            };
+            let read = OnceLock::new();
+            let acts = ["f=starting,f=final,b,x=6", "serve"];
+            let (ended, said) = staged(&stage, &acts, &cell, &laid, |stage| {
+                let entered = |report: &HostReport| !report.entries.is_empty();
+                let report = until("a report that holds an entry", || {
+                    sealed(stage).filter(entered)
+                });
+                read.set(report).unwrap();
+                until("the second start", || stage.starts().get(1).cloned());
+            });
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            assert_eq!(said, "");
+            let report = read.into_inner().expect("the report the script read");
+            let first = run_of(&stage.starts()[0]);
+            assert_eq!(report.entries, [carried(&setup_fault(&stage, first))]);
+            assert_eq!(report.writer.host, Host::new(HOST).unwrap());
+            let tracked = Members::Known { used: 0, limit: 0 };
+            assert_eq!(
+                (report.host.detector.peers, report.host.producer_missing),
+                (tracked, Members::Unavailable)
+            );
+            let told = [
+                "start 1",
+                "status 1 phase=Starting",
+                "end 1 exit=6 label=fault",
+                "start 2",
+                "end 2 exit=0 label=stopped",
+            ];
+            assert_eq!(stage.told(), told);
+        },
+    );
+}
+
+/// The exit table's sleep under which a seal is due at the successor's start: longer than the report period.
+const PAST_THE_PERIOD: Duration = Duration::from_micros(STATUS_US + STATUS_US / 10);
+/// The exit table's sleep under which no seal is due at the successor's start: past the backoff of the
+/// cases' policy and well inside the report period.
+const PAST_THE_BACKOFF: Duration = Duration::from_micros(2 * BACKOFF_US);
+
+/// What one hand-over ahead of a start left ([`handed_over`]).
+struct Handed {
+    /// The final status's entry, as a report carries it.
+    entry: VolumeEntry,
+    /// The report the file held when the shell asked for the successor's words, ahead of its launch.
+    at_start: Option<HostReport>,
+    /// The report the file held once two seals had followed the record's line of the successor's first
+    /// status.
+    behind: HostReport,
+    /// The record as a case states it.
+    told: Vec<String>,
+}
+
+/// The history of a hand-over ahead of a start: the first child writes its `Starting` status and, as its
+/// final one, the park of a setup fault's final status, while the case holds the cell, so the cell refuses
+/// both and the keeper hands the final status over behind the child's end. The child ends right behind a
+/// seal the case saw, and the exit table sleeps for `slept` on the shell's thread, past the backoff: the
+/// tick at the hand-over's close is due, the start comes back from the loop's rest with no `poll`, and the
+/// turn in the start is the one take between the hand-over and the successor, whose first act is its
+/// `Starting` status.
+fn handed_over(tag: &str, slept: Duration) -> Handed {
+    let stage = Stage::keyed(tag);
+    let cell = StatusCell::default();
+    let fault = Exit::Fault("volume attach: Closed".to_owned());
+    let parked = |incarnation: Incarnation| setup_fault(&stage, incarnation).parked(&fault);
+    let laid = |incarnation: Incarnation, ended: Option<Ended>| {
+        vec![
+            ("starting", starting(&stage, incarnation, ended)),
+            ("final", parked(incarnation)),
+        ]
+    };
+    let table = |code: i32, carried: Option<Ended>| {
+        if code == 6 {
+            std::thread::sleep(slept);
+        }
+        exited(code, carried)
+    };
+    let at_start = Cell::new(None);
+    let ahead = |starts: usize| {
+        if starts == 1 {
+            at_start.set(sealed(&stage));
+        }
+    };
+    let staging = Staging {
+        ahead: &ahead,
+        cell: &cell,
+        exited: &table,
+        laid: &laid,
+        policy: policy(),
+        said: &|_| (),
+    };
+    let behind = OnceLock::new();
+    let acts = ["w=hold,f=starting,f=final,b,w=go,x=6", "t,f=starting,b,i"];
+    let (ended, said) = ran(&stage, &acts, &staging, |stage| {
+        let other_side = cell.hold();
+        stage.make("hold");
+        stage.recorded("status ", " phase=Parked");
+        assert_eq!(*other_side, None, "the held cell refused each frame");
+        drop(other_side);
+        let seen = until("a seal", || sealed(stage)).sequence;
+        let next = |report: &HostReport| report.sequence > seen;
+        until("the next seal", || sealed(stage).filter(next));
+        stage.make("go");
+        let second = until("the second start", || stage.starts().get(1).cloned());
+        let own = format!(
+            "status volume={} incarnation={} ",
+            stage.volume().as_str(),
+            second.incarnation
+        );
+        stage.recorded(&own, " phase=Starting");
+        let taken = until("a seal", || sealed(stage)).sequence;
+        let later = |report: &HostReport| report.sequence >= taken + 2;
+        let report = until("two seals behind the successor's first status", || {
+            sealed(stage).filter(later)
+        });
+        behind.set(report).unwrap();
+    });
+    assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+    assert_eq!(said, "");
+    let first = run_of(&stage.starts()[0]);
+    Handed {
+        entry: carried(&parked(first)),
+        at_start: at_start.take(),
+        behind: behind.into_inner().expect("the report the script read"),
+        told: stage.told(),
+    }
+}
+
+/// The judge of the take ahead of a start, behind a hand-over that closed with a seal due: the report the
+/// file held when the shell asked for the successor's words carries the final status's entry alone.
+fn sealed_ahead_of_the_successor(handed: &Handed) -> Result<(), String> {
+    match &handed.at_start {
+        Some(report) if report.entries == [handed.entry] => Ok(()),
+        _ => {
+            Err("the report at the successor's start holds no entry of the final status".to_owned())
+        }
+    }
+}
+
+/// A final status the keeper hands over reaches the agent ahead of the successor, on both sides of a seal
+/// deadline. Where a seal is due when the start is carried out, the report that stands in the file ahead of
+/// the successor's launch carries the final status's entry. Where none is due, the report that stands there
+/// carries no entry, since the agent took the status and sealed nothing for its sake. On both sides, once
+/// the shell has recorded the successor's first status and two seals have followed, the report carries no
+/// entry: the successor's status replaced the final one in the agent's one row of the volume, so no later
+/// report holds it. The record is that of a restart behind a fault on both sides. A shell that took the
+/// cell only behind a turn's `poll` would let the successor's first status replace the final one untaken,
+/// and the report at the start would carry no entry on the first side.
+#[test]
+fn a_final_status_handed_over_ahead_of_a_start_is_sealed_where_a_seal_is_due_and_stands_in_no_report_behind_its_successor()
+ {
+    exact_child::run(
+        "bind::supervise::tests::a_final_status_handed_over_ahead_of_a_start_is_sealed_where_a_seal_is_due_and_stands_in_no_report_behind_its_successor",
+        CHILD_DEADLINE,
+        || {
+            let told = [
+                "start 1",
+                "status 1 phase=Starting",
+                "status 1 phase=Parked",
+                "end 1 exit=6 label=fault",
+                "start 2",
+                "status 2 phase=Starting",
+                "end 2 exit=0 label=stopped",
+            ];
+            let due = handed_over("supervise-handed-due", PAST_THE_PERIOD);
+            assert_eq!(sealed_ahead_of_the_successor(&due), Ok(()));
+            assert_eq!(due.behind.entries, []);
+            assert_eq!(due.told, told);
+            let early = handed_over("supervise-handed-early", PAST_THE_BACKOFF);
+            let at_start = early.at_start.expect("a report at the successor's start");
+            assert_eq!(at_start.entries, []);
+            assert_eq!(early.behind.entries, []);
+            assert_eq!(early.told, told);
+        },
+    );
+}
+
+/// The control of the judge above: a shell that leaves the agent's turn out of a start's carrying-out
+/// takes nothing between the hand-over and the successor's launch, so with a seal due the report that
+/// stands at the successor's start carries no entry of the final status.
+#[test]
+fn control_a_shell_that_takes_nothing_ahead_of_a_start_fails_the_final_status_is_sealed_ahead_of_the_successor()
+ {
+    exact_child::run(
+        "bind::supervise::tests::control_a_shell_that_takes_nothing_ahead_of_a_start_fails_the_final_status_is_sealed_ahead_of_the_successor",
+        CHILD_DEADLINE,
+        || {
+            PLANT.set(Some(Plant::StartsUntaken));
+            let untaken = handed_over("supervise-handed-untaken", PAST_THE_PERIOD);
+            PLANT.set(None);
+            assert_eq!(
+                sealed_ahead_of_the_successor(&untaken),
+                Err(
+                    "the report at the successor's start holds no entry of the final status"
+                        .to_owned()
+                )
+            );
+        },
+    );
+}
+
+/// Foreign bytes left at the report file's name ahead of a supervision change no line of the supervisor's
+/// record and no start: over a state directory whose report file holds bytes of another writer, the shell
+/// says nothing, its record and the labels of its starts are those of a supervision over a directory with
+/// no report file, and behind it the file holds a seal the report's reader accepts. A shell that read the
+/// file ahead of a start, to refuse it or to resume from it, would say a line or change a start.
+#[test]
+fn foreign_bytes_in_the_report_file_change_no_line_of_the_record_and_no_start() {
+    exact_child::run(
+        "bind::supervise::tests::foreign_bytes_in_the_report_file_change_no_line_of_the_record_and_no_start",
+        CHILD_DEADLINE,
+        || {
+            let supervised_over = |foreign: Option<&[u8]>| {
+                let stage = Stage::keyed("supervise-foreign");
+                if let Some(bytes) = foreign {
+                    fs::write(stage.state.join(REPORT_NAME), bytes).unwrap();
+                }
+                let (ended, said) = supervised(&stage, &["exit-1", "serve"], |stage| {
+                    until("the second start", || stage.starts().get(1).cloned());
+                });
+                assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+                assert_eq!(said, "");
+                let labels: Vec<String> = (stage.starts().iter())
+                    .map(|began| began.label.clone())
+                    .collect();
+                let report = sealed(&stage).expect("a report file behind the supervision");
+                (stage.told(), labels, report.entries)
+            };
+            let clean = supervised_over(None);
+            let foreign =
+                supervised_over(Some(b"bytes of another writer, and no seal of a report"));
+            assert_eq!(foreign, clean);
+            let told = [
+                "start 1",
+                "end 1 exit=1 label=none",
+                "start 2",
+                "end 2 exit=0 label=stopped",
+            ];
+            assert_eq!(
+                clean,
+                (
+                    told.map(str::to_owned).to_vec(),
+                    vec!["none".to_owned(); 2],
+                    vec![]
+                )
+            );
+        },
+    );
+}
+
 /// The words of the shell's sources that would signal a process otherwise than through its descriptor, or
 /// with `SIGKILL`, or wait for one by its process ID: a call of `kill`, `tgkill` or `killpg`, the tool
 /// runner's signal by process ID, the descriptor module's wait by process ID, the selector of such a wait,
@@ -2842,25 +3261,30 @@ fn signals_by_id(source: &str) -> Vec<&str> {
     found
 }
 
+/// The shell's sources outside its cases, each by its file's name.
+const SOURCES: [(&str, &str); 8] = [
+    ("agent.rs", include_str!("agent.rs")),
+    ("child.rs", include_str!("child.rs")),
+    ("frames.rs", include_str!("frames.rs")),
+    ("keyed.rs", include_str!("keyed.rs")),
+    ("reader.rs", include_str!("reader.rs")),
+    ("record.rs", include_str!("record.rs")),
+    ("report.rs", include_str!("report.rs")),
+    ("shell.rs", include_str!("shell.rs")),
+];
+
 /// Outside its cases the shell names no signal by process ID, no wait by process ID and no `SIGKILL`: its
-/// five sources hold none of those words outside comments, and the one signal they name is `SIGTERM`: in
+/// eight sources hold none of those words outside comments, and the one signal they name is `SIGTERM`: in
 /// the hook's signal set, in its reset of the action, in its request and in the forward. A planted source
 /// that waits by process ID through the descriptor module and through the C library, and kills by process
 /// ID, is told word for word.
 #[test]
 fn the_shell_s_sources_signal_by_no_process_id_and_name_no_sigkill() {
-    let sources = [
-        include_str!("child.rs"),
-        include_str!("frames.rs"),
-        include_str!("reader.rs"),
-        include_str!("record.rs"),
-        include_str!("shell.rs"),
-    ];
-    for source in sources {
-        assert_eq!(signals_by_id(source), Vec::<&str>::new());
+    for (name, source) in SOURCES {
+        assert_eq!(signals_by_id(source), Vec::<&str>::new(), "{name}");
     }
-    let named: Vec<&str> = (sources.iter())
-        .flat_map(|source| tokens(source))
+    let named: Vec<&str> = (SOURCES.iter())
+        .flat_map(|(_, source)| tokens(source))
         .filter(|token| token.starts_with("SIG") && !token.starts_with("SIG_"))
         .collect();
     assert_eq!(
@@ -2873,6 +3297,113 @@ fn the_shell_s_sources_signal_by_no_process_id_and_name_no_sigkill() {
         signals_by_id(planted),
         ["wait_by_pid", "waitpid", "kill", "SIGKILL"]
     );
+}
+
+/// The findings of the gate's one use over `binder`, the text of the binder's module file, and `shell`, the
+/// shell's sources outside its cases. The module file declares the agent's function once, and inside that
+/// function alone it calls the gate's lab constructor, the fixture's constructor, the qualification's
+/// constructor and the agent's constructor once each, and names the gate and the qualification nowhere
+/// else: no field, static, signature or second function holds either. No source of the shell names the
+/// gate or the qualification, or calls the agent's constructor. That no source of the shell spells the
+/// cfg a lab build sets is the closed-gates rule's own clause, which lists the sources that may.
+fn gate_uses(binder: &str, shell: &[(&str, &str)]) -> Vec<String> {
+    let words = tokens(binder);
+    let stands = |sequence: &[&str]| -> Vec<usize> {
+        let starts = (0..words.len()).filter(|at| words[*at..].starts_with(sequence));
+        starts.collect()
+    };
+    let declared = stands(&["fn", "supervised_agent"]);
+    let [opens] = declared[..] else {
+        return vec![format!(
+            "the binder's module file declares the agent's function {} times",
+            declared.len()
+        )];
+    };
+    let closes = (opens + 1..words.len())
+        .find(|at| words[*at] == "fn")
+        .unwrap_or(words.len());
+    let once: [&[&str]; 4] = [
+        &["HostGate", "::", "lab"],
+        &["HostGate", "::", "qualified"],
+        &["LabQualification", "::", "new"],
+        &["Agent", "::", "new"],
+    ];
+    let named: [(&[&str], usize); 2] = [(&["HostGate"], 2), (&["LabQualification"], 1)];
+    let rule = (once.into_iter().map(|call| (call, 1))).chain(named);
+    let mut found = Vec::new();
+    for (sequence, uses) in rule {
+        let at = stands(sequence);
+        let inside = at.iter().filter(|at| (opens..closes).contains(at)).count();
+        if (at.len(), inside) != (uses, uses) {
+            found.push(format!(
+                "the binder's module file holds `{}` {} times, {inside} of them in the agent's function, \
+                 where the rule is {uses} and each of them there",
+                sequence.concat(),
+                at.len()
+            ));
+        }
+    }
+    for (name, source) in shell {
+        let words = tokens(source);
+        for word in ["HostGate", "LabQualification"] {
+            if words.contains(&word) {
+                found.push(format!("{name} names {word}"));
+            }
+        }
+        if (0..words.len()).any(|at| words[at..].starts_with(&["Agent", "::", "new"])) {
+            found.push(format!("{name} calls the agent's constructor"));
+        }
+    }
+    found
+}
+
+/// The gate of the supervisor's agent has one use: the binder's module file makes it in the one function
+/// that calls the agent's constructor and names it nowhere else, and no source of the shell names a gate or
+/// a qualification. Outside the tests of the workspace the agent's constructor has that one
+/// caller, and the gate's lab constructor two: it and the lab word `run`. A second function of the module
+/// file that makes a lab gate, and a source of the shell that makes the fixture's gate, are each told.
+#[test]
+fn the_gate_of_the_supervisor_s_agent_is_made_once_in_the_function_that_calls_the_agent_s_constructor()
+ {
+    let binder = include_str!("../mod.rs");
+    assert_eq!(gate_uses(binder, &SOURCES), Vec::<String>::new());
+    let rows = |rows: &[(&str, usize)]| -> Vec<(String, usize)> {
+        let owned = |(path, count): &(&str, usize)| ((*path).to_owned(), *count);
+        rows.iter().map(owned).collect()
+    };
+    assert_eq!(
+        named_outside_tests(&["Agent", "::", "new"]),
+        rows(&[("crates/kestrike/src/bind/mod.rs", 1)])
+    );
+    assert_eq!(
+        named_outside_tests(&["HostGate", "::", "lab"]),
+        rows(&[
+            ("crates/kestrike-aws/src/bin/kestrike-owner/run/start.rs", 1),
+            ("crates/kestrike/src/bind/mod.rs", 1),
+        ])
+    );
+    let second = format!(
+        "{binder}\nfn second(verified: &AuthenticatedAssignment) {{ \
+         let _gate = crate::host::HostGate::lab(&crate::host::LabQualification::new(verified)); }}\n"
+    );
+    let told = [
+        "the binder's module file holds `HostGate::lab` 2 times, 1 of them in the agent's function, where \
+         the rule is 1 and each of them there",
+        "the binder's module file holds `LabQualification::new` 2 times, 1 of them in the agent's \
+         function, where the rule is 1 and each of them there",
+        "the binder's module file holds `HostGate` 3 times, 2 of them in the agent's function, where the \
+         rule is 2 and each of them there",
+        "the binder's module file holds `LabQualification` 2 times, 1 of them in the agent's function, \
+         where the rule is 1 and each of them there",
+    ];
+    assert_eq!(gate_uses(&second, &SOURCES), told);
+    let shell = format!(
+        "{}\nfn gated() {{ let _gate = crate::host::HostGate::qualified(); }}\n",
+        SOURCES[0].1
+    );
+    let mut planted: [(&str, &str); 8] = SOURCES;
+    planted[0].1 = &shell;
+    assert_eq!(gate_uses(binder, &planted), ["agent.rs names HostGate"]);
 }
 
 /// Each count covers token-sequence matches in production Rust code; the tokenizer skips comments.

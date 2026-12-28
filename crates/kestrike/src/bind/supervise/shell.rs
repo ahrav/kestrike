@@ -1,7 +1,9 @@
 //! The supervisor's shell: the loop of the parent process that runs the supervisor core of one volume. It
 //! gives the core the events it reads, the clock's readings, each child's end and a stop request, and carries
 //! out each output the core answers with: it starts the next incarnation as its child, forwards a stop to
-//! the running child and exits. It writes the two record files of its state directory as it goes.
+//! the running child and exits. It writes the two record files of its state directory as it goes, and gives
+//! the host agent it built behind its one read a turn in each of its own, which leaves the latest sealed
+//! report in the state directory's report file.
 //!
 //! Invariants owned by this module:
 //!
@@ -62,8 +64,19 @@
 //!   out for that incarnation, unchanged, and answers with what the cell said. It compares no status with
 //!   an exit label: the label of an end is the one the caller's table gives the exit code. Behind an end
 //!   whose label and whose final status differ, an owner whose last status says held and whose exit names
-//!   a fault among them, the cell reads the final status until the next child's first status replaces it,
-//!   and that status carries the end's label.
+//!   a fault among them, the cell reads the final status until the agent's take or the next child's first
+//!   status, and that status carries the end's label.
+//! - AGENT-TURN: where the supervision built an agent (`agent`), the shell gives it a turn behind each
+//!   `poll` of the loop, in a turn with a child behind that child's frames, and a turn ahead of every
+//!   start, as the first act of the start's carrying-out. A turn is the agent's two takes of the cell, its
+//!   turn over what they gave and the install of a report it sealed (`Sealer::turn`). So a status the cell
+//!   holds when a start is carried out, a final status the keeper handed over among them, reaches the
+//!   agent ahead of the successor's first status, which replaces an untaken one in the cell, and the turn
+//!   ahead of the start seals it where a seal is due. A due tick's start comes back from the loop's rest
+//!   with no `poll`, so the turn in the start is the one take between a hand-over that closed at the
+//!   backoff's end and the successor. The turn is the shell's scheduling and no event of the core: it
+//!   changes no start, hand-over, backoff or stop, and what a turn left undone is one line on the error
+//!   stream. A supervision with no agent takes nothing from the cell.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -77,6 +90,7 @@ use std::time::Duration;
 
 use super::super::descriptor;
 use super::super::walk::leader_start_tick;
+use super::agent::Sealer;
 use super::child::{Child, LINE_BYTES, Launch, launch};
 use super::keyed;
 use super::record::{Record, Waited};
@@ -166,7 +180,7 @@ pub struct Program<'p> {
 
 /// What one supervision runs over.
 pub struct Supervision<'s> {
-    /// The state directory, which holds the two record files.
+    /// The state directory, which holds the two record files and the report file.
     pub state: &'s Path,
     /// The volume the directory's owner serves, which every line of the record names.
     pub volume: VolumeId,
@@ -177,7 +191,8 @@ pub struct Supervision<'s> {
     pub policy: Policy,
     /// `Core::new` checks this time namespace source before `Record::open`.
     pub time: &'s Source<'s>,
-    /// The volume's status cell, which takes each status of the running child and each hand-over.
+    /// The volume's status cell, which takes each status of the running child and each hand-over, and from
+    /// which the supervision's agent takes, where it built one (AGENT-TURN).
     pub cell: &'s StatusCell,
     /// The stop request, which the loop reads once a turn.
     pub stop: &'s AtomicBool,
@@ -249,6 +264,10 @@ pub(super) enum Plant {
     AsksNoSignal,
     /// Keeps the owner lock's guard of the shell's one read across the starts.
     KeepsTheGuard,
+    /// Builds its agent over the fixture's key and assignment, whatever the shell's one read answered.
+    BuildsUnverified,
+    /// Leaves the agent's turn out of a start's carrying-out.
+    StartsUntaken,
 }
 
 #[cfg(test)]
@@ -261,6 +280,11 @@ thread_local! {
 
 /// Runs the supervision of one volume to its end: a stop request carried out, or the volume's last end
 /// under this supervisor, each with every child reaped.
+///
+/// Behind the supervisor's lock and ahead of its first start, the shell makes its one read of the state
+/// directory's host key and assignment under the owner lock (`keyed`) and builds its host agent from them
+/// (`agent`). A refusal of the read or of the construction leaves the supervision with no agent and is
+/// said in one line on the error stream; the supervision then runs as it does with one, and seals nothing.
 ///
 /// The calling process owes the shell three things. It calls from the thread it runs on to its end, since
 /// the kernel's signal to a child at its starter's end is tied to that thread. It leaves `SIGCHLD` neither
@@ -310,11 +334,20 @@ pub fn supervise(supervision: Supervision<'_>) -> Result<Stopped, Failed> {
         wake: None,
         forward: false,
         last: None,
+        sealer: None,
     };
-    // The one read of `keyed`, behind the supervisor's lock and ahead of the first start. Its refusal is
-    // said in one line and changes no start, backoff or stop.
-    if let Err(refused) = keyed::read(shell.record.state(), state, (instance, volume)) {
-        shell.say(format_args!("agent none: {refused}"));
+    // The one read of `keyed`, behind the supervisor's lock and ahead of the first start, and the agent's
+    // construction behind it. A refusal of either is said in one line and changes no start, backoff or
+    // stop.
+    let read = keyed::read(shell.record.state(), state, (instance, volume));
+    #[cfg(test)]
+    let read = match PLANT.get() {
+        Some(Plant::BuildsUnverified) => Ok(super::tests::fixture_pair()),
+        _ => read,
+    };
+    match read.and_then(|(key, assignment)| Sealer::new(&key, &assignment, time)) {
+        Ok(sealer) => shell.sealer = Some(sealer),
+        Err(refused) => shell.say(format_args!("agent none: {refused}")),
     }
     shell.run(stop)
 }
@@ -352,6 +385,8 @@ struct Shell<'s> {
     forward: bool,
     /// The exit code of the volume's last end under this supervisor, once a child ended with one.
     last: Option<i32>,
+    /// The supervision's agent, where its one read and the agent's construction passed (AGENT-TURN).
+    sealer: Option<Sealer>,
 }
 
 impl Shell<'_> {
@@ -427,6 +462,21 @@ impl Shell<'_> {
         let _ = self.err.write_all(format!("{SAID}{line}\n").as_bytes());
     }
 
+    /// One turn of the supervision's agent, where it built one (AGENT-TURN): the cell's statuses, the
+    /// agent's turn at a reading of the clock and the install of a sealed report. What the turn left
+    /// undone is said and changes nothing else.
+    fn turn(&mut self) {
+        if self.sealer.is_none() {
+            return;
+        }
+        let now_us = self.now_us();
+        let (cell, state) = (self.cell, self.record.state());
+        let turned = (self.sealer.as_mut()).map(|sealer| sealer.turn(cell, state, now_us));
+        if let Some(Err(unsealed)) = turned {
+            self.say(unsealed);
+        }
+    }
+
     /// Reports a line of the record that the record refused or did not take whole.
     fn noted(&mut self, written: io::Result<()>, kind: &str) {
         if let Err(error) = written {
@@ -454,9 +504,9 @@ impl Shell<'_> {
         }
     }
 
-    /// Carries out the core's start of `incarnation` behind the label `ended`: launches the child and writes
-    /// the record's `start` line, or answers a launch that made no child with that start's end
-    /// (ONE-END-A-START).
+    /// Carries out the core's start of `incarnation` behind the label `ended`: gives the agent its turn
+    /// ahead of the start (AGENT-TURN), launches the child and writes the record's `start` line, or answers
+    /// a launch that made no child with that start's end (ONE-END-A-START).
     ///
     /// # Errors
     ///
@@ -467,6 +517,13 @@ impl Shell<'_> {
         ended: Option<Ended>,
         unsettled: bool,
     ) -> Result<Option<Output>, Failed> {
+        #[cfg(test)]
+        let untaken = PLANT.get() == Some(Plant::StartsUntaken);
+        #[cfg(not(test))]
+        let untaken = false;
+        if !untaken {
+            self.turn();
+        }
         let words = |status: RawFd| (self.program.words)(incarnation, ended, unsettled, status);
         match launch(self.program.path, &words, incarnation, ended) {
             Launch::Started(child) => {
@@ -508,7 +565,8 @@ impl Shell<'_> {
     }
 
     /// One turn with no child: the tick the core asked for once its time has come, or the first tick of an
-    /// idle core, and otherwise a sleep to that time, a turn at most.
+    /// idle core, and otherwise a sleep to that time, a turn at most, and the agent's turn behind it
+    /// (AGENT-TURN).
     fn rest(&mut self) -> Result<Option<Output>, Failed> {
         let now_us = self.now_us();
         let due = match self.wake {
@@ -525,11 +583,13 @@ impl Shell<'_> {
             Duration::from_micros(at_us.saturating_sub(now_us)).min(TURN)
         });
         descriptor::poll::<0>([], left).map_err(Failed::Poll)?;
+        self.turn();
         Ok(None)
     }
 
     /// One turn with `child` running: a forward that is still owed, a `poll` of its descriptor, its
-    /// standard output and its status pipe for a turn at most, its lines and its frames, and its end once
+    /// standard output and its status pipe for a turn at most, its lines and its frames, the agent's turn
+    /// behind them (AGENT-TURN), and its end once
     /// the wait through its descriptor returns its status (REAPED-BEFORE-NEXT). A child whose descriptor
     /// reads ended writes no further frame, so the frames it left are taken ahead of that wait, [`DRAIN`]
     /// reads at most. Behind the wait the shell takes what the child left in its standard output,
@@ -546,7 +606,9 @@ impl Shell<'_> {
         );
         let [ended, _, _] = polled.map_err(Failed::Poll)?;
         self.heard(&mut child, READS);
-        if let Some(output) = self.framed(&mut child, if ended { DRAIN } else { READS }) {
+        let framed = self.framed(&mut child, if ended { DRAIN } else { READS });
+        self.turn();
+        if let Some(output) = framed {
             self.child = Some(child);
             return Ok(Some(output));
         }

@@ -328,6 +328,11 @@
      "path": "crates/kestrike/src/storage/store/contract.rs",
      "symbol": "pub const ITEM_LIMIT",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/bind/mod.rs",
+     "symbol": "fn supervised_agent",
+     "sha256": null
     }
    ],
    "alarms": [],
