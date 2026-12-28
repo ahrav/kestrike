@@ -63,8 +63,10 @@
 //!   the previous incarnation's [`recover::hand_over`] before the next incarnation publishes, so a final status never
 //!   replaces a successor's untaken one in the cell, and the agent drops a predecessor's status it takes after a
 //!   successor's (INCARNATION-ORDER in [`agent`]). The agent's held-restart latch
-//!   (HELD-RESTART-LATCH in [`agent`]) clears on that `Starting` status, and a report the agent sealed before taking
-//!   it can carry the earlier latch past the new incarnation's bump for at most one report period.
+//!   (HELD-RESTART-LATCH in [`agent`]) clears on that `Starting` status when the exit label is absent or differs
+//!   from `held`. The restart grace begins when the agent first accepts a `Starting` status labelled `held`: the
+//!   latch persists until the grace expires or a later volume status or sync clears the latch, so a report
+//!   can carry the earlier latch past the new incarnation's bump.
 //! - ONE-EXIT: an incarnation's recovery attempt ends through exactly one [`Exit`]. The exits that park keep the
 //!   process running with no device while it rereads its role, and the process leaves the park through
 //!   `Rerun::RoleChanged` with no second attempt; the others end the process, and its next incarnation derives its

@@ -56,6 +56,7 @@ pub struct CapturePolicy {
     next_unit: u64,
     in_flight: bool,
     boosted: bool,
+    run_units: u32,
 }
 impl CaptureConfig {
     /// Whether the side list holds every member of one pass's snapshot: `q_cap >= min(n_max, slot_bound)`.
@@ -134,7 +135,16 @@ impl CapturePolicy {
             next_unit: now,
             in_flight: false,
             boosted: false,
+            run_units: 1,
         })
+    }
+    /// `in_runs` sets `run_units`, the most units one checkpoint-unit command of a pass carries. A policy from `new` holds 1.
+    pub fn in_runs(mut self, run_units: u32) -> Result<Self, CaptureError> {
+        if run_units == 0 {
+            return Err(CaptureError::InvalidConfig);
+        }
+        self.run_units = run_units;
+        Ok(self)
     }
     /// Adds `bytes` toward `byte_trigger`, saturating. Bytes changed during a pass count toward the next one.
     pub fn changed_bytes(&mut self, bytes: u64) {
@@ -190,6 +200,16 @@ impl CapturePolicy {
     /// - `NotDue` if `now` precedes the scheduled time of the next unit.
     /// - `InvalidConfig` if the next due time overflows `u64`.
     pub fn submitted(&mut self, now: u64) -> Result<(), CaptureError> {
+        self.submitted_run(now, 1)
+    }
+    /// `submitted_run` schedules the next unit `units` intervals after the submission time `now`. Boosted runs use `fast_unit_ns`; paced runs use `paced_unit_ns`.
+    ///
+    /// # Errors
+    ///
+    /// - `Idle` if no pass is in flight.
+    /// - `NotDue` if `now` precedes the scheduled time of the next unit.
+    /// - `InvalidConfig` if the next due time overflows `u64`.
+    pub fn submitted_run(&mut self, now: u64, units: u32) -> Result<(), CaptureError> {
         if !self.in_flight {
             return Err(CaptureError::Idle);
         }
@@ -201,8 +221,9 @@ impl CapturePolicy {
         } else {
             self.config.paced_unit_ns
         };
-        self.next_unit = now
-            .checked_add(interval)
+        self.next_unit = interval
+            .checked_mul(u64::from(units))
+            .and_then(|span| now.checked_add(span))
             .ok_or(CaptureError::InvalidConfig)?;
         Ok(())
     }
@@ -215,6 +236,9 @@ impl CapturePolicy {
     }
     pub fn slot_bound(&self) -> usize {
         self.config.slot_bound
+    }
+    pub fn run_units(&self) -> u32 {
+        self.run_units
     }
     pub fn covers_snapshot(&self) -> bool {
         self.config.covers_snapshot()

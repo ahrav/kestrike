@@ -90,13 +90,13 @@ fn a_restart_whose_warm_plan_passes_the_budget_clears_once_and_the_next_restart_
 }
 
 fn capturing_at_once() -> Serving {
-    let (config, headroom) = capturing().capture.expect("the capture builder's inputs");
+    let (config, headroom, _) = capturing().capture.expect("the capture builder's inputs");
     let config = CaptureConfig {
         time_ceiling_ns: 1,
         ..config
     };
     Serving {
-        capture: Some((config, headroom)),
+        capture: Some((config, headroom, 1)),
         ..linked()
     }
 }

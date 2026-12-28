@@ -15,9 +15,9 @@ use super::ids::{OpId, Ordinal};
 use super::obligation::Obligation;
 use super::outcome::Outcome;
 use super::row::Row;
-use super::verdict::{Activations, Violation};
+use super::verdict::{Activations, RuleText, Violation};
 
-const fn fail(op: OpId, rule: &'static str) -> Violation {
+const fn fail(op: OpId, rule: RuleText) -> Violation {
     Violation {
         obligation: Obligation::History,
         op,
@@ -88,7 +88,7 @@ impl<'a> Attempt<'a> {
             .of(&[ActionKind::Fill, ActionKind::Ready])
             .any(|r| (r.key(), r.label, r.metadata_len, r.body_len) != manifest)
         {
-            return Err(fail(op, "the owner prepared another manifest"));
+            return Err(fail(op, rule!("the owner prepared another manifest")));
         }
         if self
             .own
@@ -96,7 +96,7 @@ impl<'a> Attempt<'a> {
             .filter(|r| r.kind != ActionKind::Retry)
             .any(|r| r.key().is_some_and(|key| Some(key) != begin.key()))
         {
-            return Err(fail(op, "the rows of one attempt name two keys"));
+            return Err(fail(op, rule!("the rows of one attempt name two keys")));
         }
         if self
             .own
@@ -104,10 +104,13 @@ impl<'a> Attempt<'a> {
             .filter(|r| r.kind != ActionKind::Retry)
             .any(|r| r.serial.is_some_and(|s| Some(s) != self.serial))
         {
-            return Err(fail(op, "the rows of one attempt name two serials"));
+            return Err(fail(op, rule!("the rows of one attempt name two serials")));
         }
         if self.of(&OWNER_FLOW).any(|r| r.serial.is_none()) {
-            return Err(fail(op, "an owner flow row of the attempt names no serial"));
+            return Err(fail(
+                op,
+                rule!("an owner flow row of the attempt names no serial"),
+            ));
         }
         if let (Some(metadata_len), Some(body_len)) = (begin.metadata_len, begin.body_len) {
             let total = u64::from(metadata_len) + body_len;
@@ -120,7 +123,10 @@ impl<'a> Attempt<'a> {
                     .of(&[ActionKind::Fragment])
                     .any(|r| r.fragment.is_some_and(|index| u64::from(index) >= count))
             {
-                return Err(fail(op, "an owner row beyond the attempt's manifest"));
+                return Err(fail(
+                    op,
+                    rule!("an owner row beyond the attempt's manifest"),
+                ));
             }
             if self
                 .own
@@ -130,7 +136,7 @@ impl<'a> Attempt<'a> {
             {
                 return Err(fail(
                     op,
-                    "a source slot named a fragment beyond the attempt's manifest",
+                    rule!("a source slot named a fragment beyond the attempt's manifest"),
                 ));
             }
             // Fragment `index` carries `FRAGMENT_BYTES` bytes except the last,
@@ -145,7 +151,7 @@ impl<'a> Attempt<'a> {
             }) {
                 return Err(fail(
                     op,
-                    "a fragment's payload disagrees with the attempt's manifest",
+                    rule!("a fragment's payload disagrees with the attempt's manifest"),
                 ));
             }
         }
@@ -155,7 +161,7 @@ impl<'a> Attempt<'a> {
             .filter_map(|r| r.fragment)
             .any(|index| !validated.insert(index))
         {
-            return Err(fail(op, "an attempt validated one fragment twice"));
+            return Err(fail(op, rule!("an attempt validated one fragment twice")));
         }
         let authority = self.first(ActionKind::Authority);
         if let Some(authority) = authority
@@ -167,7 +173,7 @@ impl<'a> Attempt<'a> {
         {
             return Err(fail(
                 op,
-                "a Failed result after the authority names no serial",
+                rule!("a Failed result after the authority names no serial"),
             ));
         }
         if let Some(authority) = authority
@@ -175,7 +181,10 @@ impl<'a> Attempt<'a> {
                 .of(&[ActionKind::Fill])
                 .any(|r| r.responded > Some(authority))
         {
-            return Err(fail(op, "the owner filled after the attempt's authority"));
+            return Err(fail(
+                op,
+                rule!("the owner filled after the attempt's authority"),
+            ));
         }
         Ok(())
     }
@@ -222,7 +231,10 @@ impl<'a> Attempt<'a> {
             ])
             .any(|r| follows(r, known))
         {
-            return Err(fail(self.op(), "attempt activity after a known result"));
+            return Err(fail(
+                self.op(),
+                rule!("attempt activity after a known result"),
+            ));
         }
         let published = self
             .results
@@ -249,7 +261,10 @@ impl<'a> Attempt<'a> {
                 .chain(source_takes)
                 .any(|r| !follows(r, ready))
         {
-            return Err(fail(self.op(), "the attempt's phases are out of order"));
+            return Err(fail(
+                self.op(),
+                rule!("the attempt's phases are out of order"),
+            ));
         }
         Ok(())
     }
@@ -263,7 +278,7 @@ impl<'a> Attempt<'a> {
             .of(&[ActionKind::Publish, ActionKind::Replace])
             .collect();
         if rows.len() > 1 {
-            return Err(fail(self.op(), "an attempt published twice"));
+            return Err(fail(self.op(), rule!("an attempt published twice")));
         }
         let acknowledged = rows
             .iter()
@@ -291,22 +306,28 @@ impl<'a> Attempt<'a> {
         let mut known: Option<PutOutcome> = None;
         for &(result, outcome) in &self.results {
             if known.is_some_and(|previous| previous != PutOutcome::Unknown) {
-                return Err(fail(op, "a known attempt result changed"));
+                return Err(fail(op, rule!("a known attempt result changed")));
             }
             match outcome {
                 PutOutcome::Published
                     if published_at.is_none_or(|at| Some(at) > result.responded) =>
                 {
-                    return Err(fail(op, "Published without the attempt's publication"));
+                    return Err(fail(
+                        op,
+                        rule!("Published without the attempt's publication"),
+                    ));
                 }
                 PutOutcome::Published if result.label != self.begin.label => {
-                    return Err(fail(op, "Published names another label"));
+                    return Err(fail(op, rule!("Published names another label")));
                 }
                 PutOutcome::Failed(_) | PutOutcome::NotStarted if possible => {
-                    return Err(fail(op, "an attempt that did not publish published"));
+                    return Err(fail(op, rule!("an attempt that did not publish published")));
                 }
                 PutOutcome::NotStarted if saw_attempt => {
-                    return Err(fail(op, "NotStarted after the owner saw the attempt"));
+                    return Err(fail(
+                        op,
+                        rule!("NotStarted after the owner saw the attempt"),
+                    ));
                 }
                 _ => {}
             }
@@ -330,7 +351,7 @@ impl<'a> Attempt<'a> {
         {
             return Err(fail(
                 self.op(),
-                "an abandonment of an attempt that was not Unknown",
+                rule!("an abandonment of an attempt that was not Unknown"),
             ));
         }
         Ok(())
@@ -388,7 +409,7 @@ impl<'a> Attempt<'a> {
                 return Err(Violation {
                     obligation: Obligation::Resources,
                     op: self.op(),
-                    rule: "a receipt base counted fragments never received",
+                    rule: rule!("a receipt base counted fragments never received"),
                 });
             }
             let mut named = receipt.mask;
@@ -398,7 +419,7 @@ impl<'a> Attempt<'a> {
                     return Err(Violation {
                         obligation: Obligation::Resources,
                         op: self.op(),
-                        rule: "a receipt mask named a fragment never received",
+                        rule: rule!("a receipt mask named a fragment never received"),
                     });
                 }
                 named &= named - 1;
@@ -432,7 +453,7 @@ impl<'a> Attempt<'a> {
                 if row.fragment.is_some_and(|index| index >= held.1) {
                     return Err(fail(
                         self.op(),
-                        "a fragment was validated beyond the active grant",
+                        rule!("a fragment was validated beyond the active grant"),
                     ));
                 }
                 continue;
@@ -443,7 +464,7 @@ impl<'a> Attempt<'a> {
                 return Err(Violation {
                     obligation: Obligation::Resources,
                     op: self.op(),
-                    rule: "the attempt's receipt base or grant regressed",
+                    rule: rule!("the attempt's receipt base or grant regressed"),
                 });
             }
             held = (base, grant);
@@ -497,7 +518,7 @@ impl<'a> Attempt<'a> {
                 return Err(Violation {
                     obligation: Obligation::Custody,
                     op: self.op(),
-                    rule: "a source slot cancel named no retained tenure",
+                    rule: rule!("a source slot cancel named no retained tenure"),
                 });
             }
         }
@@ -520,7 +541,7 @@ impl<'a> Attempt<'a> {
             return Err(Violation {
                 obligation: Obligation::Custody,
                 op: self.op(),
-                rule: "a source slot was taken after the attempt's result or cancel",
+                rule: rule!("a source slot was taken after the attempt's result or cancel"),
             });
         }
         let mut tenures = HashSet::new();
@@ -533,14 +554,14 @@ impl<'a> Attempt<'a> {
                 return Err(Violation {
                     obligation: Obligation::Custody,
                     op: self.op(),
-                    rule: "a source slot tenure was taken twice",
+                    rule: rule!("a source slot tenure was taken twice"),
                 });
             }
             if !fragments.insert(take.fragment) {
                 return Err(Violation {
                     obligation: Obligation::Custody,
                     op: self.op(),
-                    rule: "an attempt took one fragment into two source slots",
+                    rule: rule!("an attempt took one fragment into two source slots"),
                 });
             }
             let passed = self
@@ -556,7 +577,7 @@ impl<'a> Attempt<'a> {
                 return Err(Violation {
                     obligation: Obligation::Custody,
                     op: self.op(),
-                    rule: "a source slot took a fragment the receipt base had passed",
+                    rule: rule!("a source slot took a fragment the receipt base had passed"),
                 });
             }
         }
@@ -571,7 +592,9 @@ impl<'a> Attempt<'a> {
                 return Err(Violation {
                     obligation: Obligation::Custody,
                     op: self.op(),
-                    rule: "a NIC take of a source slot followed no retransmission take of its fragment",
+                    rule: rule!(
+                        "a NIC take of a source slot followed no retransmission take of its fragment"
+                    ),
                 });
             }
             if self
@@ -586,7 +609,7 @@ impl<'a> Attempt<'a> {
                 return Err(Violation {
                     obligation: Obligation::Custody,
                     op: self.op(),
-                    rule: "a NIC take of a source slot followed its retention release",
+                    rule: rule!("a NIC take of a source slot followed its retention release"),
                 });
             }
             let granted = self
@@ -599,7 +622,7 @@ impl<'a> Attempt<'a> {
                 return Err(Violation {
                     obligation: Obligation::Custody,
                     op: self.op(),
-                    rule: "a NIC take of a source slot exceeded the active grant",
+                    rule: rule!("a NIC take of a source slot exceeded the active grant"),
                 });
             }
         }
@@ -614,7 +637,7 @@ impl<'a> Attempt<'a> {
                 return Err(Violation {
                     obligation: Obligation::Custody,
                     op: self.op(),
-                    rule: "a NIC release returned a tenure its attempt never took",
+                    rule: rule!("a NIC release returned a tenure its attempt never took"),
                 });
             }
         }
@@ -629,14 +652,14 @@ impl<'a> Attempt<'a> {
                 return Err(Violation {
                     obligation: Obligation::Custody,
                     op: self.op(),
-                    rule: "a retention release ended a tenure its attempt never took",
+                    rule: rule!("a retention release ended a tenure its attempt never took"),
                 });
             };
             if taken.fragment != Some(fragment) {
                 return Err(Violation {
                     obligation: Obligation::Custody,
                     op: self.op(),
-                    rule: "a retention release named another fragment than its take",
+                    rule: rule!("a retention release named another fragment than its take"),
                 });
             }
             let ended = self
@@ -655,7 +678,9 @@ impl<'a> Attempt<'a> {
                 return Err(Violation {
                     obligation: Obligation::Custody,
                     op: self.op(),
-                    rule: "retransmission retention ended before the receipt base passed its fragment",
+                    rule: rule!(
+                        "retransmission retention ended before the receipt base passed its fragment"
+                    ),
                 });
             }
             activations.activate(Obligation::Custody);
@@ -676,7 +701,7 @@ impl<'a> Attempt<'a> {
                 return Err(Violation {
                     obligation: Obligation::Custody,
                     op: self.op(),
-                    rule: "a source slot tenure was released more often than taken",
+                    rule: rule!("a source slot tenure was released more often than taken"),
                 });
             } else {
                 *held -= 1;
@@ -704,7 +729,10 @@ impl<'a> Attempt<'a> {
                         .is_some_and(|ttl| Some(ttl) != begin.deadline)
             });
         if changed {
-            return Err(fail(self.op(), "a changed retry replayed the attempt"));
+            return Err(fail(
+                self.op(),
+                rule!("a changed retry replayed the attempt"),
+            ));
         }
         Ok(())
     }
@@ -725,7 +753,7 @@ pub(crate) fn judge_attempts(
         if let Some(serial) = attempt.serial
             && !serials.insert((begin.key(), serial))
         {
-            return Err(fail(begin.op, "two attempts share one serial"));
+            return Err(fail(begin.op, rule!("two attempts share one serial")));
         }
         attempt.judge_results(activations)?;
         attempt.phases()?;
