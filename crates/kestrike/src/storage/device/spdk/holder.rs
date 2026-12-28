@@ -3,6 +3,7 @@
 
 use super::super::disk::LossWord;
 use super::super::status::ControllerEvent;
+use crate::native::DeviceLease;
 
 /// `SeatPhase` is the state of one lent range, shared by its driver and the controller's holder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,6 +59,9 @@ pub trait Holder {
     fn word(&self, own: LossWord) -> LossWord {
         own
     }
+
+    #[inline(always)]
+    fn left(&self, _lease: DeviceLease) {}
 }
 
 #[derive(Debug)]

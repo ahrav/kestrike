@@ -22,8 +22,10 @@ use crate::storage::device::geometry::DeviceRange;
 const PAGE: usize = 4096;
 const DEPTH: u32 = 8;
 const BDF: &str = "0000:00:1e.0";
-const SLICE: u64 = 1 << 20;
-const NAMES: [&str; 2] = ["vol-0123456789abc20", "vol-0123456789abc21"];
+/// Half of the scripted drive's 4 GiB, which is one of its two ranges.
+const SLICE: u64 = 1 << 31;
+const DRIVE: &str = "vol-0123456789abcde";
+const NAMES: [&str; 2] = ["vol-0123456789abcde20", "vol-0123456789abcde21"];
 const CONFIG: SpdkConfig = SpdkConfig {
     queue_depth: DEPTH,
     queue_pairs: 4,
@@ -45,19 +47,6 @@ thread_local! {
 type Lender = Drive<'static, Scripted>;
 type Driver = SpdkDisk<'static, Scripted, Lent>;
 
-fn ranges() -> [(&'static str, Slice); 2] {
-    [0, 1].map(|range| {
-        let base = range as u64 * SLICE;
-        (
-            NAMES[range],
-            Slice {
-                base,
-                length: SLICE,
-            },
-        )
-    })
-}
-
 /// The holder's scripted driver with `pairs` queue pairs, no pair of its own and a device lock, and the
 /// mapped entry of its controller.
 fn held(case: &str, pairs: u32) -> (SpdkDisk<'static, Scripted>, NvmeBinding) {
@@ -65,6 +54,7 @@ fn held(case: &str, pairs: u32) -> (SpdkDisk<'static, Scripted>, NvmeBinding) {
     let address = format!("scripted:drive-{case}");
     let namespace = NamespaceFacts {
         max_queue_size: 16,
+        sectors: 1 << 23,
         ..facts()
     };
     let limits = namespace.limits(DEPTH).unwrap().over(DEPTH, pairs);
@@ -78,7 +68,7 @@ fn held(case: &str, pairs: u32) -> (SpdkDisk<'static, Scripted>, NvmeBinding) {
     ));
     let held = disk.facts.identity.clone();
     let entry = NvmeBinding {
-        volume: "vol-0123456789abc".to_owned(),
+        volume: DRIVE.to_owned(),
         bdf: address,
         nsid: held.nsid,
         sector_size: held.sector_size,
@@ -94,7 +84,7 @@ fn held(case: &str, pairs: u32) -> (SpdkDisk<'static, Scripted>, NvmeBinding) {
 
 fn lender(case: &str) -> Lender {
     let (disk, entry) = held(case, 4);
-    let drive = Drive::over(disk, CONFIG, &entry, &ranges(), HeadSlots::Zeros);
+    let drive = Drive::over(disk, CONFIG, &entry, 2);
     let drive = drive.map_err(|(refusal, _)| refusal).unwrap();
     for range in &drive.ranges {
         let contexts = [0, drive.limits.depth - 1].map(|index| range.slots.context(index).addr());
@@ -108,10 +98,11 @@ fn lender(case: &str) -> Lender {
 struct Owner {
     disk: Driver,
     pages: Box<[u8]>,
+    registration: &'static mut ArenaRegistration<'static>,
 }
 
 fn owner(drive: &mut Lender, range: usize) -> Owner {
-    let seat = drive.lend(range).unwrap();
+    let seat = drive.lend(range, HeadSlots::Zeros).unwrap();
     let env = Box::leak(Box::new(Environment::detached()));
     let arena = Box::leak(Box::new(registration_tests::new_arena()));
     let registration = Box::leak(Box::new(registration_tests::ready(env, arena)));
@@ -129,7 +120,11 @@ fn owner(drive: &mut Lender, range: usize) -> Owner {
     let base = pages.as_mut_ptr().addr();
     disk.registered = Some((base, usize::MAX - base));
     disk.medium_withheld = false;
-    Owner { disk, pages }
+    Owner {
+        disk,
+        pages,
+        registration,
+    }
 }
 
 impl Owner {
@@ -206,14 +201,15 @@ fn a_drive_gives_each_range_the_same_count_of_pairs_a_cell_its_slice_and_the_ent
     for (granted, per) in [(4, 2), (3, 1), (2, 1)] {
         let (disk, entry) = held(&format!("start-{granted}"), granted);
         let before = count(Call::RegisterTimeout);
-        let drive = Drive::over(disk, CONFIG, &entry, &ranges(), HeadSlots::Other);
+        let drive = Drive::over(disk, CONFIG, &entry, 2);
         let mut drive = drive.map_err(|(refusal, _)| refusal).unwrap();
         assert_eq!(
             count(Call::RegisterTimeout),
             before + 1,
             "granted {granted}"
         );
-        let seats = [0, 1].map(|range| drive.lend(range).unwrap());
+        let heads = [HeadSlots::Zeros, HeadSlots::Other];
+        let seats = [0, 1].map(|range| drive.lend(range, heads[range]).unwrap());
         for (range, seat) in seats.iter().enumerate() {
             let pairs: Vec<usize> = (seat.pairs.iter())
                 .map(|pair| pair.as_ptr().addr() - SCRIPTED_QPAIR)
@@ -230,7 +226,11 @@ fn a_drive_gives_each_range_the_same_count_of_pairs_a_cell_its_slice_and_the_ent
             );
             let base = range as u64 * SLICE;
             assert_eq!((seat.slice().base, seat.slice().length), (base, SLICE));
-            assert_eq!(seat.head(), HeadSlots::Other);
+            assert_eq!(
+                seat.head(),
+                heads[range],
+                "each lend hands on the reading it was given"
+            );
             let grant = seat.facts.identify.queue().unwrap();
             assert_eq!(grant.pairs as usize, per, "granted {granted}");
             assert_eq!(seat.limits.depth, DEPTH.min(grant.commands * grant.pairs));
@@ -240,19 +240,25 @@ fn a_drive_gives_each_range_the_same_count_of_pairs_a_cell_its_slice_and_the_ent
             seats[1].slots.timeout_arg(),
             "each range has a cell of its own"
         );
-        assert_eq!(drive.lend(0).err(), Some(LendRefusal::Taken));
-        assert_eq!(drive.lend(2).err(), Some(LendRefusal::Taken));
+        assert_eq!(
+            drive.lend(0, HeadSlots::Zeros).err(),
+            Some(LendRefusal::Taken)
+        );
+        assert_eq!(
+            drive.lend(2, HeadSlots::Zeros).err(),
+            Some(LendRefusal::Taken)
+        );
     }
 }
 
 #[test]
-fn a_drive_refuses_a_grant_below_one_pair_a_range_a_slice_off_the_namespace_and_two_that_overlap() {
-    let slice = |base, length| Slice { base, length };
-    let refused = |case: &str, granted, ranges: &[(&str, Slice)], edit: fn(&mut NvmeBinding)| {
+fn a_drive_refuses_a_grant_below_one_pair_a_range_and_a_count_a_name_or_a_size_that_gives_no_ranges()
+ {
+    let refused = |case: &str, granted, count, config, edit: fn(&mut NvmeBinding)| {
         let (disk, mut entry) = held(case, granted);
         edit(&mut entry);
         let before = calls().len();
-        let refusal = Drive::over(disk, CONFIG, &entry, ranges, HeadSlots::Other).err();
+        let refusal = Drive::over(disk, config, &entry, count).err();
         assert_eq!(
             calls().len(),
             before,
@@ -264,21 +270,34 @@ fn a_drive_refuses_a_grant_below_one_pair_a_range_a_slice_off_the_namespace_and_
         granted: 1,
         ranges: 2,
     };
-    assert_eq!(refused("few", 1, &ranges(), |_| {}), Some(pairs));
-    let over = [("a", slice(0, SLICE)), ("b", slice(SLICE - 4096, SLICE))];
+    assert_eq!(refused("few", 1, 2, CONFIG, |_| {}), Some(pairs));
+    for count in [0, 1, 5] {
+        assert_eq!(
+            refused(&format!("count-{count}"), 4, count, CONFIG, |_| {}),
+            Some(LendRefusal::Split),
+            "a drive is split into two, three or four ranges"
+        );
+    }
+    let short = |entry: &mut NvmeBinding| entry.volume = "vol-0123456789abc".to_owned();
     assert_eq!(
-        refused("overlap", 4, &over, |_| {}),
-        Some(LendRefusal::Overlap)
+        refused("name", 4, 2, CONFIG, short),
+        Some(LendRefusal::Split),
+        "a mapped name of 13 digits takes no two digits of a range"
     );
-    let past = [("a", slice(0, SLICE)), ("b", slice(1 << 30, SLICE))];
-    let end = LendRefusal::Slice(LimitsError::SliceEnd);
-    assert_eq!(refused("past", 4, &past, |_| {}), Some(end));
     let other = |entry: &mut NvmeBinding| entry.serial = "vol1".to_owned();
     assert_eq!(
-        refused("entry", 4, &ranges(), other),
+        refused("entry", 4, 2, CONFIG, other),
         Some(LendRefusal::Entry)
     );
-    assert_eq!(refused("none", 4, &[], |_| {}).map(|_| ()), Some(()));
+    let depthless = SpdkConfig {
+        queue_depth: 0,
+        ..CONFIG
+    };
+    assert_eq!(
+        refused("config", 4, 2, depthless, |_| {}),
+        Some(LendRefusal::Config),
+        "a range of no command is refused as the attach refuses it"
+    );
 }
 
 #[test]
@@ -310,7 +329,10 @@ fn planned_stop(disable: bool) {
         "a stopping driver accepts nothing"
     );
     assert_eq!(drive.turn(0), Turn::Lending);
-    assert_eq!(drive.lend(0).err(), Some(LendRefusal::Taken));
+    assert_eq!(
+        drive.lend(0, HeadSlots::Zeros).err(),
+        Some(LendRefusal::Taken)
+    );
     assert!(
         stopping.disk.stop_proof().is_none(),
         "no proof with a write open"
@@ -341,7 +363,7 @@ fn planned_stop(disable: bool) {
     );
     assert_eq!(drive.turn(1), Turn::Lending);
     assert!(!sibling.disk.lost());
-    let again = drive.lend(0).unwrap();
+    let again = drive.lend(0, HeadSlots::Zeros).unwrap();
     let pairs: Vec<usize> = (again.pairs.iter())
         .map(|pair| pair.as_ptr().addr() - SCRIPTED_QPAIR)
         .collect();
@@ -409,7 +431,11 @@ fn cut_sweep(undrained: bool) {
             "{cut:?}: the commands that reached the native layer"
         );
         let accepted = ending.disk.witness().accepted;
-        let Owner { disk, pages } = ending;
+        let Owner {
+            disk,
+            pages,
+            registration,
+        } = ending;
         drop(disk);
         assert_eq!(drive.shared.phase(0), SeatPhase::Ended, "{cut:?}");
         assert_eq!(sibling.submit(true, 0, 0), Ok(()));
@@ -434,7 +460,7 @@ fn cut_sweep(undrained: bool) {
                     .turn(0, None, &[SeatPhase::Ended], SeatPhase::Free);
             }
             assert_eq!(
-                drive.lend(0).err(),
+                drive.lend(0, HeadSlots::Zeros).err(),
                 Some(LendRefusal::Taken),
                 "{cut:?}: no pair is lent with a command open"
             );
@@ -442,6 +468,10 @@ fn cut_sweep(undrained: bool) {
                 pairs_of(Call::Poll, from),
                 [0],
                 "{cut:?}: the holder polls the ended pair"
+            );
+            assert!(
+                drive.ended_proof(0).is_none(),
+                "{cut:?}: no stop proof with a command open"
             );
             finish();
             assert_eq!(drive.turn(1), Turn::Lending, "{cut:?}");
@@ -451,6 +481,20 @@ fn cut_sweep(undrained: bool) {
             SeatPhase::Free,
             "{cut:?}: accepted {accepted}"
         );
+        assert_eq!(
+            registration.devices(),
+            1,
+            "{cut:?}: premise: the dropped driver's lease is counted"
+        );
+        let proof = drive.ended_proof(0);
+        let proof = proof.expect("the holder's drain proves the ended tenure's stop");
+        registration.device_stopped(proof).unwrap();
+        assert_eq!(
+            registration.devices(),
+            0,
+            "{cut:?}: the ended owner's registration can be undone"
+        );
+        assert!(drive.ended_proof(0).is_none(), "{cut:?}: one proof a lease");
         let staging = unsafe { drive.ranges[0].slots.staging() };
         assert_eq!((staging.accepted(), staging.held.len()), (0, 0), "{cut:?}");
         assert_eq!(controller_calls(), 0, "{cut:?}: {:?}", calls());
@@ -533,7 +577,10 @@ fn a_range_open_at_its_bound_is_closed_and_the_disable_follows_each_seat_s_last_
     let bound = seen + DRAIN_BOUND_US;
     assert_eq!(drive.turn(bound), Turn::Closing);
     assert_eq!(open.phase(), SeatPhase::Overdue);
-    assert_eq!(drive.lend(0).err(), Some(LendRefusal::Closed));
+    assert_eq!(
+        drive.lend(0, HeadSlots::Zeros).err(),
+        Some(LendRefusal::Closed)
+    );
     let given_up = calls().len();
     assert_eq!(open.disk.quiesce(), QuiesceStatus::Pending);
     assert_eq!(open.phase(), SeatPhase::Quiet);
@@ -579,7 +626,10 @@ fn a_range_open_at_its_bound_is_closed_and_the_disable_follows_each_seat_s_last_
     );
     assert!(open.disk.stop_proof().is_some());
     assert_eq!(open.disk.witness().accepted, 0);
-    assert_eq!(drive.lend(1).err(), Some(LendRefusal::Closed));
+    assert_eq!(
+        drive.lend(1, HeadSlots::Zeros).err(),
+        Some(LendRefusal::Closed)
+    );
     let detached = drive.detach(&Unregistered::scripted());
     assert!(detached.is_ok_and(|mark| mark.is_none()));
 }
@@ -618,7 +668,10 @@ fn failed_write(early: bool) {
         "a failed write gives no proof"
     );
     assert_eq!(drive.turn(1), Turn::Closing);
-    assert_eq!(drive.lend(0).err(), Some(LendRefusal::Closed));
+    assert_eq!(
+        drive.lend(0, HeadSlots::Zeros).err(),
+        Some(LendRefusal::Closed)
+    );
     assert_eq!(
         sibling.submit(true, 0, 0),
         Ok(()),
@@ -912,7 +965,7 @@ fn a_write_of_one_range_lands_in_that_range_alone_on_the_medium_two_ranges_share
         Ok(()),
         "a write open at the thread's end"
     );
-    let Owner { disk, pages } = high;
+    let Owner { disk, pages, .. } = high;
     drop(disk);
     finish();
     assert_eq!(drive.turn(0), Turn::Lending);
@@ -935,30 +988,29 @@ fn a_write_of_one_range_lands_in_that_range_alone_on_the_medium_two_ranges_share
 #[test]
 fn a_lent_driver_takes_a_record_of_its_range_s_name_on_this_instance_alone() {
     let setup = crate::bind::authority_tests::Setup::new();
-    let record = crate::failover::assignment_tests::record();
-    let named = record.binding().volume.clone();
+    let sample = crate::failover::assignment_tests::record();
     let renamed = |volume: &str, instance: &str| {
         let binding = Binding {
             instance: instance.to_owned(),
             volume: volume.to_owned(),
-            ..record.binding().clone()
+            ..sample.binding().clone()
         };
-        LocalRecord::fresh(binding, record.pair().key, || Some([7; 16])).unwrap()
+        LocalRecord::fresh(binding, sample.pair().key, || Some([7; 16])).unwrap()
     };
+    let instance = sample.binding().instance.clone();
+    let record = renamed(NAMES[0], &instance);
     let (disk, entry) = held("lent", 4);
-    let slices = ranges().map(|(_, slice)| slice);
-    let over = [(named.as_str(), slices[0]), (NAMES[1], slices[1])];
-    let drive = Drive::over(disk, CONFIG, &entry, &over, HeadSlots::Zeros);
+    let drive = Drive::over(disk, CONFIG, &entry, 2);
     let mut drive = drive.map_err(|(refusal, _)| refusal).unwrap();
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
     let mut registration = registration_tests::ready(&env, &arena);
     let binding = Err(SpdkAttachError::Authority(AdmissionError::Binding));
-    let instance = record.binding().instance.clone();
     for other in [
         renamed(NAMES[1], &instance),
-        renamed(&named, "i-0f0f0f0f0f0f0f0f0"),
+        renamed(DRIVE, &instance),
+        renamed(NAMES[0], "i-0f0f0f0f0f0f0f0f0"),
     ] {
-        let seat = drive.lend(0).unwrap();
+        let seat = drive.lend(0, HeadSlots::Zeros).unwrap();
         let places = (setup.host(), &setup.lock);
         let refused =
             SpdkDisk::<'_, Scripted, Lent>::lent(seat, places, &mut registration, other).map(drop);
@@ -970,7 +1022,7 @@ fn a_lent_driver_takes_a_record_of_its_range_s_name_on_this_instance_alone() {
             "the dropped seat's range is freed"
         );
     }
-    let seat = drive.lend(0).unwrap();
+    let seat = drive.lend(0, HeadSlots::Zeros).unwrap();
     let pair = record.pair();
     let mut disk = SpdkDisk::<'_, Scripted, Lent>::lent(
         seat,
@@ -1129,4 +1181,81 @@ fn a_quiet_driver_s_calls_on_its_own_thread_leave_its_range_s_cell_to_the_holder
         (2, 2, 1),
         "the cell holds the terminal the driver left and the one the holder's free staged"
     );
+}
+
+const BOOT: &str = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+
+#[test]
+fn a_drive_whose_owners_all_stopped_well_is_closed_and_its_detach_hands_back_the_boot_s_mark() {
+    use crate::bind::BootMarkRefusal;
+    let setup = crate::bind::authority_tests::Setup::new();
+    let laid = setup.lock.lay_boot_mark(BOOT).unwrap();
+    let mut drive = lender("close").marked(laid);
+    let mut owners = [owner(&mut drive, 0), owner(&mut drive, 1)];
+    for stopping in &mut owners {
+        assert_eq!(stopping.submit(true, 0, 0), Ok(()));
+        assert_eq!(stopping.pick(4), [(0, 0)]);
+        assert_eq!(stopping.disk.quiesce(), QuiesceStatus::Stopped);
+        let proof = stopping.disk.stop_proof().unwrap();
+        stopping.registration.device_stopped(proof).unwrap();
+    }
+    assert_eq!(drive.turn(0), Turn::Lending);
+    assert_eq!(
+        (drive.turn(1), controller_calls()),
+        (Turn::Lending, 0),
+        "a drive whose ranges are all free stays enabled until it is closed"
+    );
+    drive.close(2);
+    assert_eq!(
+        drive.lend(0, HeadSlots::Zeros).err(),
+        Some(LendRefusal::Closed),
+        "a closed drive lends nothing"
+    );
+    stopped_within(&mut drive, 2);
+    assert_eq!(count(Call::Free), 4, "the close frees every pair");
+    assert!(
+        owners.iter().all(|stopped| !stopped.disk.lost()),
+        "a planned close is no loss"
+    );
+    assert!(
+        matches!(setup.lock.lay_boot_mark(BOOT), Err(BootMarkRefusal::Taken)),
+        "premise: the boot's mark stands until the detach hands it back"
+    );
+    let mark = drive.detach(&Unregistered::scripted()).ok().flatten();
+    let mark = mark.expect("the detach of a closed drive hands back the mark");
+    setup.lock.lift_boot_mark(mark).unwrap();
+    assert!(
+        owners.iter().all(|stopped| !stopped.disk.lost()),
+        "a drive that is dropped behind its proven stop tells no loss"
+    );
+    let next = setup.lock.lay_boot_mark(BOOT);
+    assert!(
+        next.is_ok(),
+        "the next start of the same boot lays its mark"
+    );
+}
+
+#[test]
+fn a_drive_dropped_ahead_of_its_proven_stop_tells_every_owner_the_controller_s_loss() {
+    let mut drive = lender("holder-end");
+    let (mut first, mut second) = (owner(&mut drive, 0), owner(&mut drive, 1));
+    let word = second.disk.loss_word().unwrap();
+    assert_eq!(first.submit(true, 0, 0), Ok(()));
+    assert!(
+        !first.disk.lost() && !second.disk.lost() && !word.is_lost(),
+        "premise"
+    );
+    drop(drive);
+    assert!(
+        first.disk.lost() && second.disk.lost() && word.is_lost(),
+        "each owner reads the loss with no pick"
+    );
+    for owner in [&mut first, &mut second] {
+        assert!(owner.pick(0).is_empty());
+        assert_eq!(
+            owner.submit(true, 1, 1),
+            Err(RefusalReason::DeviceGone),
+            "an owner's next pick ends its tenure"
+        );
+    }
 }

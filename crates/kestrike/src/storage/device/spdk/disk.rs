@@ -464,6 +464,9 @@ impl<N: Native, H: Holder> Drop for SpdkDisk<'_, N, H> {
             if let Some(device) = self.device.take().filter(|_| H::DRIVER) {
                 std::mem::forget(device);
             }
+            if let Some(lease) = self.lease.take().filter(|_| !H::DRIVER) {
+                self.holder.left(lease);
+            }
             if !H::DRIVER
                 && self.state == State::Stopped
                 && let Some(slots) = self.slots.take()
