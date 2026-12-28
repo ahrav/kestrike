@@ -6,11 +6,11 @@
 //!   caller's bytes while that caller holds its entry's lock.
 //! - ENTRY-HELD: an owner holds an exclusive lock on its entry's open file while its [`OwnerBudgets`] lives.
 //!   The kernel ends that lock when the owner's process ends. `enter` counts each locked entry.
-//! - WHAT-STANDS-COUNTS: `enter` counts the bytes of an unlocked entry while a start's directory under the
-//!   held directory named in the file beside the entry contains a file. `enter` treats the unlocked entry's
+//! - WHAT-STANDS-COUNTS: `enter` counts the bytes of an unlocked entry while the start's directory named in
+//!   the file beside the entry contains an entry. `enter` treats the unlocked entry's
 //!   processor as free. `enter` also counts the unlocked entry's bytes when the file beside it contains
 //!   a malformed held-directory record.
-//! - HELD-BESIDE: an entry is one line. [`names_held`] writes the owner's held directory into a file of its
+//! - HELD-BESIDE: an entry is one line. [`names_held`] writes the start's held directory into a file of its
 //!   own, named by the entry's name and [`HELD_SUFFIX`], and links that file into the table whole and locked.
 //!   The owner holds the file's lock as long as its entry's. `enter` reads a locked file beside a locked
 //!   entry as one line and removes a file whose lock it takes beside a locked entry, since that file's
@@ -102,6 +102,30 @@ impl Drop for OwnerBudgets {
             }
         });
     }
+}
+
+/// `named_under` returns the highest start number that the [`HELD_SUFFIX`] files of the thread's table record
+/// directly under `owner`.
+pub(super) fn named_under(owner: &Path) -> io::Result<Option<u64>> {
+    ENTERED.with_borrow(|entered| {
+        let Some(entered) = entered else {
+            return Ok(None);
+        };
+        let beside = |name: &[u8]| name.ends_with(HELD_SUFFIX.as_bytes());
+        let mut highest = None;
+        for name in entered.table.names_where(beside)? {
+            let text = match entered.table.regular(&name, false) {
+                Ok(file) => Host::fitting(&file, ENTRY_BYTES)?,
+                Err(gone) if gone.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error),
+            };
+            let dir = text.and_then(|text| read_held(&text));
+            let dir = dir.filter(|dir| dir.parent() == Some(owner));
+            let number = dir.as_deref().and_then(Path::file_name);
+            highest = highest.max(number.and_then(|name| super::canonical_number(name.as_bytes())));
+        }
+        Ok(highest)
+    })
 }
 
 pub(super) fn names_held(dir: &Path) -> io::Result<()> {
@@ -737,24 +761,10 @@ fn unescaped(line: &str) -> Option<Vec<u8>> {
 
 /// `stands` treats `NotFound` when opening `dir` as empty and every other read error as evidence of an entry.
 fn stands(dir: &Path) -> bool {
-    let starts = match fs::read_dir(dir) {
-        Ok(starts) => starts,
-        Err(error) => return error.kind() != io::ErrorKind::NotFound,
-    };
-    for start in starts {
-        let Ok(start) = start else {
-            return true;
-        };
-        match fs::read_dir(start.path()) {
-            Ok(mut files) => {
-                if files.next().is_some() {
-                    return true;
-                }
-            }
-            Err(_) => return true,
-        }
+    match fs::read_dir(dir) {
+        Ok(mut files) => files.next().is_some(),
+        Err(error) => error.kind() != io::ErrorKind::NotFound,
     }
-    false
 }
 
 struct Standing {

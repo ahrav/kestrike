@@ -365,12 +365,12 @@ fn started(pool: &Path, owner: &str) -> io::Result<HeldMemory> {
         _ => {}
     }
     let (owner, at) = own(&above, pool, OsStr::new(owner))?;
-    super::owner_budgets::names_held(&at)?;
     let numbers = owner.names_where(|_| true)?;
     let highest = numbers
         .iter()
         .filter_map(|name| super::canonical_number::<u64>(name.as_bytes()))
-        .max();
+        .max()
+        .max(super::owner_budgets::named_under(&at)?);
     let next = match highest {
         None => 0,
         Some(highest) => highest
@@ -387,6 +387,7 @@ fn started(pool: &Path, owner: &str) -> io::Result<HeldMemory> {
         );
         return Err(io::Error::new(io::ErrorKind::InvalidInput, refused));
     }
+    super::owner_budgets::names_held(&at.join(&name))?;
     make(&owner, &name)?;
     HeldMemory::opened(owner, &at, name)
 }

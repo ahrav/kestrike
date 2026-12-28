@@ -1011,11 +1011,11 @@ fn an_ended_owner_s_entry_counts_its_bytes_while_its_files_stand_and_holds_no_pr
     assert_eq!(a.seat().processor(), 3);
     let start = scratch.lock.held_start(scratch.pool()).unwrap();
     let dir = start.directory().unwrap();
-    let owner = dir.path().parent().unwrap().display().to_string();
+    let owner = dir.path().display().to_string();
     let entry = || fs::read_to_string(locks.join("budgets.0")).unwrap();
     let beside = || fs::read_to_string(locks.join("budgets.0.held")).unwrap();
     assert_eq!(entry(), format!("1000 \"3\" {A}\n"), "an entry is one line");
-    assert_eq!(beside(), format!("{owner}\n"));
+    assert_eq!(beside(), format!("{owner}\n"), "the start's own directory");
     let again = scratch.lock.held_start(scratch.pool()).unwrap();
     again.directory().unwrap();
     assert_eq!(beside(), format!("{owner}\n"), "one directory an entry");
@@ -1235,4 +1235,59 @@ fn an_ended_owner_s_file_is_removed_beside_a_later_owner_s_locked_entry_and_wher
     let over = enter(&fixture.host, &locks, C, 193).expect_err("the two running owners count");
     assert!(matches!(over, BudgetsRefusal::Over { .. }), "{over}");
     drop((a, b));
+}
+
+/// Rejects a table that judges an ended entry by its owner's whole directory, where one end that left files
+/// makes every later end of that owner count, and a start that takes the number of a removed directory
+/// while an entry of the table still names it.
+#[test]
+fn an_ended_entry_counts_for_its_own_start_s_files_and_a_later_start_takes_no_directory_an_entry_names()
+ {
+    let (fixture, locks) = host("MemTotal: 8 kB\n");
+    let scratch = super::ScratchStart::new("budgets-start");
+    let started = || {
+        let start = scratch.lock.held_start(scratch.pool()).unwrap();
+        let dir = start.directory().unwrap().clone();
+        dir.mapped("arena", 4096, |_| Ok(())).unwrap();
+        dir
+    };
+    let killed = enter(&fixture.host, &locks, A, 1_000).expect("the start that is killed");
+    let left = started();
+    drop(killed);
+    for restart in 0..8 {
+        let entry = enter(&fixture.host, &locks, A, 1_000);
+        let entry = entry.unwrap_or_else(|refused| panic!("restart {restart}: {refused}"));
+        started().clear_released().unwrap();
+        drop(entry);
+    }
+    let held = ["budgets.0", "budgets.0.held", "budgets.1", "budgets.1.held"];
+    let predecessor = enter(&fixture.host, &locks, A, 1_000).expect("the predecessor");
+    let first = started();
+    let successor = enter(&fixture.host, &locks, A, 1_000).expect("the successor enters beside it");
+    assert_eq!(
+        names(&locks),
+        [&held[..], &["budgets.2", TABLE_LOCK]].concat()
+    );
+    first.clear_released().unwrap();
+    drop(predecessor);
+    let second = started();
+    assert_ne!(
+        second.path(),
+        first.path(),
+        "the entry that ended still names it"
+    );
+    let _b =
+        enter(&fixture.host, &locks, B, 6_192).expect("the killed start and the successor count");
+    assert_eq!(
+        names(&locks),
+        [
+            "budgets.0",
+            "budgets.0.held",
+            "budgets.1",
+            "budgets.2",
+            "budgets.2.held",
+            TABLE_LOCK
+        ]
+    );
+    drop((successor, left));
 }
