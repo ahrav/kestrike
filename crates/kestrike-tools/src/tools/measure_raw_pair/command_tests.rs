@@ -251,7 +251,7 @@ raw_flush false
 /// A workload is admitted where the workload reader takes its bytes and its open part holds no more rows than a
 /// part of a raw samples file may: the fixture workload is admitted and planned, one of exactly 33,554,432 open
 /// rows is admitted, and one of a row more is refused with the sentence the run prints behind the file's path.
-/// Both rates stand under the plan's ceiling, 8,192 a second for 4,096 seconds and 12,153 for 2,761.
+/// Both rates stand under the rate's ceiling, 8,192 a second for 4,096 seconds and 12,153 for 2,761.
 /// Bytes that are no workload are refused with the workload reader's sentence, and a flag given twice is a usage
 /// fault with its sentence.
 #[test]
@@ -854,12 +854,13 @@ mod on_files {
         assert_eq!(decided("linux", "aarch64", &lines(&absent, None)), refused);
     }
 
-    /// A workload file above a ceiling of the plan ends both words at status 1 with a sentence under the file's
-    /// path, as a refusal of the workload reader does: a span of 96 GiB and a rate of 13,901 requests a second,
-    /// each named by its place in the file with its value and the ceiling. `lines` ends there ahead of its
-    /// samples files, which are absent. The file at each ceiling, 95 GiB and 13,900 a second, gives its plan.
+    /// A workload file above the span's or the rate's ceiling ends both words at status 1 with a sentence under
+    /// the file's path, as a refusal of the workload reader does: a span of 96 GiB and a rate of 13,901
+    /// requests a second, each named by its place in the file with its value and the ceiling. `lines` ends
+    /// there ahead of its samples files, which are absent. The file at each ceiling, 95 GiB and 13,900 a
+    /// second, gives its plan.
     #[test]
-    fn a_workload_file_above_a_ceiling_of_the_plan_ends_both_words_under_its_path() {
+    fn a_workload_file_above_the_span_s_or_the_rate_s_ceiling_ends_both_words_under_its_path() {
         let scratch = Scratch::new("raw-pair-ceilings");
         for (place, key, fixture, ceiling) in [
             ("sizes", "volume_gib", 1, 95_u64),

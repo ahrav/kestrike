@@ -500,12 +500,12 @@ fn plan_refuses_a_workload_whose_restart_span_is_above_its_steady_phase_in_measu
     }
 }
 
-/// `plan` refuses a workload file above a ceiling of the raw path's plan under the file's path, as it
+/// `plan` refuses a workload file above the span's or the rate's ceiling under the file's path, as it
 /// passes on a refusal of the workload reader: a span of 96 GiB and a rate of 13,901 requests a
 /// second give no plan, each named by its place in the file with its value and the ceiling, and
 /// the file at each ceiling, 95 GiB and 13,900 a second, gives one.
 #[test]
-fn plan_refuses_a_workload_file_above_a_ceiling_of_the_raw_path_s_plan() {
+fn plan_refuses_a_workload_file_above_the_span_s_or_the_rate_s_ceiling() {
     let scratch = Scratch::new("measure-drive-ceilings");
     for (place, key, fixture, ceiling) in [
         ("sizes", "volume_gib", 1, 95_u64),

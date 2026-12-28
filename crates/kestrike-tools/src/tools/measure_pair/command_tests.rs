@@ -119,14 +119,14 @@ fn the_hit_gate_s_file_prints_the_four_hit_latency_lines() {
     assert_eq!(uncounted(&gate), note);
 }
 
-/// A workload file above a ceiling of the raw path's plan is refused under the file's path, as
+/// A workload file above the span's or the rate's ceiling is refused under the file's path, as
 /// a refusal of the workload reader is, at exit 1 with no line: a span of 96 GiB and a rate of
 /// 13,901 requests a second, each named by its place in the file with its value and the
 /// ceiling, beside the fixture's samples file, which the command does not reach. The file at
 /// each ceiling, 95 GiB and 13,900 a second, is taken: beside the hit gate's file made for it,
 /// the command prints lines at exit 0.
 #[test]
-fn a_workload_file_above_a_ceiling_of_the_raw_path_s_plan_is_refused_under_its_path() {
+fn a_workload_file_above_the_span_s_or_the_rate_s_ceiling_is_refused_under_its_path() {
     let desk = Desk::new();
     for (place, key, fixture, ceiling) in [
         ("sizes", "volume_gib", 1, 95_u64),

@@ -530,8 +530,8 @@ fn arguments(args: &[OsString]) -> Result<Asked, String> {
 ///
 /// # Errors
 ///
-/// The reason of an input refused or unread, a workload file above a ceiling of the raw path's
-/// plan among them, or of a record not written.
+/// The reason of an input refused or unread, a workload file above the span's or the rate's
+/// ceiling among them, or of a record not written.
 fn judged(asked: &Asked) -> Result<(Ended, Vec<String>), String> {
     let named = |path: &Path, reason: String| format!("{path:?}: {reason}");
     let read = |path: &Path, limit| input::file(path, limit).map_err(|reason| named(path, reason));

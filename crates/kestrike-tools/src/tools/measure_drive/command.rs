@@ -174,8 +174,8 @@ fn arguments(args: &[OsString]) -> Result<Word, String> {
 }
 
 /// The plan of the run `run` on the workload file at `workload`, read by the workload reader,
-/// with the SHA-256 of the file's bytes as that reader computes it. A workload above a ceiling
-/// of the raw path's plan is refused under the file's path, as the reader's refusals are.
+/// with the SHA-256 of the file's bytes as that reader computes it. A workload above the span's
+/// or the rate's ceiling is refused under the file's path, as the reader's refusals are.
 pub(super) fn plan(workload: &Path, run: &OsStr) -> Result<Plan, String> {
     let named = |reason: String| format!("{workload:?}: {reason}");
     let bytes = input::file(workload, FILE_MAX_BYTES).map_err(named)?;
