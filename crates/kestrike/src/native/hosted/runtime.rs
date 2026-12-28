@@ -21,8 +21,8 @@
 //! - THE LOCK OUTLIVES AN UNWIND: the polling thread gives the lock of the mappings' directory back only behind a release that ran to its end and left no network function in reach. Behind a held release, and where the bring-up, a stage, a hook or the body unwinds, the port, the pools and the arena stay held, so the lock stays with the process for its life and no other process binds that directory or starts on it. The hook ahead of the arena's release is the exception among them: where it unwinds, every release stage but the arena's ran and the arena stays mapped, and the lock stays with the process as well. It stays the same way with a start that ended with its network function in reach, whose release may have run to its end: the device may still be live.
 //! - THE BOOT IS MARKED AHEAD OF THE ARENA: a start that holds the lock of its mappings' directory reads the mark of the boot under that lock and lays its own there (`OwnerLock::admit_boot`, `OwnerLock::lay_boot_mark`), on its polling thread, behind the function's claim and directly ahead of the bring-up's call, whose arena stage is the start's first step that maps memory a device is given. The claim held the inventory to the running boot by the host's ID, read only where no mount covers it, so the inventory's boot ID is the running boot's: a standing mark is read against it, and the start's own mark holds it. Between the claim and the lay stands that read alone, which maps nothing. A mark of the running boot, and one that holds no boot's ID, refuses the start as the mappings' own, at the mark's name and at a name a removal set it aside to, and so do a listing of the directory that fails and a lay that fails: no stage is called, nothing is mapped, and the lock and the reservation go back. The read and the lay are the polling thread's first acts on a file, and they stand behind the block of SIGXFSZ, SIGPIPE and SIGTTOU that is the first act of its body (THE THREAD'S WRITE SIGNALS ARE BLOCKED), so a write refused at the process's file size limit fails the lay and refuses the start, where the signal's default action would end the process. A mark that holds the well-formed ID of another boot is stale, and the admission removes it. The thread lifts its mark only where it gives the lock back, behind a release that ran to its end with no network function in reach, so a release that ran to its end does not lift it alone. A held release, a start in reach and an unwind of the thread each keep the mark as they keep the lock, and the end of the process keeps it too. A later start over the same mappings' directory in the same boot is then refused ahead of its arena, whichever process runs it, until the host is rebooted. A start that the bring-up refuses with nothing mapped, as for a thread whose core does not read, lifts the mark it laid. Each park of a hosted start stands inside the bring-up's call or behind its return: the supervisor's, the polling thread's own and the starter's. None can be reached between the claim and the lay, so each finds the mark laid and lays none. A lift that fails is told to the start's observer, and it can leave the mark at its name or at the name its removal took the entry aside to, where the boot's next start reads it, or nowhere; the public start watches nothing and returns its refusal or its report as it stands. The rule reads no DMA policy: it is one rule on every host. A rig with no lock, which only the cases over the scripted stages build, lays no mark.
 //! - ONE START IN A PROCESS: a start takes the one reservation of the process's one environment on its calling thread, behind its configuration's checks and ahead of its table and its polling thread, and holds it through the bring-up, which takes none of its own. A second start whose configuration passes finds none and returns [`StartError::Started`] there, with nothing allocated or spawned and no native step taken; this module keeps no latch of its own.
-//! - THE TABLE'S ENTRIES ARE CHARGED FIRST: the budget the bring-up's stages charge is the one the configuration's checks built and debited the completion table's entries to, their buffers, their records and their waiters in one debit, ahead of the table's allocation, the thread's spawn and every stage. A budget short of that debit is refused as the configuration's, with no stage called and no release to run.
-//! - THE POLLING SIDE'S STORAGE IS CHARGED: the polling side's records of the requests it drives, its list of the entries that hold them and the two vectors a turn fills, its work and its reports, are debited to the same budget once, ahead of their allocation and first of what the runtime's body charges. A budget that does not hold them refuses the start at its memory stage, behind the ordered release, and no turn allocates for them.
+//! - THE TABLE'S ENTRIES ARE CHARGED FIRST: the budget the bring-up's stages charge is the one the configuration's checks built and debited the completion table's entries to, their buffers, their records and their waiters in one debit, ahead of the table's allocation, the thread's spawn and every stage. A budget short of that debit is refused as the configuration's, with no stage called and no release to run, and so is a budget short of any charge behind it: the configuration's last check holds the whole of what the start charges against the stated limit, ahead of the reservation, so no stage refuses for a shortage of the budget that the sum counted.
+//! - THE POLLING SIDE'S STORAGE IS CHARGED: the polling side's records of the requests it drives, its list of the entries that hold them and the two vectors a turn fills, its work and its reports, are debited to the same budget once, ahead of their allocation and first of what the runtime's body charges. A start whose budget does not hold them is refused at load, by the configuration's last check, naming `polling side`, and no turn allocates for them.
 //! - A STOP ENDS EVERY REQUEST ONCE ITS OUTCOME IS KNOWN: [`Runtime::stop`] closes admission, joins the thread behind the bring-up's ordered release, and ends each request that has no terminal only where that release shows the port's stop proven and its proof accepted by the registration, by a release that ran to its end or a held one that got behind the registration's undo: `Stopped`, or `NotStarted` for a put that still waits in its entry, which no turn started. Behind those endings the same stop discharges, once, what the polling side owed the table for each request its driver took: the driver is dropped with them and answers none, so no such entry stays counted in use once the stop has returned and its completion is taken and dropped. A stop that proved nothing and returns, as one whose release is held, has its thread joined and its driver dropped as well, and discharges nothing all the same: it changes nothing in the table, as its report errs to the safe side, so each such entry stays counted. An unproven stop is the supervisor's: the port asks it to contain, and the parking supervisor holds the polling thread and with it the stop.
 //! - THE FUNCTION IS STOPPED WHERE A START ENDS: the environment's probe turns the network function's bus mastering on and programs queues of the environment's own hugepage memory into it, and a port's stop turns that off. The polling thread claims the function ahead of the bring-up: the inventory is this host's, from this boot, the function stands on `vfio-pci` and shows an ENA's PCI id, and its `config` opens by the judged open. A refused claim refuses the start as the mappings', with no native step and nothing written. The function is asked once a start whose bring-up returns to show itself stopped, its bus mastering off and no request of its own pending, ahead of what the thread tells its starter and of the lock's return. A start that its registration or its port's attach refuses is asked inside the bring-up's release, at the port's stop stage, ahead of the registration's undo, the environment's finish and the arena's release: under the claim that stage asks the stages' stop of the claimed function, and where that stop is not shown the release is held there, with the registration standing where one was made, the environment unfinished and the arena mapped. For every other end the thread asks its stages itself, where the bring-up's call returns at or behind this call's entry into the environment's native initialization with no stop of the port proven: a failed environment stage, whose arena's release stands ahead of the ask, a release held at the caller's stop, ahead of the port's stop stage, and a release held at a pool or at the undo behind an attached port. Where the start is shown to control the function, by a port of its own environment at the recorded address that reports the ENA driver's name and the recorded MAC, the stages clear the function's bus mastering, read the clear back and wait until the function shows no request pending, as the port's stop does. Where it is not, they write nothing and read the function's command register once, and the function counts as stopped only where that read shows bus mastering off and the function then shows no request pending. The thread asks nothing for a start that did not enter that initialization, which probed nothing, and for one that proved its port's stop. Where the function's bus mastering is not shown off, or a request of its own stays pending or cannot be read, the device may still reach memory the process hands back at its exit, and the start does not return: the polling thread of a start nobody watches parks there for good, so [`start`], [`Runtime::stop`] and the drop of a runtime wait on it without end and no refusal or report leaves the runtime; a start of the client program arms its starter's half of the hold there, [`StarterHold`], and the starter parks where that half drops. A stage's refusal or a stop's report that returns speaks of its own call alone: the call did not enter native initialization, or the function's bus mastering read off with no request of its own pending, by a proven stop of the port, by the start's own clear read back, or by a read where the start wrote nothing. `Ok` returns a running client. Neither the clear nor the read releases anything.
 //! - THE THREAD'S SLEEP HAS A PERIOD OF ITS OWN: between two turns the thread waits no later than the driver's returned time, and never to that time alone: while it holds a request it turns again within [`OUTSTANDING_PERIOD_US`], and while it holds none within the configuration's `idle_sleep_us`, the period at which an idle runtime services its device. A submit, a cancel and the stop wake it at once. The periods bound what the thread asks of its timed wait; the system's scheduling is not this module's to promise.
@@ -49,6 +49,7 @@ use super::super::bringup::{
 #[cfg(test)]
 use super::super::burst::BurstReport;
 use super::super::burst::{Burst, Link, Port, PortCounts};
+use super::super::ena::EnaPort;
 use super::super::env::{Environment, Reservation};
 use super::super::registration::{ArenaRegistration, DeviceStopped, Unregistered};
 use super::super::watchdog::Supervisor;
@@ -104,11 +105,11 @@ pub enum Failure {
     Spawn(std::io::ErrorKind),
     /// The bring-up's own error, which names its stage; an unreadable core and a DMA policy that admits no address mode on the host's posture name none and read as the thread's, and so does a thread that is allowed no CPU the native environment can name.
     Dataplane(bringup::StartError<Infallible>),
-    /// The start's budget does not hold the polling side's own storage, the release board or the shard routes.
+    /// The budget the body charges does not hold the polling side's own storage, the release board or the shard routes. A start does not read this for a short `dataplane.engine_bytes`: the configuration's checks hold the whole of what the start charges, these three among it, against that limit at load, and refuse a short one as [`StartError::Config`] with [`ConfigError::EngineBytes`], with the start unspent. The charge stays the stage's own behind that check, and a body run under another budget reads this variant.
     Budget(EngineBudgetExceeded),
-    /// The arena's `ReadResponse` pool gives no source slots: its buffers are shorter than one fragment or are not free, or, with every buffer fit and free, the start's budget does not hold the slots' own records, which is [`SourcesError::Budget`]. That charge grows with the pool's count, so a larger pool does not cure a short budget; a larger `dataplane.engine_bytes` does.
+    /// The arena's `ReadResponse` pool gives no source slots: its buffers are shorter than one fragment or are not free, or, with every buffer fit and free, the budget the body charges does not hold the slots' own records, which is [`SourcesError::Budget`]. That charge grows with the pool's count, up to the 65,536 slots a frame names, so a larger pool asks a larger `dataplane.engine_bytes`; a start whose limit is short of it is refused at load, as [`StartError::Config`] with [`ConfigError::EngineBytes`], since the checks' sum counts the slots' records, and a body run under another budget reads the stage's own refusal here.
     Sources(SourcesError),
-    /// The request driver refused its build over the lent transport: its own refusal of the entries, the slots, the client's batch, the session policy's two values or fetch boxes that pass the receive view's data capacity, a budget that does not hold the driver's table or the client's request table, or the engine client's own refusal, as of a reserve below the live transport's receive ring plus the client's batch, or of fetch boxes below one fetch window.
+    /// The request driver refused its build over the lent transport: its own refusal of the entries, the slots, the client's batch, the session policy's two values or fetch boxes that pass the receive view's data capacity, a budget that does not hold the driver's table or the client's request table, which a start refuses at load for its `dataplane.engine_bytes`, as [`StartError::Config`] with [`ConfigError::EngineBytes`], so that only a body run under another budget reads it here, or the engine client's own refusal, as of a reserve below the live transport's receive ring plus the client's batch, or of fetch boxes below one fetch window.
     Driver(DriverError),
     /// The planted start gave up its wait for an owner's READY.
     #[cfg(test)]
@@ -213,6 +214,12 @@ impl Runtime {
     #[cfg(test)]
     pub(crate) fn visited_records(&self) -> u64 {
         self.shell.visited_records()
+    }
+
+    /// The bytes the start's one budget held as used where the start returned: every charge of the start, from the table's entries to the driver's last.
+    #[cfg(test)]
+    pub(crate) fn charged(&self) -> usize {
+        self.shell.charged_bytes()
     }
 
     /// Stops the runtime: closes admission, so every later `lend`, `get`, `invalidate` and `put` is refused `Stopped`; lets the polling thread leave the bring-up call, whose ordered release runs with the port handed back; joins the thread; and, where the port's stop was proven, ends each request that has no terminal `Stopped`, or `NotStarted` for a put that still waits in its entry, and discharges what the polling thread owed for each request its driver took, so that no such entry stays counted in use behind its completion. Completions stay readable through every handle, and a loan held across the stop stays valid, its put refused.
@@ -585,7 +592,7 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 
 /// Starts one hosted client from `config` and returns once its polling thread holds the dataplane and the driver stands over it. It awaits no session: a request submitted while no owner answers ends `OwnerUnavailable`. The driver opens a session at its first turn, and again by its session policy, whose two values are the configuration's `backoff_ceiling_us` and `silence_floor_us`.
 ///
-/// The checks of `config` run first, on the calling thread, and debit the completion table's entries, their buffers, records and waiters, to the start's budget; a budget short of that debit is refused as `Config`. The start then takes its reservation of the process's one environment, where a second start reads `Started`. The table is then allocated, the polling thread spawned, and the bring-up's stages run on that thread. The engine's client checks the receive view against the live transport, and its fetch boxes, inside its own construction, so those refusals come from the polling thread as the start's `Driver` stage, behind the ordered release of what the start acquired; the client's batch, its session caps' ranges and the session policy's two values are refused ahead of them, by the checks of `config`; the payload pool refuses a zero descriptor count at its own stage the same way.
+/// The checks of `config` run first, on the calling thread. Their last holds the whole of what the start charges, the sum [`Config::engine_bytes_needed`] gives, against `dataplane.engine_bytes`: a budget short of it is refused as `Config`, naming that field with the limit, the bytes needed and the first part past the limit, ahead of the reservation, with nothing mapped and no stage run: the refused call takes no reservation and spends no start, so the corrected value may be tried again in the same process, where it starts unless another call has taken the process's one start, and then reads `Started`. The checks then debit the completion table's entries, their buffers, records and waiters, to the start's budget. The start then takes its reservation of the process's one environment, where a second start reads `Started`. The table is then allocated, the polling thread spawned, and the bring-up's stages run on that thread. The engine's client checks the receive view against the live transport, and its fetch boxes, inside its own construction, so those refusals come from the polling thread as the start's `Driver` stage, behind the ordered release of what the start acquired; the client's batch, its session caps' ranges and the session policy's two values are refused ahead of them, by the checks of `config`; the payload pool refuses a zero descriptor count at its own stage the same way.
 ///
 /// A start that fails may be corrected and tried again in this process only where it ended ahead of the point at which the environment's initialization spends the process's one reservation: every `Config` refusal, a refused polling thread, a DMA policy that admits no address mode on the host's posture, and a refusal of the arena's stage or of the environment's own configuration whose release ran to its end. Behind that point, as where the burst's stage refuses a recovery watch whose worker's thread did not start (`Burst(Watch)`), and behind a release that kept a mapping, a later start in the process reads [`StartError::Started`], so a retry needs a fresh process; the stage's name alone does not tell the two apart, since the environment's stage refuses on both sides of it. An environment stage that refused because the stream that keeps its native log did not open (`EnvError::Capture`) ended ahead of that point as well, and the process keeps that failed open: a later start in the process is refused at the same stage in the same way, so that retry needs a fresh process too.
 ///
@@ -651,6 +658,7 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 ///         recovery: Duration::from_secs(30),
 ///         teardown: Duration::from_secs(60),
 ///         peers: vec![(Ipv4Addr::new(10, 0, 2, 7), 9_000)],
+///         // At least the bytes this configuration's start charges, which the call below gives.
 ///         engine_bytes: 64 << 20,
 ///     },
 ///     // A service names the `mappings` file of the state directory `kestrike-bind` wrote for the
@@ -679,8 +687,14 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 ///     silence_floor_us: 1_000_000,
 /// };
 ///
+/// // A service sizes its budget by the public sum, the bytes this configuration's start charges,
+/// // and states a limit that holds it.
+/// let needed = config.engine_bytes_needed().expect("the configuration's parts sum");
+/// assert!(needed <= config.dataplane.engine_bytes);
+///
 /// # // A copy of the configuration with a budget of no byte: the last of the configuration's checks,
-/// # // the entries' debit, refuses its start, so every check ahead of that one took the example's
+/// # // which holds the whole of the start's charges against the budget, refuses its start, so every
+/// # // check ahead of that one took the example's
 /// # // values, the check of the mappings path's form among them, and a refusal that names
 /// # // `mappings` below is the start's own.
 /// # let mut short = config.clone();
@@ -688,7 +702,7 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 /// # match start(short) {
 /// #     Err(StartError::Config(ConfigError::EngineBytes { .. })) => {}
 /// #     Err(refused) => panic!("{refused:?}"),
-/// #     Ok(_) => panic!("a budget of no byte held the entries' debit"),
+/// #     Ok(_) => panic!("a budget of no byte held the start's charges"),
 /// # }
 /// #
 /// // This program catches no panic of `start`: the section "Panics" says what such a panic
@@ -1355,11 +1369,24 @@ pub(crate) struct Parts<'m, P: Platform> {
     pub(crate) arena: &'m BufferArena<P>,
 }
 
-/// The source slots of each uploading client of `clients` clients over `arena`: an equal share of the arena's `ReadResponse` buffers, up to the 65,536 a frame's slot index names, with the buffers of a remainder left in the pool. EACH CLIENT PUTS FROM SLOTS OF ITS OWN: an engine client's source slots are its own from its build on, each holding its buffer, so the clients of one slot divide the pool, and a client of a slot of two holds half of it. The share of the one client of a slot of one endpoint is every buffer. The count is the pool's, so a service sets it by sizing that pool for its clients, and no other field of the configuration names it. The configuration's check asks this function whether a share holds a buffer, so the start shares out what the check judged.
+/// The source slots of each uploading client of `clients` clients over `arena`: an equal share of the arena's `ReadResponse` buffers, up to the 65,536 a frame's slot index names, with the buffers of a remainder left in the pool. EACH CLIENT PUTS FROM SLOTS OF ITS OWN: an engine client's source slots are its own from its build on, each holding its buffer, so the clients of one slot divide the pool, and a client of a slot of two holds half of it. The share of the one client of a slot of one endpoint is every buffer. The count is the pool's, so a service sets it by sizing that pool for its clients, and no other field of the configuration names it. The configuration's check asks this function whether a share holds a buffer, so the start shares out what the check judged, and the sum of the start's parts sizes each client's slots by it.
 pub(crate) fn source_slots(arena: &ValidatedBufferConfig, clients: usize) -> u32 {
     let buffers = arena.pool(PoolKind::ReadResponse).count;
     let share = (u32::try_from(clients).ok()).and_then(|clients| buffers.checked_div(clients));
     share.map_or(0, |share| share.min(1 << 16))
+}
+
+/// The places of the start's shard route table: what the driver's build asks for the configuration's slots and clients, a place for the declared shard, which the driver's build holds as its last refusal, ahead of its first turn, and one spare place for each endpoint, which the first other shards that reach the table take. The body builds the table with it, and the sum of the start's parts sizes the table by it.
+pub(super) fn route_places(config: &Config) -> NonZeroU32 {
+    let routes = routes_needed(config.slots.len(), config.clients.len());
+    let routes = NonZeroU32::new(u32::try_from(routes).unwrap_or(u32::MAX));
+    routes.unwrap_or(NonZeroU32::MIN)
+}
+
+/// The bytes the driver of a start from `config` charges for its own records: [`Driver::charge`] at the type of the transport a start lends its driver, a reference to the loan, for the configuration's clients, entries and slots. The driver's function takes no transport: the type alone sizes its hub and its clients, and a reference has one size whatever transport the loan holds.
+pub(super) fn driver_charge(config: &Config) -> usize {
+    type Lent<'t> = &'t OnLoan<'t, Burst<'t, EnaPort<'t>>>;
+    Driver::<Lent<'_>>::charge(&config.clients, config.entries, config.slots.len())
 }
 
 /// A case's read of what the body left behind its return, noted in the shell: the data leases the receive view still counts, and the receive boxes that `releases`, the first client's release board, still counts as reserved, read through a fetch core built over that board once the driver is gone. The call stands behind the body's return, with the driver dropped, and ahead of the release of the pools.
@@ -1419,10 +1446,7 @@ pub(crate) fn serve<'m, D: Datagrams<'m>, P: Platform>(
             .map_err(|refused| memory(Failure::Sources(refused)))?;
         peers.push(PeerMemory { releases, sources });
     }
-    // The table holds what the driver's build asks for the configuration's slots and clients: a place for the declared shard, which the driver's build holds as its last refusal, ahead of its first turn, and one spare place for each endpoint, which the first other shards that reach the table take.
-    let routes = routes_needed(config.slots.len(), endpoints);
-    let routes = NonZeroU32::new(u32::try_from(routes).unwrap_or(u32::MAX));
-    let routes = ShardRoutes::new(routes.unwrap_or(NonZeroU32::MIN), budget)
+    let routes = ShardRoutes::new(route_places(config), budget)
         .map_err(|exceeded| memory(Failure::Budget(exceeded)))?;
     // The configuration's checks leave one slot that lists each client once under a shard number. A list that holds a zero, which those checks refuse, is no slot list of the driver's.
     let slots = (config.slots()).ok_or((Stage::Driver, Failure::Driver(DriverError::Slots)))?;
@@ -1467,6 +1491,9 @@ pub(crate) fn serve<'m, D: Datagrams<'m>, P: Platform>(
         };
         polling.await_ready(&mut driver, shell, board.as_ref(), &mut between)?;
     }
+    // A case's witness of the bytes the start charged: the budget's use behind the driver's build, the start's last charge, noted ahead of what the body tells its starter.
+    #[cfg(test)]
+    shell.charged(budget.used());
     lent();
     while let Some(until_us) = polling.turn(&mut driver, shell, board.as_ref()) {
         // AN ANSWER COMES AHEAD OF THE PORT'S RECOVERY: the turn has published what it decided and holds no lock of the table's, so the reclaim its polls asked for runs here, once, ahead of the thread's wait.
