@@ -945,8 +945,9 @@ PUT. A tenure that opens on a volume with no checkpoint requires its closed
 journal from the first unit write of its first checkpoint pass until the
 journal opens behind that pass's publication. A PUT that arrives in that
 span waits the same 60 ms: it is granted where the journal opens inside its
-wait, and it ends failed with none of its bytes sent where the wait ends
-first. A PUT of several extents ends failed at its PREPARE there. The span
+wait, and it ends failed with status 3 (`Contended`) and none of its bytes
+sent where the wait ends first. A PUT of several extents ends so at its
+PREPARE there. The span
 lasts the pass's unit writes and the store's calls for its publication and
 for the open. On the plan's simulated device a PUT that arrived at the
 span's start was published at a store call of 5 ms and ended failed at one
