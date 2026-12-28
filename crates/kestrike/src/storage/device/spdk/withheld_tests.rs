@@ -280,7 +280,7 @@ fn an_attach_at_an_address_that_another_device_took_refuses_ahead_of_its_connect
 /// address within one boot: the host shows another mark for it, and its controller would answer the Identify
 /// with another serial. The claim refuses with `Identity(Instance)`: the serial's check stands behind the
 /// connect, which would have reset the other volume's controller first. A function that shows no mark is
-/// refused the same way, and an entry that carries no mark, as every entry read from a mappings file does, is
+/// refused the same way, and an entry that carries no mark, as one of mappings format 4 does, is
 /// refused ahead of the device lock. Behind each refusal the scripted layer logged no call, the address is not
 /// marked attached and the device lock is free; the withheld attach takes no other claim, so no attach follows.
 /// An entry whose mark the function shows is claimed and connects, as every other case of this file does.
