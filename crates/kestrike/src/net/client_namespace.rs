@@ -152,7 +152,7 @@ impl<'p, R: ClientRecord> ClientNamespace<'p, R> {
             .map_err(|(pressure, _)| IdentityPressure::Requests(pressure))?;
         self.releases.issue(generation, id);
         self.wires.hold(peer, slot, id.slot());
-        // Admission makes final ACKs due for `peer`'s kept receipts on held wire slots.
+        // Admission makes final ACKs due for `peer`'s kept receipts whose own requests still hold their wire slots.
         if self.wires.waits > 0 && self.wires.hasten(peer) {
             self.releases.mark_left(self.table.slots());
         }
@@ -192,6 +192,12 @@ impl<'p, R: ClientRecord> ClientNamespace<'p, R> {
 
     pub(super) fn leave(&mut self, left: Left) {
         self.wires.leave(left);
+    }
+
+    /// `succeed` drops the previous request's kept receipt from the slot named by `wire`.
+    #[inline]
+    pub(super) fn succeed(&mut self, peer: PeerId, wire: u64) {
+        self.wires.succeed(peer, wire);
     }
 
     pub(super) fn leave_received(&mut self, left: Left, receipt: Receipt, due_us: u64) {
@@ -402,6 +408,8 @@ struct Wires {
     ack_floor: u64,
 }
 
+const SUCCEEDED: u64 = 1 << 63;
+
 fn of(operation: Operation) -> usize {
     match operation {
         Operation::Get => 0,
@@ -497,14 +505,14 @@ impl Wires {
         earliest.map(|(_, slot)| slot)
     }
 
-    /// `hasten` makes due the final ACK of each kept receipt of `peer` whose wire slot a live request holds, and returns whether one became due.
+    /// `hasten` makes due the final ACK of each kept receipt of `peer` whose own request still holds its wire slot, and returns whether one became due.
     fn hasten(&mut self, peer: PeerId) -> bool {
         let first = usize::from(peer.0) * self.width as usize;
         let row = usize::from(peer.0) * self.words;
         let mut raised = false;
         for slot in 0..self.width as usize {
             let (word, bit) = (row + slot / 64, 1 << (slot % 64));
-            if self.ack_at[first + slot] != u64::MAX && self.busy[word] & bit != 0 {
+            if self.ack_at[first + slot] < SUCCEEDED && self.busy[word] & bit != 0 {
                 self.unwait(first + slot);
                 raised |= self.raise(Operation::Get, word, bit);
             }
@@ -512,6 +520,7 @@ impl Wires {
         raised
     }
 
+    /// `hold` keeps the previous request's receipt and its final ACK time until [`succeed`](Self::succeed).
     #[inline]
     fn hold(&mut self, peer: PeerId, slot: u16, table: u16) {
         let row = usize::from(peer.0) * self.words;
@@ -522,10 +531,22 @@ impl Wires {
         }
         let place = usize::from(peer.0) * self.width as usize + usize::from(slot);
         self.routes[place] = table;
-        if self.receipts[place].take().is_some() {
-            self.left[place][0] = None;
-            self.lower(Operation::Get, at, 1 << (slot % 64));
-            self.unwait(place);
+        if self.ack_at[place] != u64::MAX {
+            self.ack_at[place] |= SUCCEEDED;
+        }
+    }
+
+    /// `succeed` drops the previous request's kept receipt from the slot named by `wire`.
+    #[inline]
+    fn succeed(&mut self, peer: PeerId, wire: u64) {
+        let Some((at, word, bit)) = self.place(peer, RequestId::from_wire(wire).slot()) else {
+            return;
+        };
+        if self.receipts[at].is_some() && self.left[at][0].is_some_and(|kept| kept.wire != wire) {
+            self.receipts[at] = None;
+            self.left[at][0] = None;
+            self.lower(Operation::Get, word, bit);
+            self.unwait(at);
         }
     }
 
@@ -542,6 +563,10 @@ impl Wires {
     fn release(&mut self, peer: PeerId, slot: u16) {
         let at = usize::from(peer.0) * self.words + usize::from(slot) / 64;
         self.busy[at] &= !(1 << (slot % 64));
+        let place = usize::from(peer.0) * self.width as usize + usize::from(slot);
+        if self.ack_at[place] != u64::MAX {
+            self.ack_at[place] &= !SUCCEEDED;
+        }
     }
 
     /// The table slot that last held wire slot `slot` of `peer`. A `slot` at or past `width` indexes a later peer's row, and a never-held slot reads 0; [`route`](ClientNamespace::route) accepts the routed request only when its peer, wire ID and operation equal the frame's, so neither reaches another request.
@@ -595,6 +620,13 @@ impl Wires {
         let Some((at, word, bit)) = self.place(left.peer, slot) else {
             return;
         };
+        // When `kept.wire != left.wire`, the ending GET preserves the slot's existing receipt.
+        if left.operation == Operation::Get
+            && self.receipts[at].is_some()
+            && self.left[at][0].is_some_and(|kept| kept.wire != left.wire)
+        {
+            return;
+        }
         let unanswered = left.operation == Operation::Put && left.serial == 0;
         if !(unanswered && self.left[at][of(Operation::Put)].is_some()) {
             self.lower(left.operation, word, bit);
@@ -658,7 +690,11 @@ impl Wires {
     fn ripen(&mut self, now_us: u64) -> bool {
         let (width, mut raised, mut floor) = (self.width as usize, false, u64::MAX);
         for at in 0..self.ack_at.len() {
-            let due_us = self.ack_at[at];
+            let kept = self.ack_at[at];
+            if kept == u64::MAX {
+                continue;
+            }
+            let due_us = kept & !SUCCEEDED;
             if due_us > now_us {
                 floor = floor.min(due_us);
                 continue;

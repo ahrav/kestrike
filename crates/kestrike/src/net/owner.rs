@@ -3878,9 +3878,14 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                             self.answer_read(id, now_us);
                         }
                     }
-                    _ => self
-                        .serve
-                        .cancel(&mut self.requests, *session, &header, now_us),
+                    _ => {
+                        // A fresh-generation CANCEL supersedes the GET bound to the same peer and wire slot.
+                        let wire = RequestId::from_wire(header.request);
+                        self.serve
+                            .supersede(&mut self.requests, session.peer, wire, now_us);
+                        self.serve
+                            .cancel(&mut self.requests, *session, &header, now_us);
+                    }
                 }
                 Ok(())
             }

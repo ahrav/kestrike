@@ -1150,6 +1150,7 @@ impl<'p> FetchCore<'p> {
             }
             Hold::Pressure => {
                 self.report.data_pressure += 1;
+                self.retime(id.slot(), fetch);
                 return false;
             }
         }
@@ -1755,6 +1756,7 @@ impl<'p> FetchCore<'p> {
                 marked.set(id.slot());
                 break;
             }
+            let mut first_get = None;
             match due {
                 Due::Cancel(_) => fetch.cancel_due = None,
                 Due::Get => {
@@ -1767,6 +1769,7 @@ impl<'p> FetchCore<'p> {
                         fetch.progress_us = now_us;
                         let timer = fetch.timer(config.retry_us);
                         timers.set(usize::from(id.slot()), Some(timer));
+                        first_get = Some((fetch.peer, fetch.wire));
                     }
                 }
                 Due::Ack(_) => {
@@ -1784,6 +1787,9 @@ impl<'p> FetchCore<'p> {
             }
             if fetch.cancel_due.is_some() || fetch.get_due || fetch.ack_due {
                 marked.set(id.slot());
+            }
+            if let Some((peer, wire)) = first_get {
+                requests.succeed(peer, wire);
             }
             sent += 1;
         }

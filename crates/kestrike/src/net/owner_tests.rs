@@ -3023,6 +3023,143 @@ fn a_complete_poll_releases_the_wire_slot_after_the_last_device_return() {
     assert_eq!(bytes, object);
 }
 
+/// The client retains a completed hit's final ACK when it cancels a successor on the same wire slot before sending the successor's first frame. Within [`RECEIPT_TURNS`] of the hit's outcome, the owner completes the hit on the retained ACK for a PUT successor or supersedes the hit on a GET successor's CANCEL.
+#[test]
+fn a_successor_that_ends_unsent_leaves_the_finished_hit_its_final_ack() {
+    for put in [false, true] {
+        let object = payload(900, 27);
+        let storage = storage(8);
+        let buffers = arena(8);
+        let receive = pool();
+        let client_pool = pool();
+        let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+        let (client_end, owner_end, net) = network(64, 8400, 27, [Faults::default(); 2]);
+        let (mut owner, control) = start(
+            &storage,
+            &buffers,
+            &receive,
+            &[(key(1), 0, &object)],
+            vec![owner_end],
+        );
+        let mut client = client(0, &client_pool, &releases, client_end);
+        let nets = [net];
+        let turn = open(&mut client, &mut owner, &control, &nets, 0);
+        let first = client
+            .get(key(1), 0, 1 << 20, turn * 100, 30_000_000)
+            .unwrap();
+        let slot = RequestId::from_wire(client.get_wire(first).unwrap()).slot();
+        let turn = drive(
+            &mut [&mut client],
+            &mut owner,
+            &control,
+            &nets,
+            turn,
+            5_000,
+            |clients| clients[0].outcome(first).is_some(),
+        );
+        assert_eq!(client.outcome(first), Some(Outcome::Complete));
+        assert_eq!(
+            owner.census().active,
+            1,
+            "premise: the final ACK waits in the kept record"
+        );
+        assert!(client.retire(first));
+        let next = if put {
+            client
+                .put(key(2), CacheVersion(1), turn * 100, 30_000_000)
+                .unwrap()
+        } else {
+            client
+                .get(key(2), 0, 1 << 20, turn * 100, 30_000_000)
+                .unwrap()
+        };
+        let wire = if put {
+            client.put_wire(next)
+        } else {
+            client.get_wire(next)
+        };
+        assert_eq!(
+            RequestId::from_wire(wire.unwrap()).slot(),
+            slot,
+            "premise: the next request takes the finished hit's wire slot"
+        );
+        client.cancel(next);
+        let before = (owner.report(), owner.serve_report());
+        drive(
+            &mut [&mut client],
+            &mut owner,
+            &control,
+            &nets,
+            turn,
+            RECEIPT_TURNS,
+            |_| false,
+        );
+        let (after, serve) = (owner.report(), owner.serve_report());
+        assert_eq!(
+            (
+                owner.census().active,
+                after.received - before.0.received,
+                serve.completed - before.1.completed,
+                serve.superseded - before.1.superseded
+            ),
+            if put { (0, 1, 1, 0) } else { (0, 2, 0, 1) },
+            "put {put}: the hit's record ended, and the kept ACK reached the owner"
+        );
+    }
+}
+
+#[test]
+fn a_close_inside_the_gap_wait_sends_the_kept_final_ack() {
+    let object = payload(900, 28);
+    let storage = storage(8);
+    let buffers = arena(8);
+    let receive = pool();
+    let client_pool = pool();
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let (client_end, owner_end, net) = network(64, 8400, 28, [Faults::default(); 2]);
+    let (mut owner, control) = start(
+        &storage,
+        &buffers,
+        &receive,
+        &[(key(1), 0, &object)],
+        vec![owner_end],
+    );
+    let mut client = client(0, &client_pool, &releases, client_end);
+    let nets = [net];
+    let turn = open(&mut client, &mut owner, &control, &nets, 0);
+    let first = client
+        .get(key(1), 0, 1 << 20, turn * 100, 30_000_000)
+        .unwrap();
+    let turn = drive(
+        &mut [&mut client],
+        &mut owner,
+        &control,
+        &nets,
+        turn,
+        5_000,
+        |clients| clients[0].outcome(first).is_some(),
+    );
+    assert_eq!(client.outcome(first), Some(Outcome::Complete));
+    assert_eq!(
+        owner.census().active,
+        1,
+        "premise: the final ACK waits in the kept record"
+    );
+    let before = owner.serve_report().completed;
+    let (report, _end) = client.close(turn * 100);
+    assert_eq!((report.sent, report.blocked), (1, false), "the final ACK");
+    nets[0].borrow_mut().advance(turn + 1);
+    owner.poll((turn + 1) * 100);
+    assert_eq!(
+        (
+            owner.census().active,
+            owner.serve_report().completed - before
+        ),
+        (0, 1),
+        "the final ACK ended the GET"
+    );
+}
+
 /// The owner's timeout ERROR ends transmission for a GET whose device command is held and frees its wire slot, so a later generation on that slot completes during the drain, as does a successor GET on another slot. The held command keeps the request slot draining against the peer's share until its late terminal proves the drain.
 #[test]
 fn a_sent_timeout_keeps_custody_until_the_late_terminal() {

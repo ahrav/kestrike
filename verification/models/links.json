@@ -12,7 +12,7 @@
       "anchors": [
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "pub fn put(", "digest": "9a265fec0cce02a2dec4b0bd109a15a47af95a2ba3860c7f87335a3678c66dba"},
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn send_marked(", "digest": "fd15aa2f66c7773501f0e625dcb97cd024a90daf01be8c5082d84c1c8be3c122"},
-        {"path": "crates/kestrike/src/net/upload.rs", "quote": "pub(super) fn handed(", "digest": "7b7460e39ae9970c82ffa371c5b3de092b95040baf96dc788d28d925bed55355"}
+        {"path": "crates/kestrike/src/net/upload.rs", "quote": "pub(super) fn handed(", "digest": "3ba2054667f95fc9ba36009c44a1c04687896e9cbb14a0cac824bb7cf633937e"}
       ],
       "note": "`UploadCore::put` admits the upload in `Begin` with its PUT BEGIN due, and `send_marked` stages the frame `Upload::frame` builds. `handed` sets `handed` once a transport send call reached the frame, whether or not the transport took it, the model's `c.handed`, and marks a frame the transport did not take due again."
     },

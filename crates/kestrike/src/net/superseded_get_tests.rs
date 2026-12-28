@@ -157,7 +157,7 @@ fn a_get_on_a_put_s_slot_is_refused_busy_and_a_late_get_of_an_older_generation_i
 }
 
 #[test]
-fn a_cancelled_get_behind_its_cancel_ends_the_hit_its_client_left_and_is_dropped() {
+fn a_cancel_of_a_later_generation_ends_the_hit_its_client_left_and_its_get_is_dropped() {
     scene(&PRINCIPALS, |mut scene| {
         unacknowledged(&mut scene, &[1]);
         let before = scene.owner.serve_report();
@@ -175,9 +175,13 @@ fn a_cancelled_get_behind_its_cancel_ends_the_hit_its_client_left_and_is_dropped
         scene.inject(0, &cancel);
         scene.polls(2);
         assert_eq!(
-            slot(&scene, 1),
-            (Some(1), true, Some(2)),
-            "premise: the CANCEL ahead of its GET records its generation as refused under the hit's binding"
+            (
+                scene.owner.serve_report().superseded,
+                scene.owner.census().active,
+                slot(&scene, 1).1
+            ),
+            (1, 0, false),
+            "the CANCEL alone ends the hit its client left and frees the slot's binding"
         );
         scene.sent(0);
         scene.inject(0, &cancelled);
@@ -199,7 +203,7 @@ fn a_cancelled_get_behind_its_cancel_ends_the_hit_its_client_left_and_is_dropped
                 0,
                 (Some(2), false, None)
             ),
-            "the cancelled GET ends the hit its client left, is admitted nowhere and draws no answer"
+            "the cancelled GET is admitted nowhere, draws no answer, and the hit is sent no more"
         );
     });
 }

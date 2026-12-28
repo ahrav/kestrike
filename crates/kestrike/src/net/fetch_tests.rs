@@ -1533,8 +1533,8 @@ fn a_get_on_the_wire_slot_of_a_completed_request_drops_the_kept_final_ack() {
         .fetch(SESSION, [8; 32], 1 << 10, 1 << 20, 100, 1_000_000)
         .unwrap();
     let mut sent = Vec::new();
-    client.tick(GAP_WAIT_US);
-    client.poll(GAP_WAIT_US, 4, |ask| {
+    client.tick(100);
+    client.poll(100, 4, |ask| {
         sent.push((ask.header.kind, ask.header.request >> 48));
         true
     });
@@ -1542,6 +1542,12 @@ fn a_get_on_the_wire_slot_of_a_completed_request_drops_the_kept_final_ack() {
         sent,
         [(Kind::Get, get.request >> 48)],
         "the GET on the same wire slot leaves alone"
+    );
+    client.tick(GAP_WAIT_US);
+    assert_eq!(
+        client.poll(GAP_WAIT_US, 4, |_| true),
+        0,
+        "the kept final ACK left the record when the GET was handed over"
     );
     client.data(SESSION, &header, lease_of(&pool, &bytes), 2 * GAP_WAIT_US);
     client.tick(2 * GAP_WAIT_US);
@@ -3200,6 +3206,48 @@ pub(super) fn lease_of<'p>(pool: &'p PacketPool<'_>, bytes: &[u8]) -> PacketLeas
     lease.buffer_mut()[..bytes.len()].copy_from_slice(bytes);
     lease.set_len(bytes.len());
     lease
+}
+
+/// Under data pressure, binding the manifest makes the next retry an ACK due one retry interval after the last GET resend.
+#[test]
+fn a_bind_under_data_pressure_restarts_the_retry_timer() {
+    let crc = Crc32c::detect();
+    let pool = super::packet::test_pool(4, 3).unwrap();
+    let releases = Releases::new(2, &mut EngineBudget::new(1 << 20)).unwrap();
+    let mut client = client(&releases, 2, 8, 64);
+    let (_, get) = fetched(&mut client);
+    let retry = FETCH.retry_us;
+    let mut kinds = Vec::new();
+    for at in [retry, 3 * retry, 7 * retry] {
+        client.tick(at);
+        client.poll(at, 4, |ask| {
+            kinds.push(ask.header.kind);
+            true
+        });
+    }
+    assert_eq!(
+        (kinds.as_slice(), client.deadline()),
+        (&[Kind::Get; 3][..], Some(15 * retry)),
+        "premise: the third resend waits eight intervals"
+    );
+    let mut held = pool.acquire(PacketUse::Control).unwrap();
+    held.retain_as_data()
+        .expect("premise: the pool's one data box");
+    let hit = hit_for(&get, 2 * 8192);
+    let bytes = datagram(crc, hit, 3, 1, [&[0u8; 8192], &[]]);
+    client.data(SESSION, &hit, lease_of(&pool, &bytes), 7 * retry + 1);
+    assert_eq!(
+        (client.report().data_pressure, client.deadline()),
+        (1, Some(8 * retry)),
+        "the fragment found no data box, and the retry is due one interval behind the last resend"
+    );
+    kinds.clear();
+    client.tick(8 * retry);
+    client.poll(8 * retry, 4, |ask| {
+        kinds.push(ask.header.kind);
+        true
+    });
+    assert_eq!(kinds, [Kind::Ack]);
 }
 
 /// A `Wanted` handle stands for one turn's answer: `data` holds the fragment it names when the request state is unchanged, and drops the fragment, counting it, when the handle outlived its request or the base moved past its index. A frame `wants` refuses routes again in `data` and is dropped the same way.

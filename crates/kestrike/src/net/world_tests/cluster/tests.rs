@@ -687,7 +687,7 @@ fn a_version_counter_end_after_a_window_cut_refuses_without_wrapping() {
     let refused = Some(super::Failure::Unsuccessful(
         "a key's version counter reached its end",
     ));
-    let ran = (1..=8)
+    let ran = (1..=16)
         .map(|root| whole(&ENDING, root))
         .find(|ran| ran.failure == refused && compacted_end(ran).is_some())
         .expect("a root whose counter ends on a key a window cut compacted");
@@ -2016,7 +2016,7 @@ fn a_detected_leak_names_its_unsuccessful_check_in_its_bundle() {
 fn a_run_short_of_its_minima_names_the_minimum_in_its_bundle() {
     use super::super::bundle::{OBSERVED, STOP};
     const RULE: &str = "fewer exact reads than the profile requires";
-    let closed = traced(admit(&manifest("cluster-broad", 16)).unwrap(), Vec::new());
+    let closed = traced(admit(&manifest("cluster-broad", 11)).unwrap(), Vec::new());
     let loaded = load(&closed.sink, u64::MAX).unwrap();
     assert!(
         matches!(

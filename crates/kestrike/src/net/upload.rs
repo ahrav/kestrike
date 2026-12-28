@@ -1502,12 +1502,16 @@ impl<'a> UploadCore<'a> {
             return;
         };
         let slot = id.slot();
+        let first = reached && !upload.handed;
         upload.handed |= reached;
         if !taken && upload.undecided() {
             upload.due = true;
             upload.sends = upload.sends.saturating_sub(1);
             self.timers.set(usize::from(slot), upload.timer());
             self.marked.set(slot);
+        }
+        if first {
+            requests.succeed(peer, wire);
         }
     }
 

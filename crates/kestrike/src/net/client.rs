@@ -38,7 +38,7 @@ use super::fetch::{
     FragmentLease, Outcome, Releases, Terminal, Wanted,
 };
 use super::frame::{
-    DATA_DIGEST_LEN, Direction, Foreign, Frame, FrameError, Header, Kind, MAX_SLOT_CAP, MAX_WINDOW,
+    DATA_DIGEST_LEN, Direction, Frame, FrameError, Header, Kind, MAX_SLOT_CAP, MAX_WINDOW,
     OtherVersion, Status, VERSION, encode, encode_with_body_crc, mac_input_for, parse, seal,
 };
 use super::ownership::{OwnershipBody, Shard, Tenure, Validity};
@@ -1455,6 +1455,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
     pub fn close(mut self, now_us: u64) -> (PollReport, D) {
         self.fetch.cancel_all(&mut self.requests);
         self.upload.close_all(&mut self.requests);
+        self.requests.ripen(u64::MAX);
         self.bootstrap = None;
         // Only a refusal during this close stops the drain; an earlier poll's refusal has no bearing on it.
         self.refused_retry_us = None;
@@ -1628,22 +1629,9 @@ impl<'m> Inbox<'_, 'm> {
             Ok(frame) => Some(frame),
             Err(FrameError::Version { found }) => {
                 self.other_version = Some(found);
-                self.answered(lease.bytes(), meta);
                 None
             }
             Err(_) => None,
-        }
-    }
-
-    /// The client treats an untagged header from another wire version that echoes its boot nonce as a failed opening while in `SessionState::Opening`.
-    #[cold]
-    fn answered(&mut self, bytes: &[u8], meta: Received) {
-        let echoed = Foreign::read(bytes, meta.truncated).is_some_and(|foreign| {
-            !foreign.tagged && foreign.client_nonce == self.sessions.nonce()
-        });
-        if echoed && *self.state == SessionState::Opening {
-            *self.bootstrap = None;
-            *self.state = SessionState::Failed;
         }
     }
 

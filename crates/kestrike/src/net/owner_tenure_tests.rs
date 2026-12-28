@@ -4060,7 +4060,7 @@ fn ended<'m>(
 }
 
 #[test]
-fn an_owner_answers_a_frame_of_another_version_and_its_answer_ends_the_opening_it_echoes() {
+fn an_owner_answers_a_frame_of_another_version_and_its_answer_ends_no_opening() {
     use crate::net::frame_reference::VERSION;
     use crate::net::{OtherVersion, SessionState};
     for other in [VERSION - 1, VERSION + 1] {
@@ -4168,12 +4168,30 @@ fn an_owner_answers_a_frame_of_another_version_and_its_answer_ends_the_opening_i
             );
             let report = to_client(&mut scene, &recast(&answer, other));
             assert_eq!(report.other_version, named);
-            assert_eq!(scene.clients[0].state(), SessionState::Failed);
             assert_eq!(
-                scene.clients[0].bootstrap_sent(),
-                1,
-                "the one HELLO and no resend"
+                (scene.clients[0].state(), scene.clients[0].bootstrap_sent()),
+                (SessionState::Opening, 1),
+                "an untagged header that repeats the nonce"
             );
+            // The untagged header that repeats the nonce arrives two datagrams after the owner's CHALLENGE.
+            let (answers, _) = to_owner(&mut scene, &hello);
+            assert_eq!(answers, 1, "premise: the CHALLENGE");
+            for behind in [&stray, &recast(&answer, other)] {
+                scene.nets[0].borrow_mut().inject(0, behind);
+            }
+            scene.nets[0].borrow_mut().advance(scene.turn);
+            let report = scene.clients[0].poll(scene.turn * 100);
+            assert_eq!((report.accepted, report.other_version), (1, named));
+            assert_eq!(
+                (scene.clients[0].state(), scene.clients[0].bootstrap_sent()),
+                (SessionState::Opening, 1),
+                "the CONFIRM left"
+            );
+            let confirm = scene.nets[0].borrow().peek(1).expect("the CONFIRM");
+            assert_eq!(to_owner(&mut scene, &confirm).0, 1, "premise: the READY");
+            scene.nets[0].borrow_mut().advance(scene.turn);
+            let _ = scene.clients[0].poll(scene.turn * 100);
+            assert_eq!(scene.clients[0].state(), SessionState::Active);
         });
     }
 }
