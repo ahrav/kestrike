@@ -153,7 +153,7 @@ fn recovered(view: View<'_>, replayed: u64, outcome: Outcome) -> Verdict {
 /// The rule a verdict violated, if any.
 fn violated(verdict: &Verdict) -> Option<&'static str> {
     match verdict {
-        Verdict::Violation(violation) => Some(violation.rule),
+        Verdict::Violation(violation) => Some(violation.rule.text()),
         _ => None,
     }
 }

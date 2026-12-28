@@ -232,7 +232,9 @@ fn a_namespace_name_with_a_leading_zero_is_refused_alone_and_beside_the_kernel_s
     let unnamed = Err(IdentityError::Attribute("namespace"));
     renamed("nvme1/nvme1n1", "nvme1/nvme1n01");
     assert_eq!(resolved(), unnamed);
-    renamed("nvme1/nvme1n01", "nvme1/nvme1n10");
+    renamed("nvme1/nvme1n01", "nvme1/nvme1n0");
+    assert_eq!(resolved(), unnamed);
+    renamed("nvme1/nvme1n0", "nvme1/nvme1n10");
     assert_eq!(resolved().as_deref(), Ok("nvme1n10"));
     renamed("nvme1/nvme1n10", "nvme1/nvme01n1");
     renamed("nvme1", "nvme01");
@@ -265,6 +267,7 @@ fn a_namespace_with_a_number_the_kernel_does_not_print_names_no_character_node()
         ("nvme090", "nvme090n1"),
         ("nvme90", "nvme90n01"),
         ("nvme90", "nvme90n00"),
+        ("nvme90", "nvme90n0"),
         ("nvme90", "nvme90n"),
         ("nvme90", "nvme90n1x"),
     ] {
@@ -285,6 +288,20 @@ fn an_unreadable_serial_on_any_controller_refuses_resolution() {
         fixture.host.resolve(&DeviceRequest::ebs(VOLUME)),
         Err(IdentityError::Attribute("serial"))
     );
+    // Space padding keeps the serial text fixed while the test varies the file length across the 64 KiB boundary.
+    fs::remove_dir(&serial).unwrap();
+    for (bytes, resolves) in [(65_536, true), (65_537, false)] {
+        let name = "vol0aaaaaaaaaaaaaaaaa";
+        let text = format!("{name}{}\n", " ".repeat(bytes - name.len() - 1));
+        assert_eq!(text.len(), bytes, "premise");
+        fs::write(&serial, text).unwrap();
+        let resolved = fixture.host.resolve(&DeviceRequest::ebs(VOLUME)).map(drop);
+        let expected = match resolves {
+            true => Ok(()),
+            false => Err(IdentityError::Attribute("serial")),
+        };
+        assert_eq!(resolved, expected, "a serial file of {bytes} bytes");
+    }
 }
 
 #[test]

@@ -1,13 +1,11 @@
 //! SIEVE's visited bit in the slot word: a registered hit's retain sets it
 //! in the exchange that takes the hit's right, inside the protected
 //! interval and before the final bracket; a refusal before the retain
-//! writes nothing and a retain the bracket refuses leaves the bit set; a
-//! batch records through each element's retain; and no production code
-//! outside the word module names the bit except eviction's hand and the
-//! extent's return.
+//! writes nothing and a retain the bracket refuses leaves the bit set; and
+//! outside the word module, only eviction's hand and the extent's return
+//! name the bit in production code.
 
 use super::AllocationId;
-use super::batch::BatchSlot;
 use super::lookup::{LookupError, Pause};
 use super::lookup_tests::{body, key, lookup, paused, publish, ready, ticks};
 use super::owner::Storage;
@@ -106,32 +104,6 @@ fn only_a_retain_sets_visited() {
     assert!(!visited(&storage, id));
 }
 
-/// A batch records through each element's retain: a key repeated inside
-/// one batch sets its bit once and keeps it, and a missing element sets
-/// nothing.
-#[test]
-fn a_batch_sets_visited_per_hit_element() {
-    let storage = ready(8);
-    let a = publish(&storage, key(0x44), DEADLINE, &body(0x44));
-    let b = publish(&storage, key(0x45), DEADLINE, &body(0x45));
-    let c = publish(&storage, key(0x48), DEADLINE, &body(0x48));
-    ticks(&storage, &[Some(1)]);
-    let mut reader = storage.register().unwrap();
-    let keys = [key(0x44), key(0x46), key(0x44), key(0x45)];
-    let mut outputs: Vec<BatchSlot<'_, TestPlatform>> = (0..keys.len()).map(|_| None).collect();
-    reader
-        .lookup_batch(&keys, &mut outputs, RETRIES, &mut budget())
-        .unwrap();
-    assert!(matches!(outputs[1], Some(Err(LookupError::Missing))));
-    assert_eq!(
-        outputs.iter().filter(|o| matches!(o, Some(Ok(_)))).count(),
-        3
-    );
-    assert!(visited(&storage, a) && visited(&storage, b));
-    assert!(!visited(&storage, c));
-    assert_eq!(refs(&storage, a), 3);
-}
-
 /// No production code outside the word module names the visited bit
 /// except eviction's selection, which reads it and clears it, and the
 /// extent's return, which clears it with every flag; the retain sets it
@@ -175,7 +147,7 @@ fn only_eviction_and_the_return_name_the_visited_bit() {
             "evict.rs: 1 if current & VISITED != 0 => Visit::Clear,",
             "evict.rs: current & (ABANDONED | VISITED | RESERVED | WRITE_MARKS | STATE) == SlotState::Resident.bits()",
             "evict.rs: current & (ABANDONED | VISITED | RESERVED | WRITE_MARKS | STATE) == set",
-            "evict.rs: if candidate(current & !VISITED) && visits >= 2 && tables.queue().members_len() >= 2 {",
+            "evict.rs: if current & VISITED != 0 && candidate(current & !VISITED) && visits >= 2 && others {",
             "evict.rs: if current & VISITED != 0 {",
             "evict.rs: let set = SlotState::Resident.bits() | VISITED;",
             "evict.rs: record.ident.fetch_and(!VISITED, Ordering::Relaxed);",

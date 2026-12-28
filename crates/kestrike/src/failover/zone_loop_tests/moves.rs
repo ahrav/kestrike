@@ -1,6 +1,6 @@
 use crate::failover::reconcile::{Binding, Reconciler, StandbyGate};
 use crate::failover::records::{ERA, Host, ShardRecord, VolumeId};
-use crate::failover::report::{Ended, Phase, VolumeEntry};
+use crate::failover::report::{Ended, Metadata, Phase, RecordedRole, VolumeEntry};
 use crate::failover::standbys::{Need, Population};
 use crate::failover::zone_loop::plan::{Step, Survey};
 use crate::failover::zone_loop::slot::{MOVE_WINDOW_US, MOVES_MAX, STALE_SERVES, UNCOUNTED};
@@ -655,7 +655,7 @@ fn began(record: &ShardRecord, phase: Phase, ended: Ended) -> VolumeEntry {
     }
 }
 
-fn shown(record: &ShardRecord) -> [VolumeEntry; 5] {
+fn shown(record: &ShardRecord) -> [VolumeEntry; 6] {
     [
         VolumeEntry {
             phase: Some(Phase::Starting),
@@ -665,12 +665,17 @@ fn shown(record: &ShardRecord) -> [VolumeEntry; 5] {
         began(record, Phase::Starting, Ended::Held),
         began(record, Phase::Starting, Ended::Fault),
         began(record, Phase::Recovering, Ended::Rerun),
+        VolumeEntry {
+            role: Some(RecordedRole::Owner),
+            metadata: Some(Metadata::Unsupported),
+            ..began(record, Phase::Withdrawn, Ended::Held)
+        },
     ]
 }
 
 #[test]
 fn behind_a_takeover_a_successor_that_shows_a_hold_or_a_short_start_gets_no_standby() {
-    for at in 0..5 {
+    for at in 0..6 {
         let (mut cell, first) = zone(1);
         let second = hand_over(&mut cell);
         let last_us = cell.now_us;

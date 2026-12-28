@@ -126,7 +126,7 @@ fn judge_read(world: &mut Mixed<'_, '_, '_>, read: impl Fn(&mut Vec<u8>)) -> u64
         return 0;
     }
     if bytes != long_b() {
-        return fail(world, Obligation::History, INEXACT);
+        return fail(world, Obligation::History, rule!(INEXACT));
     }
     mark(world, EXACT)
 }
