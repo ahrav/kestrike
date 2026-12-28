@@ -1343,3 +1343,75 @@ fn a_listed_ipv6_entry_prints_each_member_in_listed_order() {
         }
     );
 }
+
+/// IPv6 listing validation takes precedence over the `"routes"` refusal
+/// for an ENI policy route.
+#[test]
+fn every_ipv6_row_is_held_to_its_form_before_a_route_is_judged() {
+    let policy = Route::to("2001:db8:1::/64").dev("ens6").table(7);
+    let policy6 =
+        "type 1 dst 2001:db8:1::/64 dev ens6 table 7 protocol 3 scope 0 metric 1024 pref medium";
+    let first: Vec<Route> = std::iter::once(policy).chain(listed6(&[])).collect();
+    let routes = fake_routes::json(&first);
+    let rules = fake_routes::rules_json(&fake_routes::host_rules());
+    let no_table = "{\"type\":\"1\",\"dst\":\"2001:db8:9::/64\",\"dev\":\"ens5\",\"protocol\":\"3\",\
+                    \"scope\":\"0\"}";
+    let no_priority = "{\"src\":\"all\",\"table\":\"7\"}";
+    let behind = |listing: &str, row: &str| {
+        let longer = listing.replace("}]\n", &format!("}},{row}]\n"));
+        assert_ne!(longer, listing, "premise: the listing ends with an object");
+        longer
+    };
+    type Row<'a> = (&'a str, String, String, &'a str, EniClass, EniClass);
+    let rows: [Row<'_>; 4] = [
+        (
+            "each row in its form",
+            routes.clone(),
+            rules.clone(),
+            "routes",
+            whole(&[policy6]),
+            whole(&[]),
+        ),
+        (
+            "another device's route without its table, behind the policy route",
+            behind(&routes, no_table),
+            rules.clone(),
+            "tables",
+            short(&[]),
+            whole(&[]),
+        ),
+        (
+            "a rule without its priority",
+            routes.clone(),
+            behind(&rules, no_priority),
+            "rules",
+            whole(&[policy6]),
+            short(&[]),
+        ),
+        (
+            "text behind the rule array",
+            routes.clone(),
+            format!("{}x\n", rules.trim_end()),
+            "ip",
+            short(&[]),
+            short(&[]),
+        ),
+    ];
+    for (name, routes, rules, refusal, tables, ruled) in rows {
+        let (fixture, kernel) = with_ipv6();
+        set(&kernel, READ6[1], Some(routes));
+        set(&kernel, READ6[2], Some(rules));
+        let (state, classes) = read(&fixture, &kernel);
+        assert_eq!(state, Err(EniError::Unverifiable(refusal)), "{name}");
+        let defaults = EniClass {
+            listed: Vec::new(),
+            whole: tables.whole,
+        };
+        let expected = EniClasses {
+            defaults,
+            tables,
+            rules: ruled,
+        };
+        assert_eq!(classes, expected, "{name}");
+    }
+}
