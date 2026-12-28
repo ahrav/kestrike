@@ -58,6 +58,8 @@ fn a_measure_build_in_another_spelling_counts_beside_the_known_line_and_is_refus
         "cargo rustc --bin 'kestrike-measure'".to_owned(),
         line.replace("cargo ", "/usr/bin/cargo "),
         "cargo build --features kestrike/measure,x".to_owned(),
+        "cargo build --features=\"measure\" --bins".to_owned(),
+        "cargo build --features='x,measure' --bins".to_owned(),
     ] {
         let both = recipe(&format!("{line}\n{other}"));
         assert_eq!(measure_build(&both), Err(Refusal::Lines(2)), "{other}");
