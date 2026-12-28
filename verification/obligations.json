@@ -31451,6 +31451,68 @@
       "reference": "the scripted host's route table, written from the kernel's answers as the bind module's text states them and apart from the release's code: a route replace with no exact match writes over the first route of its destination and metric or adds that key's first route, a replace whose exact match stands first changes nothing, a route append with no exact match adds its route behind the key's routes, and every other write is refused; a second open file's refused lock request, which tells a held lock of a file; the kernel's own list of lock requests in /proc/locks, read by inode and by the test's process, which tells a waiting one; the kernel's list of the locks of one descriptor in the started program's own fdinfo, read by that program behind its exec, which tells the file that descriptor holds there; the fake kernel's virtual clock and command log, which tell a replay run again; the device lock's refusal codes for the same directories; and the fake kernel's driver links. The first case fails at the commit that adds it alone, ahead of the lock, with one gateway route left on the host. The control is that case's own judgment over the same binds and releases with the second owner's device lock directory in a tree of its own, so neither release holds a lock of the other's: it fails on the one gateway route left, with the words the control names. The scripted host holds each release's record to its place at each route command it takes, and the control holds what is left to one of the two interfaces alone ahead of its judgment. A file mounted at the route-step lock's entry is the caller's to keep out: the check of the entry's names does not see it, and no case mounts one. The program's end is the tool runner's reap of it, behind the one line it waits for, and no pause stands in for it; the fake kernel reads the inode of the file it is handed from a duplicate of that descriptor. The lock's wait of 180 seconds is run by no case: the wait's end is shown under a shorter bound, which the acquisition takes as a parameter, and no case stops a route-writing ip itself or ends the holder's process. No bound stands on the hold: a route-writing program that does not exit keeps the lock, and each waiter then ends at its bound, a release or a rollback with its record kept; the record a-bind-of-an-eni-holds-the-route-step-lock-from-its-last-capture-through-its-detach states a bind of an ENI that waits there. A replay's address batch runs ahead of the lock: a prefix route that the kernel derives from an address there can be written over by the lock's holder, and its return stands outside this record; the texts state that return where its owner's record holds that route, which that owner's route step then appends, and no further. The namespace cases of bind::network_tests replay under the lock in a child that mounts a file system of its own at /run, and are no evidence of this record"
     },
     {
+      "id": "two-owners-share-one-controller-model",
+      "property": "two-owners-on-one-controller-in-the-finite-model; tenuresLandInOrder; writesStayInRange; resetEndsEveryTenure; lossReachesEvery; disableWaitsForEvery; noEndWithOpenCommand",
+      "transition": "the steps of the model of two owners that share one NVMe controller in one process, quint/siblings.qnt: for each of two ranges the start of its next tenure, an accepted write, the landing of a write on its unit, a write's one completion (posted by the drive with success, posted with an error, or made up by the driver at a removal or at the free of the pair of an owner that stopped), an admitted hit, a stop (a planned one, or the end of the owner's thread at any cut with writes open, behind which the holder polls the pairs in the owner's place), one turn of an owner on a controller that is lost or disabled, and the owner's end of its native calls; a loss of the controller, the holder's disable, the holder's finding that a stopping owner does not give up, the process's own end, a kill and the connect of the next process; an owner that takes no further step stands for a stuck thread; the tree runs one owner on a controller, so no code runs these rules",
+      "invariant": "in every state the free scheduler reaches within BOUND = 16 steps, with two ranges, at most three tenures a range, at most two writes a range that can still land and one restart of the process: no write of a tenure lands in a range behind the start of the range's next tenure, and so behind none of that tenure's submits (tenuresLandInOrder); each write lands in the range of the owner that submitted it (writesStayInRange); no owner serves in a tenure that a disable or a reset has ended (resetEndsEveryTenure); no owner admits a hit behind its first turn after a loss (lossReachesEvery); no owner calls the driver behind the disable, which clears the flag that its polls read (disableWaitsForEvery); the process's own end finds no write that can still land (noEndWithOpenCommand); the rules that keep them: a tenure starts in a running process on a controller that is up, for an owner that is down or has given up its native calls, once the range is drained, which reads one count, the writes the process accepted for the range that have no completion posted with success, so that a posted error and a made-up completion leave the range undrained and closed for the rest of the process; the disable comes once no owner serves and every owner has given up its native calls, ends each write that can still land and lowers no count; the process ends by itself on a disabled controller alone, and where a stopping owner does not give up the process is kept until a kill; a connect resets the controller, ends each write and every tenure, and its process counts from zero; each of the six witnesses is reachable: a range that serves its second tenure beside a sibling that serves its first in the first process (witnessRestartBesideSibling), the process's own end beside a range that had not drained (witnessEndBehindUndrained), both ranges serving behind the connect that followed a kill with a write able to land (witnessTenuresBehindCut), a loss that finds both owners serving (witnessLossFindsBoth), a kept process beside an owner that has not given up and one that has (witnessKept), and both ranges serving behind the connect that followed the process's own end (witnessServesBehindOwnEnd); the five directed runs hold safety and reach their stated ends: one range stops with a write open, drains and starts again while the other serves through all of it; a range that does not drain ends the process behind the disable, which leaves it one write owed and none able to land; a kill with writes open, a landing behind it, a connect and two new tenures; a loss that both owners serve through until each one's own turn stops it; and an owner that never gives up beside a sibling that did, which leaves the process kept; the mutant start-ahead-of-the-drain, a start that waits for no drain, made-up-completion-counts and posted-error-counts, a count that such a completion lowers, each break tenuresLandInOrder; submit-on-the-other-range breaks writesStayInRange; disable-spares-the-sibling, a disable beside a serving sibling, breaks resetEndsEveryTenure; loss-stops-one-owner breaks lossReachesEvery; disable-ahead-of-a-give-up, a disable beside a stopping owner, breaks disableWaitsForEvery; end-with-a-write-open, an end with no owner serving and no disable, breaks noEndWithOpenCommand. PREMISES: COMPLETED-LANDS-NO-LATER, a write whose completion the drive posted with success changes the medium no later, which the model holds as that write's leaving its range's table; and STOPPED-ENDS-LANDING of docs/storage-assumptions.md, a proven disable and the reset in a connect end each write that can still land, which the model holds as the emptying of both tables. LIMITS: a finite check of the model at its bounds and of no code: the tree runs one owner on a controller, and holding the code of several owners to these rules is the work one-controller-for-several-owners; that a drive keeps the two premises is for device runs to show; one unit stands for a range, and a disable is one whose stop the driver proved; the host's IOMMU and the boot's mark, the time of the drain's bound, the shard records, the serving window, the bytes of a record and an owner of a whole drive, whose stop stays the controller's, lie outside the model",
+      "job": "quint",
+      "tests": [
+        "siblings-typecheck",
+        "siblings-safety",
+        "siblings-reach-witnessRestartBesideSibling",
+        "siblings-reach-witnessEndBehindUndrained",
+        "siblings-reach-witnessTenuresBehindCut",
+        "siblings-reach-witnessLossFindsBoth",
+        "siblings-reach-witnessKept",
+        "siblings-reach-witnessServesBehindOwnEnd",
+        "siblings-run-restart-beside-sibling",
+        "siblings-run-restart-beside-sibling-reached",
+        "siblings-run-undrained-ends-process",
+        "siblings-run-undrained-ends-process-reached",
+        "siblings-run-kill-then-two-tenures",
+        "siblings-run-kill-then-two-tenures-reached",
+        "siblings-run-loss-stops-both",
+        "siblings-run-loss-stops-both-reached",
+        "siblings-run-stuck-owner-kept",
+        "siblings-run-stuck-owner-kept-reached"
+      ],
+      "controls": [
+        {
+          "test": "siblings-mutant-start-ahead-of-the-drain",
+          "violation": "violation tenuresLandInOrder"
+        },
+        {
+          "test": "siblings-mutant-made-up-completion-counts",
+          "violation": "violation tenuresLandInOrder"
+        },
+        {
+          "test": "siblings-mutant-posted-error-counts",
+          "violation": "violation tenuresLandInOrder"
+        },
+        {
+          "test": "siblings-mutant-submit-on-the-other-range",
+          "violation": "violation writesStayInRange"
+        },
+        {
+          "test": "siblings-mutant-disable-spares-the-sibling",
+          "violation": "violation resetEndsEveryTenure"
+        },
+        {
+          "test": "siblings-mutant-loss-stops-one-owner",
+          "violation": "violation lossReachesEvery"
+        },
+        {
+          "test": "siblings-mutant-disable-ahead-of-a-give-up",
+          "violation": "violation disableWaitsForEvery"
+        },
+        {
+          "test": "siblings-mutant-end-with-a-write-open",
+          "violation": "violation noEndWithOpenCommand"
+        }
+      ],
+      "reference": "quint/siblings.qnt at BOUND 16, which crates/kestrike-tools/src/quint_check/siblings.rs states, with each run's and each mutant's BOUND its recipe length; each mutant is one text replacement of the model's copy in crates/kestrike-tools/src/quint_check/siblings.rs and ends in its violation at its recipe's last action; siblings-safety covers every schedule of the model's step up to BOUND 16; each directed run holds safety on its recipe alone, at the recipe's length, and its reached case finds that recipe's stated end; a reach case finds one schedule that reaches its witness; the typecheck checks the model's types and no schedule"
+    },
+    {
       "id": "unit-zero-verdict-requests-no-replacement",
       "property": "u8-p9-r1-r8; UnitZeroInert",
       "transition": "the fresh activation's write and read-back of the activation unit when a predecessor's activation record lands over it or the read-back tears twice, the rerun at E = 1, and the restart sequence after it",
