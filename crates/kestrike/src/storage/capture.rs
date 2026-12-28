@@ -866,7 +866,8 @@ impl<P: Platform> Storage<P> {
     /// PUT's reservation asks ahead of its claim, and again ahead of the shard hold of an object of several
     /// extents, so a FILL whose record the log would refuse writes no payload. The call is the owner thread's:
     /// one counted try of the `capture` mutex reads the log's requirement, its opening, its head and open block,
-    /// its reserved and certified ends, the tenure's bound and the capacity under one hold
+    /// the payload its records have paid, which the plan holds against the payload cap, its reserved and
+    /// certified ends, the tenure's bound and the capacity under one hold
     /// ([`SuffixLog::admits_fill`](super::recovery::suffix::SuffixLog::admits_fill)), so the answer is of one
     /// state of one tenure's log. The answer reserves nothing: the log can move before the publication, whose
     /// append stays the guard (REFUSE-BEFORE-ACK).
@@ -888,8 +889,11 @@ impl<P: Platform> Storage<P> {
     /// # Errors
     ///
     /// - `HistoryUnready` for a required log that never opened, and for a record that would end at or past the
-    ///   reserved end, or the certified end plus the uncertified allowance, below the capacity.
-    /// - `HistoryFull` for a record that would end at or past the tenure's bound or the capacity the log holds.
+    ///   reserved end, or the certified end plus the uncertified allowance, below the capacity and within the
+    ///   payload cap.
+    /// - `HistoryFull` for a record that would end at or past the tenure's bound or the capacity the log holds,
+    ///   and for a record whose body and part headers would take the payload of the tenure's records past the
+    ///   payload cap.
     pub(crate) fn admits_fill_record(&self, extents: u32) -> Result<(), FillReserveError> {
         if self.is_closed() || self.readiness.fill_refusal().is_some() {
             return Ok(());

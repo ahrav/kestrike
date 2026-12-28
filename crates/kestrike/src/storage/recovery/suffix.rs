@@ -634,8 +634,9 @@ impl SuffixLog {
     /// appends, a REPLACE, from the head and the open block as they stand.
     ///
     /// A log that is not required records no FILL and refuses none. A log that closed after it opened answers `Ok`
-    /// here: [`record`](Self::record) alone refuses it, at the FILL's publication, as it alone refuses a full
-    /// queue and a stalled block.
+    /// here: the FILL's publication refuses it, `Closed`, where it asks the log for the record's
+    /// [`frame`](Self::frame) ahead of [`record`](Self::record), and `record` alone refuses a full queue and a
+    /// stalled block.
     ///
     /// # Errors
     ///

@@ -11,7 +11,9 @@
 //! A sealed block leaves the open block empty, so the record of a FILL ends in the block the head names, and the
 //! head's place against the log's ends decides what the log answers: at or past the tenure's bound or the capacity
 //! the log holds, `ObjectPressure`; at or past the reserved end, or the certified end plus the uncertified
-//! allowance, below the capacity, `Contended`; and `Contended` for a required log that never opened.
+//! allowance, below the capacity, `Contended`; and `Contended` for a required log that never opened. The scenes'
+//! records stay far under the payload cap of a tenure's records, the log's third cause of `ObjectPressure`, which
+//! `storage::capture_tests` holds at the storage's question.
 
 use super::super::adapters::{FRAGMENT, drive};
 use super::super::fetch::Outcome;
@@ -213,7 +215,8 @@ fn refusal(
         "a fragment behind the refusal finds no active PUT and draws no PUT reply: {upload:?}"
     );
     let after = scene.owner.put_report();
-    // The refusals counted as the log's unopened state or an end a step raises, and as its bound or capacity.
+    // The refusals counted as the log's unopened state or an end a step raises, and as its bound, its payload cap
+    // or its capacity.
     let causes = match status {
         Status::Contended => (1, 0),
         Status::ObjectPressure => (0, 1),

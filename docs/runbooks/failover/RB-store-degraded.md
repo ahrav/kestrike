@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 58 |
+| Revision | 59 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped and the case is escalated with one of two statements. Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -36,7 +36,14 @@
   `entries.store.unavailable`, each over 600 s of one tenure. A write the store denies (`Refusal::Denied`, the
   code `AccessDeniedException`) counts as `refused` as an unsent one does: an owner whose role reads the table
   and may not write it serves its hits, acknowledges FILLs up to its log's reserved end and refuses each later
-  FILL `History`, and `store-refused-rate` fires for it once the tenure has counted three refused writes. The
+  PUT whose reservation reads the log at that end, `HistoryUnready`, with status 3 (`Contended`) at the client
+  and no payload written, and `store-refused-rate` fires for it once the tenure has counted three refused
+  writes. The owner's PUT report counts each such PUT as one refused reservation under
+  `reserve_refused_history_unready` and counts no refused publication (`Storage::admits_fill_record`,
+  `PutCore::reserve_status`). The publication's refusal `FillPublishError::History`, which a PUT answers with
+  status 5 (`ObjectPressure`) and the report counts under `failed_publish`, is left for a fill whose
+  publication is the first to meet that end: a PUT whose reservation lost its one try of the capture mutex, or
+  one behind whose reservation the log filled. The
   tenure ends at the first INVALIDATE it holds: the store denies that INVALIDATE's coverage page write, the
   denial withdraws the tenure (`Owner::cover_end` in `net/owner.rs`), and the incarnation ends
   `Rerun::Withdrawn`. Where that end comes ahead of the tenure's third refused write, `store-refused-rate`
