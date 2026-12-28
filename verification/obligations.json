@@ -3491,7 +3491,8 @@
         "host::link::tests::a_status_carries_its_incarnation_at_its_offset_and_a_version_1_reader_s_bytes_refuse",
         "host::link::tests::the_next_incarnation_exceeds_the_last_and_follows_the_clock",
         "host::link::tests::unknown_labels_and_bytes_outside_their_encoding_refuse",
-        "host::link::tests::each_message_kind_writes_its_kind_byte_after_the_version"
+        "host::link::tests::each_message_kind_writes_its_kind_byte_after_the_version",
+        "bind::supervise::tests::a_final_status_handed_over_ahead_of_a_start_is_sealed_where_a_seal_is_due_and_stands_in_no_report_behind_its_successor"
       ],
       "controls": [
         {
@@ -3501,6 +3502,10 @@
         {
           "test": "host::agent::tests::the_control_that_takes_an_older_incarnation_s_status_fails_both_late_status_traces",
           "violation": "the late Closing status replaced the successor's held row"
+        },
+        {
+          "test": "bind::supervise::tests::control_a_shell_that_takes_nothing_ahead_of_a_start_fails_the_final_status_is_sealed_ahead_of_the_successor",
+          "violation": "the report at the successor's start holds no entry of the final status"
         }
       ],
       "reference": "host/link.rs (Incarnation, VERSION) and host/agent.rs (INCARNATION-ORDER); no production build constructs a HostGate (HOST-GATE), so no deployed reader of link version 1 exists; the supervisor core (host::supervise::Core) is the caller of Incarnation::next: each start it gives carries the next incarnation of the last one it assigned, and the fleet simulation takes every start of an owner process from one core a host and cell, so each rerun of a process carries a greater incarnation than the run ahead of it; the supervisor's shell (bind::supervise), the process that carries the core's starts out, compiles for tests and under the lab cfg alone, and where it built its host agent it is the sole taker of the volume's cell: it takes the cell twice behind each turn's poll and ahead of each start, so the agent orders the statuses of a supervised volume by this rule as it takes them; the agent orders the statuses it takes, and a publication replaces any untaken status in the cell (StatusCell::publish): a predecessor's status that the cell holds untaken when its successor publishes is replaced there and never taken, which for a final held status under the successor's Starting status leaves the agent the successor's row, the newest incarnation and the unhealthy reading that the two statuses taken in their order leave it, and leaves it no latch and no diagnostic entry, where the agent that took both keeps the latch and seals its entry through the successor's Starting status (host::agent::tests::a_final_status_replaced_untaken_by_a_successor_leaves_the_successor_s_row_and_health_and_no_latch), and STARTING-ORDER's hand-over rule keeps a late predecessor publication from replacing a successor's untaken status; an agent that restarts takes the first status of a volume it receives as the newest"
