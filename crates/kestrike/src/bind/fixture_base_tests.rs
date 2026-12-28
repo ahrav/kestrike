@@ -8,12 +8,12 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use super::{euid, not_run};
+use super::{euid, make_fifo, not_run};
 use crate::bind::local_fs::{Magic, type_of};
 use crate::bind::{Place, prepare_state_dir};
 use crate::scratch::{
-    HOME_BASE, OVERFLOW_UID, checked, checked_on, distinct_owner, mount_id, mount_of, own_dir,
-    select, select_on,
+    HOME_BASE, OVERFLOW_UID, checked, checked_on, distinct_owner, mount_id, mount_of,
+    overflow_text, own_dir, select, select_on,
 };
 
 /// `Own` attempts recursive cleanup on drop and ignores cleanup errors.
@@ -221,6 +221,42 @@ fn a_scratch_owner_that_the_overflow_id_aliases_is_refused_before_any_base_is_re
     assert!(listed(&stand_in).is_empty(), "the refusal prepared nothing");
 }
 
+#[test]
+fn the_overflow_reading_is_the_text_of_a_regular_file_of_at_most_eleven_bytes() {
+    use std::io::Write;
+    let base = crate::scratch::temp_base(euid());
+    let own = Own(own_dir(&base, "scratch-overflow", 0o700));
+    let file = |name: &str, text: &str| {
+        let path = own.0.join(name);
+        fs::write(&path, text).unwrap();
+        path
+    };
+    let longest = file("longest", "4294967295\n");
+    assert_eq!(
+        overflow_text(&longest).as_deref(),
+        Some("4294967295\n"),
+        "the eleven bytes of the largest user ID"
+    );
+    let padded = file("padded", "04294967295\n");
+    assert_eq!(overflow_text(&padded), None, "twelve bytes");
+    assert_eq!(overflow_text(&own.0), None, "a directory");
+    assert_eq!(overflow_text(&own.0.join("absent")), None, "no entry");
+    let fifo = own.0.join("fifo");
+    make_fifo(&fifo);
+    let nonblocking =
+        |options: &mut fs::OpenOptions| options.custom_flags(libc::O_NONBLOCK).open(&fifo).unwrap();
+    let reader = nonblocking(fs::OpenOptions::new().read(true));
+    let mut writer = nonblocking(fs::OpenOptions::new().write(true));
+    writer.write_all(b"65534\n").unwrap();
+    drop(writer);
+    assert_eq!(
+        overflow_text(&fifo),
+        None,
+        "a FIFO whose queued bytes are a valid text that ends at end of file"
+    );
+    drop(reader);
+}
+
 /// [`select_on`] judges the owner by the one overflow reading it is given. An owner equal to the kernel's own
 /// overflow user ID passes [`select_on`]'s owner check when the reading names another ID.
 /// With no home given, the walk rejects the mode-`0o777` base.
@@ -340,7 +376,7 @@ fn the_fallback_walk_refuses_a_link_whose_own_descriptor_reads_a_served_type_and
     );
 }
 
-fn private_home_base() -> PathBuf {
+pub(in crate::bind) fn private_home_base() -> PathBuf {
     let home = PathBuf::from(std::env::var_os("HOME").expect("premise: HOME is set"));
     let private = home.join(HOME_BASE);
     prepare_state_dir(&private, euid()).expect("premise: the home fallback is private");

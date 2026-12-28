@@ -145,11 +145,11 @@ Pull requests and pushes to `main` run, in dependency order:
    outside `EVIDENCE` stay the suite's to write, among them the scripts
    the lane runs after it and the tools' binary and sources, the tool
    `select-tests` among them. A held process cannot mount, even in its
-   own user namespace, so the thirty-one cases that mount, `MOUNT_CASE`
-   in `scripts/rust-lane.sh`, twenty-one of the kernel crate's suite and
-   ten of the reconciler's library, each take their
-   `not run` path held and pass without their bodies.
-   The same holds for seven cases of
+   own user namespace, so the forty-six cases that mount, `MOUNT_CASE`
+   in `scripts/rust-lane.sh`, each take their
+   `not run` path held and pass without their bodies: twenty-five of the
+   kernel crate's suite, ten of the reconciler's library, four of the
+   campaign supervisor's library and seven of
    `crates/kept-threads/src/descriptor_tests.rs`,
    `a_thread_names_itself_under_a_read_only_proc`,
    `a_directory_takes_the_kind_of_the_mount_it_stands_on`,
@@ -157,25 +157,33 @@ Pull requests and pushes to `main` run, in dependency order:
    `a_refused_root_or_record_leaves_no_descriptor_open`,
    `a_check_fails_where_the_callers_fdinfo_stands_behind_a_mount`,
    `a_checked_root_opens_its_child_behind_a_mount_over_proc` and
-   `a_record_name_behind_a_mount_leaves_a_held_number_unowned`, and for
-   the namespace legs of
-   `a_pidfd_is_owned_only_through_records_beneath_the_held_proc` in
-   `crates/kestrike-tools/tests/process_support/mod.rs`: each needs
-   `unshare --user --map-root-user --mount`, prints `not run` under the
-   hold and passes without its body, and no step runs it outside the
-   hold. So does
+   `a_record_name_behind_a_mount_leaves_a_held_number_unowned`. The
+   supervisor's four are the cases of its library that run through
+   `in_a_mount_namespace` of
+   `crates/campaign-supervisor/src/store/publish_tests.rs`, three of that
+   file,
    `a_tree_removal_stops_at_a_mount_and_leaves_what_stands_behind_it`
-   of `crates/campaign-supervisor/src/store/publish_tests.rs`; the case
+   among them, and one of `campaign/seeds/fuzz_tests.rs`.
+   The same holds for three cases outside the list. The namespace legs of
+   `a_pidfd_is_owned_only_through_records_beneath_the_held_proc` in
+   `crates/kestrike-tools/tests/process_support/mod.rs` need
+   `unshare --user --map-root-user --mount`, print `not run` under the
+   hold and pass without their bodies, and no step runs them outside the
+   hold: the case stands in a test target, and the step outside the hold
+   runs library tests. The case
    `a_marker_inherited_by_a_run_of_other_arguments_mounts_in_no_caller_s_namespace`
-   of that file starts it in a process of its own, which takes the same
+   of `publish_tests.rs` starts the listed tree-removal case in a process
+   of its own, which takes the same
    `not run` path held. The case
    `a_mount_placed_after_the_open_cannot_supply_the_held_entry_s_mount_id`
    of `crates/kestrike-tools/src/tools/pre_push_checks/worktree_tests.rs`
    prints `skipped:` and passes the same way. These are the cases this
    guide names; a further case that mounts passes held without its body
-   as well. Where the suite runs held, the lane therefore does not show
-   what these bodies assert, among it that a record or a root behind a
-   mount is refused and that a tree removal stops at a mount.
+   as well. Where the suite runs held, the lane therefore shows no mount
+   of these three: the namespace legs of the first, the mount of the
+   tree-removal case that the second starts, and the body of the third.
+   The second still asserts held: its child passes one case and reports
+   no attempted mount.
    The test harness keeps the output of a passing case, so `run.txt`
    shows each of these cases as `ok` with no line of its skip.
    Where the kernel offers no Landlock ABI 3, the ten cases of
@@ -189,6 +197,29 @@ Pull requests and pushes to `main` run, in dependency order:
    and writes a new `unheld.txt`, in which the lane requires, once for
    each listed case, the case's passing line and its `body ran` line,
    and no further line of either kind.
+   The listed cases outside the kernel crate start their bodies under
+   `unshare --user --map-root-user --mount`, so the lane's host needs
+   that program and a user and mount namespace it can make. That run of
+   `unshare` is the probe alone. The bodies need more: the supervisor's
+   four start `mount` and `umount` by name, for a bind mount and a tmpfs
+   mount in that namespace; the seven of `kept-threads` make tmpfs
+   mounts and bind mounts there, and one remounts `/proc` read-only.
+   Four of the listed cases, those of `bind::fuse_base_tests`, mount a
+   FUSE file system that a thread of the case's forked copy serves. For them the
+   lane's host needs a user and mount namespace that the lane's user can
+   make, and in it a tmpfs mount, a recursive bind of `/proc` and
+   `chroot`; a `/dev/fuse` that the lane's user opens for reading and
+   writing; and a kernel that mounts FUSE for the root of a user
+   namespace, as Linux does from 4.18 on. On a host that lacks one of
+   these, each of the four takes
+   its `not run` path, which fails the case under
+   `KESTRIKE_REQUIRE_BODY` with the premise it names, and the lane fails.
+   Its headline names the first listed case, in the list's order, that
+   lacks its passing line or its `body ran` line. Cargo stops at the
+   first test executable that fails, so that case can be one whose
+   executable never started: the output of the executable that failed,
+   in `unheld.txt`, names the case that failed. Such a host gives no
+   passing run of the lane.
    The lane also fails where that run changed, removed or replaced a
    file that stood under `EVIDENCE` ahead of it, `pins.txt`, an earlier
    step's output and the listings among them. A completed workspace
@@ -8314,12 +8345,13 @@ requires the service of 16 GiB. No label and no check of the lane holds
 that requirement today: the
 workflow's `runs-on` names a VM's label, which both registrations of a VM
 carry, and the lane reads no memory maximum of the cgroup it runs in.
-The lane also needs a soft limit of open files above 1,024, which is what
-systemd gives a service whose unit sets no `LimitNOFILE`, and no check of
-the lane reads it. At 1,024 the library cases of `kestrike-aws` fail on
-`Too many open files`: on an aarch64 host in three of three runs at one
-test thread and in each of two at four, with 49 and 55 cases red. At a
-limit of 65,535 the same binary passed at four threads. On a
+The lane's service needs `LimitNOFILE=65535` in its unit. A unit that sets
+no `LimitNOFILE` gets systemd's own soft limit of 1,024 open files, which
+is too few, and no check of the lane reads the limit. At 1,024 the library
+cases of `kestrike-aws` fail on `Too many open files`: on an aarch64 host
+in three of three runs at one test thread and in each of two at four, with
+49 and 55 cases red. At 65,535 the same binary passed at four threads. No
+run read a limit between the two. On a
 service of 12 GiB the kernel ends the compilers of three build steps, as the
 record of 2026-12-25 below shows, so the lane ends red at that step and
 never green. The other lanes keep the service of
