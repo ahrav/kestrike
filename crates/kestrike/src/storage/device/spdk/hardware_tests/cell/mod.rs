@@ -15,6 +15,9 @@ pub(super) mod cap;
 #[cfg(test)]
 mod cap_tests;
 pub(super) mod channel;
+#[cfg(not(test))]
+#[path = "plan_tests/composed/mod.rs"]
+pub(super) mod composed;
 #[cfg(test)]
 mod channel_tests;
 pub(super) mod clocked;

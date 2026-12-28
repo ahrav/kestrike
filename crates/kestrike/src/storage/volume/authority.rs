@@ -598,7 +598,7 @@ impl ServingAuthority {
     }
 
     /// Takes the warm source a restart or takeover named, so the attach starts cold.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "measure"))]
     pub(crate) fn take_warm(&mut self) -> Option<Box<super::warm::WarmSource>> {
         self.warm.take()
     }

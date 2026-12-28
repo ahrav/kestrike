@@ -1,3 +1,4 @@
+#[cfg(test)]
 macro_rules! unit_test {
     ($($test:tt)*) => { $crate::command_unit_test! { $($test)* } };
 }
@@ -358,7 +359,11 @@ pub(super) fn begun_composed(
 }
 
 pub(super) fn tenured(composed: &Composed, plan: &Plan, tape: &Taped) -> Result<Plan, String> {
-    let plan = composed.sized(plan, tape)?;
+    let mut plan = composed.sized(plan, tape)?;
+    // `O9F_SPARE_KEYS` gives the storage so many object slots more than the tape names keys, so that units and no slots bound a full volume.
+    let spare = std::env::var("O9F_SPARE_KEYS").ok();
+    let spare = spare.and_then(|text| text.parse::<u64>().ok());
+    plan.shape.keys = plan.shape.keys.saturating_add(spare.unwrap_or(0));
     composed.attached(&plan).map(|()| plan)
 }
 
@@ -709,7 +714,7 @@ fn measured(var: Var<'_>, kind: Kind<'_>) -> i32 {
     exit
 }
 
-fn command(var: Var<'_>, kind: Kind<'_>) -> i32 {
+pub(super) fn command(var: Var<'_>, kind: Kind<'_>) -> i32 {
     let held = unsafe { HeldLog::begin() };
     let exit = queued(|| measured(var, kind));
     drop(held);

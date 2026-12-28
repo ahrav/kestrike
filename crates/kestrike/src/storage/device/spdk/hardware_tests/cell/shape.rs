@@ -554,7 +554,6 @@ pub(crate) fn dry_checked(shape: &Shape, budget: usize, arena: Arena) -> Result<
 }
 
 /// `held` applies the checks of [`dry_checked`] with an attach budget of `budget` bytes.
-#[cfg(test)]
 pub(crate) fn held(shape: &Shape, budget: usize, arena: Arena) -> Result<(), String> {
     let charge = EngineBudget::new(budget).charge(weighed(shape, arena)?);
     charge.map_err(|over| format!("{REFUSED}: {}", variant(&AttachError::Envelope(over))))

@@ -206,7 +206,6 @@ fn section<R: BufRead>(
 }
 
 impl Tape {
-    #[cfg(test)]
     pub(crate) fn parse(text: &str) -> Result<Self, String> {
         Self::sections(text.as_bytes(), None)
     }

@@ -403,6 +403,53 @@ pub(crate) fn budget() -> WorkBudget {
     WorkBudget::new(1 << 20)
 }
 
+/// Where the fills' extents stand, in the order of their claims.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Placed {
+    pub(crate) extents: u64,
+    pub(crate) units: u64,
+    /// The runs: one goes on while an extent starts where the last one ended.
+    pub(crate) runs: u64,
+    /// The runs where an extent joins each neighbour among the last 8 claims, and among the last 64.
+    pub(crate) near: [u64; 2],
+    last: [(u64, u64); 64],
+}
+
+impl Placed {
+    const NONE: Self = Self {
+        extents: 0,
+        units: 0,
+        runs: 0,
+        near: [0; 2],
+        last: [(u64::MAX, u64::MAX); 64],
+    };
+
+    fn take(&mut self, start: u64, len: u64) {
+        let (at, end) = (self.extents as usize, start + len);
+        let neighbours = |&&(from, to): &&(u64, u64)| to == start || from == end;
+        for (near, reach) in self.near.iter_mut().zip([8, 64]) {
+            let behind = (1..=reach.min(at)).map(|back| &self.last[(at - back) % 64]);
+            // An extent that fills the gap between two of them makes one run of two, so the count can fall.
+            let joins = behind.filter(neighbours).count() as u64;
+            *near = (*near + 1).saturating_sub(joins);
+        }
+        let follows = at > 0 && self.last[(at - 1) % 64].1 == start;
+        self.runs += u64::from(!follows);
+        self.extents += 1;
+        self.units += len;
+        self.last[at % 64] = (start, end);
+    }
+}
+
+thread_local! {
+    static PLACED: std::cell::Cell<Placed> = const { std::cell::Cell::new(Placed::NONE) };
+}
+
+/// The claims of this thread's fills since its start.
+pub(crate) fn placed_so_far() -> Placed {
+    PLACED.get()
+}
+
 struct Filling<'s, 'a> {
     id: u64,
     fill: WritableFill<'s, 'a, TestPlatform>,
@@ -594,7 +641,6 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         }
     }
 
-    #[cfg(test)]
     pub(super) fn report(&self) -> crate::storage::VolumeReport {
         self.volume.report()
     }
@@ -720,6 +766,13 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         self.departed |= reserved.is_err();
         match reserved {
             Ok(fill) => {
+                let slot = fill.id().slot_index();
+                if let Some(mut access) = self.storage.live_pool().and_then(|pool| pool.lock()) {
+                    let held = access.tables().held_locator(slot);
+                    let mut placed = PLACED.get();
+                    placed.take(held.start_unit(), u64::from(held.len_units()));
+                    PLACED.set(placed);
+                }
                 self.staged += content.len();
                 self.fills.push(Filling {
                     id,
@@ -1009,6 +1062,8 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
     }
 
     fn poll(&mut self) {
+        // The driver answers a request for the volume's own counters in its housekeeping.
+        self.volume.service_disk();
         self.rig.step(self.volume, &mut self.events);
         super::holds::polled(|id| {
             if self.rig.read_failure().is_some() || self.volume.is_lost() {
