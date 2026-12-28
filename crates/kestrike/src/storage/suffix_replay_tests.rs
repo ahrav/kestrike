@@ -1,12 +1,5 @@
 //! Replays the suffix model's committed traces against a live [`SuffixLog`] and the delta region its blocks land in.
 //!
-//! Each trace under `suffix_replay_fixtures` is one run of the suffix family, its recipe as the unchanged
-//! `quint/suffix.qnt` takes it: thirty traces of 369 steps. The replay drives each trace from its initial state up
-//! to its first step of a kind the table below leaves out, 130 steps in twenty-nine traces, and compares the log and
-//! the region with the trace's state at the initial state and after each of those steps. [`RUNS`] names, for each
-//! trace, the steps driven and the action it stops at. `handoffResumeAdmitsFill` opens with an action of the planned
-//! exit, so its initial state alone is compared.
-//!
 //! # The driver
 //!
 //! | Model step | Calls |
@@ -77,15 +70,6 @@
 //!
 //! Every other variable of the model is compared nowhere, its membership, `payload`, pass and ghosts among them. A
 //! part's sequence number has no counterpart in the model.
-//!
-//! # What is not reached
-//!
-//! No trace is driven to its last state. No driven step appends while a block is pending, completes a block behind a
-//! `land`, replaces with a record that fits one block, or is refused at a `replace`, as a span that never fits, at the
-//! capacity or past both bounds. None writes a split record's first block ahead of the `seal`, though the log hands it
-//! out from the append on. No take meets a refused share or a charge kept past a failed write, since each take's share
-//! is new. No block takes an LSN above 2, so none wraps the region. No step drives `certify`, `extend`, `publish`,
-//! `startPass`, `publishPass`, `corrupt`, `lose`, `recover`, `fallBack` or an action of the planned exit.
 
 macro_rules! unit_test {
     ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
@@ -108,6 +92,9 @@ use super::recovery::suffix_tests::take;
 use super::recovery::{CaptureEntry, LSN_SHIFT, reusable};
 use super::store_tests::shard;
 use crate::failover::records::{Layout, Suffix};
+
+#[path = "suffix_manifest_replay_tests.rs"]
+mod manifest;
 
 /// One run of the model, its committed trace and how far the replay drives it.
 struct Run {
@@ -377,20 +364,28 @@ fn session_of(session: u64) -> u64 {
     SESSION - 2 + session
 }
 
-/// The log at the model's start under the uncertified limit `uncertified`, and an unwritten image of its layout's
-/// prefix.
-fn opened(uncertified: u64) -> (SuffixLog, Vec<u8>) {
+fn replay_layout() -> Layout {
     let slots = layout(2);
-    let layout = Layout {
+    Layout {
         units: slots.units + BLOCKS,
         ..slots
-    };
-    let limits = SuffixLimits {
+    }
+}
+
+fn replay_limits(uncertified: u64) -> SuffixLimits {
+    SuffixLimits {
         flush_ns: u64::MAX - 1,
         queue_blocks: usize::MAX,
         oldest_ns: u64::MAX,
         uncertified,
-    };
+    }
+}
+
+/// The log at the model's start under the uncertified limit `uncertified`, and an unwritten image of its layout's
+/// prefix.
+fn opened(uncertified: u64) -> (SuffixLog, Vec<u8>) {
+    let layout = replay_layout();
+    let limits = replay_limits(uncertified);
     let suffix = Suffix {
         session: SESSION,
         start: 0,
@@ -1361,8 +1356,17 @@ fn generated_suffix_traces_replay() {
             .unwrap_or_else(|error| panic!("{}: {error}", run.name))
             .len();
     }
+    for (name, committed, count) in manifest::TRACES {
+        let generated = traces.trace(name);
+        assert_eq!(
+            generated, committed,
+            "{name}: the committed trace differs from the model's"
+        );
+        steps += manifest::replay((name, &generated, count))
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+    }
     println!(
         "core replay: traces={} actions={steps} agreement=all",
-        RUNS.len()
+        RUNS.len() + manifest::TRACES.len()
     );
 }

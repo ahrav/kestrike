@@ -24,5 +24,15 @@ const POOL: Pooled<'static> = Pooled {
 };
 
 pub fn run(top: &Path, args: &[OsString]) -> u8 {
-    fixtures::write_pooled(&POOL, top, args, fixture_traces, fixtures::accept)
+    let (handoff, args) = match args.split_first() {
+        Some((mode, rest)) if mode == "--handoff" => (true, rest),
+        _ => (false, args),
+    };
+    fixtures::write_pooled(
+        &POOL,
+        top,
+        args,
+        || fixture_traces(handoff),
+        fixtures::accept,
+    )
 }

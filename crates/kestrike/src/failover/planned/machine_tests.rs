@@ -136,7 +136,7 @@ fn sealed(request: PlannedRequest) -> AuthenticatedRequest {
     decode(&encode(&request, &key), request.owner, &key).unwrap()
 }
 
-fn request(kind: Kind, deadline_us: u32, tenure: &Session) -> AuthenticatedRequest {
+pub(crate) fn request(kind: Kind, deadline_us: u32, tenure: &Session) -> AuthenticatedRequest {
     let own = tenure.target();
     sealed(PlannedRequest {
         kind,

@@ -2842,6 +2842,20 @@ instance with only what its case reaches, as the arm root's paragraph above
 states, so the handoff schedule's actions reach the instances of the handoff
 cases alone.
 
+### Replay of the outgoing transfer
+
+`tenure_fixtures --handoff` records `handoffAcknowledged` and
+`handoffUnknownCommitted`. The host replay of each four-step trace runs
+`Duties` with an authenticated transfer request and holds the inline lane's
+completion. It observes fill admission stop, the mutation stop after Publish,
+a settle-and-certify before withdrawal, and the outstanding transfer after
+withdrawal. It compares the stored owner, standby and attempt counter, the
+unchanged recovery manifest, and the outgoing process's exit after the reply
+or its loss. A committed write with a lost reply must lead to a deposed exit
+after the record read. The inline lane applies the write during submission;
+the replay reads the precommit record at certification and the stored record
+with the reply held. The two traces end before target activation.
+
 ### Replay against the fencer and the serving authority
 
 `crates/kestrike/src/failover/tenure_replay_tests.rs` replays committed
@@ -3188,11 +3202,10 @@ checked by the Rust tests of `storage::checkpoint`, outside the model.
 
 ### Replay against the checkpoint
 
-`crates/kestrike/src/storage/prefix_replay_fixtures` holds seven directed
-traces of the unchanged model, 45 steps and 52 states together, one for each
-run above that the unchanged model takes: `slotsExhausted` (3 steps),
+`crates/kestrike/src/storage/prefix_replay_fixtures` holds eight directed
+traces, 56 steps and 64 states in all: `slotsExhausted` (3 steps),
 `entriesAboveCap` (2), `cxA2` (7), `cxA2f` (8), `confirmExact` (10), `ceWarm`
-(4) and `ceE4` (11). `cxA2field` and `confirmField` run the recipes of `cxA2f`
+(4), `ceE4` (11) and `unknownLands` (11). `cxA2field` and `confirmField` run the recipes of `cxA2f`
 and `confirmExact` under the field-scoped condition, so neither is a trace of
 the unchanged model. Each trace carries its recipe, its step count and the
 model's SHA-256. `prefix_fixtures` writes them.
@@ -3213,11 +3226,9 @@ reply came at its submission; `read` is the client's one read; and
 `recover` reads the stored record's checkpoint, cut and chain through a
 `SlotReader` driven to its end, with no Confirm ahead of it. Where a write's
 `apply` directly follows its submission, one call spans the submission, the
-`apply` and the `succeed`: eight of the sixteen writes. The driver makes that
-call at the `apply`. A store of the replay's own stands ahead of the double:
-it keeps each of the other eight at its submission, answers it unknown, and
-at its `apply` gives up that one write to the double, which must commit it or
-refuse it on its version.
+`apply` and the `succeed`. The driver makes that call at the `apply`.
+For other writes, a store wrapper parks the request and answers unknown.
+An `apply` of a parked write sends that same request to the store double.
 
 At every state the replay compares the named slot, its capture and the
 version of the stored record; the writes committed; the writes in flight, by
@@ -3229,7 +3240,7 @@ their count; and `ev`, which tells a staged capture from each refusal. At
 `recover` the slot reader's load must be warm with no damage, withhold nothing,
 read as installable by the reader's own report, and hold the rows the named
 capture staged. The replay installs no load. The set's slots and its
-quarantine are compared at the 36 states outside a `publish` or `confirm`
+quarantine are compared at the 44 states outside a `publish` or `confirm`
 call. A mismatch names the state and the variable.
 
 The successes, the count of stages and each stage's capture number are the
@@ -3258,25 +3269,20 @@ invariant of the model reads `pending`." That
 comparison is made at each state outside a `publish` or `confirm` call: a call
 borrows the set until it returns, and the driver makes it whole at the
 `apply`, so the set has not taken the write at the submission and has settled
-at the `apply`. This leaves the set uncompared at 16 of the 52 states, the
-eight calls each at the submission and at its `apply`. At state 2 of `cxA2`
+at the `apply`. At 20 of the 64 states the submission or its `apply` is inside
+such a call. At state 2 of `cxA2`
 the model counts no pending write and the set one, and at state 10 of
 `confirmExact` the model two and the set one, which one case holds. For the
 same reasons the counts were read to differ, with no case that holds them, at
 state 3 of `cxA2` and states 2 and 3 of `cxA2f`, none and one, and at states 8
 and 9 of `confirmExact`, one and none and then two and one.
 
-The traces take `capture` 16 times, three of them refused, `apply` 11,
-`succeed` 8, `unresolved` 2, `read` 3, `confirm` 3 and `recover` 2. No trace
-takes `stale`, since a written slot never becomes free in the unchanged
-model. Nor do they reach a write submitted at a version the record has
-passed, so no call returns the store's refusal; a parked write that commits
-when it is applied, since each of the three is refused on its version; a
-`read` that returns a record the host does not already hold; a success that
-leaves the set unshrunk; a cold recovery; a damaged slot; or the install of a
-load, since the replay ends at the slot reader's report and starts no warm
-bootstrap. The store's exact-version condition is the double's, and the image
-loses, tears or delays no unit write.
+`unknownLands` lets a Publish commit after the reply is lost and before any
+new write advances the version. The slot reader loads the newly named capture
+while the publisher still holds its old read. A fresh read and Confirm settle
+the set. The next Publish reuses the initial slot and quarantines the slot the
+late write named. The replay ends at the slot reader's report. It assumes the
+store double's exact-version semantics and intact unit writes.
 
 A driver that makes no Confirm fails `cxA2` at state 5 on `ver` and
 `confirmExact`, whose Confirm is parked, at state 5 on `inflight`; one that
@@ -3299,8 +3305,7 @@ entry included, is refused ahead of the replay.
 The `prefix-replay` case makes the traces again with
 `prefix_fixtures`, requires each to equal its committed fixture byte for byte
 and replays them, so a changed model fails it. The replay is a simulation
-result: it shows agreement on these seven schedules and is exhaustive over no
-bound of the model or of the code.
+result. It shows agreement on these eight schedules.
 
 ## Coverage model
 
@@ -4633,11 +4638,34 @@ apply the same records only where a tenure's blocks land in LSN order, no
 block lands behind a recovery, the load that raised the end installed over
 no damage, and no block that load took for a hole reads whole later.
 
+### Replay of the suffix manifest
+
+`handoffSealed` compares the journal image and manifest across a checkpoint
+Publish, the stop of mutations, the seal, an exact-version certify and the
+planned machine's decision to withdraw and transfer. Mutation stop and seal
+are adjacent to the Publish outcome in this trace. The separate tenure replay
+drives the transfer job and its reply; the suffix model has no such reply.
+The older `handoffCutExact` recipe certifies before `stopMutations`; Rust's
+final certify follows the stop and seal, an order the model's shared
+`certify` action alone cannot enforce without ruling out earlier elective
+certification.
+
+`appenderWrap` certifies the first durable block and extends while the next
+block is sealed but still pending. It publishes a checkpoint at cut 2,
+reads it back and adopts the predecessor's observed tail in a same-owner
+reopen. In the retained image LSNs 4 and 5 replace LSNs 0 and 1. The replay
+compares the appender's bounds, the store's checkpoint cut and suffix chain,
+the decoded rows at Publish and reopen, and the region bytes. It uses the
+four-block layout and the test entry points below production bounds admission.
+The trace checks the transfer decision or suffix reopen, with an inline store
+and byte image under atomic encoding. It does not qualify provider durability,
+crash timing, installation into a live owner or the sealed encoding.
+
 ### Replay against the suffix log
 
-`crates/kestrike/src/storage/suffix_replay_fixtures` holds thirty directed
-traces of the unchanged model, 369 steps together: the recipe of each
-run of the two tables above, the four planned-exit runs among them. The
+`crates/kestrike/src/storage/suffix_replay_fixtures` holds 32 directed traces,
+397 steps in all. Thirty traces of 369 steps use the append-only replay
+below. `handoffSealed` and `appenderWrap` use the manifest replay. The
 mutants, which run on an altered model text, have no trace,
 `suffix-mutant-release-before-durable` and every other one whose recipe is
 its own among them. Each trace carries its recipe, its step count, the
@@ -4648,7 +4676,7 @@ pick one of two pending blocks at a `complete`; at seven more seeds, each
 `0x10000` above the one before, those five recipes gave the same states.
 
 `crates/kestrike/src/storage/suffix_replay_tests.rs` replays the opening steps
-of each: it drives a `SuffixLog` through each trace up to its first step other
+of the thirty append-only traces. It drives a `SuffixLog` up to the first step other
 than a `fill`, `evict`, `replace`, `seal`, `land` or `complete`, and compares
 130 of the 369 steps, in twenty-nine traces. Of `handoffResumeAdmitsFill`,
 which opens with `stopFills`, the initial state alone is compared. No trace

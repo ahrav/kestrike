@@ -221,8 +221,31 @@ pub fn replay_declaration() -> Result<Declaration, Refusal> {
     Declaration::new(DIRECTORY, "tenure", project(|recipe| recipe.binding())?)
 }
 
-pub(crate) fn fixture_traces() -> Result<Vec<fixtures::Trace>, String> {
-    project(|recipe| Ok(recipe.writer())).map_err(|error| error.to_string())
+pub(crate) fn fixture_traces(handoff: bool) -> Result<Vec<fixtures::Trace>, String> {
+    if !handoff {
+        return project(|recipe| Ok(recipe.writer())).map_err(|error| error.to_string());
+    }
+    use super::handoff::{ISSUED, TRANSFERRED, acts};
+
+    let unknown = [
+        ISSUED.as_slice(),
+        &acts(&["decideAny", "transferTimeout(1)"]),
+    ]
+    .concat();
+    Ok([
+        ("handoffAcknowledged", TRANSFERRED.as_slice()),
+        ("handoffUnknownCommitted", unknown.as_slice()),
+    ]
+    .into_iter()
+    .map(|(name, actions)| {
+        Recipe {
+            name,
+            root: Root::Serving,
+            actions: actions.iter().map(String::as_str).collect(),
+        }
+        .writer()
+    })
+    .collect())
 }
 
 #[cfg(test)]

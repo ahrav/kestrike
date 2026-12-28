@@ -21,6 +21,9 @@ mod finding_tests;
 #[path = "duties_restart_admission_tests.rs"]
 mod admission_tests;
 
+#[path = "handoff_replay_tests.rs"]
+mod handoff_replay_tests;
+
 /// A driver defect a control plants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Plant {

@@ -1,9 +1,6 @@
 //! Replays the prefix model's committed traces against the checkpoint's possibly-named set, its Publish, its Confirm
 //! and its slot reader.
 //!
-//! Each trace under `prefix_replay_fixtures` is one registered run of `quint/prefix.qnt`, its recipe as the unchanged
-//! model takes it: seven traces of 45 steps. The world is one shared store double behind a store that parks the writes
-//! it is told to, one client, one [`PossiblyNamed`] under a layout of three slots and an image of the layout's prefix.
 //! The model starts with slot 0 named by its capture 0, so the driver first publishes a capture into slot 0, builds the
 //! tenure's set anew over the record that names it and reads the record again; that setup is no step.
 //!
@@ -20,13 +17,6 @@
 //! | `read` | the client's one read of the shard record |
 //! | `recover` | a [`SlotReader`] of the stored record's checkpoint, cut and chain over the image, and its load |
 //!
-//! Where the `apply` of a write directly follows its submission, one `publish` or `confirm` spans the submission, the
-//! `apply` and the `succeed`. The call is open from the submission's state on: the driver makes it at the `apply` and
-//! hands its reply to the host at the `succeed`. Every other write is delayed: the driver makes its call at the
-//! submission, and [`Parking`] keeps the write and answers unknown. A later `apply`, which three of these eight writes
-//! have, takes that one write from it and hands it to the double, which applies it under its condition. `recover`
-//! makes no Confirm ahead of its read.
-//!
 //! # What is compared
 //!
 //! After each step, and at the initial state, every variable of the model but the five of [`LEFT`], and but `possible`
@@ -37,9 +27,7 @@
 //!   capture and the version its call is about to hand the store.
 //! - `known`, `knownNamed` and `knownId`: the version, slot and capture of the read the host holds. `succeeded`: the
 //!   writes whose success the host adopted.
-//! - `possible` and `quar`: the set's slots and its quarantine, at each state outside an open call. The driver makes
-//!   an open call at its `apply`, so the set has not taken the write at the submission and has settled at the `apply`,
-//!   and the two are compared at neither: 16 of the 52 states.
+//! - `possible` and `quar`: the set's slots and its quarantine.
 //! - `content`: for each slot, the capture whose staged units its leading bytes equal. `written` and `submits`: the
 //!   stages made, each by its slot, its data units and its capture, and their count.
 //! - `ev`: at a `capture`, whether the constructor staged or which refusal it gave. `recovered`: at `recover`, warm
@@ -63,13 +51,6 @@
 //! an own write pending until a success settles the set or a later write of its slot supersedes it. One case shows the
 //! two counts apart at two states.
 //!
-//! # What is not reached
-//!
-//! No trace takes `stale`: a written slot never becomes free in the unchanged model, so no later capture writes it.
-//! No write is submitted at a version the record has passed, so no call returns the store's refusal. No parked write
-//! commits when it is applied: each is refused on its version. Each `read` returns the record the host already holds, no
-//! success leaves the set unshrunk, and every `recover` is warm. No load is installed: the replay ends at the slot
-//! reader's report and starts no warm bootstrap.
 
 macro_rules! unit_test {
     ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
@@ -107,13 +88,11 @@ use crate::failover::records::{
 use crate::failover::retire::Target;
 use crate::replay_trace::{Trace, edited, fixtures, opened};
 
-const FIXTURES: [(&str, &str); 7] = fixtures![
+const FIXTURES: [(&str, &str); 8] = fixtures![
     "prefix_replay_fixtures";
-    "slotsExhausted", "entriesAboveCap", "cxA2", "cxA2f", "confirmExact", "ceWarm", "ceE4",
+    "slotsExhausted", "entriesAboveCap", "cxA2", "cxA2f", "confirmExact", "ceWarm", "ceE4", "unknownLands",
 ];
-/// The recipe of each committed trace, in the order of `FIXTURES`: 45 steps together. The tools crate declares them too,
-/// and the two sides hold the committed files each on its own.
-const RECIPES: [&str; 7] = [
+const RECIPES: [&str; 8] = [
     "capture(1) capture(1) capture(1)",
     "capture(2) capture(3)",
     "capture(1) unresolvedId(1) read confirm applyId(2) succeedId(2) applyId(1)",
@@ -124,17 +103,21 @@ const RECIPES: [&str; 7] = [
         "capture(1) applyId(1) succeedId(1) capture(1) applyId(2) succeedId(2) capture(1) applyId(3) succeedId(3) ",
         "capture(1) recover"
     ),
+    concat!(
+        "capture(1) unresolvedId(1) applyId(1) recover read confirm applyId(2) succeedId(2) ",
+        "capture(1) applyId(3) succeedId(3)"
+    ),
 ];
 /// The steps of the committed traces that take each action of the model.
 const TAKEN: [(&str, usize); 8] = [
-    ("capture", 16),
-    ("apply", 11),
-    ("succeed", 8),
-    ("unresolved", 2),
-    ("read", 3),
-    ("confirm", 3),
+    ("capture", 18),
+    ("apply", 14),
+    ("succeed", 10),
+    ("unresolved", 3),
+    ("read", 4),
+    ("confirm", 4),
     ("stale", 0),
-    ("recover", 2),
+    ("recover", 3),
 ];
 /// The model's other actions: its start, the frames its actions share, the names a recipe calls four of them by, and
 /// its own step.
@@ -902,9 +885,6 @@ fn trace(name: &str) -> (&'static str, &'static str) {
     (json, recipe)
 }
 
-/// Each committed trace replays to its last state with every compared variable equal at each state that compares it, 45
-/// steps together, which take each action of the model as [`TAKEN`] counts them. The set is compared at 36 of the 52
-/// states, those outside a call. The model declares the actions of [`TAKEN`] and [`HELPERS`] and no other.
 #[test]
 fn committed_prefix_traces_replay() {
     let (mut actions, mut states) = (Vec::new(), Vec::new());
@@ -920,7 +900,7 @@ fn committed_prefix_traces_replay() {
     let outside = states.iter().flatten().count();
     assert_eq!(
         (actions.len(), states.len(), outside),
-        (45, 52, 36),
+        (56, 64, 44),
         "steps, states, and the states outside a call"
     );
     let declared = std::str::from_utf8(MODEL).unwrap().lines();
