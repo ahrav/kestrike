@@ -400,8 +400,8 @@ pub(super) fn target_named(fleet: &Fleet<'_>) -> bool {
 }
 
 /// Whether a report the zone's loop read shows the outgoing owner's exit with the label `withdrawn`. The label names
-/// no cause; in the `unread-takeover` cell, the one that uses this reading, the transfer arm withdrew the owner for
-/// the plan.
+/// no cause; in the `unread-takeover` cell, the one that uses this reading, `Duties::withdraw_for_transfer` withdrew
+/// the owner for the plan.
 pub(super) fn withdrawal_read(fleet: &Fleet<'_>) -> bool {
     fleet
         .waves
