@@ -38,24 +38,24 @@ use crate::storage::{
 const PATIENCE: Duration = Duration::from_secs(5);
 
 /// The mark of the bound instance that each case's device entry carries and its host shows for the function.
-const MARK: u64 = 0x5eed;
+pub(super) const MARK: u64 = 0x5eed;
 
 /// Writes the mark the scripted host shows for the function at `bdf`.
-fn stamp_mark(host: &crate::bind::Host, bdf: &str, mark: u64) {
+pub(super) fn stamp_mark(host: &crate::bind::Host, bdf: &str, mark: u64) {
     std::fs::write(host.pci(bdf).join(INSTANCE_MARK), format!("{mark}\n")).unwrap();
 }
 
 /// A bound scripted controller with the environment and the arena of one case.
-struct Rig {
-    setup: Setup,
-    env: Environment,
-    arena: BufferArena<TestPlatform>,
+pub(super) struct Rig {
+    pub(super) setup: Setup,
+    pub(super) env: Environment,
+    pub(super) arena: BufferArena<TestPlatform>,
 }
 
 /// The rig of one case at `bdf`. The rig puts nothing into the process's set of attached addresses; the case's
 /// attach does, and the cases of a test process share that set, so `bdf` is an address that no other case of the
 /// process uses. `recorded_attach` of `attach_tests.rs` states the rule, which nothing checks.
-fn rig(bdf: &str) -> Rig {
+pub(super) fn rig(bdf: &str) -> Rig {
     let setup = bound(bdf);
     stamp_mark(setup.host(), bdf, MARK);
     SCRIPT.with_borrow_mut(|script| {
@@ -79,7 +79,7 @@ impl Rig {
 
     /// The withheld attach from the inventory the locked mappings file holds, under the bound claim of its entry,
     /// whose mark the case's host shows, over `registration`.
-    fn attach<'l>(
+    pub(super) fn attach<'l>(
         &'l self,
         registration: &mut ArenaRegistration<'_>,
     ) -> Result<Pending<'l, Scripted>, SpdkAttachError> {
@@ -97,7 +97,10 @@ impl Rig {
     }
 
     /// The attach, the registration's map and verify behind it, and the stage's check.
-    fn checked<'l>(&'l self, registration: &mut ArenaRegistration<'_>) -> Pending<'l, Scripted> {
+    pub(super) fn checked<'l>(
+        &'l self,
+        registration: &mut ArenaRegistration<'_>,
+    ) -> Pending<'l, Scripted> {
         let mut pending = self.attach(registration).unwrap();
         registration.map().unwrap();
         registration.verify().unwrap();
@@ -113,7 +116,7 @@ impl Rig {
 
 /// Stops what was handed back, gives the proof to `registration`, undoes it and detaches the controller: the
 /// proven release, in the order the dataplane's release runs its stages.
-fn released(handed: Handed<'_, '_, Scripted>, mut registration: ArenaRegistration<'_>) {
+pub(super) fn released(handed: Handed<'_, '_, Scripted>, mut registration: ArenaRegistration<'_>) {
     let mut stopped = handed
         .stop(PATIENCE)
         .unwrap_or_else(|unproven| panic!("the stop stayed unproven: {}", unproven.cause));
@@ -2378,4 +2381,38 @@ fn the_install_and_the_standing_attach_share_one_admission_and_one_mappings_chec
     assert!(disk.contains(
         "    #[cfg(test)]\n    pub(crate) fn set_authority(&mut self, authority: AttachAuthority) {"
     ));
+}
+
+#[test]
+fn a_pending_controller_states_the_pairs_it_requested_and_holds_when_the_grant_is_short() {
+    let rows = [
+        (2, Some(1), Some((2, 1)), "0000:bc:11.0"),
+        (2, None, None, "0000:bc:12.0"),
+        (1, None, None, "0000:bc:13.0"),
+    ];
+    for (requested, granted, short, bdf) in rows {
+        let rig = rig(bdf);
+        SCRIPT.with_borrow_mut(|script| script.granted_pairs = granted);
+        let mut registration = registration_tests::registered(&rig.env, &rig.arena);
+        let claim = rig.claim(Some(InstanceMark::of(MARK))).unwrap();
+        let inventory = rig.setup.lock.mappings().unwrap();
+        let config = super::disk::SpdkConfig {
+            queue_pairs: requested,
+            ..CONFIG
+        };
+        let (host, lock) = (rig.setup.host(), &rig.setup.lock);
+        let claimed = (limits(), claim);
+        let pending =
+            Pending::<Scripted>::attach(host, lock, &mut registration, config, &inventory, claimed);
+        let mut pending = pending.unwrap();
+        registration.map().unwrap();
+        registration.verify().unwrap();
+        pending.check(&registration).unwrap();
+        assert_eq!(
+            pending.short_pairs(),
+            short,
+            "{requested} pairs requested, the controller grants {granted:?}"
+        );
+        released(Handed::Pending(pending), registration);
+    }
 }

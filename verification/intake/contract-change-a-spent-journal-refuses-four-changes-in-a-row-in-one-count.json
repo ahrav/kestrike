@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-spent-journal-refuses-four-changes-in-a-row-in-one-count",
+  "kind": "contract-change",
+  "changed": "The invariant of tenure-roll-restarts-at-e-plus-one-and-resumes-before-the-withdrawal states what its case counts at the journal's end. It read \"where the log refuses a FILL and a removal History four times in a row\", which says that each of the two operations is refused. The case makes one change a turn, a FILL and, where the FILL published, the removal of its key, and adds one to one count where either is refused History: a change whose FILL is refused makes no removal. It reads \"where four changes in a row are refused History, each at the publication of its FILL or at the removal of its key, in one count that does not tell the two apart\". No code and no case changed, and no item that verification/models/links.json cites changed.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "tenure-roll-restarts-at-e-plus-one-and-resumes-before-the-withdrawal",
+    "reason": "The clause stands on host::duties::roll_tests::a_successor_with_no_standby_rolls_at_its_journals_end_a_least_period_behind_its_open_and_takes_changes_again. Its tenure takes the journal as spent where the count of refused changes reads four with no change taken between them and the log's head stands at the end of the region, and it asserts nothing of which operation was refused. Each operation's refusal by a spent journal is asserted apart in host/duties_spent_tests.rs, whose cases read a FILL refused at its publication and a removal refused, each in a field of its own."
+  }
+}

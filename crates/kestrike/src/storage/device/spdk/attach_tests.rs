@@ -187,6 +187,16 @@ pub(super) fn configure_with<'l>(
     configure_binding(&binding(bdf), registration, config, limits)
 }
 
+pub(super) fn configure_within<'l>(
+    bdf: &str,
+    registration: &mut ArenaRegistration<'_>,
+    config: SpdkConfig,
+    limits: crate::storage::ReservationLimits,
+    deadline: &Watchdog,
+) -> Result<SpdkDisk<'l, Scripted>, SpdkAttachError> {
+    configure_binding_within(&binding(bdf), registration, config, limits, Some(deadline))
+}
+
 /// The caller must supply a `binding` with a recorded identity, script the controller, and mark `binding.bdf`
 /// attached before calling `configure_binding`.
 pub(super) fn configure_binding<'l>(
@@ -194,6 +204,16 @@ pub(super) fn configure_binding<'l>(
     registration: &mut ArenaRegistration<'_>,
     config: SpdkConfig,
     limits: crate::storage::ReservationLimits,
+) -> Result<SpdkDisk<'l, Scripted>, SpdkAttachError> {
+    configure_binding_within(binding, registration, config, limits, None)
+}
+
+fn configure_binding_within<'l>(
+    binding: &NvmeBinding,
+    registration: &mut ArenaRegistration<'_>,
+    config: SpdkConfig,
+    limits: crate::storage::ReservationLimits,
+    deadline: Option<&Watchdog>,
 ) -> Result<SpdkDisk<'l, Scripted>, SpdkAttachError> {
     let expected = recorded_identity(binding).unwrap();
     // SAFETY: `Scripted` must treat the dangling handle as opaque and run callbacks on the calling thread; the
@@ -208,7 +228,7 @@ pub(super) fn configure_binding<'l>(
             config,
             Some(limits),
             Some(own()),
-            (registration, None),
+            (registration, deadline),
         )
     }
 }

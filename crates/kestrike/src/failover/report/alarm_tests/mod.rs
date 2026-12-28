@@ -1411,11 +1411,6 @@ impl<'r> Rule<'r> {
     /// reading stays the baseline: on the first report of a writer boot, where a sequence gap stands directly
     /// ahead of the reading, where that report arrives behind the reading, and for a monitor whose first report of
     /// the writer boot carries the reading.
-    /// A limit: the validator refuses a `delta` row with a `where` filter or with a completeness guard
-    /// (`validate_missing`) and admits one with a guard on another field. The two shipped `delta` rows that read
-    /// such a count carry no guard, and no case pins the exception under one. A record that such a guard sets
-    /// aside still stands as the report ahead, while its reading is not held, so a row under one could count from
-    /// zero a count the monitor received.
     fn unseen(&self, scope: &Value, ahead: Option<&Tenures>) -> bool {
         let reset = PINNED[self.source].counters.get(self.signal);
         let counts = reset.is_some_and(|at| at == "tenure");
@@ -1672,7 +1667,7 @@ fn fired(row: &Value, steps: &[controls::Step]) -> Vec<Fired> {
 
 /// The receive time of each firing of `row` over the sealed `steps`, and of each sealed record, every one of
 /// which the readers accept.
-fn firing_times(row: &Value, steps: &[controls::Step]) -> (Vec<u64>, Vec<u64>) {
+pub(crate) fn firing_times(row: &Value, steps: &[controls::Step]) -> (Vec<u64>, Vec<u64>) {
     let inputs = accepted(&row["id"], steps);
     let on = evaluate(row, &inputs, Deltas::ResetAware);
     let on = on.iter().map(|fired| fired.at_us).collect();
@@ -2014,7 +2009,7 @@ fn the_part_count_refuses_an_empty_slice() {
 fn the_shipped_catalog_validates() {
     let catalog = catalog();
     assert_eq!(validate(&catalog, &controls::names()), []);
-    assert_eq!(catalog["rows"].as_array().unwrap().len(), 96);
+    assert_eq!(catalog["rows"].as_array().unwrap().len(), 97);
     let routes = catalog["routes"].as_array().unwrap();
     assert_eq!(routes.len(), 9, "nine route classes");
 }
@@ -2057,6 +2052,7 @@ const PAGING: &[&str] = &[
     "enumeration-foreign",
     "registrant-foreign",
     "owner-report-stale",
+    "replacement-refused",
     "self-suspect-host",
     "replacement-held",
     "replacement-exhausted",
@@ -2410,6 +2406,16 @@ fn filter_twins() -> Vec<(&'static str, &'static str, Value)> {
             "record-uncompletable",
             "entries.recovery.kind",
             "takeover".into(),
+        ),
+        (
+            "replacement-refused",
+            "entries.publication_due",
+            false.into(),
+        ),
+        (
+            "replacement-refused",
+            "entries.retention.first_damage",
+            "content".into(),
         ),
     ]
 }
@@ -4006,7 +4012,7 @@ fn no_row_with_an_assumed_number_is_evaluated_above_ticket() {
 }
 
 /// A zone part of `zone` at `tick` from a tick that read the census and every shard's records.
-fn part(zone: u16, tick: u64) -> ZonePart {
+pub(crate) fn part(zone: u16, tick: u64) -> ZonePart {
     let mut part = ZonePart {
         tick,
         ..ZonePart::blank(crate::failover::standbys::Zone(zone))

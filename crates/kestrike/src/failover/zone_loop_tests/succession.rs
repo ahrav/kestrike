@@ -1126,49 +1126,51 @@ fn a_create_whose_answer_is_lost_keeps_its_disk_once_a_lower_free_disk_reads() {
 #[test]
 fn a_changed_active_volume_starts_a_pass_while_one_is_open() {
     let reach = Reach::Instance;
-    let mut cell = cell_of(&[reach, Reach::Shared]);
     let [own, first, second] = [
         own_disk(1, reach),
         disk(4, "vol-0b1", NEEDED, reach),
         disk(5, "vol-0b2", NEEDED, reach),
     ];
     let unread = Key::Volume(named("vol-0f1"));
-    offer(
-        &mut cell,
-        &[own, first, second, disk(6, "vol-0f1", NEEDED, reach)],
-    );
-    let mut other = Cell::open(
-        &cell.fixture,
-        &cell.faults,
-        &cell.hook,
-        &cell.after,
-        &cell.bounds,
-    );
-    std::mem::swap(&mut cell.zone, &mut other);
-    cell.faults.borrow_mut().unread = Some(unread);
-    for _ in 0..4 {
-        cell.survey();
+    for early in [unread, Key::Shard(id(1))] {
+        let mut cell = cell_of(&[reach, Reach::Shared]);
+        offer(
+            &mut cell,
+            &[own, first, second, disk(6, "vol-0f1", NEEDED, reach)],
+        );
+        let mut other = Cell::open(
+            &cell.fixture,
+            &cell.faults,
+            &cell.hook,
+            &cell.after,
+            &cell.bounds,
+        );
+        std::mem::swap(&mut cell.zone, &mut other);
+        cell.faults.borrow_mut().unread = Some(early);
+        for _ in 0..4 {
+            cell.survey();
+        }
+        cell.faults.borrow_mut().unread = None;
+        std::mem::swap(&mut cell.zone, &mut other);
+        ticks(&mut cell, 4);
+        end_owner(&mut cell, 1);
+        cell.run_until(16, |cell| retired(cell, own.volume));
+        assert_eq!(cell.shard(1).active, first.volume, "premise");
+        cell.lose(4);
+        cell.run_until(24, |cell| {
+            record_of(cell, second.volume).is_some_and(|held| !held.events.is_empty())
+        });
+        let from = cell.faults.borrow().effects();
+        cell.faults.borrow_mut().at = Some((from + 2, Arm::Timeout { commit: false }));
+        ticks(&mut cell, 1);
+        assert_eq!((cell.shard(1).active, cell.restarts), (second.volume, 1));
+        assert!(!retired(&cell, first.volume), "premise: it is owed");
+        cell.zone = other;
+        cell.faults.borrow_mut().unread = Some(unread);
+        ticks(&mut cell, 2);
+        assert!(retired(&cell, first.volume), "{early:?}");
+        cell.clean();
     }
-    cell.faults.borrow_mut().unread = None;
-    std::mem::swap(&mut cell.zone, &mut other);
-    ticks(&mut cell, 4);
-    end_owner(&mut cell, 1);
-    cell.run_until(16, |cell| retired(cell, own.volume));
-    assert_eq!(cell.shard(1).active, first.volume, "premise");
-    cell.lose(4);
-    cell.run_until(24, |cell| {
-        record_of(cell, second.volume).is_some_and(|held| !held.events.is_empty())
-    });
-    let from = cell.faults.borrow().effects();
-    cell.faults.borrow_mut().at = Some((from + 2, Arm::Timeout { commit: false }));
-    ticks(&mut cell, 1);
-    assert_eq!((cell.shard(1).active, cell.restarts), (second.volume, 1));
-    assert!(!retired(&cell, first.volume), "premise: it is owed");
-    cell.zone = other;
-    cell.faults.borrow_mut().unread = Some(unread);
-    ticks(&mut cell, 2);
-    assert!(retired(&cell, first.volume));
-    cell.clean();
 }
 
 #[test]

@@ -638,10 +638,6 @@ impl Watermark {
     ///   byte outside its values, a shard entry with a nonzero page, or nonzero bytes of an absent part; in format
     ///   3 also for a tag outside its values, a nonzero byte between the presence and the digest, a nonzero field
     ///   its tag does not use, and an observation in a page's slot.
-    /// - `Field` for a zero shard or version, a shard's value whose first word falls outside the valid
-    ///   [`ShardGeneration`] values or whose second word exceeds `ATTEMPTS_MAX`, a page's value whose second word
-    ///   is nonzero, an adopted checkpoint at generation zero, in a page's slot or at a generation above its
-    ///   mark's, an observed presence at generation zero, or two slots of one key.
     pub fn decode(bytes: &[u8]) -> Result<Self, CodecError> {
         Self::decode_slots(bytes).map(|(mark, ..)| mark)
     }
@@ -872,11 +868,7 @@ fn read_slot<const N: usize>(
     }
     let (named, generation) = (r.checkpoint()?, r.u32()?);
     let adopted = match (named, ShardGeneration::new(generation.into())) {
-        (Some(ck), Some(generation))
-            if matches!(entry, Entry::Shard(_)) && generation.get() <= value.0 =>
-        {
-            Some((generation, ck))
-        }
+        (Some(ck), Some(generation)) if matches!(entry, Entry::Shard(_)) => Some((generation, ck)),
         (Some(_), _) => return Err(CodecError::Field),
         (None, None) => None,
         (None, Some(_)) => return Err(CodecError::Flag),

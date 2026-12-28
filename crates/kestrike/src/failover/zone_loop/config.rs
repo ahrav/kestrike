@@ -561,7 +561,7 @@ impl ZoneConfig {
     /// The first failed check, in order: [`ConfigRefusal::Name`], [`ConfigRefusal::Directory`], a zero value in
     /// [`Field`] order, the owners' [`ConfigRefusal::Bounds`], [`ConfigRefusal::PairCap`], then [`ConfigRefusal::FreshPeriods`],
     /// [`ConfigRefusal::SilentPeriods`], [`ConfigRefusal::LossTicks`], [`ConfigRefusal::TickFloor`],
-    /// [`ConfigRefusal::Tick`], [`ConfigRefusal::ReportPeriod`],
+    /// [`ConfigRefusal::ReportPeriod`], [`ConfigRefusal::Tick`],
     /// [`ConfigRefusal::Dwell`] when any dwell (checked in stopped, impaired, absence, loss order) is at or above
     /// `standby_target_us`, [`ConfigRefusal::AttachStuck`], [`ConfigRefusal::DetachSettle`],
     /// [`ConfigRefusal::FenceBound`], [`ConfigRefusal::DebtMax`], [`ConfigRefusal::Backoff`],
@@ -627,11 +627,11 @@ impl ZoneConfig {
         if self.tick_us < tick_floor_us {
             return Err(ConfigRefusal::TickFloor);
         }
-        if self.tick_us > self.report_period_us {
-            return Err(ConfigRefusal::Tick);
-        }
         if self.report_period_us <= period_floor_us {
             return Err(ConfigRefusal::ReportPeriod);
+        }
+        if self.tick_us > self.report_period_us {
+            return Err(ConfigRefusal::Tick);
         }
         let span = |ticks: u32| u64::from(ticks - 1).saturating_mul(self.tick_us);
         let dwells = [

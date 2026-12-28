@@ -322,12 +322,11 @@ impl Samples {
     }
 
     pub(crate) fn end_counted(&mut self, end_us: u64, compared: Compared) -> Result<(), Cut> {
-        if self.open.is_some_and(|phase| phase != "saturation") {
+        if self.open != Some("saturation") {
             return Err(Cut::new("samples: a counted close outside the saturation"));
         }
-        let open = self.open.is_some();
         self.ended(end_us, None)?;
-        if let (true, Some(span)) = (open, self.spans.last_mut()) {
+        if let Some(span) = self.spans.last_mut() {
             span.compared_bytes = Some(compared.bytes);
             self.compare_ns = compared.ns;
         }

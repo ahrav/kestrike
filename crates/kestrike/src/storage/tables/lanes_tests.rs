@@ -520,3 +520,35 @@ fn a_fold_raises_the_kept_run_to_the_longest_extent_its_lanes_installed() {
         );
     }
 }
+
+#[test]
+fn a_fold_behind_a_build_of_the_lists_by_place_starts_the_build_again() {
+    use super::super::super::place::PlaceLists;
+    let mut restored = bindings(&mut SplitMix64::new(11), 300, SLOTS);
+    restored.sort_by_key(|binding| binding.id.slot_index());
+    let storage = storage(SLOTS);
+    let live = storage.live_pool().unwrap();
+    let mut access = live.lock().unwrap();
+    let mut tables = access.tables();
+    assert_eq!(live.place.build(live.records(), SLOTS), Some(SLOTS));
+    assert!(
+        live.place.built() && live.place.listed().is_empty(),
+        "premise: the lists stand built over tables that hold no binding"
+    );
+    let capture = live.capture_lock().unwrap();
+    let reserve = [restored.len() as u64];
+    let mut lane = (tables.lanes(live, &capture, SLOTS, &reserve).next()).expect("one lane");
+    for binding in &restored {
+        lane.install(binding, WRITER).unwrap();
+    }
+    let fold = lane.done();
+    tables.fold_lanes(live, &capture, [fold], Some(WRITER));
+    drop(capture);
+    assert_eq!(live.place.cursor(), 0, "the fold starts the build again");
+    assert_eq!(live.place.build(live.records(), SLOTS), Some(SLOTS));
+    let listed = live.place.listed();
+    assert_eq!(listed, PlaceLists::scanned(live.records(), SLOTS));
+    let slots: usize = listed.iter().map(|(_, slots)| slots.len()).sum();
+    assert_eq!(slots, 300, "the next build lists every installed binding");
+    access.release();
+}

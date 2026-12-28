@@ -59,6 +59,11 @@ pub(crate) struct Values {
     /// A zero `write_join` preserves the six-member JSON form.
     #[serde(skip_serializing_if = "is_zero")]
     pub(crate) write_join: u32,
+    /// The buffers of the read and the write pool, where the host's plan states them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) read_buffers: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) write_buffers: Option<u32>,
 }
 
 fn is_zero(value: &u32) -> bool {
@@ -75,12 +80,17 @@ impl Values {
             table_depth: TABLE_DEPTH,
             metadata_commands: METADATA_COMMANDS,
             write_join: 0,
+            read_buffers: None,
+            write_buffers: None,
         }
     }
 
     /// Each read operation holds one read-pool buffer per command, up to `1 + read_ahead` buffers. The pool holds
     /// that many for every operation at once.
     pub(crate) fn read_buffers(&self) -> Option<u32> {
+        if self.read_buffers.is_some() {
+            return self.read_buffers;
+        }
         let held = (self.read_ops).checked_mul(1 + u32::from(self.read_ahead))?;
         held.max(4).checked_add(4)
     }
@@ -114,7 +124,7 @@ impl Values {
     fn pools_holding(&self, maintenance: u32) -> Option<Result<ValidatedBufferConfig, String>> {
         use crate::storage::device::{BufferConfig, PoolKind, PoolSpec};
         let slots = self.read_buffers()?;
-        let receive = slots.checked_mul(2)?;
+        let receive = self.write_buffers.or(slots.checked_mul(2))?;
         let pool = |kind, count, buffer_len| PoolSpec {
             kind,
             count,
@@ -149,6 +159,7 @@ pub(crate) fn arena_pages(pools: &ValidatedBufferConfig) -> u64 {
 pub(crate) struct Record {
     sha256: String,
     values: Values,
+    tick: TickConfig,
 }
 
 fn whole<T>(field: &Field<'_>, high: T) -> Result<T, String>
@@ -202,28 +213,59 @@ impl Record {
                 table_depth: whole(&table_depth, u16::MAX)?,
                 metadata_commands: whole(&metadata_commands, u32::MAX)?,
                 write_join: write_join.map_or(Ok(0), |join| whole(&join, u32::MAX))?,
+                read_buffers: None,
+                write_buffers: None,
             })
         };
         let values = read().map_err(|error: String| format!("{VARIABLE}: {error}"))?;
         Ok(Self {
             sha256: sha256_of(bytes),
             values,
+            tick: TICK,
         })
     }
 
+    /// The shape, the storage poll and the buffers of the host's plan for a volume of `kind`.
     pub(crate) fn selected(kind: &str) -> Result<Option<Self>, String> {
         let members = super::binding::selected(kind);
-        (members.map(|members| Self::parse(members.to_string().as_bytes()))).transpose()
+        let read = |members: Value| Self::parse(members.to_string().as_bytes());
+        let record = members.map(read).transpose()?;
+        let (read_buffers, write_buffers) = super::binding::buffers(kind).unzip();
+        Ok(record.map(|record| Self {
+            tick: super::binding::tick(kind),
+            values: Values {
+                read_buffers,
+                write_buffers,
+                ..record.values
+            },
+            ..record
+        }))
     }
 
     pub(crate) fn values(&self) -> Values {
         self.values
     }
 
+    pub(crate) fn tick(&self) -> TickConfig {
+        self.tick
+    }
+
     pub(crate) fn json(&self) -> Value {
         let mut object = json!(self.values);
         object["sha256"] = json!(self.sha256);
         object
+    }
+}
+
+impl Shape {
+    /// A named record polls as the harness did ahead of the product's shapes ([`TICK`]).
+    pub(crate) fn tick(&self) -> TickConfig {
+        self.record.as_ref().map_or(TICK, Record::tick)
+    }
+
+    /// Whether the run holds the open writes of the host's plan, as every shape of [`Record::selected`] does.
+    pub(crate) fn bounded(&self) -> bool {
+        self.values().write_buffers.is_some()
     }
 }
 
@@ -510,7 +552,7 @@ pub(crate) fn charged(shape: &Shape, arena: Arena) -> Result<usize, String> {
     if shape.guard()?.is_some() {
         let planner = Planner {
             table_depth: values.table_depth,
-            tick: TICK,
+            tick: shape.tick(),
             budget: usize::MAX,
         };
         let file = stopped(stop_units(shape)?);
@@ -526,7 +568,7 @@ pub(crate) fn charged(shape: &Shape, arena: Arena) -> Result<usize, String> {
         &*ScriptedClock::trusted(),
         &authority,
         values.table_depth,
-        TICK,
+        shape.tick(),
     );
     charged.map_err(|error| variant(&error))
 }

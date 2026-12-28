@@ -18,6 +18,7 @@ pub(crate) enum Plant {
     /// The confirm of an unopened tenure requires a suffix of the own session in the record where its rule requires
     /// none.
     OwnSuffixRequired,
+    TransferStandbyIgnored,
 }
 
 thread_local! {
@@ -2689,4 +2690,65 @@ fn a_restart_or_roll_needs_no_standby_on_any_reach_and_a_transfer_keeps_w5() {
     assert_eq!(decoded, Ok(Reach::Shared), "a format with no reach byte");
     let failures = w5_by_reach();
     assert!(failures.is_empty(), "{failures:#?}");
+}
+
+#[test]
+fn control_a_transfer_s_w5_dropped_fails_the_transfer_row_of_each_reach() {
+    let failures = with_plant(Plant::TransferStandbyIgnored, w5_by_reach);
+    let expected = [Reach::Shared, Reach::Instance, Reach::Attached]
+        .map(|reach| format!("{reach:?}: a transfer starts with no standby named"));
+    assert_eq!(failures, expected, "W5");
+}
+
+#[test]
+fn a_requested_exit_over_a_publication_of_its_session_captures_nothing_and_withdraws_over_the_receipt()
+ {
+    let earlier = ShardRecord {
+        checkpoint: Some(NamedCheckpoint {
+            session: SESSION - 2,
+            ..receipt_checkpoint()
+        }),
+        ..receipt(END)
+    };
+    let exits = [
+        (transfer(), Then::Transfer { target: target() }),
+        (ExitKind::Restart, Then::Restart),
+    ];
+    for (kind, then) in exits {
+        let mut planned = machine(kind).standing();
+        let steps = run(&mut planned, &inputs(&[RECORD, TICK, TICK, CLEAR, SETTLED]));
+        let drained = [
+            Step::StopFills,
+            Step::StopMutations,
+            Step::Seal,
+            Step::Wait,
+            Step::Certify { end: END },
+        ];
+        assert_eq!(steps, drained, "{kind:?}");
+        assert_eq!(
+            planned.clone().step(acknowledged(committed(END))),
+            Step::Resume(Resume::Cut),
+            "{kind:?}: a record that names another checkpoint than the receipt's"
+        );
+        assert_eq!(
+            planned.step(acknowledged(receipt(END))),
+            Step::Withdraw(then),
+            "{kind:?}"
+        );
+
+        let captures = [Step::StopFills, Step::Capture];
+        let mut planned = machine(kind).standing();
+        let over_earlier = [&[Input::Record(earlier)][..], &inputs(&[TICK])[..]].concat();
+        assert_eq!(
+            run(&mut planned, &over_earlier),
+            captures,
+            "{kind:?}: a publication of an earlier tenure"
+        );
+        let mut planned = machine(kind);
+        assert_eq!(
+            run(&mut planned, &inputs(&[RECORD, TICK])),
+            captures,
+            "{kind:?}: an exit that was told of no publication"
+        );
+    }
 }

@@ -2120,6 +2120,33 @@ fn an_open_log_is_empty_from_its_head_while_its_open_block_holds_no_record() {
 }
 
 #[test]
+fn no_block_ends_more_remove_records_than_removes_a_block_and_some_block_ends_that_many() {
+    let blocks = 64;
+    let mut log = opened((LIMITS, blocks), (0, blocks), 0);
+    let mut ended: HashMap<u64, u64> = HashMap::new();
+    let appended = 40 * super::delta::removes_a_block() as usize;
+    for slot in 0..appended {
+        let position = removal(&mut log, slot);
+        *ended.entry(position >> LSN_SHIFT).or_default() += 1;
+        while let Some((lsn, _)) = take(&mut log) {
+            log.written(lsn);
+        }
+    }
+    let whole = |lsn: &&u64| **lsn + 1 < log.head();
+    let most = (ended.keys().filter(whole))
+        .map(|lsn| ended[lsn])
+        .max()
+        .expect("premise: the records fill blocks");
+    assert_eq!(
+        (most, super::delta::removes_a_block()),
+        (55, 55),
+        "{} records ended in {} blocks: {ended:?}",
+        appended,
+        log.head()
+    );
+}
+
+#[test]
 fn a_tenure_s_parts_end_at_the_room_of_1_027_blocks_and_a_record_past_it_is_refused_whole() {
     let limits = SuffixLimits {
         flush_ns: 1,
@@ -2155,7 +2182,6 @@ fn a_tenure_s_parts_end_at_the_room_of_1_027_blocks_and_a_record_past_it_is_refu
         Err(SuffixRefusal::Exhausted)
     );
 
-    // Full blocks over the same region: the cap ends the tenure, short of 1,036 blocks.
     let mut log = opened((limits, 16_387), (0, 16_387), 0);
     let (mut parts, mut records, mut due) = (0_u64, 0_u64, None::<u64>);
     let refusal = loop {
@@ -2164,18 +2190,19 @@ fn a_tenure_s_parts_end_at_the_room_of_1_027_blocks_and_a_record_past_it_is_refu
             Err(SuffixRefusal::Queue) => written(&mut log, &mut parts),
             Err(other) => break other,
         }
-        due = due.or(log.handoff_due(32).then_some(records));
+        due = due.or(log.publication_due(32).then_some(records));
     };
+    assert!(!log.handoff_due(32), "the bytes ask no handoff");
     log.seal_cut();
     written(&mut log, &mut parts);
-    assert_eq!(refusal, SuffixRefusal::Exhausted);
+    assert_eq!(refusal, SuffixRefusal::Capacity);
     assert!(parts <= cap && cap < parts + 112, "{parts} bytes of parts");
     assert!(
         (1_029..=1_035).contains(&log.head()),
         "{} blocks",
         log.head()
     );
-    let ahead = records - due.expect("the handoff falls due ahead of the refusal");
+    let ahead = records - due.expect("the publication falls due ahead of the refusal");
     assert!((1_137..=1_327).contains(&ahead), "{ahead} records");
 
     // A block a record over a longer region: 42,576 INSERTs leave 164 bytes under the cap.
@@ -2190,7 +2217,8 @@ fn a_tenure_s_parts_end_at_the_room_of_1_027_blocks_and_a_record_past_it_is_refu
     for serial in 1..=42_576 {
         assert_eq!(step(&mut log, &insert(serial)), Ok(()), "{serial}");
         written(&mut log, &mut parts);
-        assert_eq!(log.handoff_due(32), serial >= 41_252, "{serial}");
+        let due = (log.publication_due(32), log.handoff_due(32));
+        assert_eq!(due, (serial >= 41_252, false), "{serial}");
     }
     assert_eq!(parts, 42_576 * 96);
     let gone = |serial: u64| remove(&wide(serial as usize, 8 * serial, 1), Cause::Evict);
@@ -2201,16 +2229,196 @@ fn a_tenure_s_parts_end_at_the_room_of_1_027_blocks_and_a_record_past_it_is_refu
     };
     assert_eq!(step(&mut log, &gone(1)), Ok(()));
     let before = (log.head(), log.next_seq());
-    assert_eq!(step(&mut log, &replace), Err(SuffixRefusal::Exhausted));
+    assert_eq!(step(&mut log, &replace), Err(SuffixRefusal::Capacity));
     assert_eq!((log.head(), log.next_seq()), before);
     assert_eq!(step(&mut log, &gone(3)), Ok(()));
-    assert_eq!(step(&mut log, &gone(4)), Err(SuffixRefusal::Exhausted));
+    assert_eq!(step(&mut log, &gone(4)), Err(SuffixRefusal::Capacity));
     assert_eq!(
         step(&mut log, &insert(50_001)),
-        Err(SuffixRefusal::Exhausted)
+        Err(SuffixRefusal::Capacity)
     );
     written(&mut log, &mut parts);
     log.flush_due(u64::MAX);
     written(&mut log, &mut parts);
     assert_eq!((parts, log.head()), (42_576 * 96 + 2 * 73, 42_578));
+}
+
+#[test]
+fn a_settled_floor_releases_the_bytes_below_each_cut_it_reaches_and_no_others() {
+    let limits = SuffixLimits {
+        flush_ns: 1,
+        queue_blocks: 8,
+        oldest_ns: 1 << 40,
+        uncertified: 1 << 40,
+    };
+    assert_eq!((room(), super::delta::payload_cap()), (3_980, 4_087_460));
+    let mut serial = 0_u64;
+    let written = |log: &mut SuffixLog| {
+        while let Some((lsn, _)) = take(log) {
+            log.written(lsn);
+        }
+    };
+    // A block takes 41 INSERTs of 96 bytes, 3,936 of its 3,980, so each record lies whole in one block. The test
+    // marks a cut's block written before `flush_due(2)` checks for an age seal.
+    let mut fill = |log: &mut SuffixLog, count: u64| {
+        for taken in 0..count {
+            let insert = Record::Insert(wide(serial as usize, 8 * serial, 1));
+            if let Err(refusal) = log.append(1, &insert) {
+                return (taken, Some(refusal));
+            }
+            serial += 1;
+            if serial.is_multiple_of(41) {
+                written(log);
+                log.flush_due(2);
+                written(log);
+            }
+        }
+        (count, None)
+    };
+    let full = Some(SuffixRefusal::Capacity);
+
+    // 40,000 INSERTs leave 247,460 bytes: 2,577 INSERTs and 68 bytes.
+    let mut log = opened((limits, 16_387), (0, 16_387), 0);
+    assert_eq!(fill(&mut log, 20_000), (20_000, None));
+    let cut = log.seal_cut();
+    assert_eq!(fill(&mut log, 20_000), (20_000, None));
+    assert_eq!(fill(&mut log, 3_000), (2_577, full));
+    assert!(log.publication_due(1) && !log.handoff_due(1));
+    log.covered(cut - 1);
+    assert_eq!(fill(&mut log, 1), (0, full), "a floor below the cut");
+    log.covered(cut);
+    assert_eq!(fill(&mut log, 30_000), (20_000, full), "the cut's 20,000");
+    log.covered(cut);
+    assert_eq!(fill(&mut log, 1), (0, full), "the cut a second time");
+    let head = log.seal_cut();
+    log.covered(head);
+    assert_eq!(fill(&mut log, 50_000), (42_577, full), "a cut at the head");
+
+    let mut log = opened((limits, 16_387), (0, 16_387), 0);
+    assert_eq!(fill(&mut log, 20_000), (20_000, None));
+    let first = log.seal_cut();
+    assert_eq!(fill(&mut log, 20_000), (20_000, None));
+    let second = log.seal_cut();
+    assert_eq!(fill(&mut log, 3_000), (2_577, full));
+    log.covered(first);
+    assert_eq!(
+        fill(&mut log, 1),
+        (0, full),
+        "the second cut replaced the first"
+    );
+    log.covered(second);
+    assert_eq!(
+        fill(&mut log, 50_000),
+        (40_000, full),
+        "the second cut's 40,000"
+    );
+}
+
+/// Appends one INSERT to `log` as block `lsn`, seals it and writes every sealed block.
+fn one_block(log: &mut SuffixLog, lsn: u64) -> Result<u64, SuffixRefusal> {
+    let appended = log.append(0, &insert(lsn as usize, 8 * lsn));
+    log.seal();
+    while let Some((lsn, _)) = take(log) {
+        log.written(lsn);
+    }
+    appended
+}
+
+#[test]
+fn a_log_that_turns_takes_the_region_s_blocks_above_each_settled_floor_and_one_that_does_not_ends_at_its_start_plus_j()
+ {
+    for turns in [false, true] {
+        let mut log = opened((LIMITS, 8), (2, 10), 2);
+        if turns {
+            log.turns();
+        }
+        assert_eq!(log.turning(), turns.then_some(2), "the floor at the open");
+        for lsn in 2..10 {
+            assert_eq!(one_block(&mut log, lsn), Ok(position(lsn, 0)));
+        }
+        let full = match turns {
+            true => SuffixRefusal::Capacity,
+            false => SuffixRefusal::Exhausted,
+        };
+        refused(&mut log, 0, &insert(10, 80), full);
+        assert_eq!(
+            (log.publication_due(1), log.handoff_due(1)),
+            (turns, !turns),
+            "a full region asks a publication of a log that turns and a handoff of one that does not"
+        );
+        log.covered(7);
+        log.extend(20);
+        let end = if turns { 7 + 8 } else { 2 + 8 };
+        assert_eq!((log.capacity(), log.reserved()), (end, end));
+        assert_eq!(
+            log.turning(),
+            turns.then_some(7),
+            "the floor the capacity counts"
+        );
+        if !turns {
+            refused(&mut log, 0, &insert(10, 80), SuffixRefusal::Exhausted);
+            continue;
+        }
+        for lsn in 10..15 {
+            assert_eq!(log.unit(lsn), log.unit(lsn - 8), "block {lsn}");
+            assert_eq!(one_block(&mut log, lsn), Ok(position(lsn, 0)));
+        }
+        refused(&mut log, 0, &insert(15, 120), SuffixRefusal::Capacity);
+        assert!(log.publication_due(1) && !log.handoff_due(1));
+        log.covered(6);
+        assert_eq!(log.capacity(), 15, "a lower floor leaves the capacity");
+    }
+}
+
+#[test]
+fn a_block_s_failed_write_and_a_stray_of_the_metadata_area_each_end_the_ring_at_the_tenure_s_first_region()
+ {
+    for failed in [true, false] {
+        let mut log = opened((LIMITS, 8), (2, 10), 2);
+        log.turns();
+        for lsn in 2..10 {
+            assert_eq!(one_block(&mut log, lsn), Ok(position(lsn, 0)));
+        }
+        log.covered(9);
+        log.extend(20);
+        assert_eq!(log.capacity(), 17);
+        for lsn in [10, 11] {
+            let record = insert(lsn as usize, 8 * lsn);
+            assert_eq!(log.append(0, &record), Ok(position(lsn, 0)));
+            log.seal();
+        }
+        let (lsn, first) = take(&mut log).unwrap();
+        assert_eq!(lsn, 10);
+        match failed {
+            true => {
+                log.failed(lsn);
+                assert_eq!(take(&mut log), Some((lsn, first)), "the retry's bytes");
+                log.written(lsn);
+            }
+            false => {
+                log.written(lsn);
+                log.strayed();
+            }
+        }
+        let (queued, _) = take(&mut log).expect("the block sealed ahead of the stray");
+        assert_eq!(queued, 11);
+        log.written(queued);
+        refused(&mut log, 0, &insert(12, 96), SuffixRefusal::Exhausted);
+        assert!(log.handoff_due(1) && !log.publication_due(1));
+        assert_eq!(log.turning(), None);
+        log.turns();
+        log.covered(11);
+        refused(&mut log, 0, &insert(12, 96), SuffixRefusal::Exhausted);
+    }
+}
+
+#[test]
+fn a_log_whose_queue_holds_more_blocks_than_its_region_does_not_turn() {
+    let mut log = opened((LIMITS, 3), (2, 5), 2);
+    log.turns();
+    for lsn in 2..5 {
+        assert_eq!(one_block(&mut log, lsn), Ok(position(lsn, 0)));
+    }
+    log.covered(5);
+    refused(&mut log, 0, &insert(5, 40), SuffixRefusal::Exhausted);
 }

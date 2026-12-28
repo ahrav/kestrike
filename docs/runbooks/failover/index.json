@@ -767,6 +767,11 @@
      "path": "crates/kestrike/src/storage/store/watermark.rs",
      "symbol": "pub enum Regression",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/rollout/gate.rs",
+     "symbol": "fn handoff",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -913,8 +918,8 @@
      "sha256": null
     },
     {
-     "path": "crates/kestrike/src/failover/detect/host.rs",
-     "symbol": "pub struct Watch",
+     "path": "crates/kestrike/src/failover/takeover.rs",
+     "symbol": "fn fenced",
      "sha256": null
     },
     {
@@ -1337,6 +1342,21 @@
      "path": "crates/kestrike/src/soak/bound.rs",
      "symbol": "pub(super) fn started_within",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/bind/boot_mark.rs",
+     "symbol": "pub enum BootMarkRefusal",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/device/spdk/marked_start.rs",
+     "symbol": "pub fn quiet_boot",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/bind/supervise/shell.rs",
+     "symbol": "pub const POLICY",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -1565,6 +1585,11 @@
      "path": "crates/kestrike/src/storage/store/watermark.rs",
      "symbol": "pub enum Regression",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/rollout/gate.rs",
+     "symbol": "fn handoff",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -1791,6 +1816,11 @@
     {
      "path": "crates/kestrike/src/storage/store/watermark.rs",
      "symbol": "pub enum Regression",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/rollout/gate.rs",
+     "symbol": "fn handoff",
      "sha256": null
     }
    ],
@@ -2153,6 +2183,11 @@
     {
      "path": "crates/kestrike/src/failover/records.rs",
      "symbol": "pub(crate) fn within_limit",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/config.rs",
+     "symbol": "pub enum ConfigError",
      "sha256": null
     }
    ],
@@ -2680,6 +2715,7 @@
     "publication-stuck",
     "replacement-exhausted",
     "replacement-issued",
+    "replacement-refused",
     "retention-damage",
     "suffix-backlog-full",
     "suffix-flush-lag"
@@ -3350,6 +3386,11 @@
      "path": "crates/kestrike/src/storage/store/watermark.rs",
      "symbol": "pub enum Regression",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/rollout/gate.rs",
+     "symbol": "fn handoff",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -3577,6 +3618,11 @@
      "path": "crates/kestrike/src/storage/store/watermark.rs",
      "symbol": "pub enum Regression",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/rollout/gate.rs",
+     "symbol": "fn handoff",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -3803,6 +3849,11 @@
     {
      "path": "crates/kestrike/src/storage/store/watermark.rs",
      "symbol": "pub enum Regression",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/rollout/gate.rs",
+     "symbol": "fn handoff",
      "sha256": null
     }
    ],
