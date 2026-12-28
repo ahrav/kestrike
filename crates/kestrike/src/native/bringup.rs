@@ -1588,7 +1588,8 @@ pub fn short_pool<R, E>(
     let page = arena.hugepage().bytes();
     let wanted = u64::try_from(arena.backing_len() / page).ok()?;
     let held = held.filter(|_| failure.error == short)?;
-    Some(held.short_pool(wanted, u64::try_from(page).ok()?, free.total()))
+    let page = u64::try_from(page).ok()?;
+    Some(held.short_pool(wanted, page, free.total(), &free.each()))
 }
 
 /// [`bring_up`] over `stages`. The arena and the environment are this

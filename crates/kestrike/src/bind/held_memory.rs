@@ -209,7 +209,15 @@ impl HeldStart {
         self.made.get()
     }
 
-    pub fn short_pool(&self, wanted: u64, page: u64, free: Option<u64>) -> String {
+    /// `free` gives the reported pool total in pages; each `nodes` entry pairs a memory node ID with its free
+    /// page count.
+    pub fn short_pool(
+        &self,
+        wanted: u64,
+        page: u64,
+        free: Option<u64>,
+        nodes: &[(u32, u64)],
+    ) -> String {
         let pool = self.pool.display();
         let count = free.map_or("an unread count of".to_owned(), |free| free.to_string());
         let mut stood = Vec::new();
@@ -245,7 +253,30 @@ impl HeldStart {
         }
         let stood: String = stood.iter().map(|part| format!("; {part}")).collect();
         let asked = format!("the arena takes {wanted} pages of {page} bytes and {count} are free");
+        let by_node: Vec<String> = nodes
+            .iter()
+            .map(|(node, count)| format!("{count} on node {node}"))
+            .collect();
+        let under = nodes.len() > 1 && nodes.iter().any(|(_, count)| *count < wanted);
         match free {
+            Some(free) if free >= wanted && under => {
+                let reboot = match earlier {
+                    true => {
+                        "; this owner's earlier files keep their pages until the instance reboots by a \
+                         platform reset, the reboot that step M1 of RB-hold-device asks for, and a stop and \
+                         start of the instance loses a local disk"
+                    }
+                    false => "",
+                };
+                format!(
+                    "the hugepage pool {pool} holds the pages and the mapping still ended for want of \
+                     memory: {asked}, {}{stood}; the mapping met a shortage on the memory nodes this start \
+                     takes pages from, or a limit on this start, as the hugetlb limit of its control group, \
+                     and a reboot of the host lifts a shortage that files keep and no limit of a control \
+                     group{reboot}",
+                    by_node.join(" and ")
+                )
+            }
             Some(free) if free >= wanted => format!(
                 "the hugepage pool {pool} holds the pages and the mapping still ended for want of memory: \
                  {asked}{stood}; the mapping met a limit on this start, as the hugetlb limit of its control \

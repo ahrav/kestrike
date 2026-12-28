@@ -381,7 +381,10 @@ fn a_short_pool_s_line_tells_this_owner_s_earlier_files_from_another_owner_s_and
             "the hugepage pool {pool} is short: the arena takes 64 pages of 2097152 bytes and {free} are free"
         )
     };
-    assert_eq!(start.short_pool(64, 2 << 20, Some(3)), short("3"));
+    assert_eq!(
+        start.short_pool(64, 2 << 20, Some(3), &[(0, 3)]),
+        short("3")
+    );
 
     filled(&other.start(), "arena", 4096);
     let others = format!(
@@ -390,13 +393,13 @@ fn a_short_pool_s_line_tells_this_owner_s_earlier_files_from_another_owner_s_and
     );
     let beside = format!("{}{others}", short("3"));
     assert_eq!(
-        start.short_pool(64, 2 << 20, Some(3)),
+        start.short_pool(64, 2 << 20, Some(3), &[(0, 3)]),
         beside,
         "another owner's files ask for no reboot"
     );
     filled(start.directory().unwrap(), "arena", 4096);
     assert_eq!(
-        start.short_pool(64, 2 << 20, Some(3)),
+        start.short_pool(64, 2 << 20, Some(3), &[(0, 3)]),
         beside,
         "the start's own directory is no earlier start's"
     );
@@ -413,21 +416,41 @@ fn a_short_pool_s_line_tells_this_owner_s_earlier_files_from_another_owner_s_and
                   reset, the reboot that step M1 of RB-hold-device asks for, and a stop and start of the \
                   instance loses a local disk";
     assert_eq!(
-        start.short_pool(64, 2 << 20, Some(63)),
+        start.short_pool(64, 2 << 20, Some(63), &[(0, 63)]),
         format!("{}{stood}{reboot}", short("63"))
     );
     assert_eq!(
-        start.short_pool(64, 2 << 20, None),
+        start.short_pool(64, 2 << 20, None, &[]),
         format!("{}{stood}", short("an unread count of")),
         "an unread count asks for no reboot"
     );
     assert_eq!(
-        start.short_pool(64, 2 << 20, Some(64)),
+        start.short_pool(64, 2 << 20, Some(64), &[(0, 64)]),
         format!(
             "the hugepage pool {pool} holds the pages and the mapping still ended for want of memory: the \
              arena takes 64 pages of 2097152 bytes and 64 are free{stood}; the mapping met a limit on this \
              start, as the hugetlb limit of its control group, and a reboot of the host lifts no such limit"
         )
+    );
+    assert_eq!(
+        start.short_pool(64, 2 << 20, Some(128), &[(0, 64), (1, 64)]),
+        format!(
+            "the hugepage pool {pool} holds the pages and the mapping still ended for want of memory: the \
+             arena takes 64 pages of 2097152 bytes and 128 are free{stood}; the mapping met a limit on this \
+             start, as the hugetlb limit of its control group, and a reboot of the host lifts no such limit"
+        ),
+        "each node holds the arena's pages"
+    );
+    assert_eq!(
+        start.short_pool(64, 2 << 20, Some(64), &[(0, 3), (1, 61)]),
+        format!(
+            "the hugepage pool {pool} holds the pages and the mapping still ended for want of memory: the \
+             arena takes 64 pages of 2097152 bytes and 64 are free, 3 on node 0 and 61 on node 1{stood}; \
+             the mapping met a shortage on the memory nodes this start takes pages from, or a limit on \
+             this start, as the hugetlb limit of its control group, and a reboot of the host lifts a \
+             shortage that files keep and no limit of a control group{reboot}"
+        ),
+        "a line that names the control group alone beside a node that is short names the wrong cause"
     );
 }
 
