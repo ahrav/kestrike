@@ -1377,26 +1377,83 @@ fn the_final_entry_of_a_held_incarnation_at_the_admitted_tenure_keeps_the_transf
 fn a_failed_read_of_the_owner_s_report_keeps_the_shard_held_over_an_earlier_report_that_shows_no_exit()
  {
     use std::collections::BTreeSet;
-    let (mut zone, shard, _) = transfer_behind_a_renamed_standby();
-    let survey = zone.step();
-    assert_eq!(held_on(&zone, &survey), BTreeSet::new());
-    zone.fixture.world.faults.reports.insert(host(OWNER));
-    let survey = zone.step();
-    let view = survey.observation().zone.as_ref().unwrap();
-    let owner = (view.hosts.iter()).find(|view| view.entry.host == host(OWNER));
-    let owner = owner.unwrap();
+    type Plant = fn(&mut Zone);
+    fn published(zone: &mut Zone) -> &mut Vec<u8> {
+        let bytes = zone.fixture.world.reports.get_mut(&host(OWNER));
+        bytes.expect("the owner's publication")
+    }
+    let rows: [(&str, Plant, bool); 4] = [
+        (
+            "a source that gives no answer",
+            |zone| {
+                zone.fixture.world.faults.reports.insert(host(OWNER));
+            },
+            false,
+        ),
+        (
+            "a report under another schema",
+            |zone| published(zone)[4..6].copy_from_slice(&u16::MAX.to_be_bytes()),
+            true,
+        ),
+        (
+            "a report whose seal does not verify",
+            |zone| *published(zone).last_mut().expect("a sealed report") ^= 1,
+            true,
+        ),
+        (
+            "a source that holds no publication",
+            |zone| {
+                zone.fixture.world.reports.remove(&host(OWNER));
+            },
+            true,
+        ),
+    ];
     let live = crate::failover::zone_loop::evidence::HostEvidence::Live;
-    let kept = owner.report.as_deref().expect("the earlier report");
-    assert_eq!((owner.verdict, owner.answered), (live, false));
-    assert!(kept.entries.iter().all(|entry| entry.exit.is_none()));
+    let owner_of = |survey: &Survey| {
+        let view = survey.observation().zone.as_ref().unwrap();
+        let owner = (view.hosts.iter()).find(|view| view.entry.host == host(OWNER));
+        let owner = owner.unwrap();
+        let exits = owner.report.as_deref().expect("a held report");
+        let exits = exits.entries.iter().filter(|entry| entry.exit.is_some());
+        (owner.verdict, owner.answered, owner.read, exits.count())
+    };
+    let mut read = Vec::new();
+    let mut expected = Vec::new();
+    for (name, plant, answered) in rows {
+        let (mut zone, shard, id) = transfer_behind_a_renamed_standby();
+        let survey = zone.step();
+        assert_eq!(owner_of(&survey), (live, true, true, 0), "{name}");
+        assert_eq!(held_on(&zone, &survey), BTreeSet::new(), "{name}");
+        let survey = zone.surveyed();
+        assert_eq!(
+            (owner_of(&survey), held_on(&zone, &survey)),
+            ((live, true, true, 0), BTreeSet::new()),
+            "{name}: a repeat of the accepted report's bytes is a read of that report"
+        );
+        zone.exit = Some(id);
+        zone.exit_status = ExitStatus::Draining;
+        zone.publish();
+        plant(&mut zone);
+        let survey = zone.surveyed();
+        assert_eq!(
+            owner_of(&survey),
+            (live, answered, false, 0),
+            "{name}: the owner reads live under its earlier report, which shows no exit"
+        );
+        read.push((name, held_on(&zone, &survey)));
+        expected.push((name, BTreeSet::from([shard])));
+        zone.fixture.world.faults.reports.clear();
+        let survey = zone.step();
+        assert_eq!(
+            (owner_of(&survey), held_on(&zone, &survey)),
+            ((live, true, true, 1), BTreeSet::from([shard])),
+            "{name}: the report the next tick reads shows the drain"
+        );
+    }
     assert_eq!(
-        held_on(&zone, &survey),
-        BTreeSet::from([shard]),
+        read, expected,
         "a report the tick could not read shows nothing of what the owner took since"
     );
-    zone.fixture.world.faults.reports.clear();
-    let survey = zone.step();
-    assert_eq!(held_on(&zone, &survey), BTreeSet::new());
 }
 
 #[test]
