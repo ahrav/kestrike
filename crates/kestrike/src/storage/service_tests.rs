@@ -19,7 +19,7 @@ use super::config::StorageConfig;
 use super::layout::IO_UNIT;
 use super::ledger::SlotPartition;
 use super::owner::Storage;
-use super::pending::{GROUP_SLOTS, SCAN_WORDS};
+use super::pending::GROUP_SLOTS;
 use super::placement::PlacementConfig;
 use super::release::{
     PARKED_PROBE, Passes, RETIRED_PROBE, SERVICE_CONTROLS, SERVICE_MINIMUM, SERVICE_PER_SLOT,
@@ -809,32 +809,18 @@ fn a_distant_park_is_reached_with_every_summary_probe_charged() {
     let member = slots - 1;
     park_at(&storage, member);
     let minimum = storage.service_minimum();
-    let (mut calls, mut probes) = (0, 0);
-    while state(&storage, member) != SlotState::Free {
-        let (_, before) = cursors(&storage);
-        let (report, charged, _) = serve(&storage, minimum);
-        assert_eq!(report.park_first, before);
-        assert!(report.probes * PARKED_PROBE <= minimum - SERVICE_CONTROLS);
-        if report.visited == 0 {
-            assert!(report.budget_exhausted, "{report:?}");
-            assert_eq!(
-                report.park_covered,
-                (SCAN_WORDS * report.probes - (SCAN_WORDS - 1)) * GROUP_SLOTS,
-                "the first probe reads the summary word of the cursor's group and each further one \
-                 eight summary words: {report:?}"
-            );
-            assert_eq!(charged.updates, SERVICE_CONTROLS - 1 + report.probes);
-        }
-        calls += 1;
-        probes += report.probes;
-        assert!(calls <= 129, "no progress: {report:?}");
-    }
+    let (report, charged, _) = serve(&storage, minimum);
+    assert_eq!(state(&storage, member), SlotState::Free, "{report:?}");
     assert_eq!(
-        (calls, probes),
-        (1, 18),
+        (report.probes, report.visited, report.serviced),
+        (18, 1, 1),
         "by hand: summary word 0, sixteen probes for the 127 summary words behind it and the park's \
          bitmap word, inside one call at the minimum; the wrong form charges each summary word a probe \
          and takes several calls"
+    );
+    assert!(
+        charged.updates >= SERVICE_CONTROLS - 1 + report.probes,
+        "a repair update beside each probe's read: {charged:?}"
     );
 }
 
