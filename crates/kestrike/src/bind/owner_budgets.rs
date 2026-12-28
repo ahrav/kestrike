@@ -808,30 +808,33 @@ fn standing(table: &HeldDirectory) -> Result<Standing, Failed> {
                 Err(absent) if absent.kind() == io::ErrorKind::NotFound => None,
                 Err(error) => return Err(error),
             };
+            let ended = |stated: Option<Stated>, beside: Option<&File>| {
+                let stated = stated.zip(beside);
+                let stood = stated.and_then(|(((owner, bytes), processor), beside)| {
+                    let text = Host::fitting(beside, HELD_BYTES).ok().flatten();
+                    let owner = match text.and_then(|text| read_held(&text)) {
+                        Some(dir) if stands(&dir) => {
+                            format!("{owner} (ended, its files stand under {})", dir.display())
+                        }
+                        Some(_) => return None,
+                        None => format!(
+                            "{owner} (ended, the file {held} beside its entry reads as no held directory)"
+                        ),
+                    };
+                    Some((((owner, bytes), processor), true))
+                });
+                if stood.is_none() {
+                    if beside.is_some() {
+                        table.unlink(OsStr::new(&held))?;
+                    }
+                    table.unlink(OsStr::new(&name))?;
+                }
+                Ok(stood)
+            };
             match entry.try_lock() {
                 Ok(()) => {
                     let text = Host::fitting(&entry, ENTRY_BYTES).ok().flatten();
-                    let stated = text.and_then(|text| read(&text)).zip(beside.as_ref());
-                    let stood = stated.and_then(|(((owner, bytes), processor), beside)| {
-                        let text = Host::fitting(beside, HELD_BYTES).ok().flatten();
-                        let owner = match text.and_then(|text| read_held(&text)) {
-                            Some(dir) if stands(&dir) => {
-                                format!("{owner} (ended, its files stand under {})", dir.display())
-                            }
-                            Some(_) => return None,
-                            None => format!(
-                                "{owner} (ended, the file {held} beside its entry reads as no held directory)"
-                            ),
-                        };
-                        Some((((owner, bytes), processor), true))
-                    });
-                    if stood.is_none() {
-                        if beside.is_some() {
-                            table.unlink(OsStr::new(&held))?;
-                        }
-                        table.unlink(OsStr::new(&name))?;
-                    }
-                    Ok(stood)
+                    ended(text.and_then(|text| read(&text)), beside.as_ref())
                 }
                 Err(TryLockError::WouldBlock) => {
                     let line = Host::fitting(&entry, ENTRY_BYTES)?.and_then(|text| read(&text));
@@ -839,8 +842,15 @@ fn standing(table: &HeldDirectory) -> Result<Standing, Failed> {
                     let malformed = io::Error::new(io::ErrorKind::InvalidData, malformed);
                     let stated = line.ok_or(malformed)?;
                     if let Some(beside) = &beside {
+                        #[cfg(test)]
+                        super::replay_control::act_ahead_of("heldBeside");
                         match beside.try_lock() {
-                            Ok(()) => table.unlink(OsStr::new(&held))?,
+                            // Retrying `entry.try_lock()` detects a release between attempts so `ended` can inspect `beside` before cleanup.
+                            Ok(()) => match entry.try_lock() {
+                                Ok(()) => return ended(Some(stated), Some(beside)),
+                                Err(TryLockError::WouldBlock) => table.unlink(OsStr::new(&held))?,
+                                Err(TryLockError::Error(error)) => return Err(error),
+                            },
                             Err(TryLockError::WouldBlock) => {
                                 let at = |unread: io::Error| {
                                     let line = format!(

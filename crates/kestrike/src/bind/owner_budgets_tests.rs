@@ -1332,3 +1332,31 @@ fn the_file_beside_an_entry_holds_the_longest_directory_the_native_library_takes
     );
     drop(b);
 }
+
+/// Rejects a scan that unlinks the file beside an entry whose owner ended between the scan's try of the
+/// entry's lock and its try of the file's lock: the next scan then drops the entry while its files stand.
+#[test]
+fn an_owner_that_ends_between_a_scan_s_two_tries_keeps_the_file_beside_its_entry_and_counts_as_ended()
+ {
+    let (fixture, locks) = host("MemTotal: 8 kB\n");
+    let scratch = super::ScratchStart::new("budgets-ends");
+    let a = enter(&fixture.host, &locks, A, 5_000).expect("the owner");
+    let start = scratch.lock.held_start(scratch.pool()).unwrap();
+    let dir = start.directory().unwrap();
+    dir.mapped("arena", 4096, |_| Ok(())).unwrap();
+    let act = replay_control::ahead_of("heldBeside", move || drop(a));
+    let counted = format!(
+        "{A} (ended, its files stand under {}) 5000 bytes",
+        dir.path().display()
+    );
+    for scan in ["the scan the owner ended in", "the next scan"] {
+        let refused = enter(&fixture.host, &locks, B, 5_000).expect_err(scan);
+        assert!(refused.to_string().contains(&counted), "{scan}: {refused}");
+        assert_eq!(
+            names(&locks),
+            ["budgets.0", "budgets.0.held", TABLE_LOCK],
+            "{scan}"
+        );
+    }
+    drop(act);
+}
