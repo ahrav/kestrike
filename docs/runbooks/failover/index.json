@@ -907,8 +907,8 @@
      "sha256": null
     },
     {
-     "path": "crates/kestrike/src/failover/detect/host.rs",
-     "symbol": "pub struct Watch",
+     "path": "crates/kestrike/src/failover/takeover.rs",
+     "symbol": "fn fenced",
      "sha256": null
     },
     {
