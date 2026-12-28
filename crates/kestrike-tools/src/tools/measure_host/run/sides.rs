@@ -179,20 +179,15 @@ impl Run<'_> {
         let (depth, queues) = (self.shape.0.to_string(), self.shape.1.to_string());
         let (at, limit) = (release.to_string(), (self.plan.limit_s + 120).to_string());
         let sizes = self.dir.join("sizes").to_string_lossy().into_owned();
-        let mut rest = vec![
-            "--load",
-            load,
-            "--workload",
-            &sizes,
-            "--depth",
-            &depth,
-            "--queues",
-            &queues,
-            "--start-at-us",
-            &at,
-            "--limit-s",
-            &limit,
+        let own = [
+            ["--load", load],
+            ["--workload", &sizes],
+            ["--depth", &depth],
+            ["--queues", &queues],
+            ["--start-at-us", &at],
+            ["--limit-s", &limit],
         ];
+        let mut rest = own.concat();
         rest.extend(length.iter().map(String::as_str));
         self.raw("point", name, &rest);
         self.unsignalled()?;
