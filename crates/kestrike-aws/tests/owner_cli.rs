@@ -43,8 +43,10 @@ mod refusal {
 
     /// A default build asked to serve, to initialize or for nothing exits 2 with the refusal alone on standard
     /// error and nothing on standard output, and the empty state directory it was started in, and named, stays
-    /// empty. The five command lines a lab build answers, `init --config FILE`, `reset --config FILE`,
-    /// `run --config FILE --incarnation N --ended LABEL --takeover STATE`, `supervise --config FILE` and `status --config FILE`,
+    /// empty. The nine command lines a lab build answers, `init --config FILE`, `reset --config FILE`,
+    /// `run --config FILE --incarnation N --ended LABEL --takeover STATE`, `supervise --config FILE`,
+    /// `status --config FILE`, `start --config FILE -- BIND-PROGRAM`, `kill --config FILE`,
+    /// `supervised-restart --config FILE` and `stop --config FILE`,
     /// are among the invocations. The case observes the process's exit, its two streams and that directory; it
     /// reads no open the process makes. A process still running at [`DEADLINE`] is killed and fails the case.
     #[test]
@@ -63,13 +65,17 @@ mod refusal {
             "--takeover",
             "unsettled",
         ];
-        let invocations: [&[&str]; 12] = [
+        let invocations: [&[&str]; 16] = [
             &["owner", "run", named],
             &["owner", "init", named],
             &["init", "--config", named],
             &["reset", "--config", named],
             &["supervise", "--config", named],
             &["status", "--config", named],
+            &["start", "--config", named, "--", "/bin/true"],
+            &["kill", "--config", named],
+            &["supervised-restart", "--config", named],
+            &["stop", "--config", named],
             &serving,
             &["run"],
             &["--version"],

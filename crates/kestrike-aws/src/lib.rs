@@ -11,7 +11,8 @@
 //! owner process of a lab host, refuses every invocation with exit status
 //! 2 in a default build, which prints one line, its refusal. A build under
 //! the lab cfg prints a line that names it a lab build first; it answers
-//! five words, `init`, `reset`, `run`, `supervise` and `status`, and refuses every other
+//! nine words, `init`, `reset`, `run`, `supervise`, `status`, `start`, `kill`,
+//! `supervised-restart` and `stop`, and refuses every other
 //! invocation behind that line.
 //! The serving composition of `kestrike::host` stands behind
 //! the host gate and the standby gate, whose lab constructors compile under

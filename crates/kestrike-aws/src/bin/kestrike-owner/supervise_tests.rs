@@ -2,7 +2,11 @@
 //! the command line the supervisor starts an incarnation with, the statuses of a supervision's end, the
 //! refusals ahead of the record, the read of a record, a supervision over stub children that end with
 //! statuses of `run`, and the two duties of the calling process that a process shows: a record write at the
-//! file size limit that fails as a write, and a standard error that nobody reads.
+//! file size limit that fails as a write, and a standard error that nobody reads. Behind them stand the
+//! cases of the exercise's four words, `start`, `kill`, `supervised-restart` and `stop`, which read the
+//! same record: each runs its word over stand-ins for the unit's service manager, the bind command and the
+//! wait between two looks ([`Stand`]), and the wait writes what a supervisor would have written by then, so
+//! no case of them reads a clock. The kill's case alone starts a process, a `sleep` that its record names.
 //!
 //! No case starts an owner: the shell's own cases, over stub children, stand in the kernel crate. The three
 //! process cases run the word in a fresh process of this test executable. One gives the word a stub script
@@ -10,20 +14,25 @@
 //! child: it answers the words of `run` as libtest answers an option it does not know, with one line on
 //! standard error and a status that is no end of `run`.
 
+use std::cell::{Cell, RefCell};
+use std::ffi::{OsStr, OsString};
 use std::io;
 use std::os::fd::AsFd;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
+use std::process::ExitStatus;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use kept_threads::child;
-use kestrike::bind::supervise::{Exited, Failed, LABELS, RECORD_NAME, Stopped};
+use kestrike::bind::supervise::{Exited, Failed, KILL_NAME, LABELS, RECORD_NAME, Stopped};
 use kestrike::failover::report::Ended as Label;
 use kestrike::host::config::Config;
 use kestrike::host::link::Incarnation;
 
-use crate::lab_tests::{lab_host, locking};
+use crate::exercise::{self, Exercise};
+use crate::lab_tests::{lab_host, locking, snapshot};
 use crate::run::tests::{
     alone, exposed_to_the_size_signal, file_at_its_limit, filled, heard, removed, swapped, words,
 };
@@ -608,4 +617,656 @@ fn unread() {
 fn a_supervisor_whose_standard_error_nobody_reads_says_its_lines_and_ends_on_its_stop_request() {
     let deadline = Duration::from_secs(60);
     child::run_through(alone, UNREAD_CASE, deadline, unread);
+}
+
+/// The stand-ins one run of an exercise word acts on, in place of the bind command, the unit's service
+/// manager and the supervisor that writes the record while the word waits.
+struct Stand<'s> {
+    /// What the bind command's run returns: the wait status the kernel states for its end and its first
+    /// line, or `None` for a program that does not start.
+    bind: Option<(i32, &'s str)>,
+    /// The unit's active state at each look; the last one repeats.
+    states: &'s [&'s str],
+    /// The text each wait appends to the supervisor's record; a wait behind the last appends nothing.
+    appended: &'s [&'s str],
+    /// Whether the service manager refuses a start and a stop of the unit.
+    unasked: bool,
+    /// Whether standard output refuses each write.
+    full: bool,
+}
+
+/// A unit that reads `active` beside a bind command that ends at status 0 with the line `bound`.
+const BOUND: Stand<'static> = Stand {
+    bind: Some((0, "bound")),
+    states: &["active"],
+    appended: &[],
+    unasked: false,
+    full: false,
+};
+
+/// What a word did over a [`Stand`]: its status, its two streams, the bind command and each `systemctl`
+/// it ran, in their order, and the count of its waits.
+struct Stood {
+    status: Option<u8>,
+    out: String,
+    err: String,
+    ran: Vec<String>,
+    waits: usize,
+}
+
+/// A standard output that refuses each write, as a full device does.
+struct Full;
+
+impl io::Write for Full {
+    fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+        Err(io::ErrorKind::StorageFull.into())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The unit of the lab host's configuration `owner.conf`.
+const OWNER_UNIT: &str = "kestrike-owner@owner.service";
+/// The words the exercise's words read a unit's active state with.
+const SHOW: &str = "systemctl show --property=ActiveState --value kestrike-owner@owner.service";
+/// A bind program's path, which no case starts.
+const BIND: &str = "/usr/local/bin/kestrike-bind";
+
+/// Runs the exercise word of the command line `line` over `stand`, with `units` as the unit's
+/// configuration directory and `record` as the supervisor's record that the waits append to.
+fn stood(units: &Path, record: &Path, stand: &Stand<'_>, line: &[&str]) -> Stood {
+    let ran = RefCell::new(Vec::new());
+    let (looks, waits) = (Cell::new(0), Cell::new(0));
+    let systemctl = |words: &[&str]| {
+        ran.borrow_mut()
+            .push(format!("systemctl {}", words.join(" ")));
+        match words {
+            ["show", ..] => {
+                let at = looks.get().min(stand.states.len().saturating_sub(1));
+                looks.set(looks.get() + 1);
+                Ok(format!("{}\n", stand.states[at]))
+            }
+            _ if stand.unasked => Err(io::Error::other("Failed to connect to bus")),
+            _ => Ok(String::new()),
+        }
+    };
+    let bind = |program: &OsStr, words: &[OsString]| {
+        let mut command = vec![program.to_string_lossy()];
+        command.extend(words.iter().map(|word| word.to_string_lossy()));
+        ran.borrow_mut().push(format!("bind {}", command.join(" ")));
+        match stand.bind {
+            Some((status, line)) => Ok((ExitStatus::from_raw(status), line.as_bytes().to_vec())),
+            None => Err(io::ErrorKind::NotFound.into()),
+        }
+    };
+    let pause = |span: Duration| {
+        assert_eq!(
+            span,
+            Duration::from_millis(250),
+            "the wait between two looks"
+        );
+        if let Some(lines) = stand.appended.get(waits.get()) {
+            let mut written = std::fs::read(record).unwrap_or_default();
+            written.extend_from_slice(lines.as_bytes());
+            std::fs::write(record, written).expect("the record");
+        }
+        waits.set(waits.get() + 1);
+        Ok(())
+    };
+    let (mut out, mut err, mut full) = (Vec::new(), Vec::new(), Full);
+    let status = {
+        let out: &mut dyn io::Write = if stand.full { &mut full } else { &mut out };
+        let mut exercise = Exercise {
+            units,
+            systemctl: &systemctl,
+            bind: &bind,
+            pause: &pause,
+            out,
+            err: &mut err,
+        };
+        exercise.invoked(&words(line))
+    };
+    Stood {
+        status,
+        out: String::from_utf8(out).expect("lines of text"),
+        err: String::from_utf8(err).expect("lines of text"),
+        ran: ran.into_inner(),
+        waits: waits.get(),
+    }
+}
+
+/// WORDS-RUN-NOTHING-REFUSED: each of the four words ends with status 2 and runs nothing, neither the bind
+/// command nor a request of the unit nor a wait, for a command line of another form, with the usage text;
+/// for a `start` whose bind program is no absolute path, the same; for a `start` or a `stop` whose FILE
+/// is a configuration that loads and is no `<i>.conf` of the unit's directory, or whose stem holds a
+/// letter no unit's name takes, with the line that says so; and for a configuration that is refused,
+/// with the loader's refusal. A first word that is none of the four is no word of the exercise. A `start`
+/// that ran its bind command ahead of these would bind a volume for a unit it then refuses to name.
+#[test]
+fn a_refused_command_line_file_or_bind_program_ends_each_word_of_the_exercise_with_status_2_and_runs_nothing()
+ {
+    let (files, state, config) = lab_host("exercise-refused", None);
+    let (other_files, other_state, elsewhere) = lab_host("exercise-elsewhere", None);
+    let record = state.join(RECORD_NAME);
+    let run = |line: &[&str]| stood(&files, &record, &BOUND, line);
+    let config = config.to_str().expect("a path of text");
+    let usage = format!("{}\n", exercise::USAGE);
+    let lines: [&[&str]; 15] = [
+        &["start"],
+        &["start", "--config", config],
+        &["start", "--config", config, "--"],
+        &["start", "--config", config, BIND],
+        &["start", "--state", config, "--", BIND],
+        &[
+            "start",
+            "--config",
+            config,
+            "--",
+            "kestrike-bind",
+            "--volume",
+            VOLUME,
+        ],
+        &["start", "--config", config, "--", "./kestrike-bind"],
+        &["kill"],
+        &["kill", "--config"],
+        &["kill", "--state", config],
+        &["kill", "--config", config, "more"],
+        &["supervised-restart", "--config"],
+        &["supervised-restart", "--config", config, "--", BIND],
+        &["stop"],
+        &["stop", "--config", config, "now"],
+    ];
+    for line in lines {
+        let stood = run(line);
+        let said = (stood.status, stood.out.as_str(), stood.err.as_str());
+        assert_eq!(said, (Some(2), "", usage.as_str()), "{line:?}");
+        assert_eq!((stood.ran.len(), stood.waits), (0, 0), "{line:?}");
+    }
+    let spaced = files.join("owner 1.conf");
+    std::fs::copy(config, &spaced).expect("a second name of the configuration");
+    let absent = files.join("absent.conf");
+    let files_of = |file: &Path| file.to_str().expect("a path of text").to_owned();
+    let (elsewhere, spaced, absent) = (files_of(&elsewhere), files_of(&spaced), files_of(&absent));
+    let no_unit = format!("FILE is no <i>.conf of {}", files.display());
+    let rows = [
+        ("start", &elsewhere, &no_unit),
+        ("stop", &elsewhere, &no_unit),
+        ("start", &spaced, &no_unit),
+        ("stop", &spaced, &no_unit),
+        ("start", &absent, &String::new()),
+        ("kill", &absent, &String::new()),
+        ("supervised-restart", &absent, &String::new()),
+        ("stop", &absent, &String::new()),
+    ];
+    for (word, file, refusal) in rows {
+        let line: &[&str] = match word {
+            "start" => &[word, "--config", file, "--", BIND],
+            _ => &[word, "--config", file],
+        };
+        let stood = run(line);
+        assert_eq!(
+            (stood.status, stood.out.as_str()),
+            (Some(2), ""),
+            "{line:?}"
+        );
+        let opens = format!("kestrike-owner: {word}: the configuration is refused: {refusal}");
+        let one = stood.err.starts_with(&opens) && stood.err.matches('\n').count() == 1;
+        assert!(one, "{line:?}: {}", stood.err);
+        assert_eq!((stood.ran.len(), stood.waits), (0, 0), "{line:?}");
+    }
+    assert_eq!(run(&["restart", "--config", config]).status, None);
+    assert_eq!(run(&[]).status, None);
+    for state in [&state, &other_state] {
+        let entries: Vec<_> = std::fs::read_dir(state)
+            .expect("the state directory")
+            .collect();
+        assert_eq!(entries.len(), 1, "the mappings alone: {entries:?}");
+    }
+    removed([files, state]);
+    removed([other_files, other_state]);
+}
+
+/// `start` runs the bind command once, with the words behind `--` as they stand, prints its status and its
+/// first line, asks the unit to start behind it, and ends with status 0 once the record's newest child
+/// serves. The record holds an earlier child that served and ended, so a word that took a `Serving` line
+/// of any child would end ahead of the unit's first one; the unit's first child ends short and the
+/// supervisor's next one serves, so a word that ended short behind a child's end would not see it. The
+/// order of what ran holds the bind ahead of the unit's start, and each look reads the unit's state once.
+#[test]
+fn start_runs_the_bind_command_asks_for_the_unit_behind_it_and_ends_once_the_newest_child_serves() {
+    let (files, state, config) = lab_host("exercise-start", None);
+    let record = state.join(RECORD_NAME);
+    let earlier = concat!(
+        "start volume=vol-0a incarnation=9000 at_us=900000 pid=31 started=5 command=owner run\n",
+        "status volume=vol-0a incarnation=9000 at_us=900100 phase=Serving\n",
+        "end volume=vol-0a incarnation=9000 at_us=910000 exit=0 label=stopped\n",
+    );
+    std::fs::write(&record, earlier).expect("the record");
+    let stand = Stand {
+        bind: Some((0, "bound Mappings { boot: 7 }")),
+        states: &["activating", "active"],
+        appended: &[
+            concat!(
+                "start volume=vol-0a incarnation=1 at_us=100 pid=41 started=9 command=owner run\n",
+                "status volume=vol-0a incarnation=1 at_us=110 phase=Starting\n",
+            ),
+            "end volume=vol-0a incarnation=1 at_us=120 exit=3 label=rerun\n",
+            concat!(
+                "start volume=vol-0a incarnation=2 at_us=1130 pid=43 started=12 command=owner run\n",
+                "status volume=vol-0a incarnation=2 at_us=1140 phase=Recovering\n",
+            ),
+            "status volume=vol-0a incarnation=2 at_us=1150 phase=Serving\n",
+        ],
+        ..BOUND
+    };
+    let config = config.to_str().expect("a path of text");
+    let bind = [
+        BIND,
+        "--wc-manifest",
+        "/etc/kestrike/wc.json",
+        "--volume",
+        VOLUME,
+    ];
+    let line = [&["start", "--config", config, "--"][..], &bind[..]].concat();
+    let stood = stood(&files, &record, &stand, &line);
+    let printed = concat!(
+        "bind status=0 line=bound Mappings { boot: 7 }\n",
+        "start volume=vol-0a incarnation=2 serving_us=1150\n",
+    );
+    assert_eq!(
+        (stood.status, stood.out.as_str(), stood.err.as_str()),
+        (Some(0), printed, "")
+    );
+    let mut ran = vec![
+        format!("bind {}", bind.join(" ")),
+        format!("systemctl start {OWNER_UNIT}"),
+    ];
+    ran.extend([SHOW; 4].map(str::to_owned));
+    assert_eq!((stood.ran, stood.waits), (ran, 4));
+    removed([files, state]);
+}
+
+/// One row of the short ends of `start`: the stand-ins, the word's status, its two streams, what it ran and
+/// the count of its waits.
+type Short<'r> = (Stand<'r>, u8, &'r str, &'r str, &'r [&'r str], usize);
+
+/// BIND-AHEAD-OF-THE-UNIT, and the ends of `start` that are short. A bind command that ends at status 75,
+/// and one that a signal ends, each end the word with status 3 behind the line `bind status=...`, and the
+/// unit is not asked for; a bind command that does not start and a report that standard output refuses
+/// end it with status 1, the unit not asked for either; a start the service manager refuses ends it with
+/// status 1; and so does a unit that reads `failed` while the record shows no child that serves, at the
+/// look that reads it, where no record stands yet at the first look.
+#[test]
+fn start_asks_for_no_unit_behind_a_bind_that_did_not_end_at_0_and_ends_short_where_its_unit_does() {
+    let (files, state, config) = lab_host("exercise-unbound", None);
+    let record = state.join(RECORD_NAME);
+    let config = config.to_str().expect("a path of text");
+    let line = ["start", "--config", config, "--", BIND, "--volume", VOLUME];
+    let bound = format!("bind {BIND} --volume {VOLUME}");
+    let asked = format!("systemctl start {OWNER_UNIT}");
+    let unbound = "kestrike-owner: start: the bind command's status is not 0, and the unit is not asked for\n";
+    let held = "kestrike-bind: Lock(Kind(WouldBlock))";
+    let failed = format!(
+        "kestrike-owner: start: the unit {OWNER_UNIT} reads failed, and the supervisor's record shows \
+         no child that serves\n"
+    );
+    let refused =
+        format!("kestrike-owner: start: the unit {OWNER_UNIT}: Failed to connect to bus\n");
+    let rows: [Short<'_>; 6] = [
+        (
+            Stand {
+                bind: Some((75 << 8, held)),
+                ..BOUND
+            },
+            3,
+            "bind status=75 line=kestrike-bind: Lock(Kind(WouldBlock))\n",
+            unbound,
+            &[&bound],
+            0,
+        ),
+        (
+            Stand {
+                bind: Some((9, "")),
+                ..BOUND
+            },
+            3,
+            "bind status=signal line=\n",
+            unbound,
+            &[&bound],
+            0,
+        ),
+        (
+            Stand {
+                bind: None,
+                ..BOUND
+            },
+            1,
+            "",
+            "kestrike-owner: start: the bind command: entity not found\n",
+            &[&bound],
+            0,
+        ),
+        (
+            Stand {
+                full: true,
+                ..BOUND
+            },
+            1,
+            "",
+            "kestrike-owner: start: standard output refused the report: no storage space\n",
+            &[&bound],
+            0,
+        ),
+        (
+            Stand {
+                unasked: true,
+                ..BOUND
+            },
+            1,
+            "bind status=0 line=bound\n",
+            &refused,
+            &[&bound, &asked],
+            0,
+        ),
+        (
+            Stand {
+                states: &["activating", "failed"],
+                ..BOUND
+            },
+            1,
+            "bind status=0 line=bound\n",
+            &failed,
+            &[&bound, &asked, SHOW, SHOW],
+            1,
+        ),
+    ];
+    for (stand, status, out, err, ran, waits) in rows {
+        let stood = stood(&files, &record, &stand, &line);
+        assert_eq!(
+            (stood.status, stood.out.as_str(), stood.err.as_str()),
+            (Some(status), out, err)
+        );
+        assert_eq!(
+            (
+                stood.ran.iter().map(String::as_str).collect::<Vec<_>>(),
+                stood.waits
+            ),
+            (ran.to_vec(), waits)
+        );
+    }
+    removed([files, state]);
+}
+
+/// `stop` asks the unit to stop with no wait of the request's own, looks at the unit's state a quarter of
+/// a second apart, and ends with status 0 at the look that reads `inactive`. A unit that reads
+/// `deactivating` at each of the 360 looks ends the word with status 4 and the state it read last, and one
+/// that reads `failed` ends it with status 4 at that look; a stop the service manager refuses, and a
+/// report that standard output refuses, end it with status 1. The word runs no bind command and changes
+/// no file of the configuration's directory or of the state directory: the mappings record of the
+/// volume's binding stands as it stood.
+#[test]
+fn stop_asks_with_no_wait_and_ends_at_0_once_its_unit_reads_inactive_and_at_4_at_its_bound() {
+    let (files, state, config) = lab_host("exercise-stop", None);
+    let record = state.join(RECORD_NAME);
+    let before = snapshot([&files, &state]);
+    let config = config.to_str().expect("a path of text");
+    let stopped = format!("systemctl stop --no-block {OWNER_UNIT}");
+    let run = |stand: &Stand<'_>| stood(&files, &record, stand, &["stop", "--config", config]);
+    let stand = Stand {
+        states: &["active", "deactivating", "inactive"],
+        ..BOUND
+    };
+    let done = run(&stand);
+    let printed = format!("stop unit={OWNER_UNIT} inactive\n");
+    assert_eq!(
+        (done.status, done.out.as_str(), done.err.as_str()),
+        (Some(0), printed.as_str(), "")
+    );
+    assert_eq!(
+        (done.ran, done.waits),
+        (
+            vec![stopped.clone(), SHOW.into(), SHOW.into(), SHOW.into()],
+            2
+        )
+    );
+    let standing = run(&Stand {
+        states: &["deactivating"],
+        ..BOUND
+    });
+    let reads = |state: &str| {
+        format!("kestrike-owner: stop: the unit {OWNER_UNIT} reads {state} and not inactive\n")
+    };
+    assert_eq!(
+        (
+            standing.status,
+            standing.out.as_str(),
+            standing.err.as_str()
+        ),
+        (Some(4), "", reads("deactivating").as_str())
+    );
+    assert_eq!((standing.ran.len(), standing.waits), (361, 360));
+    let failed = run(&Stand {
+        states: &["deactivating", "failed"],
+        ..BOUND
+    });
+    assert_eq!(
+        (failed.status, failed.err.as_str()),
+        (Some(4), reads("failed").as_str())
+    );
+    assert_eq!((failed.ran.len(), failed.waits), (3, 1));
+    let refused = run(&Stand {
+        unasked: true,
+        ..BOUND
+    });
+    let line = format!("kestrike-owner: stop: the unit {OWNER_UNIT}: Failed to connect to bus\n");
+    assert_eq!(
+        (refused.status, refused.err.as_str(), refused.ran),
+        (Some(1), line.as_str(), vec![stopped])
+    );
+    let unread = run(&Stand {
+        states: &["inactive"],
+        full: true,
+        ..BOUND
+    });
+    let line = "kestrike-owner: stop: standard output refused the report: no storage space\n";
+    assert_eq!((unread.status, unread.err.as_str()), (Some(1), line));
+    assert_eq!(snapshot([&files, &state]), before);
+    removed([files, state]);
+}
+
+/// `supervised-restart` starts nothing and prints what the record shows. With no kill file it waits until
+/// the newest child serves and prints that child. Behind a kill it waits for the killed child's end, which
+/// the record shows by signal 9, and for a child behind it that serves, and prints the times of the
+/// restart. The killed child's successor ends short and the child behind that one serves: `successor`,
+/// `started_us` and `serving_us` are the serving child's, and `first_status_us` is the first `status` line
+/// behind the killed child's end, which the child that ended short wrote; `last_status_us` is the killed
+/// child's last change of phase. The record opens with a child of an earlier boot under the same
+/// incarnation as the killed one, another process, which the note does not name: a word that paired the
+/// note by incarnation alone would read that child's end, an exit, and end short. A killed child whose
+/// end the record shows as an exit ends the word with status 1; a kill file of an earlier cycle, which
+/// names no child of the record, is no kill of this cycle; and a kill file that holds no note, or a state
+/// directory with no record, ends the word with status 1.
+#[test]
+fn supervised_restart_prints_the_restart_s_times_behind_a_kill_and_the_serving_child_without_one() {
+    let (files, state, config) = lab_host("exercise-restart", None);
+    let (record, note) = (state.join(RECORD_NAME), state.join(KILL_NAME));
+    let config = config.to_str().expect("a path of text");
+    let run = |appended: &[&str]| {
+        let stand = Stand { appended, ..BOUND };
+        stood(
+            &files,
+            &record,
+            &stand,
+            &["supervised-restart", "--config", config],
+        )
+    };
+    let absent = run(&[]);
+    let opens = "kestrike-owner: supervised-restart: the supervisor's record: ";
+    assert_eq!((absent.status, absent.out.as_str()), (Some(1), ""));
+    assert!(absent.err.starts_with(opens), "{}", absent.err);
+    let alone = concat!(
+        "start volume=vol-0a incarnation=1 at_us=5000 pid=50 started=20 command=owner run\n",
+        "status volume=vol-0a incarnation=1 at_us=5010 phase=Starting\n",
+    );
+    let serves = "status volume=vol-0a incarnation=1 at_us=5100 phase=Serving\n";
+    std::fs::write(&record, alone).expect("the record");
+    let sibling = run(&[serves]);
+    let printed = "supervised-restart volume=vol-0a serving=1\n";
+    assert_eq!(
+        (sibling.status, sibling.out.as_str(), sibling.err.as_str()),
+        (Some(0), printed, "")
+    );
+    assert_eq!((sibling.ran.len(), sibling.waits), (0, 1));
+    let killed = concat!(
+        "start volume=vol-0a incarnation=7 at_us=90 pid=31 started=5 command=owner run\n",
+        "end volume=vol-0a incarnation=7 at_us=95 exit=0 label=stopped\n",
+        "start volume=vol-0a incarnation=7 at_us=100 pid=41 started=9 command=owner run\n",
+        "status volume=vol-0a incarnation=7 at_us=110 phase=Starting\n",
+        "status volume=vol-0a incarnation=7 at_us=150 phase=Serving\n",
+    );
+    let kill = "kill volume=vol-0a incarnation=7 pid=41 start_us=100 before_us=180 after_us=185\n";
+    std::fs::write(&record, killed).expect("the record");
+    std::fs::write(&note, kill).expect("the kill file");
+    let restarted = run(&[
+        "end volume=vol-0a incarnation=7 at_us=200 signal=9 label=none\n",
+        concat!(
+            "start volume=vol-0a incarnation=8 at_us=1300 pid=43 started=12 command=owner run\n",
+            "status volume=vol-0a incarnation=8 at_us=1310 phase=Starting\n",
+            "end volume=vol-0a incarnation=8 at_us=1400 exit=3 label=rerun\n",
+        ),
+        concat!(
+            "start volume=vol-0a incarnation=9 at_us=2500 pid=44 started=15 command=owner run\n",
+            "status volume=vol-0a incarnation=9 at_us=2510 phase=Starting\n",
+        ),
+        "status volume=vol-0a incarnation=9 at_us=2600 phase=Serving\n",
+    ]);
+    let printed = concat!(
+        "supervised-restart volume=vol-0a killed=7 successor=9 signal_sent_us=180..185 ",
+        "end_seen_us=200 started_us=2500 serving_us=2600 last_status_us=150 first_status_us=1310\n",
+    );
+    assert_eq!(
+        (
+            restarted.status,
+            restarted.out.as_str(),
+            restarted.err.as_str()
+        ),
+        (Some(0), printed, "")
+    );
+    assert_eq!((restarted.ran.len(), restarted.waits), (0, 4));
+    // The same note over a record that the supervisor wrote behind a reset names no child of it.
+    std::fs::write(&record, format!("{alone}{serves}")).expect("the record");
+    let earlier = run(&[]);
+    let printed = "supervised-restart volume=vol-0a serving=1\n";
+    assert_eq!(
+        (earlier.status, earlier.out.as_str(), earlier.waits),
+        (Some(0), printed, 0)
+    );
+    let exited = "end volume=vol-0a incarnation=7 at_us=200 exit=0 label=stopped\n";
+    std::fs::write(&record, format!("{killed}{exited}")).expect("the record");
+    let other = run(&[]);
+    let line = "kestrike-owner: supervised-restart: the record shows the end of incarnation 7 as \
+                Exit(0), and no end by signal 9\n";
+    assert_eq!(
+        (other.status, other.out.as_str(), other.err.as_str()),
+        (Some(1), "", line)
+    );
+    std::fs::write(&note, kill.replace(" pid=41", "")).expect("the kill file");
+    let unread = run(&[]);
+    let opens = "kestrike-owner: supervised-restart: the kill file: ";
+    assert_eq!((unread.status, unread.out.as_str()), (Some(1), ""));
+    assert!(unread.err.starts_with(opens), "{}", unread.err);
+    removed([files, state]);
+}
+
+/// The case whose child runs the word `kill` over a process of its own.
+const KILL_CASE: &str = "supervise_tests::kill_ends_the_child_the_record_names_through_its_descriptor_and_prints_its_note";
+
+/// The word `kill` in a process that runs this case alone. Over a state directory with no record, and over
+/// a record whose newest child has ended, it ends with status 1 and one line, and prints nothing. The case
+/// then starts a `sleep` and writes a record whose newest child is that process, by its process ID, the
+/// tick it started in and its command line as the process table states them. The word ends with status 0
+/// and prints the note: the child's volume, incarnation and process ID, the time of its `start` line, and
+/// two readings of the boot clock in their order. The process ended by signal 9, and the kill file holds
+/// the line the word printed. A second run of the word, over the same record, finds no process under the
+/// recorded ID, or another one where the kernel gave the ID out again, and ends with status 1.
+fn killed_by_the_word() {
+    let (files, state, config) = lab_host("exercise-kill", None);
+    let (record, note) = (state.join(RECORD_NAME), state.join(KILL_NAME));
+    let config = config.to_str().expect("a path of text");
+    let run = || stood(&files, &record, &BOUND, &["kill", "--config", config]);
+    let absent = run();
+    let opens = "kestrike-owner: kill: the supervisor's record: ";
+    assert_eq!((absent.status, absent.out.as_str()), (Some(1), ""));
+    assert!(absent.err.starts_with(opens), "{}", absent.err);
+    let ended = concat!(
+        "start volume=vol-0a incarnation=6 at_us=50 pid=1 started=1 command=owner run\n",
+        "end volume=vol-0a incarnation=6 at_us=60 exit=0 label=stopped\n",
+    );
+    std::fs::write(&record, ended).expect("the record");
+    let none = run();
+    let line = "kestrike-owner: kill: the supervisor's record shows no child that runs\n";
+    assert_eq!(
+        (none.status, none.out.as_str(), none.err.as_str()),
+        (Some(1), "", line)
+    );
+    let mut slept = std::process::Command::new("/bin/sleep")
+        .arg("600")
+        .spawn()
+        .expect("a process the record names");
+    let pid = slept.id();
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/stat")).expect("the stat");
+    // The start tick is the 22nd field, the 20th behind the command name's closing parenthesis.
+    let (_, behind) = stat.rsplit_once(')').expect("the command name");
+    let tick = behind.split_whitespace().nth(19).expect("the start tick");
+    let child = format!(
+        "{ended}start volume=vol-0a incarnation=7 at_us=100 pid={pid} started={tick} command=/bin/sleep 600\n"
+    );
+    std::fs::write(&record, child).expect("the record");
+    let killed = run();
+    assert_eq!((killed.status, killed.err.as_str()), (Some(0), ""));
+    let head = format!("kill volume=vol-0a incarnation=7 pid={pid} start_us=100 before_us=");
+    let times = killed
+        .out
+        .strip_prefix(&head)
+        .and_then(|times| times.strip_suffix('\n'));
+    let (before, after) = times
+        .and_then(|times| times.split_once(" after_us="))
+        .unwrap_or_else(|| panic!("the note: {}", killed.out));
+    let reading = |time: &str| time.parse::<u64>().expect("a reading of the boot clock");
+    assert!(
+        0 < reading(before) && reading(before) <= reading(after),
+        "{}",
+        killed.out
+    );
+    let end = slept.wait().expect("the process's end");
+    assert_eq!(end.signal(), Some(9), "{end:?}");
+    assert_eq!(
+        std::fs::read_to_string(&note).expect("the kill file"),
+        killed.out
+    );
+    assert_eq!((killed.ran.len(), killed.waits), (0, 0));
+    let again = run();
+    let refused = [
+        "kestrike-owner: kill: the recorded child's descriptor: ",
+        "kestrike-owner: kill: the process under the recorded ID is not the recorded child",
+    ];
+    assert_eq!((again.status, again.out.as_str()), (Some(1), ""));
+    assert!(
+        refused.iter().any(|opens| again.err.starts_with(opens)),
+        "{}",
+        again.err
+    );
+    removed([files, state]);
+}
+
+/// `kill` ends the process that the record's newest start names, through a descriptor held to that start's
+/// process ID, start tick and command line, and prints the note it wrote ([`killed_by_the_word`]). The
+/// kernel crate's case of the kill holds the refusals of another identity and the supervisor's read of
+/// the end; this one holds the word's statuses and its two streams.
+#[test]
+fn kill_ends_the_child_the_record_names_through_its_descriptor_and_prints_its_note() {
+    let deadline = Duration::from_secs(60);
+    child::run_through(alone, KILL_CASE, deadline, killed_by_the_word);
 }
