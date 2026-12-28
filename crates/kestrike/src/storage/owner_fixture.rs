@@ -1459,3 +1459,35 @@ fn the_fixture_s_root_readers_refuse_a_drained_storage_ahead_of_its_root_mapping
         "registration_records"
     );
 }
+
+/// Each resident's key hash word, first payload unit, unit count, read mark and membership step, in slot order.
+pub(crate) fn outside_band_map(storage: &Storage<TestPlatform>) -> Vec<(u64, u64, u32, bool, u64)> {
+    use std::sync::atomic::Ordering::Relaxed;
+
+    use super::held::Held;
+    use super::word::{STATE, VISITED};
+
+    let Some(live) = storage.live_pool() else {
+        return Vec::new();
+    };
+    let (records, steps) = (live.records(), live.steps());
+    let residents = records.iter().enumerate().filter_map(|(slot, record)| {
+        let current = record.ident.load(Relaxed);
+        if current & STATE != SlotState::Resident.bits() {
+            return None;
+        }
+        let Some(Held::Direct(extent)) = Held::decode(record.locator()) else {
+            return None;
+        };
+        let (start, len) = (extent.start_unit(), extent.len_units());
+        let step = steps[slot].load(Relaxed);
+        Some((
+            record.fingerprint(),
+            start,
+            len,
+            current & VISITED != 0,
+            step,
+        ))
+    });
+    residents.collect()
+}
