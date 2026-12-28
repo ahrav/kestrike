@@ -4682,9 +4682,9 @@ fn a_store_value_syncs_a_new_entry_of_a_record_above_its_first_version_ahead_of_
 
 #[test]
 fn a_renewal_refuses_a_record_file_whose_record_changed_behind_the_read_that_validated_it() {
-    fn put(record: &Path, slot: &[u8]) {
+    fn put(record: &Path, at: u64, bytes: &[u8]) {
         let file = OpenOptions::new().write(true).open(record).unwrap();
-        file.write_all_at(slot, 0).unwrap();
+        file.write_all_at(bytes, at).unwrap();
     }
     let key = Key::Shard(Shard::new(1).unwrap());
     let exact = |expect: u64, value: &[u8]| Write::Exact {
@@ -4712,7 +4712,7 @@ fn a_renewal_refuses_a_record_file_whose_record_changed_behind_the_read_that_val
         let (version, change) = match current {
             true => (3, first),
             false => {
-                put(&record, &first);
+                put(&record, 0, &first);
                 (2, third)
             }
         };
@@ -4720,7 +4720,7 @@ fn a_renewal_refuses_a_record_file_whose_record_changed_behind_the_read_that_val
         left[..change.len()].copy_from_slice(&change);
         let stood = fs::metadata(&record).unwrap().ino();
         let at = record.clone();
-        let hook: Box<dyn FnOnce()> = Box::new(move || put(&at, &change));
+        let hook: Box<dyn FnOnce()> = Box::new(move || put(&at, 0, &change));
         let mut store = open();
         let call = |store: &mut LocalStore| match write {
             false => format!("{:?}", store.read(&key)),
@@ -4774,6 +4774,144 @@ fn a_renewal_refuses_a_record_file_whose_record_changed_behind_the_read_that_val
          bytes of version 1, and then the other slot under version 2 a slot of version 3: (the call; \
          whether the record's name keeps its file with the bytes the change left and no staging entry \
          stands; the same call again; the record a later store value loads)"
+    );
+
+    let item = |version: u64, value: &[u8]| Item {
+        version: Version::new(version).unwrap(),
+        value: value.to_vec(),
+    };
+    let value = SLOT_HEAD as u64;
+    let moved = vec![
+        (SECOND, slot(SECOND, &item(3, b"three"))),
+        (0, slot(0, &item(1, b"one"))),
+    ];
+    let parts = [
+        ("value", false, vec![(0, slot(0, &item(3, b"other")))]),
+        ("version", false, vec![(0, slot(0, &item(4, b"three")))]),
+        ("offset", false, moved),
+        (
+            "no record",
+            false,
+            vec![(value, b"T".to_vec()), (SECOND + value, b"T".to_vec())],
+        ),
+        ("behind", true, vec![(0, slot(0, &item(1, b"one")))]),
+    ];
+    let mut seen = Vec::new();
+    for (part, behind, places) in parts {
+        let state = state(&format!("renewal-part-{}", part.replace(' ', "-")));
+        let record = state.join("shard-1");
+        let open = || LocalStore::over(HeldDir::open(&state).unwrap(), owner()).unwrap();
+        let mut earlier = open();
+        let made = [
+            earlier.write(&key, &Write::Create(b"one".to_vec())),
+            earlier.write(&key, &exact(1, b"two")),
+            earlier.write(&key, &exact(2, b"three")),
+        ];
+        drop(earlier);
+        assert_eq!(
+            made,
+            [committed(1), committed(2), committed(3)],
+            "premise: version 3 stands in the first slot beside version 2 in the second"
+        );
+        let before = fs::read(&record).unwrap();
+        let mut left = before.clone();
+        for (at, bytes) in &places {
+            let at = usize::try_from(*at).unwrap();
+            left.resize(left.len().max(at + bytes.len()), 0);
+            left[at..at + bytes.len()].copy_from_slice(bytes);
+        }
+        let stood = fs::metadata(&record).unwrap().ino();
+        let at = record.clone();
+        let change: Box<dyn FnOnce()> = Box::new(move || {
+            for (place, bytes) in &places {
+                put(&at, *place, bytes);
+            }
+        });
+        // The selecting read's pass and the renewal's pass over its own bytes each come to the head of the
+        // second slot once, in that order.
+        let hook: Box<dyn FnOnce()> = match behind {
+            false => change,
+            true => Box::new(move || HEADED.set(Some((SECOND, change)))),
+        };
+        HEADED.set(Some((SECOND, hook)));
+        let mut store = open();
+        let read = format!("{:?}", store.read(&key));
+        let changed = HEADED.take().is_none();
+        let kept = fs::metadata(&record).unwrap().ino() == stood;
+        let bytes = fs::read(&record).unwrap();
+        let holds = match (bytes == left, bytes == before) {
+            (true, _) => "the changed bytes",
+            (false, true) => "the bytes ahead of the change",
+            (false, false) => "other bytes",
+        };
+        let names = names(&state);
+        let again = format!("{:?}", store.read(&key));
+        drop(store);
+        let held = open().load(&key).map_err(|error| error.kind());
+        remove(&state);
+        assert!(
+            changed,
+            "premise ({part}): the file changed inside the first read"
+        );
+        seen.push((part, read, (kept, holds), names, again, held));
+    }
+    let row = |part, read: &str, file, again: &str, held| {
+        let names = vec!["shard-1".to_owned()];
+        (part, read.to_owned(), file, names, again.to_owned(), held)
+    };
+    let refused = (true, "the changed bytes");
+    let published = (false, "the bytes ahead of the change");
+    let three = read(3, b"three");
+    assert_eq!(
+        seen,
+        [
+            row(
+                "value",
+                &unavailable,
+                refused,
+                &read(3, b"other"),
+                Ok(Some(item(3, b"other")))
+            ),
+            row(
+                "version",
+                &unavailable,
+                refused,
+                &read(4, b"three"),
+                Ok(Some(item(4, b"three")))
+            ),
+            row(
+                "offset",
+                &unavailable,
+                refused,
+                &three,
+                Ok(Some(item(3, b"three")))
+            ),
+            row(
+                "no record",
+                &unavailable,
+                refused,
+                &unavailable,
+                Err(std::io::ErrorKind::InvalidData)
+            ),
+            row(
+                "behind",
+                &three,
+                published,
+                &three,
+                Ok(Some(item(3, b"three")))
+            ),
+        ],
+        "a later store value's first read of version 3 in the first slot beside version 2 in the second. \
+         Four rows change the file at the head of the second slot in the selecting read, behind that \
+         read's pass over the first slot: the first slot takes another value under version 3, the same \
+         value under version 4, and version 1 while the second slot takes version 3 with its value, and \
+         then one byte of each slot's value changes, so that the file loads no record. The fifth changes \
+         the first slot to version 1 at the head of the second slot in the renewal's pass over the bytes \
+         it read: (the part of the record that changes; the read; whether the record's name keeps its \
+         file, and which bytes it holds; the directory's names; the read again; the record a later store \
+         value loads). A renewal that compares the version and the value alone publishes the third row, \
+         and one that validates one read of the file and publishes another publishes the fifth row's \
+         change"
     );
 }
 
