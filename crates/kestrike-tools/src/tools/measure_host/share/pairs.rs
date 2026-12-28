@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use super::super::unit::{Refusal, refusal};
-use super::ceiling::Ceiling;
+use super::ceiling::{Ceiling, made_when_stated};
 use super::series::{Load, Metric, Pair, Series, Side};
 use super::settings::{self, Settings};
 use crate::measure::reader::Value;
@@ -86,30 +86,34 @@ impl Series {
             }
             let side = settings::cache(name("cache"), cache, self);
             sides.push((cache, side.map_err(unread)?));
-            self.built(name("cache"), cache, build)?;
         }
         for (side, settings) in &sides {
+            made_when_stated(side)?;
             let of = format!("the condition {}", side.condition.name);
             let made =
                 settings::condition(of, &side.condition, self.workload.kind()).map_err(unread)?;
             made.alike(settings)?;
             ceiling.settings.alike(settings)?;
         }
-        match &sides[..] {
-            [(_, raw), (_, cache)] => {
-                let unpaced = raw.get(settings::OFFERED) == settings::UNPACED;
-                let mixed = (self.metric, self.load) == (Metric::Mixed, Load::Saturation);
-                match mixed && unpaced {
-                    true => raw.without(&[settings::OFFERED]).alike(cache),
-                    false => raw.alike(cache),
+        if let [(_, raw), (_, cache)] = &sides[..] {
+            let mixed = (self.metric, self.load) == (Metric::Mixed, Load::Saturation);
+            match (mixed, raw.get(settings::OFFERED)) {
+                (false, _) => raw.alike(cache)?,
+                (true, settings::UNPACED) => raw.without(&[settings::OFFERED]).alike(cache)?,
+                (true, rate) => {
+                    let rate = format!("{rate}, where a mix at saturation asks unpaced");
+                    raw.clone().with(settings::OFFERED, rate).alike(cache)?;
                 }
             }
+        }
+        match &pair.cache {
+            Some(cache) if whole(cache).map_err(unread)? => self.built(name("cache"), cache, build),
             _ => Ok(()),
         }
     }
 
     fn built(&self, of: String, cache: &Side, build: &mut Option<Settings>) -> Result<(), Refusal> {
-        let own = settings::build(of, &cache.record).map_err(unread)?;
+        let own = settings::build(of, &cache.record, self.workload.kind()).map_err(unread)?;
         if [own.get("commit"), own.get("executable")] != [&self.commit, &self.executable] {
             let (commit, executable) = (own.get("commit"), own.get("executable"));
             let why = format!(

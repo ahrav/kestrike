@@ -7,7 +7,7 @@ use super::super::unit::{Refusal, listed, refusal};
 use super::pairs::Judged;
 use super::rows::{self, members};
 use super::series::Series;
-use super::settings::BURST;
+use super::settings::{BURST, SPREAD};
 use crate::measure::input;
 use crate::measure::tape::quoted;
 use crate::text::escaped;
@@ -27,8 +27,8 @@ record of measure-raw condition ahead of each. This command judges the ceiling a
 A refusal prints one word and the reason, for unlike with both sides' settings:
   unread     a file or member that is absent, not read, of another digest or of no known form
   unlike     sides, ceiling, series or builds of different settings, or two metrics in one call
-  ceiling    a ceiling that is unsettled, absent or not of the series' drives, or a point that was paced or
-             left a drive idle
+  ceiling    a ceiling that is unsettled, absent or not of the series' drives, a sweep alone whose held rung
+             began inside the series' burst_s, or a point that was paced, too short or left a drive idle
   condition  a condition other than fresh and preconditioned
   count      under ten pairs, or another count than was set ahead of the first run
   order      instants against the order that the series states
@@ -96,7 +96,7 @@ fn judged(paths: &[PathBuf]) -> Result<Vec<Judged>, Refusal> {
         let name = series.name.clone();
         let judged = series.judged().map_err(|refusal| refusal.within(&name))?;
         if let Some(first) = held.first() {
-            let own = ["boot", "rung", BURST];
+            let own = ["boot", "rung", SPREAD, BURST];
             let one = first.ceiling.settings.without(&own);
             let alike = one.alike(&judged.ceiling.settings);
             alike

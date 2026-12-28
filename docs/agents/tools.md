@@ -4888,9 +4888,11 @@ without words prints the words of a refusal and the exit codes.
   the drive reports of its write cache. The offered rate of a raw side is fio's own, within 1 percent of the rate
   that was asked: the division over queues and sizes rounds down. An equal rate does not show an equal split.
 - The raw point runs behind a condition record of its own and reads `as-found` itself; its condition is then that
-  record's. A drive's namespace is the NSID on the raw side and the number of the node's name on the cache's, since
+  record's. A point that made its condition itself is refused: the rest is counted from the record's own instant,
+  `conditioned_us`, which the series has to repeat. A drive's namespace is the NSID on the raw side and the number of the node's name on the cache's, since
   no record of an owner states an NSID. The two agree on a drive of one namespace.
-- One series holds one build, one shape and one value each of `compare`, `clock`, `journal` and `run_phases`. The
+- One series holds one build, one shape, one count of queue pairs for each owner's drive, and one value each of
+  `compare`, `clock`, `journal` and `run_phases`. The
   record names them, `unstated` where the host's record has no such member.
 - Set `pairs_set` ahead of the first run. A series of another count is refused, so a run that went badly cannot be
   left out unseen.
@@ -4898,7 +4900,12 @@ without words prints the words of a refusal and the exit codes.
   first request. They hold the order that the series states, and no record is named by two sides. A side that was
   cut states a planned release and first request, so the side behind it is held to the end of its condition alone.
 - A series names the sweep of each drive. Its climb of the row's own load over the workload's sizes gives the ceiling,
-  so a sweep that ended with exit 1 for an unsettled climb of another load or size still serves.
+  so a sweep that ended with exit 1 for an unsettled climb of another load or size still serves. Without a raw point
+  its held rung stands `burst_s` seconds or more into the load, as `load_ahead_s` counts them over separate runs.
+- `write_cache` is the kernel's reading of the drive's queue. It proves no state of the drive's own cache, so leave it
+  as the driver set it: `volatile` refuses what the kernel reports, and no more.
+- A rung of the same depth and queues can reach half a drive where its device queues are of one parity. The sides
+  agree in the count of distinct device queues and of the odd ones, which does not show equal rates.
 - Several drives, and a sweep of an earlier boot, take the ceiling from a raw point over all drives at once: unpaced,
   behind a condition record of its own, with the series' `burst_s` left out and no drive under half of an even
   share. The point runs at the shape of the slowest drive's climb, and `climbed` lists each drive's own.

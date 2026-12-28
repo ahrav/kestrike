@@ -62,6 +62,32 @@ pub(super) fn idle(doc: &Doc, list: &str) -> Result<Option<String>, String> {
     )))
 }
 
+fn split_as_settled(doc: &Doc) -> Result<(), String> {
+    let rate = |at: usize| {
+        doc.number(&format!("rungs.{at}.bytes_per_s"))
+            .map(u128::from)
+    };
+    let rungs = (0..doc.count("rungs")?)
+        .map(rate)
+        .sum::<Result<u128, _>>()?;
+    let settled = doc.number("settled.bytes_per_s")?;
+    (rungs == u128::from(settled)).then_some(()).ok_or(format!(
+        "{} gives {rungs} bytes a second over its rungs and {settled} settled: they count other \
+         seconds",
+        doc.name
+    ))
+}
+
+pub(super) fn made_when_stated(side: &Side) -> Result<(), Refusal> {
+    let own = side.condition.number("conditioned_us").map_err(unread)?;
+    if own == side.conditioned_us {
+        return Ok(());
+    }
+    let (name, stated) = (&side.condition.name, side.conditioned_us);
+    let why = format!("{name} ended its condition at {own} and the series states {stated}");
+    Err(refusal("order", why))
+}
+
 impl Series {
     fn climb(&self, sweep: &Doc) -> Result<(String, f64), Refusal> {
         let load = settings::pattern(self.metric);
@@ -97,7 +123,7 @@ impl Series {
             climbs.push((payload, climb, sweep, settings));
         }
         let least = climbs.iter().min_by(|one, other| one.0.total_cmp(&other.0));
-        let (payload, .., least) = least.ok_or(refused("no sweep is named"))?;
+        let (payload, climb, sweep, least) = least.ok_or(refused("no sweep is named"))?;
         let shapes = climbs.iter().map(|(_, _, _, own)| own.get("rung"));
         let mut ceiling = Ceiling {
             settings: least.clone(),
@@ -105,14 +131,25 @@ impl Series {
             shapes: shapes.collect::<Vec<_>>().join(", "),
         };
         let Some(point) = &self.point else {
-            return match climbs.len() {
-                1 => Ok(ceiling),
-                _ => Err(refused("several drives have no raw point over them all")),
-            };
+            if climbs.len() > 1 {
+                return Err(refused("several drives have no raw point over them all"));
+            }
+            let held = sweep.number(&format!("{climb}.held_rung"));
+            let held = format!("{climb}.rungs.{}.load_ahead_s", held.map_err(unread)?);
+            let ahead_s = sweep.number(&held).map_err(unread)?;
+            if ahead_s < self.burst_s {
+                return Err(refused(&format!(
+                    "its held rung stands {ahead_s} seconds into the load, under the {} that the \
+                     series leaves out, and no raw point takes its place",
+                    self.burst_s
+                )));
+            }
+            return Ok(ceiling);
         };
         if let Some(why) = cut(point).map_err(unread)?.or_else(|| late(point)) {
             return Err(refused(&format!("its raw point: {why}")));
         }
+        made_when_stated(point)?;
         let of = format!("the ceiling's point {}", point.record.name);
         let settings = settings::raw(of, point, self).map_err(unread)?;
         let of = format!("the condition {}", point.condition.name);
@@ -122,12 +159,14 @@ impl Series {
         if rate != settings::UNPACED {
             return Err(refused(&format!("its raw point was held to {rate}")));
         }
-        let burst_s = point.record.number("settled.burst_s").map_err(unread)?;
-        if burst_s != self.burst_s {
-            let own = self.burst_s;
-            let why = format!("its raw point leaves out {burst_s} seconds and the series {own}");
+        let burst = settings::left_out(&point.record, "settled").map_err(unread)?;
+        let (_, burst) = burst.ok_or(refused("its raw point holds no five seconds of count"))?;
+        let own = settings::burst(&self.burst_s.to_string(), "unstated");
+        if burst != own {
+            let why = format!("its raw point leaves out {burst} and the series {own}");
             return Err(refusal("unlike", why));
         }
+        split_as_settled(&point.record).map_err(unread)?;
         if let Some(why) = idle(&point.record, "rungs").map_err(unread)? {
             return Err(refused(&why));
         }
@@ -136,8 +175,14 @@ impl Series {
             .alike(&settings)?;
         let mut swept = Vec::new();
         for (_, _, sweep, own) in &climbs {
-            own.without(&["boot", "count of drives", "drives", "rung"])
-                .alike(&settings)?;
+            own.without(&[
+                "boot",
+                "count of drives",
+                "drives",
+                "rung",
+                settings::SPREAD,
+            ])
+            .alike(&settings)?;
             swept
                 .extend(settings::numbered(sweep, self.workload.kind(), "drives").map_err(unread)?);
         }
