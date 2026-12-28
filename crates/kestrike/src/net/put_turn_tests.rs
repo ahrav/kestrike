@@ -1,7 +1,7 @@
 //! These tests check the owner's turn order for fills.
 
-use super::frame::{Header, Kind};
-use super::owner::{HOLD_VERDICTS, OwnerConfig, Step, TURN_STEPS};
+use super::frame::{Header, Kind, Status};
+use super::owner::{DropReason, HOLD_VERDICTS, OwnerConfig, Step, TURN_STEPS};
 use super::owner_tests::{OWNER, PRINCIPALS, payload};
 use super::put::{OFFERED_PIECES, PutConfig, take_fill_reads};
 use super::put_tests::{
@@ -701,29 +701,79 @@ fn a_copy_with_a_changed_body_ahead_of_the_genuine_frame_leaves_the_upload_to_en
     });
 }
 
+fn errors(replies: &[Header]) -> Vec<u16> {
+    let errors = replies.iter().filter(|reply| reply.kind == Kind::PutError);
+    errors.map(|reply| reply.status).collect()
+}
+
+fn unauthenticated(scene: &Scene<'_, '_>) -> u64 {
+    scene.owner.report().dropped_by[DropReason::Unauthenticated as usize]
+}
+
 #[test]
-fn a_copy_with_a_changed_body_that_the_fill_took_ends_the_upload() {
+fn a_changed_body_under_a_true_header_ends_the_upload_whose_fill_took_it() {
     scene_roomy(OWNER, &PRINCIPALS, |mut scene| {
         scene.owner.lend_ahead(true);
         let object = payload(45_000, 4216);
         let (upload, _) = ready(&mut scene, PEER, request(1, 1), 5, &object);
-        for index in 0..2 {
-            let (header, body) = piece(&mut scene, upload, &object, index);
-            let frame = scene.sealed(PEER, &header, &body, |_| {});
-            let frame = if index == 1 { forged(&frame) } else { frame };
-            scene.nets[PEER].borrow_mut().inject(1, &frame);
-            scene.turns(2);
-        }
-        scene.turns(4);
+        let (header, body) = piece(&mut scene, upload, &object, 0);
+        scene.inject_edited(PEER, &header, &body, |_| {});
+        scene.turns(2);
+        assert_eq!(acks(&scene.replies(PEER)), [1], "premise: fragment 0");
+        let (before, refused) = (written(&scene), unauthenticated(&scene));
+        let (header, body) = piece(&mut scene, upload, &object, 1);
+        let changed = forged(&scene.sealed(PEER, &header, &body, |_| {}));
+        scene.nets[PEER].borrow_mut().inject(1, &changed);
+        scene.turns(20);
         let replies = scene.replies(PEER);
-        let errors = replies.iter().filter(|reply| reply.kind == Kind::PutError);
-        let statuses: Vec<_> = errors.map(|reply| reply.status).collect();
         assert_eq!(
-            statuses,
-            [super::frame::Status::IntegrityError as u16],
+            errors(&replies),
+            [Status::IntegrityError as u16],
             "{replies:?}"
         );
-        assert_eq!(scene.owner.put_report().published, 0);
-        assert!(!scene.visible(5));
+        assert_eq!(replies.len(), 1, "no ACK and no RESULT: {replies:?}");
+        assert_eq!(unauthenticated(&scene) - refused, 1);
+        assert_eq!(written(&scene), before, "no command for the changed body");
+        assert_eq!(scene.live(), 0, "the upload ended");
+        assert!(!scene.visible(5), "nothing is published");
+        let (again, count) = ready(&mut scene, PEER, request(0, 1), 5, &object);
+        send(&mut scene, again, &object, 0..count);
+        scene.turns(20);
+        assert_eq!(scene.owner.put_report().published, 1);
+        assert_eq!(scene.fetch(5), object);
     });
+}
+
+#[test]
+fn a_changed_frame_in_a_batch_of_three_or_four_ends_the_upload_whose_fill_took_it() {
+    for frames in [3_u32, 4] {
+        scene_roomy(OWNER, &PRINCIPALS, |mut scene| {
+            scene.owner.lend_ahead(true);
+            let object = payload(45_000, 4218);
+            let (upload, _) = ready(&mut scene, PEER, request(1, 1), 5, &object);
+            let (dropped, refused) = (scene.owner.report().dropped, unauthenticated(&scene));
+            for index in 0..frames {
+                let (header, body) = piece(&mut scene, upload, &object, index);
+                let frame = scene.sealed(PEER, &header, &body, |_| {});
+                let frame = if index == 1 { forged(&frame) } else { frame };
+                scene.nets[PEER].borrow_mut().inject(1, &frame);
+            }
+            scene.turns(14);
+            assert_eq!(
+                scene.owner.report().dropped - dropped,
+                u64::from(frames - 1),
+                "a batch of {frames}: the changed frame and each fragment behind it, which finds its upload ended"
+            );
+            assert_eq!(unauthenticated(&scene) - refused, 1, "a batch of {frames}");
+            let replies = scene.replies(PEER);
+            assert_eq!(
+                errors(&replies),
+                [Status::IntegrityError as u16],
+                "a batch of {frames}: {replies:?}"
+            );
+            assert_eq!(results(&replies), 0, "a batch of {frames}");
+            assert_eq!(scene.live(), 0, "a batch of {frames}");
+            assert!(!scene.visible(5), "a batch of {frames}");
+        });
+    }
 }

@@ -3831,12 +3831,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let place = verdict.place;
         let lost = self.volume.is_lost();
         if !verdict.passed {
-            let reason = match verdict.checked().tagged() {
-                true => DropReason::Body,
-                false => DropReason::Unauthenticated,
+            let refused = match verdict.checked().tagged() {
+                true => Unsettled::upload(DropReason::Body),
+                false => Unsettled::frame(DropReason::Unauthenticated),
             };
-            self.settle_checked(place, Some(Err(Unsettled::frame(reason))), lost, now_us);
-            return Err(reason);
+            self.settle_checked(place, Some(Err(refused)), lost, now_us);
+            return Err(refused.reason);
         }
         let checked = self
             .put
@@ -3844,11 +3844,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             .map(|(packet, peer)| {
                 let frame = verdict
                     .frame(self.crc, packet.bytes())
-                    .ok_or(Unsettled::frame(DropReason::Body))?;
+                    .ok_or(Unsettled::upload(DropReason::Body))?;
                 let frame = (self.ring)
                     .authenticate_checked(&frame, peer, verdict)
-                    .map_err(|_| Unsettled::frame(DropReason::Unauthenticated))?;
-                (frame.check_body(self.crc)).map_err(|_| Unsettled::frame(DropReason::Body))?;
+                    .map_err(|_| Unsettled::upload(DropReason::Unauthenticated))?;
+                (frame.check_body(self.crc)).map_err(|_| Unsettled::upload(DropReason::Body))?;
                 let session = (self.sessions.admit_checked(&frame)).map_err(Unsettled::session)?;
                 Ok((session, frame.header()))
             });
@@ -3948,7 +3948,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 checked[at] = verdict.map(|verdict| {
                     let frame =
                         verdict.map_err(|_| Unsettled::frame(DropReason::Unauthenticated))?;
-                    (frame.check_body(self.crc)).map_err(|_| Unsettled::frame(DropReason::Body))?;
+                    (frame.check_body(self.crc))
+                        .map_err(|_| Unsettled::upload(DropReason::Body))?;
                     let session =
                         (self.sessions.admit_checked(&frame)).map_err(Unsettled::session)?;
                     Ok((session, frame.header()))
@@ -6922,6 +6923,9 @@ impl Unsettled {
         }
     }
 
+    fn upload(reason: DropReason) -> Self {
+        Self { reason, ends: true }
+    }
     fn session(reject: SessionReject) -> Self {
         Self {
             reason: DropReason::Session,
