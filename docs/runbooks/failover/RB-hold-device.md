@@ -125,9 +125,7 @@ the device acceptance record, so no hold stands on that record's refusal.
   ([a host ID step past the driver limit](#a-host-id-step-past-the-driver-limit)); `first-report` and `second-report` a Report that did not complete;
   `not-holding` and `not-sole` a Report that was no observation; `preempt` the self Preempt-and-Abort, and
   where a step's command passed its deadline the owner's open line and its last line read `deadline=passed`
-  behind the step's code, as in `restart::Check::Preempt failed=Failed(None) deadline=passed`; the stop behind a
-  Preempt that passed its deadline, which the supervisor's next start follows once it is proven, is shown by a
-  case over a scripted driver and on no device;
+  behind the step's code, as in `restart::Check::Preempt failed=Failed(None) deadline=passed`;
   `unobserved` a Report that counts more than `owner.registrant_max` registrants while the recorded pairs and the
   registrations under ended keys, with the own pair, account for every listed one, so the Report is no observation
   (`Check::Unobserved`): the table counts one above the bound with this host's own pair holding
