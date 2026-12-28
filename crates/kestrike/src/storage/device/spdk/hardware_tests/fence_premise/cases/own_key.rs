@@ -1,5 +1,6 @@
 //! The own key's form on the bound volume: one incarnation under the recorded pair, which the case's start
-//! takes through `recorded_pair`, under its owner lock and ahead of its environment's start, and which holds
+//! takes through `recorded_pair`, under its owner lock and ahead of its environment's start, from a local record
+//! that the state directory's signed assignment owns, and which holds
 //! the reservation
 //! behind the production attach case, keeps stamped writes in flight and sends the Preempt-and-Abort of its own
 //! key over the attach that carries them. No controller disable stands ahead of a fence: the case's one proven
@@ -13,7 +14,7 @@ use super::super::own_key::fencing;
 use super::super::pace::Wall;
 use super::super::stamp::Form;
 use super::{
-    DEPTH, STOP, finish, open, recorded_pair, say_refused, start_alone, start_behind, writing,
+    STOP, depth, finish, open, recorded_pair, say_refused, start_alone, start_behind, writing,
 };
 use crate::bind::Host;
 use crate::storage::ReservationLimits;
@@ -34,7 +35,7 @@ pub(in super::super) fn own_key() {
     let pace = Wall(Instant::now());
     let names = (Form::OwnKey, "own-key");
     let mut side = open(names, (own, limits), &pace, &[("own", own)]);
-    let arena = arena_on(TestPlatform::linux(), 16, DEPTH);
+    let arena = arena_on(TestPlatform::linux(), 16, depth());
     let written = writing((&lock, &env, &arena), (own, limits));
     let (registration, table, writes) = written.unwrap_or_else(|unready| {
         // No trial on a failed bring-up: the record ends behind its header, and `RESULT` counts nothing.

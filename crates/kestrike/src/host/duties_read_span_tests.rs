@@ -653,3 +653,298 @@ fn a_capture_start_refused_for_want_of_a_slot_while_the_replacement_is_owed_ends
         );
     }
 }
+
+#[test]
+fn three_starts_in_a_row_that_can_start_no_pass_each_page_once_behind_reports_that_read_served() {
+    use crate::failover::report::alarm_tests::{catalog, row};
+    use crate::failover::report::status::serves;
+    use crate::failover::report::{Damage, Hold, Metadata};
+    use crate::failover::serving::State;
+
+    let _capturing = Capturing::set();
+    let base = roomy(1);
+    let unit = base.slot[1];
+    let cost = damaged_at_rest(&base, unit);
+    let unit_writes = Defect {
+        unit: FIRST_SLOT_UNIT,
+        span: layout().units - region() - FIRST_SLOT_UNIT,
+        reads: false,
+        writes: true,
+        times: u64::MAX,
+    };
+    let owed = Plan {
+        keys: WIDE,
+        gets: Gets::Owed(12_000),
+        ..VERIFY
+    };
+    let mut world = base.world.fork();
+    let named = shard_record(&world.volume.0);
+    let rows = catalog();
+    let mut spent = Vec::new();
+    for start in 1..=3 {
+        let faults = (unreadable(unit), Some(unit_writes));
+        let inc = world.incarnate_over(Identity::owner(), owed, faults);
+        let ran = inc.ran();
+        let rerun = Exit::Rerun(crate::host::Rerun::Withdrawn);
+        assert_eq!(
+            ran.exit, rerun,
+            "start {start}: the tenure ends with a rerun"
+        );
+        assert_eq!(
+            (ran.publications, inc.after.checkpoint, inc.after.cut),
+            (0, named.checkpoint, named.cut),
+            "start {start}: the record names the slot and the cut each start loads"
+        );
+        let warm = ran.warm.as_ref().expect("the load's report").warm;
+        assert_eq!(
+            (warm.unread_units, warm.installed),
+            (1, cost.hits),
+            "start {start}: the start loads warm and counts the unit unread"
+        );
+        let early = (ran.early.iter()).filter(|(_, got)| !matches!(got, Ok(None)));
+        let early: Vec<_> = early.map(|(n, got)| (*n, got.clone().map(drop))).collect();
+        let contended = Err("Pressure(Contended)".to_owned());
+        assert!(
+            !early.is_empty() && early.iter().all(|(_, got)| *got == contended),
+            "start {start}: a GET of a restored entry answers contended: {early:?}"
+        );
+        for (at, entry) in ran.entries.iter().enumerate() {
+            let state = (entry.serving, entry.withheld, entry.refusal, entry.hold);
+            let admitted = (Some(State::Serving), false, None, Some(Hold::Clear));
+            assert_eq!(state, admitted, "start {start}, report {at}");
+            assert!(
+                serves(entry) && entry.metadata == Some(Metadata::Open),
+                "start {start}, report {at}: the zone's unserved clock reads this report served"
+            );
+            let lost = entry
+                .retention
+                .map(|kept| (kept.first_damage, kept.unread_units));
+            assert_eq!(
+                (entry.publication_due, entry.served, lost),
+                (Some(true), Some(0), Some((Some(Damage::Unread), 1))),
+                "start {start}, report {at}: the report holds an owed publication, no completed read and the \
+                 unread unit, and no field of it names what refuses the start of a pass"
+            );
+        }
+        let last = ran.entries.last().expect("a report entry").captures;
+        assert!(
+            last.refused >= Some(1) && last.abandoned == Some(u64::from(layout().slots) - 1),
+            "start {start}: the last report counts the refused start: {last:?}"
+        );
+        let mut fired = firing(&ran.entries);
+        let failed = fired.iter().position(|(id, _)| *id == "write-failed");
+        let failed = failed.map(|at| fired.remove(at));
+        assert!(
+            failed.is_some_and(|(_, count)| count >= 1),
+            "start {start}: the unit writes the device refuses fire the row of failed writes"
+        );
+        let pages = (fired.iter()).filter(|(id, _)| row(&rows, id)["severity"] == "page");
+        let pages: Vec<_> = pages.copied().collect();
+        assert_eq!(
+            (fired.as_slice(), pages.as_slice()),
+            (
+                &[("retention-damage", 1), ("replacement-refused", 1)][..],
+                &[("replacement-refused", 1)][..]
+            ),
+            "start {start}: the rows that fire in the tenure's {} reports, and the one of them that pages",
+            ran.entries.len()
+        );
+        let risen = ran
+            .entries
+            .iter()
+            .position(|entry| entry.captures.refused >= Some(1));
+        assert_eq!(
+            risen,
+            Some(ran.entries.len() - 1),
+            "start {start}: the page's rise stands on the tenure's last report"
+        );
+        spent.push(inc.after.attempts - named.attempts);
+    }
+    assert_eq!(spent, [1, 2, 3], "each start spends one attempt");
+}
+
+/// One tenure's statuses as the host agent takes them, from the tenure of
+/// `three_starts_in_a_row_that_can_start_no_pass_each_page_once_behind_reports_that_read_served`: an entry ahead
+/// of the refused start, and the last entry, which counts it.
+struct RefusedEnd {
+    early: VolumeEntry,
+    last: VolumeEntry,
+}
+
+impl RefusedEnd {
+    fn of_the_ground_s_tenure() -> Self {
+        let base = roomy(1);
+        let unit = base.slot[1];
+        let unit_writes = Defect {
+            unit: FIRST_SLOT_UNIT,
+            span: layout().units - region() - FIRST_SLOT_UNIT,
+            reads: false,
+            writes: true,
+            times: u64::MAX,
+        };
+        let owed = Plan {
+            keys: WIDE,
+            gets: Gets::Owed(12_000),
+            ..VERIFY
+        };
+        let mut world = base.world.fork();
+        let faults = (unreadable(unit), Some(unit_writes));
+        let inc = world.incarnate_over(Identity::owner(), owed, faults);
+        let entries = &inc.ran().entries;
+        let early = (entries.iter().copied()).find(|entry| entry.captures.refused == Some(0));
+        let early = early.expect("premise: an entry of the tenure ahead of its refused start");
+        let last = *entries.last().expect("a report entry");
+        assert!(
+            last.captures.refused >= Some(1) && last.publication_due == Some(true),
+            "premise: the tenure's last entry counts the refused start beside an owed publication"
+        );
+        Self { early, last }
+    }
+
+    /// Runs `starts` tenures, each `life_us` long with a status a second and the next start's first status
+    /// `gap_us` behind its last, through an agent that seals every 10 s, the first start `phase_us` behind the
+    /// agent's first turn. One more start's first status follows the last tenure. Returns the sealed reports
+    /// whose entry counts a refused start, the firings of `replacement-refused` over every sealed report, and the
+    /// longest time from a tenure's last status to the seal of the report that counts its refused start.
+    fn looped(
+        &self,
+        (life_us, gap_us): (u64, u64),
+        phase_us: u64,
+        starts: u32,
+    ) -> (usize, usize, u64) {
+        use crate::failover::detect::tests::clock;
+        use crate::failover::report::alarm_tests::controls::{self, Step};
+        use crate::failover::report::alarm_tests::{Deltas, catalog, evaluate, row};
+        use crate::failover::report::{Phase, Reader};
+        use crate::host::agent::tests::{
+            OWN, agent_reporting_each, directory, placement, reader_key, record,
+        };
+        use crate::host::agent::{Inputs, Synced};
+        use crate::host::link::{Incarnation, Status};
+        use crate::net::ownership::ActivatedEpoch;
+
+        const S: u64 = 1_000_000;
+        const TURN: u64 = S / 5;
+        const PERIOD: u64 = 10 * S;
+
+        let (generation, first_epoch) = self.early.tenure.expect("an activated tenure");
+        let records = [record(1, OWN, None)];
+        let (shard, volume) = (records[0].shard, records[0].active);
+        let placement = placement();
+        let listed = directory(1, &placement);
+        let run = |k: u32| {
+            (
+                1_000 + k,
+                Incarnation::new(u64::from(k) + 1).expect("an incarnation"),
+            )
+        };
+        let starting = |k: u32| Status::idle(shard, volume, run(k), Phase::Starting);
+        let mut statuses: Vec<(u64, Status)> = Vec::new();
+        let mut ends: Vec<u64> = Vec::new();
+        let mut start = phase_us;
+        for k in 0..starts {
+            let epoch = ActivatedEpoch::new(first_epoch.get() + 2 * k).expect("an even epoch");
+            let tenure = Some((generation, epoch));
+            let serving = |entry: VolumeEntry| Status {
+                tenure,
+                entry: Some(VolumeEntry {
+                    shard,
+                    volume,
+                    tenure,
+                    ..entry
+                }),
+                ..Status::idle(shard, volume, run(k), Phase::Serving)
+            };
+            statuses.push((start, starting(k)));
+            let seconds = (1..life_us.div_ceil(S)).map(|second| start + second * S);
+            statuses.extend(seconds.map(|at| (at, serving(self.early))));
+            statuses.push((start + life_us, serving(self.last)));
+            ends.push(start + life_us);
+            start += life_us + gap_us;
+        }
+        statuses.push((start, starting(starts)));
+        let mut agent = agent_reporting_each(PERIOD);
+        let mut reader = Reader::default();
+        let (mut next, mut steps, mut carrying, mut longest) = (0, Vec::new(), 0, 0);
+        for turn in 0..=(start + 2 * PERIOD) / TURN {
+            let now = turn * TURN;
+            let due = statuses[next..].iter().take_while(|(at, _)| *at <= now);
+            let due: Vec<Status> = due.map(|(_, status)| *status).collect();
+            next += due.len();
+            let sync = (turn == 0).then_some(Synced {
+                records: &records,
+                directory: &listed,
+            });
+            let inputs = Inputs {
+                statuses: &due,
+                sync,
+                clock: clock(now),
+                ..Inputs::NONE
+            };
+            if let Some(report) = agent.turn(now, inputs).report {
+                let sealed = reader.accept(&report, reader_key).expect("a sealed report");
+                let counts = |entry: &VolumeEntry| entry.captures.refused >= Some(1);
+                if sealed.entries.iter().any(counts) {
+                    let ended = ends.get(carrying).copied().unwrap_or(0);
+                    longest = longest.max(now.saturating_sub(ended));
+                    carrying += 1;
+                }
+                steps.push(Step::Report {
+                    host: 1,
+                    state: Box::new(controls::host_state()),
+                    entries: sealed.entries.clone(),
+                });
+            }
+        }
+        let (inputs, refused) = controls::sealed(&steps);
+        assert_eq!(refused, [], "every report of the agent is accepted");
+        let page = row(&catalog(), "replacement-refused");
+        let pages = evaluate(&page, &inputs, Deltas::ResetAware).len();
+        (carrying, pages, longest)
+    }
+}
+
+/// Each tenure of a loop of starts that end on a refused capture start pages once, wherever the agent's seals
+/// fall in the tenure: 200 starts a cycle of 180 s apart, a whole multiple of the report period, at each of the ten
+/// phases of the seal, and 20 starts at each phase of the cycles of 65, 70 and 185 s, each tenure's count in the
+/// first report sealed behind its last status. An agent that seals the
+/// status standing at the seal alone seals no last status at the phases whose seals fall outside the span between
+/// a tenure's last status and the next start's first, and pages nobody there.
+#[test]
+fn a_loop_of_refused_starts_in_step_with_the_reports_pages_once_a_tenure_at_each_phase_of_the_seal()
+{
+    const S: u64 = 1_000_000;
+    let _capturing = Capturing::set();
+    let end = RefusedEnd::of_the_ground_s_tenure();
+    for (cycle, starts) in [(180, 200_u32), (65, 20), (70, 20), (185, 20)] {
+        for phase in 0..10 {
+            let (carrying, pages, longest) =
+                end.looped(((cycle - 2) * S, 2 * S), phase * S, starts);
+            let each = starts as usize;
+            assert_eq!(
+                (carrying, pages, longest <= 10 * S),
+                (each, each, true),
+                "a cycle of {cycle} s, the first start {phase} s behind the agent's first seal: {starts} starts \
+                 in a row end on a refused capture start"
+            );
+        }
+    }
+}
+
+/// A loop out of step with the reports: 50 starts 184.2 s apart, whose seals fall inside the span behind a tenure's
+/// last status at some starts and outside it at the rest. Each tenure's refused start stands in one sealed report
+/// and pages once: an agent that keeps a last status that a report has carried seals it a second time.
+#[test]
+fn a_loop_of_refused_starts_out_of_step_with_the_reports_seals_each_tenure_s_last_status_once() {
+    const S: u64 = 1_000_000;
+    let _capturing = Capturing::set();
+    let end = RefusedEnd::of_the_ground_s_tenure();
+    for phase in [0, 3, 7] {
+        let (carrying, pages, longest) = end.looped((183 * S, 6 * S / 5), phase * S, 50);
+        assert_eq!(
+            (carrying, pages, longest <= 10 * S),
+            (50, 50, true),
+            "the first start {phase} s behind the agent's first seal"
+        );
+    }
+}

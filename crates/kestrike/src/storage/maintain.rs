@@ -54,8 +54,8 @@
 //! Work. Every stage is CPU work, so a stage's minimum is CPU steps and its
 //! operation and byte minima are zero: reclaiming an extent returns it to
 //! the allocator and coalesces it. A Headroom step that forms the kept run
-//! (KEPT-RUN) also scans up to 4,096 slot records and reads those of the
-//! window's holders, at most 128, again at each decision, and the CPU
+//! (KEPT-RUN) also reads up to `window::PASS` slot records and rereads the
+//! records of up to 128 window holders at each decision, and the CPU
 //! allowance is debited for none of these reads. The report's `operations` and
 //! `transfer_bytes` are what the call debited from the operation and byte
 //! allowances, zero for every stage, and `reclaimed_bytes` is the bytes of
@@ -77,16 +77,15 @@
 //! before the root gate with nothing debited and no cursor moved.
 //!
 //! Headroom, in units: a step evicts at most one victim, when the domain has a
-//! member and `low_short` holds (LOW-UNITS), `longest_run + in_flight_units < kept_run`
+//! member and `low_short` holds (LOW-UNITS), `longest_run < kept_run`
 //! (KEPT-RUN) or `free_slots + filling_slots + in_flight < min_free_slots`
 //! (FREE-SLOTS).
 //! When `policy_keeps_runs` returns true, `low_short` uses `placeable_units`
 //! as its free-unit baseline.
 //! Held capacity never counts as headroom, promised units count as held,
-//! and in-flight evictions count as headroom. While grace is blocked,
-//! eviction stops when LOW-UNITS and KEPT-RUN both meet their thresholds
-//! after crediting in-flight units and `free_slots + filling_slots +
-//! in_flight` reaches `min_free_slots`.
+//! and in-flight evictions count as headroom for LOW-UNITS and FREE-SLOTS.
+//! While grace is blocked, eviction stops when `longest_run >= kept_run` and
+//! LOW-UNITS and FREE-SLOTS both meet their thresholds with in-flight credit.
 //!
 //! KEPT-RUN. The kept run is a high-water mark that starts at zero with the
 //! storage's tables and lives in memory alone. Three operations raise it
@@ -106,9 +105,8 @@
 //! flight finds at least `min_free_slots - f` free slots when the reading
 //! meets its threshold.
 //!
-//! The in-flight term counts raw units in both unit readings. KEPT-RUN
-//! gains free-run length only when the contiguous range formed by a return
-//! exceeds the previous longest free run. Subsequent headroom decisions
+//! A return increases `longest_run` only when the resulting contiguous free
+//! range exceeds the previous longest run. Subsequent headroom decisions
 //! count the victim's in-flight units. An eviction step
 //! whose remaining members are all held stops without a victim.
 //! Maintenance never claims a reservation:
@@ -154,7 +152,9 @@ use super::allocation::{AllocationId, RetireOutcome};
 use super::attempt::{FILL_SERVICE_PER_RECORD, FillServiceError};
 use super::budget::{BudgetDimension, WorkBudget, WorkKind};
 use super::closing::{CloseError, ClosingReport};
-use super::evict::{Admit, AllowanceRound, Commit, EvictError, EvictReport, SELECT_MIN};
+use super::evict::{
+    Admit, AllowanceRound, Commit, EvictError, EvictReport, SELECT_MIN, SweepWords,
+};
 use super::fill;
 use super::finalize::Phase;
 use super::gate::{GateError, RootGate};
@@ -164,7 +164,7 @@ use super::prefetch::hint_read;
 use super::probe::{self, Primitive};
 use super::release::{ServiceError, certify_minimum};
 use super::volume::VolumeWatermarks;
-use super::window::{PASS, Stepped, Window};
+use super::window::{Stepped, Window};
 use crate::index::ShardIndex;
 
 /// Steps the headroom stage pays to read its predicate under the selection
@@ -180,6 +180,8 @@ const CERTIFY_SIGHTING: usize = 3;
 const ABSENT_TABLE: usize = 1;
 
 const SUFFIX_QUEUE_HALF_A_BATCH_LEAVES_FREE: u64 = 2;
+
+const KEPT_MOST: u32 = 64;
 
 /// The stage the cursor stands in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -232,13 +234,11 @@ pub(super) struct MaintainCursor {
     /// shorter than two passes over the domain's members.
     refused_commits: AtomicUsize,
     pub(super) allowance: AllowanceRound,
+    pub(super) sweep: SweepWords,
     pub(super) restart_at_tail: std::sync::atomic::AtomicBool,
     /// `kept_limit` holds `1` until the Headroom stage's first reading, then
-    /// stores each reading's `min_free_slots` capped at `u32::MAX`.
+    /// stores each reading's `min_free_slots` capped at [`KEPT_MOST`].
     pub(super) kept_limit: std::sync::atomic::AtomicU32,
-    /// `met_step` holds `u64::MAX` until the Headroom stage's first reading, then
-    /// stores the pool's insertion clock at that reading and at each later
-    /// reading that is not short while the longest free run holds the kept run.
     pub(super) met_step: AtomicU64,
     /// Saturating totals over every call; they decide nothing.
     pub(super) evicted: AtomicU64,
@@ -259,6 +259,7 @@ impl MaintainCursor {
             certify_stalled: std::sync::atomic::AtomicBool::new(false),
             refused_commits: AtomicUsize::new(0),
             allowance: AllowanceRound::none(),
+            sweep: SweepWords::none(),
             restart_at_tail: std::sync::atomic::AtomicBool::new(false),
             kept_limit: std::sync::atomic::AtomicU32::new(1),
             met_step: AtomicU64::new(u64::MAX),
@@ -340,8 +341,8 @@ pub struct DomainReport {
     pub charge_units: u64,
     /// The payload's units less `free_units`.
     pub used_units: u64,
-    /// Object slots of the volume.
-    pub slots: usize,
+    /// True when the volume's tables select eviction victims by place.
+    pub ordered: bool,
     /// The clean reserve `R`, which every claim leaves free.
     pub reserve_units: u64,
     /// Units above the clean reserve and the escrow of units promised to
@@ -375,8 +376,10 @@ pub struct DomainReport {
     pub read_limit: u64,
     /// The longest run of free units.
     pub longest_run: u64,
-    /// Minimum run length in units, including credit for in-flight evictions.
+    /// KEPT-RUN's threshold in units.
     pub kept_run: u64,
+    pub sweep_step: u64,
+    pub sweep_taken: u32,
 }
 
 impl DomainReport {
@@ -384,7 +387,7 @@ impl DomainReport {
     /// will return.
     fn low_short(&self) -> bool {
         let free = match self.policy_keeps_runs() {
-            true => self.placeable_units + self.charge_units - 1,
+            true => (self.placeable_units + self.charge_units - 1).min(self.free_units),
             false => self.free_units,
         };
         free.saturating_sub(self.escrow_units) + self.in_flight_units < self.low_units
@@ -392,13 +395,13 @@ impl DomainReport {
 
     /// When `policy_keeps_runs` returns true, `low_short` uses `placeable_units` as its free-unit baseline.
     fn policy_keeps_runs(&self) -> bool {
-        self.slots > PASS && self.members as u64 * self.charge_units <= 8 * self.used_units
+        let payload_units = self.used_units + self.free_units;
+        self.ordered && self.free_units <= payload_units / 32
     }
 
-    /// Both thresholds count units that in-flight evictions will return. The free-unit threshold treats units
-    /// promised to builders as consumed.
+    /// LOW-UNITS treats `escrow_units` as consumed because builders have a claim on those units.
     fn units_short(&self) -> bool {
-        self.low_short() || self.longest_run + self.in_flight_units < self.kept_run
+        self.low_short() || self.longest_run < self.kept_run
     }
 
     /// A claim preserves free-slot headroom by moving one slot from free to `Filling`; publication consumes
@@ -496,6 +499,7 @@ pub struct MaintainReport {
     /// among held or detached members.
     pub blocked_by_readers_or_io: bool,
     pub beyond_allowance: bool,
+    pub window_resting: bool,
     /// The budget stopped execution before a stage or a repeated Headroom
     /// step.
     /// `budget_exhausted` equals `stopped_by.is_some()`.
@@ -733,7 +737,16 @@ impl<P: Platform> Storage<P> {
                 MaintainStage::Certify => self.certify_stage(budget, report),
                 MaintainStage::Reclaim => self.reclaim_stage(budget, report),
                 MaintainStage::Expiry => self.expiry_stage(budget, report, removed),
-                MaintainStage::Headroom if deferred => report.more_work = true,
+                MaintainStage::Headroom if deferred => {
+                    report.more_work = true;
+                    // An object published while expiry defers the Headroom stage's first
+                    // reading survives the ensuing window eviction.
+                    let met_step = &self.maintain.met_step;
+                    if met_step.load(Ordering::Relaxed) == u64::MAX {
+                        let clock = self.pool.insert_step.load(Ordering::Relaxed);
+                        met_step.store(clock, Ordering::Relaxed);
+                    }
+                }
                 MaintainStage::Headroom => {
                     self.headroom_stage(marks, minima[stage as usize], budget, report, removed);
                 }
@@ -1088,6 +1101,7 @@ impl<P: Platform> Storage<P> {
                 let read = self.read_domain(tables, marks);
                 short = read.short();
                 let limit = u32::try_from(marks.min_free_slots).unwrap_or(u32::MAX);
+                let limit = limit.min(KEPT_MOST);
                 self.maintain.kept_limit.store(limit, Ordering::Relaxed);
                 let met = !short && read.longest_run >= read.kept_run;
                 if met {
@@ -1100,6 +1114,8 @@ impl<P: Platform> Storage<P> {
                 }
                 if read.kept_run != 0 && read.longest_run >= read.kept_run {
                     self.maintain.window().end();
+                } else if read.policy_keeps_runs() {
+                    self.maintain.window().leave();
                 }
                 let admit = read.admit();
                 report.domain = Some(read);
@@ -1159,6 +1175,10 @@ impl<P: Platform> Storage<P> {
             if only_in_flight && self.maintain.certify_stalled.load(Ordering::Relaxed) {
                 report.blocked_by_readers_or_io = true;
             }
+            report.window_resting |= domain.longest_run < domain.kept_run
+                && evicted.visited > 0
+                && evicted.commit.is_none()
+                && !evicted.budget_exhausted;
             let members = domain.members;
             // The hold applied any pending mark before the predicate, so its
             // count is tallied whether or not a victim was chosen.
@@ -1274,10 +1294,7 @@ impl<P: Platform> Storage<P> {
                 saturating_add(&self.maintain.evicted_units, evicted.units);
                 saturating_add(&self.maintain.by_place, 1);
             }
-            Some(Commit::Poisoned | Commit::Corrupt) => {
-                let slots = self.pool.records().len();
-                self.maintain.window().refuse(slots);
-            }
+            Some(Commit::Poisoned | Commit::Corrupt) => self.maintain.window().refuse(),
             _ => {}
         }
         report.headroom.done = match stepped {
@@ -1285,7 +1302,7 @@ impl<P: Platform> Storage<P> {
             Stepped::Named => evicted.commit != Some(Commit::Contended),
             Stepped::Waiting | Stepped::Allowance | Stepped::Resting => true,
         };
-        let refused = evicted.commit == Some(Commit::History);
+        let refused = matches!(evicted.commit, Some(Commit::History | Commit::Replacing));
         report.more_work |= match stepped {
             Stepped::Passing => true,
             Stepped::Named => !refused,
@@ -1293,6 +1310,7 @@ impl<P: Platform> Storage<P> {
         };
         report.beyond_allowance |= stepped == Stepped::Allowance;
         report.blocked_by_readers_or_io |= stepped == Stepped::Resting;
+        report.window_resting |= stepped == Stepped::Resting;
     }
 
     /// Whether the Headroom stage may repeat: the suffix reports no queue, or fewer pending blocks than half of its
@@ -1321,12 +1339,13 @@ impl<P: Platform> Storage<P> {
         // One escrow sample prices both fields, so a gate-free refund
         // between two reads cannot leave them disagreeing.
         let escrow_units = self.pool.telemetry().escrow();
+        let sweep = self.sweep();
         DomainReport {
             free_units,
             placeable_units,
             charge_units,
             used_units: payload_units - free_units,
-            slots: self.pool.records().len(),
+            ordered: tables.places() != 0,
             reserve_units,
             claimable_units: super::reserve::claimable(free_units, reserve_units, escrow_units),
             escrow_units,
@@ -1346,6 +1365,8 @@ impl<P: Platform> Storage<P> {
             read_limit: marks.read_units,
             longest_run: tables.longest_free_run(),
             kept_run: self.pool.telemetry().kept_run(),
+            sweep_step: sweep.start,
+            sweep_taken: sweep.victims,
         }
     }
 }

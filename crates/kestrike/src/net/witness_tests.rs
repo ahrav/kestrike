@@ -55,8 +55,10 @@ enum Tap {
 /// every RESULT toward the client as emission and handles it as `tap`
 /// says; the client's consumed outcome is recorded under the exact tuple
 /// and its class must agree with it, and `probe` reads the witness after
-/// every turn. Returns the consumed outcome, the caller's rows and the
-/// operation's tuple.
+/// every turn. A published upload is turned on and observed, for at most
+/// `turns` further turns that run no tap and no probe, until the client
+/// retires it, so the scene's next upload finds a wire slot of the session.
+/// Returns the consumed outcome, the caller's rows and the operation's tuple.
 fn witnessed(
     scene: &mut Scene<'_, '_>,
     witness: &mut Witness,
@@ -108,6 +110,16 @@ fn witnessed(
                 acknowledged,
             });
             assert_eq!(agrees(witness.view(), op, outcome), Ok(()));
+            let mut retired = !acknowledged;
+            for _ in 0..turns {
+                retired = retired || scene.clients[0].retire(attempt.id);
+                if retired {
+                    break;
+                }
+                drive_then(scene, 1, &mut |_, _| {});
+                attempt.observe(scene, &mut rec);
+            }
+            assert!(retired, "the published upload retired");
             return (Some(outcome), rec.rows().to_vec(), tuple);
         }
     }

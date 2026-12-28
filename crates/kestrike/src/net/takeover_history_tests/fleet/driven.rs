@@ -421,7 +421,12 @@ fn a_recovery_takes_longer_the_more_owners_its_hosts_share_divides_over() {
         assert_eq!(recovery.sweep, Some((8, 8)));
         let owner = &live[0].as_ref().expect("the recovered tenure").owner;
         let saturated = owner.recovery_report().io_saturated_windows;
-        assert!(saturated > 0, "{owners} owners: the share bounds the load");
+        let bound = saturated > 0;
+        assert_eq!(
+            bound,
+            owners > 1,
+            "{owners} owners: a divided share bounds the load"
+        );
         recovery.rounds
     };
     let rounds = [1, 2, 3].map(recovered);

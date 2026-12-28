@@ -33,6 +33,10 @@ pub(crate) const LOCAL: [Magic; 7] = [
 ///
 /// `type_of` propagates the OS error from `fstatfs`.
 pub(crate) fn type_of(file: BorrowedFd<'_>) -> io::Result<Magic> {
+    kind_and_block(file).map(|(kind, _)| kind)
+}
+
+pub(crate) fn kind_and_block(file: BorrowedFd<'_>) -> io::Result<(Magic, u64)> {
     let mut found = std::mem::MaybeUninit::<libc::statfs>::zeroed();
     // SAFETY: the borrow keeps `file` open through the call, and `found` is
     // writable for one `statfs` record.
@@ -41,7 +45,9 @@ pub(crate) fn type_of(file: BorrowedFd<'_>) -> io::Result<Magic> {
     }
     // SAFETY: `statfs` holds integers alone, so the zeroed record is
     // initialized whatever the call wrote.
-    Ok(unsafe { found.assume_init() }.f_type)
+    let found = unsafe { found.assume_init() };
+    let block = u64::try_from(found.f_bsize).map_err(io::Error::other)?;
+    Ok((found.f_type, block))
 }
 
 pub(crate) fn local(kind: Magic) -> bool {

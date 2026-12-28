@@ -523,8 +523,9 @@ fn parked() {
 #[ignore = "needs a cell: root, a bound Multi-Attach io2 volume shared with the holder's host, and KESTRIKE_MAPPINGS and KESTRIKE_PAIR_RUN of the module documentation"]
 fn the_non_holder_hands_the_library_no_command_its_run_does_not_name() {
     use super::super::super::native::Spdk;
+    use super::super::fence_premise::start_behind;
     use super::super::{
-        AbortOnUnwind, CONFIG, arena_on, bound, held_to_entry, locked_as_read, mapped, recorded,
+        AbortOnUnwind, CONFIG, arena_on, locked, locked_as_read, mapped, recorded_as,
     };
     use super::inputs;
     use super::station::{Started, limits, on_stderr};
@@ -541,14 +542,18 @@ fn the_non_holder_hands_the_library_no_command_its_run_does_not_name() {
     // and, only behind it, the read of the function. An entry read from the mappings file carries no mark.
     let (claim, found) = ahead(&host, &function, run, None)
         .unwrap_or_else(|error| panic!("the run refused ahead of its environment: {error}"));
-    let (mut lock, env) = bound();
+    let (mut lock, mappings) = locked();
     // The claim and `found` are of the entry the owner lock holds: mappings that changed between this case's
     // read and the lock's end the case here, ahead of every attach.
-    locked_as_read(&lock, &read, None).unwrap_or_else(|why| panic!("{why}"));
-    if run == Run::Register {
-        recorded(&mut lock, &host, &Imds::connect(60).unwrap(), 1);
-        held_to_entry(&lock, 1).unwrap_or_else(|why| panic!("{why}"));
-    }
+    let check = || {
+        locked_as_read(&lock, &read, None)?;
+        if run == Run::Register {
+            recorded_as(&mut lock, &host, 1, || Imds::connect(60).unwrap())?;
+        }
+        Ok(())
+    };
+    let behind = start_behind(check, || super::super::started(&mappings));
+    let ((), env) = behind.unwrap_or_else(|why| panic!("{why}"));
     let arena = arena_on(TestPlatform::linux(), 16, 5);
     let registration = ArenaRegistration::register(&env, &arena, dma(run)).unwrap();
     // Declared behind the registration, so an unwind aborts before the arena unmaps under a controller that may
