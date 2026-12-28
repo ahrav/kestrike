@@ -5137,9 +5137,12 @@ fn cargo_test(words: &[Word]) -> Option<CargoTest> {
 /// the lane script it returns no path that [`documented`] holds to a documentation case: a filter
 /// behind the word `--doc`, and the path of a counted entry of the lane's list of such cases. The
 /// reader follows no expansion, so a path that a later line cuts out of an entry's text is not
-/// read. It reads the lane script through [`read`] and ends a line at a line feed alone, as Bash
-/// does: a carriage return is a character of its line, so it closes no quote and a `#` behind it
-/// starts no comment.
+/// read. It reads the lane script through [`read`] and ends a line at a line feed. One carriage
+/// return directly ahead of that line feed is part of the line's end, as a checkout that converts
+/// line endings writes it, and the line's readers get the line without it. Every other carriage
+/// return is a character of its line, where it closes no quote and a `#` behind it starts no
+/// comment: one inside a line, a second one ahead of the line feed, and one at the script's end
+/// with no line feed behind it.
 ///
 /// A path of the lane script takes its command from one of two places, asked in this order: the
 /// row of [`DECLARED`] whose declaration holds the path ([`declared`]), and the Cargo test command
@@ -5151,7 +5154,11 @@ fn cargo_test(words: &[Word]) -> Option<CargoTest> {
 fn script_names(top: &Path) -> Result<Vec<ScriptName>, Error> {
     let mut names = Vec::new();
     let mut open = None;
-    for line in read(&top.join(LANE_SCRIPT))?.split('\n') {
+    for line in read(&top.join(LANE_SCRIPT))?.split_inclusive('\n') {
+        let line = match line.strip_suffix('\n') {
+            Some(ended) => ended.strip_suffix('\r').unwrap_or(ended),
+            None => line,
+        };
         let code = shell_code(line);
         let words = shell_words(code);
         let row = declared(code, &words, &mut open);
