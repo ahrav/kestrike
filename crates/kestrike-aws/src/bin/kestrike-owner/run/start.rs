@@ -18,9 +18,12 @@
 //!   judged plan alone, by one call (`Plan::dataplane`), and the endpoint's caps by no other road than
 //!   `Plan::owner`.
 //! - BUDGETS-HELD: the start checks the host's available memory after planning and before initializing the
-//!   storage, its first budgeted allocation. A failed reading, or a reading below `plan::budgets`, ends the
+//!   storage, its first budgeted allocation. A failed reading, or a reading below `Plan::budgets`, ends the
 //!   run with `End::Failed` before storage initialization. For a low reading, the diagnostic reports the
-//!   available and required byte counts. The check covers this owner alone.
+//!   available and required byte counts. That check covers this owner alone. The start then enters
+//!   `Plan::budgets` under its configuration's path in the host's table of owner budgets
+//!   (`OwnerBudgets::enter`) and keeps the entry until the run returns. A refused entry ends the run with
+//!   `End::Failed`.
 //! - NAMESPACE-BEFORE-STORAGE: After accepting the plan, the run checks the host time namespace before calling
 //!   `plan.storage`. On refusal, the run ends with `End::Failed` and the line
 //!   `the time namespace is refused: {refused}`.
@@ -72,17 +75,20 @@
 //!   where standard error still takes a line, and by its status, but for the three ends that keep their
 //!   own (`lines::written`).
 
+use std::cell::OnceCell;
 use std::ffi::OsString;
 use std::fmt::{self, Display};
 use std::fs::File;
 use std::io::{self, Write};
 use std::os::fd::RawFd;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use kestrike::bind::supervise::frames;
-use kestrike::bind::{BootMarkRefusal, FreshRecords, Host, Metadata, OwnerLock};
+use kestrike::bind::{
+    BootMarkRefusal, DEVICE_LOCKS, FreshRecords, Host, Metadata, OwnerBudgets, OwnerLock,
+};
 use kestrike::failover::assignment::Content;
 use kestrike::failover::attachments::InstanceId;
 use kestrike::failover::identity::Key;
@@ -97,7 +103,7 @@ use kestrike::host::link::Incarnation;
 use kestrike::host::plan::{self, Plan};
 use kestrike::host::time_namespace::{self, Source};
 use kestrike::host::{HostGate, Inputs, LabQualification};
-use kestrike::native::{Ended, bring_up};
+use kestrike::native::{Ended, MarkKeeper, bring_up};
 use kestrike::net::OwnerConfig;
 use kestrike::storage::{CpuSet, EngineBudget, LinuxPlatform, Storage};
 
@@ -207,6 +213,9 @@ pub(crate) struct Start<'a> {
     pub(crate) cpus: &'a dyn Fn() -> Result<(CpuSet, u32), String>,
     /// `memory` returns the host's available memory in bytes or an error message (BUDGETS-HELD).
     pub(crate) memory: &'a dyn Fn() -> Result<u64, String>,
+    /// `entered` records the owner's byte budget under its configuration path in the host's table of owner
+    /// budgets, or returns the refusal message.
+    pub(crate) entered: &'a dyn Fn(&Path, u64) -> Result<(), String>,
     pub(crate) err: &'a mut dyn Write,
     pub(crate) lines: &'a dyn Fn() -> io::Result<Lines>,
 }
@@ -227,7 +236,10 @@ pub(crate) fn invoked(words: &[OsString]) -> Option<u8> {
     }
     quiet_panics();
     let host = Host::system();
-    let run = || on(&host, words, &mut io::stderr(), &Lines::standard);
+    let run = || {
+        let locks = Path::new(DEVICE_LOCKS);
+        on(&host, locks, words, &mut io::stderr(), &Lines::standard)
+    };
     match catch_unwind(AssertUnwindSafe(run)) {
         Ok(status) => Some(status),
         Err(unwound) => {
@@ -264,16 +276,24 @@ pub(crate) fn permits_format(content: Content) -> Result<(), String> {
 /// would then remove a mark it is to refuse over.
 pub(crate) fn on(
     host: &Host,
+    locks: &Path,
     words: &[OsString],
     err: &mut dyn Write,
     lines: &dyn Fn() -> io::Result<Lines>,
 ) -> u8 {
+    let entry = OnceCell::new();
     let start = Start {
         host,
         identity: &|| host.shown_instance_and_boot(),
         metadata: &crate::lab::Service,
         cpus: &plan::recovery_cpus,
         memory: &|| host.available_memory().map_err(|error| error.to_string()),
+        entered: &|owner, budgets| match OwnerBudgets::enter(host, locks, owner, budgets) {
+            Ok(made) => entry
+                .set(made)
+                .map_err(|_| "the run holds an entry of the host's table".to_owned()),
+            Err(refused) => Err(refused.to_string()),
+        },
         err,
         lines,
     };
@@ -305,8 +325,7 @@ impl Display for Unheld {
 }
 
 /// `held` checks the host's available memory against the budgets of a single owner (BUDGETS-HELD).
-pub(crate) fn held(reading: Result<u64, String>) -> Result<(), Unheld> {
-    let budgets = plan::budgets();
+pub(crate) fn held(reading: Result<u64, String>, budgets: u64) -> Result<(), Unheld> {
     match reading {
         Err(failed) => Err(Unheld::Unread(failed)),
         Ok(available) if available < budgets => Err(Unheld::Short { available, budgets }),
@@ -483,8 +502,11 @@ impl Start<'_> {
             return self.ended(End::Failed, line);
         }
         // BUDGETS-HELD: storage initialization makes the first budgeted allocation.
-        if let Err(unheld) = held((self.memory)()) {
+        if let Err(unheld) = held((self.memory)(), plan.budgets()) {
             return self.ended(End::Failed, unheld);
+        }
+        if let Err(refused) = (self.entered)(words.config.as_path(), plan.budgets()) {
+            return self.ended(End::Failed, refused);
         }
         let storage = match plan.storage(LinuxPlatform) {
             Ok(storage) => storage,
@@ -636,7 +658,7 @@ impl Start<'_> {
                 key: Key::attachment(assignment.fields().incarnation),
             };
             let mut stage = Stage::new(host, lock, &mappings, plan.spdk(), limits);
-            let mut budget = EngineBudget::new(plan::BUDGET);
+            let mut budget = EngineBudget::new(plan.allowance());
             let custody = left(|| {
                 keys.with_view(|keys| {
                     let parts = Parts {
@@ -663,7 +685,7 @@ impl Start<'_> {
                     bring_up(
                         &dataplane,
                         &mappings,
-                        lock,
+                        MarkKeeper::Caller(lock),
                         Arc::new(Parked),
                         &lines.err,
                         LinuxPlatform,

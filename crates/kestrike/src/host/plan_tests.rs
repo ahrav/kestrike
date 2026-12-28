@@ -32,7 +32,7 @@ use crate::failover::records::{
 use crate::failover::report::RecoveryStatus;
 use crate::failover::restart::FENCE_ROUNDS;
 use crate::failover::single_reach::tests::{created, first_generation, single};
-use crate::host::config::{Client as Peer, Config, RESERVATION_COMMANDS};
+use crate::host::config::{Client as Peer, Config, ENGINE_BYTES, RESERVATION_COMMANDS};
 use crate::host::duties::{Duties, Periods, Records};
 use crate::host::fencer::{Admitted, Fencer};
 use crate::host::fencer_tests::{Driving, connected, shared_table};
@@ -114,6 +114,7 @@ pub(in crate::host) fn configured() -> Config {
         volume_bytes: 1 << 30,
         keys_max: 1024,
         object_bytes: 253_888,
+        engine_bytes: ENGINE_BYTES,
         attachment: InstanceId::new("i-0123456789abcdef0").unwrap(),
     }
 }
@@ -808,8 +809,8 @@ fn a_client_count_past_the_write_share_is_refused_with_the_clients_key() {
 /// handed: a volume on which the layout's four checkpoint slots do not fit, a volume off the storage's unit, a
 /// key count whose entry cap passes its type, a volume whose warm guard
 /// passes the plan's limit and a key count whose slots alone pass it.
-/// The refusals at the guard's limit and at the engine budget say which
-/// keys lower each charge and that a sizing which needs them as they are needs more than one owner.
+/// Both refusals name the settings that reduce the charge. The guard refusal calls for multiple owners when the
+/// required settings exceed the guard limit.
 #[test]
 fn a_sizing_value_its_constructor_refuses_is_refused_with_the_sizing_keys() {
     let sizing = vec!["volume_bytes", "keys_max", "object_bytes"];
@@ -893,11 +894,12 @@ fn a_sizing_value_its_constructor_refuses_is_refused_with_the_sizing_keys() {
         ..configured()
     };
     let (keys, words) = refusal(&crowded);
-    assert_eq!(keys, sizing);
+    assert_eq!(keys, super::ENGINE);
     let over = "storage: EngineBudgetExceeded { limit: 268435456, used: 0, requested: ";
-    let lowered = " }; the engine budget is the plan's and no key sets it; the charge grows with the entry cap, \
+    let lowered = " }; the engine budget is `engine_bytes`; the charge grows with the entry cap, \
         `keys_max` and the spare slots, and with the units of `volume_bytes`, so fewer keys or a smaller \
-        `volume_bytes` lower it, and a workload that needs both as they are needs more than one owner; on one \
+        `volume_bytes` lower it, and a workload that needs both as they are needs more than one owner or a \
+        larger `engine_bytes`, which the host's memory bounds; on one \
         device a `volume_bytes` below the device's size is admitted, and the rest of the device then stays \
         unused";
     assert!(
@@ -922,7 +924,7 @@ fn a_sizing_value_its_constructor_refuses_is_refused_with_the_sizing_keys() {
     };
     assert!(planned(&wide_volume(1 << 30)).is_ok());
     let (keys, words) = refusal(&wide_volume(1 << 36));
-    assert_eq!(keys, sizing);
+    assert_eq!(keys, super::ENGINE);
     assert!(
         words.starts_with(over) && words.ends_with(lowered),
         "{words}"
@@ -1775,11 +1777,11 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
         receive: &receive,
     };
     let side = serving.map_or(0, |_| {
-        let mut priced = EngineBudget::new(BUDGET);
+        let mut priced = EngineBudget::new(plan.allowance());
         CapturePolicy::new(plan.capture, 0, &mut priced).expect("the plan's side list alone");
         priced.used()
     });
-    let mut budget = EngineBudget::new(BUDGET).stating(side);
+    let mut budget = EngineBudget::new(plan.allowance()).stating(side);
     let round = || {
         let now = (turn.get() + 1) * ROUND_US;
         turn.set(turn.get() + 1);
@@ -4023,12 +4025,19 @@ fn a_plan_of_a_larger_object_starts_warm_over_the_volume_of_a_plan_of_the_equal_
         volume_bytes: 1 << 23,
         keys_max: 12,
         object_bytes: 253_888,
+        engine_bytes: 2 * ENGINE_BYTES,
         ..six_keys()
     };
     let (small, large) = (planned(&filling), planned(&starting));
     let (small, large) = (
         small.expect("twelve keys of 16 KiB plan"),
         large.expect("twelve keys at the limit plan"),
+    );
+    let limits = (small.storage.engine_budget(), large.storage.engine_budget());
+    assert_eq!(
+        (limits.0.limit(), limits.1.limit()),
+        (1 << 28, 1 << 29),
+        "the restart's engine budget is twice the filling tenure's"
     );
     assert_eq!(small.layout().entries, 12 + 64);
     let floor = large.storage.volume().maintenance;
@@ -5143,7 +5152,7 @@ fn two_clients_that_put_back_to_back_on_a_full_cache_find_a_slot_while_evictions
 }
 
 fn filling_and_evicted_slots(plan: &Plan) -> usize {
-    3 * plan.owner.put.puts as usize
+    2 * plan.owner.put.puts as usize
 }
 
 #[test]
@@ -5265,7 +5274,7 @@ fn warm_open(
             formatter,
             plan.depth(),
             TICK,
-            &mut EngineBudget::new(BUDGET),
+            &mut EngineBudget::new(plan.allowance()),
         );
         let mut volume = attach.map_err(|(error, _)| error).expect("the attach");
         let (mut asked, mut out) = (false, Vec::with_capacity(16));
@@ -5330,7 +5339,7 @@ fn warm_open(
     let (disk, control) = device();
     inline(|| {
         let clock = ScriptedClock::trusted();
-        let mut budget = EngineBudget::new(BUDGET);
+        let mut budget = EngineBudget::new(plan.allowance());
         let attach = Attached::attach(
             &storage,
             arena,
@@ -5848,7 +5857,7 @@ fn one_owner_s_plan_admits_the_table_s_keys_at_one_tib_and_no_payload_past_the_g
         }
         assert_eq!(admitted, keys, "{object}");
         let past = sized(TIB, object, keys + 1).expect_err("one key more");
-        assert_eq!(past.keys, ["volume_bytes", "keys_max", "object_bytes"]);
+        assert_eq!(past.keys, super::ENGINE);
         assert!(past.refusal.starts_with(ENGINE), "{}", past.refusal);
         for more in (2..=4096).chain((13..32).map(|step| 1 << step)) {
             let plans = sized(TIB, object, keys + more).is_ok();
@@ -5865,6 +5874,226 @@ fn one_owner_s_plan_admits_the_table_s_keys_at_one_tib_and_no_payload_past_the_g
     }
     let owners = OWNER_KEYS_AT_ONE_TIB.map(|(_, keys)| 10_000_000_u64.div_ceil(keys));
     assert_eq!(owners, OWNERS_OF_TEN_MILLION_KEYS);
+}
+
+#[test]
+fn the_plan_admits_a_sizing_at_an_engine_bytes_of_its_charge_and_refuses_it_one_byte_under() {
+    let keyed = |keys_max, engine_bytes| {
+        planned(&Config {
+            volume_bytes: 2 << 30,
+            keys_max,
+            object_bytes: KIB,
+            engine_bytes,
+            ..configured()
+        })
+    };
+    let past = keyed(1_835_008, ENGINE_BYTES).expect_err("64 keys past the default's most");
+    let named = ["volume_bytes", "keys_max", "object_bytes", "engine_bytes"];
+    assert_eq!(past.keys, named);
+    let asked = "storage: EngineBudgetExceeded { limit: 268435456, used: 0, requested: 303971600 }; the \
+        engine budget is `engine_bytes`; ";
+    assert!(past.refusal.starts_with(asked), "{}", past.refusal);
+    let lifted =
+        "needs more than one owner or a larger `engine_bytes`, which the host's memory bounds";
+    assert!(past.refusal.contains(lifted), "{}", past.refusal);
+    let most = keyed(1_834_944, ENGINE_BYTES).expect("the default's most keys");
+    assert_eq!(most.budgets(), 2_415_919_104);
+    let plan = keyed(1_835_008, 303_971_600).expect("the sizing plans at its charge");
+    assert_eq!(plan.storage.engine_budget().limit(), 303_971_600);
+    assert_eq!(plan.budgets(), 303_971_600 + (2 << 30));
+    let under = keyed(1_835_008, 303_971_599).expect_err("one byte under the charge");
+    assert_eq!(under.keys, named);
+    let limit =
+        "storage: EngineBudgetExceeded { limit: 303971599, used: 0, requested: 303971600 }; ";
+    assert!(under.refusal.starts_with(limit), "{}", under.refusal);
+    let widest = keyed(1_024, u64::MAX).expect_err("a sum past 64 bits");
+    assert_eq!(
+        (widest.keys, widest.refusal.as_str()),
+        (&["engine_bytes"][..], "the owner's budgets pass their type")
+    );
+    let wide = keyed(1_024, u64::MAX - (2 << 30)).expect("the widest sum");
+    assert_eq!(wide.budgets(), u64::MAX);
+}
+
+#[test]
+fn the_start_s_allowance_and_the_capture_s_headroom_stand_at_one_gib_under_the_absent_key_and_follow_the_entries_past_it()
+ {
+    let present = [
+        (1 << 30, KIB, 1_834_944),
+        (8 << 30, KIB, 1_834_172),
+        (TIB, 4 * KIB, 1_533_878),
+        (TIB, super::OBJECT_LIMIT, 1_533_878),
+    ];
+    for (volume, object, keys) in present {
+        let plan = sized(volume, object, keys).expect("the sizing plans");
+        let past = sized(volume, object, keys + 1).expect_err("one key more");
+        assert!(past.refusal.starts_with(ENGINE), "{}", past.refusal);
+        assert_eq!(
+            (plan.allowance(), plan.headroom(), plan.budgets()),
+            (1 << 30, 1 << 30, 2_415_919_104),
+            "{volume} {object}"
+        );
+    }
+    let keyed = |keys_max, engine_bytes| {
+        planned(&Config {
+            volume_bytes: 128 << 30,
+            keys_max,
+            object_bytes: KIB,
+            engine_bytes,
+            ..configured()
+        })
+    };
+    for (keys, engine) in [(8_000_000_u64, 2_u64 << 30), (20_000_000, 4 << 30)] {
+        let short = keyed(keys, 1 << 30).expect_err("an engine budget of 1 GiB");
+        assert_eq!(short.keys, super::ENGINE, "{keys}");
+        let plan = keyed(keys, engine).expect("the sizing plans");
+        let entries = keys as usize + 64;
+        let (allowance, headroom) = (plan.allowance(), plan.headroom());
+        // The startup allowance's upper bound reserves 512 MiB for fixed charges and roughly 1/16 extra for
+        // per-entry charges.
+        let start = 353 * entries..=375 * entries + (1 << 29);
+        assert!(start.contains(&allowance), "{keys}: {allowance}");
+        let pass = 188 * entries..=200 * entries + (1 << 20);
+        assert!(pass.contains(&headroom), "{keys}: {headroom}");
+        assert_eq!(plan.budgets(), engine + (allowance + headroom) as u64);
+        let serving = plan.serving(Plane(Box::new(fresh_tests::plane())), configured().periods);
+        let held = serving.capture.map(|(_, headroom, _)| headroom.limit());
+        assert_eq!(held, Some(headroom), "{keys}");
+    }
+}
+
+#[test]
+fn a_warm_attach_past_the_default_s_keys_fits_the_plan_s_allowance_beside_the_start_s_other_charges()
+ {
+    let bytes = 64_u64 << 30;
+    let rows = [
+        (None, 1_880_000_u64, 1_u64 << 30, false),
+        (None, 2_050_000, 1 << 30, true),
+        (Some(DeviceKind::Nvme), 2_050_000, 1 << 30, true),
+        (None, 8_000_000, 2 << 30, true),
+    ];
+    for (kind, keys, engine, past) in rows {
+        let config = Config {
+            volume_bytes: bytes,
+            keys_max: keys,
+            object_bytes: KIB,
+            engine_bytes: engine,
+            ..configured()
+        };
+        let entry = kind.map(mapped);
+        let plan = Plan::of(&config, cpus(), entry.as_ref()).expect("the sizing plans");
+        let layout = plan.layout();
+        let journal = four_suffixes(delta_blocks(&layout));
+        let arena = arena_of(&plan);
+        let device = || {
+            let (queue_depth, max_transfer, facts) = match kind {
+                None => (16, 262_144, facts_for(bytes, 262_144)),
+                Some(_) => (24, 131_072, nvme_facts(bytes)),
+            };
+            let sim = SimConfig {
+                seed: 7,
+                capacity: bytes,
+                queue_depth,
+                max_transfer,
+                form: StatusForm::Kernel,
+                mode: Mode::Direct,
+                script: SCRIPT,
+            };
+            sim_attached(sim, media(bytes), facts).0
+        };
+        let warm = || {
+            let authority = ServingAuthority::fixture();
+            let session = authority.session();
+            let record = ShardRecord {
+                shard: session.shard(),
+                generation: session.generation(),
+                checkpoint: Some(NamedCheckpoint {
+                    units: layout.slot_units,
+                    ..NamedCheckpoint::default()
+                }),
+                ancestry: Ancestry::new(&journal).unwrap(),
+                ..fresh_tests::shard_record(0)
+            };
+            let source = WarmSource::new(&record, layout, session, &fenced(&[])).unwrap();
+            carrying(authority, source)
+        };
+        let (full, cold, beside) = {
+            let storage = plan.storage(TestPlatform::heap(4096));
+            let storage = storage.expect("the storage initializes");
+            let (disk, clock) = (device(), ScriptedClock::trusted());
+            let charge = |authority: &ServingAuthority| {
+                let depth = plan.depth();
+                Attached::attach_charge(&storage, &arena, &disk, &*clock, authority, depth, TICK)
+                    .unwrap()
+            };
+            let (full, cold) = (charge(&warm()), charge(&ServingAuthority::fixture()));
+            let mut side = EngineBudget::new(usize::MAX);
+            CapturePolicy::new(plan.capture, 0, &mut side).expect("the side list alone");
+            let attached = Attached::attach(
+                &storage,
+                &arena,
+                device(),
+                ScriptedClock::trusted(),
+                ServingAuthority::fixture(),
+                plan.depth(),
+                TICK,
+                &mut EngineBudget::new(plan.allowance()),
+            );
+            let attached = attached.map_err(|(error, _)| error).expect("a cold attach");
+            let dataplane = plan.dataplane();
+            let peers = dataplane.peers.len();
+            let caps = plan.owner(&storage).expect("the plan's caps");
+            let clients = u16::try_from(peers).unwrap();
+            let endpoint = Owner::<'_, '_, '_, _, _, Mux<'_>>::charges(&caps, &attached, clients);
+            let endpoint = endpoint.and_then(|charges| charges.total()).unwrap();
+            let responses = arena.config().pool(PoolKind::ReadResponse).count as usize;
+            let native = 2 * PacketMempool::ARENA_CHARGE
+                + PacketMempool::payload_charge(dataplane.descriptors).unwrap()
+                + Addressing::charge(peers).unwrap()
+                + peers * size_of::<Station>()
+                + Burst::<EnaPort<'_>>::charge(responses, peers, dataplane.batch).unwrap();
+            let beside = arena.config().charge() + native + endpoint + side.used();
+            (full, cold, beside)
+        };
+        let allowance = plan.allowance();
+        assert!(
+            full + beside <= allowance,
+            "{kind:?} {keys}: {full} + {beside} of {allowance}"
+        );
+        assert_eq!(
+            BUDGET < full + beside,
+            past,
+            "{kind:?} {keys}: {full} + {beside}"
+        );
+        let started = |budget: usize| {
+            let storage = plan.storage(TestPlatform::heap(4096));
+            let storage = storage.expect("the storage of a start");
+            let mut left = EngineBudget::new(budget - beside);
+            let (clock, depth) = (ScriptedClock::trusted(), plan.depth());
+            let volume = Attached::attach(
+                &storage,
+                &arena,
+                device(),
+                clock,
+                warm(),
+                depth,
+                TICK,
+                &mut left,
+            );
+            volume
+                .map_err(|(error, _)| error)
+                .expect("the start attaches");
+            left.used()
+        };
+        assert_eq!(started(allowance), full, "{kind:?} {keys}: the warm plan");
+        if past {
+            assert_eq!(
+                started(BUDGET),
+                cold,
+                "{kind:?} {keys}: the cold plan under 1 GiB"
+            );
+        }
+    }
 }
 
 #[test]

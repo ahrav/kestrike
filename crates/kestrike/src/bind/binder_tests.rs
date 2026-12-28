@@ -6650,7 +6650,9 @@ fn the_release_case_supervision_panics_with_the_child_and_the_base_on_a_child_un
 #[test]
 fn bind_refuses_an_override_with_edge_whitespace_before_any_write() {
     let file = format!("sys/bus/pci/devices/{BDF}/driver_override");
-    for text in [" nvme\n", "nvme \n", " \n"] {
+    let beyond = format!("{}\n", "n".repeat(65_536));
+    for text in [" nvme\n", "nvme \n", " \n", &beyond] {
+        let shown = &text[..text.len().min(8)];
         let fixture = Fixture::new(4096);
         fixture.file(&file, text);
         let binder = new_binder(&fixture);
@@ -6662,11 +6664,12 @@ fn bind_refuses_an_override_with_edge_whitespace_before_any_write() {
                     "driver_override"
                 )))
             ),
-            "{text:?}: {refused:?}"
+            "{shown:?}: {refused:?}"
         );
-        assert!(untouched(&binder), "{text:?}");
-        assert!(!mappings_path(&fixture.state_dir()).exists(), "{text:?}");
-        assert_eq!(fs::read_to_string(fixture.root.join(&file)).unwrap(), text);
+        assert!(untouched(&binder), "{shown:?}");
+        assert!(!mappings_path(&fixture.state_dir()).exists(), "{shown:?}");
+        let left = fs::read_to_string(fixture.root.join(&file)).unwrap();
+        assert!(left == text, "{shown:?}: the override's bytes changed");
     }
     let fixture = Fixture::new(4096);
     fixture.file(&file, "nvme\n");
