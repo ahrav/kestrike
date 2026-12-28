@@ -700,8 +700,8 @@ that made the tool `judge-kani` the one implementation of the Kani judge.
 The `quint` lane runs `bash scripts/tool.sh quint-check`. Ahead of its first case the runner
 holds the program behind `--quint` and the `java` on `PATH` to the versions that
 `verification/quint/expected.json` declares, as [the Quint guide](../../quint/README.md) states.
-The Rust runner selects all 47
-families through `RUN_TABLE` and preserves the declaration order. The `cases` word prints one
+The Rust runner selects the registered families through `RUN_TABLE` and
+preserves the declaration order. The `cases` word prints one
 JSON array in that order with case fields, input texts and the projection module for each join
 projection. `cases --fields` prints every case from its declaration alone, with empty `inputs` and a
 null `module`, and gives each case the member `stepped`, whose fields
@@ -722,6 +722,21 @@ in no recording either, and its family's test file holds it. The family CLI test
 outputs and refusals. The loss writer's recording test in
 `crates/kestrike-tools/src/fixtures/loss_tests.rs` checks the frozen writer blob ID and the row
 counts.
+
+A model file can hold a second module behind its first, as `quint/suffix.qnt` holds `suffixClosed`.
+`opening_end` of `crates/kestrike-tools/src/quint_check/forms.rs` gives the end of the first one: behind the
+first line that is `}` where a later line opens with `module `, and the file's end where none does. The
+text up to there is the copy that every case over the first module takes and that a join takes of each
+source, and it is what the replay traces' `model_sha256` and the recordings' pins digest. The writer
+`suffix_fixtures` puts that text into a new directory under `TMPDIR`, hands it to the shared trace
+writer as the model and removes the directory. So a change of the second module moves none of them. The cases over the second module copy the
+whole file. The two readers of a model's credited properties (`crates/kestrike-tools/src/judge_quint/properties.rs`
+and `crates/kestrike-tools/src/verify_receipts/models.rs`) take a copy of either extent as the file's own,
+and they look a property up over the whole file, so no value of the second module takes the name of one of
+the first. `quint/joins.qnt` is read apart from this: its typecheck copies the whole file, and each other case
+one projection. The suffix family also lists the cases over `quint/attempt.qnt`. Each takes that file
+whole beside the first module of `quint/suffix.qnt`, and the two readers of credited properties, which
+look a family's properties up in the file of the family's name, credit none of its own.
 
 `crates/kestrike-tools/src/quint_check/added_cases.json` lists each case that the Rust runner
 declares beyond the rows of the recorded documents: its family, its name and the case the runner
@@ -746,10 +761,13 @@ cases whose search and whose mutation the added case shares. Each other added mi
 argv of a recorded case of its form under its own invariant, and holds its `case.qnt` to a digest
 of its own. While `quint/mint.qnt` has the recorded blob, the test applies the case's mutation and
 holds the mutated `mint.qnt` to a second digest; where the blob differs, it skips both.
-The join family's case takes its
+The join family's mutant
+`join-coverage-preserve-mutant-acknowledged-entry-stays-live` takes its
 fields, argv and source digests from the recorded row of a mutant of the same projection, and
 the digest of its `case.qnt` from the join family's program of the frozen Python runner, run over the
-recorded `joins.qnt`.
+recorded `joins.qnt`. The fourteen cases of the projection `coverage-replacement` take their fields and argv
+from the recorded rows of `coverage-preserve`, whose prefix they share, under their own bound,
+invariants and replacements, and hold each `case.qnt` to a digest of its own.
 The preserve family's case takes its
 fields, its argv and the digest of its model copy from the recorded rows of the mutant whose model
 copy it shares and of the run whose recipe it follows, with each text of its replacement behind the
@@ -807,7 +825,8 @@ which changed behind the document's `commit`, it gives the changed model's blob,
 A recording whose header holds `again` took the rows it names over a later tree: each path of
 `again.paths` taken from the commit `again.commit`, at the blob that `again.blobs` names, or the
 head's `blobs` where `again` holds none, and each path of `again.changed` written from the
-document that holds its text. In `quint_check/traces_recorded.json`,
+document that holds its text. In `quint_check/join_recorded.json`, `quint_check/join_cli_recorded.json`,
+`quint_check/traces_recorded.json`,
 `quint_check/standbys/native_recorded.json`, `quint_check/standbys/tables_recorded.json`,
 `quint_check/standbys/writer_recorded.json` and `tests/quint_check_command_recorded.json` the header's
 `again` is a list of such objects, one for each set of rows the recording took over a later tree, and each
@@ -824,6 +843,21 @@ laid this way under five recordings: the 44 input rows of `coverage_recorded.jso
 `the-join-family-runs-a-case` of `tests/quint_check_command_recorded.json`. Each row took the SHA-256
 of its copy of the model from the tool's `quint-check cases` at that commit, the two command rows the
 copy's byte length as well, and each keeps every other part of its first record.
+The suffix model that holds the closed end, the three roads of a planned transfer and the steps of a
+tenure whose ring turns was laid this way under four recordings, with the `quint/joins.qnt` that carries
+its twelve further variables and also holds the module `coverageReplacement`. In `suffix_recorded.json`:
+the 119 input rows and the refusal rows that render the model; the fields of eight case rows, whose two
+runs, their reach twins and one mutant take other recipes and whose three further mutants replace other
+text; the whole row of one mutant that takes another recipe, replacement and property; and the row of
+`suffix-mutant-transfer-on-earlier-publish` taken out. In `suffix_run_recorded.json`: each digest of the
+model's copy, with the probes and results of the six cases of other recipes in its roster. In
+`join_recorded.json` and `join_cli_recorded.json`: the two pins, the typecheck rows and the rows of the
+join of capture with suffix. The two rows of `suffix_recorded.json` whose replacement no declared case
+makes, `pure val J = 4` by `pure val J = 3` and by `pure val J = 5`, took the SHA-256 of the model's first
+module behind it. `blobs` of the two suffix heads names the blob of that module, and `PROVENANCE` of
+`tests/quint_suffix.rs` holds the second head whole. The tool `suffix_fixtures` wrote the 40 replay traces
+at that commit. The cases that the family adds, those of the ring among them, stand in `added_cases.json`
+and take no row of these recordings.
 Each of these recordings states in `again.command` how the tool gave the rows. The tool
 `tenure-fixtures` wrote the 21 traces at the commit that `traces_recorded.json` names, and its own
 recording is `quint_check/tenure/writer_recorded.json`. The eighteen cases of the resume stand in

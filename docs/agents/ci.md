@@ -2374,9 +2374,26 @@ when the step's test selection or the nightly pin changes.
   took 1,181 case-seconds at eight workers one case at a time on that host
   under the same versions, `loss-succession-safety-flights` 350 seconds for
   29,502,120 distinct states,
+  the 174 TLC and typecheck cases of the suffix family over the model that holds a
+  closed end to what each load took and a refused load to the record it read,
+  which took 4,379 case-seconds at eight
+  workers three cases at a time on that host under the same versions,
+  1,192 of them in the twelve cases of the close of admission and 626 in the
+  seventeen of `quint/attempt.qnt`, `suffix-safety` 575 seconds for 11,073,948
+  distinct states, the two searches that share `closedSafety` 467 and 460 for
+  20,173,323 each, `suffix-attempt-safety` 302 for 8,587,070 and the two
+  searches behind a lost tenure 283 and 207,
   the 19 overlap cases of the configuration `W`, which took 93 case-seconds at
   eight workers one case at a time on that host under the same versions,
   `overlap-W-bound` 7 seconds for 367,190 distinct states,
+  the fourteen join cases of the projection `coverage-replacement`, which took
+  614 case-seconds at eight workers one case at a time on that host under the
+  same versions, `join-coverage-replacement-safety` 449 seconds for 11,265,567
+  distinct states,
+  the 97 payload cases, which took 1,463 case-seconds at eight workers one case
+  at a time on a 32-vCPU share of a Graviton4 host under the same versions,
+  `payload-safety` 321 seconds for 6,629,078 distinct states and
+  `payload-beside-safety` 198 for 4,168,858,
   the `tenure-replay` case, whose test regenerated its 22 traces eight Quint
   runs at a time and replayed them in 21.1 to 21.7 seconds in three runs on an
   8-vCPU aarch64 host under Quint 0.33.0 and that host's aarch64 build of
