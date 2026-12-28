@@ -61,6 +61,8 @@ pub(super) fn remote(dir: &std::path::Path) -> Result<Clocked, String> {
     Remote::adopt(dir, (RUN, CYCLE), largest(), (clock, SPAN))
 }
 
+/// The fixture requests an unbounded wait. The owner caps each PUT's wait at `max_wait_us`, which the host plan sets
+/// to 30 s.
 pub(super) const UNBOUNDED_US: u64 = u64::MAX;
 
 pub(super) fn awaiting<'e>(

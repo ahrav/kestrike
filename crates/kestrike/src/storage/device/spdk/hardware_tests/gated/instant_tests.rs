@@ -334,19 +334,23 @@ fn the_start_and_the_owner_route_one_observed_value_and_hand_the_unit_one_reader
     }
 }
 
+pub(super) fn unnamed_sink() -> std::fs::File {
+    let dir = crate::scratch::own_dir(&crate::bind::fixture::temp_base(), "gated-sink", 0o700);
+    let opened = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(dir.join("standard-error"));
+    std::fs::remove_dir_all(&dir).unwrap();
+    opened.unwrap()
+}
+
 /// `heard` runs `body` and returns it with what the process wrote to its standard error meanwhile. Its caller
 /// is a child that writes the cell's lines to its own descriptors.
 pub(super) fn heard<T>(body: impl FnOnce() -> T) -> (Option<T>, String) {
     use std::io::{Read, Seek};
     use std::os::fd::AsFd;
-    let path = std::env::temp_dir().join(format!("kestrike-instant-{}", std::process::id()));
-    let opened = std::fs::File::options()
-        .read(true)
-        .write(true)
-        .create_new(true)
-        .open(&path);
-    let mut sink = opened.unwrap();
-    std::fs::remove_file(&path).unwrap();
+    let mut sink = unnamed_sink();
     let ran = crate::exact_child::on_standard_error(sink.as_fd(), body);
     let mut written = String::new();
     sink.rewind().unwrap();

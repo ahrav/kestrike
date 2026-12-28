@@ -729,6 +729,24 @@ fn a_wait_status_collected_ahead_of_the_read_counts_no_kill_and_exits_with_its_o
     for (noted, exit, read) in exits {
         assert_eq!(exit_of(&noted, exit), read);
     }
+    let line = r#"{"pid":41}"#.to_owned();
+    for (sent, read) in [
+        (Unkilled::Unended("outlived its limit".to_owned()), 1),
+        (
+            Unkilled::Collected(line, "no status".to_owned()),
+            UNREAD_STATUS,
+        ),
+    ] {
+        let mut noted = Noted::default();
+        let refused = noted.took(Err(Unkilled::Unsignalled("no record".to_owned())));
+        assert_eq!(refused, Err("no record".to_owned()));
+        assert!(noted.took(Err(sent)).is_err());
+        assert!(
+            noted.unsignalled && noted.signalled,
+            "a unit that was refused, then one whose signal went out"
+        );
+        assert_eq!(exit_of(&noted, 1), read);
+    }
 }
 
 /// `start` builds its owner for a cycle that states its kind, and refuses one that states none with the
