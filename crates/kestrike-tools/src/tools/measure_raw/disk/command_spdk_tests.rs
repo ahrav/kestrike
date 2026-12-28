@@ -745,8 +745,9 @@ fn a_signal_that_came_ahead_of_fio_s_end_refuses_the_run() {
 fn each_size_of_a_paced_point_polls_on_processors_of_its_own() {
     let cell = seated("measure-raw-apart");
     cell.write("proc/self/status", "Cpus_allowed_list:\t0-5\n");
-    cell.fact(0, "mq/0/cpu_list", "0, 2, 4\n");
-    cell.fact(0, "mq/1/cpu_list", "1, 3, 5\n");
+    for cpu in 2..6 {
+        cell.fact(0, &format!("mq/{}/cpu{cpu}", cpu % 2), "");
+    }
     let (drive, workload) = (cell.drive(0), workload());
     let shape = "--load random-read --depth 2 --queues 2 --rate 1000 --limit-s 600";
     let line = |cpus: &str| format!("{drive} --cpus {cpus} --workload {workload} {shape}");

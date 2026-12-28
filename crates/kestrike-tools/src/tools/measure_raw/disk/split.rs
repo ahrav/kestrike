@@ -5,7 +5,7 @@ use crate::measure::workload::Workload;
 
 /// `shares` holds each request size with its percent of the requests. `payloads` holds, for each of
 /// those sizes, the mean object bytes in a request of that size.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug)]
 pub(super) struct Split {
     pub(super) sha256: String,
     pub(super) shares: Vec<(u64, u64)>,
@@ -49,6 +49,20 @@ impl Split {
             shares,
             blocks,
         })
+    }
+
+    pub(super) fn largest(&self) -> u64 {
+        self.shares.iter().map(|share| share.0).max().unwrap_or(0)
+    }
+
+    pub(super) fn smallest(&self) -> u64 {
+        self.shares.iter().map(|share| share.0).min().unwrap_or(1)
+    }
+
+    pub(super) fn region(&self, drawn: bool) -> u64 {
+        let forced = self.largest().saturating_sub(1) / self.smallest();
+        let parts = if drawn { (100 * forced).max(1_024) } else { 1 };
+        self.largest().saturating_mul(parts)
     }
 
     /// `moved` holds one rate in bytes a second for each entry of `shares`, in that order, or the one
