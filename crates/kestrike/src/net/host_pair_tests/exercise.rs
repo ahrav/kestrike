@@ -1253,10 +1253,13 @@ fn check_gives_ok_for_the_two_admitted_opens_alone_and_names_the_rule_that_faile
         };
         assert_eq!((found, read), (expected, asked), "{open:?} {session:?}");
     }
-    assert_eq!(
-        accepted(None),
-        Err(Checked::failed(None, "open-line", None))
-    );
+    let unread = Checked {
+        ok: false,
+        open: None,
+        reason_code: "check:open-line".to_owned(),
+        first_hit_us: None,
+    };
+    assert_eq!(accepted(None), Err(unread));
     let refused = OpenLine::Refused("restart::Check::Held".to_owned());
     let decided = Checked {
         ok: false,
@@ -1297,6 +1300,7 @@ fn the_result_line_holds_the_six_members_alone_and_null_for_each_value_that_was_
         "refill_s",
     ];
     assert_eq!(names, six);
+    assert_eq!(unread["ok"], false);
     assert_eq!(unread["open"], Value::Null);
     assert_eq!(unread["reason_code"], "check:open-line");
     let hit = Checked {
