@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 181 |
+| Revision | 182 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) on a shard of shared reach is retired to the spare through [RB-retirement](RB-retirement.md) exit B, unless [step M1](#step-m1-recognise-the-refusal) holds its request, which is then escalated; every other refusal is escalated, with the volume retained and unchanged. For a single-reach open that ends parked `other-device` or `blank-device`, or held `format-mismatch`, the operator retains both root slots (on an atomic area the whole root area, the device's first 32,768 bytes) and the shard record and escalates to `{escalation_owner}` with the owner entry and the shard record item, and for `format-mismatch` also with the device's persistence unit where read and the last serving build's `build.digest`. The record's label prints in the `label:` line of `kestrike-record 'shard#<shard>'` ([reading a store record](README.md#reading-a-store-record)), by its state and its format ID in hexadecimal; reading a root's format ID from the device waits for its command (`TBD - BLOCKS EXECUTION`), as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a single-reach shard whose owner's host does not answer, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a parked owner over a single-reach device whose entry reads `entries.metadata` `other-device` or `blank-device` ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). No alarm row reads the label; at `E > 0` a held or parked owner entry at the record's tenure on a fresh owner report classes its shard blocked where the shard's state fixes no class and the loop does not read the owner lost (step 1's Action states the order), so `shard-blocked` can ticket it through step 1. One such entry is the exception: the entry of a restart held on a bump that was not sent ([A restart held on a store error](#a-restart-held-on-a-store-error)) gives its shard no class, so the shard reads `silent` unless its state, a lost owner or a successor's entry fixes another class, and `hold-store` is its page. |
@@ -96,7 +96,7 @@ status), in either case built from the same process's recovery status for this v
   state and each row this step reads outside the list: no second read supplies them, since a second read can meet
   the next tick's document. A row's `class` is the class its tick
   counted for the shard, so the list names every shard that tick counted as blocked, not only the one an entry
-  point named. `shard-blocked` counts a zone: while one shard of the zone reads `Blocked` a second one fires nothing on that row, so take the list again from each document read under a standing firing. Hold the document's time and the alarm's time as counts of whole seconds since the Unix epoch,
+  point named. `shard-blocked` counts a zone: while one shard of the zone reads `Blocked` a second one fires nothing on that row, so take the list again from each document read under a standing firing. The row fires on the third status in a row that counts a blocked shard and again only once 30 statuses in a row have counted none (`again` of the row in `failover/report/alarms.json`), so a second shard that turns `Blocked` meanwhile raises no ticket of its own: read every row of the list at each visit, not the first one alone, and of the other rows `shard-unserved` still pages for a second blocked shard that nobody serves, since `zones.events.begun.unserved` rises for each shard that passes its bound while another shard's alarm stands ([RB-shard-unserved](RB-shard-unserved.md)). Hold the document's time and the alarm's time as counts of whole seconds since the Unix epoch,
   which read the same in every time zone, and record each count with its time in UTC. `observed_at_us` counts
   microseconds since that epoch, and `jq -r '.tick, (.observed_at_us / 1000000 | floor, todate)'` prints a
   document's `tick`, its whole seconds and its time in UTC, a line each. Take those lines from the one read
@@ -989,7 +989,10 @@ and fewer than `self_suspect` declarations stand (DECLARED-BRAKE in `failover/de
 health bit bars no nomination and a prober's own bit bars no DEAD vote, against a host that reads declared and
 against one that reads silent; a host that suspects its own link, or whose clock is untrusted, does neither. The
 standby's own declaration counts as one toward the brake, and a fault that a host does not declare is outside the
-brake. A DEAD vote that
+brake. A declaration counts from its first declared reading until the host's healthy heartbeat, and a record that
+names the standby for one more shard of the declaring host leaves it counted. `D` windows in a row with no
+heartbeat of the host leave it out until the host's next heartbeat. The host's next boot, a directory that replaces
+its heartbeat key or moves it to another partition, and records that name the host no more end it. A DEAD vote that
 reads declared counts toward no quorum beside a silent reading: a standby that stops hearing the declaring host
 nominates no shard of it until its own reading turns declared again. The declaration
 nominates the held shard and each other shard of the host whose tenure the host's unhealthy heartbeat leaves
@@ -997,6 +1000,22 @@ out. That heartbeat lists each tenure whose last Report is younger than the rest
 tenure it lists on an active volume keeps its owner (`Watch::kept` in the same file). The takeover's
 compare-and-swap clears the standby's name, so one nomination yields at most one takeover (NAMED-STANDBY in
 `failover/takeover.rs`).
+
+The brake counts a host's declaration whatever the host still owns. A host's agent sets its health bit from the
+roles of its last accepted sync (`Agent::healthy` in `host/agent.rs`), so a host whose restart holds and that then
+reads no record keeps declaring after its standby has taken the held shard over, and every host that tracks it
+goes on counting the declaration. At the threshold of three (`SELF_SUSPECT` in `host/agent.rs`), while two such
+hosts declare, each later owner that holds is the third declaration at its own standby: that standby nominates
+nothing on declared evidence, and the later shard stays with its held owner for as long as the two read no record.
+The later hold pages as a hold does where no brake stands: at once by the row that reads its cause, on the first
+report that carries its entry (`hold-store`, `hold-device`, `hold-no-holder`, `hold-recorded-holder` and
+`unknown-recovery-write` in `failover/report/alarms.json`), and through `shard-unserved` once nobody has served
+the shard for longer than its bound. Either of two acts ends the count. Restore the two hosts' reads of the store
+([RB-store-degraded](RB-store-degraded.md)): each then accepts a sync whose records name another owner for the
+shard it lost, and its bit turns true where none of its other roles holds. Or start the two hosts' agents again:
+an agent that has accepted no sync sends no heartbeat (`Agent::beat` in `host/agent.rs`), and `D` windows in a row
+with no heartbeat of a host leave its declaration out of the count, so one host so restarted takes the count below
+three. The command that starts a host's agent again reads `TBD - BLOCKS EXECUTION`.
 
 ### Step H1: Read the hold's cause and the standby's readiness
 
@@ -1018,7 +1037,8 @@ compare-and-swap clears the standby's name, so one nomination yields at most one
   once, the standby's own host among them: the brake holds, and a correlated declaration nominates only with a
   second observer class; the only
   production observer class is the host agents' (`PROBER_CLASS`, `host/agent.rs`). Escalate to
-  `{escalation_owner}`. The record names no standby: no takeover ends the hold. The shard's need reads standby, not
+  `{escalation_owner}`, and name in the escalation each declaring host whose held shard the record shows moved:
+  the section's second paragraph gives the two acts that end such a host's count. The record names no standby: no takeover ends the hold. The shard's need reads standby, not
   fresh, while the owner's host reads live with a live attach of the active volume (`need_of` in
   `zone_loop/plan.rs`), so `need-fresh` stays quiet. The shard's row reads `Enrolling` while the loop plans a
   standby's enrollment, or `OwnerUnknown`, `NoCandidate` or `Closed` with the blocker that withholds it; the
