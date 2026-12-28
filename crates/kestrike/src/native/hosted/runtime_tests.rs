@@ -3188,22 +3188,38 @@ fn a_joined_handle_counts_occupied_entries_after_driven_requests_stop() {
     );
 }
 
-/// A stop while a put that was sent stands unsettled: under `plant`, returns the outcome the put's ticket reads behind the stop, whether its completion names an admission, and the reports the table refused. The owner takes no turn once the session is up, so nothing settles the put.
+/// A stop while a put that was sent stands unsettled: under `plant`, returns the outcome the put's ticket reads behind the stop, whether its completion names an admission, and the reports the table refused. The gate is shut ahead of the submit and the owner is silent from there on, so the put stays unsettled. The polling thread is stepped until the link has taken a request datagram behind the submit: every earlier get was read to its terminal, so the put is the one request the driver still sends for, and that datagram carries the put's BEGIN. The ticket reads `Pending` while the thread waits at the gate, a second thread calls the stop, and the gate opens once the stop has closed admission. The thread's next turn is then the one that finds admission closed: the engine spends the BEGIN's resend budget in turns of the driver, so the put stays pending from that read to the stop however long the case's own thread takes between the two.
 fn stopped_put(plant: Option<Plant>) -> (Outcome, bool, u64) {
     let gate: Arc<Gate> = Arc::default();
     let runtime = link_up(plant, &gate, Custody::Lent);
     let handle = runtime.handle();
     assert_eq!(fetched(&handle, KEY).outcome(), Outcome::Missing);
+    let _shut = gate.stall();
     gate.silent.store(true, Ordering::SeqCst);
+    let requests = || gate.requests.load(Ordering::SeqCst);
+    let asked = requests();
     let mut lent = handle.lend().expect("an entry is free");
     assert!(lent.write(b"unsettled"));
     let deadline_us = handle.now_us() + FAR_US;
     let submitted = lent.put(KEY, 1, 0, 9, 60_000, 0, deadline_us);
     let ticket = submitted.expect("the table takes the put").ticket;
-    // The turn behind the submit offers the put to the engine, whose BEGIN leaves in that turn's poll or the next.
-    gate.passed(4);
+    // Each step is one poll of the driver. The turn behind the submit offers the put to the engine, whose BEGIN leaves in that turn's poll or the next.
+    let mut steps = 0;
+    while requests() == asked {
+        assert!(steps < 8, "the link takes the put's BEGIN");
+        gate.step();
+        steps += 1;
+    }
     assert!(matches!(handle.take(ticket), Taken::Pending));
-    assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+    let stopper = thread::spawn(move || runtime.stop());
+    let began = Instant::now();
+    while handle.lend().map(drop).map_err(|refused| refused.cause) != Err(Refusal::Stopped) {
+        assert!(began.elapsed() < PROMPT, "the stop closes admission");
+        thread::yield_now();
+    }
+    gate.open();
+    let report = stopper.join().expect("the stop returns");
+    assert_eq!(report.outcome, Some(Outcome::Stopped), "a proven stop");
     let completion = done(handle.take(ticket));
     let admitted = completion.admitted_us().is_some();
     (completion.outcome(), admitted, handle.refused_reports())
@@ -3318,7 +3334,7 @@ struct History {
     held: u32,
 }
 
-/// Runs one history under `plant`: a get of a stored object of three fragments over the link, cut as the history says, and a stop that finds it pending. The premise is asserted first: the link passed and withheld exactly the history's replies, and the get has no terminal ahead of the stop; a history that misses its cut fails there and is no witness. Then the data leases of the receive view at the last finished turn are the history's count, the stop is proven, the ticket reads `Stopped` with no object, and behind the body's return the view counts no data lease and the release board no reserved box.
+/// Runs one history under `plant`: a get of a stored object of three fragments over the link, cut as the history says, and a stop that finds it pending. The premise is asserted first: the link passed and withheld exactly the history's replies, and the get has no terminal ahead of the stop; a history that misses its cut fails there and is no witness. The stop's return is waited for within [`PROMPT`] of the gate's opening, and a stop still out at that bound fails the case with the count of the sends the driver's transport failed. Then the data leases of the receive view at the last finished turn are the history's count, the stop is proven, the ticket reads `Stopped` with no object, and behind the body's return the view counts no data lease, which is asserted first and under a message of its own, and the release board, read through a fetch core, counts no reserved box.
 fn stopped_get(history: &History, plant: Option<Plant>) {
     let gate: Arc<Gate> = Arc::default();
     let runtime = link_up(plant, &gate, Custody::Lent);
@@ -3359,6 +3375,15 @@ fn stopped_get(history: &History, plant: Option<Plant>) {
         thread::yield_now();
     }
     gate.open();
+    let began = Instant::now();
+    while !stopper.is_finished() {
+        assert!(
+            began.elapsed() < PROMPT,
+            "the stop returns inside the prompt time: the driver's transport has failed {} sends",
+            gate.failed_sends.load(Ordering::SeqCst)
+        );
+        thread::sleep(Duration::from_micros(200));
+    }
     let report = stopper.join().expect("the stop returns");
     assert_eq!(
         handle.leases_held(),
@@ -3375,14 +3400,16 @@ fn stopped_get(history: &History, plant: Option<Plant>) {
         completion.allocation(),
     );
     assert_eq!(object, (0, 0, 0, None), "a stopped get carries no object");
-    let none = LeftBehind {
-        data_leases: 0,
-        reserved: Some(0),
-    };
+    let left = (handle.left_behind()).expect("the body returned and noted what it left behind");
+    // The data leases stand first and alone: a body that keeps its driver keeps the release board with it, which then reads as absent, so a check of the two counts together fails on the board whatever the view counts.
     assert_eq!(
-        handle.left_behind(),
-        Some(none),
-        "all counts are zero after body return before pool release"
+        left.data_leases, 0,
+        "the receive view counts no data lease after body return before pool release"
+    );
+    assert_eq!(
+        left.reserved,
+        Some(0),
+        "the release board is read and counts no reserved box after body return before pool release"
     );
 }
 
@@ -3453,13 +3480,15 @@ fn a_stopped_get_that_received_nothing_holds_no_data_lease_and_leaves_none_behin
     stopped_get(&history, None);
 }
 
-/// The control of the return check: the middle gap's history under a body that returns without running its driver's destructor. The fragment the engine held stays out, and the check behind the body's return fails by itself, on its own message.
+/// The control of the return check: the middle gap's history under a body that returns without running its driver's destructor. The fragment the engine held stays out, and the check of the data leases behind the body's return fails by itself, on its own message.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
-#[should_panic(expected = "all counts are zero after body return before pool release")]
+#[should_panic(
+    expected = "the receive view counts no data lease after body return before pool release"
+)]
 fn negative_control_a_body_that_keeps_its_driver_leaves_a_data_lease_behind_its_return() {
     let history = History {
         withholds: |kind, index| kind == Kind::Data && index == 1,
