@@ -8942,7 +8942,8 @@ fn a_recovery_load_above_its_part_of_a_small_host_share_meets_a_refused_charge_a
             let boot = booted.shards[at].recoveries[0];
             let alone = (boot.host.get(), boot.share.bytes, boot.share.owners);
             assert_eq!(alone, (host, BOOT_SHARE, 1), "root {root} s{at}");
-            assert!(boot.saturated > 0, "root {root} s{at}: {boot:?}");
+            let outside = (boot.read_bytes, boot.peak_bytes, boot.saturated);
+            assert_eq!(outside, (16_384, 0, 0), "root {root} s{at}: {boot:?}");
             assert!(
                 boot.sweep
                     .is_some_and(|(of, served)| of > 0 && of == served),

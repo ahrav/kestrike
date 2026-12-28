@@ -1,5 +1,5 @@
 //! `the_bootstrap_commands_are_timed` measures the longest bootstrap command wait on the bound device under random
-//! reads and the product's recovery share.
+//! reads. `PACED` preserves the host plan's recovery I/O budget of `SHARE.bytes` per owner per interval.
 //!
 //! The run's figure is the maximum `longest_wait_ns` across its spans. Count the figure only if the record's top-level
 //! `refused` is null and the test passes. Report each refused run and its reason beside the figure. `load` is the
@@ -78,6 +78,12 @@ const SHARE: HostShare = HostShare {
     bytes: 64 << 20,
     interval: 1_000_000,
     owners: 1,
+};
+/// `PACED` preserves the host plan's per-owner budget of `SHARE.bytes` per interval.
+const PACED: HostShare = HostShare {
+    bytes: 2 * SHARE.bytes,
+    owners: 2,
+    ..SHARE
 };
 const MARGIN: u128 = 4;
 const FAILED: DeviceStatus = DeviceStatus::Nvme(0x06 << 1);
@@ -616,7 +622,7 @@ impl<'a, R: Start<'a>> CellRig<'a> for TimingRig<R> {
         match attached {
             Ok(mut volume) => {
                 *volume.recovery_io().0 =
-                    IoShare::of(SHARE, window).expect("the share holds a window");
+                    IoShare::of(PACED, window).expect("the share holds a window");
                 Ok(volume)
             }
             Err((error, disk)) => {
@@ -1177,8 +1183,9 @@ impl Given {
             "burst_percent": self.burst,
             "queue_asked": QUEUE,
             "load_asked": LOAD,
-            "share_bytes": SHARE.bytes,
-            "share_interval_us": SHARE.interval,
+            "share_bytes": PACED.bytes,
+            "share_owners": PACED.owners,
+            "share_interval_us": PACED.interval,
             "bound_ns": BOOTSTRAP_COMMAND_BOUND_NS,
             "margin": MARGIN as u64,
             "spans": spans.collect::<Vec<_>>(),
