@@ -8135,7 +8135,6 @@ mod tests {
     fn a_rule_that_shares_the_declared_rule_s_recorded_bytes_ends_as_no_declaration() {
         use super::super::super::observe::Failure;
         use super::super::bundle::{IDENTITY, Site, failure_code, identity_event};
-        use super::cataloged;
         const LOST: &str = "a retained entry outside every damage set was lost on host loss";
         const UNSERVED: &str =
             "a retained entry outside every damage set was never served after host loss";
@@ -8146,10 +8145,10 @@ mod tests {
         };
         let (_, mut loaded) = recorded(name, manifest(name).root);
         assert_eq!(history.ends_as_declared(&loaded), Ok(()));
-        let lost = Failure::Violation(obligation, cataloged(LOST));
+        let lost = Failure::Violation(obligation, rule!(LOST));
         assert_eq!(
             failure_code(&lost),
-            failure_code(&Failure::Violation(obligation, cataloged(UNSERVED))),
+            failure_code(&Failure::Violation(obligation, rule!(UNSERVED))),
             "premise: the two rules share the bytes a violation record keeps"
         );
         loaded.violation = Some(failure_code(&lost));
