@@ -17,7 +17,7 @@ use super::cell::measure::{
     SEALED_GETS, SEALED_WHOLE, Standing, Tenures, Untenured, admitted_alone, apart, approved,
     begun, bind, clock_held, clock_us, collides, concluded, device_of, fills_held, fills_named,
     finished_held, free_pages_of, generator, generator_timed, gets_named, guarded, handed_closed,
-    hugepaged, inside, journal_laid, kind_gate, load_of, mark_written, parted, pooled,
+    hugepaged, inside, journal_laid, kind_gate, load_of, mark_written, parted, patched, pooled,
     published_pinned, queued, regular, release, runnable, sealing_inputs, settled, shaped, shed,
     short_held, stopped_in, taken, tenures, timely, unwound,
 };
@@ -61,7 +61,7 @@ of fills runs under it as the load does. A fill, a replace or an invalidation th
 under journal queue, journal certificate, journal capacity or journal unread, and a declined fill of the load
 or of a phase of fills starts again as each refused fill there does. RECORD states shape_selected, shape_run,
 shape_product, clock, clock_cause, concurrency, journal, store, journal_opening and journal_phases as that
-command's RECORD does. It takes KESTRIKE_CELL_STEP as that command does, with its own words: it writes a word
+command's RECORD does, and shape for a named file alone. It takes KESTRIKE_CELL_STEP as that command does, with its own words: it writes a word
 and waits for the same line ahead of load, behind the first zeroing and ahead of the load's open, and ahead of
 the opening readings of fills-load, fills-back, steady and saturation, each where the run holds that phase,
 with the tenure open and the rig stepped between looks. It waits at no restart and no refill. The file's kind
@@ -253,7 +253,7 @@ pub(super) struct Checked {
     pub(super) journal: Word,
     executable_sha256: String,
     tools: Result<Tools, String>,
-    shape: Option<serde_json::Value>,
+    pub(super) shape: Option<serde_json::Value>,
     cpus: Cpus,
     hugepages: Option<serde_json::Value>,
     targets: Option<Pinned>,
@@ -287,6 +287,10 @@ fn free_pages(count: &Path) -> Option<u64> {
 }
 
 pub(super) fn checked(var: Var<'_>) -> Result<Checked, String> {
+    checked_over(var, binding::patch_sets())
+}
+
+pub(super) fn checked_over(var: Var<'_>, sets: (Option<&str>, &str)) -> Result<Checked, String> {
     let cpus = cpus()?;
     startable(&cpus)?;
     let inputs = Inputs::read(var)?;
@@ -316,6 +320,7 @@ pub(super) fn checked(var: Var<'_>) -> Result<Checked, String> {
             return Err(Reader::refused(Fills::VARIABLE, &asked, SEALED_FIVE));
         }
     }
+    patched(&inputs.class, sets)?;
     let upward = |part| part == std::path::Component::ParentDir;
     if inputs.state.components().any(upward) {
         return Err("KESTRIKE_CELL_STATE".to_owned());
@@ -365,7 +370,8 @@ pub(super) fn checked(var: Var<'_>) -> Result<Checked, String> {
     if let Some(turn) = &turn {
         plan.shape.record = plan.shape.record.map(|record| record.filling(turn.puts));
     }
-    let shape = (plan.shape.record.as_ref()).map(Record::json);
+    let read = inputs.shape.as_ref().and(plan.shape.record.as_ref());
+    let shape = read.map(Record::json);
     if gets.is_some() || filling.is_some() {
         let kind = composed.workload.kind.as_str();
         let counted = |asked: Option<Asked>, name, planned| {
@@ -903,6 +909,7 @@ fn measured(var: Var<'_>) -> i32 {
         let judge = || {
             clock_held(&inputs.class, clocks.word(), clocks.cause().as_deref())?;
             if end == End::Saturation {
+                binding::state_held(sealing.as_ref(), &inputs.state)?;
                 return short_held(mismatched);
             }
             let tools = tools.as_ref().map_err(Clone::clone)?;

@@ -27,6 +27,7 @@ const SAMPLES_MAX_BYTES: u64 = 1 << 33;
 const COMPOSED_MAX_BYTES: u64 = 1 << 31;
 const RECOVERED: &str = "first-recovered-hit";
 const RECORD_FORM: u64 = 1;
+const CELL_RECORD_FORM: u64 = 1;
 
 pub const USAGE: &str = "usage: measure-composed tape --workload FILE --seed N
        measure-composed judge --workload FILE --samples FILE --composed FILE [--targets FILE]
@@ -84,7 +85,8 @@ members of a phase line and fill_bytes, the summed body bytes of its acknowledge
 history, held and absent are 0, and it counts fills alone, each ended acked or refused. Both judge and record
 refuse a phase of fills left open, one that issued another count of fills than it ended, one whose refusals
 by cause sum otherwise than its refused fills and its restarted fills, one whose fill_bytes is below its
-count of acknowledged fills or above 0 with none, and one that names another cause than reserve CleanReserve
+count of acknowledged fills times the smallest body or above that count times the largest body among the
+workload's classes of a weight above 0, and one that names another cause than reserve CleanReserve
 (no clean reserve), reserve PayloadFull (no payload), reserve ObjectSlotsFull (no slot), reserve
 RetiredPressure (retired pressure) and unrepeated (the second ask of the fill passed).
 A run is void where load, steady and saturation together evicted nothing and no fills-back stands, whose own
@@ -98,10 +100,15 @@ with or without its phases of fills, and holds the phases of the two files to ea
 judge's rules. It refuses a record that states another run, seed, kind or workload_sha256 than the composed
 file's run line, another samples_sha256 than the samples file's digest, a cut, other phases than the composed
 file's sampled phases, or commands of its member full for other phases than the composed file's phase lines,
+one of another form than 1, one whose full.settings state another end, other phases of fills, a fills_s
+outside 1 to 3600 beside a phase of fills or one beside none, a min_free_slots other than spare_slots plus 1,
+or other retired_units, reserve_units, low_units or attach_budget_bytes than the composed file's run line,
 and one in which a member it reads is missing, of another form or named twice. It refuses a run in which gets
 ended mismatched, with their count. It then prints one line, a JSON object of the members form (1), kind, run,
-seed, workload_sha256, commit, executable_sha256, shape, compare, clock, journal, drive, boot, span_bytes,
-condition, marks, settings and phases. phases holds, for each phase line in the file's order, its phase, open,
+seed, workload_sha256, commit, executable_sha256, shape, shape_selected, shape_run, shape_product, compare,
+clock, clock_cause, journal, drive, boot, span_bytes, condition, marks, settings and phases. It prints shape,
+shape_selected, shape_run, shape_product and clock_cause as the record states them: shape_run holds the bounds
+the run attached and shape_product the product's for the kind, and the line states both where they differ. phases holds, for each phase line in the file's order, its phase, open,
 evicted, replaces (its acknowledged replaces), removals (its held keys), refused (the count of each cause by
 its name), read_commands and write_commands (the record's counts for the phase), hit_bytes and fill_bytes (the
 summed bytes of the phase's hit gets and of its acknowledged fills in the samples file; for a phase of fills 0
@@ -772,6 +779,11 @@ pub fn recorded(
         Some(Value::Text(text)) => Ok(Some(text.as_str())),
         _ => Err(other(key)),
     };
+    if field("form").and_then(number) != Some(CELL_RECORD_FORM) {
+        return Err(format!(
+            "the record states another form than {CELL_RECORD_FORM}"
+        ));
+    }
     let run = &third.run;
     let seed = field("seed")
         .and_then(number)
@@ -816,6 +828,18 @@ pub fn recorded(
         Some(shape @ (Value::Null | Value::Object(_))) => written(shape),
         _ => return Err(other("shape")),
     };
+    let selected = match field("shape_selected") {
+        Some(Value::Null) => "null",
+        Some(Value::Bool(true)) => "true",
+        Some(Value::Bool(false)) => "false",
+        _ => return Err(other("shape_selected")),
+    };
+    let bounds = |key: &str| match field(key) {
+        Some(bounds @ (Value::Null | Value::Object(_))) => Ok(written(bounds)),
+        _ => Err(other(key)),
+    };
+    let (shape_run, shape_product) = (bounds("shape_run")?, bounds("shape_product")?);
+    let clock_cause = optional("clock_cause")?.map_or("null".to_owned(), quoted);
     let executable = optional("executable_sha256")?.map_or("null".to_owned(), quoted);
     let full = field("full").and_then(full).ok_or_else(|| other("full"))?;
     let lines = third.phases.len() + third.fills.len();
@@ -881,8 +905,12 @@ pub fn recorded(
         ("commit", quoted(texted("commit")?)),
         ("executable_sha256", executable),
         ("shape", shape),
+        ("shape_selected", selected.to_owned()),
+        ("shape_run", shape_run),
+        ("shape_product", shape_product),
         ("compare", quoted(texted("compare")?)),
         ("clock", quoted(texted("clock")?)),
+        ("clock_cause", clock_cause),
         ("journal", quoted(texted("journal")?)),
         ("drive", full.drive),
         ("boot", quoted(full.boot)),

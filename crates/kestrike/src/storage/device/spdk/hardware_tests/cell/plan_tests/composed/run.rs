@@ -507,9 +507,6 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             self.drained.push((span.phase, drained));
             self.written.push((span.phase, written));
         }
-        if let Some(clocks) = self.clocks {
-            clocks.read(tenure.volume(), ran.is_ok());
-        }
         let samples = &mut self.samples;
         let mut elapsed_us = None;
         let ended = match (ran, span.fresh) {
@@ -559,6 +556,10 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             }
             _ => ended,
         };
+        if let Some(clocks) = self.clocks {
+            let closed = elapsed_us.is_some() && (span.fresh.is_none() || ended.is_ok());
+            clocks.read(tenure.volume(), closed);
+        }
         live(rig, tenure, ended).map(|(tenure, ())| tenure)
     }
 }
@@ -820,7 +821,10 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
                     None => self.over(&mut composed, stretch),
                 }
             }
-            None => self.over(rig, stretch),
+            None => match self.clocks {
+                Some(clocks) => self.over(&mut Clocked::over(rig, clocks), stretch),
+                None => self.over(rig, stretch),
+            },
         }
     }
 }
