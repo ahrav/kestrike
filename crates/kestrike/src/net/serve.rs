@@ -3131,7 +3131,7 @@ impl ServeCore {
         (0..datagrams).all(|_| pacer.take(now_us))
     }
 
-    /// Checks the indexes that let ticks, releases and data rounds skip requests: every live request with a frame to send has its ready bit set; every unended request's due time is at most its deadline, the retry of any wait on receipt, and, unless disarmed, its retry from its last progress; a waiting request is armed; an ended request's due time is `u64::MAX`; a slot's ended bit is set exactly when its request ended; a free slot carries no bit and a `u64::MAX` due time; the tick bound is at most every due time; the ready and queued-reply counts match their sets; the GET count matches the table's live GET records; every deferred bit returned to the ready set; every request's chunks fill from the first slot; every request keeping a passed or ended chunk a device reads has its holding bit set; and an ended request keeps a chunk exactly while its holding bit is set.
+    /// Checks the indexes that let ticks, releases and data rounds skip requests: every live request with a frame to send has its ready bit set; every unended request's due time is at most its deadline, the retry of any wait on receipt, and, unless disarmed, its retry from its last progress; a waiting request is armed; an ended request's due time is `u64::MAX`; a slot's ended bit is set exactly when its request ended; a free slot carries no bit and a `u64::MAX` due time; the tick bound is at most every due time; the ready and queued-reply counts match their sets; every entry of a peer's reply ring lies inside the ring's queued count; the GET count matches the table's live GET records; every deferred bit returned to the ready set; every request's chunks fill from the first slot; every request keeping a passed or ended chunk a device reads has its holding bit set; and an ended request keeps a chunk exactly while its holding bit is set.
     pub(super) fn check_indexes<C: Chunk, F>(&self, requests: &Requests<C, F>) {
         let retry_us = self.config.retry_us;
         let bit = |words: &[u64], slot: usize| words[slot / 64] & (1 << (slot % 64)) != 0;
@@ -3232,9 +3232,16 @@ impl ServeCore {
             results.count(),
             "the first PUT RESULT count matches the rings"
         );
-        for (peer, &(_, len)) in self.reply_heads.iter().enumerate() {
+        let width = self.config.replies as usize;
+        for (peer, &(head, len)) in self.reply_heads.iter().enumerate() {
             let busy = self.reply_busy[peer / 64] & (1 << (peer % 64)) != 0;
             assert_eq!(busy, len > 0, "peer {peer}'s busy bit matches its ring");
+            let ring = &self.replies[peer * width..(peer + 1) * width];
+            let outside = (len as usize..width).map(|at| (head as usize + at) % width);
+            assert!(
+                outside.into_iter().all(|at| ring[at].is_none()),
+                "peer {peer}'s ring holds an entry outside its queued count"
+            );
         }
         assert_eq!(
             self.gets, gets,

@@ -5337,3 +5337,55 @@ fn a_superseding_get_empties_the_queued_error_of_the_get_it_ends() {
     );
     assert_eq!(core.report().superseded, 1);
 }
+
+#[test]
+fn a_get_that_waited_is_ended_by_its_wire_slot_s_next_get_with_its_queued_error() {
+    let mut core = core();
+    let draining = share_with_a_draining_record(&mut core);
+    let waited = get(2, 0, 1);
+    assert_eq!(core.get(session(1), &waited, 7), GetOutcome::Waiting);
+    core.check_indexes();
+    assert_eq!(core.release_at(9, |id| id == draining), 1);
+    let (woken, ..) = core.take_woken().expect("the release admitted the GET");
+    core.read_started(woken);
+    let other_cap = Header {
+        body_len: waited.body_len - 1,
+        ..waited
+    };
+    assert_eq!(
+        core.get(session(1), &other_cap, 10),
+        GetOutcome::Refused(Status::ConflictingRequest),
+        "premise: the ring queues an ERROR under the request and key of the GET that waited"
+    );
+    let refused = get(3, 0, 9);
+    assert_eq!(
+        core.get(session(1), &refused, 10),
+        GetOutcome::Refused(Status::InvalidRequest),
+        "premise: the ring queues the ERROR of another slot's refusal"
+    );
+    core.check_indexes();
+    let next = get(2, 1, 1);
+    let GetOutcome::Read { id, .. } = core.take_get(session(1), &next, 11) else {
+        panic!("the later generation is admitted");
+    };
+    core.read_started(id);
+    core.check_indexes();
+    let sent = poll(&mut core, 11);
+    let errors: Vec<_> = (sent.iter())
+        .filter(|frame| frame.header.kind == Kind::Error)
+        .map(|frame| (frame.header.status, frame.header.request))
+        .collect();
+    assert_eq!(
+        errors,
+        [(Status::InvalidRequest as u16, refused.request)],
+        "the ERROR queued under the superseded GET's request stays unsent, and the other slot's ERROR leaves"
+    );
+    core.check_indexes();
+    let GetOutcome::Read { .. } = core.take_get(session(1), &get(2, 2, 1), 12) else {
+        panic!("the third generation is admitted");
+    };
+    core.check_indexes();
+    assert!(poll(&mut core, 12).is_empty());
+    let report = core.report();
+    assert_eq!((report.waited, report.woken, report.superseded), (1, 1, 2));
+}
