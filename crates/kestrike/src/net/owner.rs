@@ -5123,6 +5123,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.unit_share_holds(units)
     }
 
+    pub(crate) fn price_units(&mut self, price: Option<(u64, u64)>) {
+        self.volume.price_units(price);
+    }
+
     pub(crate) fn unit_share_span(&self, units: u64, journal: (u64, u64)) -> u64 {
         self.volume.unit_share_span(units, journal)
     }
