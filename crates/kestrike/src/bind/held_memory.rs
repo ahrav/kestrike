@@ -43,6 +43,25 @@ fn named(state: &Metadata) -> String {
     format!("{PREFIX}{:x}-{:x}", state.dev(), state.ino())
 }
 
+/// `apart` resolves the hugepage directory of a start that holds no memory there. It refuses a directory that
+/// does not resolve and one whose resolved path has a component with the owner directories' prefix: the native
+/// library's start unlinks each unlocked [`SWEPT`] entry of its directory, and a killed start's entries are
+/// unlocked.
+pub fn apart(directory: &Path) -> io::Result<PathBuf> {
+    let held = |part: &OsStr| part.as_bytes().starts_with(PREFIX.as_bytes());
+    let why = match fs::canonicalize(directory) {
+        Ok(resolved) if !resolved.iter().any(held) => return Ok(resolved),
+        Ok(resolved) => format!(
+            "{} is or lies in a held start's directory, where the native library's start unlinks the files \
+             a killed start left",
+            resolved.display()
+        ),
+        Err(error) => format!("the directory does not resolve ({error})"),
+    };
+    let why = format!("{why}; name the mount of the hugepage pool");
+    Err(refused(directory, &why))
+}
+
 /// The entry count of a directory and the sum of the entries' lengths in bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Held {
