@@ -3,7 +3,7 @@ use std::net::{Ipv4Addr, SocketAddrV4};
 use std::num::NonZeroU16;
 use std::path::Path;
 
-use super::super::{BUDGET, GUARD_LIMIT, INTERVALS, Plan, ROLL_LEAST_US, SUFFIX, coverage_ceiling};
+use super::super::{BUDGET, INTERVALS, Plan, ROLL_LEAST_US, SUFFIX, coverage_ceiling};
 use super::{Sizing, configured, rest};
 use crate::failover::fresh::tests as fresh_tests;
 use crate::failover::records::Layout;
@@ -370,21 +370,46 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(ENGINE_BYTES)
     ));
 
-    assert_eq!(
-        GUARD_LIMIT as u64 * 8 * unit,
-        2 << 40,
-        "a bit a unit: 2 TiB"
-    );
+    let drive = 5_625_000_000_000 / unit * unit;
+    let whole = sized(drive, 1024, 253_888);
+    let payload = drive / unit - whole.layout.units;
+    let bits = (u64::from(whole.layout.entries).div_ceil(64) + payload.div_ceil(64)) * 8;
+    let recovery = planned(&configured(drive, 1024, 253_888, ENGINE_BYTES).unwrap());
+    let input = recovery.storage.volume().recovery.input_bytes as u64;
+    assert_eq!(input, bits + 2 * 262_144, "the guard and two windows");
+    page.states(&format!(
+        "A drive of {} bytes, the whole units of 5,625 GB, plans at 1,024 keys with a guard of {} bytes and \
+         an engine charge of {} bytes.",
+        grouped(drive),
+        grouped(bits),
+        grouped(whole.engine_charge as u64)
+    ));
     let plans = |units: u64| Sizing::of(units * unit, 1024, 253_888, ENGINE_BYTES).is_ok();
     let widest = largest(plans, GIB / unit, (1 << 44) / unit) * unit;
     let wider = Sizing::of(widest + unit, 1024, 253_888, ENGINE_BYTES).unwrap_err();
-    assert!(wider.refusal.contains("the warm load's guard"), "{wider}");
+    assert_eq!(wider.keys, ENGINE, "{wider}");
     page.states(&format!(
-        "holds it to {} bytes. At 1,024 keys a volume of {} bytes plans, and one of {} bytes more is \
-         refused.",
-        grouped(GUARD_LIMIT as u64),
+        "Under the absent `engine_bytes` a volume of {} bytes plans at 1,024 keys, and one of {} bytes more \
+         is refused at the engine budget.",
         grouped(widest),
         grouped(unit)
+    ));
+    let most = most_keys(drive, 1024);
+    let crowded = sized(drive, most, 1024);
+    assert!(crowded.allowance > BUDGET, "the guard lifts the allowance");
+    page.states(&format!(
+        "On that drive the absent key admits {} keys of 1,024 bytes, and the start's allowance there passes {} \
+         bytes.",
+        grouped(most),
+        grouped(BUDGET as u64)
+    ));
+    let placed = 1_u64 << 37;
+    assert!(Sizing::of(placed * unit, 1024, 253_888, 64 * GIB).is_ok());
+    let past = Sizing::of((placed + 1) * unit, 1024, 253_888, 64 * GIB).unwrap_err();
+    assert_eq!(past.keys, SIZING, "{past}");
+    page.states(&format!(
+        "The storage places at most {} units in a volume.",
+        grouped(placed)
     ));
 
     let plan = planned(&configured(GIB, 1024, 253_888, ENGINE_BYTES).unwrap());

@@ -102,10 +102,16 @@ percent of the units or more at every publication behind the fill.
 - **A larger volume holds no more objects once the keys bind.** In the column
   of 20,000 bytes the units bind on 4 GiB, on 16 GiB and on 20 GiB. From
   64 GiB on the count is `keys_max`, and the rest of the volume stays empty.
-- **The volume has a ceiling of its own near 2 TiB.** The warm load's guard
-  holds one bit for each object slot and each unit of 4 KiB, and the plan
-  holds it to 67,108,864 bytes. At 1,024 keys a volume of
-  2,199,036,084,224 bytes plans, and one of 4,096 bytes more is refused.
+- **A volume as large as a drive plans.** The warm load's guard holds one
+  bit for each object slot and each unit of 4 KiB, and the start's
+  allowance counts it in the recovery's input bytes and in the slot's
+  decode. A drive of 5,624,999,997,440 bytes, the whole units of 5,625 GB,
+  plans at 1,024 keys with a guard of 171,660,992 bytes and an engine
+  charge of 196,402,448 bytes. Under the absent `engine_bytes` a volume of
+  7,690,391,109,632 bytes plans at 1,024 keys, and one of 4,096 bytes more
+  is refused at the engine budget. On that drive the absent key admits
+  458,688 keys of 1,024 bytes, and the start's allowance there passes
+  1,073,741,824 bytes. The storage places at most 137,438,953,472 units in a volume.
 - **The largest object an owner stores is 253,952 bytes, metadata and body
   together,** which is one extent's payload. An `object_bytes` of 253,888
   leaves room for the 64 bytes of the metadata cap. The plan refuses a
@@ -127,6 +133,8 @@ from the layout's entries, `keys_max` and 64 more:
   and of the replay of a full delta region in four suffixes, 136 bytes an
   entry for the warm attach, the recovery's input bytes twice, the capture
   policy's side list, the arena's backing, and a thirty-second of that sum.
+  The recovery's input bytes hold the warm load's guard, so this budget
+  follows the volume's units as well.
 - **The capture's headroom** is the larger of 1,073,741,824 bytes and a
   pass's charges: 88 bytes an entry for its copy of the cut, 4,105 bytes for
   each unit of the checkpoint slot, and a thirty-second of that sum.
@@ -180,8 +188,9 @@ each takes:
   `registrant_max` of 8. Where the configuration omits `engine_bytes`, the
   engine budget and the two budgets of that size
   bound a role's charges at 2,415,919,104 bytes together, and the hugepages
-  stand beside that sum. A larger owner's three budgets are larger
-  ([A larger owner](#a-larger-owner)). An owner's coverage stands beside both: at most
+  stand beside that sum. A larger owner's three budgets are larger, and so
+  is the start budget of a volume whose guard lifts a warm start's charges
+  past that size ([A larger owner](#a-larger-owner)). An owner's coverage stands beside both: at most
   208 bytes for each entry of its shard's pages (56 more while its table
   grows), which no budget holds
   ([Invalidated keys](#invalidated-keys)).
