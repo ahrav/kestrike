@@ -8,7 +8,7 @@ use super::cell::owner::{Cut, ENGINE_BUDGET, Storages, open, stop};
 use super::cell::owner_tests::{Scratch, shape};
 use super::cell::sim::Sim;
 use super::cell::timed::{Bounds, Ends, Mode, Row, Sample, counted};
-use super::ops::{Counted, Current, Ended, Reporting, Word, taken};
+use super::ops::{Counted, Current, Ended, Issued, Reporting, Word, taken};
 use super::rig::substitute;
 use super::rig_tests::member;
 use crate::storage::device::sim::{Fault, Stage};
@@ -231,7 +231,8 @@ fn over(
     let cut_us = late.map_or(u64::MAX, |_| CUT_US);
     let of = (storage, CLASSES.as_slice(), cut_us);
     let mut current = Current::new();
-    let held = (&ended, &mut current);
+    let mut issued = Issued::default();
+    let held = (&ended, &mut current, &mut issued);
     let mut ops = Counted::over(scripted, of, &mut call_clock, held, filling).unwrap();
     if closed == Closed::AheadOfTheRows {
         storage.close();
@@ -591,8 +592,8 @@ fn a_hit_of_an_older_version_than_the_key_s_last_acknowledged_write_ends_mismatc
         (1, vec![1]),
         (2, vec![1]),
         (3, vec![1]),
-        (4, vec![1]),
-        (5, vec![1]),
+        (4, vec![8]),
+        (5, vec![8]),
     ];
     REPORTED.set(
         reported
@@ -628,12 +629,12 @@ fn a_hit_of_an_older_version_than_the_key_s_last_acknowledged_write_ends_mismatc
     assert_eq!(
         gets(4),
         [Outcome::Hit],
-        "behind a fill of version 1 that follows the replace"
+        "behind a fill that follows the replace at 7 and takes version 8"
     );
     assert_eq!(
         gets(5),
         [Outcome::Hit],
-        "a fill of version 1 acknowledged while the get is in flight"
+        "a fill that takes version 8, acknowledged while the get is in flight"
     );
     let ended = ran.tally.ended[Word::Get as usize];
     let count = |outcome: Outcome| {
@@ -675,17 +676,17 @@ fn a_hit_is_right_at_the_key_s_version_at_its_start_at_one_acknowledged_in_its_f
     type Sequence<'s> = (&'s str, &'s [Row], &'s [Answer], &'s [u64], &'s [Outcome]);
     let sequences: [Sequence<'_>; 11] = [
         (
-            "a replace at 6 acknowledged over one at 13: a hit of 13 and then one of 6",
+            "a replace asked at 6 behind one at 13 takes 14: a hit of 13 and then one of 14",
             &[fill(0, 13), fill(0, 6), get(0), get(0)],
             &[acked, acked, hit, hit],
-            &[13, 6],
+            &[13, 14],
             &[Mismatched, Hit],
         ),
         (
-            "a fill of version 1 acknowledged behind a replace at 7: a hit of 7 and then one of 1",
+            "a fill asked at 1 behind a replace at 7 takes 8: a hit of 7 and then one of 8",
             &[fill(0, 7), fill(0, 1), get(0), get(0)],
             &[acked, acked, hit, hit],
-            &[7, 1],
+            &[7, 8],
             &[Mismatched, Hit],
         ),
         (
@@ -760,6 +761,191 @@ fn a_hit_is_right_at_the_key_s_version_at_its_start_at_one_acknowledged_in_its_f
     assert_eq!(seen, right);
 }
 
+#[test]
+fn a_refill_takes_a_version_of_its_own_so_a_hit_of_the_publication_that_an_invalidation_ended_ends_mismatched()
+ {
+    use Outcome::{Hit, Mismatched};
+    let get = |key: u64| row(Op::Get, key, 1);
+    let acked = Answer::Now(Outcome::Acked);
+    let (hit, later) = (Answer::Later(1, Hit), Answer::Later(3, Outcome::Acked));
+    let invalidate = |key: u64| row(Op::Invalidate, key, 1);
+    let refilled = [fill(0, 1), invalidate(0), fill(0, 1), get(0)];
+    let over = [fill(0, 1), fill(0, 1), get(0)];
+    let spanned = [fill(0, 1), invalidate(0), fill(0, 1), get(0)];
+    let long = Answer::Later(5, Hit);
+    type Sequence<'s> = (&'s str, &'s [Row], &'s [Answer], &'s [u64], &'s [Outcome]);
+    let sequences: [Sequence<'_>; 8] = [
+        (
+            "a key filled, invalidated and filled again: a hit of the first fill's version 1",
+            &refilled,
+            &[acked, acked, acked, hit],
+            &[1],
+            &[Mismatched],
+        ),
+        (
+            "the same hit returns the second fill's version 2",
+            &refilled,
+            &[acked, acked, acked, hit],
+            &[2],
+            &[Hit],
+        ),
+        (
+            "a get of a key at version 1 that ends while a second fill is in flight returns 1",
+            &over,
+            &[acked, later, hit],
+            &[1],
+            &[Hit],
+        ),
+        (
+            "the same get returns the second fill's version 2",
+            &over,
+            &[acked, later, hit],
+            &[2],
+            &[Hit],
+        ),
+        (
+            "the same get returns 3",
+            &over,
+            &[acked, later, hit],
+            &[3],
+            &[Mismatched],
+        ),
+        (
+            "a get that starts behind the invalidation and ends behind the second fill's acknowledgment returns 2",
+            &spanned,
+            &[acked, acked, later, long],
+            &[2],
+            &[Hit],
+        ),
+        (
+            "the same get returns the first fill's version 1",
+            &spanned,
+            &[acked, acked, later, long],
+            &[1],
+            &[Mismatched],
+        ),
+        (
+            "a key invalidated twice with a fill behind each: a hit of the fill between them, version 2",
+            &[
+                fill(0, 1),
+                invalidate(0),
+                fill(0, 1),
+                invalidate(0),
+                fill(0, 1),
+                get(0),
+            ],
+            &[acked, acked, acked, acked, acked, hit],
+            &[2],
+            &[Mismatched],
+        ),
+    ];
+    let (mut seen, mut right) = (Vec::new(), Vec::new());
+    for (named, rows, answers, reported, outcomes) in sequences {
+        seen.push((named, gets_of(rows, &[(0, answers)], reported)));
+        right.push((named, outcomes.to_vec()));
+    }
+    assert_eq!(seen, right);
+}
+
+#[test]
+fn each_fill_and_replace_of_a_key_starts_at_a_version_above_the_key_s_earlier_ones_and_an_invalidation_at_its_row_s()
+ {
+    let acked = Answer::Now(Outcome::Acked);
+    let refused = Answer::Now(Outcome::Refused);
+    let rows = [
+        fill(0, 1),
+        fill(1, 1),
+        fill(0, 5),
+        fill(0, 3),
+        fill(0, 1),
+        row(Op::Invalidate, 0, 1),
+        fill(0, 1),
+        row(Op::Invalidate, 2, 1),
+        row(Op::Get, 0, 1),
+    ];
+    let answers: [(u64, &[Answer]); 1] = [(
+        0,
+        &[
+            acked,
+            refused,
+            acked,
+            acked,
+            acked,
+            acked,
+            Answer::Now(Outcome::Hit),
+        ],
+    )];
+    let ran = looped(&rows, &answers, false);
+    assert_eq!(ran.ran.as_ref().err(), None);
+    let started = |line: &&String| line.starts_with("start ");
+    let starts: Vec<&str> = (ran.log.iter().filter(started))
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        starts,
+        [
+            "start fill 0 v1 c0",
+            "start fill 1 v1 c0",
+            "start fill 0 v5 c0",
+            "start fill 0 v6 c0",
+            "start fill 0 v7 c0",
+            "start invalidate 0 v1 c0",
+            "start fill 0 v8 c0",
+            "start invalidate 2 v1 c0",
+            "start get 0 v1 c0",
+        ],
+        "a key's first fill keeps version 1, a replace asked above the key's versions keeps its own, a \
+         replace asked at 3 behind 5 takes 6 though the one at 5 is refused, a fill behind them takes 7 \
+         and one behind the invalidation 8, and an invalidation and a get keep their row's version"
+    );
+    let prepared = |line: &&String| line.starts_with("prepare ");
+    let prepares = ran.log.iter().filter(prepared);
+    let prepares: Vec<String> = prepares
+        .map(|line| line.replacen("prepare", "start", 1))
+        .collect();
+    assert_eq!(
+        prepares, starts,
+        "each start takes the request that was prepared for it"
+    );
+    let words: Vec<Word> = ran.samples.iter().map(|(word, _)| *word).collect();
+    assert_eq!(
+        words,
+        [
+            Word::Fill,
+            Word::Fill,
+            Word::Replace,
+            Word::Replace,
+            Word::Fill,
+            Word::Invalidate,
+            Word::Fill,
+            Word::Invalidate,
+            Word::Get,
+        ],
+        "a row keeps the word of the version it asks for"
+    );
+
+    let mut issued = Issued::over(2);
+    assert_eq!(issued.highest(1), 0);
+    assert_eq!(issued.take(1, 1), Some(1));
+    assert_eq!(issued.take(1, 1), Some(2));
+    assert_eq!(issued.take(9, 1), Some(1), "a key past the entries");
+    assert_eq!(
+        (issued.highest(1), issued.highest(9), issued.highest(10)),
+        (2, 1, 0)
+    );
+    let most = u64::from(u32::MAX);
+    assert_eq!(issued.take(0, most + 1), None);
+    assert_eq!(issued.take(0, most), Some(most));
+    assert_eq!(issued.take(0, 1), None, "no version stands above the last");
+    assert_eq!(issued.highest(0), most);
+
+    let spent = looped(&[fill(0, most), fill(0, 1), fill(1, 1)], &[], false);
+    assert_eq!(
+        spent.ran,
+        Err(Cut::new("read-step versions: a key's versions are spent"))
+    );
+}
+
 type Stretch<'p> = (&'p [Row], &'p [(u64, &'p [Answer])], bool);
 
 /// Each phase gets a fresh `Counted` wrapper. `phased` opens storage before the first phase and replaces it at the start of each phase marked `restarted`.
@@ -774,6 +960,7 @@ fn phased(phases: &[Stretch<'_>]) -> Vec<Vec<(u64, Outcome)>> {
     };
     let mut storage = opened();
     let mut current = Current::new();
+    let mut issued = Issued::default();
     let mut gets = Vec::new();
     for &(rows, answers, restarted) in phases {
         if restarted {
@@ -783,7 +970,7 @@ fn phased(phases: &[Stretch<'_>]) -> Vec<Vec<(u64, Outcome)>> {
         let ended = Ended::default();
         let scripted = Scripted::over(answers, &log);
         let of = (storage, CLASSES.as_slice(), u64::MAX);
-        let held = (&ended, &mut current);
+        let held = (&ended, &mut current, &mut issued);
         let mut ops = Counted::over(scripted, of, &mut call_clock, held, false).unwrap();
         let mut samples = Vec::new();
         let mut take = |sample: Sample| {
@@ -834,7 +1021,7 @@ fn a_hit_of_an_older_version_than_a_replace_that_an_earlier_phase_acknowledged_e
     for restarted in [false, true] {
         let reported = [
             (0, vec![1, 7]),
-            (1, vec![1, 1]),
+            (1, vec![8, 8]),
             (2, vec![1]),
             (3, vec![6]),
             (4, vec![1]),
@@ -867,7 +1054,7 @@ fn a_hit_of_an_older_version_than_a_replace_that_an_earlier_phase_acknowledged_e
                 (4, Outcome::Hit),
             ],
             "restarted {restarted}: key 0 at version 1 and then at 7 behind the replace at 7, key 1 behind \
-             this phase's fill of version 1, key 2 behind a refused replace, key 4 with no replace"
+             this phase's fill, which takes version 8, key 2 behind a refused replace, key 4 with no replace"
         );
         assert_eq!(
             gets[2],
@@ -877,7 +1064,55 @@ fn a_hit_of_an_older_version_than_a_replace_that_an_earlier_phase_acknowledged_e
                 (5, Outcome::Hit),
             ],
             "restarted {restarted}: two phases behind the replaces, key 3 at version 6, key 1 at version \
-             1 behind the fill of the phase between, key 5 at the replace's version"
+             8 behind the fill of the phase between, key 5 at the replace's version"
+        );
+    }
+}
+
+#[test]
+fn a_row_that_a_restart_replays_takes_a_version_above_its_first_and_a_hit_behind_the_restart_is_held_to_the_newer()
+ {
+    use Outcome::{Hit, Mismatched};
+    let get = |key: u64| row(Op::Get, key, 1);
+    let acked = Answer::Now(Outcome::Acked);
+    let hit = Answer::Later(1, Hit);
+    let steady = [
+        fill(0, 1),
+        row(Op::Invalidate, 0, 1),
+        fill(0, 1),
+        fill(1, 1),
+        fill(1, 7),
+    ];
+    let ended: [(u64, &[Answer]); 2] = [(0, &[acked, acked, acked]), (1, &[acked, acked])];
+    let replay = [get(0), get(0), get(1), fill(1, 7), get(1), get(1)];
+    let replayed: [(u64, &[Answer]); 2] = [(0, &[hit, hit]), (1, &[hit, acked, hit, hit])];
+    for restarted in [false, true] {
+        let reported = [(0, vec![1, 2]), (1, vec![7, 7, 8])];
+        REPORTED.set(
+            reported
+                .into_iter()
+                .map(|(key, versions)| (key, versions.into()))
+                .collect(),
+        );
+        let gets = phased(&[(&steady, &ended, false), (&replay, &replayed, restarted)]);
+        let unread = REPORTED.take();
+        assert!(
+            unread.values().all(VecDeque::is_empty),
+            "each get took its version: {unread:?}"
+        );
+        assert_eq!(gets[0], [], "the first phase reads no key");
+        assert_eq!(
+            gets[1],
+            [
+                (0, Mismatched),
+                (0, Hit),
+                (1, Hit),
+                (1, Mismatched),
+                (1, Hit),
+            ],
+            "restarted {restarted}: key 0, filled at 1, invalidated and filled at 2 in the first phase, \
+             at 1 and then at 2; key 1, replaced at 7 in the first phase, at 7 while the replay of that \
+             row is acknowledged at 8, and behind it at 7 and then at 8"
         );
     }
 }
@@ -1218,7 +1453,8 @@ fn waited_of(until_us: u64, answers: &[(u64, &[Answer])], first_class: usize) ->
     let scripted = Scripted::over(answers, &log);
     let of = (storage, classes.as_slice(), u64::MAX);
     let mut current = Current::new();
-    let held = (&ended, &mut current);
+    let mut issued = Issued::default();
+    let held = (&ended, &mut current, &mut issued);
     let ops = Counted::over(scripted, of, &mut call_clock, held, true).unwrap();
     let mut ops = ops.waiting_until(until_us);
     let large = Request {
@@ -1398,7 +1634,8 @@ fn volume(phases: &[&[Step]]) -> Vec<Phase> {
         let words = Ended::default();
         let of = (storage, shape.classes.as_slice(), u64::MAX);
         let mut current = Current::new();
-        let held = (&words, &mut current);
+        let mut issued = Issued::default();
+        let held = (&words, &mut current, &mut issued);
         let mut ops = Counted::over(local, of, &mut clock, held, false).unwrap();
         let (mut ended, mut held, mut ids) = (Vec::new(), Vec::new(), 0u64);
         for &step in *steps {

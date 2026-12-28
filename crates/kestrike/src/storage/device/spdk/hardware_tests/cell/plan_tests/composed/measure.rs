@@ -217,7 +217,10 @@ cell-record holds the member full: drive, the serial and the namespace; boot; sp
 settings, of ends, fills, fills_s, spare_slots, min_free_slots, retired_units, reserve_units, low_units and
 attach_budget_bytes; and commands, the read commands and the payload write commands of each phase under its
 name. The marks are the measuring cell's and not the product's, which keeps free every slot that its keys do
-not take. measure-composed record prints a run's one record from the workload file, cell-samples,
+not take. cell-record states publications as apart: each fill and each replace of the run starts at a version
+above every version that a fill or a replace of its key started at in the run, from the load to the refill, so
+no two of a key's objects share a version and a hit is held to one of them. measure-composed record prints a
+run's one record from the workload file, cell-samples,
 cell-composed and cell-record.
 Exit 0, 1 and 2 are the cell's measure command's; a cell-composed that is not published ends the run with exit 1.";
 
@@ -639,6 +642,15 @@ pub(super) fn closed_for(
 
 pub(super) const CONDITION: &str = "zeroed by the run and filled by its own load";
 pub(super) const MARKS: &str = "the measuring cell's watermarks: one free slot and the spare slots of a phase of fills stay free, where the product keeps free every slot that its keys do not take";
+pub(super) const PUBLICATIONS: &str = "apart";
+
+pub(super) fn noted(record: &mut serde_json::Value, full: serde_json::Value, planned: bool) {
+    record["full"] = full;
+    if planned {
+        record["full"]["marks"] = turn::MARKS.into();
+    }
+    record["publications"] = PUBLICATIONS.into();
+}
 
 pub(super) fn full(
     device: &Device,
@@ -906,10 +918,8 @@ fn measured(var: Var<'_>) -> i32 {
         attached,
     );
     ended.record["turn"] = turn::stated(turn.as_ref());
-    ended.record["full"] = full(&device, inputs.bytes, stated);
-    if turn.is_some() {
-        ended.record["full"]["marks"] = turn::MARKS.into();
-    }
+    let full = full(&device, inputs.bytes, stated);
+    noted(&mut ended.record, full, turn.is_some());
     let locked = sealing.is_some();
     drop((copy, lines));
     let ended = busy_relayed(ended, ran.as_ref().ok());

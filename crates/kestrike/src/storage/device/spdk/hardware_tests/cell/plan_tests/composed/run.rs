@@ -19,7 +19,7 @@ use super::cell::sim::Sim;
 use super::cell::timed::{Bounds, Ends, Mode, Row, Sample, Turns, counted, forward};
 use super::file::{Figures, Lines, Phased};
 use super::input::{Fills, Member};
-use super::ops::{Counted, Current, Ended, Tally, Word, taken};
+use super::ops::{Counted, Current, Ended, Issued, Tally, Word, taken};
 use super::plan::marked;
 use super::rig::{Budgeted, Composed, Opening};
 use super::tape::Taped;
@@ -106,6 +106,7 @@ pub(super) struct Runner<'r, C> {
     clocks: Option<&'r Clocks>,
     journals: Journals,
     pub(super) current: Current,
+    pub(super) issued: Issued,
 }
 
 #[derive(Clone, Copy)]
@@ -382,7 +383,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         };
         let retry = bounds.filling || fresh.is_some();
         let of = (storage, classes, bounds.cut_us);
-        let held = (&ended, &mut self.current);
+        let held = (&ended, &mut self.current, &mut self.issued);
         let Some(ops) = Counted::over(local, of, &mut call_clock, held, retry) else {
             return Looped {
                 ran: Err(Cut::new("reader")),
@@ -833,6 +834,7 @@ pub(super) fn five_phases<'a, B: Bench<'a>>(
         clocks,
         journals: Journals::default(),
         current: Current::new(),
+        issued: Issued::over(plan.shape.keys),
     };
     let cut = match slots {
         None => Some(Cut::new("concurrency")),

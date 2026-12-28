@@ -226,6 +226,24 @@ fn the_record_s_member_full_states_the_drive_the_boot_the_span_the_settings_and_
         (&unrun["settings"], &unrun["commands"]),
         (&serde_json::Value::Null, &serde_json::json!({}))
     );
+
+    use super::measure::{PUBLICATIONS, USAGE, noted};
+    let mut record = serde_json::json!({"run": "made-run-1"});
+    noted(&mut record, expected.clone(), false);
+    let recorded = serde_json::json!({
+        "run": "made-run-1",
+        "full": expected,
+        "publications": "apart",
+    });
+    assert_eq!(
+        record, recorded,
+        "the record states that the run's versions stand apart"
+    );
+    let mut planned = serde_json::json!({});
+    noted(&mut planned, recorded["full"].clone(), true);
+    assert_eq!(planned["full"]["marks"], super::turn::MARKS);
+    assert_eq!(planned["publications"], PUBLICATIONS);
+    assert!(USAGE.contains("cell-record states publications as apart: each fill and each replace"));
 }
 
 #[test]

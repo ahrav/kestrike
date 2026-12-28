@@ -841,7 +841,10 @@ fn fixture_run_under(clocks: Option<&Clocks>) -> Ran {
 struct Watched<'s, 'a> {
     sim: &'s mut Sim<'a>,
     seen: Vec<Current>,
+    highest: Vec<Vec<u64>>,
 }
+
+const WATCHED_KEYS: u64 = 10;
 
 impl<'a> Bench<'a> for Watched<'_, 'a> {
     fn over<C: FnMut() -> Option<u64>>(
@@ -851,6 +854,8 @@ impl<'a> Bench<'a> for Watched<'_, 'a> {
     ) -> Result<(), Cut> {
         let ran = run.stretch(self.sim, stretch);
         self.seen.push(run.current.clone());
+        let highest = (0..WATCHED_KEYS).map(|key| run.issued.highest(key));
+        self.highest.push(highest.collect());
         ran
     }
 
@@ -861,9 +866,17 @@ impl<'a> Bench<'a> for Watched<'_, 'a> {
 
 fn fixture_run_watched(clocks: Option<&Clocks>) -> (Ran, Vec<Current>) {
     use super::input_tests::{TAPE, WORKLOAD};
-    let composed = Composed::parse(WORKLOAD.as_bytes()).unwrap();
-    let tape = Taped::read(TAPE, Some(composed.workload.tape_rows())).unwrap();
-    let plan = (composed.workload).plan("made-run-1", FULL_BYTES, 3_600_000_000);
+    let (ran, seen, _) = run_watched((WORKLOAD, TAPE, "made-run-1"), clocks);
+    (ran, seen)
+}
+
+fn run_watched(
+    (workload, tape, run): (&str, &str, &str),
+    clocks: Option<&Clocks>,
+) -> (Ran, Vec<Current>, Vec<Vec<u64>>) {
+    let composed = Composed::parse(workload.as_bytes()).unwrap();
+    let tape = Taped::read(tape, Some(composed.workload.tape_rows())).unwrap();
+    let plan = (composed.workload).plan(run, FULL_BYTES, 3_600_000_000);
     let plan = composed.sized(&plan, &tape).unwrap();
     let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
     let mut rig = Sim::shaped(&arena, &plan.shape);
@@ -881,12 +894,77 @@ fn fixture_run_watched(clocks: Option<&Clocks>) -> (Ran, Vec<Current>) {
     let mut bench = Watched {
         sim: &mut rig,
         seen: Vec::new(),
+        highest: Vec::new(),
     };
     let ran = five_phases(&mut bench, Scratch::new().path(), &given, || {
         now += STEP_US;
         Some(now)
     });
-    (ran, bench.seen)
+    (ran, bench.seen, bench.highest)
+}
+
+const UNSHARED_TAPE: &str = include_str!("fixtures/unshared-tape.jsonl");
+const UNSHARED_SAMPLES: &str = include_str!(
+    "../../../../../../../../../kestrike-tools/src/tools/measure_composed/fixtures/beside-samples.jsonl"
+);
+const UNSHARED_COMPOSED: &str = include_str!(
+    "../../../../../../../../../kestrike-tools/src/tools/measure_composed/fixtures/beside-composed.jsonl"
+);
+
+#[test]
+fn a_run_of_the_fixture_s_workload_with_no_invalidation_writes_the_files_it_wrote_before_the_versions_stood_apart()
+ {
+    use super::input_tests::WORKLOAD;
+    let shared = "\"invalidate_share\": 0.25";
+    assert_eq!(WORKLOAD.matches(shared).count(), 1);
+    let workload = WORKLOAD.replace(shared, "\"invalidate_share\": 0.00");
+    let (ran, seen, highest) = run_watched((&workload, UNSHARED_TAPE, "made-run-2"), None);
+    assert_eq!(ran.cell.cut, None);
+    let (samples, composed) = (ran.cell.samples.text(), ran.composed.as_deref().unwrap());
+    assert!(
+        !composed.contains("\"invalidate\","),
+        "the tape words no row as an invalidate"
+    );
+    if include_str!("../../binding.rs") != include_str!("../../binding_start.rs") {
+        assert_eq!(composed, UNSHARED_COMPOSED);
+        assert_eq!(samples, UNSHARED_SAMPLES);
+    }
+    assert_eq!(seen.len(), 4);
+    assert_eq!(
+        highest,
+        [
+            vec![0; 10],
+            vec![1, 1, 15, 11, 1, 4, 1, 12, 1, 1],
+            vec![1, 1, 15, 11, 1, 4, 1, 12, 1, 1],
+            vec![2, 2, 16, 12, 2, 5, 2, 13, 1, 1],
+        ],
+        "the highest version of keys 0 to 9 behind each stretch: a key that the run writes once before \
+         its refill stands at 1, and the refill takes the next version of each key of the population"
+    );
+}
+
+#[test]
+fn each_write_of_a_key_takes_a_version_above_the_key_s_earlier_ones_from_the_load_to_the_refill() {
+    use super::input_tests::{TAPE, WORKLOAD};
+    let (ran, seen, highest) = run_watched((WORKLOAD, TAPE, "made-run-1"), None);
+    assert_eq!(ran.cell.cut, None);
+    let served = vec![3, 19, 15, 2, 8, 2, 1, 2, 1, 1];
+    let refilled = vec![4, 20, 16, 3, 9, 3, 2, 3, 1, 1];
+    assert_eq!(
+        highest,
+        [vec![0; 10], served.clone(), served, refilled.clone()],
+        "the highest version of keys 0 to 9 behind the first zeroing, the serving stretch, the second \
+         zeroing and the refill: steady replaces key 0 at 2 and the restart's replay of that row takes \
+         3, the replays of key 2's replaces at 6 and 13 take 14 and 15, the fills behind the \
+         invalidations of keys 3, 5 and 7 take 2, a zeroing keeps each count, and the refill takes the \
+         next version of each key of the population"
+    );
+    let current: Vec<u64> = (0..8).map(|key| seen[3][&key].unwrap()).collect();
+    assert_eq!(
+        current,
+        refilled[..8],
+        "the refill's fills are acknowledged at those versions"
+    );
 }
 
 #[test]
@@ -894,15 +972,32 @@ fn the_run_s_one_map_of_current_versions_passes_the_restart_and_is_cleared_at_ea
     let (ran, seen) = fixture_run_watched(None);
     assert_eq!(ran.cell.cut, None);
     let held = |pairs: &[(u64, Option<u64>)]| pairs.iter().copied().collect::<Current>();
-    let served = held(&[(0, Some(2)), (2, Some(13)), (4, Some(7)), (7, None)]);
+    let served = held(&[
+        (0, Some(2)),
+        (2, Some(13)),
+        (3, Some(2)),
+        (4, Some(7)),
+        (5, Some(2)),
+        (7, None),
+    ]);
+    let refilled = held(&[
+        (0, Some(4)),
+        (1, Some(20)),
+        (2, Some(16)),
+        (3, Some(3)),
+        (4, Some(9)),
+        (5, Some(3)),
+        (6, Some(2)),
+        (7, Some(3)),
+    ]);
     assert_eq!(
         seen,
-        [held(&[]), served, held(&[]), held(&[])],
+        [held(&[]), served, held(&[]), refilled],
         "behind the first zeroing, the serving stretch, the second zeroing and the refill: steady \
          acknowledges the tape's replaces of key 0 at 2, of key 2 at 6 and at 13 and of key 4 at 7 \
-         and its invalidations of keys 5, 3 and 7, a fill of version 1 follows for key 5 in steady \
-         and for key 3 in the saturation, and the warm tenure, which the serving stretch ends with, \
-         acknowledges no replace and no fill"
+         and its invalidations of keys 5, 3 and 7, a fill at version 2 follows for key 5 in steady \
+         and for key 3 in the saturation, the warm tenure, which the serving stretch ends with, \
+         acknowledges no replace and no fill, and the refill fills each key above its earlier versions"
     );
     let warm = phased(&ran, "restart");
     let acked = ["replace", "fill"].map(|word| count(&warm["ended"][word]["acked"]));

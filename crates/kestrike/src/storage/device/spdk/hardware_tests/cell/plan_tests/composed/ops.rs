@@ -15,7 +15,7 @@ use crate::storage::{
     Storage,
 };
 
-/// A `replace` tape row reaches the wrapped operations as `Op::Fill` at version 2 or more.
+/// `Word::of` classifies an `Op::Fill` at version 2 or more as `Replace` and one at version 0 or 1 as `Fill`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Word {
     Get,
@@ -156,6 +156,33 @@ pub(super) type Ended = RefCell<Vec<(Word, u64)>>;
 
 pub(super) type Current = BTreeMap<u64, Option<u64>>;
 
+/// Each `Issued` entry starts at 0 and retains the highest version that [`Issued::take`] has returned for its key.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct Issued(Vec<u32>);
+
+impl Issued {
+    pub(super) fn over(keys: u64) -> Self {
+        Self(vec![0; usize::try_from(keys).unwrap_or(0)])
+    }
+
+    pub(super) fn highest(&self, key: u64) -> u64 {
+        let held = usize::try_from(key).ok().and_then(|at| self.0.get(at));
+        held.map_or(0, |&version| u64::from(version))
+    }
+
+    /// `take` stores and returns the greater of `asked` and the key's previous version plus 1. It returns `None` if `key` is at least `usize::MAX`, `asked` exceeds `u32::MAX`, or the previous version equals `u32::MAX`.
+    pub(super) fn take(&mut self, key: u64, asked: u64) -> Option<u64> {
+        let at = usize::try_from(key).ok()?;
+        if at >= self.0.len() {
+            self.0.resize(at.checked_add(1)?, 0);
+        }
+        let above = self.0[at].checked_add(1)?;
+        let version = above.max(u32::try_from(asked).ok()?);
+        self.0[at] = version;
+        Some(u64::from(version))
+    }
+}
+
 /// `taken` removes and returns the word of the first entry of `key` whose word issues as `op`. A fill and a replace of one key both issue as `Op::Fill`, and the order of `ended` tells them apart.
 pub(super) fn taken(ended: &Ended, op: Op, key: u64) -> Option<Word> {
     let mut ended = ended.borrow_mut();
@@ -206,6 +233,10 @@ pub(super) struct Counted<'c, 's, O> {
     failed: u64,
     versions: Vec<(u64, u64)>,
     current: &'c mut Current,
+    issued: &'c mut Issued,
+    /// `versioned` holds the request that `prepare` took last beside the request that `issue` returned for it.
+    versioned: Option<(Request, Request)>,
+    spent: bool,
     turn: Option<Shipped>,
     /// `met` holds the cause of a refusal that the planned turn found at the fill's own start. `unstarted` takes it in place of a second ask.
     met: Option<String>,
@@ -221,7 +252,7 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
         mut ops: O,
         (storage, classes, cut_us): (&'s Storage<TestPlatform>, &'c [Class], u64),
         clock: &'c mut dyn FnMut() -> Option<u64>,
-        (ended, current): (&'c Ended, &'c mut Current),
+        (ended, current, issued): (&'c Ended, &'c mut Current, &'c mut Issued),
         retry: bool,
     ) -> Option<Self> {
         ops.declined(None);
@@ -230,6 +261,9 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
             reads: ops.reads_submitted(),
             versions: ops.hit_versions(),
             current,
+            issued,
+            versioned: None,
+            spent: false,
             turn: None,
             met: None,
             until_us: None,
@@ -272,6 +306,25 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
     fn changed(&mut self) {
         if let Some(turn) = &mut self.turn {
             turn.changed();
+        }
+    }
+
+    fn issue(&mut self, request: Request) -> Request {
+        if request.op != Op::Fill {
+            return request;
+        }
+        let version = self.issued.take(request.key, request.version);
+        self.spent |= version.is_none();
+        Request {
+            version: version.unwrap_or(request.version),
+            ..request
+        }
+    }
+
+    fn reissued(&mut self, request: Request) -> Request {
+        match self.issued.highest(request.key) == request.version {
+            true => request,
+            false => self.issue(request),
         }
     }
 
@@ -645,7 +698,9 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
                 }
                 None => {}
             }
-            self.ops.prepare(self.flights[held].request);
+            let restarted = self.reissued(self.flights[held].request);
+            self.flights[held].request = restarted;
+            self.ops.prepare(restarted);
             let prepared = (self.clock)();
             if self.late(prepared) {
                 self.again.extend_from_slice(&again[at..]);
@@ -683,7 +738,9 @@ impl<O: Reporting> Ops for Counted<'_, '_, O> {
         if !self.stopped {
             let invalidation = Word::of(&request) == Word::Invalidate;
             self.probed = invalidation.then(|| (request, self.held(request.key).ok()));
-            self.ops.prepare(request);
+            let issued = self.issue(request);
+            self.versioned = Some((request, issued));
+            self.ops.prepare(issued);
         }
     }
 
@@ -700,9 +757,13 @@ impl<O: Reporting> Ops for Counted<'_, '_, O> {
             _ if word == Word::Invalidate => self.held(request.key).ok(),
             _ => None,
         };
+        let issued = match self.versioned.take() {
+            Some((asked, issued)) if asked == request => issued,
+            _ => self.issue(request),
+        };
         let flight = Flight {
             id,
-            request,
+            request: issued,
             word,
             invalidated: false,
             held,
@@ -713,7 +774,7 @@ impl<O: Reporting> Ops for Counted<'_, '_, O> {
             acked: Vec::new(),
             asked_us: None,
         };
-        let started = self.begun(id, request, word);
+        let started = self.begun(id, issued, word);
         if word == Word::Invalidate && matches!(started, None | Some(Outcome::Acked)) {
             self.changed();
             let of_the_key = |held: &&mut Flight| held.request.key == request.key;
@@ -750,9 +811,10 @@ impl<O: Reporting> Ops for Counted<'_, '_, O> {
     }
 
     fn failed(&self) -> Option<String> {
-        match self.unread {
-            true => Some("clock".to_owned()),
-            false => self.ops.failed(),
+        match (self.unread, self.spent) {
+            (true, _) => Some("clock".to_owned()),
+            (false, true) => Some("versions: a key's versions are spent".to_owned()),
+            (false, false) => self.ops.failed(),
         }
     }
 

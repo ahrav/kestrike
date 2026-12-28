@@ -11,7 +11,7 @@ use super::cell::phases::{End, Plan};
 use super::cell::phases_tests::FIRST_US;
 use super::cell::sim::Sim;
 use super::input::Fills;
-use super::ops::{Counted, Current, Ended, Reporting};
+use super::ops::{Counted, Current, Ended, Issued, Reporting};
 use super::plan::{marked, planned};
 use super::rig::{Composed, substitute};
 use super::rig_tests::member;
@@ -181,7 +181,8 @@ fn driven(turn: Option<OwnerTurn>, plays: &[(u64, &[Play])], history: impl FnOnc
     let ended = Ended::default();
     let of = (storage, CLASSES.as_slice(), u64::MAX);
     let mut current = Current::new();
-    let held = (&ended, &mut current);
+    let mut issued = Issued::default();
+    let held = (&ended, &mut current, &mut issued);
     let ops = Counted::over(Played::over(plays), of, &mut clock, held, false).unwrap();
     let mut driven = Driven {
         ops: ops.under(turn),
@@ -709,7 +710,8 @@ super::cell::binding::head_form! {
         let local = Local::new(&mut sim, &mut tenure, 6, &shape.classes).expect("a reader");
         let of = (storage, shape.classes.as_slice(), u64::MAX);
         let mut current = Current::new();
-        let held = (&words, &mut current);
+        let mut issued = Issued::default();
+        let held = (&words, &mut current, &mut issued);
         let ops = Counted::over(local, of, &mut clock, held, false).unwrap();
         let mut ops = ops.under(Some(turn));
         let made = |ops: &Counted<'_, '_, _>| -> u64 {
