@@ -2416,3 +2416,84 @@ fn a_pending_controller_states_the_pairs_it_requested_and_holds_when_the_grant_i
         released(Handed::Pending(pending), registration);
     }
 }
+
+#[test]
+fn a_controller_that_grants_one_queue_pair_of_two_is_installed_and_takes_a_read_and_a_write() {
+    let rig = rig("0000:bc:14.0");
+    SCRIPT.with_borrow_mut(|script| script.granted_pairs = Some(1));
+    let record = rig.local();
+    let mut registration = registration_tests::registered(&rig.env, &rig.arena);
+    let claim = rig.claim(Some(InstanceMark::of(MARK))).unwrap();
+    let inventory = rig.setup.lock.mappings().unwrap();
+    let config = super::disk::SpdkConfig {
+        queue_pairs: 2,
+        ..CONFIG
+    };
+    let (host, lock) = (rig.setup.host(), &rig.setup.lock);
+    let claimed = (limits(), claim);
+    let pending =
+        Pending::<Scripted>::attach(host, lock, &mut registration, config, &inventory, claimed);
+    let mut pending = pending.unwrap();
+    registration.map().unwrap();
+    registration.verify().unwrap();
+    pending.check(&registration).unwrap();
+    assert_eq!(pending.short_pairs(), Some((2, 1)));
+    let (mut disk, own) = pending.install_restart(&registration, record).unwrap();
+    let pairs = disk.attach_facts().and_then(|facts| facts.identify.queue());
+    assert_eq!(
+        (pairs.map(|queue| queue.pairs), disk.geometry().queue_depth),
+        (Some(1), CONFIG.queue_depth),
+        "one pair of 256 entries holds the 8 commands the attach asked"
+    );
+    let first = rig.arena.acquire(PoolKind::ReadResponse).unwrap();
+    let second = rig.arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    let (reading, writing) = (first.range(4096).unwrap(), second.range(4096).unwrap());
+    disk.mark_verified(reading);
+    disk.admit_medium(&Fenced::assumed_for(own));
+    assert_eq!(
+        (read(&mut disk, reading), write(&mut disk, writing)),
+        (Ok(()), Ok(()))
+    );
+    let queues = SCRIPT.with_borrow(|script| {
+        let submits = script.submits.iter().map(|submitted| submitted.qpair);
+        (submits.collect::<Vec<_>>(), script.live_pairs.clone())
+    });
+    let only = std::ptr::NonNull::<spdk_sys::spdk_nvme_qpair>::dangling()
+        .as_ptr()
+        .addr();
+    assert_eq!(
+        queues,
+        (vec![only, only], vec![only]),
+        "the read and the write stand on the controller's one queue"
+    );
+    released(Handed::Driver(disk), registration);
+}
+
+fn owner_run(name: &str) -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../kestrike-aws/src/bin/kestrike-owner/run")
+        .join(name);
+    std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+}
+
+#[test]
+fn the_owner_s_stage_refuses_no_short_grant_of_queue_pairs_and_its_connect_says_the_grant_once() {
+    let (stage, tenure) = (owner_run("stage.rs"), owner_run("tenure.rs"));
+    assert!(
+        !stage.contains("short_pairs"),
+        "the stage's check reads no grant of queue pairs, so it refuses none"
+    );
+    let taken = "        let Some(pending) = stage.take() else {\n";
+    let said = "        if let Some((asked, granted)) = pending.short_pairs() {\n            said(\n                err,\n";
+    let installed = "            None => pending.install_fresh(metadata, registration),\n";
+    let at = |text: &str| {
+        assert_eq!(tenure.matches(text).count(), 1, "{text}");
+        tenure.find(text).unwrap()
+    };
+    assert!(
+        at(taken) < at(said) && at(said) < at(installed),
+        "the connect takes the stage's handle once, and says a short grant behind the take and ahead of the \
+         install"
+    );
+    assert_eq!(tenure.matches("short_pairs").count(), 1);
+}
