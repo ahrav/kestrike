@@ -26,7 +26,12 @@
 //! answer or by the backslash in a flags answer, and no reader takes an escaped word apart or reads a byte
 //! of it as another character. A word holds no white space and no line feed, so the word `answer` prints
 //! an answer's words one a line, and a script reads each line as one word.
+//!
+//! The reader starts `pkg-config` under its caller's `PATH` and the two search path variables and no
+//! other variable, so an answer is the install's metadata read by that program alone: no variable of
+//! the caller that pkgconf reads changes it.
 
+use std::env;
 use std::ffi::OsStr;
 use std::io::{self, Read as _};
 use std::process::{Child, Command, Stdio};
@@ -143,6 +148,12 @@ pub fn asked<const N: usize>(
 
 /// Starts `pkg-config` on `query`, restricted to the metadata directories `path` names. The standard
 /// output of a query that answers by its status alone goes nowhere.
+///
+/// The process starts in an emptied environment: the caller's `PATH`, by which the program is found,
+/// and the two search path variables. pkgconf leaves a flag out of an answer where it names a
+/// directory of `CPATH`, `C_INCLUDE_PATH` or `LIBRARY_PATH`, and reads a sysroot and a value for each
+/// variable of a module from variables of its own names; the build names none of them to Cargo, so no
+/// variable of the caller reaches the process but its `PATH`.
 fn started(path: &OsStr, query: &Query) -> io::Result<Child> {
     let answer = match query.holds {
         Holds::Status => Stdio::null(),
@@ -150,6 +161,8 @@ fn started(path: &OsStr, query: &Query) -> io::Result<Child> {
     };
     Command::new("pkg-config")
         .args(query.words)
+        .env_clear()
+        .envs(env::var_os("PATH").map(|found| ("PATH", found)))
         .env("PKG_CONFIG_PATH", path)
         .env("PKG_CONFIG_LIBDIR", path)
         .stdout(answer)

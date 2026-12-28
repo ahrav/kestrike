@@ -51,7 +51,7 @@ use regex::Regex;
 use crate::fis_support::absent;
 use crate::pre_push_checks::push::{Run, directory, top};
 use crate::restart::{bounded, executable, shell_word};
-use crate::rust_lane::{LIMIT, Lane, own_path};
+use crate::rust_lane::{ASKED_OVER, LIMIT, Lane, asked_over, own_path};
 use crate::scratch_support::executable_on;
 
 /// The digest the scratch crate's `native/header-digest.sh` prints for every install.
@@ -224,7 +224,8 @@ fn stand_in_install(lane: &Lane, install: &Path, archives: &[&str]) {
 }
 
 /// `stand_in_pkg_config` writes `pkg-config` into the lane's `bin/`, answering for the install at
-/// `lane.path("install")` where `PKG_CONFIG_LIBDIR` equals `SPDK_PKG_CONFIG_PATH` and exiting 1
+/// `lane.path("install")` where `PKG_CONFIG_LIBDIR` names the directory [`asked_over`] wrote
+/// beside it, the lane's own `SPDK_PKG_CONFIG_PATH` until a case names another, and exiting 1
 /// elsewhere. It panics unless that path is a shell word that needs no quoting, since the stand-in
 /// prints it bare.
 fn stand_in_pkg_config(lane: &Lane) {
@@ -235,7 +236,7 @@ fn stand_in_pkg_config(lane: &Lane) {
     let stub = format!(
         concat!(
             "#!/usr/bin/env bash\n",
-            "[ \"$PKG_CONFIG_LIBDIR\" = \"$SPDK_PKG_CONFIG_PATH\" ] || exit 1\n",
+            "{guard}",
             "case \" $* \" in\n",
             "  *' --variable=includedir spdk_nvme '*) ;;\n",
             "  *' --variable=includedir libdpdk '*) echo {root} ;;\n",
@@ -245,11 +246,13 @@ fn stand_in_pkg_config(lane: &Lane) {
             "-l:librte_eal.a -Wl,--no-whole-archive -lm' ;;\n",
             "  *) echo 25.03.0 ;;\nesac\n",
         ),
+        guard = ASKED_OVER,
         root = root.display(),
         lib = lib.display(),
         install = install.display(),
     );
     executable(&lane.bin().join("pkg-config"), &stub);
+    asked_over(lane, &lane.path("pkgconfig"));
 }
 
 /// `bare_crate` makes the scratch crate `crates/spdk-sys` of the lane: a copy of the checkout's
@@ -408,6 +411,9 @@ fn preflight_under(
     let record = generated.join("installs/stub");
     let head = record_head(machine, &"1".repeat(64));
     written(&record, format!("{head}{lineage}"));
+    // The lane asks over its own `SPDK_PKG_CONFIG_PATH`, also behind a build that asked over the
+    // install's metadata directory.
+    asked_over(lane, &lane.path("pkgconfig"));
     let mut command = lane.lane(&root, Path::new(SCRIPT), &["preflight"]);
     command
         .env("STUB_EXIT", "0")
@@ -946,10 +952,10 @@ impl Rig {
     }
 
     fn started(&self, lane: &Lane, mut command: Command, env: &[(&str, &OsStr)]) -> Run {
+        asked_over(lane, &self.used.join("lib/pkgconfig"));
         command
             .arg(&self.install)
             .arg("--target-arch=stub")
-            .env("SPDK_PKG_CONFIG_PATH", self.used.join("lib/pkgconfig"))
             .env("TMPDIR", &self.scratch)
             .env("STUB_PREFIX", &self.install)
             .envs(env.iter().copied());
@@ -1040,13 +1046,13 @@ fn the_controlled_build_records_its_install_and_leaves_no_tree() {
         resolved.clone()
     };
     let build = |env: &[(&str, &OsStr)]| {
+        asked_over(&lane, &used.join("lib/pkgconfig"));
         let mut command = lane.command("bash");
         command
             .arg(krate.join("native/install.sh"))
             .arg("build")
             .arg(&install)
             .arg("--target-arch=stub")
-            .env("SPDK_PKG_CONFIG_PATH", used.join("lib/pkgconfig"))
             .env("TMPDIR", &scratch)
             .envs(env.iter().copied());
         lane.run(command)
@@ -1358,11 +1364,11 @@ impl<'lane> Patched<'lane> {
         } else {
             &self.resolved
         };
+        asked_over(self.lane, &used.join("lib/pkgconfig"));
         command
             .current_dir(root)
             .arg(&self.install)
             .arg("--target-arch=stub")
-            .env("SPDK_PKG_CONFIG_PATH", used.join("lib/pkgconfig"))
             .env("TMPDIR", &self.scratch)
             .envs(env.iter().copied());
         self.lane.run(command)
@@ -2238,13 +2244,13 @@ fn the_controlled_build_refuses_a_build_txt_that_changed_between_record_s_two_co
     executable(&lane.bin().join("pkg-config"), &hook);
     let scratch = lane.path("build-tmp");
     made(&scratch);
+    asked_over(&lane, &used.join("lib/pkgconfig"));
     let mut command = lane.command("bash");
     command
         .arg(krate.join("native/install.sh"))
         .arg("build")
         .arg(&install)
         .arg("--target-arch=stub")
-        .env("SPDK_PKG_CONFIG_PATH", used.join("lib/pkgconfig"))
         .env("TMPDIR", &scratch);
     let step = lane.run(command);
     assert!(
@@ -2300,10 +2306,9 @@ fn the_controlled_build_through_a_linked_prefix_meets_the_record_of_its_spelling
     let (spdk, _) = build_stand_ins(&lane, KEEPING_CONFIGURE, PREFIXED_MAKE);
     // This stand-in answers under either spelling of the install, so `record` reaches the digest.
     let answers = lane.bin().join("pkg-config");
-    let guard = "[ \"$PKG_CONFIG_LIBDIR\" = \"$SPDK_PKG_CONFIG_PATH\" ] || exit 1\n";
     let unguarded = read(&answers);
-    assert!(unguarded.contains(guard), "{unguarded}");
-    written(&answers, unguarded.replace(guard, ""));
+    assert!(unguarded.contains(ASKED_OVER), "{unguarded}");
+    written(&answers, unguarded.replace(ASKED_OVER, ""));
     let krate = scratch_crate(&lane);
     // The stand-in digest reads the header that holds the configured prefix.
     let digest = "#!/usr/bin/env bash\nsha256sum < \"$1/prefix.h\" | cut -c1-64\n";
@@ -2317,12 +2322,12 @@ fn the_controlled_build_through_a_linked_prefix_meets_the_record_of_its_spelling
     );
     let scratch = lane.path("build-tmp");
     made(&scratch);
+    asked_over(&lane, &link.join("lib/pkgconfig"));
     let mut command = lane.command("bash");
     command
         .arg(krate.join("native/install.sh"))
         .arg("build")
         .arg(&link)
-        .env("SPDK_PKG_CONFIG_PATH", link.join("lib/pkgconfig"))
         .env("TMPDIR", &scratch);
     let step = lane.run(command);
     assert_eq!(step.code, Some(0), "{}", step.stderr);
@@ -2355,12 +2360,12 @@ fn the_controlled_build_through_a_linked_prefix_meets_the_record_of_its_spelling
         shell_word(&link)
     );
     executable(&lane.bin().join("paste"), &turn);
+    asked_over(&lane, &link.join("lib/pkgconfig"));
     let mut command = lane.command("bash");
     command
         .arg(krate.join("native/install.sh"))
         .arg("build")
         .arg(&link)
-        .env("SPDK_PKG_CONFIG_PATH", link.join("lib/pkgconfig"))
         .env("TMPDIR", &scratch);
     let step = lane.run(command);
     assert_ne!(step.code, Some(0), "{}", step.stderr);
@@ -2425,12 +2430,12 @@ fn the_controlled_build_refuses_a_patch_set_that_changed_behind_its_apply() {
         return;
     }
     let used = if plain(&install) { &install } else { &resolved };
+    asked_over(&lane, &used.join("lib/pkgconfig"));
     let mut command = lane.command("bash");
     command
         .arg(krate.join("native/install.sh"))
         .arg("build")
         .arg(&install)
-        .env("SPDK_PKG_CONFIG_PATH", used.join("lib/pkgconfig"))
         .env("TMPDIR", &scratch);
     let step = lane.run(command);
     assert_ne!(step.code, Some(0), "{}", step.stderr);
@@ -2734,12 +2739,9 @@ impl Recorder {
     }
 
     fn run(&self, path: Option<&OsStr>) -> Run {
+        asked_over(&self.lane, &self.install.join("lib/pkgconfig"));
         let mut command = self.lane.command("bash");
-        command
-            .arg(&self.script)
-            .arg("record")
-            .arg(&self.install)
-            .env("SPDK_PKG_CONFIG_PATH", self.install.join("lib/pkgconfig"));
+        command.arg(&self.script).arg("record").arg(&self.install);
         if let Some(path) = path {
             command.env("PATH", path);
         }
@@ -2881,12 +2883,12 @@ fn the_controlled_build_writes_the_lineage_and_only_from_its_own_record() {
         shell_word(&reached)
     );
     executable(&digest_script, &listing);
+    asked_over(lane, &install.join("lib/pkgconfig"));
     let mut command = lane.command("bash");
     command
         .arg(script)
         .arg("record")
         .arg(install)
-        .env("SPDK_PKG_CONFIG_PATH", install.join("lib/pkgconfig"))
         .env("ANSWER", "0")
         .env("CPATH", lane.path("elsewhere"))
         .env("BASH_ENV", &startup);
@@ -3218,12 +3220,12 @@ fn record_stops_at_a_failed_scratch_step_of_its_own() {
         let parent = lane.path(&format!("scratch-{row}"));
         directory(&parent, mode);
         let marker = lane.path(&format!("made-{row}"));
+        asked_over(&lane, &install.join("lib/pkgconfig"));
         let mut command = lane.command("bash");
         command
             .arg(&script)
             .arg("record")
             .arg(&install)
-            .env("SPDK_PKG_CONFIG_PATH", install.join("lib/pkgconfig"))
             .env("TMPDIR", &parent)
             .env("RECORD_MADE_ITS_DIRECTORY", &marker);
         let step = lane.run(command);
@@ -3356,12 +3358,12 @@ fn the_controlled_build_passes_under_a_tmpdir_whose_default_acl_gives_its_group_
     }
     assert_eq!(mode_of(&scratch), 0o700, "the scratch directory's own mode");
     let build = || {
+        asked_over(&lane, &used.join("lib/pkgconfig"));
         let mut command = lane.command("bash");
         command
             .arg(krate.join("native/install.sh"))
             .arg("build")
             .arg(&install)
-            .env("SPDK_PKG_CONFIG_PATH", used.join("lib/pkgconfig"))
             .env("TMPDIR", &scratch);
         lane.run(command)
     };
@@ -3452,12 +3454,12 @@ fn the_controlled_build_stops_ahead_of_record_where_its_held_identity_reads_empt
     let scratch = lane.path("build-tmp");
     made(&scratch);
     let build = || {
+        asked_over(&lane, &used.join("lib/pkgconfig"));
         let mut command = lane.command("bash");
         command
             .arg(krate.join("native/install.sh"))
             .arg("build")
             .arg(&install)
-            .env("SPDK_PKG_CONFIG_PATH", used.join("lib/pkgconfig"))
             .env("TMPDIR", &scratch);
         lane.run(command)
     };
@@ -3835,27 +3837,45 @@ fn shown(install: &Path) -> String {
 
 /// `relocatable_pkg_config` writes `pkg-config` into the lane's `bin/`. It answers four queries
 /// for the install whose `lib/pkgconfig` `PKG_CONFIG_LIBDIR` names: the include root, which is
-/// the value of `STUB_DPDK_ROOT` or, where that variable is unset, `<install>/include`, the
-/// flags that open with that root and end with the value of `STUB_DPDK_FLAG`
-/// where that variable is set, the static libraries of libdpdk, and as the
-/// DPDK prefix the value of `STUB_DPDK_PREFIX`, or the install's path where that variable is
-/// unset. It exits 1 on every other query.
+/// what [`stated`] wrote as `root` or, where it wrote none, `<install>/include`, the
+/// flags that open with that root and end with what it wrote as `flag`
+/// where it wrote one, the static libraries of libdpdk, and as the
+/// DPDK prefix what it wrote as `prefix`, or the install's path where it wrote
+/// none. It exits 1 on every other query. The reader starts the stand-in without its caller's
+/// variables, so a case states each of the three in a file beside it.
 fn relocatable_pkg_config(lane: &Lane) {
     let stub = format!(
         concat!(
             "#!/usr/bin/env bash\n",
             "install=${{PKG_CONFIG_LIBDIR%/lib/pkgconfig}}\n",
-            "root=${{STUB_DPDK_ROOT-$install/include}}\n",
+            "root=$(cat \"$0.root\" 2> /dev/null) || root=$install/include\n",
+            "prefix=$(cat \"$0.prefix\" 2> /dev/null) || prefix=$install\n",
+            "flag=$(cat \"$0.flag\" 2> /dev/null) || flag=\n",
             "case \" $* \" in\n",
-            "  *' --variable=prefix libdpdk '*) echo \"${{STUB_DPDK_PREFIX-$install}}\" ;;\n",
+            "  *' --variable=prefix libdpdk '*) echo \"$prefix\" ;;\n",
             "  *' --variable=includedir libdpdk '*) echo \"$root\" ;;\n",
-            "  *' --cflags '*) echo \"-I$root {flags}${{STUB_DPDK_FLAG:+ $STUB_DPDK_FLAG}}\" ;;\n",
+            "  *' --cflags '*) echo \"-I$root {flags}${{flag:+ $flag}}\" ;;\n",
             "  *' --static --libs libdpdk '*) echo \"-L$install/lib -l:librte_eal.a -lm\" ;;\n",
             "  *) exit 1 ;;\nesac\n",
         ),
         flags = RELOCATABLE_FLAGS,
     );
     executable(&lane.bin().join("pkg-config"), &stub);
+}
+
+/// `stated` states `value` to the relocatable `pkg-config` of `lane` as its `name`, one of
+/// `root`, `prefix` and `flag`, and takes the statement back where `value` is `None`.
+fn stated(lane: &Lane, name: &str, value: Option<&str>) {
+    let file = lane.bin().join(format!("pkg-config.{name}"));
+    match value {
+        Some(value) => written(&file, value),
+        None => fs::remove_file(&file)
+            .or_else(|error| match error.kind() {
+                std::io::ErrorKind::NotFound => Ok(()),
+                _ => Err(error),
+            })
+            .unwrap_or_else(|error| panic!("{}: {error}", file.display())),
+    }
 }
 
 /// `relocatable_install` builds a stand-in install at `install` that the scratch crate's
@@ -3952,14 +3972,11 @@ fn record_command(lane: &Lane, krate: &Path, install: &Path) -> Command {
     command
 }
 
-/// `recorded` runs [`record_command`] over `install`, with `STUB_DPDK_PREFIX` naming `prefix`
-/// where it is `Some`.
+/// `recorded` runs [`record_command`] over `install`, with `prefix` [`stated`] as the DPDK prefix
+/// where it is `Some` and no prefix stated where it is `None`.
 fn recorded(lane: &Lane, krate: &Path, install: &Path, prefix: Option<&str>) -> Run {
-    let mut command = record_command(lane, krate, install);
-    if let Some(prefix) = prefix {
-        command.env("STUB_DPDK_PREFIX", prefix);
-    }
-    lane.run(command)
+    stated(lane, "prefix", prefix);
+    lane.run(record_command(lane, krate, install))
 }
 
 /// Two relocatable installs of one lane whose headers differ in the prefix each
@@ -4613,8 +4630,8 @@ fn record_refuses_flags_that_hold_a_no_break_space_or_a_second_line_by_their_que
     let pair = relocated(&lane, digest_crate(&lane));
     written(&pair.record, &pair.head);
     for (flag, byte) in [("-DNOTE=a\u{a0}b", "0xc2"), ("-DNOTE=1\n-DLATER=1", "0x0a")] {
-        let mut command = record_command(&lane, &pair.krate, &pair.second);
-        command.env("STUB_DPDK_FLAG", flag);
+        stated(&lane, "flag", Some(flag));
+        let command = record_command(&lane, &pair.krate, &pair.second);
         let reason = format!(
             "pkg-config --cflags libdpdk spdk_nvme spdk_env_dpdk answered the byte {byte} at offset "
         );
@@ -4649,6 +4666,7 @@ fn a_record_line_of_several_include_roots_gives_its_first_to_record() {
         (first.as_str(), &pair.digest, &raw),
         ("/elsewhere/xinclude", &raw, &pair.digest),
     ];
+    stated(&lane, "flag", Some("-I/b/include"));
     for (root, taken, other) in rows {
         let against = |digest: &str| {
             let head = format!(
@@ -4656,9 +4674,7 @@ fn a_record_line_of_several_include_roots_gives_its_first_to_record() {
                  Header digest: {digest}\nOutput: 0123456789abcdef\n"
             );
             written(&pair.record, head);
-            let mut command = record_command(&lane, &pair.krate, &pair.second);
-            command.env("STUB_DPDK_FLAG", "-I/b/include");
-            lane.run(command)
+            lane.run(record_command(&lane, &pair.krate, &pair.second))
         };
         let step = against(taken);
         assert_eq!(step.code, Some(0), "{root}: {}", step.stderr);
@@ -4691,12 +4707,10 @@ fn record_takes_an_install_s_prefix_from_its_metadata_and_not_from_the_path_it_i
     let second = shown(&pair.second);
     let against = |digest: &str| {
         written(&pair.record, relocatable_head(&machine, &first, digest));
-        let mut command = record_command(&lane, &pair.krate, &link);
-        command
-            .env("STUB_DPDK_PREFIX", &second)
-            .env("STUB_DPDK_ROOT", format!("{second}/include"));
-        lane.run(command)
+        lane.run(record_command(&lane, &pair.krate, &link))
     };
+    stated(&lane, "prefix", Some(&second));
+    stated(&lane, "root", Some(&format!("{second}/include")));
     let step = against(&pair.digest);
     assert_eq!(step.code, Some(0), "{}", step.stderr);
     let build = read(&pair.second.join("share/spdk-sys/build.txt"));

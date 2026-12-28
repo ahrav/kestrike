@@ -209,12 +209,18 @@ fn a_start_removes_every_untracked_record_ahead_of_its_lock_digest() {
 fn the_workspace_and_the_loom_lane_record_their_commit_ahead_of_their_first_command() {
     let lane = Lane::new();
     let seen = lane.path("seen");
-    let probe = "#!/bin/bash\n[ -e \"$SEEN\" ] || cat \"$EVIDENCE/commit.txt\" > \"$SEEN\"\nexit ";
-    executable(&lane.bin().join("pkg-config"), &format!("{probe}1\n"));
-    executable(&lane.bin().join("rustc"), &format!("{probe}0\n"));
     let loom = &["loom", "a_module"][..];
     for (words, hard) in [(&["workspace"][..], false), (loom, false), (loom, true)] {
         let root = tooled(&lane, &format!("first-{}-{hard}", words[0]));
+        // The lane asks `pkg-config` through the reader, which starts it without its caller's
+        // variables, so each probe names the two files by their paths.
+        let probe = format!(
+            "#!/bin/bash\n[ -e {seen} ] || cat {commit} > {seen}\nexit ",
+            seen = shell_word(&seen),
+            commit = shell_word(&root.join("evidence/commit.txt"))
+        );
+        executable(&lane.bin().join("pkg-config"), &format!("{probe}1\n"));
+        executable(&lane.bin().join("rustc"), &format!("{probe}0\n"));
         let head = git(&lane, &root, &["rev-parse", "HEAD"]);
         seeded(&root, &SUITE);
         let outside = root.join("outside.txt");
@@ -226,7 +232,7 @@ fn the_workspace_and_the_loom_lane_record_their_commit_ahead_of_their_first_comm
             false => symlink(&outside, &environment).expect("a symbolic link"),
         }
         let mut command = script(&lane, &root, words);
-        command.env("SEEN", &seen).env("STUB_EXIT", "1");
+        command.env("STUB_EXIT", "1");
         let step = lane.run(command);
         let shows = format!("{words:?} over a hard link: {hard}: {step:?}");
         assert_eq!(step.code, Some(1), "{shows}");

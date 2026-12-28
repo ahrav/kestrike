@@ -1,5 +1,6 @@
 //! `answer METADATA ARGUMENT [ARGUMENT ...]` starts `pkg-config` with the ARGUMENTs, restricted to
-//! the metadata directories METADATA names, and prints the words of its answer, one a line. The
+//! the metadata directories METADATA names and under the tool's `PATH` alone of its variables, and
+//! prints the words of its answer, one a line. The
 //! word answers a query of the reader's list alone and an answer inside the reader's closed form
 //! alone; for every other it prints nothing on standard output and one refusal line that names
 //! the query and the row of the form, at exit 1. A query that answers by its exit status alone

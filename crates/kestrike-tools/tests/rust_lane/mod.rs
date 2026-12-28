@@ -767,6 +767,21 @@ pub(crate) fn own_path() -> OsString {
     std::env::var_os("PATH").expect("the test process has a PATH")
 }
 
+/// A line of a stand-in `pkg-config`, behind its `#!` line: the stand-in goes on where
+/// `PKG_CONFIG_LIBDIR` names the metadata directory that [`asked_over`] wrote beside it, and
+/// exits 1 elsewhere. The reader of `pkg-config`'s answers starts the program without its
+/// caller's variables, so a case names the directory its script is to ask over in that file.
+pub(crate) const ASKED_OVER: &str =
+    "[ \"$PKG_CONFIG_LIBDIR\" = \"$(cat \"${0%/*}/pkg-config.asked\")\" ] || exit 1\n";
+
+/// `asked_over` names `metadata` as the directory over which a stand-in `pkg-config` of
+/// `lane`'s `bin/` that holds [`ASKED_OVER`] answers.
+pub(crate) fn asked_over(lane: &Lane, metadata: &Path) {
+    let file = lane.bin().join("pkg-config.asked");
+    fs::write(&file, metadata.as_os_str().as_encoded_bytes())
+        .unwrap_or_else(|error| panic!("{}: {error}", file.display()));
+}
+
 /// `removed` returns true for a name of the form `CARGO_TARGET_<TRIPLE>_RUNNER` with a triple of at
 /// least one byte, and for a name that starts with `STUB_`, `BASH_FUNC_` or `GIT_`.
 fn removed(name: &OsStr) -> bool {

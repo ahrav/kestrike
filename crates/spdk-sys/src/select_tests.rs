@@ -3245,15 +3245,17 @@ fn regeneration_stubs(stub: &Path) {
     executable(
         stub,
         "pkg-config",
-        r#"case "$*" in
-  --cflags*) echo "-I$STUB_INCLUDE -include rte_config.h -mcpu=stand-in" ;;
-  --variable=includedir*) echo "$STUB_INCLUDE" ;;
+        r#"include=$(cd "${0%/*}/../include" && pwd) || exit
+case "$*" in
+  --cflags*) echo "-I$include -include rte_config.h -mcpu=stand-in" ;;
+  --variable=includedir*) echo "$include" ;;
   --static*) echo -lrte_eal ;;
 esac
 "#,
     );
-    // The header digest starts the compiler under `PATH`, `HOME` and `TMPDIR` alone, so the
-    // stand-in names the header by its own place beside `include`.
+    // The header digest starts the compiler under `PATH`, `HOME` and `TMPDIR` alone, and the reader
+    // starts `pkg-config` under `PATH` and its two search paths alone, so each stand-in names the
+    // headers by its own place beside `include`.
     executable(
         stub,
         "cc",
@@ -3341,7 +3343,6 @@ fn regenerating(top: &Path, stub: &Path, variables: &[(&str, &OsStr)]) -> Comman
     command
         .arg("crates/spdk-sys/regenerate.sh")
         .current_dir(top)
-        .env("STUB_INCLUDE", root.join("include"))
         .envs(variables.iter().copied());
     command
 }
@@ -4611,9 +4612,12 @@ fn recording(root: &Path, signals: &str) -> (PathBuf, Command) {
     let installs = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/generated/installs");
     let named = |name: OsString| name.to_str()?.strip_prefix(&target).map(str::to_string);
     let core = entries(&installs).into_iter().find_map(named).unwrap();
+    // The reader starts `pkg-config` without its caller's variables, so the stand-in names the
+    // prefix by its own place beside `prefix`.
     let flags = std::format!(
-        "case \"$*\" in\n  --cflags*) echo \"-I$STUB_PREFIX/include -mcpu={core}\" ;;\n  \
-         --variable=includedir*) echo \"$STUB_PREFIX/include\" ;;\n  *) echo ;;\nesac\n"
+        "prefix=$(cd \"${{0%/*}}/../prefix\" && pwd) || exit\ncase \"$*\" in\n  \
+         --cflags*) echo \"-I$prefix/include -mcpu={core}\" ;;\n  \
+         --variable=includedir*) echo \"$prefix/include\" ;;\n  *) echo ;;\nesac\n"
     );
     executable(&stub, "pkg-config", &flags);
     let (spdk, dpdk) = (pinned("SPDK_COMMIT"), pinned("DPDK_COMMIT"));
@@ -4622,7 +4626,7 @@ fn recording(root: &Path, signals: &str) -> (PathBuf, Command) {
     let through = r#"echo $$ > "$2/shell" && exec env "--default-signal=$3" bash "$0" record "$1""#;
     let mut record = bash(&stub);
     record.args(["-c", through]).arg(script()).arg(&prefix);
-    record.arg(&stub).arg(signals).env("STUB_PREFIX", &prefix);
+    record.arg(&stub).arg(signals);
     (stub, record)
 }
 
@@ -9080,10 +9084,11 @@ fn record_waits_for_the_lock_and_leaves_a_record_that_changed_while_it_ran() {
     executable(
         &stub,
         "pkg-config",
-        r#"case "$*" in
-  --cflags*) echo "-I$STUB_PREFIX/include -include rte_config.h -mcpu=stand-in" ;;
-  --variable=includedir*) echo "$STUB_PREFIX/include" ;;
-  --variable=prefix*) echo "$STUB_PREFIX" ;;
+        r#"prefix=$(cd "${0%/*}/../prefix" && pwd) || exit
+case "$*" in
+  --cflags*) echo "-I$prefix/include -include rte_config.h -mcpu=stand-in" ;;
+  --variable=includedir*) echo "$prefix/include" ;;
+  --variable=prefix*) echo "$prefix" ;;
   --static*) echo -lrte_eal ;;
 esac
 "#,
@@ -9124,7 +9129,6 @@ esac
             .args(["-c", words])
             .arg(krate.join("native/install.sh"))
             .arg(&prefix)
-            .env("STUB_PREFIX", &prefix)
             .env("LIVE", &install)
             .env("MEASURED", &measured);
         if let Some(swap) = swap {
