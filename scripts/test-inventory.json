@@ -5494,7 +5494,21 @@
             "host::standby_tests::a_layout_that_changes_behind_the_wait_s_comparison_refuses_the_takeover_ahead_of_its_write",
             "host::standby_tests::a_takeover_whose_plan_differs_from_its_step_one_records_refuses_ahead_of_its_write",
             "host::standby_tests::a_vetting_step_that_unwinds_ends_the_wait_unwound_ahead_of_the_enrollment_and_of_the_takeover",
-            "host::standby_tests::a_waiting_role_calls_the_vetting_step_in_no_view_period_that_neither_enrolls_nor_starts_a_takeover"
+            "host::standby_tests::a_waiting_role_calls_the_vetting_step_in_no_view_period_that_neither_enrolls_nor_starts_a_takeover",
+            "failover::identity_tests::a_drive_that_leaves_a_range_no_whole_gib_gives_it_no_place",
+            "failover::identity_tests::a_range_s_name_and_place_are_the_literals_of_the_stored_rule",
+            "failover::identity_tests::a_range_s_name_gives_one_drive_count_and_index_also_where_the_drive_s_name_ends_in_both",
+            "failover::identity_tests::every_string_but_a_drive_s_name_a_count_and_an_index_below_it_is_no_range",
+            "host::plan::range_tests::a_plan_of_a_whole_device_hands_the_driver_no_slice_on_every_kind_and_length_of_name",
+            "host::plan::range_tests::a_plan_refuses_a_range_that_its_entry_does_not_name_and_a_volume_longer_than_the_range",
+            "host::plan::range_tests::the_vetting_step_refuses_a_volume_not_named_as_the_plan_s_range_and_a_whole_drive_under_a_range_s_name",
+            "host::ranges::tests::a_failed_read_refuses_the_first_start_and_the_next_start_reads_again",
+            "host::ranges::tests::a_first_start_of_a_range_reads_each_other_layout_once_and_refuses_a_live_one_by_name",
+            "host::ranges::tests::a_range_above_the_first_reads_the_first_range_s_label_from_the_shard_record_that_names_it_active",
+            "host::ranges::tests::a_range_names_its_drive_and_the_ranges_of_the_two_other_counts_and_a_whole_drive_its_nine_ranges",
+            "host::ranges::tests::a_start_that_is_no_first_start_and_a_start_of_another_kind_make_no_read",
+            "host::ranges::tests::a_whole_drive_s_first_start_over_a_live_range_is_refused_with_the_other_range_never_formatted",
+            "host::recover_reach_tests::a_single_reach_tenure_carries_the_head_its_inputs_state_and_none_where_they_state_none"
           ]
         },
         "inspect_cli": {
@@ -9852,7 +9866,11 @@
             "storage::write_hold_tests::sixty_five_failed_fills_hold_to_the_cap_and_return_the_rest",
             "storage::write_right_interval_tests::an_aborted_fill_keeps_its_extent_while_a_second_interval_command_is_in_flight",
             "storage::volume::next_start_tests::a_start_on_a_smaller_queue_attaches_with_that_queue_s_counts_and_is_admitted",
-            "storage::volume::next_start_tests::the_counts_of_an_attach_are_refused_where_one_passes_the_storage_s"
+            "storage::volume::next_start_tests::the_counts_of_an_attach_are_refused_where_one_passes_the_storage_s",
+            "storage::recovery::label_tests::a_range_whose_own_slots_hold_arbitrary_bytes_ends_by_the_drive_s_first_slots",
+            "storage::recovery::label_tests::every_row_of_the_head_table_holds",
+            "storage::recovery::label_tests::the_head_changes_no_end_of_a_pair_that_holds_a_valid_root_or_a_slot_whose_read_failed",
+            "storage::volume::label_tests::a_range_over_arbitrary_bytes_ends_blank_or_other_device_by_its_drive_s_head_with_no_write"
           ]
         }
       },

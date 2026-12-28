@@ -592,6 +592,11 @@ impl ServingAuthority {
         Self { head, ..self }
     }
 
+    #[cfg(test)]
+    pub(crate) fn head(&self) -> Option<crate::storage::recovery::Head> {
+        self.head
+    }
+
     pub(crate) fn label(&self) -> crate::storage::recovery::Labeled {
         self.label
     }

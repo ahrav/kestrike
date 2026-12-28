@@ -220,6 +220,15 @@ fn a_start_that_is_no_first_start_and_a_start_of_another_kind_make_no_read() {
             "{kind:?}"
         );
     }
+    for name in ["vol-0a", "vol-0123456789abcde99", "vol-0123456789abcdef"] {
+        let kept = volume(name, VolumeState::Active);
+        let plan = whole(DeviceKind::Nvme, name);
+        assert_eq!(
+            first_start(&plan, &mut client(&store), Role::Fresh, &kept),
+            Ok(()),
+            "{name}"
+        );
+    }
     assert_eq!(asked(&store), before);
 }
 

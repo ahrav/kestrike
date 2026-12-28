@@ -2109,6 +2109,19 @@
       "reference": "the per-turn comparison of the PUT core's counts with the request table's PUT records"
     },
     {
+      "id": "a-range-s-block-address-stays-in-its-range",
+      "property": "a-range-s-block-address-stays-in-its-range",
+      "transition": "place over the base and the length of a driver's slice and the start and the end of a command, which SpdkDisk::submit calls for every read and write",
+      "invariant": "a command is placed exactly when it begins at or ahead of its end, ends within the slice's length and the slice's end fits a u64; a placed command's namespace byte is the base plus its start, it ends at or below the base plus the length, and no sum wraps",
+      "job": "verus",
+      "tests": [
+        "place::place"
+      ],
+      "controls": [],
+      "no_control": "the contract has no plant: no test-only switch and no stored patch changes the body, so no committed case fails by it. Three planted bodies, each put in the tree for its own run of the lane's command and kept in no commit, end with 247 verified and 1 error at the contract's postcondition, where the committed body ends with 248 verified and none: a body that returns the start with no base, a body that adds the base twice, and a body that holds a command's end to the last byte a u64 can name in the place of the slice's length. The four runs were made on aarch64 with a build of the verifier at the commit the lane pins; the lane's own archive is for x86-64",
+      "reference": "the contract of place in storage/device/spdk/place.rs, checked for every u64 base, length, start and end; that the driver hands it the slice the attach checked and forms the block address from the byte it returns is the record spdk-io-arguments-preserve-byte-range"
+    },
+    {
       "id": "a-read-ahead-command-refused-as-device-gone-loses-the-volume",
       "property": "a-read-ahead-command-refused-as-device-gone-loses-the-volume",
       "transition": "Volume::grant_read with the next submit refused DeviceGone, then the current command's terminal and owner ticks, for a read whose current command is held at the device on a volume that reads one command ahead; a control whose device accepts the command ahead",
@@ -3356,6 +3369,37 @@
       ],
       "controls": [],
       "reference": "the pool report's ledger, every slot's state and incarnation, the free-slot set's membership and the extent bitmap's free runs read before the call, the hook and the paused storage found consumed after it, the budget's counters, and the probe's count of gate takes since the interposed step"
+    },
+    {
+      "id": "a-wrong-range-is-refused-ahead-of-the-connect-or-of-every-write",
+      "property": "a-wrong-range-is-refused-ahead-of-the-connect-or-of-every-write",
+      "transition": "Split::of, Plan::of_range and Plan::vet over a mapped entry and a volume record's name; host::ranges::first_start and first_range over the start's store client; decide_under and warm_gate_under over the probes of a range's two root slots, its label and the head of its drive; Volume::attach under an authority that carries a head; SpdkDisk::submit past its slice's length",
+      "invariant": "a range's name is vol-, 15 lowercase hexadecimal digits, a count of 2 to 4 and an index below it, and every other string is no range, so a name gives one drive, count and index; the range's length is the drive's capacity over the count in whole GiB and its base the index times the length. A plan of a range refuses an entry of another kind than nvme, an entry that does not bear the range's name, a drive that leaves the range no whole GiB and a volume longer than the range, and its vetting step refuses a volume record that is not named as its range; the vetting step of a plan of a whole nvme drive refuses a name that reads as a range. A first start reads the volume records of the drive's other layouts, 8, 7 or 6 names for a range and nine for a whole nvme drive of 15 digits, refuses by name where one is Provisioning, Fresh or Active, refuses where a read fails, and passes an absent, Retired or Deleted one; a start at another role and a start on ebs or hdd make none of these reads. For a range whose two slots were read and hold no valid root, a head of zeros ends a committed label BlankDevice, a head of valid roots ends it OtherDevice where the first range's ID is known and none bears it, and a head of valid roots ends a pending label or none OtherDevice unless one bears the first range's ID, each with no device write; every other pair and every start with no head ends as it did. A command past the slice's length is refused InvalidRange with no native call",
+      "job": "workspace",
+      "tests": [
+        "failover::identity_tests::a_range_s_name_and_place_are_the_literals_of_the_stored_rule",
+        "failover::identity_tests::every_string_but_a_drive_s_name_a_count_and_an_index_below_it_is_no_range",
+        "failover::identity_tests::a_range_s_name_gives_one_drive_count_and_index_also_where_the_drive_s_name_ends_in_both",
+        "failover::identity_tests::a_drive_that_leaves_a_range_no_whole_gib_gives_it_no_place",
+        "host::plan::range_tests::a_plan_refuses_a_range_that_its_entry_does_not_name_and_a_volume_longer_than_the_range",
+        "host::plan::range_tests::the_vetting_step_refuses_a_volume_not_named_as_the_plan_s_range_and_a_whole_drive_under_a_range_s_name",
+        "host::plan::range_tests::a_plan_of_a_whole_device_hands_the_driver_no_slice_on_every_kind_and_length_of_name",
+        "host::ranges::tests::a_range_names_its_drive_and_the_ranges_of_the_two_other_counts_and_a_whole_drive_its_nine_ranges",
+        "host::ranges::tests::a_first_start_of_a_range_reads_each_other_layout_once_and_refuses_a_live_one_by_name",
+        "host::ranges::tests::a_whole_drive_s_first_start_over_a_live_range_is_refused_with_the_other_range_never_formatted",
+        "host::ranges::tests::a_failed_read_refuses_the_first_start_and_the_next_start_reads_again",
+        "host::ranges::tests::a_start_that_is_no_first_start_and_a_start_of_another_kind_make_no_read",
+        "host::ranges::tests::a_range_above_the_first_reads_the_first_range_s_label_from_the_shard_record_that_names_it_active",
+        "host::recover_reach_tests::a_single_reach_tenure_carries_the_head_its_inputs_state_and_none_where_they_state_none",
+        "storage::recovery::label_tests::a_range_whose_own_slots_hold_arbitrary_bytes_ends_by_the_drive_s_first_slots",
+        "storage::recovery::label_tests::every_row_of_the_head_table_holds",
+        "storage::recovery::label_tests::the_head_changes_no_end_of_a_pair_that_holds_a_valid_root_or_a_slot_whose_read_failed",
+        "storage::volume::label_tests::a_range_over_arbitrary_bytes_ends_blank_or_other_device_by_its_drive_s_head_with_no_write",
+        "storage::device::spdk::record_tests::every_read_and_write_carries_its_exact_byte_range_to_spdk"
+      ],
+      "controls": [],
+      "no_control": "the wrong forms are source patches that no crate compiles and no commit keeps: each was put into a worktree of its own for one run of this record's cases, on aarch64, in three builds. In the first build four forms stood together, each read by cases of its own: a vetting step that compares no name fails the vetting case; a first start that passes an Active record fails the two cases of a live layout; a failed read taken as an absent record fails the failed-read case and the first range's case; and a head that never decides fails the three head cases with SlotUnreadable, the end a whole drive has. In the second build a name read behind its prefix alone fails the no-range case on four names, and in the third a name of any length whose last two digits are read fails it on a drive of 14 digits. The driver's three forms (no base, the base twice, the capacity as the length) were not run for this record",
+      "reference": "the table of nine names and places on 5,625,000,000,000 bytes worked by hand; the simulated store's count of requests; the hand-written rows of the head table, and the simulated disk's capture of every write; a refusal of the vetting step ends an incarnation ahead of its fencer with no connect, which host::incarnation::tests::single_reach::a_refused_vetting_step_ends_a_single_reach_restart_ahead_of_its_fencer holds for any closure. No case runs an incarnation under a range's name, and no case reads a drive's first slots through a device: a holder of the drive makes that read"
     },
     {
       "id": "a-wrong-shape-receipt-is-only-its-lanes-incomplete-entry",
@@ -26866,7 +26910,7 @@
       "id": "spdk-io-arguments-preserve-byte-range",
       "property": "spdk-io-arguments-preserve-byte-range",
       "transition": "SpdkDisk submit_read and submit_write over the Scripted native layer, and every preflight refusal",
-      "invariant": "each accepted read and write reaches the native layer with its operation, the attached namespace and qpair, the exact host pointer, lba = start / sector and count = len / sector, whose u128 products give back the requested interval within the capacity, for every power-of-two sector size from 1 byte to 4 KiB, with capacity 1 GiB and transfer 128 KiB at nonzero device and memory offsets, the transfer limit and the capacity end; a preflight refusal logs no native call",
+      "invariant": "each accepted read and write reaches the native layer with its operation, the attached namespace and qpair, the exact host pointer, lba = (base + start) / sector and count = len / sector, whose u128 products give back the requested interval behind the base of the driver's slice and end within the slice, for every power-of-two sector size from 1 byte to 4 KiB, with capacity 1 GiB and transfer 128 KiB at nonzero device and memory offsets, the transfer limit and the slice's end, at three slices: the whole namespace at base 0, a quarter of it from one 4 KiB unit and its last quarter; a command one unit past the slice's length and every other preflight refusal log no native call",
       "job": "workspace",
       "tests": [
         "storage::device::spdk::record_tests::every_read_and_write_carries_its_exact_byte_range_to_spdk",
