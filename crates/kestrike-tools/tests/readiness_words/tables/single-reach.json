@@ -7,7 +7,7 @@
           "| `stopped` | A stopped instance can start again, so the loop does nothing, for however long it stands.",
           "The loop does nothing, for however long the silence lasts.",
           "End no instance on silence.",
-          "On `Attached`: the start of the instance is the way back. Escalate to `{escalation_owner}` for it, with the shard record and this reading, since a shard of `Instance` reach on the same instance would come back on another disk.",
+          "On `Attached`: the start of the instance is the way back. Escalate to `{escalation_owner}` for it, with the shard record and this reading, and with each shard of shared reach that the host owns or handed off to an owner that has not completed, whose registration that start can end ([RB-handoff](RB-handoff.md) step 4), since a shard of `Instance` reach on the same instance would come back on another disk.",
           "With none: escalate to `{escalation_owner}` with the shard record, the receipt or its `no item:` line, and the last state that anyone read. No act of a person moves this shard."],
    "order": ["| `running`, `pending` |", "| `stopping`, `shutting-down` |", "| `stopped` |", "| `terminated` |", "| no row, or `InvalidInstanceID.NotFound` |"]},
   {"case": "the_committed_runbooks_give_one_act_for_each_state_of_the_instance_behind_a_lost_disk",
