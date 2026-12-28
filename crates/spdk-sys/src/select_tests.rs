@@ -9831,7 +9831,10 @@ fn the_header_digest_refuses_a_driver_other_than_gcc_by_what_it_preprocesses() {
 /// `-Inative` ahead of the include root: a `forced.h` in the crate directory or in `native/` is
 /// then the file the shim compiles against, and stands outside the digest. The script refuses
 /// each by the name the compiler lists it under and row L6, where the install's own gives the
-/// digest of its two headers. An include root that opens with no slash names one directory to
+/// digest of its two headers. The flag's joined spelling, `-includeforced.h`, reads as its two
+/// words do, and of two forced includes the second is held to the include root as the first is.
+/// A stand-in GCC whose listing names no file for the forced include is refused by the row as
+/// well, under either spelling. An include root that opens with no slash names one directory to
 /// the compiler and another to the script's caller, and is refused ahead of the compiler.
 #[test]
 fn the_header_digest_compiles_where_the_shim_compiles_and_refuses_a_forced_include_outside_the_include_root()
@@ -9887,6 +9890,62 @@ fn the_header_digest_compiles_where_the_shim_compiles_and_refuses_a_forced_inclu
         assert_eq!(String::from_utf8_lossy(&refused.stderr), what, "{stray}");
         std::fs::remove_file(krate.join(stray)).unwrap();
     }
+    let outside = |words: &[&OsStr], stray: &str| {
+        std::fs::write(krate.join(stray), "#define FORCED 2\n").unwrap();
+        let refused = listing_digest(&krate, &stub, words);
+        assert_eq!(refused.status.code(), Some(1), "{stray}");
+        assert!(refused.stdout.is_empty(), "{stray}: a digest");
+        let what = std::format!(
+            "header-digest.sh: cc lists the forced include {stray} as {stray}, outside the \
+             include root{}",
+            listing_row("L6")
+        );
+        assert_eq!(String::from_utf8_lossy(&refused.stderr), what, "{stray}");
+        std::fs::remove_file(krate.join(stray)).unwrap();
+    };
+    let joined = [
+        include.as_os_str(),
+        OsStr::new(&flag),
+        OsStr::new("-includeforced.h"),
+    ];
+    let own = listing_digest(&krate, &stub, &joined);
+    let stderr = String::from_utf8_lossy(&own.stderr);
+    assert!(own.status.success(), "{stderr}");
+    assert_eq!(
+        String::from_utf8(own.stdout).unwrap(),
+        stream_digest(root, b"forced.h\0#define FORCED 1\nown.h\0int own;\n")
+    );
+    outside(&joined, "forced.h");
+    let second = [
+        words[0],
+        words[1],
+        words[2],
+        words[3],
+        OsStr::new("-include"),
+        OsStr::new("second.h"),
+    ];
+    outside(&second, "second.h");
+    let unlisted = std::format!(
+        "{GCC}echo 'x: native/bindings.h {}/own.h'\n",
+        include.display()
+    );
+    executable(&stub, "cc", &unlisted);
+    let physical = std::fs::canonicalize(&include).unwrap();
+    for words in [&words[..], &joined[..]] {
+        let refused = listing_digest(&krate, &stub, words);
+        assert_eq!(refused.status.code(), Some(1));
+        assert!(
+            refused.stdout.is_empty(),
+            "an unlisted forced include: a digest"
+        );
+        let what = std::format!(
+            "header-digest.sh: cc lists the forced include forced.h under neither {}/ nor {}/{}",
+            include.display(),
+            physical.display(),
+            listing_row("L6")
+        );
+        assert_eq!(String::from_utf8_lossy(&refused.stderr), what);
+    }
     let relative = [
         OsStr::new("include"),
         OsStr::new("-Iinclude"),
@@ -9903,6 +9962,68 @@ fn the_header_digest_compiles_where_the_shim_compiles_and_refuses_a_forced_inclu
         String::from_utf8_lossy(&refused.stderr),
         "header-digest.sh: the include root include opens with no slash; the compiler would \
          resolve it from the crate directory\n"
+    );
+}
+
+/// Row L6 reads a forced include by the flag `-include` alone, so a flag that forces a file in
+/// by another spelling is refused ahead of the compiler, by the flag and the row, with no
+/// digest. Under the host's `cc` each of these spellings brings in the `forced.h` of the crate
+/// directory, which the listing names as any other file outside the include root: a script that
+/// read `-include` alone printed the digest of the install's one header for it. The word
+/// `--include-directory=`, a search directory under a long name that opens as the forced
+/// include's does, forces no file in and gives that digest.
+#[test]
+fn the_header_digest_refuses_a_flag_that_forces_a_file_in_by_a_spelling_it_does_not_read() {
+    let tree = Tree::new("header-digest-spellings");
+    let root = &tree.0;
+    let (krate, stub, _) = listing_tree(root);
+    let include = krate.join("include");
+    std::fs::create_dir(&include).unwrap();
+    std::fs::write(krate.join("native/bindings.h"), "#include <own.h>\n").unwrap();
+    std::fs::write(include.join("own.h"), "int own;\n").unwrap();
+    std::fs::write(krate.join("forced.h"), "#define FORCED 2\n").unwrap();
+    std::fs::write(krate.join("flags.rsp"), "-include forced.h\n").unwrap();
+    let flag = std::format!("-I{}", include.display());
+    let spellings: [&[&str]; 9] = [
+        &["--include", "forced.h"],
+        &["--include=forced.h"],
+        &["-imacros", "forced.h"],
+        &["-imacrosforced.h"],
+        &["--imacros", "forced.h"],
+        &["--imacros=forced.h"],
+        &["-Wp,-include,forced.h"],
+        &["-Xpreprocessor", "-include", "-Xpreprocessor", "forced.h"],
+        &["@flags.rsp"],
+    ];
+    for spelling in spellings {
+        let mut words = std::vec![include.as_os_str(), OsStr::new(&flag)];
+        words.extend(spelling.iter().map(OsStr::new));
+        let refused = listing_digest(&krate, &stub, &words);
+        assert_eq!(refused.status.code(), Some(1), "{spelling:?}");
+        assert!(refused.stdout.is_empty(), "{spelling:?}: a digest");
+        let what = std::format!(
+            "header-digest.sh: the flag {} forces a file in by a spelling the digest does not \
+             read{}",
+            spelling[0],
+            listing_row("L6")
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&refused.stderr),
+            what,
+            "{spelling:?}"
+        );
+    }
+    let directory = std::format!("--include-directory={}", include.display());
+    let searched = listing_digest(
+        &krate,
+        &stub,
+        &[include.as_os_str(), OsStr::new(&directory)],
+    );
+    let stderr = String::from_utf8_lossy(&searched.stderr);
+    assert!(searched.status.success(), "{stderr}");
+    assert_eq!(
+        String::from_utf8(searched.stdout).unwrap(),
+        stream_digest(root, b"own.h\0int own;\n")
     );
 }
 

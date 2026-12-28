@@ -39,7 +39,7 @@
 # | L3 | The listing is one Make rule, and its first line opens with the rule's one target and a colon, `x:`. |
 # | L4 | Each line of the rule but its last ends in a space and a backslash, the continuation as GCC writes it, and the rule's last line is the listing's last. A line behind the rule's end is refused: a phony target of `-MP`, a second rule, a blank line, and the rest of a name that holds a line feed. |
 # | L5 | Ahead of its continuation a line holds names parted by spaces, and no backslash and no dollar sign: GCC writes a backslash ahead of a space, a tab or a `#` that a name holds, and two dollar signs for one. A name with such a byte, or with a backslash of its own, is refused by the name, since split at spaces it falls into parts, and a file at a part's name would be hashed in the header's place. A backslash that ends a line with no space ahead of it is the last byte of such a name and no continuation. A NUL byte, which the shell would drop from a text it keeps, is read as a dollar sign in the listing and in the driver's answer of row L1, so a name that holds one is refused by this row with a dollar sign in the byte's place. |
-# | L6 | Each file the flags force in with `-include` is listed under the include root, as spelled or by its physical path. A forced include that the compiler found in the crate directory or under another search directory is compiled against and stands outside the digest, so it is refused. The listing does not say which of its names a flag forced in: a name outside the include root that is a forced word, or ends in a slash and one, is refused as that include. |
+# | L6 | Each file the flags force in with `-include`, as the word behind that flag or as the rest of a word that opens with it, is listed under the include root, as spelled or by its physical path. A forced include that the compiler found in the crate directory or under another search directory is compiled against and stands outside the digest, so it is refused. The listing does not say which of its names a flag forced in: a name outside the include root that is a forced word, or ends in a slash and one, is refused as that include. A flag that forces a file in by another spelling is refused ahead of the compiler, since the script reads no file of it: `--include` and `--imacros`, each also with `=` and a name, `-imacros` with its name behind it or joined to it, a word that opens with `-Wp,`, the word `-Xpreprocessor`, and a response file, a word that opens with `@`. The row covers these spellings and no other way in which a driver takes a file. |
 #
 # One pipe carries each header's name record and then the header's bytes to
 # sha256sum, so the script keeps no file between its compiler and its digest.
@@ -97,6 +97,8 @@ driver=$(env -i "${kept[@]}" cc -E -P -x c - <<<'__GNUC__ __clang__ __clang_vers
 [[ $driver =~ ^[0123456789]+\ __clang__\ __clang_version__$ ]] \
   || { echo "header-digest.sh: cc is not GCC, whose listing alone the digest reads: it preprocesses \`__GNUC__ __clang__ __clang_version__\` to \`$driver\` (row L1 $TABLE" >&2; exit 1; }
 # Row L6. The names the flags force in: the word behind `-include`, and the rest of a word that opens with it.
+# A word that forces a file in by another spelling ends the script here: the listing would name that file as
+# any other, and the row could not hold it to the include root.
 forced= named=
 for flag in "$@"; do
   if [ -n "$named" ]; then
@@ -105,6 +107,10 @@ for flag in "$@"; do
     named=1
   elif [[ $flag == -include?* ]]; then
     forced+=${flag#-include}$'\n'
+  elif [[ $flag == --include || $flag == --include=* || $flag == -imacros* || $flag == --imacros \
+    || $flag == --imacros=* || $flag == -Wp,* || $flag == -Xpreprocessor || $flag == @* ]]; then
+    echo "header-digest.sh: the flag $flag forces a file in by a spelling the digest does not read (row L6 $TABLE" >&2
+    exit 1
   fi
 done
 # Row L2. The listing is read to one byte past the bound, and the read's end closes the pipe. Each NUL byte
