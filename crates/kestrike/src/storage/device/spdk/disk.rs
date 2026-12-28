@@ -464,6 +464,13 @@ impl<N: Native, H: Holder> Drop for SpdkDisk<'_, N, H> {
             if let Some(device) = self.device.take().filter(|_| H::DRIVER) {
                 std::mem::forget(device);
             }
+            if !H::DRIVER
+                && self.state == State::Stopped
+                && let Some(slots) = self.slots.take()
+            {
+                // SAFETY: `drain` allocated these slots at its stop and passed no pointer into them to SPDK.
+                unsafe { slots.free() };
+            }
             return;
         }
         if let Some(slots) = self.slots.take() {
@@ -2586,6 +2593,9 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
             }
         }
         self.staging().discard();
+        // The holder may lend the cell again once the phase reads `Drained`, so the stopped driver takes an empty
+        // cell for its exclusive use.
+        self.slots = Some(Slots::over(1, self.pairs.len() as u32, 1));
         self.state = State::Stopped;
         self.holder.turned(SeatPhase::Drained);
         QuiesceStatus::Stopped

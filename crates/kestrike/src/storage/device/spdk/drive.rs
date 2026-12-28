@@ -9,11 +9,14 @@
 //!   clear.
 //! - DISABLE-LAST: the holder starts the controller's disable only while every range reads [`SeatPhase::Free`],
 //!   [`SeatPhase::Quiet`], [`SeatPhase::Drained`] or [`SeatPhase::Ended`].
+//! - ONE-TENURE: each lend numbers its tenure in the range's phase word. A driver moves the phase only while
+//!   the word holds its own tenure, and a driver that proved its stop swaps the range's cell for one of its own
+//!   before the phase reads [`SeatPhase::Drained`].
 
 use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use spdk_sys as sys;
 
@@ -40,12 +43,13 @@ pub const DRAIN_BOUND_US: u64 = 30_000_000;
 pub struct Shared {
     lost: Arc<AtomicBool>,
     disabled: AtomicBool,
-    phases: Box<[AtomicU8]>,
+    /// One word a range: its [`SeatPhase`] in the low three bits and the count of its lends above them.
+    phases: Box<[AtomicU64]>,
 }
 
 impl Shared {
     fn phase(&self, range: usize) -> SeatPhase {
-        const PHASES: [SeatPhase; 7] = [
+        const PHASES: [SeatPhase; 8] = [
             SeatPhase::Free,
             SeatPhase::Lent,
             SeatPhase::Stopping,
@@ -53,17 +57,33 @@ impl Shared {
             SeatPhase::Drained,
             SeatPhase::Ended,
             SeatPhase::Overdue,
+            SeatPhase::Free,
         ];
-        PHASES[usize::from(self.phases[range].load(Ordering::Acquire))]
+        PHASES[(self.phases[range].load(Ordering::Acquire) & 7) as usize]
     }
 
-    fn turn(&self, range: usize, from: &[SeatPhase], to: SeatPhase) -> bool {
-        let moved = |phase: u8| from.iter().any(|from| *from as u8 == phase);
+    /// Moves `range` from a phase of `from` to `to`. A driver passes its tenure, and the move then holds
+    /// only while the range is still in that tenure, so a driver that outlives its tenure moves nothing.
+    fn turn(&self, range: usize, tenure: Option<u64>, from: &[SeatPhase], to: SeatPhase) -> bool {
+        let moved = |word: u64| {
+            let held = tenure.is_none_or(|tenure| word >> 3 == tenure);
+            let listed = from.iter().any(|from| *from as u64 == word & 7);
+            (held && listed).then_some((word & !7) | to as u64)
+        };
         (self.phases[range])
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |phase| {
-                moved(phase).then_some(to as u8)
-            })
+            .try_update(Ordering::AcqRel, Ordering::Acquire, moved)
             .is_ok()
+    }
+
+    /// Starts the next tenure of a free `range` and returns its number.
+    fn lend(&self, range: usize) -> Option<u64> {
+        let lent = |word: u64| {
+            let tenure = (word >> 3) + 1;
+            let free = word & 7 == SeatPhase::Free as u64 && tenure < 1 << 61;
+            free.then_some((tenure << 3) | SeatPhase::Lent as u64)
+        };
+        let before = self.phases[range].try_update(Ordering::AcqRel, Ordering::Acquire, lent);
+        before.ok().map(|word| (word >> 3) + 1)
     }
 }
 
@@ -72,11 +92,12 @@ fn shared_cause(event: ControllerEvent, code: Option<i32>) -> bool {
     event != ControllerEvent::Reset || code.is_none_or(|code| code == libc::ENXIO)
 }
 
-/// [`Holder`] of a driver that serves one range of a [`Drive`].
+/// [`Holder`] of a driver that serves one range of a [`Drive`] for the tenure `tenure`.
 #[derive(Debug)]
 pub struct Lent {
     shared: Arc<Shared>,
     range: usize,
+    tenure: u64,
 }
 
 /// A range's driver may call the native layer in these phases.
@@ -100,7 +121,7 @@ impl Holder for Lent {
             SeatPhase::Stopping => &[SeatPhase::Lent],
             _ => &CALLING,
         };
-        self.shared.turn(self.range, from, phase);
+        (self.shared).turn(self.range, Some(self.tenure), from, phase);
     }
 
     fn disabled(&self) -> bool {
@@ -108,10 +129,9 @@ impl Holder for Lent {
     }
 
     fn quiet(&self) -> bool {
-        matches!(
-            self.shared.phase(self.range),
-            SeatPhase::Overdue | SeatPhase::Quiet
-        )
+        let word = self.shared.phases[self.range].load(Ordering::Acquire);
+        let quiet = [SeatPhase::Overdue as u64, SeatPhase::Quiet as u64].contains(&(word & 7));
+        word >> 3 == self.tenure && quiet
     }
 
     fn word(&self, own: LossWord) -> LossWord {
@@ -121,7 +141,8 @@ impl Holder for Lent {
 
 impl Drop for Lent {
     fn drop(&mut self) {
-        self.shared.turn(self.range, &CALLING, SeatPhase::Ended);
+        let tenure = Some(self.tenure);
+        (self.shared).turn(self.range, tenure, &CALLING, SeatPhase::Ended);
     }
 }
 
@@ -258,10 +279,11 @@ pub struct Seat<N: Native = Spdk> {
     _native: std::marker::PhantomData<N>,
 }
 
-// SAFETY: a seat's queue pairs and staging cell are the range's alone while it reads `SeatPhase::Lent`, and the
-// holder touches neither until the range reads `SeatPhase::Ended` or `SeatPhase::Free`. The controller, namespace and
-// PCI handles stay allocated until the holder detaches, which follows every range leaving `CALLING`. The
-// thread that takes the seat is then the one user of the pairs and the cell.
+// SAFETY: a seat's queue pairs and staging cell belong to its tenure's thread while the range reads a phase of
+// `CALLING` or `SeatPhase::Quiet`. The holder uses them only while the range reads `SeatPhase::Ended`, which the
+// driver's drop stored, or `SeatPhase::Free`, which follows a driver that swapped the cell for its own
+// (ONE-TENURE). The controller, namespace and PCI handles stay allocated until the holder detaches, which
+// DISABLE-LAST places after every driver's last native call.
 unsafe impl<N: Native> Send for Seat<N> {}
 
 impl<N: Native> Seat<N> {
@@ -376,7 +398,9 @@ impl<'l, N: Native> Drive<'l, N> {
                 std::ptr::from_mut(table).cast(),
             );
         }
-        let phases = ranges.iter().map(|_| AtomicU8::new(SeatPhase::Free as u8));
+        let phases = ranges
+            .iter()
+            .map(|_| AtomicU64::new(SeatPhase::Free as u64));
         let shared = Arc::new(Shared {
             lost: Arc::default(),
             disabled: AtomicBool::new(false),
@@ -418,9 +442,9 @@ impl<'l, N: Native> Drive<'l, N> {
             return Err(LendRefusal::Taken);
         };
         let device = (device.share()).map_err(|error| LendRefusal::Lock(error.kind()))?;
-        if !self.shared.turn(range, &[SeatPhase::Free], SeatPhase::Lent) {
+        let Some(tenure) = self.shared.lend(range) else {
             return Err(LendRefusal::Taken);
-        }
+        };
         let mut facts = self.disk.facts.clone();
         facts.identify.grant(super::QueueGrant {
             entries: self.limits.io_queue_size,
@@ -431,6 +455,7 @@ impl<'l, N: Native> Drive<'l, N> {
             holder: Lent {
                 shared: Arc::clone(&self.shared),
                 range,
+                tenure,
             },
             ctrlr: self.disk.ctrlr,
             ns: self.disk.ns,
@@ -470,7 +495,7 @@ impl<'l, N: Native> Drive<'l, N> {
                 SeatPhase::Drained => {
                     self.ranges[range].since = None;
                     self.shared
-                        .turn(range, &[SeatPhase::Drained], SeatPhase::Free);
+                        .turn(range, None, &[SeatPhase::Drained], SeatPhase::Free);
                 }
                 SeatPhase::Quiet => _ = self.closing.get_or_insert(now),
                 SeatPhase::Ended => self.reap(range, now),
@@ -492,6 +517,7 @@ impl<'l, N: Native> Drive<'l, N> {
                 self.closing.get_or_insert(now);
                 (self.shared).turn(
                     range,
+                    None,
                     &[SeatPhase::Lent, SeatPhase::Stopping],
                     SeatPhase::Overdue,
                 );
@@ -543,13 +569,13 @@ impl<'l, N: Native> Drive<'l, N> {
         }
         if lost || (open && late) || (!open && staging.failed_write) {
             self.shared
-                .turn(range, &[SeatPhase::Ended], SeatPhase::Quiet);
+                .turn(range, None, &[SeatPhase::Ended], SeatPhase::Quiet);
             self.closing.get_or_insert(now);
         } else if !open {
             staging.discard();
             self.ranges[range].since = None;
             self.shared
-                .turn(range, &[SeatPhase::Ended], SeatPhase::Free);
+                .turn(range, None, &[SeatPhase::Ended], SeatPhase::Free);
         }
     }
 

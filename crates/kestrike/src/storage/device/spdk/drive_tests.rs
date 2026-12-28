@@ -429,7 +429,9 @@ fn cut_sweep(undrained: bool) {
                 "{cut:?}: a command is open"
             );
             if undrained {
-                drive.shared.turn(0, &[SeatPhase::Ended], SeatPhase::Free);
+                drive
+                    .shared
+                    .turn(0, None, &[SeatPhase::Ended], SeatPhase::Free);
             }
             assert_eq!(
                 drive.lend(0).err(),
@@ -1011,4 +1013,50 @@ fn the_device_lock_stays_with_the_holder_past_a_lent_driver_s_drop_and_goes_back
         Ok(()),
         "no lent share outlives the holder's detach"
     );
+}
+
+#[test]
+fn a_stopped_driver_that_outlives_its_range_s_next_lend_moves_neither_the_cell_nor_the_phase() {
+    let mut drive = lender("outlived");
+    let mut old = owner(&mut drive, 0);
+    assert_eq!(old.submit(true, 0, 0), Ok(()));
+    assert_eq!(old.disk.quiesce(), QuiesceStatus::Stopped);
+    assert_eq!(drive.turn(0), Turn::Lending);
+    let mut next = owner(&mut drive, 0);
+    stall();
+    assert_eq!(next.submit(true, 0, 0), Ok(()));
+    assert_eq!(
+        next.submit(false, 1, 1),
+        Ok(()),
+        "a read held in the range's cell"
+    );
+    let from = calls().len();
+    assert!(old.pick(4).is_empty());
+    assert_eq!(old.disk.quiesce(), QuiesceStatus::Stopped);
+    assert_eq!(
+        old.disk.witness().accepted,
+        0,
+        "the stopped driver reads a cell of its own"
+    );
+    assert_eq!(next.disk.witness().accepted, 2);
+    // SAFETY: no native call is in progress, and this thread alone uses the range's cell.
+    let held = unsafe { drive.ranges[0].slots.staging() }.held.len();
+    assert_eq!(held, 1, "the next tenure's held read stays in its cell");
+    drop(old);
+    assert_eq!(
+        next.phase(),
+        SeatPhase::Lent,
+        "the drop of an earlier tenure's driver ends no later tenure"
+    );
+    assert_eq!(drive.turn(1), Turn::Lending);
+    assert_eq!(
+        calls().len(),
+        from,
+        "nobody polls the pairs of the serving tenure"
+    );
+    finish();
+    let mut picked = next.pick(4);
+    picked.extend(next.pick(4));
+    picked.sort_unstable();
+    assert_eq!(picked, [(0, 0), (1, 0)]);
 }

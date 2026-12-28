@@ -7846,6 +7846,7 @@
             "storage::device::spdk::disk::drive::tests::a_range_open_at_its_bound_is_closed_and_the_disable_follows_each_seat_s_last_native_call",
             "storage::device::spdk::disk::drive::tests::a_range_with_a_failed_write_serves_on_and_its_stop_ends_every_range_behind_the_sibling_s_drain",
             "storage::device::spdk::disk::drive::tests::a_read_at_the_device_keeps_the_stopped_owner_s_lease_until_the_drive_posts_its_completion",
+            "storage::device::spdk::disk::drive::tests::a_stopped_driver_that_outlives_its_range_s_next_lend_moves_neither_the_cell_nor_the_phase",
             "storage::device::spdk::disk::drive::tests::a_thread_that_ends_at_each_cut_is_drained_by_the_holder_ahead_of_its_range_s_next_lend",
             "storage::device::spdk::disk::drive::tests::a_thread_that_never_gives_up_its_calls_keeps_the_process_with_no_disable_until_it_ends",
             "storage::device::spdk::disk::drive::tests::a_timeout_is_reported_to_the_cell_of_the_range_that_owns_its_pair_and_else_to_the_holder",
