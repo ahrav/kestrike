@@ -1,11 +1,11 @@
-//! [`Job::lies_in`] checks address bounds. The caller of [`pass`] must keep the backing storage for both pointers live and readable throughout the call.
+//! A [`Job`] owns a copy of its frame's header and names the frame's body by address. [`Job::lies_in`] checks the body's address bounds. The caller of [`pass`] must keep the body's backing storage live and readable throughout the call.
 
-use std::ops::Range;
 use std::ptr::NonNull;
 
 use crate::net::auth::{BodyChecked, BodyKeys};
 use crate::net::datagram::{HEADER_LEN, PeerId};
-use crate::storage::NicHold;
+use crate::net::frame::{Frame, parse_apart};
+use crate::storage::{Crc32c, NicHold};
 
 /// # Safety
 ///
@@ -26,37 +26,33 @@ pub struct Job<P> {
     pub peer: PeerId,
     pub key_epoch: u32,
     pub endpoint: u32,
-    header: NonNull<[u8; HEADER_LEN]>,
+    header: [u8; HEADER_LEN],
     body: NonNull<u8>,
     body_len: usize,
 }
 
-// SAFETY: Only `frame` dereferences the pointers, and its caller must keep their backing storage live and readable. `P: Send` permits transferring `place` across threads.
+// SAFETY: Only `body` dereferences the pointer, and its caller must keep the backing storage live and readable. `P: Send` permits transferring `place` across threads.
 unsafe impl<P: Send> Send for Job<P> {}
 
 impl<P> Job<P> {
-    /// `new` returns `None` unless `header` and `body` are ranges of `hold.bytes()` and `header` spans [`HEADER_LEN`] bytes.
     pub fn new<H: Held>(
         place: P,
         peer: PeerId,
         key_epoch: u32,
         endpoint: u32,
+        header: &[u8; HEADER_LEN],
         hold: &H,
-        header: Range<usize>,
-        body: Range<usize>,
-    ) -> Option<Self> {
-        let bytes = hold.bytes();
-        let header: &[u8; HEADER_LEN] = bytes.get(header)?.try_into().ok()?;
-        let body = bytes.get(body)?;
-        Some(Self {
+    ) -> Self {
+        let body = hold.bytes();
+        Self {
             place,
             peer,
             key_epoch,
             endpoint,
-            header: NonNull::from(header),
+            header: *header,
             body: NonNull::from(body).cast(),
             body_len: body.len(),
-        })
+        }
     }
 
     pub fn body_len(&self) -> usize {
@@ -65,21 +61,16 @@ impl<P> Job<P> {
 
     pub(super) fn lies_in(&self, bytes: &[u8]) -> bool {
         let held = bytes.as_ptr_range();
-        let inside = |start: *const u8, len: usize| {
-            held.start <= start && start.wrapping_add(len) <= held.end
-        };
-        inside(self.header.as_ptr().cast(), HEADER_LEN) && inside(self.body.as_ptr(), self.body_len)
+        let start = self.body.as_ptr().cast_const();
+        held.start <= start && start.wrapping_add(self.body_len) <= held.end
     }
 
     /// # Safety
     ///
-    /// The caller must keep the storage from which [`Job::new`] derived both pointers live and readable for the lifetime of the returned borrows.
-    unsafe fn frame(&self) -> (&[u8; HEADER_LEN], &[u8]) {
-        // SAFETY: the caller keeps both ranges live and readable, and `new` recorded these pointers with these lengths.
-        unsafe {
-            let body = std::slice::from_raw_parts(self.body.as_ptr(), self.body_len);
-            (self.header.as_ref(), body)
-        }
+    /// The caller must keep the storage from which [`Job::new`] derived the body pointer live and readable for the lifetime of the returned borrow.
+    unsafe fn body(&self) -> &[u8] {
+        // SAFETY: the caller keeps the range live and readable, and `new` recorded this pointer with this length.
+        unsafe { std::slice::from_raw_parts(self.body.as_ptr(), self.body_len) }
     }
 }
 
@@ -90,11 +81,22 @@ pub struct Verdict<P> {
     pub checksum: u32,
     pub key_epoch: u32,
     checked: BodyChecked,
+    header: [u8; HEADER_LEN],
 }
 
 impl<P> Verdict<P> {
     pub(in crate::net) fn checked(&self) -> &BodyChecked {
         &self.checked
+    }
+
+    /// [`pass`] supplied these header bytes from [`Job::new`] to `keys.check`, even when `passed` is false.
+    pub fn header(&self) -> &[u8; HEADER_LEN] {
+        &self.header
+    }
+
+    /// Datagrams shorter than `HEADER_LEN` yield `None`. Otherwise, [`parse_apart`] parses [`header`](Self::header) with `datagram[HEADER_LEN..]` as the bytes after the header.
+    pub fn frame<'v>(&'v self, crc: Crc32c, datagram: &'v [u8]) -> Option<Frame<'v>> {
+        parse_apart(crc, &self.header, datagram.get(HEADER_LEN..)?)
     }
 }
 
@@ -105,16 +107,17 @@ pub struct Refused<H, P> {
 
 /// # Safety
 ///
-/// The caller must keep the storage from which [`Job::new`] derived `job`'s pointers live and readable for the call.
+/// The caller must keep the storage from which [`Job::new`] derived `job`'s body pointer live and readable for the call.
 pub(super) unsafe fn pass<P: Copy>(keys: &BodyKeys, job: &Job<P>) -> Verdict<P> {
-    // SAFETY: the caller's contract is `frame`'s.
-    let (header, body) = unsafe { job.frame() };
-    let checked = keys.check((job.peer, job.key_epoch), job.endpoint, header, body);
+    // SAFETY: `pass`'s caller keeps the original body storage live and readable through `keys.check`.
+    let body = unsafe { job.body() };
+    let checked = keys.check((job.peer, job.key_epoch), job.endpoint, &job.header, body);
     Verdict {
         place: job.place,
         passed: checked.passed(),
         checksum: checked.checksum(),
         key_epoch: checked.key_epoch(),
         checked,
+        header: job.header,
     }
 }

@@ -562,6 +562,27 @@ fn a_verdict_of_a_later_turn_is_settled_behind_that_turn_s_reading_of_the_author
 }
 
 #[test]
+fn a_session_that_ended_between_a_claim_and_its_verdict_publishes_nothing() {
+    for ends in [false, true] {
+        scene_roomy(OWNER, &PRINCIPALS, |mut scene| {
+            scene.owner.lend_ahead(true);
+            let object = payload(12_000, 4214);
+            let (upload, count) = ready(&mut scene, PEER, request(1, 1), 5, &object);
+            let held = Held::hold();
+            send(&mut scene, upload, &object, 0..count);
+            if ends {
+                scene.reopen(PEER);
+            }
+            drop(held);
+            scene.turns(8);
+            let published = scene.owner.put_report().published;
+            assert_eq!(published, u64::from(!ends), "ends {ends}");
+            assert_eq!(scene.visible(5), !ends, "ends {ends}");
+        });
+    }
+}
+
+#[test]
 fn an_altered_header_tag_a_replay_and_a_repeat_of_an_owed_place_cause_no_command() {
     scene_roomy(OWNER, &PRINCIPALS, |mut scene| {
         scene.owner.lend_ahead(true);

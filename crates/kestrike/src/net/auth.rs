@@ -1082,7 +1082,7 @@ impl KeyRing {
         }
         let body = frame.raw_body();
         let named = checked.peer == peer
-            && checked.header == frame.authenticated().as_ptr().addr()
+            && std::ptr::eq(frame.encoded(), verdict.header())
             && (checked.body, checked.len) == (body.as_ptr().addr(), body.len());
         if !(checked.passed && named) {
             return Err(AuthError::Tag);
@@ -1287,10 +1287,9 @@ pub(crate) struct BodyKeys {
     crc: Crc32c,
 }
 
-/// [`BodyKeys::check`] binds a PUT DATA result to the peer, key epoch, header address, body address, and body length. A passing result certifies that the tag verified and the computed body CRC32C matched the header's CRC32C.
+/// `BodyChecked` identifies the checked body by address and length and records the peer for which it was checked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct BodyChecked {
-    header: usize,
     body: usize,
     len: usize,
     peer: PeerId,
@@ -1347,7 +1346,6 @@ impl BodyKeys {
         body: &[u8],
     ) -> BodyChecked {
         let found = |tagged: bool, passed: bool, checksum: u32| BodyChecked {
-            header: header.as_ptr().addr(),
             body: body.as_ptr().addr(),
             len: body.len(),
             peer,

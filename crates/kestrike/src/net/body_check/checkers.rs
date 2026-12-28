@@ -56,6 +56,10 @@ impl<H: Held, P: Copy, R: Runtime> Checkers<H, P, R> {
         self.set.iter().any(Checker::failed)
     }
 
+    #[expect(
+        clippy::result_large_err,
+        reason = "a refused push hands its hold and its job back by value, with no allocation"
+    )]
     pub fn push(&mut self, hold: H, job: Job<P>) -> Result<(), Refused<H, P>> {
         let count = self.set.len();
         let least = (0..count).min_by_key(|&at| self.set[at].owed());
