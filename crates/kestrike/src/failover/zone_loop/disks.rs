@@ -44,7 +44,6 @@ pub(super) struct Sweep {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoDisk {
-    /// The first unread disk in the order of DISK-PICK.
     Unread(VolumeId),
     Unfit {
         /// The fewest units of a disk that holds the receipt's layout.

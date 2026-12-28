@@ -6,9 +6,11 @@
 //! - UNIQUE-BLOCK: a log opens once, a sealed block takes the next LSN once and keeps its payload, which every
 //!   attempt encodes to the same unit bytes, and one write is outstanding at a time, so a valid block proves every
 //!   earlier block was written.
-//! - BARRIER-GATED-REUSE: the tenure's LSNs lie below `min(floor, start) + J`, `J` the layout's delta blocks and
-//!   `floor` the lowest LSN a replay of the settled record reads. LSN `L` reuses the unit of `L - J`, below the floor
-//!   and the start: an earlier tenure wrote it and its fence ended that write.
+//! - BARRIER-GATED-REUSE: the tenure's LSNs lie below `floor + J`, `J` the layout's delta blocks and `floor` the
+//!   lowest LSN a replay of the settled record reads, so LSN `L` reuses the unit of `L - J`, below the floor. Under
+//!   `Ring::Once` they also lie below `start + J`: an earlier tenure wrote the unit of `L - J` and its fence ended
+//!   that write. Under `Ring::Turns`, `L - J < floor` permits the tenure to reuse the unit of one of its own blocks
+//!   when `L - J >= start`.
 //! - LSN-WITHIN-LIMIT: a log opens only at a start at or below `LSN_LIMIT` (`recovery::durable`), and an
 //!   append is admitted only when its last block lies below the tenure's bound, at most `LSN_LIMIT + 1`. The last
 //!   block is the head plus the record's block offset, computed with a saturating add: when the exact sum exceeds
@@ -506,7 +508,6 @@ impl SuffixLog {
         })
     }
 
-    /// The tenure's bound: `J` blocks from its start, at most `LSN_LIMIT + 1`.
     fn exhausted(&self, j: u64) -> u64 {
         match self.ring {
             Ring::Turns => LSN_LIMIT + 1,

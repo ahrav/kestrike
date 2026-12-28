@@ -146,7 +146,7 @@
 //!   record to at least active before the flip, and [`Reconciler::add_spare`] and both flip steps require the spare
 //!   they name or activate unused, so a
 //!   volume that held a tenure is never named again (`RetiredVolumeNeverReturns`). [`Reconciler::create_shard`]
-//!   relies on its caller to name a newly provisioned volume active. [`Reconciler`] flips only through those two
+//!   requires `FirstProvisioned` to match `record.shard`, `record.active`, and `record.reach`. [`Reconciler`] flips only through those two
 //!   steps, which share one unused-spare check, and [`Reconciler::retire_spare`] admits only a spare's removal.
 //!   A record reads unused while a shard names its volume spare, and from the flip that activates it until a
 //!   later flip displaces it, so the unused check alone does not show another shard's naming:

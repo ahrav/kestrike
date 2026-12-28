@@ -23,7 +23,7 @@ RestartPreventExitStatus=2 9
 KillMode=control-group
 KillSignal=SIGTERM
 TimeoutStopSec=40
-# The owner locks its hugepage arena.
+# The owner locks its hugepage arena and the readable mappings of each file it maps executable.
 LimitMEMLOCK=infinity
 # A dump of an owner holds the wire key ring, the store client's credentials and cached object bytes. The limit is
 # 1 byte, soft and hard, and the owner inherits it: a limit of zero is ignored where the host's core pattern pipes
