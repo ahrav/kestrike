@@ -793,42 +793,45 @@ fn a_sweep_climbs_every_load_and_size_to_its_plateau_in_the_condition_it_made() 
 
 #[test]
 fn a_sweep_on_queues_of_one_half_goes_on_to_the_plateau_of_both() {
-    let cell = Cell::new("measure-raw-halves");
-    cell.write("proc/self/status", "Cpus_allowed_list:\t0-7\n");
-    cell.mapped([0, 2, 1, 1, 1, 1, 1, 1]);
-    cell.fact(0, "device/sqsize", "3\n");
     let served = "[[ \"$*\" == *--numjobs=[48]\\ * ]] && cap=8";
-    cell.write(
-        "behavior",
-        &format!("{served}\n[ \"$count\" = 12 ] && error=5\n"),
-    );
-    let line = format!(
-        "{} --condition fresh --cpus 0-7 --limit-s 600",
-        cell.drive(0)
-    );
-    cell.run(Word::Sweep, &line)
-        .expect_err("the first climb's end");
-    let record = cell.record();
-    let climb = of(&record, "climbs.0");
-    assert_eq!(*of(climb, "bound"), text("drive"));
-    assert_eq!(*of(climb, "ceiling.requests_per_s"), Value::Integer(8_000));
-    assert_eq!(*of(climb, "least_in_flight"), Value::Integer(16));
-    assert_eq!(*of(climb, "rungs.4.queues"), Value::Integer(2));
-    assert_eq!(*of(climb, "rungs.4.requests_per_s"), Value::Integer(4_000));
-    assert_eq!(
-        *of(climb, "rungs.4.device_in_flight"),
-        Value::Integer(3 + 3)
-    );
-    assert_eq!(*of(climb, "rungs.5.queues"), Value::Integer(4));
-    assert_eq!(*of(climb, "rungs.5.asked_in_flight"), Value::Integer(16));
-    assert_eq!(
-        *of(climb, "rungs.5.device_in_flight"),
-        Value::Integer(3 + 3 + 3)
-    );
-    assert_eq!(
-        *of(&record, "drives.0.processor_queues.1.1"),
-        Value::Integer(2)
-    );
+    for (first, second, other) in [(0, 2, 1), (1, 3, 0)] {
+        let cell = Cell::new("measure-raw-halves");
+        cell.write("proc/self/status", "Cpus_allowed_list:\t0-7\n");
+        cell.mapped([first, second, other, other, other, other, other, other]);
+        cell.fact(0, "device/sqsize", "3\n");
+        cell.write(
+            "behavior",
+            &format!("{served}\n[ \"$count\" = 12 ] && error=5\n"),
+        );
+        let line = format!(
+            "{} --condition fresh --cpus 0-7 --limit-s 600",
+            cell.drive(0)
+        );
+        cell.run(Word::Sweep, &line)
+            .expect_err("the first climb's end");
+        let record = cell.record();
+        let climb = of(&record, "climbs.0");
+        assert_eq!(*of(climb, "bound"), text("drive"));
+        let counts = [
+            ("ceiling.requests_per_s", 8_000),
+            ("held_rung", 8),
+            ("least_in_flight", 16),
+            ("rungs.4.queues", 2),
+            ("rungs.4.requests_per_s", 4_000),
+            ("rungs.4.device_in_flight", 3 + 3),
+            ("rungs.5.queues", 4),
+            ("rungs.5.asked_in_flight", 16),
+            ("rungs.5.device_in_flight", 3 + 3 + 3),
+        ];
+        for (member, count) in counts {
+            assert_eq!(*of(climb, member), Value::Integer(count), "{member}");
+        }
+        let drive = of(&record, "drives.0");
+        assert_eq!(*of(drive, "queue_entries"), Value::Integer(4));
+        assert_eq!(*of(drive, "command_bytes"), Value::Integer(131_072));
+        let pair = [1, u64::from(second)].map(Value::Integer);
+        assert_eq!(items(of(drive, "processor_queues.1")), pair);
+    }
 }
 
 #[test]
@@ -1142,6 +1145,35 @@ fn a_cut_sweep_keeps_its_finished_climbs_and_reads_the_open_one_as_cut() {
 }
 
 #[test]
+fn a_workload_of_one_size_ends_its_last_request_inside_each_queue_s_part() {
+    let cell = Cell::new("measure-raw-one-size");
+    cell.write("behavior", NOTED);
+    let kept = fs::read_to_string(workload()).expect("the workload");
+    let edits = [
+        (
+            "   8192,\n   15743,\n   241011,\n   8076\n",
+            "   241009,\n   241010,\n   241011,\n   241012\n",
+        ),
+        ("\"volume_gib\": 64", "\"volume_gib\": 59"),
+    ];
+    let one = edits.iter().fold(kept, |text, (from, to)| {
+        assert_eq!(text.matches(from).count(), 1, "{from}");
+        text.replace(from, to)
+    });
+    cell.write("one.json", &one);
+    let line = format!(
+        "{} {COMMON} --workload {} --load sequential-write --depth 1 --queues 2 --span 2097152",
+        cell.drive(0),
+        cell.at("one.json").display()
+    );
+    cell.run(Word::Point, &line).expect("the point is taken");
+    let words = self::kept(&cell, "words");
+    assert_eq!(given(&words, "--bs="), ["241664"]);
+    assert_eq!(given(&words, "--size="), ["966656"]);
+    assert_eq!(*of(&cell.record(), "rungs.0.size"), text("workload"));
+}
+
+#[test]
 fn a_paced_split_runs_one_job_a_size_and_holds_each_size_s_p99() {
     let cell = Cell::new("measure-raw-paced");
     cell.write("behavior", "echo \"$*\" > \"$dir/words\"\n");
@@ -1156,6 +1188,9 @@ fn a_paced_split_runs_one_job_a_size_and_holds_each_size_s_p99() {
         .split_whitespace()
         .filter_map(|word| word.strip_prefix("--rate_iops="));
     assert_eq!(rates.collect::<Vec<_>>(), ["237,12", "118,6", "118,6"]);
+    let part = 1_u64 << 30;
+    let sizes = [part, part, 4_443 * 241_664].map(|size| size.to_string());
+    assert_eq!(given(&words, "--size="), sizes);
     let record = cell.record();
     let rung = of(&record, "rungs.0");
     assert_eq!(*of(rung, "asked_in_flight"), Value::Integer(12));
