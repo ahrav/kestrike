@@ -5,16 +5,17 @@
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io;
-use std::time::Duration;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use kestrike_tools::fis_controller::{self, Case as _, Failure, Launch, Seam};
-use kestrike_tools::hardware_host::{Clocks, System, reserve_host};
+use kestrike_tools::hardware_host::{Clocks, POLL, System, reserve_host};
 use kestrike_tools::host_stop::{Delivered, Interrupted, Record, Signal};
 use kestrike_tools::json::Value;
 
 use crate::fis_support::calls::Reply;
 use crate::fis_support::case::Case;
-use crate::fis_support::clock::{Clock, nanoseconds};
+use crate::fis_support::clock::{Clock, copied, nanoseconds};
 use crate::fis_support::delivered;
 use crate::fis_support::plane::Plane;
 use crate::fis_support::starts::{Gives, Started, added, bases, unlaunchable};
@@ -798,6 +799,73 @@ fn a_loop_of_zero_sleeps_at_one_time_stops() {
             .expect("a sleep of zero passes");
     }
     let _ = clock.sleep(&mut record, Duration::ZERO);
+}
+
+/// A patient clock's sleep takes its length on the system's clock while a lock that this process
+/// took stands in a child's copy alone, the state a lock wait of the observer sleeps in behind
+/// another case's fork: here a child that holds the locked description as its standard input,
+/// behind the close of this process's descriptor. A patient clock that took no time on the system's
+/// clock would end such a wait ahead of the exec that closes the copy. The fake time passes by the
+/// whole length.
+#[test]
+fn a_patient_sleep_takes_its_length_on_the_system_s_clock_while_a_child_alone_holds_a_lock() {
+    let scratch = crate::fis_support::Folder::new("fake-patient");
+    let holder = File::open(scratch.file("log", b"")).expect("the file opens");
+    holder.lock().expect("the lock is taken");
+    let mut command = Command::new("sleep");
+    command.arg("60").stdin(holder).stdout(Stdio::null());
+    let mut child = command.spawn().expect("the child starts");
+    // The command held this process's descriptor of the locked description.
+    drop(command);
+    let mut clock = Clock::at(100.0).patient();
+    let delivered = Delivered::new();
+    let mut record = Record::new(&delivered);
+    let began = Instant::now();
+    let slept = (0..2).try_for_each(|_| clock.sleep(&mut record, POLL));
+    let took = began.elapsed();
+    child.kill().expect("the child is ended");
+    child.wait().expect("the child is reaped");
+    assert_eq!(slept, Ok(()));
+    assert!(took >= 2 * POLL, "two sleeps at the copy took {took:?}");
+    assert_eq!(clock.now(), nanoseconds(100.1));
+}
+
+/// `copied` counts a lock that the listing states under the process's ID and that no descriptor's
+/// `fdinfo` holds. The texts are in the forms this host's kernel writes; the expected answers are
+/// read off them by hand. A lock each descriptor accounts for, a waiter's line, a lock of another
+/// process and a part of an ID give no copy; a descriptor on the file without the lock, a
+/// descriptor's lock that another process took, and the second of two locks on one file do.
+#[test]
+fn a_lock_is_copied_where_the_listing_states_it_and_no_descriptor_holds_it() {
+    let listing = "1: FLOCK  ADVISORY  WRITE 4242 103:01:77 0 EOF\n\
+                   2: FLOCK  ADVISORY  READ 4242 103:01:88 0 EOF\n\
+                   3: FLOCK  ADVISORY  WRITE 5151 103:01:99 0 EOF\n\
+                   3: -> FLOCK  ADVISORY  WRITE 4242 103:01:99 0 EOF\n";
+    let twice = "1: FLOCK  ADVISORY  READ 4242 103:01:77 0 EOF\n\
+                 2: FLOCK  ADVISORY  READ 4242 103:01:77 0 EOF\n";
+    let waiter = "3: -> FLOCK  ADVISORY  WRITE 4242 103:01:99 0 EOF\n";
+    let plain = "pos:\t0\nflags:\t02400002\nmnt_id:\t773\nino:\t77\n";
+    let holds = |process: &str, file: &str| {
+        format!("{plain}lock:\t1: FLOCK  ADVISORY  WRITE {process} {file} 0 EOF\n")
+    };
+    let (first, second) = (holds("4242", "103:01:77"), holds("4242", "103:01:88"));
+    let rows: [(&str, &[String], &str, bool); 11] = [
+        (listing, &[first.clone(), second.clone()], "4242", false),
+        (listing, &[first.clone()], "4242", true),
+        (listing, &[plain.to_owned(), second.clone()], "4242", true),
+        (listing, &[], "4242", true),
+        (listing, &[holds("9999", "103:01:77"), second], "4242", true),
+        (listing, &[], "5151", true),
+        (listing, &[holds("5151", "103:01:99")], "5151", false),
+        (listing, &[], "424", false),
+        (waiter, &[], "4242", false),
+        (twice, &[first.clone()], "4242", true),
+        (twice, &[first.clone(), first], "4242", false),
+    ];
+    for (row, (listing, descriptors, process, expected)) in rows.into_iter().enumerate() {
+        assert_eq!(copied(listing, descriptors, process), expected, "row {row}");
+    }
+    assert!(!copied("", &[], "4242"), "an empty listing");
 }
 
 /// A start whose added environment holds a NUL byte in a value fails with `InvalidInput` and takes

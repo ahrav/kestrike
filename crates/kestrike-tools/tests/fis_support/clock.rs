@@ -1,7 +1,8 @@
 //! [`Clock`], a monotonic clock that a case moves: by a sleep, by the time a reply or a case's wait
 //! takes, and by a step at each reading, which is zero until the case sets one.
 //!
-//! A patient clock's sleeps also pass on the system's clock. A reading returns the clock's time and
+//! A patient clock's sleeps also pass on the system's clock while a lock that this process took
+//! stands in a forked child's copy alone. A reading returns the clock's time and
 //! then moves it by the step. With no step, a reading at a
 //! deadline stays at that deadline, so a loop that leaves only on a reading past its deadline needs a
 //! step to end. A sleep, a call and a wait each move the clock through [`Clock::pass`], which reads
@@ -64,10 +65,12 @@ impl Clock {
         clock
     }
 
-    /// The clock, whose sleeps from now on also pass on the system's clock, so a wait for a lock that
+    /// The clock, whose sleeps from now on also pass on the system's clock while [`copied`] finds a
+    /// lock that this process took and that none of its descriptors holds, so a wait for a lock that
     /// a child forked by another case holds for a moment gets the time the real wait gets. A patient
-    /// sleep reads the record first, then sleeps on the system's clock for its length or the
-    /// observer's retry pause, whichever is shorter; the fake time passes by the whole length.
+    /// sleep reads the record first, then, at such a lock, sleeps on the system's clock for its
+    /// length or the observer's retry pause, whichever is shorter; the fake time passes by the whole
+    /// length. Every other sleep waits on no other process and takes no time on the system's clock.
     pub(crate) fn patient(self) -> Self {
         self.0.patient.set(true);
         self
@@ -263,10 +266,66 @@ impl Clocks for Clock {
         self.0.sleeps.borrow_mut().push(length);
         if self.0.patient.get() {
             record.read()?;
-            std::thread::sleep(length.min(kestrike_tools::hardware_host::POLL));
+            if a_copy_holds_a_lock() {
+                std::thread::sleep(length.min(kestrike_tools::hardware_host::POLL));
+            }
         }
         self.pass(record, length)
     }
+}
+
+/// Whether a lock that this process took stands in no descriptor of this process, by `/proc/locks`
+/// and the `fdinfo` of each open descriptor: [`copied`] over them. A listing that cannot be read
+/// counts as such a lock, so the answer errs toward a sleep; a descriptor closed since the listing
+/// holds no lock.
+fn a_copy_holds_a_lock() -> bool {
+    let Ok(listing) = fs::read_to_string("/proc/locks") else {
+        return true;
+    };
+    let process = std::process::id().to_string();
+    if taken(&listing, &process).next().is_none() {
+        return false;
+    }
+    let Ok(descriptors) = fs::read_dir("/proc/self/fdinfo") else {
+        return true;
+    };
+    let descriptors: Vec<String> = descriptors
+        .flatten()
+        .filter_map(|descriptor| fs::read_to_string(descriptor.path()).ok())
+        .collect();
+    copied(&listing, &descriptors, &process)
+}
+
+/// Whether `listing`, a text in the form of `/proc/locks`, holds a lock under the ID `process` that
+/// no text of `descriptors`, each in the form of a descriptor's `fdinfo`, holds: a lock that the
+/// process took through a description it has since closed, which stands on in the copy a forked
+/// child holds until its exec. The kernel lists a lock under the ID of the process that took it,
+/// and a descriptor's `fdinfo` holds a `lock:` line for each lock of its description. Each such
+/// line answers for one listed lock of its file, so of two locks on one file with one held here
+/// the other counts.
+pub(crate) fn copied(listing: &str, descriptors: &[String], process: &str) -> bool {
+    let mut taken: Vec<&str> = taken(listing, process).collect();
+    let held = descriptors
+        .iter()
+        .flat_map(|text| text.lines())
+        .filter_map(|line| line.strip_prefix("lock:"))
+        .flat_map(|line| self::taken(line, process));
+    for file in held {
+        if let Some(at) = taken.iter().position(|other| *other == file) {
+            taken.swap_remove(at);
+        }
+    }
+    !taken.is_empty()
+}
+
+/// The file, `MAJOR:MINOR:INODE`, of each lock that a line of `listing` states under the ID
+/// `process`: a line of the form `1: FLOCK  ADVISORY  WRITE 4242 103:01:77 0 EOF`. A waiter's line,
+/// which holds `->` ahead of the lock's kind, states no lock.
+fn taken<'a>(listing: &'a str, process: &'a str) -> impl Iterator<Item = &'a str> {
+    listing.lines().filter_map(move |line| {
+        let mut words = line.split_ascii_whitespace().skip(4);
+        (words.next()? == process).then(|| words.next())?
+    })
 }
 
 /// Appends `bytes` to the file at `path`, making the file and its directories where absent.
