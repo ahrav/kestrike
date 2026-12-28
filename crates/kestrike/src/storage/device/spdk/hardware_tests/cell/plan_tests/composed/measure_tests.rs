@@ -469,90 +469,92 @@ fn a_workload_at_72_in_flight_on_nvme_attaches_under_the_plan_s_turn_and_is_refu
     assert_eq!(refused, "shape-record: ReceiveBuffersBelowFills");
 }
 
-#[test]
-fn under_the_planned_turn_the_input_check_takes_the_product_s_shape_with_a_fill_record_for_each_put_and_the_attach_runs_it()
- {
-    use super::cell::clocked::{Clocked, Clocks};
-    use super::cell::owner::{CellRig, shut};
-    use super::cell::shape::{Record, Values};
-    use super::cell::sim::Sim;
-    use super::rig::{Composed, Opening};
-    use crate::storage::test_platform::TestPlatform;
-    use crate::storage::volume_fixture::facts_for;
-    use crate::storage::{AttachFacts, QueueGrant};
-    fn facts_of(word: &str, capacity: u64) -> Option<AttachFacts> {
-        let (kind, shape) = crate::host::plan::planned_shape(word);
-        let mut facts = facts_for(capacity, shape.buffer_bytes);
-        facts.kind = kind;
-        facts.identify.grant(QueueGrant {
-            entries: 128,
-            commands: 96,
-            pairs: crate::storage::AttachShape::queue_pairs(kind),
-        });
-        Some(facts)
-    }
-    let scratch = Scratch::new();
-    let whole = composed_inputs(&scratch);
-    let members = [
-        "\"kind\": \"made-composed\"",
-        "\"concurrency\": 2",
-        "\"retired_units\": 150",
-    ];
-    for member in members {
-        assert_eq!(WORKLOAD.matches(member).count(), 1, "{member}");
-    }
-    for word in ["ebs", "nvme", "hdd"] {
-        let turn = binding::owner_turn(word).unwrap();
-        let product = Record::selected(word).unwrap().unwrap().values();
-        let (gets, puts) = (product.read_ops, turn.puts);
-        if word == "ebs" {
-            assert_eq!((gets, puts, product.write_buffers), (8, 4, Some(8)));
+super::cell::binding::head_form! {
+    #[test]
+    fn under_the_planned_turn_the_input_check_takes_the_product_s_shape_with_a_fill_record_for_each_put_and_the_attach_runs_it()
+     {
+        use super::cell::clocked::{Clocked, Clocks};
+        use super::cell::owner::{CellRig, shut};
+        use super::cell::shape::{Record, Values};
+        use super::cell::sim::Sim;
+        use super::rig::{Composed, Opening};
+        use crate::storage::test_platform::TestPlatform;
+        use crate::storage::volume_fixture::facts_for;
+        use crate::storage::{AttachFacts, QueueGrant};
+        fn facts_of(word: &str, capacity: u64) -> Option<AttachFacts> {
+            let (kind, shape) = crate::host::plan::planned_shape(word);
+            let mut facts = facts_for(capacity, shape.buffer_bytes);
+            facts.kind = kind;
+            facts.identify.grant(QueueGrant {
+                entries: 128,
+                commands: 96,
+                pairs: crate::storage::AttachShape::queue_pairs(kind),
+            });
+            Some(facts)
         }
-        let retired = (u64::from(gets.max(puts)) + 1) * 64;
-        let text = WORKLOAD
-            .replace(members[0], &format!("\"kind\": \"{word}\""))
-            .replace(members[1], &format!("\"concurrency\": {gets}"))
-            .replace(members[2], &format!("\"retired_units\": {retired}"));
-        let workload = scratch.path().join(format!("{word}-turn.json"));
-        std::fs::write(&workload, text).unwrap();
-        let path = workload.to_str().unwrap();
-        let changes = [
-            ("WORKLOAD", path),
-            ("TURN", "plan"),
-            ("CLASS", "characterization"),
+        let scratch = Scratch::new();
+        let whole = composed_inputs(&scratch);
+        let members = [
+            "\"kind\": \"made-composed\"",
+            "\"concurrency\": 2",
+            "\"retired_units\": 150",
         ];
-        let changed = given(&whole, &changes);
-        let read = on_low_cpus(|| checked(&|name| changed.get(name).cloned().map(Into::into)))
-            .unwrap_or_else(|why| panic!("{word}: {why}"));
-        let shape = read.plan.shape;
-        let filled = Values {
-            fills: Some(puts),
-            ..product
-        };
-        assert_eq!(shape.values(), filled, "{word}");
+        for member in members {
+            assert_eq!(WORKLOAD.matches(member).count(), 1, "{member}");
+        }
+        for word in ["ebs", "nvme", "hdd"] {
+            let turn = binding::owner_turn(word).unwrap();
+            let product = Record::selected(word).unwrap().unwrap().values();
+            let (gets, puts) = (product.read_ops, turn.puts);
+            if word == "ebs" {
+                assert_eq!((gets, puts, product.write_buffers), (8, 4, Some(8)));
+            }
+            let retired = (u64::from(gets.max(puts)) + 1) * 64;
+            let text = WORKLOAD
+                .replace(members[0], &format!("\"kind\": \"{word}\""))
+                .replace(members[1], &format!("\"concurrency\": {gets}"))
+                .replace(members[2], &format!("\"retired_units\": {retired}"));
+            let workload = scratch.path().join(format!("{word}-turn.json"));
+            std::fs::write(&workload, text).unwrap();
+            let path = workload.to_str().unwrap();
+            let changes = [
+                ("WORKLOAD", path),
+                ("TURN", "plan"),
+                ("CLASS", "characterization"),
+            ];
+            let changed = given(&whole, &changes);
+            let read = on_low_cpus(|| checked(&|name| changed.get(name).cloned().map(Into::into)))
+                .unwrap_or_else(|why| panic!("{word}: {why}"));
+            let shape = read.plan.shape;
+            let filled = Values {
+                fills: Some(puts),
+                ..product
+            };
+            assert_eq!(shape.values(), filled, "{word}");
 
-        let arena = shape.cell_arena(TestPlatform::heap(4096));
-        let storage = shape.storage(false).unwrap();
-        let mut rig = Sim::shaped(&arena, &shape);
-        rig.facts = Some(match word {
-            "nvme" => |capacity| facts_of("nvme", capacity),
-            "hdd" => |capacity| facts_of("hdd", capacity),
-            _ => |capacity| facts_of("ebs", capacity),
-        });
-        let clocks = Clocks::scripted();
-        let mut wrapped = Composed::over(&mut rig, &shape, read.composed.member);
-        wrapped.turn = Some(turn);
-        let mut wrapped = wrapped.clocked(Some(&clocks));
-        wrapped.opening(false);
-        let mut clocked = Clocked::over(&mut wrapped, &clocks);
-        let authority = clocked.authority().unwrap();
-        let volume = (clocked.try_attach(&storage, authority))
-            .unwrap_or_else(|refused| panic!("{word}: {:?}", refused.reason));
-        shut(&mut clocked, volume).unwrap();
-        let (shape_run, shape_product) = clocks.compared().expect("both objects");
-        assert_eq!(shape_run, shape_product, "{word}");
-        assert_eq!(shape_run["read_ops"], gets, "{word}");
-        assert_eq!(clocks.selected(), Some(true), "{word}");
+            let arena = shape.cell_arena(TestPlatform::heap(4096));
+            let storage = shape.storage(false).unwrap();
+            let mut rig = Sim::shaped(&arena, &shape);
+            rig.facts = Some(match word {
+                "nvme" => |capacity| facts_of("nvme", capacity),
+                "hdd" => |capacity| facts_of("hdd", capacity),
+                _ => |capacity| facts_of("ebs", capacity),
+            });
+            let clocks = Clocks::scripted();
+            let mut wrapped = Composed::over(&mut rig, &shape, read.composed.member);
+            wrapped.turn = Some(turn);
+            let mut wrapped = wrapped.clocked(Some(&clocks));
+            wrapped.opening(false);
+            let mut clocked = Clocked::over(&mut wrapped, &clocks);
+            let authority = clocked.authority().unwrap();
+            let volume = (clocked.try_attach(&storage, authority))
+                .unwrap_or_else(|refused| panic!("{word}: {:?}", refused.reason));
+            shut(&mut clocked, volume).unwrap();
+            let (shape_run, shape_product) = clocks.compared().expect("both objects");
+            assert_eq!(shape_run, shape_product, "{word}");
+            assert_eq!(shape_run["read_ops"], gets, "{word}");
+            assert_eq!(clocks.selected(), Some(true), "{word}");
+        }
     }
 }
 
@@ -1318,55 +1320,57 @@ fn the_composed_measure_probes_with_the_admitted_serial_and_reads_sysfs_counts_a
     assert_eq!(tokens.matches("shown_attribute").count(), 0);
 }
 
-#[test]
-fn a_composed_run_under_the_shipped_clock_takes_the_recovery_share_of_its_kind_s_plan() {
-    use super::cell::shape::Record;
-    let scratch = Scratch::new();
-    let whole = composed_inputs(&scratch);
-    let gets = Record::selected("ebs").unwrap().unwrap().values().read_ops;
-    let changes = [
-        (
-            "\"kind\": \"made-composed\"",
-            "\"kind\": \"ebs\"".to_owned(),
-        ),
-        ("\"concurrency\": 2", format!("\"concurrency\": {gets}")),
-        (
-            "\"retired_units\": 150",
-            format!("\"retired_units\": {}", (u64::from(gets) + 1) * 64),
-        ),
-    ];
-    let mut text = WORKLOAD.to_owned();
-    for (from, to) in changes {
-        assert_eq!(text.matches(from).count(), 1, "{from}");
-        text = text.replace(from, &to);
-    }
-    let workload = scratch.path().join("ebs-share.json");
-    std::fs::write(&workload, text).unwrap();
-    let check = |clock: &str| {
+super::cell::binding::head_form! {
+    #[test]
+    fn a_composed_run_under_the_shipped_clock_takes_the_recovery_share_of_its_kind_s_plan() {
+        use super::cell::shape::Record;
+        let scratch = Scratch::new();
+        let whole = composed_inputs(&scratch);
+        let gets = Record::selected("ebs").unwrap().unwrap().values().read_ops;
         let changes = [
-            ("WORKLOAD", workload.to_str().unwrap()),
-            ("CLOCK", clock),
-            ("TURN", "plan"),
-            ("CLASS", "characterization"),
+            (
+                "\"kind\": \"made-composed\"",
+                "\"kind\": \"ebs\"".to_owned(),
+            ),
+            ("\"concurrency\": 2", format!("\"concurrency\": {gets}")),
+            (
+                "\"retired_units\": 150",
+                format!("\"retired_units\": {}", (u64::from(gets) + 1) * 64),
+            ),
         ];
-        let changed = given(&whole, &changes);
-        let read = on_low_cpus(|| checked(&|name| changed.get(name).cloned().map(Into::into)));
-        let shape = read
-            .unwrap_or_else(|why| panic!("{clock}: {why}"))
-            .plan
-            .shape;
-        let stated = shape.record.as_ref().and_then(Record::share);
-        (stated, shape.recovery_share().unwrap())
-    };
-    let (stated, stored) = check("segment");
-    assert_eq!(
-        stated,
-        Some(stored),
-        "the shape record states the share its storage takes"
-    );
-    let planned = (stored.bytes, stored.interval);
-    assert_eq!(planned, (67_108_864, 1_000_000), "the plan's share of ebs");
-    let (stated, fixture) = check("scripted");
-    assert_eq!(stated, None, "the scripted clock keeps the fixture's share");
-    assert_ne!(fixture, stored, "the fixture's share is no plan's");
+        let mut text = WORKLOAD.to_owned();
+        for (from, to) in changes {
+            assert_eq!(text.matches(from).count(), 1, "{from}");
+            text = text.replace(from, &to);
+        }
+        let workload = scratch.path().join("ebs-share.json");
+        std::fs::write(&workload, text).unwrap();
+        let check = |clock: &str| {
+            let changes = [
+                ("WORKLOAD", workload.to_str().unwrap()),
+                ("CLOCK", clock),
+                ("TURN", "plan"),
+                ("CLASS", "characterization"),
+            ];
+            let changed = given(&whole, &changes);
+            let read = on_low_cpus(|| checked(&|name| changed.get(name).cloned().map(Into::into)));
+            let shape = read
+                .unwrap_or_else(|why| panic!("{clock}: {why}"))
+                .plan
+                .shape;
+            let stated = shape.record.as_ref().and_then(Record::share);
+            (stated, shape.recovery_share().unwrap())
+        };
+        let (stated, stored) = check("segment");
+        assert_eq!(
+            stated,
+            Some(stored),
+            "the shape record states the share its storage takes"
+        );
+        let planned = (stored.bytes, stored.interval);
+        assert_eq!(planned, (67_108_864, 1_000_000), "the plan's share of ebs");
+        let (stated, fixture) = check("scripted");
+        assert_eq!(stated, None, "the scripted clock keeps the fixture's share");
+        assert_ne!(fixture, stored, "the fixture's share is no plan's");
+    }
 }

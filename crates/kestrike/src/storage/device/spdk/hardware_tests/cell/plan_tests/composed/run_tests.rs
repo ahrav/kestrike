@@ -200,105 +200,107 @@ fn full_asked(
     (plan, ran)
 }
 
-/// A run of `full_asked` whose tenures hold the plan's journal over a device of `kind`, with a phase of fills behind the load.
-fn full_journaled(kind: &'static str, facts: fn(u64) -> Option<AttachFacts>) -> (Plan, Ran) {
-    use super::cell::shape::Record;
-    use crate::storage::portable::scripted::ScriptedClock;
-    // The plan of the kind admits no more fills at once than its PUTs.
-    let puts = super::cell::binding::puts(kind).unwrap();
-    let (retired_units, concurrency) = (531, puts.min(8));
-    let population = ruled(retired_units, concurrency) * 3 / 4;
-    let text = full_workload(population, retired_units, concurrency);
-    let (mut composed, mut plan) = full_plan(population, retired_units, concurrency);
-    let fills = Fills {
-        reads: false,
-        seconds: 20,
-        ..TWO_SECONDS
-    };
-    composed.spared(fills, concurrency).unwrap();
-    plan.shape.record = Some(Record::journaled(
-        Record::selected(kind).unwrap(),
-        concurrency,
-        kind,
-    ));
-    let tape = Taped::read(&full_tape(&text, population), None).unwrap();
-    let plan = composed.sized(&plan, &tape).unwrap();
-    let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
-    let mut rig = Sim::shaped(&arena, &plan.shape);
-    rig.facts = Some(facts);
-    let tick = Cell::new(5_000_000_000u64);
-    let ticks = move || {
-        tick.set(tick.get() + 1_000_000);
-        Some(tick.get())
-    };
-    let open = |_: &dyn Fn() -> bool| Ok(ScriptedClock::trusted());
-    let clocks = Clocks::over(Box::new(open), Box::new(ticks));
-    let mut now = FIRST_US;
-    let given = Given {
-        plan: &plan,
-        tape: &tape,
-        turn: None,
-        member: Some(composed.member),
-        fills,
-        end: End::Refill,
-        pool: None,
-        clocks: Some(&clocks),
-    };
-    let ran = five_phases(&mut rig, Scratch::new().path(), &given, || {
-        now += STEP_US;
-        Some(now)
-    });
-    (plan, ran)
-}
+super::cell::binding::head_form! {
+    /// A run of `full_asked` whose tenures hold the plan's journal over a device of `kind`, with a phase of fills behind the load.
+    fn full_journaled(kind: &'static str, facts: fn(u64) -> Option<AttachFacts>) -> (Plan, Ran) {
+        use super::cell::shape::Record;
+        use crate::storage::portable::scripted::ScriptedClock;
+        // The plan of the kind admits no more fills at once than its PUTs.
+        let puts = super::cell::binding::puts(kind).unwrap();
+        let (retired_units, concurrency) = (531, puts.min(8));
+        let population = ruled(retired_units, concurrency) * 3 / 4;
+        let text = full_workload(population, retired_units, concurrency);
+        let (mut composed, mut plan) = full_plan(population, retired_units, concurrency);
+        let fills = Fills {
+            reads: false,
+            seconds: 20,
+            ..TWO_SECONDS
+        };
+        composed.spared(fills, concurrency).unwrap();
+        plan.shape.record = Some(Record::journaled(
+            Record::selected(kind).unwrap(),
+            concurrency,
+            kind,
+        ));
+        let tape = Taped::read(&full_tape(&text, population), None).unwrap();
+        let plan = composed.sized(&plan, &tape).unwrap();
+        let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
+        let mut rig = Sim::shaped(&arena, &plan.shape);
+        rig.facts = Some(facts);
+        let tick = Cell::new(5_000_000_000u64);
+        let ticks = move || {
+            tick.set(tick.get() + 1_000_000);
+            Some(tick.get())
+        };
+        let open = |_: &dyn Fn() -> bool| Ok(ScriptedClock::trusted());
+        let clocks = Clocks::over(Box::new(open), Box::new(ticks));
+        let mut now = FIRST_US;
+        let given = Given {
+            plan: &plan,
+            tape: &tape,
+            turn: None,
+            member: Some(composed.member),
+            fills,
+            end: End::Refill,
+            pool: None,
+            clocks: Some(&clocks),
+        };
+        let ran = five_phases(&mut rig, Scratch::new().path(), &given, || {
+            now += STEP_US;
+            Some(now)
+        });
+        (plan, ran)
+    }
 
-/// Rejects a composed run that leaves its journal closed, one whose passes free no block of a device that one host alone reaches, a restart that opens no journal behind the clean stop, and one that opens cold because the load left out the keys which the coverage pages exclude.
-#[test]
-fn a_full_volume_under_the_plan_s_journal_turns_its_ring_on_nvme_and_ends_at_the_region_on_ebs() {
-    let nvme = |capacity: u64| {
-        let mut facts = facts_for(capacity, 131_072);
-        (facts.kind, _) = crate::host::plan::planned_shape("nvme");
-        Some(facts)
-    };
-    let (plan, ran) = full_journaled("nvme", nvme);
-    assert_eq!(ran.cell.cut, None);
-    let stated = &ran.cell.journal;
-    let names: Vec<&str> = stated.phases.iter().map(|&(phase, _)| phase).collect();
-    let served = ["open", "load", "fills-load", "steady", "saturation"];
-    assert_eq!(
-        names,
-        [&served[..], &["open", "restart", "open", "refill"]].concat()
-    );
-    let region = stated.opening.expect("the run opened a journal").region;
-    let reading = |at: usize| stated.phases[at].1;
-    let (load, fills) = (reading(1), reading(2));
-    assert!(
-        fills.blocks > Some(region),
-        "{fills:?} over a region of {region} blocks"
-    );
-    assert!(
-        fills.counts.publications > load.counts.publications,
-        "{fills:?}"
-    );
-    assert_eq!(fills.counts.quarantined, 0);
-    let line = phased(&ran, "fills-load");
-    let issued = count(&line["issued"]["fill"]);
-    assert!(issued > plan.shape.keys, "{issued} new keys evict");
-    assert_eq!(count(&line["ended"]["fill"]["acked"]), issued, "{line}");
-    let open: Vec<Opened> = ran.cell.opens.iter().map(|open| open.open).collect();
-    let expected = [Opened::Cold, Opened::Warm, Opened::Cold];
-    assert_eq!(open, expected, "{:?}", ran.cell.opens[1]);
-    let restart = phased(&ran, "restart");
-    assert!(count(&restart["ended"]["get"]["hit"]) > 0, "{restart}");
-    assert_eq!(
-        count(&restart["ended"]["get"]["mismatched"]),
-        0,
-        "{restart}"
-    );
+    /// Rejects a composed run that leaves its journal closed, one whose passes free no block of a device that one host alone reaches, a restart that opens no journal behind the clean stop, and one that opens cold because the load left out the keys which the coverage pages exclude.
+    #[test]
+    fn a_full_volume_under_the_plan_s_journal_turns_its_ring_on_nvme_and_ends_at_the_region_on_ebs() {
+        let nvme = |capacity: u64| {
+            let mut facts = facts_for(capacity, 131_072);
+            (facts.kind, _) = crate::host::plan::planned_shape("nvme");
+            Some(facts)
+        };
+        let (plan, ran) = full_journaled("nvme", nvme);
+        assert_eq!(ran.cell.cut, None);
+        let stated = &ran.cell.journal;
+        let names: Vec<&str> = stated.phases.iter().map(|&(phase, _)| phase).collect();
+        let served = ["open", "load", "fills-load", "steady", "saturation"];
+        assert_eq!(
+            names,
+            [&served[..], &["open", "restart", "open", "refill"]].concat()
+        );
+        let region = stated.opening.expect("the run opened a journal").region;
+        let reading = |at: usize| stated.phases[at].1;
+        let (load, fills) = (reading(1), reading(2));
+        assert!(
+            fills.blocks > Some(region),
+            "{fills:?} over a region of {region} blocks"
+        );
+        assert!(
+            fills.counts.publications > load.counts.publications,
+            "{fills:?}"
+        );
+        assert_eq!(fills.counts.quarantined, 0);
+        let line = phased(&ran, "fills-load");
+        let issued = count(&line["issued"]["fill"]);
+        assert!(issued > plan.shape.keys, "{issued} new keys evict");
+        assert_eq!(count(&line["ended"]["fill"]["acked"]), issued, "{line}");
+        let open: Vec<Opened> = ran.cell.opens.iter().map(|open| open.open).collect();
+        let expected = [Opened::Cold, Opened::Warm, Opened::Cold];
+        assert_eq!(open, expected, "{:?}", ran.cell.opens[1]);
+        let restart = phased(&ran, "restart");
+        assert!(count(&restart["ended"]["get"]["hit"]) > 0, "{restart}");
+        assert_eq!(
+            count(&restart["ended"]["get"]["mismatched"]),
+            0,
+            "{restart}"
+        );
 
-    let ebs = |capacity: u64| Some(facts_for(capacity, 131_072));
-    let (_, ran) = full_journaled("ebs", ebs);
-    let cut = ran.cell.cut.expect("the ebs journal ends");
-    assert_eq!(cut.what, "journal-full: region");
+        let ebs = |capacity: u64| Some(facts_for(capacity, 131_072));
+        let (_, ran) = full_journaled("ebs", ebs);
+        let cut = ran.cell.cut.expect("the ebs journal ends");
+        assert_eq!(cut.what, "journal-full: region");
+    }
 }
 
 fn phase_names(ran: &Ran) -> Vec<String> {
