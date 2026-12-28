@@ -382,6 +382,37 @@ fn activation_record_refuses_torn_and_invalid_records() {
 }
 
 #[test]
+fn the_folded_checksum_is_the_whole_unit_s_at_every_offset_its_fold_can_start_from() {
+    let crc = Crc32c::detect();
+    let record: [u8; RECORD_LEN] = encoded(own()).try_into().unwrap();
+    let starts = [52].into_iter().chain((128..RECORD_LEN).step_by(128));
+    for start in starts.chain([RECORD_LEN]) {
+        let mut base = record;
+        for at in [start, start + 1] {
+            if let Some(byte) = base.get_mut(at) {
+                *byte = 1;
+            }
+        }
+        let free = (0..CRC_AT).chain(start..RECORD_LEN);
+        let flips = free.flat_map(|at| (0..8).map(move |bit| Some((at, 1u8 << bit))));
+        for flip in [None].into_iter().chain(flips) {
+            let mut unit = base;
+            if let Some((at, bit)) = flip {
+                unit[at] ^= bit;
+            }
+            unit[CRC_AT..CRC_AT + 4].fill(0);
+            let sum = crc.checksum(&unit);
+            unit[CRC_AT..CRC_AT + 4].copy_from_slice(&sum.to_le_bytes());
+            assert_ne!(
+                Activation::decode(crc, &unit),
+                Err(Damage::Torn),
+                "fold from {start}, flip {flip:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn foreign_session_refuses() {
     foreign_records_refuse(|| ActivationStep::new(volume(), &session_at(7, 2)));
 }
