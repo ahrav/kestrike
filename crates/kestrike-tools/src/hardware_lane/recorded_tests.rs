@@ -46,7 +46,7 @@ pub(crate) const MANIFEST: (&str, &str) = (
 /// `fis-read`, of `fis-write` and of `fis-stop`. The recorded rows read neither text, name no role of
 /// an added profile and sum a role's seconds from no input of a case, so they replay over these
 /// bytes.
-pub(crate) const REPLAYED: &str = "49fb9209c6ff201417ad5f3031879967b62501fc";
+pub(crate) const REPLAYED: &str = "de1802d46c45a4686089ca6cd177154cedf4ddb1";
 
 /// The SHA-256 of the manifest's bytes at [`COMMIT`].
 pub(crate) const MANIFEST_SHA256: &str =
