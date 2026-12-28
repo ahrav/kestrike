@@ -54,7 +54,7 @@ mod reclaim;
 pub mod replace;
 mod silent;
 #[cfg(test)]
-pub(crate) use silent::{UNCOUNTED, UNWAITED};
+pub(crate) use silent::{UNCOUNTED, UNQUIET, UNWAITED};
 mod slot;
 #[cfg(test)]
 pub(crate) use slot::UNCOUNTED as MOVES_UNCOUNTED;
@@ -120,6 +120,8 @@ pub struct ZoneLoop<S, L> {
     early: actuate::Early,
     unissued: replace::Unissued,
     hold_barred: replace::HoldBarred,
+    last_bars: replace::LastBars,
+    decided_us: Option<u64>,
     /// The volumes each shard's flips displaced, until their retirements settle.
     displaced: replace::Displaced,
     swept: Option<disks::Sweep>,
@@ -218,6 +220,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             early: actuate::Early::default(),
             unissued: replace::Unissued::new(),
             hold_barred: replace::HoldBarred::new(),
+            last_bars: replace::LastBars::new(),
+            decided_us: None,
             displaced: replace::Displaced::new(),
             swept: None,
             omitted: BTreeMap::new(),
