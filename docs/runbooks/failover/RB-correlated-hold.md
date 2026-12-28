@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 59 |
+| Revision | 60 |
 | Status | DRAFT |
 | Outcome | After diagnosis of the zone, either the held replacement is released once and goes on to start the shard cold on a new volume, or the hold stays and no later create, spare naming or flip advances it. Behind a shard row that reads `RetirementRequested` a release ends otherwise: the row stays as it reads and the release shows in the receipt alone, no replacement advances while the request stands (`assess` and `replacements` in `failover/zone_loop/plan.rs`), and step 3 of [RB-retirement](RB-retirement.md) decides by the receipt's phase, so that behind its exit B the flip raises the shard record to the receipt's generation, the released replacement creates no volume and the shard goes on with the spare as its active volume, and behind neither exit the receipt stays released, counts as one of the zone's `replacements_inflight_max` replacements in flight while the request stands, so that another shard's released replacement at `Open` waits behind it, and goes on only once the request ends. A receipt held at `Created` records its volume, which is no orphan. A receipt held at `Issued` records the attempt's token and no volume: a volume its create made carries that token in the tag `kestrike:create-token`, and a repeat under the token returns that volume while EC2 retains the token, for a time EC2 does not state; once EC2 drops the token a repeat makes another volume under it, and once the receipt records one of the token's volumes, each other volume under the token is a candidate of the orphan cleanup ([RB-orphan-cleanup](RB-orphan-cleanup.md)). For a volume lost alone, the operator watches the replacement the loop provisions and acts on nothing; a replacement that has not completed within `{replacement_wait}` is escalated. For a shard of single reach a volume in state `error` by itself is no loss: the shard keeps it, its row reads `Protected`, or `Initial` at `E = 0`, while its owner's host answers, and `LossUnconfirmed` while it does not, the escalation is recorded, and the page stays with the table of the device guide's step G1. With the evidence of a lost tenure, step L1 watches the replacement on a listed disk, and step L2 lists a disk where none fits. For an exhausted generation, the operator confirms the record's generation and escalates; nothing is provisioned. |
 | Applies to / excludes | A replacement receipt held by CORRELATED-HOLD: a volume lost beside another impaired or lost volume of the zone. Its last three sections cover a loss observed alone, which provisions without an operator, a lost disk that one host reaches, and an exhausted generation. |
@@ -654,9 +654,11 @@ the lost shard, and every shard of the host is once its heartbeats stop.
   or a zone with no unread shard, since `assess` in `failover/zone_loop/plan.rs` decides a lone loss only while no
   shard of the zone reads `Unobserved` (read that row's `source` as the `shard-silent` row of the telemetry guide
   does); a loss beside another impaired or lost volume waits for its confirmation. A run of complete views counts
-  only ticks that read every shard, so the wait grows with the zone: read the status lines of the wait in the
-  journal, and where no two ticks in a row print `store` in `complete=`, name the store's unread shards as the
-  cause in the record and the escalation, with the share of ticks that print it
+  only ticks that read every shard, every lookup and a complete volume listing, so the wait grows with the zone and
+  with the account's volumes in it: read the status lines of the wait in the journal, and where no two ticks in a
+  row print both `store` and `volumes` in `complete=`, name in the record and the escalation what the ticks left
+  unread, the store's unread shards where `store` is missing and the volume listing where `volumes` is, with the
+  share of ticks that print both
   ([Store reads](../../agents/reconciler.md#store-reads) gives the wait for a share). The row fences nothing, and the
   owner may still serve from the recorded active volume. Escalate to `{escalation_provider}` with the zone's
   volumes and to `{escalation_owner}` with the rows, and record that the row read unresolved evidence.
@@ -806,7 +808,10 @@ replacement can follow, and `ReconcileError::Exhausted` asks an operator to diag
 ### Step X1: Confirm the generation
 
 - **Effect:** READ-ONLY
-- **Precondition:** a shard row reads `ReplacementExhausted`.
+- **Precondition:** a shard row reads `ReplacementExhausted`. Where `part.blockers["replacement-exhausted"]`
+  counts above 0 and no row reads so, take the shard from an earlier or later document whose row does: the count
+  keeps the shard through each tick that counts its volume lost and decides no loss, and that tick's row reads
+  another state.
 - **Target proof:** the shard record's generation `g` ([reading a store record](README.md#reading-a-store-record)).
 - **Action:** read the record and compare `g` with `2^32 - 2`, the last generation a replacement can activate
   (`decide` in `failover/loss.rs` names a replacement at `g + 1` only below `2^32 - 1`). Take the generation from

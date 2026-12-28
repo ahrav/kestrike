@@ -2900,12 +2900,13 @@ fn a_shard_counted_exhausted_stays_counted_while_its_volume_counts_lost_and_no_r
         Some(Blocker::RetirementRequested),
     );
     let protected: Row = (ShardState::Protected, None);
+    let initial: Row = (ShardState::Initial, None);
     let lost = Some(Some(Health::Lost));
     let impaired = Some(Some(Health::Impaired));
     let available = Some(Some(Health::Available));
     let unjudged = Some(None);
     let (failed, error, other) = ((false, false), (true, true), (true, false));
-    let histories: [&[Step]; 9] = [
+    let histories: [&[Step]; 11] = [
         &[
             (exhausted, error, lost, 1),
             (unread, error, None, 1),
@@ -2954,6 +2955,18 @@ fn a_shard_counted_exhausted_stays_counted_while_its_volume_counts_lost_and_no_r
             (unread, failed, None, 1),
             (unread, failed, None, 1),
             (unconfirmed, failed, unjudged, 1),
+        ],
+        &[
+            (exhausted, error, lost, 1),
+            (protected, failed, unjudged, 1),
+            (protected, error, lost, 0),
+            (unconfirmed, error, lost, 0),
+            (exhausted, error, lost, 1),
+        ],
+        &[
+            (exhausted, error, lost, 1),
+            (initial, error, lost, 0),
+            (exhausted, error, lost, 1),
         ],
     ];
     let tally = Tally::default();
