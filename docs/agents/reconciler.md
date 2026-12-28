@@ -1645,7 +1645,7 @@ that [Deployment](#deployment) states for an upgrade and for a way back.
 | `status_key` | The absolute path of the status key file, which holds no control character, such as a line feed. A line on the status key file prints this path. |
 | `zone`, `name` | The zone's number and its EC2 availability-zone name, such as `us-east-1a`. The service holds `name` to its form alone: 1 to 63 lowercase letters, digits and hyphens that extend `region` in the shape of a zone name. No check reads whether the account holds a zone of that name, or whether it is the zone of the directory file's instances. Under the name of another zone the zone listings return that zone's volumes and instances, and under a name the account lacks they return none; both read as complete listings. What a person then sees: `init`'s line of the times and the first line of each run print the configured name as `name=<name>`, between the zone's number and the `writer`; the ticks print `complete=instances,volumes,store` as under the zone's own name; and each `status.json` reads `part.volumes.available` 0 and `part.volumes.unknown` at the count of the shards the tick read, one for each shard's active volume. A volume that fails in the zone the file was written for stays under `unknown` and never reaches `part.volumes.lost`, the signal of the page `volume-lost`, and no row of the alarm catalog reads `part.volumes.unknown`. So read the printed name against the zone in which the directory file's instances run, at `init` and at each start. |
 | `directory` | The absolute path of the fleet directory file, which holds no control character, such as a line feed. `run` and `check` print this path in their lines. |
-| `report_period_us` | The host report producers' sealing period. |
+| `report_period_us` | The host report producers' sealing period. A file with a period of 3000000, three seconds, or less is refused with `zone configuration refused: ReportPeriod`. |
 | `owner` | The owners' serving bounds: `registrant_max`, `retry_max`, `window`, `report_deadline`, `report_period`, `clock_error`. `window` is above the larger of `report_period` and `report_deadline`, plus `report_deadline` plus `clock_error`: a file with `report_period` 100000, `report_deadline` 1000000, `clock_error` 0 and `window` 1500000 is refused with `zone configuration refused: Bounds(WindowTooShort { window: 1500000, needed_above: 2000000 })`. A `window` that an earlier build admitted can be refused where `report_deadline` is above `report_period`: raise it here and at the owners before the new executable starts. A longer `window` also lengthens the time in which a displaced owner on a path with no device fence can answer. |
 
 A whole file follows, this guide's one example of it, with the paths of
@@ -1776,8 +1776,9 @@ A field whose name ends in `_us` is a time in microseconds:
 `"tick_us": 10000000` is 10 s. The four times of `owner` (`window`,
 `report_deadline`, `report_period`, `clock_error`) share the owners'
 serving-clock unit, and the service checks them among themselves. The
-checks hold the times to each other and hold two of them to a bound:
-`detach_settle_us` above 120 s plus `tick_us`, and `tick_us` at 1000, one
+checks hold the times to each other and hold three of them to a bound:
+`detach_settle_us` above 120 s plus `tick_us`, `report_period_us` above
+3000000, three seconds, and `tick_us` at 1000, one
 millisecond, or more. A `tick_us` of 10, ten seconds written as a count of seconds, is
 refused with `zone configuration refused: TickFloor`. A time written in
 milliseconds can pass every check: a `tick_us` of 10000 is admitted as
