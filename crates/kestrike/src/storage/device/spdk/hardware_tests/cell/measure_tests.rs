@@ -4577,7 +4577,7 @@ fn the_two_words_of_the_cell_read_their_defaults_unset_and_refuse_every_other_wo
 }
 
 #[test]
-fn the_input_check_reads_the_two_words_and_refuses_edges_beside_the_class_candidate() {
+fn the_input_check_reads_the_two_words_beside_the_class_characterization_alone() {
     let scratch = Scratch::new();
     let whole = super::inputs_tests::admitted(&scratch);
     let checked = |changes: &[(&str, &str)]| {
@@ -4587,7 +4587,8 @@ fn the_input_check_reads_the_two_words_and_refuses_edges_beside_the_class_candid
     let read = checked(&[]).unwrap();
     assert_eq!(read.compare, super::ops::Compare::Whole);
     assert_eq!(read.end, super::phases::End::Refill);
-    let read = checked(&[("COMPARE", "edges"), ("ENDS", "saturation")]).unwrap();
+    let pairs = ("CLASS", "characterization");
+    let read = checked(&[pairs, ("COMPARE", "edges"), ("ENDS", "saturation")]).unwrap();
     assert_eq!(read.compare, super::ops::Compare::Edges);
     assert_eq!(read.end, super::phases::End::Saturation);
     let refusals = [
@@ -4620,9 +4621,13 @@ fn the_input_check_reads_the_two_words_and_refuses_edges_beside_the_class_candid
     ];
     let refused = format!(
         "KESTRIKE_CELL_COMPARE: edges: {}",
-        super::measure::CANDIDATE_WHOLE
+        super::measure::SEALED_WHOLE
     );
-    assert_eq!(checked(&candidate).err(), Some(refused));
+    assert_eq!(checked(&candidate).err(), Some(refused.clone()));
+    for class in ["baseline", "noise"] {
+        let sealed = checked(&[("CLASS", class), ("COMPARE", "edges")]).err();
+        assert_eq!(sealed, Some(refused.clone()), "{class}");
+    }
     let whole_compare = checked(&candidate[..2]).map(drop);
     let named = whole_compare
         .as_ref()
@@ -4632,9 +4637,13 @@ fn the_input_check_reads_the_two_words_and_refuses_edges_beside_the_class_candid
     let short = [candidate[0], candidate[1], ("ENDS", "saturation")];
     let refused = format!(
         "KESTRIKE_CELL_ENDS: saturation: {}",
-        super::measure::CANDIDATE_FIVE
+        super::measure::SEALED_FIVE
     );
-    assert_eq!(checked(&short).err(), Some(refused));
+    assert_eq!(checked(&short).err(), Some(refused.clone()));
+    for class in ["baseline", "noise"] {
+        let sealed = checked(&[("CLASS", class), ("ENDS", "saturation")]).err();
+        assert_eq!(sealed, Some(refused.clone()), "{class}");
+    }
 }
 
 #[test]
@@ -4688,4 +4697,58 @@ fn the_record_states_the_clock_the_compare_the_phases_and_the_journal() {
         Attached::scripted(),
     );
     assert_eq!(member(&refused, "phases"), serde_json::json!([]));
+}
+
+#[test]
+fn a_run_that_ends_behind_its_saturation_with_a_mismatched_get_is_refused_by_its_count() {
+    use super::measure::short_held;
+    use super::ops::{Op, Outcome};
+    use super::timed::Sample;
+    let sample = |number: u64, outcome| Sample {
+        intended_us: number,
+        start_us: number,
+        end_us: number,
+        op: Op::Get,
+        key: number,
+        bytes: number,
+        outcome,
+    };
+    let tape = Tape::parse(TAPE).unwrap();
+    let mut samples = Samples::bounded(FILE_LIMIT);
+    samples.header(tape.header(), "r").unwrap();
+    samples.begin("steady", 1, None).unwrap();
+    samples.take(sample(7, Outcome::Hit)).unwrap();
+    samples.take(sample(8, Outcome::Miss)).unwrap();
+    assert_eq!(samples.mismatched(), 0);
+    assert_eq!(short_held(samples.mismatched()), Ok(Vec::new()));
+    samples.take(sample(9, Outcome::Mismatched)).unwrap();
+    samples.take(sample(10, Outcome::Mismatched)).unwrap();
+    assert_eq!(samples.mismatched(), 2);
+    let refused = short_held(samples.mismatched());
+    assert_eq!(refused, Err("2 gets ended mismatched".to_owned()));
+    let source = include_str!("measure.rs");
+    let counted = "let mismatched = ran.as_ref().map_or(0, |ran| ran.samples.mismatched());";
+    let (ahead, behind) = source.split_once(counted).expect("the command counts them");
+    assert!(!ahead.contains("ran.map(shed)") && behind.contains("ran.map(shed)"));
+    let judged = "if end == End::Saturation {\n                return short_held(mismatched);";
+    assert!(
+        behind.contains(judged),
+        "the short run's judge reads the count"
+    );
+}
+
+#[test]
+fn the_edges_compare_refuses_a_workload_with_a_record_below_two_blocks() {
+    use super::measure::{POOL_SHORT, pooled};
+    use super::ops::{BLOCK, Class, Compare};
+    let mut plan = plan();
+    let seed = Tape::parse(TAPE).unwrap().header().seed;
+    assert!(pooled(Compare::Edges, seed, &plan).unwrap().is_some());
+    let class = |metadata, body| Class { metadata, body };
+    plan.shape.classes.push(class(48, 2 * BLOCK - 48));
+    assert!(pooled(Compare::Edges, seed, &plan).unwrap().is_some());
+    plan.shape.classes.push(class(48, 2 * BLOCK - 49));
+    let refused = pooled(Compare::Edges, seed, &plan).err();
+    assert_eq!(refused.as_deref(), Some(POOL_SHORT));
+    assert!(pooled(Compare::Whole, seed, &plan).unwrap().is_none());
 }

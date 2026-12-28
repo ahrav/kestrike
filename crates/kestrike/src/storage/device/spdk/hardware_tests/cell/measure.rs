@@ -23,7 +23,7 @@ use super::device::{
     Bound, Lent, bound, cell_arena, finish, held_dir, no_iommu_allowed, reported, state_of, unbound,
 };
 use super::inputs::{Base, Inputs, Reader, USAGE, Workload};
-use super::ops::{Compare, Pattern, Pool};
+use super::ops::{Class, Compare, Pattern, Pool};
 use super::owner::{
     Cpus, ENGINE_BUDGET, Shape, cpus, dir_identity, recover_held_store, recover_store, startable,
 };
@@ -2962,13 +2962,13 @@ pub(crate) fn checked_over(
         #[cfg(test)]
         Arena::Stand => (Compare::Whole, End::Refill),
     };
-    if inputs.class == "candidate" {
+    if inputs.class != "characterization" {
         if compare == Compare::Edges {
             let word = compare.word();
-            return Err(Reader::refused(Compare::VARIABLE, word, CANDIDATE_WHOLE));
+            return Err(Reader::refused(Compare::VARIABLE, word, SEALED_WHOLE));
         }
         if end == End::Saturation {
-            return Err(Reader::refused(End::VARIABLE, "saturation", CANDIDATE_FIVE));
+            return Err(Reader::refused(End::VARIABLE, "saturation", SEALED_FIVE));
         }
     }
     patched(&inputs.class, sets)?;
@@ -3311,17 +3311,30 @@ pub(crate) fn generated(
     }
 }
 
-pub(crate) const CANDIDATE_WHOLE: &str = "whole beside the class candidate, which asks for a sealed row, and a sealed row is read under the whole compare";
+pub(crate) const SEALED_WHOLE: &str = "whole beside the classes candidate, baseline and noise, whose runs give a sealed row its values, and a sealed row is read under the whole compare";
 
-pub(crate) const CANDIDATE_FIVE: &str = "unset beside the class candidate, which asks for a sealed row, and a sealed row is read from a run of five phases";
+pub(crate) const SEALED_FIVE: &str = "unset beside the classes candidate, baseline and noise, whose runs give a sealed row its values, and a sealed row is read from a run of five phases";
 
 pub(crate) const POOL_REFUSED: &str = "pool: no memory for the bodies of the edges compare";
+
+pub(crate) const POOL_SHORT: &str = "pool: the edges compare takes records of 128 bytes or more, a block of the pool and 64 bytes of its run";
+
+pub(crate) fn short_held(mismatched: u64) -> Result<Vec<String>, String> {
+    match mismatched {
+        0 => Ok(Vec::new()),
+        gets => Err(format!("{gets} gets ended mismatched")),
+    }
+}
 
 pub(crate) fn pooled(compare: Compare, seed: u64, plan: &Plan) -> Result<Option<Pool>, String> {
     match compare {
         Compare::Whole => Ok(None),
         Compare::Edges => {
             let longest = plan.shape.largest()?;
+            let shortest = plan.shape.classes.iter().map(Class::staged).min();
+            if shortest.is_some_and(|shortest| shortest < 2 * super::ops::BLOCK) {
+                return Err(POOL_SHORT.to_owned());
+            }
             let pool = Pool::drawn(seed, longest).ok_or(POOL_REFUSED)?;
             Ok(Some(pool))
         }
@@ -3542,6 +3555,7 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
     let (sealing, copy) = published_pinned(&inputs.state, &claim, &mut custody, text);
     let digest = copy.as_ref().ok().map(|copy| copy.sha256().to_owned());
     provenance.samples_sha256 = digest;
+    let mismatched = ran.as_ref().map_or(0, |ran| ran.samples.mismatched());
     let ran = ran.map(shed);
     provenance.load_end = load();
     provenance.limit_reached = !inside(clock_us(), limit_us);
@@ -3550,7 +3564,7 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
     let judge = || {
         let judge = || {
             if end == End::Saturation {
-                return Ok(Vec::new());
+                return short_held(mismatched);
             }
             let tools = tools.as_ref().map_err(Clone::clone)?;
             let judging = (&inputs, tools);

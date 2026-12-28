@@ -6992,6 +6992,33 @@ fn compared_bytes_below_the_hit_bytes_merge_under_the_edges_compare_alone() {
     );
 }
 
+#[test]
+fn a_refusal_of_units_of_two_compares_is_replaced_by_the_next_merge() {
+    let (hit_bytes, span_us) = saturation();
+    let read = hit_bytes / 2;
+    let below = json!({
+        "pattern_bytes": PATTERN_BYTES,
+        "pattern_us": 1,
+        "hit_bytes": hit_bytes,
+        "compared_bytes": read,
+        "span_us": span_us,
+        "share_ppm": share_ppm(read, 1, span_us).unwrap(),
+    });
+    let mut pair = Pair::golden();
+    set(&mut pair, 1, "compare", json!("edges"));
+    set(&mut pair, 1, "generator", below.clone());
+    let refusal = refused(&pair, None);
+    assert!(
+        refusal.contains("differs from unit 1 in compare"),
+        "{refusal}"
+    );
+    set(&mut pair, 0, "compare", json!("edges"));
+    set(&mut pair, 0, "generator", below);
+    let (exit, record) = pair.merged(None);
+    assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
+    assert_eq!(record["compare"], "edges");
+}
+
 fn read_record(pair: &Pair) -> String {
     read(pair.run.path(), RECORD).unwrap()
 }

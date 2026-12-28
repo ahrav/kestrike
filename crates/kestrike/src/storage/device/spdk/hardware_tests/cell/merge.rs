@@ -905,7 +905,7 @@ impl Merged {
             .refusal
             .as_deref()
             .is_none_or(|refusal| self.caused(refusal));
-        let whole = self.compare.as_deref() != Some("edges");
+        let whole = self.refusal.is_none() && self.compare.as_deref() != Some("edges");
         let copied = |Keyed(unit): &Keyed<MergedUnit>| unit.copied(self.bound_ppm, whole);
         let mut paths = HashSet::new();
         let units = self.units.len() <= UNITS_MAX
