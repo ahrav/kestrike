@@ -761,6 +761,8 @@
             "failover::fresh::tests::twin::a_restart_or_a_resume_closes_where_the_first_start_fences_ahead_of_it_and_behind_its_bump",
             "failover::fresh::tests::twin::each_close_a_restart_loses_takes_another_writer_s_commit_and_the_next_start_with_none_serves",
             "failover::restart::tests::a_restart_of_a_record_with_no_checkpoint_takes_its_tenure_from_a_second_write_of_its_own",
+            "failover::restart::lineage_tests::a_lineage_restart_closes_behind_its_last_page_fence_and_carries_the_read_its_close_returned",
+            "failover::restart::lineage_tests::a_commit_between_a_lineage_restart_s_bump_and_its_close_leaves_it_held_with_no_tenure",
             "failover::identity_tests::negative_control_a_decode_that_checks_the_incarnation_first_names_the_wrong_field",
             "failover::identity_tests::negative_control_a_lane_check_that_keeps_a_high_bit_lane_admits_a_non_digit_byte",
             "failover::identity_tests::the_maximum_usable_values_encode_decode_and_compare",
