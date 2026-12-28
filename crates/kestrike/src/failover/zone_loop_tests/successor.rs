@@ -2283,16 +2283,42 @@ fn a_stopped_successor_yields_beside_an_unhealthy_owner_and_a_standby_that_its_o
 
 #[test]
 fn a_stopped_successor_yields_beside_an_unhealthy_owner_once_the_standby_s_host_reads_lost() {
+    use crate::failover::standbys::Need;
     use crate::failover::zone_loop::evidence::HostEvidence;
+    use crate::failover::zone_loop::status::EnrollPhase;
     let (mut cell, silent, successor) = succeeding(9);
     let owner = cell.shard(1).owner;
     cell.fixture.stopped.insert((successor.get(), 1));
     cell.fixture.health.insert(owner.get(), UNHEALTHY);
+    let mut row = None;
     for at in 0..20 {
         let (survey, named, slot) = tick(&mut cell);
         assert!(!survey.failed().contains(&(shard(1), successor)), "{at}");
         assert_eq!((named, slot), (Some(silent), Some(successor)), "tick {at}");
+        assert!(
+            survey.silent().is_empty(),
+            "tick {at}: beside an unhealthy owner no survey reads the standby silent, so a failed slot \
+             would go back to the standby that an earlier survey read silent"
+        );
+        row = Some(state_of(survey.plan(), 1));
+        let enrolls =
+            |state| matches!(state, ShardState::Enrolling { host, .. } if host == successor);
+        assert!(
+            row.is_some_and(|(state, _)| enrolls(state)),
+            "tick {at}: {row:?}"
+        );
     }
+    let enrolled = ShardState::Enrolling {
+        need: Need::Standby,
+        phase: EnrollPhase::Enrolled,
+        host: successor,
+    };
+    assert_eq!(
+        row,
+        Some((enrolled, Some(Blocker::NoEligibleHost))),
+        "the row reads the successor's enrollment with a blocker, where a clock that ran would read \
+         `Protected` beside a standby and a successor that run no process"
+    );
     assert!(cell.volume(1).enrolled(successor).is_some());
     cell.lose(silent.get());
     let lost = |survey: &Survey| {

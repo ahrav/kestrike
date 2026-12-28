@@ -851,9 +851,11 @@ fn a_paused_reservation_under_an_impaired_volume_holds_no_unit_while_no_instance
 /// last verdict of the slot's host ends the first attach and keeps the second for another stuck bound.
 #[test]
 fn a_retired_slot_host_s_attach_is_ended_inside_a_doubt_and_an_active_one_s_is_kept() {
+    use crate::failover::zone_loop::actuate::{Reason, Verdict};
     use crate::failover::zone_loop::directory::DirectoryState;
     use crate::failover::zone_loop::evidence::InstanceState;
-    for retired in [true, false] {
+    let mut ends_at = None;
+    for (retired, stray) in [(false, false), (true, false), (true, true)] {
         let (mut cell, quiet, _) = quieted(12);
         let record = cell.shard(1);
         let (_, successor) = reserved(&mut cell, 14).expect("a reservation at the bound");
@@ -866,19 +868,49 @@ fn a_retired_slot_host_s_attach_is_ended_inside_a_doubt_and_an_active_one_s_is_k
         if retired {
             cell.list(successor, DirectoryState::Retired);
         }
+        let stranger = crate::failover::sim::instance(40);
+        if stray {
+            cell.fixture.world.attach(record.active, stranger);
+        }
+        let end = Step::End {
+            shard: shard(1),
+            host: successor,
+            fenced: false,
+        };
+        let alarm = Verdict::Alarm(Reason::Binding);
         let stuck_us = cell.bounds.config().attach_stuck_us;
-        let mut ended = false;
+        let (mut ended, mut refused) = (None, Vec::new());
         for at in 0..stuck_us / (10 * SECOND) + 10 {
-            let (survey, ..) = tick(&mut cell);
+            let (survey, outcomes) = cell.tick();
             assert_eq!(reports_of(&cell, &survey), Reports::Doubted, "tick {at}");
-            ended = kinds(&survey).contains(&("end", successor));
-            if ended {
+            let mut ends = outcomes.iter().filter(|outcome| outcome.step == end);
+            if ends.any(|outcome| (outcome.verdict, outcome.reclaim) == (alarm, None)) {
+                refused.push(at);
+            }
+            if kinds(&survey).contains(&("end", successor)) {
+                ended = Some(at);
                 break;
             }
         }
-        assert_eq!(ended, retired, "retired {retired}");
-        let live = cell.volume(1).live(successor).is_some();
-        assert_eq!(live, !retired, "retired {retired}");
+        let told = format!("retired {retired}, stray {stray}");
+        assert_eq!(ended.is_some(), retired && !stray, "{told}");
+        let live = |cell: &Cell| cell.volume(1).live(successor).is_some();
+        assert_eq!(live(&cell), !retired || stray, "{told}");
+        if !stray {
+            assert!(refused.is_empty(), "{told}: {refused:?}");
+            ends_at = ended.or(ends_at);
+            continue;
+        }
+        let first = ends_at.expect("the second history ends the attach");
+        let every: Vec<u64> = (first..stuck_us / (10 * SECOND) + 10).collect();
+        assert_eq!(refused, every, "{told}: the tick that ends the attach");
+        cell.fixture.world.detach(record.active, stranger);
+        let mut ended = false;
+        for _ in 0..3 {
+            let (survey, ..) = tick(&mut cell);
+            ended |= kinds(&survey).contains(&("end", successor));
+        }
+        assert!(ended && !live(&cell), "{told}: behind the repaired listing");
     }
     for unread in ["a retirement", "a loss that ends"] {
         let (mut cell, quiet, _) = quieted(12);
