@@ -329,7 +329,8 @@
 //!   the pinger that slot 0 serves. `no-exchange`: it is of no exchange the end has in flight. At the pinger
 //!   that is a datagram of another word, sequence, object bytes or kind than its slot awaits, or on a slot
 //!   that awaits nothing, and every datagram that an ask or a drain takes but the ask's first answer. At
-//!   the responder it is a DATA datagram or a receipt of another exchange than its slot's, a receipt of an
+//!   the responder it is a DATA datagram or a receipt of another exchange than its slot's, a DATA datagram
+//!   of an exchange whose slot awaits none, a receipt of an
 //!   exchange that is not held, an ask in its form of a pinger whose exchange slot 0 does not hold, as the
 //!   turn reads the ask or behind the turn's receive, and a datagram of a kind the responder awaits none
 //!   of. At either end it is a datagram of the awaited kind that arrives while its slot has still to send
@@ -338,7 +339,8 @@
 //!   its run still awaits among them, at another length than its kind's and place's. `moved-nothing`: the
 //!   rule of its kind takes it for nothing: a request, a header alone, of a sequence or an object no pinger
 //!   sends, one no newer than its slot's last, and one of a pinger the slot has no entry for; a DATA
-//!   datagram of its slot's exchange at a place counted already or past its run, at any length; a receipt
+//!   datagram of an exchange whose slot awaits one, at a place counted already or past its run, at any
+//!   length; a receipt
 //!   of its slot's held exchange, a header alone, that raises no count; an ask, a header alone, out of its
 //!   form, and one of the served pinger that the turn does not answer. A datagram that an end takes is no
 //!   drop: a request that starts a run, a DATA
