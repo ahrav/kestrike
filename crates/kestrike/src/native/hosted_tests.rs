@@ -4054,6 +4054,9 @@ fn a_key_file_of_the_words_principal_alone_gives_the_credential_and_any_other_is
         let refused = credential_of(&client.start).map(drop).unwrap_err();
         let named = refused.contains("Unknown { principal: 3090 }");
         assert!(refused.starts_with("--key-file: ") && named, "{refused}");
+        // The words name 3089: the line says which principal the words name, so 3090 is not read as theirs.
+        let worded = "the file holds a line of principal 3090, and --principal names 3089";
+        assert!(refused.contains(worded), "{refused}");
         let shown = refused.contains(&digits("6b")) || refused.contains(&digits("6c"));
         assert!(!shown, "{refused}");
     }

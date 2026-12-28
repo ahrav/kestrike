@@ -159,7 +159,10 @@
 //! principal's line or a malformed key, and one its group or others can
 //! read, is refused ahead of both locks, with exit 1, a reason that names a
 //! principal, a line or the rule of the file that refused it, and never a
-//! digit of a key, and no record changed. The loader takes a file closed to
+//! digit of a key, and no record changed. The reason opens with the
+//! loader's own name of the refusal, as `File(Mode)`, and says behind it
+//! what that name means for the words, the principal `--principal` names
+//! among it. The loader takes a file closed to
 //! its group and to others, as one of mode 0600 is.
 //! The key's epoch is no word: it is the loader's, `kestrike::host::keys::EPOCH`.
 //!

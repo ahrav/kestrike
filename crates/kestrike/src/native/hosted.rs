@@ -450,7 +450,7 @@ use crate::host::config::FileError;
 use crate::host::keys::{KeysError, PrincipalKeys};
 use crate::net::driver::INVALIDATED_INBOX;
 use crate::net::serving::Serving;
-use crate::net::{CONFIRM_REPEATS, Caps, ClientConfig, FetchConfig, UploadConfig};
+use crate::net::{CONFIRM_REPEATS, Caps, ClientConfig, FetchConfig, KeyError, UploadConfig};
 use crate::storage::device::connect::{file_size_signal_blocked, hold_once};
 use crate::storage::{
     BufferConfig, HugepageSize, LinuxPlatform, NodeMask, Platform, PoolKind, PoolSpec,
@@ -882,7 +882,8 @@ pub(crate) struct Credential {
 ///
 /// Why the words give no credential, as a line for the error stream. The
 /// loader's refusal names a principal, a line or the rule of the file
-/// that refused it, and holds no key text.
+/// that refused it, and holds no key text; [`unkeyed`] says behind it
+/// what the refusal means for the words.
 pub(crate) fn credential(words: &Start) -> Result<Credential, String> {
     let refused = |refused: &dyn Display| format!("--key-file: {refused}");
     let directory = words.key_file.parent();
@@ -895,7 +896,10 @@ pub(crate) fn credential(words: &Start) -> Result<Credential, String> {
         (Err(_), _) => Err(KeysError::File(FileError::Open)),
         (Ok(_), Err(_)) => Err(KeysError::File(FileError::Kind)),
     };
-    let keys = keys.map_err(|error| refused(&format_args!("{error:?}")))?;
+    let keys = keys.map_err(|error| {
+        let means = unkeyed(&error, words.principal);
+        refused(&format_args!("{error:?}: {means}"))
+    })?;
     keys.with_view(|view| {
         let key = view.entries.first();
         let key = key.and_then(|entry| <[u8; 32]>::try_from(entry.key).ok());
@@ -905,6 +909,48 @@ pub(crate) fn credential(words: &Start) -> Result<Credential, String> {
             epoch: view.epoch,
         })
     })
+}
+
+/// What the loader's refusal of the key file means for a start whose words name `principal`, in the words of the refusal's own rule: the line holds no key text. The loader keeps no error of the open, so an absent file and one closed to this user read alike.
+fn unkeyed(refused: &KeysError, principal: u32) -> String {
+    let named = format!("--principal names {principal}");
+    match refused {
+        KeysError::File(FileError::Open) => {
+            "the file cannot be opened: it is absent or closed to this user".to_owned()
+        }
+        KeysError::File(FileError::Link) => {
+            "the path's last name is a symbolic link, which the loader does not follow".to_owned()
+        }
+        KeysError::File(FileError::Kind) => "the path names no regular file".to_owned(),
+        KeysError::File(FileError::Mode) => {
+            "the file's mode lets its group or others in, and a mode of 0600 lets neither"
+                .to_owned()
+        }
+        KeysError::File(FileError::Size | FileError::Read) => {
+            "the file is longer than a key file may be, or its read failed".to_owned()
+        }
+        KeysError::File(_) => {
+            "the file is not one the loader's rule of owner and path takes".to_owned()
+        }
+        KeysError::Line(line) => format!(
+            "line {line} does not open with a principal's number and `=`, or holds for another principal a key that is not 64 hexadecimal digits; {named}"
+        ),
+        KeysError::Malformed { principal } => {
+            format!("the key of principal {principal} is not 64 hexadecimal digits")
+        }
+        KeysError::Ring(KeyError::Missing { .. }) => {
+            format!("the file holds no line of the principal the words name; {named}")
+        }
+        KeysError::Ring(KeyError::Unknown { principal: other }) => format!(
+            "the file holds a line of principal {other}, and {named}: the file holds that principal's line and no other"
+        ),
+        KeysError::Ring(KeyError::Duplicate { principal }) => {
+            format!("the file holds two lines of principal {principal}")
+        }
+        KeysError::Ring(_) | KeysError::Put(_) => {
+            format!("the loader's key ring refused the file's lines; {named}")
+        }
+    }
 }
 
 /// The words behind a step's name: each option with its value, in order,
