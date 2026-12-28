@@ -1014,3 +1014,66 @@ fn an_edged_hold_writes_its_edges_only_while_it_is_its_buffer_s_one_device_refer
         "the front holds the header, each range's bytes stay, zeros reach the unit's end and no byte beyond changes"
     );
 }
+
+#[test]
+fn an_edged_hold_writes_its_edges_beside_the_one_inner_reference_that_lies_inside_its_range() {
+    let arena = arena();
+    let mut buffer = arena.acquire(RECEIVE).unwrap();
+    let (index, incarnation) = buffer.identity();
+    buffer.bytes_mut().fill(0xEE);
+    let lay = |buffer: &Buffer<'_>| buffer.bytes().iter().all(|&byte| byte == 0xEE);
+    let body = buffer.source(4196..8192).unwrap();
+    let reaches = buffer.source(4190..8192).unwrap().hold_inner().unwrap();
+    let mut front = unsafe { body.hold_edged(100) }.unwrap();
+    assert!(
+        !front.fronts(100) && !front.put_front(&[7; 100]) && lay(&buffer),
+        "an inner reference that begins inside the front"
+    );
+    drop(reaches);
+    let mut inner = body.hold_inner().unwrap();
+    assert!(
+        !inner.fronts(100) && inner.fronting() == 0 && !inner.put_front(&[7; 100]),
+        "the inner reference has no access to an edge"
+    );
+    assert!(!inner.pad_back() && lay(&buffer));
+    let second = body.hold_inner().unwrap();
+    assert!(
+        !front.put_front(&[7; 100]) && lay(&buffer),
+        "a third reference stands, and a buffer records one inner reference"
+    );
+    drop(second);
+    assert!(
+        front.put_front(&[7; 100]),
+        "the hold and the inner reference"
+    );
+    assert_eq!(front.span(), (4096, 4096));
+    inner.into_raw();
+    assert!(!front.backs(), "a reference a command took over stands");
+    // SAFETY: the reference was detached with `into_raw` and returns once.
+    assert!(unsafe { arena.nic_return(RECEIVE, index, incarnation) });
+    let tail = buffer.source(8192..8392).unwrap();
+    let job = tail.hold_inner().unwrap();
+    let mut back = unsafe { tail.hold_edged(0) }.unwrap();
+    assert!(!back.pad_back(), "the front's hold stands");
+    drop(front);
+    assert!(back.pad_back(), "the hold and the inner reference");
+    assert_eq!(back.span(), (8192, 4096));
+    drop((back, job));
+    let plain = tail.hold().unwrap();
+    let mut again = unsafe { tail.hold_edged(0) }.unwrap();
+    assert!(
+        !again.pad_back(),
+        "an ended inner reference leaves no record"
+    );
+    drop((plain, again));
+    assert!(!buffer.device_held());
+    let bytes = buffer.bytes();
+    assert!(
+        bytes[..4096].iter().all(|&byte| byte == 0xEE)
+            && bytes[4096..4196] == [7; 100]
+            && bytes[4196..8392].iter().all(|&byte| byte == 0xEE)
+            && bytes[8392..12288].iter().all(|&byte| byte == 0)
+            && bytes[12288..].iter().all(|&byte| byte == 0xEE),
+        "the two edges are written once and the inner references' bytes stay"
+    );
+}

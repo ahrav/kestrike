@@ -452,7 +452,7 @@ impl Place {
 pub(super) enum Claim<'m> {
     /// The lane holds the frame's packet in its fragment's place, with the body's check owed.
     Claimed(Place),
-    /// The place holds a fragment whose body passed its check. The lane is unchanged, and [`PutCore::resent`] compares the returned packet once its frame is authenticated whole.
+    /// [`PutCore::claim_place`] returns the packet and preserves the lane's state.
     Resent(PacketLease<'m>),
     /// [`PutCore::claim_place`] releases the packet and preserves the lane's state.
     Dropped,
@@ -1980,11 +1980,7 @@ impl<'m> PutCore<'m> {
             };
         }
         if lane.waiting(at, consumed).is_some() {
-            return if lane.owes(at) {
-                Claim::Dropped
-            } else {
-                Claim::Resent(lease)
-            };
+            return Claim::Resent(lease);
         }
         lane.let_go(at, consumed, &self.key);
         if lease.retain_as_data().is_err() && !self.retained_after_release(requests, &mut lease) {
@@ -2037,7 +2033,6 @@ impl<'m> PutCore<'m> {
         if self.placed(requests, place).is_none() {
             return false;
         }
-        let window = self.config.window;
         let Some(put) = requests.put_mut(place.table) else {
             return false;
         };
@@ -2058,6 +2053,12 @@ impl<'m> PutCore<'m> {
             self.fail(requests, serve, place.table, status, now_us);
             return false;
         }
+        self.pass_place(put, place);
+        true
+    }
+
+    fn pass_place<P: Platform>(&mut self, put: &mut Put<'_, '_, P>, place: Place) {
+        let window = self.config.window;
         let lane = &mut self.lanes[usize::from(put.lane)];
         let at = (place.index % window) as usize;
         lane.owed[at / 64] &= !(1 << (at % 64));
@@ -2078,7 +2079,37 @@ impl<'m> PutCore<'m> {
         });
         self.wait(place.table.slot());
         self.owe_ack(place.table.slot());
-        true
+    }
+
+    /// `refuse_place` ends the claim of `place` for a frame that failed its whole check. A fragment that waits in the lane leaves its place free, and the upload goes on. A fragment the fill took marks the fill as refuted and ends the upload with `IntegrityError`.
+    pub(super) fn refuse_place<C, P: Platform>(
+        &mut self,
+        requests: &mut Requests<C, Put<'_, '_, P>>,
+        serve: &mut ServeCore,
+        place: Place,
+        now_us: u64,
+    ) {
+        if self.placed(requests, place).is_none() {
+            return;
+        }
+        let window = self.config.window;
+        let Some(put) = requests.put_mut(place.table) else {
+            return;
+        };
+        let lane = &mut self.lanes[usize::from(put.lane)];
+        let at = (place.index % window) as usize;
+        let waits = place.index >= put.consumed
+            && (lane.ring[at].as_ref()).is_some_and(|held| raw_index(held.bytes()) == place.index);
+        if waits {
+            lane.ring[at] = None;
+            lane.owed[at / 64] &= !(1 << (at % 64));
+            put.held -= 1;
+            return;
+        }
+        if let Some(Stage::Ready(fill)) = &mut put.stage {
+            fill.refuted();
+        }
+        self.fail(requests, serve, place.table, Status::IntegrityError, now_us);
     }
 
     pub(super) fn resent<C, P: Platform>(
@@ -2127,6 +2158,24 @@ impl<'m> PutCore<'m> {
                 return false;
             }
             body_of(held.bytes()) != body_of(lease.bytes())
+        } else if lane.owes(at)
+            && (lane.ring[at].as_ref()).is_some_and(|held| raw_index(held.bytes()) == header.index)
+        {
+            // The frame authenticated whole takes the place of the frame whose check is owed.
+            let place = Place {
+                table,
+                index: header.index,
+            };
+            lane.ring[at] = None;
+            let mut lease = lease;
+            if lease.retain_as_data().is_err() {
+                lane.owed[at / 64] &= !(1 << (at % 64));
+                put.held -= 1;
+                return false;
+            }
+            lane.ring[at] = Some(lease);
+            self.pass_place(put, place);
+            return true;
         } else {
             return false;
         };

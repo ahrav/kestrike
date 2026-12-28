@@ -54,8 +54,8 @@ use crate::native::{Burst, EnaPort, PacketMempool, SOURCE_PORTS, Station, Wire a
 use crate::net::link::{Faults, LinkEnd, Net, network};
 use crate::net::owner_tests::{Mux, OWNER, PRINCIPALS, entries, sourced_client, sourced_client_of};
 use crate::net::{
-    Client, FRAGMENT_LEN, FragmentGeometry, Keys, Outcome as Fetched, Owner, PrepareRefused,
-    Releases, RequestId, Status, UploadOutcome,
+    Client, FRAGMENT_LEN, FragmentGeometry, Keys, Outcome as Fetched, Owner, PacketPool,
+    PrepareRefused, Releases, RequestId, Status, UploadOutcome,
 };
 use crate::storage::checkpoint::{Checkpoint, SlotReader, SuffixBounds, encode};
 use crate::storage::device::identify_fixture::{
@@ -69,7 +69,7 @@ use crate::storage::device::{
     DeviceAcceptance, DeviceStatus, Operation, assume_label, assume_supplies,
 };
 use crate::storage::gate_fixture::{Control, OwnerClock, Strategy, reserving_as};
-use crate::storage::owner_fixture::{set_clock, storage_watched, storage_watched_over};
+use crate::storage::owner_fixture::{LENT, set_clock, storage_watched, storage_watched_over};
 use crate::storage::page_coverage::{Coverage, ENTRY_LEN, Fencing, page_len};
 use crate::storage::portable::scripted::{ScriptedClock, TEST_EARLIEST};
 use crate::storage::seeded::SplitMix64;
@@ -1960,7 +1960,7 @@ thread_local! {
     static WHOLE_SLOT: Cell<Option<(u32, SlotRun)>> = const { Cell::new(None) };
     /// The PUT report of the owner of the thread's last tenure, as its last turn left it.
     static PUTS: Cell<Option<crate::net::PutReport>> = const { Cell::new(None) };
-    static LENT: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
+    static LENDS: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
 }
 
 thread_local! {
@@ -2282,6 +2282,7 @@ fn tenure_over<S: Store, L: WatermarkLog>(
     let warm = recovered.warm().is_some();
     let acquired = Acquired {
         tenure: recovered,
+        arena: &arena,
         control,
         time,
         renewal: None,
@@ -2366,6 +2367,8 @@ fn answered(now: u64) {
 
 struct Acquired<'a, 'r, 'c, D: Disk> {
     tenure: Tenure<'a, TestPlatform, D>,
+    /// The tenure's volume stands over `arena`, and the owner's receive pool is a view of its `PacketReceive` pool.
+    arena: &'a BufferArena<TestPlatform>,
     control: SimControl,
     time: Rc<Cell<u64>>,
     renewal: Option<&'r mut Renewal<'c>>,
@@ -2377,7 +2380,6 @@ thread_local! {
     static ALLOWANCE: Cell<Option<usize>> = const { Cell::new(None) };
     static REFUSED: Cell<Option<crate::storage::StartRefusal>> = const { Cell::new(None) };
     static WINDOW: Cell<Option<u32>> = const { Cell::new(None) };
-    static DATA: Cell<Option<u32>> = const { Cell::new(None) };
     /// The source slots of each client, where a case sets them in place of four. A client's link then holds
     /// eight datagrams for each slot, and 64 at the least.
     static SOURCES: Cell<Option<u32>> = const { Cell::new(None) };
@@ -2411,6 +2413,7 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
 ) -> Exit {
     let Acquired {
         tenure: recovered,
+        arena,
         control,
         time,
         renewal,
@@ -2420,14 +2423,10 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
     let caps = plan
         .owner(storage)
         .expect("the plan's caps over its own storage");
-    // The endpoint's start requires a control reserve of at least its batch. 128 packets serve data, or a window
-    // for each PUT of the plan where those are more.
+    // `Owner::start` requires a control reserve of at least `caps.batch` packets.
     let kept = KEPT.get().unwrap_or(caps.batch);
-    let data = DATA
-        .get()
-        .unwrap_or(128.max(caps.put.puts * caps.put.window));
-    let wire = Wire::holding(data + kept);
-    let receive = wire.reserving(kept);
+    let receive = PacketPool::new(arena, PoolKind::PacketReceive, kept);
+    let receive = receive.expect("a view of the plan's receive pool");
     let entries = entries();
     let slots = SLOTS.get();
     let window = WINDOW.get();
@@ -2643,7 +2642,7 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
                 |owner, now| {
                     PUTS.set(Some(owner.put_report()));
                     let volume = owner.volume_report();
-                    LENT.set((volume.lends, volume.lends_checked));
+                    LENDS.set((volume.lends, volume.lends_checked));
                     let duties = duties.as_mut()?;
                     if store_us == 0 {
                         answered(now);
@@ -2875,6 +2874,7 @@ fn single_reach_served(
     let mut renewal = Renewal::new(&mut records);
     let acquired = Acquired {
         tenure: recover_reach_tests::tenure(recovered),
+        arena: &arena,
         control,
         time,
         renewal: Some(&mut renewal),
@@ -2937,6 +2937,7 @@ fn nvme_owner_room(queue: Option<u32>) -> usize {
     let (mut uploads, mut outcomes) = ([None, None], [None, None]);
     let mut fetches = [None, None];
     let (mut fetched, mut room) = ([false; 2], 0);
+    LENT.set((0, 0));
     let script = &mut |round: &mut Round<'_, '_>| {
         room = round.write_room;
         for (peer, client) in round.clients.iter_mut().enumerate() {
@@ -2959,7 +2960,57 @@ fn nvme_owner_room(queue: Option<u32>) -> usize {
     QUEUE.set(None);
     assert_eq!(exit, Exit::Stopped);
     assert_eq!(outcomes, [Some(UploadOutcome::Published); 2]);
+    let (copied, lent) = LENT.get();
+    assert!(
+        lent > 0,
+        "the two fills lent no piece in place and copied {copied} bytes"
+    );
     room
+}
+
+#[test]
+fn a_fill_of_241_011_bytes_on_an_nvme_plan_copies_no_byte_of_a_body_whose_check_is_out() {
+    let config = Config {
+        volume_bytes: 1 << 25,
+        object_bytes: 253_888,
+        ..six_keys()
+    };
+    let plan = planned_on(&config, DeviceKind::Nvme).expect("the configuration plans");
+    assert_eq!(
+        plan.dataplane().receive,
+        1_336,
+        "the plan's receive buffers"
+    );
+    let record = VolumeRecord {
+        layout: plan.layout(),
+        ..volume_record()
+    };
+    let shard = first_generation(single(fresh_tests::shard_record(0), Reach::Instance));
+    let volume = Volume {
+        store: created(shard, |shared| fresh_tests::store(shared, record)),
+        media: media(config.volume_bytes),
+        registry: shared_table(Vec::new()),
+    };
+    let object: Vec<u8> = (0..241_011_u32).map(|at| (at % 251) as u8).collect();
+    let (mut upload, mut outcome, mut fetch) = (None, None, None);
+    LENT.set((0, 0));
+    let script = &mut |round: &mut Round<'_, '_>| {
+        let (client, key) = (&mut round.clients[0], object_key(1));
+        if outcome.is_none() {
+            outcome = put(client, &mut upload, (key, 0), &object, round.now).0;
+        } else if let Some((fetched, bytes)) = get(client, &mut fetch, key, round.now) {
+            assert_eq!((fetched, bytes == object), (Fetched::Complete, true));
+            round.stop.store(true, Ordering::Relaxed);
+        }
+    };
+    let exit = single_reach_tenure(&plan, config.volume_bytes, &volume, script);
+    assert_eq!(exit, Exit::Stopped);
+    assert_eq!(outcome, Some(UploadOutcome::Published));
+    assert_eq!(
+        LENT.get(),
+        (0, 30),
+        "the bytes the fill copied and the fragments it took in place"
+    );
 }
 
 #[test]
@@ -4732,7 +4783,7 @@ fn puts_alone(kind: DeviceKind, keys_max: u64, body: usize) -> Stream {
         published,
         refused,
         report: PUTS.take().expect("the tenure's owner reported its PUTs"),
-        lent: LENT.take(),
+        lent: LENDS.take(),
         blocks: head - began.expect("the journal opened").1,
         plan: (plan.owner.put.puts, step),
     }
@@ -4787,9 +4838,9 @@ fn every_fill_of_the_nvme_plan_s_own_puts_lends_over_the_plan_s_data_buffers_and
         "the plan's PUT places and the data buffers of its receive pool"
     );
     for data in [planned, planned - 1] {
-        DATA.set(Some(data));
+        KEPT.set(Some(dataplane.receive - data));
         let stream = puts_alone(DeviceKind::Nvme, 1_024, 20_000);
-        DATA.set(None);
+        KEPT.set(None);
         let (lends, checked) = stream.lent;
         assert!(stream.published >= 1_000, "{data} data buffers: {stream:?}");
         if data < planned {

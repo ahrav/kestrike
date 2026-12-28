@@ -562,6 +562,27 @@ fn a_verdict_of_a_later_turn_is_settled_behind_that_turn_s_reading_of_the_author
 }
 
 #[test]
+fn a_session_that_ended_between_a_claim_and_its_verdict_publishes_nothing() {
+    for ends in [false, true] {
+        scene_roomy(OWNER, &PRINCIPALS, |mut scene| {
+            scene.owner.lend_ahead(true);
+            let object = payload(12_000, 4214);
+            let (upload, count) = ready(&mut scene, PEER, request(1, 1), 5, &object);
+            let held = Held::hold();
+            send(&mut scene, upload, &object, 0..count);
+            if ends {
+                scene.reopen(PEER);
+            }
+            drop(held);
+            scene.turns(8);
+            let published = scene.owner.put_report().published;
+            assert_eq!(published, u64::from(!ends), "ends {ends}");
+            assert_eq!(scene.visible(5), !ends, "ends {ends}");
+        });
+    }
+}
+
+#[test]
 fn an_altered_header_tag_a_replay_and_a_repeat_of_an_owed_place_cause_no_command() {
     scene_roomy(OWNER, &PRINCIPALS, |mut scene| {
         scene.owner.lend_ahead(true);
@@ -625,5 +646,84 @@ fn the_fragments_of_one_burst_behind_the_first_are_lent_in_one_offer() {
             "the first fragment is lent alone and the three behind it in one offer"
         );
         assert_eq!(acks(&scene.replies(PEER)).last(), Some(&4));
+    });
+}
+
+fn forged(frame: &[u8]) -> Vec<u8> {
+    let mut copy = frame.to_vec();
+    let last = copy.len() - 1;
+    copy[last] ^= 1;
+    copy
+}
+
+#[test]
+fn a_copy_with_a_changed_body_ahead_of_the_genuine_frame_leaves_the_upload_to_end_well() {
+    scene_roomy(OWNER, &PRINCIPALS, |mut scene| {
+        scene.owner.lend_ahead(true);
+        let object = payload(45_000, 4215);
+        let (upload, count) = ready(&mut scene, PEER, request(1, 1), 5, &object);
+        let frames: Vec<_> = (0..count)
+            .map(|index| {
+                let (header, body) = piece(&mut scene, upload, &object, index);
+                scene.sealed(PEER, &header, &body, |_| {})
+            })
+            .collect();
+        let inject = |scene: &mut Scene<'_, '_>, frame: &[u8]| {
+            scene.nets[PEER].borrow_mut().inject(1, frame);
+        };
+        inject(&mut scene, &frames[0]);
+        scene.turns(2);
+        // The copy of fragment 2 arrives a turn ahead of its frame, and the copy of fragment 3 in its frame's batch.
+        inject(&mut scene, &forged(&frames[2]));
+        scene.turns(2);
+        inject(&mut scene, &frames[2]);
+        inject(&mut scene, &forged(&frames[3]));
+        inject(&mut scene, &frames[3]);
+        scene.turns(2);
+        for frame in frames[1..2].iter().chain(&frames[4..]) {
+            inject(&mut scene, frame);
+            scene.turns(2);
+        }
+        scene.turns(8);
+        let replies = scene.replies(PEER);
+        assert_eq!(results(&replies), 1, "{replies:?}");
+        assert!(
+            replies.iter().all(|reply| reply.kind != Kind::PutError),
+            "{replies:?}"
+        );
+        assert_eq!(
+            acks(&replies).last(),
+            Some(&count),
+            "each frame was sent once and the receipt base covers the upload"
+        );
+        assert_eq!(scene.owner.put_report().published, 1);
+        assert_eq!(scene.fetch(5), object);
+    });
+}
+
+#[test]
+fn a_copy_with_a_changed_body_that_the_fill_took_ends_the_upload() {
+    scene_roomy(OWNER, &PRINCIPALS, |mut scene| {
+        scene.owner.lend_ahead(true);
+        let object = payload(45_000, 4216);
+        let (upload, _) = ready(&mut scene, PEER, request(1, 1), 5, &object);
+        for index in 0..2 {
+            let (header, body) = piece(&mut scene, upload, &object, index);
+            let frame = scene.sealed(PEER, &header, &body, |_| {});
+            let frame = if index == 1 { forged(&frame) } else { frame };
+            scene.nets[PEER].borrow_mut().inject(1, &frame);
+            scene.turns(2);
+        }
+        scene.turns(4);
+        let replies = scene.replies(PEER);
+        let errors = replies.iter().filter(|reply| reply.kind == Kind::PutError);
+        let statuses: Vec<_> = errors.map(|reply| reply.status).collect();
+        assert_eq!(
+            statuses,
+            [super::frame::Status::IntegrityError as u16],
+            "{replies:?}"
+        );
+        assert_eq!(scene.owner.put_report().published, 0);
+        assert!(!scene.visible(5));
     });
 }
