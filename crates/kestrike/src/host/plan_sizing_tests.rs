@@ -656,7 +656,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     ));
     page.states(&format!(
         "A put whose object finds no free run of units waits for one, at most {} ms, and keeps its place \
-         through the wait. The plan gives each put a waiting place, {} on `ebs` and `hdd`",
+         through the wait. The plan gives each put a waiting place, {} on `ebs`",
         put.run_wait_us / 1_000,
         put.run_waiters
     ));
@@ -686,10 +686,10 @@ fn the_sizing_page_states_the_plan_s_figures() {
         .map(|marks| marks.low_units);
     assert_eq!((ebs.0, ebs.1, Some(ebs.2)), ((4, 2), (16, 16, 16), shared));
     assert_eq!((nvme.0, nvme.1, nvme.2), ((23, 11), (16, 16, 32), 4_349));
-    assert_eq!((hdd.0, hdd.1, hdd.2), (ebs.0, ebs.1, ebs.2));
+    assert_eq!((hdd.0, hdd.1, hdd.2), ((32, 16), ebs.1, 6_050));
     page.states(&format!(
-        "The counts are those of an owner on the device kinds `ebs` and `hdd`, which holds {} puts in all.",
-        hdd.0.0
+        "The counts are those of an owner on the device kind `ebs`, which holds {} puts in all.",
+        ebs.0.0
     ));
     let entry = crate::host::recover_reach_tests::mapped(DeviceKind::Nvme);
     let two = Config {
@@ -748,7 +748,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     ));
     page.states(&format!(
         "Each of the {} puts has a waiting place for a free run of units, as each of the {} puts has on \
-         `ebs` and `hdd`.",
+         `ebs`.",
         caps.put.run_waiters, put.run_waiters
     ));
     assert_eq!(
@@ -801,8 +801,116 @@ fn the_sizing_page_states_the_plan_s_figures() {
         lowered(23).is_err(),
         "a driver under the 24 commands of the kind's least shape"
     );
+    let entry = crate::host::recover_reach_tests::mapped(DeviceKind::Hdd);
+    let rotating = Plan::of(&two, CpuSet::empty(), Some(&entry)).expect("two clients plan on hdd");
+    let shaped = rotating.shaped();
+    let shape = shaped.shape;
     page.states(&format!(
-        "The caps are the same on `ebs` and `hdd`. On a disk of the kind `hdd` that stands on the \
+        "The plan asks the driver for a table of {} commands: {} for reads, {} for writes and {} for the \
+         metadata command. Its writes join in commands of up to {} bytes.",
+        shape.table_depth,
+        shape.read_commands,
+        shaped.write_commands,
+        shape.metadata_commands,
+        grouped(u64::from(shape.write_join))
+    ));
+    let caps = &rotating.owner;
+    page.states(&format!(
+        "It holds {} gets and {} puts, {} request slots, and gives each of two clients a share of {} and a \
+         session {} slots, {} of them for a client's puts.",
+        shaped.gets,
+        shaped.puts,
+        caps.request_slots,
+        caps.peer_requests,
+        caps.caps.slots,
+        caps.put.peer_puts
+    ));
+    page.states(&format!(
+        "At most {} writes stand open at the device at once, one for each put, under the {} write slots \
+         and the metadata slot.",
+        shaped.open_writes, shaped.write_commands
+    ));
+    let pools =
+        (rotating.dataplane().arena.validate()).expect("the arena of the hdd plan validates");
+    let backed = pools.backing_len() as u64;
+    assert_eq!(backed % huge, 0);
+    let count = |kind| pools.pool(kind).count;
+    page.states(&format!(
+        "Its arena holds {} read buffers and {} write buffers of {} bytes, {} maintenance buffers and {} \
+         receive buffers: {} bytes, {} pages of 2 MiB.",
+        count(crate::storage::PoolKind::ReadResponse),
+        count(crate::storage::PoolKind::ReceiveWrite),
+        grouped(u64::from(shape.buffer_bytes)),
+        count(crate::storage::PoolKind::Maintenance),
+        grouped(u64::from(count(crate::storage::PoolKind::PacketReceive))),
+        grouped(backed),
+        backed / huge
+    ));
+    let charged = |kind| super::super::tests::cold_start_charge(&alone, kind);
+    page.states(&format!(
+        "Inside its start's allowance an owner of one client on `hdd` charges {} bytes for the arena, a cold \
+         attach, the endpoint, the native stages and the capture's side list, where one on `ebs` charges {}.",
+        grouped(charged(Some(DeviceKind::Hdd)) as u64),
+        grouped(charged(None) as u64)
+    ));
+    page.states(&format!(
+        "Each of the {} puts on `hdd` has a waiting place for a free run of units and a fill record.",
+        caps.put.run_waiters
+    ));
+    assert_eq!(rotating.index.fills(), [caps.put.puts as usize]);
+    let plans = |mib: u64, kind| {
+        let entry = crate::host::recover_reach_tests::mapped(kind);
+        (configured(mib << 20, 1024, 253_888, ENGINE_BYTES).ok())
+            .is_some_and(|config| Plan::of(&config, CpuSet::empty(), Some(&entry)).is_ok())
+    };
+    let smallest = |kind| {
+        let least = (1..=4096).find(|mib| plans(*mib, kind));
+        least.expect("a volume of 4 GiB plans")
+    };
+    let (least_hdd, least_ebs) = (smallest(DeviceKind::Hdd), smallest(DeviceKind::Ebs));
+    assert!((least_hdd..least_hdd + 64).all(|mib| plans(mib, DeviceKind::Hdd)));
+    page.states(&format!(
+        "On `hdd` the low-unit mark is {} units, so up to {} fewer objects of 253,888 bytes rest on its \
+         volume than the table above gives, and the smallest volume that plans at 1,024 keys and that \
+         `object_bytes` is {least_hdd} MiB, where {least_ebs} MiB plan on `ebs`.",
+        grouped(hdd.2),
+        (hdd.2 - ebs.2) / 63
+    ));
+    let lowered = |queue: u32| {
+        let driver = crate::storage::DriverGrant {
+            queue,
+            transfer: shape.buffer_bytes,
+            report: None,
+        };
+        crate::storage::AttachShape::derive(Some(DeviceKind::Hdd), &driver, 8192, &rotating.grant())
+    };
+    let (half, least) = (
+        lowered(24).expect("a driver of 24 commands"),
+        lowered(16).expect("a driver of 16 commands"),
+    );
+    page.states(&format!(
+        "Where the driver of an `hdd` device keeps {} commands, the owner serves over the same arena with a \
+         table of {}: {} reads and {} writes, {} gets and {} puts. Where it keeps {}, the table is {}: {} \
+         reads and {} writes, {} gets and {} puts.",
+        half.shape.table_depth,
+        half.shape.table_depth,
+        half.shape.read_commands,
+        half.write_commands,
+        half.gets,
+        half.puts,
+        least.shape.table_depth,
+        least.shape.table_depth,
+        least.shape.read_commands,
+        least.write_commands,
+        least.gets,
+        least.puts
+    ));
+    assert!(
+        lowered(15).is_err(),
+        "a driver under the 16 commands of the kind's least shape"
+    );
+    page.states(&format!(
+        "On a disk of the kind `hdd` that stands on the \
          instance's own controller, whose reads and writes \
          share one queue, the storage holds a fill's write back while a get's read command stands at the \
          device: one held write goes for each {} such commands that end, and every held write goes once {} \
@@ -812,9 +920,10 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(1_000)
     ));
     page.states(&format!(
-        "so where reads end at about {} a second the last of four held puts waits close to {} ms; at fewer, \
+        "so where reads end at about {} a second the last of {} held puts waits close to {} ms; at fewer, \
          every held put goes at {} ms.",
         8,
+        hdd.0.0,
         grouped(u64::from(hdd.0.0) * 1_000),
         grouped(1_000)
     ));
@@ -1366,6 +1475,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(journal)
     ));
     page.states("up to 4 in a load on either device");
+    page.states("0.256 MiB a second for each of them up to 4,000 MiB a second");
 
     let unheld: Vec<u64> = numbers(&page.raw)
         .filter(|number| *number >= 100 && !page.held.contains(number))

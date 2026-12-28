@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-payload-joins-stay-within-the-join-and-fail-every-member-a-flush-stopped-at-an-older-run",
+  "kind": "contract-change",
+  "changed": "One clause of the invariant of payload-joins-stay-within-the-join-and-fail-every-member is narrowed to what flush_open_runs of crates/kestrike/src/storage/volume/write.rs does; the code is unchanged. The clause read that a flush which stops at the newest run for the turn's spent allowance or for READ-ORDER seals that run too, so the count holds a run open only where the flush could send it. A flush that stops at an older run returns there and leaves the runs behind it as they stand, so the newest run stays open where it was open, and the next flush that reaches it judges it. The clause now states both: the seal where the flush reaches the newest run, and the open run behind an older one. The case a_flush_that_a_read_command_stops_at_an_older_run_leaves_the_newest_run_open of write_order_tests.rs holds the second half, and holds::a_run_that_the_count_would_hold_is_sealed_at_a_spent_allowance_and_goes_out_at_the_next_turn_s_flush the seal at a spent allowance.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "payload-joins-stay-within-the-join-and-fail-every-member"
+  }
+}

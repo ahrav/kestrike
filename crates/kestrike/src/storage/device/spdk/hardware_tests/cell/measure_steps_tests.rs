@@ -6934,7 +6934,7 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
         "let ran = staged(tape, &mut now, limit_us, |tape| {",
         sized,
         "let budget = binding::attach_budget(&workload.kind);",
-        "super::shape::dry_checked(&plan.shape, budget, Arena::Cell)",
+        "super::shape::dry_checked(&plan.storing(), budget, Arena::Cell)",
         ".map_err(Untenured::refused)?;",
         "admitted: claim.dir(),",
         "shape: &plan.shape,",
