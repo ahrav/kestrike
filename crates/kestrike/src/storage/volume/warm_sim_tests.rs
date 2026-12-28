@@ -213,6 +213,19 @@ pub(crate) fn storage_of(slots: usize, shards: [usize; 2]) -> Storage<TestPlatfo
     })
 }
 
+/// [`storage_of`] with maintenance under `maintenance`'s watermarks.
+pub(crate) fn storage_of_under(
+    slots: usize,
+    shards: [usize; 2],
+    maintenance: super::super::config::VolumeWatermarks,
+) -> Storage<TestPlatform> {
+    let fills = shards.map(|limit| 4 * usize::from(limit != 0));
+    storage_built(1, Some(maintenance), None, (65, shards, fills), |config| {
+        config.volume.slot_count = slots;
+        config.volume.alloc_search_words = super::super::super::extent::work_bound(65, slots, 1);
+    })
+}
+
 /// `change` edits the [`storage`] configuration before construction. The default metadata command count is one.
 pub(crate) fn storage_changed(
     change: impl FnOnce(&mut super::super::super::config::StorageConfig),

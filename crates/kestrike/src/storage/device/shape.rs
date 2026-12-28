@@ -634,7 +634,8 @@ impl AttachShape {
     /// The most blocks of a tenure's suffix log that one write command carries on a device of `kind`.
     pub(crate) const fn suffix_run(kind: DeviceKind) -> u64 {
         match kind {
-            DeviceKind::Hdd | DeviceKind::Nvme | DeviceKind::Ebs => 1,
+            DeviceKind::Hdd => 64,
+            DeviceKind::Nvme | DeviceKind::Ebs => 1,
         }
     }
 
@@ -658,11 +659,12 @@ impl AttachShape {
     pub(crate) const fn suffix_queue(kind: DeviceKind) -> usize {
         match kind {
             DeviceKind::Nvme => 128,
-            DeviceKind::Ebs | DeviceKind::Hdd => 8,
+            DeviceKind::Hdd => 144,
+            DeviceKind::Ebs => 8,
         }
     }
 
-    pub(crate) const RUN_FORM_WRITTEN: u32 = 0;
+    pub(crate) const RUN_FORM_WRITTEN: u32 = 2;
 
     pub(crate) const RUN_FORMS_READ: (u32, u32) = (0, 2);
 

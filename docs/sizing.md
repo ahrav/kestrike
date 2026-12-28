@@ -208,8 +208,8 @@ from the layout's entries, `keys_max` and 64 more:
   policy's side list, the arena's backing, the pool's lists of slots by
   place, 4,096 bytes for each block of the journal's queue, a fifth of
   1,073,741,824 bytes for the shard's coverage, and a thirty-second of that
-  sum. The queue is 8 blocks on an EBS volume and a rotating disk and 128 on
-  an NVMe device whose delta region holds its row
+  sum. The queue is 8 blocks on an EBS volume, and 144 on a rotating disk and 128 on
+  an NVMe device where the delta region holds the kind's row
   (`suffix_queue` in `crates/kestrike/src/storage/device/shape.rs`). The
   lists take 8 bytes an entry
   and 4 bytes for each 256 payload units, and the volume's attach allocates
@@ -708,8 +708,8 @@ the device posted with a success status:
   `crates/kestrike/src/host/plan.rs`): the blocks a tenure stands above its
   certified end, and the blocks that wait for their write at once. A step
   reserves as many blocks as the first, and the store steps and the roll
-  are asked half as many ahead of each bound. An EBS volume and a rotating
-  disk hold 256 and 8: they reserve 256 blocks at a step, and their roll is
+  are asked half as many ahead of each bound. An EBS volume holds 256 and 8 and a rotating
+  disk 256 and 144: they reserve 256 blocks at a step, and their roll is
   due 128 blocks ahead of the last. An NVMe device holds 2,048 and 128
   where its delta region holds 8,192 blocks or more, a sizing of 2,048 keys
   or more: it reserves 2,048 blocks at a step, asks its store steps 1,024
@@ -792,6 +792,22 @@ the device posted with a success status:
   blocks a second at each pace: the records gather behind
   the write in flight, so the EBS volume and the rotating disk keep their
   age.
+  On a rotating disk one write command carries up to 64 sealed blocks
+  (`suffix_run` in `crates/kestrike/src/storage/device/shape.rs`). A sealed
+  block waits up to 215 milliseconds for more and goes at once when 64
+  blocks wait, at a pass's cut, at a planned exit, when half the queue's
+  blocks wait, when the Headroom stage waits for a retired extent and when
+  it finds no free slot while an evicted slot awaits its block. A
+  plan on a rotating disk whose delta region holds 1,024 blocks or more
+  lets 144 sealed blocks await their write, where a plan on a device of
+  another kind lets 8. On the plan's
+  simulated disk, which answered each command in 3,356 microseconds, 7,150
+  fills a second filled 306 blocks a second. With one block a command and
+  the bounds of 8 and 64 blocks the journal made 294 commands a second and
+  refused 5 percent of the fills at its queue. With 64 blocks a command it
+  made 5 commands a second and refused none, and a record's block was
+  durable 108 milliseconds behind the record at the median and 213 at the
+  most. One run each; no device ran for these figures.
   With blocks sealed at one nanosecond, one client that holds 64 changes in
   flight and a store that takes 10 milliseconds a call, the bounds of 64
   blocks failed 56 PUTs in 100 behind their bytes and the bounds of 256

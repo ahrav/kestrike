@@ -1191,11 +1191,12 @@ fn the_sizing_page_states_the_plan_s_figures() {
     };
     let bounds = |kind| bounds_at(kind, 1024);
     use crate::bind::DeviceKind::{Ebs, Hdd, Nvme};
-    assert_eq!([None, Some(Ebs), Some(Hdd)].map(bounds), [SUFFIX; 3]);
+    assert_eq!([None, Some(Ebs)].map(bounds), [SUFFIX; 2]);
     assert_eq!(
-        [None, Some(Ebs), Some(Hdd)].map(|kind| bounds_at(kind, 4096)),
-        [SUFFIX; 3]
+        [None, Some(Ebs)].map(|kind| bounds_at(kind, 4096)),
+        [SUFFIX; 2]
     );
+    assert_eq!(bounds(Some(Hdd)).limits.flush_ns, 1);
     assert_eq!(SUFFIX.limits.flush_ns, 1);
     page.states("On an EBS volume and a rotating disk that age is one nanosecond");
     let nvme = bounds(Some(Nvme));
@@ -1256,9 +1257,10 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let threshold = 2 * (step + ahead) + above;
     assert!(sized(GIB, 255, 4096).delta_blocks < threshold && threshold <= least);
     let queue = SUFFIX.limits.queue_blocks;
+    let waiting = bounds(Some(Hdd)).limits.queue_blocks;
     page.states(&format!(
-        "An EBS volume and a rotating disk hold {above} and {queue}: they reserve {step} blocks at a step, and \
-         their roll is due {ahead} blocks ahead of the last."
+        "An EBS volume holds {above} and {queue} and a rotating disk {above} and {waiting}: they reserve {step} \
+         blocks at a step, and their roll is due {ahead} blocks ahead of the last."
     ));
     // The row of an NVMe device, where the region holds it: a sizing of 2,048 keys is the least.
     let row = bounds_at(Some(Nvme), 4096);
@@ -1290,6 +1292,33 @@ fn the_sizing_page_states_the_plan_s_figures() {
         small.step,
         small.margin
     ));
+    let hdd = bounds(Some(Hdd));
+    assert_eq!(
+        (hdd.limits.uncertified, hdd.step, hdd.margin),
+        (above, step, ahead)
+    );
+    let run = crate::storage::device::AttachShape::suffix_run(Hdd);
+    let held = crate::storage::device::AttachShape::suffix_wait_ns(Hdd) / 1_000_000;
+    page.states(&format!(
+        "On a rotating disk one write command carries up to {run} sealed blocks"
+    ));
+    page.states(&format!(
+        "A sealed block waits up to {held} milliseconds for more and goes at once when {run} blocks wait"
+    ));
+    page.states(&format!(
+        "A plan on a rotating disk whose delta region holds {} blocks or more lets {} sealed blocks await their \
+         write, where a plan on a device of another kind lets {}",
+        grouped(threshold),
+        hdd.limits.queue_blocks,
+        SUFFIX.limits.queue_blocks
+    ));
+    page.states(
+        "On the plan's simulated disk, which answered each command in 3,356 microseconds, 7,150 fills a second \
+         filled 306 blocks a second. With one block a command and the bounds of 8 and 64 blocks the journal \
+         made 294 commands a second and refused 5 percent of the fills at its queue. With 64 blocks a command \
+         it made 5 commands a second and refused none, and a record's block was durable 108 milliseconds \
+         behind the record at the median and 213 at the most.",
+    );
     let span = crate::storage::checkpoint::SuffixBounds::least_region() - 1;
     page.states(&format!(
         "A PUT is granted, and its client sends its bytes, while the journal has room ahead of its reserved end \
