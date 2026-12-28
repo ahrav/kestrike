@@ -955,8 +955,14 @@ later record that closed either. With no such record, or where one of the reads 
   checked those two reads, agrees to the restart.
 - **Target proof:** for a reported request, a shard-record read and a host report, both issued right before the
   restart, show the host named owner and an entry of this request. The two reads identify the request and not the
-  process that runs now: a sealed parked entry shows only that the host's agent received the parked status at most
-  `STALE_US` (3 s) before the seal, and another run of the volume can stand by the time of the stop. So the restart
+  process that runs now: a sealed parked entry shows only that the host's agent received the parked status, and
+  another run of the volume can stand by the time of the stop. Where the status stands in the agent's table at the
+  seal, that receipt lies at most `STALE_US` (3 s) before the seal. The agent keeps a served tenure's parked status
+  whose entry counts a refused capture start and that no report has carried since the park began, once a later
+  run's first status takes its place, and the next report sealed within the restart grace carries that entry in
+  the place of the later run's own
+  ([RB-route-recovery](RB-route-recovery.md#a-capture-start-refused-while-a-publication-is-owed)): the receipt of
+  such an entry lies further back, and a later run of the volume has started. So the restart
   is bound to the run under check: its stop names that run, by its process id and its incarnation, and ends no other
   process. The command that conditions the stop on that run is `TBD - BLOCKS EXECUTION` (no supervisor ships on this
   tree); without it, make no restart on the two reads. For a request parked before service without an owner entry, a
