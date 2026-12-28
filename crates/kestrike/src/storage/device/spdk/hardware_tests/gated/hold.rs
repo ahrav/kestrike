@@ -97,11 +97,12 @@
 //!   on and has not handed back stand at the count's reads and the payload writes, that write among
 //!   them, at the count's writes. Until then the wrapper answers a payload write that would complete the
 //!   writes' count as behind a full queue, so the caller submits it again, and from the turn the pending
-//!   reads and payload writes pass half the count it hands on no completion, so the table fills: the
+//!   reads and payload writes reach half the count it hands on no completion, so the table fills: the
 //!   completions it picks wait in their order. The trip record of such a hold states the table
 //!   ([`Table`]): what the wrapper passed on and has not handed back, by kind, with the held write among
 //!   the writes. The stall is bounded ([`STALL`]): a table that does not fill inside it ends the arming
-//!   behind an `unheld` line, and the completions flow again.
+//!   behind an `unheld` line, and the completions flow again. They flow as well from the caller's first
+//!   request for the driver's stop on, so a tenure that is stopped while its table fills drains.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -1826,6 +1827,8 @@ pub(crate) struct HoldAt<D> {
     /// its caller, by their tokens.
     reads: Vec<CommandToken>,
     reserved: Vec<CommandToken>,
+    /// Whether the caller asked the driver to stop. The wrapper then withholds no completion for a full table.
+    quiesced: bool,
     /// Completions the inner driver gave that the caller's sink has not taken, in the inner driver's order: a
     /// write's completion whose line did not sync or unwound, one the sink had no room for, and each one
     /// picked while the wrapper waits for a full table (FULL-TABLE).
@@ -1994,6 +1997,7 @@ impl<D: Disk> HoldAt<D> {
             passed: Vec::new(),
             reads: Vec::new(),
             reserved: Vec::new(),
+            quiesced: false,
             picked: VecDeque::new(),
             fresh: Vec::with_capacity(depth.max(1)),
             probe: None,
@@ -2033,10 +2037,13 @@ impl<D: Disk> HoldAt<D> {
         Some((last && reads >= full.reads, last))
     }
 
-    /// Whether the wrapper hands on no completion (FULL-TABLE): a hold with a count waits, and the pending
-    /// reads and payload writes passed half the count. It counts the pick, and ends the arming behind an
-    /// `unheld` line once the picks pass [`STALL`].
+    /// Whether the wrapper hands on no completion (FULL-TABLE): a hold with a count waits, the pending reads
+    /// and payload writes reached half the count, and the caller asked for no stop of the driver. It counts
+    /// the pick, and ends the arming behind an `unheld` line once the picks pass [`STALL`].
     fn stalls(&mut self) -> bool {
+        if self.quiesced {
+            return false;
+        }
         let waiting = {
             let writes = self.writes.borrow();
             let hold = writes.hold.as_ref().filter(|_| !writes.latched);
@@ -2790,10 +2797,14 @@ unsafe impl<D: Disk> Disk for HoldAt<D> {
     }
 
     fn quiesce(&mut self) -> QuiesceStatus {
+        // A driver that is asked to stop fills no table: the completions flow to the stop (FULL-TABLE).
+        self.quiesced = true;
         let status = self.disk.quiesce();
         if status == QuiesceStatus::Stopped {
             self.fresh.clear();
             self.picked.clear();
+            self.reads.clear();
+            self.reserved.clear();
             // SAFETY: The stop is proven, so no driver holds the buffer of a read at the hold that an
             // unwind left, and the caller of that submit keeps the buffer mapped, unreferenced and free
             // of another reader or writer until this call returns the stop to it (I10).

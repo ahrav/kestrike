@@ -1808,8 +1808,9 @@ from the device. Two things bring the table there. A payload write that would be
 read commands stand is answered as behind a full queue, and the cache submits it again. And from the turn the
 pending read commands and payload writes reach half the count, the wrapper hands the cache no completion: what
 the driver completes waits in its order, so each read and each write the load opens stays pending. The stall
-ends at the hold. A table that does not fill inside 16,777,216 picks ends the arming behind an `unheld` line,
-the completions flow again, and `fill` ends 1 at its limit with no `HELD`.
+ends at the hold, and where the owner asks its driver to stop, so a tenure that is stopped while its table
+fills drains. A table that does not fill inside 16,777,216 picks ends the arming behind an `unheld` line, the
+completions flow again, and `fill` ends 1 at its limit with no `HELD`.
 
 The `armed` line of `cell-writes` states the count the hold waited for, `"full":{"depth":192,"reads":128,
 "writes":32}`, beside `"behind":"publication"`, and the replay holds such a hold to a payload write behind a
