@@ -5,7 +5,7 @@ kernel drivers.
 ```text
 kestrike-bind --wc-manifest <file> <devices> [--allow-no-iommu] [--earlier-boot] [--state-dir /run/kestrike]
     [--other-state-dir <dir>]...
-kestrike-bind --release [--volume vol-0123456789abcdef0] [--state-dir /run/kestrike]
+kestrike-bind --release [--volume vol-0123456789abcdef0 [--detached]] [--state-dir /run/kestrike]
     [--other-state-dir <dir>]...
 kestrike-bind --move-kept --state-dir <dir>
 kestrike-bind --help
@@ -1385,7 +1385,10 @@ text, as in `Lock(Kind(WouldBlock)): operation would block`:
   At a release, the device sits on a driver that a release does not
   unbind, its driver could not be read, or another hand bound it again
   behind the release's unbind, to `vfio-pci` or to any driver but its
-  recorded one.
+  recorded one; or a recorded device's address names another function
+  than the one the release opened ahead of its checks of that device,
+  behind those checks or ahead of a driver write, and the release makes
+  no further driver write for that device.
 - `Posture` and `Group`: stated above.
 - `Host`: the host's instance ID or boot ID could not be read.
 - `Mappings(<code>)`. `Io(<error>)`: the record, or another owner's state
@@ -1414,7 +1417,12 @@ text, as in `Lock(Kind(WouldBlock)): operation would block`:
   which for a controller are the record's and stand in a row of the
   identity table for the recorded kind, and for an ENI are a supported
   ENA pair, and the driver, which is `vfio-pci`, the recorded one or
-  none. The refusal does not show that a device stands at the address:
+  none. A driver link that the release could not read fails the check
+  as well, and the printed `<device>` is a read made behind the refusal,
+  so it can show the recorded driver and admitted PCI IDs for a device
+  that the release refused. At a release with `--detached`, the
+  recorded controller's address fails the check whatever the two reads
+  show, as stated below. The refusal does not show that a device stands at the address:
   an address whose PCI function is gone fails the check as well, and a
   release passes over the controller's address alone, where it
   certifies that the function left, as stated below.
@@ -1491,6 +1499,8 @@ address through its check and restored it. That check reads the PCI
 IDs and the driver and no serial: a controller of the recorded PCI IDs
 that stands at the recorded address on `nvme`, on `vfio-pci` or on no
 driver is restored as the record's own, whichever volume it serves.
+A release with `--volume <id> --detached` restores no controller, as
+stated below.
 
 Make a release or a bind only where no hosted client ran on this boot of
 the host, whatever state directory it used and also where it has exited,
@@ -1557,6 +1567,31 @@ finds no `mappings`, it refuses with `Mappings(Io(..))` of kind
 `NotFound` and exits 1. A release takes no
 `--kind` and no `--serial`: under every kind a record names its volume by
 the ID that the bind's `--volume` gave.
+
+A release with `--volume <id> --detached` states that the named volume
+was detached from the instance inside this boot. The recorded
+controller's address then fails the release's device check whatever PCI
+IDs and driver stand there. Where a row of the identity table holds the
+recorded kind and PCI IDs and the kernel's listing of PCI functions holds
+no entry of that address, each as stated above, the release
+skips the address, restores the record's ENI where it names one, removes
+the record, prints the skip's line and exits 0. In every other case, as
+where a function stands at the address, the release refuses
+with `NotRecorded(<device>)` ahead of every VFIO group guard, driver
+write and command and keeps the record: a controller that stands at the
+address behind the detach, as one of another volume does, keeps its
+driver and its override, on `nvme`, on `vfio-pci` or on no driver. A
+release with `--detached` prints `released` in no case. While a function
+stands at the recorded address, the record stays, a release with
+`--detached` refuses, and a bind in that state directory refuses with
+`AlreadyBound`. The record goes by the same command once that function
+has left the host, or behind a reboot by the clear of a record of an
+earlier boot, which removes the record with no driver write where a
+controller of the recorded PCI IDs stands at the address on `nvme`. The
+option changes nothing in that clear and nothing in the check of a
+recorded ENI. `--detached` stands beside `--release` and `--volume`
+alone: a release with no `--volume`, a bind and a `--move-kept` that name
+it exit 2 with `choose one action`.
 
 A bind with `--earlier-boot` binds again, behind a reboot, the devices
 that the record of an earlier boot names. The record is the bind's one
