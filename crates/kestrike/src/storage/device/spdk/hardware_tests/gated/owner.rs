@@ -2031,6 +2031,7 @@ where
         },
         transport: owner_end,
         receive: &receive,
+        body_check_cpus: Vec::new(),
     };
     let link = Rc::new(crate::host::link::Link::default());
     if let Some(taking) = gated.successor {

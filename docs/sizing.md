@@ -163,7 +163,7 @@ slot in such a stop ends `StoragePressure` at its start and stores nothing.
   decode. A drive of 5,624,999,997,440 bytes, the whole units of 5,625 GB,
   plans at 1,024 keys with a guard of 171,660,992 bytes and an engine
   charge of 196,402,472 bytes. Under the absent `engine_bytes` a volume of
-  7,690,390,585,344 bytes plans at 1,024 keys, and one of 4,096 bytes more
+  7,690,388,750,336 bytes plans at 1,024 keys, and one of 4,096 bytes more
   is refused at the engine budget. On that drive the absent key admits
   458,688 keys of 1,024 bytes, and the start's allowance there passes
   1,073,741,824 bytes. The storage places at most 137,438,953,472 units in a volume.
@@ -543,7 +543,7 @@ of 192 commands: 128 for reads, 61 for writes, 1 for the metadata command and
 slots, and gives each of two clients a share of 80 and a session 80 slots.
 At most 32 writes stand open at the device at once, one for each put. Its
 arena holds 256 read buffers and 96 write buffers of 262,144 bytes, 16
-maintenance buffers and 1,112 receive buffers: 117,440,512 bytes, 56 pages of
+maintenance buffers and 1,624 receive buffers: 125,829,120 bytes, 60 pages of
 2 MiB.
 
 Where the driver keeps 48 of them, the same owner attaches once and serves
@@ -575,8 +575,8 @@ the metadata command. It holds 72 gets and 23 puts, 95 request slots, and
 gives each of two clients a share of 47 and a session 47 slots, 11 of them
 for a client's puts. At most 24 writes stand open at the device at once: the
 23 write slots and the metadata slot. Its arena holds 256 read buffers and 64
-write buffers of 131,072 bytes, 16 maintenance buffers and 1,112 receive
-buffers: 65,011,712 bytes, 31 pages of 2 MiB. On `nvme` the owner takes 32
+write buffers of 131,072 bytes, 16 maintenance buffers and 1,336 receive
+buffers: 69,206,016 bytes, 33 pages of 2 MiB. On `nvme` the owner takes 32
 datagrams in a poll and sends as many.
 
 Each of the 23 puts has a waiting place for a free run of units, as each of

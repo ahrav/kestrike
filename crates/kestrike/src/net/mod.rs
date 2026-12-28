@@ -108,6 +108,7 @@ pub(crate) mod audit;
 mod auth;
 pub(crate) use auth::SHA256_IV;
 pub(crate) use auth::{Keyed, digest_bytes, keyed, outer_block, padded};
+pub mod body_check;
 #[cfg(test)]
 mod campaign_tests;
 #[cfg(test)]
@@ -328,6 +329,8 @@ mod packet;
 #[cfg(test)]
 mod packet_data_cap_tests;
 #[cfg(test)]
+mod packet_hold_tests;
+#[cfg(test)]
 mod packet_tests;
 #[cfg(test)]
 mod pad_block_tests;
@@ -371,6 +374,10 @@ mod put_expired_clock_tests;
 #[cfg(test)]
 mod put_fragment_length_tests;
 #[cfg(test)]
+mod put_header_tag_tests;
+#[cfg(test)]
+mod put_lend_tests;
+#[cfg(test)]
 mod put_newest_member_tests;
 #[cfg(test)]
 mod put_permission_rekey_tests;
@@ -390,6 +397,8 @@ mod put_saturated_page_tests;
 mod put_terminal_window_tests;
 #[cfg(test)]
 pub(crate) mod put_tests;
+#[cfg(test)]
+mod put_turn_tests;
 #[cfg(test)]
 mod put_waiter_bound_tests;
 #[cfg(test)]

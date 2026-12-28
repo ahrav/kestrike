@@ -212,7 +212,7 @@ use crate::failover::serving::{Cause, Event, ReportTrigger, State};
 use crate::failover::withhold::W_US;
 use crate::net::{Datagrams, Owner};
 use crate::storage::checkpoint::{
-    PossiblyNamed, SuffixBounds, SuffixDue, WriteRefused, required_history,
+    PossiblyNamed, SuffixBounds, SuffixDue, WriteRefused, certain_end, inherited, required_history,
 };
 use crate::storage::page_coverage::{Cover, Entry as CoverageEntry, PageRequest, Withdraw};
 use crate::storage::store::{
@@ -1050,14 +1050,18 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 confirmed,
             } => {
                 let ended = write_withdrew(owner, &confirmed, now);
+                let adopted = confirmed.as_ref().ok().map(|read| *read.value());
                 if self.open == Open::Opened {
                     if self.resettled(possible, confirmed) {
                         owner.replaced();
                     }
+                    lends(owner, adopted);
                 } else {
+                    let settles = matches!(self.open, Open::Confirming | Open::Opening);
                     self.returned(possible);
                     let confirmed = confirmed.map(|read| (read, false));
                     self.settle((confirmed, false), Open::Opening, now);
+                    lends(owner, adopted.filter(|_| settles));
                 }
                 if ended {
                     return Some(Exit::Rerun(Rerun::Withdrawn));
@@ -1072,7 +1076,10 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 owner.lane_lost(lost);
                 self.returned(possible);
                 let ended = write_withdrew(owner, &opened, now);
+                let settles = matches!(self.open, Open::Confirming | Open::Opening);
+                let adopted = opened.as_ref().ok().map(|(read, _)| *read.value());
                 self.settle((opened, spent), Open::Opened, now);
+                lends(owner, adopted.filter(|_| settles));
                 if ended {
                     return Some(Exit::Rerun(Rerun::Withdrawn));
                 }
@@ -1085,7 +1092,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             } => {
                 owner.lane_lost(lost);
                 let ended = write_withdrew(owner, &stepped, now);
+                let adopted = stepped.as_ref().ok().map(|read| *read.value());
                 self.stepped(possible, stepped, due);
+                lends(owner, adopted);
                 if lost.sample > 0 {
                     // A missed sample invalidates `suffix_seen`.
                     self.need_at = 0;
@@ -1103,10 +1112,12 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 let ended = matches!(&published, Err(WriteRefused::Store(error))
                     if client_withdrawn(owner, [error], now));
                 let committed = published.is_ok();
+                let adopted = published.as_ref().ok().map(|read| *read.value());
                 self.published(possible, staged, published);
                 if committed {
                     owner.replaced();
                 }
+                lends(owner, adopted);
                 if ended {
                     self.open = Open::Stopped;
                     return Some(Exit::Rerun(Rerun::Withdrawn));
@@ -2031,6 +2042,20 @@ fn closed_to_writes<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
         || owner.readiness() != Readiness::Live
         || owner.lost()
         || owner.poisoned()
+}
+
+fn lends<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
+    owner: &mut Owner<'_, 'a, '_, P, D, T>,
+    adopted: Option<ShardRecord>,
+) {
+    if let Some(record) = adopted {
+        let session = owner.tenure().get();
+        let ahead = !inherited(&record, session);
+        owner.lend_ahead(ahead);
+        if ahead {
+            owner.certify_to(certain_end(&record, session));
+        }
+    }
 }
 
 /// Whether the store error that refused a shard-record job's write withdrew the store client, as

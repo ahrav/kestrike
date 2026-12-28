@@ -242,11 +242,10 @@ fn each_tag_of_a_put_data_frame_is_checked() {
         let [opened] = ring.authenticate_headers([(&frame, PEER)], ENDPOINT, inbound);
         opened.map(|opened| opened.header().sequence).err()
     };
-    let tagged = |bytes: &[u8]| {
+    let bodies = |bytes: &[u8]| {
         let frame = parse(crc(), bytes, false).expect("canonical");
-        let reference =
-            tag_reference::put_data_tag(&KEY, ENDPOINT, &bytes[..176], frame.raw_body());
-        frame.header().tag == reference
+        let [checked] = ring.authenticate_claimed([(&frame, PEER)], ENDPOINT, inbound);
+        checked.err()
     };
     let whole = |bytes: &[u8]| {
         let frame = parse(crc(), bytes, false).expect("canonical");
@@ -260,16 +259,16 @@ fn each_tag_of_a_put_data_frame_is_checked() {
         alone
     };
     assert_eq!(
-        (headers(&sent), tagged(&sent), whole(&sent)),
-        (None, true, None)
+        (headers(&sent), bodies(&sent), whole(&sent)),
+        (None, None, None)
     );
     let body = altered(208 + 100);
     assert_eq!(headers(&body), None, "the header of a changed body");
-    assert!(!tagged(&body), "the tag covers the body");
+    assert_eq!(bodies(&body), Some(AuthError::Tag));
     assert_eq!(whole(&body), Some(AuthError::Tag));
     let header_tag = altered(192 + 5);
     assert_eq!(headers(&header_tag), Some(AuthError::Tag));
-    assert!(tagged(&header_tag), "the tag covers no header tag");
+    assert_eq!(bodies(&header_tag), None, "the tag covers no header tag");
     assert_eq!(whole(&header_tag), Some(AuthError::Tag));
     let tag = altered(176 + 5);
     assert_eq!(

@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use super::{
     BUDGET, COVERAGE_SHARE, Hosted, INTERVALS, Plan, Reader, Refused, SUFFIX, SUFFIX_SMALL, TICK,
-    coverage_ceiling, recovery_cpus, recovery_cpus_below,
+    checking, coverage_ceiling, recovery_cpus, recovery_cpus_below,
 };
 use crate::bind::{DeviceKind, NvmeBinding};
 use crate::failover::attachments::InstanceId;
@@ -54,8 +54,8 @@ use crate::native::{Burst, EnaPort, PacketMempool, SOURCE_PORTS, Station, Wire a
 use crate::net::link::{Faults, LinkEnd, Net, network};
 use crate::net::owner_tests::{Mux, OWNER, PRINCIPALS, entries, sourced_client, sourced_client_of};
 use crate::net::{
-    Client, FRAGMENT_LEN, Keys, Outcome as Fetched, Owner, PrepareRefused, Releases, RequestId,
-    Status, UploadOutcome,
+    Client, FRAGMENT_LEN, FragmentGeometry, Keys, Outcome as Fetched, Owner, PacketPool,
+    PrepareRefused, Releases, RequestId, Status, UploadOutcome,
 };
 use crate::storage::checkpoint::{Checkpoint, SlotReader, SuffixBounds, encode};
 use crate::storage::device::identify_fixture::{
@@ -69,7 +69,7 @@ use crate::storage::device::{
     DeviceAcceptance, DeviceStatus, Operation, assume_label, assume_supplies,
 };
 use crate::storage::gate_fixture::{Control, OwnerClock, Strategy, reserving_as};
-use crate::storage::owner_fixture::{set_clock, storage_watched, storage_watched_over};
+use crate::storage::owner_fixture::{LENT, set_clock, storage_watched, storage_watched_over};
 use crate::storage::page_coverage::{Coverage, ENTRY_LEN, Fencing, page_len};
 use crate::storage::portable::scripted::{ScriptedClock, TEST_EARLIEST};
 use crate::storage::seeded::SplitMix64;
@@ -252,6 +252,13 @@ fn the_plan_of_the_lab_configuration_initializes_its_storage_and_validates_its_a
     assert_eq!(plan.index.fills(), [4], "a fill record for each PUT");
     let staged = (dataplane.receive - dataplane.reserve, put.puts * put.window);
     assert_eq!(staged, (424, 64), "the data buffers and the PUT windows");
+    // The owner's fills take a PUT's fragments as device references where the data buffers hold 32 packets for
+    // each PUT of the cap, 128 here, and the record's chunk is a fragment's 8,192 bytes.
+    assert!(
+        put.lends(424, 8192),
+        "the data buffers hold each PUT's packets"
+    );
+    assert!(put.lends(128, 8192) && !put.lends(127, 8192) && !put.lends(424, 4096));
     let writes = arena.pool(PoolKind::ReceiveWrite).count;
     assert_eq!(writes, 8, "a buffer for each fill record and one more");
     let chained = (1 + crate::net::MAX_PAYLOAD_SLICES) * dataplane.batch;
@@ -337,11 +344,11 @@ fn a_rated_plan_takes_its_slots_shares_fill_records_rights_leases_marks_and_pool
     let pool = |kind| (arena.pool(kind).count, arena.pool(kind).buffer_len);
     assert_eq!(pool(PoolKind::ReadResponse), (256, 262_144));
     assert_eq!(pool(PoolKind::ReceiveWrite), (96, 262_144));
-    assert_eq!(pool(PoolKind::PacketReceive), (1_112, 16_384));
-    assert_eq!((dataplane.receive, dataplane.reserve), (1_112, 600));
+    assert_eq!(pool(PoolKind::PacketReceive), (1_624, 16_384));
+    assert_eq!((dataplane.receive, dataplane.reserve), (1_624, 600));
     assert_eq!(
         dataplane.receive - dataplane.reserve,
-        owner.put.puts * owner.put.window
+        owner.put.lent_packets() as u32
     );
     // One client holds every GET place and half the PUTs.
     let mut alone = config.clone();
@@ -489,6 +496,61 @@ fn the_serving_gate_admits_the_shape_of_the_lab_configurations_plan() {
 
 fn planned_on(config: &Config, kind: DeviceKind) -> Result<Plan, Refused> {
     Plan::of(config, cpus(), Some(&mapped(kind)))
+}
+
+#[test]
+fn the_plan_of_a_local_nvme_disk_holds_the_data_buffers_its_puts_lend_from() {
+    let plan = planned_on(&configured(), DeviceKind::Nvme).expect("the configuration plans");
+    let dataplane = plan.dataplane();
+    let data = dataplane.receive - dataplane.reserve;
+    let put = plan.owner.put;
+    assert!(
+        put.lent_packets() <= u64::from(data) && put.lends(data, 8192),
+        "{data} data buffers for {} PUTs",
+        put.puts
+    );
+}
+
+#[test]
+fn an_nvme_plan_takes_its_body_check_cpus_out_of_the_recovery_set_and_says_what_it_lacks() {
+    let set = |cpus: &[usize]| CpuSet::from_cpus(cpus).expect("CPUs inside the set's width");
+    let planned = |recovery: &[usize], kind: Option<DeviceKind>| {
+        let entry = kind.map(mapped);
+        let plan = Plan::of(&configured(), set(recovery), entry.as_ref());
+        let plan = plan.expect("the lab configuration plans");
+        let left: Vec<usize> = plan.storage.volume().recovery.cpus.cpus().collect();
+        let lacks = plan.body_check_shortfall();
+        (plan.body_check_cpus().to_vec(), left, lacks)
+    };
+    let nvme = Some(DeviceKind::Nvme);
+    assert_eq!(planned(&[3, 5, 9], nvme), (vec![9], vec![3, 5], None));
+    assert_eq!(planned(&[3, 5], nvme), (vec![5], vec![3], None));
+    let (checks, left, lacks) = planned(&[3], nvme);
+    assert_eq!((checks, left), (vec![], vec![3]));
+    let lacks = lacks.expect("no thread of one");
+    assert!(lacks.starts_with("body checks: 0 of 1 threads"), "{lacks}");
+    for other in [None, Some(DeviceKind::Ebs), Some(DeviceKind::Hdd)] {
+        assert_eq!(
+            planned(&[3, 5, 9], other),
+            (vec![], vec![3, 5, 9], None),
+            "{other:?}"
+        );
+    }
+    let two = |recovery: &[usize]| {
+        let (left, checks) = checking(set(recovery), 2);
+        (checks.cpus, left.cpus().collect::<Vec<usize>>())
+    };
+    assert_eq!(two(&[3, 5, 9, 11]), (vec![9, 11], vec![3, 5]));
+    assert_eq!(two(&[3, 5, 9]), (vec![5, 9], vec![3]));
+    assert_eq!(two(&[3, 5]), (vec![5], vec![3]));
+    assert_eq!(two(&[3]), (vec![], vec![3]));
+    assert_eq!(two(&[]), (vec![], vec![]));
+    let plan = planned_on(&configured(), DeviceKind::Nvme).expect("the lab configuration plans");
+    assert_eq!(
+        plan.body_checks(),
+        23 * 16,
+        "23 PUT records of a window of 16"
+    );
 }
 
 fn direct_hdd() -> NvmeBinding {
@@ -2256,6 +2318,7 @@ fn tenure_over<S: Store, L: WatermarkLog>(
     let warm = recovered.warm().is_some();
     let acquired = Acquired {
         tenure: recovered,
+        arena: &arena,
         control,
         time,
         renewal: None,
@@ -2340,6 +2403,8 @@ fn answered(now: u64) {
 
 struct Acquired<'a, 'r, 'c, D: Disk> {
     tenure: Tenure<'a, TestPlatform, D>,
+    /// The tenure's volume stands over `arena`, and the owner's receive pool is a view of its `PacketReceive` pool.
+    arena: &'a BufferArena<TestPlatform>,
     control: SimControl,
     time: Rc<Cell<u64>>,
     renewal: Option<&'r mut Renewal<'c>>,
@@ -2388,6 +2453,7 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
 ) -> Exit {
     let Acquired {
         tenure: recovered,
+        arena,
         control,
         time,
         renewal,
@@ -2397,12 +2463,10 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
     let caps = plan
         .owner(storage)
         .expect("the plan's caps over its own storage");
-    // The endpoint's start requires a control reserve of at least its batch. 128 packets serve data, or a window
-    // for each PUT of the plan where those are more.
+    // `Owner::start` requires a control reserve of at least `caps.batch` packets.
     let kept = KEPT.get().unwrap_or(caps.batch);
-    let data = 128.max(caps.put.puts * caps.put.window);
-    let wire = Wire::holding(data + kept);
-    let receive = wire.reserving(kept);
+    let receive = PacketPool::new(arena, PoolKind::PacketReceive, kept);
+    let receive = receive.expect("a view of the plan's receive pool");
     let entries = entries();
     let slots = SLOTS.get();
     let window = WINDOW.get();
@@ -2418,7 +2482,10 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
     for peer in 0..peers {
         let datagrams = 64.max(8 * staged as usize);
         let (client_end, owner_end, net) = network(datagrams, 8400, 21, [Faults::default(); 2]);
-        let sources = crate::net::sources(&sourcing[peer], staged, &mut EngineBudget::new(1 << 20));
+        // Six source slots hold a client's two uploads of three fragments each, the cut of a 16,384-byte object.
+        let sourced = staged.max(6);
+        let sources =
+            crate::net::sources(&sourcing[peer], sourced, &mut EngineBudget::new(1 << 20));
         let nonce = move |nonce: &mut [u8; 16]| {
             nonce[0] = 2 + peer as u8;
             Ok(())
@@ -2449,6 +2516,7 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
         },
         transport: Mux::new(owner_ends),
         receive: &receive,
+        body_check_cpus: Vec::new(),
     };
     let side = serving.map_or(0, |_| {
         let mut priced = EngineBudget::new(plan.allowance());
@@ -2674,8 +2742,8 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
     })
 }
 
-/// An active upload records the request ID, whether PREPARE succeeded, and the zero-based chunk index into
-/// `object.chunks(FRAGMENT_LEN)`.
+/// An active upload records the request ID, whether PREPARE succeeded, and the count of fragments supplied, cut as
+/// the owner's READY names the first.
 type Upload = Option<(RequestId, bool, u32)>;
 
 /// When `put_outcome(id)` returns an outcome, `put` retires `id` and clears `upload` before returning the outcome.
@@ -2718,10 +2786,27 @@ fn put_for<'m>(
                 assert!(matches!(prepared, Ok(()) | Err(PrepareRefused::Phase)));
                 *upload = Some((id, prepared.is_ok(), 0));
                 return (None, prepared.is_ok());
-            } else if let Some(piece) = object.chunks(FRAGMENT_LEN as usize).nth(supplied as usize)
-            {
-                let taken = client.supply(id, supplied, piece).is_ok();
-                *upload = Some((id, true, supplied + u32::from(taken)));
+            } else if let Some(first) = client.put_first(id) {
+                // A round supplies the object's next 8,192 bytes, as it did when a fragment was 8,192 bytes:
+                // every fragment of the READY's cut that ends inside them.
+                let total = object.len() as u64;
+                let count = FragmentGeometry::cut_fragments(first, total);
+                let mut supplied = supplied;
+                let mut bound = None;
+                while u64::from(supplied) < count {
+                    let range = FragmentGeometry::cut_fragment(first, supplied, total);
+                    let step = u64::from(FRAGMENT_LEN);
+                    let within = *bound.get_or_insert((range.start.div_ceil(step) + 1) * step);
+                    if range.end > within {
+                        break;
+                    }
+                    let piece = &object[range.start as usize..range.end as usize];
+                    if client.supply(id, supplied, piece).is_err() {
+                        break;
+                    }
+                    supplied += 1;
+                }
+                *upload = Some((id, true, supplied));
             }
         }
     }
@@ -2860,6 +2945,7 @@ fn single_reach_over<S: Store, L: WatermarkLog>(
     let mut renewal = Renewal::new(&mut records);
     let acquired = Acquired {
         tenure: recover_reach_tests::tenure(recovered),
+        arena: &arena,
         control,
         time,
         renewal: Some(&mut renewal),
@@ -2911,6 +2997,7 @@ fn nvme_owner_room(queue: Option<u32>) -> usize {
     let (mut uploads, mut outcomes) = ([None, None], [None, None]);
     let mut fetches = [None, None];
     let (mut fetched, mut room) = ([false; 2], 0);
+    LENT.set((0, 0));
     let script = &mut |round: &mut Round<'_, '_>| {
         room = round.write_room;
         for (peer, client) in round.clients.iter_mut().enumerate() {
@@ -2933,7 +3020,57 @@ fn nvme_owner_room(queue: Option<u32>) -> usize {
     QUEUE.set(None);
     assert_eq!(exit, Exit::Stopped);
     assert_eq!(outcomes, [Some(UploadOutcome::Published); 2]);
+    let (copied, lent) = LENT.get();
+    assert!(
+        lent > 0,
+        "the two fills lent no piece in place and copied {copied} bytes"
+    );
     room
+}
+
+#[test]
+fn a_fill_of_241_011_bytes_on_an_nvme_plan_copies_no_byte_of_a_body_whose_check_is_out() {
+    let config = Config {
+        volume_bytes: 1 << 25,
+        object_bytes: 253_888,
+        ..six_keys()
+    };
+    let plan = planned_on(&config, DeviceKind::Nvme).expect("the configuration plans");
+    assert_eq!(
+        plan.dataplane().receive,
+        1_336,
+        "the plan's receive buffers"
+    );
+    let record = VolumeRecord {
+        layout: plan.layout(),
+        ..volume_record()
+    };
+    let shard = first_generation(single(fresh_tests::shard_record(0), Reach::Instance));
+    let volume = Volume {
+        store: created(shard, |shared| fresh_tests::store(shared, record)),
+        media: media(config.volume_bytes),
+        registry: shared_table(Vec::new()),
+    };
+    let object: Vec<u8> = (0..241_011_u32).map(|at| (at % 251) as u8).collect();
+    let (mut upload, mut outcome, mut fetch) = (None, None, None);
+    LENT.set((0, 0));
+    let script = &mut |round: &mut Round<'_, '_>| {
+        let (client, key) = (&mut round.clients[0], object_key(1));
+        if outcome.is_none() {
+            outcome = put(client, &mut upload, (key, 0), &object, round.now).0;
+        } else if let Some((fetched, bytes)) = get(client, &mut fetch, key, round.now) {
+            assert_eq!((fetched, bytes == object), (Fetched::Complete, true));
+            round.stop.store(true, Ordering::Relaxed);
+        }
+    };
+    let exit = single_reach_tenure(&plan, config.volume_bytes, &volume, script);
+    assert_eq!(exit, Exit::Stopped);
+    assert_eq!(outcome, Some(UploadOutcome::Published));
+    assert_eq!(
+        LENT.get(),
+        (0, 30),
+        "the bytes the fill copied and the fragments it took in place"
+    );
 }
 
 #[test]
@@ -7883,7 +8020,7 @@ fn the_capture_s_headroom_stands_at_one_gib_under_the_absent_key_the_start_s_all
  {
     let present = [
         (1 << 30, KIB, 1_834_944),
-        (8 << 30, KIB, 1_834_172),
+        (8 << 30, KIB, 1_834_171),
         (TIB, 4 * KIB, 1_533_878),
         (TIB, super::OBJECT_LIMIT, 1_533_878),
     ];
@@ -7900,7 +8037,7 @@ fn the_capture_s_headroom_stands_at_one_gib_under_the_absent_key_the_start_s_all
     // share beside the entries' terms.
     assert_eq!(
         found,
-        [1_713_057_147, 1_713_508_304, 1_709_019_624, 1_709_019_624]
+        [1_713_057_147, 1_713_508_048, 1_709_019_624, 1_709_019_624]
     );
     let small = sized(1 << 30, KIB, 100_000).expect("the sizing plans");
     let flat = (small.allowance(), small.headroom(), small.budgets());

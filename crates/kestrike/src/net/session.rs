@@ -730,7 +730,7 @@ impl Sessions {
         self.admit_from(frame.peer(), &frame.header())
     }
 
-    /// `admit_header` admits a PUT DATA frame whose header tag verified, under the checks of [`admit`](Self::admit); the replay window records the frame's sequence.
+    /// `admit_header` applies [`admit`](Self::admit)'s session and replay checks to a header-authenticated PUT DATA frame and leaves the replay window unchanged.
     ///
     /// # Errors
     ///
@@ -740,19 +740,67 @@ impl Sessions {
         &mut self,
         frame: &HeaderAuthenticated<'_, '_>,
     ) -> Result<Opened, SessionReject> {
-        let Admitted { peer, epoch, .. } = self.admit_from(frame.peer(), &frame.header())?;
-        Ok(Opened { peer, epoch })
+        let (peer, header) = (frame.peer(), frame.header());
+        let Admitted { peer, epoch, .. } = self.named(peer, &header)?;
+        let at = usize::from(peer.0);
+        let newest = self.peers[at].active.as_ref().map(|active| active.newest);
+        let bits = &self.bits[at * self.words..][..self.words];
+        match asks(bits, &newest.unwrap_or_default(), header.sequence) {
+            Ok(()) => Ok(Opened { peer, epoch }),
+            Err(reject) => Err(self.refused(reject)),
+        }
     }
 
-    /// The active session of `frame`'s peer when that session's epoch and nonces match `frame`. `holds` leaves the replay window and every counter unchanged.
-    pub fn holds(&self, frame: &Authenticated<'_, '_>) -> Option<Admitted> {
-        let peer = frame.peer();
-        let state = self.peers.get(usize::from(peer.0))?;
-        let active = state.active.as_ref().filter(|_| !state.retired)?;
-        active
-            .handshake
-            .names(&frame.header())
-            .then(|| active.handshake.admitted(peer))
+    /// `admit_checked` applies [`admit`](Self::admit)'s session checks to a whole-authenticated PUT DATA frame and records its sequence in the replay window. It returns `Ok` without an entry for a nonzero sequence at or below the window's floor.
+    ///
+    /// # Errors
+    ///
+    /// `admit_checked` returns `Kind`, `Retired`, or `Mismatch` as in [`admit`](Self::admit), `Stale` for sequence 0, or `Duplicate` when the replay window already contains the sequence.
+    pub fn admit_checked(
+        &mut self,
+        frame: &Authenticated<'_, '_>,
+    ) -> Result<Admitted, SessionReject> {
+        let (peer, header) = (frame.peer(), frame.header());
+        let admitted = self.named(peer, &header)?;
+        let at = usize::from(peer.0);
+        let Some(active) = self.peers[at].active.as_mut() else {
+            return Err(SessionReject::Mismatch);
+        };
+        let bits = &mut self.bits[at * self.words..][..self.words];
+        match accept(bits, &mut active.newest, header.sequence) {
+            Ok(()) => Ok(admitted),
+            Err(SessionReject::Stale) if header.sequence != 0 => Ok(admitted),
+            Err(reject) => Err(self.refused(reject)),
+        }
+    }
+
+    /// `named` returns the active session of `peer` when this role admits `header`'s kind and the session's epoch and nonces match `header`.
+    ///
+    /// # Errors
+    ///
+    /// `named` returns `Kind`, `Retired`, or `Mismatch` as in [`admit`](Self::admit).
+    fn named(&mut self, peer: PeerId, header: &Header) -> Result<Admitted, SessionReject> {
+        if !self.admitted[usize::from(header.kind as u8)] {
+            return Err(SessionReject::Kind);
+        }
+        let state = (self.peers.get(usize::from(peer.0))).ok_or(SessionReject::Mismatch)?;
+        if state.retired {
+            return Err(SessionReject::Retired);
+        }
+        let active = state.active.as_ref();
+        let Some(active) = active.filter(|active| active.handshake.names(header)) else {
+            self.report.mismatched += 1;
+            return Err(SessionReject::Mismatch);
+        };
+        Ok(active.handshake.admitted(peer))
+    }
+
+    fn refused(&mut self, reject: SessionReject) -> SessionReject {
+        match reject {
+            SessionReject::Duplicate => self.report.duplicate += 1,
+            _ => self.report.stale += 1,
+        }
+        reject
     }
 
     #[inline(always)]
@@ -980,6 +1028,31 @@ pub(super) fn accept(
 /// The word after `word` in a bitmap of `words` words, wrapping to word 0.
 fn following(word: usize, words: usize) -> usize {
     if word + 1 == words { 0 } else { word + 1 }
+}
+
+/// `asks` returns [`accept`]'s result for `sequence` and leaves `bits` and `newest` unchanged.
+///
+/// # Errors
+///
+/// As [`accept`].
+pub(super) fn asks(bits: &[u64], newest: &Newest, sequence: u64) -> Result<(), SessionReject> {
+    let words = bits.len();
+    if sequence == 0 {
+        return Err(SessionReject::Stale);
+    }
+    if sequence > newest.sequence {
+        return Ok(());
+    }
+    if newest.sequence - sequence >= words as u64 * 64 {
+        return Err(SessionReject::Stale);
+    }
+    let back = (newest.sequence / 64 - sequence / 64) as usize;
+    let word = newest.word + words - back;
+    let word = if word >= words { word - words } else { word };
+    if bits[word] & (1 << (sequence % 64)) != 0 {
+        return Err(SessionReject::Duplicate);
+    }
+    Ok(())
 }
 
 #[cfg(test)]

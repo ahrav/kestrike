@@ -202,6 +202,28 @@ pub(super) fn scene_with(config: OwnerConfig, put: &[u32], body: impl FnOnce(Sce
     scene_over(storage(8), config, put, body);
 }
 
+thread_local! {
+    static ROOMY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The owner's receive pool holds `8 + 32 * config.put.puts` packets.
+pub(super) fn scene_roomy(config: OwnerConfig, put: &[u32], body: impl FnOnce(Scene<'_, '_>)) {
+    scene_roomy_over(storage(8), config, put, body);
+}
+
+pub(super) fn scene_roomy_over(
+    storage: Storage<TestPlatform>,
+    config: OwnerConfig,
+    put: &[u32],
+    body: impl FnOnce(Scene<'_, '_>),
+) {
+    ROOMY.set(true);
+    scene_over(storage, config, put, |scene| {
+        ROOMY.set(false);
+        body(scene);
+    });
+}
+
 /// [`scene_with`] for an owner of eight request slots, such as [`FOUR_SLOTS`](super::owner_tests::FOUR_SLOTS): the scene stands over [`storage`]'s volume with eight read operation records.
 pub(super) fn scene_four_slots(config: OwnerConfig, put: &[u32], body: impl FnOnce(Scene<'_, '_>)) {
     let storage = crate::storage::owner_fixture::storage_windowed(4, 8);
@@ -820,6 +842,11 @@ impl Arenas {
             read_buffers(config),
             staged.max(attach_floor(storage)).max(4),
         );
+        let owner = if ROOMY.get() {
+            8 + 32 * config.put.puts
+        } else {
+            32
+        };
         Self {
             buffers: match attach {
                 None => crate::storage::volume_fixture::arena_with(read, receive),
@@ -830,7 +857,7 @@ impl Arenas {
                     crate::storage::volume_fixture::maintenance_len(),
                 ),
             },
-            packets: [0; 4].map(|_| super::packet::test_arena(32, 16384)),
+            packets: [owner, 32, 32, 32].map(|count| super::packet::test_arena(count, 16384)),
             // A pool of no buffers is refused, so the read-response pool of the source arena of a client with no source slot holds one.
             sourcing: arena(sources.max(1)),
             spare_sourcing: arena(sources.max(1)),
@@ -2724,12 +2751,12 @@ fn the_progress_scan_visits_only_waiting_puts() {
         scene.turns(2);
         let kinds: Vec<_> = scene.replies(1).iter().map(|reply| reply.kind).collect();
         assert_eq!(kinds, [Kind::PutResult]);
-        // The visits across the two turns depend on whether a turn's device
-        // tick precedes its owner poll; the listed order publishes in one
-        // visit.
         let visits = take_progress_visits();
         if crate::sim::round::legacy() {
-            assert_eq!(visits, 1, "the publishing turn's one visit");
+            assert_eq!(
+                visits, 0,
+                "the ends pass publishes without a progress visit"
+            );
         }
         scene.polls(3);
         assert_eq!(take_progress_visits(), 0, "nothing waits after the publish");
@@ -3720,9 +3747,9 @@ fn three_data_frames_of_one_batch_authenticate_in_one_pass() {
     });
 }
 
-/// One of three PUT DATA frames of a batch arrives with a changed body byte under its original tag. The pass of three chains refuses that frame alone: the owner drops it, takes the other two, and the upload publishes once the fragment arrives unchanged.
+/// One of three PUT DATA frames of a batch arrives with a changed body byte under its original header and tags. The pass of three chains refuses that frame alone, and its upload ends with `IntegrityError`.
 #[test]
-fn a_changed_frame_among_three_is_dropped_alone() {
+fn a_changed_frame_among_three_ends_the_upload() {
     scene(&PRINCIPALS, |mut scene| {
         let object = payload(3 * FRAGMENT_LEN as usize, 28);
         let (at, serial) = ready_upload(&mut scene, &object);
@@ -3746,28 +3773,16 @@ fn a_changed_frame_among_three_is_dropped_alone() {
         );
         assert_eq!(
             scene.owner.report().dropped,
-            dropped + 1,
-            "the changed frame is dropped"
+            dropped + 2,
+            "the changed frame is dropped, and the fragment behind it finds its upload ended"
         );
-        let replies = scene.replies(1);
-        assert_eq!(
-            acks(&replies).last().map(|ack| ack.0),
-            Some(1),
-            "fragment 0 is received and fragment 1 is missing: {replies:?}"
-        );
-        let (header, body) = scene.fragment(at, serial, &object, 1);
-        let kinds: Vec<_> = scene
-            .put_data(&header, &body)
-            .iter()
-            .map(|reply| reply.kind)
-            .collect();
         scene.turns(10);
-        let kinds: Vec<_> = kinds
-            .into_iter()
-            .chain(scene.replies(1).iter().map(|reply| reply.kind))
-            .collect();
-        assert!(kinds.contains(&Kind::PutResult), "{kinds:?}");
-        assert_eq!(scene.fetch(5), object);
+        let replies = scene.replies(1);
+        let errors: Vec<_> = replies.iter().filter_map(error).collect();
+        assert_eq!(errors, [Status::IntegrityError], "{replies:?}");
+        assert!(replies.iter().all(|reply| reply.kind != Kind::PutResult));
+        assert_eq!(scene.live(), 0);
+        assert!(!scene.visible(5), "nothing is published");
     });
 }
 
@@ -5197,7 +5212,7 @@ impl<'o> Feeding<'o> {
     }
 }
 
-fn lending_storage(read_ops: u32, puts: u32, fills: usize) -> Storage<TestPlatform> {
+pub(super) fn lending_storage(read_ops: u32, puts: u32, fills: usize) -> Storage<TestPlatform> {
     crate::storage::owner_fixture::sequence_storage_for_puts(
         33 * FRAGMENT_LEN as usize,
         crate::storage::owner_fixture::Shape {
@@ -6666,7 +6681,7 @@ fn a_replayed_put_error_frees_the_wire_slot_its_dropped_terminal_kept() {
 }
 
 #[test]
-fn a_forged_fragment_in_a_pair_drops_alone_and_the_upload_completes_exact() {
+fn a_forged_fragment_in_a_pair_ends_the_upload() {
     scene(&PRINCIPALS, |mut scene| {
         let object = payload(4 * FRAGMENT_LEN as usize, 23);
         let (at, serial) = ready_upload(&mut scene, &object);
@@ -6681,21 +6696,24 @@ fn a_forged_fragment_in_a_pair_drops_alone_and_the_upload_completes_exact() {
             forged[HEADER_LEN + 4000] ^= 1;
             scene.nets[1].borrow_mut().inject(1, &forged);
         }
-        scene.turns(4);
-        assert_eq!(scene.owner.report().dropped, dropped + 1);
-        let last = *acks(&scene.replies(1)).last().unwrap();
-        assert_eq!((last.0, last.1), (1, 0b11), "{last:?}");
-        let (header, body) = scene.fragment(at, serial, &object, 1);
-        scene.put_data(&header, &body);
-        scene.turns(10);
+        scene.turns(14);
+        assert_eq!(
+            scene.owner.report().dropped,
+            dropped + 3,
+            "the forged fragment and the two behind it, which find their upload ended"
+        );
+        let replies = scene.replies(1);
+        let errors: Vec<_> = replies.iter().filter_map(error).collect();
+        assert_eq!(errors, [Status::IntegrityError], "{replies:?}");
+        assert!(replies.iter().all(|reply| reply.kind != Kind::PutResult));
         assert_eq!(scene.live(), 0);
-        assert_eq!(scene.fetch(5), object);
+        assert!(!scene.visible(5), "nothing is published");
     });
 }
 
 /// The owner reports `DropReason::Body` for a sealed one-bit body CRC mismatch in any of four batch positions or in a lone frame. Retransmitting the fragment with the correct CRC completes the upload byte-for-byte. On little-endian AArch64 with NEON, AES, SHA3, and CRC, the folded digest uses the retained data key and checks the lone frame's CRC in the same pass (`Kernel::CrcPmull` runs zero times).
 #[test]
-fn a_put_data_frame_sealed_over_a_wrong_body_crc_is_dropped_in_each_position_of_a_group() {
+fn a_put_data_frame_sealed_over_a_wrong_body_crc_ends_the_upload_in_each_position_of_a_group() {
     use crate::isa_witness::{Kernel, detected, runs};
     let crc = Crc32c::detect();
     let full = FRAGMENT_LEN as usize;
@@ -6760,25 +6778,27 @@ fn a_put_data_frame_sealed_over_a_wrong_body_crc_is_dropped_in_each_position_of_
                 }
             }
             assert_eq!(body_refusals(&scene), refused + 1, "position {wrong}");
-            let missing = if alone { 4 } else { wrong };
-            let last = acks(&scene.replies(1)).last().copied();
+            scene.turns(14);
+            let replies = scene.replies(1);
+            let errors: Vec<_> = replies.iter().filter_map(error).collect();
             assert_eq!(
-                last.map(|ack| ack.0),
-                Some(missing),
-                "position {wrong}: {last:?}"
+                errors,
+                [Status::IntegrityError],
+                "position {wrong}: {replies:?}"
             );
-            let (header, body) = scene.fragment(at, serial, &object, missing);
-            scene.put_data(&header, &body);
-            scene.turns(10);
+            assert!(
+                replies.iter().all(|reply| reply.kind != Kind::PutResult),
+                "position {wrong}"
+            );
             assert_eq!(scene.live(), 0, "position {wrong}");
-            assert_eq!(scene.fetch(5), object, "position {wrong}");
+            assert!(!scene.visible(5), "position {wrong}");
         });
     }
 }
 
 /// On little-endian AArch64 with NEON, AES, SHA3, and CRC, the digest pass computes the body's CRC32C, including the final partial step. On AArch64 with CRC and AES outside that configuration, `Kernel::CrcPmull` reads the body once.
 #[test]
-fn a_short_put_data_frame_sealed_over_a_wrong_body_crc_is_dropped_with_one_read_of_its_body() {
+fn a_short_put_data_frame_sealed_over_a_wrong_body_crc_is_refused_with_one_read_of_its_body() {
     use crate::isa_witness::{Kernel, detected, runs};
     let crc = Crc32c::detect();
     scene(&PRINCIPALS, |mut scene| {
@@ -6815,12 +6835,13 @@ fn a_short_put_data_frame_sealed_over_a_wrong_body_crc_is_dropped_with_one_read_
             scene.owner.report().dropped_by[super::DropReason::Body as usize],
             refused + 1
         );
-        assert_eq!(acks(&scene.replies(1)), [], "the frame is not acknowledged");
-        let (header, body) = scene.fragment(at, serial, &object, 1);
-        scene.put_data(&header, &body);
-        scene.turns(10);
+        scene.turns(14);
+        let replies = scene.replies(1);
+        assert_eq!(acks(&replies), [], "the frame is not acknowledged");
+        let errors: Vec<_> = replies.iter().filter_map(error).collect();
+        assert_eq!(errors, [Status::IntegrityError], "{replies:?}");
         assert_eq!(scene.live(), 0);
-        assert_eq!(scene.fetch(5), object);
+        assert!(!scene.visible(5), "nothing is published");
     });
 }
 
@@ -6959,6 +6980,7 @@ fn the_put_core_charges_exactly_the_bytes_it_allocates() {
         work: 1,
         fragments: 7,
         write_cap: 8,
+        lends: false,
     };
     let charge = PutCore::charge(&config, (peers, slots), limits.fragments).unwrap();
     let mut exact = EngineBudget::new(charge);
@@ -7051,6 +7073,7 @@ fn the_reserve_tally_counts_each_refusal_once_and_a_pressure_cause_in_its_one_pa
         work: 1,
         fragments: 7,
         write_cap: 8,
+        lends: false,
     };
     for (refusal, status, part) in rows {
         let mut core = PutCore::new(
@@ -7911,7 +7934,7 @@ crate::sim::round::generated_corpus!(generated_orders_keep_every_listed_outcome:
     a_consumed_short_final_fragment_compares_by_its_retained_bytes,
     a_duplicate_prepare_keeps_the_sampled_expiry,
     a_failed_final_header_write_ends_the_upload_unpublished,
-    a_forged_fragment_in_a_pair_drops_alone_and_the_upload_completes_exact,
+    a_forged_fragment_in_a_pair_ends_the_upload,
     a_fragment_above_the_grant_is_dropped,
     a_fragment_ahead_of_a_frame_a_replay_window_later_is_taken,
     a_fragment_ahead_of_a_frame_inside_its_replay_window_is_taken,

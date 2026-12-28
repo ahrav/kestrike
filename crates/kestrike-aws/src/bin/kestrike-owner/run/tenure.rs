@@ -521,6 +521,7 @@ where
             keys,
             transport: dataplane.transport,
             receive: dataplane.view,
+            body_check_cpus: plan.body_check_cpus().to_vec(),
         },
         budget: dataplane.budget,
         serving: Serving {

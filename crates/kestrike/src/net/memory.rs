@@ -171,7 +171,8 @@ impl EndpointConfig {
             return Err(EndpointConfigError::MissingKind(kind));
         }
         let stride = arena.pool(PoolKind::PacketReceive).buffer_len as usize;
-        let receive = PacketLayout::of(stride).map_or(0, |layout| layout.data_room);
+        let private = PacketLayout::private(PoolKind::PacketReceive);
+        let receive = PacketLayout::of(stride, private).map_or(0, |layout| layout.data_room);
         if receive < FRAME_OVERHEAD + MAX_DATAGRAM {
             return Err(EndpointConfigError::ReceiveRoom { data_room: receive });
         }

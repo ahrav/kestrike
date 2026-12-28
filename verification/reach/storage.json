@@ -275,6 +275,7 @@
 {"enum":"storage::device::geometry::DeviceRangeError","variant":"MisalignedLength","sites":[["storage/device/geometry.rs","DeviceRange::new","struct"]],"state":"unreached","count":0,"measured":"not-constructed","reason":"not-constructed:command-shape-valid"},
 {"enum":"storage::device::geometry::DeviceRangeError","variant":"Overflow","sites":[["storage/device/geometry.rs","DeviceRange::new","struct"]],"state":"unreached","count":0,"measured":"not-constructed","reason":"not-constructed:command-shape-valid"},
 {"enum":"storage::device::pool::HoldError","variant":"Cap","sites":[["storage/device/pool.rs","Pool::hold","eager"],["storage/device/pool.rs","Buffer::into_device","path"]],"state":"unreached","count":0,"measured":"not-constructed","reason":"not-constructed:pool-hold-cap"},
+{"enum":"storage::device::pool::HoldError","variant":"Front","sites":[["storage/device/pool.rs","SourceRange::hold_edged","path"]],"state":"unmeasured"},
 {"enum":"storage::device::pool::SpanError","variant":"ZeroLength","sites":[["storage/device/pool.rs","Buffer::range","path"]],"state":"unreached","count":0,"measured":"not-constructed","reason":"not-constructed:command-shape-valid"},
 {"enum":"storage::device::pool::SpanError","variant":"Misaligned","sites":[["storage/device/pool.rs","Buffer::range","struct"]],"state":"unreached","count":0,"measured":"not-constructed","reason":"not-constructed:command-shape-valid"},
 {"enum":"storage::device::pool::SpanError","variant":"TooLong","sites":[["storage/device/pool.rs","Buffer::range","struct"]],"state":"unreached","count":0,"measured":"not-constructed","reason":"not-constructed:command-shape-valid"},
@@ -812,6 +813,8 @@
 {"enum":"storage::writable::ReceiveError","variant":"Refused","sites":[["storage/writable.rs","ReceiveError::of_submit","call"]],"state":"unreached","count":0,"measured":"function-not-entered","reason":"function-not-entered:submit-refusal"},
 {"enum":"storage::writable::ReceiveError","variant":"Revoked","sites":[["net/owner.rs","Owner::receive_fill","path"],["storage/writable.rs","WritableFill::receive_piece","path"]],"state":"reached","count":9},
 {"enum":"storage::writable::ReceiveError","variant":"ForeignVolume","sites":[["storage/writable.rs","WritableFill::receive_piece","path"]],"state":"unreached","count":0,"measured":"not-constructed","reason":"not-constructed:single-storage-owner"},
-{"enum":"storage::writable::ReceiveError","variant":"Budget","sites":[["storage/writable.rs","submit_segment","call"]],"state":"unreached","count":0,"measured":"not-constructed","reason":"not-constructed:write-command-budget"}
+{"enum":"storage::writable::ReceiveError","variant":"Budget","sites":[["storage/writable.rs","submit_segment","call"]],"state":"unreached","count":0,"measured":"not-constructed","reason":"not-constructed:write-command-budget"},
+{"enum":"storage::writable::ReceiveError","variant":"Refuted","sites":[["storage/writable.rs","WritableFill::lend","path"],["storage/writable.rs","WritableFill::receive_piece","path"]],"state":"unmeasured"},
+{"enum":"storage::writable::ReceiveError","variant":"Owed","sites":[["storage/writable.rs","WritableFill::receive_piece","path"],["storage/writable.rs","flush","path"]],"state":"unmeasured"}
 ]
 }

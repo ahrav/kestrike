@@ -573,7 +573,7 @@ Outcome numbers and wire status numbers are two lists. Outcome 3 is `Published` 
 | 7 | `RequestPressure` | A failed put; a get refused under pressure |
 | 9 | `StoragePressure` | A failed put for which the owner's storage had no room; a get refused under pressure, where the fill it joined ended with this status |
 | 11 | `TooLarge` | A get whose object is above either byte limit; a put the store refused for size |
-| 16 | `IntegrityError` | A failed get that ends with the integrity status, one whose manifest names allocation zero among them; its caller refills it as for a miss |
+| 16 | `IntegrityError` | A failed get that ends with the integrity status, one whose manifest names allocation zero among them; its caller refills it as for a miss. A failed put, a fragment of which failed the owner's check of its whole frame after the owner's fill took it; its caller begins the put again, and no byte of that fill is published |
 | 17, 18 | `TimedOut`, `Cancelled` | 17: a get the owner ended at its own longest wait. Both: the statuses a settled give-up of a put can carry, which is stated ahead of its code |
 | 19 | `OwnerUnavailable` | A get whose retry ladder ran out unanswered |
 | 20 | `SessionMismatch` | A get whose session ended |
