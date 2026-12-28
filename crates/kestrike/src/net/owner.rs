@@ -662,6 +662,7 @@ pub struct Owner<'s, 'a, 'm, P: Platform, D: Disk, T> {
     reaped_at: u64,
     /// Records events since the last grant pass that can create command demand for a read: a read's initial demand, an ACK, a chunk's delivery, a reap, or a refused or merged grant.
     regrant: bool,
+    /// A bound read that is neither done nor exhausted and wants a command has its bit of `wanting` set, which `grant` asserts in a test build unless a turn unwound.
     wanting: Box<[u64]>,
     /// Set for the length of a turn, so a turn that unwound leaves it set.
     armed: bool,
@@ -4219,10 +4220,24 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         }
     }
 
-    /// Grants each bound read the commands its request asks for, up to `1 + read_ahead`; a read answered `Exhausted` takes no further grants.
+    /// Grants each read bound at a set bit of `wanting` the commands its request asks for, up to `1 + read_ahead`; a read answered `Exhausted` takes no further grants.
     /// The core counts only the grants the volume adds; a merged grant leaves the request's count unchanged, so `regrant` schedules a retry for the demand it left open.
     /// Grant passes run after read starts, ACKs, chunk deliveries or dropped chunks, and retry refused or merged grants.
     fn grant(&mut self) {
+        #[cfg(test)]
+        if !self.poisoned {
+            for (slot, read) in self.bound.iter().enumerate() {
+                let wants = read.is_some_and(|read| {
+                    !read.done
+                        && !read.exhausted
+                        && self.serve.wants_grant(&self.requests, read.request)
+                });
+                assert!(
+                    !wants || self.wanting[slot / 64] >> (slot % 64) & 1 == 1,
+                    "the read bound at slot {slot} wants a command and its bit is clear"
+                );
+            }
+        }
         if !std::mem::take(&mut self.regrant) {
             return;
         }
