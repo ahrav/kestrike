@@ -2288,7 +2288,7 @@ fn due_roll_unreconciled(cases: &[Unreconciled]) {
                     }
                     assert!(!duties.roll_starts(&roll, owner, now), "{case:?}");
                     duties.rolling = Some(roll);
-                    assert_eq!(duties.roll(owner, now), None);
+                    assert_eq!(duties.roll(owner, now, &mut || now), None);
                     assert_eq!(starts(), 0, "{case:?}: the driver started a roll");
                     assert!(!duties.roll_active(), "{case:?}: a roll runs");
                     assert_eq!(owner.draining(), None, "{case:?}: a drain stage began");
@@ -3045,5 +3045,125 @@ fn a_roll_that_resumes_behind_its_seal_leaves_its_pass_s_cut_to_the_next_step() 
     assert_eq!(
         left, above,
         "the step behind the resume releases the bytes below the cut of the roll's publication"
+    );
+}
+
+/// Which turn of [`roll_held_to_its_deadline`] pauses between its sample and its steps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Paused {
+    /// The turn that starts the roll.
+    AtTheStart,
+    /// The first turn of the running roll that samples the clock less than the pause ahead of the deadline.
+    AheadOfTheDeadline,
+}
+
+/// What [`roll_held_to_its_deadline`] read of its roll: the sample of the turn that started it, the sample of the
+/// turn that resumed it with the reason, and the readings of the turn clock behind the sample that the starting
+/// turn and the resuming turn each made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct HeldRoll {
+    started: Option<u64>,
+    resumed: Option<(u64, Resume)>,
+    reads: (u32, u32),
+}
+
+/// The pause of [`roll_held_to_its_deadline`], a tenth of its roll's cap.
+const HELD_PAUSE_US: u64 = STAGE_ONE_CAP_US / 10;
+
+/// A bound roll under a cap of [`STAGE_ONE_CAP_US`] whose capture's Publish the lane holds, so the roll stands in
+/// its stage 1 until its deadline resumes it. The turn `paused` names pauses for [`HELD_PAUSE_US`] between its
+/// sample and its steps, and the next turn samples the clock behind that pause.
+fn roll_held_to_its_deadline(paused: Paused) -> HeldRoll {
+    reset();
+    staged_over(warm_volume_certified(0), |mut stage| {
+        let cap = Deadline::new(STAGE_ONE_CAP_US).unwrap();
+        let mut duties = step_duties(&stage, Some(policy_every(NEVER))).rolling(cap, 0);
+        let storage = stage.storage;
+        let skipped = Cell::new(0);
+        let mut held = false;
+        let mut roll = HeldRoll {
+            started: None,
+            resumed: None,
+            reads: (0, 0),
+        };
+        let (served, _) = stage.serve_until(
+            |rounds, _, _| rounds.skip.set(rounds.skip.get() + skipped.take()),
+            |owner, now| {
+                if roll.resumed.is_some() {
+                    return Some(Exit::Stopped);
+                }
+                set_clock(storage, &[Some(nanos(now))]);
+                duties.roll_due |= duties.open() == super::Open::Opened;
+                let pass = &duties.capture.as_ref().unwrap().pass;
+                let staged = matches!(pass, Pass::Writing { .. } | Pass::Proving { .. });
+                if duties.roll_active() && staged && !held {
+                    held = true;
+                    duties.lane.inline_mut().defer();
+                }
+                let pauses = match (paused, roll.started) {
+                    (Paused::AtTheStart, started) => started.is_none(),
+                    (Paused::AheadOfTheDeadline, Some(started)) => {
+                        now + HELD_PAUSE_US >= started + STAGE_ONE_CAP_US
+                    }
+                    (Paused::AheadOfTheDeadline, None) => false,
+                };
+                let pause_us = if pauses { HELD_PAUSE_US } else { 0 };
+                let (exit, reads) =
+                    super::tests::turn_behind_a_pause(&mut duties, owner, now, pause_us);
+                if roll.started.is_none() && duties.roll_active() {
+                    (roll.started, roll.reads.0) = (Some(now), reads);
+                    skipped.set(pause_us);
+                } else if let Some(reason) = resumed_reason() {
+                    (roll.resumed, roll.reads.1) = (Some((now, reason)), reads);
+                }
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        assert!(held, "the lane held the roll's Publish");
+        roll
+    })
+}
+
+/// A planned exit's deadline is judged on the clock at the roll's step. The turn here that samples the clock
+/// less than the pause ahead of the roll's deadline pauses past it before its steps: the roll resumes `deadline`
+/// in that turn. Judging the deadline on the turn's sample would carry the drain into the next turn, behind the
+/// deadline. Each turn of a running roll reads the turn clock behind its sample once.
+#[test]
+fn a_roll_whose_turn_pauses_past_its_deadline_resumes_in_that_turn() {
+    let roll = roll_held_to_its_deadline(Paused::AheadOfTheDeadline);
+    let due = roll.started.expect("the roll started") + STAGE_ONE_CAP_US;
+    let (resumed, reason) = roll.resumed.expect("the roll resumed");
+    assert_eq!(reason, Resume::Deadline);
+    assert!(
+        resumed < due && resumed + HELD_PAUSE_US >= due,
+        "the roll resumed in the turn sampled at {resumed}, and its deadline is {due}: the resuming turn samples \
+         the clock ahead of the deadline and steps at or past it"
+    );
+    assert_eq!(
+        roll.reads,
+        (1, 1),
+        "the readings of the clock behind the sample in the starting turn and in the resuming turn"
+    );
+}
+
+/// A bound roll's cap counts from the roll's start. The turn here that starts the roll pauses between its sample
+/// and its steps, and the roll resumes `deadline` on the first turn sampled at or past the cap behind the start.
+/// Counting the cap from the starting turn's sample would end the roll's deadline early by the pause.
+#[test]
+fn a_roll_started_behind_a_pause_counts_its_cap_from_its_start() {
+    let roll = roll_held_to_its_deadline(Paused::AtTheStart);
+    let due = roll.started.expect("the roll started") + HELD_PAUSE_US + STAGE_ONE_CAP_US;
+    let (resumed, reason) = roll.resumed.expect("the roll resumed");
+    assert_eq!(reason, Resume::Deadline);
+    let round = crate::host::serve::loop_tests::ROUND_US;
+    assert!(
+        (due..due + round).contains(&resumed),
+        "the roll resumed in the turn sampled at {resumed}, and its deadline, the cap behind its start, is {due}"
+    );
+    assert_eq!(
+        roll.reads,
+        (1, 1),
+        "the readings of the clock behind the sample in the starting turn and in the resuming turn"
     );
 }

@@ -23,7 +23,8 @@
 //!   checkpoint is current while the duties' read names a checkpoint of this tenure and the open suffix log holds
 //!   its head at that read's cut with an empty open block ([`SuffixLog::empty_from`]). The deferred start restarts
 //!   the policy's ceiling ([`CapturePolicy::unchanged`]) and the owner's age of that checkpoint
-//!   ([`Owner::checkpoint_current`]), and leaves the pass idle. So between deferrals the age a report carries counts
+//!   ([`Owner::checkpoint_current`]), both at the turn's sample (TURN-SAMPLE in `duties.rs`), and leaves the pass
+//!   idle. So between deferrals the age a report carries counts
 //!   up to one ceiling over a tenure with nothing to publish. While the duty reaches no deferral, because it is not
 //!   ready for a start (its last view did not read the tenure's record, as in a store outage), the age of an
 //!   unchanged tenure counts on.
@@ -310,7 +311,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     ///
     /// The caller passes a policy from [`CapturePolicy::new`] with no pass started and no changed bytes fed, built
     /// at a turn time of the owner's turn clock: the duties give the policy each turn's `now`, in microseconds,
-    /// times 1,000. `budget` is the capture's own headroom, held apart from the policy's side-list charge, which
+    /// times 1,000. A pass's start, its pacing and its retry are each due on that sample, the reading of the turn's
+    /// start, and so can come one turn late (TURN-SAMPLE in `duties.rs`). `budget` is the capture's own headroom,
+    /// held apart from the policy's side-list charge, which
     /// [`CapturePolicy::new`] took from the engine budget; the checks charge copies of it, so each pass reuses it.
     /// The tenure keeps the chunks of its last walk's copy and the unit buffers of its last stage between passes,
     /// inside that headroom, so the next walk and the next encode write into memory they already hold; the first

@@ -6567,7 +6567,7 @@ fn a_stopped_open_under_an_accepted_restart_leaves_the_end_of_a_tenure_with_a_lo
                     }
                 };
                 duties.deliver(&super::transfer_tests::sealed(&record, Kind::Restart, 1));
-                duties.intake(owner, now);
+                duties.intake(owner, now, &mut || now);
                 let accepted = duties.restart_accepted() && !duties.roll_active();
                 duties.open = Open::Stopped;
                 let capture = duties.capture.as_mut().unwrap();
