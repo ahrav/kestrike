@@ -629,13 +629,14 @@ fn the_manifest_declares_the_cells_workloads() {
     }
 }
 
-/// Runs `requests` GETs of `workload` at 1,000,000 per second over a simulated owner that
+/// Runs `requests` GETs of `workload` at `rate` per second over a simulated owner that
 /// published `published`, each `(n, bytes)` stored under record `n`'s key and metadata length,
 /// and returns the run's start, its plan and its samples.
 fn simulated_run(
     published: &[(usize, Vec<u8>)],
     workload: &'static Workload,
     requests: u64,
+    rate: u64,
 ) -> (u64, Plan, Vec<Sample>) {
     let storage = heap_storage_on(SIM_PAYLOAD, BODY_CAP);
     let buffers = arena_on(TestPlatform::heap(4096), 16, 8);
@@ -666,7 +667,7 @@ fn simulated_run(
     )
     .map_err(|_| "no session")
     .expect("the session opened");
-    let plan = Plan::checked(workload.name, 1_000_000, requests, 3, "none".into()).unwrap();
+    let plan = Plan::checked(workload.name, rate, requests, 3, "none".into()).unwrap();
     let start_us = Pump::<LinkEnd<'_>>::now_us(&pump);
     let mut samples = Vec::new();
     open_loop(&mut client, &mut pump, &plan, SIM_WAIT_US, &mut samples);
@@ -681,7 +682,7 @@ fn simulated_run(
 #[test]
 fn an_open_loop_run_records_each_get_from_its_intended_send_over_the_simulated_owner() {
     let published: Vec<_> = (0..RECORDS.len()).map(|n| (n, record(n))).collect();
-    let (start_us, plan, samples) = simulated_run(&published, &WORKLOADS[0], 24);
+    let (start_us, plan, samples) = simulated_run(&published, &WORKLOADS[0], 24, 1_000_000);
     assert_eq!(samples.len(), 24, "one sample per GET");
     for (i, sample) in samples.iter().enumerate() {
         assert_eq!(sample.intended_us, plan.intended_us(start_us, i as u64));
@@ -761,7 +762,7 @@ fn an_open_loop_run_records_each_get_from_its_intended_send_over_the_simulated_o
 #[test]
 fn a_get_of_an_unpublished_record_is_a_miss_sample() {
     let published: Vec<_> = [0, 1, 3].into_iter().map(|n| (n, record(n))).collect();
-    let (_, _, samples) = simulated_run(&published, &WORKLOADS[1], 4);
+    let (_, _, samples) = simulated_run(&published, &WORKLOADS[1], 4, 1_000_000);
     assert_eq!(samples.len(), 4);
     assert!(
         samples
@@ -779,5 +780,34 @@ fn control_a_hit_with_other_bytes_than_its_record_fails_the_cell() {
     let mut other = record(2);
     let last = other.len() - 1;
     other[last] ^= 1;
-    simulated_run(&[(2, other)], &WORKLOADS[1], 2);
+    simulated_run(&[(2, other)], &WORKLOADS[1], 2, 1_000_000);
+}
+
+/// The wall clock the kept samples file states for its run's start, in milliseconds: a fixed
+/// value in the place of the reading `Plan::checked` takes, so that two runs write one text.
+const KEPT_STARTED_UNIX_MS: u64 = 1_700_000_000_000;
+
+/// The samples file of a simulated run stands in the tree, byte for byte, as
+/// `fixtures/hit-gate-samples.jsonl` beside this module: 24 GETs of the request-weighted
+/// workload at 24 a second, each a hit, over the simulated owner and the client's two request
+/// slots. `write_samples` writes it from the run's own samples; the case changes one value of
+/// the plan ahead of the write, the header's `started_unix_ms`, which `Plan::checked` reads
+/// from the wall clock. The tools crate's case
+/// `a_samples_file_the_cell_s_simulated_run_wrote_is_read_at_exit_0` hands the same file to
+/// `measure-pair lines`, so a change of the file's layout or of the loop's stamps fails here
+/// until the kept file follows it, and the kept file then fails that case where the reader
+/// does not take it.
+#[test]
+fn a_simulated_run_writes_the_kept_samples_file_byte_for_byte() {
+    let published: Vec<_> = (0..RECORDS.len()).map(|n| (n, record(n))).collect();
+    let (_, plan, samples) = simulated_run(&published, &WORKLOADS[0], 24, 24);
+    let plan = Plan {
+        started_unix_ms: KEPT_STARTED_UNIX_MS,
+        ..plan
+    };
+    let mut bytes = Vec::new();
+    plan.write_samples(&mut bytes, &samples).unwrap();
+    let written = String::from_utf8(bytes).unwrap();
+    let kept = include_str!("fixtures/hit-gate-samples.jsonl");
+    assert_eq!(written, kept, "the samples file the simulated run writes");
 }
