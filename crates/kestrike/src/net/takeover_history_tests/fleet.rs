@@ -6312,11 +6312,11 @@ impl<'c> Fleet<'c> {
     /// its open and no later pass is due by time: the ceiling of [`open_policy`] is the time the run had run at
     /// the open, and a pass it places inside another zone's outage commits the tenure's shard record there,
     /// which the zone check reads as a change of a healthy zone.
-    /// Where such a tenure's first pass wrote a unit and its Publish then failed, the retry waits for the ceiling
-    /// (`Duties::finish`), which no run reaches under the standing policy, so the record would name no checkpoint
-    /// of the tenure; the drawn cycles restart no host of a volume loss's zone behind the loss, so no drawn run
-    /// loads from that record. A tenure that loaded a named checkpoint takes [`standing_policy`], whose time ceiling
-    /// no run reaches, so it publishes only when its suffix makes a publication due. With
+    /// Where such a tenure's first pass wrote a unit and its Publish then did not commit, the retry waits for the
+    /// ceiling (`Duties::finish`), which no run reaches under the standing policy, so the record would name no
+    /// checkpoint of the tenure; the drawn cycles restart no host of a volume loss's zone behind the loss, so no
+    /// drawn run loads from that record. A tenure that loaded a named checkpoint takes [`standing_policy`], whose
+    /// time ceiling no run reaches, so it publishes only when its suffix makes a publication due. With
     /// the roll cap, a tenure whose capture start finds no free checkpoint slot rolls: its duties end
     /// `Rerun(Planned)` and its process's next incarnation restarts the shard in place. In a scenario whose duties
     /// take planned requests, [`Fleet::planned_duties`] adds the capture policy, the link, the request intake and
