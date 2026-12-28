@@ -120,10 +120,7 @@ fn percents(groups: &[Group]) -> Vec<u128> {
 /// weight 0. `fit` also refuses a split whose table of fewest terms holds more than `TABLE_MAX`
 /// entries, which bounds the work and the memory of the judge's check of a byte total.
 ///
-/// For a split of several sizes `fit` refuses a size that leaves a remainder of the span where
-/// the rated write job of that size can move more than a pass's whole blocks in
-/// `steady_s * 1000 + 1` ms. One job's limit in `judged` is that time with the longest request,
-/// and 1 percent of the seconds. fio
+/// fio
 /// bounds a job of one block size by the device's length, so on a device longer than the span
 /// the block behind a pass's last whole block ends past the span.
 pub fn fit(workload: &Workload) -> Result<(), Refusal> {
