@@ -565,10 +565,12 @@ fn the_sizing_page_states_the_plan_s_figures() {
         hdd.0.0
     ));
     page.states(&format!(
-        "The caps are the same on each device kind. On a device of the kind `hdd`, whose reads and writes \
+        "The caps are the same on each device kind. On a disk of the kind `hdd` that stands on the \
+         instance's own controller, whose reads and writes \
          share one queue, the storage holds a fill's write back while a get's read command stands at the \
          device: one held write goes for each {} such commands that end, and every held write goes once {} \
-         ms have passed since the first was held.",
+         ms have passed since the first was held. An `hdd` volume of the EBS controller, as an `st1` volume \
+         is, holds no write back: a fill's write goes beside a standing read.",
         8,
         grouped(1_000)
     ));
