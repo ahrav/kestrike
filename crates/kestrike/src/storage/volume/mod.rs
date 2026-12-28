@@ -335,4 +335,4 @@ pub use report::{
     PhaseReport, RECOVERY_PHASES, RECOVERY_TRANSITIONS, RecoveryPhase, RecoveryReport, Transition,
 };
 pub use write::WriteProgress;
-pub(crate) use write::WriteSet;
+pub(crate) use write::{Listed, WriteSet};

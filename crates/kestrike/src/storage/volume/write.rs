@@ -24,8 +24,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::super::allocation::AllocationId;
 use super::super::device::{
-    Buffer, Disk, Failure, IO_UNIT, PoolExhausted, PoolKind, ReadShare, Refusal, RefusalReason,
-    Rejected, SubmitRefusal, Terminal,
+    Buffer, Disk, Failure, IO_UNIT, NicHold, PoolExhausted, PoolKind, ReadShare, Refusal,
+    RefusalReason, Rejected, SubmitRefusal, Terminal,
 };
 use super::super::extent::ExtentLocator;
 use super::super::fill::{self, FillSerial};
@@ -41,6 +41,13 @@ use super::attach::{Owner, Volume, map_token};
 pub(crate) struct WriteSet {
     pub(crate) slot: u32,
     pub(crate) generation: u64,
+}
+
+/// The device reads the first `head` bytes of the segment's buffer, the bytes referenced by `holds` in order, then the buffer's `tail` range.
+pub(crate) struct Listed<'l, 'a> {
+    pub(crate) head: u32,
+    pub(crate) holds: &'l mut Vec<NicHold<'a>>,
+    pub(crate) tail: std::ops::Range<u32>,
 }
 
 /// A write set's progress in units of every extent of the fill's object:
@@ -511,7 +518,20 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         buffer: Buffer<'a>,
         offset_units: u32,
     ) -> Result<(), (Buffer<'a>, Refusal)> {
-        self.write_segment(set, buffer, offset_units, true)
+        self.write_segment(set, buffer, offset_units, true, None)
+    }
+
+    pub(crate) fn write_list(
+        &mut self,
+        set: WriteSet,
+        buffer: Buffer<'a>,
+        offset_units: u32,
+        listed: Listed<'_, 'a>,
+    ) -> Result<(), (Buffer<'a>, Refusal)> {
+        if self.write_join > 0 {
+            return Err((buffer, Refusal::Unaligned));
+        }
+        self.write_segment(set, buffer, offset_units, true, Some(listed))
     }
 
     pub(crate) fn write_empty_record(
@@ -519,7 +539,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         set: WriteSet,
         buffer: Buffer<'a>,
     ) -> Result<(), (Buffer<'a>, Refusal)> {
-        self.write_segment(set, buffer, 0, false)
+        self.write_segment(set, buffer, 0, false, None)
     }
 
     fn write_segment(
@@ -528,6 +548,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         buffer: Buffer<'a>,
         offset_units: u32,
         ordered: bool,
+        listed: Option<Listed<'_, 'a>>,
     ) -> Result<(), (Buffer<'a>, Refusal)> {
         // At `write_join` 0 the room is read here, ahead of the set's borrow: `write_room` reads no write set. At a nonzero `write_join` a segment sent as its own command reads the room behind the flush and its checks, and a joined segment leaves the room to `join_at`.
         let mut room = if self.write_join == 0 {
@@ -653,7 +674,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.unwound_writes += 1;
         self.write_held += 1;
         let withdrawal = super::tick::WithdrawOnUnwind(&self.storage.readiness);
-        let result = self.table.submit_write(buffer, range);
+        let result = match listed {
+            None => self.table.submit_write(buffer, range),
+            Some(Listed { head, holds, tail }) => {
+                (self.table).submit_write_list(buffer, head, holds, tail, range)
+            }
+        };
         withdrawal.returned();
         self.unwound_writes -= 1;
         match result {
