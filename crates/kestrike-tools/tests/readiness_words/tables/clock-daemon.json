@@ -151,7 +151,7 @@
    "region": [{"section": "## What the reader says of the writer"}],
    "in": [
     "run no restart of the record's unit, which is bound to the daemon's (`BindsTo=`) and would start it",
-    "Read the device first, `ls -l /dev/vmclock0`: where no file stands there, no act of this row ends the unit's tries, and the case goes to the escalation of the runbook that opened this page.",
+    "Where a check ahead of its start failed, its journal names it, and the device is read first, `ls -l /dev/vmclock0`. Where no file stands there, no act of this row ends the unit's tries, and the case goes to the escalation of the runbook that opened this page. Where the file stands, correct chronyd's configuration and restart chronyd; the unit tries again each second. Where no check failed, read `systemctl status kestrike-clock-record.service`",
     "start the container again"
    ]
   },

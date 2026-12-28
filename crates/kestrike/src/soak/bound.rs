@@ -470,7 +470,8 @@ pub(super) fn core_below(limit: u32) -> Result<u32, String> {
     cpus.find(|&cpu| cpu < limit).ok_or_else(|| {
         format!(
             "environment core: this thread runs on CPU {running} and may use no CPU below {limit}, the native \
-             environment's limit on a core's number; allow the run a CPU below {limit} and run again"
+             environment's limit on a core's number; allow the run a CPU below {limit} and one CPU more, and run \
+             again"
         )
     })
 }
