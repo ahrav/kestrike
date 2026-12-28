@@ -4900,6 +4900,8 @@ fn record_checks_the_build_s_source_line_and_the_include_root_before_measuring()
 /// `native/install.sh record` names the install record by the host's target, the first `-mcpu` or
 /// `-march` value of the install's flags and `-asan` for an install that links `-lasan`. For a
 /// core with no install record it exits 1 and names the missing record and `regenerate.sh`.
+/// A flags answer of no word, which `pkg-config` prints for package files whose `Cflags` name
+/// nothing, passes the reader, and `record` refuses it by its rule that the flags name a core.
 /// `-lasan` is one whole word of libdpdk's libraries: an install that links `-lasan2` is an
 /// ordinary one. The answer alone decides it: every row runs under a `PATH` whose `grep` fails
 /// the lookup of that word as a whole line, with status 2, and hands every other search on, so a
@@ -4925,20 +4927,31 @@ fn record_refuses_an_install_whose_core_no_install_record_holds() {
     )
     .unwrap();
     let installs = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/generated/installs");
-    for (libs, core) in [
-        ("", "kestrike-stub"),
-        (" -lasan", "kestrike-stub-asan"),
-        (" -lasan2", "kestrike-stub"),
+    let named = " -I${includedir} -mcpu=kestrike-stub -march=native";
+    for (flags, libs, core) in [
+        (named, "", Some("kestrike-stub")),
+        (named, " -lasan", Some("kestrike-stub-asan")),
+        (named, " -lasan2", Some("kestrike-stub")),
+        ("", "", None),
     ] {
-        let record = std::format!("{}-unknown-linux-gnu-{core}", std::env::consts::ARCH);
-        assert!(!installs.join(&record).exists(), "{record}");
+        let line = core.map_or_else(
+            || "install.sh: the install's flags name no -mcpu or -march core\n".to_string(),
+            |core| {
+                let record = std::format!("{}-unknown-linux-gnu-{core}", std::env::consts::ARCH);
+                assert!(!installs.join(&record).exists(), "{record}");
+                std::format!(
+                    "install.sh: no install record src/generated/installs/{record}; run \
+                     regenerate.sh against this install first\n"
+                )
+            },
+        );
         for name in ["libdpdk", "spdk_nvme", "spdk_env_dpdk"] {
             std::fs::write(
                 pc.join(std::format!("{name}.pc")),
                 std::format!(
                     "prefix={}\nincludedir=${{prefix}}/include\nlibdir=${{prefix}}/lib\n\
                      Name: {name}\nDescription: {name}\nVersion: 1\n\
-                     Cflags: -I${{includedir}} -mcpu=kestrike-stub -march=native\n\
+                     Cflags:{flags}\n\
                      Libs: -L${{libdir}}{libs}\n",
                     root.display()
                 ),
@@ -4953,12 +4966,8 @@ fn record_refuses_an_install_whose_core_no_install_record_holds() {
             .output()
             .unwrap();
         let stderr = String::from_utf8_lossy(&refused.stderr);
-        assert_eq!(refused.status.code(), Some(1), "{record}: {stderr}");
-        let line = std::format!(
-            "install.sh: no install record src/generated/installs/{record}; run regenerate.sh \
-             against this install first\n"
-        );
-        assert!(stderr.contains(&line), "{record}: {stderr}");
+        assert_eq!(refused.status.code(), Some(1), "{core:?}: {stderr}");
+        assert!(stderr.contains(&line), "{core:?}: {stderr}");
     }
 }
 
