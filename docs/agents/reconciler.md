@@ -2605,18 +2605,23 @@ survey, the version stands and the write lies inside that span, the loop
 writes neither record again: a flip parked ahead of that barrier has lost
 its condition, and a flip made behind it needs two clean listings of its
 own. The span counts from the write and no sighting renews it. The write
-is dated by the reading that the loop took ahead of it. The loop judges
+is dated by the reading that the loop took ahead of it and keeps the time
+of its survey beside that reading. The loop judges
 the span by a reading of its clock at each reuse of the barrier, behind
 every read ahead of that reuse, for a listing of the survey and for a
 fresh one alike. A clock that reads no value, reads below an earlier
 reading of the actuation or reads at or past the tick's end reuses no
 barrier for the rest of the actuation. A listing
 that changed and came back between two surveys reads as the same entries,
-and a flip's first clean listing can fall into that gap. While the loop
-surveys once a tick, the barrier that the next sighting behind the span
-writes falls between that listing and one `detach_settle_us` behind it:
-two writes over one standing sighting lie at most the span and one tick
-apart, which leaves two ticks for a late survey. A loop whose surveys fall
+and a flip's first clean listing can fall into that gap. A reuse asks the
+span twice: the tick's survey lies less than the span behind the survey of
+the barrier's write, and the reading at the reuse lies less than the span
+behind the reading that dated the write. So while the loop surveys once a
+tick, the surveys of two writes over one standing sighting lie at most the
+span and one tick apart, whatever the time into its tick at which the loop
+decides, and the barrier that the next sighting behind the span writes
+falls between that listing and one `detach_settle_us` behind it, which
+leaves two ticks for a late survey. A loop whose surveys fall
 further apart than that writes on its next sighting, which can lie behind
 the second listing, and an instance that no listing of the loop shows takes
 no barrier from it. The barrier of a fence step

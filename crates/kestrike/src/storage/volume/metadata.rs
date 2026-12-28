@@ -22,7 +22,8 @@ use std::sync::atomic::Ordering;
 use super::super::cache::coverage::Coverage;
 use super::super::checkpoint::READ_DEPTH;
 use super::super::device::{
-    BlockWrite, Buffer, CommandToken, DeviceRange, Disk, Failure, PoolKind, Rejected, Terminal,
+    BlockWrite, Buffer, CommandToken, DeviceRange, Disk, Failure, PoolKind, ReadDone, Rejected,
+    Terminal,
 };
 use super::super::os::Platform;
 use super::super::readiness::{Event, ReadinessError};
@@ -53,6 +54,24 @@ pub(super) const BOOTSTRAP_COMMAND_BOUND_NS: u64 = BOOTSTRAP_COMMAND_BOUND_US * 
 
 fn overdue(stamp: u64, sample: u64) -> bool {
     sample.saturating_sub(stamp) > BOOTSTRAP_COMMAND_BOUND_NS
+}
+
+/// [`Command::witnessed`] repeats the `turn` pattern across the command's read range.
+fn witness(turn: u8) -> [u8; 8] {
+    let mut pattern = *b"\xA5NOBYTE\x5A";
+    pattern[7] ^= turn;
+    pattern
+}
+
+/// `unmoved` returns true if any block matches the repeated `turn` pattern throughout, including a final block
+/// shorter than `unit`.
+fn unmoved(read: &[u8], unit: usize, turn: u8) -> bool {
+    let pattern = witness(turn);
+    let held = |block: &[u8]| {
+        let mut pieces = block.chunks(pattern.len());
+        pieces.all(|piece| piece == &pattern[..piece.len()])
+    };
+    read.chunks(unit).any(held)
 }
 
 fn sampled<P: Platform>(platform: &P, floor: &Cell<Sample>) -> Option<u64> {
@@ -304,11 +323,42 @@ pub(super) struct Command<'a> {
     /// `pick_drained` holds, with a sample at or above the highest the bootstrap observed (`sample_floor`), fills it
     /// once.
     stamp: Sample,
+    /// The turn whose pattern fills this read's range: 0 until [`Command::reread`] stages the read again.
+    turn: u8,
 }
 
 impl<'a> Command<'a> {
     pub(super) fn outstanding(&self) -> bool {
         self.buffer.is_none()
+    }
+
+    /// `witnessed` primes the read range with the `turn` pattern that `unmoved` checks after completion.
+    fn witnessed(mut self) -> Self {
+        self.fill();
+        self
+    }
+
+    fn fill(&mut self) {
+        let (len, pattern) = (self.recorded.range.byte_len() as usize, witness(self.turn));
+        if let Some(buffer) = &mut self.buffer {
+            for piece in buffer.bytes_mut()[..len].chunks_mut(pattern.len()) {
+                piece.copy_from_slice(&pattern[..piece.len()]);
+            }
+        }
+    }
+
+    fn reread(&mut self, done: ReadDone<'a>, unit: usize) -> Option<ReadDone<'a>> {
+        let read = &done.bytes()[..self.recorded.range.byte_len() as usize];
+        let first = self.turn == 0 && unmoved(read, unit, 0);
+        let fresh = |turn: &u8| !unmoved(read, unit, *turn);
+        let Some(turn) = first.then(|| (1..=u8::MAX).find(fresh)).flatten() else {
+            return Some(done);
+        };
+        self.turn = turn;
+        self.buffer = Some(done.into_buffer());
+        self.stamp = Sample::NONE;
+        self.fill();
+        None
     }
 
     /// `unit` identifies the block at which `range` starts: a prefix unit for prefix I/O or an area block for a piece of a wider root read. A checkpoint-unit run passes its first unit's prefix unit and a `range` over all of its units.
@@ -323,6 +373,7 @@ impl<'a> Command<'a> {
             buffer: Some(buffer),
             failures: 0,
             stamp: Sample::NONE,
+            turn: 0,
         }
     }
 
@@ -347,6 +398,7 @@ impl<'a> Command<'a> {
             buffer: Some(buffer),
             failures: 0,
             stamp: Sample::NONE,
+            turn: 0,
         }
     }
 }
@@ -654,7 +706,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     ///
     /// Once the attempt is withheld, `format` returns the current outcome and leaves the slots as they are.
     /// Outside the `Unformatted` phase, `format` preserves the slots and returns the current outcome. If the entropy draw fails or returns all zeros, `format` returns `EntropyUnavailable`, sets the outcome to `EntropyUnavailable`, and closes admission.
-    pub fn format(&mut self) -> Result<(), MetadataOutcome> {
+    pub(crate) fn format(&mut self) -> Result<(), MetadataOutcome> {
+        if self.label() != Labeled::Shared {
+            return Err(self.metadata.outcome);
+        }
         self.format_from(os_entropy)
     }
 
@@ -1242,6 +1297,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             Some((block, range)) => Command::unit(target, block, range, buffer),
             None => Command::staged(&metadata.area, target, (at, generation), buffer),
         };
+        let command = match written {
+            Some(_) => command,
+            None => command.witnessed(),
+        };
         metadata.stage(ROOT, command);
     }
 
@@ -1271,7 +1330,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             };
             let unit = *next / UNIT_BYTES;
             *next = range.end();
-            metadata.stage(cell, Command::unit(Target::Survey, unit, range, buffer));
+            let command = Command::unit(Target::Survey, unit, range, buffer);
+            metadata.stage(cell, command.witnessed());
         }
     }
 
@@ -1412,6 +1472,29 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return;
         };
         let (target, recorded) = (command.target, command.recorded);
+        let unit = match target {
+            Target::Survey => UNIT_BYTES as usize,
+            _ => metadata.area.layout().unit as usize,
+        };
+        let terminal = match terminal {
+            Terminal::Read {
+                token,
+                done,
+                status,
+            } if matches!(target, Target::Probe { .. } | Target::Survey) => {
+                let Some(done) = command.reread(done, unit) else {
+                    metadata.staged += 1;
+                    return;
+                };
+                Terminal::Read {
+                    token,
+                    done,
+                    status,
+                }
+            }
+            terminal => terminal,
+        };
+        let turn = command.turn;
         match (terminal, target) {
             (ended, Target::Delta(lsn)) => {
                 // Under the persistence profile a `Written` terminal of the qualified range is the block's
@@ -1420,6 +1503,17 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 metadata.commands[cell] = None;
                 drop(ended);
                 metadata.delta = Some((lsn, written));
+            }
+            (Terminal::Read { done, .. }, Target::Probe { slot, .. })
+                if unmoved(
+                    &done.bytes()[..recorded.range.byte_len() as usize],
+                    unit,
+                    turn,
+                ) =>
+            {
+                metadata.commands[cell] = None;
+                drop(done);
+                self.unprobed(slot);
             }
             (Terminal::Read { done, .. }, Target::Probe { .. })
                 if matches!(metadata.phase, Phase::Look { .. }) =>
@@ -1561,7 +1655,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 );
                 let (units, _) = read.as_chunks::<{ UNIT_BYTES as usize }>();
                 for (unit, bytes) in (recorded.block..).zip(units) {
-                    if super::super::recovery::delta::claims(bytes, shard, own) {
+                    if super::super::recovery::delta::claims(bytes, shard, own)
+                        || unmoved(bytes, UNIT_BYTES as usize, turn)
+                    {
                         metadata.copies.mark(unit);
                     }
                 }
