@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use super::bound::{
     Attaching, BoundConfig, CHUNK, OBJECT_RIGHTS, SMOKE_BOUND, SPDK, admit, arena_with, attach,
-    attach_and_drive, conclude, drain, drive, early_exit, inspection_arena, recovery, release,
-    shape_admitted, storage, storage_config, storage_indexed,
+    attach_and_drive, conclude, core_below, current_cpu, drain, drive, early_exit,
+    inspection_arena, recovery, release, shape_admitted, storage, storage_config, storage_indexed,
 };
 use super::stepped::{Stepped, Trace};
 use super::store::session;
@@ -2412,6 +2412,79 @@ fn the_soak_s_recovery_helpers_run_on_every_allowed_cpu_but_the_owner_core() {
     assert_eq!(limits.cpus, expected);
 }
 
+fn on_the_higher_of_two_cpus<T: Send>(
+    named: impl Fn(u32, u32) -> T + Send,
+) -> Option<(u32, u32, T)> {
+    let ran = move || {
+        let allowed = CpuSet::current().unwrap();
+        let (low, high) = (
+            allowed.cpus().next().unwrap(),
+            allowed.cpus().last().unwrap(),
+        );
+        if low == high {
+            crate::bind::fixture::not_run("the case needs two CPUs its thread may use");
+            return None;
+        }
+        let bind = |cpus: &[usize]| CpuSet::from_cpus(cpus).unwrap().apply_current().unwrap();
+        let (lower, higher) = (u32::try_from(low).unwrap(), u32::try_from(high).unwrap());
+        let named = (0..1000).find_map(|_| {
+            bind(&[high]);
+            bind(&[low, high]);
+            let ahead = current_cpu();
+            let named = named(lower, higher);
+            let rebound = CpuSet::current().unwrap() != CpuSet::from_cpus(&[low, high]).unwrap();
+            (ahead == Some(higher) && (rebound || current_cpu() == Some(higher))).then_some(named)
+        });
+        let named = named.unwrap_or_else(|| {
+            panic!("premise: a thread bound to CPU {high} and then to CPUs {low} and {high} runs on CPU {high}")
+        });
+        Some((lower, higher, named))
+    };
+    std::thread::scope(|scope| scope.spawn(ran).join().unwrap())
+}
+
+#[test]
+fn a_run_on_a_cpu_at_the_environment_s_limit_names_an_allowed_core_below_it() {
+    let named = |low, high| (core_below(high), recovery(low).map(|limits| limits.cpus));
+    let Some((low, high, named)) = on_the_higher_of_two_cpus(named) else {
+        return;
+    };
+    let other = CpuSet::from_cpus(&[high as usize]).unwrap();
+    assert_eq!(
+        named,
+        (Ok(low), Ok(other)),
+        "the limit is CPU {high}, where the thread runs, and the recovery CPUs behind the named core are the thread's other CPU"
+    );
+}
+
+#[test]
+fn a_run_on_a_cpu_below_the_environment_s_limit_names_the_cpu_it_runs_on() {
+    let Some((_, high, named)) = on_the_higher_of_two_cpus(|_, high| core_below(high + 1)) else {
+        return;
+    };
+    assert_eq!(named, Ok(high));
+}
+
+#[test]
+fn a_run_allowed_no_cpu_below_the_environment_s_limit_is_refused_with_the_limit_and_the_act() {
+    let alone = |_, high: u32| {
+        let lone = CpuSet::from_cpus(&[high as usize]).unwrap();
+        lone.apply_current().unwrap();
+        core_below(high)
+    };
+    let Some((_, high, named)) = on_the_higher_of_two_cpus(alone) else {
+        return;
+    };
+    assert_eq!(
+        named,
+        Err(format!(
+            "environment core: this thread runs on CPU {high} and may use no CPU below {high}, the native \
+             environment's limit on a core's number; allow the run a CPU below {high} and one CPU more, and run \
+             again"
+        ))
+    );
+}
+
 #[test]
 fn the_soak_s_recovery_cpus_equal_the_cell_rig_s_for_one_mask() {
     let rules = |mask: CpuSet, owner: usize| {
@@ -4526,6 +4599,27 @@ fn a_sigterm_while_the_concluded_line_waits_for_its_receipt_leaves_the_run_its_o
     );
 }
 
+#[test]
+fn the_bound_run_s_source_installs_its_sigterm_guard_behind_the_environment_s_start_and_ahead_of_its_attach()
+ {
+    let source = include_str!("bound.rs");
+    let text = &source[source.find("\nfn bound_run<").unwrap()..];
+    let body = crate::oracle::guard_tests::tokens(&text[..text.find("\n}\n").unwrap()]).concat();
+    let parts: Vec<&str> = body.split("*guard=Some(announced(bound.run));").collect();
+    let [ahead, behind] = parts[..] else {
+        panic!("the run's body installs its guard once: {body}");
+    };
+    let started = "Environment::initialize_reserved(&config,&mutreservation,Some(log))});letenv=matchinitialized{";
+    assert!(
+        ahead.contains(started),
+        "the guard stands behind the statement that binds the started environment: {ahead}"
+    );
+    assert!(
+        behind.starts_with("let(outcome,watchdog,arena)=attach_and_bump(&env,"),
+        "the attach is the guard's next statement: {behind}"
+    );
+}
+
 fn sim_run<W: std::io::Write>(storage: &Storage<TestPlatform>, receipt: W) -> Option<SoakFailure> {
     sim_run_for(storage, receipt, Duration::from_millis(200))
 }
@@ -6250,73 +6344,79 @@ fn a_run_on_single_reach_takes_its_store_handle_from_the_bump_to_its_loop_whose_
             use super::store::tests::shard_record;
             use crate::failover::records::Reach;
             use crate::storage::device::{Live, recorded_attach};
-            const BDF: &str = "0000:5d:12.0";
-            let mut setup = recorded_attach(1, Live::Recorded, BDF);
-            let host = setup.host().clone();
-            let nvme = setup.lock.mappings().unwrap().nvme.unwrap();
-            let (nvme, reach, prepared, claim) =
-                super::bound::store_prepared(&host, &mut setup.lock, nvme).unwrap();
-            assert_eq!(reach, Reach::Instance, "premise: a store of single reach");
-            let claim = claim.expect("premise: the open of a single-reach store takes the claim");
-            let mut steps = SingleReach {
-                shipped: shipped_under(&setup, &nvme, (None, claim)),
-                built: Steps::new(BDF, &[], &Log::default()),
-            };
-            let built = super::bound::first_build(&mut steps).expect("the first build");
-            let (mut client, mut written) = (None, Vec::new());
-            let env = Environment::detached();
-            let line = |session, _: &AttachShape| format!("{{\"tenure_session\": {session}}}");
-            let bound = BoundConfig {
-                run: Duration::from_millis(200),
-                ..QUICK_BOUND
-            };
-            let wide = Bounds::new(3, 1, 1 << 40, 10, 1 << 20, 0).unwrap();
-            let outcome = super::bound::attach_and_bump(
-                &env,
-                built,
-                &mut steps,
-                PATIENT,
-                (wide, prepared, &mut client, line),
-                &bound,
-                &mut written,
-            )
-            .map(|(outcome, _watchdog, arena)| {
-                assert_eq!(release(arena), Ok(()));
-                outcome
-            });
-            assert_eq!(
-                outcome,
-                Ok(Ok(Some(SoakFailure::NeverServing))),
-                "the silent device ends no command, so the run closes short of serving"
-            );
-            let persisted = shard_record(&setup.state);
-            assert_eq!(
-                (persisted.generation.get(), persisted.attempts),
-                (1, 1),
-                "the persisted bump"
-            );
-            let written = String::from_utf8(written).expect("a receipt of text");
-            assert_eq!(
-                written.lines().next(),
-                Some("{\"tenure_session\": 4294967298}"),
-                "the receipt's first line names the session g * 2^32 + 2E of generation 1 and E = 1"
-            );
-            let commands = calls();
-            let submits = commands
-                .iter()
-                .filter(|call| **call == Call::Submit)
-                .count();
-            assert!(
-                submits > 0,
-                "the loop read the shard record through the run's store handle, which opened the record window \
-                 for the volume's first medium command"
-            );
-            assert_eq!(
-                gate_commands(),
-                [0; 3],
-                "a run on single reach sends no reservation command"
-            );
-            assert!(!scripted_attached(BDF), "the driver detached");
+            let rows = [
+                (1, "0000:5d:12.0", Reach::Instance),
+                (3, "0000:5d:12.1", Reach::Attached),
+            ];
+            for (row, bdf, single) in rows {
+                let mut setup = recorded_attach(row, Live::Recorded, bdf);
+                let host = setup.host().clone();
+                let nvme = setup.lock.mappings().unwrap().nvme.unwrap();
+                let (nvme, reach, prepared, claim) =
+                    super::bound::store_prepared(&host, &mut setup.lock, nvme).unwrap();
+                assert_eq!(reach, single, "premise: a store of single reach");
+                let claim =
+                    claim.expect("premise: the open of a single-reach store takes the claim");
+                let mut steps = SingleReach {
+                    shipped: shipped_under(&setup, &nvme, (None, claim)),
+                    built: Steps::new(bdf, &[], &Log::default()),
+                };
+                let built = super::bound::first_build(&mut steps).expect("the first build");
+                let (mut client, mut written) = (None, Vec::new());
+                let env = Environment::detached();
+                let line = |session, _: &AttachShape| format!("{{\"tenure_session\": {session}}}");
+                let bound = BoundConfig {
+                    run: Duration::from_millis(200),
+                    ..QUICK_BOUND
+                };
+                let wide = Bounds::new(3, 1, 1 << 40, 10, 1 << 20, 0).unwrap();
+                let outcome = super::bound::attach_and_bump(
+                    &env,
+                    built,
+                    &mut steps,
+                    PATIENT,
+                    (wide, prepared, &mut client, line),
+                    &bound,
+                    &mut written,
+                )
+                .map(|(outcome, _watchdog, arena)| {
+                    assert_eq!(release(arena), Ok(()));
+                    outcome
+                });
+                assert_eq!(
+                    outcome,
+                    Ok(Ok(Some(SoakFailure::NeverServing))),
+                    "{single:?}: the run closes short of serving inside its 200 ms"
+                );
+                let persisted = shard_record(&setup.state);
+                assert_eq!(
+                    (persisted.generation.get(), persisted.attempts),
+                    (1, 1),
+                    "{single:?}: the persisted bump"
+                );
+                let written = String::from_utf8(written).expect("a receipt of text");
+                assert_eq!(
+                    written.lines().next(),
+                    Some("{\"tenure_session\": 4294967298}"),
+                    "{single:?}: the receipt's first line names the session g * 2^32 + 2E of generation 1 and E = 1"
+                );
+                let commands = calls();
+                let submits = commands
+                    .iter()
+                    .filter(|call| **call == Call::Submit)
+                    .count();
+                assert!(
+                    submits > 0,
+                    "{single:?}: the loop read the shard record through the run's store handle, which opened the \
+                     record window for the volume's first medium command"
+                );
+                assert_eq!(
+                    gate_commands(),
+                    [0; 3],
+                    "{single:?}: a run on single reach sends no reservation command"
+                );
+                assert!(!scripted_attached(bdf), "{single:?}: the driver detached");
+            }
         },
     );
 }

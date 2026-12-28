@@ -649,7 +649,11 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 capture.pace.pass_starts();
                 capture.capacity_from = None;
                 capture.turns = 0;
-                let cut = std::mem::take(&mut capture.spare);
+                let mut cut = std::mem::take(&mut capture.spare);
+                let marked = crate::storage::CHECKPOINT_MARKED_VERSION;
+                if crate::storage::CHECKPOINT_WRITTEN_VERSION >= marked {
+                    cut.hand_at(started.hand);
+                }
                 self.roll_pass(started.counter);
                 Ok(Pass::Walking {
                     counter: started.counter,
@@ -809,10 +813,17 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         owner: &Owner<'_, 'a, '_, P, D, T>,
         planned: bool,
     ) -> Result<Pass, Exit> {
-        match owner.replacing() && !planned && !closed_to_writes(owner) {
+        let ends = owner.replacing() || self.first_unplaced();
+        match ends && !planned && !closed_to_writes(owner) {
             true => Err(Exit::Rerun(Rerun::Withdrawn)),
             false => Ok(Pass::Idle),
         }
+    }
+
+    fn first_unplaced(&self) -> bool {
+        let unnamed = (self.read.as_ref()).is_some_and(|read| read.value().checkpoint.is_none());
+        let spent = matches!(&self.possible, Set::Here(set) if set.free_slot().is_none());
+        unnamed && self.unsettled.is_none() && spent
     }
 
     /// `checkpoint_current` returns the checkpoint the duties' read names when it is a checkpoint of the owner's
@@ -1077,8 +1088,10 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 owner.price_units(self.counts().policy.unit_price());
                 if due && owner.unit_share_holds(count) {
                     let possible = self.here();
-                    let staging = storage.submit_capture_unit(counter, || {
-                        owner.stage_unit_run(possible, &mut staged, (at, count))
+                    let staging = storage.hold_capture(counter).and_then(|()| {
+                        storage.submit_capture_unit(counter, || {
+                            owner.stage_unit_run(possible, &mut staged, (at, count))
+                        })
                     });
                     match staging {
                         Ok(Ok(())) => {
@@ -1488,11 +1501,11 @@ pub(super) fn walk_turn<P: Platform>(
     mut cut: Cut,
 ) -> Walked {
     let mut copied = true;
-    let visited = storage.capture_visit_marked(counter, slots, |entry| {
-        copied = copied && cut.push(entry, &budget).is_ok();
+    let visited = storage.capture_walk(counter, slots, |entry, visited| {
+        copied = copied && cut.push_marked(entry, visited, &budget).is_ok();
     });
     match visited {
-        // `copied` turns false only inside the sink, which `capture_visit_marked` runs for an unabandoned pass.
+        // `copied` turns false only inside the sink, which `capture_walk` runs for an unabandoned pass.
         _ if !copied => Walked::Abandoned {
             cut,
             side_list: false,

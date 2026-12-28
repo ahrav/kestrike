@@ -2,34 +2,39 @@
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
 
 use super::{
-    ALLOWANCE, JUDGE, LAB, LINES, Plan, READS, READS_FROM, REFUSED, Round, Stepping, Volume, WORDS,
-    configured, cpus, get, journal_at_rest, media, nvme_facts, planned, planned_on, put,
-    single_reach_served, six_keys, tenure, tenure_by_margin, tenure_under,
+    ALLOWANCE, JUDGE, LAB, LINES, Plan, READER, READS, READS_FROM, REFUSED, REQUESTS, Round,
+    Stepping, Volume, WORDS, configured, cpus, get, journal_at_rest, media, nvme_facts, opened,
+    planned, planned_on, put, single_reach_served, six_keys, tenure, tenure_by_margin,
+    tenure_under,
 };
 use crate::bind::DeviceKind;
 use crate::failover::fresh::tests as fresh_tests;
 use crate::failover::fresh::tests::volume_record;
-use crate::failover::planned::ExitKind;
+use crate::failover::planned::{ExitKind, Kind};
 use crate::failover::records::{Reach, VolumeRecord, delta_blocks};
+use crate::failover::report::Resume;
 use crate::failover::single_reach::tests::{created, first_generation, single};
 use crate::failover::takeover::tests::{d_host, designate};
 use crate::host::config::Config;
 use crate::host::config::tests::{Scratch, VALID, edited};
 use crate::host::duties::capture_tests::{EVERY_INPUT, ahead_turns, unsee};
-use crate::host::duties::roll_tests;
+use crate::host::duties::{roll_tests, transfer_tests};
 use crate::host::fencer_tests::shared_table;
 use crate::host::plan::judged;
 use crate::host::recover::Role;
+use crate::host::recover_reach_tests::mapped;
 use crate::host::{Exit, Rerun};
 use crate::net::owner_tests::OWNER;
 use crate::net::{Outcome as Fetched, SessionState, UploadOutcome};
 use crate::storage::seeded::SplitMix64;
-use crate::storage::{AttachError, StartRefusal};
+use crate::storage::store::sim::Arm;
+use crate::storage::{AttachError, CpuSet, NodeMask, StartRefusal};
 
 const KEYS: u64 = 1_000;
 const SLOW_DEVICE_ROUNDS: u64 = 72_000;
@@ -611,6 +616,162 @@ fn a_roll_waits_for_the_reader_s_judgment_and_a_reader_that_ended_holds_it() {
         Some("the reader of the configuration ended")
     );
 }
+
+/// A judgment admits the roll that asked for it and no later one. The roll asks, the store goes away for a
+/// second, and the reader answers in that second that the file is good. The file then changes, and the store
+/// answers again. The roll asks again, and is held with the changed file's words: duties that took the first
+/// answer behind the gap start a roll whose next start refuses its file.
+#[test]
+fn a_judgment_that_arrived_while_the_store_was_away_admits_no_roll_and_the_roll_asks_again() {
+    const CHANGED: &str = "the file changed behind its first read";
+    let (away_from, answers_from) = (LEAST_US + 1_000_000, LEAST_US + 1_300_000);
+    let (changes_at, back_at) = (LEAST_US + 1_600_000, LEAST_US + 2_000_000);
+    JUDGE.set(Some(Box::new(move |now| match now < changes_at {
+        true => Ok(()),
+        false => Err(CHANGED.to_owned()),
+    })));
+    READS_FROM.set(answers_from);
+    let (plan, bytes, volume) = no_standby_named();
+    let mut away = None::<bool>;
+    let mut first_read = None::<u64>;
+    let run = |script: &mut dyn for<'r, 'm> FnMut(&mut Round<'r, 'm>)| {
+        let outage = &mut |round: &mut Round<'_, '_>| {
+            match away {
+                None if round.now >= away_from => {
+                    (0..100_000).for_each(|_| volume.store.schedule(Arm::Unavailable));
+                    away = Some(true);
+                }
+                Some(true) if round.now >= back_at => {
+                    volume.store.0.borrow_mut().unschedule();
+                    away = Some(false);
+                }
+                _ => {}
+            }
+            let (read_at, reads) = READS.get();
+            if reads == 1 {
+                first_read.get_or_insert(read_at);
+            }
+            // The stream's script reads the shard record through the store, so it rests while the store is away.
+            if away != Some(true) {
+                script(round);
+            }
+        };
+        tenure_under(&plan, bytes, (Role::Fresh, &volume), (1, Some(LAB)), outage).0
+    };
+    let until = (Cut::At(LEAST_US + 5_000_000), 1);
+    let left = stream_of(KEYS, &volume, (0, 1), until, OFFER, run);
+    assert_eq!(left.exit, Exit::Stopped);
+    let first_read = first_read.expect("premise: the reader answered the first ask");
+    assert!(
+        (answers_from..changes_at).contains(&first_read) && away == Some(false),
+        "premise: the first answer came while the store was away and ahead of the change: {first_read}"
+    );
+    assert_eq!(
+        (left.started.len(), left.first_start_us),
+        (0, None),
+        "no roll starts on the judgment from before the gap"
+    );
+    assert_eq!(REFUSED.get(), Some(StartRefusal::File));
+    assert_eq!(WORDS.take().as_deref(), Some(CHANGED));
+    let (_, reads) = READS.get();
+    assert!(reads >= 2, "the roll asked again behind the gap: {reads}");
+}
+
+/// A reader whose judgment unwinds tells that judgment as a refusal and answers the next ask. A reader that
+/// ends with the unwind answers every later ask as ended, also behind a corrected file.
+#[test]
+fn a_reader_whose_judgment_unwinds_tells_it_as_a_refusal_and_answers_the_next_ask() {
+    use std::time::{Duration, Instant};
+
+    use crate::host::duties::{Composes, Filed};
+    use crate::host::plan::Next;
+
+    JUDGE.set(Some(Box::new(|_| Ok(()))));
+    let plan = planned(&configured()).expect("the lab configuration plans");
+    let mut next = Next::of(&plan, super::hosted(&plan, &Rc::default()));
+    let reader = READER.take().expect("the composition's reader");
+    let mut judgments = 0_u32;
+    let reading = std::thread::spawn(move || {
+        reader.run(|| {
+            judgments += 1;
+            assert!(judgments > 1, "the first judgment unwinds");
+            Ok(())
+        });
+    });
+    let mut judged = || {
+        let until = Instant::now() + Duration::from_secs(20);
+        loop {
+            match next.filed(true) {
+                Filed::Awaited if Instant::now() < until => {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                filed => return filed,
+            }
+        }
+    };
+    let unwound = "the judgment of the configuration unwound".to_owned();
+    assert_eq!(judged(), Filed::Refused(unwound));
+    assert_eq!(judged(), Filed::Admitted);
+    drop(next);
+    reading
+        .join()
+        .expect("the reader ends with its composition");
+}
+
+/// The reader judges the next start's file by the start's own rule on the owner's mapped device. A file of 6
+/// keys over 16 MiB plans with no mapped device and is refused on a local NVMe disk, whose plan holds more
+/// PUTs. A reader that judges on that disk holds the roll with the start's words, and one that judges with no
+/// device lets the roll go, toward a start that refuses the file.
+#[test]
+fn a_file_that_a_start_on_the_mapped_device_refuses_holds_the_roll_of_a_reader_that_judges_on_it() {
+    let scratch = Scratch::new("next-start");
+    let small = edited(&planned_file(), "volume_bytes", Some("16777216"));
+    let small = edited(&small, "keys_max", Some("6"));
+    let path = scratch.file("owner.conf", small.as_bytes(), 0o600);
+    let nvme = mapped(DeviceKind::Nvme);
+    let config = Config::load(&path).expect("the loader takes the file");
+    let start = |mapped| Plan::starting(&config, cpus(), mapped).map(drop);
+    assert_eq!(
+        start(None).map_err(|refused| refused.to_string()),
+        Ok(()),
+        "premise: a start with no mapped device takes the file"
+    );
+    let refused = start(Some(&nvme)).expect_err("premise: a start on the disk refuses the file");
+    let refused = refused.to_string();
+    assert!(
+        refused.starts_with("the values of volume_bytes, keys_max, object_bytes are refused"),
+        "{refused}"
+    );
+    let (file, on) = (path.clone(), nvme.clone());
+    JUDGE.set(Some(Box::new(move |_| judged(&file, cpus(), Some(&on)))));
+    let (plan, bytes, volume) = no_standby_named();
+    let until = (Cut::At(LEAST_US + 5_000_000), false);
+    let left = stream(&plan, bytes, (Role::Fresh, &volume), (0, 1), until);
+    assert_eq!(left.exit, Exit::Stopped);
+    assert_eq!(
+        (left.started.len(), left.first_start_us),
+        (0, None),
+        "no roll starts over a file that the start on the mapped device refuses"
+    );
+    assert_eq!(REFUSED.get(), Some(StartRefusal::File));
+    assert_eq!(WORDS.take(), Some(refused));
+
+    judging(path);
+    let (plan, bytes, volume) = no_standby_named();
+    let left = stream(
+        &plan,
+        bytes,
+        (Role::Fresh, &volume),
+        (0, 1),
+        (Cut::Never, false),
+    );
+    assert_eq!(
+        left.exit,
+        Exit::Rerun(Rerun::Planned),
+        "a reader that judges with no device admits the file"
+    );
+}
+
 #[test]
 fn the_plan_s_owner_on_a_disk_of_one_host_goes_past_its_journals_end_with_no_roll_and_restarts_warm()
  {
@@ -671,6 +832,29 @@ fn the_plan_s_owner_on_a_disk_of_one_host_goes_past_its_journals_end_with_no_rol
     let third = changed(Role::Restart, (1 << 32, 1), Cut::Published(6));
     assert_eq!(third.exit, Exit::Stopped);
     assert_eq!(third.last_published_version.len(), 6);
+}
+
+#[test]
+fn a_seated_plan_s_next_start_places_its_storage_and_its_arena_on_the_seat_s_node() {
+    use crate::host::duties::Composes;
+    use crate::host::plan::Next;
+    let plan = planned(&configured()).expect("the lab configuration plans");
+    let recovery = CpuSet::from_cpus(&[5, 9]).expect("two CPUs inside the set's width");
+    let placed = |plan: &Plan| {
+        let mut next = Next::of(plan, super::hosted(plan, &Rc::default()));
+        let start = next.next_start();
+        let volume = start.storage.volume;
+        let nodes = |mask: NodeMask| mask.nodes().collect::<Vec<usize>>();
+        (
+            nodes(volume.nodes),
+            start.placement.control_home,
+            nodes(start.buffers.nodes),
+            volume.recovery.cpus == recovery,
+        )
+    };
+    assert_eq!(placed(&plan), (vec![0], 0, vec![0], false));
+    let seated = plan.seated(recovery, Some(1)).expect("node 1");
+    assert_eq!(placed(&seated), (vec![1], 1, vec![1], true));
 }
 
 #[test]
@@ -1045,11 +1229,13 @@ fn a_roll_that_comes_due_over_a_running_pass_waits_for_it_and_takes_its_publicat
     let [at_the_roll] = left.above_the_cut_at_each_start[..] else {
         panic!("one roll starts");
     };
+    // A PUT is granted while the log has room for a record of the widest body, five blocks, so the head can stand
+    // five blocks short of the margin when the roll starts.
     assert!(
-        reach - MARGIN <= at_the_roll && at_the_roll <= reach,
+        reach - MARGIN - 5 <= at_the_roll && at_the_roll <= reach,
         "the head above the record's cut at the roll's start, {at_the_roll}: the pass starts where its cut \
          lies half the region, {reach} blocks, under the bound, and the roll starts the margin ahead of the \
-         bound or above"
+         bound or above, less the five blocks that take no PUT"
     );
 }
 
@@ -1356,5 +1542,211 @@ fn a_tenure_of_drawn_puts_and_invalidates_under_a_slow_store_keeps_the_projectio
     assert!(
         differed > 0,
         "a comparison that reads every input as unchanged keeps an answer that a run changes"
+    );
+}
+
+const RESIDENTS: u64 = 8;
+const INSIDE_ROUNDS: u64 = 3;
+
+#[derive(Debug)]
+struct Requested {
+    exit: Exit,
+    started: (u32, Option<ExitKind>),
+    resumed: Option<Resume>,
+    named: [Option<(u64, u32)>; 2],
+    beside: Option<UploadOutcome>,
+    installed: u64,
+    read: Vec<(Fetched, bool)>,
+}
+
+fn restart_requested(deadline_us: u32, behind_the_pass: bool) -> Requested {
+    let config = Config {
+        endpoint: OWNER.endpoint,
+        keys_max: 32_768,
+        object_bytes: 4 << 10,
+        ..configured()
+    };
+    let plan = planned_on(&config, DeviceKind::Nvme).expect("the sizing plans");
+    let record = VolumeRecord {
+        layout: plan.layout(),
+        ..volume_record()
+    };
+    let shard = first_generation(single(fresh_tests::shard_record(0), Reach::Instance));
+    let volume = Volume {
+        store: created(shard, |shared| fresh_tests::store(shared, record)),
+        media: media(config.volume_bytes),
+        registry: shared_table(Vec::new()),
+    };
+    let served = |held: (Role, &Volume), script: &mut dyn for<'r, 'm> FnMut(&mut Round<'r, 'm>)| {
+        let device = (DeviceKind::Nvme, nvme_facts(config.volume_bytes));
+        let serving = (1, Some(LAB));
+        single_reach_served(device, &plan, config.volume_bytes, held, serving, script)
+    };
+    let named = |volume: &Volume| {
+        let checkpoint = volume.shard().checkpoint;
+        checkpoint.map(|named| (named.session, named.capture))
+    };
+
+    let (mut upload, mut filled) = (None, 0_u64);
+    let script = &mut |round: &mut Round<'_, '_>| {
+        if !opened(&volume) {
+            return;
+        }
+        if filled == RESIDENTS {
+            if journal_at_rest(round) {
+                round.stop.store(true, Ordering::Relaxed);
+            }
+            return;
+        }
+        let resident = (key(filled), 1);
+        let client = &mut round.clients[0];
+        match put(client, &mut upload, resident, &object(filled, 1), round.now).0 {
+            None => {}
+            Some(UploadOutcome::Published) => filled += 1,
+            Some(other) => panic!("resident {filled} ended {other:?}"),
+        }
+    };
+    assert_eq!(served((Role::Fresh, &volume), script), Exit::Stopped);
+
+    roll_tests::reset();
+    REQUESTS.set(Some(Vec::new()));
+    let opening = named(&volume);
+    let (mut at_the_request, mut beside, mut upload) = (None, None, None);
+    let (mut open_rounds, mut cut) = (0_u64, None::<Volume>);
+    let script = &mut |round: &mut Round<'_, '_>| {
+        if cut.is_some() || round.storage.with_suffix(|log| log.is_open()) != Ok(true) {
+            return;
+        }
+        if at_the_request.is_none() {
+            open_rounds += 1;
+            let due = match behind_the_pass {
+                true => named(&volume) != opening && journal_at_rest(round),
+                false => open_rounds > INSIDE_ROUNDS,
+            };
+            if !due {
+                return;
+            }
+            let deadline = NonZeroU32::new(deadline_us).expect("a deadline above zero");
+            let request = transfer_tests::sealed_by(&volume.shard(), Kind::Restart, 1, deadline);
+            REQUESTS.with_borrow_mut(|requests| requests.as_mut().expect("a list").push(request));
+            at_the_request = Some(named(&volume));
+            return;
+        }
+        if behind_the_pass {
+            return;
+        }
+        if beside.is_none() {
+            let fill = (key(RESIDENTS), 1);
+            let client = &mut round.clients[0];
+            beside = put(client, &mut upload, fill, &object(RESIDENTS, 1), round.now).0;
+        }
+        if roll_tests::resumes() > 0 && beside.is_some() && journal_at_rest(round) {
+            round.control.cut(7);
+            cut = Some(volume.copied());
+            round.stop.store(true, Ordering::Relaxed);
+        }
+    };
+    let exit = served((Role::Restart, &volume), script);
+    REQUESTS.set(None);
+    let held = cut.as_ref().unwrap_or(&volume);
+    let left = named(held);
+
+    let wanted = RESIDENTS + u64::from(beside == Some(UploadOutcome::Published));
+    let (mut fetch, mut read, mut installed) = (None, Vec::new(), 0);
+    let script = &mut |round: &mut Round<'_, '_>| {
+        installed = round.installed;
+        let n = read.len() as u64;
+        if n == wanted {
+            round.stop.store(true, Ordering::Relaxed);
+            return;
+        }
+        let got = get(&mut round.clients[0], &mut fetch, key(n), round.now);
+        read.extend(got.map(|(outcome, bytes)| (outcome, bytes == object(n, 1))));
+    };
+    assert_eq!(served((Role::Restart, held), script), Exit::Stopped);
+    Requested {
+        exit,
+        started: (roll_tests::starts(), roll_tests::started_kind()),
+        resumed: roll_tests::resumed_reason(),
+        named: [at_the_request.flatten(), left],
+        beside,
+        installed,
+        read,
+    }
+}
+
+#[test]
+fn a_restart_asked_of_an_nvme_owner_behind_its_publication_runs_no_pass_and_the_next_start_opens_warm()
+ {
+    let left = restart_requested(u32::MAX, true);
+    assert_eq!(left.exit, Exit::Rerun(Rerun::Planned), "{left:?}");
+    assert_eq!(
+        (left.started, left.resumed),
+        ((1, Some(ExitKind::Restart)), None),
+        "{left:?}"
+    );
+    assert!(
+        left.named[0].is_some() && left.named[0] == left.named[1],
+        "the record names behind the exit the checkpoint it named at the request: {left:?}"
+    );
+    assert_eq!(
+        left.installed, RESIDENTS,
+        "the next start installs the residents of that checkpoint: {left:?}"
+    );
+    let served = vec![(Fetched::Complete, true); RESIDENTS as usize];
+    assert_eq!(left.read, served, "{left:?}");
+}
+
+#[test]
+fn a_restart_asked_inside_the_pass_at_an_nvme_owner_s_open_ends_planned_behind_that_pass() {
+    let left = restart_requested(u32::MAX, false);
+    assert_eq!(left.exit, Exit::Rerun(Rerun::Planned), "{left:?}");
+    assert_eq!(
+        (left.started, left.resumed),
+        ((1, Some(ExitKind::Restart)), None),
+        "{left:?}"
+    );
+    assert_eq!(
+        left.beside,
+        Some(UploadOutcome::Published),
+        "a fill begun behind the request publishes while the request waits for the pass: {left:?}"
+    );
+    let [Some((predecessor, _)), Some((session, capture))] = left.named else {
+        panic!("the record names a checkpoint at the request and behind the exit: {left:?}");
+    };
+    assert!(
+        predecessor < session && capture == 1,
+        "the exit leaves over the first publication of its tenure, the pass at the open: {left:?}"
+    );
+    assert_eq!(left.installed, RESIDENTS + 1, "{left:?}");
+    let served = vec![(Fetched::Complete, true); RESIDENTS as usize + 1];
+    assert_eq!(left.read, served, "{left:?}");
+}
+
+#[test]
+fn a_restart_asked_with_more_than_its_deadline_of_a_pass_left_resumes_with_fills_open_and_a_kill_behind_it_starts_warm()
+ {
+    const DEADLINE_US: u32 = 2_000;
+    let left = restart_requested(DEADLINE_US, false);
+    assert_eq!(
+        (left.started, left.resumed),
+        ((0, None), Some(Resume::Deadline)),
+        "the request waits for the pass, starts no exit and resumes at its deadline: {left:?}"
+    );
+    assert_eq!(
+        left.beside,
+        Some(UploadOutcome::Published),
+        "a fill begun behind the request publishes: {left:?}"
+    );
+    assert!(
+        left.named[0].is_some() && left.named[0] == left.named[1],
+        "premise: the kill lands inside the pass, so the record names the predecessor's checkpoint: {left:?}"
+    );
+    assert_eq!(left.installed, RESIDENTS + 1, "{left:?}");
+    let served = vec![(Fetched::Complete, true); RESIDENTS as usize + 1];
+    assert_eq!(
+        left.read, served,
+        "the start behind the kill serves each resident and the fill from that checkpoint and the journals: \
+         {left:?}"
     );
 }
