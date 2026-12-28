@@ -380,6 +380,9 @@ pub(crate) fn counted(
             last = last.max(Some(ended_us));
             unfilled = unfilled.or(cut);
         }
+        if let Some(ended) = ops.ended() {
+            return Err(Cut::new(ended));
+        }
         at = unspent(ranked(settled?, unfilled)?, barren)?;
     }
 }

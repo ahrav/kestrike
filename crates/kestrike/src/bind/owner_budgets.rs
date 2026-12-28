@@ -145,6 +145,25 @@ impl OwnerBudgets {
     }
 }
 
+/// The memory node of `processor`: the one `nodeN` entry of the processor's sysfs directory. It returns `None`
+/// where the host lists no such entry or several.
+#[cfg(any(test, feature = "measure"))]
+pub(crate) fn node_of(host: &Host, processor: u32) -> Option<u32> {
+    let directory = format!("devices/system/cpu/cpu{processor}");
+    let directory = HeldDirectory::open(&host.sys.join(directory)).ok()?;
+    let mut nodes = Vec::new();
+    let listed = directory.names_where(|name| {
+        let node = name.strip_prefix(b"node");
+        nodes.extend(node.and_then(super::canonical_number::<u32>));
+        false
+    });
+    listed.ok()?;
+    match nodes[..] {
+        [node] => Some(node),
+        _ => None,
+    }
+}
+
 fn table(locks: &Path, wait: Duration) -> io::Result<(HeldDirectory, File)> {
     let user = fs::metadata("/proc/thread-self")?.uid();
     let lock = lock_directory_entry(locks, TABLE_LOCK, user)?;

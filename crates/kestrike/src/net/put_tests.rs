@@ -15887,8 +15887,7 @@ fn a_run_waits_ahead_of_a_put_s_longer_segment(refusals: u64) {
 }
 
 #[test]
-fn a_put_behind_a_standing_read_on_an_hdd_volume_takes_its_ready_counts_order_waits_and_publishes()
-{
+fn a_put_behind_a_standing_read_on_an_hdd_disk_takes_its_ready_counts_order_waits_and_publishes() {
     let _stated = crate::storage::device::identify_fixture::StatedHdd::hold();
     scene(&PRINCIPALS, |mut scene| {
         set_clock(scene.storage, &[Some(5_000_000_000)]);
@@ -15932,7 +15931,7 @@ fn a_put_behind_a_standing_read_on_an_hdd_volume_takes_its_ready_counts_order_wa
 }
 
 #[test]
-fn a_put_of_an_empty_object_behind_a_standing_read_on_an_hdd_volume_that_joins_sends_its_write_in_that_turn()
+fn a_put_of_an_empty_object_behind_a_standing_read_on_an_hdd_disk_that_joins_sends_its_write_in_that_turn()
  {
     let _stated = crate::storage::device::identify_fixture::StatedHdd::hold();
     let join = crate::storage::volume_fixture::BUFFER;
@@ -15975,8 +15974,7 @@ fn a_put_of_an_empty_object_behind_a_standing_read_on_an_hdd_volume_that_joins_s
 }
 
 #[test]
-fn a_put_of_an_empty_object_behind_a_standing_read_on_an_hdd_volume_takes_its_ready_and_publishes()
-{
+fn a_put_of_an_empty_object_behind_a_standing_read_on_an_hdd_disk_takes_its_ready_and_publishes() {
     let _stated = crate::storage::device::identify_fixture::StatedHdd::hold();
     scene(&PRINCIPALS, |mut scene| {
         set_clock(scene.storage, &[Some(5_000_000_000)]);

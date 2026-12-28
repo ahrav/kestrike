@@ -69,6 +69,71 @@ fn pick(disk: &mut Relayed<SimDisk>) {
 }
 
 #[test]
+fn the_relay_forwards_a_write_list_to_its_driver_and_samples_the_loss_once_behind_it() {
+    let wide = SimConfig {
+        max_transfer: 2 * BLOCK,
+        ..config(Mode::Direct)
+    };
+    let (disk, control) = sim(wide);
+    let capped = Capped::new(disk, 32 * u64::from(BLOCK))
+        .unwrap_or_else(|(refusal, _)| panic!("the cap fits the device: {refusal:?}"));
+    let mut disk = Relayed::over(capped);
+    let arena = crate::storage::gate_fixture::arena();
+    let filled = |byte: u8| {
+        let mut buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
+        buffer.bytes_mut().fill(byte);
+        buffer
+    };
+    let (first, second) = (filled(0xA1), filled(0xB2));
+    let pieces = [first.range(BLOCK).unwrap(), second.range(BLOCK).unwrap()];
+    let device = DeviceRange::new(u64::from(BLOCK), 2 * BLOCK).unwrap();
+    let queries = control.loss_queries();
+    // SAFETY: The simulated device accesses `first` and `second` only during driver and control calls on this thread. Both buffers remain live and unchanged during those calls.
+    let submitted = unsafe { disk.submit_write_list(CommandToken::from_raw(1), device, &pieces) };
+    assert_eq!(
+        (submitted, control.loss_queries() - queries),
+        (Ok(()), 1),
+        "the simulated device took the list, and the call sampled the loss once"
+    );
+    control.tick(64);
+    pick(&mut disk);
+    let expected = [[0xA1; BLOCK as usize], [0xB2; BLOCK as usize]].concat();
+    assert!(
+        control.device(BLOCK as usize, 2 * BLOCK as usize) == expected,
+        "the device holds the first piece, then the second"
+    );
+}
+
+#[test]
+fn the_relay_answers_its_driver_s_queue_apart_and_passes_a_write_sent_to_it_on() {
+    let (mut disk, control) = relayed();
+    assert!(
+        !disk.writes_apart(),
+        "premise: the simulated device has none"
+    );
+    control.set_apart(true);
+    assert!(disk.writes_apart());
+    let arena = crate::storage::gate_fixture::arena();
+    let buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
+    let memory = buffer.range(BLOCK).unwrap();
+    let device = DeviceRange::new(0, BLOCK).unwrap();
+    let queries = control.loss_queries();
+    // SAFETY: The simulated device accesses `buffer` only during driver and control calls on this thread. The buffer remains live and unchanged during those calls.
+    let submitted = unsafe { disk.submit_write_apart(CommandToken::from_raw(1), device, memory) };
+    assert_eq!(
+        (
+            submitted,
+            control.apart_writes(),
+            control.loss_queries() - queries
+        ),
+        (Ok(()), 1, 1),
+        "the device took the write as one sent apart, and the call sampled the loss once"
+    );
+    control.tick(64);
+    pick(&mut disk);
+}
+
+#[test]
 fn the_relay_returns_its_driver_s_drained_answer_and_samples_the_loss_at_the_read() {
     for unwinds in [false, true] {
         let (mut disk, control) = relayed();

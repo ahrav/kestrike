@@ -149,29 +149,24 @@ fn pass_with(keeps: Keeps) -> Waits {
 }
 
 /// Records that arrive in every block window keep a sealed block of the suffix ahead of the pass's unit command,
-/// which the journal cell then refuses `Busy`. Six records from the turn the pass holds its first write keep that
-/// write six turns, one a record, and the duty's count reads six, each rise behind a suffix record that is not yet
-/// durable. The same records from the turn that write is outstanding keep its read-back, and the count reads the
-/// turns the pass kept that read-back, at that site alone. Either pass publishes once the records stop. The same
-/// records ahead of the pass leave it the cell at once: it publishes with the count at zero. A write the pass keeps
-/// because the capture mutex is held, with the cell free, counts none.
+/// which the journal cell then refuses `Busy`. The same records from the turn that write is outstanding keep its
+/// read-back. Either pass publishes once the records stop. The same records ahead of the pass leave it the cell at
+/// once: it publishes with the count at zero. A write the pass keeps because the capture mutex is held, with the
+/// cell free, counts none.
 #[test]
 fn a_pass_behind_the_suffix_s_blocks_counts_its_waiting_turns_and_one_that_gets_its_turn_counts_none()
  {
-    let records = u64::from(OBJECTS);
-    assert_eq!(
-        pass_with(Keeps::Write),
-        Waits {
-            busy: records,
-            kept: (records, 0),
-            behind: true,
-            published: 1,
-        },
-        "each record's window keeps the write one turn"
+    let write = pass_with(Keeps::Write);
+    assert!(
+        (1..=2).contains(&write.kept.0)
+            && write.kept.1 <= 2
+            && write.busy == write.kept.0 + write.kept.1,
+        "the cell is refused behind one block and then left for the command: {write:?}"
     );
+    assert!(write.behind && write.published == 1, "{write:?}");
     let read_back = pass_with(Keeps::ReadBack);
     assert!(
-        read_back.kept.0 == 0 && read_back.kept.1 >= 2 && read_back.busy == read_back.kept.1,
+        read_back.kept.1 >= 1 && read_back.busy == read_back.kept.0 + read_back.kept.1,
         "the count reads the turns the read-back was kept: {read_back:?}"
     );
     assert!(
@@ -190,6 +185,100 @@ fn a_pass_behind_the_suffix_s_blocks_counts_its_waiting_turns_and_one_that_gets_
         (held.busy, held.kept, held.published),
         (0, (HELD, 0), 1),
         "a write kept for the capture mutex is no refusal of the cell"
+    );
+}
+
+/// The turns of the stream ahead of the pass's start and behind its end.
+const QUIET: u64 = 3;
+
+struct Pending {
+    before: u64,
+    in_the_pass: u64,
+    behind: u64,
+}
+
+fn pending_beside_a_pass() -> Pending {
+    staged_over(warm_volume_certified(0), |mut stage| {
+        let policy = Some(policy_every(NEVER));
+        let mut duties = step_duties_on(&stage, stage.store.clone(), policy, 2 * ROUND_US);
+        duties.period_only = true;
+        let storage = stage.storage;
+        let (mut stream, mut behind_turns, mut writing) = (0_u64, 0_u64, false);
+        let mut read = Pending {
+            before: 0,
+            in_the_pass: 0,
+            behind: 0,
+        };
+        let ended = Cell::new(false);
+        let (served, _) = stage.serve_until(
+            |_, _, stop| {
+                if ended.get() {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| {
+                let exit = duties.turn(owner, now);
+                let opened = duties.open == Open::Opened;
+                let capture = duties.capture.as_mut().unwrap();
+                let idle = matches!(capture.pass, Pass::Idle);
+                let over = capture.published + capture.abandoned > 0;
+                writing |= staging(&capture.pass).is_some();
+                if opened && (stream < QUIET || writing) {
+                    let appended = storage.probe_append(now * 1_000);
+                    assert!(
+                        matches!(appended, Some(Ok(_))),
+                        "record {stream}: {appended:?}"
+                    );
+                    stream += 1;
+                    let backlog = storage.with_suffix(|log| log.backlog(|| None));
+                    let pending = backlog.unwrap().expect("an open log").blocks;
+                    if stream <= QUIET {
+                        read.before = read.before.max(pending);
+                    } else if !over || !idle {
+                        read.in_the_pass = read.in_the_pass.max(pending);
+                    } else {
+                        behind_turns += 1;
+                        read.behind = pending;
+                    }
+                    if stream == QUIET {
+                        capture.policy.changed_bytes(u64::MAX);
+                    }
+                    ended.set(behind_turns == QUIET);
+                }
+                tick_fills(storage, now + ROUND_US);
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        let capture = duties.capture.as_ref().unwrap();
+        assert_eq!(
+            (capture.abandoned, published(&duties)),
+            (0, 1),
+            "the pass published"
+        );
+        read
+    })
+}
+
+#[test]
+fn the_suffix_s_pending_blocks_stand_at_two_through_a_pass_that_takes_its_turns_at_the_cell() {
+    let Pending {
+        before,
+        in_the_pass,
+        behind,
+    } = pending_beside_a_pass();
+    assert_eq!(
+        before, 2,
+        "a record a turn: the open block and the block in flight"
+    );
+    assert_eq!(
+        in_the_pass, before,
+        "a stage that the cell leaves to a unit command seals no further block by age: the open block takes \
+         the turn's record behind the block that waits"
+    );
+    assert_eq!(
+        behind, before,
+        "behind the pass the stream goes on at a record a turn"
     );
 }
 

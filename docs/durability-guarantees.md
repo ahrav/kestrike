@@ -588,7 +588,7 @@ The places differ on three more points.
   "is omitted, and its units stay free"). A
   change of the definition is a decision (`docs/DECISIONS.md`, the decision that defines the eligible
   membership: "A change of this definition is a decision of this file."). At a planned transfer the code stops
-  fills ahead of the drain's capture pass. Before the deadline the machine returns `Step::StopFills` on its
+  fills ahead of the drain's capture pass, where the drain runs one. Before the deadline the machine returns `Step::StopFills` on its
   first record in `Received` if the shard, generation, owner and attempt counter match, that counter has room
   for both the transfer's bump and the target's restart bump and the record names the target as standby; it
   returns `Step::Capture` on a later clock input before the deadline in `FillsStopped` if it has not yet asked
@@ -597,10 +597,15 @@ The places differ on three more points.
   "ExitKind::Transfer { target } => record.standby == Some(target),"; `budgeted`:
   "ExitKind::Transfer { .. } => 2,"; `Step::Capture`:
   "Start a capture pass with the planned-restart and fill-stopped flags set, and Publish its checkpoint.").
+  A transfer that starts over a checkpoint of its own tenure, with no capture pass under way and the log's head
+  at most half the delta region above that checkpoint's cut, takes that checkpoint: on that clock input the
+  machine stops mutations and asks for no capture (`Planned::skips_capture` in the same file and
+  `publication_stands` in `crates/kestrike/src/host/duties_roll.rs`).
   When a shard and volume view submitted after the ledger accepts the transfer request returns both records,
   with capture starts enabled, the duties' open state other than `Open::Stopped` and the target enrolled on the
   active volume, the duties perform the stop as a drain of the fills; on a later turn they take the capture
-  step, if issued, as a request to start (`crates/kestrike/src/host/duties_roll.rs`, `roll_start`:
+  step, if issued, as a request for the capture pass under way or, with none under way, as a request to start one
+  (`crates/kestrike/src/host/duties_roll.rs`, `roll_start`:
   "Starts the machine of an accepted request from a view submitted after its acceptance",
   "roll.volume_read && *view > views", "Step::StopFills if !self.capture_runs()" and
   "Step::StopFills if transfers(&planned) && !roll.standby_enrolled"; `capture_runs`:
@@ -610,14 +615,15 @@ The places differ on three more points.
   drain's deadline see `crates/kestrike/src/failover/planned/machine.rs`, `Planned::draining`:
   "if self.now_us >= self.deadline_at_us"); `crates/kestrike/src/host/duties_roll.rs`, `roll_turn`:
   "0 => Some(Input::Clock(now)),"; `perform`:
-  "Step::StopFills => owner.drain(DrainStage::Fills, now)," "Step::Capture => roll.capture = Some(Asked::Start),").
+  "Step::StopFills => owner.drain(DrainStage::Fills, now)," "Step::Capture =>").
   The fills stage refuses a fresh PUT BEGIN at fill admission; when the drain leaves open admission after the
   volume-loss check, it ends each live upload not already draining and leaves an already queued PUT RESULT in
   place (`crates/kestrike/src/net/owner.rs`, `DrainStage`:
   "`Fills` rejects PUT BEGIN with `Status::OwnerUnavailable` and terminates unpublished uploads.";
   `Owner::drain`: "an upload that published keeps its" "queued PUT RESULT."). Besides the checks on the
   tenure, attempt budget, standby, deadline, floor, suffix and coverage, withdrawal for a transfer requires the
-  record acknowledged by the last certify to name the checkpoint and cut of the drain's acknowledged Publish
+  record acknowledged by the last certify to name the checkpoint and cut of the drain's acknowledged Publish,
+  or the receipt's checkpoint and cut where the drain took a checkpoint of its own tenure
   (`crates/kestrike/src/failover/planned/machine.rs`, THE CUT RULE:
   "W2: the record names the checkpoint of this drain's acknowledged Publish"; `Planned::certified`:
   "let named = record.checkpoint == Some(checkpoint) && record.cut == cut;"). No cited place of the code says
@@ -629,13 +635,15 @@ The places differ on three more points.
   “val TransferFollowsPublish = ev == "transfer" implies (drainPublished and 0.to(J - 1).forall(u =>”
   “region.get(u).lsn < cut or region.get(u).recs.foldl(true, (rems, r) => rems and r.kind == "rem")))”).
   This rules out an INSERT there at the modeled transfer; it is not a check of the Rust journal.
-  That property speaks of a transfer, which follows the drain's own Publish. A planned restart or roll can
+  That property speaks of a transfer, which follows the drain's own Publish. A transfer that takes a checkpoint
+  of its own tenure withdraws over the receipt's checkpoint, and the INSERTs the tenure appended above that
+  checkpoint's cut stand in its suffix, which the certify settles at the log's end ahead of the withdrawal. A planned restart or roll can
   withdraw with no Publish of its own, as a roll raised for no free checkpoint slot does, and it then
   withdraws over the receipt's checkpoint (`crates/kestrike/src/failover/planned/machine.rs`, `ExitKind::Roll`:
   "`publish` is false for a roll raised because no"
   "checkpoint slot is free: that roll skips the capture and the Publish."; THE CUT RULE:
-  "W2: the record names the checkpoint of this drain's acknowledged Publish, or, for a restart or roll that skipped"
-  "the Publish, the receipt's checkpoint;"). Such a drain takes the path that UNOPENED names only where,
+  "W2: the record names the checkpoint of this drain's acknowledged Publish, or"
+  "the receipt's checkpoint;"). Such a drain takes the path that UNOPENED names only where,
   before any seal is issued, two conditions both hold, and the machine tests each: the drain made no Publish
   of its own, and the tenure's log stayed closed since its open (`Planned::skips_suffix`:
   "self.unopened && restarts && self.published.is_none() && !self.seal_issued"; UNOPENED:
@@ -881,9 +889,17 @@ UNRECORDED-INVALIDATE bounds the decision after a crash or a host loss.
       the stored one. It need not stop at the first chunk written by another fill
       (`crates/kestrike/src/storage/volume/read.rs`, `ReadStatus::ChunkMismatch`:
       "Chunk `index` failed its checksum; every earlier chunk was handed off and nothing from it or later.").
-      A fill submits its header segment last (`crates/kestrike/src/storage/writable.rs`, `Staging`, the field
-      `first`: "Segment 0: the header's bytes and the first payload bytes, submitted last."), so a later fill
-      of the same extent whose header segment did not land leaves the entry's header standing. The index
+      A fill submits the 4 KiB unit that holds its header behind its payload, as a command of its own where
+      the driver has a queue apart for it and the record is longer than one command
+      (`crates/kestrike/src/storage/writable.rs`, the module's documentation:
+      "into the first buffer and submits that buffer last: its chunk table needs every checksum."). No order
+      holds between the landings of a fill's commands, so each can stand without the others. A later fill of
+      the same extent whose header unit did not land leaves the entry's header standing, and the read stops at
+      the first chunk whose bytes that fill changed. One whose header unit landed alone ends the read at the
+      identity check with no byte handed off. Where the header's unit is a command of its own, the first chunk
+      lies in that unit and in a payload command, so parts of two fills fail its checksum. The fill itself is
+      never published in either state (the same file, the module's documentation:
+      "Readiness, not command order, enforces publication"). The index
       describes reuse in terms of identity failure; the read checks the identity decoded from any header that
       reaches that comparison. A whole different header is one way it can fail
       (`crates/kestrike/src/storage/mod.rs`, the module's index of invariants, EXCLUSION-BEFORE-REUSE:

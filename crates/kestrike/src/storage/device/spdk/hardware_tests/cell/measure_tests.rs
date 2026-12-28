@@ -7,6 +7,7 @@ use sha2::{Digest, Sha256};
 
 use super::binding::OwnerLock;
 use super::device::io_shape;
+use super::device_tests::Substituted;
 use super::inputs::{Inputs, USAGE, Workload};
 use super::inputs_tests::given;
 use super::measure::{
@@ -136,7 +137,9 @@ fn the_cases_that_expect_a_variable_s_refusal_run_the_input_check_on_the_low_cpu
 pub(crate) fn of_this_thread(pair: &super::owner::Cpus) -> bool {
     let mask = CpuSet::current().unwrap();
     let owner = pair.owner();
-    mask.contains(owner as usize) && cpus_of(Ok(mask), Ok(owner)).as_ref() == Ok(pair)
+    let node = super::binding::node_of(owner);
+    let read = cpus_of(Ok(mask), Ok(owner)).map(|read| read.on(node));
+    mask.contains(owner as usize) && read.as_ref() == Ok(pair)
 }
 
 #[test]
@@ -227,8 +230,50 @@ pub(crate) fn inputs(state: &Path) -> Inputs {
     read(&variables(state)).unwrap()
 }
 
+pub(crate) fn shell_in(scratch: &Scratch) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let shell = scratch.anchored().join("sh");
+    std::fs::copy("/bin/sh", &shell).unwrap();
+    std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
+    shell
+}
+
+pub(crate) fn with_shell(
+    mut whole: HashMap<String, String>,
+    scratch: &Scratch,
+) -> HashMap<String, String> {
+    let shell = shell_in(scratch).to_str().unwrap().to_owned();
+    whole.insert("KESTRIKE_CELL_TOOLS".to_owned(), shell);
+    whole
+}
+
+fn pinned_in(scratch: &Scratch) -> Tools {
+    let pinned = Tools::pinned(&shell_in(scratch));
+    pinned.unwrap_or_else(|refused| panic!("premise: the case's own shell is pinned: {refused:?}"))
+}
+
 pub(crate) fn sh() -> Tools {
-    Tools::pinned(Path::new("/bin/sh")).unwrap()
+    pinned_in(&Scratch::new())
+}
+
+#[test]
+fn the_shell_s_copy_and_its_pin_stay_in_the_held_directory_where_another_stands_at_its_name() {
+    let (aside, stand_in) = (Scratch::new(), Scratch::new());
+    let scratch = Scratch::under(aside.path());
+    let moved = aside.path().join("moved");
+    let mut substituted = Substituted::new(scratch.path(), &moved, stand_in.path());
+    let held = pinned_in(&scratch);
+    let copy =
+        std::fs::read(scratch.anchored().join("sh")).expect("the copy in the held directory");
+    assert_eq!(held.sha256(), sha256_of(&copy), "the pin reads the copy");
+    let recheck = || held.unchanged((&mut clock(), u64::MAX));
+    assert_eq!(recheck(), Ok(()));
+    std::fs::write(scratch.anchored().join("sh"), b"changed").unwrap();
+    let changed = Err("the tools binary changed behind its digest".to_owned());
+    assert_eq!(recheck(), changed, "the pin's source is the held copy");
+    let named = std::fs::read_dir(scratch.path()).unwrap().count();
+    assert_eq!(named, 0, "the directory at the fixture's name");
+    substituted.restored().unwrap();
 }
 
 pub(crate) fn stand_in(inputs: &Inputs, body: &str) {
@@ -372,6 +417,8 @@ fn no_source_of_the_executor_names_the_host_gate() {
             "fn gate() { let _ = super::HostGate::qualified(); }",
         ),
         source("owner.rs", "use crate::host::serve;"),
+        source("binding/journal.rs", "use crate::host::plan::SUFFIX;"),
+        source("shape.rs", "use crate::host::planned::SUFFIX;"),
         source(
             "record.rs",
             "// HostGate\nconst NOTE: &str = \"crate::host::HostGate\";",
@@ -380,7 +427,7 @@ fn no_source_of_the_executor_names_the_host_gate() {
         source("binding.rs", "use crate::host::plan::Plan;"),
         source("sim.rs", "use crate::host::{plan, serve};"),
     ];
-    let named = ["device.rs", "owner.rs", "sim.rs"];
+    let named = ["device.rs", "owner.rs", "shape.rs", "sim.rs"];
     assert_eq!(naming(&planted, "HostGate"), named);
 }
 
@@ -937,7 +984,7 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
     assert_eq!(record["opens"].as_array().unwrap().len(), 3);
     assert_eq!(
         record["cpus"],
-        serde_json::json!({"owner": 5, "recovery": 3})
+        serde_json::json!({"owner": 5, "recovery": 3, "node": null, "arena_node": 0, "storage_node": 0})
     );
     assert_eq!(record["warm"], serde_json::json!({"install_run": 1 << 20}));
     let source = include_str!("measure.rs");
@@ -1323,7 +1370,7 @@ fn the_command_hands_ended_the_generator_as_the_probe_states_it() {
         "                let run = |bench: &mut Bound<'_, '_>| {\n",
         "                    drop(cycle.take());\n",
         "                    let ran = gated_pooled(\n",
-        "                        bench.under(budget),\n",
+        "                        bench.under(budget).bounded(),\n",
         "                        &inputs.state,\n",
         "                        &plan,\n",
         "                        tape,\n",
@@ -1376,17 +1423,11 @@ fn the_command_hands_ended_the_generator_as_the_probe_states_it() {
 
 fn preflighted(scratch: &Scratch, first: &[u8]) -> (Checked, PathBuf, PathBuf) {
     let state = scratch.path().join("state");
-    let mut candidate = variables(&state);
+    let mut candidate = super::inputs_tests::admitted(scratch);
     let at = |name: &str| scratch.path().join(name);
-    let (workload, targets) = (at("workload.json"), at("targets.json"));
-    std::fs::write(&workload, WORKLOAD).unwrap();
+    let targets = at("targets.json");
     std::fs::write(&targets, first).unwrap();
-    let given = [
-        ("WORKLOAD", &workload),
-        ("TARGETS", &targets),
-        ("TOP", &at("script")),
-    ];
-    for (name, path) in given {
+    for (name, path) in [("TARGETS", &targets), ("TOP", &at("script"))] {
         let path = path.to_str().unwrap().to_owned();
         candidate.insert(format!("KESTRIKE_CELL_{name}"), path);
     }
@@ -2242,7 +2283,9 @@ fn the_input_check_reads_the_affinity_ahead_of_its_first_variable_and_plans_on_t
         let owner = read.cpus.owner();
         let held = usize::try_from(owner).unwrap();
         assert!(mask.contains(held), "{owner} {mask:?}");
-        assert_eq!(cpus_of(Ok(mask), Ok(owner)), Ok(read.cpus));
+        let placed = super::binding::node_of(owner);
+        let pair = cpus_of(Ok(mask), Ok(owner)).map(|pair| pair.on(placed));
+        assert_eq!(pair, Ok(read.cpus));
         assert_eq!(read.plan.shape.cpus, Some(read.cpus));
         for warm in [false, true] {
             let (_, config, _) = read.plan.shape.plan(warm).unwrap();
@@ -2422,7 +2465,8 @@ fn the_pair_is_the_cpu_and_the_set_less_it_and_an_empty_remainder_or_a_failed_re
         "    let set = CpuSet::current();",
         "    let cpu = unsafe { libc::sched_getcpu() };",
         "    let cpu = u32::try_from(cpu).map_err(|_| std::io::Error::last_os_error());",
-        "    cpus_of(set, cpu)",
+        "    let pair = cpus_of(set, cpu)?;",
+        "    Ok(pair.on(super::binding::node_of(pair.owner)))",
     ];
     assert_eq!(code.collect::<Vec<_>>(), read);
 }
@@ -2440,7 +2484,7 @@ fn the_usage_text_states_the_cpu_policy_with_the_refusal_s_word_and_the_record_s
         ..provenance()
     };
     let end = ended((&inputs, "made"), unbound, released(), judge, own);
-    let pair = serde_json::json!({"owner": 9, "recovery": 1});
+    let pair = serde_json::json!({"owner": 9, "recovery": 1, "node": null, "arena_node": 0, "storage_node": 0});
     let record = end.record.as_object().unwrap();
     let keys: Vec<&String> = (record.iter())
         .filter(|(_, value)| **value == pair)
@@ -3977,7 +4021,7 @@ fn a_run_with_no_get_reported_from_the_draining_state_reads_zeros_in_every_phase
     let workload = digest();
     let generator = stated_generator();
     let ahead = format!(
-        r#"{{"authority":"fixture","class":"baseline","clock":"scripted","clock_cause":null,"commit":"0123456789abcdef0123456789abcdef01234567","commit_patches":"{committed}","compare":"whole","concurrency":2,"coverage":"harness","cpus":{{"owner":5,"recovery":3}},"cut":null,"cycle":0,"executable_sha256":"{e}","exit":0,"form":1,"generator":{generator},"#
+        r#"{{"authority":"fixture","class":"baseline","clock":"scripted","clock_cause":null,"commit":"0123456789abcdef0123456789abcdef01234567","commit_patches":"{committed}","compare":"whole","concurrency":2,"coverage":"harness","cpus":{{"arena_node":0,"node":null,"owner":5,"recovery":3,"storage_node":0}},"cut":null,"cycle":0,"executable_sha256":"{e}","exit":0,"fills_in_flight":2,"form":1,"generator":{generator},"#
     );
     let opens = r#"[{"authority":"fixture","coverage":"harness","fallback":null,"format_version":32772,"generation":3,"open":"cold","owner_file":false,"reason_code":"Open","session":12884901894,"warm_reads_peak":null},{"authority":"fixture","coverage":"harness","fallback":"harness","format_version":32772,"generation":3,"open":"cold","owner_file":true,"reason_code":"Unloadable","session":12884901898,"warm_reads_peak":null},{"authority":"fixture","coverage":"harness","fallback":null,"format_version":32772,"generation":3,"open":"cold","owner_file":false,"reason_code":"Open","session":12884901900,"warm_reads_peak":null}]"#;
     let behind = format!(
@@ -4246,7 +4290,7 @@ fn a_get_in_error_reported_from_the_draining_state_is_counted_in_the_record_of_a
 }
 
 #[test]
-fn the_record_line_stays_within_5822_bytes_with_every_count_and_both_patch_sets_at_their_largest() {
+fn the_record_line_stays_within_5895_bytes_with_every_count_and_both_patch_sets_at_their_largest() {
     let storage = plan().shape.storage(false).unwrap();
     let arena = plan().shape.arena(TestPlatform::heap(4096));
     let scratch = Scratch::new();
@@ -4258,6 +4302,7 @@ fn the_record_line_stays_within_5822_bytes_with_every_count_and_both_patch_sets_
     };
     ran.drained = super::phases::PHASES.map(|phase| (phase, most)).to_vec();
     ran.concurrency = u32::MAX;
+    ran.fills = u32::MAX;
     let long = "\u{e9}".repeat(40_000);
     ran.cut = Some(Cut::new(long.clone()));
     let shape = serde_json::json!({
@@ -4339,7 +4384,11 @@ fn the_record_line_stays_within_5822_bytes_with_every_count_and_both_patch_sets_
         (r#""clock_wait_us":18446744073709551615"#, 3),
         (r#""pool_bytes":18446744073709551615"#, 1),
         (r#""concurrency":4294967295"#, 1),
+        (r#""fills_in_flight":4294967295"#, 1),
         (r#""label":"committed""#, 3),
+        (r#""arena_node":0"#, 1),
+        (r#""node":null"#, 1),
+        (r#""storage_node":0"#, 1),
     ];
     let caused = format!("\"clock_cause\":{}", amended.record["clock_cause"]);
     assert_eq!(amended.record["clock_cause"], amended.record["cut"]);
@@ -4351,7 +4400,7 @@ fn the_record_line_stays_within_5822_bytes_with_every_count_and_both_patch_sets_
         + caused.len()
         + objects.len()
         + 2;
-    assert!((1596..=1598).contains(&added), "{added}");
+    assert!((1669..=1671).contains(&added), "{added}");
     assert_eq!(line.matches(&caused).count(), 1, "{caused}");
     for (member, times) in members {
         assert_eq!(line.matches(member).count(), times, "{member}");
@@ -4686,6 +4735,47 @@ fn the_input_check_reads_the_two_words_beside_the_class_characterization_alone()
     }
 }
 
+/// A record states the member `serving` it is handed and holds none otherwise. A run that the rig's look cut states the cut's word, starts no judge and prints no figure.
+#[test]
+fn the_record_states_serving_where_it_is_handed_and_a_run_the_look_cut_gives_no_figure() {
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let mut ran = whole(&scratch);
+    let run = (&inputs, "made");
+    let judge = || Ok::<_, Unjudged>(Vec::new());
+    let fixture = cell_ended(
+        run,
+        Ok(&ran),
+        released(),
+        judge,
+        provenance(),
+        Attached::scripted(),
+    );
+    assert_eq!(fixture.record.get("serving"), None);
+    let serving = serde_json::json!({
+        "clock": "boottime",
+        "period_us": 100_000,
+        "deadline_us": 1_000_000,
+        "reports": {"sent": 12, "ended": 11, "given_up": 1},
+        "answer_us": {"p99": 930, "max": 262_000},
+        "start_gap_us_max": 100_400,
+    });
+    let served = || Attached {
+        serving: Some(serving.clone()),
+        ..Attached::scripted()
+    };
+    let stated = cell_ended(run, Ok(&ran), released(), judge, provenance(), served());
+    assert_eq!(stated.record["serving"], serving);
+    for word in ["read-step window-closed", "read-step serving-withdrawn"] {
+        ran.cut = Some(Cut::new(word));
+        let unstarted = || -> Result<Vec<String>, Unjudged> { panic!("the judge started") };
+        let cut = cell_ended(run, Ok(&ran), released(), unstarted, provenance(), served());
+        assert_eq!((cut.exit, cut.measures.len()), (1, 0), "{word}");
+        assert_eq!(cut.record["cut"], word);
+        assert_eq!(cut.record["serving"], serving, "{word}");
+    }
+}
+
 #[test]
 fn the_record_states_the_clock_the_compare_the_phases_and_the_journal() {
     let scratch = Scratch::new();
@@ -4738,8 +4828,11 @@ fn the_record_states_the_clock_the_compare_the_phases_and_the_journal() {
         notes: Vec::new(),
         pool_bytes: Some(1 << 31),
         concurrency: None,
+        fills_in_flight: None,
         compare: "edges",
         end: super::phases::End::Saturation,
+        serving: None,
+        journal: super::journal::Word::Closed,
     };
     let short = super::phases_tests::short();
     let ended = cell_ended(run, Ok(&short), released(), judge, provenance(), edges);
@@ -4837,4 +4930,48 @@ fn the_edges_compare_refuses_a_workload_with_a_record_below_two_blocks() {
     let refused = pooled(Compare::Edges, seed, &plan, run).err();
     assert_eq!(refused.as_deref(), Some(POOL_SHORT));
     assert!(pooled(Compare::Whole, seed, &plan, run).unwrap().is_none());
+}
+
+#[test]
+fn the_edges_pool_is_drawn_where_memavailable_reads_its_bytes_or_more() {
+    use super::measure::{POOL_UNREAD, available_in, mem_available, pooled_within};
+    use super::ops::{Compare, Pool};
+    let plan = plan();
+    let seed = Tape::parse(TAPE).unwrap().header().seed;
+    let run = super::ops::BLOCKS * 1024;
+    let bytes = Pool::bytes(plan.shape.largest().unwrap(), run).unwrap() as u64;
+    let within = |compare, free: Option<u64>| pooled_within(compare, seed, &plan, run, &|| free);
+    assert!(within(Compare::Edges, Some(bytes)).unwrap().is_some());
+    let short = within(Compare::Edges, Some(bytes - 1)).err().unwrap();
+    let stated = format!(
+        "pool: the bodies of the edges compare take {bytes} bytes of memory and MemAvailable reads {}",
+        bytes - 1
+    );
+    assert_eq!(short, stated);
+    let unread = within(Compare::Edges, None).err();
+    assert_eq!(unread.as_deref(), Some(POOL_UNREAD));
+    assert!(
+        within(Compare::Whole, None).unwrap().is_none(),
+        "the whole compare draws no pool"
+    );
+
+    let meminfo = "MemTotal:       259000000 kB\nMemFree:        1 kB\nMemAvailable:   2097152 kB\nBuffers: 0 kB\n";
+    assert_eq!(available_in(meminfo), Some(1 << 31));
+    let unread = [
+        "MemTotal: 5 kB\n",
+        "MemAvailable: 5\n",
+        "MemAvailable: -5 kB\n",
+        "MemAvailable: 5 MB\n",
+        "MemAvailable:  kB\n",
+        "MemAvailable: 18014398509481984 kB\n",
+        "MemAvailable: 5 kB\nMemAvailable: 6 kB\n",
+        " MemAvailable: 5 kB\n",
+    ];
+    for text in unread {
+        assert_eq!(available_in(text), None, "{text:?}");
+    }
+    assert!(
+        mem_available().is_some_and(|free| free > 0),
+        "this host's reading"
+    );
 }

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 50 |
+| Revision | 51 |
 | Status | DRAFT |
 | Outcome | A shard that needs only a standby keeps serving without one, in a named state. For a fresh need the loop counts the owner as lost; the need does not show whether the shard is served. The census admits each once the cap is raised or an entry is released by its recorded rule; no entry is evicted. A shard whose candidates fail another of the planner's checks then reads that blocker, which the full census had masked, and the procedure the Verification row names for that blocker takes it from there. A shard whose enrollment names no blocker shows its host-side blocker where it has one, which the full census had masked as well, and the procedure step 3's Deviation opens for that blocker takes it from there. A shard whose owner reads lost and that the raise leaves `Protected` with `QuorumUnreachable` goes by the procedure step 3's Deviation opens for that blocker. |
 | Applies to / excludes | A zone whose standby census lists `population_cap` shards; a configured cap below the zone's shard count; and a census that is full under a cap at or above the directory's shard count, where `cap_below` reads null because entries of shards the directory does not list hold places (step 3). Excludes a shard with a slot that cannot attach ([RB-attach-slots](RB-attach-slots.md)). |
@@ -72,7 +72,11 @@
   ([reading the reconciler status](README.md#reading-the-reconciler-status)). The line `times in force` that the
   service prints at its start states both values in force behind `limits:`. With the defaults the window serves
   16 shards inside `standby_target_us`: to hold the target for a wave of K shards, `attach_starts_per_window`
-  is at least K while `attach_window_us` stays as long as `standby_target_us`. An operator changes either field
+  is at least K while `attach_window_us` stays as long as `standby_target_us`. The shards whose named standby
+  the loop reads silent share half of the window, rounded up (`Zone::admit` in `failover/zone_loop/plan.rs`):
+  a wave of K such shards needs `attach_starts_per_window` of at least 2K-1, and the row of a shard that waits
+  behind that half alone, with the window short of `attach_starts_per_window` starts, prints `limit` as
+  `null`. An operator changes either field
   in `{config}`, and the service takes the file at its next start. The limits are members of `status.json` and
   of the status line alone: `status.sealed` holds neither, and the alarm rows read neither.
 

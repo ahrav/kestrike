@@ -242,6 +242,7 @@ pub(super) struct Script {
     pub(super) medium: bool,
     /// The modeled medium's written sectors, by LBA, each one sector long; a sector it lacks reads as zeros.
     pub(super) media: BTreeMap<u64, Vec<u8>>,
+    pub(super) gathered: Vec<Vec<u8>>,
     /// The sector size of the namespace facts the last attach read.
     attached_sector: Option<usize>,
     /// The extended host identifier and transport address of the last connect.
@@ -1002,6 +1003,53 @@ unsafe impl Native for Scripted {
         submit(
             true,
             (ns, qpair, payload),
+            (lba, count),
+            (callback, arg),
+            None,
+        )
+    }
+
+    unsafe fn writev(
+        ns: *mut sys::spdk_nvme_ns,
+        qpair: *mut sys::spdk_nvme_qpair,
+        lba: u64,
+        count: u32,
+        callback: sys::spdk_nvme_cmd_cb,
+        arg: *mut c_void,
+        list: (
+            sys::spdk_nvme_req_reset_sgl_cb,
+            sys::spdk_nvme_req_next_sge_cb,
+        ),
+    ) -> i32 {
+        let (Some(reset), Some(next)) = list else {
+            return -libc::EINVAL;
+        };
+        let sector = SCRIPT.with_borrow(modeled);
+        let mut bytes = Vec::new();
+        let mut first: *mut c_void = std::ptr::null_mut();
+        // SAFETY: the driver passed its own list callbacks with the record's context, and each piece they name is readable for its length.
+        unsafe {
+            reset(arg, 0);
+            let (mut address, mut length) = (std::ptr::null_mut(), 0u32);
+            while next(arg, &mut address, &mut length) == 0 {
+                if first.is_null() {
+                    first = address;
+                }
+                let piece = std::slice::from_raw_parts(address.cast::<u8>(), length as usize);
+                bytes.extend_from_slice(piece);
+            }
+        }
+        if let Some(sector) = sector {
+            SCRIPT.with_borrow_mut(|script| {
+                for (at, bytes) in bytes.chunks(sector).enumerate() {
+                    script.media.insert(lba + at as u64, bytes.to_vec());
+                }
+            });
+        }
+        SCRIPT.with_borrow_mut(|script| script.gathered.push(bytes));
+        submit(
+            true,
+            (ns, qpair, first),
             (lba, count),
             (callback, arg),
             None,

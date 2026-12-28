@@ -9,6 +9,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use super::binding::Journal;
 use super::ops::{Class, SHARDS};
 use super::shape::{Dry, Planner, Record, Values, planned};
 use super::state;
@@ -148,6 +149,8 @@ pub(crate) struct Shape {
 pub(crate) struct Cpus {
     owner: u32,
     recovery: CpuSet,
+    /// The memory node the host states for `owner`; `None` where it states none.
+    node: Option<u32>,
 }
 
 impl Cpus {
@@ -158,6 +161,19 @@ impl Cpus {
     pub(crate) fn recovery(&self) -> CpuSet {
         self.recovery
     }
+
+    pub(crate) fn node(&self) -> Option<u32> {
+        self.node
+    }
+
+    /// The node of the arena and of the storage: `owner`'s, and 0 where the host states none.
+    pub(crate) fn memory_node(&self) -> u32 {
+        self.node.unwrap_or(0)
+    }
+
+    pub(crate) fn on(self, node: Option<u32>) -> Self {
+        Self { node, ..self }
+    }
 }
 
 /// The thread that runs the owner's loop calls `cpus` before the environment's start pins it to `owner`. `cpus` samples the thread's permitted set and then its current CPU, once each. An affinity change between the two samples can place the CPU outside the set.
@@ -166,7 +182,8 @@ pub(crate) fn cpus() -> Result<Cpus, String> {
     // SAFETY: Any thread may call `sched_getcpu` to query its current CPU.
     let cpu = unsafe { libc::sched_getcpu() };
     let cpu = u32::try_from(cpu).map_err(|_| std::io::Error::last_os_error());
-    cpus_of(set, cpu)
+    let pair = cpus_of(set, cpu)?;
+    Ok(pair.on(super::binding::node_of(pair.owner)))
 }
 
 /// When `cpu` falls outside a nonempty `set`, the recovery uses the entire set. Errors start with `recovery-cpus:` and identify the failed read or, when the recovery set is empty, the owner's CPU.
@@ -188,7 +205,12 @@ pub(crate) fn cpus_of(
             "recovery-cpus: the thread may use the owner's CPU {owner} alone"
         ));
     }
-    Ok(Cpus { owner, recovery })
+    let node = None;
+    Ok(Cpus {
+        owner,
+        recovery,
+        node,
+    })
 }
 
 /// Driver environment startup requires `cpus.owner` to be below `spdk_sys::RTE_MAX_LCORE`.
@@ -207,23 +229,43 @@ impl Shape {
         (self.record.as_ref()).map_or_else(|| Values::absent(self.concurrency), Record::values)
     }
 
+    pub(crate) fn node(&self) -> u32 {
+        self.cpus.map_or(0, |cpus| cpus.memory_node())
+    }
+
+    pub(crate) fn placement(&self) -> PlacementConfig {
+        let control_home = self.node() as usize;
+        PlacementConfig { control_home }
+    }
+
+    /// The platform of the storage: where the host states the node of the owner's processor, the storage lies on it.
+    pub(crate) fn platform(&self) -> TestPlatform {
+        super::binding::platform_on(self.cpus.and_then(|cpus| cpus.node()))
+    }
+
     pub(crate) fn largest(&self) -> Result<usize, String> {
         let sizes = (self.classes.iter()).map(|class| class.metadata.checked_add(class.body));
         let largest = sizes.collect::<Option<Vec<_>>>().ok_or("classes: a size")?;
         Ok(largest.into_iter().max().ok_or("classes: none")?)
     }
 
+    pub(crate) fn journaled(&self) -> bool {
+        self.record.as_ref().is_some_and(Record::journal)
+    }
+
     pub(crate) fn layout(&self) -> Result<Layout, String> {
         let extents = (self.largest()? as u64).div_ceil(EXTENT_PAYLOAD) + 1;
         let cap = (self.keys.checked_mul(extents)).ok_or("keys: the entry cap")?;
         let entries = u32::try_from(cap).map_err(|_| "keys: the entry cap")?;
-        let floor = prefix_floor(MIN_SLOTS, cap).ok_or("keys: the prefix floor")?;
+        let planned = (self.journaled().then(|| Journal::laid(self.keys))).flatten();
+        let (slots, delta) = planned.unwrap_or((MIN_SLOTS, DELTA_UNITS));
+        let floor = prefix_floor(slots, cap).ok_or("keys: the prefix floor")?;
         let slot = u32::try_from(slot_units(cap)).map_err(|_| "keys: slot units")?;
-        let units = (floor.checked_add(DELTA_UNITS))
+        let units = (floor.checked_add(delta))
             .and_then(|units| units.checked_next_multiple_of(MAX_ROOT_UNIT / IO_UNIT as u64));
         Ok(Layout {
             units: units.ok_or("keys: the prefix")?,
-            slots: MIN_SLOTS as u32,
+            slots: slots as u32,
             slot_units: slot,
             entries,
         })
@@ -281,11 +323,11 @@ impl Shape {
 
     #[cfg(test)]
     pub(crate) fn pools(&self) -> Result<ValidatedBufferConfig, String> {
-        self.pooled(self.values().pools())
+        self.pooled(self.values().pools(self.node()))
     }
 
     pub(crate) fn cell_pools(&self) -> Result<ValidatedBufferConfig, String> {
-        self.pooled(self.values().cell_pools())
+        self.pooled(self.values().cell_pools(self.node()))
     }
 
     fn pooled(
@@ -343,11 +385,13 @@ impl Shape {
         payload: usize,
         units: u64,
         slots: usize,
-    ) -> crate::storage::VolumeConfig {
-        match self.cpus {
+    ) -> Result<crate::storage::VolumeConfig, String> {
+        let mut volume = match self.cpus {
             Some(cpus) => super::binding::volume_on(cpus.recovery(), payload, units, slots),
             None => crate::storage::test_volume_with(payload, units, slots),
-        }
+        };
+        volume.nodes = super::shape::mask_of(self.node())?;
+        Ok(volume)
     }
 
     pub(super) fn plan(
@@ -358,7 +402,7 @@ impl Shape {
         let payload = self.payload(&layout)?;
         let largest = self.largest()?;
         let slots = usize::try_from(self.keys).map_err(|_| "keys: past usize")? + 1;
-        let mut volume = self.fixture(payload, layout.units, slots);
+        let mut volume = self.fixture(payload, layout.units, slots)?;
         volume.record.chunk_len = CHUNK_LEN;
         let record_units = (largest / IO_UNIT) as u64 + 2;
         volume.alloc_search_words =
@@ -381,6 +425,10 @@ impl Shape {
         let output = window.saturating_mul(recovery.output_bytes / recovery.input_bytes);
         recovery.input_bytes = recovery.input_bytes.max(window);
         recovery.output_bytes = recovery.output_bytes.max(output);
+        if self.journaled() {
+            let sized = (slots, payload / IO_UNIT);
+            recovery.io = Journal::share(recovery, sized, values.buffer_bytes)?;
+        }
         if warm {
             // The plan budgets for `warm_reads` concurrent checkpoint windows and one guard per job above `WINDOWS`.
             let guard = self.guard()?.ok_or("bytes: the warm load's guard")?;
@@ -390,6 +438,8 @@ impl Shape {
             recovery.input_bytes = recovery.input_bytes.max(input);
             recovery.output_bytes = recovery.output_bytes.max(output.saturating_mul(reads));
         }
+        let filling = values.fills.unwrap_or(self.concurrency);
+        let held = self.concurrency.max(filling) as usize;
         let config = StorageConfig {
             page_size: 4096,
             engine_budget: ENGINE_BUDGET,
@@ -403,8 +453,8 @@ impl Shape {
                     .max()
                     .unwrap_or(0),
             ),
-            lease_limit: 2 * self.concurrency as usize + 16,
-            object_rights: (self.concurrency as usize + 1).max(8),
+            lease_limit: 2 * held + 16,
+            object_rights: (held + 1).max(8),
             reader_limit: 2,
             volume,
         };
@@ -412,7 +462,7 @@ impl Shape {
             .validate()
             .map_err(|error| format!("storage config: {error:?}"))?;
         let limits = [slots; SHARDS];
-        let fills = [self.concurrency.max(1) as usize; SHARDS];
+        let fills = [filling.max(1) as usize; SHARDS];
         let index = IndexConfig {
             shards: ShardLimits::Explicit(&limits),
             load: Ratio {
@@ -440,10 +490,9 @@ impl Shape {
 
     pub(crate) fn storage(&self, warm: bool) -> Result<Storage<TestPlatform>, String> {
         let (_, validated, index) = self.plan(warm)?;
-        let placement = PlacementConfig { control_home: 0 };
-        let storage =
-            Storage::initialize_indexed(&validated, index, &placement, TestPlatform::heap(4096))
-                .map_err(|failure| format!("storage: {:?}", failure.error))?;
+        let placement = self.placement();
+        let storage = Storage::initialize_indexed(&validated, index, &placement, self.platform())
+            .map_err(|failure| format!("storage: {:?}", failure.error))?;
         storage.platform.ticks(&[Some(1)]);
         Ok(storage)
     }
@@ -652,9 +701,18 @@ pub(crate) fn warm_reads_peak<D: crate::storage::Disk>(
 pub(crate) struct Storages {
     first: OnceCell<Storage<TestPlatform>>,
     fallback: OnceCell<Storage<TestPlatform>>,
+    pub(crate) journal: Option<ShardRecord>,
 }
 
 impl Storages {
+    /// The storages of a restart behind an open journal: its warm source reads the checkpoint, the cut and the suffixes of `stored`, the store's record.
+    pub(crate) fn behind(stored: Option<ShardRecord>) -> Self {
+        Self {
+            journal: stored,
+            ..Self::default()
+        }
+    }
+
     fn slot<'s, 'a, R: CellRig<'a>>(
         &'s self,
         cell: &'s OnceCell<Storage<TestPlatform>>,
@@ -1276,7 +1334,7 @@ pub(super) fn placed(shape: &Shape, layout: Layout, file: &OwnerFile) -> Result<
     {
         return Err("OwnerFile");
     }
-    if u64::from(named.capture) != layout.units {
+    if !shape.journaled() && u64::from(named.capture) != layout.units {
         return Err("Layout");
     }
     Ok(())
@@ -1287,15 +1345,30 @@ pub(super) fn sourced(
     file: &OwnerFile,
     authority: &ServingAuthority,
 ) -> Result<WarmSource, &'static str> {
+    sourced_from(layout, file, authority, None)
+}
+
+fn sourced_from(
+    layout: Layout,
+    file: &OwnerFile,
+    authority: &ServingAuthority,
+    stored: Option<&ShardRecord>,
+) -> Result<WarmSource, &'static str> {
     if file.session >= authority.session().get() {
         return Err("Session");
     }
+    let named = Some(file.captured.named);
+    let (cut, ancestry) = match stored {
+        Some(stored) if stored.checkpoint == named => (stored.cut, stored.ancestry),
+        Some(_) => return Err("Journal"),
+        None => (0, Ancestry::default()),
+    };
     let record = ShardRecord {
         shard: authority.session().shard(),
         generation: authority.session().generation(),
-        checkpoint: Some(file.captured.named),
-        cut: 0,
-        ancestry: Ancestry::default(),
+        checkpoint: named,
+        cut,
+        ancestry,
         ..super::binding::planned_record()
     };
     WarmSource::new(&record, layout, authority.session(), &fenced(&[])).ok_or("Unnamed")
@@ -1467,7 +1540,7 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
             hooks.admit()?;
             let authority = rig.authority()?;
             note(&mut record, &authority);
-            match sourced(layout, file, &authority) {
+            match sourced_from(layout, file, &authority, storages.journal.as_ref()) {
                 Ok(source) => {
                     let loading = warmed(authority, source);
                     hooks.attach.observe();
@@ -1562,6 +1635,32 @@ pub(super) fn clean_stop_by<'a, R: CellRig<'a>>(
     admit: &mut dyn FnMut() -> Result<(), Cut>,
     draw: impl FnOnce(&mut [u8; 16]) -> Result<(), crate::entropy::EntropyError>,
 ) -> Result<OwnerFile, Cut> {
+    stopped(rig, tenure, None, admit, draw)
+}
+
+/// Stops a tenure whose journal is open: the journal is drained and publishes its last checkpoint, and the owner file names the checkpoint that the store's record names.
+pub(crate) fn clean_stop_journaled<'a, R: CellRig<'a>>(
+    rig: &mut R,
+    tenure: Tenure<'_, 'a, R::Disk>,
+    journal: &mut Journal,
+    admit: &mut dyn FnMut() -> Result<(), Cut>,
+) -> Result<OwnerFile, Cut> {
+    stopped(
+        rig,
+        tenure,
+        Some(journal),
+        admit,
+        crate::entropy::os_entropy,
+    )
+}
+
+fn stopped<'a, R: CellRig<'a>>(
+    rig: &mut R,
+    tenure: Tenure<'_, 'a, R::Disk>,
+    journal: Option<&mut Journal>,
+    admit: &mut dyn FnMut() -> Result<(), Cut>,
+    draw: impl FnOnce(&mut [u8; 16]) -> Result<(), crate::entropy::EntropyError>,
+) -> Result<OwnerFile, Cut> {
     let Tenure {
         mut volume,
         marks,
@@ -1569,7 +1668,7 @@ pub(super) fn clean_stop_by<'a, R: CellRig<'a>>(
         shape,
     } = tenure;
     let dir = (marks.dir(), layout, &shape);
-    let written = checkpoint(rig, dir, &mut volume, admit, draw);
+    let written = checkpoint(rig, dir, &mut volume, journal, admit, draw);
     let shut = shut(rig, volume);
     match written {
         Ok(file) => shut.map(|()| file),
@@ -1618,16 +1717,13 @@ fn bound<'a, R: CellRig<'a>>(rig: &R, (bytes, line): (u64, &str)) -> Result<Stri
     Ok(scope)
 }
 
-fn checkpoint<'a, R: CellRig<'a>>(
-    rig: &mut R,
-    (dir, layout, shape): (&Path, Layout, &Shape),
-    volume: &mut RigVolume<'_, 'a, R::Disk>,
-    admit: &mut dyn FnMut() -> Result<(), Cut>,
-    draw: impl FnOnce(&mut [u8; 16]) -> Result<(), crate::entropy::EntropyError>,
-) -> Result<OwnerFile, Cut> {
-    let failed = |error: std::io::Error| custody_cut("owner-file", &error);
-    // A refusal keeps the owner file.
-    admit()?;
+/// The checkpoint of a clean stop with a closed journal, staged in a set of its own: the stage, its set and its capture's counter.
+type Staged = (StagedCheckpoint, PossiblyNamed, u32);
+
+fn staged<D: crate::storage::Disk>(
+    volume: &RigVolume<'_, '_, D>,
+    layout: Layout,
+) -> Result<(Staged, usize), Cut> {
     let storage = volume.storage();
     let session = volume.session();
     let cap = layout.entries as usize;
@@ -1646,22 +1742,44 @@ fn checkpoint<'a, R: CellRig<'a>>(
         capture: u32::try_from(layout.units).map_err(|_| Cut::new("checkpoint capture"))?,
     };
     let seal = super::binding::seal(storage).ok_or_else(|| Cut::new("checkpoint block-write"))?;
-    let mut stage = StagedCheckpoint::new(
+    let stage = StagedCheckpoint::new(
         seal,
         &mut possible,
         (checkpoint, &entries),
         &EngineBudget::new(usize::MAX),
     )
     .map_err(|error| Cut::new(format!("checkpoint {error:?}")))?;
+    Ok(((stage, possible, counter), entries.len()))
+}
+
+fn checkpoint<'a, R: CellRig<'a>>(
+    rig: &mut R,
+    (dir, layout, shape): (&Path, Layout, &Shape),
+    volume: &mut RigVolume<'_, 'a, R::Disk>,
+    journal: Option<&mut Journal>,
+    admit: &mut dyn FnMut() -> Result<(), Cut>,
+    draw: impl FnOnce(&mut [u8; 16]) -> Result<(), crate::entropy::EntropyError>,
+) -> Result<OwnerFile, Cut> {
+    let failed = |error: std::io::Error| custody_cut("owner-file", &error);
+    // A refusal keeps the owner file.
+    admit()?;
+    let storage = volume.storage();
+    let session = volume.session();
+    let shard = volume.tenure().shard();
+    let (staged, captured) = match journal {
+        Some(journal) => (None, journal.last(rig, volume, admit)?),
+        None => {
+            let (staged, entries) = staged(volume, layout)?;
+            let named = staged.0.named();
+            (Some(staged), Captured { named, entries })
+        }
+    };
     let nonce = crate::entropy::nonce_from(draw)
         .map_err(|error| Cut::new(format!("owner-nonce {error:?}")))?;
     let file = OwnerFile {
         serial: rig.serial().to_owned(),
         session,
-        captured: Captured {
-            named: stage.named(),
-            entries: entries.len(),
-        },
+        captured,
         nonce: u128::from_be_bytes(nonce),
     };
     // A charge refusal returns before owner-file retirement and checkpoint-unit writes.
@@ -1674,6 +1792,25 @@ fn checkpoint<'a, R: CellRig<'a>>(
     }
     let scope = bound(rig, (shape.bytes, &line))?;
     retire_owner((&device, rig.serial()), dir).map_err(failed)?;
+    if let Some((mut stage, possible, counter)) = staged {
+        units(rig, volume, (&possible, &mut stage), admit)?;
+        (storage.cut_intact((shard, session), counter))
+            .map_err(|error| Cut::new(format!("capture {error:?}")))?;
+    }
+    authorize(&device, rig.serial(), line.as_bytes())?;
+    state::publish(dir, state::SCOPE, scope.as_bytes())
+        .map_err(|error| custody_cut("owner-scope", &error))?;
+    state::publish(dir, state::OWNER, line.as_bytes()).map_err(failed)?;
+    Ok(file)
+}
+
+/// Writes each unit of `stage`, in runs of the volume's checkpoint run.
+fn units<'a, R: CellRig<'a>>(
+    rig: &mut R,
+    volume: &mut RigVolume<'_, 'a, R::Disk>,
+    (possible, stage): (&PossiblyNamed, &mut StagedCheckpoint),
+    admit: &mut dyn FnMut() -> Result<(), Cut>,
+) -> Result<(), Cut> {
     let mut out = Vec::with_capacity(super::binding::events(volume));
     let units = stage.units().len() as u32;
     let mut unit = 0;
@@ -1681,7 +1818,7 @@ fn checkpoint<'a, R: CellRig<'a>>(
         // A refusal ends the unit writes.
         admit()?;
         let count = super::binding::checkpoint_run(volume).min(units - unit);
-        super::binding::stage_run(volume, &possible, &mut stage, (unit, count))
+        super::binding::stage_run(volume, possible, stage, (unit, count))
             .map_err(|error| Cut::new(format!("checkpoint-unit {error:?}")))?;
         let done = waited::<R, _>(|| {
             if rig.read_failure().is_some() {
@@ -1709,13 +1846,7 @@ fn checkpoint<'a, R: CellRig<'a>>(
         }
         unit += count;
     }
-    (storage.cut_intact((shard, session), counter))
-        .map_err(|error| Cut::new(format!("capture {error:?}")))?;
-    authorize(&device, rig.serial(), line.as_bytes())?;
-    state::publish(dir, state::SCOPE, scope.as_bytes())
-        .map_err(|error| custody_cut("owner-scope", &error))?;
-    state::publish(dir, state::OWNER, line.as_bytes()).map_err(failed)?;
-    Ok(file)
+    Ok(())
 }
 
 /// `stop` ends the tenure by closing the volume and stopping the driver. It preserves the owner file.

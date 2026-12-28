@@ -799,6 +799,8 @@ pub(super) fn five_phases<'a, B: Bench<'a>>(
             restart_wait_us: None,
             busy: runner.busy,
             concurrency: plan.shape.concurrency,
+            fills: plan.shape.concurrency,
+            journal: Default::default(),
             cut,
         },
         composed: runner.lines.map(Lines::into_text),

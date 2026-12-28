@@ -224,6 +224,14 @@ impl PossiblyNamed {
             .flatten()
     }
 
+    pub fn spare_slot(&self) -> bool {
+        self.free_slot().is_some_and(|first| {
+            let mut taken = self.unavailable();
+            taken.push(first);
+            place(&self.layout, &taken, 0).is_ok()
+        })
+    }
+
     /// The slot a reservation of checkpoint `ck` for a cut of `rows` extent rows would take.
     ///
     /// # Errors
