@@ -144,11 +144,11 @@ struct Zone {
     serving: Serving,
 }
 
-fn deadline() -> NonZeroU32 {
+pub(super) fn deadline() -> NonZeroU32 {
     NonZeroU32::new(20_000_000).unwrap()
 }
 
-fn gate_bounds() -> Bounds {
+pub(super) fn gate_bounds() -> Bounds {
     Bounds::new(1, 1, 10 * S, 600 * S, 300 * S, 30 * S, 0, u64::MAX).unwrap()
 }
 
@@ -3071,6 +3071,52 @@ fn a_retired_host_s_held_report_names_the_volume_of_a_shard_the_directory_omits_
         let answer = requests_beside_a_retired_reporter(down);
         assert_eq!(answer, withheld, "{down:?}");
     }
+}
+
+#[test]
+fn a_retired_host_s_second_report_reaches_the_gate_while_its_instance_runs_and_an_ended_one_is_read_once()
+ {
+    const ENDED: u64 = 1;
+    let mut zone = Zone::new();
+    zone.open(100);
+    zone.rebuild(Vec::new());
+    zone.fixture.world.deliveries.push_back(Delivery::Unknown);
+    zone.fixture.zone.command(zone.handoff(7)).unwrap();
+    zone.step();
+    zone.step();
+    assert_eq!(zone.requests().len(), 1);
+    let listing = zone.fixture.listing.as_mut().unwrap();
+    listing.version += 1;
+    listing.hosts[BYSTANDER as usize - 1].state = DirectoryState::Retired;
+    listing.hosts[ENDED as usize - 1].state = DirectoryState::Retired;
+    zone.instance_state(ENDED, InstanceState::Terminated);
+    zone.silent.push(ENDED);
+    zone.step();
+    let record = zone.record();
+    let (generation, attempts) = (record.generation.get(), record.attempts);
+    zone.bystander = Some(entry(volume(2).as_str(), 2, generation, attempts));
+    let world = &mut zone.fixture.world;
+    world.volume(volume(2), in_use());
+    world.attach(volume(2), instance(TARGET));
+    let from = zone.fixture.world.events().len();
+    for _ in 0..4 {
+        zone.step();
+    }
+    let events = zone.fixture.world.events();
+    let reads = |number: u64| {
+        let read =
+            |event: &&super::world::Event| **event == super::world::Event::Report(host(number));
+        events[from..].iter().filter(read).count()
+    };
+    assert_eq!((reads(BYSTANDER), reads(ENDED)), (4, 1));
+    assert_eq!(zone.unreleased(), 1);
+    zone.publish();
+    let survey = zone.survey();
+    let [every, _] = (zone.fixture.zone.gate_answers(&survey, zone.now_us)).unwrap();
+    assert_eq!(
+        (zone.requests().len(), every.1),
+        (1, vec![Err(Reason::Inventory)])
+    );
 }
 
 #[test]

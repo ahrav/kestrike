@@ -79,6 +79,9 @@ pub struct ZoneLoop<S, L> {
     /// its last accepted report. The value is the duplicate's tag.
     refused: BTreeMap<Host, [u8; TAG_LEN]>,
     reports: ReportMemory,
+    settled: BTreeMap<Host, observe::Settled>,
+    reports_from: Option<Host>,
+    reports_owed: usize,
     instances: InstanceMemory,
     volumes: VolumeMemory,
     /// Per directory shard of the last admitted call, its run of complete views (`VolumeJudgement::streak` and
@@ -197,6 +200,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             tags: BTreeMap::new(),
             refused: BTreeMap::new(),
             reports: ReportMemory::default(),
+            settled: BTreeMap::new(),
+            reports_from: None,
+            reports_owed: 0,
             instances,
             ticks: 0,
             counted_us: None,
