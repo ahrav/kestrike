@@ -1286,7 +1286,8 @@ fn warm<'s, 'a, R: CellRig<'a>>(
             Some(label(&outcome))
         } else if warm.first_damage.is_some() {
             Some("Damage".to_owned())
-        } else if warm.installed != entries as u64 {
+        // The load leaves out each entry whose version the coverage pages of the store hold.
+        } else if warm.installed + warm.omitted != entries as u64 {
             Some("Installed".to_owned())
         } else {
             None

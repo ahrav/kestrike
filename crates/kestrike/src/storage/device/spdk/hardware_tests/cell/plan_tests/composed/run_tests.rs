@@ -245,7 +245,7 @@ fn full_journaled(kind: &'static str, facts: fn(u64) -> Option<AttachFacts>) -> 
     (plan, ran)
 }
 
-/// Rejects a composed run that leaves its journal closed, one whose passes free no block of a device that one host alone reaches, and a restart that opens no journal behind the clean stop.
+/// Rejects a composed run that leaves its journal closed, one whose passes free no block of a device that one host alone reaches, a restart that opens no journal behind the clean stop, and one that opens cold because the load left out the keys which the coverage pages exclude.
 #[test]
 fn a_full_volume_under_the_plan_s_journal_turns_its_ring_on_nvme_and_ends_at_the_region_on_ebs() {
     let nvme = |capacity: u64| {
