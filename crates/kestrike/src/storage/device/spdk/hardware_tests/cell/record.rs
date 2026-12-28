@@ -396,9 +396,11 @@ fn ended_with(
     record["clock"] = json!(attached.clock);
     record["clock_cause"] = json!(attached.clock_cause.as_deref().map(clipped));
     record["shape_selected"] = json!(attached.shape_selected);
-    record["shape_scope"] = json!(SHAPE_SCOPE);
-    let rates = |(operations, bytes)| json!({"operations": operations, "bytes_per_s": bytes});
-    record["volume_rates"] = json!(inputs.volume_rates.map(rates));
+    // A run writes the two members together where it states the rates of its volume, and neither where it states none.
+    if let Some((operations, bytes)) = inputs.volume_rates {
+        record["shape_scope"] = json!(SHAPE_SCOPE);
+        record["volume_rates"] = json!({"operations": operations, "bytes_per_s": bytes});
+    }
     let (shape_run, shape_product) = attached.compared.clone().unzip();
     record["shape_run"] = json!(shape_run);
     record["shape_product"] = json!(shape_product);

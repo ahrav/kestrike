@@ -2885,7 +2885,7 @@ fn a_merge_whose_run_or_unit_directory_overlaps_the_device_directory_is_refused_
     assert_eq!(of_unit(Overlap::StateUnread(denied)), listed);
 }
 
-const RECORD_KEYS: [&str; 54] = [
+const RECORD_KEYS: [&str; 52] = [
     "form",
     "run",
     "cycle",
@@ -2930,10 +2930,8 @@ const RECORD_KEYS: [&str; 54] = [
     "clock",
     "clock_cause",
     "shape_selected",
-    "shape_scope",
     "shape_run",
     "shape_product",
-    "volume_rates",
     "compare",
     "pool_bytes",
     "concurrency",
@@ -4312,7 +4310,7 @@ fn a_run_s_record_of_the_merge_s_keys_with_one_value_the_merge_never_writes_remo
     assert_eq!((exit, &merged["refusal"]), (0, &Value::Null), "{merged}");
     drop(golden);
     let unitless: Value = serde_json::from_str(&earlier_record()).unwrap();
-    assert_eq!(keys_of(&unitless).len(), 24);
+    assert_eq!(keys_of(&unitless).len(), 23);
     let form = unitless["form"].as_u64().unwrap();
     let rows: [(&str, Value); 17] = [
         ("exit", "0".into()),
@@ -4335,7 +4333,9 @@ fn a_run_s_record_of_the_merge_s_keys_with_one_value_the_merge_never_writes_remo
     ];
     let mut changed = Vec::new();
     let mut unlisted = merged.clone();
-    for key in super::merge::COMPARED.iter().filter(|&&key| key != "form") {
+    // The golden units state no rate, so their merge holds no `volume_rates`: the case of the rates holds that key.
+    let unrated = |key: &&&str| !["form", "volume_rates"].contains(*key);
+    for key in super::merge::COMPARED.iter().filter(unrated) {
         unlisted[*key] = Value::Null;
     }
     unlisted["units"] = json!([]);
@@ -4421,7 +4421,7 @@ fn a_run_s_record_of_the_merge_s_keys_with_one_value_the_merge_never_writes_remo
         change(&mut record);
         changed.push((name.to_owned(), record));
     }
-    for key in super::merge::COMPARED.iter().filter(|&&key| key != "form") {
+    for key in super::merge::COMPARED.iter().filter(unrated) {
         let stated = &merged[*key];
         let mut record = merged.clone();
         record[*key] = match stated {
@@ -4432,14 +4432,13 @@ fn a_run_s_record_of_the_merge_s_keys_with_one_value_the_merge_never_writes_remo
         let stated = match *key {
             "shape" => shape("a", 0),
             "pool_bytes" => json!(1_u64 << 31),
-            "volume_rates" => json!({"operations": 256_000, "bytes_per_s": 4_194_304_000_u64}),
             _ => stated.clone(),
         };
         assert!(!stated.is_null(), "{key}");
         let mut record = unitless.clone();
         record[*key] = stated;
         changed.push((format!("no unit beside a stated {key}"), record));
-        if !["shape", "pool_bytes", "volume_rates"].contains(key) {
+        if !["shape", "pool_bytes"].contains(key) {
             let mut record = merged.clone();
             record[*key] = Value::Null;
             changed.push((format!("units beside a null {key}"), record));
@@ -7366,37 +7365,46 @@ fn a_generator_of_no_hit_beside_compared_bytes_is_the_edges_compare_s_alone() {
     }
 }
 
-/// Two units whose runs state other rates of their volumes are refused by the member's name, one rated and one not as well as two of other rates, and two units of one pair of rates merge into a record that holds the pair. A rate of 0 and a member of another form are no record of the measure command. A merge that left the member out of its comparison would sum a host's units over two kinds of volume.
+/// Two units whose runs state other rates of their volumes are refused by the member's name, one rated and one not as well as two of other rates, and two units of one pair of rates merge into a record that holds the pair. Units that state no rate hold neither `volume_rates` nor `shape_scope`, and their merge writes no `volume_rates`. A rate of 0, a member of another form, a null and one of the two members without the other are no record of the measure command. A merge that left the member out of its compared keys would join a rated unit with an unrated one.
 #[test]
 fn units_that_state_other_rates_of_their_volumes_are_refused_by_volume_rates_and_merge_where_both_state_one()
  {
     let rates =
         |operations: u64, bytes: u64| json!({"operations": operations, "bytes_per_s": bytes});
+    let rate = |pair: &mut Pair, at: usize, stated: Value| {
+        set(pair, at, "shape_scope", "the attach alone".into());
+        set(pair, at, "volume_rates", stated);
+    };
     let named = "differs from unit 1 in volume_rates";
     let mut pair = Pair::golden();
-    let stated = (
-        &pair.records[0]["volume_rates"],
-        &pair.records[1]["volume_rates"],
+    for record in &pair.records {
+        let members = record.as_object().unwrap();
+        let written = ["volume_rates", "shape_scope"].map(|member| members.contains_key(member));
+        assert_eq!(written, [false, false], "the golden units state no rate");
+    }
+    let (exit, record) = pair.merged(None);
+    assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
+    assert!(
+        !record.as_object().unwrap().contains_key("volume_rates"),
+        "{record}"
     );
-    assert_eq!(
-        stated,
-        (&Value::Null, &Value::Null),
-        "the golden units state no rate"
-    );
-    set(&mut pair, 1, "volume_rates", rates(256_000, 4_194_304_000));
+    rate(&mut pair, 1, rates(256_000, 4_194_304_000));
     let refusal = refused(&pair, None);
     let by_name = |refusal: &str| refusal.starts_with("unit 2 ") && refusal.ends_with(named);
     assert!(
         by_name(&refusal),
         "a rated unit beside one of no rate: {refusal}"
     );
-    set(&mut pair, 0, "volume_rates", rates(16_000, 4_194_304_000));
+    rate(&mut pair, 0, rates(16_000, 4_194_304_000));
     let refusal = refused(&pair, None);
     assert!(by_name(&refusal), "two kinds of volume: {refusal}");
-    set(&mut pair, 0, "volume_rates", rates(256_000, 4_194_304_000));
+    rate(&mut pair, 0, rates(256_000, 4_194_304_000));
     let (exit, record) = pair.merged(None);
     assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
     assert_eq!(record["volume_rates"], rates(256_000, 4_194_304_000));
+    assert_eq!(keys_of(&record).len(), 24, "the merge's keys and the rates");
+    let again = pair.merged(None);
+    assert_eq!(again, (exit, record), "the rated record is a merge's");
     drop(pair);
     let other = "cell-record is not of the form the measure command writes";
     let malformed = [
@@ -7406,10 +7414,30 @@ fn units_that_state_other_rates_of_their_volumes_are_refused_by_volume_rates_and
         json!({"operations": 256_000, "bytes_per_s": 4_194_304_000_u64, "iops": 1}),
         json!([256_000, 4_194_304_000_u64]),
         json!("256000"),
+        Value::Null,
     ];
     for value in malformed {
-        let refusal = form_refused("volume_rates", value.clone());
-        assert!(refusal.ends_with(other), "{value}: {refusal}");
+        let mut pair = Pair::golden();
+        for at in [0, 1] {
+            rate(&mut pair, at, value.clone());
+        }
+        let refusal = refused(&pair, None);
+        assert!(
+            refusal.starts_with("unit 1 ") && refusal.ends_with(other),
+            "{value}: {refusal}"
+        );
+    }
+    let lone = [
+        ("volume_rates", rates(256_000, 4_194_304_000)),
+        ("shape_scope", "the attach alone".into()),
+        ("shape_scope", Value::Null),
+    ];
+    for (member, value) in lone {
+        let refusal = form_refused(member, value.clone());
+        assert!(
+            refusal.ends_with(other),
+            "{member} alone, {value}: {refusal}"
+        );
     }
 }
 

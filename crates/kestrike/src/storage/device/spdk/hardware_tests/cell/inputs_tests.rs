@@ -1588,7 +1588,7 @@ fn an_admitted_serial_of_another_form_is_refused_by_its_name() {
     assert!(!scratch.path().join("state").exists());
 }
 
-/// If either rate fails the digits-only check of 1 to 18446744073709551615, or exactly one rate is set, validation names both rate variables before state-directory creation. If both are unset, `Inputs::read` returns no rate.
+/// If either rate fails the digits-only check of 1 to 18446744073709551615 or is no UTF-8, or exactly one rate is set, validation names both rate variables before state-directory creation. If both are unset, `Inputs::read` returns no rate.
 #[test]
 fn a_rate_of_another_form_or_one_without_the_other_is_refused_by_name_and_neither_reads_as_no_rate()
 {
@@ -1613,6 +1613,21 @@ fn a_rate_of_another_form_or_one_without_the_other_is_refused_by_name_and_neithe
             let refused = refusal(&whole, &[(name, rate), (other, "4096")]);
             assert_eq!(refused, named, "{name} {rate:?}");
         }
+        let beside = given(&whole, &[(other, "4096")]);
+        let torn = on_low_cpus(|| {
+            let read = cell_checked(
+                &|word| match word.strip_prefix("KESTRIKE_CELL_") == Some(name) {
+                    true => Some(OsString::from_vec(vec![b'1', 0xff])),
+                    false => beside.get(word).cloned().map(Into::into),
+                },
+            );
+            read.err()
+        });
+        let named = format!(
+            "KESTRIKE_CELL_{name}: 1\u{fffd}: a value in UTF-8: KESTRIKE_CELL_VOLUME_IOPS and \
+             KESTRIKE_CELL_VOLUME_BYTES_PER_SEC are the two rates a volume is provisioned for"
+        );
+        assert_eq!(torn, Some(named), "{name}: no UTF-8");
         let lone = format!(
             "KESTRIKE_CELL_VOLUME_IOPS and KESTRIKE_CELL_VOLUME_BYTES_PER_SEC are set together or not at all, and KESTRIKE_CELL_{name} alone is set: they are the two rates a volume is provisioned for"
         );

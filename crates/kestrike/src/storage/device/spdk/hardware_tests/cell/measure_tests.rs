@@ -4026,7 +4026,7 @@ fn a_run_with_no_get_reported_from_the_draining_state_reads_zeros_in_every_phase
     );
     let opens = r#"[{"authority":"fixture","coverage":"harness","fallback":null,"format_version":32772,"generation":3,"open":"cold","owner_file":false,"reason_code":"Open","session":12884901894,"warm_reads_peak":null},{"authority":"fixture","coverage":"harness","fallback":"harness","format_version":32772,"generation":3,"open":"cold","owner_file":true,"reason_code":"Unloadable","session":12884901898,"warm_reads_peak":null},{"authority":"fixture","coverage":"harness","fallback":null,"format_version":32772,"generation":3,"open":"cold","owner_file":false,"reason_code":"Open","session":12884901900,"warm_reads_peak":null}]"#;
     let behind = format!(
-        r#""hugepages":null,"install_patches":{installed},"io":null,"journal":"closed","judge":null,"kernel_read":"ok","kind":"made","limit":null,"load_end":"0.40 0.50 0.60","load_source":"/proc/loadavg","load_start":"0.10 0.20 0.30","measures":0,"opens":{opens},{WHOLE_WRITTEN}"phases":["load","steady","saturation","restart","refill"],"pool_bytes":null,"release":null,"restart_wait_us":null,"run":"made-run-1","rustc":{rustc},"samples_sha256":"{a}","seed":6,"shape":null,"shape_product":null,"shape_run":null,"shape_scope":"the attach alone: the command table and its shares, the read-ahead, the storage poll, the buffers and the open writes; the requests and the fills in flight, the index, the storage's marks and the end of a fill refused for want of a run are the cell's own","shape_selected":null,"targets_sha256":"{b}","teardown":null,"tools_sha256":"{f}","unstopped":null,"verdict":"none","volume_rates":null,"warm":{{"install_run":1048576}},"wc_manifest_sha256":"{c}","workload_sha256":"{workload}"}}"#
+        r#""hugepages":null,"install_patches":{installed},"io":null,"journal":"closed","judge":null,"kernel_read":"ok","kind":"made","limit":null,"load_end":"0.40 0.50 0.60","load_source":"/proc/loadavg","load_start":"0.10 0.20 0.30","measures":0,"opens":{opens},{WHOLE_WRITTEN}"phases":["load","steady","saturation","restart","refill"],"pool_bytes":null,"release":null,"restart_wait_us":null,"run":"made-run-1","rustc":{rustc},"samples_sha256":"{a}","seed":6,"shape":null,"shape_product":null,"shape_run":null,"shape_selected":null,"targets_sha256":"{b}","teardown":null,"tools_sha256":"{f}","unstopped":null,"verdict":"none","warm":{{"install_run":1048576}},"wc_manifest_sha256":"{c}","workload_sha256":"{workload}"}}"#
     );
     assert_eq!(
         end.record.to_string(),
@@ -4436,9 +4436,10 @@ fn the_record_line_stays_within_6560_bytes_with_every_count_and_both_patch_sets_
     assert!(line.len() <= bound, "{}", line.len());
 }
 
-/// A record states the two rates of its run's inputs under `volume_rates`, as `operations` and `bytes_per_s`, and null where the run states none. A writer that assumed a rate would state one for the second record.
+/// A record states the two rates of its run's inputs under `volume_rates`, as `operations` and `bytes_per_s`, beside `shape_scope`, and a run that states none writes neither member. A writer that assumed a rate would state one for the second record, and one that wrote a null there would change the bytes of every record of a run at no rate.
 #[test]
-fn a_record_states_its_run_s_two_rates_under_volume_rates_and_null_where_the_run_states_none() {
+fn a_record_states_its_run_s_two_rates_under_volume_rates_beside_shape_scope_and_neither_where_the_run_states_none()
+ {
     let scratch = Scratch::new();
     let ran = whole(&scratch);
     let judge = || Ok::<_, Unjudged>(Vec::new());
@@ -4449,6 +4450,11 @@ fn a_record_states_its_run_s_two_rates_under_volume_rates_and_null_where_the_run
     let end = ended((&rated, "made"), Ok(&ran), released(), judge, provenance());
     let stated = serde_json::json!({"operations": 256_000, "bytes_per_s": 4_194_304_000_u64});
     assert_eq!(end.record["volume_rates"], stated);
+    assert!(
+        end.record["shape_scope"]
+            .as_str()
+            .is_some_and(|scope| scope.starts_with("the attach alone"))
+    );
     let unrated = inputs(scratch.path());
     let end = ended(
         (&unrated, "made"),
@@ -4457,8 +4463,10 @@ fn a_record_states_its_run_s_two_rates_under_volume_rates_and_null_where_the_run
         judge,
         provenance(),
     );
-    assert_eq!(end.record["volume_rates"], serde_json::Value::Null);
-    assert!(end.record.as_object().unwrap().contains_key("volume_rates"));
+    let members = end.record.as_object().unwrap();
+    let written = ["volume_rates", "shape_scope"].map(|member| members.contains_key(member));
+    assert_eq!(written, [false, false]);
+    assert!(members.contains_key("shape_selected"));
 }
 
 #[test]

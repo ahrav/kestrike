@@ -39,15 +39,18 @@ among them where it is nonzero; and under shape_selected whether the product's o
 volume attach of the run over the attached drive: true, false, or null where the run attached no volume; under
 shape_run the bounds the owner ran the attached volume under, read from that volume, and under shape_product the
 same members of the host's plan for the attached device, both null where the run attached no volume: a run whose
-two objects differ in a member is no run of the product. The three members cover the attach alone, and RECORD
-says so under shape_scope. Of the host's plan a run with no shape record takes the command table, its read and
+two objects differ in a member is no run of the product. The three members cover the attach alone, and the
+RECORD of a run that states its volume's rates says so under shape_scope. Of the host's plan a run with no
+shape record takes the command table, its read and
 write shares, the read-ahead, the storage poll, the buffers and the bound on open writes. Under every shape the
 run keeps its own requests in flight, which rates.concurrency gives, its own fills in flight, which
 KESTRIKE_CELL_FILLS_IN_FLIGHT states below, its own index, with a fill record for each of those fills, its own
 marks on the storage, which are none, and its own end for a fill that the storage refuses for want of a run: a
 true shape_selected beside two equal objects states the product's attach, and the rest of the owner is the
-cell's. An attach whose driver grants fewer commands than its table asks is refused with the attach's variant
-Table and the run ends with that open refused, where a shipped owner lowers its plan to the grant. Two
+cell's. A device whose driver grants fewer commands than the run's table asks is refused in two places, where
+a shipped owner lowers its plan to the grant: the run's first zeroing reads the grant ahead of its first write
+and cuts the run as `table DepthExceedsDevice`, with no open entry, and an open's attach is refused with the
+attach's variant Table and the run ends with that open refused. Two
 runs compare by the members of io and shape; the digest names the file.
 A recovery helper pool of the test build waits up to 60 seconds at each receive of a running job's terminal,
 and one poll of the owner makes up to 34 such receives back to back, the tenure's adoption bound, where a
@@ -329,15 +332,17 @@ or more: the volume_iops of an owner's configuration. It is set beside KESTRIKE_
 at all.
 Optional: KESTRIKE_CELL_VOLUME_BYTES_PER_SEC, the bytes a second the volume is provisioned for, a whole number
 of 1 or more: the volume_bytes_per_sec of an owner's configuration. One of the two without the other is refused
-by both names, and so is one of another form, a 0 and a count past 18446744073709551615 among them, with the
-rule its value breaks. Where both are set, the input check asks the host's plan for an owner's start on the workload's
+by both names, and so is one of another form, a value that is not UTF-8, a 0 and a count past
+18446744073709551615 among them, with the rule its value breaks. Where both are set, the input check asks the
+host's plan for an owner's start on the workload's
 kind at these rates, under the reservation limits the command's owner serves under, and refuses, ahead of the
 state directory and in the plan's words, a rate that an owner's start refuses and a table that the rates and
 the Report deadline do not hold. A plan that stands gives the run its attach: where KESTRIKE_CELL_SHAPE is unset
 the tenure attaches with the shape, the storage poll, the buffers and the bound on open writes that plan derives
 from the rates, and under either shape_selected, shape_run and shape_product are judged against that plan. A kind
 the product plans no start for takes no rate. RECORD states the two under volume_rates, as operations and
-bytes_per_s, and null where they are unset; unset, a run plans, attaches and records as it did.
+bytes_per_s, beside shape_scope; unset, a run plans, attaches and records as it did, and its RECORD holds
+neither member.
 Optional: KESTRIKE_CELL_COMPARE, the source of a fill's body and the compare of a hit's bytes: whole or edges,
 and whole where the variable is unset. Another word, an empty one included, is refused at the input check.
 RECORD states the word under compare.
@@ -1017,23 +1022,32 @@ impl Inputs {
         let step =
             step.map(|pair| descriptors(&pair).ok_or_else(|| Reader::refused("STEP", &pair, rule)));
         let step = step.transpose()?;
-        let count = |short: &str, rule: &str| {
-            let refused = |count: &String| Reader::refused(short, count, rule);
-            let count = reader.set(short)?;
-            (count.map(|count| above_zero(&count).ok_or_else(|| refused(&count)))).transpose()
-        };
-        let hugepages = count("HUGEPAGES", COUNT)?;
+        let hugepages = reader.set("HUGEPAGES")?;
+        let hugepages = hugepages.map(|count| {
+            above_zero(&count).ok_or_else(|| Reader::refused("HUGEPAGES", &count, COUNT))
+        });
+        let hugepages = hugepages.transpose()?;
         let admitted_serial = reader.set("ADMITTED_SERIAL")?;
         if let Some(serial) = &admitted_serial {
             let rule = "1 to 20 printable ASCII characters with no space and no =";
             Reader::held("ADMITTED_SERIAL", serial, rule, serial_formed(serial))?;
         }
+        // A refusal of a rate names both variables behind the rule its value breaks, a value that is no UTF-8 as well.
+        let rate = |short: &str| {
+            let refused =
+                |rate: &str, rule: &str| Reader::refused(short, rate, &format!("{rule}: {RATES}"));
+            let Some(rate) = (reader.0)(&Reader::name(short)) else {
+                return Ok(None);
+            };
+            let rate = rate.into_string();
+            let rate = rate.map_err(|torn| refused(&torn.to_string_lossy(), "a value in UTF-8"))?;
+            above_zero(&rate)
+                .map(Some)
+                .ok_or_else(|| refused(&rate, COUNT))
+        };
         // The bound on the command table takes the lesser of the two rates, so one without the other would
         // bind a run by half of what the volume guarantees.
-        let volume_rates = match (
-            count("VOLUME_IOPS", RATE)?,
-            count("VOLUME_BYTES_PER_SEC", RATE)?,
-        ) {
+        let volume_rates = match (rate("VOLUME_IOPS")?, rate("VOLUME_BYTES_PER_SEC")?) {
             (None, None) => None,
             (Some(operations), Some(bytes)) => Some((operations, bytes)),
             (Some(_), None) => return Err(lone_rate("VOLUME_IOPS")),
@@ -1065,8 +1079,8 @@ impl Inputs {
 
 const COUNT: &str = "a whole number of digits alone, 1 to 18446744073709551615";
 
-/// A refusal of either rate names both variables.
-const RATE: &str = "a whole number of digits alone, 1 to 18446744073709551615: KESTRIKE_CELL_VOLUME_IOPS and KESTRIKE_CELL_VOLUME_BYTES_PER_SEC are the two rates a volume is provisioned for";
+/// A refusal of either rate names both variables, behind the rule its value breaks.
+const RATES: &str = "KESTRIKE_CELL_VOLUME_IOPS and KESTRIKE_CELL_VOLUME_BYTES_PER_SEC are the two rates a volume is provisioned for";
 
 /// The refusal of one rate of the volume that is set without the other: it names both variables.
 fn lone_rate(set: &str) -> String {
