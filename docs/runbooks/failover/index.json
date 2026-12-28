@@ -2638,6 +2638,11 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/storage/device/shape.rs",
+     "symbol": "pub struct AttachShape",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/host/duties.rs",
      "symbol": "fn settle",
      "sha256": null
