@@ -1,12 +1,15 @@
 //! A host's start can resume a first acquisition or leave it to the next start.
 
 use super::super::cause::Cause;
+use super::super::duties::{Duties, Records};
 use super::super::exit::Rerun;
 use super::super::held_shape_key_tests::pages;
 use super::super::recover::Recovery;
-use super::super::recover_tests::class_of;
+use super::super::recover_tests::{Identity, class_of};
+use super::super::serve::loop_tests::staged_restart_as;
 use super::resume::{Behind, fence_of, first_start_ending, resumed_start, resumed_through};
 use super::*;
+use crate::bind::refusal_marker_tests as marker_tests;
 use crate::failover::attachments::{ControlPlane, Unlisted};
 use crate::failover::fresh::Check;
 use crate::failover::fresh::tests::twin::{Life, Seam};
@@ -15,6 +18,7 @@ use crate::failover::report::{
     Ended as Label, Phase, RecordedRole, Recovery as Reported, RecoveryCheck, RecoveryKind,
     RecoveryNext, RecoveryOutcome,
 };
+use crate::failover::takeover::tests::{c_host, instance_of};
 use crate::storage::CacheVersion;
 use crate::storage::page_coverage::{Interval, encode_entries, page_of};
 use crate::storage::store::sim::{Arm, MemLog, Point, hooked};
@@ -415,24 +419,67 @@ fn a_resume_that_succeeds_over_a_table_with_a_command_out_holds_at_its_bumped_te
     }
 }
 
+const INVALIDATED: (u64, u64) = (5, 9);
+
+fn acknowledged_by_the_displaced_owner(store: &Shared, key: [u8; 32]) {
+    let kept = marker_tests::displaced_owner();
+    let own = Identity {
+        host: c_host(),
+        pair: kept.pair(),
+        local: marker_tests::displaced_owner,
+    };
+    let holder = Holder {
+        volume: VolumeId::new(&kept.binding().volume).unwrap(),
+        host: own.host,
+        instance: instance_of(own.host),
+    };
+    let registry = shared_table(vec![registrant(own.pair, 1, true)]);
+    let volume = (store.clone(), media(MEDIA));
+    staged_restart_as(own, (volume, registry), |mut stage| {
+        let lane = Lane::inline(client(store), stage.storage);
+        let mut duties = Duties::new(
+            (&HostGate::qualified(), StandbyGate::qualified()),
+            lane,
+            Records {
+                holder,
+                instance: &|host| Some(instance_of(host)),
+            },
+            None,
+            super::super::lane::tests::bounds(),
+            periods(),
+        );
+        let (mut sent, mut answered) = (None, None);
+        let (served, _) = stage.serve_until(
+            |rounds, _, stop| {
+                let mut client = rounds.client.borrow_mut();
+                if client.state() != SessionState::Active {
+                    return;
+                }
+                let (low, high) = INVALIDATED;
+                sent = sent.or_else(|| client.invalidate(key, low, high).ok());
+                answered = answered.or_else(|| client.take_invalidated());
+                stop.store(answered.is_some(), Ordering::Release);
+            },
+            |owner, now| duties.turn(owner, now),
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        let answered = answered.expect("the owner's INVALIDATED");
+        assert_eq!(
+            (Some(answered.request), answered.key),
+            (sent, key),
+            "the serving owner acknowledged the client's INVALIDATE"
+        );
+        assert_eq!((answered.low, answered.high), INVALIDATED);
+    });
+}
+
 #[test]
 fn a_first_start_of_a_flipped_spare_s_host_that_ended_behind_its_bump_is_resumed_and_serves() {
-    let flipped = crate::bind::refusal_marker_tests::flipped_shard();
-    let generation = fresh_tests::shard_now(&flipped).generation.get();
+    let store = marker_tests::spared_shard();
     let key = object_key(3);
-    let page = Key::Page(shard(), page_of(&key, fresh_tests::shard_record(0).pages));
-    let invalidated = CoveragePage {
-        fence: ((generation - 1) << 32) | 4,
-        saturated: false,
-        entries: encode_entries(&[(
-            key,
-            Interval::new(CacheVersion(5), CacheVersion(9)).unwrap(),
-        )]),
-    };
-    let mut displaced = client(&flipped);
-    let read = displaced.read::<CoveragePage>(page).unwrap();
-    displaced.replace(&read, invalidated.clone()).unwrap();
-    let volume = super::resume::first_start_over(flipped, Behind::Bump);
+    acknowledged_by_the_displaced_owner(&store, key);
+    marker_tests::flip_onto_the_spare(&store);
+    let volume = super::resume::first_start_over(store, Behind::Bump);
     let served = resumed_start(&volume, Behind::Bump, 2, |staged| {
         let mut stage = staged.unwrap_or_else(|short| panic!("{short:?}"));
         let fencing = stage.owner.as_mut().unwrap().coverage_mut().unwrap();
@@ -441,10 +488,15 @@ fn a_first_start_of_a_flipped_spare_s_host_that_ended_behind_its_bump_is_resumed
         serve_one_fill(stage, None)
     });
     assert_eq!(served, whole());
+    let record = fresh_tests::shard_now(&volume.store);
+    let page = Key::Page(shard(), page_of(&key, record.pages));
     let kept = client(&volume.store).read::<CoveragePage>(page).unwrap();
+    let (low, high) = INVALIDATED;
+    let interval = Interval::new(CacheVersion(low), CacheVersion(high)).unwrap();
     let fenced = CoveragePage {
-        fence: (generation << 32) | 4,
-        ..invalidated
+        fence: (record.generation.get() << 32) | 4,
+        saturated: false,
+        entries: encode_entries(&[(key, interval)]),
     };
     assert_eq!(kept.value(), &fenced);
 }

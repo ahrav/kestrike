@@ -23,10 +23,13 @@ use crate::failover::records::{
 use crate::failover::report::{
     RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryRefusal, RecoveryStatus, StoreClass,
 };
+use crate::failover::restart::tests::volume_record_of;
 use crate::failover::restart::{self, Driver, Failed, Local, LocalSource};
 use crate::failover::retire::Target;
 use crate::failover::takeover;
-use crate::failover::takeover::tests::{c_host, c_pair, designate, stored_c, takeover_of};
+use crate::failover::takeover::tests::{
+    bound_record, c_host, c_pair, designate, instance_of, stored_c, takeover_of,
+};
 use crate::host::recover::{Role, role};
 use crate::storage::activation::RECORD_LEN;
 use crate::storage::gate_fixture::encode_report;
@@ -720,11 +723,17 @@ fn new_shard() -> Shared {
     store(created, volume_record())
 }
 
-pub(crate) fn flipped_shard() -> Shared {
-    let own = volume_record();
+pub(crate) fn displaced_owner() -> LocalRecord {
     let displaced = crate::failover::records::VolumeId::new("vol-0c").unwrap();
+    bound_record(instance_of(c_host()), displaced, (4 << 32) | 9, 0x5c)
+}
+
+pub(crate) fn spared_shard() -> Shared {
+    let own = volume_record();
+    let displaced = displaced_owner();
+    let volume = crate::failover::records::VolumeId::new(&displaced.binding().volume).unwrap();
     let prior = ShardRecord {
-        active: displaced,
+        active: volume,
         owner: c_host(),
         attempts: 2,
         spare: Some((own.volume, holder().host)),
@@ -733,26 +742,33 @@ pub(crate) fn flipped_shard() -> Shared {
     let store = Shared::new();
     crate::storage::store_tests::seed_shard(&store, prior);
     let mut seed = client(&store);
-    let old = VolumeRecord {
-        volume: displaced,
-        ..crate::failover::poll_tests::volume(VolumeState::Active, c_host())
-    };
-    seed.create(Key::Volume(displaced), old).unwrap();
+    let old = volume_record_of(volume, c_host(), displaced.pair());
+    seed.create(Key::Volume(volume), old).unwrap();
     let spare = VolumeRecord {
         state: VolumeState::Fresh,
         shard: Some(prior.shard),
         ..own
     };
     seed.create(Key::Volume(spare.volume), spare).unwrap();
-    Reconciler::new(client(&store))
+    store
+}
+
+pub(crate) fn flip_onto_the_spare(store: &Shared) {
+    let prior = shard_now(store);
+    Reconciler::new(client(store))
         .flip(&StandbyGate::qualified(), shard(), Target::of(&prior))
         .unwrap();
-    let flipped = shard_now(&store);
+    let flipped = shard_now(store);
     assert_eq!(
         (flipped.owner, flipped.active, flipped.attempts),
         (holder().host, holder().volume, 0)
     );
     assert!(flipped.generation > prior.generation);
+}
+
+pub(crate) fn flipped_shard() -> Shared {
+    let store = spared_shard();
+    flip_onto_the_spare(&store);
     store
 }
 
