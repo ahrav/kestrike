@@ -540,12 +540,7 @@ impl Host {
         let shown = |entry: &Path| self.shown(&mounts, entry).ok().and_then(Self::read);
         let identity =
             |entry: &Path| (self.shown(&mounts, entry).ok()).and_then(Self::identity_field);
-        let opened = |class: &Path| {
-            CString::new(class.as_os_str().as_bytes())
-                .map_err(io::Error::from)
-                .and_then(|path| Directory::open(libc::AT_FDCWD, &path))
-        };
-        let controllers = match self.shown(&mounts, &class).and_then(opened) {
+        let controllers = match self.listing(&mounts, &class) {
             Ok(controllers) => controllers,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(absent(None)),
             Err(_) => return Err(IdentityError::Unverifiable("controllers")),
@@ -638,6 +633,12 @@ impl Host {
         })
     }
 
+    fn listing(&self, mounts: &Mounts<'_>, listing: &Path) -> io::Result<Directory> {
+        let shown = self.shown(mounts, listing)?;
+        let path = CString::new(shown.as_os_str().as_bytes())?;
+        Directory::open(libc::AT_FDCWD, &path)
+    }
+
     pub(super) fn names_opened(path: &Path, opened: &libc::stat) -> bool {
         fs::metadata(path).is_ok_and(|now| (now.dev(), now.ino()) == (opened.st_dev, opened.st_ino))
     }
@@ -647,6 +648,10 @@ impl Host {
     /// function has left the host. `false` covers both a listed `bdf` and
     /// an inconclusive scan: a failed, covered or partial read of the
     /// listing leaves `bdf`'s status uncertain.
+    ///
+    /// A directory read can omit an entry that exists, so the answer is
+    /// `true` only where a lookup of `bdf` in the opened listing, with
+    /// `AT_SYMLINK_NOFOLLOW`, also fails with `NotFound`.
     ///
     /// A listing removed after its open reads as an empty one, so the
     /// answer is `true` only where, at the scan's end, the listing's path
@@ -663,12 +668,7 @@ impl Host {
         let Ok(mounts) = Mounts::of(&text, self) else {
             return false;
         };
-        let opened = self.shown(&mounts, &devices).and_then(|listing| {
-            CString::new(listing.as_os_str().as_bytes())
-                .map_err(io::Error::from)
-                .and_then(|path| Directory::open(libc::AT_FDCWD, &path))
-        });
-        let Ok(listing) = opened else {
+        let Ok(listing) = self.listing(&mounts, &devices) else {
             return false;
         };
         let Ok(at_open) = listing.status() else {
@@ -3683,12 +3683,12 @@ fn built_in_layout_driver(table: &Path) -> Option<bool> {
 /// that sysfs lists under its controller, the kernel uses the controller
 /// number in all three names and the namespace number in both namespace
 /// device names. Both numbers must use canonical decimal spelling and fit
-/// in an `i32`.
+/// in an `i32`, and the namespace number must be at least 1.
 fn character_names(namespace: &str) -> Option<(String, String)> {
     let numbers = namespace.strip_prefix("nvme")?;
     let (controller, id) = numbers.split_once('n')?;
-    let spelled = |digits: &str| canonical_number::<i32>(digits.as_bytes()).is_some();
-    (spelled(controller) && spelled(id))
+    let spelled = |digits: &str| canonical_number::<i32>(digits.as_bytes());
+    (spelled(controller).is_some() && spelled(id).is_some_and(|id| id >= 1))
         .then(|| (format!("nvme{controller}"), format!("ng{numbers}")))
 }
 

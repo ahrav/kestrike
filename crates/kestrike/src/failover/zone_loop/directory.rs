@@ -84,6 +84,12 @@ pub struct HostEntry {
     pub state: DirectoryState,
 }
 
+impl HostEntry {
+    pub fn placed(&self, named: bool) -> bool {
+        self.state != DirectoryState::Retired || named
+    }
+}
+
 /// One shard of the zone. The entry is eight-byte aligned, so it fills 32 bytes and a sort moves it in two 16-byte
 /// loads; its fields end at 28 bytes and would leave it four-byte aligned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

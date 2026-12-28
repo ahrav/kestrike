@@ -9073,6 +9073,144 @@ fn a_silent_cancel_frees_its_wire_binding_and_keeps_custody_until_the_read_drain
     assert_eq!(owner.census().live(), 0);
 }
 
+/// When the client cancels two GETs before its next poll, each with a read command held at the device, the owner's draining count goes from 0 to 2 in one turn and the volume quarantines both held commands.
+#[test]
+fn two_requests_ended_in_one_turn_each_have_their_running_read_cancelled() {
+    let object = payload(900, 31);
+    let storage = storage(8);
+    let buffers = arena(8);
+    let receive = pool();
+    let client_pool = pool();
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let (client_end, owner_end, net) = network(64, 8384, 31, [Faults::default(); 2]);
+    let (mut owner, control) = start(
+        &storage,
+        &buffers,
+        &receive,
+        &[(key(1), 0, &object)],
+        vec![owner_end],
+    );
+    let mut client = client(0, &client_pool, &releases, client_end);
+    let nets = [net];
+    let turn = open(&mut client, &mut owner, &control, &nets, 0);
+    let first = client
+        .get(key(1), 0, 1 << 20, turn * 100, 30_000_000)
+        .unwrap();
+    let (first_token, turn) = hold_next_read(&mut client, &mut owner, &control, &nets[0], turn);
+    let second = client
+        .get(key(1), 0, 1 << 20, turn * 100, 30_000_000)
+        .unwrap();
+    let (second_token, mut turn) =
+        hold_next_read(&mut client, &mut owner, &control, &nets[0], turn);
+    assert_ne!(first_token, second_token);
+    assert_eq!(owner.volume_report().quarantines, 0);
+    client.cancel(first);
+    client.cancel(second);
+    let mut draining = vec![owner.census().draining];
+    for _ in 0..50 {
+        turn = drive(
+            &mut [&mut client],
+            &mut owner,
+            &control,
+            &nets,
+            turn,
+            1,
+            |_| false,
+        );
+        let now = owner.census().draining;
+        if draining.last() != Some(&now) {
+            draining.push(now);
+        }
+    }
+    assert_eq!(draining, [0, 2]);
+    for id in [first, second] {
+        assert_eq!(client.outcome(id), Some(Outcome::Failed(Status::Cancelled)));
+    }
+    assert_eq!(owner.volume_report().quarantines, 2);
+    control.release(first_token);
+    control.release(second_token);
+    drive(
+        &mut [&mut client],
+        &mut owner,
+        &control,
+        &nets,
+        turn,
+        50,
+        |_| false,
+    );
+    assert_eq!(owner.census().live(), 0);
+}
+
+#[test]
+fn a_pass_visits_the_reads_at_the_slots_its_events_name() {
+    let object = payload(900, 31);
+    let storage = crate::storage::owner_fixture::storage_reading_ahead(8);
+    let buffers = arena(12);
+    let receive = pool();
+    let client_pool = pool();
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let (client_end, owner_end, net) = network(64, 8384, 31, [Faults::default(); 2]);
+    let (mut owner, control) = start(
+        &storage,
+        &buffers,
+        &receive,
+        &[(key(1), 0, &object)],
+        vec![owner_end],
+    );
+    let mut client = client(0, &client_pool, &releases, client_end);
+    let nets = [net];
+    let mut turn = open(&mut client, &mut owner, &control, &nets, 0);
+    let mut gets = Vec::new();
+    for _ in 0..2 {
+        let id = client
+            .get(key(1), 0, 1 << 20, turn * 100, 30_000_000)
+            .unwrap();
+        let (token, next) = hold_next_read(&mut client, &mut owner, &control, &nets[0], turn);
+        gets.push((id, token));
+        turn = next;
+    }
+    assert_eq!(owner.pass_visits(), (0, 2));
+    client.cancel(gets[0].0);
+    let mut turn = drive(
+        &mut [&mut client],
+        &mut owner,
+        &control,
+        &nets,
+        turn,
+        20,
+        |_| false,
+    );
+    assert_eq!(owner.census().draining, 1);
+    assert_eq!(owner.pass_visits(), (1, 2));
+    control.release(gets[1].1);
+    for _ in 0..50 {
+        if owner.pass_visits().1 != 2 {
+            break;
+        }
+        turn = drive(
+            &mut [&mut client],
+            &mut owner,
+            &control,
+            &nets,
+            turn,
+            1,
+            |_| false,
+        );
+    }
+    assert_eq!(owner.pass_visits(), (1, 3));
+    control.release(gets[0].1);
+    drive(
+        &mut [&mut client],
+        &mut owner,
+        &control,
+        &nets,
+        turn,
+        200,
+        |clients| clients[0].outcome(gets[1].0).is_some(),
+    );
+    assert_eq!(client.outcome(gets[1].0), Some(Outcome::Complete));
+}
+
 /// Microseconds the owner lets a GET wait: 50 turns of 100 us.
 const REUSE_MAX_WAIT_US: u64 = 5_000;
 

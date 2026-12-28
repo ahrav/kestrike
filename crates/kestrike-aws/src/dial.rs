@@ -292,8 +292,9 @@ impl Connector<()> for Dial {
 ///
 /// KEPT-ANSWER: a helper records each answer that holds an address, also
 /// where the call that started it has returned. A send for the recorded
-/// address that no longer serves fails the connect, which is `Unsent`, and
-/// the send makes one attempt.
+/// target takes that answer while its age is below `KEPT`. Where a recorded
+/// address no longer serves, the connect fails, which is `Unsent`, and the
+/// send makes one attempt.
 #[derive(Debug)]
 pub(crate) struct Lookup {
     helpers: Workers,

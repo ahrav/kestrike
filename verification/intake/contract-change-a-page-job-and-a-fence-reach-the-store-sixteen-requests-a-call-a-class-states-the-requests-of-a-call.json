@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-a-page-job-and-a-fence-reach-the-store-sixteen-requests-a-call-a-class-states-the-requests-of-a-call",
+  "kind": "contract-change",
+  "changed": "The record stated that the store client hands a store class at most sixteen requests in one read_all or write_all call, and that a read that returned no value takes no wait and spends the fence's budget. Two changes. First, a store class states the requests it holds in flight for one call (Store::at_once of crates/kestrike/src/storage/store/contract.rs, sixteen by default), and Client::read_until and Client::replace_all take a call's records by that count, and by sixteen where the class states fewer. The production table states 64 and its wire keeps 64 idle connections, so a fence of 1,024 pages makes 16 read calls and 16 write calls where it made 64 of each, with each page read once and written once as before; a page job stays at sixteen requests. Second, at a store class with a clock Fencing::fenced of crates/kestrike/src/storage/cache/coverage.rs counts a read that returned no value as it counts a throttled write: it waits FENCE_WAIT_US behind the pass, carries in the next pass at most as many pages as that pass had answered where at least half of its unread pages and writes together were refused, charges the budget nothing for a pass whose unfenced pages were all unread or throttled, and starts no further pass once FENCE_SPAN_US have passed. At a class with no clock such a read spends the budget as before. The invariant gains those clauses with the nine cases of failover/fencing_tests.rs that hold them, its sentences on sixteen requests a call and on the unread page now name the class they hold at, and its LIMITS name the production class's 64 connections.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-page-job-and-a-fence-reach-the-store-sixteen-requests-a-call"
+  }
+}

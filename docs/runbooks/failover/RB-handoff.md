@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 95 |
+| Revision | 98 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there, or a confirmed non-enqueue (`Closed` or `Full`) stopped the procedure at step 2 with no action admitted for that submission, or the gate refused the handoff at step 2 and the procedure stopped there: the gate admitted no action for it and this procedure wrote nothing, a read of the shard record issued after the refusal names the owner at step 1's `(g, E)` or a tenure that another writer recorded since step 1's read, from which a handoff starts again at step 1, and the escalation stays open where the reason reads `receipts`; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
@@ -222,6 +222,7 @@
   (`Deploy` in the same file), so a loop that starts again decides none of it. Such a submission stays
   unaccounted for through the escalation of the Deviation.
   The read that would end such a hold reads `TBD - BLOCKS EXECUTION` (Deviation).
+  A wait for the `HostMoved` of a standing move behind a refusal `busy`, `host-move` or `store` has `{wave_progress_us}` from the `observed_us` of the deciding tick, and a controller restart or a rebuilt gate starts that count again (Deviation).
 - **Deviation:** the command's decision reads `Refused` with a reason (the decision, not the published `gate`): read
   it and stop. A refusal other than `unknown` shows that the gate admitted no action under this id. `unknown`
   shows the opposite: the gate already holds an action under this id, or the first retry of one, and it is not this handoff of this shard at this `(g, E)`. The gate looks the id up before any other check and keeps each handoff's row as its receipt, a released one for its whole life and an abandoned one until the
@@ -260,7 +261,7 @@
   exit in progress, the roll by its host and shard, each with whether the gate read the report fresh or stale;
   the unreleased action by its id and the host it holds, the owner host or the target; or the shard's unreleased
   action by its id and the shard. The action that a detail names can also be an abandoned one whose request the gate has not read ended: it holds its host in the gate's flight, and the gate admits no action on that host or on the target of its transfer, until a tick reads that end ([RB-wave](RB-wave.md), POSITIVE-RELEASE). Wait for the move, the
-  exit or roll the detail names to end, or for the named action's release, or for the end of a named abandoned action's request, and send again. The shard's unreleased
+  exit or roll the detail names to end, or for the named action's release, or for the end of a named abandoned action's request, and send again. A wait for a named move takes the bound of the wait for a `HostMoved` behind `store`, below, counted and started again as that one is: past it with the named move still standing, record the handoff as refused `busy`, with no resend, with the decision and its detail, and escalate to `{escalation_owner}`. The shard's unreleased
   action stays through the `Resume` of the `takeover` halt that the change of owner latched
   ([RB-wave](RB-wave.md) step 5), until its own evidence or an `Abandon` releases it.
   `Refused` with `spacing`: the gate admitted another action on the owner host, released or not, or first rebuilt, less than
@@ -339,14 +340,14 @@
   [RB-wave](RB-wave.md) steps 5 to 7 and send again after the `Resume`. `Refused` with `host-move`: the
   standby the record names is under the controller's move outside the gate ([RB-wave](RB-wave.md) step 3;
   `Gate::handoff`). Wait for that move's end, which the controller's `Command::HostMoved` records, and send
-  again. `Refused` with `store`: the zone's store input, or the gate's rule beside a move outside the gate. `complete.store` read false on the deciding tick shows the store input; read true it tells neither from the other. The store input is a failed store read, which reads
+  again. That wait takes the bound of the wait for a `HostMoved` behind `store`, below, counted and started again as that one is: past it with the standby's move still standing, record the handoff as refused `host-move`, with no resend, with the decision, and escalate to `{escalation_owner}`. `Refused` with `store`: the zone's store input, or the gate's rule beside a move outside the gate. `complete.store` read false on the deciding tick shows the store input; read true it tells neither from the other. The store input is a failed store read, which reads
   `complete.store` false, or a directory shard whose record the tick read absent under a slot of the standby
   census, which reads `complete.store` true (`ShardView::unread`); it holds ahead of every other check of the
   handoff and clears by itself once the read answers and the record stands ([RB-wave](RB-wave.md) step 4). The
   rule beside a move: a move outside the gate stands
   under some host of the zone and the gate's view holds no verified inventory of the zone's shard records, so
   the gate cannot show that no shard record pairs that host with the owner host, and it refuses a handoff that
-  every other check admits ([RB-wave](RB-wave.md), What the code does; `Gate::check`). Read the deciding tick's store input first. Where `complete.store` reads false on that tick, or its document shows a directory shard whose record the tick read absent under a census slot, the refusal is the store input, whatever the list of moves shows: the gate reads the store input ahead of the rule beside a move. Wait for it to clear and send again, and where the list also shows a move, that move is a second blocker, which the wait below still applies to. Where that tick's store input read whole, read the gate's list of moves (`Gate::host_moves`; its readback is `TBD - BLOCKS EXECUTION`, [RB-wave](RB-wave.md) Required access). The list shows the moves that stand behind the whole tick, so a `HostMoved` that the same batch holds behind the handoff can have ended the move that refused it. Where it lists a move, record the decision and the listed moves, release `{directory_lock}` and wait for the `HostMoved` of each standing move, which the controller sends once that move has ended and which [RB-wave](RB-wave.md) step 4 escalates where the controller cannot send it, then start again at step 1 and send again; a `store` that repeats with no move standing is the store input.
+  every other check admits ([RB-wave](RB-wave.md), What the code does; `Gate::check`). Read the deciding tick's store input first. Where `complete.store` reads false on that tick, or its document shows a directory shard whose record the tick read absent under a census slot, the refusal is the store input, whatever the list of moves shows: the gate reads the store input ahead of the rule beside a move. Wait for it to clear and send again, and where the list also shows a move, that move is a second blocker, which the wait below still applies to. Where that tick's store input read whole, read the gate's list of moves (`Gate::host_moves`; its readback is `TBD - BLOCKS EXECUTION`, [RB-wave](RB-wave.md) Required access). The list shows the moves that stand behind the whole tick, so a `HostMoved` that the same batch holds behind the handoff can have ended the move that refused it. Where it lists a move, record the decision and the listed moves, release `{directory_lock}` and wait for the `HostMoved` of each standing move, which the controller sends once that move has ended and which [RB-wave](RB-wave.md) step 4 escalates where the controller cannot send it, then start again at step 1 and send again; a `store` that repeats with no move standing is the store input. That wait has a bound of its own: `{wave_progress_us}` ([RB-wave](RB-wave.md) step 3) from the recorded time of the deciding tick, the `observed_us` of its document. The count reads the gate's clock, as the bounds of [RB-wave](RB-wave.md) step 3 on a move do, and does not carry across a controller restart or a rebuilt gate, whose clock may be another host's or another boot's: either starts it again, at the `observed_us` of the first reading behind it that lists the move. Past it with a move still listed, record the handoff as refused `store`, with no resend, with the decision and the moves the list still shows, and escalate to `{escalation_owner}`; a later run of this procedure starts again at step 1.
   Where the store input read whole and the list shows no move, or the deciding tick's store input cannot be
   read, the cause is not shown: record that and name no cause from the list alone. Where that tick's store input
   read whole and the list shows no move, prove step 1 again and send again. Where that tick's store input cannot
@@ -1162,10 +1163,12 @@ volume whose record names another shard:
 The zone counts `need-fresh` and `owner-attach-ended`
 fire for the shard: a third host, attached fresh to the retained volume, recovers it by takeover. Its cost is the
 host's health bit: once the loop names a standby for the shard, the agent reads the parked owner silent
-once the last status that renewed its silence clock is older than `RESTART_GRACE_US`, and the bit turns false
-(HOST-HEALTH in `host/agent.rs`). That is the `Starting` status until a third or later start of the volume has come more than that grace behind its first start since it last served; from then on the clock counts from that first start. Where the agent
-holds no status of the role, the same grace counts from the start of the role's wait for one: the first sync in
-its current run of mentions, or the receipt that a row replaced by another shard's status counted from. The standbys of
+once the role's silence clock is more than `RESTART_GRACE_US` old, or unreported where it holds no status of
+the role, and the bit turns false (HOST-HEALTH in `host/agent.rs`; [the health bit of a host](RB-blocker.md#the-health-bit-of-a-host) states
+both states and the time each counts from). One target stands outside that cost. A target that had sent a nomination
+of the transferred tenure ahead of the transfer's commit carries the agent's takeover mark, since the transfer
+leaves the record that a takeover leaves: its park leaves the bit true, and the bit opens no takeover of the
+shard until the mark ends as that rule states. The standbys of
 the host's other shards keep each one whose tenure the host's unhealthy heartbeat lists on an active volume. The guides of the recovery and
 standby-capacity routes read the two rows. Behind a gated handoff this shard alone does not fire `need-fresh` where the loop
 designates a taker within two statuses: the row counts three statuses in a row with a positive zone count, which

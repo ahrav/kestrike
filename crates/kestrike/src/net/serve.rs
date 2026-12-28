@@ -858,6 +858,10 @@ impl ServeCore {
         &self.ended
     }
 
+    pub(super) fn holding_slots(&self) -> &[u64] {
+        &self.holding
+    }
+
     /// Peer `peer`'s entries of a per-peer array of `width` entries each, or `None` for a peer outside the core.
     fn of_peer<T>(entries: &mut [T], peer: PeerId, width: u32) -> Option<&mut [T]> {
         let width = width as usize;

@@ -283,8 +283,10 @@
 //!   validity. The `expire` module states the rules.
 //! - [`Storage::maintain`] runs the persistent cycle Fills, Certify,
 //!   Reclaim, Expiry, Headroom (fill service, one certification call, slot
-//!   service, one expiry step and one headroom decision), each under a
-//!   persistent cursor that advances after its unit, behind a root gate
+//!   service, one expiry step and one or more headroom steps; the last three
+//!   do nothing while an attach is unfinished, and no headroom step runs
+//!   behind an expiry step of the same call that removed a resident), each
+//!   under a persistent cursor that advances after its unit, behind a root gate
 //!   distinct from the grace maintenance and close gates; busy inner gates
 //!   are counted and skipped. It reports the bytes of the full extents
 //!   Reclaim returned and the storage I/O the call debited, which is zero. It refuses below a minimum derived
@@ -892,6 +894,8 @@ mod pool_index_drops_tests;
 pub mod portable;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod prefetch;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod prefix_replay_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod prefix_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
