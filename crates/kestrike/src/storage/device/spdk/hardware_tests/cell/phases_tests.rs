@@ -5204,6 +5204,13 @@ fn the_generator_of_the_edges_compare_states_the_time_of_67108864_bytes_at_the_c
         "samples: a counted close outside the saturation"
     );
     assert_eq!(steady.compare_ns(), None);
+    let mut unopened = Samples::bounded(FILE_LIMIT);
+    unopened.header(&header, "r").unwrap();
+    let outside = unopened.end_counted(2_000, counted).unwrap_err();
+    assert_eq!(
+        outside.what,
+        "samples: a counted close outside the saturation"
+    );
     let figures = timed(1 << 20, Some(500_000));
     let stated = serde_json::json!({
         "pattern_bytes": 67_108_864,

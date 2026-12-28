@@ -377,7 +377,7 @@ fn ended_with(
     });
     let mut record = record;
     record["clock"] = json!(attached.clock);
-    record["clock_cause"] = json!(attached.clock_cause);
+    record["clock_cause"] = json!(attached.clock_cause.as_deref().map(clipped));
     record["shape_selected"] = json!(attached.shape_selected);
     record["compare"] = json!(attached.compare);
     record["journal"] = json!(JOURNAL);

@@ -382,15 +382,17 @@ A run of the class candidate, baseline or noise whose RECORD reads segment-untru
 with exit 1, no MEASURE line and the cause under judge, since the runs of those classes give a sealed row its
 values and a MEASURE line states no clock. Such a run takes a trusted provider or KESTRIKE_CELL_CLOCK=scripted.
 A run of the class characterization is judged under either reading.
-A run that reads segment-untrusted serves for tuning and gives no restart figure of a shipped owner. An
-untrusted reading stores a fill with no portable deadline, the warm load of restart omits each such entry, and
-the open falls back to a cold one with the code Installed, so first-recovered-hit reads the whole restart span.
+A run that reads segment-untrusted serves for tuning and gives no restart figure of a shipped owner. Where
+the fills ran under an untrusted reading, each is stored with no portable deadline, the warm load of restart
+omits each such entry, and the open falls back to a cold one with the code Installed, so first-recovered-hit
+reads the whole restart span; where the restart's reader alone is untrusted, the warm load is refused for its
+clock and the open falls back the same way.
 The provider reads trusted on a host whose bounded-clock daemon writes the segment: on AArch64 the daemon of
 crates/kestrike/clock-daemon, installed as /usr/local/bin/kestrike-clockbound under the units
 kestrike-clock.service and kestrike-clock-record.service, with /dev/vmclock0 and chrony's maxclockerror 50; on
 x86-64 the vendor's clockbound daemon. kestrike-inspect clock-probe with the reader's arguments (--scale
 utc-smeared --read-attempts 4 --bracket-limit-ns 1000000 --max-uncertainty-ns 10000000 --wait-ms 30000) shows
-that it stands: it prints writer=admitted and a reading of trust=trusted, and exits 0.
+that it stands: it prints a reading of trust=trusted and exits 0, on AArch64 with writer=admitted.
 Each open of RECORD states under label the label that the open stood under: shared where the tenure holds the
 shared reach's session alone, else committed or pending by the enrolled record's label, or unlabeled; a
 refused open states null.
@@ -477,7 +479,7 @@ in microseconds, and rows due inside the slack before the cutoff stay unissued w
 ahead of the first zeroing: tape, shape, `staged: <fills> fills of <bytes> bytes pass <bound>`,
 `class <index>: a body of 0 bytes` and `<span>: a span past the clock`, where <span> is saturation_s,
 restart_span_s or refill_cap_s. The generator's cut, behind the last phase and ahead of the judge: generator,
-where the five phases ran with no cut and generator is null or of another form.
+where the phases ran with no cut and generator is null or of another form.
 A get whose read ends while a command of it is still on the device is reported at the poll that finds the read
 drained. RECORD counts such gets under gets_reported_from_draining for each of the five phases, as hit and
 other; a phase with none reads 0 for both. A phase that ran to its end with such a hit is cut behind its closing

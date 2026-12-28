@@ -7001,6 +7001,7 @@ fn a_unit_of_another_clock_compare_journal_or_phases_than_the_measure_command_st
     );
     let mut untrusted = Pair::golden();
     for at in 0..2 {
+        set(&mut untrusted, at, "class", json!("characterization"));
         set(&mut untrusted, at, "clock", json!("segment-untrusted"));
         set(&mut untrusted, at, "clock_cause", json!("Missing"));
         set(&mut untrusted, at, "shape_selected", json!(at == 0));
@@ -7014,6 +7015,36 @@ fn a_unit_of_another_clock_compare_journal_or_phases_than_the_measure_command_st
         assert_eq!(unit["shape_selected"], (at == 0), "unit {at}");
     }
     drop(untrusted);
+    let mut mixed = Pair::golden();
+    for at in 0..2 {
+        set(&mut mixed, at, "class", json!("characterization"));
+    }
+    set(&mut mixed, 1, "clock", json!("segment-untrusted"));
+    set(&mut mixed, 1, "clock_cause", json!("Missing"));
+    let refusal = refused(&mixed, None);
+    assert!(
+        refusal.contains("differs from unit 1 in clock"),
+        "{refusal}"
+    );
+    set(&mut mixed, 0, "clock", json!("segment-untrusted"));
+    set(&mut mixed, 0, "clock_cause", json!("Missing"));
+    let (exit, record) = mixed.merged(None);
+    assert_eq!(
+        (exit, &record["refusal"]),
+        (0, &Value::Null),
+        "the refusal of two clocks is replaced: {record}"
+    );
+    drop(mixed);
+    for class in ["baseline", "noise"] {
+        let mut sealed = Pair::golden();
+        for at in 0..2 {
+            set(&mut sealed, at, "class", json!(class));
+            set(&mut sealed, at, "clock", json!("segment-untrusted"));
+            set(&mut sealed, at, "clock_cause", json!("Missing"));
+        }
+        let refusal = refused(&sealed, None);
+        assert!(refusal.ends_with(other), "{class}: {refusal}");
+    }
     let pair = Pair::golden();
     let (exit, record) = pair.merged(None);
     assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");

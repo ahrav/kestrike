@@ -1158,7 +1158,7 @@ fn a_whole_run_whose_generator_is_null_ends_with_exit_1_and_the_cut_generator() 
     let sentences = [
         "The probe's form of generator is an object of exactly those six members, each an integer from 0 to 18446744073709551615.",
         "A run whose phases ran with no cut and whose generator is null or of any other form ends with exit 1 and the cut generator, with no judge and no MEASURE line, so a record of exit 0 holds a generator of the probe's form.",
-        "The generator's cut, behind the last phase and ahead of the judge: generator, where the five phases ran with no cut and generator is null or of another form.",
+        "The generator's cut, behind the last phase and ahead of the judge: generator, where the phases ran with no cut and generator is null or of another form.",
         "a phase was cut, generator is null or of another form behind uncut phases (the cut generator),",
         "a step of the teardown failed or left a driver or the environment standing,",
         "Exit 0: every phase ran, generator is of the probe's form, the samples file was published, and the judge exited 0 inside the limit with standard output the command takes, where none of the ends of exit 1 below stands. Where no end of exit 1 stands, a judge that exits 0 and prints no MEASURE line ends the command with exit 0, no MEASURE line and a RECORD whose measures is 0 and whose verdict is none.",
@@ -4239,7 +4239,7 @@ fn a_get_in_error_reported_from_the_draining_state_is_counted_in_the_record_of_a
 }
 
 #[test]
-fn the_record_line_stays_within_4586_bytes_with_every_count_and_both_patch_sets_at_their_largest() {
+fn the_record_line_stays_within_4815_bytes_with_every_count_and_both_patch_sets_at_their_largest() {
     let storage = plan().shape.storage(false).unwrap();
     let arena = plan().shape.arena(TestPlatform::heap(4096));
     let scratch = Scratch::new();
@@ -4283,7 +4283,7 @@ fn the_record_line_stays_within_4586_bytes_with_every_count_and_both_patch_sets_
     };
     let attached = Attached {
         clock: "segment-untrusted",
-        clock_cause: Some("absent MonotonicUnavailable".to_owned()),
+        clock_cause: Some(long.clone()),
         shape_selected: Some(false),
         notes: vec![note; 3],
         ..Attached::scripted()
@@ -4317,7 +4317,6 @@ fn the_record_line_stays_within_4586_bytes_with_every_count_and_both_patch_sets_
     let line = format!("RECORD {}", amended.record);
     let members = [
         (r#""clock":"segment-untrusted""#, 1),
-        (r#""clock_cause":"absent MonotonicUnavailable""#, 1),
         (r#""shape_selected":false"#, 1),
         (r#""compare":"whole""#, 1),
         (r#""journal":"closed""#, 1),
@@ -4328,10 +4327,15 @@ fn the_record_line_stays_within_4586_bytes_with_every_count_and_both_patch_sets_
         (r#""clock_wait_us":18446744073709551615"#, 3),
         (r#""label":"committed""#, 3),
     ];
+    let caused = format!("\"clock_cause\":{}", amended.record["clock_cause"]);
+    assert_eq!(amended.record["clock_cause"], amended.record["cut"]);
     let added: usize = (members.iter())
         .map(|(member, times)| times * (member.len() + 1))
-        .sum();
-    assert_eq!(added, 362);
+        .sum::<usize>()
+        + caused.len()
+        + 1;
+    assert!((589..=591).contains(&added), "{added}");
+    assert_eq!(line.matches(&caused).count(), 1, "{caused}");
     for (member, times) in members {
         assert_eq!(line.matches(member).count(), times, "{member}");
     }

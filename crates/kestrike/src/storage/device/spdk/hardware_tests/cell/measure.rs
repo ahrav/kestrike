@@ -3038,14 +3038,7 @@ pub(crate) fn checked_over(
     };
     if let (None, Some(selected)) = (&inputs.shape, &plan.shape.record) {
         let slots = selected.values().read_ops;
-        let sizes = plan.shape.classes.iter().map(super::ops::Class::staged);
-        if let Some(largest) = super::ops::overstaged(slots as usize, sizes) {
-            let rule = format!(
-                "a shape record: the selected shape's {slots} requests in flight stage fills of {largest} bytes above the owner's bound of {}",
-                super::ops::STAGED_LIMIT
-            );
-            return Err(Reader::refused("SHAPE", "", &rule));
-        }
+        staged_under(slots, &plan.shape.classes)?;
         plan.shape.concurrency = slots;
     }
     super::shape::dry_checked(&plan.shape, binding::attach_budget(&workload.kind), arena)?;
@@ -3343,6 +3336,18 @@ pub(crate) const SEALED_FIVE: &str = "unset beside the classes candidate, baseli
 pub(crate) const POOL_REFUSED: &str = "pool: no memory for the bodies of the edges compare";
 
 pub(crate) const POOL_SHORT: &str = "pool: the edges compare takes records of 128 bytes or more, a block of the pool and 64 bytes of its run";
+
+pub(crate) fn staged_under(slots: u32, classes: &[super::ops::Class]) -> Result<(), String> {
+    let sizes = classes.iter().map(super::ops::Class::staged);
+    let Some(largest) = super::ops::overstaged(slots as usize, sizes) else {
+        return Ok(());
+    };
+    let rule = format!(
+        "a shape record: the selected shape's {slots} requests in flight stage fills of {largest} bytes above the owner's bound of {}",
+        super::ops::STAGED_LIMIT
+    );
+    Err(Reader::refused("SHAPE", "", &rule))
+}
 
 pub(crate) fn clock_held(class: &str, clock: &str, cause: Option<&str>) -> Result<(), String> {
     if class == "characterization" || clock != "segment-untrusted" {

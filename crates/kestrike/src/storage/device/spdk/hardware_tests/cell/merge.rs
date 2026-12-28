@@ -84,7 +84,7 @@ segment-untrusted, a compare of whole or
 edges, with edges beside the class characterization alone, a journal of closed or open, and a shape that is
 null where unit 1's
 shape_sha256 is null and otherwise one whose sha256 is that digest and whose members the rules below admit, whose
-units are at most 64 objects of the eight members the record lists for a unit, of their types, each with a
+units are at most 64 objects of the ten members the record lists for a unit, of their types, each with a
 state that is an absolute path with no .. component, no : or NUL, no other unit's path and, where the unit's
 directory stands, no directory that is the run's by device and inode, a
 samples_sha256 of 64 lowercase hexadecimal digits, a shape_sha256 of null or 64, cpus of an owner and a recovery
@@ -161,8 +161,8 @@ the unit's samples file, one whose hit_bytes is the largest 64-bit count, or is 
 0, or is 0 beside compared_bytes above 0 under the whole compare, one whose compared_bytes stand below its
 hit_bytes under the whole compare, or a share_ppm at or above the bound; a clock other than scripted, segment or
 segment-untrusted, a compare other than whole or
-edges, the edges compare beside a class other than characterization, a clock_cause beside another clock than
-segment-untrusted or none beside it, a journal other than closed or open,
+edges, the edges compare or the clock segment-untrusted beside a class other than characterization, a
+clock_cause beside another clock than segment-untrusted or none beside it, a journal other than closed or open,
 phases other than the five in order, which a unit that ended
 behind its saturation states, or the five phases beside no restart or refill key of
 gets_reported_from_draining or payload_writes; an owner CPU at or past the driver's
@@ -698,6 +698,10 @@ fn paired(class: &str, compare: &str) -> bool {
     compare != "edges" || class == "characterization"
 }
 
+fn trusted(class: &str, clock: &str) -> bool {
+    clock != "segment-untrusted" || class == "characterization"
+}
+
 fn journaled(word: &str) -> bool {
     ["closed", "open"].contains(&word)
 }
@@ -945,8 +949,10 @@ impl Merged {
             .is_none_or(|refusal| self.caused(refusal));
         let whole = self.refusal.is_none() && self.compare.as_deref() != Some("edges");
         let untrusted = self.clock.as_deref() == Some("segment-untrusted");
+        let refused = self.refusal.is_some();
         let copied = |Keyed(unit): &Keyed<MergedUnit>| {
-            unit.copied(self.bound_ppm, whole) && caused(untrusted, unit.clock_cause.as_deref())
+            let cause = unit.clock_cause.as_deref();
+            unit.copied(self.bound_ppm, whole) && (refused || caused(untrusted, cause))
         };
         let mut paths = HashSet::new();
         let units = self.units.len() <= UNITS_MAX
@@ -981,9 +987,11 @@ impl Merged {
             return unstated.iter().all(|&none| none);
         };
         let classed = (self.class.as_deref()).zip(self.compare.as_deref());
+        let sealed = (self.class.as_deref()).zip(self.clock.as_deref());
         let owned = self.clock.as_deref().is_some_and(clocked)
             && self.compare.as_deref().is_some_and(compared)
             && classed.is_some_and(|(class, compare)| paired(class, compare))
+            && sealed.is_some_and(|(class, clock)| trusted(class, clock))
             && self.journal.as_deref().is_some_and(journaled);
         if !owned {
             return false;
@@ -1375,6 +1383,7 @@ impl Record {
             && clocked(&self.clock)
             && compared(&self.compare)
             && paired(&self.class, &self.compare)
+            && trusted(&self.class, &self.clock)
             && caused(
                 self.clock == "segment-untrusted",
                 self.clock_cause.as_deref(),
