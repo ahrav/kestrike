@@ -1414,9 +1414,11 @@ listed! {
     ]
 }
 
-listed! {
-    LOAD_CAUSES, LoadCause, [Saved, Limit, Clock]
-}
+/// An entry uses codes 1 through 3 for `Saved`, `Limit` and `Clock`, in that order.
+const LOAD_CAUSES: &[LoadCause] = &[LoadCause::Saved, LoadCause::Limit, LoadCause::Clock];
+const _: fn(LoadCause) = |cause| match cause {
+    LoadCause::Saved | LoadCause::Limit | LoadCause::Clock | LoadCause::Later => {}
+};
 
 const _: () = assert!(
     LOAD_CAUSES.len() == 3,

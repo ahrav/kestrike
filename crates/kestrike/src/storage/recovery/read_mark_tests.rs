@@ -250,3 +250,46 @@ fn a_member_the_suffix_binds_to_a_marked_member_s_slot_restores_with_a_clear_mar
     );
     assert_eq!(UNIT_LEN, 4096);
 }
+
+#[test]
+fn a_unit_0_that_states_a_form_or_a_part_above_this_build_s_reads_refuses_with_the_cause_later() {
+    use super::{LoadCause, LoadRefusal};
+    type Change = fn(&mut [u8]);
+    let (later, saved) = (Some(LoadCause::Later), Some(LoadCause::Saved));
+    let cases: [(&str, Change, Option<LoadCause>); 6] = [
+        ("bit 2 of the parts word", |unit| unit[24] |= 4, later),
+        ("bit 63 of the parts word", |unit| unit[31] |= 0x80, later),
+        ("form 2", |unit| unit[20] = 2, later),
+        (
+            "form 2 beside another unit count",
+            |unit| (unit[20], unit[16]) = (2, unit[16] + 1),
+            later,
+        ),
+        (
+            "the hand's bytes under a clear hand bit",
+            |unit| unit[24] &= !2,
+            saved,
+        ),
+        ("a byte behind the hand's part", |unit| unit[64] = 1, saved),
+    ];
+    let entries = entries(100);
+    let write = BlockWrite::Atomic;
+    let hand = (Some(writer()), Some(HAND));
+    let start = layout().1.header_bytes();
+    for (case, change, cause) in cases {
+        let mut units = encoded(write, checkpoint(5), &entries, hand);
+        assert_eq!(units[0][start + 24], 3, "{case}: the pair and the hand");
+        change(&mut units[0][start..]);
+        super::checkpoint_tests::reseal(&mut units[0], 0);
+        let load = landed(write, &units);
+        let refused = Err(LoadRefusal::StaleWrite);
+        assert_eq!((load.verdict, load.cause), (refused, cause), "{case}");
+    }
+    let mut units = encoded(write, checkpoint(5), &entries, hand);
+    super::checkpoint_tests::reseal(&mut units[0], 0);
+    let load = landed(write, &units);
+    assert_eq!(
+        (load.verdict, load.cause, load.hand),
+        (Ok(()), None, Some(77))
+    );
+}

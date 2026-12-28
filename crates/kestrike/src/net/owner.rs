@@ -2004,7 +2004,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// What the tenure reports of a warm load, for an attach whose metadata outcome is
     /// `Unloadable`, `Collided` or `MetadataFailed`: the outcome's label, the retention account once the load's
     /// stage recorded one, and the attach's completed reads. An `Unloadable` attach reports its refusal beside
-    /// them, the warm report's cause where it names one, and the class of the clock's reason beside the cause
+    /// them, the warm report's cause where it names `Saved`, `Limit` or `Clock`, the three causes an entry codes,
+    /// and the class of the clock's reason beside the cause
     /// `Clock`. A load refused with the cause `Clock` records its reason: the warm load gives that cause only for
     /// the verdicts `ClockReason::of` names, a malformed pair reading `Saved` and an expired one being left out,
     /// so the class stands beside that cause. A `Collided` or `MetadataFailed` attach reports no refusal, no cause
@@ -2024,7 +2025,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                     "a load refused with the cause `Clock` records its reason"
                 );
                 let class = warm.reason.map(crate::failover::report::ClockClass::from);
-                (Some(refusal), warm.cause, class)
+                let coded =
+                    |cause: &crate::storage::LoadCause| *cause != crate::storage::LoadCause::Later;
+                (Some(refusal), warm.cause.filter(coded), class)
             }
             MetadataOutcome::Collided | MetadataOutcome::MetadataFailed if retention.is_some() => {
                 (None, None, None)

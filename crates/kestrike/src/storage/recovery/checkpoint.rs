@@ -1957,6 +1957,9 @@ struct Context {
 struct Tally {
     counts: Option<(u64, u64)>,
     unit_0: bool,
+    /// Unit 0 passed its identity and crc checks, and its form word exceeds [`READ_FORM`] or its word at
+    /// [`KEYED_AT`] holds a bit outside `STATES_PAIR | STATES_HAND`.
+    later: bool,
     rows: u64,
     short: Option<usize>,
     shape: bool,
@@ -1981,6 +1984,7 @@ impl Tally {
     fn add(&mut self, later: Tally) {
         self.counts = self.counts.or(later.counts);
         self.unit_0 |= later.unit_0;
+        self.later |= later.later;
         self.rows += later.rows;
         self.short = self.short.or(later.short);
         self.shape |= later.shape;
@@ -3440,13 +3444,12 @@ impl Context {
             };
             let stated = (pair.zip(hand)).filter(|_| word & !(STATES_PAIR | STATES_HAND) == 0);
             let counted = recorded == named && entries <= rows && stated.is_some();
-            let form = Form::of(u32::from_le_bytes(
-                payload[FORM_AT..KEYED_AT].try_into().unwrap(),
-            ))
-            .filter(|form| counted && spans(form));
+            let form_word = u32::from_le_bytes(payload[FORM_AT..KEYED_AT].try_into().unwrap());
+            let form = Form::of(form_word).filter(|form| counted && spans(form));
             let Some(form) = form else {
                 // Unit 0 passed its identity and crc checks, so a count it contradicts marks another encoding.
                 tally.unit_0 = true;
+                tally.later |= form_word > READ_FORM || word & !(STATES_PAIR | STATES_HAND) != 0;
                 return Err(match recorded == named {
                     true => content,
                     false => UnitDamage::Units { recorded, named },
@@ -3611,6 +3614,7 @@ impl SlotDecode {
             short,
             counts,
             unit_0,
+            later,
             ..
         } = self.tally;
         let Regroup {
@@ -3703,6 +3707,7 @@ impl SlotDecode {
         }
         .or(inconsistent.then(|| content(counted_at)));
         let (verdict, cause, final_set) = match guarded {
+            _ if later => (Err(LoadRefusal::StaleWrite), Some(LoadCause::Later), false),
             _ if inconsistent => (
                 Err(LoadRefusal::StaleWrite),
                 (!unchecked).then_some(LoadCause::Saved),

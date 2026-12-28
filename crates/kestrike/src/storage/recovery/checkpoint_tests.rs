@@ -3004,12 +3004,17 @@ fn resealed(change: impl FnOnce(&mut [u8])) -> Vec<Box<[u8; UNIT_LEN]>> {
 /// Encodes the header of `unit`, unit `at` of capture [`CAPTURE`] by [`SESSION`], again over its payload, so the unit
 /// keeps its identity and carries the crc of its current payload.
 pub(crate) fn reseal(unit: &mut [u8; UNIT_LEN], at: usize) {
+    reseal_of(checkpoint(CAPTURE), unit, at);
+}
+
+/// `unit` keeps the identity of unit `at` of `checkpoint` and carries the crc of its current payload.
+pub(crate) fn reseal_of(checkpoint: Checkpoint, unit: &mut [u8; UNIT_LEN], at: usize) {
     use super::super::record::{ExtentPosition, RecordIdentity, encode_header};
     let identity = RecordIdentity {
-        key: key(checkpoint(CAPTURE).shard),
-        allocation: u64::from(CAPTURE) << 32 | at as u64,
-        session: SESSION,
-        version: u64::from(CAPTURE),
+        key: key(checkpoint.shard),
+        allocation: u64::from(checkpoint.capture) << 32 | at as u64,
+        session: checkpoint.session,
+        version: u64::from(checkpoint.capture),
     };
     let (_, layout) = layout();
     encode_header(
@@ -3020,6 +3025,18 @@ pub(crate) fn reseal(unit: &mut [u8; UNIT_LEN], at: usize) {
         unit,
     )
     .unwrap();
+}
+
+pub(crate) fn later_unit_0(shard: Shard, (session, capture): (u64, u32), unit: &mut [u8]) {
+    let unit: &mut [u8; UNIT_LEN] = unit.try_into().expect("one whole unit");
+    let at = layout().1.header_bytes() + 24;
+    unit[at] |= 0x80;
+    let checkpoint = Checkpoint {
+        shard,
+        session,
+        capture,
+    };
+    reseal_of(checkpoint, unit, 0);
 }
 
 /// Asserts that `units` report the content damage of unit [`DAMAGED`] alone and load warm exactly the entries of the

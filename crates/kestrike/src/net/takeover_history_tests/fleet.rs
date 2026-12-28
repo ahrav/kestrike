@@ -6081,6 +6081,9 @@ impl<'c> Fleet<'c> {
             crate::storage::LoadCause::Saved => crate::oracle::LoadCause::Saved,
             crate::storage::LoadCause::Limit => crate::oracle::LoadCause::Limit,
             crate::storage::LoadCause::Clock => crate::oracle::LoadCause::Clock,
+            crate::storage::LoadCause::Later => {
+                panic!("a drop committed behind a slot of a later version")
+            }
         };
         cell.world.record_drop(tenure, checkpoint, cause);
         cell.dropped = true;
