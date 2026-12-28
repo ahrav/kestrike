@@ -128,7 +128,7 @@ use sha2::{Digest, Sha256};
 
 use super::config::{Config, user};
 use super::keys::{KeysError, PrincipalKeys};
-use crate::bind::supervise::{OPEN_NAME, RECORD_NAME, emptied_in_place, reset_files};
+use crate::bind::supervise::{OPEN_NAME, RECORD_NAME, REPORT_NAME, emptied_in_place, reset_files};
 use crate::bind::{
     ASSIGNMENT_NAME, AUTHORITY_NAME, BOOT_MARK_NAME, Family, HOST_KEY_NAME, HeldDirectory, Host,
     KeptStaging, LOCK_NAME, MAPPINGS_NAME, Mappings, MappingsError, OwnerLock, REFUSAL_PREFIX,
@@ -272,9 +272,11 @@ impl fmt::Display for Unplaced {
 
 /// Whether `name` is an entry the owner uses in its state directory, in any ASCII case: the owner lock's file,
 /// the host key, the assignment, the authority record, the mappings, the store directory, the supervisor's
-/// record, the open file, or by its prefix a retained record, the mark of the boot or an entry that a removal
-/// of the mark set aside. The two record files of the supervisor stand under the names the supervisor's shell
-/// gives them (`bind::supervise`), and a reset empties them in place. A record's staging name is refused ahead
+/// record, the open file, the report file of a supervised host, or by its prefix a retained record, the mark
+/// of the boot or an entry that a removal of the mark set aside. The two record files of the supervisor and
+/// the report file stand under the names the supervisor's shell
+/// gives them (`bind::supervise`): a reset empties the two record files in place and leaves the report file,
+/// which the supervisor's agent replaces at each seal. A record's staging name is refused ahead
 /// of this, wherever its file stands.
 fn entry(name: &OsStr) -> bool {
     let name = name.as_bytes();
@@ -287,6 +289,7 @@ fn entry(name: &OsStr) -> bool {
         STORE_DIR,
         RECORD_NAME,
         OPEN_NAME,
+        REPORT_NAME,
     ];
     let opens = |prefix: &&str| {
         (name.get(..prefix.len())).is_some_and(|head| head.eq_ignore_ascii_case(prefix.as_bytes()))

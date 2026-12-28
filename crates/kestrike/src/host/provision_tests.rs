@@ -1462,6 +1462,7 @@ fn a_configuration_whose_path_or_key_file_is_misplaced_is_refused_ahead_of_the_l
         "soak-store",
         "supervisor",
         "open",
+        "report",
         "cell-unstopped",
         "CELL-UNSTOPPED.4242.aside",
         "Cell-UnstoppedBackup",
