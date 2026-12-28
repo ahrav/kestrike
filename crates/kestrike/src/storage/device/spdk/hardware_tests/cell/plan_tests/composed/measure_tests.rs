@@ -99,6 +99,136 @@ fn the_input_check_takes_a_composed_file_and_refuses_a_plain_file_a_step_gate_an
 }
 
 #[test]
+fn the_input_check_reads_the_phases_of_fills_the_end_and_the_compare_and_refuses_each_beside_a_sealed_class()
+ {
+    use super::cell::measure::{SEALED_FIVE, SEALED_WHOLE};
+    use super::cell::ops::Compare;
+    use super::cell::phases::End;
+    use super::input::Fills;
+    let scratch = Scratch::new();
+    let whole = composed_inputs(&scratch);
+    let check = |changes: &[(&str, &str)]| {
+        let changed = given(&whole, changes);
+        on_low_cpus(|| checked(&|name| changed.get(name).cloned().map(Into::into)))
+    };
+    let words = |changes: &[(&str, &str)]| {
+        let read = check(changes).unwrap_or_else(|why| panic!("{changes:?}: {why}"));
+        let spare = read.composed.member.spare_slots;
+        (
+            read.fills,
+            read.end == End::Saturation,
+            read.compare == Compare::Edges,
+            spare,
+        )
+    };
+    let fills = |load: bool, reads: bool, seconds: u64| Fills {
+        load,
+        reads,
+        seconds,
+    };
+    let none = fills(false, false, 0);
+    assert_eq!(words(&[]), (none, false, false, 0));
+    let class = ("CLASS", "characterization");
+    assert_eq!(words(&[class]), (none, false, false, 0));
+    let all = [
+        class,
+        ("FILLS", "load,reads"),
+        ("FILLS_S", "30"),
+        ("ENDS", "saturation"),
+        ("COMPARE", "edges"),
+    ];
+    assert_eq!(
+        words(&all),
+        (fills(true, true, 30), true, true, 2 + 150),
+        "a slot for each of the 2 requests in flight and each of the 150 retired units"
+    );
+    let unset_seconds = (fills(true, false, 120), false, false, 152);
+    assert_eq!(words(&[class, ("FILLS", "load")]), unset_seconds);
+    let reads = (fills(false, true, 3600), false, false, 152);
+    assert_eq!(
+        words(&[class, ("FILLS", "reads"), ("FILLS_S", "3600")]),
+        reads
+    );
+
+    let refused = |changes: &[(&str, &str)]| check(changes).map(drop).unwrap_err();
+    let rule = "load, reads or load,reads";
+    for word in ["reads,load", "load,", "fills", ""] {
+        assert_eq!(
+            refused(&[class, ("FILLS", word)]),
+            format!("KESTRIKE_CELL_FILLS: {word}: {rule}")
+        );
+    }
+    let rule = "1 to 3600 seconds in digits alone, beside a set KESTRIKE_CELL_FILLS";
+    for seconds in ["0", "3601", "30s", "+30", ""] {
+        assert_eq!(
+            refused(&[class, ("FILLS", "load"), ("FILLS_S", seconds)]),
+            format!("KESTRIKE_CELL_FILLS_S: {seconds}: {rule}")
+        );
+    }
+    assert_eq!(
+        refused(&[class, ("FILLS_S", "30")]),
+        format!("KESTRIKE_CELL_FILLS_S: 30: {rule}")
+    );
+    for class in ["baseline", "noise"] {
+        let class = ("CLASS", class);
+        assert_eq!(
+            refused(&[class, ("FILLS", "load,reads")]),
+            format!("KESTRIKE_CELL_FILLS: load,reads: {SEALED_FIVE}")
+        );
+        assert_eq!(
+            refused(&[class, ("ENDS", "saturation")]),
+            format!("KESTRIKE_CELL_ENDS: saturation: {SEALED_FIVE}")
+        );
+        assert_eq!(
+            refused(&[class, ("COMPARE", "edges")]),
+            format!("KESTRIKE_CELL_COMPARE: edges: {SEALED_WHOLE}")
+        );
+    }
+}
+
+#[test]
+fn the_record_s_member_full_states_the_drive_the_boot_the_span_the_settings_and_each_phase_s_commands()
+ {
+    use super::measure::{CONDITION, MARKS, full};
+    let device = Device {
+        serial: "vol0123".to_owned(),
+        namespace: "1".to_owned(),
+        size: 1 << 30,
+        step: Binding::Bind,
+        bound: None,
+        resolved: None,
+        boot: "6f2a9a1c-0000-4000-8000-000000000001".to_owned(),
+    };
+    let settings = serde_json::json!({"ends": "saturation"});
+    let commands = vec![
+        ("load", [0, 12]),
+        ("fills-load", [0, 7]),
+        ("steady", [5, 3]),
+    ];
+    let stated = full(&device, 1 << 30, (Some(settings.clone()), commands));
+    let expected = serde_json::json!({
+        "drive": {"serial": "vol0123", "namespace": "1"},
+        "boot": "6f2a9a1c-0000-4000-8000-000000000001",
+        "span_bytes": 1_073_741_824u64,
+        "condition": CONDITION,
+        "marks": MARKS,
+        "settings": settings,
+        "commands": {
+            "load": {"reads": 0, "writes": 12},
+            "fills-load": {"reads": 0, "writes": 7},
+            "steady": {"reads": 5, "writes": 3},
+        },
+    });
+    assert_eq!(stated, expected);
+    assert!(MARKS.contains("the measuring cell's") && MARKS.contains("where the product keeps"));
+    let unrun = full(&device, 1 << 30, (None, Vec::new()));
+    assert_eq!(
+        (&unrun["settings"], &unrun["commands"]),
+        (&serde_json::Value::Null, &serde_json::json!({}))
+    );
+}
+
+#[test]
 fn the_input_check_refuses_an_input_that_crosses_a_link_at_the_composed_file_s_name() {
     let scratch = Scratch::new();
     let whole = composed_inputs(&scratch);

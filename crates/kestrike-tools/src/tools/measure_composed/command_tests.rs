@@ -3,7 +3,7 @@ use std::path::Path;
 
 use super::super::member::{Member, split};
 use super::super::third::{ACKED, Composed};
-use super::{Word, arguments, judged, short_of_full};
+use super::{Word, arguments, judged, recorded, void};
 use crate::measure::judge;
 use crate::measure::samples::Samples;
 use crate::measure::sha256;
@@ -24,11 +24,19 @@ struct Files {
     composed: String,
 }
 
-fn files() -> Files {
+fn unedited() -> Files {
     Files {
         workload: golden("workload.json"),
         samples: golden("samples.jsonl"),
         composed: golden("composed.jsonl"),
+    }
+}
+
+fn files() -> Files {
+    let golden = unedited();
+    Files {
+        composed: lined(&golden.composed, 2, "\"evicted\":0", "\"evicted\":3"),
+        ..golden
     }
 }
 
@@ -67,7 +75,7 @@ fn changed(text: &str, from: &str, to: &str) -> String {
 }
 
 const RECOVERED: &str = "\"target\": \"made-composed.first-recovered-hit\"";
-const NOT_FULL: &str = "the run is no run of a full volume and enters no row: ";
+const VOID: &str = "the run is void and gives no figure: ";
 const UNEVICTED: &str = "load, steady and saturation evicted nothing";
 const UNREPLACED: &str = "steady acknowledged no replace";
 const UNINVALIDATED: &str = "steady acknowledged no invalidation of a held key";
@@ -84,9 +92,23 @@ fn the_golden_run_s_files_judge_to_the_lines_of_the_present_judge_for_its_sample
     let samples = Samples::read(samples.as_bytes()).unwrap();
     let present = judge::judge(&workload, &samples).unwrap();
     assert_eq!(judged.lines, present.text());
-    let (first, others) = judged.notes.split_first().unwrap();
-    assert_eq!(*first, format!("{NOT_FULL}{UNEVICTED}"));
-    assert_eq!(others, present.notes());
+    assert_eq!(judged.notes, present.notes());
+    assert_eq!(
+        judged.lines,
+        include_str!("fixtures/measures.txt"),
+        "the lines the judge printed for the golden run ahead of the void rule"
+    );
+    for (load, reads) in [(true, false), (false, true), (true, true)] {
+        let with_fills = Files {
+            composed: with_fills(&files.composed, load, reads),
+            ..self::files()
+        };
+        assert_eq!(
+            with_fills.judged(None).as_ref(),
+            Ok(&judged),
+            "fills-load {load}, fills-reads {reads}"
+        );
+    }
     assert!(judged.lines.lines().count() >= 4, "{}", judged.lines);
     assert!(judged.lines.contains(RECOVERED));
     let unsplit = Workload::read(files.workload.as_bytes()).unwrap_err();
@@ -97,6 +119,22 @@ fn recovered(value: &str) -> String {
     format!(
         "MEASURE {{\"target\": \"made-composed.first-recovered-hit\", \"value\": {value}, \"low\": {value}, \"high\": {value}}}\n"
     )
+}
+
+const FILLS_LOAD: &str = include_str!("fixtures/fills-load.jsonl");
+const FILLS_READS: &str = include_str!("fixtures/fills-reads.jsonl");
+
+fn with_fills(composed: &str, load: bool, reads: bool) -> String {
+    let mut lines = String::new();
+    for (at, line) in composed.split_inclusive('\n').enumerate() {
+        lines.push_str(line);
+        match at + 1 {
+            2 if load => lines.push_str(FILLS_LOAD),
+            11 if reads => lines.push_str(FILLS_READS),
+            _ => {}
+        }
+    }
+    lines
 }
 
 fn departs(lines: usize, departure: &str) -> String {
@@ -476,11 +514,8 @@ fn a_targets_file_keeps_the_lines_it_names_and_notes_the_others() {
     assert!(judged.lines.contains("made-composed.fill-throughput"));
     let left = |note: &&String| note.contains("left out; the targets file holds no such target");
     assert_eq!(judged.notes.iter().filter(left).count(), 9);
-    assert_eq!(
-        judged.notes.first(),
-        Some(&format!("{NOT_FULL}{UNEVICTED}")),
-        "the full-volume note stands ahead of the notes on the lines the targets file leaves out"
-    );
+    let whole = files.judged(None).unwrap();
+    assert_eq!(judged.notes.len(), whole.notes.len() + 9);
     let other = targets.replace("\"kind\": \"made-composed\"", "\"kind\": \"ebs\"");
     let refused = files.judged(Some(&other)).unwrap_err();
     assert!(refused.starts_with("the targets file: "), "{refused}");
@@ -530,6 +565,43 @@ fn the_words_take_their_flags_and_refuse_a_missing_or_unknown_one() {
         "--composed is missing"
     );
     assert_eq!(refused(&["judge", "--gets"]), "unknown argument \"--gets\"");
+    let record = [
+        "record",
+        "--record",
+        "r",
+        "--composed",
+        "c",
+        "--samples",
+        "s",
+        "--workload",
+        "w",
+    ];
+    assert_eq!(
+        arguments(&words(&record)),
+        Ok(Word::Record {
+            workload: "w".into(),
+            samples: "s".into(),
+            composed: "c".into(),
+            record: "r".into(),
+        })
+    );
+    assert_eq!(refused(&record[..7]), "--workload is missing");
+    assert_eq!(
+        refused(&[
+            "record",
+            "--workload",
+            "w",
+            "--samples",
+            "s",
+            "--composed",
+            "c"
+        ]),
+        "--record is missing"
+    );
+    assert_eq!(
+        refused(&["record", "--targets", "t"]),
+        "unknown argument \"--targets\""
+    );
 }
 
 #[test]
@@ -609,8 +681,7 @@ fn a_phase_that_counts_failed_writes_beside_revoked_fills_gets_a_note_and_either
 
 #[test]
 fn the_judge_holds_both_files_to_the_digests_of_the_composed_file_s_last_line() {
-    let files = files();
-    let whole = files.judged(None).unwrap();
+    let files = unedited();
     let by_the_cell = golden("composed-sealed.jsonl");
     assert_eq!(by_the_cell, sealed(&files.composed, &files.samples));
     let judge = |samples: &str, composed: &str| {
@@ -622,7 +693,11 @@ fn the_judge_holds_both_files_to_the_digests_of_the_composed_file_s_last_line() 
             None,
         )
     };
-    assert_eq!(judge(&files.samples, &by_the_cell), Ok(whole));
+    assert_eq!(
+        judge(&files.samples, &by_the_cell),
+        Err(format!("{VOID}{UNEVICTED}")),
+        "the cell's sealed file holds both digests, and its run evicts nothing"
+    );
     let other = "the composed file's last line states another digest than its bytes hold";
     for (from, to) in [
         ("[5190166,5191250,5192250,", "[5190166,5191250,5192251,"),
@@ -787,91 +862,570 @@ fn lined(text: &str, number: usize, from: &str, to: &str) -> String {
 }
 
 #[test]
-fn a_run_short_of_the_full_volume_condition_is_named_ahead_of_the_other_notes_and_keeps_its_lines()
+fn a_run_that_evicted_nothing_replaced_nothing_or_removed_no_held_key_is_void_and_gives_no_figure()
 {
-    let files = files();
-    let whole = files.judged(None).unwrap();
-    let (first, others) = whole.notes.split_first().unwrap();
+    let golden = unedited();
     assert_eq!(
-        *first,
-        format!("{NOT_FULL}{UNEVICTED}"),
+        golden.refusal(),
+        format!("{VOID}{UNEVICTED}"),
         "the golden run evicts nothing, and its steady acknowledges 4 replaces and 3 invalidations of held keys"
     );
-    let with = |composed: String| {
-        let files = Files {
-            composed,
-            ..self::files()
-        };
-        files.judged(None).unwrap()
+    let whole = files().judged(None).unwrap();
+    let with = |composed: String| Files {
+        composed,
+        ..unedited()
     };
-    let evicting = |line: usize| lined(&files.composed, line, "\"evicted\":0", "\"evicted\":1");
+    let evicting = |line: usize| lined(&golden.composed, line, "\"evicted\":0", "\"evicted\":1");
     for (line, phase) in [(2, "load"), (10, "steady"), (11, "saturation")] {
-        let full = with(evicting(line));
-        assert_eq!(full.notes, others, "an eviction of {phase}");
-        assert_eq!(full.lines, whole.lines, "{phase}");
+        let judged = with(evicting(line)).judged(None);
+        assert_eq!(judged.as_ref(), Ok(&whole), "an eviction of {phase}");
     }
     for (line, phase) in [(20, "restart"), (21, "refill")] {
-        assert_eq!(with(evicting(line)), whole, "an eviction of {phase}");
+        let refused = with(evicting(line)).refusal();
+        assert_eq!(refused, format!("{VOID}{UNEVICTED}"), "{phase}");
     }
     let looked = |held: u64, absent: u64| {
         let line = lined(&evicting(2), 10, "\"held\":3", &format!("\"held\":{held}"));
-        with(lined(
-            &line,
-            10,
-            "\"absent\":0",
-            &format!("\"absent\":{absent}"),
-        ))
+        let absent = format!("\"absent\":{absent}");
+        with(lined(&line, 10, "\"absent\":0", &absent))
     };
     for (absent, what) in [(3, "an absent key"), (0, "a key whose lookup failed")] {
         assert_eq!(
-            looked(0, absent).notes.first(),
-            Some(&format!("{NOT_FULL}{UNINVALIDATED}")),
+            looked(0, absent).refusal(),
+            format!("{VOID}{UNINVALIDATED}"),
             "each of steady's three acknowledged invalidations is of {what}"
         );
     }
+    let one = looked(1, 0).judged(None);
     assert_eq!(
-        looked(1, 0).notes,
-        others,
+        one.as_ref(),
+        Ok(&whole),
         "one of the three is of a held key"
     );
-    let unheld = with(lined(&files.composed, 10, "\"held\":3", "\"held\":0"));
+    let unheld = with(lined(&golden.composed, 10, "\"held\":3", "\"held\":0"));
     assert_eq!(
-        unheld.notes.first(),
-        Some(&format!("{NOT_FULL}{UNEVICTED}; {UNINVALIDATED}"))
+        unheld.refusal(),
+        format!("{VOID}{UNEVICTED}; {UNINVALIDATED}")
     );
-    assert_eq!(unheld.lines, whole.lines);
 
-    let sealed = sealed(&files.composed, &files.samples);
-    let mut phases = Composed::read(sealed.as_bytes()).unwrap().phases;
-    let member = split(files.workload.as_bytes()).unwrap().member;
-    assert_eq!(short_of_full(&phases, &member), [UNEVICTED]);
-    phases[2].evicted = 1;
-    assert_eq!(short_of_full(&phases, &member), [""; 0]);
-    assert_eq!(phases[1].ended[3][ACKED], 4);
-    phases[1].ended[3][ACKED] = 0;
-    assert_eq!(short_of_full(&phases, &member), [UNREPLACED]);
+    let mut unreplaced = files().composed;
+    for row in [
+        "[5023500,5024250,5026500,\"replace\",0,4096,\"acked\"]",
+        "[5690166,5691250,5693500,\"replace\",2,4096,\"acked\"]",
+        "[5856833,5858250,5861750,\"replace\",4,200000,\"acked\"]",
+        "[6856833,6858500,6860250,\"replace\",2,4096,\"acked\"]",
+    ] {
+        unreplaced = changed(&unreplaced, row, &row.replace("acked", "refused"));
+    }
+    for (from, to) in [
+        (
+            "\"replace\":{\"acked\":4,\"error\":0,\"hit\":0,\"mismatched\":0,\"miss\":0,\"refused\":0}",
+            "\"replace\":{\"acked\":0,\"error\":0,\"hit\":0,\"mismatched\":0,\"miss\":0,\"refused\":4}",
+        ),
+        ("\"refused\":{}", "\"refused\":{\"begin InProgress\":4}"),
+    ] {
+        unreplaced = lined(&unreplaced, 10, from, to);
+    }
+    assert_eq!(
+        with(unreplaced).refusal(),
+        format!("{VOID}{UNREPLACED}"),
+        "steady's four replaces end refused for a cause, and its load evicts"
+    );
+
+    let sealed = sealed(&files().composed, &golden.samples);
+    let mut third = Composed::read(sealed.as_bytes()).unwrap();
+    let member = split(golden.workload.as_bytes()).unwrap().member;
+    assert_eq!(void(&third, &member), [""; 0]);
+    assert_eq!(third.phases[1].ended[3][ACKED], 4);
+    third.phases[1].ended[3][ACKED] = 0;
+    assert_eq!(void(&third, &member), [UNREPLACED]);
     let no_replaces = Member {
         replace_share: (0, 1),
         ..member
     };
-    assert_eq!(short_of_full(&phases, &no_replaces), [""; 0]);
-    assert_eq!((phases[1].held, phases[1].absent), (3, 0));
-    phases[1].held = 0;
-    assert_eq!(
-        short_of_full(&phases, &member),
-        [UNREPLACED, UNINVALIDATED],
-        "the restart's acknowledged invalidation and its refused replaces meet neither part"
-    );
+    assert_eq!(void(&third, &no_replaces), [""; 0]);
+    third.phases[1].held = 0;
+    assert_eq!(void(&third, &member), [UNREPLACED, UNINVALIDATED]);
     let no_invalidations = Member {
         invalidate_share: (0, 1),
         ..member
     };
-    assert_eq!(short_of_full(&phases, &no_invalidations), [UNREPLACED]);
-    phases[2].evicted = 0;
+    assert_eq!(void(&third, &no_invalidations), [UNREPLACED]);
+}
+
+#[test]
+fn a_phase_of_fills_that_evicted_nothing_voids_the_run_for_both_words() {
+    let both = with_fills(&files().composed, true, true);
+    let unevicted = |composed: &str, from: &str| Files {
+        composed: changed(composed, from, "\"evicted\":0,\"fill_bytes\""),
+        ..files()
+    };
+    let load = unevicted(&both, "\"evicted\":880,\"fill_bytes\"");
+    let part = "phase fills-load evicted nothing";
+    assert_eq!(load.refusal(), format!("{VOID}{part}"));
+    assert_eq!(load.recorded(RECORD), Err(format!("{VOID}{part}")));
+    let neither = unevicted(&load.composed, "\"evicted\":245,\"fill_bytes\"");
     assert_eq!(
-        short_of_full(&phases, &member),
-        [UNEVICTED, UNREPLACED, UNINVALIDATED]
+        neither.refusal(),
+        format!("{VOID}{part}; phase fills-reads evicted nothing")
     );
+    let golden = Files {
+        composed: with_fills(&unedited().composed, true, true),
+        ..files()
+    };
+    assert_eq!(
+        golden.recorded(RECORD),
+        Err(format!("{VOID}{UNEVICTED}")),
+        "the evictions of the phases of fills are none of load, steady or saturation"
+    );
+}
+
+const RECORD: &str = include_str!("fixtures/record.json");
+const ASKED_BOTH: &str = "\"fills\":[\"load\",\"reads\"],\"fills_s\":120";
+const ASKED_NONE: &str = "\"fills\":[],\"fills_s\":null";
+const RECORDED: &str = include_str!("fixtures/recorded.json");
+
+impl Files {
+    fn recorded(&self, record: &str) -> Result<String, String> {
+        let mut samples = self.samples.clone().into_bytes();
+        let composed = sealed(&self.composed, &self.samples);
+        let (workload, composed) = (self.workload.as_bytes(), composed.as_bytes());
+        recorded(workload, &mut samples, composed, record.as_bytes())
+    }
+}
+
+fn with_both() -> Files {
+    Files {
+        composed: with_fills(&files().composed, true, true),
+        ..files()
+    }
+}
+
+fn phase_entries(line: &str) -> (&str, Vec<&str>) {
+    let (head, phases) = line.split_once("\"phases\":[{\"phase\":").unwrap();
+    let phases = phases.strip_suffix("}]}\n").unwrap();
+    (head, phases.split("},{\"phase\":").collect())
+}
+
+fn of_entries(head: &str, entries: &[&str]) -> String {
+    let entries = entries.join("},{\"phase\":");
+    format!("{head}\"phases\":[{{\"phase\":{entries}}}]}}\n")
+}
+
+#[test]
+fn the_record_of_five_phases_with_both_phases_of_fills_is_the_line_written_by_hand() {
+    assert_eq!(with_both().recorded(RECORD), Ok(RECORDED.to_owned()));
+    let (head, entries) = phase_entries(RECORDED);
+    assert_eq!(of_entries(head, &entries), RECORDED);
+    let sampled = [entries[0], entries[2], entries[3], entries[5], entries[6]];
+    let mut record = RECORD.to_owned();
+    for commands in [
+        "\"fills-load\":{\"reads\":0,\"writes\":1806},",
+        "\"fills-reads\":{\"reads\":0,\"writes\":500},",
+    ] {
+        record = changed(&record, commands, "");
+    }
+    let record = changed(&record, ASKED_BOTH, ASKED_NONE);
+    let unfilled = changed(head, ASKED_BOTH, ASKED_NONE);
+    assert_eq!(
+        files().recorded(&record),
+        Ok(of_entries(&unfilled, &sampled)),
+        "a file of five phases with no phase of fills"
+    );
+    let unset = changed(&record, "\"executable_sha256\":\"5e1f", "\"x\":\"5e1f");
+    let unset = changed(
+        &unset,
+        "\"shape\":{\"units\":64,\"ratio\":0.5}",
+        "\"shape\":null",
+    );
+    let unset = changed(&unset, "\"exit\":0", "\"executable_sha256\":null");
+    let line = files().recorded(&unset).unwrap();
+    for member in [
+        "\"executable_sha256\":null,\"shape\":null,",
+        "\"fills_s\":null,",
+    ] {
+        assert_eq!(line.matches(member).count(), 1, "{member}: {line}");
+    }
+}
+
+fn filled() -> Files {
+    Files {
+        workload: golden("filled/workload.json"),
+        samples: golden("filled/samples.jsonl"),
+        composed: golden("filled/composed.jsonl"),
+    }
+}
+
+fn filled_record(samples: &str, phases: &[&str], commands: &str) -> String {
+    let phases: Vec<String> = phases.iter().map(|phase| format!("\"{phase}\"")).collect();
+    format!(
+        concat!(
+            "{{\"run\":\"made-run-2\",\"seed\":7,\"kind\":\"made-filled\",\"commit\":\"0123abc\",",
+            "\"executable_sha256\":null,",
+            "\"workload_sha256\":\"7798aea9d7a6c73aa2c3d77b35b80d35724bad1b433061815783ec9ef20c5c61\",",
+            "\"samples_sha256\":\"{samples}\",\"shape\":null,\"compare\":\"whole\",\"clock\":\"scripted\",",
+            "\"journal\":\"closed\",\"phases\":[{phases}],\"cut\":null,\"exit\":0,",
+            "\"full\":{{\"drive\":{{\"serial\":\"vol0\",\"namespace\":\"1\"}},\"boot\":\"b\",\"span_bytes\":16777216,",
+            "\"condition\":\"c\",\"marks\":\"m\",\"settings\":{{\"ends\":\"{ends}\",\"fills\":[\"reads\"],\"fills_s\":1,",
+            "\"spare_slots\":539,\"min_free_slots\":540,\"retired_units\":531,\"reserve_units\":1,\"low_units\":1004,",
+            "\"attach_budget_bytes\":268435456}},\"commands\":{{{commands}}}}}}}\n"
+        ),
+        samples = sha256::hex(samples.as_bytes()),
+        ends = match phases.len() {
+            3 => "saturation",
+            _ => "refill",
+        },
+        phases = phases.join(","),
+        commands = commands,
+    )
+}
+
+#[test]
+fn the_filled_run_s_files_give_a_record_with_its_phase_of_fills_and_no_judgment() {
+    let files = filled();
+    assert_eq!(
+        files.refusal(),
+        "the composed file holds fewer than five closed phases"
+    );
+    let commands = concat!(
+        "\"load\":{\"reads\":0,\"writes\":964},\"steady\":{\"reads\":997,\"writes\":643},",
+        "\"saturation\":{\"reads\":2243,\"writes\":525},\"fills-reads\":{\"reads\":0,\"writes\":3371}"
+    );
+    let sampled = ["load", "steady", "saturation"];
+    let record = filled_record(&files.samples, &sampled, commands);
+    let line = files.recorded(&record).unwrap();
+    let (head, entries) = phase_entries(&line);
+    assert!(
+        head.starts_with("{\"form\":1,\"kind\":\"made-filled\",\"run\":\"made-run-2\",\"seed\":7,"),
+        "{head}"
+    );
+    let load = "\"load\",\"open\":0,\"evicted\":51,\"replaces\":0,\"removals\":0,\"refused\":{},\"read_commands\":0,\"write_commands\":964,\"hit_bytes\":0,\"fill_bytes\":14492855,\"elapsed_us\":285750";
+    let steady = "\"steady\",\"open\":0,\"evicted\":109,\"replaces\":39,\"removals\":13,\"refused\":{},\"read_commands\":997,\"write_commands\":643,\"hit_bytes\":15007700,\"fill_bytes\":7539225,\"elapsed_us\":3993750";
+    let saturation = "\"saturation\",\"open\":0,\"evicted\":106,\"replaces\":0,\"removals\":0,\"refused\":{},\"read_commands\":2243,\"write_commands\":525,\"hit_bytes\":33889199,\"fill_bytes\":7986592,\"elapsed_us\":1015500";
+    let fills = "\"fills-reads\",\"open\":0,\"evicted\":825,\"replaces\":0,\"removals\":0,\"refused\":{},\"read_commands\":0,\"write_commands\":3371,\"hit_bytes\":0,\"fill_bytes\":50600235,\"elapsed_us\":1001250";
+    assert_eq!(entries, [load, steady, saturation, fills]);
+    let unevicted = Files {
+        composed: changed(&files.composed, "\"evicted\":825,", "\"evicted\":0,"),
+        ..filled()
+    };
+    assert_eq!(
+        unevicted.recorded(&record),
+        Err(format!("{VOID}phase fills-reads evicted nothing"))
+    );
+}
+
+fn short(files: &Files) -> Files {
+    let cut =
+        |text: &str, lines: usize| -> String { text.split_inclusive('\n').take(lines).collect() };
+    Files {
+        samples: cut(&files.samples, 236),
+        composed: cut(&files.composed, 11),
+        workload: files.workload.clone(),
+    }
+}
+
+fn short_record(samples: &str) -> String {
+    let mut record = RECORD.to_owned();
+    for (from, to) in [
+        ("\"fills-load\":{\"reads\":0,\"writes\":1806},", ""),
+        ("\"fills-reads\":{\"reads\":0,\"writes\":500},", ""),
+        (",\"restart\":{\"reads\":10,\"writes\":0}", ""),
+        (",\"refill\":{\"reads\":0,\"writes\":16}", ""),
+        (",\"restart\",\"refill\"]", "]"),
+        (ASKED_BOTH, ASKED_NONE),
+        ("\"ends\":\"refill\"", "\"ends\":\"saturation\""),
+        (
+            "dd15da487288adfe64b163dd60d37657746207c04cae7575fb2b9710b0c8cfbd",
+            &sha256::hex(samples.as_bytes()),
+        ),
+    ] {
+        record = changed(&record, from, to);
+    }
+    record
+}
+
+#[test]
+fn a_short_run_of_three_phases_gives_a_record_and_one_with_mismatched_gets_is_refused() {
+    let short = short(&files());
+    assert_eq!(
+        sha256::hex(short.samples.as_bytes()),
+        "677d8b53cc376ae95b48941b298561047e92bb13345283c6c4b9bfa630f54060",
+        "the digest of the golden samples' first 236 lines"
+    );
+    let record = short_record(&short.samples);
+    let (head, entries) = phase_entries(RECORDED);
+    let head = changed(head, ASKED_BOTH, ASKED_NONE);
+    let head = changed(&head, "\"ends\":\"refill\"", "\"ends\":\"saturation\"");
+    let three = of_entries(&head, &[entries[0], entries[2], entries[3]]);
+    assert_eq!(short.recorded(&record), Ok(three));
+    assert_eq!(
+        short.refusal(),
+        "the composed file holds fewer than five closed phases"
+    );
+    let two: String = (short.composed.split_inclusive('\n').take(10)).collect();
+    let two = Files {
+        composed: two,
+        ..self::short(&files())
+    };
+    assert_eq!(
+        two.recorded(&record),
+        Err("the composed file holds other closed phases than load, steady and saturation, alone or with the restart and the refill".to_owned())
+    );
+
+    let mut samples = short.samples.clone();
+    for hit in [
+        "[5523500,5524500,5540250,\"get\",4,200000,\"hit\"]",
+        "[6023500,6025250,6026000,\"get\",0,4096,\"hit\"]",
+    ] {
+        samples = changed(&samples, hit, &hit.replace("hit", "mismatched"));
+    }
+    let mismatched = Files {
+        composed: lined(
+            &short.composed,
+            10,
+            "\"hit\":2,\"mismatched\":0,",
+            "\"hit\":0,\"mismatched\":2,",
+        ),
+        samples,
+        workload: short.workload.clone(),
+    };
+    assert_eq!(
+        mismatched.recorded(&short_record(&mismatched.samples)),
+        Err("2 gets ended mismatched".to_owned()),
+        "both of steady's hits"
+    );
+
+    let twice = Files {
+        samples: changed(
+            &short.samples,
+            "[5006000,5006000,5009500,\"fill\",1,200000,\"acked\"]",
+            "[5006000,5006000,5009500,\"fill\",0,4096,\"acked\"]",
+        ),
+        ..self::short(&files())
+    };
+    assert_eq!(
+        twice.recorded(&short_record(&twice.samples)),
+        Err(departs(
+            236,
+            "line 4: gives a row of the tape a second time; line 3 gives it first"
+        )),
+        "the three phases are held to the tape: the load fills key 0 twice and key 1 never"
+    );
+}
+
+const FIVE_CAUSES: &str = "\"refused\":{\"reserve CleanReserve\":40,\"reserve ObjectSlotsFull\":2,\"reserve PayloadFull\":7,\"reserve RetiredPressure\":11,\"unrepeated\":5}";
+
+#[test]
+fn each_cause_of_a_phase_of_fills_stands_in_the_record_under_its_name_and_another_is_refused() {
+    let both = with_both();
+    for cause in [
+        "reserve CleanReserve",
+        "reserve PayloadFull",
+        "reserve ObjectSlotsFull",
+        "reserve RetiredPressure",
+        "unrepeated",
+        "run wait",
+        "begin FillSlotsFull",
+    ] {
+        let one = format!("\"refused\":{{\"{cause}\":65}}");
+        let caused = Files {
+            composed: changed(&both.composed, FIVE_CAUSES, &one),
+            ..files()
+        };
+        let line = caused.recorded(RECORD).unwrap();
+        let (_, entries) = phase_entries(&line);
+        let held = format!(
+            "\"fills-load\",\"open\":0,\"evicted\":880,\"replaces\":0,\"removals\":0,{one},"
+        );
+        assert!(entries[1].starts_with(&held), "{cause}: {}", entries[1]);
+    }
+    let sixth = Files {
+        composed: changed(
+            &both.composed,
+            "\"unrepeated\":5}",
+            "\"unrepeated\":4,\"begin InProgress\":1}",
+        ),
+        ..files()
+    };
+    let refused = "the composed file names the cause \"begin InProgress\" in phase fills-load, and a phase of fills counts these causes alone: reserve CleanReserve, reserve PayloadFull, reserve ObjectSlotsFull, reserve RetiredPressure, unrepeated, run wait, begin FillSlotsFull";
+    assert_eq!(sixth.recorded(RECORD), Err(refused.to_owned()));
+    assert_eq!(sixth.refusal(), refused);
+
+    let counted = "the composed file counts the issued fills or the refusals of phase fills-load otherwise than its ended fills: a closed phase of fills ends each fill it issued acknowledged or refused, and its refusals by cause sum to its refused fills and its restarted fills";
+    for (from, to) in [
+        ("\"unrepeated\":5}", "\"unrepeated\":6}"),
+        ("\"restarted\":62", "\"restarted\":61"),
+        ("\"issued\":{\"fill\":903,", "\"issued\":{\"fill\":904,"),
+        ("{\"acked\":900,", "{\"acked\":899,"),
+    ] {
+        let other = Files {
+            composed: changed(&both.composed, from, to),
+            ..files()
+        };
+        assert_eq!(other.refusal(), counted, "{to}");
+    }
+    let bytes = "the composed file states a fill_bytes for phase fills-load outside the 3686400 to 180000000 bytes that its acknowledged fills hold in the workload's classes";
+    for outside in ["3686399", "180000001"] {
+        let other = Files {
+            composed: changed(
+                &both.composed,
+                "\"fill_bytes\":61430400",
+                &format!("\"fill_bytes\":{outside}"),
+            ),
+            ..files()
+        };
+        assert_eq!(other.refusal(), bytes, "{outside}");
+    }
+    for edge in ["3686400", "180000000"] {
+        let other = Files {
+            composed: changed(
+                &both.composed,
+                "\"fill_bytes\":61430400",
+                &format!("\"fill_bytes\":{edge}"),
+            ),
+            ..files()
+        };
+        assert!(
+            other.judged(None).is_ok(),
+            "900 fills of 4096 to 200000 bytes: {edge}"
+        );
+    }
+    let open = Files {
+        composed: changed(
+            &both.composed,
+            "\"elapsed_us\":30001250",
+            "\"elapsed_us\":null",
+        ),
+        ..files()
+    };
+    assert_eq!(
+        open.refusal(),
+        "the composed file holds the phase fills-reads left open"
+    );
+}
+
+#[test]
+fn a_record_of_another_run_digest_cut_or_phases_or_with_a_member_missing_or_twice_is_refused() {
+    let both = with_both();
+    let refused = |from: &str, to: &str| both.recorded(&changed(RECORD, from, to)).unwrap_err();
+    let other = |member: &str| {
+        format!("the record states another {member} than the composed file's run line")
+    };
+    let zeros = format!("\"workload_sha256\":\"{}\"", "0".repeat(64));
+    let digest =
+        "\"workload_sha256\":\"43f2316945b2f17f20273716113f2d5958a7134c95c52e551d77cc7ef42ff1a5\"";
+    for (member, from, to) in [
+        ("run", "\"run\":\"made-run-1\"", "\"run\":\"made-run-2\""),
+        ("seed", "\"seed\":34", "\"seed\":35"),
+        ("kind", "\"kind\":\"made-composed\"", "\"kind\":\"ebs\""),
+        ("workload_sha256", digest, zeros.as_str()),
+    ] {
+        assert_eq!(refused(from, to), other(member));
+    }
+    let samples =
+        "\"samples_sha256\":\"dd15da487288adfe64b163dd60d37657746207c04cae7575fb2b9710b0c8cfbd\"";
+    let undigested = "the record states another samples_sha256 than the samples file's digest";
+    for to in [
+        "\"samples_sha256\":null",
+        "\"samples_sha256\":\"ed15da487288adfe64b163dd60d37657746207c04cae7575fb2b9710b0c8cfbd\"",
+    ] {
+        assert_eq!(refused(samples, to), undigested, "{to}");
+    }
+    assert_eq!(
+        refused("\"cut\":null", "\"cut\":\"generator\""),
+        "the record states the cut \"generator\""
+    );
+    let phases = "the record's phases are other phases than the composed file's sampled phases";
+    for to in ["\"saturation\"]", "\"saturation\",\"refill\",\"restart\"]"] {
+        let from = "\"saturation\",\"restart\",\"refill\"]";
+        assert_eq!(refused(from, to), phases, "{to}");
+    }
+    let commands =
+        "the record's full.commands names other phases than the composed file's phase lines";
+    let reads = "\"fills-reads\":{\"reads\":0,\"writes\":500},";
+    for to in [
+        "",
+        "\"fills-reads\":{\"reads\":0,\"writes\":500},\"warm\":{\"reads\":0,\"writes\":0},",
+        "\"fills\":{\"reads\":0,\"writes\":500},",
+    ] {
+        assert_eq!(refused(reads, to), commands, "{to}");
+    }
+    assert_eq!(
+        files().recorded(RECORD),
+        Err(commands.to_owned()),
+        "a composed file with no phase of fills beside commands of two"
+    );
+    let settings = "the record's full.settings state another end, other phases of fills or other units than the composed file holds";
+    for (from, to) in [
+        ("\"ends\":\"refill\"", "\"ends\":\"saturation\""),
+        (ASKED_BOTH, "\"fills\":[\"reads\",\"load\"],\"fills_s\":120"),
+        (ASKED_BOTH, "\"fills\":[\"load\"],\"fills_s\":120"),
+        (
+            ASKED_BOTH,
+            "\"fills\":[\"load\",\"reads\"],\"fills_s\":null",
+        ),
+        (
+            ASKED_BOTH,
+            "\"fills\":[\"load\",\"reads\"],\"fills_s\":3601",
+        ),
+        ("\"min_free_slots\":65", "\"min_free_slots\":64"),
+        ("\"retired_units\":150", "\"retired_units\":151"),
+        ("\"low_units\":249", "\"low_units\":250"),
+    ] {
+        assert_eq!(refused(from, to), settings, "{to}");
+    }
+    let form =
+        |member: &str| format!("the record: the member {member} is missing or of another form");
+    for (member, from, to) in [
+        ("clock", "\"clock\":\"shipped\",", ""),
+        ("commit", "\"commit\":\"0123", "\"committed\":\"0123"),
+        ("seed", "\"seed\":34", "\"seed\":\"34\""),
+        ("cut", "\"cut\":null", "\"cut\":0"),
+        ("cut", "\"cut\":null,", ""),
+        (
+            "shape",
+            "\"shape\":{\"units\":64,\"ratio\":0.5}",
+            "\"shape\":[]",
+        ),
+        ("phases", "\"saturation\",\"restart\"", "\"saturation\",3"),
+        (
+            "full",
+            "\"span_bytes\":68719476736",
+            "\"span_bytes\":\"64\"",
+        ),
+        ("full", "\"boot\":\"made-boot-1\",", ""),
+        (
+            "full",
+            "\"boot\":\"made-boot-1\",",
+            "\"boot\":\"made-boot-1\",\"more\":1,",
+        ),
+        ("full", "\"namespace\":\"1\"", "\"namespace\":1"),
+        (
+            "full",
+            "\"fills\":[\"load\",\"reads\"]",
+            "\"fills\":[\"load\",1]",
+        ),
+        ("full", "\"fills_s\":120", "\"fills_s\":\"120\""),
+        ("full", "\"low_units\":249,", ""),
+        ("full", "{\"reads\":212,\"writes\":2}", "{\"reads\":212}"),
+        (
+            "full",
+            "{\"reads\":212,\"writes\":2}",
+            "{\"reads\":212,\"writes\":2.5}",
+        ),
+    ] {
+        assert_eq!(refused(from, to), form(member), "{to}");
+    }
+    let twice = refused("\"cut\":null,", "\"cut\":null,\"cut\":null,");
+    assert_eq!(twice, "the record: byte 591: the key \"cut\" repeats");
+    let nested = refused("\"reads\":212,", "\"reads\":212,\"reads\":212,");
+    assert!(nested.ends_with(": the key \"reads\" repeats"), "{nested}");
+    let half = both.recorded(&RECORD[..RECORD.len() / 2]).unwrap_err();
+    assert!(half.starts_with("the record: byte "), "{half}");
+    let array = both.recorded(&format!("[{RECORD}]")).unwrap_err();
+    assert_eq!(array, "the record is no JSON object");
+    let second = both.recorded(&format!("{RECORD}{RECORD}")).unwrap_err();
+    assert!(second.ends_with(": bytes behind the value"), "{second}");
 }
 
 #[test]

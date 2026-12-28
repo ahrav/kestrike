@@ -7,9 +7,10 @@ use super::cell::binding::{OwnerTurn, owner_turn};
 use super::cell::ops::{Claimed, Class, Op, Ops, Outcome, Request, Unbegun};
 use super::cell::owner::ENGINE_BUDGET;
 use super::cell::owner_tests::{Scratch, shape};
-use super::cell::phases::Plan;
+use super::cell::phases::{End, Plan};
 use super::cell::phases_tests::FIRST_US;
 use super::cell::sim::Sim;
+use super::input::Fills;
 use super::ops::{Counted, Ended, Reporting};
 use super::plan::{marked, planned};
 use super::rig::substitute;
@@ -127,7 +128,8 @@ impl Reporting for Played {
 }
 
 fn idle(turn: Option<&OwnerTurn>) -> &'static Storage<TestPlatform> {
-    substitute(&shape(), false, member(ENGINE_BUDGET).retired_units, turn).unwrap()
+    let marks = (member(ENGINE_BUDGET).retired_units, 0);
+    substitute(&shape(), false, marks, turn).unwrap()
 }
 
 fn request(op: Op, key: u64) -> Request {
@@ -296,7 +298,7 @@ fn the_planned_watermarks_are_the_plan_s_for_the_shape_s_keys_the_turn_s_puts_an
     let (largest, reserve) = (largest_units(), bare.volume().reserve_units);
     let (puts, requests) = (u64::from(TURN.puts), u64::from(TURN.requests));
     let retired = 2 * puts * largest + 1;
-    let (made, stated) = planned(&shape, false, &TURN).unwrap();
+    let (made, stated) = planned(&shape, false, &TURN, 0).unwrap();
     let marks = json!({
         "low_units": reserve + puts * largest + retired,
         "min_free_slots": 1,
@@ -311,7 +313,7 @@ fn the_planned_watermarks_are_the_plan_s_for_the_shape_s_keys_the_turn_s_puts_an
         [bare.placeable_ceiling(), reserve + puts * largest + retired]
     );
     let own = member(ENGINE_BUDGET).retired_units;
-    let under = |turn| marked(&shape, false, own, turn).unwrap().low_units[1];
+    let under = |turn| marked(&shape, false, (own, 0), turn).unwrap().low_units[1];
     assert_eq!(under(Some(&TURN)), made.low_units[1]);
     assert_eq!(under(None), reserve + 2 * largest + own, "the member's own");
 }
@@ -374,6 +376,9 @@ fn run_under(turn: Option<OwnerTurn>, population: u64) -> (Plan, Ran) {
         tape: &tape,
         turn,
         member: Some(composed.member),
+        fills: Fills::default(),
+        end: End::Refill,
+        pool: None,
     };
     let ran = five_phases(&mut rig, Scratch::new().path(), &given, || {
         now += STEP_US;

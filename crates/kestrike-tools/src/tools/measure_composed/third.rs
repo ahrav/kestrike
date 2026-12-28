@@ -1,4 +1,4 @@
-//! `Composed::read` parses the text of a `cell-composed` file: one run line, then for each phase its rows and its phase line.
+//! `Composed::read` parses a `cell-composed` file, which starts with a run line and ends with a line containing both digests. Each sampled phase's rows precede its phase line. Each fills phase occupies one line: `fills-load` immediately follows the load phase line, and `fills-reads` immediately follows the saturation phase line.
 
 use crate::measure::reader::{self, Value};
 use crate::measure::samples::{PHASES, PhaseName};
@@ -9,8 +9,51 @@ pub const WORDS: [&str; 4] = ["get", "fill", "invalidate", "replace"];
 pub const OUTCOMES: [&str; 6] = ["hit", "miss", "acked", "refused", "error", "mismatched"];
 pub const ACKED: usize = 2;
 pub const REFUSED: usize = 3;
-/// A phase line of a run under the planned owner's turn holds this member beside the fourteen: the count of its claims that found no free run.
+/// A phase line of a run under the planned owner's turn holds this member beside its others: the count of its claims that found no free run.
 const WAITS: &str = "waits";
+/// `PRESSURES` lists refusal causes as named on fills phase lines. The last two are a run's under the planned owner's turn: a fill that waited the plan's run wait for a free run, and a begin that found each fill record of its shard taken until the turn's maintenance call returns one.
+pub const PRESSURES: [&str; 7] = [
+    "reserve CleanReserve",
+    "reserve PayloadFull",
+    "reserve ObjectSlotsFull",
+    "reserve RetiredPressure",
+    "unrepeated",
+    "run wait",
+    "begin FillSlotsFull",
+];
+const KEYS: [&str; 14] = [
+    "phase",
+    "open",
+    "rows",
+    "issued",
+    "ended",
+    "refused",
+    "history",
+    "held",
+    "absent",
+    "restarted",
+    "evicted",
+    "writes_failed",
+    "maintained",
+    "elapsed_us",
+];
+const FILLS_KEYS: [&str; 15] = [
+    "phase",
+    "open",
+    "rows",
+    "issued",
+    "ended",
+    "refused",
+    "history",
+    "held",
+    "absent",
+    "restarted",
+    "evicted",
+    "writes_failed",
+    "maintained",
+    "elapsed_us",
+    "fill_bytes",
+];
 const RESULTS: [&str; 8] = [
     "open",
     "closed",
@@ -63,7 +106,46 @@ pub struct Phase {
     pub restarted: u64,
     pub refused: u64,
     pub revoked: u64,
+    pub causes: Vec<(String, u64)>,
     pub maintain_us: u64,
+    pub elapsed_us: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FillsName {
+    Load,
+    Reads,
+}
+
+impl FillsName {
+    pub fn word(self) -> &'static str {
+        match self {
+            FillsName::Load => "fills-load",
+            FillsName::Reads => "fills-reads",
+        }
+    }
+
+    pub fn behind(self) -> PhaseName {
+        match self {
+            FillsName::Load => PhaseName::Load,
+            FillsName::Reads => PhaseName::Saturation,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Fills {
+    pub name: FillsName,
+    pub issued: u64,
+    pub acked: u64,
+    pub refused: u64,
+    pub restarted: u64,
+    pub caused: u64,
+    pub causes: Vec<(String, u64)>,
+    pub evicted: u64,
+    pub writes_failed: u64,
+    pub maintain_us: u64,
+    pub fill_bytes: u64,
     pub elapsed_us: Option<u64>,
 }
 
@@ -78,10 +160,14 @@ pub struct Sealed {
 pub struct Composed {
     pub run: Run,
     pub phases: Vec<Phase>,
+    pub fills: Vec<Fills>,
     pub sealed: Sealed,
 }
 
-fn exactly<'v, const N: usize>(value: &'v Value, keys: [&str; N]) -> Option<[&'v Value; N]> {
+pub(super) fn exactly<'v, const N: usize>(
+    value: &'v Value,
+    keys: [&str; N],
+) -> Option<[&'v Value; N]> {
     let Value::Object(members) = value else {
         return None;
     };
@@ -95,21 +181,21 @@ fn exactly<'v, const N: usize>(value: &'v Value, keys: [&str; N]) -> Option<[&'v
     Some(found)
 }
 
-fn number(value: &Value) -> Option<u64> {
+pub(super) fn number(value: &Value) -> Option<u64> {
     match value {
         Value::Integer(number) => Some(*number),
         _ => None,
     }
 }
 
-fn text(value: &Value) -> Option<&str> {
+pub(super) fn text(value: &Value) -> Option<&str> {
     match value {
         Value::Text(text) => Some(text),
         _ => None,
     }
 }
 
-fn counts<const N: usize>(value: &Value, keys: [&str; N]) -> Option<[u64; N]> {
+pub(super) fn counts<const N: usize>(value: &Value, keys: [&str; N]) -> Option<[u64; N]> {
     let found = exactly(value, keys)?;
     let mut read = [0; N];
     for (at, value) in found.iter().enumerate() {
@@ -171,35 +257,62 @@ fn row(items: &[Value]) -> Option<Row> {
     })
 }
 
-fn phase(value: &Value, rows: Vec<Row>) -> Option<Phase> {
-    let keys = [
-        "phase",
-        "open",
-        "rows",
-        "issued",
-        "ended",
-        "refused",
-        "history",
-        "held",
-        "absent",
-        "restarted",
-        "evicted",
-        "writes_failed",
-        "maintained",
-        "elapsed_us",
-    ];
-    let mut waited = [WAITS; 15];
-    waited[..14].copy_from_slice(&keys);
-    let read = match exactly(value, keys) {
-        Some(read) => read,
-        None => {
-            let read = exactly(value, waited)?;
-            number(read[14])?;
-            std::array::from_fn(|at| read[at])
+fn fills_line(name: FillsName, read: Phase, fill_bytes: u64) -> Option<Fills> {
+    let [gets, filled, invalidates, replaces] = read.ended;
+    let [hit, miss, acked, refused, error, mismatched] = filled;
+    let others = [gets, invalidates, replaces].concat();
+    let zeros = [read.open, read.history, read.held, read.absent];
+    let unissued = [read.issued[0], read.issued[2], read.issued[3]];
+    let ended = [hit, miss, error, mismatched];
+    let mut zero = others.iter().chain(&zeros).chain(&unissued).chain(&ended);
+    (read.rows.is_empty() && zero.all(|&count| count == 0)).then_some(Fills {
+        name,
+        issued: read.issued[1],
+        acked,
+        refused,
+        restarted: read.restarted,
+        caused: read.refused,
+        causes: read.causes,
+        evicted: read.evicted,
+        writes_failed: read.writes_failed,
+        maintain_us: read.maintain_us,
+        fill_bytes,
+        elapsed_us: read.elapsed_us,
+    })
+}
+
+fn phase(value: &Value, rows: Vec<Row>) -> Option<(Phase, Option<(FillsName, u64)>)> {
+    let Value::Object(members) = value else {
+        return None;
+    };
+    let unwaited;
+    let value = match members.iter().position(|(key, _)| key == WAITS) {
+        None => value,
+        Some(at) => {
+            number(&members[at].1)?;
+            let mut others = members.clone();
+            others.remove(at);
+            unwaited = Value::Object(others);
+            &unwaited
         }
     };
+    let Value::Object(members) = value else {
+        return None;
+    };
+    let named = members.iter().find(|(key, _)| key == "phase");
+    let named = text(&named?.1)?;
+    let of_fills = [FillsName::Load, FillsName::Reads]
+        .into_iter()
+        .find(|fills| fills.word() == named);
+    let (common, fill_bytes) = match of_fills {
+        Some(_) => {
+            let [common @ .., bytes] = exactly(value, FILLS_KEYS)?;
+            (common, Some(number(bytes)?))
+        }
+        None => (exactly(value, KEYS)?, None),
+    };
     let [
-        name,
+        _,
         open,
         count,
         issued,
@@ -213,9 +326,9 @@ fn phase(value: &Value, rows: Vec<Row>) -> Option<Phase> {
         writes_failed,
         maintained,
         elapsed,
-    ] = read;
-    let name = text(name)?;
-    let name = *PHASES.iter().find(|phase| phase.word() == name)?;
+    ] = common;
+    let sampled = of_fills.map_or(named, |fills| fills.behind().word());
+    let name = *PHASES.iter().find(|phase| phase.word() == sampled)?;
     (number(count)? == rows.len() as u64).then_some(())?;
     let by_word = exactly(ended, WORDS)?;
     let mut by_outcome = [[0u64; 6]; 4];
@@ -226,12 +339,14 @@ fn phase(value: &Value, rows: Vec<Row>) -> Option<Phase> {
         return None;
     };
     let (mut revoked, mut caused) = (0, 0u64);
+    let mut by_cause = Vec::with_capacity(causes.len());
     for (cause, times) in causes {
         let times = number(times)?;
         caused = caused.checked_add(times)?;
         if cause == "revoked" {
             revoked = times;
         }
+        by_cause.push((cause.clone(), times));
     }
     let Value::Object(results) = maintained else {
         return None;
@@ -246,7 +361,7 @@ fn phase(value: &Value, rows: Vec<Row>) -> Option<Phase> {
         Value::Null => None,
         value => Some(number(value)?),
     };
-    Some(Phase {
+    let read = Phase {
         name,
         open: number(open)?,
         rows,
@@ -260,13 +375,15 @@ fn phase(value: &Value, rows: Vec<Row>) -> Option<Phase> {
         restarted: number(restarted)?,
         refused: caused,
         revoked,
+        causes: by_cause,
         maintain_us,
         elapsed_us,
-    })
+    };
+    Some((read, of_fills.zip(fill_bytes)))
 }
 
 impl Composed {
-    /// `read` reports a malformed line `n` as `line n`. Phases follow [`PHASES`] order, and the file ends with a line feed after the final phase line.
+    /// `read` requires sampled phases to follow [`PHASES`] order. It accepts each fills name at most once and only when [`FillsName::behind`] matches the most recent sampled phase. For an ordering violation on line `n`, the error starts with `line n:`.
     pub fn read(bytes: &[u8]) -> Result<Composed, String> {
         let refuse = |number: usize| format!("line {number}");
         let value = |line: &[u8], number: usize| {
@@ -298,7 +415,7 @@ impl Composed {
         let mut lines = bytes[..ahead].split_inclusive(|&byte| byte == b'\n');
         let first = lines.next().ok_or_else(|| refuse(1))?;
         let run = run(&value(first, 1)?).ok_or_else(|| refuse(1))?;
-        let (mut phases, mut rows) = (Vec::new(), Vec::new());
+        let (mut phases, mut fills, mut rows) = (Vec::new(), Vec::<Fills>::new(), Vec::new());
         for (at, line) in lines.enumerate() {
             let number = at + 2;
             match value(line, number)? {
@@ -308,11 +425,25 @@ impl Composed {
                 }),
                 read => {
                     let read = phase(&read, std::mem::take(&mut rows));
-                    let read = read.ok_or_else(|| refuse(number))?;
-                    if PHASES.get(phases.len()) != Some(&read.name) {
+                    let placed = match read.ok_or_else(|| refuse(number))? {
+                        (read, None) => {
+                            let placed = PHASES.get(phases.len()) == Some(&read.name);
+                            phases.push(read);
+                            placed
+                        }
+                        (read, Some((name, bytes))) => {
+                            let read =
+                                fills_line(name, read, bytes).ok_or_else(|| refuse(number))?;
+                            let last = phases.last().map(|phase| phase.name);
+                            let first = fills.iter().all(|fills| fills.name != name);
+                            let placed = first && last == Some(name.behind());
+                            fills.push(read);
+                            placed
+                        }
+                    };
+                    if !placed {
                         return Err(format!("line {number}: the phase stands out of its order"));
                     }
-                    phases.push(read);
                 }
             }
         }
@@ -320,6 +451,7 @@ impl Composed {
             true => Ok(Composed {
                 run,
                 phases,
+                fills,
                 sealed,
             }),
             false => Err("a row stands behind the last phase line".to_owned()),

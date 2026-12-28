@@ -87,6 +87,10 @@ pub(super) struct Tally {
 pub(super) trait Reporting: Ops {
     fn writes_failed(&self) -> u64;
 
+    fn reads_submitted(&self) -> u64 {
+        0
+    }
+
     fn hit_versions(&mut self) -> Vec<(u64, u64)> {
         Vec::new()
     }
@@ -109,6 +113,10 @@ pub(super) trait Reporting: Ops {
 impl<'a, R: Rig<'a>> Reporting for Local<'_, '_, 'a, R> {
     fn writes_failed(&self) -> u64 {
         self.report().writes_failed
+    }
+
+    fn reads_submitted(&self) -> u64 {
+        self.report().reads_submitted
     }
 
     fn hit_versions(&mut self) -> Vec<(u64, u64)> {
@@ -152,6 +160,14 @@ struct Flight {
     /// `start` uses the prepared `held` result only when `probed == request`. On invalidation acknowledgment, `Some(true)` counts as held and `Some(false)` as absent. A lookup error yields `None` and contributes to neither count.
     held: Option<bool>,
     floor: u64,
+    asked_us: Option<u64>,
+}
+
+pub(super) const ASK_AGAIN_US: u64 = 10_000;
+
+enum Waiting {
+    Over,
+    Until { free: bool, longest: u64 },
 }
 
 pub(super) struct Counted<'c, 's, O> {
@@ -177,6 +193,10 @@ pub(super) struct Counted<'c, 's, O> {
     turn: Option<Shipped>,
     /// `met` holds the cause of a refusal that the planned turn found at the fill's own start. `unstarted` takes it in place of a second ask.
     met: Option<String>,
+    until_us: Option<u64>,
+    free_units: u64,
+    reads: u64,
+    pub(super) fill_bytes: u64,
     pub(super) tally: Tally,
 }
 
@@ -190,10 +210,14 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
     ) -> Option<Self> {
         Some(Self {
             failed: ops.writes_failed(),
+            reads: ops.reads_submitted(),
             versions: ops.hit_versions(),
             replaced: BTreeMap::new(),
             turn: None,
             met: None,
+            until_us: None,
+            free_units: 0,
+            fill_bytes: 0,
             ops,
             storage,
             probe: storage.register().ok()?,
@@ -352,6 +376,46 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
         total.saturating_sub(self.evicted)
     }
 
+    pub(super) fn reads(&self) -> u64 {
+        self.ops.reads_submitted().saturating_sub(self.reads)
+    }
+
+    pub(super) fn waiting_until(mut self, until_us: u64) -> Self {
+        let domain = self.storage.domain_report();
+        self.free_units = domain.map_or(0, |domain| domain.free_units);
+        self.until_us = Some(until_us);
+        self
+    }
+
+    fn waiting(&mut self, at: u64) -> Option<Waiting> {
+        let until_us = self.until_us?;
+        if at >= until_us {
+            return Some(Waiting::Over);
+        }
+        let domain = self.storage.domain_report()?;
+        let freed = domain.free_units > self.free_units;
+        self.free_units = domain.free_units;
+        let longest = match freed {
+            true => u64::MAX,
+            false => domain.longest_run,
+        };
+        Some(Waiting::Until {
+            free: domain.free_slots > 0,
+            longest,
+        })
+    }
+
+    fn ended_waiting(&mut self, id: u64, word: Word, key: u64) {
+        let count = &mut self.tally.ended[word as usize][outcome_at(Outcome::Refused)];
+        *count = count.saturating_add(1);
+        self.early.push((id, Outcome::Refused, word, key));
+    }
+
+    fn units(&self, request: &Request) -> u64 {
+        let class = self.classes.get(request.class);
+        class.map_or(0, |class| class.staged().div_ceil(4096) as u64)
+    }
+
     pub(super) fn unread(&self) -> bool {
         self.unread
     }
@@ -465,6 +529,11 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
             }
             (Word::Fill, Outcome::Acked) => {
                 self.replaced.remove(&request.key);
+                let body = self
+                    .classes
+                    .get(request.class)
+                    .map_or(0, |class| class.body);
+                self.fill_bytes = self.fill_bytes.saturating_add(body as u64);
             }
             _ => {}
         }
@@ -513,10 +582,32 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
         }
         self.claimed(to);
         let again = std::mem::take(&mut self.again);
+        let waiting = match again.is_empty() {
+            true => None,
+            false => self.waiting(to.unwrap_or(u64::MAX)),
+        };
         for (at, &id) in again.iter().enumerate() {
             let Some(held) = self.flights.iter().position(|flight| flight.id == id) else {
                 continue;
             };
+            match waiting {
+                Some(Waiting::Over) => {
+                    let flight = self.flights.swap_remove(held);
+                    self.ended_waiting(id, flight.word, flight.request.key);
+                    continue;
+                }
+                Some(Waiting::Until { free, longest }) => {
+                    let at = to.unwrap_or(u64::MAX);
+                    let room = free && self.units(&self.flights[held].request) <= longest;
+                    let flight = &mut self.flights[held];
+                    let asked_us = *flight.asked_us.get_or_insert(at);
+                    if !room && at.saturating_sub(asked_us) < ASK_AGAIN_US {
+                        self.again.push(id);
+                        continue;
+                    }
+                }
+                None => {}
+            }
             self.ops.prepare(self.flights[held].request);
             let prepared = (self.clock)();
             if self.late(prepared) {
@@ -525,7 +616,16 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
             }
             let mut flight = self.flights.swap_remove(held);
             let (word, key) = (flight.word, flight.request.key);
+            if self
+                .until_us
+                .zip(prepared)
+                .is_some_and(|(until_us, at)| at >= until_us)
+            {
+                self.ended_waiting(id, word, key);
+                continue;
+            }
             flight.invalidated = false;
+            flight.asked_us = prepared;
             self.tally.restarted = self.tally.restarted.saturating_add(1);
             match self.begun(id, flight.request, word) {
                 None => self.flights.push(flight),
@@ -569,6 +669,7 @@ impl<O: Reporting> Ops for Counted<'_, '_, O> {
             invalidated: false,
             held,
             floor: self.replaced.get(&request.key).copied().unwrap_or(0),
+            asked_us: None,
         };
         let started = self.begun(id, request, word);
         if word == Word::Invalidate && matches!(started, None | Some(Outcome::Acked)) {

@@ -2,7 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
-use super::cell::binding::{OwnerTurn, Records, attach};
+use super::cell::binding::{OwnerTurn, Records, attach, compared};
 use super::cell::device::{Spdk, io_shape};
 use super::cell::owner::{CellRig, Cut, Refused, Shape, variant};
 use super::cell::shape::Planner;
@@ -93,14 +93,14 @@ pub(super) fn made() -> u64 {
 pub(super) fn substitute(
     shape: &Shape,
     warm: bool,
-    retired_units: u64,
+    (retired_units, spare_slots): (u64, usize),
     turn: Option<&OwnerTurn>,
 ) -> Result<&'static Storage<TestPlatform>, Refused> {
     let refused = |reason: String| Refused {
         reason: Some(reason),
         ..Refused::new("shape")
     };
-    let planned = marked(shape, warm, retired_units, turn).map_err(refused)?;
+    let planned = marked(shape, warm, (retired_units, spare_slots), turn).map_err(refused)?;
     let placement = PlacementConfig { control_home: 0 };
     let storage = Storage::initialize_indexed(
         &planned.config,
@@ -127,6 +127,7 @@ pub(super) struct Composed<'r, R> {
     drawn: bool,
     made: Option<(bool, &'static Storage<TestPlatform>)>,
     attached: Option<&'static Storage<TestPlatform>>,
+    pub(super) compared: Option<(serde_json::Value, serde_json::Value)>,
 }
 
 impl<'r, R> Composed<'r, R> {
@@ -140,6 +141,7 @@ impl<'r, R> Composed<'r, R> {
             drawn: false,
             made: None,
             attached: None,
+            compared: None,
         }
     }
 
@@ -148,12 +150,8 @@ impl<'r, R> Composed<'r, R> {
     }
 
     fn make(&mut self, warm: bool) -> Result<&'static Storage<TestPlatform>, Refused> {
-        substitute(
-            self.shape,
-            warm,
-            self.member.retired_units,
-            self.turn.as_ref(),
-        )
+        let marks = (self.member.retired_units, self.member.spare_slots);
+        substitute(self.shape, warm, marks, self.turn.as_ref())
     }
 }
 
@@ -255,8 +253,12 @@ impl<'a, R: Budgeted<'a>> CellRig<'a> for Composed<'_, R> {
         };
         self.attached = Some(storage);
         let budget = self.member.attach_budget;
-        let volume: RigVolume<'static, 'a, Self::Disk> =
+        let mut volume: RigVolume<'static, 'a, Self::Disk> =
             self.rig.attach_under(storage, authority, budget)?;
+        let same = |(ran, product): &(serde_json::Value, serde_json::Value)| ran == product;
+        if self.compared.as_ref().is_none_or(same) {
+            self.compared = compared(&mut volume, self.rig.arena());
+        }
         Ok(volume)
     }
 

@@ -1,0 +1,5 @@
+MEASURE {"target": "made-composed.hit-throughput", "value": 26465544, "low": 24133339, "high": 28054152}
+MEASURE {"target": "made-composed.fill-throughput", "value": 54718270, "low": 0, "high": 110322162}
+MEASURE {"target": "made-composed.first-recovered-hit", "value": 0.517500, "low": 0.517500, "high": 0.517500}
+MEASURE {"target": "made-composed.origin-load", "value": 2, "low": 2, "high": 2}
+MEASURE {"target": "made-composed.refill-time", "value": 0.018500, "low": 0.018500, "high": 0.018500}

@@ -40,6 +40,7 @@ pub(super) struct Phased {
     pub(super) tally: Tally,
     pub(super) evicted: u64,
     pub(super) elapsed_us: Option<u64>,
+    pub(super) fill_bytes: Option<u64>,
 }
 
 #[derive(Debug)]
@@ -137,6 +138,9 @@ impl Lines {
         });
         if let Some(waits) = tally.waits {
             line["waits"] = waits.into();
+        }
+        if let Some(bytes) = phased.fill_bytes {
+            line["fill_bytes"] = bytes.into();
         }
         self.appended(&format!("{line}\n"))?;
         self.rows = 0;
