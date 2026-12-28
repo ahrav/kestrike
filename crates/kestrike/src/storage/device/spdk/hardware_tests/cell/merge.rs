@@ -87,11 +87,12 @@ above 0 beside edges, a concurrency and a fills_in_flight above 0, a journal of 
 that is
 null where unit 1's
 shape_sha256 is null and otherwise one whose sha256 is that digest and whose members the rules below admit, whose
-units are at most 64 objects of the ten members the record lists for a unit, of their types, each with a
+units are at most 64 objects of the twelve members the record lists for a unit, of their types, each with a
 state that is an absolute path with no .. component, no : or NUL, no other unit's path and, where the unit's
 directory stands, no directory that is the run's by device and inode, a
-samples_sha256 of 64 lowercase hexadecimal digits, a shape_sha256 of null or 64, cpus of an owner and a recovery
-count the rules below admit, a serial and a namespace that the rules below admit in an identity, a generator
+samples_sha256 of 64 lowercase hexadecimal digits, a shape_sha256 of null or 64, cpus of an owner, a recovery
+count and, where the record states them, a node, an arena_node and a storage_node that the rules below admit,
+a serial and a namespace that the rules below admit in an identity, a generator
 that the rules below admit under the record's bound_ppm and, in unit 1 and where phases stand in every unit,
 under the record's compare, and hugepages of null or of an arena, a share and a
 free count that the rules below admit beside no shape and, beside a shape, in unit 1 and where phases stand in
@@ -174,7 +175,9 @@ clock_cause beside another clock than segment-untrusted or none beside it, a jou
 phases other than the five in order, which a unit that ended
 behind its saturation states, or the five phases beside no restart or refill key of
 gets_reported_from_draining or payload_writes; an owner CPU at or past the driver's
-lcore bound or a recovery count of 0 or of 1024, the CPU set's capacity, or more; hugepages with an arena of 0,
+lcore bound or a recovery count of 0 or of 1024, the CPU set's capacity, or more; an arena_node or a
+storage_node other than the memory node its cpus state, which reads 0 where they state none; hugepages with an
+arena of 0,
 above the unit's share or above 16384 pages, the 32 GiB that the measure command's pools may take, a share
 above its free count, or, beside a shape, an arena other than the pages of 2 MiB that the shape's pools take,
 rounded up; an identity whose serial the build's rule refuses or whose namespace is not letters and
@@ -1328,13 +1331,22 @@ impl Pages {
     }
 }
 
+pub(crate) const OFF_NODE: &str = "states an arena_node or a storage_node other than the memory node of its cpus, which reads 0 where they state none";
+
 impl Owned {
-    fn admitted(&self) -> bool {
+    fn counted(&self) -> bool {
         let owner = self.owner < u64::from(spdk_sys::RTE_MAX_LCORE);
+        owner && (1..MAX_CPUS as u64).contains(&self.recovery)
+    }
+
+    fn placed(&self) -> bool {
         let node = self.node.unwrap_or(0);
         let placed = [self.arena_node, self.storage_node];
-        let placed = placed.iter().flatten().all(|stated| *stated == node);
-        owner && placed && (1..MAX_CPUS as u64).contains(&self.recovery)
+        placed.iter().flatten().all(|stated| *stated == node)
+    }
+
+    fn admitted(&self) -> bool {
+        self.counted() && self.placed()
     }
 }
 
@@ -1592,10 +1604,13 @@ fn head(dir: &Path, given: &Path, bound_ppm: u64, built: &str) -> Result<Head, S
     }
     let Keyed(cpus) = read.cpus;
     let device = device_named(&identity.serial, &identity.namespace);
-    if !(device && cpus.admitted()) {
+    if !(device && cpus.counted()) {
         return Err(format!(
             "{IDENTITY} or {RECORD} names no device or owner CPU"
         ));
+    }
+    if !cpus.placed() {
+        return Err(format!("{RECORD} {OFF_NODE}"));
     }
     let listed = Listed {
         dir: given.to_owned(),

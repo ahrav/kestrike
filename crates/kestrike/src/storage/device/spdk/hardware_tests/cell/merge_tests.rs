@@ -2363,7 +2363,11 @@ fn an_owner_cpu_at_the_driver_s_bound_or_a_recovery_count_outside_the_set_is_ref
 
 #[test]
 fn a_unit_whose_arena_or_storage_lies_off_the_node_of_its_owner_s_cpu_is_refused() {
-    let unnamed = "cell-identity or cell-record names no device or owner CPU";
+    let unnamed = format!("cell-record {}", super::merge::OFF_NODE);
+    assert_eq!(
+        unnamed,
+        "cell-record states an arena_node or a storage_node other than the memory node of its cpus, which reads 0 where they state none"
+    );
     let placed = |node: Value, arena: u64, storage: u64| json!({"owner": 0, "recovery": 1, "node": node, "arena_node": arena, "storage_node": storage});
     for cpus in [
         placed(json!(1), 0, 1),
@@ -2371,8 +2375,14 @@ fn a_unit_whose_arena_or_storage_lies_off_the_node_of_its_owner_s_cpu_is_refused
         placed(Value::Null, 1, 1),
     ] {
         let refusal = form_refused("cpus", cpus.clone());
-        assert!(refusal.ends_with(unnamed), "{cpus}: {refusal}");
+        assert!(refusal.ends_with(&unnamed), "{cpus}: {refusal}");
     }
+    let bound = u64::from(spdk_sys::RTE_MAX_LCORE);
+    let both =
+        json!({"owner": bound, "recovery": 1, "node": 1, "arena_node": 0, "storage_node": 0});
+    let refusal = form_refused("cpus", both);
+    let counted = "cell-identity or cell-record names no device or owner CPU";
+    assert!(refusal.ends_with(counted), "{refusal}");
     for cpus in [placed(json!(1), 1, 1), placed(Value::Null, 0, 0)] {
         let mut pair = Pair::golden();
         set(&mut pair, 0, "cpus", cpus.clone());
