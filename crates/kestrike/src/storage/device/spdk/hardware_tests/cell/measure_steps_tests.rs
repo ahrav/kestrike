@@ -6681,6 +6681,166 @@ fn a_kernel_attribute_on_another_mount_than_its_sysfs_root_is_left_unread() {
     assert_eq!(shown_attribute(&sys.join("absent"), &serial), None);
 }
 
+/// A run cannot show a record that no call wrote without undefined behaviour, so the case holds the source: the body of `mount` and the body of `on` each start their one record zeroed, and neither starts one unwritten. A call that returns 0 and wrote nothing then reads as no mount id and as another file system type. A start that left the record unwritten would hand such a call's bytes on as the kernel's answer.
+#[test]
+fn a_sysfs_read_starts_both_of_its_records_zeroed() {
+    let source = include_str!("measure.rs");
+    for open in [
+        "\nfn mount(file: &File) -> Option<(u64, bool)> {\n",
+        "\nfn on(file: &File, own: libc::c_long) -> bool {\n",
+    ] {
+        assert_eq!(source.matches(open).count(), 1, "{open}");
+        let body = &source[source.find(open).unwrap() + open.len()..];
+        let body = &body[..body.find("\n}\n").unwrap()];
+        assert_eq!(body.matches("MaybeUninit::<").count(), 1, "{open}");
+        assert_eq!(body.matches(">::zeroed();\n").count(), 1, "{open}");
+        assert!(!body.contains("uninit()"), "{open}");
+        assert_eq!(body.matches(".assume_init()").count(), 1, "{open}");
+    }
+}
+
+const SYSFS_READ_CHILD: std::time::Duration = std::time::Duration::from_secs(60);
+const SYSFS_READ_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+fn fifo_at(path: &Path) {
+    let name = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
+    // SAFETY: `name` is a NUL-terminated path that outlives the call.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0, "mkfifo");
+}
+
+/// The read keeps its root open until it has compared the root's mount with the attribute's. The path handed for the attribute leads through `/proc/self/fd/N`, where N is the lowest free descriptor number ahead of the read, the number that the read's first open, the root's, takes. That path resolves only while the root's descriptor is open, so the attribute's text comes back only from a read that still holds its root when it opens the attribute. A read that closed the root once it had the root's mount id would find no entry at the path. The case runs alone in a child, where no other case takes or frees a descriptor.
+#[test]
+fn a_sysfs_read_holds_its_root_open_across_the_comparison_of_the_mounts() {
+    let id = concat!(
+        "storage::device::spdk::hardware_tests::cell::measure_steps_tests::",
+        "a_sysfs_read_holds_its_root_open_across_the_comparison_of_the_mounts",
+    );
+    crate::exact_child::run(id, SYSFS_READ_CHILD, || {
+        use std::os::fd::AsRawFd;
+        let scratch = Scratch::new();
+        let root = scratch.path().join("sys");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("serial"), "vol0abc \n").unwrap();
+        let next = File::open("/dev/null").unwrap().as_raw_fd();
+        let through = PathBuf::from(format!("/proc/self/fd/{next}/serial"));
+        let free = std::fs::symlink_metadata(&through).map(drop);
+        let free = free.map_err(|error| error.kind());
+        assert_eq!(
+            free,
+            Err(io::ErrorKind::NotFound),
+            "premise: descriptor {next} is free ahead of the read"
+        );
+        let read = shown_attribute(&root, &through);
+        assert_eq!(read.as_deref(), Some("vol0abc"), "through {next}");
+    });
+}
+
+/// The read opens no FIFO at the attribute's path. A writer waits in a blocking open of the FIFO, which the case knows ahead of the read: the writer's thread has told that its next call is the open, and its task then reads as asleep. The read answers `None`, and the writer's open has not returned a bound later. A read that opened the entry for reading and asked its type behind that open would release the writer. The case then opens the FIFO itself, which lets the writer end. The other side: a regular attribute beside the FIFO is read with its text.
+#[test]
+fn a_sysfs_read_opens_no_fifo_at_the_attribute_s_path_and_releases_no_writer_that_waits_on_it() {
+    let id = concat!(
+        "storage::device::spdk::hardware_tests::cell::measure_steps_tests::",
+        "a_sysfs_read_opens_no_fifo_at_the_attribute_s_path_and_releases_no_writer_that_waits_on_it",
+    );
+    crate::exact_child::run(id, SYSFS_READ_CHILD, || {
+        use std::os::unix::fs::OpenOptionsExt;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let scratch = Scratch::new();
+        let root = scratch.path().join("sys");
+        std::fs::create_dir(&root).unwrap();
+        let (fifo, regular) = (root.join("fifo"), root.join("serial"));
+        fifo_at(&fifo);
+        std::fs::write(&regular, "vol0abc \n").unwrap();
+        let (opening, returned) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let (told, heard) = std::sync::mpsc::channel();
+        let writer = {
+            let (fifo, opening, returned) = (fifo.clone(), opening.clone(), returned.clone());
+            std::thread::spawn(move || {
+                told.send(std::fs::read_link("/proc/thread-self")).unwrap();
+                opening.store(true, Ordering::SeqCst);
+                let end = std::fs::OpenOptions::new().write(true).open(&fifo);
+                returned.store(true, Ordering::SeqCst);
+                end.map(drop).map_err(|error| error.kind())
+            })
+        };
+        let task = heard.recv_timeout(SYSFS_READ_WAIT).expect("the writer");
+        let stat = Path::new("/proc")
+            .join(task.expect("the writer's task"))
+            .join("stat");
+        let asleep = || {
+            let stat = std::fs::read_to_string(&stat).expect("the writer's task file");
+            let state = stat
+                .rsplit_once(") ")
+                .map(|(_, fields)| fields.starts_with("S "));
+            opening.load(Ordering::SeqCst) && state == Some(true)
+        };
+        let until = std::time::Instant::now() + SYSFS_READ_WAIT;
+        while !asleep() {
+            let waited = std::time::Instant::now() < until;
+            assert!(waited, "premise: the writer waits in its open");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let early = returned.load(Ordering::SeqCst);
+        assert!(!early, "premise: the writer's open has not returned");
+        let read = shown_attribute(&root, &fifo);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let released = returned.load(Ordering::SeqCst);
+        let reader = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&fifo)
+            .unwrap();
+        let ended = writer.join().unwrap();
+        drop(reader);
+        assert_eq!((read, released), (None, false), "the read, the writer");
+        assert_eq!(ended, Ok(()), "the writer's open behind the case's own");
+        let beside = shown_attribute(&root, &regular);
+        assert_eq!(beside.as_deref(), Some("vol0abc"));
+    });
+}
+
+/// The read opens no FIFO at its root's path. A FIFO with no writer stands there, and the read answers `None` inside the bound, from a thread of its own. A read that opened its root for reading would wait in that open for a writer. Behind the bound the case opens the FIFO for writing with no wait, which succeeds only where a reader waits in an open, and so lets such a read end. The other side: with a directory at the root's path the same attribute is read with its text.
+#[test]
+fn a_sysfs_read_opens_no_fifo_at_its_root_s_path_and_waits_in_no_open_for_a_writer() {
+    let id = concat!(
+        "storage::device::spdk::hardware_tests::cell::measure_steps_tests::",
+        "a_sysfs_read_opens_no_fifo_at_its_root_s_path_and_waits_in_no_open_for_a_writer",
+    );
+    crate::exact_child::run(id, SYSFS_READ_CHILD, || {
+        use std::os::unix::fs::OpenOptionsExt;
+        let scratch = Scratch::new();
+        let (root, real) = (scratch.path().join("sys"), scratch.path().join("real"));
+        fifo_at(&root);
+        std::fs::create_dir(&real).unwrap();
+        let regular = real.join("serial");
+        std::fs::write(&regular, "vol0abc \n").unwrap();
+        let (told, heard) = std::sync::mpsc::channel();
+        let reading = {
+            let (root, regular) = (root.clone(), regular.clone());
+            std::thread::spawn(move || told.send(shown_attribute(&root, &regular)))
+        };
+        let read = heard.recv_timeout(SYSFS_READ_WAIT);
+        let writing = std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&root);
+        let waited = writing.map(drop).map_err(|error| error.raw_os_error());
+        assert_eq!(read, Ok(None), "the read at a FIFO's path");
+        assert_eq!(
+            waited,
+            Err(Some(libc::ENXIO)),
+            "no reader waits on the FIFO"
+        );
+        assert_eq!(reading.join().unwrap(), Ok(()));
+        let beside = shown_attribute(&real, &regular);
+        assert_eq!(beside.as_deref(), Some("vol0abc"));
+    });
+}
+
 #[test]
 fn a_hugepage_count_is_read_from_sysfs_alone_whatever_its_root_is() {
     use super::measure::{FREE_PAGES, free_pages_of};

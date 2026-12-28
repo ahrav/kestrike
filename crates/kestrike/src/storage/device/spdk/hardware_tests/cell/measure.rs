@@ -78,10 +78,22 @@ pub(crate) fn load_figures(text: &str) -> Option<String> {
         .then(|| figures.join(" "))
 }
 
+/// `opened` returns the regular file at `path`, opened for reading, and `None` for any other entry. It pins the entry with no link followed at its last name and nothing opened for data, reads the type on the pin, and opens the pinned file through the pin's descriptor path. An open for data of a device node runs its driver, and one of a FIFO releases a writer that waits on it or waits for one itself, so no entry is opened for data ahead of the read of its type. The file is returned only where its device and inode are the pin's.
 fn opened(path: &Path) -> Option<File> {
-    let flags = libc::O_NOFOLLOW | libc::O_NONBLOCK;
-    let file = (OpenOptions::new().read(true).custom_flags(flags).open(path)).ok()?;
-    file.metadata().ok()?.is_file().then_some(file)
+    let flags = libc::O_PATH | libc::O_NOFOLLOW;
+    let pin = (OpenOptions::new().read(true).custom_flags(flags).open(path)).ok()?;
+    let pinned = pin.metadata().ok()?;
+    if !pinned.is_file() {
+        return None;
+    }
+    let through = format!("/proc/thread-self/fd/{}", pin.as_raw_fd());
+    let reading = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(through);
+    let file = reading.ok()?;
+    let read = file.metadata().ok()?;
+    ((read.dev(), read.ino()) == (pinned.dev(), pinned.ino())).then_some(file)
 }
 
 fn within(file: File, limit: usize) -> Option<Vec<u8>> {
@@ -97,38 +109,41 @@ fn bounded(path: &Path, limit: usize) -> Option<Vec<u8>> {
     within(opened(path)?, limit)
 }
 
-/// `mount` returns the mount id of `file` and whether `file` is the root of that mount.
+/// `mount` returns the mount id of `file` and whether `file` is the root of that mount. A call that returns 0 and wrote no record reads as one that gave no mount id.
 fn mount(file: &File) -> Option<(u64, bool)> {
-    let mut found = std::mem::MaybeUninit::<libc::statx>::uninit();
+    let mut found = std::mem::MaybeUninit::<libc::statx>::zeroed();
     let flags = libc::AT_EMPTY_PATH | libc::AT_NO_AUTOMOUNT;
     let (fd, mask) = (file.as_raw_fd(), libc::STATX_MNT_ID);
-    // SAFETY: the path is a NUL-terminated empty string and `found` is writable for one `statx` record.
+    // SAFETY: the path is a NUL-terminated empty string, `file` keeps its descriptor open across the call, and `found` is writable for one `statx` record.
     let result = unsafe { libc::statx(fd, c"".as_ptr(), flags, mask, found.as_mut_ptr()) };
     if result != 0 {
         return None;
     }
-    // SAFETY: a zero result means the kernel filled the whole record.
+    // SAFETY: all-zero bytes are a valid `statx` record, so the zeroed record is initialized whether or not the call wrote to it.
     let found = unsafe { found.assume_init() };
     let root = libc::STATX_ATTR_MOUNT_ROOT as u64;
     let known = found.stx_mask & mask != 0 && found.stx_attributes_mask & root != 0;
     known.then_some((found.stx_mnt_id, found.stx_attributes & root != 0))
 }
 
+/// Whether `file` stands on a file system of the type `own`. A call that returns 0 and wrote no record reads as another type: no type this file asks for is 0.
 fn on(file: &File, own: libc::c_long) -> bool {
-    let mut found = std::mem::MaybeUninit::<libc::statfs>::uninit();
-    // SAFETY: `found` is writable for one `statfs` record.
+    let mut found = std::mem::MaybeUninit::<libc::statfs>::zeroed();
+    // SAFETY: `file` keeps its descriptor open across the call, and `found` is writable for one `statfs` record.
     if unsafe { libc::fstatfs(file.as_raw_fd(), found.as_mut_ptr()) } != 0 {
         return false;
     }
-    // SAFETY: a zero result means the kernel filled the whole record.
+    // SAFETY: all-zero bytes are a valid `statfs` record, so the zeroed record is initialized whether or not the call wrote to it.
     let found = unsafe { found.assume_init() };
     found.f_type == own
 }
 
-fn base(root: &Path, own: libc::c_long) -> Option<u64> {
-    let root = File::open(root).ok()?;
+/// `base` returns the directory `root`, held by a descriptor that is open for no data, with its mount id, where `root` is no mount root or stands on a file system of the type `own`. The caller keeps the descriptor until it has compared that id with another entry's: the open descriptor holds the root's mount in place, so the id names that mount for as long.
+fn base(root: &Path, own: libc::c_long) -> Option<(File, u64)> {
+    let flags = libc::O_PATH | libc::O_DIRECTORY;
+    let root = (OpenOptions::new().read(true).custom_flags(flags).open(root)).ok()?;
     let (base, mounted) = mount(&root)?;
-    (!mounted || on(&root, own)).then_some(base)
+    (!mounted || on(&root, own)).then_some((root, base))
 }
 
 fn shown(root: &Path, own: libc::c_long, path: &Path, limit: usize) -> Option<Vec<u8>> {
@@ -142,7 +157,7 @@ fn shown_where(
     limit: usize,
     admits: impl FnOnce(&File) -> bool,
 ) -> Option<Vec<u8>> {
-    let base = base(root, own)?;
+    let (_held, base) = base(root, own)?;
     let file = opened(path)?;
     if mount(&file)?.0 != base || !admits(&file) {
         return None;
@@ -158,7 +173,7 @@ fn sys_directory(sys: &Path, dir: &Path) -> io::Result<File> {
     let flags = libc::O_DIRECTORY | libc::O_NOFOLLOW;
     let opened = (OpenOptions::new().read(true).custom_flags(flags)).open(dir)?;
     let found = base(sys, libc::SYSFS_MAGIC).zip(mount(&opened));
-    match found.is_some_and(|(base, (id, _))| base == id) {
+    match found.is_some_and(|((_held, base), (id, _))| base == id) {
         true => Ok(opened),
         false => Err(io::Error::other("the directory is on another mount")),
     }
