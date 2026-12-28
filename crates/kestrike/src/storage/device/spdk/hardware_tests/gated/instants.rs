@@ -589,8 +589,8 @@ impl Armed {
     /// was given no instant. It is the record's first write: an entry that stands at the record's name stays, and
     /// counts as written only where it reads as the record this start writes. The owner's entry lodges the record
     /// under the owner lock and ahead of its tenure record, so an accepted open of a start with an instant stands
-    /// beside its armed record, and an owner that is refused leaves none. The start lodges it again behind its
-    /// launch.
+    /// beside its armed record, and an owner that is refused ahead of that step leaves none. The start lodges it again
+    /// behind its launch.
     ///
     /// # Errors
     ///
