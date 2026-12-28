@@ -839,7 +839,7 @@ const CASES_OF_THE_ADDED_INPUT: [&str; 3] = [
 
 /// The platform row whose envelope the committed manifest declares where the recorded manifest
 /// holds every field of it `null`, by its name. The recorded rows replay over the recorded
-/// manifest, and the two rows over the committed manifest in place read no envelope, so none of
+/// manifest, and the rows over the committed manifest in place read no envelope, so none of
 /// them reads a declared value. The change that writes a value of the envelope also writes the
 /// committed file's SHA-256 into the `stdout` that [`ADDED_SINCE_THE_RECORDING`] names.
 const ROW_DECLARED_SINCE_THE_RECORDING: &str = "x86_64-nitro-ebs";
