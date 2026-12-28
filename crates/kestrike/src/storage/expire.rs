@@ -100,6 +100,7 @@ pub(crate) struct ExpiryReport {
     /// The clock gave no sample; the stage was skipped.
     pub clock_unavailable: bool,
     pub at_bound: bool,
+    pub pressed: bool,
 }
 
 impl<P: Platform> Storage<P> {
@@ -155,7 +156,9 @@ impl<P: Platform> Storage<P> {
                 budget
                     .debit(WorkKind::Comparison)
                     .expect("the preflight covered the room read");
-                if !self.read_domain(tables, marks).short() {
+                let read = self.read_domain(tables, marks);
+                report.pressed = read.pressed();
+                if !read.short() {
                     if owed == 0 {
                         return None;
                     }
