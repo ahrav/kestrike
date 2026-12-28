@@ -12,15 +12,16 @@ use crate::failover::zone_loop::status::ShardState;
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration, session_of};
 
 /// `VERSION` identifies the rules [`graded`] uses to grade an admitted action.
-pub(crate) const VERSION: u32 = 1;
+pub(crate) const VERSION: u32 = 2;
 
 /// The grade of one admitted action on one tick.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Grade {
     /// Basic evidence holds; `full` when full evidence holds too.
     Healthy { full: bool },
-    /// A takeover by the serving host, a refused restart, a hold, a withdrawal other than the planned one, or a warm
-    /// load that ended refused or reports slot damage, a damaged suffix or omitted entries; `grade` tests these before
+    /// A takeover by the serving host, a refused restart, a hold, a withdrawal other than the planned one, or on a
+    /// renewed tenure a warm load that ended refused or reports slot damage, a damaged suffix or omitted entries, a
+    /// read defect, or a cold open where the record named a checkpoint at admission; `grade` tests these before
     /// basic evidence, behind the final entry of a hold on a `collided` or `metadata-failed` load, which grades
     /// [`Grade::Inconclusive`] whatever its account reports.
     Unhealthy(Reason),
@@ -336,7 +337,7 @@ pub(crate) fn at_tenure(entry: &VolumeEntry, generation: ShardGeneration, attemp
 
 /// The reason a serving host's entry grades unhealthy, by precedence: a refused restart or a hold; a withdrawal other
 /// than the planned one; then, on a `renewed` tenure, load damage, which is a retention account with slot damage, a
-/// damaged suffix or omitted entries, or a warm load that ended refused.
+/// damaged suffix or omitted entries, a warm load that ended refused, or a read defect.
 /// A cold open of a `renewed` tenure counts as load damage when `saved` shows that the record named a checkpoint at
 /// admission.
 ///

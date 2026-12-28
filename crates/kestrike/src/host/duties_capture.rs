@@ -70,9 +70,8 @@ use crate::storage::{
     Platform, Readiness, SideMark, UnitDone, UnitRefused, Unvisited,
 };
 
-/// The failed or unequal commands of one unit that a pass stages again; one more ends the pass abandoned. The count
-/// starts again at each unit that read back equal, so isolated transient faults across a large stage do not add up,
-/// and a unit that keeps failing ends the pass.
+/// The pass retries three consecutive failed commands or mismatches and abandons on the fourth. A read-back resets
+/// the count when its first unit matches.
 const UNIT_RETRIES: u32 = 3;
 
 /// An owner's held INVALIDATE pairs number at least the slots the walk visits in a turn, the order
@@ -190,13 +189,25 @@ pub(super) enum Pass {
     },
 }
 
-/// A unit command to stage (`Write`, `Read`) or one staged whose result is still to come (`Written`, `Reading`).
+/// `Unit` is the pass's next unit command (`Write`, `Rewrite`, `Read`) or the staged command whose result is pending
+/// (`Written`, `Rewritten`, `Reading`). `Write(at)` writes a run starting at `at`. The volume's `pass_run()`
+/// limits the run length. `Rewrite(at, end)` writes unit `at` alone after it read back unequal. `Read(at, end)`
+/// reads back `at..end`, where `end` is the end of the last written run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Unit {
     Write(u32),
     Written(u32),
-    Read(u32),
-    Reading(u32),
+    Rewrite(u32, u32),
+    Rewritten(u32, u32),
+    Read(u32, u32),
+    Reading(u32, u32),
+}
+
+fn again(retries: &mut u32, retry: Unit) -> Option<Unit> {
+    (*retries < UNIT_RETRIES).then(|| {
+        *retries += 1;
+        retry
+    })
 }
 
 #[cfg(test)]
@@ -849,10 +860,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
 
     /// Stages or adopts one unit command: a write the policy paces, then its read-back. A busy journal cell, an
     /// unavailable buffer, a command the volume does not admit now and a busy capture mutex keep the command for a
-    /// later turn, and a turn on which the cell refused it `Busy` counts in the tenure's `busy`. A failed command and
-    /// a unit that read back unequal are staged again, at most [`UNIT_RETRIES`] times a unit; past that, and on any
-    /// other refusal, the pass ends abandoned. Units go in order, so every unit below the one read back is verified
-    /// and the read-back checks that unit's flag alone.
+    /// later turn, and a turn on which the cell refused it `Busy` counts in the tenure's `busy`.
     pub(super) fn unit<'a, D: Disk, T: Datagrams<'a>>(
         &mut self,
         owner: &mut Owner<'_, 'a, '_, P, D, T>,
@@ -871,12 +879,6 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             };
         }
         let storage = owner.storage();
-        let mut again = |retry: Unit| {
-            (retries < UNIT_RETRIES).then(|| {
-                retries += 1;
-                retry
-            })
-        };
         let mut busy = false;
         let mut kept = |refused: UnitRefused| match refused {
             UnitRefused::Busy => {
@@ -892,25 +894,35 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         };
         let units = staged.units().len() as u32;
         // A halted pass ends at a unit with no command outstanding, so the volume keeps the custody of one it issued.
-        if matches!(unit, Unit::Write(_) | Unit::Read(_)) && self.halted(owner) {
+        let unstaged = matches!(unit, Unit::Write(_) | Unit::Rewrite(..) | Unit::Read(..));
+        if unstaged && self.halted(owner) {
             self.end_stage(staged);
             self.release(owner);
             return self.abandon(counter);
         }
         let next = match unit {
-            Unit::Write(at) => {
+            Unit::Write(at) | Unit::Rewrite(at, _) => {
+                let (count, written) = match unit {
+                    Unit::Rewrite(_, end) => (1, Unit::Rewritten(at, end)),
+                    _ => {
+                        let run = self.counts().policy.run_units();
+                        let run = run.min(owner.pass_run());
+                        (run.min(units.saturating_sub(at)), Unit::Written(at))
+                    }
+                };
                 // The walk took the side list, and no removal saves into it after that.
-                if self.counts().policy.unit_due(nanos(now), 0) {
+                let due = self.counts().policy.unit_due(nanos(now), 0);
+                if due && owner.unit_share_holds(count) {
                     let possible = self.here();
-                    let written = storage.submit_capture_unit(counter, || {
-                        owner.stage_unit_write(possible, &mut staged, at)
+                    let staging = storage.submit_capture_unit(counter, || {
+                        owner.stage_unit_run(possible, &mut staged, (at, count))
                     });
-                    match written {
+                    match staging {
                         Ok(Ok(())) => {
                             let capture = self.counts();
                             capture.spent = true;
-                            let _ = capture.policy.submitted(nanos(now));
-                            Some(Unit::Written(at))
+                            let _ = capture.policy.submitted_run(nanos(now), count);
+                            Some(written)
                         }
                         Ok(Err(refused)) => kept(refused),
                         Err(CaptureError::Unavailable) => Some(unit),
@@ -920,31 +932,50 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                     Some(unit)
                 }
             }
-            Unit::Read(at) => match owner.stage_unit_read(self.here(), (staged.slot(), at)) {
-                Ok(()) => Some(Unit::Reading(at)),
-                Err(refused) => kept(refused),
-            },
-            Unit::Written(at) => match owner.take_unit_for(&mut staged) {
+            Unit::Read(at, end) => {
+                let (run, count) = ((staged.slot(), at), end.saturating_sub(at));
+                if owner.unit_share_holds(count) {
+                    match owner.stage_unit_read_run(self.here(), run, count) {
+                        Ok(()) => Some(Unit::Reading(at, end)),
+                        Err(refused) => kept(refused),
+                    }
+                } else {
+                    Some(unit)
+                }
+            }
+            Unit::Written(at) | Unit::Rewritten(at, _) => match owner.take_unit_for(&mut staged) {
                 None => Some(unit),
-                Some(UnitDone::Failed { .. }) => again(Unit::Write(at)),
-                Some(UnitDone::Written { .. }) => Some(Unit::Read(at)),
+                Some(UnitDone::Failed { .. }) => again(
+                    &mut retries,
+                    match unit {
+                        Unit::Rewritten(_, end) => Unit::Rewrite(at, end),
+                        _ => Unit::Write(at),
+                    },
+                ),
+                Some(UnitDone::Written { count, .. }) => Some(match unit {
+                    Unit::Rewritten(_, end) => Unit::Read(at, end),
+                    _ => Unit::Read(at, at.saturating_add(count)),
+                }),
                 Some(UnitDone::Read { .. }) => {
                     unreachable!("the journal cell holds one unit command: the staged write")
                 }
             },
-            Unit::Reading(at) => match owner.take_unit_for(&mut staged) {
+            Unit::Reading(at, end) => match owner.take_unit_for(&mut staged) {
                 None => Some(unit),
-                Some(UnitDone::Failed { .. }) => again(Unit::Read(at)),
+                Some(UnitDone::Failed { .. }) => again(&mut retries, Unit::Read(at, end)),
                 Some(UnitDone::Written { .. }) => {
                     unreachable!("the journal cell holds one unit command: the staged read-back")
                 }
-                Some(UnitDone::Read { .. }) if !staged.unit_verified(at) => again(Unit::Write(at)),
-                Some(UnitDone::Read { .. }) if at + 1 == units => {
-                    return Pass::Proving { counter, staged };
-                }
                 Some(UnitDone::Read { .. }) => {
-                    retries = 0;
-                    Some(Unit::Write(at + 1))
+                    let unequal = (at..end).find(|&unit| !staged.unit_verified(unit));
+                    if unequal != Some(at) {
+                        retries = 0;
+                    }
+                    match unequal {
+                        Some(unit) => again(&mut retries, Unit::Rewrite(unit, end)),
+                        None if end >= units => return Pass::Proving { counter, staged },
+                        None => Some(Unit::Write(end)),
+                    }
                 }
             },
         };

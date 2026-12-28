@@ -367,6 +367,12 @@ pub const fn removes_a_block() -> u64 {
     (1 + (ROOM - PARTS_AT - PART_HEADER - 1) / (PART_HEADER + REMOVE_LEN)) as u64
 }
 
+pub const PAYLOAD_BLOCKS: u64 = 1027;
+
+pub const fn payload_cap() -> u64 {
+    PAYLOAD_BLOCKS * ROOM as u64
+}
+
 /// The payload bytes of one block under `write`.
 pub const fn room_under(write: BlockWrite) -> usize {
     match write {

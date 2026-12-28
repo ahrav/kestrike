@@ -231,6 +231,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 && verdict(standby) == Some(HostEvidence::Unknown)
                 && healthy(standby)
         };
+        let ended = |owner: Host, standby: Host| {
+            live(owner) || lost(standby) || seen(standby).is_none_or(suspects_itself)
+        };
         for held in &view.shards {
             let Ok(records) = &held.records else {
                 let read = returns.read.get(&held.shard).copied();
@@ -253,6 +256,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     _ => {
                         runs.remove(&held.shard);
                     }
+                }
+                let over = |wait: &Wait| ended(wait.standing.0.owner, wait.standing.1);
+                if owed.get(&held.shard).is_some_and(over) {
+                    owed.remove(&held.shard);
                 }
                 continue;
             };
@@ -295,11 +302,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             let standing = (Target::of(&records.record), standby, volume);
             let wait = owed.get(&held.shard).copied();
             let wait = wait.filter(|wait| wait.standing == standing);
-            let taken = |view: &HostView| {
-                suspects_itself(view) || takes_over(&self.bounds, view, records, true)
-            };
-            let ends = live(holder) || lost(standby) || seen(standby).is_none_or(taken);
-            let read = seen(standby).is_some_and(|view| view.answered);
+            let taken = |view: &HostView| takes_over(&self.bounds, view, records, true);
+            let ends = ended(holder, standby) || seen(standby).is_some_and(taken);
+            let read = seen(standby).is_some_and(|view| view.read);
             let down = seen(holder).is_some_and(|view| view.down);
             if !ends && read && live(standby) && lost(holder) && down {
                 let since = |wait: Wait| now_us.saturating_sub(wait.stood_us);
