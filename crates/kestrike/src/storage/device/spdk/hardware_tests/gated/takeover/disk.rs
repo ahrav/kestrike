@@ -14,7 +14,8 @@
 //! - OWN-RANGE: each command of the disk covers one named extent whole. The extents are the units directly below the cap
 //!   of the driver the disk stands on, which refuses a range that ends past it.
 //! - ONE-STREAM: the first status that deposes the owner, on a command of the disk or of the cache, ends the stream for
-//!   the rest of the tenure, and so does the driver's loss or its proven stop. No later ask begins another.
+//!   the rest of the tenure, and so does the driver's loss or the first request for its stop, whatever the driver
+//!   answers it. No later ask begins another.
 //! - LIVE-ANSWER: the disk states the stream's record for an ask only while the driver holds a write that it took for
 //!   each named extent, behind a pick that offered them to the device. So the record shows four writes out at that
 //!   pick, and nothing of a later moment.
@@ -74,7 +75,8 @@ fn extent_of(token: CommandToken) -> Option<usize> {
 }
 
 /// The driver of an armed tenure. It holds buffers of the arena while a stream runs or a write of one is out.
-/// `admitted` is set at the first gate pass. `deposed` is set at the first status that deposes the owner.
+/// `admitted` is set at the first gate pass. `deposed` is set at the first status that deposes the owner, `halted` at
+/// the first request for the driver's stop and `stopped` behind a proven one.
 /// `preempt` is the cache's own Preempt that is with the driver: its status is no verdict on the owner.
 pub(super) struct Recorder<'a, D> {
     disk: D,
@@ -88,6 +90,7 @@ pub(super) struct Recorder<'a, D> {
     stream: Option<Stream>,
     deposed: bool,
     preempt: Option<CommandToken>,
+    halted: bool,
     stopped: bool,
 }
 
@@ -111,6 +114,7 @@ impl<'a, D: Disk> Recorder<'a, D> {
             stream: None,
             deposed: false,
             preempt: None,
+            halted: false,
             stopped: false,
         }
     }
@@ -153,7 +157,7 @@ impl<'a, D: Disk> Recorder<'a, D> {
 
     /// `ceased` is whether the tenure takes no further write of a stream (ONE-STREAM).
     fn ceased(&self) -> bool {
-        self.deposed || self.stopped || self.disk.lost()
+        self.deposed || self.halted || self.disk.lost()
     }
 
     /// `turn` runs behind each pick of a serving tenure: it takes the ask that the owner's last look left on the desk
@@ -478,8 +482,10 @@ unsafe impl<D: Disk> Disk for Recorder<'_, D> {
         self.disk.admit_medium(gate);
     }
 
-    /// Behind a proven stop no completion is reported (I6), also none that waits here for the cache's next pick.
+    /// The first call ends the stream (ONE-STREAM). Behind a proven stop no completion is reported (I6), also none that
+    /// waits here for the cache's next pick.
     fn quiesce(&mut self) -> QuiesceStatus {
+        self.halted = true;
         let status = self.disk.quiesce();
         if status == QuiesceStatus::Stopped {
             self.stopped = true;

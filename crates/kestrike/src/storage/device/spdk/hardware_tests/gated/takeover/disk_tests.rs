@@ -70,6 +70,8 @@ struct Bare {
     unrung: bool,
     drained: bool,
     stops: bool,
+    /// A request for the stop fails.
+    stop_fails: bool,
 }
 
 #[derive(Clone, Default)]
@@ -185,8 +187,10 @@ unsafe impl Disk for Handle {
     }
 
     fn quiesce(&mut self) -> QuiesceStatus {
-        match self.0.borrow().stops {
+        let bare = self.0.borrow();
+        match bare.stops {
             true => QuiesceStatus::Stopped,
+            false if bare.stop_fails => QuiesceStatus::Failed(None),
             false => QuiesceStatus::Pending,
         }
     }
@@ -550,6 +554,36 @@ fn no_write_of_the_stream_follows_a_status_that_deposes_or_the_driver_s_loss() {
         (4, json!(1))
     );
     drop(disk.returned());
+}
+
+/// The first request for the driver's stop ends the stream, whatever the driver answers it: an ask that comes behind
+/// gets no answer of a running stream while the four writes are out, and no extent is written again as its write ends.
+/// A disk that waited for a proven stop would go on behind a request that stays unproven.
+#[test]
+fn the_first_request_for_the_driver_s_stop_ends_the_stream_whatever_its_answer() {
+    for answer in [
+        QuiesceStatus::Pending,
+        QuiesceStatus::Failed(None),
+        QuiesceStatus::Stopped,
+    ] {
+        let setup = owner_setup();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let inner = Handle::default();
+        let mut disk = Recorder::new(inner.clone(), armed(&setup, 0), &arena, Kept::default());
+        asks(&setup.state, 1);
+        passed(&mut disk);
+        turned(&mut disk, 8);
+        inner.0.borrow_mut().stops = answer == QuiesceStatus::Stopped;
+        inner.0.borrow_mut().stop_fails = answer == QuiesceStatus::Failed(None);
+        assert_eq!(disk.quiesce(), answer);
+        asks(&setup.state, 2);
+        turned(&mut disk, 8);
+        inner.ends(inner.own(0)[0], LANDED);
+        turned(&mut disk, 8);
+        assert_eq!(inner.own(EXTENTS), [], "{answer:?}");
+        let asked = standing(&setup).unwrap()["ask"].clone();
+        assert_eq!(asked, json!(1), "{answer:?}");
+    }
 }
 
 /// [`stepped`]'s clock where a case moves it itself.
