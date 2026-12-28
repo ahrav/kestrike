@@ -5074,6 +5074,51 @@ fn file_log_raise_into_a_file_the_path_no_longer_names_reports_not_found() {
     );
 }
 
+/// A log file that another writer cut by one byte, or lengthened by one slot, behind the client's open takes no
+/// in-place raise: the read that raises a new mark answers the log's error, the client stands withdrawn under the
+/// log's alarm, the file keeps the bytes the change left, and a later load refuses it. The new mark's slot is the
+/// first of the table, so it lies inside the file at either length.
+#[test]
+fn file_log_raise_into_a_file_of_another_length_fails_the_read_and_writes_nothing() {
+    use super::store::{Alarm, FileLog};
+
+    let directory = fresh_directory("watermark-resized");
+    let path = directory.join("mark");
+    let mut seen = Vec::new();
+    for length in [4_159, 4_224] {
+        FileLog::new(path.clone())
+            .unwrap()
+            .record(&Watermark::default())
+            .unwrap();
+        let mut owner = Client::open(seeded(), FileLog::new(path.clone()).unwrap()).unwrap();
+        let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        assert_eq!(
+            file.metadata().unwrap().len(),
+            4_160,
+            "a header and 64 slots of 64 bytes each"
+        );
+        file.set_len(length).unwrap();
+        let left = std::fs::read(&path).unwrap();
+        let mut read = || owner.read::<ShardRecord>(Key::Shard(shard())).map(drop);
+        let reads = [read(), read()];
+        let kept = std::fs::read(&path).unwrap() == left;
+        let loaded = FileLog::new(path.clone()).unwrap().load();
+        let loaded = loaded.map(drop).map_err(|error| error.kind());
+        seen.push((length, reads, owner.alarm(), kept, loaded));
+    }
+    std::fs::remove_dir_all(&directory).unwrap();
+    let refused = |length| {
+        let reads = [Err(StoreError::Log), Err(StoreError::Withdrawn)];
+        let loaded = Err(std::io::ErrorKind::InvalidData);
+        (length, reads, Alarm::Log, true, loaded)
+    };
+    assert_eq!(
+        seen,
+        [refused(4_159), refused(4_224)],
+        "each length: the raising read and the next, the alarm, whether the file kept its bytes, and a later load"
+    );
+}
+
 /// `create_shard` checks a page whose create is refused against the mark the client holds for it. A fence raise
 /// that was acknowledged and never applied leaves the empty first version under a mark at the second, and a
 /// fenced create that was lost and then made empty by another client leaves the first version under a mark of
