@@ -3258,6 +3258,14 @@ fn a_host_asked_inside_the_clock_value_of_a_write_answers_unordered() {
             assert!(reader.host_mut().writer_stores_ordered());
             return;
         }
+        if before < stamp {
+            live.publish(2);
+            assert!(
+                !reader.host_mut().writer_stores_ordered(),
+                "a change behind the read of {stamp}, a time ahead of the coarse clock, carries another time"
+            );
+            return;
+        }
     }
     panic!("premise: one round of 64 stands inside the coarse clock value that stamped its write");
 }
