@@ -305,6 +305,19 @@ fn planned_on(config: &Config, kind: DeviceKind) -> Result<Plan, Refused> {
     Plan::of(config, cpus(), Some(&mapped(kind)))
 }
 
+#[test]
+fn the_plan_of_a_local_nvme_disk_holds_the_data_buffers_its_puts_lend_from() {
+    let plan = planned_on(&configured(), DeviceKind::Nvme).expect("the configuration plans");
+    let dataplane = plan.dataplane();
+    let data = dataplane.receive - dataplane.reserve;
+    let put = plan.owner.put;
+    assert!(
+        put.lent_packets() <= u64::from(data) && put.lends(data, 8192),
+        "{data} data buffers for {} PUTs",
+        put.puts
+    );
+}
+
 fn direct_hdd() -> NvmeBinding {
     NvmeBinding {
         pci: (0x1d0f, 0xcd02),

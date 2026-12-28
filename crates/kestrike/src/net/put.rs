@@ -73,10 +73,13 @@ impl PutConfig {
         self.puts == 0 || write_cap >= u64::from(peers)
     }
 
+    pub(crate) fn lent_packets(&self) -> u64 {
+        u64::from(self.puts) * u64::from(self.window.max(LENT))
+    }
+
     /// Lending requires `FRAGMENT_LEN` chunks and a data-packet budget per PUT large enough to cover both `window` and `LENT`.
     pub(crate) fn lends(&self, data_cap: u32, chunk_len: u32) -> bool {
-        let packets = u64::from(self.puts) * u64::from(self.window.max(LENT));
-        chunk_len == FRAGMENT_LEN && packets <= u64::from(data_cap)
+        chunk_len == FRAGMENT_LEN && self.lent_packets() <= u64::from(data_cap)
     }
 
     pub(super) fn fits(
