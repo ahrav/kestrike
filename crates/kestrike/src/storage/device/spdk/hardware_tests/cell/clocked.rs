@@ -302,9 +302,8 @@ impl<'a, R: CellRig<'a>> CellRig<'a> for Clocked<'_, '_, R> {
         };
         let depth = self.rig.planner().table_depth;
         let (rated, arena) = (self.clocks.rated.as_ref(), self.rig.arena());
-        if rated.is_some() {
-            // The rig below bounds the open writes by the plan of no rate; the plan of the stated rates holds.
-            binding::bounded(&mut volume, rated);
+        if let Some(rated) = rated {
+            binding::rebounded(&mut volume, rated);
         }
         let mut compared = self.clocks.compared.borrow_mut();
         if (compared.as_ref()).is_none_or(|(ran, product)| ran == product) {
