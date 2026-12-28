@@ -1370,6 +1370,46 @@ pub(crate) fn read_back<'s, D: super::device::Disk>(
     drive(volume, control, op)
 }
 
+#[cfg(test)]
+pub(crate) fn matching(old: &[u8], at: usize) -> Vec<u8> {
+    let crc = Crc32c::detect();
+    let sum = |bytes: &[u8]| crc.checksum(bytes);
+    let mut new = old.to_vec();
+    new[at] ^= 0x5A;
+    let mut basis = [(0u32, 0u32); 32];
+    for bit in 0..32 {
+        let mut flipped = old.to_vec();
+        flipped[at + 1 + bit / 8] ^= 1 << (bit % 8);
+        let (mut effect, mut mask) = (sum(&flipped) ^ sum(old), 1u32 << bit);
+        for high in (0..32).rev() {
+            if effect >> high & 1 == 0 {
+                continue;
+            }
+            if basis[high].0 == 0 {
+                basis[high] = (effect, mask);
+                break;
+            }
+            effect ^= basis[high].0;
+            mask ^= basis[high].1;
+        }
+    }
+    let (mut owed, mut mask) = (sum(&new) ^ sum(old), 0u32);
+    for high in (0..32).rev() {
+        if owed >> high & 1 == 1 {
+            owed ^= basis[high].0;
+            mask ^= basis[high].1;
+        }
+    }
+    for bit in (0..32).filter(|bit| mask >> bit & 1 == 1) {
+        new[at + 1 + bit / 8] ^= 1 << (bit % 8);
+    }
+    assert!(
+        owed == 0 && sum(&new) == sum(old) && new != old,
+        "premise: other bytes with the old chunk's crc32c"
+    );
+    new
+}
+
 /// Write commands the device accepted.
 #[cfg(test)]
 pub(crate) fn writes(control: &SimControl) -> usize {
