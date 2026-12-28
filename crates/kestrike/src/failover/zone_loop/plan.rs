@@ -468,8 +468,11 @@ pub struct ShardPlan {
     /// The exposure clock and the start order's per-owner count use the result of `Zone::protected`.
     pub protected: bool,
     /// For a shard in [`ShardState::Closed`] because its active volume admits no attach of the host the plan judged,
-    /// the bound [`Closed::of`] names for that host: the slot host's, or the lowest-numbered candidate's when no
-    /// candidate's attach is open. `None` for every other state and for a volume no census reservation accepts.
+    /// the bound [`Closed::reserving`] names for that host, or [`Closed::EntryCap`] where a pending receipt's flip is
+    /// owed the row its attach would take: the slot host's, or the lowest-numbered candidate's when no candidate's
+    /// attach is open. [`Closed::EntryCap`] also stands on a `Protected` row whose owner's fence finds no row for its
+    /// mark, and on an `Enrolling` row whose first attach record is parked for that row. `None` otherwise, for a
+    /// volume no census reservation accepts, and for one whose record names another shard.
     pub closed: Option<Closed>,
     /// What the shard's census slot reads of the in-flight units (UNITS).
     pub unit: Unit,

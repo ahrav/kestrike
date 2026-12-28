@@ -22,10 +22,11 @@
 //!   `actuate`), which follows the return however long the call ran. When this loop holds no request time for the
 //!   entry, `tick_us` after its first survey serves as the return: a call of an earlier run of the process that
 //!   began before that survey has returned or reached its deadline by then, so a restart preserves or postpones
-//!   the earliest release time. Each listing uses its survey's time. The step keeps a first listing, and writes,
-//!   only behind a listing of the volume read in the same call that omits the instance and parses whole: the
-//!   one an attach or detach step of the call read, or one the release reads itself. A failed read waits
-//!   `Unlisted`; a listing that shows the instance drops the kept listing and waits `Moved`.
+//!   the earliest release time. A kept first listing takes the time of the next survey, and the second listing its
+//!   own survey's. The step keeps a first listing, and writes, only behind a listing of the volume read in the same
+//!   call that omits the instance and parses whole: the one an attach or detach step of the call read, or one the
+//!   release reads itself. A failed read waits `Unlisted`; a listing that shows the instance drops the kept listing
+//!   and waits `Moved`.
 //! - SIGHTING-RESETS: [`ZoneLoop::forget_sighted`] drops a kept listing at each survey whose listing row of the volume
 //!   shows the entry's instance, and the attach and detach steps drop it when their own listing of the volume shows
 //!   the instance; a release later in that call waits `Moved`, and the next qualifying absence starts the pair
