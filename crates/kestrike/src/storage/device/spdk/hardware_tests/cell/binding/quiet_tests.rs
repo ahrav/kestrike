@@ -1,12 +1,13 @@
 //! The cell's start under a stop mark of this boot: the proof of a quiet controller ahead of the environment, the mark's lift by that proof alone, and the host's hugepage counts.
 //!
-//! The cases run the start path's own function, `unmarked`, with the read a start makes of the mark, [`proved`], over the scripted controller of the proof's own cases, and with the environment's start behind [`pooled`], on a host rooted in a scratch directory. They hold six obligations:
+//! The cases run the start path's own function, `unmarked`, with the read a start makes of the mark, [`proved`], over the scripted controller of the proof's own cases, and with the environment's start behind [`pooled`], on a host rooted in a scratch directory. They hold seven obligations:
 //!
 //! - ADMITTED-BEHIND-THE-PROOF: a start under a mark of this boot starts its environment only behind the proof's whole order, with the mark removed by the proof's last step and the lock of the controller's address given back.
 //! - REFUSED-WITH-THE-MARK: each refusal, of a step of the proof, of a competing lock or of a hugepage count, leaves the mark with its bytes and starts no environment, in a line that names what refused and ends with the standing words on the reboot.
 //! - COMPETING-LOCK: a second incarnation, which holds the owner lock, and a bind, which holds the lock of the controller's address, each keep the proof from its first call of the controller.
 //! - IDENTITY: a function at the recorded address whose PCI pair is not the record's, or cannot be read, is refused ahead of any call of it, with the mark kept.
 //! - HUGEPAGE-COUNTS: a count of hugepages outside a reserved pool that reads above 0, or reads as no count, refuses the proof, and refuses the environment of a start on a host with no IOMMU, which writes no mark.
+//! - FRAME-HELD: a start on a host with no IOMMU whose kernel can move a huge page by itself is refused ahead of its environment, by the product's rule and in its words, and writes no mark.
 //! - STANDING-READS: every other reading of the mark is as it was: no mark and another boot's mark pass with the mark untouched, a malformed mark refuses, and nothing but the proof's certificate reaches the removal of a mark of this boot.
 
 use std::cell::Cell;
@@ -456,6 +457,62 @@ fn a_hugepage_count_above_0_refuses_the_environment_on_a_host_with_no_iommu_and_
     assert_eq!(behind, (Ok(()), 1, Some(CALLS)), "and behind the proof");
     let none = "hugepages: kernel/mm/hugepages lists no size".to_owned();
     assert_eq!(unlisted, (Err(Untenured::refused(none)), 0, None));
+}
+
+/// FRAME-HELD: a start on a host with no IOMMU asks the product's rule ahead of its environment. The host shows no guest IOMMU and VFIO's no-IOMMU mode. With an area of contiguous memory, with the soft-offline switch at 1, or with both, a start with no mark is refused by the rule's own words for what stood, with no environment started and no mark written. The same host with both roads open starts its environment where a guest IOMMU unit stands and where `early` is clear, and with both roads closed it starts.
+///
+/// The case rejects a `pooled` that starts the environment and leaves the question to the registration, which stands behind the cell's bind.
+#[test]
+fn a_start_with_no_iommu_is_refused_ahead_of_its_environment_where_the_kernel_can_move_a_huge_page()
+{
+    const HEAD: &str = "registration: Frames: no IOMMU pins a huge page here, and the kernel may move one that a device addresses: ";
+    const AREA: &str = "CmaTotal: 65536 kB: take numa_cma= off the kernel's command line, add cma=0 there and boot the host";
+    const SWITCH: &str = "vm.enable_soft_offline = 1: set vm.enable_soft_offline=0";
+    let _quiet = spawn_quiet();
+    let place = Place::new();
+    let table = "/dev/root / xfs rw 0 0\nproc /proc proc rw 0 0\nsysfs /sys sysfs rw 0 0\n";
+    place.host.mounts(table);
+    let (proc, sys) = (place.host.proc(), place.host.sys());
+    let mode = sys.join("module/vfio/parameters");
+    fs::create_dir_all(&mode).unwrap();
+    fs::write(mode.join("enable_unsafe_noiommu_mode"), "Y\n").unwrap();
+    fs::write(proc.join("sys/vm/memory_failure_recovery"), "1\n").unwrap();
+    let set = |area: &str, switch: &str| {
+        let meminfo = format!(
+            "MemTotal:       259244576 kB\nCmaTotal: {area} kB\nCmaFree:               0 kB\nHugepagesize:       2048 kB\n"
+        );
+        fs::write(proc.join("meminfo"), meminfo).unwrap();
+        fs::write(proc.join("sys/vm/enable_soft_offline"), switch).unwrap();
+    };
+    let rows = [
+        ("65536", "0\n", format!("{HEAD}{AREA}")),
+        ("0", "1\n", format!("{HEAD}{SWITCH}")),
+        ("65536", "1\n", format!("{HEAD}{AREA}; and {SWITCH}")),
+    ];
+    let double = Double::over(Scene::killed());
+    let mut seen = Vec::new();
+    for (area, switch, why) in rows {
+        set(area, switch);
+        let early = place.begin(&double, true);
+        seen.push((why, early, !place.marker().exists()));
+    }
+    let late = place.begin(&double, false);
+    let unit = sys.join("class/iommu/dmar0");
+    fs::create_dir_all(&unit).unwrap();
+    let pinned = place.begin(&double, true);
+    fs::remove_dir(&unit).unwrap();
+    set("0", "0\n");
+    let closed = place.begin(&double, true);
+    drop((double, place));
+    for (why, early, clear) in seen {
+        let refused = Err(Untenured::refused(why.clone()));
+        assert_eq!(early, (refused, 0, None), "with no IOMMU");
+        assert!(clear, "a mark behind {why}");
+    }
+    let started = (Ok(()), 1, Some(0));
+    assert_eq!(late, started, "both roads open and `early` clear");
+    assert_eq!(pinned, started, "both roads open under a guest IOMMU");
+    assert_eq!(closed, started, "both roads closed with no IOMMU");
 }
 
 /// STANDING-READS: the read of the mark ahead of an environment is the standing read for every mark but this boot's. No mark and another boot's mark pass and leave the mark as it stood, and a malformed mark, or a mark that equals a malformed boot id, refuses with its standing line and stands, each with no call of the controller. A mark of this boot goes to the proof, and the start's own read, [`quiet`], makes it over the host's own function, which the rooted host does not have: the proof is refused at its first step and the mark stands.
