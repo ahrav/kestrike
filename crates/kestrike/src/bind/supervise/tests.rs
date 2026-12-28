@@ -3501,6 +3501,166 @@ fn a_report_counts_the_recovery_attempts_of_its_writer_s_boot_across_children() 
     );
 }
 
+/// The exit table of a case that reads the report file on the shell's thread ahead of a start: a fault's
+/// end sleeps there past the report period, so a seal is due in the turn ahead of the successor's start,
+/// while the agent still holds the ended child's last status fresh.
+fn fault_past_the_period(code: i32, carried: Option<Ended>) -> Exited {
+    if code == 6 {
+        std::thread::sleep(PAST_THE_PERIOD);
+    }
+    exited(code, carried)
+}
+
+/// The attempt counts and the count of refused entries of `report`.
+fn attempts(report: &HostReport) -> (Vec<Option<u32>>, Option<u64>) {
+    let counts = report.entries.iter().map(|entry| entry.recovery.attempts);
+    (counts.collect(), report.host.entries_refused)
+}
+
+/// A recovery attempt is counted only from an entry the agent accepts as its status's own. Four children
+/// in turn each write one final status of the supervised volume and of their own run: the first one's
+/// entry says seven attempts and names another volume, the third one's says twenty and names another
+/// shard, and the second's and the fourth's say one attempt each and are their status's own. Each report
+/// is read on the shell's thread ahead of the next start, behind a seal that was due there. The reports
+/// behind the first and the third child hold no entry and count one refused entry, so the refused status
+/// reached the agent as it came; the report behind the second child says 1 and the one behind the fourth
+/// says 2. A supervisor that took a count ahead of the agent's judgment of its entry would say 8 and 29.
+#[test]
+fn a_status_whose_entry_the_agent_refuses_adds_no_attempt_to_the_boot_s_count() {
+    exact_child::run(
+        "bind::supervise::tests::a_status_whose_entry_the_agent_refuses_adds_no_attempt_to_the_boot_s_count",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::keyed("supervise-attempts-refused");
+            let cell = StatusCell::default();
+            let laid = |incarnation: Incarnation, ended: Option<Ended>| {
+                let entered = |count: u32, edit: &dyn Fn(&mut VolumeEntry)| {
+                    let mut status = attempted(&stage, incarnation);
+                    let entry = status.entry.as_mut().expect("a status with an entry");
+                    entry.recovery.attempts = Some(count);
+                    edit(entry);
+                    status
+                };
+                let alien =
+                    |entry: &mut VolumeEntry| entry.volume = VolumeId::new("vol-0b").unwrap();
+                let apart = |entry: &mut VolumeEntry| entry.shard = Shard::new(2).unwrap();
+                vec![
+                    ("starting", starting(&stage, incarnation, ended)),
+                    ("alien", entered(7, &alien)),
+                    ("apart", entered(20, &apart)),
+                    ("final", attempted(&stage, incarnation)),
+                ]
+            };
+            let read = RefCell::new(Vec::new());
+            let ahead = |starts: usize| {
+                if (1..=4).contains(&starts) {
+                    read.borrow_mut().push(sealed(&stage));
+                }
+            };
+            let staging = Staging {
+                ahead: &ahead,
+                cell: &cell,
+                exited: &fault_past_the_period,
+                laid: &laid,
+                policy: policy(),
+                said: &|_| (),
+            };
+            let acts = [
+                "f=starting,f=alien,b,x=6",
+                "f=starting,f=final,b,x=6",
+                "f=starting,f=apart,b,x=6",
+                "f=starting,f=final,b,x=6",
+                "serve",
+            ];
+            let (ended, said) = ran(&stage, &acts, &staging, |stage| {
+                until("the fifth start", || stage.starts().get(4).cloned());
+            });
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            assert_eq!(said, "");
+            let read: Vec<_> = (read.take().iter())
+                .map(|report| attempts(report.as_ref().expect("a report at each start")))
+                .collect();
+            let refused = (Vec::new(), Some(1));
+            let counted = |count: u32| (vec![Some(count)], Some(0));
+            assert_eq!(read, [refused.clone(), counted(1), refused, counted(2)]);
+        },
+    );
+}
+
+/// An incarnation's attempt count is its highest. The first child writes a final status whose entry says
+/// five attempts, then a frame the shell refuses, and waits; the shell's line for that frame stands behind
+/// the status in the pipe's order, so once the case has seen the line and the cell reads empty, the agent
+/// has taken the status. The child then writes the same status with two attempts and ends; the second
+/// child's status says one. The report read on the shell's thread ahead of the second start says 5 and the
+/// one ahead of the third says 6. A supervisor that kept an incarnation's last count would say 2 and 3: a
+/// count that falls under one writer boot, and a sum that lost three attempts.
+#[test]
+fn a_lower_count_of_one_incarnation_lowers_neither_its_report_nor_the_boot_s_count() {
+    exact_child::run(
+        "bind::supervise::tests::a_lower_count_of_one_incarnation_lowers_neither_its_report_nor_the_boot_s_count",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::keyed("supervise-attempts-lower");
+            let cell = StatusCell::default();
+            let laid = |incarnation: Incarnation, ended: Option<Ended>| {
+                let counted = |count: u32| {
+                    let mut status = attempted(&stage, incarnation);
+                    let entry = status.entry.as_mut().expect("a status with an entry");
+                    entry.recovery.attempts = Some(count);
+                    status
+                };
+                vec![
+                    ("starting", starting(&stage, incarnation, ended)),
+                    ("five", counted(5)),
+                    ("two", counted(2)),
+                    ("final", attempted(&stage, incarnation)),
+                ]
+            };
+            let read = RefCell::new(Vec::new());
+            let ahead = |starts: usize| {
+                if (1..=2).contains(&starts) {
+                    read.borrow_mut().push(sealed(&stage));
+                }
+            };
+            let refused = AtomicBool::new(false);
+            let said = |_: &[u8]| refused.store(true, Ordering::Release);
+            let staging = Staging {
+                ahead: &ahead,
+                cell: &cell,
+                exited: &fault_past_the_period,
+                laid: &laid,
+                policy: policy(),
+                said: &said,
+            };
+            let acts = [
+                "f=starting,f=five,f=short,w=taken,f=two,b,x=6",
+                "f=starting,f=final,b,x=6",
+                "serve",
+            ];
+            let (ended, said) = ran(&stage, &acts, &staging, |stage| {
+                until("the shell's line for the refused frame", || {
+                    refused.load(Ordering::Acquire).then_some(())
+                });
+                until("the agent's take", || (!cell.waiting()).then_some(()));
+                stage.make("taken");
+                until("the third start", || stage.starts().get(2).cloned());
+            });
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            let first = run_of(&stage.starts()[0]).get();
+            let line = format!(
+                "kestrike-owner: supervise: a frame of incarnation {first}'s status pipe is refused and \
+                 dropped: Length\n"
+            );
+            assert_eq!(said, line);
+            let read: Vec<_> = (read.take().iter())
+                .map(|report| attempts(report.as_ref().expect("a report at each start")))
+                .collect();
+            let counted = |count: u32| (vec![Some(count)], Some(0));
+            assert_eq!(read, [counted(5), counted(6)]);
+        },
+    );
+}
+
 /// A report states the statuses the shell refused for their link version, each once: two children in turn
 /// write frames of another link version around their `Starting` status, two and then one. The report
 /// sealed while the first child waits reads 2 in its host part, the report sealed behind the second child's

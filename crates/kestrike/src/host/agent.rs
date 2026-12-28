@@ -1151,7 +1151,11 @@ impl Agent {
         }
     }
 
-    fn own_entry(status: &Status) -> Option<VolumeEntry> {
+    /// The entry of `status` as a seal carries it, where the entry is the status's own: it names the status's
+    /// volume and shard, and its tenure and role fit the status's tenure and phase. `None` for a status with
+    /// no entry and for an entry a seal leaves out, so a caller that counts from a status's entry holds the
+    /// entry to this rule first.
+    pub(crate) fn own_entry(status: &Status) -> Option<VolumeEntry> {
         let entry = VolumeEntry {
             ended_exit: None,
             ..status.entry?

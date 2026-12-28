@@ -59,8 +59,10 @@
 //! - ATTEMPTS-SINCE-BOOT: a report counts a volume's recovery attempts since its writer's boot
 //!   (`Recovery::attempts` of `failover::report`), and an owner process counts its own incarnation's. This
 //!   agent's writer lives through the supervision's children, so [`Sealer::turn`] gives the agent each
-//!   status with the last counts of the volume's earlier incarnations added to its own, saturating, and a
-//!   status with no count as it came. The sum is a lower bound: an attempt of a child that ended ahead of a
+//!   status with the highest counts of the volume's earlier incarnations added to its own incarnation's
+//!   highest, saturating, and a status with no count as it came. A count is taken only from an entry the
+//!   agent accepts as its status's own (`Agent::own_entry`): a status whose entry the agent refuses is given
+//!   as it came and moves no count. The sum is a lower bound: an attempt of a child that ended ahead of a
 //!   status that reported it, or whose status the cell replaced or refused, is not counted. A status of an
 //!   earlier incarnation than the newest one counted is given as it came, and the agent's order of
 //!   incarnations drops it.
@@ -146,16 +148,20 @@ fn wall_us() -> u64 {
 /// The recovery attempts of the supervised volume as the writer's boot counts them (ATTEMPTS-SINCE-BOOT).
 #[derive(Default)]
 struct Attempts {
-    /// The newest incarnation whose status carried a count, with the last count it carried.
+    /// The newest incarnation whose status carried a count, with the highest count it carried.
     newest: Option<(Incarnation, u32)>,
-    /// The sum of the last counts of the incarnations ahead of `newest`.
+    /// The sum of the highest counts of the incarnations ahead of `newest`.
     earlier: u32,
 }
 
 impl Attempts {
-    /// `status` with the earlier incarnations' sum added to the attempt count of its entry, where it
-    /// carries one and names no earlier incarnation than the newest one counted.
+    /// `status` with the earlier incarnations' sum added to its incarnation's highest attempt count, where
+    /// its entry is one the agent accepts as the status's own, carries a count and names no earlier
+    /// incarnation than the newest one counted. Every other status is returned as it came.
     fn summed(&mut self, mut status: Status) -> Status {
+        if Agent::own_entry(&status).is_none() {
+            return status;
+        }
         let count = (status.entry.as_mut()).and_then(|entry| entry.recovery.attempts.as_mut());
         let Some(count) = count else {
             return status;
@@ -165,7 +171,9 @@ impl Attempts {
             Some((newest, last)) if status.incarnation > newest => {
                 self.earlier = self.earlier.saturating_add(last);
             }
-            _ => {}
+            // A lower sample of the newest incarnation lowers neither the report nor the sum.
+            Some((_, last)) => *count = (*count).max(last),
+            None => {}
         }
         self.newest = Some((status.incarnation, *count));
         *count = count.saturating_add(self.earlier);
