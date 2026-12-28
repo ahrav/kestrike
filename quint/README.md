@@ -4672,7 +4672,10 @@ in a free slot under the counter the start returned, lands and reads back each
 unit, calls `checkpoint::publish` and hands `SuffixLog::covered` the floor that
 the record settles. `publish` is `startPass` and `publishPass` in one step.
 
-The owner's `suffix_step` is not the call at an `extend`: it certifies first.
+The owner's `suffix_step` is not the call at an `extend`: where a certification
+and an extension are both due, one call of it tries one record write that raises
+both ends and, where that write is refused with no store error, goes on to
+certify and, on success, to reserve by separate calls.
 It and `open_suffix` would also refuse every bounds over the model's four
 blocks, since `SuffixBounds::least_region` is six. `reserve_unbound` is the test
 build's way to the store's reservation with the reservation's own checks, and

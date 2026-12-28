@@ -26,10 +26,12 @@
 //! | `publishPass` | `Capture::batch`, `advance`, `take_saved` and `intact`; the entries staged, landed and read back; `checkpoint::publish`; then `SuffixLog::covered` at the settled floor |
 //! | `publish` | the calls of `startPass`, then those of `publishPass` |
 //!
-//! `checkpoint::suffix_step`, the owner's store step, is not the call at an `extend`: it certifies the durable prefix
-//! ahead of an extension, which the model takes as two steps. It would also refuse every bounds over the model's four
-//! blocks, which lie below the six of `SuffixBounds::least_region`. `reserve_unbound` is the test build's way to the
-//! store's reservation with its own checks; no storage stands ahead of it, so `Storage::admits_layout` is not asked.
+//! `checkpoint::suffix_step`, the owner's store step, is not the call at an `extend`: where a certification and an
+//! extension are both due, one call of it tries one record write that raises both ends and, where that write is refused
+//! with no store error, goes on to certify and, on success, to reserve by separate calls, which the model takes as two
+//! steps. It would also refuse every bounds over the model's four blocks, which lie below the six of
+//! `SuffixBounds::least_region`. `reserve_unbound` is the test build's way to the store's reservation with its own
+//! checks; no storage stands ahead of it, so `Storage::admits_layout` is not asked.
 //!
 //! No storage stands behind the pass either. The driver holds the members, tells the capture of each change as recorded,
 //! and picks the members of the cut by the step that `batch` gives, so the owner's walk, its filter, its budget and its
