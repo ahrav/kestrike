@@ -181,8 +181,6 @@ const ABSENT_TABLE: usize = 1;
 
 const SUFFIX_QUEUE_HALF_A_BATCH_LEAVES_FREE: u64 = 2;
 
-const QUICK_PASS: usize = 4;
-
 /// The stage the cursor stands in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[repr(usize)]
@@ -384,7 +382,7 @@ impl DomainReport {
     /// will return.
     fn low_short(&self) -> bool {
         let free = match self.policy_keeps_runs() {
-            true => self.placeable_units,
+            true => self.placeable_units + self.charge_units - 1,
             false => self.free_units,
         };
         free.saturating_sub(self.escrow_units) + self.in_flight_units < self.low_units
@@ -392,8 +390,7 @@ impl DomainReport {
 
     /// When `policy_keeps_runs` returns true, `low_short` uses `placeable_units` as its free-unit baseline.
     fn policy_keeps_runs(&self) -> bool {
-        self.slots > QUICK_PASS * PASS
-            && self.members as u64 * self.charge_units <= 8 * self.used_units
+        self.slots > PASS && self.members as u64 * self.charge_units <= 8 * self.used_units
     }
 
     /// Both thresholds count units that in-flight evictions will return. The free-unit threshold treats units
