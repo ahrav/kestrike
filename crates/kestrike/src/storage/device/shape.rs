@@ -248,6 +248,12 @@ impl AttachShape {
         }
     }
 
+    /// The suffix-log writer emits run form 0.
+    pub(crate) const RUN_FORM_WRITTEN: u32 = 0;
+
+    /// The replay reads run forms 0 to 1.
+    pub(crate) const RUN_FORMS_READ: (u32, u32) = (0, 1);
+
     pub(crate) const fn expected(kind: DeviceKind, chunk: u32) -> Self {
         match Self::select(Self::expected_grant(kind), chunk) {
             Ok(shape) => shape,

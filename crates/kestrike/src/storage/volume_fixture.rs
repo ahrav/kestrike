@@ -271,11 +271,14 @@ pub(crate) fn facts_for(capacity: u64, max_transfer: u32) -> AttachFacts {
         },
         ..EBS
     };
-    AttachFacts {
+    let mut facts = AttachFacts {
         block_write: one_block.unwrap_or(BlockWrite::Atomic),
-        kind: KIND.get().unwrap_or(crate::bind::DeviceKind::Ebs),
         ..facts_sized(fields, capacity / 512)
+    };
+    if let Some(kind) = KIND.get() {
+        kind(&mut facts);
     }
+    facts
 }
 
 thread_local! {
@@ -306,7 +309,7 @@ impl Drop for OneBlock {
 }
 
 thread_local! {
-    static KIND: std::cell::Cell<Option<crate::bind::DeviceKind>> = const { std::cell::Cell::new(None) };
+    static KIND: std::cell::Cell<Option<fn(&mut AttachFacts)>> = const { std::cell::Cell::new(None) };
 }
 
 #[must_use = "the facts return to the kind `ebs` once the guard drops"]
@@ -315,8 +318,8 @@ pub(crate) struct OfKind(std::marker::PhantomData<*const ()>);
 
 #[cfg(test)]
 impl OfKind {
-    pub(crate) fn hold(kind: crate::bind::DeviceKind) -> Self {
-        assert_eq!(KIND.get(), None, "the facts' kind is held once");
+    pub(crate) fn hold(kind: fn(&mut AttachFacts)) -> Self {
+        assert!(KIND.get().is_none(), "the facts' kind is held once");
         KIND.set(Some(kind));
         Self(std::marker::PhantomData)
     }

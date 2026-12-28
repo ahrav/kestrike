@@ -501,6 +501,10 @@ fn the_sizing_page_states_the_plan_s_figures() {
         SUFFIX.limits.uncertified,
         SUFFIX.limits.uncertified
     ));
+    page.states(
+        "With store steps asked 32 blocks ahead of each bound, in place of the plan's 128, one run of that \
+         store offered 32,400 records at a block each third round and had 535 refused.",
+    );
     page.states(&format!(
         "Where the device answers a block's write in 500 microseconds the ages of one nanosecond and of \
          {wait} microseconds each wrote 1,998 to 2,001 blocks a second at each pace"

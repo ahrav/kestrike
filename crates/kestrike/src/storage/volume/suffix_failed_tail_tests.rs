@@ -282,7 +282,14 @@ fn recovered_under(removal: Removal, tail: Tail, history: History) -> Seen {
         MAINTENANCE_LEN.with(|len| len.set(history.buffer));
         let buffers = arena_with(4, 9);
         MAINTENANCE_LEN.with(|len| len.set(0));
-        let _kind = history.kind.map(OfKind::hold);
+        let _kind = history.kind.map(|kind| {
+            let set: fn(&mut crate::storage::AttachFacts) = match kind {
+                crate::bind::DeviceKind::Hdd => |facts| facts.kind = crate::bind::DeviceKind::Hdd,
+                crate::bind::DeviceKind::Ebs => |facts| facts.kind = crate::bind::DeviceKind::Ebs,
+                crate::bind::DeviceKind::Nvme => |facts| facts.kind = crate::bind::DeviceKind::Nvme,
+            };
+            OfKind::hold(set)
+        });
         let (mut volume, control, _) =
             attach_successor(&storage, &buffers, &a.media, authority, own);
         let image = |lsn: u64, issue: usize| match returned(lsn, issue) {

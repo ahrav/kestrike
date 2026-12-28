@@ -43,11 +43,12 @@ const LANDED: &[Row] = &[
     ("Probe", (1, 1), (1, 1)),
     ("AttachmentEra", (2, u32::MAX), (2, 2)),
     ("TakeoverFence", (2, u32::MAX), (2, 2)),
-    ("WaveGrade", (1, u32::MAX), (1, 1)),
+    ("WaveGrade", (2, u32::MAX), (2, 2)),
+    ("GenerationWait", (1, 1), (1, 1)),
 ];
 
 /// `ENTERED` records the initial row for each family introduced in this build.
-const ENTERED: &[Row] = &[("GenerationWait", (1, 1), (1, 1))];
+const ENTERED: &[Row] = &[("SuffixRun", (0, 1), (0, 0))];
 
 /// `TABLE` is this build's `FormatSet::current()` written as rows, one for each family.
 const TABLE: &[Row] = &[
@@ -75,6 +76,7 @@ const TABLE: &[Row] = &[
     ("TakeoverFence", (2, u32::MAX), (2, 2)),
     ("WaveGrade", (2, u32::MAX), (2, 2)),
     ("GenerationWait", (1, 1), (1, 1)),
+    ("SuffixRun", (0, 1), (0, 0)),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -954,14 +956,15 @@ fn a_rule_number_that_moved_with_no_recorded_break_is_reported() {
         ["WaveGrade 3 to 2 is refused with no break that holds its two rows"]
     );
     let landed = (LANDED.iter()).find(|row| row.0 == "WaveGrade");
-    assert_eq!(landed.map(versions), Some(rule(1)), "the landed grade");
+    assert_eq!(landed.map(versions), Some(rule(2)), "the landed grade");
     let without: Vec<Break> = (BREAKS.into_iter())
         .filter(|each| each.family != "WaveGrade")
         .collect();
     assert_eq!(
-        unrecorded(LANDED, &without),
+        unrecorded(&moved("WaveGrade", 1), &without),
         ["WaveGrade 1 to 2 is refused with no break that holds its two rows"]
     );
+    assert_eq!(unrecorded(&moved("WaveGrade", 1), &BREAKS), [""; 0]);
     for (name, version) in [("TakeoverFence", 2), ("WaveGrade", 2)] {
         assert_eq!(
             unrecorded(&moved(name, version), &BREAKS),
@@ -983,4 +986,39 @@ fn a_rule_number_that_moved_with_no_recorded_break_is_reported() {
     let wait = unrecorded(&with_row("GenerationWait", 2), &BREAKS);
     let refused = "GenerationWait 2 to 1 is refused with no break that holds its two rows";
     assert!(wait.iter().any(|line| line == refused), "{wait:?}");
+}
+
+#[test]
+fn a_build_that_writes_runs_stands_beside_this_build_and_is_refused_beside_one_that_reads_single_blocks()
+ {
+    let current = FormatSet::current();
+    let run = Family::SuffixRun;
+    let row = current.versions(run);
+    assert_eq!((row.reads, row.writes), ((0, 1), (0, 0)));
+    let with = |row: Versions| {
+        let mut rows = Family::ALL.map(|family| current.versions(family));
+        rows[run.position()] = row;
+        FormatSet::new(rows).expect("a set that reads what it writes")
+    };
+    let writer = with(Versions {
+        reads: (0, 1),
+        writes: (1, 1),
+    });
+    let single = with(Versions::one(0));
+    for rollback in [false, true] {
+        assert_eq!(compatible(&current, &writer, rollback), Ok(()));
+        assert_eq!(compatible(&writer, &current, rollback), Ok(()));
+        assert_eq!(compatible(&current, &single, rollback), Ok(()));
+        assert_eq!(compatible(&single, &current, rollback), Ok(()));
+        assert_eq!(
+            compatible(&writer, &single, rollback),
+            Err(FormatRefusal::TargetReads(run)),
+            "a rollback or a start from a writer of runs to a reader of single blocks"
+        );
+        assert_eq!(
+            compatible(&single, &writer, rollback),
+            Err(FormatRefusal::PresentReads(run)),
+            "a start or a rollback over a reader of single blocks"
+        );
+    }
 }
