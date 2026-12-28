@@ -147,19 +147,36 @@ fn ran(run: Run<'_>) -> Ran {
     soak_status(outcome, receipt)
 }
 
+/// The refusal's status behind its one line on the error stream.
+fn refused(line: &str) -> u8 {
+    complain(line);
+    2
+}
+
 fn soak(
     read: impl Fn(&'static str) -> Option<OsString>,
     revision: Option<&'static str>,
     ran: impl FnOnce(Run<'_>) -> Ran,
 ) -> u8 {
-    let (Some(mappings), Some(receipt), Some(seconds), Some(seed)) = (
-        read("KESTRIKE_MAPPINGS"),
-        read("KESTRIKE_SOAK_RECEIPT"),
-        number(read("KESTRIKE_SOAK_SECONDS"), 60).filter(|seconds| seconds.value > 0),
-        number(read("KESTRIKE_SOAK_SEED"), 1),
-    ) else {
-        complain(USAGE);
-        return 2;
+    let (mappings, receipt) = match (read("KESTRIKE_MAPPINGS"), read("KESTRIKE_SOAK_RECEIPT")) {
+        (Some(mappings), Some(receipt)) => (mappings, receipt),
+        // A command that names neither file states no run of its own, and the usage answers it.
+        (None, None) => return refused(USAGE),
+        (None, Some(_)) => return refused("kestrike-soak: run inputs: missing KESTRIKE_MAPPINGS"),
+        (Some(_), None) => {
+            return refused("kestrike-soak: run inputs: missing KESTRIKE_SOAK_RECEIPT");
+        }
+    };
+    let seconds = number(read("KESTRIKE_SOAK_SECONDS"), 60).filter(|seconds| seconds.value > 0);
+    let Some(seconds) = seconds else {
+        return refused(
+            "kestrike-soak: run inputs: invalid KESTRIKE_SOAK_SECONDS: 1 to 18446744073709551615 seconds, in decimal digits with no sign and no leading zero",
+        );
+    };
+    let Some(seed) = number(read("KESTRIKE_SOAK_SEED"), 1) else {
+        return refused(
+            "kestrike-soak: run inputs: invalid KESTRIKE_SOAK_SEED: a number from 0 to 18446744073709551615, in decimal digits with no sign and no leading zero",
+        );
     };
     let mappings = Path::new(&mappings);
     if !names_mappings(mappings) {

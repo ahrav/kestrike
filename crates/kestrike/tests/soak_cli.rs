@@ -187,15 +187,46 @@ fn a_bus_fault_outside_every_mapped_bar_ends_the_program_by_sigbus() {
     );
 }
 
+/// A run whose seconds, seed or receipt is refused ends 2 on one line that names the input and what it takes,
+/// and makes no receipt. A program that answers each with its usage fails here: the usage holds each input's
+/// name and says nothing of the one that was refused, and it gives the seconds as `1 or more`, which `0060` is.
 #[test]
-fn a_zero_second_run_is_a_usage_error_before_the_receipt_exists() {
+fn a_refused_input_of_the_run_is_named_with_what_it_takes_before_the_receipt_exists() {
+    const DIGITS: &str = "in decimal digits with no sign and no leading zero";
     let dir = scratch("zero");
     let receipt = dir.join("receipt");
-    let output = soak(&dir.join("absent-mappings"), &receipt, "0");
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(2), "{stderr}");
-    assert!(stderr.contains("KESTRIKE_SOAK_SECONDS"), "{stderr}");
-    assert!(!receipt.exists(), "no receipt for a refused run");
+    let mappings = dir.join("absent-mappings");
+    let seconds = format!(
+        "kestrike-soak: run inputs: invalid KESTRIKE_SOAK_SECONDS: 1 to 18446744073709551615 seconds, {DIGITS}\n"
+    );
+    let seed = format!(
+        "kestrike-soak: run inputs: invalid KESTRIKE_SOAK_SEED: a number from 0 to 18446744073709551615, {DIGITS}\n"
+    );
+    let mut seeded = soak_command(&mappings, &receipt, "1");
+    seeded.env("KESTRIKE_SOAK_SEED", "-1");
+    let mut unnamed = soak_command(&mappings, &receipt, "1");
+    unnamed.env_remove("KESTRIKE_SOAK_RECEIPT");
+    let mut unmapped = soak_command(&mappings, &receipt, "1");
+    unmapped.env_remove("KESTRIKE_MAPPINGS");
+    let rows = [
+        (soak_command(&mappings, &receipt, "0"), seconds.as_str()),
+        (soak_command(&mappings, &receipt, "0060"), seconds.as_str()),
+        (seeded, seed.as_str()),
+        (
+            unnamed,
+            "kestrike-soak: run inputs: missing KESTRIKE_SOAK_RECEIPT\n",
+        ),
+        (
+            unmapped,
+            "kestrike-soak: run inputs: missing KESTRIKE_MAPPINGS\n",
+        ),
+    ];
+    for (mut command, line) in rows {
+        let output = command.output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!((output.status.code(), &*stderr), (Some(2), line));
+        assert!(!receipt.exists(), "no receipt for a refused run: {line}");
+    }
 }
 
 #[test]
@@ -477,9 +508,9 @@ fn a_numeric_override_that_is_not_utf_8_is_a_usage_error() {
         .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(2), "{stderr}");
-    assert!(
-        stderr.contains("[KESTRIKE_SOAK_SEED=<number; 1>]"),
-        "{stderr}"
+    assert_eq!(
+        stderr,
+        "kestrike-soak: run inputs: invalid KESTRIKE_SOAK_SEED: a number from 0 to 18446744073709551615, in decimal digits with no sign and no leading zero\n"
     );
 }
 
