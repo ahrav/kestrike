@@ -28,23 +28,47 @@ fn status(word: &OsStr) -> Option<u8> {
     plain.then(|| digits.parse().ok()).flatten()
 }
 
+/// `Ending` is a copy that remembers where it ends: `open` says whether the last byte the copy took
+/// is another byte than a line feed, and is `false` while it has taken none. A write that takes
+/// nothing, or fails, leaves it as it was.
+struct Ending<W> {
+    copy: W,
+    open: bool,
+}
+
+impl<W: Write> Write for Ending<W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let taken = self.copy.write(bytes)?;
+        if let Some(last) = bytes.get(..taken).and_then(<[u8]>::last) {
+            self.open = *last != b'\n';
+        }
+        Ok(taken)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.copy.flush()
+    }
+}
+
 /// `relay` reads `stream` to its end, hands each piece to `first` and writes it to `copy`. It
-/// returns the first error of the read and the first of the writes. Behind a failed write it
-/// reads on and writes nothing more, so the writer of `stream` meets no full pipe; a failed read
-/// ends it.
+/// returns the first error of the read, the first of the writes, and whether the copy ends inside
+/// a line: whether the last byte that `copy` took is another byte than a line feed ([`Ending`]),
+/// a byte of a write that then failed among them. Behind a failed write it reads on and writes
+/// nothing more, so the writer of `stream` meets no full pipe; a failed read ends it.
 fn relay(
     mut stream: impl Read,
-    mut copy: impl Write,
+    copy: impl Write,
     first: &mut First<'_>,
-) -> (Option<io::Error>, Option<io::Error>) {
+) -> (Option<io::Error>, Option<io::Error>, bool) {
+    let mut copy = Ending { copy, open: false };
     let mut unwritten = None;
     let mut bytes = [0; 8192];
     loop {
         let piece = match stream.read(&mut bytes) {
-            Ok(0) => return (None, unwritten),
+            Ok(0) => return (None, unwritten, copy.open),
             Ok(count) => &bytes[..count],
             Err(error) if error.kind() == ErrorKind::Interrupted => continue,
-            Err(error) => return (Some(error), unwritten),
+            Err(error) => return (Some(error), unwritten, copy.open),
         };
         first.take(piece);
         if unwritten.is_none() {
@@ -97,7 +121,10 @@ fn line(found: Found, prefix: &OsStr, wanted: Wanted<'_>) -> Option<String> {
 /// `probe` runs the command behind the leading words of `args`, the word `pair` where it stands
 /// first and the three behind it, and returns its faults in one refusal: an ending other than
 /// the given status, a first line other than the expected one, a failed read of the command's
-/// standard error and a failed write of its copy.
+/// standard error and a failed write of its copy. A command whose exit cannot be read is a
+/// refusal of its own. Where the copy ends inside a line, each of the two refusals opens with a
+/// line feed, so the one write that states it puts it on a line of its own; the usage and the
+/// refusal of a command that does not start stand ahead of any copy.
 fn probe(args: &[OsString]) -> Result<String, Stop> {
     let (pair, args) = match args.split_first() {
         Some((word, rest)) if word == "pair" => (true, rest),
@@ -122,13 +149,17 @@ fn probe(args: &[OsString]) -> Result<String, Stop> {
     };
     let mut first = First::new(prefix.as_bytes(), wanted);
     let stderr = io::stderr();
-    let (unread, unwritten) = match stream {
+    let (unread, unwritten, open) = match stream {
         Some(stream) => relay(stream, Unbuffered(stderr.as_fd()), &mut first),
-        None => (None, None),
+        None => (None, None, false),
+    };
+    let refusal = |reason: String| match open {
+        true => Stop::exit(1, &format!("\n{NAME}: {reason}")),
+        false => Stop::refused(reason),
     };
     let ended = child
         .wait()
-        .map_err(|error| Stop::refused(format!("the command's exit was not read: {error}")))?;
+        .map_err(|error| refusal(format!("the command's exit was not read: {error}")))?;
     let faults: Vec<String> = [
         ending(ended, expected),
         line(first.end(), prefix, wanted),
@@ -139,14 +170,14 @@ fn probe(args: &[OsString]) -> Result<String, Stop> {
     .flatten()
     .collect();
     if faults.is_empty() {
-        Ok(String::new())
-    } else {
-        Err(Stop::refused(faults.join(", and ")))
+        return Ok(String::new());
     }
+    Err(refusal(faults.join(", and ")))
 }
 
 /// `run` ends as [`finish`] ends the probe of `args`: 0 for a command that ended as given, 1 with
-/// one line that names each fault, and 2 with the usage.
+/// one line that names each fault, 2 with the usage, and 2 with a line of [`finish`]'s own, ahead
+/// of the probe, where SIGXFSZ cannot be caught.
 pub fn run(_top: &Path, args: &[OsString]) -> u8 {
     finish(NAME, || probe(args))
 }
