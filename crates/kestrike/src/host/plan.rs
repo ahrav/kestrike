@@ -174,10 +174,12 @@ use std::time::Duration;
 use super::config::Config;
 use super::duties::{Composes, Filed, Periods};
 use super::incarnation::Serving;
+use super::inputs::Inputs;
 use super::lane::Plane;
 use crate::bind::{NvmeBinding, identity_reach};
 use crate::failover::bounds::Bounds;
 use crate::failover::planned::Deadline;
+use crate::failover::poll::Holder;
 use crate::failover::records::{
     Layout, MAX_CHAIN, MAX_ROOT_UNIT, NamedCheckpoint, Reach, ShardRecord, Suffix, UNIT_ENTRIES,
     VolumeRecord, delta_blocks, prefix_floor, slot_units,
@@ -185,6 +187,7 @@ use crate::failover::records::{
 use crate::index::{IndexConfig, Ratio, ShardLimits, ValidatedIndex, shard_room};
 use crate::native::hosted::{UPLOAD_ATTEMPTS, UPLOAD_RETRY_US};
 use crate::native::{DataplaneConfig, DmaPolicy, SOURCE_PORTS, Station, Wire};
+use crate::net::ownership::Shard;
 use crate::net::{
     Caps, EndpointConfig, EndpointConfigError, FRAGMENT_LEN, FollowConfig, OwnerConfig, PutConfig,
     ServeConfig,
@@ -193,7 +196,7 @@ use crate::net::{
 use crate::storage::checkpoint::{
     PER_UNIT, READ_LEN, SlotReader, SuffixBounds, SuffixLimits, WINDOWS, removes_a_block,
 };
-use crate::storage::device::MAX_COMMAND;
+use crate::storage::device::{MAX_COMMAND, kind_block_write};
 use crate::storage::page_coverage::loaded_within;
 use crate::storage::portable::{ProviderShape, StartReading};
 
@@ -1323,6 +1326,18 @@ impl Plan {
     fn placement(&self) -> PlacementConfig {
         let control_home = self.storage.volume().nodes.nodes().next().unwrap_or(0);
         PlacementConfig { control_home }
+    }
+
+    pub fn inputs<P: Platform>(
+        &self,
+        shard: Shard,
+        holder: Holder,
+        (storage, mapped): (&Storage<P>, Option<&NvmeBinding>),
+    ) -> Option<Inputs> {
+        let inputs = Inputs::new(shard, holder, self.bounds, self.limits, INTERVALS)?;
+        let kind = mapped.map_or(AttachShape::UNMAPPED, |entry| entry.kind);
+        let stated = kind_block_write(kind).and_then(|encoding| storage.stated_limits(encoding));
+        Some(stated.map_or(inputs, |limits| inputs.stating(limits)))
     }
 
     /// The plan's storage, initialized on `platform` with its index.
