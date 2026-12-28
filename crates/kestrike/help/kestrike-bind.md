@@ -1190,7 +1190,9 @@ cut. The run ends in one of three ways:
   entry that a process outside the lock replaced,
   `each name from "<first>" to "<last>" links an entry`, for a staged
   `watermark` `its judgment failed`, with the error,
-  `it holds marks, and the store holds neither a watermark nor a shard record, so the store's next open would start a new watermark`
+  `it holds marks, and the store holds neither a watermark nor a shard record, so the store's next open would start a new watermark`,
+  the same behind `it stands at mode <mode>, so its marks go unread` for a
+  stage at another mode than 0600,
   or `a staged watermark of user <uid>, which the store's sweep judges as that user`,
   or
   `a symbolic link at a name where a soak's receipt check follows a link, under a .legacy name as well`:

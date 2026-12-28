@@ -202,6 +202,7 @@ struct Listed<'d> {
 type Swept = dyn Fn(&HeldDirectory, &OsStr, &File, &Metadata) -> Result<bool, String>;
 
 const WATERMARK: &str = "watermark";
+const EMPTY_STORE: &str = "the store holds neither a watermark nor a shard record, so the store's next open would start a new watermark";
 
 fn log_sweeps(
     store: &HeldDirectory,
@@ -224,6 +225,21 @@ fn log_sweeps(
             "a staged watermark of user {owner}, which the store's sweep judges as that user; run the command as user {owner}"
         ));
     }
+    // The log reads a stage at the mode of its writer alone, so the marks of a stage at another mode are unknown.
+    if meta.mode() & 0o7777 != 0o600 {
+        let absent = |name: &str| match store.link_metadata(OsStr::new(name)) {
+            Ok(_) => Ok(false),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
+            Err(error) => Err(unread(error)),
+        };
+        return match absent(WATERMARK)? && absent(&shard_record())? {
+            true => Err(format!(
+                "it stands at mode {:04o}, so its marks go unread, and {EMPTY_STORE}",
+                meta.mode() & 0o7777
+            )),
+            false => Ok(false),
+        };
+    }
     let judged = reopened(name, pin, false)
         .and_then(|file| FileLog::staged_bytes(&file, |_| true))
         .and_then(|bytes| {
@@ -234,10 +250,9 @@ fn log_sweeps(
         Err(error) if Misplaced::of(&error).is_some() => Err(unread(error)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             match store.link_metadata(OsStr::new(&shard_record())) {
-                Err(absent) if absent.kind() == io::ErrorKind::NotFound => Err(
-                    "it holds marks, and the store holds neither a watermark nor a shard record, so the store's next open would start a new watermark"
-                        .to_owned(),
-                ),
+                Err(absent) if absent.kind() == io::ErrorKind::NotFound => {
+                    Err(format!("it holds marks, and {EMPTY_STORE}"))
+                }
                 Err(error) => Err(unread(error)),
                 Ok(_) => Ok(false),
             }
