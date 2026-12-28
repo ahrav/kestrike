@@ -13475,6 +13475,18 @@
           ]
         },
         {
+          "id": "aarch64-polyval-crc",
+          "kind": "isa",
+          "tests": [
+            "net::data_hash_tests::the_crc_folding_loop_runs_and_matches_the_references",
+            "net::data_hash_tests::a_changed_body_bit_changes_the_digest_and_the_checksum_of_digest_with_crc",
+            "net::data_hash_tests::digest_with_crc_loads_no_byte_of_a_page_next_to_the_body"
+          ],
+          "witnesses": [
+            "^isa: polyval-crc ran [1-9][0-9]* times; aarch64 neon=true aes=true sha3=true crc=true$"
+          ]
+        },
+        {
           "id": "aarch64-hmac-quad",
           "kind": "isa",
           "tests": [
