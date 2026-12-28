@@ -2996,8 +2996,9 @@ fn refused_by(reasons: &[String]) -> (u8, String, String) {
 /// file, so each receipt's own files left no defect. With the `host` alone or the `monotonic_ns`
 /// alone gone from the owner's events, the owner's receipt has that reason and the client's,
 /// whose events hold both, has none; with the client's standard error transcript then gone, the
-/// client's own defect is the whole line, since one receipt alone is left without a defect and
-/// such a receipt has no reason. An owner without a host in its events, under one directory
+/// client's own defect is the whole line, since the owner's receipt alone is then left without a
+/// defect, and one such receipt alone is not asked for a host or a clock reading in its exit
+/// events. An owner without a host in its events, under one directory
 /// whose log is cut to the owner's own lines, its case's exit event and the role's `end` event,
 /// beside the client under another has its one
 /// reason of the host, which stands ahead of the reason of the event its log lacks. The judge
