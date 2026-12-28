@@ -895,6 +895,8 @@ pub mod portable;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod prefetch;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod prefix_replay_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod prefix_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod prepare;
@@ -1179,7 +1181,7 @@ pub use device::{
 pub use device::{
     AtomicsRefusal, AttachFacts, AttachedIdentity, Boundary, DeriveRefusal, IDENTIFY_LEN,
     IdentifyFacts, IdentifyMalformed, IdentifyRaw, IdentifyRecord, IdentifySnapshot,
-    NamespaceAtomics, NvmeVersion, PersistenceProfile, ProfileKind, ProfileRefusal,
+    NamespaceAtomics, NvmeVersion, PersistenceProfile, ProfileKind, ProfileRefusal, QueueGrant,
     TornWriteFields, TransferLimits, UnitSource, VolatileWriteCache, completion_is_durable,
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]

@@ -111,7 +111,10 @@
 //! record. `k5-open-admits` runs the same three operations with admission
 //! open, and each is admitted. `k5-closed-admits-nothing` judges its three
 //! answers in turn, so its control ends at the first of them, the
-//! publication's rule. `k5-lookup-after-close` judges the lookup alone: it
+//! publication's rule. `k5-open-fill-judged-closed` is a second control:
+//! the owner closes, the storage's admission stays open, and the check
+//! fails the admitted fill through the rule `a fill admitted after the
+//! cache closed`. `k5-lookup-after-close` judges the lookup alone: it
 //! closes admission with no fill begun, and a lookup of the resident key on
 //! a reader registered before the close is refused `Closed`; close service
 //! then returns every slot. `k5-lookup-open-leased` runs the same steps
