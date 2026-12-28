@@ -44,8 +44,8 @@ use super::child::{Child, Launch, launch};
 use super::record::{Record, label_form};
 use super::shell::{DRAIN, LEFT, PLANT, Plant, reading};
 use super::{
-    EndLabel, Exited, Failed, LABELS, OPEN_NAME, POLICY, Program, RECORD_NAME, Stopped,
-    Supervision, Waited, newest, supervise, word,
+    EndLabel, Exited, Failed, KILL_NAME, LABELS, OPEN_NAME, POLICY, Program, RECORD_NAME, Stopped,
+    Supervision, Unkilled, Waited, newest, recorded, supervise, word,
 };
 use crate::exact_child;
 use crate::failover::records::VolumeId;
@@ -2865,5 +2865,147 @@ fn a_planned_rerun_is_written_behind_a_serving_tenure_s_planned_withdrawal_alone
     assert_eq!(
         named_outside_tests(&["Withdraw", "(", "Cause", "::", "Planned", ")"]),
         rows(&[("crates/kestrike/src/host/duties_roll.rs", 1)])
+    );
+}
+
+/// The exercise's kill reaches the child that the record names and no other process, and its note names
+/// that child. While the first child serves, the script lays four records in a second state directory,
+/// each the first child's `start` line with one thing changed: a start tick one greater, another word in
+/// the command line, no start tick, and an `end` line behind it. A kill over each is refused by its own
+/// cause, writes no kill file, and leaves the child running, which a descriptor of the child shows: a kill
+/// that signalled the recorded process ID, with no comparison of the tick and the command line, would end
+/// the child under the first two. The kill over the supervisor's own state directory then ends the first
+/// child: the shell reads that end as signal 9 and starts the second child, which runs to the stop, so
+/// the signal reached neither the supervising process, which is the case's own, nor the next child. The
+/// note names the first child and not the second, its two readings stand between the first child's
+/// `start` line and its `end` line, and the kill file holds the note's one line.
+#[test]
+fn the_exercise_s_kill_ends_the_recorded_child_alone_and_its_note_names_that_child() {
+    exact_child::run(
+        "bind::supervise::tests::the_exercise_s_kill_ends_the_recorded_child_alone_and_its_note_names_that_child",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::new("supervise-exercise-kill");
+            let other = stage.dir.join("other");
+            DirBuilder::new().mode(0o700).create(&other).unwrap();
+            let unread = super::kill(&stage.dir).expect_err("a directory with no record");
+            assert!(
+                matches!(&unread, Unkilled::Record(absent) if absent.kind() == io::ErrorKind::NotFound),
+                "{unread}"
+            );
+            let sent = Mutex::new(None);
+            let (ended, said) = supervised(&stage, &["serve"], |stage| {
+                let began = until("the first start", || stage.starts().first().cloned());
+                let line = until("the first start's line", || {
+                    stage.record().into_iter().next()
+                });
+                let tick = format!(" started={} ", field(&line, "started="));
+                let later: u64 = field(&line, "started=").parse::<u64>().unwrap() + 1;
+                let end = format!(
+                    "{line}\nend volume=vol-0a incarnation={} at_us=1 exit=0 label=stopped",
+                    began.incarnation
+                );
+                let changed = [
+                    (line.replace(&tick, &format!(" started={later} ")), "unheld"),
+                    (line.replace(" stub ", " stud "), "unheld"),
+                    (line.replace(&tick, " started=none "), "unnamed"),
+                    (end, "no child"),
+                ];
+                for (record, cause) in changed {
+                    assert_ne!(record, line, "{cause}");
+                    fs::write(other.join(RECORD_NAME), format!("{record}\n")).unwrap();
+                    let refused = super::kill(&other).expect_err(cause);
+                    let named = match refused {
+                        Unkilled::Unheld => "unheld",
+                        Unkilled::Unnamed => "unnamed",
+                        Unkilled::NoChild => "no child",
+                        _ => "another cause",
+                    };
+                    assert_eq!(named, cause, "{refused}");
+                    assert!(!other.join(KILL_NAME).exists(), "{cause}");
+                }
+                let process = kept_threads::descriptor::of_process(began.pid).unwrap();
+                let ready = [(Some(process.as_raw_fd()), libc::POLLIN)];
+                let [gone] = descriptor::poll(ready, Duration::ZERO).unwrap();
+                assert!(!gone, "the refused kills left the first child running");
+                let (killed, noted) = super::kill(&stage.state).expect("the recorded child's kill");
+                noted.expect("the kill file's write");
+                *sent.lock().unwrap() = Some(killed);
+                until("the second start", || stage.starts().get(1).cloned());
+            });
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            assert_eq!(said, "");
+            let sent = sent.into_inner().unwrap().expect("the note of the kill");
+            let runs = recorded(&stage.state).unwrap();
+            let [first, second] = &runs[..] else {
+                panic!("two children: {runs:#?}");
+            };
+            assert!(sent.names(first) && !sent.names(second), "{sent}");
+            let waited = |end: &Option<super::Finished>| end.as_ref().map(|end| end.waited);
+            assert_eq!(waited(&first.end), Some(Waited::Signal(9)));
+            assert_eq!(waited(&second.end), Some(Waited::Exit(0)));
+            let end_us = first.end.as_ref().map(|end| end.at_us);
+            let times = [
+                Some(first.start.at_us),
+                Some(sent.before_us),
+                Some(sent.after_us),
+            ];
+            assert!(
+                times.is_sorted() && Some(sent.before_us) <= end_us,
+                "{sent} {end_us:?}"
+            );
+            assert_eq!(one_at_a_time(&stage), Ok(()));
+            assert_eq!(super::killed(&stage.state).unwrap(), Some(sent));
+            let note = fs::read_to_string(stage.state.join(KILL_NAME)).unwrap();
+            assert_eq!(note, format!("{sent}\n"));
+            // A state directory with no kill file holds no note, and a kill file of other bytes is refused.
+            assert_eq!(super::killed(&other).unwrap(), None);
+            fs::write(other.join(KILL_NAME), note.replace(" pid=", " pid=x")).unwrap();
+            let unread = super::killed(&other).expect_err("a kill file that holds no note");
+            assert_eq!(unread.kind(), io::ErrorKind::InvalidData);
+        },
+    );
+}
+
+/// The run of a bind command returns the command's status and the first line of its standard output,
+/// whatever the command prints behind that line. The first command prints one line, then a megabyte with
+/// no line feed, sixteen times what a pipe holds, and exits 75 only where that megabyte was written
+/// whole: a run that stopped reading behind the first line would leave the command waiting on its pipe,
+/// and the case's process would pass its deadline, and a run that closed its end of the pipe there would
+/// end the write short and the command at another status. The command runs in the caller's working
+/// directory and with its search path. A command that prints nothing returns an empty line, a first line
+/// longer than the function's bound is cut at 65,536 bytes, a command that a signal ends returns no exit
+/// code, and a program that does not stand is the start's error.
+#[test]
+fn a_bind_command_s_run_returns_its_status_and_its_first_line_and_reads_its_output_to_the_end() {
+    exact_child::run(
+        "bind::supervise::tests::a_bind_command_s_run_returns_its_status_and_its_first_line_and_reads_its_output_to_the_end",
+        CHILD_DEADLINE,
+        || {
+            let shell = |script: &str| {
+                let words = ["-c", script].map(OsString::from);
+                super::ran("/bin/sh".as_ref(), &words).expect("the run of the shell")
+            };
+            let flood = "echo 'bound Mappings { boot: 7 }'; head -c 1048576 /dev/zero && exit 75";
+            let (status, line) = shell(flood);
+            assert_eq!(status.code(), Some(75));
+            assert_eq!(line, b"bound Mappings { boot: 7 }");
+            let here = std::env::current_dir().expect("the working directory");
+            assert_eq!(
+                shell("pwd -P").1,
+                here.canonicalize().unwrap().as_os_str().as_encoded_bytes()
+            );
+            let path = std::env::var_os("PATH").expect("a search path");
+            assert_eq!(shell("printf %s \"$PATH\"").1, path.as_encoded_bytes());
+            let (status, line) = shell("exit 0");
+            assert_eq!((status.code(), line), (Some(0), Vec::new()));
+            let (status, line) = shell("head -c 70000 /dev/zero | tr '\\0' x; echo; echo behind");
+            assert_eq!((status.code(), line), (Some(0), vec![b'x'; 1 << 16]));
+            let (status, line) = shell("echo first; kill -9 $$");
+            assert_eq!((status.code(), line), (None, b"first".to_vec()));
+            let absent = super::ran("/nonexistent/kestrike-bind".as_ref(), &[]);
+            let absent = absent.expect_err("a program that does not stand");
+            assert_eq!(absent.kind(), io::ErrorKind::NotFound);
+        },
     );
 }

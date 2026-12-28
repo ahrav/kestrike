@@ -276,7 +276,12 @@
 //!   `kept_threads::descriptor::of_child` opened for it, behind that
 //!   function's wait and parent check. It signals through that descriptor
 //!   alone, by no process ID, and the one signal it sends is `SIGTERM`
-//!   (`supervise`, `descriptor`).
+//!   (`supervise`, `descriptor`). The kill of the lab exercise, a function
+//!   of the same module that another process than the supervisor calls,
+//!   sends that child one `SIGKILL` through a descriptor of its own, which
+//!   `kept_threads::descriptor::of_process` opened for the process ID of the
+//!   supervisor's record and which it holds to the start tick and the
+//!   command line that record states (`supervise::exercise`).
 
 mod aside;
 #[cfg(test)]

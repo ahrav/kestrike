@@ -1,11 +1,14 @@
 //! The reader's cases: records as bytes the cases state, read for their newest start with its phase and its
-//! kept lines and for their newest end with what stands ahead of it and behind it.
+//! kept lines, for their newest end with what stands ahead of it and behind it, and for their children in
+//! the record's order.
 
 use std::fs;
 
 use super::reader::within;
 use super::record::Record;
-use super::{EndLabel, Finished, Kept, RECORD_NAME, Reading, Started, Waited, newest, read};
+use super::{
+    EndLabel, Finished, Kept, RECORD_NAME, Reading, Run, Started, Waited, newest, read, runs,
+};
 use crate::bind::fixture::temp_base;
 use crate::failover::records::VolumeId;
 use crate::failover::report::{Ended, Phase, Withdrawal};
@@ -467,4 +470,90 @@ fn an_end_under_a_word_the_table_does_not_hold_is_the_newest_end_with_its_word_k
         Some(end(3, 3500, Waited::Exit(4), Some(Ended::Held))),
     );
     assert_eq!(ended, later);
+}
+
+/// The reader gives each child of a record its own lines, by the record's order alone. The record opens with
+/// a child of an earlier boot, whose incarnation and times are greater than those of every child behind it,
+/// so a reader that ordered children by either would put it last. Five lines are no line of the child they
+/// stand beside, and each stands where reading it would change that child: a `status` line between the
+/// second child's lines that names the first child's incarnation, which a reader that paired lines by
+/// incarnation across the record would give the first child as its serving time; behind the second
+/// child's last status, a `status` under a phase the table lacks and a `line` whose text holds the words
+/// of a status, either of which would move its last status and its phase; a `status` behind the second
+/// child's own end; and the part of a `Serving` status behind the last line feed, which would give the
+/// third child a serving time. The second child's times are those of its first `status` line, of its last
+/// and of its first `Serving` line, its command line keeps its two spaces, and the third child holds no
+/// start tick. A `start` line whose process ID does not read is no child, and the `status` behind it,
+/// which names the child ahead of it, is read for none; a `start` line with no command field, and one
+/// that its line feed does not end, are no child either.
+#[test]
+fn the_reader_gives_each_child_its_own_status_lines_and_its_end_in_the_record_s_order() {
+    let record = concat!(
+        "start volume=vol-0a incarnation=9000 at_us=900000 pid=31 started=5 command=/bin/owner run\n",
+        "status volume=vol-0a incarnation=9000 at_us=900100 phase=Starting\n",
+        "end volume=vol-0a incarnation=9000 at_us=910000 exit=6 label=fault\n",
+        "start volume=vol-0a incarnation=7 at_us=100 pid=41 started=9 command=/bin/owner run --config c  --incarnation 7\n",
+        "status volume=vol-0a incarnation=7 at_us=110 phase=Starting\n",
+        "status volume=vol-0a incarnation=9000 at_us=115 phase=Serving\n",
+        "status volume=vol-0a incarnation=7 at_us=130 phase=Recovering\n",
+        "status volume=vol-0a incarnation=7 at_us=150 phase=Serving\n",
+        "status volume=vol-0a incarnation=7 at_us=165 phase=Serving\n",
+        "status volume=vol-0a incarnation=7 at_us=170 phase=Later\n",
+        "line volume=vol-0a incarnation=7 at_us=175 text=status volume=vol-0a incarnation=7 at_us=1 phase=Closing\n",
+        "end volume=vol-0a incarnation=7 at_us=200 signal=9 label=none\n",
+        "status volume=vol-0a incarnation=7 at_us=210 phase=Closing\n",
+        "start volume=vol-0a incarnation=8 at_us=1300 pid=43 started=none command=/bin/owner run\n",
+        "status volume=vol-0a incarnation=8 at_us=1310 phase=Starting\n",
+        "status volume=vol-0a incarnation=8 at_us=1420 phase=Serving",
+    );
+    let run = |start, tick, command: &str, phase, (first, last), serving_us, end| Run {
+        start,
+        tick,
+        command: command.as_bytes().to_vec(),
+        phase: Some(phase),
+        first_status_us: Some(first),
+        last_status_us: Some(last),
+        serving_us,
+        end,
+    };
+    let earlier = run(
+        start(9000, 900_000, 31),
+        Some(5),
+        "/bin/owner run",
+        Phase::Starting,
+        (900_100, 900_100),
+        None,
+        Some(end(9000, 910_000, Waited::Exit(6), Some(Ended::Fault))),
+    );
+    let killed = run(
+        start(7, 100, 41),
+        Some(9),
+        "/bin/owner run --config c  --incarnation 7",
+        Phase::Serving,
+        (110, 165),
+        Some(150),
+        Some(end(7, 200, Waited::Signal(9), None)),
+    );
+    let running = run(
+        start(8, 1300, 43),
+        None,
+        "/bin/owner run",
+        Phase::Starting,
+        (1310, 1310),
+        None,
+        None,
+    );
+    assert_eq!(runs(record.as_bytes()), [earlier, killed, running.clone()]);
+    let third = concat!(
+        "start volume=vol-0a incarnation=8 at_us=1300 pid=43 started=none command=/bin/owner run\n",
+        "status volume=vol-0a incarnation=8 at_us=1310 phase=Starting\n",
+    );
+    let unread = concat!(
+        "start volume=vol-0a incarnation=9 at_us=1400 pid=x started=4 command=/bin/owner run\n",
+        "status volume=vol-0a incarnation=8 at_us=1410 phase=Serving\n",
+    );
+    assert_eq!(runs(format!("{third}{unread}").as_bytes()), [running]);
+    let short = "start volume=vol-0a incarnation=8 at_us=1300 pid=43 started=4\n";
+    assert_eq!(runs(short.as_bytes()), []);
+    assert_eq!(runs(third.lines().next().unwrap().as_bytes()), []);
 }
