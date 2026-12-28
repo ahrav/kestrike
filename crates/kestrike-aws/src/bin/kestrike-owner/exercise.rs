@@ -158,8 +158,9 @@ SIGKILL, the time of that child's start line in the supervisor's record, and the
 signal. One kill runs at a time over a state directory. A kill removes the kill file of an earlier kill \
 ahead of its signal, so behind a kill that ended at status 5 with its kill file's write not confirmed \
 supervised-restart has no note of that kill and prints its serving form. The child that kill ends \
-held its device with the controller enabled, and the device can go on writing into memory that was the \
-process's. Run kill only on a host that carries no other measured owner and no other job, and take no \
+held its devices' queues: the volume's controller and the host's card can go on writing into memory \
+that was the process's, and the card can send such memory to the other host. Run kill only on a host \
+that carries no other measured owner, no other job and no process whose memory matters, and take no \
 counted run on that host behind the kill ahead of a boot.
 supervised-restart starts nothing and reads the record as it stands, so a cycle's reset stands ahead of \
 it. Behind a kill it prints `supervised-restart volume=V killed=N successor=M signal_sent_us=A..B \
