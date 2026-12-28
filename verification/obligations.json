@@ -14963,7 +14963,7 @@
     {
       "id": "isa-required-entry-aarch64",
       "property": "isa-required-entry",
-      "transition": "the aarch64 qualification lane's exact-ID tests whose predicate is runtime feature detection: the two-, three- and four-chain sha2 kernels, the four-chain sha2 kernel inside KeyRing::tags over sixteen inputs with 8 KiB covered bodies, the frame header's crc lane fold, the CRC-instruction mechanism, the carry-less multiply fold, the GET DATA body's POLYVAL and the loop that folds a GET DATA body's crc32c beside its POLYVAL",
+      "transition": "the aarch64 qualification lane's exact-ID tests whose predicate is runtime feature detection: the two-, three- and four-chain sha2 kernels, the four-chain sha2 kernel inside KeyRing::tags over sixteen inputs with 8 KiB covered bodies, the frame header's crc lane fold, the CRC-instruction mechanism, the carry-less multiply fold, the GET DATA body's POLYVAL, the loop that folds a GET DATA body's crc32c beside its POLYVAL and the loop that also copies the body",
       "invariant": "each required kernel reports a positive execution count of its own inside its credited test on a host whose runtime detection reports every feature of the kernel's predicate; an unreached kernel, a count from another test, batch or kernel, or a host short of one feature leaves its row uncredited",
       "job": "isa-aarch64",
       "tests": [
@@ -14973,6 +14973,7 @@
         "storage::record::crc32c_tests::the_pmull_fold_runs_and_matches_the_table",
         "net::data_hash_tests::the_pmull_engine_runs_and_matches_the_reference",
         "net::data_hash_tests::the_crc_folding_loop_runs_and_matches_the_references",
+        "net::data_hash_tests::the_copying_loop_runs_and_matches_the_references",
         "net::auth_tests::sixteen_full_fragments_tag_in_four_groups_of_four_chains"
       ],
       "controls": [],
@@ -15012,7 +15013,7 @@
     {
       "id": "isa-result-equivalence-aarch64",
       "property": "isa-result-equivalence",
-      "transition": "the same aarch64 tests over every block count and alignment of each chain, the published messages in every chain position, sixteen inputs with 8 KiB covered bodies in four groups of four chains, every golden frame at every split and alignment with one-byte edits, empty, short, whole, tail, split and alignment-class crc inputs with copies between guard bytes, POLYVAL bodies of every length from 0 to 1,600 bytes and at 2, 3, 4 and 8 KiB, split at every block boundary class, and bodies of every length from 1 to 8,192 bytes at every start address modulo 64 through the loop that folds the crc32c beside the POLYVAL",
+      "transition": "the same aarch64 tests over every block count and alignment of each chain, the published messages in every chain position, sixteen inputs with 8 KiB covered bodies in four groups of four chains, every golden frame at every split and alignment with one-byte edits, empty, short, whole, tail, split and alignment-class crc inputs with copies between guard bytes, POLYVAL bodies of every length from 0 to 1,600 bytes and at 2, 3, 4 and 8 KiB, split at every block boundary class, bodies of every length from 1 to 8,192 bytes at every start address modulo 64 through the loop that folds the crc32c beside the POLYVAL, and bodies of every length from 1 to 8,192 bytes at nine start addresses modulo 64 through the loop that also copies the body, each copy between sentinel bytes",
       "invariant": "every entered kernel's complete result equals its independent reference at its position, encoded frames equal their byte-assembled bytes and parse to their fields, the bytes past each copy keep their sentinels, and copied bytes equal their source",
       "job": "isa-aarch64",
       "tests": [
@@ -15022,6 +15023,7 @@
         "storage::record::crc32c_tests::the_pmull_fold_runs_and_matches_the_table",
         "net::data_hash_tests::the_pmull_engine_runs_and_matches_the_reference",
         "net::data_hash_tests::the_crc_folding_loop_runs_and_matches_the_references",
+        "net::data_hash_tests::the_copying_loop_runs_and_matches_the_references",
         "net::auth_tests::sixteen_full_fragments_tag_in_four_groups_of_four_chains"
       ],
       "controls": [],

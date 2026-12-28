@@ -14,6 +14,8 @@ use super::frame::DATA_DIGEST_LEN;
 /// Bytes of a POLYVAL block and key.
 const BLOCK: usize = 16;
 
+pub(super) const COPIES_FROM: usize = 64 * BLOCK;
+
 /// A session's data key as a keyed POLYVAL hash.
 pub(super) struct DataHash {
     engine: Engine,
@@ -85,8 +87,26 @@ impl DataHash {
     pub(super) fn digest_with_crc(&self, body: &[u8]) -> ([u8; DATA_DIGEST_LEN], Option<u32>) {
         #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
         if let Engine::Pmull(powers) = &self.engine {
-            return powers.digest_with_crc(body);
+            return powers.digest_with_crc(body, None);
         }
+        (self.digest([body, &[]]), None)
+    }
+
+    /// `digest_with_crc_into` returns what [`digest_with_crc`](Self::digest_with_crc) returns. With `to.len() == body.len()`, it copies `body` to `to` when the second result is `Some` and leaves `to` unchanged when it is `None`.
+    ///
+    /// # Panics
+    ///
+    /// The function panics if `to.len() != body.len()` and [`digest_with_crc`](Self::digest_with_crc) would return `Some` as its second result.
+    pub(super) fn digest_with_crc_into(
+        &self,
+        body: &[u8],
+        to: &mut [u8],
+    ) -> ([u8; DATA_DIGEST_LEN], Option<u32>) {
+        #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+        if let Engine::Pmull(powers) = &self.engine {
+            return powers.digest_with_crc(body, Some(to));
+        }
+        let _ = to;
         (self.digest([body, &[]]), None)
     }
 
@@ -176,13 +196,17 @@ mod pmull {
             unsafe { digest(self, body) }
         }
 
-        /// Returns the [`digest`](Self::digest) of `[body, &[]]`. The second result is `Some` with the crc32c of `body` exactly when the CPU reports `crc` and `body` contains a whole 64-block step after the `blocks % 64` leading blocks. Here `blocks` counts the final partial block, if any.
-        pub(super) fn digest_with_crc(&self, body: &[u8]) -> ([u8; DATA_DIGEST_LEN], Option<u32>) {
+        /// The first result equals [`digest`](Self::digest) of `[body, &[]]`. The second is `Some(crc32c(body))` exactly when the CPU reports `crc` and a full 64-block step follows the `blocks % 64` leading blocks. `blocks` includes any final partial block. For `Some(to)` with `to.len() == body.len()`, the function copies `body` to `to` on `Some` and leaves `to` unchanged on `None`.
+        pub(super) fn digest_with_crc(
+            &self,
+            body: &[u8],
+            to: Option<&mut [u8]>,
+        ) -> ([u8; DATA_DIGEST_LEN], Option<u32>) {
             if !std::arch::is_aarch64_feature_detected!("crc") {
                 return (self.digest([body, &[]]), None);
             }
             // SAFETY: only `new` builds a `Powers`, after runtime detection reported `neon`, `aes` and `sha3`, and the detection above reported `crc`. Those are the CPU features `digest_with_crc` enables.
-            unsafe { digest_with_crc(self, body) }
+            unsafe { digest_with_crc(self, body, to) }
         }
     }
 
@@ -308,7 +332,11 @@ mod pmull {
     ///
     /// The leading blocks go through [`fold`] and the crc32c kernel. Each whole step goes through [`steps_eor3_crc`], which reads the step's bytes for both results. A last step that ends inside a block goes through [`absorb`] and the crc32c kernel.
     #[target_feature(enable = "neon,aes,sha3,crc")]
-    fn digest_with_crc(powers: &Powers, body: &[u8]) -> ([u8; DATA_DIGEST_LEN], Option<u32>) {
+    fn digest_with_crc(
+        powers: &Powers,
+        body: &[u8],
+        to: Option<&mut [u8]>,
+    ) -> ([u8; DATA_DIGEST_LEN], Option<u32>) {
         let blocks = body.len().div_ceil(BLOCK);
         let whole = (blocks / STEP).saturating_sub(usize::from(!body.len().is_multiple_of(BLOCK)));
         if whole == 0 {
@@ -317,6 +345,13 @@ mod pmull {
         // A body with a whole step holds at least 64 blocks, so its `blocks % 64` leading blocks are whole.
         let (head, rest) = body.split_at(blocks % STEP * BLOCK);
         let (steps, last) = rest.split_at(whole * STEP_LEN);
+        let to = to.map(|to| {
+            let (to_head, to_rest) = to.split_at_mut(head.len());
+            let (to_steps, to_last) = to_rest.split_at_mut(steps.len());
+            to_head.copy_from_slice(head);
+            to_last.copy_from_slice(last);
+            to_steps
+        });
         let crc = Crc32c::detect();
         let mut running = crc.start();
         let mut sum = 0;
@@ -331,8 +366,26 @@ mod pmull {
         #[cfg(test)]
         crate::isa_witness::ran(crate::isa_witness::Kernel::PolyvalCrc);
         // SAFETY: `whole >= 1`, and `split_at` guarantees `steps.as_ptr()` points to `whole` readable 1,024-byte steps. This function's caller proved the CPU has the loop's features: `neon`, `aes`, `sha3` and `crc`.
-        let (sum, register) =
-            unsafe { steps_eor3_crc(&powers.entries, sum, register, steps.as_ptr(), whole) };
+        let (sum, register) = match to {
+            None => unsafe {
+                steps_eor3_crc(&powers.entries, sum, register, steps.as_ptr(), whole)
+            },
+            Some(to) => {
+                #[cfg(test)]
+                crate::isa_witness::ran(crate::isa_witness::Kernel::PolyvalCopy);
+                // SAFETY: The conditions above hold. `split_at_mut` gave `to` the steps' length within the caller's exclusive slice, a range disjoint from `steps`.
+                unsafe {
+                    steps_eor3_crc_copy(
+                        &powers.entries,
+                        sum,
+                        register,
+                        steps.as_ptr(),
+                        to.as_mut_ptr(),
+                        whole,
+                    )
+                }
+            }
+        };
         let mut running = RunningCrc::from_register(crc, register);
         let digest = if last.is_empty() {
             sum.to_le_bytes()
@@ -623,6 +676,31 @@ mod pmull {
             "crc32cx {crc:w}, {crc:w}, {d}\n"
         };
     }
+    // `crc_copy_pair!` copies each 16-byte block that `crc_pair!` loads from `{bytes}` to the same offset from `{to}`.
+    macro_rules! crc_copy_pair {
+        (0, $low:literal, $high:literal) => {
+            concat!(
+                crc_pair!(0, $low, $high),
+                "stp {a}, {b}, [{to}, #",
+                $low,
+                "]\n",
+            )
+        };
+        (1, $low:literal, $high:literal) => {
+            crc_pair!(1, $low, $high)
+        };
+        (2, $low:literal, $high:literal) => {
+            concat!(
+                crc_pair!(2, $low, $high),
+                "stp {c}, {d}, [{to}, #",
+                $high,
+                "]\n",
+            )
+        };
+        (3, $low:literal, $high:literal) => {
+            crc_pair!(3, $low, $high)
+        };
+    }
     /// The accumulator after `count` steps of 64 blocks that start at `steps` and follow `sum`'s stream. The reduction of each step's sums runs among the first pairs of the next step, and the last step's after it. The accumulator arrives and leaves as an integer, in general registers, because a vector crosses into a function with other CPU features through memory.
     ///
     /// A step takes its blocks in pairs, blocks 2 and 3 first and on to 62 and 63, and blocks 0 and 1 last. `uzp1` and `uzp2` gather a pair's low halves and its high halves, one `eor` sums them, and six carry-less products with the pair's [`pair_keys`] follow: the low halves', the high halves' and the half sums', a block in each lane. Each kind's two products join one of two alternating sets of unreduced sums in a single `eor3` (see [`Sums`]). A pair's loads and gathering stand ahead of the products of the pair before it, in registers of their own. The step ends by joining the two sets into three registers, and the next pass reduces them (see [`Sums::reduce`]), one part of `reduce!` behind each of its first six pairs, into the accumulator that joins block 0, whose pair goes last; so the reduction's chain overlaps that step's independent products. After the last step the same parts run in a row. A pair costs 17 micro-operations, five of them loads.
@@ -714,6 +792,57 @@ mod pmull {
                 out("v24") _, out("v25") _, out("v26") _, out("v27") _,
                 out("v28") _, out("v29") _, out("v30") _, out("v31") _,
                 options(readonly, nostack),
+            );
+        }
+        (u128::from(low) | u128::from(high) << 64, folded)
+    }
+
+    /// `steps_eor3_crc_copy` returns what [`steps_eor3_crc`] returns and writes the `count` steps at `steps` to `to`.
+    ///
+    /// # Safety
+    ///
+    /// The caller must ensure that `count` is at least 1, `steps` and `to` point to disjoint ranges of `count × 1,024` bytes (source readable, destination writable), and the CPU supports `neon`, `aes`, `sha3`, and `crc`.
+    #[inline(never)]
+    #[target_feature(enable = "neon,aes,sha3,crc")]
+    unsafe fn steps_eor3_crc_copy(
+        entries: &[Entry; PAIRS],
+        sum: u128,
+        register: u32,
+        steps: *const u8,
+        to: *mut u8,
+        count: usize,
+    ) -> (u128, u32) {
+        let (low, high, folded): (u64, u64, u32);
+        // SAFETY: The caller provides disjoint readable and writable ranges of `count × 1,024` bytes. Each pass reads one source step as `steps_eor3_crc` does. Starting at `to.wrapping_sub(512)`, `{to}` advances 1,024 bytes before each pass's stores, placing it at the destination step's midpoint. The 16-byte stores at offsets −512 through 496 cover exactly that step. The loop keeps its working state in the declared registers.
+        unsafe {
+            std::arch::asm!(
+                passes!(
+                    "add {bytes}, {data}, #512\nadd {to}, {to}, #1024\n",
+                    "[{data}, #992]",
+                    crc_copy_pair
+                ),
+                low = inout(reg) sum as u64 => low,
+                high = inout(reg) (sum >> 64) as u64 => high,
+                data = inout(reg) steps => _,
+                bytes = out(reg) _,
+                to = inout(reg) to.wrapping_sub(512) => _,
+                crc = inout(reg) register => folded,
+                a = out(reg) _,
+                b = out(reg) _,
+                c = out(reg) _,
+                d = out(reg) _,
+                keys = in(reg) entries.as_ptr(),
+                keys_hi = in(reg) entries.as_ptr().wrapping_add(PAIRS / 2),
+                count = inout(reg) count => _,
+                p1 = in(reg) P1,
+                out("v3") _,
+                out("v0") _, out("v1") _, out("v2") _, out("v4") _, out("v5") _, out("v6") _, out("v7") _,
+                out("v8") _, out("v9") _, out("v10") _, out("v11") _, out("v12") _, out("v13") _,
+                out("v16") _, out("v17") _, out("v18") _, out("v19") _,
+                out("v20") _, out("v21") _, out("v22") _, out("v23") _,
+                out("v24") _, out("v25") _, out("v26") _, out("v27") _,
+                out("v28") _, out("v29") _, out("v30") _, out("v31") _,
+                options(nostack),
             );
         }
         (u128::from(low) | u128::from(high) << 64, folded)

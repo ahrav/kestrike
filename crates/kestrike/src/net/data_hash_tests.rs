@@ -204,6 +204,60 @@ fn digest_with_crc_matches_the_references_at_every_length_and_alignment() {
     }
 }
 
+#[test]
+fn digest_with_crc_into_copies_the_body_exactly_where_it_returns_a_checksum() {
+    let mut rng = SplitMix64::new(0x00DA_7A03);
+    let key: [u8; 16] = bytes(&mut rng);
+    let source: Vec<u8> = (0..FRAGMENT).map(|_| rng.next_u64() as u8).collect();
+    let expected = references(key, &source);
+    let (hash, folds) = (DataHash::new(key), folds_crc());
+    let mut buffer = vec![0xA5u8; FRAGMENT + 4 * 64];
+    let aligned = buffer.as_ptr().align_offset(64) + 64;
+    let mut target = vec![0x5Au8; FRAGMENT + 4 * 64];
+    let target_aligned = target.as_ptr().align_offset(64) + 64;
+    for alignment in [0, 1, 7, 8, 15, 16, 31, 33, 63] {
+        let start = aligned + alignment;
+        buffer.fill(0xA5);
+        buffer[start..start + FRAGMENT].copy_from_slice(&source);
+        let to = target_aligned + (alignment * 5 + 3) % 64;
+        for len in 1..=FRAGMENT {
+            let body = &buffer[start..start + len];
+            let (digest, checksum) = expected[len];
+            let copies = folds && owes_crc(len);
+            assert_eq!(
+                hash.digest_with_crc_into(body, &mut target[to..to + len]),
+                (digest, copies.then_some(checksum)),
+                "length {len} alignment {alignment}"
+            );
+            let (before, rest) = target.split_at(to);
+            let (written, after) = rest.split_at(len);
+            let kept = |bytes: &[u8]| bytes.iter().all(|&byte| byte == 0x5A);
+            assert!(
+                if copies { written == body } else { kept(written) },
+                "length {len} alignment {alignment}: the target"
+            );
+            assert!(
+                kept(before) && kept(after),
+                "length {len} alignment {alignment}: the bytes beside the target"
+            );
+            target[to..to + len].fill(0x5A);
+        }
+    }
+}
+
+#[test]
+fn the_copying_loop_runs_and_matches_the_references() {
+    use crate::isa_witness::{Kernel, detected, runs, witness};
+    let mut copy = detected!(aarch64: "neon", "aes", "sha3", "crc");
+    copy.present &= cfg!(target_endian = "little");
+    witness(
+        "polyval-copy",
+        copy,
+        || runs(Kernel::PolyvalCopy),
+        digest_with_crc_into_copies_the_body_exactly_where_it_returns_a_checksum,
+    );
+}
+
 /// On aarch64 hosts with `neon`, `aes`, `sha3` and `crc`, `digest_with_crc` returns crc32c exactly when at least 1,024 bytes remain after the leading blocks.
 #[test]
 fn the_crc_folding_loop_runs_and_matches_the_references() {

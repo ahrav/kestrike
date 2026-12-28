@@ -692,3 +692,54 @@ fn puts_behind_an_upload_whose_replies_one_dead_flow_lost_take_another_wire_slot
         },
     );
 }
+
+#[test]
+fn a_get_that_fails_behind_fragments_held_out_of_order_gives_no_byte() {
+    const MARK: u8 = 0xEE;
+    let fragment = crate::net::geometry::FRAGMENT_LEN as usize;
+    let stored: Vec<u8> = payload(6 * fragment, 8)
+        .into_iter()
+        .map(|byte| if byte == 0 || byte == MARK { 1 } else { byte })
+        .collect();
+    scene_with(0x1AD, slot_zero, &[(key(1), 0, &stored)], |mut scene| {
+        scene.open(1);
+        let first_data = Selector::All(vec![Selector::Kind(Kind::Data), Selector::Toward(0)]);
+        install(&scene, vec![Rule::new(first_data, Effect::Drop).window(0, 1)]);
+        let id = scene.submit(key(1), Request::Get, &vec![MARK; 6 * fragment], 40_000);
+        for _ in 0..8 {
+            scene.round();
+        }
+        let reached = |index: u32| {
+            let net = scene.net.borrow();
+            let captures = net.rules().captures().iter();
+            captures
+                .filter(|seen| {
+                    (seen.kind, seen.toward, seen.index) == (Some(Kind::Data), 0, Some(index))
+                        && seen.decision.drop.is_none()
+                })
+                .count()
+        };
+        assert_eq!(
+            (reached(0), reached(1)),
+            (0, 1),
+            "premise: the driver holds fragment 1 and never took fragment 0: {:?}",
+            scene.net.borrow().rules().captures().iter().map(|seen| (seen.kind, seen.toward, seen.index, seen.decision.drop.is_some())).collect::<Vec<_>>()
+        );
+        scene.cut_replies();
+        let now = scene.now();
+        scene.driver.lose_session(now);
+        let terminal = scene.end(id, 300);
+        assert_eq!(
+            (terminal.outcome, terminal.status, terminal.bytes()),
+            (Outcome::Failed, Some(Status::SessionMismatch), &[][..])
+        );
+        let buffer = terminal.into_buffer();
+        assert!(
+            buffer[..stored.len()]
+                .iter()
+                .all(|&byte| byte == 0 || byte == MARK),
+            "no byte of the object stands in the buffer"
+        );
+        scene.drain();
+    });
+}

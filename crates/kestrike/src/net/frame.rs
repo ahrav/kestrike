@@ -1201,6 +1201,11 @@ impl<'b> Frame<'b> {
         decode(self.kind, self.head)
     }
 
+    #[inline(always)]
+    pub(super) fn kind(&self) -> Kind {
+        self.kind
+    }
+
     /// The datagram's body; its crc is unchecked until [`check_body`](Self::check_body) passes.
     #[inline]
     pub fn raw_body(&self) -> &'b [u8] {

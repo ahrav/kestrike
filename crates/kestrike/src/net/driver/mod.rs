@@ -44,7 +44,7 @@ use crate::records::Records;
 use crate::storage::EngineBudget;
 
 use super::auth::{EntropyError, KeyEntry};
-use super::client::{AdmissionRefusals, Client, ClientMemory, SessionState};
+use super::client::{AdmissionRefusals, Client, ClientMemory, Destinations, SessionState};
 use super::datagram::{Datagrams, PeerId};
 use super::fetch::{FetchReport, OutcomeCounts};
 
@@ -365,11 +365,21 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
         let mut any_activated = false;
         let mut any_withheld = false;
         let Self {
-            clients, router, ..
+            clients,
+            router,
+            operations,
+            occupied,
+            ..
         } = self;
         for at in 0..clients.len() {
             let began = clients[at].state();
-            let report = clients[at].poll(now_us);
+            let mut entries = Entries {
+                operations,
+                occupied,
+                endpoint: at,
+                last: None,
+            };
+            let report = clients[at].poll_into(now_us, &mut entries);
             failed = report.failed.or(failed);
             let heard = report.accepted;
             #[cfg(test)]
@@ -840,5 +850,41 @@ fn summed(a: FetchReport, b: FetchReport) -> FetchReport {
         gets_per_datagram: each(a.gets_per_datagram, b.gets_per_datagram),
         first_send_us: a.first_send_us.saturating_add(b.first_send_us),
         first_sends: each(a.first_sends, b.first_sends),
+    }
+}
+
+struct Entries<'a> {
+    operations: &'a mut Records<Operation>,
+    occupied: &'a Occupied,
+    endpoint: usize,
+    last: Option<u32>,
+}
+
+impl Destinations for Entries<'_> {
+    #[inline(never)]
+    fn destination(
+        &mut self,
+        request: super::requests::RequestId,
+        offset: u64,
+        len: usize,
+    ) -> Option<&mut [u8]> {
+        let endpoint = self.endpoint;
+        let held = |operations: &mut Records<Operation>, at: u32| {
+            operations
+                .slot_mut(at)
+                .is_some_and(|(_, operation)| operation.gets(endpoint, request))
+        };
+        let at = match self.last.filter(|&at| held(self.operations, at)) {
+            Some(at) => at,
+            None => {
+                let mut walk = Walk::default();
+                let at = std::iter::from_fn(|| self.occupied.next(&mut walk))
+                    .find(|&at| held(self.operations, at))?;
+                self.last = Some(at);
+                at
+            }
+        };
+        let (_, operation) = self.operations.slot_mut(at)?;
+        operation.destination(endpoint, request, offset, len)
     }
 }

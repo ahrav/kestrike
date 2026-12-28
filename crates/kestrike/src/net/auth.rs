@@ -206,11 +206,15 @@ impl PeerKey {
         endpoint: u32,
         nonces: ([u8; 16], [u8; 16]),
         body: &[u8],
+        to: Option<&mut [u8]>,
     ) -> (BodyDigest, Option<u32>) {
         if let Some(data) = self.data.borrow().as_ref()
             && (data.endpoint, data.nonces) == (endpoint, nonces)
         {
-            let (bytes, crc) = data.hash.digest_with_crc(body);
+            let (bytes, crc) = match to {
+                Some(to) => data.hash.digest_with_crc_into(body, to),
+                None => data.hash.digest_with_crc(body),
+            };
             let digest = BodyDigest {
                 bytes,
                 derived: None,
@@ -357,6 +361,7 @@ pub struct Authenticated<'f, 'b> {
     peer: PeerId,
     /// When `folded` is true, `body_crc` holds the body crc32c that [`PeerKey::digest_with_crc`] computed alongside the digest covered by the verified tag.
     folded: bool,
+    copied: bool,
     body_crc: u32,
 }
 
@@ -404,6 +409,28 @@ impl<'f, 'b> Authenticated<'f, 'b> {
             return Err(FrameError::BodyCrc { stored, computed });
         }
         Ok(self.frame.raw_body())
+    }
+
+    /// Whether the digest pass copied the body to the target the caller lent.
+    #[inline]
+    pub(super) fn copied(&self) -> bool {
+        self.copied
+    }
+}
+
+/// The targets a pair's two digest passes may copy their bodies to.
+pub(super) trait BodyTargets {
+    /// The target for frame `at` (0 or 1), of that frame's body length; `None` keeps the body in its datagram.
+    fn target(&mut self, at: usize) -> Option<&mut [u8]>;
+}
+
+/// `NoTargets` leaves both frame bodies in their datagrams.
+pub(super) struct NoTargets;
+
+impl BodyTargets for NoTargets {
+    #[inline(always)]
+    fn target(&mut self, _at: usize) -> Option<&mut [u8]> {
+        None
     }
 }
 
@@ -587,16 +614,21 @@ impl KeyRing {
         peer: PeerId,
         endpoint: u32,
         direction: Direction,
-    ) -> (BodyDigest, Option<u32>) {
-        let header = frame.header();
-        if direction != Direction::OwnerToClient || header.kind != Kind::Data {
-            return (self.frame_digest(frame, peer, endpoint, direction), None);
+        to: Option<&mut [u8]>,
+    ) -> (BodyDigest, Option<u32>, bool) {
+        if direction != Direction::OwnerToClient || frame.kind() != Kind::Data {
+            let digest = self.frame_digest(frame, peer, endpoint, direction);
+            return (digest, None, false);
         }
-        self.keyed[usize::from(peer.0)].digest_with_crc(
+        let header = frame.header();
+        let lent = to.is_some();
+        let (digest, crc) = self.keyed[usize::from(peer.0)].digest_with_crc(
             endpoint,
             (header.owner_nonce, header.client_nonce),
             frame.raw_body(),
-        )
+            to,
+        );
+        (digest, crc, lent && crc.is_some())
     }
 
     /// `result`, after `peer`'s key stores the data key `digest` derived when `result` is `Ok`; a frame that fails authentication leaves the kept key in place.
@@ -768,10 +800,10 @@ impl KeyRing {
         let mut digest = self.frame_digest(frame, peer, endpoint, direction);
         let input = input_of(frame, &digest.bytes, endpoint, direction);
         let tag = truncated(&self.keyed[usize::from(peer.0)], &input, ahead_of(frame));
-        self.kept(verified(tag, frame, peer, None), peer, &mut digest)
+        self.kept(verified(tag, frame, peer, (None, false)), peer, &mut digest)
     }
 
-    /// This method performs the same checks as [`authenticate`](Self::authenticate) and retains the body crc32c when [`frame_digest_with_crc`](Self::frame_digest_with_crc) returns one.
+    /// This method performs the same checks as [`authenticate`](Self::authenticate) and retains the body crc32c when [`frame_digest_with_crc`](Self::frame_digest_with_crc) returns one. With `Some(to)`, the digest pass may copy a DATA body to `to` before tag verification, so `to` may contain the body even on `Tag`. On success, [`Authenticated::copied`] reports whether the pass copied the body.
     ///
     /// # Errors
     ///
@@ -783,12 +815,18 @@ impl KeyRing {
         peer: PeerId,
         endpoint: u32,
         direction: Direction,
+        to: Option<&mut [u8]>,
     ) -> Result<Authenticated<'f, 'b>, AuthError> {
         self.admit(frame, peer)?;
-        let (mut digest, body_crc) = self.frame_digest_with_crc(frame, peer, endpoint, direction);
+        let (mut digest, body_crc, copied) =
+            self.frame_digest_with_crc(frame, peer, endpoint, direction, to);
         let input = input_of(frame, &digest.bytes, endpoint, direction);
         let tag = truncated(&self.keyed[usize::from(peer.0)], &input, ahead_of(frame));
-        self.kept(verified(tag, frame, peer, body_crc), peer, &mut digest)
+        self.kept(
+            verified(tag, frame, peer, (body_crc, copied)),
+            peer,
+            &mut digest,
+        )
     }
 
     /// [`authenticate`](Self::authenticate) given `tag`, which the caller computed over `frame`'s bytes under `peer`'s key with [`tag`](Self::tag) or [`tag_pair`](Self::tag_pair).
@@ -804,7 +842,7 @@ impl KeyRing {
         tag: [u8; TAG_LEN],
     ) -> Result<Authenticated<'f, 'b>, AuthError> {
         self.admit(frame, peer)?;
-        verified(tag, frame, peer, None)
+        verified(tag, frame, peer, (None, false))
     }
 
     pub(super) fn tag_group<const N: usize>(
@@ -851,7 +889,7 @@ impl KeyRing {
         std::array::from_fn(|at| {
             let (frame, peer) = frames[at];
             self.kept(
-                verified(tags[at], frame, peer, None),
+                verified(tags[at], frame, peer, (None, false)),
                 peer,
                 &mut digests[at],
             )
@@ -870,21 +908,44 @@ impl KeyRing {
         Result<Authenticated<'f, 'b>, AuthError>,
         Result<Authenticated<'g, 'c>, AuthError>,
     ) {
+        self.authenticate_pair_into(first, second, endpoint, direction, &mut NoTargets)
+    }
+
+    /// `authenticate_pair_into` matches the verdicts and retained body CRCs of [`authenticate_pair`](Self::authenticate_pair). It requests targets for admitted frames in frame-index order. Each digest pass may copy a DATA body before tag verification, as in [`authenticate_with_crc`](Self::authenticate_with_crc).
+    #[inline]
+    pub(super) fn authenticate_pair_into<'f, 'b, 'g, 'c>(
+        &self,
+        first: (&'f Frame<'b>, PeerId),
+        second: (&'g Frame<'c>, PeerId),
+        endpoint: u32,
+        direction: Direction,
+        targets: &mut impl BodyTargets,
+    ) -> (
+        Result<Authenticated<'f, 'b>, AuthError>,
+        Result<Authenticated<'g, 'c>, AuthError>,
+    ) {
         let admitted = (self.admit(first.0, first.1), self.admit(second.0, second.1));
         let (Ok(()), Ok(())) = admitted else {
             return (
                 admitted.0.and_then(|()| {
-                    self.authenticate_with_crc(first.0, first.1, endpoint, direction)
+                    let to = targets.target(0);
+                    self.authenticate_with_crc(first.0, first.1, endpoint, direction, to)
                 }),
                 admitted.1.and_then(|()| {
-                    self.authenticate_with_crc(second.0, second.1, endpoint, direction)
+                    let to = targets.target(1);
+                    self.authenticate_with_crc(second.0, second.1, endpoint, direction, to)
                 }),
             );
         };
-        let (first_digest, first_crc) =
-            self.frame_digest_with_crc(first.0, first.1, endpoint, direction);
-        let (second_digest, second_crc) =
-            self.frame_digest_with_crc(second.0, second.1, endpoint, direction);
+        let (first_digest, first_crc, first_copied) =
+            self.frame_digest_with_crc(first.0, first.1, endpoint, direction, targets.target(0));
+        let (second_digest, second_crc, second_copied) = self.frame_digest_with_crc(
+            second.0,
+            second.1,
+            endpoint,
+            direction,
+            targets.target(1),
+        );
         let mut digests = (first_digest, second_digest);
         let inputs = (
             input_of(first.0, &digests.0.bytes, endpoint, direction),
@@ -902,12 +963,12 @@ impl KeyRing {
         );
         (
             self.kept(
-                verified(tags[0], first.0, first.1, first_crc),
+                verified(tags[0], first.0, first.1, (first_crc, first_copied)),
                 first.1,
                 &mut digests.0,
             ),
             self.kept(
-                verified(tags[1], second.0, second.1, second_crc),
+                verified(tags[1], second.0, second.1, (second_crc, second_copied)),
                 second.1,
                 &mut digests.1,
             ),
@@ -1074,7 +1135,7 @@ fn verified<'f, 'b>(
     tag: [u8; TAG_LEN],
     frame: &'f Frame<'b>,
     peer: PeerId,
-    body_crc: Option<u32>,
+    (body_crc, copied): (Option<u32>, bool),
 ) -> Result<Authenticated<'f, 'b>, AuthError> {
     if !tags_equal(tag, frame.header().tag) {
         return Err(AuthError::Tag);
@@ -1083,6 +1144,7 @@ fn verified<'f, 'b>(
         frame,
         peer,
         folded: body_crc.is_some(),
+        copied,
         body_crc: body_crc.unwrap_or(0),
     })
 }
