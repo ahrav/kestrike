@@ -24,9 +24,9 @@
 //! - PAGE-CAP: a merge whose page would exceed `C_page` is written saturated, and a size rejection re-reads the page
 //!   and writes it saturated. A read page above `C_page` is refused: the fence checks each page as its read returns,
 //!   with the length compare ahead of the pass over the page's keys, and reads no later page behind a refusal; a
-//!   re-read builds no [`KeyIndex`] of such a page, which its check refuses when the reply is applied. The in-memory
-//!   coverage applies the same hull and page bounds, so the entries it holds for a page encode within `C_page`
-//!   whatever the store's outcomes.
+//!   re-read builds no [`KeyIndex`] of such a page and refuses it when the reply is applied, as a regression where
+//!   its fence is below the tenure's session and by the same check otherwise. The in-memory coverage applies the same
+//!   hull and page bounds, so the entries it holds for a page encode within `C_page` whatever the store's outcomes.
 //! - A page read showing a fence above the tenure's session withdraws the tenure ([`Withdraw::NewerFence`]). After
 //!   withdrawal, [`Fencing::fence`], [`Fencing::fence_all`], [`Fencing::cover_page`] and [`Fencing::cover_begin`]
 //!   return the withdrawal error before issuing a request, [`Fencing::cover_end`] returns it for the reply it awaits
@@ -49,7 +49,8 @@
 //!   Those checks refuse a wrong position; that the index lists every chunk of a key rests on the build, so an index
 //!   serves only the page it was built for. On any other answer, and with no index, the write takes its keys' chunks
 //!   from one pass over the page. A re-read value above `C_page` builds no index: the length compare stands ahead
-//!   of the build, the reply carries the index as the request held it, and the re-read's check refuses the page.
+//!   of the build, the reply carries the index as the request held it, and the re-read refuses the page as PAGE-CAP
+//!   states.
 
 use std::fmt;
 use std::hash::{BuildHasher, RandomState};
@@ -1866,7 +1867,7 @@ impl PageRequest {
     /// builds its value from its basis and the edits the fencing drafted. The [`KeyIndex`] the request carries is
     /// rebuilt for the value the store returned (KEY-INDEX), and kept as it was when the call returned none. It is
     /// kept as well when a re-read returned a value above the page bound: the length compare stands ahead of the
-    /// build, and [`Fencing::checked`] refuses that page when the reply is applied. A written value takes no
+    /// build, and the re-read refuses that page when the reply is applied (PAGE-CAP). A written value takes no
     /// compare: it is the tenure's own, a merge over a known value or the saturated page behind a size rejection,
     /// and PAGE-CAP holds both within the bound.
     pub fn run<S: Store, L: WatermarkLog>(self, client: &mut Client<S, L>) -> PageReply {
@@ -2668,7 +2669,9 @@ impl Fencing {
     ///
     /// [`Withdraw::Unpaired`], with nothing applied, when `reply` answers no request the fencing awaits. Otherwise
     /// the latched withdrawal; on a re-read, [`Withdraw::Store`] with [`StoreError::Regression`] for a read page
-    /// whose fence is below the tenure's session, whatever the page's form, and then [`Fencing::checked`]'s errors;
+    /// whose fence is below the tenure's session, whatever the page's form, then [`Fencing::checked`]'s errors, and
+    /// then the same regression for a read page that breaks the successor rule over the known page, that is below the
+    /// known version, or that is at it and differs from the known page;
     /// [`Withdraw::Store`] for a rejected follow-up saturated write and any other write error but
     /// [`Refusal::Rejected`] of the merged write, [`StoreError::Unknown`], [`StoreError::Throttled`],
     /// [`Refusal::Condition`] and
@@ -2677,8 +2680,9 @@ impl Fencing {
     ///
     /// A regression reaches this list from two places. The store client refuses a read or a committed write that
     /// fails its watermark check, or a commit at the wrong version, and that regression, the client's own, withdraws
-    /// the client. The regression of a lower-fence page that the client returned is the fencing's: it withdraws the
-    /// tenure and does not withdraw the client.
+    /// the client. The regression of a page that the client returned, with a lower fence, below the known version, at it
+    /// with a value that differs from the known one, or in breach of the successor rule over it, is the fencing's: it
+    /// withdraws the tenure and does not withdraw the client.
     pub fn cover_end(&mut self, reply: PageReply) -> Result<Cover, Withdraw> {
         if self.awaited(reply.page) != Some(reply.step) {
             return Err(Withdraw::Unpaired);
@@ -2755,8 +2759,9 @@ impl Fencing {
         }
     }
 
-    /// Whether [`Fencing::reread`] answers `value`, a page under the tenure's own fence, with a regression: the page is
-    /// well formed and [`weakened`](Fencing::weakened).
+    /// Whether [`Fencing::reread`] answers `value`, a page under the tenure's own fence, with a regression, the
+    /// successor rule's alone, as the version test's is answered at the step's end: the page is well formed and
+    /// [`weakened`](Fencing::weakened).
     fn regressed(&self, page: u16, value: &CoveragePage) -> bool {
         let (pages, limits) = (self.coverage.pages, self.coverage.limits);
         well_formed(value, page, pages, limits) && self.weakened(page, value)
@@ -2917,23 +2922,37 @@ impl Fencing {
     /// rejection (`saturate`) an accepted read becomes the known value as well, and in place of its blocked set the
     /// saturation, which blocks every pair on the page, enters the coverage, and the saturated write on the known
     /// value follows.
+    ///
+    /// The version test stands in the same condition as the successor rule, behind the fence test and the form check.
+    /// Versions never decrease, so a page below the known version, which an acknowledged write or an earlier re-read
+    /// returned, fails to show that version's write, a regression. A tenure that took such a page as its next write
+    /// basis would go on over a store that can lack an entry the tenure acknowledged. A store client whose mark of the
+    /// page is above the read refuses it first, but a step takes any client of the store, and another one can hold a
+    /// mark that admits the read, or none. A page at the known version passes where it equals the known page: the store
+    /// rejects a write on its size before it checks the condition, so the re-read behind a size rejection can return
+    /// that page. One version holds one value, so a page at the known version that differs from the known page fails to
+    /// show the write the tenure knows at that version, the same regression.
     fn reread(
         &mut self,
         page: u16,
         read: Result<Read<CoveragePage>, StoreError>,
         saturate: bool,
     ) -> Result<Cover, Withdraw> {
+        let regression = Regression::Value(Key::Page(self.shard, page));
+        let regressed = Err(Withdraw::Store(StoreError::Regression(regression)));
         if read
             .as_ref()
             .is_ok_and(|read| read.value().fence < self.own)
         {
-            let regression = Regression::Value(Key::Page(self.shard, page));
-            return Err(Withdraw::Store(StoreError::Regression(regression)));
+            return regressed;
         }
         let read = self.checked(page, read)?;
-        if (read.as_ref()).is_some_and(|read| self.weakened(page, read.value())) {
-            let regression = Regression::Value(Key::Page(self.shard, page));
-            return Err(Withdraw::Store(StoreError::Regression(regression)));
+        if (read.as_ref()).is_some_and(|read| {
+            self.weakened(page, read.value())
+                || (self.known(page))
+                    .is_some_and(|known| read.version() <= known.version() && read != known)
+        }) {
+            return regressed;
         }
         if !saturate {
             let Some(read) = read else {
