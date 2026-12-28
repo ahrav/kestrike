@@ -167,7 +167,19 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// suffix block while the share is short.
     pub(crate) fn unit_share_holds(&mut self, units: u32) -> bool {
         let bytes = u64::from(units) * UNIT_LEN as u64;
-        (self.recovery_io).holds(self.recovery.now(), bytes, IoClass::Bulk)
+        let holds = (self.recovery_io).holds(self.recovery.now(), bytes, IoClass::Bulk);
+        if !holds {
+            self.metadata.turn = Turn::Journal;
+        }
+        holds
+    }
+
+    pub(crate) fn unit_share_span(&self, units: u64) -> u64 {
+        (self.recovery_io).span(units.saturating_mul(UNIT_LEN as u64))
+    }
+
+    pub(crate) fn release_unit_turn(&mut self) {
+        self.metadata.turn = Turn::Journal;
     }
 
     /// Stages the write of unit `unit` of `staged` into its reserved slot under `possible`'s layout, and records the
@@ -176,7 +188,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// # Errors
     ///
     /// As [`stage_unit_run`](Self::stage_unit_run).
-    #[cfg(any(test, feature = "measure"))]
+    #[cfg(test)]
     pub(crate) fn stage_unit_write(
         &mut self,
         possible: &PossiblyNamed,
@@ -234,7 +246,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// # Errors
     ///
     /// As [`stage_unit_read_run`](Self::stage_unit_read_run).
-    #[cfg(any(test, feature = "measure"))]
+    #[cfg(test)]
     pub(crate) fn stage_unit_read(
         &mut self,
         possible: &PossiblyNamed,
@@ -425,6 +437,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// staged suffix block write is dropped with no result, so its block stays outstanding in the log, which then
     /// refuses appends once the stall bound passes.
     pub(super) fn fail_unmapped_unit(&mut self) {
+        self.metadata.turn = Turn::Journal;
         let unwound = std::mem::take(&mut self.metadata.unit_unwound);
         if unwound {
             self.journal_words.stray();

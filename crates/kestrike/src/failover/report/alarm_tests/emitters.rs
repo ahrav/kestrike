@@ -889,6 +889,7 @@ mod survey {
             entry: crate::failover::zone_loop::tests::directory::entry(number, 0),
             verdict,
             answered: true,
+            read: true,
             report: report.map(std::sync::Arc::new),
             advanced_us: None,
             preceded_us: None,

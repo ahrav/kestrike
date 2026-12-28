@@ -58,7 +58,9 @@ alone.
 
 The table gives, for a volume size, the largest `keys_max` that the plan
 admits and, at that count, the most objects that rest for four values of
-`object_bytes`. One key more is refused at the engine budget.
+`object_bytes`. One key more is refused at the engine budget. The counts
+are those of an owner on each device kind, `ebs`, `nvme` and `hdd`, which
+holds 4 puts in all.
 
 `object_bytes` is the largest body an owner takes, and no mean of the
 bodies. Each count of objects is for objects that are all of that size. An
@@ -72,16 +74,16 @@ Set `object_bytes` to the largest body that arrives and no higher. The owner
 keeps one free run, of the longest object that stood at its load or that a
 PUT was refused a run for, and makes it by evicting the residents of one
 window around its longest free run. On a simulated device, on a volume whose
-units bind, objects of one unit under an `object_bytes` of 253,888 held 95
+units bind, objects of one unit under an `object_bytes` of 253,888 held 90
 percent of the units or more at every publication behind the fill.
 
 | Volume | Most `keys_max` | 4,096 | 20,000 | 65,536 | 253,888 |
 | --- | --- | --- | --- | --- | --- |
-| 4 GiB | 1,834,944 | 426,567 | 170,623 | 50,179 | 13,536 |
-| 16 GiB | 1,831,821 | 1,831,821 | 799,829 | 235,239 | 63,473 |
-| 20 GiB | 1,830,647 | 1,830,647 | 1,009,568 | 296,927 | 80,118 |
-| 64 GiB | 1,817,612 | 1,817,612 | 1,817,612 | 975,492 | 263,223 |
-| 256 GiB | 1,760,879 | 1,760,879 | 1,760,879 | 1,760,879 | 1,062,226 |
+| 4 GiB | 1,834,944 | 426,561 | 170,617 | 50,173 | 13,530 |
+| 16 GiB | 1,831,821 | 1,831,821 | 799,823 | 235,233 | 63,467 |
+| 20 GiB | 1,830,647 | 1,830,647 | 1,009,562 | 296,921 | 80,112 |
+| 64 GiB | 1,817,612 | 1,817,612 | 1,817,612 | 975,486 | 263,217 |
+| 256 GiB | 1,760,879 | 1,760,879 | 1,760,879 | 1,760,879 | 1,062,220 |
 | 1 TiB | 1,533,878 | 1,533,878 | 1,533,878 | 1,533,878 | 1,533,878 |
 
 - **The plan admits a `keys_max` under two million, and a lower one on a
@@ -167,14 +169,48 @@ listed its standby, of one shard
 ([One owner a process](agents/hosted-client.md#one-owner-a-process-and-what-one-owner-holds)),
 and an owner's plan admits 2 clients, so at most 2 client processes read one
 owner. Two is a value of this plan and no limit of the product: the plan
-gives an owner a table of 8 request slots and each client a share of 4, and
+gives an owner a table of 12 request slots and each of two clients a share of 6, and
 no key of an owner's configuration sets either. The owner file's loader takes
 862 `client.<n>` lines, and the plan refuses the third client ahead of the
 owner's start:
 
 ```text
-the values of client are refused: endpoint config: PeerRequests: 3 clients at a share of 4 request slots each pass the owner's table of 8, which admits 2 clients; the table and the share are values of this plan, and no key of the configuration sets them
+the values of client are refused: endpoint config: PeerRequests: 3 clients at a share of 6 request slots each pass the owner's table of 12, which admits 2 clients; the table and the share are values of this plan, and no key of the configuration sets them
 ```
+
+A client's session gets 6 request slots. The owner holds a client's gets
+and its puts on places of their own: 4 places for the gets of each of two
+clients, 8 for the gets of an owner's one client, and 2 for a client's
+puts. The owner holds 4 puts in all, so two clients that each hold 2 fill
+that cap. A get past its client's places ends in pressure and a put past
+them ends `Failed`, each with status 7, whatever the other kind holds. A get
+that ended keeps its place until the owner's port has returned the buffers
+its bytes left in, so a client whose gets end faster than those buffers
+return meets that pressure with fewer gets in flight than its places. The
+caps are the same on each device kind. On a device of the kind `hdd`,
+whose reads and writes share one queue, the storage holds a fill's write
+back while a get's read command stands at the device: one held write goes
+for each 8 such commands that end, and every held write goes once 1,000 ms
+have passed since the first was held. A put keeps its place and its READY
+through that wait and ends by its own deadline. The count and the time start
+again behind each write that the count lets go, and held puts go in the
+order of their BEGINs, so where reads end at about 8 a second the last of
+four held puts waits close to 4,000 ms; at fewer, every held put goes at
+1,000 ms. A put of an object with no byte meets no such wait: its one write
+goes beside a standing read. A put holds its place from its BEGIN until the
+owner releases its record behind the put's end. A BEGIN that arrives at one
+of those limits ends `Failed` with status 7: the attempt did not publish,
+and the status names a limit on live requests and nothing of the volume
+([A put that ends `Failed`](agents/hosted-client.md#a-put-that-ends-failed)).
+The plan's index holds 4 fill records, one for each put of the widest cap,
+and a BEGIN that found none free would end `Failed` with status 9: in the
+plan's cases two clients that keep 4 fills in flight meet none.
+
+A window is 16 fragments of 8,192 bytes, 131,072 bytes, for a get's
+session and for a put, where both ends advertise it: a session takes the
+lesser of its two ends' windows, so a client that advertises 4 keeps 4
+([Sizing a get](agents/hosted-client.md#sizing-a-get-the-window-and-the-boxes)).
+The owner takes 16 datagrams in a poll and sends as many.
 
 So a service whose hosts each read every key does not fit. The service
 routes each key to a process of that key's owner: which owner holds a key is
@@ -218,13 +254,16 @@ the device posted:
   most 42,577 publications above one cut. A checkpoint pass is due the room
   of 32 blocks ahead of that bound, at 3,960,100 bytes, and the settled
   publication of that pass gives the tenure the bytes below its cut again.
+  Where a second checkpoint slot is free the pass is due sooner, by the
+  bytes it lets in at the pace of the tenure's record bytes (`publish_ahead` in
+  `crates/kestrike/src/host/duties_capture.rs`).
   While that pass runs the tenure takes the bytes that were left and refuses
   each change past them, until the publication settles. At 95,000 fills a
   second, each with its eviction, the room of 32 blocks lasts 8
-  milliseconds: a pass over 4,096 keys settles inside it on a simulated
-  device and refused 1 change in 100, and the unit commands of a pass over
-  917,440 keys take 2.7 seconds there, so about 1 change in 12 is taken
-  while it runs.
+  milliseconds: by that margin alone a pass over 4,096 keys settles inside it
+  on a simulated device and refused 1 change in 100, and the unit commands of
+  a pass over 917,440 keys take 2.7 seconds there, so about 1 change in 12 is
+  taken while it runs.
   A tenure whose four checkpoint slots are spent starts no such pass: at the
   bound each PUT then ends failed, and each removal that needs a record is
   refused, and the tenure's roll is due.
@@ -237,6 +276,42 @@ failed, and each removal that needs a record is refused, until the process
 stops.
 The next incarnation holds the delta blocks again
 (`host::plan::tests::a_tenure_at_its_journals_bound_refuses_puts_and_restarts_warm_on_its_objects`).
+
+The end of a tenure takes the time of one checkpoint pass or of none. A pass
+writes one unit and one more for each 41 residents and reads each back, one
+command at a time, in commands of up to 64 units on an EBS volume: 4 commands
+for 4,096 residents, 100 for 131,072 and 700 for 917,504. The recovery share
+of 64 MiB a second admits the units of the larger two in 0.4 and 2.7 seconds,
+beside the walk of the pool's slots. A
+tenure publishes a checkpoint ahead of the end that comes first, its last
+block or its records' bytes, while PUTs go on, by
+the changes that such a pass lets in at the tenure's own pace, the highest of
+its last two view periods and the one that runs. Ahead of a tenure's first
+pass the pass's time is what its units take at the paced interval of 100
+microseconds a unit or under the recovery share, whichever is longer, with a
+turn of the owner for each unit of the walk and the publication's two store
+calls; behind it, the measured time of that pass. Its
+roll then takes that checkpoint and runs no pass: it stops changes, seals
+the open block and certifies the journal's end in the store
+(`host::plan::tests::roll::a_tenure_publishes_while_fills_go_on_and_its_roll_starts_no_capture_pass`).
+A roll that finds no checkpoint of its tenure within half the delta blocks of
+the journal's head, 8,193 at 4,096 keys or more, runs the pass itself and
+refuses each PUT for its length. A tenure whose pass lets in more changes
+than those blocks hold starts it where its cut lies half the delta blocks
+under the bound: its roll waits for that pass's end and takes its checkpoint,
+and each PUT from the last block to that end is refused, the pass's length
+less the time those blocks take
+(`host::plan::tests::roll::a_roll_that_comes_due_over_a_running_pass_waits_for_it_and_takes_its_publication`).
+No device was read for these figures.
+
+The end of a tenure costs a client two stops: the changes refused while a
+pass runs at the end, and the time the next start answers nothing while it
+replays the changes above the checkpoint it loads. A roll that takes a
+standing checkpoint removes the first and lengthens the second by the blocks
+between that checkpoint's cut and the journal's end. Half the delta blocks
+bound that trade: the next start replays at most half a region more, inside
+the start's budget, and the next tenure's capacity leaves it half a region
+ahead of a publication of its own.
 
 So the delta blocks bound what an owner takes in the long run:
 

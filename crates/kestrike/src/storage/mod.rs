@@ -727,6 +727,8 @@ mod coverage_advance_refusal_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod coverage_hull_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod coverage_replay_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod fill_close_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod final_return_tests;
@@ -1310,10 +1312,10 @@ pub(crate) use recovery::io_share::NO_RESERVE as NO_RESERVE_SHARE;
 pub(crate) use recovery::look::first as first_look;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use recovery::look::{HeldBack, Unwritten};
-#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-pub(crate) use recovery::suffix::SuffixBacklog;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::suffix::SuffixRefusal;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use recovery::suffix::{SuffixBacklog, SuffixLog};
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::unwritten_tests::armed as unwritten_armed;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]

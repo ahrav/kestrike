@@ -225,6 +225,12 @@ impl IoShare {
         self.part.saturating_add(capacity as u64)
     }
 
+    pub(crate) fn span(&self, bytes: u64) -> u64 {
+        let ticks =
+            (u128::from(bytes) * u128::from(self.interval)).div_ceil(u128::from(self.part.max(1)));
+        u64::try_from(ticks).unwrap_or(u64::MAX)
+    }
+
     /// An empty bucket admits `capacity - RESERVE` as one bulk charge.
     pub(crate) fn bulk_room(&self) -> u64 {
         (self.bulk / u128::from(self.interval)) as u64

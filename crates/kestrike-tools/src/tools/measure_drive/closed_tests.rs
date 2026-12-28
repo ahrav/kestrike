@@ -9,6 +9,7 @@
 use std::cell::Cell;
 use std::collections::BTreeMap;
 
+use super::support_tests::{Case, POPULATION};
 use super::{Admission, Client, Decided, StandIn};
 use super::{client, content, samples, span_tests, tape};
 
@@ -76,17 +77,17 @@ mod closed;
 mod driver;
 
 /// The fills of the load of the cases' workload, each admitted at its first offer.
-const LOADED: usize = 12;
+const LOADED: usize = POPULATION as usize;
 
 /// The stand-in behind a count of the driver's offers and turns. Where `busy` is set it answers
-/// the first PUT behind the load `busy`, and it records the key and the bytes of each PUT behind
-/// the load.
+/// the first PUT behind the load `busy`, and it records the key, the metadata and the body of
+/// each PUT behind the load, the two parts apart.
 #[derive(Default)]
 struct Counting {
     inner: StandIn,
     busy: bool,
     puts: usize,
-    offered: Vec<(u64, Vec<u8>)>,
+    offered: Vec<(u64, Vec<u8>, Vec<u8>)>,
 }
 
 fn called() {
@@ -103,7 +104,7 @@ impl Client for Counting {
         called();
         self.puts += 1;
         if self.puts > LOADED {
-            self.offered.push((key, [metadata, body].concat()));
+            self.offered.push((key, metadata.to_vec(), body.to_vec()));
         }
         if self.busy && self.puts == LOADED + 1 {
             return Admission::Busy;
@@ -146,7 +147,8 @@ fn the_closed_loop_ends_at_its_first_none_with_nothing_in_flight_and_asks_no_sec
 fn the_closed_loop_keeps_a_fill_answered_busy_though_the_selector_gives_none_for_its_place() {
     PLANT.set(Plant::Once);
     let tape = span_tests::tape();
-    let first = tape.steady()[0].key;
+    // The first steady request, by the tape's rows as the cases' own reader takes them.
+    let first = Case::new().steady[0];
     let mut client = Counting {
         busy: true,
         ..Counting::default()
@@ -155,13 +157,8 @@ fn the_closed_loop_keeps_a_fill_answered_busy_though_the_selector_gives_none_for
     let ended = driver::drive(&mut client, &tape, false, None, &mut out);
     assert!(ended.is_ok(), "{ended:?}");
     // The fill is offered a second time, as it stood, and the client admits it.
-    let [(busy, bytes), (admitted, again)] = client.offered.as_slice() else {
-        panic!("{} PUTs behind the load", client.offered.len());
-    };
-    assert_eq!((*busy, *admitted), (first, first), "the key of both offers");
-    let mut expected = Vec::new();
-    content::fill(&mut expected, first, bytes.len());
-    assert_eq!((bytes, again), (&expected, &expected), "the content");
+    let offer = first.put();
+    assert_eq!(client.offered, [offer.clone(), offer], "both offers");
     // The selector is asked for the fill's place once and for the place behind it once. The
     // client takes the offer it answers `busy`, a turn, the offer it admits and the turn that
     // decides it.
@@ -172,6 +169,6 @@ fn the_closed_loop_keeps_a_fill_answered_busy_though_the_selector_gives_none_for
         .lines()
         .skip_while(|line| !line.starts_with("{\"phase\":\"steady\""));
     let row = lines.nth(1).expect("the planted phase holds a row");
-    let named = format!(",\"fill\",{first},");
+    let named = format!(",\"fill\",{},", first.key);
     assert!(row.contains(&named) && row.contains("\"acked\""), "{row}");
 }

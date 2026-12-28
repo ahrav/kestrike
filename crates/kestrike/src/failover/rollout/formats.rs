@@ -314,7 +314,11 @@ impl FormatSet {
                 ),
                 writes: (
                     version(loss::RECEIPT_VERSION),
-                    version(loss::RECEIPT_WRITE_MAX.max(loss::RECEIPT_JUDGED_WRITE_MAX)),
+                    version(loss::write_max([
+                        loss::RECEIPT_WRITE_MAX,
+                        loss::RECEIPT_JUDGED_WRITE_MAX,
+                        loss::RECEIPT_CAUSE_WRITE_MAX,
+                    ])),
                 ),
             },
             Family::HostRecord => Versions::one(record::VERSION),

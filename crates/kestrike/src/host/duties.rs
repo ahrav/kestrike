@@ -545,6 +545,8 @@ pub struct Duties<'l, S, L, P: Platform> {
     step_from: Option<(Version, bool)>,
     #[cfg(test)]
     pub(crate) period_only: bool,
+    #[cfg(test)]
+    pub(crate) margin_only: bool,
     /// A suffix step holds the set on the lane.
     stepping: bool,
     /// The signals of the last suffix step that returned them. `due` is `None` until a step returns them, and after a
@@ -678,6 +680,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             step_from: None,
             #[cfg(test)]
             period_only: false,
+            #[cfg(test)]
+            margin_only: false,
             stepping: false,
             due: None,
             #[cfg(test)]
@@ -1764,6 +1768,13 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         }
         if !self.roll_active() {
             self.step_at = 0;
+            #[cfg(test)]
+            if self.margin_only {
+                return;
+            }
+            if self.rolling.is_some() {
+                self.view_at = 0;
+            }
         }
     }
 

@@ -4,7 +4,8 @@ use std::sync::atomic::Ordering;
 
 use super::{
     DeviceKind, LAB, Plan, Round, Volume, configured, created, first_generation, fresh_tests,
-    media, opened, planned_on, shared_table, single, single_reach_serving, volume_record,
+    media, nvme_facts, opened, planned_on, shared_table, single, single_reach_serving,
+    volume_record,
 };
 use crate::failover::records::{Reach, VolumeRecord, delta_blocks};
 use crate::host::config::Config;
@@ -67,7 +68,9 @@ fn turned(keys: u64, changes: u64) -> Turned {
         }
     };
     let serving = (1, Some(LAB));
-    let exit = single_reach_serving(&plan, config.volume_bytes, &volume, serving, script);
+    let device = (DeviceKind::Nvme, nvme_facts(config.volume_bytes));
+    let held = (config.volume_bytes, &volume);
+    let exit = single_reach_serving(device, &plan, held, serving, script);
     let record = volume.shard();
     Turned {
         exit,
@@ -196,7 +199,9 @@ fn kept_through_the_ring(payload: u64, keys: u64, total: u64, work: usize) -> Ke
     };
     MAINTAIN_TIMES.set(work);
     let serving = (1, Some(LAB));
-    let exit = single_reach_serving(&plan, config.volume_bytes, &volume, serving, script);
+    let device = (DeviceKind::Nvme, nvme_facts(config.volume_bytes));
+    let held = (config.volume_bytes, &volume);
+    let exit = single_reach_serving(device, &plan, held, serving, script);
     MAINTAIN_TIMES.set(1);
     let record = volume.shard();
     Kept {

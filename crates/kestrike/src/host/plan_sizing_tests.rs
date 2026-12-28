@@ -5,8 +5,9 @@ use std::path::Path;
 
 use super::super::{BUDGET, GUARD_LIMIT, INTERVALS, Plan, ROLL_LEAST_US, SUFFIX, coverage_ceiling};
 use super::{Sizing, configured, rest};
+use crate::bind::DeviceKind;
 use crate::failover::fresh::tests as fresh_tests;
-use crate::failover::records::Layout;
+use crate::failover::records::{Layout, UNIT_ENTRIES};
 use crate::failover::zone_loop::config::{
     ATTACH_STARTS_PER_WINDOW, ATTACH_WINDOW_US, HOST_ROLES_MAX, REPLACEMENTS_INFLIGHT_MAX,
     STANDBY_TARGET_US, STANDBYS_PER_HOST_MAX,
@@ -60,7 +61,7 @@ fn a_sizing_s_figures_are_those_worked_by_hand_and_the_charge_of_its_initialized
     assert_eq!(storage.init_peak(), keys_bind.engine_bytes);
 
     let units_bind = sized(GIB, 8192, 253_888);
-    assert_eq!(units_bind.rest, 3881);
+    assert_eq!(units_bind.rest, 3875);
 }
 
 #[test]
@@ -412,9 +413,11 @@ fn the_sizing_page_states_the_plan_s_figures() {
     page.states(&format!(
         "an owner's plan admits {admitted} clients, so at most {admitted} client processes read one owner"
     ));
+    let pair = Plan::of(&crowd(2), CpuSet::empty(), None).expect("two clients plan");
+    let gets = |plan: &Plan| plan.owner.peer_requests - plan.owner.peer_put_reserve;
     page.states(&format!(
-        "the plan gives an owner a table of {} request slots and each client a share of {}, and no key",
-        plan.owner.request_slots, plan.owner.peer_requests
+        "the plan gives an owner a table of {} request slots and each of two clients a share of {}, and no key",
+        pair.owner.request_slots, pair.owner.peer_requests
     ));
     page.states(&format!(
         "The owner file's loader takes {CLIENTS_MAX} `client.<n>` lines"
@@ -426,6 +429,100 @@ fn the_sizing_page_states_the_plan_s_figures() {
     );
     page.states(&format!(
         "and no more than {admitted} hosts read a whole zone that way"
+    ));
+    let (owner, put) = (&plan.owner, plan.owner.put);
+    assert_eq!(pair.owner.peer_put_reserve, put.peer_puts);
+    page.states(&format!(
+        "A client's session gets {} request slots. The owner holds a client's gets and its puts on places of \
+         their own: {} places for the gets of each of two clients, {} for the gets of an owner's one client, \
+         and {} for a client's puts. The owner holds {} puts in all, so two clients that each hold {} fill \
+         that cap.",
+        owner.caps.slots,
+        gets(&pair),
+        gets(&plan),
+        put.peer_puts,
+        put.puts,
+        put.peer_puts
+    ));
+    assert_eq!(admitted as u32 * put.peer_puts, put.puts);
+    let records = plan.index.fills();
+    assert_eq!(records, [put.puts as usize]);
+    assert_eq!(crate::net::Status::StoragePressure as u16, 9);
+    page.states(&format!(
+        "The plan's index holds {} fill records, one for each put of the widest cap, and a BEGIN that \
+         found none free would end `Failed` with status 9: in the plan's cases two clients that keep {} \
+         fills in flight meet none.",
+        records[0], put.puts
+    ));
+    let on = |kind| {
+        let mapped = crate::host::recover_reach_tests::mapped(kind);
+        let plan = Plan::of(&alone, CpuSet::empty(), Some(&mapped));
+        let plan = plan.expect("the lab configuration plans on each kind");
+        let low = plan
+            .storage
+            .volume()
+            .maintenance
+            .map(|marks| marks.low_units);
+        let low = low.expect("the plan's watermarks");
+        let caps = &plan.owner;
+        let windows = (caps.caps.window, caps.put.window, caps.batch);
+        ((caps.put.puts, caps.put.peer_puts), windows, low)
+    };
+    let (ebs, nvme, hdd) = (
+        on(DeviceKind::Ebs),
+        on(DeviceKind::Nvme),
+        on(DeviceKind::Hdd),
+    );
+    let shared = plan
+        .storage
+        .volume()
+        .maintenance
+        .map(|marks| marks.low_units);
+    assert_eq!((ebs.0, ebs.1, Some(ebs.2)), ((4, 2), (16, 16, 16), shared));
+    assert_eq!((nvme.0, nvme.1, nvme.2), (ebs.0, ebs.1, ebs.2));
+    assert_eq!((hdd.0, hdd.1, hdd.2), (ebs.0, ebs.1, ebs.2));
+    page.states(&format!(
+        "The counts are those of an owner on each device kind, `ebs`, `nvme` and `hdd`, which holds {} puts \
+         in all.",
+        hdd.0.0
+    ));
+    page.states(&format!(
+        "The caps are the same on each device kind. On a device of the kind `hdd`, whose reads and writes \
+         share one queue, the storage holds a fill's write back while a get's read command stands at the \
+         device: one held write goes for each {} such commands that end, and every held write goes once {} \
+         ms have passed since the first was held.",
+        8,
+        grouped(1_000)
+    ));
+    page.states(&format!(
+        "so where reads end at about {} a second the last of four held puts waits close to {} ms; at fewer, \
+         every held put goes at {} ms.",
+        8,
+        grouped(u64::from(hdd.0.0) * 1_000),
+        grouped(1_000)
+    ));
+    assert_eq!(
+        owner.caps.window, put.window,
+        "one window for a GET and a PUT"
+    );
+    let fragment = u64::from(crate::net::FRAGMENT_LEN);
+    page.states(&format!(
+        "A window is {} fragments of {} bytes, {} bytes, for a get's session and for a put",
+        put.window,
+        grouped(fragment),
+        grouped(u64::from(put.window) * fragment)
+    ));
+    let older = crate::net::Caps {
+        window: 4,
+        ..owner.caps
+    };
+    assert_eq!(owner.caps.meet(older).window, 4);
+    page.states(
+        "a session takes the lesser of its two ends' windows, so a client that advertises 4 keeps 4",
+    );
+    page.states(&format!(
+        "The owner takes {} datagrams in a poll and sends as many.",
+        owner.batch
     ));
     page.states(&format!(
         "Serve more than {admitted} client processes from one owner under this plan, so no more than \
@@ -465,9 +562,9 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let lasts_ms = (margin * delta_room() as u64 * 1_000).div_ceil(95_000 * fill);
     page.states(&format!(
         "At 95,000 fills a second, each with its eviction, the room of {margin} blocks lasts {lasts_ms} \
-         milliseconds: a pass over 4,096 keys settles inside it on a simulated device and refused 1 change in \
-         100, and the unit commands of a pass over 917,440 keys take 2.7 seconds there, so about 1 change in \
-         12 is taken while it runs."
+         milliseconds: by that margin alone a pass over 4,096 keys settles inside it on a simulated device and \
+         refused 1 change in 100, and the unit commands of a pass over 917,440 keys take 2.7 seconds there, so \
+         about 1 change in 12 is taken while it runs."
     ));
     page.states(&format!(
         "each {} blocks end a tenure in a restart",
@@ -523,6 +620,34 @@ fn the_sizing_page_states_the_plan_s_figures() {
     page.states(&format!(
         "there it starts {} seconds or more behind the tenure's open",
         ROLL_LEAST_US / 1_000_000
+    ));
+    let residents = [4_096_u64, 131_072, 917_504];
+    let units = residents.map(|residents| 1 + residents.div_ceil(UNIT_ENTRIES));
+    let run = 262_144 / 4_096;
+    let commands = units.map(|units| 2 * units.div_ceil(run));
+    page.states(&format!(
+        "A pass writes one unit and one more for each {UNIT_ENTRIES} residents and reads each back, one command \
+         at a time, in commands of up to {run} units on an EBS volume: {} commands for {} residents, {} for {} \
+         and {} for {}. The recovery share of 64 MiB a second admits the units of the larger two in 0.4 and 2.7 \
+         seconds, beside the walk of the pool's slots.",
+        grouped(commands[0]),
+        grouped(residents[0]),
+        grouped(commands[1]),
+        grouped(residents[1]),
+        grouped(commands[2]),
+        grouped(residents[2])
+    ));
+    assert_eq!(commands, [4, 100, 700]);
+    let share = 64 << 20;
+    assert_eq!(
+        units.map(|units| (2 * units * 4_096 * 10 + share / 2) / share),
+        [0, 4, 27],
+        "tenths of a second for the units written and read back at 64 MiB a second"
+    );
+    page.states(&format!(
+        "A roll that finds no checkpoint of its tenure within half the delta blocks of the journal's head, {} \
+         at 4,096 keys or more, runs the pass itself",
+        grouped(delta / 2)
     ));
 
     page.states(&format!("an entry of {ENTRY_LEN} bytes (`ENTRY_LEN`"));

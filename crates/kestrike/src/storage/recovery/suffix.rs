@@ -75,7 +75,8 @@ use crate::failover::records::{Layout, Suffix};
 /// blocks already pending.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SuffixLimits {
-    /// An open block is sealed once its oldest record is this old.
+    /// With the sealed queue empty, `flush_due` seals the open block when its oldest record reaches or exceeds
+    /// `flush_ns` nanoseconds of age.
     pub flush_ns: u64,
     /// Most blocks not yet durable, the open block included.
     pub queue_blocks: usize,
@@ -386,8 +387,7 @@ impl SuffixLog {
     }
 
     fn bytes_due(&self, margin: u64) -> bool {
-        let ahead = margin.saturating_mul(room() as u64);
-        u64::from(self.paid).saturating_add(ahead) >= payload_cap()
+        Self::left((u64::MAX, self.payload_left())) <= margin
     }
 
     /// Raises the reserved end to `end`, bounded by the capacity, after the store recorded it.
@@ -525,6 +525,23 @@ impl SuffixLog {
         })
     }
 
+    pub fn left((blocks, bytes): (u64, u64)) -> u64 {
+        blocks.min(bytes.div_ceil(room() as u64))
+    }
+
+    pub fn paid(&self) -> u64 {
+        u64::from(self.paid)
+    }
+
+    pub fn payload_left(&self) -> u64 {
+        payload_cap().saturating_sub(u64::from(self.paid))
+    }
+
+    pub fn payload_ahead(&self) -> u64 {
+        let above = self.paid.saturating_sub(self.below);
+        payload_cap().saturating_sub(u64::from(above))
+    }
+
     /// The tenure's bound: `J` blocks from its start, at most `LSN_LIMIT + 1`.
     fn exhausted(&self, j: u64) -> u64 {
         match self.ring {
@@ -537,6 +554,16 @@ impl SuffixLog {
     /// `LSN_LIMIT + 1`.
     pub fn bound(&self) -> u64 {
         self.exhausted(self.region.0)
+    }
+
+    pub fn exit_reach(&self) -> u64 {
+        self.region.0 / 2
+    }
+
+    pub fn headroom(&self) -> Option<(u64, u64)> {
+        let (_, j) = self.open?;
+        let short = self.exhausted(j).saturating_sub(self.capacity);
+        Some((self.capacity.saturating_sub(self.head), short))
     }
 
     /// Whether the tenure should record a higher reserved end: the head is within `margin` blocks of it and the
@@ -677,9 +704,11 @@ impl SuffixLog {
         self.collect(self.opened.unwrap_or_default());
     }
 
-    /// Seals the open block when its oldest record has waited the flush interval.
+    /// Seals the open block when its oldest record has waited the flush interval and no sealed block awaits
+    /// durability.
     pub fn flush_due(&mut self, now: u64) {
         if let (Some((limits, _)), Some(opened)) = (self.open, self.opened)
+            && self.sealed.is_empty()
             && now.saturating_sub(opened) >= limits.flush_ns
         {
             self.seal();
@@ -691,11 +720,6 @@ impl SuffixLog {
     pub(crate) fn queued(&self) -> (usize, usize) {
         let open = self.packer.open.len();
         (self.sealed.len() + usize::from(open > 0), open)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn paid(&self) -> u32 {
-        self.paid
     }
 
     /// `last_block` identifies the block containing the latest record's final bytes.
