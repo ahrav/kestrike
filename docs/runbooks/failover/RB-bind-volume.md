@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 139 |
+| Revision | 140 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host on which the volume's controller reports the PCI pair `1d0f:8061`, a hardware lane's host included. Under kind `ebs` the tool binds a controller of the EBS model on that pair and on no other, and refuses one on another pair with `identity: kind-pci`, whose item in step 3's Deviation gives the stop: a virtualized instance showed `1d0f:8061`, and one bare-metal instance showed `1d0f:0065` on its data volume and `1d0f:0061` on its root volume. The entry conditions read that pair ahead of the stop of every service that opens the volume's namespace. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). A bind of an instance's NVMe disk, kind `nvme`, takes both options and has a section of its own, [The bind of an instance's NVMe disk](#the-bind-of-an-instances-nvme-disk), apart from step 3. Excludes a bind of kind `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals and the section on an ENI that the image's network service configures, and a release, whose procedure this runbook does not hold. The release of a host's build change across a mappings format step is item 6 of [RB-wave](RB-wave.md) step 9, made under the conditions of step 3's Rollback. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its command alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. Step U1 applies ahead of an upgrade of the binaries and holds no bind. The section The bind at boot serves a bind of each kind that the unit `crates/kestrike/kestrike-bind.service` makes again behind a reboot, by `kestrike-bind --earlier-boot`: it states the unit's install, its read-back, its ends and its removal, and it sends a line of a bind of kind `ebs` to step 3's Deviation; for a unit of kind `nvme` or `hdd` that ends `failed` it gives the escalation and no read or act of steps 1 to 3. The section A hold that RB-hold-device routed here serves a restart of the owner that holds behind a mappings record of another boot or instance or behind a controller off `vfio-pci`: for each it holds reads and an escalation, and it runs no bind and no release. |
@@ -2873,9 +2873,11 @@ exit status, which the receipt does not hold. A receipt that ends `passed` is a 
   other word exits 2 on a line that names it, ahead of either mode.
 - Its two paths: `KESTRIKE_MAPPINGS`, the `mappings` file of the state directory of this bind, named by that
   last component with no slash behind it, and `KESTRIKE_SOAK_RECEIPT`, a file outside every soak store and every
-  copy of one, under a name no record of a state directory takes. The soak refuses every name in a directory that
-  holds `watermark` or a shard record, and a record's name in each directory that holds `bind.lock`: give the
-  receipts a directory of their own.
+  copy of one, under a name no record of a state directory takes. The soak tells both by the entries beside the
+  receipt: where `watermark` or `shard-1` names anything but a directory it refuses every name, with
+  `KESTRIKE_SOAK_RECEIPT names the soak-store/<name> record` whatever the directory is called, and where
+  `bind.lock` does it refuses a record's name, with `names the <name> record`; behind either line, put the
+  receipt in a directory outside the state directory that holds none of the three.
 - Its eight required bounds: `KESTRIKE_N_REG`, a count of registrants from 1 to 4,094, so the Extended Report
   of `64 + 64 * (N_REG + 1)` bytes fits the driver's largest command of 262,144 bytes, and 8 or more for a
   Report that is conclusive for a volume record's pairs; `KESTRIKE_N_RESV`, exactly 2; `KESTRIKE_T_REPORT`, `KESTRIKE_T_PA`,
