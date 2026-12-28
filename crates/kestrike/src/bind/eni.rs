@@ -2360,11 +2360,10 @@ fn derived_entry6(listed: &[&str], link_local: Option<Ipv6Addr>) -> bool {
 ///
 /// # Errors
 ///
-/// `Unverifiable`, checked in this order: first the label, where any label
-/// other than `netdev`, an alias such as `ens6:1` included, or a missing one
-/// refuses (`"label"`); then the address, which refuses in 127.0.0.0/8
-/// whatever scope it lists, because replay names no scope and `ip addr
-/// replace` assigns such an address at scope host (`"scope"`); then each
+/// The parser checks the label before the address and returns `Unverifiable` if the label is missing or differs from
+/// `netdev` (`"label"`). An alias such as `ens6:1` counts as a mismatch. For addresses in `127.0.0.0/8`, the parser
+/// returns `Unverifiable` (`"scope"`) regardless of the listed scope because `ip addr replace` assigns host scope on
+/// replay. The parser then checks each
 /// word in turn, where a scope other than
 /// `global` (`"scope"`), a `peer` (`"peer"`), `deprecated`
 /// (`"deprecated"`), any other word, a `brd` whose value is an invalid IPv4
