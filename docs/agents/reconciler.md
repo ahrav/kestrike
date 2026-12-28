@@ -1615,8 +1615,8 @@ and refused on a device that is not the recorded one: `entries.phase`
 parked, `entries.ended` `refused` and `entries.metadata` `other-device`
 or, under a committed label, `blank-device`
 ([RB-route-recovery](../runbooks/failover/RB-route-recovery.md#an-owner-entry-that-reads-entriesmetadata-other-device-or-blank-device)).
-The volume and the instance read sound there, so a person who finds both
-sound reads that entry in the report of the owner's host. A tick judges
+The volume and the instance can both read sound there, so a person who
+finds both sound reads that entry in the report of the owner's host. A tick judges
 the evidence where it reads each input the evidence rests on (`tick_judges`
 in `crates/kestrike/src/failover/loss.rs`). On the second road the input
 is an instance listing that is whole and in time. On the third road it is
