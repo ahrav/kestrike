@@ -287,8 +287,44 @@ Pull requests and pushes to `main` run, in dependency order:
    `storage_unit` reads `storage_unit::storage::` and a test of `cell_unit`
    reads `cell_unit::storage::`, so a search of a log for a frame of such a
    test takes `net_unit::`, `failover_unit::`, `storage_unit::` or
-   `cell_unit::`. Those five
-   and the simulation worker's target each compile the whole tree, so the
+   `cell_unit::`.
+   The declaration of a test module can be wrapped, as
+   `test_module! { mod x_tests; }` under its `cfg`: the macro of
+   `crates/kestrike/src/mod.rs` hands it to the `unit_test!` in scope at
+   the call. The target that keeps the module's tests then compiles the
+   module, with the simulation worker's, and every other target drops it
+   with its fixtures. A plain declaration stays lawful, and every target
+   compiles it. Wrap a declaration only where all of this holds:
+
+   - `net_unit`, `failover_unit` or `storage_unit` keeps the module's
+     tests, and the call stands below the `unit_test!` of its own file
+     where that file defines one.
+   - The module compiles under `cfg(test)` alone, and no code that
+     another target compiles names it or a module below it.
+   - Neither it nor a module below it defines a `unit_test!`.
+   - The declaration takes no attribute but one `cfg`, which names no
+     `loom`, and no doc comment.
+   - No path of a list of `frozen_paths`, and no name that a JSON record
+     under `scripts/`, `verification/` or `chaos/` holds, stands at or
+     below it.
+   - Its file stands outside `net/world_tests/`, and the declaring file is
+     none of `host/gate.rs`, `failover/reconcile.rs` and
+     `failover/assignment.rs`, where the closed-gates rule refuses the
+     call.
+
+   The call carries the declaration's `cfg`, or `#[cfg(test)]` in a
+   test-only file, and holds the visibility and the one `mod` item on one
+   line, as above. No formatter reads the tokens between its braces:
+   `select-tests check` and `weaken-orderings check` admit no other
+   layout. Both read the macro's one definition and take no call by its
+   name, so run both before you push a change of a wrap or of the
+   definition. Where the compiler or a reader refuses a wrapped module,
+   take that wrap out. A change whose record comes to name such a module
+   takes the wrap out as well.
+
+   Those five
+   and the simulation worker's target each compile the whole tree less
+   the modules that they drop, so the
    lane builds the worker's in `build-worker`, `net_unit` in `build-net`,
    `failover_unit` in `build-failover`, `storage_unit` in `build-storage`,
    `cell_unit` in `build-cell`,
@@ -1296,7 +1332,10 @@ two judgments ask the same of a host of either architecture, as
 rule for such a declaration. The
 workspace lane's `cargo fmt --all -- --check` reads the workspace's packages
 alone, so the `rust-format` entry is the one cover of the Rust sources outside
-them. The peak bound is stated for four test threads, the workflow's
+them. That check follows no declaration inside a macro's call, so the entry
+is also the one cover of a file that a wrapped declaration loads and of each
+file below it: a green `workspace` shows nothing of such a file's format.
+The peak bound is stated for four test threads, the workflow's
 `RUST_TEST_THREADS`, so a suite run on more threads is no input for
 it. The gate's suite runs outside the lane's hold, and
 its output shows the `ok` line of each case of `MOUNT_CASE`, which the
@@ -8514,9 +8553,14 @@ of those of `failover` to `failover_unit`, of those of `storage` to
 `cell_unit` and of those of `host` to `failover_unit`, which had the room,
 each took a target's own cases off its compiler and left the test support in
 every target: a new target compiles that support again, about 6,140 MiB on
-2026-12-25, and takes a build step of its own. What the lane still lacks is
-the split of the test support, so that a target compiles the support of the
-tests it keeps; no change has started it. Where unit tests do move, each lane
+2026-12-25, and takes a build step of its own. What takes the support off a
+target is its split, so that a target compiles the support of the
+tests it keeps. The wrapped declarations of `net`, `storage` and `failover`
+are its first step: those modules compile in the target that keeps their
+tests and in the worker's ([the fast tier](#fast-tier) says where one may
+stand). What waits: the test modules that a record names, that carry a
+`#[path]` or that stand at or below `net/world_tests/`, those that
+`cell_unit` and the library keep, and the worker's own share. Where unit tests do move, each lane
 that runs tests of the moved module
 in the library's target (Miri and its sweep, Loom, ThreadSanitizer, litmus,
 the barrier and tag comparison scans, hardware and the ISA lanes) keeps them

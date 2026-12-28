@@ -24,6 +24,14 @@
      when set, replace the flags of .cargo/config.toml, which Cargo reads from the working directory's ancestors."
 );
 
+// `test_module!` hands the declaration of one test module to the
+// `unit_test!` in scope at the call, so the target that keeps the module's
+// tests compiles it and the targets that drop them drop its fixtures too. A
+// keeping root puts its test attribute on `dropped`, which the compiler
+// strips with that attribute. The call takes the visibility and the `mod`
+// item alone; the module's `cfg` stands on the call. `docs/agents/ci.md`
+// says which declarations may stand in one, and `select-tests check` and
+// `weaken-orderings check` hold this definition to its tokens.
 #[cfg(test)]
 macro_rules! test_module {
     ($visibility:vis mod $name:ident;) => {
@@ -36,7 +44,9 @@ macro_rules! test_module {
 // where the function stands. This one covers every module that defines none
 // of its own and gives the tests to the library's test target; `storage`,
 // `failover`, `net` and `host` define their own. A root without the
-// attribute compiles the standard `#[test]` and never expands these macros.
+// attribute compiles the standard `#[test]` and reaches these macros through
+// `test_module!` alone: the simulation worker's, whose root macros pass
+// their tokens through.
 #[cfg(test)]
 macro_rules! unit_test {
     ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };

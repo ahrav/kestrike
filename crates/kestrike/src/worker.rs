@@ -36,6 +36,10 @@
 
 ::core::include!("mod.rs");
 
+// The worker brings in no test attribute, so a test function of the tree is a
+// standard `#[test]`, which a build without the harness drops, and only
+// `test_module!` reaches the root macros. Each passes its tokens through: the
+// worker compiles every module of the tree, whichever target keeps its tests.
 macro_rules! library_unit_test {
     ($($test:tt)*) => { $($test)* };
 }

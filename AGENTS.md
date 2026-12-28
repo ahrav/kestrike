@@ -139,7 +139,10 @@ Beside the section, three rules hold:
   to a case `id` or a package's `case` of `scripts/hardware-profiles.json`,
   or to a module of `storage`, `failover`, `host` or `net` that defines its own
   `unit_test!`, or to a `mod` item, an inner attribute or a `#[path]` of a
-  file between the `mod.rs` of one of those four and such a module, or to
+  file between the `mod.rs` of one of those four and such a module, or to a
+  call of `test_module!` or that macro's definition (then run
+  `bash scripts/tool.sh weaken-orderings check` too;
+  [where a wrap may stand](docs/agents/ci.md#fast-tier)), or to
   a line of `scripts/rust-lane.sh` or a string of
   `crates/kestrike-tools/src/quint_check/keyops.rs` that names a test of
   `storage` or a path of `host`.
@@ -220,9 +223,7 @@ Beside the section, three rules hold:
   alone; from another host, run it on a Linux host on the same tree.
   After a change to the ledger, the project file or a
   receipt, render the claim again as
-  [the chaos guide](docs/agents/chaos.md#the-readiness-claim) shows: into a
-  new file that `mktemp` makes in `chaos/`, which `chmod 644` and
-  `mv -T` then put in place of `chaos/READINESS.md` once the validator exits 0.
+  [the chaos guide](docs/agents/chaos.md#the-readiness-claim) shows.
   After a change under `crates/kestrike-tools/src/chaos_contract/`,
   `crates/kestrike-tools/src/chaos_harness/`,
   `crates/kestrike-tools/src/chaos_judges/` or `chaos/receipts/`, to

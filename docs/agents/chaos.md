@@ -250,7 +250,10 @@ records different command or identity strings from its ledger row.
 ## The readiness claim
 
 Render the readiness claim from the ledger, the project file and the receipts, and
-check that the committed claim is the one they render:
+check that the committed claim is the one they render. After a change to the ledger, the
+project file or a receipt, render the claim again: into a
+new file that `mktemp` makes in `chaos/`, which `chmod 644` and
+`mv -T` then put in place of `chaos/READINESS.md` once the validator exits 0.
 
 ```sh
 (
