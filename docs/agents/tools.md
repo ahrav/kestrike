@@ -4864,10 +4864,10 @@ who owns the state directories. It starts no owner, and no program of the reposi
   part that all owners share.
 - `settled` under a phase is its rate behind a drive's burst, the rate above the held one that a drive can serve
   to the first load that asks for more, with each owner's part under `owners`. It leaves out `--burst-s` seconds of
-  the shared window, or for `load` the bytes that ended up to the request that brought `--burst-bytes` together.
-  Give bytes to compare a load with a raw run of another speed: a slower side takes less of the burst in the same
-  seconds. For `saturation` it counts the hits alone, so a miss lowers it. It is null where under five seconds
-  stand behind.
+  the shared window, or for `load` the bytes that ended up to and in the microsecond that brought `--burst-bytes`
+  together. Give bytes to compare a load with a raw run of another speed: a slower side takes less of the burst in
+  the same seconds. For `saturation` it counts the hits alone, so a miss lowers it. It is null where under five
+  seconds stand behind.
 - Compare two records only where `instance_type`, the drives, `workload_sha256` and `shape` agree and
   `instance_type` is not null. The record states no condition of the drives, so the caller holds it alike.
 

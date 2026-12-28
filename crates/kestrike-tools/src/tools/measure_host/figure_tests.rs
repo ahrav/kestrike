@@ -94,7 +94,7 @@ fn a_process_reads_the_host_s_clocks_in_the_first_time_namespace_or_on_a_kernel_
 
 #[test]
 fn completions_of_one_instant_are_cut_alike_in_either_order_of_the_owners() {
-    let read = |swapped: usize| {
+    let read = |instant: &[(usize, u64)], swapped: usize| {
         let mut shared = Shared {
             name: PhaseName::Load,
             spans: vec![(0, 9_000_000); 2],
@@ -104,17 +104,25 @@ fn completions_of_one_instant_are_cut_alike_in_either_order_of_the_owners() {
             settled_bytes: vec![0; 2],
             ended: Vec::new(),
         };
-        for (owner, row) in [
-            (0, (2_000_000, 300)),
-            (1, (2_000_000, 120)),
-            (1, (3_000_000, 7)),
-        ] {
+        let instant = instant.iter();
+        let instant = instant.map(|(owner, bytes)| (*owner, (2_000_000, *bytes)));
+        for (owner, row) in instant.chain([(1, (3_000_000, 7))]) {
             shared.count(owner ^ swapped, 0, row);
         }
         shared.ordered();
-        let mut bytes = shared.settled().expect("a settled part").bytes;
+        let settled = shared.settled().expect("a settled part");
+        let mut bytes = settled.bytes;
         bytes.rotate_left(swapped);
-        bytes
+        (settled.begin_us, settled.us, bytes)
     };
-    assert_eq!([read(0), read(1)], [[300, 7], [300, 7]]);
+    for instant in [
+        &[(0, 300), (1, 120)][..],
+        &[(0, 120), (1, 120)],
+        &[(0, 50), (1, 60), (0, 70)],
+    ] {
+        for swapped in [0, 1] {
+            let settled = read(instant, swapped);
+            assert_eq!(settled, (2_000_000, 7_000_000, vec![0, 7]), "{instant:?}");
+        }
+    }
 }

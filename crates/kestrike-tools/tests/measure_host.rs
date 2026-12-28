@@ -1152,6 +1152,7 @@ fn a_load_of_thirty_seconds_states_its_rate_behind_the_burst_s_seconds_or_bytes(
     for (extra, begin_us, bytes_per_s) in [
         (vec![], 25_000_000, 818),
         (vec!["--burst-bytes", "12590000"], 5_003_560, 273),
+        (vec!["--burst-bytes", "11542528"], 5_003_560, 273),
     ] {
         let mut case = Case::new();
         for unit in &mut case.units {

@@ -177,8 +177,7 @@ impl Shared {
     }
 
     fn ordered(&mut self) {
-        self.ended
-            .sort_unstable_by_key(|(end_us, owner, bytes)| (*end_us, *bytes, *owner));
+        self.ended.sort_unstable_by_key(|(end_us, ..)| *end_us);
     }
 
     pub(super) fn settled(&self) -> Option<Settled> {
@@ -192,10 +191,12 @@ impl Shared {
                     left_out += u128::from(*bytes);
                     left_out >= u128::from(burst)
                 })?;
-                for (_, owner, own) in &self.ended[last + 1..] {
+                let begin_us = self.ended[last].0;
+                let behind = self.ended[last + 1..].iter();
+                for (_, owner, own) in behind.filter(|(end_us, ..)| *end_us > begin_us) {
                     bytes[*owner] += u128::from(*own);
                 }
-                self.ended[last].0
+                begin_us
             }
         };
         let us = end.checked_sub(begin_us)?;
