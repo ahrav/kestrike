@@ -541,33 +541,149 @@ fn a_neoverse_n1_install_requires_its_list_and_atomics_and_an_unruled_core_fails
     fs::remove_dir_all(&dir).unwrap();
 }
 
-fn constructor_sections(file: &Path) -> Vec<String> {
+const SANITIZER_CONSTRUCTOR: &str = ".init_array.00099";
+
+#[derive(Default)]
+struct Member<'a> {
+    sections: Vec<&'a str>,
+    /// Each function's section, offset there, size and name.
+    functions: Vec<(&'a str, u64, u64, &'a str)>,
+    /// Each relocation's section, offset there, symbol and addend.
+    relocations: Vec<(&'a str, u64, &'a str, u64)>,
+}
+
+impl<'a> Member<'a> {
+    fn all(listed: &'a str) -> Vec<Self> {
+        let hex = |word: &str| u64::from_str_radix(word, 16).ok();
+        let mut members = vec![Self::default()];
+        let mut relocated = "";
+        for line in listed.lines() {
+            if line.starts_with("File: ") {
+                members.push(Self::default());
+            }
+            let member = members.last_mut().unwrap();
+            if let Some(named) = line.strip_prefix("Relocation section '.rela") {
+                relocated = named.split('\'').next().unwrap();
+            }
+            let words: Vec<&str> = line.split_whitespace().collect();
+            let section = line
+                .strip_prefix("  [")
+                .and_then(|line| line.split_once("] "));
+            if let Some((index, named)) = section
+                && index != "Nr"
+            {
+                assert_eq!(index.trim().parse(), Ok(member.sections.len()), "{line}");
+                member
+                    .sections
+                    .push(named.split_whitespace().next().unwrap_or(""));
+            } else if let [_, start, size, "FUNC", _, _, index, name] = words[..]
+                && let Ok(index) = index.parse::<usize>()
+            {
+                let size = match size.strip_prefix("0x") {
+                    Some(size) => hex(size).unwrap(),
+                    None => size.parse().unwrap(),
+                };
+                let start = hex(start).unwrap();
+                member
+                    .functions
+                    .push((member.sections[index], start, size, name));
+            } else if let [offset, _, kind, _, symbol, "+", addend] = words[..]
+                && kind.starts_with("R_")
+            {
+                let (offset, addend) = (hex(offset).unwrap(), hex(addend).unwrap());
+                member.relocations.push((relocated, offset, symbol, addend));
+            }
+        }
+        members
+    }
+
+    fn sanitizer_s(&self, symbol: &str, addend: u64) -> bool {
+        self.functions.iter().any(|(section, start, size, name)| {
+            let led = *name == symbol && addend == 0 || *section == symbol && *start == addend;
+            let within = *start..*start + *size;
+            led && self.relocations.iter().any(|(holder, offset, called, _)| {
+                holder == section && within.contains(offset) && *called == "__asan_init"
+            })
+        })
+    }
+
+    fn constructors(&self, sanitized: bool) -> Vec<String> {
+        let kinds = [".init_array", ".preinit_array", ".ctors"];
+        let named = self.sections.iter().copied();
+        let mut found: Vec<&str> = named
+            .filter(|name| kinds.iter().any(|kind| name.starts_with(kind)))
+            .collect();
+        let entries = self
+            .relocations
+            .iter()
+            .filter(|entry| entry.0 == SANITIZER_CONSTRUCTOR);
+        let led: Vec<bool> = entries
+            .map(|entry| self.sanitizer_s(entry.2, entry.3))
+            .collect();
+        if sanitized && !led.is_empty() && led.iter().all(|led| *led) {
+            found.retain(|name| *name != SANITIZER_CONSTRUCTOR);
+        }
+        found.into_iter().map(String::from).collect()
+    }
+}
+
+fn constructor_sections(file: &Path, sanitized: bool) -> Vec<String> {
     let listed = Command::new("readelf")
-        .args(["-S", "-W"])
+        .args(["-S", "-r", "-s", "-W"])
         .arg(file)
         .env("LC_ALL", "C")
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&listed.stderr);
     assert!(listed.status.success(), "{}: {stderr}", file.display());
-    let kinds = [".init_array", ".preinit_array", ".ctors"];
-    String::from_utf8(listed.stdout)
-        .unwrap()
-        .lines()
-        .filter_map(|line| line.split_once("] ")?.1.split_whitespace().next())
-        .filter(|name| kinds.iter().any(|kind| name.starts_with(kind)))
-        .map(String::from)
+    let listed = String::from_utf8(listed.stdout).unwrap();
+    let members = Member::all(&listed);
+    members
+        .iter()
+        .flat_map(|member| member.constructors(sanitized))
         .collect()
 }
 
-const SANITIZER_CONSTRUCTOR: &str = ".init_array.00099";
-
 fn own_constructor_sections(file: &Path) -> Vec<String> {
-    let mut sections = constructor_sections(file);
-    if cfg!(spdk_sys_asan) {
-        sections.retain(|section| section != SANITIZER_CONSTRUCTOR);
+    constructor_sections(file, cfg!(spdk_sys_asan))
+}
+
+#[test]
+fn a_priority_99_entry_is_left_out_only_where_it_starts_the_sanitizer() {
+    let dir = scratch("cpu-constructors");
+    let compiled = |name: &str, early: &str, flags: &[&str]| {
+        let (source, object) = (dir.join("early.c"), dir.join(name));
+        let text = format!("int kept[4];\n{early}int read(int i) {{ return kept[i]; }}\n");
+        fs::write(&source, text).unwrap();
+        let compiled = Command::new("cc")
+            .args(["-O2", "-fsanitize=address", "-c", "-o"])
+            .args([&object, &source])
+            .args(flags)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&compiled.stderr);
+        assert!(compiled.status.success(), "{stderr}");
+        constructor_sections(&object, true)
+    };
+    let early = "__attribute__((constructor(99))) static void early(void) { kept[0] = 1; }\n";
+    let shared = "__attribute__((constructor(99))) void early(void) { kept[0] = 1; }\n";
+    let later = "__attribute__((constructor(101))) static void later(void) { kept[0] = 1; }\n";
+    for flags in [&[][..], &["-ffunction-sections"]] {
+        assert_eq!(compiled("none.o", "", flags), [] as [&str; 0], "{flags:?}");
+        assert_eq!(
+            compiled("later.o", later, flags),
+            [".init_array.00101"],
+            "{flags:?}"
+        );
+        for plain in [early, shared] {
+            let left = compiled("early.o", plain, flags);
+            assert!(
+                left.iter().any(|name| name == SANITIZER_CONSTRUCTOR),
+                "{flags:?}: {left:?}"
+            );
+        }
     }
-    sections
+    fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
