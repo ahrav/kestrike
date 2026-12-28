@@ -15,6 +15,7 @@ use crate::storage::device::{
     AtomicsRefusal, DeriveRefusal, ProfileRefusal, SpdkAttachError, SupplyRefusal,
 };
 use crate::storage::portable::ClockReason;
+use crate::storage::recovery::checkpoint::ReadEnd;
 use crate::storage::recovery::{AreaRefusal, LoadCause, LoadRefusal, MetadataOutcome, TileRefusal};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,18 +36,22 @@ pub enum OpenReason {
     SingleReach(SingleReachCheck),
     /// `Caused` formats a warm load's refusal code followed by ` cause={cause:?}`.
     Caused(LoadRefusal, LoadCause),
-    /// `Clocked` formats a warm load's refusal code followed by ` cause=Clock {reason}`.
-    Clocked(LoadRefusal, ClockReason, Option<Unread>),
+    /// `Clocked` formats a warm load's refusal code followed by ` cause=Clock {reason}`, then the fields of an
+    /// [`Unread`] it holds.
+    Clocked(LoadRefusal, ClockReason, Option<Box<Unread>>),
     Unfit,
     /// `Unread` formats a warm load's refusal code, then ` cause={cause:?}` for a recorded cause, then the fields
-    /// of [`Unread`].
-    Unread(LoadRefusal, Option<LoadCause>, Unread),
+    /// of [`Unread`]. The account stands behind a box in both variants that hold one, so its fields add nothing
+    /// to the size of an open reason or of a cause that carries one.
+    Unread(LoadRefusal, Option<LoadCause>, Box<Unread>),
     OpenedWarm,
     OpenedCold,
     OpenedFresh,
 }
 
-/// `Unread` summarizes unread slot units and suffix blocks for a refused warm load.
+/// `Unread` summarizes unread slot units and suffix blocks for a refused warm load. `unit_read` and `lsn_read`
+/// state how the newest read that spans `first_unit`, and the newest one that spans `first_lsn`, ended without its
+/// bytes; each is `None` where no read that spans it ended so.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Unread {
     pub units: u32,
@@ -56,6 +61,8 @@ pub struct Unread {
     pub disputed_units: u32,
     pub disputed_blocks: u64,
     pub second_reads: u32,
+    pub unit_read: Option<ReadEnd>,
+    pub lsn_read: Option<ReadEnd>,
 }
 
 impl Unread {
@@ -68,24 +75,32 @@ impl Unread {
             disputed_units: warm.disputed_units,
             disputed_blocks: warm.disputed_blocks,
             second_reads: warm.second_reads,
+            unit_read: warm.first_unit_read,
+            lsn_read: warm.first_lsn_read,
         })
     }
 }
 
 impl fmt::Display for Unread {
+    /// Each `Option` prints `-` for `None`. `first_unit_read` and `first_lsn_read` print `unit_read` and
+    /// `lsn_read` as [`ReadEnd`] formats them.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let first = |first: Option<u64>| first.map_or_else(|| "-".to_owned(), |at| at.to_string());
+        let ended =
+            |read: Option<ReadEnd>| read.map_or_else(|| "-".to_owned(), |end| end.to_string());
         write!(
             f,
             "unread_units={} first_unread_unit={} unread_blocks={} first_unread_lsn={} disputed_units={} \
-             disputed_blocks={} second_reads={}",
+             disputed_blocks={} second_reads={} first_unit_read={} first_lsn_read={}",
             self.units,
             first(self.first_unit.map(u64::from)),
             self.blocks,
             first(self.first_lsn),
             self.disputed_units,
             self.disputed_blocks,
-            self.second_reads
+            self.second_reads,
+            ended(self.unit_read),
+            ended(self.lsn_read)
         )
     }
 }
@@ -298,9 +313,9 @@ impl OpenReason {
     ) -> Self {
         match (cause, reason, unread) {
             (Some(LoadCause::Clock), Some(reason), unread) => {
-                Self::Clocked(refusal, reason, unread)
+                Self::Clocked(refusal, reason, unread.map(Box::new))
             }
-            (cause, _, Some(unread)) => Self::Unread(refusal, cause, unread),
+            (cause, _, Some(unread)) => Self::Unread(refusal, cause, Box::new(unread)),
             (Some(LoadCause::Limit), _, None) if refusal == LoadRefusal::Memory => Self::Unfit,
             (Some(cause), _, None) => Self::Caused(refusal, cause),
             (None, _, None) => Self::Metadata(MetadataOutcome::Unloadable(refusal)),
@@ -332,7 +347,7 @@ impl fmt::Display for OpenReason {
             Self::Clocked(refusal, reason, unread) => {
                 refusal.write_code(f)?;
                 write!(f, " cause={:?} {reason}", LoadCause::Clock)?;
-                unread.map_or(Ok(()), |unread| write!(f, " {unread}"))
+                (unread.as_ref()).map_or(Ok(()), |unread| write!(f, " {unread}"))
             }
             Self::Unfit => f.write_str(
                 "OpenReason::Unfit warm plan past the engine budget, cold plan attached",
