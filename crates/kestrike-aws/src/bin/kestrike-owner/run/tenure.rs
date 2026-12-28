@@ -179,7 +179,8 @@ pub(crate) enum Outcome {
         left: Option<Exit>,
         /// What the run holds of its store cycle.
         cycle: Cycle,
-        /// The refusal of the connect's install, of either kind, which the fencer does not keep.
+        /// The refusal of the connect's install, of either kind. The fencer keeps an install's attach error for
+        /// the open's cause and nothing of a readiness sample that failed.
         install: Option<String>,
     },
 }

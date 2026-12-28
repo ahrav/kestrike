@@ -1019,7 +1019,9 @@ pub struct Settled<'s, 'a, 'm, P: Platform, D: Disk, T> {
 /// stands still never ends one. `refused` is the caller's value, which the fallback takes as [`fall_back`]
 /// states: the checkpoint the bring-up's load was given, from a source other than the read the fallback's drop
 /// conditions on, and `None` for a load that was given none. A fallback that unwinds ends [`Rerun::Unwound`]
-/// and hands nothing over. The
+/// and hands nothing over. A
+/// drain that an unwind ends inside a volume's wait for its terminals leaves the controller enabled, with no
+/// stop asked of its driver and every buffer held. The
 /// release's last driver call, the one that consumes a quiesced volume or shuts the owner down, runs inside an
 /// unwind boundary too: an unwind there ends [`Rerun::Unwound`] with [`Held::Unwound`], the custody dropped in
 /// the frame that unwound. A caller

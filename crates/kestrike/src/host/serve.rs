@@ -24,8 +24,9 @@
 //!   serving window that ended all end through the owner's close and its turns, and a bring-up that ends with
 //!   its volume and no owner through that volume's close, so each leaves the driver running for the open
 //!   commands' terminals for that bound at the most and disables a controller that holds none where they
-//!   came. The owner closes its admission and ends every request ahead of the volume's close, so a terminal
-//!   taken in the wait answers no request and publishes nothing.
+//!   came. The owner closes its admission and ends every request ahead of the volume's close, and its
+//!   publication refuses behind a close, so a terminal taken in the wait answers no request and publishes
+//!   nothing. A tenure whose withdrawal named a successor does not wait.
 //! - CUSTODY-RETURNS: a bring-up that ends short of `Live` returns the transport and the value that holds the
 //!   driver, in [`Custody`], so the caller can stop the driver.
 //! - HOST-LOSS-KEEPS-VOLUME: a bring-up that ends short of `Live` requests a flip only where the tenure's authority
@@ -855,9 +856,9 @@ fn short_of_live(authority: &AuthorityReport, metadata: MetadataOutcome, target:
 /// whole bound is stopped with its commands open.
 ///
 /// The wait is counted on the clock of the teardown's patience and stands inside it, so the drain's bound holds
-/// as it did. A stop takes at most this much longer than one that disabled the controller at once, and so do
-/// the waits behind it: the unit's stop timeout, the supervisor's wait behind an incarnation's last status,
-/// and a roll's handoff.
+/// as it did, and no wait behind a stop grows: the unit's stop timeout and the supervisor's wait behind an
+/// incarnation's last status stand above that drain. A stop takes at most this much longer than one that
+/// disabled the controller at once.
 pub const STOP_WAIT_US: u64 = 500_000;
 
 pub const SINGLE_REACH_FOREIGN: &str =
@@ -1422,7 +1423,9 @@ fn withdrawn<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
 /// or a clock read passed the close by more than `patience_us`, the caller's drain bound on the timeline of
 /// [`serve`]. Each clock read gates only the poll that follows it, so the bound ends a drain only while `now()`
 /// advances and each close and poll returns; `u64::MAX` drains without a bound. Elapsed time releases nothing:
-/// an owner with a blocker left comes back with it in [`Teardown`]. [`Owner::shutdown`] makes the one driver
+/// an owner with a blocker left comes back with it in [`Teardown`]. A drain that an unwind ends inside the
+/// volume's wait for its terminals (STOP-TAKES-TERMINALS) leaves the controller enabled, with no stop asked of
+/// its driver and every buffer held. [`Owner::shutdown`] makes the one driver
 /// call this function leaves unguarded, the volume's release, and an unwind there propagates.
 pub fn teardown<'s, 'a, 'm, P, D, T>(
     _gate: &HostGate,

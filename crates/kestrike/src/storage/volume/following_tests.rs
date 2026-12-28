@@ -1883,3 +1883,99 @@ fn a_close_at_a_reading_of_a_volume_no_caller_armed_asks_the_driver_s_stop_at_on
     assert_eq!(scene.volume.release().ok(), Some(Quiesced::DeviceStopped));
     drop(reservation);
 }
+
+/// A tenure whose withdrawal named a successor is fenced by another host, so its close asks the driver's stop in
+/// its first call and takes no terminal ahead of it. A withdrawal that names no successor keeps the wait: its
+/// open write was submitted under the tenure's own reservation. A wait that every withdrawn tenure kept would
+/// answer `Draining` for the deposed one too.
+#[test]
+fn a_deposed_tenure_s_close_asks_the_driver_s_stop_in_its_first_call() {
+    use crate::failover::serving::{Cause, Event};
+    for (cause, waits) in [(Cause::LaterTenure, false), (Cause::Planned, true)] {
+        let storage = storage(4, 4);
+        let arena = arena_sized(BUFFERS, FOLLOWING, 4);
+        let (mut scene, reservation) = writes_out(&storage, &arena, 1);
+        let _ = scene.volume.authority_event(Event::Withdraw(cause));
+        scene.control.set_quiesce(QuiesceMode::Reset);
+        let first = scene.volume.close_at(1_000);
+        let expected = match waits {
+            true => QuiesceProgress::Draining { outstanding: 1 },
+            false => QuiesceProgress::Quiesced(Quiesced::DeviceStopped),
+        };
+        assert_eq!(first, expected, "{cause:?}");
+        assert_eq!(scene.control.stopped(), !waits, "{cause:?}");
+        drop(reservation);
+    }
+}
+
+/// A close with no reading asks the driver's stop, and a close at a reading behind it does not wait: the
+/// driver's stop was asked once and every later close goes on with it. A volume that kept no mark of the asked
+/// stop would answer `Draining` again and leave the stop unasked.
+#[test]
+fn a_close_at_a_reading_behind_a_close_that_asked_the_stop_does_not_wait() {
+    let storage = storage(4, 4);
+    let arena = arena_sized(BUFFERS, FOLLOWING, 4);
+    let (mut scene, reservation) = writes_out(&storage, &arena, 1);
+    let held = scene.control.held();
+    scene.control.hold(held[0].token);
+    scene
+        .control
+        .set_quiesce(QuiesceMode::Failed(Some(-libc::EIO)));
+    let unproven = QuiesceProgress::Unproven {
+        outstanding: 1,
+        code: Some(-libc::EIO),
+    };
+    assert_eq!(
+        scene.volume.close(),
+        unproven,
+        "the plain close asks the stop"
+    );
+    assert_eq!(
+        scene.volume.close_at(1_000),
+        unproven,
+        "the close at a reading asks it again and does not wait"
+    );
+    scene.control.set_quiesce(QuiesceMode::Reset);
+    assert_eq!(
+        scene.volume.close_at(2_000),
+        QuiesceProgress::Quiesced(Quiesced::DeviceStopped)
+    );
+    scene.volume.poll_storage(2_000, &mut scene.events);
+    assert_eq!(scene.volume.release().ok(), Some(Quiesced::DeviceStopped));
+    drop(reservation);
+}
+
+/// On an armed volume the wait behind following reads and the wait for the open commands' terminals run side
+/// by side, counted from the first close: a following read that never returns meets the driver's stop 500 ms
+/// behind that close. The platform's clock and the caller's advance together. Two waits one behind the other
+/// would ask the stop 750 ms behind the first close.
+#[test]
+fn an_armed_volume_s_two_waits_run_from_its_first_close_and_end_500_ms_behind_it() {
+    const FIRST: u64 = 3_000_000;
+    let storage = storage(4, 4);
+    let arena = arena_sized(BUFFERS, FOLLOWING, 4);
+    let (mut scene, _stream) = one_out_under(&storage, &arena, true);
+    scene.volume.take_terminals_at_close(500_000);
+    let held = scene.control.held();
+    scene.control.hold(held[0].token);
+    scene.control.set_quiesce(QuiesceMode::Reset);
+    let waiting = QuiesceProgress::Draining { outstanding: 1 };
+    for behind_us in [0, 249_999, 250_000, 499_999] {
+        storage.platform.ticks(&[Some(SAMPLE + behind_us * 1_000)]);
+        assert_eq!(
+            scene.volume.close_at(FIRST + behind_us),
+            waiting,
+            "{behind_us} microseconds behind the first close"
+        );
+        assert!(!scene.control.stopped(), "{behind_us}");
+        scene.volume.poll_storage(0, &mut scene.events);
+    }
+    storage.platform.ticks(&[Some(SAMPLE + 500_000_000)]);
+    assert_eq!(
+        scene.volume.close_at(FIRST + 500_000),
+        QuiesceProgress::Quiesced(Quiesced::DeviceStopped),
+        "500,000 microseconds behind the first close"
+    );
+    scene.volume.poll_storage(0, &mut scene.events);
+    assert_eq!(scene.volume.release().ok(), Some(Quiesced::DeviceStopped));
+}
