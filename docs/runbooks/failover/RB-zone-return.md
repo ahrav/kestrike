@@ -156,13 +156,17 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   stays stopped or paused behind it: the read for an abandonment that it owes stands ahead of any write of the
   flag, and by the record of going on that it owes the run records that it acts behind its stop or its pause;
   and where the return stays stopped or paused behind a pass, the next act by which it goes on is a way back
-  again and takes the pass again. The pass ends with the fresh admitted sample that reads true without calling
-  for another read under the lock: that sample and the repeat of step 2 behind it open no further pass, and a
-  sample that sends the run back to this step's read under the lock is answered by that read, the same way
-  back's pass taken again. Behind the pass the run takes what its way back orders, with each repeat, read and
-  verification that the field of that way back asks. Of the ways back of step 5's Action, those that order this
-  step again take this pass, and this rule adds none to that Action. The pass restarts no running
-  `{restart_wait}` deadline.
+  again and takes the pass again. Where the return pauses or stops behind a pass's read under the lock and ahead
+  of the sample that ends that pass, as it does on a fresh document that cannot be read, on a
+  `directory_version` that reads null and on the directory refusal route of this Action, that is a pause or a
+  stop of its own: the next act by which the return goes on behind it is a way back again and takes the pass
+  again, with the read for an abandonment that the pass owes. A pass that no such pause or stop interrupts ends
+  with the fresh admitted sample that reads true without calling for another read under the lock: that sample
+  and the repeat of step 2 behind it open no further pass, and a sample that sends the run back to this step's
+  read under the lock is answered by that read, the same way back's pass taken again. Behind the pass the run
+  takes what its way back orders, with each repeat, read and verification that the field of that way back asks.
+  Of the ways back of step 5's Action, those that order this step again take this pass, and this rule adds none
+  to that Action. The pass restarts no running `{restart_wait}` deadline.
   So read `holds.operator` wherever the return relies on the hold,
   whoever set it: in the document of each repetition of step 2, right before each start of step 3, with each
   report read in the preconditions of steps 3 and 5 (pending entries and further reads for no advance included),
