@@ -111,3 +111,24 @@ fn the_written_workload_reads_and_keeps_the_kind_s_sizes() {
         read.miss_share().denominator()
     );
 }
+
+#[test]
+fn a_wide_volume_holds_the_owner_to_the_most_keys_that_ran_and_a_fill_counts_behind_its_burst() {
+    let kind = kind();
+    let asked = Asked {
+        kind: &kind,
+        metric: Metric::Fill,
+        load: Load::Saturation,
+        burst_s: 5,
+        pairs: 10,
+        read_ops: 64,
+    };
+    let ceiling = Ceiling {
+        per_s: OBJECTS_PER_S * 68_255.5,
+        drives: 1,
+        in_flight: 64,
+        span: 256 << 30,
+    };
+    let plan = Plan::of(&asked, &ceiling).expect("18 s of keys");
+    assert_eq!(plan.population, 1_834_944);
+}

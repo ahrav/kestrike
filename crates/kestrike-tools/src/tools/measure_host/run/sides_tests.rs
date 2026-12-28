@@ -79,12 +79,12 @@ fn number(given: &HashMap<String, Vec<String>>, flag: &str) -> Option<u64> {
     given.get(flag).map(|value| value[0].parse().expect(flag))
 }
 
-fn settled(given: &HashMap<String, Vec<String>>, per_s: u64) -> String {
+fn settled(given: &HashMap<String, Vec<String>>, per_s: u64, begin_us: u64) -> String {
     let bytes = number(given, "--burst-bytes");
     let seconds = number(given, "--burst-s").filter(|_| bytes.is_none());
     let null = |value: Option<u64>| value.map_or("null".to_owned(), |value| value.to_string());
     format!(
-        "\"settled\": {{\"burst_s\": {}, \"burst_bytes\": {}, \"bytes_per_s\": {per_s}, \
+        "\"settled\": {{\"begin_us\": {begin_us}, \"burst_s\": {}, \"burst_bytes\": {}, \"bytes_per_s\": {per_s}, \
          \"payload_bytes_per_s\": {per_s}}}",
         null(seconds),
         null(bytes)
@@ -148,7 +148,7 @@ impl Host for StandIn {
                 "{{{head}, \"split\": {{\"workload_sha256\": \"{}\"}}, \"length\": {length}, \
                  \"fio_start_us\": {start}, {}, \"rungs\": [{rungs}]}}",
                 sha256::hex(&sizes),
-                settled(&given, payload * serials.len() as u64)
+                settled(&given, payload * serials.len() as u64, start)
             )
         };
         fs::write(&given["--record"][0], text).expect("the record");
@@ -180,7 +180,7 @@ impl Host for StandIn {
                  \"owners\": [{shares}], \"requests\": {{\"all\": 9000, \"refused\": 0, \
                  \"failed\": 0}}, {}}}",
                 begin + 30_000_000,
-                settled(&given, PER_S * serials.len() as u64)
+                settled(&given, PER_S * serials.len() as u64, begin + 20_000_000)
             )
         };
         let phases = ["load", "steady", "saturation"].map(phase).join(", ");

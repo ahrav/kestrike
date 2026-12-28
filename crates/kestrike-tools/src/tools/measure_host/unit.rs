@@ -307,6 +307,15 @@ impl Unit {
             let why = "holds another form of clock, compare, journal or shape_selected";
             return Err(format!("{RECORD} {why}").into());
         }
+        if record.member("queue").is_ok()
+            && let Some(queue) = record.object("queue")?
+        {
+            let (asked, held) = (queue.number("pairs_requested")?, queue.number("pairs")?);
+            if asked != held {
+                let why = format!("{RECORD} states {held} queue pairs where {asked} were asked");
+                return Err(refusal("unlike", why));
+            }
+        }
         let cpus = record.object("cpus")?;
         let cpus = cpus.ok_or(format!("{RECORD} names no owner processor"))?;
         Ok(Unit {

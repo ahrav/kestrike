@@ -4833,6 +4833,9 @@ who owns the state directories. It starts no owner: [`start`](#owners-in-step) s
 - An owner's `clock` and `shape_selected` in the record are those of its `cell-record`, null where that has no
   such member. No `cell-record` of this build states `shape_selected`, and units that differ in it are not
   refused.
+- An owner's `queue` in the record is that of its `cell-record`, null where that has none. The command refuses, as
+  `unlike`, an owner whose `queue.pairs` is not its `queue.pairs_requested`: such an owner ran another shape than
+  the record's `shape` says.
 - An owner's `measures` and `notes` in the record are what this command's own judge gives for its samples file,
   over each whole phase, `restart` and `refill` among them. They are not the lines that the unit printed: no
   targets file selects them and none holds `warm_install_run`. `tools_sha256` names the units' tools.
@@ -4962,7 +4965,8 @@ bash scripts/tool.sh measure-raw point --drive /dev/nvme1n1=SERIAL --condition f
 ```
 
 - `--drive PATH=SERIAL` is the mark of a drive that may be destroyed. `lsblk -d -o NAME,SERIAL`
-  prints the serial. The command needs read and write access to the drive's node and no other right.
+  prints the serial, which NVMe gives to a controller: the command refuses a serial that names no
+  one namespace. It needs read and write access to the drive's node and no other right.
 - Read a climb's `ceiling` alone. It is the rate that the drive holds: the last rung of a climb, run
   once more behind the two doublings that raised nothing. `best_rung` can stand above it, since a
   drive can serve a burst to the first load that asks for more than it holds.
@@ -4983,20 +4987,22 @@ bash scripts/tool.sh measure-raw point --drive /dev/nvme1n1=SERIAL --condition f
   of a standing condition alone. `conditioned_us` and `fio_start_us` in the record give the rest between the two.
 - The command makes the condition itself: `fresh`, `preconditioned` or `sustained`. Without one the
   record of a point reads `as-found`, and no ceiling and no share is read from such a record.
-- The command refuses a run of fio during which another program moved sectors of the drive. fio's own
-  count holds what it read from every disk, so a foreign request smaller than fio's reads of its own
-  program can pass on the first run.
+  `fresh` rests on a discard that the kernel accepted, which is no proof that the device freed its
+  blocks.
+- The command refuses a drive that another program used while fio ran or between two of its runs.
+  The check sees completed requests and those in flight at its end. fio's own count holds what it
+  read from every disk, so foreign reads up to that many can pass in any run.
 - A local disk can serve a burst above the rate it holds to the first load behind a pause. A point
   that is to read the held rate runs behind a load that spent the burst.
 - The record is one JSON object of `form` 1, and its member `word` tells it from the standing mode's
-  `cell-record`. `condition.name` is the condition asked, and `steps` holds what was done of it. It
-  names the drive, the machine, the boot, the tools binary's digest, the condition's steps and, for
-  each rung or point, the rates, the p50, p90 and p99 of the reads and of the writes from ahead of
-  the submit, a queue's share of its processor and fio's own depth levels. It states the entries of
-  a device queue: requests above them wait in the kernel. A rung of N queues ran on the first N of
-  its drive's `processor_queues`, which pairs each processor with its device queue. `exit` is 1 and
-  `refusal` holds the cause where the command ended early. An empty file is the record of a command
-  that was killed.
+  `cell-record`. It names the drive, the machine, the boot, the tools binary's digest and the
+  condition asked. `steps` holds each step of the condition that was taken; one that was refused or
+  cut changed the drive too and is not there. A rung or a point holds its rates, the count of
+  requests and the milliseconds behind them, the p50, p90 and p99 of the reads and of the writes
+  from ahead of the submit, and a queue's share of its processor; `parts` holds the same for each
+  size with fio's own depth levels. A rung of N queues ran on the first N of its drive's
+  `processor_queues`, which pairs each processor with its device queue, each over `region_bytes`.
+  `exit` is 1 and `refusal` holds the cause where the command ended early or a climb is unsettled.
 
 ## The tool lane-supervise
 

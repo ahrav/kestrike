@@ -146,7 +146,7 @@ impl Made {
             _ => "\"burst_s\": 20, \"burst_bytes\": null".to_owned(),
         };
         format!(
-            "\"settled\": {{{burst}, \"payload_bytes_per_s\": {bytes_per_s}, \
+            "\"settled\": {{{burst}, \"begin_us\": 25000000, \"payload_bytes_per_s\": {bytes_per_s}, \
              \"bytes_per_s\": {bytes_per_s}}}"
         )
     }
@@ -191,8 +191,12 @@ impl Made {
     fn host(&self, at: usize, workload: &str) -> String {
         let digest = sha256::hex(workload.as_bytes());
         let total = (CEILING as f64 * self.rates[at]).round() as u64;
-        let owners = (0..self.drives)
-            .map(|at| format!("{{\"serial\": \"DRIVE{at}\", \"namespace\": \"nvme{at}n1\"}}"));
+        let owners = (0..self.drives).map(|at| {
+            format!(
+                "{{\"serial\": \"DRIVE{at}\", \"namespace\": \"nvme{at}n1\", \
+                 \"shape_selected\": true, \"queue\": {{\"pairs_requested\": 2, \"pairs\": 2}}}}"
+            )
+        });
         let shares = (0..self.drives)
             .map(|at| format!("{{\"serial\": \"DRIVE{at}\", \"bytes_per_s\": {total}}}"));
         let shares = shares.collect::<Vec<_>>().join(", ");
@@ -224,7 +228,7 @@ impl Made {
             "{{\"form\": 1, \"instance_type\": \"i9g.24xlarge\", \"boot_id\": \"boot-1\", \
              \"seed\": 6, \"bytes\": {SPAN}, \"commit\": \"{}\", \"executable_sha256\": \"{}\", \
              \"workload_sha256\": \"{digest}\", \"shape\": {{\"read_ops\": 64}}, \
-             \"compare\": \"edges\", \"clock\": \"scripted\", \"journal\": \"closed\", \
+             \"compare\": \"edges\", \"clock\": \"trusted\", \"journal\": \"closed\", \
              \"run_phases\": [\"load\", \"steady\", \"saturation\"], \
              \"owners\": [{}], \"phases\": [{}], \"latency\": {{\"count\": {}}}, \
              \"refusal\": null, \"exit\": 0}}",
@@ -447,10 +451,9 @@ fn ten_pairs_give_the_ratio_the_bound_and_the_share_worked_by_hand() {
             ("rows.0.row", "hit.saturation.rate"),
             ("rows.0.builds.0.limit", "owner-thread"),
             ("rows.0.builds.0.one_queue_bytes_per_s", "4500000000"),
-            ("rows.0.builds.0.queue_pairs", "unstated"),
             ("rows.0.builds.0.journal", "closed"),
             ("series.0.compare", "edges"),
-            ("series.0.clock", "scripted"),
+            ("series.0.clock", "trusted"),
             ("series.0.run_phases", "[load, steady, saturation]"),
             ("series.0.population", "1000"),
             ("series.0.burst_s", "20"),
@@ -758,11 +761,13 @@ fn a_drive_more_on_one_side_two_roads_and_a_second_build_or_shape_in_one_series_
         drives: 2,
         point_share: Some(1.0),
         edit: |name, text| match name {
-            "cache-3" => swapped(
-                text,
-                "}, {\"serial\": \"DRIVE1\", \"namespace\": \"nvme1n1\"}]",
-                "}]",
-            ),
+            "cache-3" => {
+                let (ahead, behind) = text
+                    .split_once(", {\"serial\": \"DRIVE1\", \"namespace\"")
+                    .expect("two owners");
+                let (_, behind) = behind.split_once("}}").expect("the owner's end");
+                format!("{ahead}{behind}")
+            }
             _ => text,
         },
         ..made("hit", "saturation")
@@ -805,8 +810,20 @@ fn a_drive_more_on_one_side_two_roads_and_a_second_build_or_shape_in_one_series_
             "cache-3" => swapped(text, "\"edges\"", "\"whole\""),
             _ => text,
         }),
+        ("queue pairs", |name, text| match name {
+            "cache-3" => swapped(text, "\"pairs\": 2", "\"pairs\": 1"),
+            _ => text,
+        }),
+        ("shape selected", |name, text| match name {
+            "cache-3" => swapped(
+                text,
+                "\"shape_selected\": true",
+                "\"shape_selected\": false",
+            ),
+            _ => text,
+        }),
         ("clock", |name, text| match name {
-            "cache-3" => swapped(text, "\"scripted\"", "\"shipped\""),
+            "cache-3" => swapped(text, "\"trusted\"", "\"shipped\""),
             _ => text,
         }),
         ("journal", |name, text| match name {
@@ -1139,6 +1156,8 @@ fn a_call_holds_the_loads_of_two_builds_once_each_and_the_record_names_what_a_se
         ("series.0.shape", "(read_ops 64)"),
         ("series.0.compare", "edges"),
         ("series.0.journal", "closed"),
+        ("series.0.queue_pairs", "2"),
+        ("series.0.shape_selected", "true"),
         ("series.0.run_phases", "[load, steady, saturation]"),
         ("series.0.pairs_set", "10"),
     ] {
@@ -1169,4 +1188,86 @@ fn a_side_that_was_cut_is_compared_with_none() {
         }
         _ => text,
     }));
+}
+
+#[test]
+fn a_pair_whose_clock_alone_reads_untrusted_does_not_refuse_the_series() {
+    judged(&edited("hit", "half", |name, text| match name {
+        "cache-0" => swapped(text, "\"trusted\"", "\"segment-untrusted\""),
+        _ => text,
+    }));
+    judged(&edited("hit", "half", |_, text| {
+        text.replace("\"trusted\"", "\"segment-untrusted\"")
+    }));
+}
+
+#[test]
+fn a_met_bar_of_a_scripted_clock_or_an_unselected_shape_reads_of_a_trial() {
+    let clock: Edit = |_, text| text.replace("\"trusted\"", "\"scripted\"");
+    let shape: Edit =
+        |_, text| text.replace("\"shape_selected\": true", "\"shape_selected\": false");
+    for edit in [clock, shape] {
+        let (_, record) = judged(&edited("hit", "saturation", edit));
+        assert_eq!(states(&record, 0, 0), ["met, of a trial"; 2]);
+    }
+    let slow = Made {
+        rates: vec![0.5; 10],
+        edit: clock,
+        ..made("hit", "saturation")
+    };
+    assert_eq!(states(&judged(&[slow]).1, 0, 0), ["missed", "missed"]);
+}
+
+#[test]
+fn a_row_states_its_queue_pairs_its_counted_seconds_and_a_busy_line_that_no_owner_printed() {
+    let (_, record) = judged(&[made("hit", "saturation")]);
+    stated(
+        &record,
+        &[
+            ("rows.0.builds.0.queue_pairs", "2"),
+            ("rows.0.builds.0.queue_pairs_requested", "2"),
+            ("rows.0.builds.0.shape_selected", "true"),
+            ("rows.0.builds.0.clock", "trusted"),
+            ("rows.0.builds.0.counted_s", "10.000000"),
+            ("rows.0.builds.0.population", "1000"),
+        ],
+    );
+    let quiet: Edit = |name, text| match name {
+        "series" => {
+            let (ahead, behind) = text.split_once("\"busy\": [").expect("a line");
+            let (_, behind) = behind.split_once("\"]").expect("its end");
+            format!(
+                "{ahead}\"busy\": [{behind}",
+                behind = format_args!("]{behind}")
+            )
+        }
+        _ => text,
+    };
+    let slow = Made {
+        rates: vec![0.9; 10],
+        edit: quiet,
+        ..made("hit", "saturation")
+    };
+    let (_, record) = judged(&[slow]);
+    stated(&record, &[("rows.0.builds.0.limit", "unstated")]);
+}
+
+#[test]
+fn an_untrusted_clock_voids_its_own_pair_alone() {
+    let one: Edit = |name, text| match name {
+        "cache-3" => swapped(text, "\"trusted\"", "\"segment-untrusted\""),
+        _ => text,
+    };
+    let (_, record) = judged(&edited("hit", "saturation", one));
+    stated(
+        &record,
+        &[
+            ("series.0.voids.0.pair", "4"),
+            ("series.0.voids.0.word", "segment-untrusted"),
+            ("rows.0.builds.0.pairs", "9"),
+        ],
+    );
+    let each: Edit = |_, text| text.replace("\"trusted\"", "\"segment-untrusted\"");
+    let (_, record) = judged(&edited("hit", "saturation", each));
+    stated(&record, &[("rows.0.builds.0.pairs", "10")]);
 }
