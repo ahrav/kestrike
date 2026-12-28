@@ -1337,7 +1337,6 @@ fn tenure(
         ends: shape.bytes,
         clock: clock_us,
         patience_us: takeover::PATIENCE_US,
-        unconfirmed: std::rc::Rc::default(),
     });
     let (tenured, latched) = takeover::tenured(&mut rig, direct, arming, gated, taking);
     let stop_requested = requested.load(Ordering::Acquire);

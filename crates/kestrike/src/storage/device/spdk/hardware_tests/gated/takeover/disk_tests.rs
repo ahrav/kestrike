@@ -24,7 +24,8 @@ use super::super::owner_tests::{Doubled, Run, rig, shape};
 use super::super::reading_tests::By;
 use super::block::{Block, Tag};
 use super::commands::pending;
-use super::disk::{Armed, Kept, Recorder};
+use super::desk::{Armed, Shared};
+use super::disk::{Kept, Recorder};
 use super::form::{EXTENTS, Form, UNIT};
 use super::form_tests::accepted;
 use super::records::{ASK, Act, Ask, Of};
@@ -195,14 +196,14 @@ thread_local! {
     pub(super) static STEPPED_US: Cell<u64> = const { Cell::new(0) };
 }
 
-/// A clock that each reading moves by the disk's period, so each pick looks for an ask and no case waits.
+/// A clock that each reading moves by the disk's period, so each turn looks for an ask and no case waits.
 pub(super) fn stepped() -> Option<u64> {
     STEPPED_US.set(STEPPED_US.get() + 10_000);
     Some(STEPPED_US.get())
 }
 
-/// What arms a disk of the start 1, whose accepted open record stands under [`SESSION`].
-fn armed(setup: &Setup, patience_us: u64) -> Armed {
+/// What arms a tenure of the start 1, whose accepted open record stands under [`SESSION`].
+fn arms(setup: &Setup, patience_us: u64) -> Armed {
     let base = based(&setup.state);
     state::publish(&setup.state, "cell-open.1", accepted(&base).as_bytes()).unwrap();
     Armed {
@@ -212,8 +213,12 @@ fn armed(setup: &Setup, patience_us: u64) -> Armed {
         ends: FIRST,
         clock: stepped,
         patience_us,
-        unconfirmed: Rc::default(),
     }
+}
+
+/// The desk of a disk that [`arms`] arms.
+fn armed(setup: &Setup, patience_us: u64) -> Shared {
+    arms(setup, patience_us).into()
 }
 
 fn asks(state: &Path, number: u64) {
@@ -239,6 +244,15 @@ fn asks_as(state: &Path, number: u64, session: u64) {
 fn picked(disk: &mut impl Disk, room: usize) -> Vec<Completion> {
     let mut out = Vec::with_capacity(room);
     disk.pick_completions(&mut CompletionSink::new(&mut out, room));
+    out
+}
+
+/// `turned` is a pick of the cache between two turns of the owner: it returns what the pick gave. The pick takes the
+/// ask that the first turn found, and the second turn publishes what the pick left.
+fn turned<D: Disk>(disk: &mut Recorder<'_, D>, room: usize) -> Vec<Completion> {
+    disk.desk.borrow_mut().turned();
+    let out = picked(disk, room);
+    disk.desk.borrow_mut().turned();
     out
 }
 
@@ -278,7 +292,7 @@ fn each_command_and_terminal_of_the_cache_passes_as_through_the_bare_driver_besi
         let mut disk = Recorder::new(inner.clone(), armed(&setup, 0), &arena, Kept::default());
         asks(&setup.state, 1);
         passed(&mut disk);
-        assert_eq!(picked(&mut disk, room), []);
+        assert_eq!(turned(&mut disk, room), []);
         assert_eq!(inner.own(0).len(), EXTENTS);
         let buffer = arena.acquire(PoolKind::Maintenance).unwrap();
         let memory = buffer.range(4096).unwrap();
@@ -322,7 +336,7 @@ fn each_command_and_terminal_of_the_cache_passes_as_through_the_bare_driver_besi
             }
             loop {
                 let expected = picked(&mut through, room);
-                assert_eq!(picked(&mut plain, room), expected, "a sink of {room}");
+                assert_eq!(turned(&mut plain, room), expected, "a sink of {room}");
                 if expected.is_empty() {
                     break;
                 }
@@ -352,12 +366,12 @@ fn the_stream_keeps_one_write_out_for_each_named_extent_until_a_terminal_deposes
     let inner = Handle::default();
     let mut disk = Recorder::new(inner.clone(), armed(&setup, 0), &arena, Kept::default());
     asks(&setup.state, 1);
-    picked(&mut disk, 8);
+    turned(&mut disk, 8);
     assert_eq!(inner.own(0), [], "no write ahead of the gate pass");
     passed(&mut disk);
     for (takes, out) in [(0, 0), (3, 3)] {
         inner.0.borrow_mut().takes = Some(takes);
-        picked(&mut disk, 8);
+        turned(&mut disk, 8);
         assert_eq!(
             (inner.own(0).len(), standing(&setup)),
             (out, None),
@@ -365,7 +379,7 @@ fn the_stream_keeps_one_write_out_for_each_named_extent_until_a_terminal_deposes
         );
     }
     inner.0.borrow_mut().takes = None;
-    picked(&mut disk, 8);
+    turned(&mut disk, 8);
     let tokens = inner.own(0);
     let placed: Vec<(u64, u32)> = (inner.0.borrow().taken.iter())
         .map(|(_, _, start, len, _)| (*start, *len))
@@ -391,7 +405,7 @@ fn the_stream_keeps_one_write_out_for_each_named_extent_until_a_terminal_deposes
     let failed = DeviceStatus::Nvme(0x80 << 1);
     inner.ends(tokens[2], LANDED);
     inner.ends(tokens[1], failed);
-    picked(&mut disk, 8);
+    turned(&mut disk, 8);
     assert_eq!(
         inner.own(EXTENTS),
         [tokens[1], tokens[2]],
@@ -399,7 +413,7 @@ fn the_stream_keeps_one_write_out_for_each_named_extent_until_a_terminal_deposes
     );
     assert_eq!(written(EXTENTS), [block(1, 5), block(2, 6)]);
     inner.ends(tokens[0], CONFLICT);
-    picked(&mut disk, 8);
+    turned(&mut disk, 8);
     assert_eq!(
         inner.own(EXTENTS + 2),
         [],
@@ -413,7 +427,7 @@ fn the_stream_keeps_one_write_out_for_each_named_extent_until_a_terminal_deposes
     for token in &tokens[1..] {
         inner.ends(*token, CONFLICT);
     }
-    picked(&mut disk, 8);
+    turned(&mut disk, 8);
     record["ended"] = json!({
         "submitted": 6,
         "terminals": [
@@ -427,7 +441,7 @@ fn the_stream_keeps_one_write_out_for_each_named_extent_until_a_terminal_deposes
     assert_eq!(inner.own(EXTENTS + 2), []);
     // A further ask behind the deposition begins no stream and leaves the record of the one that ended.
     asks(&setup.state, 2);
-    picked(&mut disk, 8);
+    turned(&mut disk, 8);
     assert_eq!(inner.own(EXTENTS + 2), []);
     assert_eq!(standing(&setup), Some(record));
 }
@@ -472,7 +486,7 @@ fn no_write_of_the_stream_follows_a_status_that_deposes_or_the_driver_s_loss() {
         let mut disk = Recorder::new(inner.clone(), armed(&setup, 0), arena, Kept::default());
         asks(&setup.state, 1);
         passed(&mut disk);
-        picked(&mut disk, 8);
+        turned(&mut disk, 8);
         assert_eq!(inner.own(0).len(), EXTENTS);
         (setup, inner, disk)
     };
@@ -485,7 +499,7 @@ fn no_write_of_the_stream_follows_a_status_that_deposes_or_the_driver_s_loss() {
         token: cache,
         status: CONFLICT,
     };
-    assert_eq!(picked(&mut disk, 8), [conflict]);
+    assert_eq!(turned(&mut disk, 8), [conflict]);
     assert_eq!(
         inner.own(EXTENTS),
         [],
@@ -496,7 +510,7 @@ fn no_write_of_the_stream_follows_a_status_that_deposes_or_the_driver_s_loss() {
         inner.ends(*token, LANDED);
     }
     for _ in 0..3 {
-        picked(&mut disk, 8);
+        turned(&mut disk, 8);
     }
     assert_eq!(inner.own(EXTENTS), []);
     let record = standing(&setup).unwrap();
@@ -513,7 +527,7 @@ fn no_write_of_the_stream_follows_a_status_that_deposes_or_the_driver_s_loss() {
         .unwrap();
     inner.ends(inner.own(0)[0], LANDED);
     inner.ends(cache, CONFLICT);
-    picked(&mut disk, 8);
+    turned(&mut disk, 8);
     assert_eq!(inner.own(EXTENTS + 1).len(), 1, "the ended key's preempt");
 
     let setup = owner_setup();
@@ -522,7 +536,7 @@ fn no_write_of_the_stream_follows_a_status_that_deposes_or_the_driver_s_loss() {
     let mut disk = Recorder::new(device, armed(&setup, 0), &arena, Kept::default());
     asks(&setup.state, 1);
     passed(&mut disk);
-    picked(&mut disk, 8);
+    turned(&mut disk, 8);
     let written = || control.accepted(Operation::Write);
     assert_eq!(
         (written(), standing(&setup).unwrap()["ask"].clone()),
@@ -530,7 +544,7 @@ fn no_write_of_the_stream_follows_a_status_that_deposes_or_the_driver_s_loss() {
     );
     control.set_gone();
     asks(&setup.state, 2);
-    picked(&mut disk, 8);
+    turned(&mut disk, 8);
     assert_eq!(
         (written(), standing(&setup).unwrap()["ask"].clone()),
         (4, json!(1))
@@ -543,42 +557,51 @@ fn still() -> Option<u64> {
     Some(STEPPED_US.get())
 }
 
-/// The disk reads the directory at most once in its period of 10 ms, and an ask that finds fewer than four free
-/// buffers stands for a later look and takes none of them. A disk that took what is free would write three extents
-/// for a stream that the record says covers four.
+/// The owner's turn reads the directory at most once in the disk's period of 10 ms, and an ask that finds fewer than
+/// four free buffers stands for a later look and takes none of them. A disk that took what is free would write three
+/// extents for a stream that the record says covers four. A pick alone takes no ask from the directory and leaves no
+/// record there, whatever the clock reads: one that did would hold the cache's completions up on the directory.
 #[test]
 fn an_ask_stands_until_a_look_s_time_has_come_and_four_buffers_are_free() {
     let setup = owner_setup();
     let arena = shape().arena(TestPlatform::heap(4096));
     let whole = free(&arena);
     let inner = Handle::default();
-    let armed = Armed {
-        clock: still,
-        ..armed(&setup, 0)
-    };
+    let desk = armed(&setup, 0);
+    desk.borrow_mut().armed.clock = still;
     STEPPED_US.set(10_000);
-    let mut disk = Recorder::new(inner.clone(), armed, &arena, Kept::default());
+    let mut disk = Recorder::new(inner.clone(), Rc::clone(&desk), &arena, Kept::default());
     passed(&mut disk);
+    asks(&setup.state, 1);
+    for _ in 0..2 {
+        picked(&mut disk, 8);
+        assert_eq!(inner.own(0), [], "a pick looks for no ask");
+    }
     let mut taken: Vec<_> = (3..whole)
         .map(|_| arena.acquire(PoolKind::ReceiveWrite).unwrap())
         .collect();
-    asks(&setup.state, 1);
-    picked(&mut disk, 8);
+    turned(&mut disk, 8);
     assert_eq!((inner.own(0).len(), free(&arena)), (0, 3));
     taken.pop();
     STEPPED_US.set(19_999);
-    picked(&mut disk, 8);
+    turned(&mut disk, 8);
     assert_eq!(inner.own(0), [], "inside the period");
     STEPPED_US.set(20_000);
-    picked(&mut disk, 8);
+    turned(&mut disk, 8);
     assert_eq!((inner.own(0).len(), free(&arena)), (EXTENTS, 0));
     asks(&setup.state, 2);
     let asked = || standing(&setup).unwrap()["ask"].clone();
-    for (now, ask) in [(29_999, 1), (30_000, 2)] {
-        STEPPED_US.set(now);
+    STEPPED_US.set(29_999);
+    turned(&mut disk, 8);
+    assert_eq!(asked(), json!(1), "inside the period");
+    STEPPED_US.set(30_000);
+    desk.borrow_mut().turned();
+    for _ in 0..2 {
         picked(&mut disk, 8);
-        assert_eq!(asked(), json!(ask), "{now}");
+        assert_eq!(asked(), json!(1), "a pick publishes no record");
     }
+    desk.borrow_mut().turned();
+    assert_eq!(asked(), json!(2));
 }
 
 /// The record answers an ask only while the driver holds a write that it took for each extent, behind a pick that
@@ -595,20 +618,20 @@ fn an_ask_is_answered_only_while_four_offered_writes_are_out() {
         inner.0.borrow_mut().unrung = true;
         asks(&setup.state, 1);
         passed(&mut disk);
-        picked(&mut disk, 8);
+        turned(&mut disk, 8);
         assert_eq!((inner.own(0).len(), asked(&setup)), (EXTENTS, None));
         inner.0.borrow_mut().unrung = false;
-        picked(&mut disk, 8);
+        turned(&mut disk, 8);
         assert_eq!(asked(&setup), Some(json!(1)));
         for token in &inner.own(0)[..refused] {
             inner.ends(*token, LANDED);
         }
         inner.0.borrow_mut().takes = Some(0);
         asks(&setup.state, 2);
-        picked(&mut disk, 8);
+        turned(&mut disk, 8);
         assert_eq!(asked(&setup), Some(json!(1)), "{refused} refused");
         inner.0.borrow_mut().takes = None;
-        picked(&mut disk, 8);
+        turned(&mut disk, 8);
         assert_eq!(asked(&setup), Some(json!(2)), "{refused} refused");
     }
 }
@@ -626,21 +649,21 @@ fn an_ask_of_another_session_than_the_accepted_open_s_is_taken_by_no_look() {
     std::fs::remove_file(&open).unwrap();
     passed(&mut disk);
     asks(&setup.state, 1);
-    picked(&mut disk, 8);
+    turned(&mut disk, 8);
     assert_eq!(inner.own(0), [], "no accepted open stands");
     std::fs::write(&open, line).unwrap();
     asks_as(&setup.state, 1, SESSION + 1);
-    picked(&mut disk, 8);
+    turned(&mut disk, 8);
     assert_eq!(inner.own(0), [], "another session's ask");
     asks(&setup.state, 1);
-    picked(&mut disk, 8);
+    turned(&mut disk, 8);
     let record = standing(&setup);
     assert_eq!(record.as_ref().unwrap()["session"], json!(SESSION));
     asks_as(&setup.state, 2, SESSION + 1);
     for token in inner.own(0) {
         inner.ends(token, LANDED);
     }
-    picked(&mut disk, 8);
+    turned(&mut disk, 8);
     assert_eq!(
         standing(&setup),
         record,
@@ -680,7 +703,7 @@ fn a_command_of_another_caller_under_a_token_of_the_disk_reaches_no_driver() {
         if streams {
             asks(&setup.state, 1);
             passed(&mut disk);
-            picked(&mut disk, 8);
+            turned(&mut disk, 8);
             assert_eq!(inner.own(0), private.map(CommandToken::from_raw));
         }
         let taken = inner.0.borrow().taken.len();
@@ -692,7 +715,7 @@ fn a_command_of_another_caller_under_a_token_of_the_disk_reaches_no_driver() {
     for raw in [u64::MAX, u64::MAX - 1, u64::MAX - (5 << 16)] {
         assert_eq!(each(&mut disk, raw), [Ok(()); 3], "{raw:x}");
         inner.ends(CommandToken::from_raw(raw), LANDED);
-        assert_eq!(picked(&mut disk, 8).len(), 1, "{raw:x}");
+        assert_eq!(turned(&mut disk, 8).len(), 1, "{raw:x}");
     }
     inner.0.borrow_mut().stops = true;
     assert_eq!(disk.quiesce(), QuiesceStatus::Stopped);
@@ -713,7 +736,7 @@ fn a_pick_that_unwinds_hands_on_what_the_driver_pushed_ahead_of_the_unwind() {
     let mut disk = Recorder::new(inner.clone(), armed(&setup, 0), &arena, Kept::default());
     asks(&setup.state, 1);
     passed(&mut disk);
-    picked(&mut disk, 8);
+    turned(&mut disk, 8);
     let cache = [1, 2].map(|at: u64| Completion {
         token: CommandToken::from_raw(at << 16),
         status: LANDED,
@@ -729,15 +752,15 @@ fn a_pick_that_unwinds_hands_on_what_the_driver_pushed_ahead_of_the_unwind() {
     assert_eq!(said, Some("the pick unwinds behind its pushes"));
     assert_eq!(out, cache);
     assert_eq!(inner.own(EXTENTS), [], "no turn behind the unwind");
-    assert_eq!(picked(&mut disk, 8), [], "handed on once");
+    assert_eq!(turned(&mut disk, 8), [], "handed on once");
     // The look for the ask's answer takes what a full sink left with the driver.
     asks(&setup.state, 2);
     for completion in cache {
         inner.ends(completion.token, LANDED);
     }
-    assert_eq!(picked(&mut disk, 1), cache[..1]);
+    assert_eq!(turned(&mut disk, 1), cache[..1]);
     assert!(inner.drained() && !disk.drained());
-    assert_eq!(picked(&mut disk, 1), cache[1..]);
+    assert_eq!(turned(&mut disk, 1), cache[1..]);
     assert!(disk.drained());
 }
 
@@ -754,7 +777,7 @@ fn the_disk_writes_below_the_rig_s_cap_on_a_larger_device() {
     let mut disk = Recorder::new(capped, armed(&setup, 0), &arena, Kept::default());
     asks(&setup.state, 1);
     passed(&mut disk);
-    picked(&mut disk, 8);
+    turned(&mut disk, 8);
     let starts = inner
         .0
         .borrow()
@@ -810,7 +833,7 @@ fn the_recording_disk_forwards_the_gate_pass_and_the_other_calls_that_have_a_def
     passed(&mut disk);
     assert_eq!(control.admissions(), 1);
     assert!(disk.attach_facts().is_some());
-    picked(&mut disk, 1);
+    turned(&mut disk, 1);
     assert!(disk.drained(), "an idle device behind an empty pick");
 }
 
@@ -827,12 +850,12 @@ fn an_extent_whose_submit_unwound_takes_no_command_until_its_write_ends() {
     asks(&setup.state, 1);
     passed(&mut disk);
     inner.0.borrow_mut().unwinds = true;
-    let unwound = std::panic::catch_unwind(AssertUnwindSafe(|| picked(&mut disk, 8)));
+    let unwound = std::panic::catch_unwind(AssertUnwindSafe(|| turned(&mut disk, 8)));
     assert!(unwound.is_err());
     let first = inner.own(0);
-    picked(&mut disk, 8);
+    turned(&mut disk, 8);
     asks(&setup.state, 2);
-    picked(&mut disk, 8);
+    turned(&mut disk, 8);
     let out = inner.own(0);
     assert_eq!(
         (first.len(), out.len()),
@@ -842,7 +865,7 @@ fn an_extent_whose_submit_unwound_takes_no_command_until_its_write_ends() {
     assert_eq!(out.iter().filter(|token| **token == first[0]).count(), 1);
     assert_eq!(free(&arena), whole - 4);
     inner.ends(first[0], LANDED);
-    picked(&mut disk, 8);
+    turned(&mut disk, 8);
     assert_eq!(
         inner.own(EXTENTS),
         first,
@@ -866,7 +889,7 @@ fn an_extent_whose_submit_unwound_takes_no_command_until_its_write_ends() {
     // A replacement whose submit unwinds behind the record leaves a stream that the hand-back still closes.
     inner.ends(first[0], LANDED);
     inner.0.borrow_mut().unwinds = true;
-    let unwound = std::panic::catch_unwind(AssertUnwindSafe(|| picked(&mut disk, 8)));
+    let unwound = std::panic::catch_unwind(AssertUnwindSafe(|| turned(&mut disk, 8)));
     assert!(unwound.is_err());
     drop(disk.returned());
     let ended = json!({
@@ -899,7 +922,7 @@ fn a_hand_back_counts_the_terminals_it_waits_for_and_keeps_the_buffer_of_each_wr
         );
         asks(&setup.state, 1);
         passed(&mut disk);
-        picked(&mut disk, 8);
+        turned(&mut disk, 8);
         assert_eq!(free(&arena), whole - 4, "one buffer an extent");
         let (tokens, ended_first) = (inner.own(0), [1, 0, 3, 2]);
         for extent in &ended_first[..comes] {
@@ -1150,7 +1173,7 @@ fn an_armed_start_is_refused_over_a_driver_with_no_room_for_the_disk_s_writes() 
         let registry = Rc::clone(&doubled.registry);
         let armed = Armed {
             ends,
-            ..armed(&setup, 0)
+            ..arms(&setup, 0)
         };
         std::fs::remove_file(setup.state.join("cell-open.1")).unwrap();
         let by = By(&setup, Run::of(1));

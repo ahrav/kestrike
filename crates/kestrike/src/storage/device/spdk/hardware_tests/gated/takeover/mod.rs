@@ -30,6 +30,8 @@ mod block_tests;
 mod commands;
 mod commands_tests;
 
+mod desk;
+
 mod disk;
 mod disk_tests;
 
@@ -40,5 +42,5 @@ mod records;
 
 pub(super) use adapter::tenured;
 pub(super) use commands::pending_command;
-pub(super) use disk::{Armed, PATIENCE_US};
+pub(super) use desk::{Armed, PATIENCE_US, turned};
 pub(super) use form::{EXTENTS, Form, TAKEOVER, lodged, next, same, shortened};
