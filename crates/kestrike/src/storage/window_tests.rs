@@ -1456,7 +1456,7 @@ fn a_volume_of_one_place_makes_its_runs_from_the_queue_s_tail_and_opens_no_windo
     let _ = storage.certify(&mut work()).unwrap();
     storage.service(&mut work()).unwrap();
     refuse_the_largest(&storage);
-    evicted_by(&storage, 60);
+    evicted_by(&storage, 400);
     let (rested, totals) = (storage.domain_report().unwrap(), storage.maintain_totals());
     assert_eq!(totals.placed, 0, "{totals:?}");
     assert!(

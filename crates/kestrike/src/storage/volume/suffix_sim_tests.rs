@@ -4913,7 +4913,7 @@ fn a_headroom_eviction_the_suffix_refuses_ends_the_stage_with_no_more_work() {
 
 /// After warm takeover, reads miss for every evicted key and return the published bytes for the surviving key.
 #[test]
-fn a_crash_behind_a_call_that_evicted_five_members_revives_none_of_them() {
+fn a_crash_behind_three_calls_that_evicted_five_members_revives_none_of_them() {
     use super::super::super::recovery::delta::Identity;
     let marks = super::super::config::VolumeWatermarks {
         low_units: 4,
@@ -4960,15 +4960,19 @@ fn a_crash_behind_a_call_that_evicted_five_members_revives_none_of_them() {
 
     let head = log(&storage).1;
     let mut removed = Vec::new();
-    let mut report = super::super::super::MaintainReport::default();
-    let maintained = storage.maintain_into(&mut WorkBudget::new(1 << 20), &mut report, |member| {
-        removed.push(member);
+    let calls = [(); 3].map(|()| {
+        let mut report = super::super::super::MaintainReport::default();
+        let maintained =
+            storage.maintain_into(&mut WorkBudget::new(1 << 20), &mut report, |member| {
+                removed.push(member);
+            });
+        assert_eq!(maintained, Ok(None));
+        (report.evicted, report.suffix_refused)
     });
-    assert_eq!(maintained, Ok(None));
     assert_eq!(
-        (report.evicted, removed.len(), report.suffix_refused),
-        (5, 5, 0),
-        "premise: six members leave the slot watermark five short, and one call takes the five: {report:?}"
+        (calls, removed.len()),
+        ([(2, 0), (2, 0), (1, 0)], 5),
+        "premise: six members leave the slot watermark five short, and three calls take the five"
     );
     settle(&storage, &mut dev.volume, &dev.control);
     let name_of = |allocation: AllocationId| {
@@ -4984,7 +4988,7 @@ fn a_crash_behind_a_call_that_evicted_five_members_revives_none_of_them() {
     assert_eq!(
         victims,
         [1, 2, 3, 4, 5],
-        "the call takes the five oldest publications, oldest first"
+        "the calls take the five oldest publications, oldest first"
     );
     let expected: Vec<Identity> = (removed.iter().zip(&victims))
         .map(|(member, n)| Identity {
@@ -5003,14 +5007,14 @@ fn a_crash_behind_a_call_that_evicted_five_members_revives_none_of_them() {
         .collect();
     assert_eq!(
         recorded, expected,
-        "the medium holds one removal record for each victim, in the order the call reported them"
+        "the medium holds one removal record for each victim, in the order the calls reported them"
     );
     for n in 1..=6u8 {
         let expected = (n == 6).then(|| bytes(&key(n), &[n; 40]));
         assert_eq!(
             served(&storage, &mut dev.volume, &dev.control, &key(n)),
             expected,
-            "the tenure serves key {n} behind the call as its eviction says"
+            "the tenure serves key {n} behind the calls as its eviction says"
         );
     }
     assert!(
@@ -5055,7 +5059,7 @@ fn a_crash_behind_a_call_that_evicted_five_members_revives_none_of_them() {
 }
 
 #[test]
-fn a_suffix_that_closes_behind_the_second_victim_ends_the_stage_and_keeps_the_third() {
+fn a_suffix_that_closes_behind_the_first_victim_ends_the_stage_and_keeps_the_second() {
     let marks = super::super::config::VolumeWatermarks {
         low_units: 4,
         min_free_slots: 63,
@@ -5076,7 +5080,7 @@ fn a_suffix_that_closes_behind_the_second_victim_ends_the_stage_and_keeps_the_th
     let mut report = super::super::super::MaintainReport::default();
     let maintained = storage.maintain_into(&mut WorkBudget::new(1 << 20), &mut report, |_| {
         removals += 1;
-        if removals == 2 {
+        if removals == 1 {
             storage.with_suffix(SuffixLog::close).unwrap();
         }
     });
@@ -5089,11 +5093,11 @@ fn a_suffix_that_closes_behind_the_second_victim_ends_the_stage_and_keeps_the_th
             report.headroom.done,
             report.more_work
         ),
-        (2, 2, 1, true, true),
+        (1, 1, 1, true, true),
         "{report:?}"
     );
     for n in 1..=6u8 {
-        let expected = (n > 2).then(|| bytes(&key(n), &[n; 40]));
+        let expected = (n > 1).then(|| bytes(&key(n), &[n; 40]));
         assert_eq!(
             served(&storage, &mut dev.volume, &dev.control, &key(n)),
             expected,
