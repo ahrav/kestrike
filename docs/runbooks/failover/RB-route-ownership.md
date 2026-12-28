@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 33 |
+| Revision | 34 |
 | Status | DRAFT |
 | Outcome | The operator knows what the ownership alarm means and has opened the procedure its row of the decision table names, or has recorded an observation with no action. |
 | Applies to / excludes | Every alarm row whose `route` is `ownership` and whose `runbook` is this guide. The rows `retirement-requested`, `retirement-parked-fresh`, `fence-foreign`, `fence-overdue`, `shard-unserved`, `unknown-recovery-write`, `registrant-ended` and `quorum-unreachable` name their procedures directly ([RB-retirement](RB-retirement.md), the first four, the fence rows through its section [a fence stopped with no flip committed](RB-retirement.md#a-fence-stopped-with-no-flip-committed); [RB-shard-unserved](RB-shard-unserved.md), [RB-unknown-write](RB-unknown-write.md), [RB-attach-slots](RB-attach-slots.md), [RB-blocker](RB-blocker.md#a-lost-owner-whose-standby-cannot-gather-a-quorum)). |
@@ -78,13 +78,17 @@ The count takes a shard that the tick read in class `Fresh` or `Blocked`, under 
 two stretches (UNFENCED-LOST in `report/status/build.rs`):
 
 - **Ahead of the bump:** the shard record reads `attempts: 0`, which no session has activated. The shard's row in
-  `status.json` reads state `Initial` with no blocker, `VolumeImpaired` or `LossUnconfirmed` where its volume
-  reads so, or `RetirementRequested` where its owner's last entry asks for a retirement.
+  `status.json` reads state `Initial` with no blocker, or `VolumeImpaired` or `LossUnconfirmed` where its volume
+  reads so. No row of this stretch reads `RetirementRequested`: the survey joins an owner's entry to a shard only
+  at an activated tenure, which a record at `attempts: 0` has none of (`shard_records` of the loop's
+  observation), so it gives that state behind the bump alone.
 - **Behind the bump:** the shard record reads `attempts:` above 0, at the generation, owner and attempt counter
   under which the attach record step of the loop's last actuation read coverage page 0 and found a zero fence or
   the fence of a session of an earlier generation. The reading dates from that actuation and says nothing of any
   other page. The shard counts in `zones.needs.fresh` as well where its record names no standby, or one that
-  reads lost, holds no live attach of the active volume or holds one with no enrolled pair.
+  reads lost, holds no live attach of the active volume or holds one with no enrolled pair, but for the shard that
+  gauge leaves out while a replacement attempt for it is pending (`attempt_serves` of the loop's plan, as the
+  row `need-fresh` of the standby-capacity guide states it).
 
 The second stretch counts only in a loop whose caller runs the gated actuation, on the first status behind an
 actuation whose attach record step read the page. The zone reconciler service of this tree runs the survey alone
@@ -92,7 +96,13 @@ and reads no coverage page, so its count holds the first stretch only. Behind th
 reach stands in `zones.needs.fresh` where its record gives a fresh need, as the stretch above states, and the row
 `need-fresh` of the standby-capacity guide sends a shard that it records fresh or undecided to step U2, which
 reads its page 0 by hand. Behind the bump a count of 0 shows no fence: a failed read of the page, a step that did
-not run, and a page that holds any other stamp, a later generation's fence among them, each count nothing.
+not run, and a page that holds any other stamp, a later generation's fence among them, each count nothing. The
+status marks two of those zeros as incomplete. Where the tick reads a lost owner behind its bump with no reading
+of its page, and the actuation behind the status held no whole volume listing or took a store error at its
+attach record step, the status reads `zones.flags.volumes` or `zones.flags.store` false, whatever the tick's own
+listing and store reads gave (`PageReads` and `Builder::finish` in `failover/report/status/build.rs`, filled by
+`ZoneLoop::actuate` and its attach record step). A loop that runs the survey alone, as the zone
+reconciler service does, carries no such reading, and its two flags read as its survey gave them.
 
 The count leaves out an owner that reads unknown or in conflict, a shard with no record, and a new shard whose
 host has not started while that host does not read lost. It leaves out a shard whose row reads class `Cold`: its
@@ -111,8 +121,12 @@ lost on a directory retirement, or on report silence beside instance evidence, a
 instance that two complete listings in a row leave out, ends with the next listing that shows the instance. The
 36 cover the time a lost verdict takes to stand again behind a listing gap: the stopped dwell of 300 s at the
 default tick, and the silent window of six report periods. A status that counts no shard while its store,
-instance or volume flag reads false is held and counts as no clear status. A run short of six statuses starts
-again behind one clear status. On the service of this tree, which reads no host report, the loop reads a host
+instance or volume flag reads false is held and counts as no clear status. The volume flag and the store flag
+answer for the actuation behind a status as well, as the stretch behind the bump states, so a listing that fails
+on every second tick ends no run and a page read that fails tick after tick ends no firing. A run short of six
+statuses starts again behind one clear status. The row counts the zone and fires once for a run: a second owner
+lost while a firing stands, at `E = 0` or behind an unread listing, raises no second ticket, so read the count on
+each document. On the service of this tree, which reads no host report, the loop reads a host
 lost only where the directory retires it ([RB-activation](RB-activation.md) states what that service reads of
 its hosts).
 
@@ -163,11 +177,16 @@ that `fresh-refused` and `retirement-parked-fresh` read, as [RB-activation](RB-a
   verdicts as counts of the zone, not by host.
 - **Timeout:** none.
 - **Deviation:** the count reads 0 on a later document: that ends nothing by itself, since a held status, a
-  listing gap and, behind the bump, an unread page each read 0. Step U2 decides each candidate by its records.
+  listing gap and, behind the bump, a page that no step read each read 0. Step U2 decides each candidate by its records.
   During a long outage of the report source, or behind two gaps of the instance listing, the firing can end
   while the loss stands, and a second ticket then names the same loss. A status that leaves the zone out counts
-  as a clear status. Behind the bump a blocked state of the shard, the operator hold and the zone host hold each
-  withhold the attach record step, so page 0 is not read and the statuses built meanwhile count as clear ones.
+  as a clear status. Behind the bump a row of state `RetirementRequested`, `VolumeImpaired` or `LossUnconfirmed`,
+  the operator hold and the zone host hold each
+  withhold the attach record step, so page 0 is not read and the statuses built meanwhile count as clear ones
+  where their store, instance and volume flags read true. A
+  shard that reads class `Blocked` by its owner's entry alone, as beside a held or parked owner, keeps its
+  enrollment, and its step still reads the page (`Zone::assess` of the loop's plan, `entry_class`
+  in `failover/report/status/build.rs`).
 - **Retry or reconcile:** read the next document.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the document, the escalation, and the alarm record where the row fired.
@@ -180,7 +199,7 @@ that `fresh-refused` and `retirement-parked-fresh` read, as [RB-activation](RB-a
 - **Target proof:** the document step U1 kept, or the one the `need-fresh` row recorded.
 - **Action:** take the candidate rows from the document's top-level `shards`, since `part.rows` names at most 32
   shards. Under a loop that runs the survey alone the candidates are the rows of state `Initial`,
-  `VolumeImpaired`, `LossUnconfirmed` or `RetirementRequested`; under a loop that actuates they are the rows of
+  `VolumeImpaired` or `LossUnconfirmed`; under a loop that actuates they are the rows of
   class `Fresh` or `Blocked`. A shard that `need-fresh` sent is a candidate whatever its row reads. Decode each
   candidate's shard record with `kestrike-record 'shard#<shard>'`
   ([reading a store record](README.md#reading-a-store-record)) and record its `ver:`, `reach:`, `generation:`,

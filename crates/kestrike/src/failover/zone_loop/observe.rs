@@ -28,9 +28,9 @@
 //! - ANSWERED-SILENCE: an unanswered report read, a report that marks a recorded earlier boot as returning, and a
 //!   tick that ends at the directory restart the silent window a loss from silence needs ([`tick_evidence`]).
 //!   A call more than `LISTING_GAP_TICKS` tick periods of loop time after the previous call restarts every zone
-//!   host's window. A call that also exceeds the REPORT-GAP bound marks every zone host's
-//!   read unanswered. `admit` forgets the report stamps of each host `Directory::rekeyed` names, which restarts that
-//!   host's window, and the tag of its last accepted report and its refused digests.
+//!   host's window. A call that is also more than that many periods after the previous call's [`gap_origin`] marks
+//!   every zone host's read unanswered. `admit` forgets the report stamps of each host `Directory::rekeyed` names,
+//!   which restarts that host's window, and the tag of its last accepted report and its refused digests.
 //! - DIRECTORY-SUCCESSION: a loop admits its first snapshot of the bounds' zone, then a snapshot that repeats the
 //!   last admitted one with its report keys or that `Directory::succeeds` admits over it; any other ends the tick
 //!   as [`Source::Succession`]. The succession rule spans the ticks of one `ZoneLoop`. When an admitted snapshot

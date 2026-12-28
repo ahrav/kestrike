@@ -2,9 +2,6 @@
 //!
 //! - PROVED-LOSS: [`drive`] returns `Runs(receipt.phase)` for a matching, unheld receipt after checking for exhaustion
 //!   and a newly latched hold.
-//! - WRITE-ORDER: a replacement tick that writes uses one of these call sequences: `Reconciler::claim`,
-//!   `create_attempt`, `record_attach_bound`, `supersede` followed by `retire`, or `retire_created` followed by
-//!   `abandon`.
 //! - ATTEMPTS-BY-LIST: `abandon` retires the attempt's disk, so the directory's disk list bounds the attempts.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -326,10 +323,17 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         let record = &records.record;
         let (verdict, decision) = match self.reconciler.claim(gate, record.shard, evidence) {
-            Ok(Some(read)) => match (read.value().held, read.value().request) {
-                (true, made) => (Verdict::Wait(Reason::Held), Decision::Hold(Some(made))),
-                (false, made) => (Verdict::Advance, Decision::Provision(made)),
-            },
+            Ok(Some(read)) => {
+                let held = read.value();
+                if held.held && matches!(held.phase, Phase::Created(_)) {
+                    let kept = (held.request, held.attempt);
+                    self.hold_barred.insert(record.shard, kept);
+                }
+                match (held.held, held.request) {
+                    (true, made) => (Verdict::Wait(Reason::Held), Decision::Hold(Some(made))),
+                    (false, made) => (Verdict::Advance, Decision::Provision(made)),
+                }
+            }
             Ok(None) => return (Verdict::Wait(Reason::Moved), None),
             Err(error) => return (self.failed(error), None),
         };

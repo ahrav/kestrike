@@ -7,6 +7,6 @@
     "output": "unix user <user>; aws role <role>; github app installation on one repository, reduced: it may not write workflow files"
   },
   "output": "the token may not write workflow files: github.com's answer to its making lists no permission workflows, and it lists contents=read, metadata=read\n",
-  "ran": "2026-12-27T12:20:36Z",
+  "ran": "2026-12-27T17:03:33Z",
   "refused": true
 }
