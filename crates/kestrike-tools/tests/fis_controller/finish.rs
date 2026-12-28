@@ -435,6 +435,33 @@ fn a_passing_case_the_lane_leaves_uncredited_is_inconclusive_with_the_lane_reaso
     told.uncredited(0);
 }
 
+/// The lane leaves an entry with its exit event `end` and no `summary` for a case whose
+/// transcript it could not read. The receipt here holds such an entry with an exit of 101, as a
+/// failed test leaves it, and the lane's sentence on the transcript. The verdict is INCONCLUSIVE
+/// and the reason says that the test's result was not read: a controller that takes the absent
+/// `summary` as one with no failed line says that the test passed.
+#[test]
+fn a_case_whose_transcript_the_lane_did_not_read_is_inconclusive_and_not_called_passing() {
+    let close = |closing: &mut Closing| {
+        closing.credited = "false";
+        closing.first_failure =
+            r#""case has a transcript at '/run/case.stderr' that cannot be read""#;
+        closing.cases = Some(r#"[{"id": "case", "exit": 101, "end": {"kind": "exit"}}]"#);
+        closing.exit = 1;
+    };
+    let lane = LanePlan::default();
+    let plan = Plan::default();
+    let told = told("end-unread", LATENCY, &[], plan, lane, close, vec![]);
+    assert_eq!(told.ended.verdict(), "INCONCLUSIVE");
+    assert_eq!(
+        told.ended.failure(),
+        "the case's lane receipt is uncredited and its test's result was not read: \
+         case has a transcript at '/run/case.stderr' that cannot be read"
+    );
+    assert!(told.ended.proof());
+    told.uncredited(0);
+}
+
 #[test]
 fn a_lane_receipt_with_malformed_cases_is_inconclusive_and_still_written() {
     for cases in ["[null]", r#"[{"id": "case", "summary": [7]}]"#] {

@@ -30,6 +30,18 @@
 //! transcripts are read whole behind the start, and the observer's log is read whole ahead of the
 //! start and behind it.
 //!
+//! The entry's `summary`, `executed`, `witness_counts`, `missing_witnesses` and `closed` are read
+//! from the case's two transcripts. A transcript that the host module's reader does not return
+//! fails the role, and the entry then holds none of the five: an unread stream is not recorded
+//! as one that printed nothing. The failure's sentence names the transcript's path and is the
+//! role's first failure only where no earlier failure stands. In either case the entry shows
+//! it: one that holds `end` and no `summary` is of a case whose transcript the lane did not
+//! read.
+//!
+//! The abrupt-death evidence is opened only at the path the environment holds under the name of
+//! the profile's `evidence`. With that variable unset the case is unrun, as where the path names
+//! no regular file, and the lane opens no path for it.
+//!
 //! A case whose entry records a mappings file starts with [`RECORD_SHA256`] set to the digest of
 //! the read ahead of its start, the `sha256` of the entry's `mappings`, so the case can hold the
 //! record it acts on to the one the lane read. The lane sets the variable itself, as it sets
@@ -222,17 +234,17 @@ impl Execution<'_> {
         if let Some(Value::String(evidence)) = self.profile().get("evidence").cloned()
             && !evidence.is_empty()
         {
-            let path =
-                value_of(&environment, &evidence).unwrap_or_else(|| Text::from("/nonexistent"));
-            let file = match evidence_file(&path) {
-                Ok(Some(file)) => file,
-                Ok(None) => {
+            let path = value_of(&environment, &evidence);
+            let (path, file) = match (path.as_ref().map_or(Ok(None), evidence_file), path) {
+                (Ok(Some(file)), Some(path)) => (path, file),
+                (Err(error), Some(path)) => return Err(self.faulted(unread(&path, &error))),
+                // No variable, which names no path to open, or no regular file at its path.
+                _ => {
                     let unrun = text!("no abrupt-death evidence named by ", &evidence);
                     entry.insert("unrun", Value::String(unrun.clone()));
                     self.fail(text!(id, " unrun: ", unrun));
                     return Ok(());
                 }
-                Err(error) => return Err(self.faulted(unread(&path, &error))),
             };
             let digest = match crate::guest_binder::sha256(&file) {
                 Ok(digest) => digest,
@@ -482,6 +494,11 @@ impl Execution<'_> {
         }
     }
 
+    /// `after_case` records the case's exit and its exit event, then what its two transcripts
+    /// print. A transcript that the host module's reader does not return fails the role ahead of
+    /// every verdict, by a sentence with its path that is the role's first failure where no
+    /// earlier one stands, and the entry then holds none of `summary`, `executed`,
+    /// `witness_counts`, `missing_witnesses` and `closed`.
     #[expect(clippy::too_many_arguments)]
     fn after_case(
         &mut self,
@@ -515,9 +532,17 @@ impl Execution<'_> {
             Ok(event) => entry.insert("end", event.map_or(Value::Null, Value::Object)),
             Err(error) => return Err(self.faulted(Text::from(error.to_string()))),
         }
-        let mut output = read(stdout).unwrap_or_default();
-        output.push_str("\n");
-        output.push_text(&read(stderr).unwrap_or_default());
+        let mut output = Text::new();
+        for (path, between) in [(stdout, ""), (stderr, "\n")] {
+            let Some(transcript) = read(path) else {
+                let at = Text::from_os(path.as_os_str()).repr();
+                let reason = text!(id, " has a transcript at ", at, " that cannot be read");
+                self.fail(reason);
+                return Ok(());
+            };
+            output.push_str(between);
+            output.push_text(&transcript);
+        }
         let prefix = Text::from("test result:");
         let summary: Vec<Text> = output
             .splitlines()

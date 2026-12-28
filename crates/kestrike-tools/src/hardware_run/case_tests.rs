@@ -401,6 +401,36 @@ fn a_profile_s_evidence_gate_runs_a_case_only_with_a_regular_file_and_records_it
     assert!(matches!(ran.get("evidence"), Value::Object(_)));
 }
 
+/// With the variable that the profile names for the abrupt-death evidence unset, the case is
+/// unrun and its entry holds no `evidence`: the recorded row holds the entry whole. A lane that
+/// opens a path of its own for the unset variable leaves the same entry where no regular file
+/// stands there, so the case shows the absence of that open by the source: outside its comments
+/// the module spells no path from the root, the literal closing behind each `"/` of it, as in
+/// its test of an absolute path input. A run that counts the lane's opens could show it as well,
+/// as the fixture `answering` of the crate's integration cases reports each call of one system
+/// call number; this case attempts none, since that count is of every open of the thread and
+/// names no path. The check lets through a default text in the variable's place, which opens
+/// the working directory, and a relative literal.
+#[test]
+fn an_unset_evidence_variable_leaves_the_case_unrun_and_the_module_spells_no_path_to_open() {
+    let ran = replayed("evidence-unnamed");
+    assert_eq!(ran.entry.get("evidence"), None);
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/hardware_run/case.rs");
+    let file = fs::read_to_string(&source).expect("the module's file reads");
+    let code = crate::rust_text::code_text(&file, &source).expect("the file's comments close");
+    let spelled: Vec<&str> = code
+        .split("\"/")
+        .skip(1)
+        .filter(|behind| !behind.starts_with('"'))
+        .map(|behind| behind.lines().next().unwrap_or_default())
+        .collect();
+    assert!(
+        spelled.is_empty(),
+        "{} spells a path from the root: {spelled:?}",
+        source.display()
+    );
+}
+
 #[test]
 fn a_regular_evidence_file_that_does_not_open_ends_the_role_as_a_fault() {
     let row = recorded("evidence-closed");
@@ -936,6 +966,109 @@ fn a_case_stopped_at_its_deadline_fails_with_its_stop_and_records_no_exit() {
 fn a_closing_line_in_the_output_of_a_passing_case_fails_the_case() {
     let ran = replayed("closing");
     assert_eq!(ran.get("exit"), integer(0));
+}
+
+const CLOSING: &str = "close requested by SIGTERM";
+
+/// A profile whose role declares [`CLOSING`] as its closing line.
+fn closing() -> Object {
+    profile(&format!(r#"{{"closing":"{CLOSING}"}}"#), "{}")
+}
+
+/// The stand-in prints the role's closing line on one stream and the passing summary on the
+/// other, puts a directory in the place of the first stream's transcript and exits 0. The lane's
+/// read of that transcript behind the case gives no text, for the superuser as well, and the case
+/// fails by a sentence that names the transcript. Its entry holds its exit and its exit event and
+/// none of `summary`, `executed`, `witness_counts`, `missing_witnesses` and `closed`. A lane that
+/// takes the unread stream as an empty one records `closed` as null and fails nothing here.
+#[test]
+fn a_transcript_the_lane_cannot_read_fails_the_case_and_its_entry_holds_none_of_the_five_members() {
+    for (stream, printed, other) in [("stdout", "out", "err"), ("stderr", "err", "out")] {
+        let ran = went(&format!("unread-{stream}"), closing(), &[], |bench| {
+            let run = format!("{}/artifacts/ci-7-1-hardware-host-pair-owner", bench.root());
+            let transcript = format!("{run}/the-case.{stream}");
+            bench.set(printed, &format!("{CLOSING}\n"));
+            bench.set(other, PASSED);
+            let replace = format!(
+                "/usr/bin/unlink '{transcript}' && /usr/bin/mkdir '{transcript}'\nexit 0\n"
+            );
+            bench.set("then", &replace);
+        });
+        ran.failed(&format!(
+            "the::case has a transcript at \
+             '{{root}}/artifacts/ci-7-1-hardware-host-pair-owner/the-case.{stream}' that cannot be read"
+        ));
+        let members = [
+            "command",
+            "end",
+            "exit",
+            "expected",
+            "id",
+            "ignored",
+            "inputs",
+            "listed",
+            "mappings",
+            "mappings_after",
+            "registry_cause",
+            "restoration",
+            "seconds",
+            "start",
+        ];
+        assert_eq!(ran.names(), members, "{stream}");
+        assert_eq!(ran.get("exit"), integer(0), "{stream}");
+        let Value::Object(end) = ran.get("end") else {
+            panic!("{stream}: the entry records its exit event");
+        };
+        let exited = (Some(&text("exit")), Some(&integer(0)));
+        assert_eq!((end.get("kind"), end.get("status")), exited, "{stream}");
+        assert_eq!(ran.kinds, ["start", "exit"], "{stream}");
+    }
+}
+
+/// The read of the transcripts stands ahead of the kill's and the stop's verdicts. Each row calls
+/// `after_case` with a directory in the place of standard error's transcript: for a role with a
+/// `kill` whose entry holds no `killed`, and for an entry with a `stop` and no exit status. The
+/// role's failure is the transcript's sentence, and the entry keeps what it held, gains its
+/// `exit` and its `end`, and holds no `summary`, `executed`, `witness_counts`,
+/// `missing_witnesses` or `closed`. A lane that gives the kill's or the stop's verdict first
+/// fails the first row's role by `was not killed at its declared point` and the second's by
+/// `stopped by deadline`.
+#[test]
+fn an_unread_transcript_fails_the_role_ahead_of_the_kill_s_and_the_stop_s_verdicts() {
+    let killing = r#"{"ready":"READY","kill":0}"#;
+    for (role, status, before, after) in [
+        (
+            killing,
+            Some(0),
+            r#"{"id":"the::case"}"#,
+            r#"{"id":"the::case","exit":0}"#,
+        ),
+        (
+            "{}",
+            None,
+            r#"{"id":"the::case","stop":"deadline"}"#,
+            r#"{"id":"the::case","stop":"deadline","exit":null}"#,
+        ),
+    ] {
+        let bench = Bench::new("unread-ahead", profile(role, "{}"));
+        let host = bench.host();
+        let mut execution = bench.execution(&host, &[], Path::new("/proc"));
+        let case = object(&cases(execution.role())[0]).clone();
+        let mut entry = parsed(before);
+        let id = Text::from("the::case");
+        let (out, err) = (bench.at("out"), bench.at("unread"));
+        fs::create_dir(&err).expect("the directory is made");
+        let ended = execution.after_case(&case, &id, &mut entry, status, &out, &err, false);
+        assert!(ended.is_ok(), "{role}");
+        let failure = execution.first_failure().map(ToString::to_string);
+        let unread = format!(
+            "the::case has a transcript at '{}/unread' that cannot be read",
+            bench.root()
+        );
+        assert_eq!(failure, Some(unread), "{role}");
+        assert!(entry.remove("end").is_some(), "{role}");
+        assert_eq!(entry, parsed(after), "{role}");
+    }
 }
 
 #[test]

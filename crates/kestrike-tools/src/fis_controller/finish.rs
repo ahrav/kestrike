@@ -44,6 +44,9 @@ struct Reading {
     data: Vec<u8>,
     credited: bool,
     failed: bool,
+    /// An entry holds `end` and no `summary`, as the lane leaves the entry of a case whose
+    /// transcript it could not read: no summary line says whether that case's test failed.
+    unread: bool,
     died: Option<Integer>,
     first_failure: Option<Value>,
     manifest_sha256: Option<Value>,
@@ -234,8 +237,14 @@ impl<C: Case> Episode<'_, C> {
                 self.disprove(record, reason)?;
             } else {
                 let first = reading.first_failure.as_ref();
+                let result = if reading.unread {
+                    "and its test's result was not read: "
+                } else {
+                    "with its test passing: "
+                };
                 let reason = text!(
-                    "the case's lane receipt is uncredited with its test passing: ",
+                    "the case's lane receipt is uncredited ",
+                    result,
                     str_of(first.unwrap_or(&Value::Null))
                 );
                 self.fail(record, inconclusive, reason, None)?;
@@ -460,12 +469,17 @@ fn read_receipt(
             break;
         }
     }
+    let unread = cases.iter().any(|entry| {
+        matches!(entry, Value::Object(entry)
+            if entry.get("end").is_some() && entry.get("summary").is_none())
+    });
     let first_failure = hardware.remove("first_failure");
     let manifest_sha256 = hardware.remove("manifest_sha256");
     Some(Reading {
         data,
         credited,
         failed,
+        unread,
         died,
         first_failure,
         manifest_sha256,
