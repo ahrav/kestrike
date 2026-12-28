@@ -1581,14 +1581,8 @@ fn a_patience_below_one_microsecond_ends_the_close_at_its_first_unproven_quiesce
 fn held_following<'s, 'a>(
     storage: &'s Storage<TestPlatform>,
     arena: &'a BufferArena<TestPlatform>,
-) -> (
-    Reserved<'s, 'a>,
-    SimControl,
-    gate_fixture::Control,
-    CommandToken,
-) {
-    let (mut soak, control, registry) =
-        reserved_soak_over(storage, arena, SMALL_BODIES, st1_device());
+) -> (Reserved<'s, 'a>, SimControl, CommandToken) {
+    let (mut soak, control, _) = reserved_soak_over(storage, arena, SMALL_BODIES, st1_device());
     publish(&mut soak, 0);
     assert_eq!(soak.read(0), Ok(()));
     let mut following = None;
@@ -1617,8 +1611,10 @@ fn held_following<'s, 'a>(
         "premise: the GET ended, and one following read went out behind it"
     );
     let following = following.expect("premise: the device holds the following read");
-    (soak, control, registry, following)
+    (soak, control, following)
 }
+
+type Turns = Rc<Cell<Option<(u64, u32)>>>;
 
 #[test]
 fn a_close_whose_patience_ends_inside_the_wait_for_a_following_read_asks_the_driver_s_stop() {
@@ -1627,18 +1623,37 @@ fn a_close_whose_patience_ends_inside_the_wait_for_a_following_read_asks_the_dri
     const STANDS: Option<u64> = Some(1);
     let storage = soak_storage(&SMALL_BODIES, TestPlatform::heap(4096));
     let arena = sim_arena();
-    let (mut soak, control, _registry, _following) = held_following(&storage, &arena);
+    let (mut soak, control, _following) = held_following(&storage, &arena);
     let held = arena.report(PoolKind::ReadResponse).free;
     set_clock(&storage, &[STANDS]);
     control.set_quiesce(QuiesceMode::Reset);
     soak.config.patience = PATIENCE;
     let at = soak.now();
-    soak.clock = Some(Stepped::by(at, STEP).within(4_096));
+    let trace = Trace::of(|| false);
+    soak.clock = Some(Stepped::by(at, STEP).within(4_096).traced(&trace));
+    let turns: Turns = Rc::default();
+    let (counted, read) = (Rc::clone(&turns), Rc::clone(&trace));
+    super::AT_QUIESCE.set(Some(Box::new(move || {
+        let (first, turns) = counted.get().unwrap_or((read.last(), 0));
+        counted.set(Some((first, turns + 1)));
+    })));
     let ended = soak.close();
+    super::AT_QUIESCE.take();
+    let (first, turns) = turns.get().expect("premise: the close reached its quiesce");
+    assert!(
+        turns >= 3,
+        "premise: the close waited for the following read ahead of the stop, in {turns} turns"
+    );
     assert_eq!(ended.failure, None);
     assert!(
         matches!(ended.closed, Closed::Drained(_)),
         "the held read never returns, so the close drains only behind the driver's proven stop"
+    );
+    let patience = u64::try_from(PATIENCE.as_micros()).unwrap();
+    assert!(
+        trace.last() - first <= patience + 8 * STEP,
+        "the stop is asked a few readings behind the patience: the wait began at {first} and the last reading is {}",
+        trace.last()
     );
     let receipt = String::from_utf8(ended.receipt).expect("the receipt is text");
     let last = receipt.lines().last().expect("the receipt holds a line");
@@ -1657,6 +1672,63 @@ fn a_close_whose_patience_ends_inside_the_wait_for_a_following_read_asks_the_dri
 }
 
 #[test]
+fn a_close_that_ends_its_wait_for_a_following_read_gives_the_stop_a_patience_of_its_own() {
+    const PATIENCE: Duration = Duration::from_secs(1);
+    const STEP: u64 = 10_000;
+    const STANDS: Option<u64> = Some(1);
+    let storage = soak_storage(&SMALL_BODIES, TestPlatform::heap(4096));
+    let arena = sim_arena();
+    let (mut soak, control, _following) = held_following(&storage, &arena);
+    let held = arena.report(PoolKind::ReadResponse).free;
+    set_clock(&storage, &[STANDS]);
+    control.set_quiesce(QuiesceMode::AllReturned);
+    soak.config.patience = PATIENCE;
+    let patience = u64::try_from(PATIENCE.as_micros()).unwrap();
+    let at = soak.now();
+    let trace = Trace::of(|| false);
+    soak.clock = Some(Stepped::by(at, STEP).traced(&trace));
+    let turns: Turns = Rc::default();
+    let proven_at = Rc::new(Cell::new(None));
+    let (counted, read) = (Rc::clone(&turns), Rc::clone(&trace));
+    let (proves, device) = (Rc::clone(&proven_at), control.clone());
+    super::AT_QUIESCE.set(Some(Box::new(move || {
+        let (first, turns) = counted.get().unwrap_or((read.last(), 0));
+        let turns = turns + 1;
+        counted.set(Some((first, turns)));
+        if proves.get().is_none() && read.last() - first > patience {
+            proves.set(Some(turns + 3));
+        }
+        if proves.get() == Some(turns) {
+            device.set_quiesce(QuiesceMode::Reset);
+        }
+    })));
+    let ended = soak.close();
+    super::AT_QUIESCE.take();
+    let (first, turns) = turns.get().expect("premise: the close reached its quiesce");
+    assert_eq!(
+        proven_at.get(),
+        Some(turns),
+        "the stop answered Pending behind the wait's end and was asked again inside its own patience, in {turns} turns"
+    );
+    assert_eq!(ended.failure, None);
+    assert!(
+        matches!(ended.closed, Closed::Drained(_)),
+        "the stop proven at its later ask drains the close"
+    );
+    assert!(
+        trace.last() - first > patience && trace.last() - first <= patience + 16 * STEP,
+        "a patience in the wait and a few readings of the stop: the wait began at {first} and the last reading is {}",
+        trace.last()
+    );
+    let pool = arena.report(PoolKind::ReadResponse);
+    assert_eq!(
+        (pool.free, pool.quarantined),
+        (held + 1, 0),
+        "behind the proven stop the following read's buffer is back in its pool"
+    );
+}
+
+#[test]
 fn a_close_counts_the_stop_s_patience_from_the_end_of_its_wait_for_a_following_read() {
     const STEP: u64 = 10_000;
     const WAITING: usize = 64;
@@ -1664,7 +1736,7 @@ fn a_close_counts_the_stop_s_patience_from_the_end_of_its_wait_for_a_following_r
     let samples = platform.sample_counter();
     let storage = soak_storage(&SMALL_BODIES, platform);
     let arena = sim_arena();
-    let (mut soak, control, _registry, following) = held_following(&storage, &arena);
+    let (mut soak, control, following) = held_following(&storage, &arena);
     let held = arena.report(PoolKind::ReadResponse).free;
     let mut script = vec![Some(1); WAITING];
     script.push(Some(1 + 250_000_000));
@@ -1700,9 +1772,10 @@ fn a_close_counts_the_stop_s_patience_from_the_end_of_its_wait_for_a_following_r
         "the driver's stop stays unproven, so the close keeps the volume"
     );
     let patience = u64::try_from(SMALL_BODIES.patience.as_micros()).unwrap();
+    let ran = trace.last() - ended_at;
     assert!(
-        trace.last() - ended_at > patience,
-        "the stop had its whole patience behind the wait: the close began at {at}, the close ahead of the wait's end at {ended_at} and its last reading is {}",
+        ran > patience && ran <= patience + 16 * STEP,
+        "the stop had one patience behind the wait: the close began at {at}, the close ahead of the wait's end at {ended_at} and its last reading is {}",
         trace.last()
     );
     let pool = arena.report(PoolKind::ReadResponse);

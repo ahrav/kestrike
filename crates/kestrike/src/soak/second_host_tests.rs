@@ -60,7 +60,7 @@ struct Run {
     line: String,
     served: bool,
     writes: usize,
-    reads: usize,
+    complete: u64,
     published: usize,
     format: Option<FormatId>,
     record: ShardRecord,
@@ -205,13 +205,15 @@ fn closed(scene: Scene<'_, '_, '_, '_>, setup: &Setup, opening: Opening) -> Run 
     let (served, format) = (soak.witnesses().served, soak.volume.format_id());
     let published = soak.published.iter().flatten().count();
     let ended = soak.close();
+    let (Closed::Drained(volume) | Closed::Retained(volume)) = &ended.closed;
+    let complete = volume.report().complete;
     let text = String::from_utf8(ended.receipt).unwrap();
     Run {
         failure: ended.failure,
         line: text.lines().last().unwrap_or_default().to_owned(),
         served,
         writes: opening.control.accepted(Operation::Write),
-        reads: opening.control.accepted(Operation::Read),
+        complete,
         published,
         format,
         record: shard_record(&setup.state),
@@ -248,7 +250,10 @@ fn formatted(setup: &mut Setup, device: &Media) -> Run {
         fresh.published > 0 && fresh.writes > 2,
         "fills wrote past the two roots: {fresh:?}"
     );
-    assert!(fresh.reads > 0, "{fresh:?}");
+    assert!(
+        fresh.complete > 0,
+        "a GET of a published object ended whole: {fresh:?}"
+    );
     assert!(fresh.format.is_some(), "{fresh:?}");
     assert_eq!(fresh.record.label, committed(&fresh), "{fresh:?}");
     fresh
@@ -363,6 +368,15 @@ fn a_second_host_s_soak_over_an_st1_volume_that_a_first_host_s_soak_still_holds_
             let case = format!("the first host's soak open, run {at} of the second");
             let run = refused_with_nothing_written(&mut second, &device, None, &case);
             assert_eq!(run.record.attempts, at + 1, "{case}: {run:?}");
+            let against = match at {
+                0 => std::cmp::Ordering::Equal,
+                _ => std::cmp::Ordering::Greater,
+            };
+            assert_eq!(
+                run.session.cmp(&opening.session),
+                against,
+                "{case}: the run's session against the open run's: {run:?}"
+            );
         }
         scene.until(|_| false);
         closed(scene, first, opening)
