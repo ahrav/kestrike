@@ -27,6 +27,7 @@ mod instant_tests;
 pub(super) mod instants;
 mod instants_tests;
 pub(super) mod load;
+mod load_tests;
 mod ops;
 mod ops_tests;
 pub(super) mod owner;
