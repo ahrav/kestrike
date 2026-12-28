@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::failover::arbiter::Partition;
 use crate::failover::records::{Host, ShardRecord};
 use crate::failover::retire::Target;
 use crate::failover::sim::host;
@@ -12,7 +13,7 @@ use crate::failover::zone_loop::evidence::{Instance, InstanceState, StatusCheck}
 use crate::storage::seeded::SplitMix64;
 use crate::storage::store::Key;
 
-use super::actuate::{Cell, owner, shard};
+use super::actuate::{Cell, census_of, owner, shard};
 use super::config::config_of;
 use super::directory::{entry, instance};
 use super::outside_zone_size::across;
@@ -228,13 +229,9 @@ fn line(life: &Life) -> String {
     )
 }
 
-/// Runs each row of the file that `OZS_LIVES` names: `hosts partitions colors shards cap handed rounds seeds`, where
+/// The rows of the file that `OZS_LIVES` names: `hosts partitions colors shards cap handed rounds seeds`, where
 /// `seeds` 0 replaces the hosts in turn.
-#[test]
-fn outside_replaced_hosts_of_the_rows() {
-    if std::env::var_os("OZS_COUNTS").is_none() {
-        return eprintln!("not run: OZS_COUNTS asks for the counts");
-    }
+fn named_lives() -> Vec<Life> {
     let path = std::env::var("OZS_LIVES").expect("OZS_LIVES names the rows");
     let text = std::fs::read_to_string(path).unwrap();
     let mut lives = Vec::new();
@@ -275,7 +272,15 @@ fn outside_replaced_hosts_of_the_rows() {
             });
         }
     }
-    across(&lives, line);
+    lives
+}
+
+#[test]
+fn outside_replaced_hosts_of_the_rows() {
+    if std::env::var_os("OZS_COUNTS").is_none() {
+        return eprintln!("not run: OZS_COUNTS asks for the counts");
+    }
+    across(&named_lives(), line);
 }
 
 /// The sizing page's zone, 111 shards on 26 hosts of two colors, with its hosts replaced in turn.
@@ -345,4 +350,116 @@ fn outside_each_shard_of_a_host_lost_behind_six_replacements_gets_an_owner_again
         Vec::<u32>::new(),
         "{named:?} with {free} roles free; ticks to an owner {bare:?} and {stood:?}; {reads:?}"
     );
+}
+
+/// The most roles of one live host: the shards it owns, and those that name it standby or in their census entry.
+fn most_roles(cell: &Cell) -> usize {
+    let census = census_of(cell.store());
+    let mut held: BTreeMap<Host, usize> = BTreeMap::new();
+    for (_, record) in records(cell) {
+        let slot = census.as_ref().and_then(|census| census.slot(record.shard));
+        let mut named = vec![record.owner];
+        named.extend(record.standby);
+        named.extend(slot.map(|entry| entry.host));
+        named.sort_unstable();
+        named.dedup();
+        for host in named.into_iter().filter(|&host| live(cell, host)) {
+            *held.entry(host).or_default() += 1;
+        }
+    }
+    held.into_values().max().unwrap_or(0)
+}
+
+/// What the loss of `lost` at once does: their shards, the most of them that one host takes over, the ticks to the last
+/// takeover and to the last standby, the most roles that a live host held on any tick, and the shards left with no
+/// live owner and with no standby once 140 ticks change neither count.
+fn behind(cell: &mut Cell, lost: &[u64]) -> String {
+    let gone = |host: Host| lost.contains(&host.get());
+    let mut by: BTreeMap<Host, usize> = BTreeMap::new();
+    let (mut owned, mut named) = (0, 0);
+    for (_, record) in records(cell) {
+        named += usize::from(record.standby.is_some_and(gone));
+        if gone(record.owner) {
+            owned += 1;
+            if let Some(standby) = record.standby.filter(|&standby| !gone(standby)) {
+                *by.entry(standby).or_default() += 1;
+            }
+        }
+    }
+    lost.iter().for_each(|&host| cell.lose(host));
+    let down = |cell: &Cell| {
+        let down = records(cell).filter(|(_, record)| !live(cell, record.owner));
+        down.count()
+    };
+    let (mut held, mut still, mut tick) = ((down(cell), left(cell)), 0, 0);
+    let (mut taken, mut stood, mut roles) = (0, 0, most_roles(cell));
+    while held != (0, 0) && still < 140 {
+        tick += 1;
+        wait(cell, 1);
+        let now = (down(cell), left(cell));
+        if now.0 < held.0 {
+            taken = tick;
+        }
+        if now.1 < held.1 {
+            stood = tick;
+        }
+        still = if now == held { still + 1 } else { 0 };
+        held = now;
+        roles = roles.max(most_roles(cell));
+    }
+    format!(
+        "owned {owned}\tnamed {named}\tone host took {}\tlast takeover {taken}\tlast standby {stood}\tmost roles {roles}\tno owner {}\tno standby {}",
+        by.into_values().max().unwrap_or(0),
+        held.0,
+        held.1 - held.0,
+    )
+}
+
+fn members(cell: &Cell, partition: u32) -> Vec<u64> {
+    let listing = cell.fixture.listing.as_ref().unwrap();
+    let of = listing.hosts.iter().filter(|row| {
+        row.placement.partition == Partition(partition)
+            && row.state == DirectoryState::Active
+            && live(cell, row.host)
+    });
+    of.map(|row| row.host.get()).collect()
+}
+
+/// The lives of the file that `OZS_LIVES` names, each ended by the loss of one partition, and by the loss of a host
+/// that owns no shard and stands by for the most, from a zone of its own each time.
+#[test]
+fn outside_replaced_hosts_and_then_a_lost_partition() {
+    if std::env::var_os("OZS_COUNTS").is_none() {
+        return eprintln!("not run: OZS_COUNTS asks for the counts");
+    }
+    let mut lives = Vec::new();
+    for life in named_lives() {
+        lives.extend((0..=life.zone.partitions).map(|lost| (life, lost as u32)));
+    }
+    across(&lives, |(life, lost)| {
+        let (mut cell, _) = lived(life);
+        let ahead = left(&cell);
+        let partition = u64::from(*lost) < life.zone.partitions;
+        let hosts = if partition {
+            members(&cell, *lost)
+        } else {
+            let roles = roles(&cell).into_iter();
+            let idle = roles.filter(|(_, (owned, _))| *owned == 0);
+            let most = idle.max_by_key(|(_, (_, named))| *named);
+            most.map(|(host, _)| vec![host.get()]).unwrap_or_default()
+        };
+        let what = if partition { "partition" } else { "idle host" };
+        format!(
+            "PART\thosts {}\tpartitions {}\tcolors {}\tshards {}\tcap {}\trounds {}\tseed {}\t{what}\tlost {}\tbare ahead {ahead}\t{}",
+            life.zone.hosts,
+            life.zone.partitions,
+            life.zone.colors,
+            life.shards,
+            life.cap,
+            life.rounds,
+            life.seed,
+            hosts.len(),
+            behind(&mut cell, &hosts),
+        )
+    });
 }

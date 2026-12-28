@@ -17,6 +17,9 @@ use crate::failover::records::{Host, ShardRecord};
 use crate::failover::sim::host;
 use crate::storage::seeded::SplitMix64;
 
+/// The window from which on the records name a host that joined, each host having synced the records before.
+const JOINS: u64 = 10;
+
 /// The window of the fault.
 const AT: u64 = 30;
 
@@ -67,6 +70,8 @@ struct Case {
     versions: Option<(Version, Version, BTreeMap<u64, u64>)>,
     /// Pairs `(owner, standby)`, one shard each.
     roles: Vec<(u64, u64)>,
+    /// The roles that the records state ahead of window [`JOINS`], one for each of `roles` with the same owner.
+    before: Option<Vec<(u64, u64)>>,
     /// The hosts that stop at the fault.
     lost: Vec<u64>,
     /// The directed links that carry nothing from the fault on.
@@ -124,12 +129,18 @@ type Moves = BTreeMap<u64, usize>;
 fn run(case: &Case, trial: Trial) -> (Seen, Moves) {
     set_trial(Some(trial));
     let placed = case.first.hosts();
-    let records: Vec<ShardRecord> = (case.roles.iter().zip(1..))
-        .map(|(&(owner, standby), shard)| record(shard, owner, Some(standby)))
-        .collect();
+    let stated_by = |roles: &[(u64, u64)]| -> Vec<ShardRecord> {
+        let rows = roles.iter().zip(1..);
+        rows.map(|(&(owner, standby), shard)| record(shard, owner, Some(standby)))
+            .collect()
+    };
+    let records = stated_by(&case.roles);
     let mut bounds = watch_bounds();
     (bounds.detect.hosts, bounds.shards) = (placed.len().max(12), records.len());
     let mut hosts = Hosts::placed(&placed, records, bounds);
+    if let Some(before) = &case.before {
+        hosts.records = stated_by(before);
+    }
     let stated = |number: u64, version: &Version| {
         let placed = version.hosts();
         let retired = &version.retired;
@@ -153,6 +164,9 @@ fn run(case: &Case, trial: Trial) -> (Seen, Moves) {
         if cut || dropped { Vec::new() } else { vec![0] }
     });
     for window in 0..AT + case.windows {
+        if window == JOINS && case.before.is_some() {
+            hosts.records = stated_by(&case.roles);
+        }
         if window == AT {
             hosts.run_until(at);
             for &h in &case.lost {
@@ -259,6 +273,8 @@ fn told(row: &str, shape: &str, cases: &[Case]) {
         |pairs: &BTreeSet<(u64, u64)>| pairs.iter().map(|(_, o)| *o).collect::<BTreeSet<u64>>();
     let (mut today, mut capped, mut extra, mut fewer) = (0, 0, 0, 0);
     let (mut runs_today, mut runs_capped, mut runs_extra) = (0, 0, 0);
+    // The added owners by who names them: the cut observer alone, with others, and others without it.
+    let mut named_by = (0, 0, 0);
     let mut times = (0, 0);
     let mut example = None;
     let (mut before, mut behind) = (Counts::new(), Counts::new());
@@ -281,6 +297,22 @@ fn told(row: &str, shape: &str, cases: &[Case]) {
                 case.dead, case.lost, case.phase, case.seed
             ));
         }
+        // The observer with the most dead links towards it, the owner left out: the one cut off from the partition.
+        for owner in &more {
+            let inbound = |h: u64| case.dead.iter().filter(|(_, to)| *to == h).count();
+            let hosts = case
+                .first
+                .placed
+                .iter()
+                .map(|(h, _)| *h)
+                .filter(|h| h != owner);
+            let cut = hosts.max_by_key(|&h| inbound(h)).unwrap();
+            let by = pair.capped.0.keys().filter(|(_, named)| named == owner);
+            let by: BTreeSet<u64> = by.map(|(observer, _)| *observer).collect();
+            named_by.0 += usize::from(by.contains(&cut) && by.len() == 1);
+            named_by.1 += usize::from(by.contains(&cut) && by.len() > 1);
+            named_by.2 += usize::from(!by.contains(&cut));
+        }
         let sum = |moves: &Moves| -> usize {
             let of = moves.iter().filter(|(owner, _)| !case.lost.contains(owner));
             of.map(|(_, count)| count).sum()
@@ -291,7 +323,7 @@ fn told(row: &str, shape: &str, cases: &[Case]) {
         moved(case, &pair.capped.0, &mut behind);
     }
     print(&format!(
-        "SOUND\t{row}\t{shape}\truns {}\ttoday {today} in {runs_today}\tcapped {capped} in {runs_capped}\textra {extra} in {runs_extra}\tfewer {fewer}\ttimes {times:?}\t{} ms\t{}",
+        "SOUND\t{row}\t{shape}\truns {}\ttoday {today} in {runs_today}\tcapped {capped} in {runs_capped}\textra {extra} in {runs_extra}\tfewer {fewer}\tby {named_by:?}\ttimes {times:?}\t{} ms\t{}",
         cases.len(),
         begun.elapsed().as_millis(),
         example.unwrap_or_default(),
@@ -307,6 +339,7 @@ fn base(first: &Version, roles: Vec<(u64, u64)>, phase: u64) -> Case {
         first: first.clone(),
         versions: None,
         roles,
+        before: None,
         lost: Vec::new(),
         dead: BTreeSet::new(),
         heals: None,
@@ -577,14 +610,23 @@ fn drawn(sizes: &[u64], change: Change, fault: Fault, loss: u64, draws: &mut Spl
         }
     }
     let named_added = draws.below(2) == 0;
+    // A joined host is named standby of one shard of each owner outside its partition, and owns none.
     let mut roles = full(&older);
-    if grown && named_added {
-        roles = full(&newer);
+    let mut before = None;
+    if let Some(joined) = added.filter(|_| named_added) {
+        before = Some(roles.clone());
+        let mut renamed = BTreeSet::new();
+        for (owner, standby) in &mut roles {
+            if newer.partition(*owner) != newer.partition(joined) && renamed.insert(*owner) {
+                *standby = joined;
+            }
+        }
     }
     let of = |version: &Version, partition: u32| version.members(partition);
     let partition = draws.below(sizes.len() as u64) as u32;
     let either = if draws.below(2) == 0 { &older } else { &newer };
     let mut case = base(&first, roles, draws.below(4));
+    case.before = before;
     (case.beats, case.probes, case.seed) = (loss, loss, draws.next_u64());
     case.windows = 60;
     match fault {
@@ -624,12 +666,18 @@ fn outside_capped_beside_today_on_two_directory_versions() {
         return;
     }
     const LOT: usize = 2_000;
+    let changes = std::env::var("OZS_CHANGES").unwrap_or_default();
     let uneven: [&[u64]; 2] = [&[2, 2, 2, 2], &[3, 3, 3, 3]];
     let shapes = uneven
         .into_iter()
         .chain([&[4, 4, 4, 4][..], &[2, 2, 2, 2, 2, 2][..]]);
     for sizes in shapes {
         for change in [Change::Moved, Change::Retired, Change::Grown] {
+            if !changes.is_empty()
+                && !changes.contains(&format!("{change:?}@{}x{}", sizes.len(), sizes[0]))
+            {
+                continue;
+            }
             for fault in [
                 Fault::Nothing,
                 Fault::LostNewer,
@@ -669,4 +717,54 @@ fn thinned(cases: Vec<Case>) -> Vec<Case> {
         .ok()
         .map(|step| step.parse().unwrap());
     cases.into_iter().step_by(step.unwrap_or(1)).collect()
+}
+
+/// Host 9 joins a zone of eight, and the records name it standby of one shard where `named`. Host 7 still reads the
+/// directory ahead of the join when its agent restarts. Nobody is down and no message is lost: the owners that a
+/// witness names within 60 windows.
+fn named_behind_a_restart(named: bool) -> BTreeSet<u64> {
+    let newer = Version::even(&[3, 2, 2, 2]);
+    let mut older = newer.clone();
+    older.placed.retain(|(h, _)| *h != 9);
+    let before = ring(&older);
+    let mut behind = before.clone();
+    let shard = behind.iter_mut().find(|(owner, _)| *owner == 2).unwrap();
+    shard.1 = 9;
+    let stated_by = |roles: &[(u64, u64)]| -> Vec<ShardRecord> {
+        let rows = roles.iter().zip(1..);
+        rows.map(|(&(owner, standby), shard)| record(shard, owner, Some(standby)))
+            .collect()
+    };
+    let mut hosts = Hosts::placed(&newer.hosts(), stated_by(&behind), watch_bounds());
+    let stated = |number: u64, version: &Version| {
+        let placed = version.hosts();
+        directory_stated(number, (&placed, &[]), &[], host_key, host_key)
+    };
+    hosts.records = stated_by(&before);
+    hosts.relist(stated(1, &older));
+    for h in (1..=9).filter(|&h| h != 7) {
+        let node = hosts.node(h);
+        hosts.nodes[node].listed = Some(stated(2, &newer));
+    }
+    hosts.run_until(10 * H);
+    if named {
+        hosts.records = stated_by(&behind);
+    }
+    hosts.run_until(12 * H);
+    let restarted = hosts.node(7);
+    hosts.restart_agent(restarted);
+    hosts.run_until(72 * H);
+    hosts.witnesses.iter().map(|w| w.owner.get()).collect()
+}
+
+#[test]
+fn outside_a_restarted_agent_on_the_older_directory_keeps_its_shard_where_no_record_names_the_new_host()
+ {
+    assert_eq!(named_behind_a_restart(false), BTreeSet::new());
+}
+
+#[test]
+fn outside_a_restarted_agent_on_the_older_directory_keeps_its_shard_where_a_record_names_the_new_host()
+ {
+    assert_eq!(named_behind_a_restart(true), BTreeSet::new());
 }
