@@ -2129,7 +2129,7 @@ when the step's test selection or the nightly pin changes.
   Rust case declarations. The workspace suite runs the listing and replay
   tests. Schedule and dispatch split every declared case
   between two jobs on the Linux heavy registrations and preserve each case's
-  worker count. In each job the lane step gives the runner a 360-minute
+  worker count. In each job the lane step gives the runner a 410-minute
   deadline inside the step's own 450-minute limit, and the job's limit is 475
   minutes. The Quint judge credits
   one receipt only after rechecking both raw artifacts from that attempt.
@@ -2151,6 +2151,13 @@ when the step's test selection or the nightly pin changes.
   at `verify-receipts credit --job quint --receipt` and in the
   acceptance and readiness judges, as an unsharded host run's does; the
   workflow's aggregate credits a receipt of the workflow's run alone.
+  The deadline comes from two runs of both shards beside each other at
+  `b047608e677d`, with 1,511 cases in shard 0 and 1,542 in shard 1, each on
+  an x86-64 host of its own. On 64 cores with one thread each (AMD EPYC
+  9R45) the shards took 272 and 271 minutes. On 16 cores with two threads
+  each (an m7i.8xlarge) both met the former 360-minute deadline with no
+  failed case and 34 and 11 cases left, which are about 3 minutes and
+  1 minute of work there by the seconds of the first host.
   The original deadline was about twice the 186 minutes the 508 cases of
   that measurement took with eight workers on a
   128-core AMD EPYC 9R14 workstation. Cases added since are outside that
