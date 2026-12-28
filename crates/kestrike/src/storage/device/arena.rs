@@ -436,7 +436,7 @@ impl<P: Platform> BufferArena<P> {
             });
         }
         let nodes = *self.config.nodes();
-        // SAFETY: `base` and `len` are the original base and full extent of the live mapping this platform's `map_hugepages` returned, still owned by the arena.
+        // SAFETY: `base` and `len` are the original base and full extent of the live mapping `self.platform` returned, still owned by the arena.
         unsafe { self.platform.bind(base, len, &nodes) }
             .map_err(os(InitPhase::Placement, region))?;
         // SAFETY: as above.

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-second-moved-shard-pages-beside-the-first-one",
+  "kind": "contract-change",
+  "changed": "The invariant of one obligation record changes, and one row of the alarm catalog with it. alarm-catalog-controls-and-reference-evaluator: moved-unserved states again 0, where it stated no again member, so the row fires at the status that starts its run and at each later status whose count of shards that the loop holds as moved and unserved is above the last one read, where it fired once for an unbroken run over the whole zone and a second such shard paged nobody while the first firing stood. The row states no guard, as before, and the status counts such a shard on a tick that reads none of the shard's records, so a failed store request beside two counted shards fires the row no further time.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "alarm-catalog-controls-and-reference-evaluator",
+    "reason": "Its invariant names moved-unserved among the positive rows of again 0, in the clause on the rows that state no guard on the store flag and in the three clauses on the zone loop's own ticks. Before, the firing that the first counted shard raised stood for as long as the zone counted one, which on a loop that reads no host report is until the loop restarts, and each later shard was counted and fired nothing. rises::a_standing_count_fires_at_its_start_and_on_each_rise_above_the_last_one_read and rises::a_row_whose_count_the_status_carries_reads_a_partial_record_as_a_whole_one hold the row to the rule over hand-written whole and partial counts. The cases of failover::zone_loop::tests::rising_counts hold it over the parts a zone loop builds for two shards whose records change their owner twice with no served tenure: a second shard ten ticks behind the first fires beside it, one counted shard fires once, a monitor that starts while two stand counted fires once, a failed store request beside two fires nothing, and ten ticks that cannot decode the shard's own record keep its count and its one firing."
+  }
+}
