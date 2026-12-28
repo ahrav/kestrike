@@ -122,7 +122,7 @@ pub(in super::super) fn start_behind<A, E>(
 /// # Errors
 ///
 /// In words, with nothing attached: a local record that does not read; a mappings file that does not read, or
-/// that another instance or another boot wrote; and a record the admission refuses, since the host shows no
+/// that names another instance or another boot; and a record the admission refuses, since the host shows no
 /// instance and boot, the record names another instance, or the file holds no device entry of the record's
 /// volume.
 pub(in super::super) fn recorded_pair(

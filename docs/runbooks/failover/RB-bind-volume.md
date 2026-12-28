@@ -3668,9 +3668,10 @@ and put a record of the earlier boot's ID in its place, as the item on `AlreadyB
 shows neither when the file was written nor where a device it names stands. Where the unit
 `kestrike-bind.service` is installed
 and enabled, [The bind at boot](#the-bind-at-boot) comes first: What each end means reads the unit's runs of
-this boot and routes each end. For a bind by hand, the one act is the release that the item on `AlreadyBound`
-of [step 3](#step-3-bind)'s Deviation makes over a record of another boot. That item states the read, the
-two prerequisites, the conditions that the Rollback sets ahead of every release, the command and what
+this boot and routes each end. For a bind by hand, the one act is the release with no option that the third
+entry of the item on `AlreadyBound` of [step 3](#step-3-bind)'s Deviation makes over a record of another
+boot. That entry and the item's reads state the read, the two prerequisites, the conditions that the
+Rollback sets ahead of every release, the command and what
 follows its cleared line, and this section restates none of them. The release clears a record of an earlier
 boot alone, and it refuses and keeps the record in these cases among others: a process holds the lock of
 `{bind_state_dir}` (`Lock(Kind(WouldBlock))`); the record is of another instance (`Mappings(Instance)`); the
@@ -3679,8 +3680,9 @@ the kernel driver of its kind (`Mappings(Boot)`). The release reads that pair an
 recorded address and no serial: another controller of the recorded pair that stands at the volume's
 recorded address on `nvme` passes that check as the volume's own would, so the cleared line does not show
 which volume's controller stands there. A record of the
-running boot is no such record: the release restores its devices, removes it and prints `released`, which
-that item escalates. Only the line
+running boot is no such record: the release restores its devices, or skips a controller whose function has
+left the host, removes it and prints `released` or the skip's line, each of which that item escalates. Only
+the line
 `cleared the record of the earlier boot <boot>`, with the `boot=` value of the read's `record:` line, at exit
 0 leads on, and it leads on as that item states: the release can print a kept line of a staging entry beside
 that line at that status, and the item takes each such entry through the item on a kept staging entry ahead
@@ -3691,7 +3693,9 @@ run steps 1 to 3 then, with a fresh read of step 2 right before the bind. A read
 that refused with `Mappings(Boot)`, as where no function of an admitted pair stands at a recorded address on
 its kernel driver, kept the
 record: in both, stop, leave the record in place, remove nothing by hand, and escalate to
-`{escalation_owner}` with the read and, where a release ran, its output.
+`{escalation_owner}` with the read and, where a release ran, its output. The item's fourth entry, the
+release of a detached volume's record, is no act of this section: a hold whose volume is detached goes to
+`{escalation_owner}`.
 
 **A record of the running boot whose controller is off `vfio-pci`.** The read printed the record's line, its
 `boot now:` line and a `driver:` line that names another driver than `vfio-pci`, or that holds `unread:` and
@@ -3721,7 +3725,8 @@ restored. Three states, and what the escalation rules on in each:
   shows no driver link, as an address whose function has left the host does. This runbook runs no release
   there:
   [RB-retirement step 7](RB-retirement.md#step-7-detach-a-stray-attachment-that-no-entry-binds) names the
-  release behind a detach and the escalation that rules on it, and this section is no leave to run that step.
+  release behind a detach, its approval, its target proof and its wait, and this section is no leave to run
+  that step.
 - The read's `driver:` line names a driver while the block names another address for the serial, or prints
   `stop: no controller carries the serial`: a function that is not shown to be the volume's controller stands
   at the recorded address. A release would restore a controller of the recorded PCI pair there as the record's
@@ -4554,8 +4559,8 @@ statements, and what does not:
   the volume's listing and the holder's commands, and neither states what the kernel left at the function's
   address; in this run's 2 such detaches the address stood empty at the next read.
 - A hold that RB-hold-device routed here: no run on a host has taken either part of that section, and no run
-  has made its reads behind a held restart. The release of its first part is the one that the item on
-  `AlreadyBound` names, whose runs stand above, and its second part runs no release.
+  has made its reads behind a held restart. The release of its first part is the one with no option that the
+  item on `AlreadyBound` names, whose runs stand above, and its second part runs no release.
 - The bind at boot: the unit `kestrike-bind.service` and the tool of the commit `7e83afccb7` ran under the
   system's service manager on one AArch64 host with one io2 volume bound under kind `ebs`, through each of these
   once: a kernel reset, behind which the unit bound at its first start, 9.6 seconds into the boot; the
