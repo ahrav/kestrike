@@ -299,6 +299,57 @@ Optional: KESTRIKE_CELL_ADMITTED_SERIAL, the serial the caller admitted for the 
 ASCII characters with no space and no =. The device probe refuses, under KESTRIKE_CELL_DEVICE and ahead of
 the identity record and the bind, a node whose serial reads otherwise and a bound volume of this boot whose
 mappings record holds another serial. Unset, the probe takes the serial it reads under the node's name.
+Optional: KESTRIKE_CELL_COMPARE, the source of a fill's body and the compare of a hit's bytes: whole or edges,
+and whole where the variable is unset. Another word, an empty one included, is refused at the input check.
+RECORD states the word under compare.
+Under whole the owner's thread draws each fill's body ahead of the fill's start and compares every byte of
+every hit with a stream it draws again. Under edges the command draws a pool of bytes from the seed once,
+behind the bind and ahead of the first zeroing, and makes no byte of a body in a phase: the pool holds 8192
+blocks of 64 bytes and a run of 524288 bytes more than the largest record less 64. An object of a key and a
+version is one of the blocks and then a slice of the run that starts at a multiple of 64 bytes: the pair of the
+block and the slice's start is one of 67108864, by the key times 4 plus the version's remainder by 4, so two
+objects of keys below 16777216 whose keys differ, or whose versions differ by 1 to 3, hold different pairs.
+Every record of the workload holds 128 bytes or more, a block and 64 bytes of the run: a workload with a
+shorter record is refused under edges behind the bind, with the cut pool. A fill hands the product those two
+pieces of the pool.
+The compare of a get reads, for every get, the first 64 bytes and the last 64 bytes that the read hands off
+against the object of the asked key, of the version of the read's first chunk and of the asked class's length,
+and for one get in 64, drawn from the seed and the get's number in its phase's loop, every byte. The key, the
+split and the length that the read completes with are held to the asked ones, and the version to the one of
+the read's first chunk, under either word,
+and the product verifies each byte it hands off against its own checksums under either word. The edges
+compare does not read the bytes between a get's first and last 64 on 63 gets of 64: a read that hands off
+other bytes there with both ends and the length right ends hit on those gets, where the whole compare ends it
+mismatched.
+Under edges the generator's reading is of the edges compare, and no pattern is compared behind the last
+phase: the saturation's loop reads CLOCK_MONOTONIC in nanoseconds ahead of and behind each compare of a chunk
+and sums the differences. compared_bytes is the count of the bytes that the compare read for the saturation's
+gets, the two ends of each and every byte of one in 64, which stands below hit_bytes; pattern_us is the time
+that 67108864 bytes take at that rate, in whole microseconds rounded up and at least 1, and share_ppm is the
+stated quotient. A reading that fails, or a sum past 64 bits, leaves generator null.
+A run of the class candidate, baseline or noise takes the whole compare and five phases alone, since the
+runs of those classes give a sealed row its values and a MEASURE line states no compare: edges beside one of
+them, and KESTRIKE_CELL_ENDS beside one of them, is refused at the input check. The class characterization
+takes both words.
+Optional: KESTRIKE_CELL_ENDS, the phase a run ends behind: saturation, its one value, and the refill where
+the variable is unset. Another word, an empty one included, is refused at the input check. Under saturation
+the run is load, steady and saturation: it stops its tenure behind the saturation's closing line with the
+clean stop, releases the volume, and runs no second zeroing, no restart and no refill; the step gate asks
+three words and ends behind the third; and no judge starts, which takes a file of five phases: beside no end
+of exit 1 the command ends with exit 0, no MEASURE line, its BUSY line and a RECORD whose measures is 0 and
+whose verdict is none. A run of three phases in which a get ended mismatched ends with exit 1, and RECORD
+states under judge the count of those gets. Such a run leaves the owner file of its clean stop in the state
+directory, where a full run's second zeroing removes it. No figure of such a run shows anything of a restart or a refill, so none shows
+anything of the invariants I2, I4 or I6. RECORD
+states under phases the names of the phases whose timed loop ran to its closing line, in their order: the
+five of a run that ran to its end, load, steady and saturation of a run that ended behind its saturation,
+and fewer for a run that was cut; in the record of a run under KESTRIKE_CELL_ENDS=saturation,
+gets_reported_from_draining and payload_writes hold those three phases' keys and no key of restart or refill.
+RECORD states under clock the word scripted, since each tenure's volume
+attaches the cases' clock, which reports each reading trusted, and under journal the word closed, since the
+measured owner acknowledges a fill with no suffix log open.
+The two words are the measure command's own: the composed measure and the measure of io2 read neither, compare
+whole, draw each body ahead of its fill and run five phases.
 Behind its last phase, while its environment stands, the owner's thread compares 67108864 pattern bytes that it
 made first, in pieces of the shape's buffer_bytes, between two readings of the clock; the compare's pattern is
 set up ahead of the first of them. It makes those bytes only
@@ -884,7 +935,7 @@ fn descriptors(pair: &str) -> Option<(i32, i32)> {
 
 const CLASSES_MAX: usize = 64;
 const POPULATION_MAX: u64 = 1 << 32;
-const CONCURRENCY_MAX: u32 = 1024;
+pub(crate) const CONCURRENCY_MAX: u32 = 1024;
 const RATE_MAX: u64 = 1_000_000;
 const DURATION_MAX_S: u64 = 86_400;
 pub(crate) const SEED_LIMIT: u64 = 1 << 24;

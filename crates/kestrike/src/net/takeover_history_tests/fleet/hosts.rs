@@ -1496,8 +1496,6 @@ pub(crate) struct HostActor {
     /// hosts started, in the order the agents received them: the fleet reads them from the slice it hands the
     /// agent's turn ([`Fleet::agent_turn`]). A boot of the host keeps it.
     pub(super) watched: Vec<(u64, LinkStatus)>,
-    /// The shards whose entry the host's last accepted report carried in phase `Held`.
-    pub(super) held: Vec<u32>,
     pub(super) held_volumes: Vec<(u32, VolumeId)>,
     /// The round since the hosts started and the recovery gauge of the last report the fleet accepted from the
     /// host's present boot ([`Fleet::sealed_headroom`]). `None` from a boot until the fleet accepts that boot's
@@ -4301,7 +4299,6 @@ impl<'c> Fleet<'c> {
         host.up = Up::Running;
         host.inbox.clear();
         host.probes.clear();
-        host.held.clear();
         host.held_volumes.clear();
         host.slot = None;
         let period = NonZeroU64::new(REPORT_ROUNDS * ROUND_US).expect("a report period");
@@ -4351,7 +4348,6 @@ impl<'c> Fleet<'c> {
                 probes: Vec::new(),
                 watch: None,
                 watched: Vec::new(),
-                held: Vec::new(),
                 held_volumes: Vec::new(),
                 slot: None,
                 log: MemLog::default(),
@@ -4659,8 +4655,6 @@ impl<'c> Fleet<'c> {
                     let held: Vec<&report::VolumeEntry> = (accepted.entries.iter())
                         .filter(|entry| entry.phase == Some(OwnerPhase::Held))
                         .collect();
-                    let shards = held.iter().map(|entry| entry.shard.get()).collect();
-                    self.hosts[member].held = shards;
                     let volumes = held
                         .iter()
                         .map(|entry| (entry.shard.get(), entry.volume))
@@ -6725,13 +6719,13 @@ impl<'c> Fleet<'c> {
                         drop(client);
                         self.end_wait(at, member);
                         self.queue_rerun(at, member, &exit, true);
-                        if let crate::host::Exit::Held { .. } = exit {
+                        if let crate::host::Exit::Held { recovery } = exit {
                             let role = role.expect("the role an ended incarnation read");
                             self.held_as_marked(
                                 at,
                                 member,
                                 super::volumes::Held::of_role(role, refusal),
-                                &exit,
+                                recovery,
                             );
                         }
                         let cell = &mut self.cells[at];
@@ -6789,10 +6783,10 @@ impl<'c> Fleet<'c> {
                     // exit ended the wait's process at this period, as an idle period's does: the supervisor
                     // reads the child's end under that label where the host next runs the process, which takes a
                     // start of its own from the core.
-                    if let crate::host::Exit::Held { .. } = exit {
+                    if let crate::host::Exit::Held { recovery } = exit {
                         self.cells[at].refuse(super::owners::blocker(&exit, refusal), false);
                         let held = super::volumes::Held::of_takeover(refusal);
-                        self.held_as_marked(at, member, held, &exit);
+                        self.held_as_marked(at, member, held, recovery);
                     } else {
                         self.note_waited(member, at, &exit);
                     }

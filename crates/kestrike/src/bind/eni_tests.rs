@@ -4722,7 +4722,10 @@ fn a_gateway_that_is_any_address_of_the_device_is_reached() {
 /// of the address listing, which puts the listing outside the closed form:
 /// the capture refuses with `ip`. A no-break space in the label is a
 /// character of the string, and the label is then another than the
-/// device's name: `label`. In a route's line each is whitespace this read
+/// device's name: `label`. In the listing's device name the vertical tab
+/// is such a raw control byte as well, and the no-break space makes the
+/// name another device's than the one the capture asked for: `ip` for
+/// both. In a route's line each is whitespace this read
 /// would end a word at, where `ip` ends none: `routes`.
 #[test]
 fn a_vertical_tab_in_an_address_label_or_a_route_line_refuses_the_capture() {
@@ -4735,6 +4738,15 @@ fn a_vertical_tab_in_an_address_label_or_a_route_line_refuses_the_capture() {
             captured_routes(&listing_of(&[labeled]), prefix),
             Err(EniError::Unverifiable(refusal)),
             "{space:?}"
+        );
+        let mut named = fake_links::ens6();
+        named.name = format!("en{space}s6");
+        let listing =
+            fake_links::addressed(&named, &[inet("10.0.1.5", 24).broadcast("10.0.1.255")]);
+        assert_eq!(
+            captured_routes(&listing, prefix),
+            Err(EniError::Unverifiable("ip")),
+            "{space:?} in the device's name"
         );
         let routes = format!("{prefix}10.9.0.0/16 via 10.0.1.1 proto{space}static\n");
         assert_eq!(

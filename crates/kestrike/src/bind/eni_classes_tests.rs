@@ -1240,3 +1240,44 @@ fn a_name_whose_mac_changes_while_a_listing_runs_hands_out_no_state_and_no_class
     }
     assert!(failed.is_empty(), "{failed:#?}");
 }
+
+#[test]
+fn the_capture_and_the_classes_read_the_address_listing_of_an_interface_named_inet() {
+    let fixture = Fixture::new(512);
+    let net = fixture.host.sys.join("class/net");
+    std::fs::rename(net.join("ens6"), net.join("inet")).unwrap();
+    let kernel = FakeKernel::new(&fixture.host);
+    let renamed = |text: &str| text.replace("ens6", "inet");
+    let lines: Vec<(String, Option<String>)> = (kernel.outputs.borrow().iter())
+        .map(|(command, output)| (renamed(command), output.as_deref().map(renamed)))
+        .collect();
+    let address = lines
+        .iter()
+        .find(|(command, _)| *command == renamed(DEVICE));
+    let named = fake_links::Link::ether(3, "inet", ENI_MAC);
+    let listing = fake_links::addressed(&named, &[fake_links::ens6_address().label("inet")]);
+    assert_eq!(
+        address.and_then(|(_, output)| output.as_deref()),
+        Some(listing.as_str()),
+        "premise: the address listing holds the name `inet` as its device's name, beside its \
+         address's family, and as that address's label"
+    );
+    kernel.outputs.borrow_mut().extend(lines);
+    let (state, listings) = (fixture.host).net_state_listed(&kernel, None, "inet", None);
+    let none = EniClass {
+        listed: Vec::new(),
+        whole: true,
+    };
+    assert_eq!(
+        (state.map(|state| state.addresses), listings.classes()),
+        (
+            Ok(vec!["10.0.1.5/24 brd 10.0.1.255 metric 1003".to_owned()]),
+            EniClasses {
+                defaults: none.clone(),
+                tables: none.clone(),
+                rules: none,
+            }
+        ),
+        "(the addresses the capture records, the classes of its listings)"
+    );
+}
