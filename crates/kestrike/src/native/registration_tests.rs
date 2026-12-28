@@ -144,13 +144,14 @@ struct State {
     /// The address and length each SPDK call and the external memory's unregister named, in call order.
     ranges: Vec<(Call, usize, usize)>,
     spdk: bool,
-    /// A case's pin of a range, its unpin, and its record of a frame read; with `None` each pin passes and nothing is recorded.
+    /// A case's pin of a range, its unpin, and its record of a frame read; with `None` each range reads as pinned by another holder and nothing is recorded.
     pins: Option<PinScript>,
 }
 
 /// A case's pin of a range, its unpin of one, and its record of the range of each frame read.
 pub(super) struct PinScript {
-    pub(super) pin: Box<dyn Fn(usize, usize) -> Result<(), i32>>,
+    /// Whether the call pinned the range, or the pin's error number.
+    pub(super) pin: Box<dyn Fn(usize, usize) -> Result<bool, i32>>,
     pub(super) unpin: Box<dyn Fn(usize, usize)>,
     pub(super) read: Box<dyn Fn(usize, usize)>,
 }
@@ -297,11 +298,11 @@ impl DmaPort for Fake {
     fn memlock_limit(&self) -> u64 {
         self.0.borrow().memlock
     }
-    fn pin(&mut self, va: usize, len: usize) -> Result<(), i32> {
+    fn pin(&mut self, va: usize, len: usize) -> Result<bool, i32> {
         let s = self.0.borrow();
         s.pins
             .as_ref()
-            .map_or(Ok(()), |script| (script.pin)(va, len))
+            .map_or(Ok(false), |script| (script.pin)(va, len))
     }
     fn unpin(&mut self, va: usize, len: usize) {
         if let Some(script) = self.0.borrow().pins.as_ref() {

@@ -29,6 +29,7 @@ use std::sync::{Mutex, PoisonError};
 
 use spdk_sys as sys;
 
+use super::pin::{PinError, PinStep};
 use super::watchdog::{Disarm, Watchdog};
 use crate::bind::HeldStart;
 
@@ -36,14 +37,8 @@ use crate::bind::HeldStart;
 /// destination is set up first, ahead of every native call that can log.
 /// Mempool ops register next, before any pool exists, because a pool
 /// resolves its ops by name when it is created and cannot change them
-/// afterward. The page pin stands last: on a posture in which a device is
-/// given frames it gives the EAL its page hold, ahead of the EAL's first
-/// mapped page.
-const PRE_INIT: &[fn() -> Result<(), i32>] = &[
-    super::log::install,
-    super::mempool::register,
-    super::pin::install,
-];
+/// afterward.
+const PRE_INIT: &[fn() -> Result<(), i32>] = &[super::log::install, super::mempool::register];
 
 /// A PCI address, `domain:bus:device.function`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,6 +101,12 @@ pub enum EnvError {
     Capture,
     /// A pre-init hook failed with this code; SPDK's environment init never ran.
     PreInit(i32),
+    /// The pin of device memory refused. Ahead of SPDK's environment init,
+    /// which then never ran: the host's posture could not be read, or the
+    /// ring or the EAL's page hold failed. Behind it ([`PinStep::Page`]):
+    /// the pin refused a page the EAL mapped, and the timers and the
+    /// environment were finalized where the init had returned 0.
+    Pin(PinError),
     /// SPDK's environment init failed with this code.
     Init(i32),
     /// The timer subsystem failed with this code; the environment was finalized.
@@ -120,6 +121,7 @@ impl EnvError {
     pub(crate) fn probed(self) -> bool {
         match self {
             Self::AlreadyInitialized | Self::Config | Self::Capture | Self::PreInit(_) => false,
+            Self::Pin(refused) => refused.step == PinStep::Page,
             Self::Init(_) | Self::Timers(_) | Self::Core { .. } => true,
         }
     }
@@ -282,6 +284,14 @@ trait EnvSteps {
     fn latch(&self) -> &AtomicBool;
     /// Runs the pre-init hooks in order and returns the first failure.
     fn pre_init(&mut self) -> Result<(), i32>;
+    /// Gives the EAL its page hold on a posture in which a device is given
+    /// frames, ahead of [`init`](Self::init) and so of the EAL's first
+    /// mapped page. A posture that cannot be read refuses.
+    fn pin(&mut self) -> Result<(), PinError>;
+    /// The first page hold that the pin refused, read behind
+    /// [`init`](Self::init): the EAL failed that page's allocation and may
+    /// have gone on with another.
+    fn unpinned(&mut self) -> Option<PinError>;
     /// Runs SPDK's environment init with `opts` and returns its result
     /// with the native log it wrote.
     ///
@@ -329,6 +339,14 @@ impl EnvSteps for Native {
 
     fn pre_init(&mut self) -> Result<(), i32> {
         PRE_INIT.iter().try_for_each(|hook| hook())
+    }
+
+    fn pin(&mut self) -> Result<(), PinError> {
+        super::pin::install()
+    }
+
+    fn unpinned(&mut self) -> Option<PinError> {
+        super::pin::refused()
     }
 
     unsafe fn init(&mut self, opts: &sys::spdk_env_opts) -> (i32, String) {
@@ -658,6 +676,14 @@ impl<S: EnvSteps> EnvSteps for Held<S> {
         self.0.pre_init()
     }
 
+    fn pin(&mut self) -> Result<(), PinError> {
+        self.0.pin()
+    }
+
+    fn unpinned(&mut self) -> Option<PinError> {
+        self.0.unpinned()
+    }
+
     unsafe fn init(&mut self, opts: &sys::spdk_env_opts) -> (i32, String) {
         // SAFETY: `Held::init`'s caller meets the contract of `S::init`.
         let (rc, captured) = unsafe { self.0.init(opts) };
@@ -859,6 +885,7 @@ impl Environment {
         };
         reservation.spend();
         steps.pre_init().map_err(EnvError::PreInit)?;
+        steps.pin().map_err(EnvError::Pin)?;
         let mut allowed: Vec<sys::spdk_pci_addr> = config
             .allowed
             .iter()
@@ -898,7 +925,8 @@ impl Environment {
             None => steps.replay(&probe_log),
         }
         if rc != 0 {
-            return Err(EnvError::Init(rc));
+            // A page hold the pin refused names the failure where one stands.
+            return Err(steps.unpinned().map_or(EnvError::Init(rc), EnvError::Pin));
         }
         // SAFETY: `init` returned 0 on this thread; nothing has used the
         // environment yet, so no timer or memory user is live when a timer
@@ -920,6 +948,14 @@ impl Environment {
                 expected: config.core,
                 found,
             });
+        }
+        if let Some(refused) = steps.unpinned() {
+            // SAFETY: as for a wrong core: the timers are ready, nothing has used the environment yet, and the environment finalizes after the timers.
+            unsafe {
+                steps.finalize(Finalizer::Timers);
+                steps.finalize(Finalizer::Environment);
+            }
+            return Err(EnvError::Pin(refused));
         }
         Ok(Self {
             registrations: Cell::new(0),

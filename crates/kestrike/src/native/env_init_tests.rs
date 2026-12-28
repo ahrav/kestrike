@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use spdk_sys as sys;
 
+use super::super::pin::{PinError, PinStep};
 use super::{
     EnvConfig, EnvError, EnvSteps, Environment, Files, Finalizer, PciAddress, Reservation, placed,
 };
@@ -47,6 +48,10 @@ struct Script {
     replayed: Vec<String>,
     captures: bool,
     hook: Option<Box<dyn FnMut(Step)>>,
+    /// What the pin's step answers ahead of the init.
+    pin: Result<(), PinError>,
+    /// The page hold the pin refused, as it reads behind the init.
+    unpinned: Option<PinError>,
 }
 
 impl Script {
@@ -62,6 +67,8 @@ impl Script {
             replayed: Vec::new(),
             captures: true,
             hook: None,
+            pin: Ok(()),
+            unpinned: None,
         }
     }
 
@@ -93,6 +100,14 @@ impl EnvSteps for Script {
     fn pre_init(&mut self) -> Result<(), i32> {
         self.step(Step::PreInit);
         self.pre_init
+    }
+
+    fn pin(&mut self) -> Result<(), PinError> {
+        self.pin
+    }
+
+    fn unpinned(&mut self) -> Option<PinError> {
+        self.unpinned
     }
 
     unsafe fn init(&mut self, opts: &sys::spdk_env_opts) -> (i32, String) {
@@ -221,6 +236,18 @@ struct Case {
 
 const THROUGH_CORE: &[Step] = &[Step::PreInit, Step::Init, Step::Timers, Step::Core];
 
+/// The pin's refusal of a posture it cannot read.
+const UNREAD: PinError = PinError {
+    step: PinStep::Posture,
+    code: 0,
+};
+
+/// The pin's refusal of a page the library mapped, at a full table.
+const FULL: PinError = PinError {
+    step: PinStep::Page,
+    code: libc::ENOSPC,
+};
+
 fn cases() -> Vec<Case> {
     let with = |change: fn(&mut Script)| {
         let mut script = Script::healthy(CORE);
@@ -278,6 +305,36 @@ fn cases() -> Vec<Case> {
             script: Script::healthy(CORE),
             result: Ok(()),
             steps: THROUGH_CORE,
+        },
+        // The pin's step stands behind the pre-init hooks and ahead of the init: a posture that cannot be read ends the initialization there, by name.
+        Case {
+            name: "a posture the pin cannot read",
+            script: with(|s| s.pin = Err(UNREAD)),
+            result: Err(EnvError::Pin(UNREAD)),
+            steps: &[Step::PreInit],
+        },
+        // The library fails a page whose hold the pin refused and can go on with another, so an init that returned 0 is finalized and refused by the kept name.
+        Case {
+            name: "a page hold refused inside an init that returned 0",
+            script: with(|s| s.unpinned = Some(FULL)),
+            result: Err(EnvError::Pin(FULL)),
+            steps: &[
+                Step::PreInit,
+                Step::Init,
+                Step::Timers,
+                Step::Core,
+                Step::Finalize(Finalizer::Timers),
+                Step::Finalize(Finalizer::Environment),
+            ],
+        },
+        Case {
+            name: "a page hold refused inside an init that failed",
+            script: with(|s| {
+                s.init = -libc::ENOMEM;
+                s.unpinned = Some(FULL);
+            }),
+            result: Err(EnvError::Pin(FULL)),
+            steps: &[Step::PreInit, Step::Init],
         },
     ]
 }

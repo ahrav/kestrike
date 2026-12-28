@@ -651,6 +651,10 @@ impl Stages<TestPlatform> for Scripted {
                 made.library.take(page, LIBRARY_PAGE);
             }
             made.started();
+            // As the environment's own initialization does behind its native step: a page hold the pin refused names the failure.
+            if let Some(refused) = pin::refused() {
+                return Err(EnvError::Pin(refused));
+            }
         }
         if refused {
             return Err(EnvError::Init(-libc::ENOMEM));

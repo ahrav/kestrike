@@ -77,17 +77,17 @@ impl DmaObserved {
     }
 
     /// Whether a registration on this posture can give a device a page's
-    /// frame as its address: the rule admits the no-IOMMU mode for these
-    /// observations under a policy that allows the mode. The environment
-    /// and a start pin device memory on such a posture.
-    pub(crate) fn gives_frames(self) -> bool {
-        let allowing = DmaPolicy {
-            allow_no_iommu: true,
-        };
-        self.guest_iommu.is_some_and(|guest_iommu| {
-            let mode = DmaMode::select(IovaMode::Pa, guest_iommu, self.vfio_no_iommu, allowing);
-            mode == Some(DmaMode::NoIommu)
-        })
+    /// frame as its address, by the rule's one no-IOMMU row: `Some(true)`
+    /// for no guest IOMMU unit with VFIO in its no-IOMMU mode, on which the
+    /// environment and a start pin device memory. `Some(false)` where one
+    /// reading alone rules that row out, a guest IOMMU unit or VFIO in
+    /// another mode. `None` where a reading that would decide is missing.
+    pub(crate) fn frames(self) -> Option<bool> {
+        match (self.guest_iommu, self.vfio_no_iommu) {
+            (Some(true), _) | (_, Some(false)) => Some(false),
+            (Some(false), Some(true)) => Some(true),
+            (None, _) | (Some(false), None) => None,
+        }
     }
 
     /// Whether [`DmaMode::select`] admits a decided address mode, VA or PA,
@@ -172,10 +172,11 @@ pub(crate) trait DmaPort {
     /// locked counts against the same ceiling.
     fn memlock_limit(&self) -> u64;
     /// Pins every page of `va..va + len` at its frame in the process's
-    /// table, where the table does not hold the range already. An error
-    /// holds the error number, and the range is then outside the table.
-    fn pin(&mut self, va: usize, len: usize) -> Result<(), i32>;
-    /// Ends the pin of `va..va + len`.
+    /// table, where the table does not hold the range already, and tells
+    /// whether this call pinned it. An error holds the error number.
+    fn pin(&mut self, va: usize, len: usize) -> Result<bool, i32>;
+    /// Ends the pin of `va..va + len`, for the caller whose own
+    /// [`pin`](Self::pin) made it.
     fn unpin(&mut self, va: usize, len: usize);
     /// The physical address backing each of `pages` addresses `page` bytes
     /// apart from `va`. An error holds the index of the first address
@@ -404,7 +405,7 @@ impl DmaPort for NativeDma {
         lock_limit(soft, &status, initial_user_ns)
     }
 
-    fn pin(&mut self, va: usize, len: usize) -> Result<(), i32> {
+    fn pin(&mut self, va: usize, len: usize) -> Result<bool, i32> {
         super::pin::arena(va, len)
     }
 
@@ -685,25 +686,39 @@ mod tests {
 
     /// A registration gives a device frames on one posture alone, by the
     /// rule's one no-IOMMU row: no guest IOMMU unit, with VFIO in its
-    /// no-IOMMU mode. An unreadable observation gives none, since the
-    /// registration refuses it.
+    /// no-IOMMU mode. A guest IOMMU unit rules the row out whatever VFIO
+    /// reads, and so does VFIO in another mode whatever the class reads.
+    /// Every other posture lacks a reading that would decide, and reads as
+    /// unread: the three in which the missing reading could be the row's.
     #[test]
-    fn a_device_is_given_frames_with_no_guest_iommu_and_vfio_in_its_no_iommu_mode_alone() {
+    fn a_posture_gives_frames_gives_none_or_is_unread_by_the_rule_s_one_no_iommu_row() {
         let rows = [
-            (Some(false), Some(true), true),
-            (Some(false), Some(false), false),
-            (Some(false), None, false),
-            (Some(true), Some(true), false),
-            (Some(true), Some(false), false),
-            (None, Some(true), false),
-            (None, None, false),
+            (Some(false), Some(true), Some(true)),
+            (Some(false), Some(false), Some(false)),
+            (Some(true), Some(true), Some(false)),
+            (Some(true), Some(false), Some(false)),
+            (Some(true), None, Some(false)),
+            (None, Some(false), Some(false)),
+            (Some(false), None, None),
+            (None, Some(true), None),
+            (None, None, None),
         ];
         for (guest_iommu, vfio_no_iommu, frames) in rows {
             let observed = DmaObserved {
                 guest_iommu,
                 vfio_no_iommu,
             };
-            assert_eq!(observed.gives_frames(), frames, "{observed:?}");
+            assert_eq!(observed.frames(), frames, "{observed:?}");
+            let admits = DmaMode::select(
+                IovaMode::Pa,
+                guest_iommu.unwrap_or(false),
+                vfio_no_iommu,
+                DmaPolicy {
+                    allow_no_iommu: true,
+                },
+            );
+            let row = guest_iommu == Some(false) && admits == Some(DmaMode::NoIommu);
+            assert_eq!(frames == Some(true), row, "{observed:?}");
         }
     }
 

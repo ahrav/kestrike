@@ -239,13 +239,70 @@ fn a_pin_that_fails_ends_the_start_by_name_ahead_of_the_environment_s_stage() {
             assert_eq!(process.unmaps(), 1, "{refused:?}");
             assert!(!process.latched(), "{refused:?}");
             assert_eq!(process.supervisor.requests(), 0, "{refused:?}");
+            // The library holds no function of a ring that closed: it takes a page as an EAL with no hold does.
             let events = made.journal.events();
             let left = events
                 .iter()
                 .rev()
                 .take_while(|event| **event != Event::End);
             assert_eq!(left.count(), 0, "{refused:?}: {events:?}");
+            assert!(
+                made.library.take(STARTED[0], LIBRARY_PAGE),
+                "{refused:?}: a ring that closed left the library its hold"
+            );
         }
+    });
+}
+
+const PAGE_REFUSED: &str = concat!(
+    "native::bringup_tests::pin_order::",
+    "a_page_hold_refused_inside_the_environment_s_initialization_ends_the_start_by_that_name",
+);
+
+/// The library fails a page whose hold the pin refused and can go on with
+/// another, so an environment whose initialization met such a refusal ends
+/// the start by the kept name, the step `Page` with the ring's error
+/// number, whatever the initialization returned. The refused page's frame
+/// was not read, the page behind it was pinned and read, and the release,
+/// which stands behind an initialization that may have probed, keeps the
+/// ring with the library's pinned page and takes the arena's range out.
+///
+/// The case rejects a hold that drops the refusal: the start then comes
+/// up.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_page_hold_refused_inside_the_environment_s_initialization_ends_the_start_by_that_name() {
+    run_in_scratch(PAGE_REFUSED, CHILD, || {
+        let mut made = Made::new();
+        made.refuse = Some((2, libc::ENOMEM));
+        let mut process = process_over(&made);
+        let (ended, log) = process.start::<()>(None, None, &admitting(), |_, _| {
+            panic!("the start reached its body")
+        });
+        let refused = PinError {
+            step: PinStep::Page,
+            code: libc::ENOMEM,
+        };
+        let error = ended.body.expect_err("the environment refused");
+        assert_eq!(error, StartError::Environment(EnvError::Pin(refused)));
+        assert!(format!("{error:?}").contains("limit on locked memory"));
+        assert_eq!(ups(&log), [Stage::Arena, Stage::Environment]);
+        assert_eq!(released(ended.release), [ReleaseStage::ArenaRelease]);
+        let events = made.journal.events();
+        let [Event::Pin(base, extent), rest @ ..] = &events[..] else {
+            panic!("{events:?}");
+        };
+        let page = (STARTED[1], LIBRARY_PAGE);
+        let behind = [
+            Event::Pin(page.0, page.1),
+            Event::Frame(page.0, page.1),
+            Event::Unpin(*base, *extent),
+        ];
+        assert_eq!(rest, behind, "{events:?}");
+        assert!(pin::covers(page.0, page.1));
     });
 }
 

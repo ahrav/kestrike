@@ -13,24 +13,29 @@
 //! Invariants owned by this module:
 //!
 //! - A frame reaches a device only behind its page's pin. On a posture in
-//!   which a registration gives a device frames, the environment's pre-init
-//!   hook [`install`] makes the ring and installs the linked EAL's page
-//!   hold, so the EAL calls [`hold`] before reading a mapped page's frame
-//!   address, at its start and whenever its heap grows, and calls
-//!   [`released`] for a page it unmaps. The registration pins the arena's
-//!   range through [`arena`] ahead of its read of the arena's frames. A
-//!   start makes both ahead of its environment through [`begin`], so a pin
-//!   that fails ends it before its devices are probed. A page the EAL frees
-//!   while a device still holds its address is the EAL's own rule: its pin
-//!   ends with its mapping.
+//!   which a registration gives a device frames, the environment calls
+//!   [`install`] ahead of its initialization, which makes the ring and
+//!   installs the linked EAL's page hold, so the EAL calls [`hold`] before
+//!   reading a mapped page's frame address, at its start and whenever its
+//!   heap grows, and calls [`released`] for a page it unmaps. A posture
+//!   that cannot be read is refused there. The registration pins the
+//!   arena's range through [`arena`] ahead of its read of the arena's
+//!   frames, and ends that pin only where its own call made it. A start
+//!   makes both ahead of its environment through [`begin`], so a pin that
+//!   fails ends it before its devices are probed. The first hold the table
+//!   refuses is kept ([`refused`]): the EAL fails that page's allocation
+//!   and may go on with another, so the environment refuses by the kept
+//!   name once its initialization returns. The EAL decides when it frees a
+//!   page, and that page leaves the table at its unmap.
 //! - The table pins what the process maps: the arena's range and the pages
 //!   the EAL maps. It has [`SLOTS`] slots of at most [`PIECE`] bytes each,
 //!   and [`Pins::pin`] refuses a range that finds no free slot.
 //! - The pin is the living process's. [`KernelRing`] holds the ring's
 //!   descriptor, which the process hands to no other, so the kernel
-//!   releases every pin when the process ends. [`end`] unregisters the
-//!   table and closes the ring, and [`release`] takes one range out of the
-//!   table.
+//!   releases every pin when the process ends. [`end`] takes the EAL's page
+//!   hold away, unregisters the table and closes the ring, and [`release`]
+//!   takes one range out of the table. The EAL holds the two functions
+//!   exactly while the ring stands.
 
 use std::collections::BTreeMap;
 use std::ffi::{c_int, c_uint, c_void};
@@ -54,6 +59,8 @@ pub(crate) const PIECE: usize = 1 << 30;
 /// Identifies the operation that failed during [`begin`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PinStep {
+    /// The read of the host's posture, ahead of the ring.
+    Posture,
     /// `io_uring_setup`.
     Ring,
     /// The registration of the ring's empty table.
@@ -62,6 +69,8 @@ pub enum PinStep {
     Arena,
     /// The installation of the linked EAL's page hold.
     Library,
+    /// The pin of a page the EAL mapped, behind the EAL's start.
+    Page,
 }
 
 /// The failed step of [`begin`] and its error number. Its `Debug` and
@@ -76,6 +85,10 @@ pub struct PinError {
 impl PinError {
     fn cause(&self) -> &'static str {
         match (self.step, self.code) {
+            (PinStep::Posture, _) => {
+                "the kernel's IOMMU class or VFIO's no-IOMMU parameter could not be read, so nothing tells whether a device is given frames"
+            }
+            (_, libc::ENOSPC) => "the ring's table of 16,384 ranges is full",
             (PinStep::Library, libc::ENOSYS) => {
                 "the linked native install was built without the EAL's page hold; build it again with crates/spdk-sys/native/install.sh build"
             }
@@ -89,6 +102,9 @@ impl PinError {
             }
             (PinStep::Arena, libc::ENOMEM) => {
                 "the arena is above the limit on locked memory (RLIMIT_MEMLOCK, the unit's LimitMEMLOCK), or the kernel had no memory for the pin"
+            }
+            (PinStep::Page, libc::ENOMEM) => {
+                "a page the EAL mapped is above the limit on locked memory (RLIMIT_MEMLOCK, the unit's LimitMEMLOCK), or the kernel had no memory for the pin"
             }
             _ => "the kernel refused the call",
         }
@@ -108,9 +124,13 @@ impl fmt::Debug for PinError {
 impl fmt::Display for PinError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Self { step, code } = *self;
+        let number = match code {
+            0 => String::new(),
+            code => format!(" with error {code}"),
+        };
         write!(
             f,
-            "on a host with no IOMMU a device is given each page's frame, and the pin that keeps the pages at their frames failed at {step:?} with error {code}: {}",
+            "on a host with no IOMMU a device is given each page's frame, and the pin that keeps the pages at their frames failed at {step:?}{number}: {}",
             self.cause()
         )
     }
@@ -160,6 +180,20 @@ impl<R: Ring> Pins<R> {
     fn piece(&self, at: usize) -> Option<(usize, usize)> {
         let (&base, &(_, len)) = self.pieces.range(..=at).next_back()?;
         (at - base < len).then_some((base, base + len))
+    }
+
+    /// Pins `va..va + len` where the table does not hold the range, and
+    /// tells whether this call pinned it: a caller ends only a pin its own
+    /// call made.
+    ///
+    /// # Errors
+    ///
+    /// As [`pin`](Self::pin).
+    pub(crate) fn cover(&mut self, va: usize, len: usize) -> Result<bool, i32> {
+        if self.covers(va, len) {
+            return Ok(false);
+        }
+        self.pin(va, len).map(|()| true)
     }
 
     /// Whether the table's pieces hold every byte of `va..va + len`.
@@ -365,9 +399,21 @@ impl Drop for KernelRing {
     }
 }
 
-type Process = Pins<Box<dyn Ring + Send>>;
+/// The library's setter of its page hold: it takes the two functions, or two
+/// `None`s that take them away, and answers 0 once it holds what it was given.
+type Library = Box<dyn Fn(Option<Hold>, Option<Release>) -> c_int + Send>;
 
-/// The process's one ring and table, from [`begin`] until [`end`].
+/// The process's ring, the setter that gave the library its hold, and the
+/// first hold the table refused.
+struct Process {
+    pins: Pins<Box<dyn Ring + Send>>,
+    library: Library,
+    refused: Option<PinError>,
+}
+
+/// The process's one ring and table, from [`install`] or [`begin`] until
+/// [`end`]. The library holds [`hold`] and [`released`] exactly while this
+/// is `Some`.
 static PINS: Mutex<Option<Process>> = Mutex::new(None);
 
 fn pins() -> MutexGuard<'static, Option<Process>> {
@@ -378,12 +424,21 @@ pub(crate) type Hold = unsafe extern "C" fn(addr: *mut c_void, len: usize) -> c_
 pub(crate) type Release = unsafe extern "C" fn(addr: *mut c_void, len: usize);
 
 /// The EAL's page hold: pins `addr..addr + len` in the process's table.
-/// Returns 0, and -1 where no ring stands or the table refuses the range,
-/// on which the EAL fails the page's allocation.
+/// Returns 0, and -1 where the table refuses the range, on which the EAL
+/// fails the page's allocation. The first refusal is kept with its error
+/// number for [`refused`].
 unsafe extern "C" fn hold(addr: *mut c_void, len: usize) -> c_int {
-    match pins().as_mut().map(|pins| pins.pin(addr.addr(), len)) {
-        Some(Ok(())) => 0,
-        Some(Err(_)) | None => -1,
+    let mut process = pins();
+    let Some(process) = process.as_mut() else {
+        return -1;
+    };
+    match process.pins.pin(addr.addr(), len) {
+        Ok(()) => 0,
+        Err(code) => {
+            let step = PinStep::Page;
+            process.refused.get_or_insert(PinError { step, code });
+            -1
+        }
     }
 }
 
@@ -396,43 +451,61 @@ fn kernel_ring() -> Result<Box<dyn Ring + Send>, PinError> {
     KernelRing::open().map(|ring| Box::new(ring) as Box<dyn Ring + Send>)
 }
 
-fn linked_eal(hold: Hold, release: Release) -> c_int {
-    // SAFETY: the callers run ahead of the environment's initialization, so no thread of the EAL runs, and both functions are items of this module.
-    unsafe { sys::spdk_sys_page_hold_set(Some(hold), Some(release)) }
+fn linked_eal(hold: Option<Hold>, release: Option<Release>) -> c_int {
+    // SAFETY: the callers run ahead of the environment's initialization or behind its end, so no thread of the EAL runs, and both functions are items of this module.
+    unsafe { sys::spdk_sys_page_hold_set(hold, release) }
 }
 
-/// The environment's pre-init hook. On a posture in which a registration
-/// gives a device frames ([`DmaObserved::gives_frames`]) it makes the ring
-/// and installs the EAL's page hold, where no ring stands, so the EAL pins
-/// each page it maps under every caller of the environment. On another
-/// posture it does nothing.
+/// The environment's step ahead of its initialization. On a posture in
+/// which a registration gives a device frames ([`DmaObserved::frames`]) it
+/// makes the ring and installs the EAL's page hold, where no ring stands,
+/// so the EAL pins each page it maps under every caller of the
+/// environment. On a posture that gives none it does nothing.
 ///
 /// # Errors
 ///
-/// The error number of the failed step, with no ring left.
-pub(crate) fn install() -> Result<(), i32> {
-    if !DmaObserved::read(&NativeDma).gives_frames() {
-        return Ok(());
+/// [`PinStep::Posture`] where the posture cannot be read, and the failed
+/// step with its error number, with no ring left.
+pub(crate) fn install() -> Result<(), PinError> {
+    install_over(DmaObserved::read(&NativeDma), kernel_ring, linked_eal)
+}
+
+/// [`install`] for the posture `observed`, over the ring `ring` makes and
+/// the setter `library`.
+pub(crate) fn install_over(
+    observed: DmaObserved,
+    ring: impl FnOnce() -> Result<Box<dyn Ring + Send>, PinError>,
+    library: impl Fn(Option<Hold>, Option<Release>) -> c_int + Send + 'static,
+) -> Result<(), PinError> {
+    match observed.frames() {
+        Some(false) => Ok(()),
+        Some(true) => install_with(ring, library),
+        None => Err(PinError {
+            step: PinStep::Posture,
+            code: 0,
+        }),
     }
-    install_with(kernel_ring, linked_eal).map_err(|refused| refused.code)
 }
 
 /// Makes the ring through `ring` and gives the library its two functions
-/// through `library`, which answers 0 once it holds them. A ring that
-/// stands is kept as it is: the library holds the functions since that ring
-/// was made.
+/// through `library`. A ring that stands is kept as it is: the library
+/// holds the functions since that ring was made.
 fn install_with(
     ring: impl FnOnce() -> Result<Box<dyn Ring + Send>, PinError>,
-    library: impl FnOnce(Hold, Release) -> c_int,
+    library: impl Fn(Option<Hold>, Option<Release>) -> c_int + Send + 'static,
 ) -> Result<(), PinError> {
     let mut process = pins();
     if process.is_some() {
         return Ok(());
     }
     let made = Pins::new(ring()?);
-    match library(hold, released) {
+    match library(Some(hold), Some(released)) {
         0 => {
-            *process = Some(made);
+            *process = Some(Process {
+                pins: made,
+                library: Box::new(library),
+                refused: None,
+            });
             Ok(())
         }
         code => Err(PinError {
@@ -443,14 +516,14 @@ fn install_with(
 }
 
 /// Begins the process's pin over the host's kernel and the linked EAL, for a
-/// start on a host with no guest IOMMU, ahead of its environment: makes the
-/// ring, installs the EAL's page hold and pins the arena's range
+/// start on a posture that gives a device frames, ahead of its environment:
+/// makes the ring, installs the EAL's page hold and pins the arena's range
 /// `base..base + extent`.
 ///
 /// # Errors
 ///
 /// The failed step with its error number. Nothing stays pinned behind a
-/// failure.
+/// failure, and a ring this call made is ended.
 pub(crate) fn begin(base: usize, extent: usize) -> Result<(), PinError> {
     begin_with(kernel_ring, linked_eal, base, extent)
 }
@@ -458,7 +531,7 @@ pub(crate) fn begin(base: usize, extent: usize) -> Result<(), PinError> {
 /// [`begin`] over the ring `ring` makes and the setter `library`.
 pub(crate) fn begin_with(
     ring: impl FnOnce() -> Result<Box<dyn Ring + Send>, PinError>,
-    library: impl FnOnce(Hold, Release) -> c_int,
+    library: impl Fn(Option<Hold>, Option<Release>) -> c_int + Send + 'static,
     base: usize,
     extent: usize,
 ) -> Result<(), PinError> {
@@ -471,39 +544,51 @@ pub(crate) fn begin_with(
     if pinned.is_err() && made {
         end();
     }
-    pinned
+    pinned.map(|_| ())
 }
 
 /// Pins `va..va + len` in the process's table, where the table does not
-/// hold the range already: the arena's range, ahead of the read of its
-/// frames.
+/// hold the range already, and tells whether this call pinned it: the
+/// arena's range, ahead of the read of its frames.
 ///
 /// # Errors
 ///
 /// `ENXIO` where no ring stands, and the table's error number.
-pub(crate) fn arena(va: usize, len: usize) -> Result<(), i32> {
+pub(crate) fn arena(va: usize, len: usize) -> Result<bool, i32> {
     match pins().as_mut() {
         None => Err(libc::ENXIO),
-        Some(pins) if pins.covers(va, len) => Ok(()),
-        Some(pins) => pins.pin(va, len),
+        Some(process) => process.pins.cover(va, len),
     }
+}
+
+/// The first hold of a page that the table refused since the ring was made,
+/// which the environment reads once its initialization returned.
+pub(crate) fn refused() -> Option<PinError> {
+    pins().as_ref().and_then(|process| process.refused)
 }
 
 /// Whether the process's table holds every byte of `va..va + len`.
 #[cfg(test)]
 pub(crate) fn covers(va: usize, len: usize) -> bool {
-    pins().as_ref().is_some_and(|pins| pins.covers(va, len))
+    let process = pins();
+    process
+        .as_ref()
+        .is_some_and(|process| process.pins.covers(va, len))
 }
 
 /// Takes the pieces that lie in `va..va + len` out of the process's table.
 pub(crate) fn release(va: usize, len: usize) {
-    if let Some(pins) = pins().as_mut() {
-        pins.unpin(va, len);
+    if let Some(process) = pins().as_mut() {
+        process.pins.unpin(va, len);
     }
 }
 
-/// Ends the process's pin: the ring's drop unregisters the table and closes
-/// the ring. The caller has seen the devices' memory access end.
+/// Ends the process's pin. The library's page hold is taken away first, so
+/// a later environment of the process meets none, and the ring's drop then
+/// unregisters the table and closes the ring. The caller has seen the
+/// devices' memory access end, and no thread of the EAL runs.
 pub(crate) fn end() {
-    *pins() = None;
+    if let Some(process) = pins().take() {
+        (process.library)(None, None);
+    }
 }

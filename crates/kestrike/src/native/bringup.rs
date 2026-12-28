@@ -163,12 +163,12 @@
 //!   what the registration can still refuse: the environment chooses the
 //!   effective address mode, and VFIO's parameter can change between the
 //!   two reads, so the registration's own check of the mode stands.
-//! - On a host with no guest IOMMU the pin stands ahead of the
+//! - On a posture that gives a device frames the pin stands ahead of the
 //!   environment. Behind the arena's stage and ahead of the environment's,
-//!   a start whose first read showed no guest IOMMU pins the arena's pages
-//!   at their frames and gives the native libraries their page hold
-//!   ([`Stages::pin`]), so each frame a device is given was read behind its
-//!   page's pin. A pin that fails returns [`StartError::Pin`] with the
+//!   a start whose first read showed no guest IOMMU unit and VFIO in its
+//!   no-IOMMU mode pins the arena's pages at their frames and gives the
+//!   native libraries their page hold ([`Stages::pin`]). A pin that fails
+//!   returns [`StartError::Pin`] with the
 //!   arena released and the environment given no address, as a refused
 //!   arena does. The pin ends ahead of the arena's release
 //!   ([`Stages::unpin`]): whole where the environment finished or its
@@ -1737,7 +1737,7 @@ where
         platform: PhantomData,
     };
     // With the guest IOMMU disabled, devices address physical frames directly. Pinning before environment initialization keeps those addresses stable during probing.
-    let pinned = observed.gives_frames();
+    let pinned = observed.frames() == Some(true);
     let unpinned = pinned.then(|| start.stages.pin(&arena).err()).flatten();
     let environment = unpinned.map(StartError::Pin).map_or_else(
         || {

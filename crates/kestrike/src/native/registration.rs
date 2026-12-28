@@ -303,6 +303,8 @@ pub struct ArenaRegistration<'a> {
     report: DmaReport,
     iovas: Vec<u64>,
     page_shift: u32,
+    /// Whether this registration's own call pinned the arena's range.
+    pinned: bool,
     mapped: bool,
     /// Whether every page's translation verified and no recheck since found one changed.
     verified: Readiness,
@@ -400,12 +402,8 @@ impl<'a> ArenaRegistration<'a> {
             return refuse(hold, RegistrationStep::Capacity(capacity), None, None);
         }
         let pages = extent / page;
-        // A refusal behind the pin gives the arena's range back: no device was given a frame of it.
-        let unpinned = |port: &mut Box<dyn DmaPort>| {
-            if mode == DmaMode::NoIommu {
-                port.unpin(base, extent);
-            }
-        };
+        // Whether this call pinned the arena's range: a range that stood in the table is another holder's, as a start's or a live registration's, and stays.
+        let mut pinned = false;
         let (iovas, physical_pages): (Vec<u64>, usize) = match mode {
             DmaMode::Iommu => (
                 (0..pages)
@@ -415,8 +413,9 @@ impl<'a> ArenaRegistration<'a> {
             ),
             DmaMode::NoIommu => {
                 // A frame is the page's device address only while the pin holds the page there.
-                if let Err(code) = port.pin(base, extent) {
-                    return refuse(hold, RegistrationStep::Pin, Some(code), None);
+                match port.pin(base, extent) {
+                    Ok(own) => pinned = own,
+                    Err(code) => return refuse(hold, RegistrationStep::Pin, Some(code), None),
                 }
                 match port.physical_addresses(base, page, pages) {
                     Ok(addresses) => {
@@ -424,10 +423,18 @@ impl<'a> ArenaRegistration<'a> {
                         (addresses, found)
                     }
                     Err(index) => {
-                        port.unpin(base, extent);
+                        if pinned {
+                            port.unpin(base, extent);
+                        }
                         return refuse(hold, RegistrationStep::Address, None, Some(index));
                     }
                 }
+            }
+        };
+        // A refusal behind this call's own pin gives the range back: no device was given a frame of it.
+        let unpinned = |port: &mut Box<dyn DmaPort>| {
+            if pinned {
+                port.unpin(base, extent);
             }
         };
         if let Some(index) = iovas
@@ -481,6 +488,7 @@ impl<'a> ArenaRegistration<'a> {
             report,
             iovas,
             page_shift: page.trailing_zeros(),
+            pinned,
             mapped: false,
             verified: Readiness::default(),
             devices: 0,
@@ -744,8 +752,8 @@ impl<'a> ArenaRegistration<'a> {
                 registration: Box::new(self),
             });
         }
-        // Every leased device proved its stop ahead of the undo, so the arena's frames are no device's address any more.
-        if self.report.mode == DmaMode::NoIommu {
+        // Every leased device proved its stop ahead of the undo, so the arena's frames are no device's address any more, and the pin this registration made ends.
+        if self.pinned {
             let (base, extent) = self.range();
             self.port.unpin(base, extent);
         }

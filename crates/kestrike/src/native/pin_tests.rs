@@ -12,7 +12,7 @@ use spdk_sys as sys;
 
 use super::dma::{DmaPort, IovaMode, NativeDma};
 use super::env::{EnvConfig, Environment};
-use super::pin::{self, Hold, KernelRing, PIECE, PinError, Pins, Release, Ring, SLOTS};
+use super::pin::{self, Hold, KernelRing, PIECE, PinError, PinStep, Pins, Release, Ring, SLOTS};
 use crate::exact_child;
 use crate::storage::{HugepageSize, LinuxPlatform, Platform};
 
@@ -147,7 +147,7 @@ pub(crate) struct MadeLibrary {
 }
 
 impl MadeLibrary {
-    fn hooks(&self) -> Option<(Hold, Release)> {
+    pub(crate) fn hooks(&self) -> Option<(Hold, Release)> {
         *self.hooks.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -231,11 +231,11 @@ impl Made {
                 Ok(Box::new(ring) as Box<dyn Ring + Send>)
             }
         };
-        let library = |hold: Hold, release: Release| -> c_int {
-            match self.setter {
+        let (setter, hooks) = (self.setter, Arc::clone(&self.library.hooks));
+        let library = move |hold: Option<Hold>, release: Option<Release>| -> c_int {
+            match setter {
                 Setter::Keeps => {
-                    let mut hooks = self.library.hooks.lock().unwrap();
-                    *hooks = Some((hold, release));
+                    *hooks.lock().unwrap() = hold.zip(release);
                     0
                 }
                 Setter::Lacks => -libc::ENOSYS,
@@ -277,6 +277,8 @@ fn a_range_is_pinned_in_pieces_of_at_most_one_gibibyte_and_covered_whole() {
     ];
     assert_eq!(journal.events(), pieces);
     assert!(pins.covers(base, len));
+    assert_eq!(pins.cover(base, len), Ok(false), "the range stands");
+    assert_eq!(journal.events(), pieces, "a covered range is pinned once");
     assert!(pins.covers(base + (1 << 30) - PAGE, 2 * PAGE));
     assert!(!pins.covers(base - 1, 2));
     assert!(!pins.covers(base + len - 1, 2));
@@ -343,6 +345,12 @@ fn the_table_holds_its_slots_and_no_more_and_reuses_a_freed_one() {
     assert!(!pins.covers(page(7), PAGE));
     assert_eq!(pins.pin(page(SLOTS as usize), PAGE), Ok(()));
     assert_eq!(pins.pin(page(7), PAGE), Err(libc::ENOSPC));
+    let full = PinError {
+        step: PinStep::Page,
+        code: libc::ENOSPC,
+    };
+    let text = full.to_string();
+    assert!(text.contains("table of 16,384 ranges is full"), "{text}");
 }
 
 /// An unpin takes out the pieces that lie whole in its range and leaves a
@@ -409,7 +417,7 @@ fn the_registration_pins_the_arena_ahead_of_its_frame_read_and_its_undo_unpins_i
                 Some(code) => Err(code),
                 None => {
                     pin.push(Event::Pin(va, len));
-                    Ok(())
+                    Ok(true)
                 }
             }),
             unpin: Box::new(move |va, len| unpin.push(Event::Unpin(va, len))),
@@ -746,4 +754,176 @@ fn privileged_with_no_pin_a_soft_offline_moves_a_page_off_the_frame_a_device_was
             given[0], now[0]
         );
     }
+}
+
+/// A registration ends only a pin its own call made. The first
+/// registration of an arena pins the range. A second registration of the
+/// same arena finds the range in the table, and when the library then
+/// refuses it as a duplicate, its refusal leaves the pin: the first
+/// registration's devices still hold frames of those pages. The first
+/// registration's undo ends the pin.
+///
+/// The case rejects a registration that unpins whatever range it read: the
+/// record then holds an unpin behind the second registration's refusal.
+#[test]
+fn a_refused_second_registration_leaves_the_pin_the_first_one_made() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use super::dma::DmaPolicy;
+    use super::env::Environment;
+    use super::registration::RegistrationStep;
+    use super::registration_tests::{Call, Fake, PinScript, new_arena, register, watchdog};
+    use crate::storage::Released;
+
+    let policy = DmaPolicy {
+        allow_no_iommu: true,
+    };
+    let (journal, standing) = (Journal::default(), Rc::new(Cell::new(false)));
+    let port = || {
+        let fake = Fake::iommu();
+        fake.physical();
+        let (pin, unpin, read) = (journal.clone(), journal.clone(), journal.clone());
+        let (stands, gone) = (Rc::clone(&standing), Rc::clone(&standing));
+        fake.pins(PinScript {
+            pin: Box::new(move |va, len| {
+                let own = !stands.replace(true);
+                if own {
+                    pin.push(Event::Pin(va, len));
+                }
+                Ok(own)
+            }),
+            unpin: Box::new(move |va, len| {
+                gone.set(false);
+                unpin.push(Event::Unpin(va, len));
+            }),
+            read: Box::new(move |va, len| read.frame(va, len)),
+        });
+        fake
+    };
+    let env = Environment::detached();
+    let arena = new_arena();
+    let backing = arena.backing();
+    let (base, extent) = (backing.base().as_ptr().addr(), backing.extent());
+    let (pin, frame) = (Event::Pin(base, extent), Event::Frame(base, extent));
+    let first = register(&env, &arena, &port(), policy).expect("the first registers");
+    let second = port();
+    let duplicate = Call::ExtmemRegister {
+        pages: extent / PAGE,
+    };
+    second.fail(duplicate, libc::EEXIST);
+    let refused = register(&env, &arena, &second, policy).expect_err("a duplicate");
+    assert_eq!(refused.step, RegistrationStep::ExtmemRegister);
+    assert_eq!(refused.code, Some(libc::EEXIST));
+    assert_eq!(journal.events(), [pin, frame, frame]);
+    assert!(standing.get(), "the first registration's pin stands");
+    assert!(first.unregister(&watchdog()).is_ok());
+    let unpin = Event::Unpin(base, extent);
+    assert_eq!(journal.events(), [pin, frame, frame, unpin]);
+    assert!(matches!(arena.release(), Ok(Released::Complete)));
+}
+
+const POSTURE: &str = concat!(
+    "native::pin_tests::",
+    "the_environment_s_pin_refuses_an_unread_posture_and_makes_a_ring_on_one_that_gives_frames_alone",
+);
+
+/// The environment's pin over each posture. One that lacks a reading that
+/// would decide is refused at `Posture`, with no ring made and the library
+/// not asked: the class unread beside VFIO in its no-IOMMU mode, both
+/// unread, and VFIO unread beside no guest IOMMU unit. One that gives a
+/// device no frame passes with no ring, so an arena finds no table. One
+/// that gives frames makes the ring and gives the library its hold.
+///
+/// The case rejects a pin that takes an unread posture for one that gives
+/// no frames: it then passes, and the environment probes with no hold.
+#[test]
+fn the_environment_s_pin_refuses_an_unread_posture_and_makes_a_ring_on_one_that_gives_frames_alone()
+{
+    use super::dma::DmaObserved;
+
+    exact_child::run(POSTURE, CHILD, || {
+        let posture = |guest_iommu, vfio_no_iommu| DmaObserved {
+            guest_iommu,
+            vfio_no_iommu,
+        };
+        let over = |observed: DmaObserved| {
+            let made = Made::new();
+            let (journal, library) = (made.journal.clone(), made.library.clone());
+            let ring = move || Ok(Box::new(MadeRing::new(&journal)) as Box<dyn Ring + Send>);
+            let hooks = Arc::clone(&library.hooks);
+            let set = move |hold: Option<Hold>, release: Option<Release>| -> c_int {
+                *hooks.lock().unwrap() = hold.zip(release);
+                0
+            };
+            (pin::install_over(observed, ring, set), made)
+        };
+        let unread = PinError {
+            step: PinStep::Posture,
+            code: 0,
+        };
+        for observed in [
+            posture(None, Some(true)),
+            posture(None, None),
+            posture(Some(false), None),
+        ] {
+            let (installed, made) = over(observed);
+            assert_eq!(installed, Err(unread), "{observed:?}");
+            assert!(made.library.hooks().is_none(), "{observed:?}");
+            assert_eq!(pin::arena(PAGE, PAGE), Err(libc::ENXIO), "{observed:?}");
+        }
+        assert!(unread.to_string().contains("could not be read"));
+        for observed in [posture(Some(true), Some(true)), posture(None, Some(false))] {
+            let (installed, made) = over(observed);
+            assert_eq!(installed, Ok(()), "{observed:?}");
+            assert!(made.library.hooks().is_none(), "{observed:?}");
+            assert_eq!(pin::arena(PAGE, PAGE), Err(libc::ENXIO), "{observed:?}");
+        }
+        let (installed, made) = over(posture(Some(false), Some(true)));
+        assert_eq!(installed, Ok(()));
+        assert!(made.library.hooks().is_some());
+        assert_eq!(pin::arena(PAGE, PAGE), Ok(true));
+        assert_eq!(pin::arena(PAGE, PAGE), Ok(false));
+        pin::end();
+        assert!(
+            made.library.hooks().is_none(),
+            "the end takes the hold away"
+        );
+        assert_eq!(made.journal.events(), [Event::Pin(PAGE, PAGE), Event::End]);
+    });
+}
+
+const KEPT: &str = concat!(
+    "native::pin_tests::",
+    "the_first_page_hold_the_table_refuses_is_kept_with_its_error_number",
+);
+
+/// The library's hold answers -1 for a page the table refuses, and the
+/// first such refusal is kept with its step and the ring's error number,
+/// so that the environment can refuse by that name once its
+/// initialization returned. A later refusal of another cause leaves the
+/// first as it stands, and a page the table takes leaves it too.
+///
+/// The case rejects a hold that drops the error number: nothing is kept
+/// then, and a library that went on with another allocation starts.
+#[test]
+fn the_first_page_hold_the_table_refuses_is_kept_with_its_error_number() {
+    exact_child::run(KEPT, CHILD, || {
+        let mut made = Made::new();
+        made.refuse = Some((2, libc::ENOMEM));
+        let page = |index: usize| (64 + index) * PAGE;
+        assert_eq!(made.begin(page(0), PAGE), Ok(()));
+        assert_eq!(pin::refused(), None);
+        assert!(!made.library.take(page(1), PAGE), "the refused page");
+        let first = PinError {
+            step: PinStep::Page,
+            code: libc::ENOMEM,
+        };
+        assert_eq!(pin::refused(), Some(first));
+        assert!(made.library.take(page(2), PAGE));
+        assert!(!made.library.take(page(2), PAGE), "a page the table holds");
+        assert_eq!(pin::refused(), Some(first));
+        pin::end();
+        assert_eq!(pin::refused(), None);
+    });
 }
