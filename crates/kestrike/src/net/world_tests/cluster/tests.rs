@@ -3437,7 +3437,7 @@ fn a_partial_device_read_serves_nothing_and_the_owners_heal() {
 fn swarm_roots_apply_torn_writes_and_partial_reads_and_pass() {
     let mut applied = super::Applied::default();
     let mut split = [false; 4];
-    for root in 30..50 {
+    for root in (30..50).chain([27, 29]) {
         let member = super::swarm::member(root);
         let ran = healed_run(member, root);
         assert!(ran.judged().counts(), "root {root}: {:?}", ran.judged());

@@ -250,9 +250,9 @@ fn episode() -> (Vec<Row>, Script) {
     let (b_storage, b_buffers, b_receive) = (storage(8), arena(8), pool());
     let (r_storage, rebound_receive, client_pool) = (storage(8), pool(), pool());
     let releases = [(); 3].map(|()| Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap());
-    let (a_client_end, a_owner_end, a_net) = network(64, 8384, 41, [Faults::default(); 2]);
-    let (b_client_end, b_owner_end, b_net) = network(64, 8384, 42, [Faults::default(); 2]);
-    let (r_client_end, r_owner_end, r_net) = network(64, 8384, 43, [Faults::default(); 2]);
+    let (a_client_end, a_owner_end, a_net) = network(64, 8400, 41, [Faults::default(); 2]);
+    let (b_client_end, b_owner_end, b_net) = network(64, 8400, 42, [Faults::default(); 2]);
+    let (r_client_end, r_owner_end, r_net) = network(64, 8400, 43, [Faults::default(); 2]);
     let mut rec = Recorder::new(1);
     let (mut owner_a, control_a) = start(
         &a_storage,
@@ -869,7 +869,7 @@ fn held_readers() -> (Vec<Row>, Script) {
     let new = Recorder::content(READ, NEW, 0, 18_000);
     let (storage, buffers, receive, client_pool) = (storage(8), arena(8), pool(), pool());
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 44, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 44, [Faults::default(); 2]);
     let mut rec = Recorder::new(1);
     let (mut owner, control) = start(
         &storage,

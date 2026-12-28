@@ -16,7 +16,8 @@ use std::thread::Scope;
 use std::time::{Duration, Instant};
 
 use super::{
-    BUDGET, COVERAGE_SHARE, INTERVALS, Plan, Refused, SUFFIX, TICK, coverage_ceiling, recovery_cpus,
+    BUDGET, COVERAGE_SHARE, INTERVALS, Plan, Refused, SUFFIX, TICK, checking, coverage_ceiling,
+    recovery_cpus,
 };
 use crate::bind::{DeviceKind, NvmeBinding};
 use crate::failover::attachments::InstanceId;
@@ -53,8 +54,8 @@ use crate::native::{Burst, EnaPort, PacketMempool, SOURCE_PORTS, Station, Wire a
 use crate::net::link::{Faults, LinkEnd, Net, network};
 use crate::net::owner_tests::{Mux, OWNER, PRINCIPALS, entries, sourced_client, sourced_client_of};
 use crate::net::{
-    Client, FRAGMENT_LEN, Keys, Outcome as Fetched, Owner, PrepareRefused, Releases, RequestId,
-    Status, UploadOutcome,
+    Client, FRAGMENT_LEN, FragmentGeometry, Keys, Outcome as Fetched, Owner, PrepareRefused,
+    Releases, RequestId, Status, UploadOutcome,
 };
 use crate::storage::checkpoint::{Checkpoint, SlotReader, encode};
 use crate::storage::device::identify_fixture::{
@@ -232,6 +233,13 @@ fn the_plan_of_the_lab_configuration_initializes_its_storage_and_validates_its_a
     assert_eq!(plan.index.fills(), [4], "a fill record for each PUT");
     let staged = (dataplane.receive - dataplane.reserve, put.puts * put.window);
     assert_eq!(staged, (424, 64), "the data buffers and the PUT windows");
+    // The owner's fills take a PUT's fragments as device references where the data buffers hold 32 packets for
+    // each PUT of the cap, 128 here, and the record's chunk is a fragment's 8,192 bytes.
+    assert!(
+        put.lends(424, 8192),
+        "the data buffers hold each PUT's packets"
+    );
+    assert!(put.lends(128, 8192) && !put.lends(127, 8192) && !put.lends(424, 4096));
     let writes = arena.pool(PoolKind::ReceiveWrite).count;
     assert_eq!(writes, 8, "a buffer for each fill record and one more");
     let chained = (1 + crate::net::MAX_PAYLOAD_SLICES) * dataplane.batch;
@@ -469,6 +477,61 @@ fn the_serving_gate_admits_the_shape_of_the_lab_configurations_plan() {
 
 fn planned_on(config: &Config, kind: DeviceKind) -> Result<Plan, Refused> {
     Plan::of(config, cpus(), Some(&mapped(kind)))
+}
+
+#[test]
+fn the_plan_of_a_local_nvme_disk_holds_the_data_buffers_its_puts_lend_from() {
+    let plan = planned_on(&configured(), DeviceKind::Nvme).expect("the configuration plans");
+    let dataplane = plan.dataplane();
+    let data = dataplane.receive - dataplane.reserve;
+    let put = plan.owner.put;
+    assert!(
+        put.lent_packets() <= u64::from(data) && put.lends(data, 8192),
+        "{data} data buffers for {} PUTs",
+        put.puts
+    );
+}
+
+#[test]
+fn an_nvme_plan_takes_its_body_check_cpus_out_of_the_recovery_set_and_says_what_it_lacks() {
+    let set = |cpus: &[usize]| CpuSet::from_cpus(cpus).expect("CPUs inside the set's width");
+    let planned = |recovery: &[usize], kind: Option<DeviceKind>| {
+        let entry = kind.map(mapped);
+        let plan = Plan::of(&configured(), set(recovery), entry.as_ref());
+        let plan = plan.expect("the lab configuration plans");
+        let left: Vec<usize> = plan.storage.volume().recovery.cpus.cpus().collect();
+        let lacks = plan.body_check_shortfall();
+        (plan.body_check_cpus().to_vec(), left, lacks)
+    };
+    let nvme = Some(DeviceKind::Nvme);
+    assert_eq!(planned(&[3, 5, 9], nvme), (vec![9], vec![3, 5], None));
+    assert_eq!(planned(&[3, 5], nvme), (vec![5], vec![3], None));
+    let (checks, left, lacks) = planned(&[3], nvme);
+    assert_eq!((checks, left), (vec![], vec![3]));
+    let lacks = lacks.expect("no thread of one");
+    assert!(lacks.starts_with("body checks: 0 of 1 threads"), "{lacks}");
+    for other in [None, Some(DeviceKind::Ebs), Some(DeviceKind::Hdd)] {
+        assert_eq!(
+            planned(&[3, 5, 9], other),
+            (vec![], vec![3, 5, 9], None),
+            "{other:?}"
+        );
+    }
+    let two = |recovery: &[usize]| {
+        let (left, checks) = checking(set(recovery), 2);
+        (checks.cpus, left.cpus().collect::<Vec<usize>>())
+    };
+    assert_eq!(two(&[3, 5, 9, 11]), (vec![9, 11], vec![3, 5]));
+    assert_eq!(two(&[3, 5, 9]), (vec![5, 9], vec![3]));
+    assert_eq!(two(&[3, 5]), (vec![5], vec![3]));
+    assert_eq!(two(&[3]), (vec![], vec![3]));
+    assert_eq!(two(&[]), (vec![], vec![]));
+    let plan = planned_on(&configured(), DeviceKind::Nvme).expect("the lab configuration plans");
+    assert_eq!(
+        plan.body_checks(),
+        4 * 16,
+        "four PUT records of a window of 16"
+    );
 }
 
 fn direct_hdd() -> NvmeBinding {
@@ -2208,8 +2271,9 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
     let sourcing: Vec<_> = (0..peers).map(|_| arena_with(8, 4)).collect();
     let (mut owner_ends, mut nets, mut clients) = (Vec::new(), Vec::new(), Vec::new());
     for peer in 0..peers {
-        let (client_end, owner_end, net) = network(64, 8384, 21, [Faults::default(); 2]);
-        let sources = crate::net::sources(&sourcing[peer], 4, &mut EngineBudget::new(1 << 20));
+        let (client_end, owner_end, net) = network(64, 8400, 21, [Faults::default(); 2]);
+        // Six source slots hold a client's two uploads of three fragments each, the cut of a 16,384-byte object.
+        let sources = crate::net::sources(&sourcing[peer], 6, &mut EngineBudget::new(1 << 20));
         let nonce = move |nonce: &mut [u8; 16]| {
             nonce[0] = 2 + peer as u8;
             Ok(())
@@ -2422,8 +2486,8 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
     })
 }
 
-/// An active upload records the request ID, whether PREPARE succeeded, and the zero-based chunk index into
-/// `object.chunks(FRAGMENT_LEN)`.
+/// An active upload records the request ID, whether PREPARE succeeded, and the count of fragments supplied, cut as
+/// the owner's READY names the first.
 type Upload = Option<(RequestId, bool, u32)>;
 
 /// When `put_outcome(id)` returns an outcome, `put` retires `id` and clears `upload` before returning the outcome.
@@ -2466,10 +2530,27 @@ fn put_for<'m>(
                 assert!(matches!(prepared, Ok(()) | Err(PrepareRefused::Phase)));
                 *upload = Some((id, prepared.is_ok(), 0));
                 return (None, prepared.is_ok());
-            } else if let Some(piece) = object.chunks(FRAGMENT_LEN as usize).nth(supplied as usize)
-            {
-                let taken = client.supply(id, supplied, piece).is_ok();
-                *upload = Some((id, true, supplied + u32::from(taken)));
+            } else if let Some(first) = client.put_first(id) {
+                // A round supplies the object's next 8,192 bytes, as it did when a fragment was 8,192 bytes:
+                // every fragment of the READY's cut that ends inside them.
+                let total = object.len() as u64;
+                let count = FragmentGeometry::cut_fragments(first, total);
+                let mut supplied = supplied;
+                let mut bound = None;
+                while u64::from(supplied) < count {
+                    let range = FragmentGeometry::cut_fragment(first, supplied, total);
+                    let step = u64::from(FRAGMENT_LEN);
+                    let within = *bound.get_or_insert((range.start.div_ceil(step) + 1) * step);
+                    if range.end > within {
+                        break;
+                    }
+                    let piece = &object[range.start as usize..range.end as usize];
+                    if client.supply(id, supplied, piece).is_err() {
+                        break;
+                    }
+                    supplied += 1;
+                }
+                *upload = Some((id, true, supplied));
             }
         }
     }
@@ -7206,7 +7287,7 @@ fn the_start_s_allowance_and_the_capture_s_headroom_stand_at_one_gib_under_the_a
  {
     let present = [
         (1 << 30, KIB, 1_834_944),
-        (8 << 30, KIB, 1_834_172),
+        (8 << 30, KIB, 1_834_171),
         (TIB, 4 * KIB, 1_533_878),
         (TIB, super::OBJECT_LIMIT, 1_533_878),
     ];
@@ -7439,7 +7520,7 @@ fn the_start_s_allowance_is_the_warm_terms_over_the_arena_s_own_charge_and_grows
     };
     let grown = 73 << 20;
     let rows = [
-        (8_u64 << 30, 1_834_172, ENGINE_BYTES, false),
+        (8_u64 << 30, 1_834_171, ENGINE_BYTES, false),
         (64 << 30, 8_000_000, 2 << 30, true),
     ];
     for (bytes, keys, engine, past) in rows {

@@ -3898,7 +3898,7 @@ fn open<'w>(
     if let Some(bound) = world.capture_bound {
         control.set_capture_bound(bound);
     }
-    let (client_end, owner_end, net) = network(64, 8384, 21, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 21, [Faults::default(); 2]);
     let cache = storage.issue_cache().unwrap();
     let registration = cache.register().unwrap();
     let bundle = Bundle {

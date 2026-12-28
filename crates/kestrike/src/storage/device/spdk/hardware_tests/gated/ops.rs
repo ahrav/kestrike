@@ -26,9 +26,9 @@ use crate::net::link::{LinkEnd, Net};
 use crate::net::owner_tests::{OWNER, PRINCIPALS, configured_client, packet_arena};
 use crate::net::ownership::Shard;
 use crate::net::{
-    Client, ClientConfig, FRAGMENT_LEN, FetchConfig, GetRefused, Invalidated, Outcome as Fetched,
-    PacketPool, PrepareRefused, PutRefused, Releases, RequestId, SessionState, ShardRoutes, Status,
-    SupplyRefused, UploadConfig, UploadOutcome,
+    Client, ClientConfig, FetchConfig, FragmentGeometry, GetRefused, Invalidated,
+    Outcome as Fetched, PacketPool, PrepareRefused, PutRefused, Releases, RequestId, SessionState,
+    ShardRoutes, Status, SupplyRefused, UploadConfig, UploadOutcome,
 };
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{BufferArena, CacheVersion, EngineBudget, PoolKind};
@@ -279,13 +279,17 @@ impl Filling {
     /// Each call allows `SOURCES + 1` supply attempts, including attempts that redirect `next` to a requested
     /// prefix.
     fn supplied(&mut self, client: &mut Wired<'_>, id: RequestId) -> Result<(), SupplyRefused> {
-        let fragment = FRAGMENT_LEN as usize;
+        // The engine gives the first fragment's length once the owner's READY arrived, and takes no fragment before.
+        let Some(first) = client.put_first(id) else {
+            return Err(SupplyRefused::NotReady);
+        };
+        let total = self.body.len() as u64;
         for _ in 0..=SOURCES {
-            let from = (self.next as usize).saturating_mul(fragment);
-            if from >= self.body.len() {
+            if u64::from(self.next) >= FragmentGeometry::cut_fragments(first, total) {
                 return Ok(());
             }
-            let to = from.saturating_add(fragment).min(self.body.len());
+            let range = FragmentGeometry::cut_fragment(first, self.next, total);
+            let (from, to) = (range.start as usize, range.end as usize);
             match client.supply(id, self.next, &self.body[from..to]) {
                 Ok(_) | Err(SupplyRefused::Index) => self.next = self.next.saturating_add(1),
                 Err(SupplyRefused::Prefix(wanted)) if wanted != self.next => self.next = wanted,

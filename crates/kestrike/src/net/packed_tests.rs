@@ -10,7 +10,7 @@
 
 use crate::storage::owner_fixture::storage_windowed;
 
-use super::datagram::{HEADER_LEN, MAX_PACKED_GETS, PeerId};
+use super::datagram::{HEADER_LEN, HEADER_TAG_LEN, MAX_PACKED_GETS, PeerId};
 use super::frame::{Header, KIND_AT, Kind, Status};
 use super::owner::{DropReason, OwnerConfig, OwnerReport, RetainedCensus};
 use super::owner_tests::{PRINCIPALS, RELABEL, Relabel};
@@ -347,22 +347,27 @@ fn a_window_starts_again_after_a_malformed_frame_inside_a_packed_datagram() {
     });
 }
 
-/// A PUT DATA datagram whose length is a whole number of 192-byte frames, and whose every chunk after the header
-/// carries the GET kind byte at the kind offset, is one fragment: the first chunk's kind byte says PUT DATA, so the
-/// shape is false and the datagram reaches the PUT core whole. The datagrams are 384 and 1,536 bytes, the header
-/// beside a body of one and of seven chunks, each the single fragment of a ready upload, which the owner publishes.
+/// The first chunk identifies the datagram as PUT DATA. The PUT core receives the entire datagram as one fragment even when later chunks carry GET kind bytes.
+/// Each datagram carries one PUT fragment. Its header tag and body together occupy one or seven `HEADER_LEN` chunks.
+/// The second chunk's kind byte falls at offset `KIND_AT` within the header tag, which covers the frame's sequence.
+/// The test varies the sequence because the header tag determines the byte at that offset.
 #[test]
 fn a_put_data_datagram_of_whole_frames_with_get_kind_bytes_is_one_fragment() {
     for chunks in [1, 7] {
         windowed(8, 8, |mut scene| {
-            let mut object = super::owner_tests::payload(chunks * HEADER_LEN, 41);
-            for chunk in object.chunks_mut(HEADER_LEN) {
+            let mut object = super::owner_tests::payload(chunks * HEADER_LEN - HEADER_TAG_LEN, 41);
+            for chunk in object[HEADER_LEN - HEADER_TAG_LEN..].chunks_mut(HEADER_LEN) {
                 chunk[KIND_AT] = Kind::Get as u8;
             }
             let (at, serial) = super::put_tests::ready_upload(&mut scene, &object);
             scene.sent(1);
-            let (header, body) = scene.fragment(at, serial, &object, 0);
-            let datagram = scene.sealed(1, &header, &body, |_| {});
+            let datagram = (0..1 << 16)
+                .find_map(|_| {
+                    let (header, body) = scene.fragment(at, serial, &object, 0);
+                    let datagram = scene.sealed(1, &header, &body, |_| {});
+                    (datagram[HEADER_LEN + KIND_AT] == Kind::Get as u8).then_some(datagram)
+                })
+                .expect("premise: a sequence gives the header tag the GET kind byte");
             assert_eq!(datagram.len(), (chunks + 1) * HEADER_LEN);
             assert!((2..=MAX_PACKED_GETS).contains(&(chunks + 1)));
             assert_eq!(datagram[KIND_AT], Kind::PutData as u8);

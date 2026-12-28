@@ -467,8 +467,7 @@ fn drawn_frames(
                 .unwrap();
             let tag = oracle.tag(PeerId(peer as u16), &input).unwrap();
             seal(&mut out, tag);
-            let mut datagram = out.to_vec();
-            datagram.extend_from_slice(&body);
+            let datagram = oracle.datagram(PeerId(peer as u16), (endpoint, direction), &out, &body);
             (peer, datagram)
         })
         .collect()
