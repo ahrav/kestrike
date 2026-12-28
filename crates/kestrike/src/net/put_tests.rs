@@ -6881,8 +6881,9 @@ fn publish_upload(scene: &mut Scene<'_, '_>, at: u64, name: u8, object: &[u8]) {
 /// floor of the owner's two PUTs is the payload units, so the owner starts.
 /// Two published uploads of the largest charge and the scene's one-unit
 /// object leave `Cmax - 1` units claimable with maintenance idle, and a
-/// third PREPARE of the largest body refuses on the clean reserve before
-/// any change.
+/// third PREPARE of the largest body waits on the clean reserve and ends
+/// after two turns. The owner counts the refusal against the clean reserve;
+/// the ledger and escrow retain their prior values.
 #[test]
 fn a_prepare_short_of_the_clean_reserve_counts_under_its_part() {
     const UNITS: u64 = 130;
@@ -6897,6 +6898,10 @@ fn a_prepare_short_of_the_clean_reserve_counts_under_its_part() {
     let idle = OwnerConfig {
         maintain_work: 0,
         caller_maintains: true,
+        put: PutConfig {
+            run_wait_us: 200,
+            ..OWNER.put
+        },
         ..OWNER
     };
     scene_over(storage, idle, &PRINCIPALS, |mut scene| {
@@ -6931,7 +6936,11 @@ fn a_prepare_short_of_the_clean_reserve_counts_under_its_part() {
             10,
             prepare(serial, BODY_CAP, 1_000),
         );
-        assert_eq!(error(&scene.one(1, &header)), Some(Status::StoragePressure));
+        assert_eq!(
+            error(&scene.one(1, &header)),
+            Some(Status::StoragePressure),
+            "the PREPARE waits out its span of two turns for units and ends on the clean reserve"
+        );
         assert_eq!(scene.live(), 0, "the refusal ended the attempt");
         assert_eq!((scene.ledger(), escrow(&scene)), (ledger, escrowed));
         let report = scene.owner.put_report();
@@ -8645,33 +8654,9 @@ fn cancel_and_close_end_a_run_wait_without_a_tally() {
     });
 }
 
-/// A one-extent PREPARE that finds no run of its units refuses with storage
-/// pressure in the same turn and registers no waiter.
-#[test]
-fn a_one_extent_prepare_without_a_run_refuses_at_once() {
-    run_wait_scene(fragmentable_storage(), OWNER, |mut scene| {
-        let pins = pin_holes(scene.storage, 8);
-        let at = request(1, 1);
-        let serial = scene.begin(1, at, 10);
-        let header = scene.frame(1, Kind::PutPrepare, at, 10, one_extent(serial, 50));
-        scene.inject(1, &header);
-        scene.polls(1);
-        let errors: Vec<_> = scene.replies(1).iter().filter_map(error).collect();
-        assert_eq!(errors, [Status::StoragePressure]);
-        let report = scene.owner.put_report();
-        assert_eq!(
-            (report.reserve_refused, refusal_parts(&report)),
-            (1, [0, 1, 0, 0])
-        );
-        assert_eq!(report.run_waits, 0);
-        assert_eq!(run_waiters(&scene), 0);
-        drop(pins);
-    });
-}
-
 /// A PREPARE of a one-extent object charging about `units` units, its
 /// payload carried as metadata.
-fn one_extent(serial: u64, units: u32) -> impl FnOnce(&mut Header) {
+pub(super) fn one_extent(serial: u64, units: u32) -> impl FnOnce(&mut Header) {
     move |header| {
         prepare(serial, 1, 60_000)(header);
         header.metadata_len = units * crate::storage::IO_UNIT as u32 - 2048;
@@ -8959,19 +8944,14 @@ fn a_second_begin_of_the_waiting_peer_below_the_puts_cap_is_refused_by_the_peers
     );
 }
 
-/// A waiting PUT keeps its promise in escrow, so a one-extent PREPARE that
-/// the volume admitted before the waiter refuses `CleanReserve` beside it.
-/// The refusal is the PREPARE's one reply, counts once and in no other part,
-/// and leaves the escrow as it was. The fixture's fill records admit two
-/// live PUTs, so one waiter stands for the several a larger owner holds.
 #[test]
-fn a_waiting_promise_makes_a_one_extent_prepare_refuse_clean_reserve() {
+fn a_waiting_promise_makes_a_one_extent_prepare_wait_for_the_units_it_holds() {
     run_wait_scene(fragmentable_storage(), OWNER, |mut scene| {
         let pins = pin_holes(scene.storage, 3);
         let before = scene.storage.domain_report().unwrap().claimable_units;
-        let at = request(1, 1);
-        let serial = scene.begin(1, at, 10);
-        let header = scene.frame(1, Kind::PutPrepare, at, 10, three_extents(serial));
+        let first = request(1, 1);
+        let waiting = scene.begin(1, first, 10);
+        let header = scene.frame(1, Kind::PutPrepare, first, 10, three_extents(waiting));
         scene.inject(1, &header);
         scene.polls(1);
         assert_eq!(run_waiters(&scene), 1);
@@ -8991,21 +8971,43 @@ fn a_waiting_promise_makes_a_one_extent_prepare_refuse_clean_reserve() {
         let serial = scene.begin(0, at, 12);
         let header = scene.frame(0, Kind::PutPrepare, at, 12, one_extent(serial, units));
         scene.inject(0, &header);
-        scene.polls(1);
-        let replies: Vec<_> = (scene.replies(0).iter())
-            .map(|reply| (reply.kind, error(reply)))
-            .collect();
-        assert_eq!(replies, [(Kind::PutError, Some(Status::StoragePressure))]);
+        scene.polls(3);
         let report = scene.owner.put_report();
         assert_eq!(
+            (scene.replies(0).len(), run_waiters(&scene), scene.live()),
+            (0, 2, 2),
+            "the one-extent PUT waits behind the promise for the units it holds; the wrong form ends it \
+             StoragePressure at its claim: {report:?}"
+        );
+        assert_eq!(
             (refusal_parts(&report), report.reserve_refused),
-            ([0, 0, 1, 0], 1),
-            "the refusal is CleanReserve, counted once and in no other part: {report:?}"
+            ([0, 0, 0, 0], 0),
+            "a wait counts no refusal: {report:?}"
         );
         assert_eq!(
             escrow(&scene),
             promised,
-            "the waiting PUT keeps its promise in escrow across the refusal"
+            "the waiting PUT keeps its promise in escrow beside the second waiter"
+        );
+        let cancel = scene.frame(1, Kind::PutCancel, first, 10, cancel(waiting));
+        scene.inject(1, &cancel);
+        scene.polls(3);
+        let kinds: Vec<_> = scene.replies(0).iter().map(|reply| reply.kind).collect();
+        assert_eq!(
+            kinds,
+            [Kind::PutReady],
+            "the cancel returned the promise, and the one-extent PUT claims its units"
+        );
+        let report = scene.owner.put_report();
+        assert_eq!(
+            (
+                run_waiters(&scene),
+                escrow(&scene),
+                refusal_parts(&report),
+                report.reserve_refused
+            ),
+            (0, 0, [0, 0, 0, 0], 0),
+            "{report:?}"
         );
         drop(pins);
     });
@@ -9448,9 +9450,13 @@ fn a_waiter_counts_one_run_wait_per_poll_beside_other_progress_and_alone() {
         let serial = scene.begin(0, upload, 11);
         let header = scene.frame(0, Kind::PutPrepare, upload, 11, prepare(serial, 0, 60_000));
         scene.inject(0, &header);
-        scene.polls(1);
+        scene.polls(2);
         let kinds: Vec<_> = scene.replies(0).iter().map(|reply| reply.kind).collect();
-        assert_eq!(kinds, [Kind::PutReady], "the header write is outstanding");
+        assert_eq!(
+            kinds,
+            [Kind::PutReady],
+            "the PREPARE beside the waiter claims in its second poll, and the header write is outstanding"
+        );
         let before = scene.owner.put_report().run_waits;
         take_progress_visits();
         take_proven_run_waits();

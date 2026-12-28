@@ -193,6 +193,7 @@ mod verification {
                 puts,
                 peer_puts,
                 run_waiters: puts,
+                run_wait_us: 1,
                 get_backlog: u32::MAX,
                 commands: 1,
                 command_bytes: 1,
@@ -521,8 +522,6 @@ pub struct RetainedCensus {
 }
 
 /// Microseconds of turn time the maintenance stage rests after the storage reported no more work. Changes the owner does not forward wait out the rest: an expiry, a fill attempt dropped outside the owner, a mark a lease drop parked, a reservation that leaves the volume short, and a placement that splits a free run into fewer whole charges each meet the next call by at most the rest plus the calls its stage needs to reach it. Lookups refuse an object from its deadline on. An expired object keeps its slot, its units and its index entry until a call's sweep reads the volume short or owes the index a pass.
-///
-/// A PUT release (`take_released`), a PUT placement admitted as a run waiter under the cap (`take_run_waiter`), a successful owner-forwarded publish or invalidation, and a `begin_replay` or `complete_replay` reaching `Live` clear the rest deadline. The run-waiter wake clears the rest on a waiter's first registration, so the headroom stage reads the volume within the calls its stage needs to reach it.
 pub(super) const MAINTAIN_REST_US: u64 = 1_000;
 
 /// The gate tries and work the planted aborting detach's invalidation takes.
@@ -1037,9 +1036,14 @@ mod authority_tests {
     #[test]
     fn an_authority_change_ends_a_run_wait_and_lowers_the_waiter_count() {
         use crate::net::put_tests::{
-            escrow, fragmentable_storage, pin_holes, request, run_wait_scene, three_extents,
+            escrow, fragmentable_storage, one_extent, pin_holes, request, run_wait_scene,
+            three_extents,
         };
-        for event in [Event::Close, Event::Withdraw(Cause::Planned)] {
+        let events = [Event::Close, Event::Withdraw(Cause::Planned)];
+        for (event, sequence) in events
+            .into_iter()
+            .flat_map(|event| [(event, true), (event, false)])
+        {
             run_wait_scene(
                 fragmentable_storage(),
                 crate::net::owner_tests::OWNER,
@@ -1047,15 +1051,27 @@ mod authority_tests {
                     let pins = pin_holes(scene.storage, 8);
                     let at = request(1, 1);
                     let serial = scene.begin(1, at, 10);
-                    let header = scene.frame(1, Kind::PutPrepare, at, 10, three_extents(serial));
+                    let header = if sequence {
+                        scene.frame(1, Kind::PutPrepare, at, 10, three_extents(serial))
+                    } else {
+                        scene.frame(1, Kind::PutPrepare, at, 10, one_extent(serial, 50))
+                    };
                     scene.inject(1, &header);
                     scene.polls(1);
-                    assert_eq!(scene.owner.put_report().run_waiters, 1);
+                    assert_eq!(
+                        scene.owner.put_report().run_waiters,
+                        1,
+                        "{event:?}, sequence {sequence}"
+                    );
                     let before = scene.owner.put_report();
                     scene.owner.volume.authority_event(event);
                     scene.polls(1);
                     let report = scene.owner.put_report();
-                    assert_eq!(scene.owner.census().live(), 0, "{event:?}");
+                    assert_eq!(
+                        scene.owner.census().live(),
+                        0,
+                        "{event:?}, sequence {sequence}"
+                    );
                     assert_eq!(
                         (
                             report.run_waiters,
@@ -1073,7 +1089,7 @@ mod authority_tests {
                             before.failed_timed_out,
                             before.cancelled
                         ),
-                        "{event:?} ends the wait without a tally: {report:?}"
+                        "{event:?}, sequence {sequence}: the change ends the wait without a tally: {report:?}"
                     );
                     assert_eq!(escrow(&scene), 0);
                     drop(pins);

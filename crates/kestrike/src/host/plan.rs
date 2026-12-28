@@ -167,6 +167,7 @@ use crate::failover::records::{
     VolumeRecord, delta_blocks, prefix_floor, slot_units,
 };
 use crate::index::{IndexConfig, Ratio, ShardLimits, ValidatedIndex, shard_room};
+use crate::native::hosted::{UPLOAD_ATTEMPTS, UPLOAD_RETRY_US};
 use crate::native::{DataplaneConfig, DmaPolicy, SOURCE_PORTS, Station, Wire};
 use crate::net::{
     Caps, EndpointConfig, EndpointConfigError, FRAGMENT_LEN, FollowConfig, OwnerConfig, PutConfig,
@@ -557,7 +558,8 @@ fn owner(endpoint: u32, clients: usize) -> OwnerConfig {
         put: PutConfig {
             puts: PUTS,
             peer_puts: PEER_PUTS,
-            run_waiters: 2,
+            run_waiters: PUTS,
+            run_wait_us: u64::from(UPLOAD_ATTEMPTS) * UPLOAD_RETRY_US,
             get_backlog: u32::MAX,
             commands: 8,
             command_bytes: 1 << 20,
