@@ -30,7 +30,9 @@ use super::fetch::{FragmentLease, Outcome as Fetched, Releases};
 use super::frame::Status;
 use super::link::{Faults, LinkEnd, Net, network};
 use super::oracle_endpoint_tests::{served_content, turn_both};
-use super::owner_tests::{TestOwner, client, collect, hold_next_read, key, open, pool, start};
+use super::owner_tests::{
+    RECEIPT_TURNS, TestOwner, client, collect, hold_next_read, key, open, pool, start,
+};
 use super::requests::RequestId;
 
 const HELD: KeyId = KeyId(0);
@@ -152,6 +154,7 @@ fn fetch_leased<'m>(
         }
     }
     assert_eq!(client.outcome(id), Some(Fetched::Complete));
+    settle(client, owner, control, net, RECEIPT_TURNS, turn);
     (leases, bytes)
 }
 
@@ -173,6 +176,7 @@ fn fetch_whole<'m>(
         }
     }
     assert_eq!(client.outcome(id), Some(Fetched::Complete));
+    settle(client, owner, control, net, RECEIPT_TURNS, turn);
     bytes
 }
 
@@ -340,6 +344,14 @@ fn episode() -> (Vec<Row>, Script) {
     assert_eq!(client_b.outcome(id), Some(Fetched::Complete));
     assert_eq!(bytes, served_object);
     served(&mut rec, &b_storage, (SERVED, A), bytes);
+    settle(
+        &mut client_b,
+        &mut owner_b,
+        &control_b,
+        &b_net,
+        RECEIPT_TURNS,
+        &mut turn,
+    );
     drain(&mut owner_b, &control_b, &b_net, &mut turn);
     rec.release(share(1), Custodian::Storage);
     shares(&mut rec, &[&owner_a, &owner_b]);

@@ -27,7 +27,8 @@ use super::geometry::FragmentGeometry;
 use super::link::{Faults, LinkEnd, network};
 use super::owner::{Bundle, Keys, Owner, OwnerConfig};
 use super::owner_tests::{
-    Mux, OWNER, PRINCIPALS, TestOwner, client, collect, drive, entries, key, open, payload, pool,
+    Mux, OWNER, PRINCIPALS, RECEIPT_TURNS, TestOwner, client, collect, drive, entries, key, open,
+    payload, pool,
 };
 use super::packet::PacketPool;
 use super::requests::RequestId;
@@ -296,6 +297,16 @@ fn history(cold: usize, maintenance: Maintenance) -> Observed {
         observed.maintained = owner.report().maintained - maintained_before;
         observed.refused = owner.report().maintenance_refused - refused_before;
         observed.sent = owner.report().sent - sent_before;
+        // The extra turns let the owner process the final ACK for each slot’s last GET before `serve_report()`.
+        drive(
+            &mut [&mut client],
+            &mut owner,
+            &control,
+            &nets,
+            opened + history_polls(b_g, b_m),
+            RECEIPT_TURNS,
+            |_| false,
+        );
         observed.served[1] = owner.serve_report();
         observed
     };
@@ -317,9 +328,12 @@ fn check(cold: usize, observed: &Observed) {
     let [before, after] = observed.served;
     let served = |count: fn(&ServeReport) -> u64| count(&after) - count(&before);
     assert_eq!(
-        (served(|s| s.requests), served(|s| s.completed)),
+        (
+            served(|s| s.requests),
+            served(|s| s.completed + s.superseded_whole)
+        ),
         (observed.completed as u64, observed.completed as u64),
-        "every GET admitted during the history completed"
+        "every GET admitted during the history sent every fragment and ended at its final ACK or at the slot's next GET"
     );
     assert_eq!(
         (
