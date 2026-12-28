@@ -11,7 +11,7 @@ mod unit {
     const UNIT: &str = include_str!("../kestrike-owner@.service");
 
     /// The settings the unit holds, each once: its section, its key and its value.
-    const SETTINGS: [(&str, &str, &str); 12] = [
+    const SETTINGS: [(&str, &str, &str); 13] = [
         ("Unit", "StartLimitIntervalSec", "0"),
         ("Service", "Type", "exec"),
         (
@@ -25,6 +25,7 @@ mod unit {
         ("Service", "KillMode", "control-group"),
         ("Service", "KillSignal", "SIGTERM"),
         ("Service", "TimeoutStopSec", "40"),
+        ("Service", "OOMPolicy", "continue"),
         ("Service", "LimitMEMLOCK", "infinity"),
         ("Service", "LimitCORE", "1"),
         ("Service", "UMask", "0077"),
@@ -182,5 +183,15 @@ mod unit {
             "the stop timeout and one status period pass the 42 s of a run behind its last status",
         ];
         assert_eq!(judged(&long), findings);
+        let stopped = UNIT.replace("OOMPolicy=continue", "OOMPolicy=stop");
+        let finding = "[Service] OOMPolicy is Some([\"stop\"]), where the unit states continue";
+        assert_eq!(judged(&stopped), [finding]);
+        let unstated = UNIT.replace("OOMPolicy=continue\n", "");
+        let finding = "[Service] OOMPolicy is None, where the unit states continue";
+        assert_eq!(judged(&unstated), [finding]);
+        let post = "ExecStopPost=/usr/local/bin/kestrike-owner release --config /etc/kestrike-owner/%i.conf";
+        let removing = UNIT.replace("[Service]\n", &format!("[Service]\n{post}\n"));
+        let finding = "[Service] holds ExecStopPost, which the unit leaves out";
+        assert_eq!(judged(&removing), [finding]);
     }
 }

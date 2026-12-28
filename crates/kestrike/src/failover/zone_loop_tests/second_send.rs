@@ -3,12 +3,13 @@ use std::collections::{BTreeMap, VecDeque};
 use std::rc::Rc;
 
 use crate::failover::attachments::Unlisted;
-use crate::failover::reconcile::Reconciler;
+use crate::failover::reconcile::{Reconciler, StandbyGate};
 use crate::failover::records::Host;
 use crate::failover::records::{Layout, Namespace, VolumeId};
 use crate::failover::sim::layout;
 use crate::failover::standbys::Zone as ZoneId;
 use crate::failover::zone_loop::ZoneLoop;
+use crate::failover::zone_loop::actuate::Discard;
 use crate::failover::zone_loop::evidence::Instance;
 use crate::failover::zone_loop::evidence::{ListedVolumeState, VolumeCondition, VolumeStatus};
 use crate::failover::zone_loop::observe::{Observation, Source};
@@ -435,37 +436,38 @@ fn the_second_sends_of_a_tick_end_once_their_shards_reads_have_taken_half_a_tick
 }
 
 #[test]
-fn a_second_send_that_would_end_past_the_tick_is_not_made() {
-    const SHARDS: u32 = 6;
-    let mut fixture = Fixture::new(2, SHARDS);
-    let (mut zone, script) = scripted(&fixture, SHARDS);
-    script.borrow_mut().lost_us = Some(S);
-    for shard in 1..=SHARDS {
-        lose(&script, shard_record(shard), &[Fault::Transport]);
-        let answered = 3 * S / 4;
-        script
-            .borrow_mut()
-            .timed
-            .insert(shard_record(shard), answered);
-    }
-    let directory = Ok(fixture.directory());
-    let mut sources = Clocked {
-        world: &mut fixture.world,
-        script: Rc::clone(&script),
+fn a_survey_sends_a_read_lost_in_its_last_second_again_and_is_discarded_once_past_its_tick() {
+    const SHARDS: u32 = 2;
+    let gate = StandbyGate::qualified();
+    let surveyed = |faults: &[Fault]| {
+        let mut fixture = Fixture::new(2, SHARDS);
+        let (mut zone, script) = scripted(&fixture, SHARDS);
+        script.borrow_mut().lost_us = Some(S);
+        let census = Key::Standbys(ZONE);
+        script.borrow_mut().timed.insert(census, 17 * S / 2);
+        lose(&script, shard_record(1), faults);
+        let directory = Ok(fixture.directory());
+        let mut sources = Clocked {
+            world: &mut fixture.world,
+            script: Rc::clone(&script),
+        };
+        let survey = zone.survey(directory, &mut sources, START);
+        let spent_us = script.borrow().spent_us;
+        let admitted = zone.actuate(&gate, &survey, START + spent_us, &mut fixture.world);
+        let unread = failed(survey.observation(), 0);
+        (zone.resent(), spent_us, unread, admitted.map(|_| ()))
     };
-    let observation = zone.observe(directory, &mut sources, START);
     assert_eq!(
-        zone.resent(),
-        5,
-        "each first send is lost at 1 s and each second send answers in 0.75 s; the sixth second send would \
-         start at 9.75 s of a tick of 10 s and end past it"
+        surveyed(&[Fault::Transport]),
+        (1, 19 * S / 2, None, Ok(())),
+        "the census answers in 8.5 s, the first send of shard 1's record is lost at 9.5 s of a tick of 10 s and its \
+         second send answers at once: the survey reads the shard and acts inside its tick"
     );
-    assert!((0..5).all(|at| failed(&observation, at).is_none()));
-    assert_eq!(failed(&observation, 5), Some(UNAVAILABLE));
     assert_eq!(
-        script.borrow().spent_us,
-        39 * S / 4,
-        "the tick's reads end at 9.75 s, inside the tick"
+        surveyed(&[Fault::Transport, Fault::Transport]),
+        (1, 21 * S / 2, Some(UNAVAILABLE), Err(Discard::Overrun)),
+        "the second send runs to its deadline of 1 s as well: the survey ends at 10.5 s, past its tick, and its \
+         acts are discarded"
     );
 }
 
@@ -826,4 +828,35 @@ fn the_sum_of_the_second_sends_passes_half_a_tick_by_the_send_its_test_last_admi
     assert!((0..6).all(|at| failed(&observation, at).is_none()));
     assert_eq!(failed(&observation, 6), Some(UNAVAILABLE));
     assert_eq!(script.borrow().spent_us, 54 * S / 10);
+}
+
+#[test]
+fn a_tick_that_its_first_sends_carry_past_its_period_sends_each_lost_read_again() {
+    const SHARDS: u32 = 12;
+    let mut fixture = Fixture::new(2, SHARDS);
+    let (mut zone, script) = scripted(&fixture, SHARDS);
+    script.borrow_mut().lost_us = Some(S);
+    for shard in 1..=SHARDS {
+        lose(&script, shard_record(shard), &[Fault::Transport]);
+    }
+    let directory = Ok(fixture.directory());
+    let mut sources = Clocked {
+        world: &mut fixture.world,
+        script: Rc::clone(&script),
+    };
+    let observation = zone.observe(directory, &mut sources, START);
+    assert_eq!(
+        script.borrow().spent_us,
+        12 * S,
+        "twelve first sends run to their deadline of 1 s and each second send answers at once: the tick of 10 s \
+         ends at 12 s with every second send made or with none"
+    );
+    assert_eq!(
+        zone.resent(),
+        12,
+        "twelve lost reads stand below the tick's sixteen second sends and the sum of their second sends is 0 s, \
+         so each is sent again; the ninth first send ends at 9 s of the tick"
+    );
+    assert!((0..SHARDS as usize).all(|at| failed(&observation, at).is_none()));
+    assert!(observation.complete.store);
 }
