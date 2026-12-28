@@ -5011,7 +5011,16 @@ at that time, prints the digest of its running-file record, which covers
 it under the status reader entry. It goes back by the same acts, also
 where the unit is stopped: `install -m 0755` from the kept path, the kept
 unit file, the reload, the restart and the running-file record of the
-run behind it. Where the two builds read different formats of the
+run behind it. The unit file that goes back holds `LimitCORE=1` in its
+`[Service]` section, whichever build it starts: a kept unit file that
+lacks the line, as that of a build that sets no core limit for itself,
+takes the line ahead of its `install`, here and in the second block of
+the way back below, since without it the run stands under the service
+manager's default limit. Behind the reload,
+`systemctl show -p LimitCORE -p LimitCORESoft kestrike-reconciler` prints
+`LimitCORE=1` and `LimitCORESoft=1`; restart or start the unit only where
+it does.
+Where the two builds read different formats of the
 configuration file, the former build's file goes back with the kept
 executable, in the order of the next paragraph: the kept executable alone
 ends its start at exit 2 on the new build's file. On a stopped unit that

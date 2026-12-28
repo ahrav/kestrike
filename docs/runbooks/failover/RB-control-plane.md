@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 78 |
+| Revision | 79 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -1643,19 +1643,24 @@
     and keep the unit stopped. The build that wrote the file reads it or names its damage
     ([the reconciler guide](../../agents/reconciler.md#state-directory)); this step installs no build, so
     escalate to `{escalation_owner}` with the journal's line.
-  - 4 with `kept the staging entry "<name>" in <directory>: <cause>;` and, behind it, an act that opens
-    `with the service stopped, move no kept staging entry` and ends `see RB-control-plane step 3`: the open's
+  - 4 with `kept the staging entry "<name>" in <directory>: <cause>;` and no branch above for the line: the
+    kept entry enters this branch, and the words of the line's act do not. This build's line prints, behind
+    the cause, an act that opens
+    `with the service stopped, move no kept staging entry` and ends `see RB-control-plane step 3`. The line of
+    an earlier build, as a kept executable that went back prints it, can end with another act for the same
+    state, one that says to move the entry among them: the act is this branch's and not the line's, and it
+    moves nothing. The open's
     sweep found an entry
     at the watermark's staging name, or under another spelling of it, that it could not show to be the
     service's own whole or empty leftover, and left that entry and the `watermark` as they stood
-    ([the reconciler guide](../../agents/reconciler.md#commands)). A kept line that ends otherwise is not this
-    branch's: one whose cause names a mount, one whose act opens `with the service stopped, keep the` and
-    one that names a format version of the `watermark` each go by their own branch above, and each moves
+    ([the reconciler guide](../../agents/reconciler.md#commands)). A kept line with a branch of its own above
+    goes by that branch: one whose cause names a mount, one whose act opens `with the service stopped, keep the`
+    and one that names a format version of the `watermark`, and each moves
     nothing. A kept line whose cause ends with `Too many open files (os error 24)` is this branch's, and no
     start follows it: a start needs the descriptors that the line says are gone. Keep the unit
     stopped: it reads `failed` behind exit 4, and the unit file restarts no run that ends so. Each start
-    of the unit ends at exit 4 with this line while the entry stands, and this branch is the act the line
-    names. Move nothing:
+    of the unit ends at exit 4 with this line while the entry stands, and this branch is the act for
+    it. Move nothing:
     the item on a kept staging entry in [RB-bind-volume](RB-bind-volume.md) step 3's Deviation moves an entry
     with `kestrike-bind --move-kept`, which takes a directory that holds a `bind.lock`, and this directory
     holds none. Escalate to `{escalation_owner}` with the journal's line.

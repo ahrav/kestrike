@@ -314,7 +314,7 @@
    "case": "a_stopped_reconciler_completes_no_new_takeover_and_the_runbooks_say_what_a_lost_host_s_shards_wait_for",
    "document": "docs/runbooks/failover/RB-control-plane.md",
    "region": [{"row": "Revision"}],
-   "equals": "78"
+   "equals": "79"
   },
   {
    "case": "a_stopped_reconciler_completes_no_new_takeover_and_the_runbooks_say_what_a_lost_host_s_shards_wait_for",
