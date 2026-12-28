@@ -16,6 +16,7 @@
 //! - A logical end stops every send except a queued ERROR at once and drops every retained chunk no device reads. The request keeps its table slot and peer share, draining, until three conditions hold together: its ERROR, if any, was sent or cleared by a matching CANCEL or the session's retirement; every device reference to its chunks returned; and the caller's drain predicate proves its read drained.
 //! - GET, ACK and CANCEL name a peer's wire ID, which the namespace resolves. [`GetOutcome::Read`] returns the namespace's table handle for subsequent read events and drain checks.
 //! - GET bound: `gets` equals the namespace's live GET records, active and draining, since [`ServeCore::get`] admits each one and [`ServeCore::release_drained`] releases each one. A fresh GET is admitted only while `gets` stands below the read-backed count the core was created with, and each live GET record is charged against that count until its release. At that count a GET the namespace has room for is refused `RequestPressure` under [`PressureRefusals::reads`], settled as every pressure refusal is; a GET the namespace itself refuses keeps the namespace's refusal and its cause.
+//! - Unsent sum: before manifest binding, each unended request contributes its admitted bound to `unsent`. After binding, it contributes the DATA-frame wire bytes awaiting first send, starting at `next`. With shaped egress, [`ServeCore::admit_bytes`] admits a read only if the shaper can send `unsent` plus the read's bound by the request's deadline. A deadline ends a request at [`ServeCore::tick`], so a request whose deadline passed since the last tick is unended and contributes to `unsent` at an admission ahead of the next tick.
 //! - A PARKED answer identifies only its frame's wire request, key and session in the peer's reply ring. [`ServeCore::queue_parked`] queues one when its caller took a GET frame for a request it holds parked, unless the peer's ring still queues that request's answer, which then answers the frame too: a ring queues one answer at most for a request. [`ServeCore::answer_read`] queues one for a request that waits on its read. The core starts none on a timer. It stages under its peer's pacer and the egress shaper, and binds no manifest: sending it, dropping it at a full ring with the count, or emptying it at a matching CANCEL, at the request's end or wake, at the chunk or read end that ends its wait on its read, or at the session's retirement changes no request.
 //! - A cached terminal answers duplicates with a matching session and fingerprint while `now_us < max(deadline_us, end_us) + linger_us`, with the expiry addition saturating. Within that time it answers an ACK of its session too, with at most one reply for one ACK: a cached COMPLETE answers the final ACK of its manifest and key, and a cached ERROR answers an ACK under its key, whichever manifest, base and grant the ACK names, since an error row holds the GET's fingerprint and neither a manifest nor a receipt base; so a reader that holds the manifest and resends ACKs alone learns of a terminal the network lost. While the ended request's own ERROR is still due, or its peer's ring still queues an ERROR of that request, that ERROR alone answers the ACK. Every other ACK that names no live request counts as stale and draws no reply. Fresh admission clears the row and advances the watermark; session retirement clears both.
 //! - Bounded idle work: every request with a frame to send has its ready bit set; each unended request's due time is at most its deadline and, while it waits on receipt, its retry time, an ended request's due time is `u64::MAX`, and `tick_due_us` is at most every due time; a slot's ended bit is set exactly while it holds an ended request; a reply round runs only while a ring entry is queued, and a peer's busy bit is set exactly while its ring queues an entry, so a round jumps from an empty ring to the next peer whose ring queues one. A poll with no ready bit set reads only the ready count, a poll whose ready requests have nothing to send clears each of their bits once, and a data round visits a request whose peer is out of pacing tokens at most once per poll; a tick before its bound returns at once, and otherwise visits only requests whose due time has passed, which includes every request whose deadline or retry is due; a drain release visits only ended requests whose holding bit is clear, since an ended request keeps a chunk exactly while its holding bit is set; a reap visits only requests whose holding bit is set, which every request keeping a passed or ended chunk a device reads has, and a reap with no holding bit set reads only the holder count.
@@ -365,6 +366,8 @@ pub struct Serve<C> {
     ended: bool,
     /// The request is outside any wait on receipt and its due time bounds only its deadline, so the next wait it starts arms its retry.
     disarmed: bool,
+    /// `charged` holds the read's admitted wire-byte bound in `unsent` until the manifest binds.
+    charged: u64,
 }
 
 /// Each retained chunk keeps its zero-based row index when slots compact. Staging uses that index to read the corresponding row in the core's checksum and digest tables.
@@ -491,6 +494,14 @@ impl<C> Serve<C> {
         self.progress_us
             .saturating_add(retry_wait(retry_us, self.attempts))
     }
+
+    /// The wire bytes the core's unsent sum holds for an unended request.
+    fn unsent(&self) -> u64 {
+        match self.manifest {
+            Some(manifest) => unsent_bytes(manifest.total(), self.next),
+            None => self.charged,
+        }
+    }
 }
 
 /// Counters over the core's life.
@@ -523,6 +534,8 @@ pub struct ServeReport {
     pub refused_by_status: [u64; STATUSES],
     /// `refused_pressure` splits the `RequestPressure` entry of `refused_by_status` by cause.
     pub refused_pressure: PressureRefusals,
+    /// `refused_deadline` counts one refusal per call to [`ServeCore::admit_bytes`] when the shaped backlog, including the proposed read, would drain after the read's deadline.
+    pub refused_deadline: u64,
 }
 
 /// `busy` counts [`NamespaceRefusal::Busy`](super::NamespaceRefusal::Busy) refusals for GETs; `peer` and `table` count [`RequestPressure::Peer`] and [`RequestPressure::Table`] refusals, respectively. When the namespace has capacity, `reads` counts GET refusals at the read-backed limit, and `peer` also counts GET refusals when the requesting peer holds `get_places` live GET records.
@@ -649,6 +662,8 @@ pub struct ServeCore {
     peer_gets: Box<[u32]>,
     /// To reserve slots for a peer's PUTs, GET admission requires that the peer hold fewer than `get_places` GET records.
     get_places: u32,
+    /// `unsent` counts DATA wire bytes awaiting first transmission across unended requests. Each request contributes its admitted bound until its manifest binds, then the wire bytes from fragment `next` onward.
+    unsent: u64,
     /// The checksum mechanism DATA fragments' body crcs come from.
     crc: Crc32c,
     /// Table slot `s` owns rows `s * rows` up to `(s + 1) * rows` of each of the three tables below. A chunk keeps one of its slot's rows from delivery until it is dropped.
@@ -817,6 +832,7 @@ impl ServeCore {
             read_backed,
             peer_gets: vec![0; usize::from(peers)].into_boxed_slice(),
             get_places,
+            unsent: 0,
             crc: Crc32c::detect(),
             rows: slot_rows,
             window_crcs,
@@ -1100,6 +1116,7 @@ impl ServeCore {
                 attempts: 0,
                 ended: false,
                 disarmed: false,
+                charged: 0,
             })
         };
         // The bound stands behind the namespace's own checks: at the bound the namespace is asked first, and its refusal answers where it has one, so a table whose every slot a read backs is refused as it is without the bound.
@@ -1397,6 +1414,35 @@ impl ServeCore {
         }
     }
 
+    /// `admit_bytes` checks the shaped backlog using the DATA wire size of `payload` capped at `metadata_cap + body_cap`, and adds that size to `unsent` when it admits the read. It returns `false` if the serve record is missing or the backlog would drain after the deadline. Both refusals preserve `unsent`; only the deadline refusal increments `refused_deadline`.
+    #[inline]
+    pub(super) fn admit_bytes<C, F>(
+        &mut self,
+        requests: &mut Requests<C, F>,
+        id: RequestId,
+        payload: u64,
+        now_us: u64,
+    ) -> bool {
+        let Some(serve) = requests.serve_mut(id) else {
+            return false;
+        };
+        let caps = serve.fingerprint;
+        let served = u64::from(caps.metadata_cap) + u64::from(caps.body_cap);
+        let bytes = unsent_bytes(payload.min(served), 0);
+        let rate = self.shaper.rate();
+        if rate != Shaper::UNSHAPED {
+            let owed = u128::from(self.unsent.saturating_add(bytes)) * 1_000_000;
+            let left_us = serve.deadline_us.saturating_sub(now_us);
+            if owed > u128::from(rate) * u128::from(left_us) {
+                self.report.refused_deadline += 1;
+                return false;
+            }
+        }
+        serve.charged = bytes;
+        self.unsent = self.unsent.saturating_add(bytes);
+        true
+    }
+
     /// Restarts request `id`'s progress clock at `now_us`, as its parked wait ends in a read, and empties the PARKED answer its peer's ring still queues for it, if any.
     #[inline]
     pub fn restart_progress<C: Chunk, F>(
@@ -1537,6 +1583,11 @@ impl ServeCore {
                 }
                 serve.manifest = Some(manifest);
                 serve.start_due = true;
+                if !serve.ended {
+                    // The manifest's exact frames replace the bound the read was admitted with.
+                    let exact = unsent_bytes(manifest.total(), 0);
+                    self.unsent = (self.unsent.saturating_sub(serve.charged)).saturating_add(exact);
+                }
                 if manifest.count() > 1 {
                     let slot = usize::from(id.slot());
                     self.long[slot / 64] |= 1 << (slot % 64);
@@ -1927,6 +1978,7 @@ impl ServeCore {
             return;
         };
         self.ended_since_scan = true;
+        self.unsent = self.unsent.saturating_sub(serve.unsent());
         serve.ended = true;
         // Ending clears `disarmed`, so a manifest bound after the end leaves the due time at `u64::MAX`.
         serve.disarmed = false;
@@ -2441,6 +2493,9 @@ impl ServeCore {
                         } else {
                             serve.next = prior_next;
                             serve.resend = prior_resend;
+                            if index == prior_next {
+                                self.unsent = self.unsent.saturating_add(frame.bytes);
+                            }
                         }
                     }
                 }
@@ -2611,6 +2666,7 @@ impl ServeCore {
                     let arms = serve.disarmed && serve.start_acked && serve.base == serve.next;
                     serve.next += 1;
                     serve.resend = serve.next;
+                    self.unsent = self.unsent.saturating_sub(bytes);
                     if arms {
                         serve.disarmed = false;
                         let retry_at = serve.retry_from_progress(self.config.retry_us);
@@ -2677,6 +2733,14 @@ fn wire_bytes(payload: u64) -> u64 {
     (FRAME_OVERHEAD + HEADER_LEN) as u64 + payload
 }
 
+/// The wire bytes of the DATA frames that carry a payload of `total` bytes from fragment `next` on.
+#[inline(always)]
+fn unsent_bytes(total: u64, next: u32) -> u64 {
+    let fragments = FragmentGeometry::fragments(total).saturating_sub(u64::from(next));
+    let sent = (u64::from(next) * u64::from(FRAGMENT_LEN)).min(total);
+    (total - sent).saturating_add(fragments.saturating_mul(wire_bytes(0)))
+}
+
 #[cfg(test)]
 thread_local! {
     /// Data-round request visits on this thread, so a test can bound a poll's work.
@@ -2725,6 +2789,7 @@ impl Clone for ServeCore {
             read_backed,
             peer_gets,
             get_places,
+            unsent,
             crc,
             rows,
             window_crcs,
@@ -2773,6 +2838,7 @@ impl Clone for ServeCore {
             read_backed: *read_backed,
             peer_gets: peer_gets.clone(),
             get_places: *get_places,
+            unsent: *unsent,
             crc: *crc,
             rows: *rows,
             window_crcs: window_crcs.clone(),
@@ -2821,6 +2887,7 @@ impl std::fmt::Debug for ServeCore {
             read_backed,
             peer_gets,
             get_places,
+            unsent,
             crc,
             rows,
             window_crcs,
@@ -2867,6 +2934,7 @@ impl std::fmt::Debug for ServeCore {
             .field("read_backed", read_backed)
             .field("peer_gets", peer_gets)
             .field("get_places", get_places)
+            .field("unsent", unsent)
             .field("crc", crc)
             .field("rows", rows)
             .field("window_crcs", window_crcs)
@@ -2926,11 +2994,12 @@ impl ServeCore {
         (0..datagrams).all(|_| pacer.take(now_us))
     }
 
-    /// Checks the indexes that let ticks, releases and data rounds skip requests: every live request with a frame to send has its ready bit set; every unended request's due time is at most its deadline, the retry of any wait on receipt, and, unless disarmed, its retry from its last progress; a waiting request is armed; an ended request's due time is `u64::MAX`; a slot's ended bit is set exactly when its request ended; a free slot carries no bit and a `u64::MAX` due time; the tick bound is at most every due time; the ready and queued-reply counts match their sets; the GET count matches the table's live GET records; every deferred bit returned to the ready set; every request's chunks fill from the first slot; every request keeping a passed or ended chunk a device reads has its holding bit set; and an ended request keeps a chunk exactly while its holding bit is set.
+    /// Checks the indexes that let ticks, releases and data rounds skip requests: every live request with a frame to send has its ready bit set; every unended request's due time is at most its deadline, the retry of any wait on receipt, and, unless disarmed, its retry from its last progress; a waiting request is armed; an ended request's due time is `u64::MAX`; a slot's ended bit is set exactly when its request ended; a free slot carries no bit and a `u64::MAX` due time; the tick bound is at most every due time; the ready and queued-reply counts match their sets; the GET count matches the table's live GET records; the unsent sum equals the unended requests' shares; every deferred bit returned to the ready set; every request's chunks fill from the first slot; every request keeping a passed or ended chunk a device reads has its holding bit set; and an ended request keeps a chunk exactly while its holding bit is set.
     pub(super) fn check_indexes<C: Chunk, F>(&self, requests: &Requests<C, F>) {
         let retry_us = self.config.retry_us;
         let bit = |words: &[u64], slot: usize| words[slot / 64] & (1 << (slot % 64)) != 0;
         let mut gets = 0u32;
+        let mut unsent = 0u64;
         let mut peer_gets = vec![0u32; self.peer_gets.len()];
         for slot in 0..requests.table().slots() as usize {
             let (ready, ended, due) = (
@@ -2951,6 +3020,9 @@ impl ServeCore {
                 continue;
             };
             gets += 1;
+            if !serve.ended {
+                unsent += serve.unsent();
+            }
             assert_eq!(
                 bit(&self.long, slot),
                 (serve.manifest)
@@ -3039,6 +3111,10 @@ impl ServeCore {
         assert_eq!(
             &*self.peer_gets, &*peer_gets,
             "each peer's GET count matches its live GET records"
+        );
+        assert_eq!(
+            self.unsent, unsent,
+            "the unsent sum matches the unended requests' frames"
         );
     }
 }
