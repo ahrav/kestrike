@@ -6,10 +6,8 @@
 //! Headroom, one bounded unit each per call: fill service on a run of
 //! shards' tables from the shard cursor, at most one certification call, slot
 //! service on the volume (Reclaim), and
-//! headroom steps in the volume's one domain, a further one behind each
-//! recorded eviction while admission is open, the suffix queue admits it and
-//! the allowance funds the stage's minimum. The last three do nothing while
-//! an attach is unfinished. The Fills run covers every
+//! headroom steps in the volume's single domain. Reclaim, Expiry, and
+//! Headroom run only when the volume has finished attaching. The Fills run covers every
 //! shard the allowance funds beyond the minima of the stages still to run
 //! in the call, at most once around the shards, so a call funded for the
 //! whole run covers every shard and a smaller allowance covers a prefix and
@@ -1113,8 +1111,6 @@ impl<P: Platform> Storage<P> {
         }
     }
 
-    /// The stage repeats [`removal_step`](Self::removal_step) after a recorded
-    /// eviction while [`may_repeat`](Self::may_repeat) admits it.
     /// `report.headroom.done` describes the final step.
     #[inline(never)]
     fn headroom_stage(
