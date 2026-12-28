@@ -1312,10 +1312,11 @@ fn bind_slip(
         ),
         BindError::Exchanged { bdf } => Slip::of(
             format!(
-                "behind the bind's move, /sys/bus/pci/devices/{bdf} showed another inode number than \
-                 the mark the bind recorded for that address, or none: the PCI function that the bind \
-                 resolved left the address while the bind ran; the bind restored each device it \
-                 moved, and no record of this boot stands at {record}; for a bind with \
+                "/sys/bus/pci/devices/{bdf} showed another inode number than the mark the bind \
+                 recorded for that address, or none, behind the bind's second check of that device, \
+                 with no driver file of it written, or behind the bind's move: the PCI function that \
+                 the bind resolved left the address while the bind ran; the bind restored each \
+                 device it moved, and no record of this boot stands at {record}; for a bind with \
                  --earlier-boot a record of the earlier boot stands there"
             ),
             format!(
@@ -6989,6 +6990,25 @@ mod tests {
         ];
         assert_slip(&lines, first, &unread, &asked);
         assert!(!lines[1].contains("ended in this boot"), "{lines:#?}");
+    }
+
+    #[test]
+    fn an_exchanged_function_names_the_bind_s_second_check_and_its_move() {
+        let bdf = "0000:00:1f.0";
+        let exchanged = BindError::Exchanged { bdf: bdf.into() };
+        let first = format!("kestrike-bind: Exchanged {{ bdf: {bdf:?} }}");
+        let cause = [
+            "/sys/bus/pci/devices/0000:00:1f.0 showed another inode number than the mark the bind \
+             recorded for that address, or none",
+            "behind the bind's second check of that device, with no driver file of it written, or \
+             behind the bind's move",
+            "the bind restored each device it moved",
+        ];
+        let remedy = ["run the bind again once the volume's or the ENI's attachment stands"];
+        for request in [bind_request(&[]), bind_request(&["--earlier-boot"])] {
+            let lines = bind_lines(&exchanged, &request, None);
+            assert_slip(&lines, &first, &cause, &remedy);
+        }
     }
 
     const NAMED: [(&str, &str); 55] = [
