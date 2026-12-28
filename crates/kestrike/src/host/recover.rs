@@ -719,13 +719,14 @@ where
             if let Some(refusal) = refusal {
                 recovery.refuse(refusal);
             }
-            // The sequence's check is the cause. The attach error the fencer kept stands in its place only behind
-            // the three checks that refuse behind a failed connect and name no cause of their own.
             let unnamed = matches!(
                 check,
                 Some(
-                    Cause::Restart(restart::Check::Ready(_))
-                        | Cause::Takeover(crate::failover::takeover::Check::Ready(_))
+                    Cause::Restart(restart::Check::Ready(_) | restart::Check::HostId(_))
+                        | Cause::Takeover(
+                            crate::failover::takeover::Check::Ready(_)
+                                | crate::failover::takeover::Check::HostId(_)
+                        )
                         | Cause::Fresh(fresh::Check::HostId(_))
                 )
             );
