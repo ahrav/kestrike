@@ -135,6 +135,12 @@ pub(crate) struct World {
     /// The replies of the next deliveries, oldest first; a delivery past the queue reads `Delivered`.
     pub(crate) deliveries: std::collections::VecDeque<Delivery>,
     pub(crate) clock: Rc<std::cell::Cell<Option<u64>>>,
+    /// The time each store request of the loop takes, which `clock` counts.
+    pub(crate) cost_us: Rc<std::cell::Cell<u64>>,
+    /// The rows one volume listing holds at most, as `pages` pages of 100 volumes; a longer one reads `Unlisted`.
+    pub(crate) listed_max: Option<usize>,
+    /// The time one report read takes, which `clock` counts.
+    pub(crate) report_us: u64,
 }
 
 pub(crate) struct Standing(pub(crate) u64, pub(crate) Rc<std::cell::Cell<Option<u64>>>);
@@ -168,6 +174,9 @@ impl World {
             requests: Vec::new(),
             deliveries: std::collections::VecDeque::new(),
             clock: Rc::new(std::cell::Cell::new(Some(0))),
+            cost_us: Rc::default(),
+            listed_max: None,
+            report_us: 0,
         }
     }
 
@@ -337,6 +346,8 @@ fn follow(listed: &mut ListedVolume) {
 impl ReportSource for World {
     fn latest(&mut self, host: Host) -> Result<Option<Vec<u8>>, Unreachable> {
         self.record(Event::Report(host));
+        let past = |stood: u64| stood.saturating_add(self.report_us);
+        self.clock.set(self.clock.get().map(past));
         if self.faults.reports.contains(&host) {
             return Err(Unreachable);
         }
@@ -360,17 +371,32 @@ impl InstanceSource for World {
     }
 }
 
+impl World {
+    /// Whether the zone lists more volumes than the listing's page bound covers.
+    fn past_listing(&self) -> bool {
+        self.listed_max
+            .is_some_and(|most| self.volumes.len() > most)
+    }
+}
+
 impl VolumeSource for World {
     fn volumes(&mut self, zone: Zone) -> Result<Vec<ListedVolume>, Unlisted> {
         self.record(Event::Volumes);
         assert_eq!(zone, self.zone);
-        match self.faults.volumes {
+        match self.faults.volumes || self.past_listing() {
             true => Err(Unlisted),
             false => Ok((self.faults.surveys.pop_front()).unwrap_or_else(|| self.volumes.clone())),
         }
     }
 
     fn sighted(&mut self) -> Vec<(VolumeId, Vec<String>)> {
+        if self.past_listing() {
+            let rows = self.volumes.iter().take(self.listed_max.unwrap_or(0));
+            let held = rows.filter(|row| !row.attachments.is_empty());
+            return held
+                .map(|row| (row.volume, row.attachments.clone()))
+                .collect();
+        }
         match self.faults.volumes {
             true => std::mem::take(&mut self.faults.sightings),
             false => Vec::new(),
