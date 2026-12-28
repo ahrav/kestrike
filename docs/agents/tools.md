@@ -5144,6 +5144,43 @@ tool through the launcher or through a stand-in launcher: `supervising` of
 `crates/kestrike-tools/tests/rust_lane/tool.rs` gives a stand-in the line that starts the tool of the
 binary Cargo built for the test executable.
 
+## The tool activation-records
+
+```sh
+bash scripts/tool.sh activation-records check --record FILE [--commit REV] [--operator FILE] [--partial]
+```
+
+The tool says whether a step record of `docs/runbooks/failover/RB-activation.md` can be handed over. The
+marked step is the one step whose Effect item holds `TWO-PERSON-REQUIRED`: the runbook's two-person
+decision, which no agent runs and no agent signs. The record itself lives outside the repository. The
+repository holds the checker and fixtures with made names.
+`bash scripts/tool.sh activation-records -h` states the record's form and every rule: the strict check
+and the check under `--partial`, the operator file that `--operator` names, the line a pass prints, each
+refusal, the exit statuses 0, 1, 2 and 120, and the one strict form of the runbook, as a table. A pass
+over the fixtures shows nothing of a real record.
+
+The tool's directory `crates/kestrike-tools/src/tools/activation_records/` holds the tool's entry with
+its reads of Git and its exit statuses (`command.rs`), the reader of a runbook (`read` of `runbook.rs`)
+over the one pass that holds the text to its strict form (`form.rs`), the record's form (`record.rs`),
+the operator file (`operator.rs`) and the rules (`check.rs`). `runbook.rs`, `record.rs`, `operator.rs`
+and `check.rs` each have their unit cases, and those of `runbook.rs` hold the rules of `form.rs`.
+`runbook.rs` also holds `step_span` and `field_span`, which the step and field cuts of
+[the readiness word tables](#the-readiness-word-tables) call and the tool's own reader does not.
+The other readers of a step in the tools test
+target keep their own rules, `steps_of` of `crates/kestrike-tools/tests/readiness_access/scans.rs` among
+them, which ends a step at a visible heading of level one to three. The cases of
+`crates/kestrike-tools/tests/activation_records/` start the built binary in a scratch repository that
+holds a fixture runbook at a commit: beside the three cases that the rule of `AGENTS.md` on the
+step-record checker names, the inputs that leave a record or a runbook unread, a replace ref, a partial
+clone that lacks the runbook's object, and the checkout's own runbook, on which the reader finds one
+marked step and the tool refuses every signer where no operator file is given. Beside the built binary
+the cases start Git, which makes the scratch repositories and a partial clone of one over `file://`,
+`/usr/bin/mkfifo` and `env --ignore-signal=CHLD`, and they open `/dev/full` as a stream the tool cannot
+write to. The tool runs on Linux, and its modules and cases are compiled on Linux
+alone: on another system the tool exits 2 with
+`activation-records: error: the check needs Linux`. No hook row and no workflow step starts the tool.
+Its cases run with the crate's cases, and alone by the command that the same rule of `AGENTS.md` gives.
+
 ## The tool native-install
 
 ```sh
