@@ -2874,22 +2874,29 @@ fn a_persisted_record_bound_to_another_instance_refuses_local_binding_ahead_of_t
     );
 }
 
-/// The contract of [`LocalRecords::persist`], held as one table of calls against each implementation that the cases
-/// of the fresh and single-reach sequences run: the doubles [`Records`] and `Locals` of `failover::single_reach`'s
-/// cases, and the native writer, `bind::authority`'s `FreshRecords`. Each call gives `persist`'s answer and the
-/// record that the implementation's `LocalSource` reads behind it.
+/// The contract of [`LocalRecords::persist`], held as one table of calls against three implementations: the double
+/// [`Records`] of this module, the double `Locals` of `failover::single_reach`'s cases, and the native writer,
+/// `bind::authority`'s `FreshRecords`. The other doubles that implement [`LocalRecords`] stand outside this table,
+/// and it says nothing of what each compares. Each call gives `persist`'s answer and the record that the
+/// implementation's `LocalSource` reads behind it.
 ///
 /// - A consumed attempt over no stored record answers `AttemptConsumed` and leaves no record: the attempt is judged
 ///   ahead of the write (LOCAL-RECORD-ONCE of `failover::admission`).
 /// - A stored record under the handed key is returned, and stays stored.
 /// - A stored record under another full key than the handed one answers `AdmissionError::Key`, and stays stored.
+/// - Another full key than the handed one over no stored record answers `AdmissionError::Key` and leaves no record:
+///   the key is judged ahead of the write.
 ///
-/// `Records` and the native writer keep all three parts. `Locals` keeps the first two and leaves the third to its
-/// callers: it compares no key, returns the record it holds and keeps the key it was handed in `key`, so a case that
-/// runs a sequence over it seeds the record that the sequence's key admits, or reads `key`. The table states that
-/// limit in the row of `Locals`; an implementation whose row states none is held to the trait's answer.
+/// `Records` and the native writer keep all four parts. `Locals` keeps the first two and leaves the last two to its
+/// callers: it compares no key, over a stored record or over none, returns the record it holds or stores and keeps
+/// the key it was handed in `key`, so a case that runs a sequence over it seeds the record that the sequence's key
+/// admits, or reads `key`. The table states that limit in the row of `Locals`; an implementation whose row states
+/// none is held to the trait's answer.
+///
+/// The table does not read the trait's clause on a retained refusal, and `Locals` does not keep it: its
+/// `retain_refusal` only counts.
 #[test]
-fn persist_keeps_its_contract_in_each_implementation_or_the_double_states_its_limit() {
+fn persist_keeps_its_contract_in_three_implementations_or_the_double_states_its_limit() {
     use crate::bind::authority_tests::{owner_records, owner_setup};
     use crate::failover::restart::LocalSource;
     use crate::failover::single_reach::tests::Locals;
@@ -2933,7 +2940,8 @@ fn persist_keeps_its_contract_in_each_implementation_or_the_double_states_its_li
     };
     let kept = (Ok(stored.clone()), Ok(stored.clone()));
     let refused = (Err(AdmissionError::Key), Ok(stored));
-    // The third member states whether the implementation compares the stored record's key with the handed one.
+    // The third member states whether the implementation compares the key of the record it would write or keep
+    // with the handed one.
     let implementations: [(&str, Persist, bool); 3] = [
         ("Records", &of_records, true),
         ("Locals", &of_locals, false),
@@ -2960,6 +2968,18 @@ fn persist_keeps_its_contract_in_each_implementation_or_the_double_states_its_li
                 persist(true, 0, other),
                 kept,
                 "{name}, which compares no key: the stored record, under another key than the handed one"
+            ),
+        }
+        match compares_key {
+            true => assert_eq!(
+                persist(false, 0, other),
+                (Err(AdmissionError::Key), Err(Local::Absent)),
+                "{name}: another key than the handed one, with no record stored"
+            ),
+            false => assert_eq!(
+                persist(false, 0, other),
+                kept,
+                "{name}, which compares no key: the record it stores, under another key than the handed one"
             ),
         }
     }
