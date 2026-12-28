@@ -582,6 +582,10 @@ pub struct Duties<'l, S, L, P: Platform> {
     start_words: Option<String>,
     /// A judgment of the next start's configuration file admitted the start that is being asked for.
     filed: bool,
+    /// The composition holds a read of the next start's configuration file whose judgment an admission awaits.
+    asked: bool,
+    /// The roll's turn asked for an admission of the next start, or waited for the time of its next ask.
+    polled: bool,
     shaped: bool,
     /// The open settled with the log closed; the next committed Publish runs the open again.
     open_again: bool,
@@ -704,6 +708,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             start_refused: None,
             start_words: None,
             filed: false,
+            asked: false,
+            polled: false,
             shaped: gate.shaped(),
             open_again: false,
             spent: false,
@@ -1251,6 +1257,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 let (volume, shard) = (volume.value(), shard.value());
                 roll.standby_enrolled = volume.volume == shard.active
                     && (shard.standby).is_some_and(|standby| volume.enrolled(standby).is_some());
+                roll.stated = (shard.standby)
+                    .filter(|_| volume.volume == shard.active)
+                    .and_then(|standby| Some((standby, volume.stated(standby)?)));
             }
             roll.seen = shard.as_ref().map(|read| (*read.value(), self.views));
         }

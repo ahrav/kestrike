@@ -99,8 +99,7 @@
 //! - BOUNDED: the stage refuses a load whose [`warm_bytes`] the engine budget cannot hold; the conversion holds the
 //!   load's own entries and hands the consumed chunks to helper jobs that free them after the commit or a refused
 //!   conversion; each install
-//!   tick takes at most [`INSTALL_RUN`] entries per lane, the last install tick also reads each slot's word at most
-//!   once in the search for the policy list's tail, and each publication tick takes as many pairs per destination; the
+//!   tick takes at most [`INSTALL_RUN`] entries per lane and each publication tick as many pairs per destination; the
 //!   marks walk the bitmap once, and the allocator's hold resets the allocator's tables and walks its runs twice, to
 //!   check and count them and to build the free index. A withdrawal waits for the hold in progress: at most that
 //!   reset and those walks, one install tick, or the commit's ledger read and readiness event. The decode keeps at most
@@ -507,7 +506,8 @@ impl Placed {
             },
             expires_at_s: self.expires_at_s,
             locator: self.locator,
-            tail: entry.tail,
+            tail: entry.tail(),
+            visited: entry.visited(),
         }
     }
 }
@@ -628,7 +628,7 @@ pub(super) fn convert<const BEHIND: bool>(job: Convert) -> Converted {
                     && locator.start_unit() + u64::from(locator.len_units()) <= split.payload_units
             };
             if !extents.iter().all(geometry)
-                || usize::from(entry.tail) >= IO_UNIT
+                || usize::from(entry.tail()) >= IO_UNIT
                 || slot_of(entry) >= split.slots
                 || at.max(index) > u32::MAX as usize
             {
@@ -683,7 +683,7 @@ pub(super) fn convert<const BEHIND: bool>(job: Convert) -> Converted {
             }
             let locator = ExtentLocator::from_bits(bits);
             let (start, units) = (locator.start_unit(), locator.len_units());
-            let len = record_len(units, entry.tail);
+            let len = record_len(units, entry.tail());
             let payload = fits_largest(units, job.max_units)
                 .then(|| job.record.payload_of(len))
                 .flatten();
@@ -1401,6 +1401,7 @@ pub(super) struct Warm {
     /// The load certified these predecessor suffix ends.
     certified: Vec<(u64, u64)>,
     replacing: bool,
+    hand: Option<u32>,
 }
 
 impl Warm {
@@ -1645,6 +1646,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             installed: 0,
             certified,
             replacing,
+            hand: load.hand,
         }));
         self.metadata.phase = Phase::Warm;
     }
@@ -2283,10 +2285,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             places.push((bound, taken.collect::<Vec<_>>()));
         }
         let installed: usize = folds.iter().map(|fold| fold.installed).sum();
+        let turn = spent.then_some(super::super::tables::Turn {
+            writer,
+            hand: warm.hand,
+        });
         // A panic in the fold found the tables malformed, and the fold's unwind poisons the capture, also in a tick
         // made while its thread already unwinds.
         let walk = PoisonOnUnwind(&mut capture);
-        let folded = tables.fold_lanes(pool, walk.0, folds, spent.then_some(writer));
+        let folded = tables.fold_lanes(pool, walk.0, folds, turn);
         walk.returned();
         if folded {
             pool.publish_deadline_bound(tables.state.earliest_deadline);
@@ -2404,6 +2410,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if committed {
             pool.commit_warm();
             pool.list_places();
+            let clock = pool.insert_step.load(std::sync::atomic::Ordering::Relaxed);
+            storage.sweep_behind_load(clock);
         }
         access.release();
         if !committed {
