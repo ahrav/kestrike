@@ -1422,6 +1422,47 @@ fn a_declaration_that_can_be_read_once_is_prepared_from_the_text_the_check_read(
     assert_eq!(kept.text.as_bytes(), committed);
 }
 
+/// The check of the run's copy refuses a FIFO with no writer in the place of the crate's `mod.rs`, by its
+/// path. Behind `LIMIT`, which stands above the time of a check of a whole copy, the case opens the FIFO for
+/// writing until the check has ended, so a reader that waits gets the end of the file and the case fails.
+#[test]
+fn a_special_file_in_the_place_of_the_copy_s_module_root_is_refused_by_the_copy_s_check() {
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::sync::mpsc::{RecvTimeoutError, channel};
+    const LIMIT: Duration = Duration::from_secs(300);
+    const ROOT: &str = "crates/kestrike/src/mod.rs";
+    let scratch = Scratch::new("weaken-special-copy");
+    let interrupt = Interrupt::new();
+    let launch = Launch::new(&interrupt);
+    let runner = accepted(&scratch, &launch);
+    let path = runner.copy.join(ROOT);
+    fs::remove_file(&path).expect("removed");
+    crate::orderings::sources::tests::fifo(&path);
+    let (running, ended) = channel::<()>();
+    let opener = std::thread::spawn(move || {
+        let mut wait = LIMIT;
+        while ended.recv_timeout(wait) == Err(RecvTimeoutError::Timeout) {
+            wait = Duration::from_millis(100);
+            let mut writer = fs::OpenOptions::new();
+            let _ = writer
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&path);
+        }
+    });
+    let found = checked_catalog(&|path| runner.source(path), &runner.copy);
+    drop(running);
+    opener.join().expect("the opener ends");
+    match found {
+        Err(Halt::Stop { code: 2, reason }) => {
+            let refused = format!("{ROOT} cannot be read to classify");
+            assert!(reason.to_string().contains(&refused), "{reason}");
+        }
+        Err(other) => panic!("a refusal of exit 2, not {other:?}"),
+        Ok(_) => panic!("the check refuses the copy"),
+    }
+}
+
 /// `refusal` is the reason of the refusal of exit 2 that the run's steps behind the check `checked`
 /// end with for `RUN_FENCE`.
 fn refusal(
