@@ -921,7 +921,15 @@ impl Base {
         }
     }
 
-    fn located(&self, inc: &Inc, unit: u64, disputed: bool, what: &str) {
+    /// The held line of `inc`, whose one faulted read of `unit` ended `bad`: a completed read that lied or
+    /// returned another unit's bytes leaves the unit disputed with no read's end to name.
+    fn located(&self, inc: &Inc, unit: u64, bad: Bad, what: &str) {
+        let (disputed, ended) = match bad {
+            Bad::Failed => (false, "Kernel(-5)"),
+            Bad::Unreadable => (false, "Nvme(1282)"),
+            Bad::Short => (false, "Short(0)"),
+            Bad::Lying | Bad::Other(_) => (true, "-"),
+        };
         let warm = refusal_of(inc).warm;
         let place = self.place(unit);
         assert_eq!(
@@ -940,10 +948,14 @@ impl Base {
             true => (units, blocks),
             false => (0, 0),
         };
+        let (unit_read, lsn_read) = match place {
+            (Some(_), _) => (ended, "-"),
+            _ => ("-", ended),
+        };
         let line = format!(
             "LoadRefusal::Unreadable unread_units={units} first_unread_unit={unit} unread_blocks={blocks} \
              first_unread_lsn={lsn} disputed_units={disputed_units} disputed_blocks={disputed_blocks} \
-             second_reads={again}"
+             second_reads={again} first_unit_read={unit_read} first_lsn_read={lsn_read}"
         );
         assert_eq!(inc.end().reason.as_deref(), Some(&line[..]), "{what}");
     }
@@ -1236,7 +1248,7 @@ fn failed_once_holds(base: &Base, seed: u64) {
             (0, 0),
             "{what}"
         );
-        base.located(&incs[0], unit, false, &what);
+        base.located(&incs[0], unit, bad, &what);
         serves_warm(&incs[1], base, &what);
     }
 }
@@ -1437,7 +1449,7 @@ fn one_lying_read_of_a_block_or_of_a_unit_holds_the_start_and_the_next_start_ope
             let rows = fired.iter().filter(|(id, _)| id.ends_with("-disputed"));
             assert_eq!(rows.collect::<Vec<_>>(), [&(row, 1)], "{what}");
             assert_eq!((warm.unread_units, warm.suffix_missed), disputed, "{what}");
-            base.located(&incs[0], unit, true, &what);
+            base.located(&incs[0], unit, bad, &what);
             assert!(
                 saved_state(&base.world.volume.1) == saved_state(&world.volume.1),
                 "{what}: the saved state stands"

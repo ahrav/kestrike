@@ -7,6 +7,7 @@ use super::super::os::Platform;
 use super::super::portable::ClockReason;
 use super::super::readiness::{State, Word};
 use super::super::recovery::LoadCause;
+use super::super::recovery::checkpoint::ReadEnd;
 use super::super::recovery::delta::BlockHole;
 use super::attach::Volume;
 
@@ -106,6 +107,11 @@ pub struct WarmReport {
     pub second_reads: u32,
     pub first_unread_unit: Option<u32>,
     pub first_unread_lsn: Option<u64>,
+    /// How the read that left `first_unread_unit` unread ended, and the one that left `first_unread_lsn` unread, as
+    /// the load carries them. Each is `None` where the unit or the LSN is `None` and where no failed read left it
+    /// unread: two completed reads returned other bytes, or no reader finished the load.
+    pub first_unit_read: Option<ReadEnd>,
+    pub first_lsn_read: Option<ReadEnd>,
     /// `suffix_overlong` counts the suffixes recorded longer than their region.
     pub suffix_overlong: u64,
     /// The slot's entries a suffix entry superseded, and those withheld for a session the reader does not admit.
@@ -205,6 +211,8 @@ struct WarmRecord {
     second_reads: u32,
     first_unread_unit: Option<u32>,
     first_unread_lsn: Option<u64>,
+    first_unit_read: Option<ReadEnd>,
+    first_lsn_read: Option<ReadEnd>,
     slot_superseded: u64,
     slot_withheld: u64,
     omitted: u64,
@@ -277,7 +285,8 @@ impl Recorder {
             warm.failed_units = damage.failed.len() as u32;
             let unread = || damage.unread.iter().chain(&load.lost).copied();
             warm.unread_units = unread().count() as u32;
-            warm.first_unread_unit = unread().min();
+            warm.first_unread_unit = load.first_unread_unit();
+            warm.first_unit_read = load.first_unit_read;
             warm.first_damage = Some(damage.first);
         }
         warm.suffix_damage = load.suffix.damage.len() as u32;
@@ -290,6 +299,7 @@ impl Recorder {
         warm.suffix_dropped = load.suffix.dropped.len() as u64;
         warm.suffix_unread = load.suffix.unread.len() as u64;
         warm.first_unread_lsn = load.suffix.first_missed;
+        warm.first_lsn_read = load.first_lsn_read;
         warm.disputed_blocks = load.suffix.disputed.len() as u64;
         warm.disputed_units = load.disputed_units;
         warm.second_reads = load.second_reads;
@@ -378,6 +388,8 @@ impl Recorder {
                 second_reads: warm.second_reads,
                 first_unread_unit: warm.first_unread_unit,
                 first_unread_lsn: warm.first_unread_lsn,
+                first_unit_read: warm.first_unit_read,
+                first_lsn_read: warm.first_lsn_read,
                 suffix_overlong,
                 slot_superseded: warm.slot_superseded,
                 slot_withheld: warm.slot_withheld,

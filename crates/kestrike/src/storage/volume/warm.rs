@@ -134,7 +134,9 @@ use super::super::prefetch::hint_read;
 use super::super::publish::{Pair, PublishError, publish_restored};
 use super::super::readiness::{Event, State};
 use super::super::record::{ValidRecordConfig, admits as reads};
-use super::super::recovery::checkpoint::{Chunk, Damage, Loaded, SlotLoad, mark as mark_units};
+use super::super::recovery::checkpoint::{
+    Chunk, Damage, Loaded, ReadEnd, SlotLoad, mark as mark_units,
+};
 use super::super::recovery::delta_replay::{SuffixReport, lsns};
 use super::super::recovery::{LoadCause, LoadLimits, LoadRefusal, Session};
 use super::super::reserve::{RestoreRefusal, Restored};
@@ -361,10 +363,13 @@ pub(super) fn read_len(buffer_len: u32, max_transfer: u32) -> u64 {
     1 << room.ilog2()
 }
 
+/// How a warm bootstrap's read of slot units or suffix blocks ended: with its bytes, or without them by the
+/// `ReadEnd` that its terminal or its final submit refusal gave. `Unreadable` carries the end where it is the status
+/// Unrecovered Read Error.
 pub(super) enum SlotEnd<'b> {
     Read(&'b [u8]),
-    Failed,
-    Unreadable,
+    Failed(ReadEnd),
+    Unreadable(ReadEnd),
 }
 
 /// [`convert`] calls `payload_of` only when `units <= job.max_units`.
@@ -1824,7 +1829,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         };
         let bytes = match &end {
             SlotEnd::Read(bytes) => Some(*bytes),
-            SlotEnd::Unreadable | SlotEnd::Failed => None,
+            SlotEnd::Unreadable(_) | SlotEnd::Failed(_) => None,
         };
         let stated = bytes.and_then(|bytes| reading.reader.stated_in(range, bytes));
         match stated.map(|pair| self.storage.rekey_index(pair)) {
@@ -1840,8 +1845,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
         let work = match end {
             SlotEnd::Read(bytes) => reading.reader.completed_copy(range, bytes),
-            SlotEnd::Unreadable => reading.reader.unreadable(range),
-            SlotEnd::Failed => reading.reader.failed(range),
+            SlotEnd::Unreadable(end) => reading.reader.unreadable(range, end),
+            SlotEnd::Failed(end) => reading.reader.failed(range, end),
         };
         match work {
             Taken::Job(work) => _ = helpers.dispatch(reading.window, Job::Slot(work)),
