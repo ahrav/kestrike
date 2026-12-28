@@ -34,10 +34,12 @@ pub(super) fn watermarked(
     shape: &Shape,
     warm: bool,
     retired_units: u64,
+    spare_slots: usize,
 ) -> Result<Watermarked, String> {
     let (_, planned, index) = shape.plan(warm)?;
     let refused = |error: ConfigError| format!("storage config: {error:?}");
-    let marks = |low_units| watermarks(low_units, MIN_FREE_SLOTS, retired_units);
+    let free_slots = MIN_FREE_SLOTS.saturating_add(spare_slots);
+    let marks = |low_units| watermarks(low_units, free_slots, retired_units);
     let mut config = restated(&planned);
     let ceiling = planned.placeable_ceiling();
     config.volume.maintenance = Some(marks(ceiling));

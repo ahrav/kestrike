@@ -1049,6 +1049,61 @@ fn each_entry_refuses_ebs_and_every_word_but_its_own_two_ahead_of_any_write_of_s
     assert_eq!(cell.record(), before);
 }
 
+#[test]
+fn the_binder_by_the_workload_file_s_kind_attaches_nvme_and_hdd_and_the_ebs_binder_refuses_both_by_name()
+ {
+    use super::super::super::measure::ebs;
+    type Pairs = Vec<(&'static str, &'static str)>;
+    type Row = (
+        &'static str,
+        Record,
+        &'static str,
+        (&'static str, &'static str),
+        Pairs,
+    );
+    let alone = |kind: &str| format!("kind {kind}: the measure command attaches ebs alone");
+    let rows: [Row; 2] = [
+        (
+            "nvme",
+            Record::local(),
+            LOCAL_SERIAL,
+            INSTANCE_STORAGE,
+            vec![(VOLUME, CACHE_NAME), (SERIAL, LOCAL_SERIAL)],
+        ),
+        (
+            "hdd",
+            Record::st1(),
+            VOLUME_SERIAL,
+            EBS,
+            vec![(VOLUME, VOLUME_ID)],
+        ),
+    ];
+    for (word, record, serial, identity, pairs) in rows {
+        let cell = Planted::new(&record, serial, identity);
+        let binder = || Binder::new(cell.host.clone(), cell.state.clone());
+        let read = var(&pairs);
+        let by_file = super::by_kind(&read, word, binder()).unwrap_or_else(|why| panic!("{why}"));
+        assert_eq!(by_file.attached(word), Ok(()), "{word}");
+        assert_eq!(by_file.state_dir(), cell.state, "{word}");
+        let located = by_file
+            .located(serial)
+            .map_err(|unlocated| unlocated.answer);
+        assert_eq!(located.map(drop), Ok(()), "{word}: the planted device");
+
+        let unset = var(&[]);
+        let for_ebs = super::by_kind(&unset, "ebs", binder()).unwrap_or_else(|why| panic!("{why}"));
+        assert_eq!(for_ebs.attached("ebs"), Ok(()));
+        assert_eq!(for_ebs.attached(word), Err(alone(word)));
+        let start_form = ebs(binder()).unwrap_or_else(|why| panic!("{why}"));
+        assert_eq!(start_form.attached(word), Err(alone(word)));
+        let unstated = super::by_kind(&unset, word, binder()).map(drop);
+        assert!(
+            unstated.is_err_and(|why| why.starts_with("KESTRIKE_CELL_VOLUME")),
+            "{word}: this entry's binder reads its own variables"
+        );
+    }
+}
+
 const KIND_GATE: &str = "KESTRIKE_CELL_CASE_KIND_GATE";
 
 #[test]
@@ -6424,8 +6479,18 @@ fn each_entry_holds_the_label_at_open_of_its_stated_kind_on_its_command_s_thread
     assert!(measure.find(hold).unwrap() < command, "{measure}");
     assert_eq!(kinds.matches(hold).count(), 2);
     assert_eq!(kinds.matches("assume_label(").count(), 1);
-    let held = body("\nfn labelled(");
+    let held = body("\npub(crate) fn labelled(");
     assert!(held.contains("Some(assume_label(stated.kind))"), "{held}");
+    let composed = include_str!("../plan_tests/composed/measure.rs");
+    let at = composed
+        .find("\nfn measure() {")
+        .expect("the composed case");
+    let case = &composed[at..];
+    let case = &case[..case.find("\n}\n").unwrap()];
+    let hold = case
+        .find("let _labelled = binding::labelled(&var);")
+        .expect("the hold");
+    assert!(hold < case.find("command(&var)").unwrap(), "{case}");
 }
 
 #[test]

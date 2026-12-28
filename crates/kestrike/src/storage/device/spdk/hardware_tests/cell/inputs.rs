@@ -405,9 +405,10 @@ refused open states null.
 RECORD states under journal the word closed, since the measured owner acknowledges a fill with no suffix log
 open. A shipped owner writes a block of its journal for its fills, so no fill figure and no mixed figure of
 this command is a shipped owner's.
-KESTRIKE_CELL_COMPARE, KESTRIKE_CELL_ENDS and KESTRIKE_CELL_CLOCK are the measure command's own: the composed
-measure and the measure of io2 read none of them, compare whole, draw each body ahead of its fill, run five
-phases, attach the cases' clock and keep the harness's bounds where KESTRIKE_CELL_SHAPE is unset.
+KESTRIKE_CELL_CLOCK is the measure command's own: the composed measure and the measure of io2 attach the cases'
+clock and keep the harness's bounds where KESTRIKE_CELL_SHAPE is unset. The composed measure reads
+KESTRIKE_CELL_COMPARE and KESTRIKE_CELL_ENDS as this text states them. The measure of io2 reads neither: it
+compares whole, draws each body ahead of its fill and runs five phases.
 RECORD states under serving what the owner's serving authority did on a volume of shared reach, the kind ebs.
 The measure command's owner serves there under the soak's bounded tenancy: 2 registrants, 2 reservation commands,
 a deadline of 1000000 us for a Report and for a Register or an Acquire, a window of 10000000 us, a Report period
