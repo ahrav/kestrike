@@ -158,6 +158,7 @@ pub(crate) struct KindFacts {
     pub(crate) write_join: u32,
     /// When `whole_unit` is true, a read of a one-unit extent covers the full unit.
     pub(crate) whole_unit: bool,
+    pub(crate) kept_tails: bool,
 }
 
 /// Where a kind's shape follows its grants.
@@ -542,6 +543,7 @@ impl AttachShape {
                 reads: None,
                 write_join: 0,
                 whole_unit: false,
+                kept_tails: false,
             },
             DeviceKind::Nvme => KindFacts {
                 transfer: 131_072,
@@ -552,6 +554,7 @@ impl AttachShape {
                 reads: None,
                 write_join: 0,
                 whole_unit: true,
+                kept_tails: true,
             },
             DeviceKind::Hdd => KindFacts {
                 transfer: 262_144,
@@ -562,6 +565,7 @@ impl AttachShape {
                 reads: Some(8),
                 write_join: 262_144,
                 whole_unit: false,
+                kept_tails: false,
             },
         }
     }

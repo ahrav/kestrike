@@ -628,6 +628,7 @@ pub(super) fn storage(derived: &Derived) -> Storage<TestPlatform> {
             },
             nodes: NodeMask::from_nodes(&[0]).expect("node 0"),
             block_roots: 0,
+            kept_tails: 0,
             reserve_units: derived.reserve,
             maintenance: Some(VolumeWatermarks {
                 low_units: derived.low_units,

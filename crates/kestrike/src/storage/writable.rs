@@ -105,6 +105,7 @@ use super::builder::{Builder, PromiseError};
 use super::device::{Buffer, Disk, IO_UNIT, RefusalReason, SubmitRefusal};
 use super::extent::ExtentLocator;
 use super::fill::{self, FillSerial, Record};
+use super::kept::KeptTail;
 use super::layout::{AllocationLayout, LayoutError, ObjectGeometry, object_geometry};
 use super::os::Platform;
 use super::owner::Storage;
@@ -257,6 +258,7 @@ pub struct WritableFill<'s, 'a, P: Platform> {
     staging: Option<Staging<'a>>,
     /// Whether the last `receive` returned `Ok` after a submit it made was refused, for the call's budget or by the volume.
     submit_refused: bool,
+    kept: KeptTail,
 }
 
 /// The object a fill writes: its whole `metadata_len` and `body_len` and
@@ -581,6 +583,10 @@ fn revalidated<'s, 'a, P: Platform>(
         Ok(()) => {
             let object = Object::of(&reservation.layout(), &storage.record);
             let extent = object.extent(&storage.record, 0);
+            let kept = match object.geometry.extents() {
+                1 => KeptTail::of(extent.layout.record_len(), object.units()),
+                _ => KeptTail::of(0, 0),
+            };
             Ok(WritableFill {
                 lineage: reservation.lineage,
                 storage,
@@ -591,6 +597,7 @@ fn revalidated<'s, 'a, P: Platform>(
                 extent,
                 staging: None,
                 submit_refused: false,
+                kept,
             })
         }
         Err(error) => {
@@ -1047,6 +1054,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
             staging.index = index;
             let count = ((end - at) as usize).min(input.len() - taken);
             let offset = (at - index * segment) as usize;
+            self.kept.take(at, &input[taken..taken + count]);
             match &mut unfolded {
                 None => fold(
                     staging,
@@ -1160,6 +1168,10 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
     /// The attempt's record, whose row the owner writes its terminal to.
     pub(super) fn record(&self) -> &AttemptRecord<'s> {
         &self.record
+    }
+
+    pub(super) fn kept(&self) -> KeptTail {
+        self.kept
     }
 
     /// Ends the write set on `volume` and transfers the reservation, the undeparted record and the fill's two `Shared` credits without running `Drop`; the receiver owes the disposal and the departure in that order, and each credit's return or its transfer to a lease or the row. Staged buffers return to their pool.

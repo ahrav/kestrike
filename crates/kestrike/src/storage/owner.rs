@@ -930,6 +930,12 @@ impl Pool {
         unsafe { self.image.tables.versions(&self.control) }
     }
 
+    #[inline(always)]
+    pub(super) fn kept(&self) -> super::kept::Kept<'_> {
+        // SAFETY: as for `try_lock`; the table holds only atomics.
+        unsafe { self.image.tables.kept(&self.control) }
+    }
+
     /// Every slot's membership step word, in slot order.
     #[inline(always)]
     pub(super) fn steps(&self) -> &[AtomicU64] {

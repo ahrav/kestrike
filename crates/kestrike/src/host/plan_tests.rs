@@ -9554,3 +9554,51 @@ fn a_full_owner_of_1_000_000_keys_runs_each_maintenance_call_to_its_last_stage_b
         );
     }
 }
+
+#[test]
+fn an_nvme_plan_keeps_a_place_for_each_slot_its_engine_budget_holds_and_starts_at_its_charge() {
+    let keyed = |engine_bytes| {
+        let config = Config {
+            volume_bytes: 16 << 30,
+            keys_max: 1_000_000,
+            object_bytes: 4 * KIB,
+            engine_bytes,
+            ..configured()
+        };
+        planned_on(&config, DeviceKind::Nvme)
+    };
+    let slots = 1_000_064;
+    let ample = keyed(1 << 30).expect("an ample budget plans");
+    assert_eq!(ample.kept_tails(), Some((slots, slots)));
+    let total = |storage: &crate::storage::ValidatedConfig| {
+        let charges = crate::storage::StorageCharges::of(storage, Some(&ample.index));
+        charges.unwrap().total().unwrap()
+    };
+    let mut bare = ample.configured;
+    bare.volume.kept_tails = 0;
+    let (without, with) = (total(&bare.validate().unwrap()), total(&ample.storage));
+    let places = slots * 17 * 8;
+    assert!(
+        (with - without).abs_diff(places) < 4_096,
+        "{with} {without}"
+    );
+    let edge = keyed(without as u64).expect("a plan at the charge it had with no place");
+    assert_eq!(edge.kept_tails(), Some((0, slots)));
+    assert_eq!(edge.configured.volume.kept_tails, 0);
+    let under = keyed(without as u64 - 1).expect_err("one byte under that charge");
+    assert!(
+        under.refusal.starts_with("storage: EngineBudgetExceeded"),
+        "{}",
+        under.refusal
+    );
+    let some = keyed((without + 2 * 4_096 + 1_000 * 17 * 8) as u64).expect("room for 1,000 places");
+    assert_eq!(some.kept_tails(), Some((1_000, slots)));
+    assert_eq!(some.configured.volume.kept_tails, 1_000);
+    assert!(total(&some.storage) <= some.storage.engine_budget().limit());
+    let kinds = [DeviceKind::Ebs, DeviceKind::Nvme, DeviceKind::Hdd];
+    let keeps = kinds.map(|kind| AttachShape::facts(kind).kept_tails);
+    assert_eq!(keeps, [false, true, false]);
+    let shared = planned(&configured()).expect("the lab configuration plans");
+    assert_eq!(shared.kept_tails(), None);
+    assert_eq!(shared.storage.volume().kept_tails, 0);
+}

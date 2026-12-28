@@ -585,6 +585,7 @@ pub(super) fn storage_config(
         clock: CLOCK,
         feed: FEED,
         block_roots: 0,
+        kept_tails: 0,
         reserve_units: 1,
         record: RecordConfig { chunk_len: CHUNK },
         nodes,

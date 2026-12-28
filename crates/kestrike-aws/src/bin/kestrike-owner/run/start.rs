@@ -584,6 +584,13 @@ impl Start<'_> {
         for line in &seated.said {
             let _ = writeln!(self.err, "kestrike-owner: run: {line}");
         }
+        if let Some((places, slots)) = plan.kept_tails() {
+            let _ = writeln!(
+                self.err,
+                "kestrike-owner: run: the engine budget holds the last bytes of a record for {places} of the \
+                 storage's {slots} slots"
+            );
+        }
         let plan = match plan.seated(seated.recovery, seated.node) {
             Ok(plan) => plan,
             Err(refused) => return self.ended(End::Failed, refused),

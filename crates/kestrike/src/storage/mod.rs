@@ -788,6 +788,10 @@ mod join;
 mod join_refusal_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod join_tests;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod kept;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod kept_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod keyops_replay_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -1225,6 +1229,8 @@ pub use join::{
     FillEnd, FillFollower, JoinError, JoinedReadError, JoinedVersion, ObserveError, Observed,
     Sought, SoughtError,
 };
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use kept::PLACE_BYTES as KEPT_PLACE_BYTES;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use lease::{ExtentLease, LeaseReport};
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]

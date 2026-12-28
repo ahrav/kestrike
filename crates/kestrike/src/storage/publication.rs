@@ -325,6 +325,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         let authority = volume.serving_token();
         let storage = self.storage();
         let expiry = volume.portable_expiry(expires_at_ticks);
+        let (id, kept) = (self.id(), self.kept());
         let (reservation, record) = self.into_parts(volume);
         // The reservation's credits: returned by any refusal before custody
         // names them, an unwind included.
@@ -353,6 +354,9 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
             }
         };
         let mut completed = ManuallyDrop::new(completed);
+        if let (Some(bytes), Some(pool)) = (kept.bytes(), storage.live_pool()) {
+            pool.kept().store(id, bytes);
+        }
         #[cfg(test)]
         if let Some(hook) = AFTER_BIND.with(|h| h.borrow_mut().take()) {
             hook();
