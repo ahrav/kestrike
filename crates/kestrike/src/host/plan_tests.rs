@@ -261,9 +261,10 @@ fn a_rated_plan_takes_its_slots_shares_fill_records_rights_leases_marks_and_pool
     assert_eq!((shaped.gets, shaped.puts), (128, 32));
     assert_eq!((plan.depth(), plan.spdk().queue_depth), (192, 192));
     assert_eq!(plan.grant().operations, Some(16_000));
-    // A poll submits and takes a command for each of the 128 GETs, where the plan of no stated rate takes 8.
+    // A poll submits and takes as many commands as the table of 192 holds, where the plan of no stated rate
+    // takes 8.
     let tick = plan.tick();
-    assert_eq!((tick.submit_burst, tick.terminal_burst), (128, 128));
+    assert_eq!((tick.submit_burst, tick.terminal_burst), (192, 192));
     assert_eq!(planned(&configured()).map(|plan| plan.tick()), Ok(TICK));
     let volume = plan.storage.volume();
     assert_eq!(
@@ -1786,6 +1787,10 @@ fn tenure_over<S: Store, L: WatermarkLog>(
     };
     let (disk, control) = sim_attached(sim, Rc::clone(&volume.media), facts_for(bytes, 262_144));
     let disk = reserving_as(disk, &volume.registry, fresh_own(), 1);
+    let disk = match LIMITS.get() {
+        Some(limits) => disk.with_limits(limits),
+        None => disk,
+    };
     let fencing = Driving::new(&control, []);
     let time = Rc::new(Cell::new(0_u64));
     let log = fresh_tests::Log::default();
@@ -1803,10 +1808,17 @@ fn tenure_over<S: Store, L: WatermarkLog>(
         &fencing,
     );
     let mut attempts = RecoveryStatus::NO_ATTEMPT;
+    // The start's inputs state the bounds of the limits its driver states.
+    let fixed = inputs();
+    let window = crate::failover::single_reach::WINDOW_MAX_US;
+    let bounds = crate::storage::gate_fixture::bounds_with(limits, window, 0);
+    let inputs =
+        crate::host::inputs::Inputs::new(fixed.shard(), *fixed.holder(), bounds, limits, 4)
+            .expect("the driver's limits give a start its inputs");
     let recovered = recover(
         (&gate, &Source::INITIAL),
         (role, reached_over(&volume.store)),
-        (&inputs(), &[]),
+        (&inputs, &[]),
         Sources {
             client: &mut client(&volume.store),
             local: &mut local,
@@ -1883,6 +1895,8 @@ thread_local! {
     /// The commands the cases' driver keeps accepted at once, where a case sets it under the queue its plan
     /// asks.
     static QUEUE: Cell<Option<u32>> = const { Cell::new(None) };
+    /// The reservation limits the cases' driver states, where a case sets them in place of the fixture's.
+    static LIMITS: Cell<Option<ReservationLimits>> = const { Cell::new(None) };
 }
 
 fn served<D: Disk, S: Store, L: WatermarkLog>(
@@ -4817,9 +4831,10 @@ fn rated(operations: u64) -> Config {
 /// table of 32 with 22 reads, a GET for each, 11 a client. Each client sends 11 GETs while the device answers
 /// nothing. 300 rounds on, no GET has ended, so none was refused, and the device holds 22 read commands at
 /// once. Behind the hold each GET reads its object: one poll takes the terminals of all 22 reads. A plan that
-/// kept 8 GETs beside the raised table would refuse 14 of them, a shape that kept 8 read commands beside the
-/// raised plan would be refused by the gate, and a poll that took 8 terminals would end the GETs behind the
-/// eighth of each client `Closed`.
+/// kept 8 GETs beside the raised table would refuse 14 of them, and a shape that kept 8 read commands beside
+/// the raised plan would be refused by the gate. A poll that took 8 terminals would apply a Report behind the
+/// 22 reads two polls late, past the Report deadline of one round: the serving window closes, and the GETs
+/// behind the sixteenth end `Closed`.
 #[test]
 fn two_clients_with_half_the_gets_of_a_rated_plan_each_are_refused_none_and_the_device_holds_as_many_reads()
  {
@@ -4881,6 +4896,133 @@ fn two_clients_with_half_the_gets_of_a_rated_plan_each_are_refused_none_and_the_
     }
 }
 
+/// What a tenure under a load of GETs showed of its Reports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Behind {
+    /// The most rounds a Report took from the poll that submitted it to the poll that applied it.
+    waited: u64,
+    /// The Reports the load's rounds applied.
+    reports: usize,
+    /// The most reads the device held at once.
+    held: usize,
+    /// The GETs that ended, and those of them that read the object.
+    ended: (usize, usize),
+}
+
+/// A tenure of 400 rounds under `config`'s plan in which each of two clients keeps `each` GETs of one object in
+/// flight. The device ends up to 64 commands every `pace` rounds, and a Report waits behind the reads and
+/// writes the device held when the driver took it. The driver states `config`'s reservation limits.
+fn reports_behind_a_load(config: &Config, each: usize, pace: u64) -> Behind {
+    const LOAD: u64 = 400;
+    SLOTS.set(Some(each as u32));
+    LIMITS.set(Some(config.limits));
+    let plan = planned(config).expect("the configuration plans");
+    let volume = Volume::fresh(&plan, config.volume_bytes);
+    let object = vec![0x5A_u8; 1024];
+    let (mut seeded, mut seed) = (None, None);
+    type Fetch = Option<(RequestId, Vec<u8>)>;
+    let mut fetches: [Vec<Fetch>; 2] = [vec![None; each], vec![None; each]];
+    let mut seen = Behind {
+        waited: 0,
+        reports: 0,
+        held: 0,
+        ended: (0, 0),
+    };
+    // The Reports the driver had taken when the load began, the round each later one was first seen taken, and
+    // the answers counted so far. The driver answers its Reports in the order it took them.
+    let (mut before, mut taken, mut counted) = (None, Vec::<u64>::new(), 0_usize);
+    let mut rounds = 0_u64;
+    let script = &mut |round: &mut Round<'_, '_>| {
+        if seeded.is_none() {
+            let client = &mut round.clients[0];
+            seeded = put(client, &mut seed, (object_key(1), 0), &object, round.now).0;
+            return;
+        }
+        let mut registry = volume.registry.borrow_mut();
+        let (sent, answered) = (registry.reports(), registry.answered);
+        let first = *before.get_or_insert_with(|| {
+            registry.behind = Some(round.control.clone());
+            round.pace.set(pace);
+            counted = answered;
+            sent
+        });
+        drop(registry);
+        while first + taken.len() < sent {
+            taken.push(rounds);
+        }
+        while counted < answered {
+            if let Some(at) = counted.checked_sub(first) {
+                seen.waited = seen.waited.max(rounds - taken[at]);
+                seen.reports += 1;
+            }
+            counted += 1;
+        }
+        for (client, fetches) in round.clients.iter_mut().zip(&mut fetches) {
+            for fetch in fetches {
+                if let Some((end, bytes)) = get(client, fetch, object_key(1), round.now) {
+                    seen.ended.0 += 1;
+                    seen.ended.1 += usize::from(end == Fetched::Complete && bytes == object);
+                }
+            }
+        }
+        let control = round.control;
+        let reads = control.accepted(Operation::Read) - control.delivered(Operation::Read);
+        seen.held = seen.held.max(reads);
+        rounds += 1;
+        if rounds == LOAD {
+            round.stop.store(true, Ordering::Relaxed);
+        }
+    };
+    let fresh = (Role::Fresh, &volume);
+    let (exit, _) = tenure(&plan, config.volume_bytes, fresh, (2, false), script);
+    SLOTS.set(None);
+    LIMITS.set(None);
+    assert_eq!(exit, Exit::Stopped);
+    seen
+}
+
+/// A Report behind every read the table holds returns inside half its deadline on a volume that ends commands
+/// at its stated rates, counted from the poll that submits it to the poll that applies it.
+///
+/// The driver states a Report deadline of 1,600 microseconds, 16 rounds. A volume of 80,000 operations a second
+/// ends 64 commands in half of it, so the table is 64: 61 beside the metadata command and the two reservation
+/// commands, of which the writes keep 61 / 4 = 15 and the reads take 46, a GET for each, 23 a client. The second
+/// plan states ten times the operations and 80,000 commands of 262,144 bytes a second, 20,971,520,000 bytes, so
+/// the bytes bind it to the same table. The device ends 64 commands every 8 rounds, which is 80,000 a second,
+/// and a Report waits behind the commands the device held when the driver took it.
+///
+/// Under each plan the device holds 46 reads at once, each Report is applied 8 rounds behind its submit at the
+/// most, and every GET reads its object. On a device that ends 64 commands every 16 rounds, half the stated
+/// rate, a Report takes 16. A table of the whole deadline's commands in place of half would be 128. A poll
+/// that took 8 terminals, or one for each GET, would leave the Report's terminal behind the reads' and apply it
+/// a poll or more later, past the eighth round.
+#[test]
+fn each_report_behind_a_full_read_share_returns_inside_half_its_deadline_at_the_stated_rates() {
+    let limits = ReservationLimits::new(8, RESERVATION_COMMANDS, 1_600, 100).unwrap();
+    let half = limits.report_timeout() / 2 / ROUND_US;
+    assert_eq!(half, 8);
+    let stating = |operations: u64, bytes: Option<u64>| Config {
+        limits,
+        volume_bytes_per_sec: bytes,
+        ..rated(operations)
+    };
+    let by_operations = stating(80_000, None);
+    let by_bytes = stating(800_000, Some(20_971_520_000));
+    for config in [&by_operations, &by_bytes] {
+        let plan = planned(config).expect("the configuration plans");
+        assert_eq!((plan.shaped().gets, plan.depth()), (46, 64));
+        let seen = reports_behind_a_load(config, 23, 8);
+        assert_eq!(seen.held, 46, "the device holds every read of the table");
+        assert!(seen.waited <= half && seen.reports >= 100, "{seen:?}");
+        assert!(
+            seen.ended.0 >= 1_000 && seen.ended.0 == seen.ended.1,
+            "{seen:?}"
+        );
+    }
+    let slow = reports_behind_a_load(&by_operations, 23, 16);
+    assert_eq!((slow.held, slow.waited), (46, 16), "{slow:?}");
+}
+
 /// Of the 192 commands a start asks, its driver keeps 48. The start keeps its storage, its index and its
 /// arena, attaches once and serves with the counts of 48: 45 slots beside the metadata command and the two
 /// reservation commands, of which the writes keep 45 / 4 = 11 and the reads take 34, a GET for each, 17 a
@@ -4888,7 +5030,7 @@ fn two_clients_with_half_the_gets_of_a_rated_plan_each_are_refused_none_and_the_
 /// has ended refused for its client's places, and the device holds 34 read commands. The volume has room for
 /// the 11 writes of its 11 PUTs. Behind the hold each of the 34 reads its object. A start that kept the counts
 /// of 192 over that driver would end at the gate, for a table the driver does not hold, one that lowered the
-/// table alone would refuse no GET, and one that kept the plan's bursts of 128 would be refused by the attach
+/// table alone would refuse no GET, and one that kept the plan's bursts of 192 would be refused by the attach
 /// for a burst above its table.
 #[test]
 fn a_driver_that_keeps_48_of_192_commands_serves_with_the_counts_of_48_over_the_same_storage() {
@@ -4953,7 +5095,7 @@ fn a_driver_that_keeps_48_of_192_commands_serves_with_the_counts_of_48_over_the_
         "17 GETs of each client stand at the device and the 18th is refused"
     );
     assert_eq!(room, Some(11), "the writes of 11 PUTs");
-    // Behind the hold the 17 read their object: the tick's bursts are lowered with the counts, to the 34 GETs.
+    // Behind the hold the 17 read their object: the tick's bursts are lowered with the counts, to the table of 48.
     let read = (Fetched::Complete, object);
     for (peer, gets) in gets.iter().enumerate() {
         let complete = gets.iter().flatten().filter(|got| **got == read).count();
