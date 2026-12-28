@@ -2625,7 +2625,8 @@ What the read does not see:
     step D2 routed, and those lines do not positively show a refusal of this invocation that names the
     cause that step's read shows, as where its refusal names another cause or none, or nobody can identify
     one as this invocation's: the read confirmed a cause that the owner's lines do not name. Leave the bind
-    and every process as they are, run no release, start no new bind, and escalate to `{escalation_owner}`
+    and every process and every file of its device memory as they are, run no release, start no new bind,
+    and escalate to `{escalation_owner}`
     at once with both, the read's whole output and the owner's lines. The reads of the owner's custody and
     the requests that are still due are made on the step's clock all the same, and custody found there is
     reported under the first clause.
@@ -3959,7 +3960,8 @@ restored. Three states, and what the escalation rules on in each:
 - The block's line names the recorded address for the serial, with a driver link that ends in `/nvme`: the
   volume's controller stands at the recorded address on its kernel driver. The release that the escalation
   rules on is `kestrike-bind --release --volume {volume_id} --state-dir {bind_state_dir}`, with
-  `--other-state-dir {other_state_dir}` for each other owner, under the conditions that step 3's Rollback sets
+  `--other-state-dir {other_state_dir}` for each other owner's state directory that the operator file names
+  now, under the conditions that step 3's Rollback sets
   ahead of every release. That release compares the ID with the volume the record names and reads no serial
   at the address, so it does not show which volume stands there at its run, and it restores a recorded ENI as
   well.
