@@ -76,6 +76,8 @@ mod quiet_route;
 #[cfg(test)]
 mod raw_volume;
 #[cfg(test)]
+mod stops;
+#[cfg(test)]
 mod warm_cycle;
 
 #[cfg(test)]
@@ -3740,6 +3742,14 @@ fn a_production_attach_reaches_live_and_serving_on_the_volume() {
         arena.release(),
         Ok(crate::storage::Released::Complete)
     ));
+}
+
+/// Twelve stops of an owner's volume with its writes at the device, each followed directly by the next attach
+/// ([`stops::stops`]).
+#[test]
+#[ignore = "needs a cell: root, a bound disposable EBS volume whose head is zeroed, and KESTRIKE_MAPPINGS and the KESTRIKE_FENCE_TRIALS and KESTRIKE_FENCE_DEPTH variables of the stops module's documentation"]
+fn an_owner_s_stops_with_writes_open_each_meet_a_prompt_attach_on_the_volume() {
+    stops::stops();
 }
 
 /// The same-host restart reaches the fencing boundary through the host fencer and `connect_restart` on the bound

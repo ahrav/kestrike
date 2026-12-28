@@ -2487,7 +2487,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.put.flush_acks(&mut self.requests, &mut self.serve);
         if self.admission == Admission::Closed {
             if !self.quiesced() {
-                self.quiesce = Some(self.volume.close());
+                self.quiesce = Some(self.volume.close_for_terminals());
             }
         } else {
             self.send_batch(now_us);
@@ -5900,7 +5900,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         if let Some(blockers) = self.blockers() {
             return Err(Box::new((self, blockers)));
         }
-        let report = self.report();
+        let (report, puts) = (self.report(), self.put_report());
         match self.volume.release_driver() {
             Ok((proof, disk)) => Ok(Shutdown {
                 cache: self.cache,
@@ -5909,6 +5909,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 disk,
                 transport: self.transport,
                 report,
+                puts,
             }),
             // A quiesced volume reports `Quiesced` again; the owner comes back whole if the device says otherwise.
             Err(refused) => {
@@ -5932,7 +5933,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         }
         // Retiring every peer ended every request, so this cancels every running read.
         self.cancel_ended();
-        let progress = self.volume.close();
+        let progress = self.volume.close_for_terminals();
         self.quiesce = Some(progress);
         progress
     }
@@ -6194,7 +6195,7 @@ pub(super) struct Custody<'s, 'a, 'm, P: Platform> {
     _put: PutCore<'m>,
 }
 
-/// What a shut-down owner returns: the facade and registration, the volume's quiesce proof and its driver, the transport, and the owner's counters.
+/// What a shut-down owner returns: the facade and registration, the volume's quiesce proof and its driver, the transport, and the owner's counters with its PUTs'.
 pub struct Shutdown<'s, P: Platform, D, T> {
     pub cache: Cache<'s, P>,
     pub registration: Registration<'s, P>,
@@ -6206,6 +6207,8 @@ pub struct Shutdown<'s, P: Platform, D, T> {
     /// The caller must stop the transport's device before undoing the native [`ArenaRegistration`](crate::native::ArenaRegistration).
     pub transport: T,
     pub report: OwnerReport,
+    /// The PUTs' counters as the owner's last poll left them, behind every terminal its stop took.
+    pub puts: super::put::PutReport,
 }
 
 /// What keeps an owner from shutting down.
