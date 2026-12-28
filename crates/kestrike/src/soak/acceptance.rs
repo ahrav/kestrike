@@ -19,8 +19,8 @@ use super::inputs::{Given, InForce};
 use super::output::{Sink, Threaded, sink};
 use crate::bind::{DeviceLock, Host, NvmeBinding, OwnerLock, format_pci};
 use crate::native::{
-    ArenaRegistration, Disarm, DmaPolicy, EnvConfig, Environment, Reserved, Watchdog, pci_address,
-    write_signals_blocked,
+    ArenaRegistration, Disarm, DmaObserved, DmaPolicy, EnvConfig, Environment, NativeDma, Reserved,
+    Watchdog, pci_address, write_signals_blocked,
 };
 use crate::net::serving::Serving;
 use crate::storage::device::connect::{
@@ -273,7 +273,16 @@ pub fn device_acceptance(mappings: &Path, allow_no_iommu: Given<bool>) -> Result
         allow_no_iommu,
         || owner_lock(mappings),
         |lock, provenance, device, out| {
-            opened(&host, lock, provenance, device, allow_no_iommu.value, out)
+            let observed = || DmaObserved::read(&NativeDma);
+            opened(
+                &host,
+                lock,
+                provenance,
+                device,
+                allow_no_iommu.value,
+                observed,
+                out,
+            )
         },
     )
 }
@@ -312,6 +321,7 @@ pub(super) fn opened(
     provenance: Provenance<'_>,
     device: Named<'_>,
     allow_no_iommu: bool,
+    _observed: impl FnOnce() -> DmaObserved,
     out: &mut dyn Sink,
 ) -> Result<Judged, Unjudged> {
     let claim = match claimed(host, provenance, device, out) {

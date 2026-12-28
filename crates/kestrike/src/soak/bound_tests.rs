@@ -5344,6 +5344,109 @@ fn the_shipped_steps_attach_twice_under_shares_of_the_run_s_claim_and_the_device
     assert!(free(), "the steps' end released the device lock");
 }
 
+/// The run holds its DMA policy to the host's posture beside its configuration's admission and ahead of its
+/// storage. In the first row the host shows no guest IOMMU and VFIO in no-IOMMU mode under the policy that allows
+/// no host without an IOMMU; in the second the IOMMU class cannot be read under the policy that allows one. The
+/// registration's rule admits neither address mode for either row, so the run ends with the line of that posture,
+/// which names the row's policy and both readings as the row set them, behind one read. The receipt holds no
+/// byte, the scripted driver took no call, and the device lock is free behind the end.
+///
+/// The case holds the process's one environment start across the run, so no initialization can be entered and
+/// no device probed: a run that went on to its environment would end with that stage's refusal. The run's storage
+/// and arena have no stand-in, so the case holds the end ahead of the storage by the returned line: on a host
+/// with no hugepages a run that built its storage ahead of the check ends with its arena's line.
+#[test]
+fn the_bound_run_ends_ahead_of_its_storage_where_its_policy_admits_no_address_mode_for_the_host_s_posture()
+ {
+    crate::exact_child::run(
+        "soak::bound_tests::the_bound_run_ends_ahead_of_its_storage_where_its_policy_admits_no_address_mode_for_the_host_s_posture",
+        Duration::from_secs(120),
+        || {
+            use super::bound::{bound_run, store_prepared};
+            use super::run_lines::RecordedHost;
+            use crate::native::DmaObserved;
+            use crate::storage::device::{DeviceClaim, Live, recorded_attach};
+            const BDF: &str = "0000:5d:12.1";
+            let mut setup = recorded_attach(1, Live::Recorded, BDF);
+            let host = setup.host().clone();
+            let super::bound::Recorded {
+                instance,
+                boot,
+                nvme,
+            } = super::bound::recorded(&host, &setup.lock).unwrap();
+            let recorded = RecordedHost { instance, boot };
+            let rows = [
+                (
+                    false,
+                    DmaObserved {
+                        guest_iommu: Some(false),
+                        vfio_no_iommu: Some(true),
+                    },
+                    "DMA policy: DmaPolicy { allow_no_iommu: false } admits no address mode for \
+                     DmaObserved { guest_iommu: Some(false), vfio_no_iommu: Some(true) }",
+                ),
+                (
+                    true,
+                    DmaObserved {
+                        guest_iommu: None,
+                        vfio_no_iommu: Some(false),
+                    },
+                    "DMA policy: DmaPolicy { allow_no_iommu: true } admits no address mode for \
+                     DmaObserved { guest_iommu: None, vfio_no_iommu: Some(false) }",
+                ),
+            ];
+            for (allow_no_iommu, shown, line) in rows {
+                let prepared = store_prepared(&host, &mut setup.lock, nvme.clone()).unwrap();
+                assert!(
+                    prepared.3.is_some(),
+                    "premise: the open of a single-reach store took the run's claim"
+                );
+                let bound = BoundConfig {
+                    allow_no_iommu,
+                    ..QUICK_BOUND
+                };
+                let reads = Cell::new(0);
+                let observed = || {
+                    reads.set(reads.get() + 1);
+                    shown
+                };
+                let (mut receipt, mut guard) = (Vec::new(), None);
+                let _start = Environment::reserve()
+                    .expect("the process's environment start is unspent ahead of the run");
+                let ended = bound_run(
+                    &setup.lock,
+                    PATIENT,
+                    (&bound, observed),
+                    (prepared, &recorded),
+                    (None, serving()),
+                    &mut receipt,
+                    &mut guard,
+                );
+                assert_eq!(
+                    ended,
+                    Err(line.to_owned()),
+                    "the run ends with the posture's line"
+                );
+                assert_eq!(reads.get(), 1, "{line}: the run reads the posture once");
+                assert_eq!(
+                    String::from_utf8_lossy(&receipt),
+                    "",
+                    "{line}: the receipt's bytes"
+                );
+                assert!(
+                    calls().is_empty() && !scripted_attached(BDF),
+                    "{line}: the end precedes every native call: {:?}",
+                    calls()
+                );
+                assert!(
+                    DeviceClaim::acquire(&host, &nvme).is_ok(),
+                    "{line}: the end released the device lock"
+                );
+            }
+        },
+    );
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum Second {
     Parked {

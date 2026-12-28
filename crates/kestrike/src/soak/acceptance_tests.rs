@@ -19,7 +19,7 @@ use crate::failover::evidence::Pair;
 use crate::failover::identity::{Exhid, Key};
 use crate::native::registration_tests::UndoStep;
 use crate::native::watchdog_tests::{Scripted as Clocked, reserved_for};
-use crate::native::{Environment, Reserved, Watchdog, registration_tests};
+use crate::native::{DmaObserved, Environment, Reserved, Watchdog, registration_tests};
 use crate::sim::fork::threads;
 use crate::storage::device::connect::{
     HELD, Inspected, Within, parking_watchdog, stop, teardown_watchdog,
@@ -39,6 +39,13 @@ mod gates;
 const OFF: Given<bool> = Given {
     value: false,
     given: false,
+};
+
+/// The posture of a host with a guest IOMMU and VFIO in IOMMU mode, for which the registration's rule admits the
+/// virtual address mode under either policy.
+const IOMMU: DmaObserved = DmaObserved {
+    guest_iommu: Some(true),
+    vfio_no_iommu: Some(false),
 };
 
 /// The scripted controller's Get Features reads back this host identifier.
@@ -4753,7 +4760,13 @@ fn the_mode_prints_its_inputs_in_force_on_standard_error_ahead_of_a_claim_that_r
                                 assert_eq!(std::fs::read_to_string(&log).unwrap(), line);
                                 let host = setup.host();
                                 super::acceptance::opened(
-                                    host, lock, provenance, device, on.value, out,
+                                    host,
+                                    lock,
+                                    provenance,
+                                    device,
+                                    on.value,
+                                    || IOMMU,
+                                    out,
                                 )
                             },
                         )
@@ -4782,6 +4795,104 @@ fn the_mode_prints_its_inputs_in_force_on_standard_error_ahead_of_a_claim_that_r
                 calls()
             );
             std::fs::remove_dir_all(&dir).unwrap();
+        },
+    );
+}
+
+/// The mode holds its DMA policy to the host's posture behind its claim and ahead of its arena. In the first row
+/// the host shows no guest IOMMU and VFIO in no-IOMMU mode under the policy that allows no host without an IOMMU;
+/// in the second the IOMMU class cannot be read under the policy that allows one. The registration's rule admits
+/// neither address mode for either row, so the mode ends with the line of that posture, which names the row's
+/// policy and both readings as the row set them, behind one read. No record is printed, the scripted driver took
+/// no call, and the device lock is free behind the end.
+///
+/// The case holds the process's one environment start across the mode, so no initialization can be entered
+/// and no device probed: a mode that went on to its environment would end with that stage's refusal. The mode's
+/// arena has no stand-in, so the case holds the end ahead of the arena by the returned line: on a host with no
+/// hugepages a mode that asked for its arena ahead of the check ends with the arena's line.
+#[test]
+fn the_mode_ends_ahead_of_its_arena_where_its_policy_admits_no_address_mode_for_the_host_s_posture()
+{
+    const BDF: &str = "0000:5c:1f.6";
+    child(
+        "the_mode_ends_ahead_of_its_arena_where_its_policy_admits_no_address_mode_for_the_host_s_posture",
+        || {
+            let setup = recorded_attach(0, Live::Recorded, BDF);
+            let Recorded {
+                instance,
+                boot,
+                nvme,
+            } = recorded(setup.host(), &setup.lock).unwrap();
+            let provenance = Provenance {
+                instance: &instance,
+                boot: &boot,
+            };
+            let device = Named::of(&nvme).unwrap();
+            let locks = setup.host().under_root(Path::new(DEVICE_LOCKS));
+            let rows = [
+                (
+                    false,
+                    DmaObserved {
+                        guest_iommu: Some(false),
+                        vfio_no_iommu: Some(true),
+                    },
+                    "DMA policy: DmaPolicy { allow_no_iommu: false } admits no address mode for \
+                     DmaObserved { guest_iommu: Some(false), vfio_no_iommu: Some(true) }",
+                ),
+                (
+                    true,
+                    DmaObserved {
+                        guest_iommu: None,
+                        vfio_no_iommu: Some(false),
+                    },
+                    "DMA policy: DmaPolicy { allow_no_iommu: true } admits no address mode for \
+                     DmaObserved { guest_iommu: None, vfio_no_iommu: Some(false) }",
+                ),
+            ];
+            for (allow_no_iommu, shown, line) in rows {
+                let reads = std::cell::Cell::new(0);
+                let observed = || {
+                    reads.set(reads.get() + 1);
+                    shown
+                };
+                let mut out = Watched::default();
+                let _start = Environment::reserve()
+                    .expect("the process's environment start is unspent ahead of the mode");
+                let ended = super::acceptance::opened(
+                    setup.host(),
+                    &setup.lock,
+                    provenance,
+                    device,
+                    allow_no_iommu,
+                    observed,
+                    &mut out,
+                );
+                assert_eq!(
+                    ended,
+                    unprinted(line),
+                    "the mode ends with the posture's line"
+                );
+                assert_eq!(reads.get(), 1, "{line}: the mode reads the posture once");
+                assert_eq!(
+                    exit_status(ended).0,
+                    2,
+                    "{line}: the exit status of an error"
+                );
+                assert!(
+                    out.bytes.is_empty() && out.flushed.is_none(),
+                    "{line}: the mode printed {:?}",
+                    String::from_utf8_lossy(&out.bytes)
+                );
+                assert!(
+                    calls().is_empty(),
+                    "{line}: the end precedes every native call: {:?}",
+                    calls()
+                );
+                assert!(
+                    DeviceLock::acquire(&locks, BDF).is_ok(),
+                    "{line}: the end released the device lock"
+                );
+            }
         },
     );
 }

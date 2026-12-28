@@ -18,7 +18,8 @@ use crate::host::renewal::Renewal;
 use crate::index::{IndexConfig, Ratio, ShardLimits};
 use crate::native::hosted::trust::{ruled_mappings, trust};
 use crate::native::{
-    ArenaRegistration, DmaPolicy, EnvConfig, EnvError, Environment, Watchdog, pci_address,
+    ArenaRegistration, DmaObserved, DmaPolicy, EnvConfig, EnvError, Environment, NativeDma,
+    Watchdog, pci_address,
 };
 use crate::net::serving::Serving;
 use crate::storage::device::DeviceClaim;
@@ -722,7 +723,7 @@ pub fn soak_bound(
         bound_run(
             &lock,
             config,
-            &bound,
+            (&bound, || DmaObserved::read(&NativeDma)),
             (prepared, &host),
             inputs,
             receipt,
@@ -745,10 +746,10 @@ pub(super) fn guarded<W: Concluding>(
     outcome
 }
 
-fn bound_run<W: Write>(
+pub(super) fn bound_run<W: Write>(
     lock: &OwnerLock,
     config: SoakConfig,
-    bound: &BoundConfig,
+    (bound, _observed): (&BoundConfig, impl FnOnce() -> DmaObserved),
     ((nvme, reach, prepared, claim), host): (StorePrepared, &RecordedHost),
     (reservations, serving): (Option<ReservationLimits>, Bounds),
     receipt: W,
