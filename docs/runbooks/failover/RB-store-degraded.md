@@ -35,15 +35,16 @@
   ring. `store-refused-rate` reads the gain of `entries.store.refused` and `store-unavailable-rate` the gain of
   `entries.store.unavailable`, each over 600 s of one tenure. A write the store denies (`Refusal::Denied`, the
   code `AccessDeniedException`) counts as `refused` as an unsent one does: an owner whose role reads the table
-  and may not write it serves its hits, acknowledges FILLs up to its log's reserved end and refuses each later
-  PUT whose reservation reads the log at that end, `HistoryUnready`, with status 3 (`Contended`) at the client
-  and no payload written, and `store-refused-rate` fires for it once the tenure has counted three refused
+  and may not write it serves its hits, acknowledges FILLs while its log's reserved end leaves the journal room
+  for them and refuses each later PUT ahead of its grant, with status 5 (`ObjectPressure`) at the client and no
+  payload written, a PUT of one extent at the end of its wait for that room and a PUT of several extents at its
+  PREPARE, and `store-refused-rate` fires for it once the tenure has counted three refused
   writes. The owner's PUT report counts each such PUT as one refused reservation under
-  `reserve_refused_history_unready` and counts no refused publication (`Storage::admits_fill_record`,
+  `refused_journal` and counts no refused publication (`Storage::admits_prepare`, `journal_admits` and
   `PutCore::reserve_status`). The publication's refusal `FillPublishError::History`, which a PUT answers with
-  status 5 (`ObjectPressure`) and the report counts under `failed_publish`, is left for a fill whose
-  publication is the first to meet that end: a PUT whose reservation lost its one try of the capture mutex, or
-  one behind whose reservation the log filled. The
+  status 5 (`ObjectPressure`) as well and the report counts under `failed_publish`, is left for a fill whose
+  publication is the first to meet that end: a PUT whose PREPARE lost its one try of the capture mutex, or
+  one behind whose grant the log filled. The
   tenure ends at the first INVALIDATE it holds: the store denies that INVALIDATE's coverage page write, the
   denial withdraws the tenure (`Owner::cover_end` in `net/owner.rs`), and the incarnation ends
   `Rerun::Withdrawn`. Where that end comes ahead of the tenure's third refused write, `store-refused-rate`
