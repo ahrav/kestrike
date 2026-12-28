@@ -734,7 +734,9 @@ whole file. The two readers of a model's credited properties (`crates/kestrike-t
 and `crates/kestrike-tools/src/verify_receipts/models.rs`) take a copy of either extent as the file's own,
 and they look a property up over the whole file, so no value of the second module takes the name of one of
 the first. `quint/joins.qnt` is read apart from this: its typecheck copies the whole file, and each other case
-one projection.
+one projection. The suffix family also lists the cases over `quint/attempt.qnt`. Each takes that file
+whole beside the first module of `quint/suffix.qnt`, and the two readers of credited properties, which
+look a family's properties up in the file of the family's name, credit none of its own.
 
 `crates/kestrike-tools/src/quint_check/added_cases.json` lists each case that the Rust runner
 declares beyond the rows of the recorded documents: its family, its name and the case the runner
@@ -833,9 +835,6 @@ laid this way under five recordings: the 44 input rows of `coverage_recorded.jso
 `the-join-family-runs-a-case` of `tests/quint_check_command_recorded.json`. Each row took the SHA-256
 of its copy of the model from the tool's `quint-check cases` at that commit, the two command rows the
 copy's byte length as well, and each keeps every other part of its first record.
-The file `quint/joins.qnt` with its fourth module, `suffixPreserve`, was laid this way under two
-recordings: the file's pin and the typecheck row of `join_recorded.json`, and the three rows of
-`join_cli_recorded.json` that start the typecheck.
 The suffix model whose load reads a suffix that a later one follows below its certified end alone was
 laid this way under four recordings, with the `quint/joins.qnt` that carries its two further
 variables: the 120 input rows of `suffix_recorded.json`, its refusal rows that render the model and the

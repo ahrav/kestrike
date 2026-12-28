@@ -168,73 +168,247 @@ fn each_case_s_input_texts_are_the_recorded_texts() {
     assert_eq!(case_texts_hold(&source(), OTHER.is_none()), Ok(()));
 }
 
+type Further = (&'static str, &'static str, usize, &'static [&'static str]);
+
+const CLOSED_CASES: &[Further] = &[
+    ("typecheck", "", 0, &[]),
+    ("safety", "closedSafety", 13, &[]),
+    (
+        "reach-neverClosedReleaseRecovered",
+        "neverClosedReleaseRecovered",
+        0,
+        &[],
+    ),
+    (
+        "reach-neverDrainedReleaseRecovered",
+        "neverDrainedReleaseRecovered",
+        0,
+        &[],
+    ),
+    (
+        "mutant-close-read-ahead-of-the-gate-alone",
+        "ClosedReturnUntaken",
+        9,
+        &["val closedUnderGate = false"],
+    ),
+    (
+        "mutant-placement-granted-with-the-close-unread",
+        "ClosedReturnUngranted",
+        10,
+        &["val closedAtGrant = false"],
+    ),
+    (
+        "mutant-placement-writes-with-the-close-unread",
+        "ClosedReleaseUnclaimed",
+        11,
+        &["val closedAtGrant = false", "val closedAtReceive = false"],
+    ),
+    (
+        "gate-unread-writes-nothing",
+        "ClosedReleaseUnclaimed",
+        11,
+        &["pure val BOUND = 10", "val closedUnderGate = false"],
+    ),
+    (
+        "grant-unread-writes-nothing",
+        "ClosedReleaseUnclaimed",
+        11,
+        &["pure val BOUND = 10", "val closedAtGrant = false"],
+    ),
+];
+
+const ATTEMPT_CASES: &[Further] = &[
+    ("typecheck", "", 0, &[]),
+    ("safety", "attemptSafety", 19, &[]),
+    ("removed-safety", "attemptSafety", 26, &[]),
+    ("reach-neverFreshHit", "neverFreshHit", 0, &[]),
+    ("reach-neverRecoveredHit", "neverRecoveredHit", 0, &[]),
+    ("reach-neverOldBytesRefused", "neverOldBytesRefused", 0, &[]),
+    (
+        "reach-neverOldHeaderRefused",
+        "neverOldHeaderRefused",
+        0,
+        &[],
+    ),
+    (
+        "reach-neverRecoveredOldBytesRefused",
+        "neverRecoveredOldBytesRefused",
+        0,
+        &[],
+    ),
+    (
+        "removed-reach-neverRecoveredOldBytesRefused",
+        "neverRecoveredOldBytesRefused",
+        12,
+        &[],
+    ),
+    (
+        "mutant-return-asks-no-right",
+        "FreeHoldsNoCommand",
+        4,
+        &["val counted = false"],
+    ),
+    (
+        "mutant-right-ends-at-the-first-terminal",
+        "FreeHoldsNoCommand",
+        6,
+        &["val last = true"],
+    ),
+    (
+        "mutant-return-asks-no-right-and-loses-the-entry",
+        "KeptContractKeepsEntry",
+        10,
+        &["val counted = false"],
+    ),
+    (
+        "mutant-read-asks-no-checksum",
+        "StaleAttemptServesNoHit",
+        13,
+        &["val summed = true"],
+    ),
+    (
+        "mutant-read-asks-the-key-alone",
+        "StaleAttemptServesNoHit",
+        16,
+        &["val named = read.header.key == read.key"],
+    ),
+    (
+        "mutant-hand-off-reads-the-unit-again",
+        "StaleAttemptServesNoHit",
+        13,
+        &["val handed = bytes.get(read.unit)"],
+    ),
+    (
+        "early-return-serves-no-hit",
+        "StaleAttemptServesNoHit",
+        13,
+        &["val counted = false"],
+    ),
+];
+
+fn changed(tree: &str, copy: &str) -> Vec<String> {
+    assert_eq!(tree.lines().count(), copy.lines().count());
+    let differs = tree
+        .lines()
+        .zip(copy.lines())
+        .filter(|(old, new)| old != new);
+    differs.map(|(_, new)| new.trim().to_owned()).collect()
+}
+
+fn further(prefix: &str) -> Vec<(CaseFields, InputTexts, String, usize)> {
+    let listed = cases(None).unwrap().into_iter();
+    let own = listed.filter(|case| case.fields().name.starts_with(prefix));
+    own.map(|case| {
+        let f = case.fields();
+        let depth = f.depth.as_ref().map(|depth| depth.as_str().to_owned());
+        let states = depth.or(f
+            .trace
+            .as_ref()
+            .or(f.after.as_ref())
+            .map(Integer::to_string));
+        let states = states.map_or(0, |states| states.parse().unwrap());
+        let texts = inputs(&case, &source()).unwrap();
+        (f.clone(), texts, argv(&case).unwrap().join(" "), states)
+    })
+    .collect()
+}
+
+fn searched(f: &CaseFields) -> String {
+    let head = "quint verify case.qnt --main suffixCase --server-endpoint 127.0.0.1:9999 --backend tlc \
+                --tlc-config /evidence/tlc.json --invariant";
+    let step = if f.recipe.is_empty() {
+        f.step.clone()
+    } else {
+        Some("recipe".into())
+    };
+    let step = step.map_or(String::new(), |step| format!(" --step {step}"));
+    format!("{head} {}{step}", f.invariant.as_deref().unwrap())
+}
+
 #[test]
 fn the_closed_cases_check_the_second_module_of_the_whole_file_and_no_other_case_reads_it() {
     let whole = source_text(&source(), "suffix.qnt");
     let pinned = "module suffixClosed {\n  pure val BOUND = 12\n  import suffix(BOUND = BOUND, UNCERTIFIED = 4) as S\n";
     assert_eq!(whole.matches(pinned).count(), 1);
-    let module = |extra: &str| {
-        format!("module suffixCase {{\n  import suffixClosed.* from \"./suffix\"\n{extra}}}\n")
-    };
-    let search = |invariant: &str| {
-        let head = "quint verify case.qnt --main suffixCase --server-endpoint 127.0.0.1:9999 --backend tlc \
-                    --tlc-config /evidence/tlc.json --invariant";
-        format!("{head} {invariant}")
-    };
-    let recipe = |mutant: &str| {
-        let actions = match mutant {
-            "close-read-ahead-of-the-gate-alone" => "sample close service(1) take(1) write",
-            _ => "close service(1) place(1) write",
+    let found = further("suffix-closed-");
+    assert_eq!(found.len(), CLOSED_CASES.len());
+    for ((f, texts, argv, states), &(name, invariant, count, lines)) in
+        found.iter().zip(CLOSED_CASES)
+    {
+        assert_eq!(f.name, format!("suffix-closed-{name}"));
+        assert_eq!(f.invariant.as_deref().unwrap_or_default(), invariant);
+        assert_eq!(*states, count, "{name}");
+        assert!(f.recipe.is_empty() || f.recipe.len() + 1 == count, "{name}");
+        let [(model, text), (_, frame)] = &texts[..] else {
+            panic!("{name}: two texts")
         };
-        let actions = format!("fill(1,1,false) seal complete evict(1) {actions}");
-        let turns = actions.split(' ').enumerate();
-        let turns = turns
-            .map(|(at, action)| format!("    all {{ Set({at}).contains(turn), {action} }},\n"));
-        format!(
-            "  action recipe = any {{\n{}  }}\n",
-            turns.collect::<String>()
-        )
-    };
-    let mut names = Vec::new();
+        assert_eq!(model, "suffix.qnt");
+        assert_eq!(changed(&whole, text), lines, "{name}");
+        let recipe: Vec<&str> = f.recipe.iter().map(String::as_str).collect();
+        let recipe = grouped(Some(&recipe));
+        assert_eq!(
+            *frame,
+            format!(
+                "module suffixCase {{\n  import suffixClosed.* from \"./suffix\"\n{recipe}}}\n"
+            )
+        );
+        if name == "typecheck" {
+            assert_eq!(argv, "quint typecheck suffix.qnt");
+        } else {
+            assert_eq!(*argv, searched(f), "{name}");
+        }
+    }
     for case in cases(None).unwrap() {
         let f = case.fields();
-        let texts = if f.command == Command::Replay {
-            continue;
-        } else {
-            inputs(&case, &source()).unwrap()
-        };
-        let Some(name) = f.name.strip_prefix("suffix-closed-") else {
+        if f.command != Command::Replay && !f.name.starts_with("suffix-closed-") {
+            let texts = inputs(&case, &source()).unwrap();
             assert!(!texts[0].1.contains("module suffixClosed"), "{}", f.name);
-            continue;
-        };
-        names.push(name.to_owned());
-        assert_eq!(texts.len(), 2, "{name}");
-        assert!(f.settings.entries().is_empty(), "{name}");
-        let argv = argv(&case).unwrap().join(" ");
-        if let Some(mutant) = name.strip_prefix("mutant-") {
-            let [(old, new)] = &f.mutations[..] else {
-                panic!("{name}: one replacement")
-            };
-            assert_eq!(texts[0].1, whole.replace(old.as_str(), new), "{name}");
-            assert_eq!(argv, search("ClosedReleaseUnclaimed") + " --step recipe");
-            let text = texts[1].1.replace(", 1, false", ",1,false");
-            assert_eq!(text, module(&recipe(mutant)), "{name}");
-            assert_eq!(f.trace, Some(Integer::from(f.recipe.len() + 1)), "{name}");
-            continue;
         }
-        assert_eq!(texts[0].1, whole, "{name}");
-        assert_eq!(texts[1].1, module(""), "{name}");
-        assert_eq!(f.depth.is_some(), name == "safety");
-        let wanted = match name {
-            "typecheck" => "quint typecheck suffix.qnt".to_owned(),
-            "safety" => search("closedSafety"),
-            _ => search("neverClosedReleaseRecovered"),
-        };
-        assert_eq!(argv, wanted, "{name}");
     }
-    let wanted = "typecheck safety reach-neverClosedReleaseRecovered mutant-close-read-ahead-of-the-gate-alone \
-                  mutant-placement-writes-with-the-close-unread";
-    assert_eq!(names, wanted.split(' ').collect::<Vec<_>>());
+}
+
+#[test]
+fn the_attempt_cases_check_their_own_model_over_the_first_module_under_each_case_s_bound() {
+    let model = source_text(&source(), "attempt.qnt");
+    let found = further("suffix-attempt-");
+    assert_eq!(found.len(), ATTEMPT_CASES.len());
+    for ((f, texts, argv, states), &(name, invariant, count, lines)) in
+        found.iter().zip(ATTEMPT_CASES)
+    {
+        assert_eq!(f.name, format!("suffix-attempt-{name}"));
+        assert_eq!(f.invariant.as_deref().unwrap_or_default(), invariant);
+        assert_eq!(*states, count, "{name}");
+        assert!(f.recipe.is_empty() || f.recipe.len() + 1 == count, "{name}");
+        let [(suffix, first), (file, text), (_, frame)] = &texts[..] else {
+            panic!("{name}: three texts")
+        };
+        assert_eq!(
+            (suffix.as_str(), file.as_str()),
+            ("suffix.qnt", "attempt.qnt")
+        );
+        assert_eq!(*first, standing(), "{name}");
+        assert_eq!(changed(&model, text), lines, "{name}");
+        let bound = match (f.trace.is_some(), name.starts_with("removed-")) {
+            (true, _) => count - 1,
+            (_, true) => 25,
+            _ if name.starts_with("early-") => 12,
+            _ => 18,
+        };
+        let opening = format!(
+            "module suffixCase {{\n  import suffixAttempt(BOUND = {bound}).* from \"./attempt\"\n"
+        );
+        assert!(frame.starts_with(&opening), "{name}: {frame}");
+        assert_eq!(
+            frame.contains("all { turn >= 11, step }"),
+            name.starts_with("removed-")
+        );
+        assert_eq!(frame.contains("  action recipe = any {"), f.trace.is_some());
+        if name == "typecheck" {
+            assert_eq!(argv, "quint typecheck attempt.qnt");
+        } else {
+            assert_eq!(*argv, searched(f), "{name}");
+        }
+    }
 }
 
 #[test]
@@ -732,7 +906,7 @@ fn original_mutants_use_their_runs_settings_and_the_selected_recipe() {
 #[test]
 fn every_run_s_twin_and_every_mutant_declares_its_recipe_s_length_plus_one_states() {
     let mut generated = cases(None).unwrap();
-    generated.retain(|case| !case.fields().name.starts_with(CLOSED));
+    generated.retain(|case| !case.fields().name.starts_with(CLOSED) && !attempt::owns(case));
     for case in &generated {
         let f = case.fields();
         if !f.recipe.is_empty() {

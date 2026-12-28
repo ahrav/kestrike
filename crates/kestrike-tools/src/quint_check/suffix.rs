@@ -24,6 +24,8 @@ use crate::fixtures::case::{grouped, module};
 use crate::fixtures::{self, close};
 use crate::json::{Integer, Object, Value};
 
+#[path = "suffix_attempt.rs"]
+mod attempt;
 #[cfg(test)]
 #[path = "suffix_tests.rs"]
 mod tests;
@@ -369,14 +371,38 @@ const HANDOFF_WITNESSES: &[&str] = &[
 
 const CLOSED: &str = "suffix-closed-";
 const CLOSED_PROPERTY: &str = "ClosedReleaseUnclaimed";
-const REMOVED_X: &[&str] = &[FILL_X, "seal", "complete", "evict(1)"];
-#[rustfmt::skip]
-const CLOSED_MUTANTS: &[(&str, Recipe, (&str, &str))] = &[
-    ("close-read-ahead-of-the-gate-alone", &[REMOVED_X, &["sample", "close", "service(1)", "take(1)", "write"]],
-     ("val closedUnderGate = closed", "val closedUnderGate = false")),
-    ("placement-writes-with-the-close-unread", &[REMOVED_X, &["close", "service(1)", "place(1)", "write"]],
-     (r#"val closedAtHold = claim.kind == "placed" and closed"#, "val closedAtHold = false")),
+const CLOSED_WITNESSES: &[&str] = &[
+    "neverClosedReleaseRecovered",
+    "neverDrainedReleaseRecovered",
 ];
+const REMOVED_X: &[&str] = &[FILL_X, "seal", "complete", "evict(1)"];
+const SAMPLED: &str = r#"begin("sampled")"#;
+const PROMISED: &str = r#"begin("promised")"#;
+const PLACED: &[&str] = &["service(1)", "place(1)", "grant"];
+const GATE_UNREAD: (&str, &str) = (
+    "val closedUnderGate = closed",
+    "val closedUnderGate = false",
+);
+const GRANT_UNREAD: (&str, &str) = ("val closedAtGrant = closed", "val closedAtGrant = false");
+const RECEIVE_UNREAD: (&str, &str) = (
+    "val closedAtReceive = closed",
+    "val closedAtReceive = false",
+);
+#[rustfmt::skip]
+const CLOSED_MUTANTS: &[(&str, &str, Recipe, Pairs)] = &[
+    ("close-read-ahead-of-the-gate-alone", "ClosedReturnUntaken",
+     &[REMOVED_X, &[SAMPLED, "close", "service(1)", "take(1)"]], &[GATE_UNREAD]),
+    ("placement-granted-with-the-close-unread", "ClosedReturnUngranted",
+     &[&[FILL_X, "seal", "complete", PROMISED, "close", "drain(1)"], PLACED], &[GRANT_UNREAD]),
+    ("placement-writes-with-the-close-unread", CLOSED_PROPERTY,
+     &[REMOVED_X, &[PROMISED, "close"], PLACED, &["write"]], &[GRANT_UNREAD, RECEIVE_UNREAD]),
+];
+/// Each case checks `ClosedReleaseUnclaimed` with either `closedUnderGate` or `closedAtGrant` fixed to `false`.
+const CLOSED_BARRED: &[(&str, (&str, &str))] = &[
+    ("gate-unread-writes-nothing", GATE_UNREAD),
+    ("grant-unread-writes-nothing", GRANT_UNREAD),
+];
+const CLOSED_BOUND: (&str, &str) = ("pure val BOUND = 12", "pure val BOUND = 10");
 
 pub(super) const SUFFIX: Family = Family {
     constants: CONSTANTS,
@@ -551,6 +577,7 @@ fn cases(_witness_model: Option<&str>) -> Result<Vec<Case>, Refusal> {
     fallback_cases(&mut cases)?;
     chain_cases(&mut cases)?;
     closed_cases(&mut cases)?;
+    cases.extend(attempt::cases()?);
     let replay = CaseFields {
         command: Command::Replay,
         family: FAMILY.into(),
@@ -727,21 +754,32 @@ fn closed_cases(cases: &mut Vec<Case>) -> Result<(), Refusal> {
         depth: Some(Depth::after(&bound)),
         ..named("safety")
     })?);
-    let witness = "neverClosedReleaseRecovered";
-    cases.push(Case::try_from(CaseFields {
-        invariant: Some(witness.into()),
-        expected: Expected::Violation,
-        ..named(&format!("reach-{witness}"))
-    })?);
-    for &(name, recipe, (old, new)) in CLOSED_MUTANTS {
+    let owned = |(old, new): (&str, &str)| (old.to_owned(), new.to_owned());
+    for &witness in CLOSED_WITNESSES {
+        cases.push(Case::try_from(CaseFields {
+            invariant: Some(witness.into()),
+            expected: Expected::Violation,
+            ..named(&format!("reach-{witness}"))
+        })?);
+    }
+    for &(name, property, recipe, mutations) in CLOSED_MUTANTS {
         let recipe = recipe.concat();
         cases.push(Case::try_from(CaseFields {
-            invariant: Some(CLOSED_PROPERTY.into()),
+            invariant: Some(property.into()),
             expected: Expected::Violation,
             trace: Some(Integer::from(recipe.len() + 1)),
             recipe: recipe.into_iter().map(String::from).collect(),
-            mutations: vec![(old.into(), new.into())],
+            mutations: mutations.iter().copied().map(owned).collect(),
             ..named(&format!("mutant-{name}"))
+        })?);
+    }
+    for &(name, unread) in CLOSED_BARRED {
+        cases.push(Case::try_from(CaseFields {
+            invariant: Some(CLOSED_PROPERTY.into()),
+            settings: settings(10, &[]),
+            depth: Some(Depth::after(&Integer::from(10u64))),
+            mutations: vec![owned(CLOSED_BOUND), owned(unread)],
+            ..named(name)
         })?);
     }
     Ok(())
@@ -759,6 +797,10 @@ pub(super) fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> 
     let mut model =
         read(&path, close).map_err(|e| Refusal(format!("{}: {}: {e}", f.name, path.display())))?;
     let recipe: Vec<&str> = f.recipe.iter().map(String::as_str).collect();
+    if attempt::owns(case) {
+        model.truncate(forms::opening_end(model.as_bytes()));
+        return attempt::inputs(case, source, model);
+    }
     let text = if f.name.starts_with(CLOSED) {
         closed_text(&f.extra, &recipe)
     } else {
@@ -790,7 +832,12 @@ fn command(
 ) -> Result<Vec<OsString>, Refusal> {
     let f = case.fields();
     if f.command == Command::Typecheck {
-        return Ok(forms::typecheck_argv(quint, MODEL));
+        let model = if attempt::owns(case) {
+            attempt::MODEL
+        } else {
+            MODEL
+        };
+        return Ok(forms::typecheck_argv(quint, model));
     }
     if f.command == Command::Replay {
         return Ok(forms::replay_argv(REPLAY_TEST));

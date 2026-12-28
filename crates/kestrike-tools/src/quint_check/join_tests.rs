@@ -44,7 +44,7 @@ fn holds(name: &str) -> bool {
 fn every_case_gives_the_recorded_fields_argv_and_texts_while_their_models_are_recorded() {
     let mut cases = vec![forms::typecheck("join").unwrap()];
     cases.extend((FAMILY.module.cases)(None).unwrap());
-    assert_eq!(cases.len(), 33);
+    assert_eq!(cases.len(), 27);
     cases.retain(|case| !names_tests::added(&case.fields().name));
     assert_eq!(cases.len(), 26);
     holds_recording(&FAMILY, &cases, &RECORDED, holds);
@@ -519,7 +519,7 @@ fn no_join_mutant_repeats_a_registered_mutant() {
             .filter(|c| !c.fields().mutations.is_empty())
             .count()
     };
-    assert_eq!(mutated(&join), 10);
+    assert_eq!(mutated(&join), 8);
     assert!(mutated(&others) > 0);
     assert_eq!(repeats(&join, &others), None);
     let twin = join

@@ -15481,31 +15481,6 @@
       "reference": "quint/joins.qnt module prefixSaturation, instances of quint/prefix.qnt and quint/saturation.qnt, as crates/kestrike-tools/src/quint_check/join.rs declares and quint-check projection_cases expands; a passing case covers every joint schedule up to the bound and is no inductive or parameterized proof: saturation-inductive-log and saturation-inductive-slots check finite typed domains and establish no closure for arbitrary slot counts, region sizes or LSNs; the join couples saturation's floor to prefix's shrinking success, the premise saturation's publish takes as given, and leaves saturation's slot part at its initial value; captures carry one entry, and payload, row and journal-block quarantine with barrier-gated reuse and one owner per recovered unit stay with preserve-barrier-gated-reuse-model and suffix OneOwner"
     },
     {
-      "id": "join-stale-attempt-reused-unit-model",
-      "property": "p1-p5-d-stale-payload-attempt-serves-no-hit; P-N-338; StaleAttemptServesNoHit; LiveAgrees; FreeHonorsHold",
-      "transition": "the suffixPreserve projection of quint/joins.qnt from the initial state up to BOUND 18 joint steps: one suffix tenure's fills and removals, each together with the preservation model's fill or eviction of the same entry, the end of a fill's write command, slot service's return of a quarantined unit once the removal's block is durable and no command on the unit is outstanding, landings of a write's header and of its payload on its unit, block seal, landing, completion, publication and extension, host loss, and the successor's fence and recovery; in one half of the runs the device lands an ended command's bytes again and a read asks for the header's identity and the payload's checksum, and in the other half the device keeps its contract and a read asks for neither",
-      "invariant": "class: bounded check, every joint schedule from the initial state up to the bound, under END, DURABLE and NEW-EXCLUSION, which the suffix model assumes and does not establish: no read of a live entry, in the filling tenure or in the one that recovered it, returns the bytes of another write (StaleAttemptServesNoHit), so an earlier attempt that lands on a unit which the same tenure released and reused is never served as the later entry's content; each half of the runs rests on one rule alone, the write right where the device keeps its contract and the read's two questions where it does not; both models' safety holds in every reached state, a payload that lands on another write's unit counting as damage in the preservation model's terms; while the filling tenure serves, both models hold one live set by id, key and unit (LiveAgrees), and no unit the preservation model holds free is live in the suffix or held for a REMOVE whose block is not durable (FreeHonorsHold); the search reaches depth 19; reach cases show an ended command's landing on the unit of a later live entry, a recovery that loads such an entry, and under a device that keeps its contract a recovery that loads an entry on a reused unit; the control return-under-an-outstanding-command, slot service that returns a unit with its command outstanding, breaks StaleAttemptServesNoHit where the device keeps its contract, and the control read-asks-no-identity-and-no-checksum breaks it where the device does not. LIMITS: the check holds for the projection alone, which is written by hand, and no trace ties it to the code; that a completed write never lands again is a premise about the device, and the checksum is taken to tell every stale payload from the later one; the entry that a stale landing hits is lost, and the record claims no retention of it; a fill writes by one command and is published as it is issued, so a removal can come ahead of the terminal, which the code allows for an ended fill alone; a unit holds one checksummed chunk; one tenure fills and one recovery runs; replacements, split records, capture passes, certification and block damage are absent",
-      "job": "quint",
-      "tests": [
-        "join-typecheck",
-        "join-suffix-preserve-safety",
-        "join-suffix-preserve-reach-witnessStaleLandingOnReusedUnit",
-        "join-suffix-preserve-reach-witnessStaleLandingRecovered",
-        "join-suffix-preserve-reach-witnessKeptContractReuse"
-      ],
-      "controls": [
-        {
-          "test": "join-suffix-preserve-mutant-return-under-an-outstanding-command",
-          "violation": "violation StaleAttemptServesNoHit"
-        },
-        {
-          "test": "join-suffix-preserve-mutant-read-asks-no-identity-and-no-checksum",
-          "violation": "violation StaleAttemptServesNoHit"
-        }
-      ],
-      "reference": "quint/joins.qnt module suffixPreserve, whose own text binds BOUND 18, over quint/suffix.qnt at UNCERTIFIED 4 and quint/preserve.qnt, with the row that crates/kestrike-tools/src/quint_check/join.rs declares and quint-check projection_cases expands; slot service's return stands in the place of the preservation model's barrier, which the code does not run inside a tenure; the code's own histories are the records held-write-extent-refuses-reservation, for the write right, and stale-attempt-on-a-reused-extent-serves-no-byte, for a landed header, and the tests storage::volume::write_tests::a_stale_payload_attempt_on_an_extent_reused_under_its_key_ends_the_read_at_the_first_chunk_it_landed_on and storage::sequence_write_tests::a_stale_header_landed_on_a_later_extent_ends_the_read_behind_the_extents_ahead_of_it"
-    },
-    {
       "id": "joined-reads-hit-only-on-success",
       "property": "ebs-cache-n-11; ebs-cache-e-001, ebs-cache-e-006",
       "transition": "an incumbent-first lookup over the object and the fill table, a follower's acquisition, failure, expiry or detach after its fill published or failed, a close during a follower's reservation, replacement, eviction, invalidation and slot reuse, and eviction beside a departed fill a follower keeps occupied",
@@ -28492,26 +28467,33 @@
     },
     {
       "id": "suffix-closed-admission-model",
-      "property": "p4-p5-d-closed-release-takes-no-claim; ClosedReleaseUnclaimed",
-      "transition": "the free scheduler of the suffix model over two keys and two payload units with a one-way close of the tenure's admission (module suffixClosed): under a closed admission slot service returns a unit whose entry's removal is recorded in a block that is not durable; a claim of one extent reads the close ahead of the pool's gate, reads it again under the gate, takes a free unit and writes it; a placement of a promised object takes a free unit with no reading of the close, and its shard hold reads the close ahead of the write; beside them every other action of that scheduler: fills and replacements while admission is open, evictions, block seals, landings, completions, certification, extension, publishes, capture passes, damage to a block, host loss, recovery and the cold fallback",
-      "invariant": "class: bounded check, every schedule of those actions from the initial state up to BOUND 12 steps at UNCERTIFIED 4, under END, DURABLE and NEW-EXCLUSION, which the suffix model assumes and does not establish: a unit that the tenure's slot service returned under a closed admission, ahead of the durability of its entry's removal, holds that entry's bytes until the tenure ends, so no later fill of the tenure writes it (ClosedReleaseUnclaimed), and the suffix model's own safety holds in every reached state; the search reaches depth 13; the reach case ends in a recovery that loads an entry whose unit the lost tenure returned that way; the control close-read-ahead-of-the-gate-alone, a claim that samples the close ahead of the gate and does not read it again, takes the returned unit and writes it, and so does the control placement-writes-with-the-close-unread, whose shard hold reads no close. LIMITS: the check holds for the model alone, which is written by hand, and no trace ties it to the code; the close, each reading of it and the return are single steps, so no memory ordering is covered; one claim runs at a time, ends at its write or at a refusal and publishes no entry, and a fill that ends while admission is open is the suffix model's one step; slot rights, leases, grace and the planned exit's actions are absent; the later reading of the close at a one-extent fill's shard hold is left out, so the property rests on the reading under the gate alone",
+      "property": "p4-p5-d-closed-release-takes-no-claim; ClosedReturnUntaken; ClosedReturnUngranted; ClosedReleaseUnclaimed",
+      "transition": "the free scheduler of the suffix model over two keys and two payload units with a one-way close of the tenure's admission (module suffixClosed): under a closed admission slot service returns a unit whose entry's removal is recorded in a block that the durable prefix does not cover, or was taken out by the close's drain with no record at all; a claim of one extent reads the close ahead of the pool's gate and reads it again under the gate ahead of its choice of a free unit; a placement holds a promise made while admission was open and takes a free unit with no reading of the close; both read the close at the writable grant and once more ahead of the write; a block lands in one step and the durable prefix passes it in another, or both come in one step; beside them every other action of that scheduler: fills and replacements while admission is open, evictions, block seals, certification, extension, publishes, capture passes, damage to a block, host loss, recovery and the cold fallback",
+      "invariant": "class: bounded check, every schedule of those actions from the initial state up to BOUND 12 steps at UNCERTIFIED 4, under END, DURABLE and NEW-EXCLUSION, which the suffix model assumes and does not establish: of the units that the tenure's slot service returned under a closed admission, ahead of a durable record of their entries' removals, no claim of one extent takes one (ClosedReturnUntaken), no claim and no placement is granted one (ClosedReturnUngranted), and each holds its entry's bytes until the tenure ends, so no later fill of the tenure writes it (ClosedReleaseUnclaimed), and the suffix model's own safety holds in every reached state; the search reaches depth 13; the reach cases end in a recovery that loads an entry whose unit the lost tenure returned that way, one behind a recorded removal and one behind the drain. Each control leaves out one reading of the close and breaks the rule of that reading: a claim that samples the close ahead of the gate alone takes the returned unit, and a grant that reads no close lets a placement have it. Neither writes the unit, since the later readings refuse: with either reading left out, ClosedReleaseUnclaimed holds in every schedule up to 10 steps. A placement writes the unit only where both later readings are left out, in 10 steps, which is the control of the write. LIMITS: the check holds for the model alone, which is written by hand, and no trace ties it to the code; the close, each reading of it, the reading of the prefix and the return are single steps, so no memory ordering is covered; one claim runs at a time, ends at its write or at a refusal, gives its unit back in that step and publishes no entry, and a fill that ends while admission is open is the suffix model's one step; a claim meets no budget, no busy gate and no reserve, and takes no step where no unit is free; a second close is no action; the unit of a removed entry returns whole and at zero rights, and it waits for its own removal's block, where the code may wait for a later one; the reading ahead of the write stands for the receive's and for the flush's; a capture behind the drain leaves the drained entry out; slot rights, leases, grace and the planned exit's actions are absent",
       "job": "quint",
       "tests": [
         "suffix-closed-typecheck",
         "suffix-closed-safety",
-        "suffix-closed-reach-neverClosedReleaseRecovered"
+        "suffix-closed-reach-neverClosedReleaseRecovered",
+        "suffix-closed-reach-neverDrainedReleaseRecovered",
+        "suffix-closed-gate-unread-writes-nothing",
+        "suffix-closed-grant-unread-writes-nothing"
       ],
       "controls": [
         {
           "test": "suffix-closed-mutant-close-read-ahead-of-the-gate-alone",
-          "violation": "violation ClosedReleaseUnclaimed"
+          "violation": "violation ClosedReturnUntaken"
+        },
+        {
+          "test": "suffix-closed-mutant-placement-granted-with-the-close-unread",
+          "violation": "violation ClosedReturnUngranted"
         },
         {
           "test": "suffix-closed-mutant-placement-writes-with-the-close-unread",
           "violation": "violation ClosedReleaseUnclaimed"
         }
       ],
-      "reference": "quint/suffix.qnt module suffixClosed, whose own text binds BOUND 12 and UNCERTIFIED 4, with the cases that closed_cases of crates/kestrike-tools/src/quint_check/suffix.rs declares; the rules the actions state are read from the code: storage/recovery/durable.rs reusable admits a slot at zero rights when its call observed admission closed, storage/reserve.rs reserve reads the cutoff ahead of the pool gate and reserve_layout under it, storage/builder.rs Builder::place reads no cutoff, and storage/writable.rs check reads it first under the shard gate; the code's own histories are the records return-under-closed-admission-recovers-intact and placement-behind-a-close-writes-no-returned-unit"
+      "reference": "quint/suffix.qnt module suffixClosed, whose own text binds BOUND 12 and UNCERTIFIED 4, with the cases that closed_cases of crates/kestrike-tools/src/quint_check/suffix.rs declares; the rules the actions state are read from the code: storage/recovery/durable.rs reusable admits a slot at zero rights when its call observed admission closed, storage/remove.rs remove_held gives the close's drain no cause, so its removal appends no record, storage/reserve.rs reserve reads the cutoff ahead of the pool gate and reserve_layout under it ahead of the search for a slot, storage/builder.rs promise reads it under the gate and Builder::place reads the readiness word and no cutoff, storage/writable.rs check reads it first under the shard gate and receive_piece reads it ahead of the first write, and storage/volume/write.rs ending_before_submit reads it ahead of a joined run's submission; the code's own histories are the records return-under-closed-admission-recovers-intact and placement-behind-a-close-writes-no-returned-unit"
     },
     {
       "id": "suffix-closed-end-model",
@@ -28846,6 +28828,52 @@
         }
       ],
       "reference": "the records the test packs, from which the reference's three sets are computed with no reading of the replay; the rules FRONTIER and NO-SKIP in the module documentation of storage::recovery::delta_replay; the control runs the arm of an eviction's tombstone at block 1 under Plant::SkipHoles, which applies the two inserts behind the hole, and the comparison fails with 5 kept against 3 untouched; a second control runs the arm of an eviction's tombstone at block 0, whose three inserts all lie behind the hole, with its replay under the hole under Plant::DropInserts, under which an insert leaves the replay before it applies and is named nowhere: the kept set equals the reference, and the reading of the dropped inserts fails with 0 named against 3 dropped behind the hole"
+    },
+    {
+      "id": "suffix-stale-attempt-reused-unit-model",
+      "property": "p1-p5-d-stale-payload-attempt-serves-no-hit; P-N-338; FreeHoldsNoCommand; StaleAttemptServesNoHit; KeptContractKeepsEntry; OneHolder",
+      "transition": "quint/attempt.qnt over the suffix model at UNCERTIFIED 4, two keys and two payload units: a fill of one tenure submits the command of its bytes and then that of its header, each command ends at a terminal of its own, and behind both the fill publishes its entry by the suffix model's INSERT append, or it ends without an entry at any point behind its first submission; the first command on a unit counts a write right in its slot and the last terminal takes the right away; slot service frees a unit behind an ended fill once no right is counted, and behind a removal once the REMOVE's block is durable as well; a command's bytes land at its terminal or ahead of it, and a device that breaks its contract lands them again behind the terminal; block seal, landing, completion, checkpoint publication, extension and host loss are the suffix model's, and so is the successor's recovery, whose fence ends every command; a read of a live entry takes the unit's header and bytes into a buffer, asks of that buffer whether the header names the entry's key and allocation and whether the bytes have the header's checksum, and hands off the buffer's bytes or nothing",
+      "invariant": "class: bounded check, every schedule of those actions from the initial state up to 18 steps, and every one up to 14 steps behind a root of 11 that publishes an entry, removes it by a durable REMOVE and frees its unit, under END, DURABLE and NEW-EXCLUSION, which the suffix model assumes and does not establish, and under the premise CHECKSUM, that two fills' bytes have two checksums: no unit is free while a command on it is outstanding (FreeHoldsNoCommand); a read hands off the bytes that the entry's own fill wrote or nothing, in the filling tenure and in the one that recovered the entry (StaleAttemptServesNoHit); while no ended command lands again, the unit of a live entry holds the entry's own header and bytes (KeptContractKeepsEntry); while the filling tenure serves, each unit is free, the open fill's, a live entry's or waiting for slot service, and a unit held for a REMOVE that is not durable waits (OneHolder); the suffix model's own safety holds in every reached state, and it speaks of that model's bytes and not of the medium here; the searches reach depth 19 and 26. A recovery installs an entry from its record and reads no payload, so it can install one whose unit holds another fill's bytes, and the refusal is the read's. Reach cases show a hit in the filling tenure on a unit that an earlier attempt wrote, a hit behind a recovery, a refusal for the checksum, a refusal for the allocation under one key with a checksum that agrees, and, from both starts, a recovery that installs an entry over another fill's bytes with the read that refuses it. Controls: slot service that asks for no right, and a right that ends at the first of two terminals, each break FreeHoldsNoCommand at the return; the first breaks KeptContractKeepsEntry once the ended fill's bytes land over the later entry; a read with no checksum question, a read whose identity question asks the key alone, with the old header, the old bytes and one key, and a hand-off that reads the unit again each break StaleAttemptServesNoHit. With slot service that asks for no right, StaleAttemptServesNoHit still holds in every schedule up to 12 steps: the early return costs the later entry and serves no old byte. LIMITS: the check holds for the model alone, which is written by hand, and no trace ties it to the code; one fill is open at a time, and a fill of a key with a live entry waits for its removal; a unit holds one checksummed chunk, so a read that hands off good chunks ahead of a refused one is absent; the identity is the key and the allocation, without session and cache version; a failed terminal, a refused or unwound submission, a run of commands joined into one, reader leases and an object of several extents are absent; slot service follows the suffix model's completion of a block, its terminal and the rise of the durable prefix in one step, so a block that landed alone releases no unit; one tenure fills and one recovery runs, and only reads run behind it; replacements, split records, capture passes, certification and block damage are absent",
+      "job": "quint",
+      "tests": [
+        "suffix-attempt-typecheck",
+        "suffix-attempt-safety",
+        "suffix-attempt-removed-safety",
+        "suffix-attempt-reach-neverFreshHit",
+        "suffix-attempt-reach-neverRecoveredHit",
+        "suffix-attempt-reach-neverOldBytesRefused",
+        "suffix-attempt-reach-neverOldHeaderRefused",
+        "suffix-attempt-reach-neverRecoveredOldBytesRefused",
+        "suffix-attempt-removed-reach-neverRecoveredOldBytesRefused",
+        "suffix-attempt-early-return-serves-no-hit"
+      ],
+      "controls": [
+        {
+          "test": "suffix-attempt-mutant-return-asks-no-right",
+          "violation": "violation FreeHoldsNoCommand"
+        },
+        {
+          "test": "suffix-attempt-mutant-right-ends-at-the-first-terminal",
+          "violation": "violation FreeHoldsNoCommand"
+        },
+        {
+          "test": "suffix-attempt-mutant-return-asks-no-right-and-loses-the-entry",
+          "violation": "violation KeptContractKeepsEntry"
+        },
+        {
+          "test": "suffix-attempt-mutant-read-asks-no-checksum",
+          "violation": "violation StaleAttemptServesNoHit"
+        },
+        {
+          "test": "suffix-attempt-mutant-read-asks-the-key-alone",
+          "violation": "violation StaleAttemptServesNoHit"
+        },
+        {
+          "test": "suffix-attempt-mutant-hand-off-reads-the-unit-again",
+          "violation": "violation StaleAttemptServesNoHit"
+        }
+      ],
+      "reference": "quint/attempt.qnt module suffixAttempt over the first module of quint/suffix.qnt, with the cases that crates/kestrike-tools/src/quint_check/suffix_attempt.rs declares; the rules are read from the code: storage/volume/write.rs installs the right ahead of the driver's call and end_member releases it at the last terminal, storage/publication.rs publish refuses a fill with a write outstanding, storage/writable.rs ends a fill by a rollback or by an abandonment that service returns, storage/release.rs Walk::visit returns a slot at zero rights alone, and at a record's position once the durable prefix covers it, storage/volume/tick.rs checks the header and each chunk of the arrived buffer and hands off the verified chunks of that buffer, and storage/volume/warm.rs installs entries from the records without a read of their payload; the code's own histories are the records held-write-extent-refuses-reservation, for the write right, and stale-attempt-on-a-reused-extent-serves-no-byte, for a landed header, and the tests storage::volume::write_tests::a_stale_payload_attempt_on_an_extent_reused_under_its_key_ends_the_read_at_the_first_chunk_it_landed_on and storage::sequence_write_tests::a_stale_header_landed_on_a_later_extent_ends_the_read_behind_the_extents_ahead_of_it"
     },
     {
       "id": "suffix-trace-correspondence",

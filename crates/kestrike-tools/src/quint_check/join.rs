@@ -188,37 +188,6 @@ const PROJECTIONS: &[Row] = &[
             ),
         ],
     },
-    Row {
-        name: "suffix-preserve",
-        module: "suffixPreserve",
-        sources: ["suffix.qnt", "preserve.qnt"],
-        reductions: &[],
-        prefix: &[],
-        step: "step",
-        bound: "18",
-        witnesses: &[
-            "witnessStaleLandingOnReusedUnit",
-            "witnessStaleLandingRecovered",
-            "witnessKeptContractReuse",
-        ],
-        mutants: &[
-            (
-                "return-under-an-outstanding-command",
-                "StaleAttemptServesNoHit",
-                "witnessKeptContractReuse",
-                &[(
-                    "val outstanding = P::st.att.exists(a => a.unit == own(u))",
-                    "val outstanding = false",
-                )],
-            ),
-            (
-                "read-asks-no-identity-and-no-checksum",
-                "StaleAttemptServesNoHit",
-                "witnessStaleLandingOnReusedUnit",
-                &[("val asks = relands", "val asks = false")],
-            ),
-        ],
-    },
 ];
 
 fn projection(row: &Row) -> Projection {

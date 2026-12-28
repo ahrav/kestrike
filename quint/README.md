@@ -256,7 +256,7 @@ there where it is absent. `quint-check cases` starts neither program and
 makes none of these checks.
 
 The tool `quint-check` runs on Linux. `scripts/tool.sh` builds it with the
-pinned Rust toolchain. `quint-check cases` lists the 3,071 cases from all 47
+pinned Rust toolchain. `quint-check cases` lists the 3,101 cases from all 47
 families in declaration order, each with its input texts; `cases --fields`
 lists them without the texts, and `cases --case NAME` lists the named cases
 alone. The `--fields` form alone adds the member `stepped` to each case: for
@@ -4377,8 +4377,8 @@ follows.
 | `TransferAtCertifiedHead` | The planned transfer follows a certify through the head, the durable end of the sealed suffix, with no record in the open block (failover-completion FP-HAND-06). `transfer-at-durable-head`, whose transfer needs only the durable end at the head, breaks it at the transfer while X's durable REMOVE is uncertified, a state whose recovery still replays the REMOVE, and `transfer-with-open-block` breaks it at the transfer with X's REMOVE in the open block. |
 | `TransferFollowsPublish` | At the planned transfer the exit has published its checkpoint after fills stopped (the ghost `drainPublished`), and every block on the medium from the cut on holds REMOVE records alone: the drain's checkpoint holds every entry the recovery loads, and the suffix past it only removes (failover-completion FP-HAND-06). `transfer-before-publish`, whose mutations stop before the drain's publish, and `fill-after-stop`, whose fill is admitted after that publish, each leave X's INSERT above the cut and break it at the transfer. `transfer-on-earlier-publish`, whose mutations stop before the drain's publish under a checkpoint published before fills stopped, leaves X's REMOVE alone above that cut and breaks it at the transfer. |
 
-[The suffix family](../crates/kestrike-tools/src/quint_check/suffix.rs) declares 142 cases, five of them
-over the second module, `suffixClosed`. `UNCERTIFIED` is 4,
+[The suffix family](../crates/kestrike-tools/src/quint_check/suffix.rs) declares 162 cases, nine of them
+over the second module, `suffixClosed`, and sixteen over [attempt.qnt](attempt.qnt). `UNCERTIFIED` is 4,
 which never binds inside one tenure of `J = 4` blocks, except in
 `UncertifiedBounded`, the `uncertifiedCap` run and the `cap-skipped` mutant,
 where it is 2. `suffix-safety` checks
@@ -4508,9 +4508,9 @@ one-owner rule and the admission bounds are checked by the Rust tests of
 unit is held until its tombstone's block completes and is then reusable by
 the same tenure; the model has no quarantine for a stale payload attempt, so
 that rule rests on the preservation model's barrier and on the record format's
-identity check at the hit. The projection `suffixPreserve` of the
-[joins](#cross-model-joins) puts the write right and the read's two checks in
-the barrier's place. The record
+identity check at the hit. [attempt.qnt](attempt.qnt)
+([Stale attempt at a reused unit](#stale-attempt-at-a-reused-unit)) puts the
+write right and the read's two checks in the barrier's place. The record
 `stale-attempt-on-a-reused-extent-serves-no-byte` holds that check in two
 simulated cases: once a stale header write has landed on a reused extent, the
 reads of the object that refilled the extent end in an identity refusal and
@@ -4572,49 +4572,142 @@ medium in one step.
 ### Close of admission
 
 [suffix.qnt](suffix.qnt) holds a second module, `suffixClosed`: the free
-scheduler of `suffix` with the close of the tenure's admission. A closed
-storage's slot service returns a removed entry's unit although the block of the
-removal is not durable (`service`). A crash can then bring the entry back, so
-its bytes must stand until the tenure ends. The module states the two rules that
-keep every later fill off the unit:
+scheduler of `suffix` with the close of the tenure's admission. Under a closed
+admission slot service returns a removed entry's unit although the durable
+prefix does not cover the block of the removal (`service`), and the close's own
+drain takes an entry out with no record in the journal (`drain`). A crash can
+bring either entry back, so its bytes must stand until the tenure ends.
 
-| Rule | Action | In the code |
-|---|---|---|
-| A claim of one extent reads the close ahead of the pool's gate and again under it. | `sample`, then `take` | `Storage::reserve` and `Storage::reserve_layout` in `storage/reserve.rs` |
-| A placement of a promised object reads no close and can take a returned unit; the fill's shard hold reads the close ahead of the first write. | `place`, then `write` | `Builder::place` in `storage/builder.rs`, `check` in `storage/writable.rs` |
+A fill that runs in steps is a claim. The code reads the close at four of its
+steps, and each reading but the first owes one rule by itself:
 
-`ClosedReleaseUnclaimed` says that such a unit holds the removed entry's bytes
-until the tenure ends: no later fill of the tenure writes it. `closedSafety` is
-that property with the `safety` of `suffix`, checked in every state up to 12
-steps from the initial one, at `UNCERTIFIED` 4 and with every action of the free
-scheduler. The bounds stand in the module's own text, so its cases bind none.
+| Step | Reading of the close | Rule | In the code |
+|---|---|---|---|
+| `begin` | ahead of the pool's gate for a claim of one extent, at the promise for an object of several | none: it decides which claims exist behind a close | `Storage::reserve` in `storage/reserve.rs`, `Storage::promise` in `storage/builder.rs` |
+| `take` | under the gate, ahead of the search for a unit | `ClosedReturnUntaken`: no claim of one extent takes a unit that was returned behind the close | `Storage::reserve_layout` in `storage/reserve.rs` |
+| `place` | none, so a placement can take a returned unit | none | `Builder::place` in `storage/builder.rs` |
+| `grant` | under the shard's gate | `ClosedReturnUngranted`: no claim and no placement gets the writable grant of such a unit | `check` in `storage/writable.rs` |
+| `write` | ahead of the first write | `ClosedReleaseUnclaimed`: such a unit holds its last owner's bytes until the tenure ends, so no later fill of the tenure writes it | `receive_piece` in `storage/writable.rs` and, for a joined run, `ending_before_submit` in `storage/volume/write.rs` |
+
+`closedSafety` is the three rules with the `safety` of `suffix`, checked in every
+state up to 12 steps from the initial one, at `UNCERTIFIED` 4 and with every
+action of the free scheduler. The bounds stand in the module's own text, so its
+cases bind none. A block lands in one step (`land`) and the durable prefix passes
+it in another (`learn`), or both come in one (`complete`); a return asks for the
+prefix, so a REMOVE that landed and whose terminal the tenure has not seen still
+counts as not durable.
 
 | Case | Outcome |
 |---|---|
 | `closed-typecheck` | `quint typecheck` passes on the whole file. |
-| `closed-safety` | `closedSafety` holds: 18,228,276 distinct states, depth 13. |
-| `closed-reach-neverClosedReleaseRecovered` | A recovery loads an entry whose unit the lost tenure returned under its closed admission, in 8 steps. |
-| `closed-mutant-close-read-ahead-of-the-gate-alone` | A claim samples the close ahead of the gate and does not read it again: it takes the returned unit and writes it, which breaks `ClosedReleaseUnclaimed`. |
-| `closed-mutant-placement-writes-with-the-close-unread` | A shard hold that reads no close lets a placement write the returned unit, which breaks `ClosedReleaseUnclaimed`. |
+| `closed-safety` | `closedSafety` holds: 26,148,944 distinct states, depth 13. |
+| `closed-reach-neverClosedReleaseRecovered` | A recovery loads an entry whose REMOVE was recorded and whose unit the lost tenure returned under its closed admission, in 8 steps. |
+| `closed-reach-neverDrainedReleaseRecovered` | The same for an entry that the drain took out with no record, in 8 steps. |
+| `closed-mutant-close-read-ahead-of-the-gate-alone` | A claim samples the close ahead of the gate and does not read it again: it takes the returned unit, which breaks `ClosedReturnUntaken`. |
+| `closed-mutant-placement-granted-with-the-close-unread` | A grant that reads no close gives a placement the returned unit of a drained entry, which breaks `ClosedReturnUngranted`. |
+| `closed-mutant-placement-writes-with-the-close-unread` | With the readings at the grant and at the write both left out, a placement writes the returned unit in 10 steps, which breaks `ClosedReleaseUnclaimed`. |
+| `closed-gate-unread-writes-nothing` | With the reading under the pool's gate left out, `ClosedReleaseUnclaimed` still holds in all 3,780,737 states up to 10 steps: the grant refuses. |
+| `closed-grant-unread-writes-nothing` | With the reading at the grant left out, `ClosedReleaseUnclaimed` still holds in all 3,789,175 states up to 10 steps: the write refuses. |
 
-`closed-safety` took 341 seconds at eight workers in one run beside two other
+So a defect at one reading alone lets a claim hold a unit it must not hold, and
+the readings behind it still keep the write off.
+
+`closed-safety` took 481 seconds at eight workers in one run beside two other
 runs, on a 32-vCPU Graviton4 (Neoverse V2) host under Quint 0.33.0 and Apalache 0.62.1 with
 that host's aarch64 builds of Node.js v24.22.3 and Temurin 21.0.12.1.
 
 What the module leaves out: one claim runs at a time, ends at its write or at a
-refusal and publishes no entry, and the suffix's one-step `fill` and `replace`
-stand for the fills that end while admission is open. The code reads the close
-once more at the shard hold of a one-extent fill, and the model does not, so its
-pass rests on the reading under the gate alone. Each reading, the close and the
-return are single steps, so no memory ordering is checked. Slot rights, leases,
-grace and the planned exit's actions are absent. No trace ties the module to the
-code: the records `return-under-closed-admission-recovers-intact` and
+refusal, gives its unit back in that step and publishes no entry, and the
+suffix's one-step `fill` and `replace` stand for the fills that end while
+admission is open. A claim meets no budget, no busy gate and no reserve, and
+takes no step where no unit is free. The code's `close` can run again and changes
+nothing; the module has no second close. A removed entry's unit returns whole, at
+zero rights, behind its own removal's block, where the code may hold it for a
+later one. A capture behind the drain leaves the drained entry out. Each reading,
+the close and the return are single steps, so no memory ordering is checked.
+Slot rights, leases, grace and the planned exit's actions are absent. No trace
+ties the module to the code: the records `return-under-closed-admission-recovers-intact` and
 `placement-behind-a-close-writes-no-returned-unit` hold the code's histories.
 
 A case over `suffix` takes the text of that module alone, the file up to the line
 that closes it, and so do the digests of its replay traces. A change of
 `suffixClosed` therefore moves no copy, no digest and no pinned count of the
 first module.
+
+### Stale attempt at a reused unit
+
+[attempt.qnt](attempt.qnt), module `suffixAttempt`, asks what happens when an
+earlier write attempt lands on a unit that the same tenure freed and reused. It
+stands on the first module of `suffix.qnt` for the records, the index entries and
+the recovery, and holds by itself what that module's `fill` does in one step.
+
+| Step | In the model | In the code |
+|---|---|---|
+| Submit | `begin` submits the command of the fill's bytes, `sendHeader` that of its header. The first command on a unit counts a write right in its slot. | `receive_piece` in `storage/writable.rs`; `word::install` in `storage/volume/write.rs` |
+| Terminal | `terminal(c)`; the last one takes the right away. | `end_member` in `storage/volume/write.rs` |
+| Publication | `publish`, behind both terminals: the suffix's INSERT append | `WritableFill::publish` in `storage/publication.rs` |
+| End without an entry | `abort`, at every point behind the first submission | the fill's drop or `abort` in `storage/writable.rs` |
+| Return | `giveBack(u)`: no right is counted, and no removal of the unit's entry waits for a durable block. An ended fill wrote no record, so its unit waits for the right alone. | `Walk::visit` in `storage/release.rs` |
+| Landing | `land(c)`: a command's bytes land ahead of its terminal, or again behind it, which breaks the device's contract | the device |
+| Read | `take(k)` fills a buffer with the unit's header and bytes; `answer` asks both questions of that buffer and hands off that buffer's bytes or nothing. | `claimed_layout` and `check_header` in `storage/record/header.rs`, the chunk table and the hand-off in `storage/volume/tick.rs` |
+| Recovery | `recover`: the fence ends every command, and the suffix's recovery installs entries from the records. It reads no payload. | the warm load, `storage/volume/warm.rs` |
+
+A header names a key and an allocation and stores a checksum; the bytes on the
+unit are a number of their own. The premise CHECKSUM says that two fills' bytes
+have two checksums, so a stored one tells old bytes from new.
+
+| Property | Statement |
+|---|---|
+| `FreeHoldsNoCommand` | No unit is free while a command on it is outstanding. |
+| `StaleAttemptServesNoHit` | A read hands off the bytes that the entry's own fill wrote, or nothing, in the filling tenure and in the one that recovered the entry. |
+| `KeptContractKeepsEntry` | While no ended command lands again, the unit of a live entry holds the entry's own header and bytes. |
+| `OneHolder` | While the filling tenure serves, each unit is free, the open fill's, a live entry's or waiting for slot service, and a unit held for a REMOVE that is not durable waits. |
+
+A recovery can install an entry whose unit holds another fill's bytes, since the
+stale landing changes the medium and no record. The read of that entry refuses.
+The suffix's own `safety` speaks of that model's bytes and says nothing of the
+medium here.
+
+`attempt-safety` checks the four properties with the suffix's `safety` in every
+state up to 18 steps from the initial one. `attempt-removed-safety` checks them
+for 14 steps behind a root of 11: an entry is published, removed by a durable
+REMOVE, and its unit is free again. Every read ends its run, since it changes
+nothing that a later step depends on.
+
+| Case | Outcome |
+|---|---|
+| `attempt-typecheck` | `quint typecheck` passes. |
+| `attempt-safety` | `attemptSafety` holds: 8,587,070 distinct states, depth 19, 242 seconds. |
+| `attempt-removed-safety` | `attemptSafety` holds: 1,539,749 distinct states, depth 26, 65 seconds. |
+| `attempt-reach-neverFreshHit` | A read hands off an entry's bytes from a unit that an earlier attempt wrote, in 11 steps. |
+| `attempt-reach-neverRecoveredHit` | A read behind a recovery hands off the entry's bytes, in 11 steps. |
+| `attempt-reach-neverOldBytesRefused` | The entry's own header stands over an earlier fill's bytes, and the read refuses by the checksum, in 12 steps. |
+| `attempt-reach-neverOldHeaderRefused` | An earlier fill's header and bytes of the same key stand there, their checksum agrees, and the read refuses by the allocation, in 15 steps. |
+| `attempt-reach-neverRecoveredOldBytesRefused` | A recovery installs an entry over an earlier fill's bytes, and the read of it refuses, in 16 steps. |
+| `attempt-removed-reach-neverRecoveredOldBytesRefused` | The same behind the root, in 23 steps. |
+| `attempt-mutant-return-asks-no-right` | Slot service frees an ended fill's unit under its outstanding command, which breaks `FreeHoldsNoCommand` at the return, in 3 steps. |
+| `attempt-mutant-right-ends-at-the-first-terminal` | The right ends with one of two commands outstanding, which breaks `FreeHoldsNoCommand` at the return. |
+| `attempt-mutant-return-asks-no-right-and-loses-the-entry` | Under the first fault the ended fill's bytes land over the later entry, which breaks `KeptContractKeepsEntry`. |
+| `attempt-mutant-read-asks-no-checksum` | The old bytes under the entry's own header are handed off, which breaks `StaleAttemptServesNoHit`. |
+| `attempt-mutant-read-asks-the-key-alone` | The old header with the old bytes, under the same key, is taken for the entry's, which breaks `StaleAttemptServesNoHit`. A read that asks no identity at all hands off the same bytes. |
+| `attempt-mutant-hand-off-reads-the-unit-again` | A read that checks its buffer and hands off what the unit holds then breaks `StaleAttemptServesNoHit`. |
+| `attempt-early-return-serves-no-hit` | Under the first fault `StaleAttemptServesNoHit` still holds in all 1,421,822 states up to 12 steps: an early return costs the later entry and serves no old byte. |
+
+The seconds are from runs at eight workers beside other runs, on the host and
+under the builds that [Close of admission](#close-of-admission) names. The model
+is a file of its own because the former projection over `preserve.qnt` stood at
+19.9 of the 20,000,000 characters that Apalache takes for one case, and that
+model writes a fill's bytes and publishes its entry in one step. A case over
+`attempt.qnt` with the first module of `suffix.qnt` makes about 14.5 million.
+
+What the module leaves out: one fill is open at a time, and a fill of a key with
+a live entry waits for its removal. A unit holds one checksummed chunk, so a read
+that hands off good chunks ahead of a refused one is absent. A header's session
+and cache version, a failed terminal, a refused or unwound submission, commands
+joined into one, reader leases and objects of several extents are absent. One
+tenure fills and one recovery runs, and only reads run behind it. Replacements,
+split records, capture passes, certification and block damage stay with the
+suffix model's own cases. No trace ties the module to the code.
 
 ### Replay against the suffix log
 
@@ -4926,8 +5019,7 @@ of the floor rule or of the prefix model's shrink condition reads the other.
 A projection module imports two source models as instances (`import
 capture(BOUND = BOUND) as C from "./capture"`). Each joint step is one
 source action with every variable of the other model unchanged, or one
-action of each model taken together, or, in `suffixPreserve`, a step of the
-device or of slot service that neither source holds; the projection adds a ghost map from
+action of each model taken together; the projection adds a ghost map from
 one model's state to the other's and its joint invariants, and its `safety`
 is both source models' `safety` with those invariants. `turn` counts joint
 steps to `BOUND`, and each source model counts its own actions against the
@@ -4951,7 +5043,7 @@ reductions, prefix, bound, witnesses and mutants, and `projection_cases` in
   must break its named joint invariant after the prefix, within `BOUND + 1`
   states, with states labelled 1 to N in order.
 
-`join-typecheck` typechecks the four modules beside the six source models. A
+`join-typecheck` typechecks the three modules beside the six source models. A
 case takes the first module alone of each source file.
 
 ### Coverage map
@@ -4972,12 +5064,10 @@ case takes the first module alone of each source file.
 | 3. One owner per recovered unit and key in a replay | `suffix-OneOwner`, `suffix-mutant-blind-skip` | suffix alone: cited |
 | 3. Log and slot accounting within their typed domains | `saturation-inductive-log`, `saturation-inductive-slots` | saturation, each part alone |
 | 3. The floor rises only at a success that settles the set, so no block at or above a cut the store names or may still commit is reused, with Confirms and unknown outcomes | `join-prefix-saturation-safety` (`FloorBelowReachable`, `ReachableHistoryIntact`, prefix's `NoStaleLoad`); reach `witnessReuseAfterSettle`, `witnessConfirmSettles`, `witnessPendingKeepsFloor`, `witnessUnknownNamedRecovered`; mutants `floor-on-unknown-outcome`, `floor-at-capture` | new: prefix with saturation's log |
-| 4. After an earlier write attempt lands on a unit that the same tenure released and reused, no hit and no recovery returns its bytes for the later entry: the write right holds the unit until the command's terminal, and a read refuses what lands behind it | `join-suffix-preserve-safety` (`StaleAttemptServesNoHit`, `LiveAgrees`, `FreeHonorsHold`); reach `witnessStaleLandingOnReusedUnit`, `witnessStaleLandingRecovered`, `witnessKeptContractReuse`; mutants `return-under-an-outstanding-command`, `read-asks-no-identity-and-no-checksum` | new: suffix with preservation, slot service in the barrier's place |
 
 Records: `join-capture-cut-durable-suffix-model`,
-`join-coverage-ack-recovered-membership-model`,
-`join-named-slots-settled-floor-reuse-model` and
-`join-stale-attempt-reused-unit-model`.
+`join-coverage-ack-recovered-membership-model` and
+`join-named-slots-settled-floor-reuse-model`.
 
 ### Reduction maps
 
@@ -5002,8 +5092,8 @@ member abandons the pass; one pass and one host loss run; fills write one
 block each, and replacements, damage, split records and capture
 passes of the suffix model alone stay with its cases; the capture model's
 own crash and load are unused, since the suffix's recovery is the
-successor's. The suffix recovers once here and in `suffixPreserve`, over a
-chain of one suffix, so no closed end stands in either join.
+successor's. The suffix recovers once here, so the join runs no recovery that
+reads an already closed suffix.
 
 `coveragePreserve` (coverage.qnt as `C` at `TENURES = 2`, `FENCED_FIRST`;
 preserve.qnt as `P`):
@@ -5046,35 +5136,6 @@ captures carry one entry; saturation's slot part stays at its initial value,
 since prefix holds the slots; the takeover's version bump ends every Publish
 in flight, and prefix takes no step after it.
 
-`suffixPreserve` (suffix.qnt as `S`, preserve.qnt as `P`):
-
-| Joint step | Source actions | Other model |
-|---|---|---|
-| `fill(k)` | `S::fill(k, u + 1, false)` and `P::fill(k - 1)` on the lowest free unit `u` | |
-| `remove(k)` | `S::evict(r)` of key `k` and `P::drop(k - 1, "evict")`, which quarantines the unit | |
-| `seal`, `land`, `blockDone`, `publish`, `extend`, `lose` | `S::seal`, `S::land(b)`, `S::complete(b)`, `S::publish`, `S::extend`, `S::lose` | `P` unchanged |
-| `recover` | `S::recover` | the fence ends every attempt of `P` and every one the device could land again |
-| `terminal` | none: a fill's write command ends, and its attempt leaves `P` | `S` unchanged |
-| `giveBack(u)` | none: slot service frees a quarantined unit once `S::held` lacks it and no command on it is outstanding | `S` unchanged |
-| `landHeader`, `landPayload` | none: the header or the payload of a write lands on its unit again | `S` unchanged |
-
-State map: suffix key and unit `n` are preservation key and payload unit
-`n - 1`, and an entry has one id in both models (`LiveAgrees`). The ghost
-`header` is the write whose header a unit holds, beside `P`'s `img` for the
-payload. `relands` parts the runs in two, so that each rule is checked by
-itself. Where it holds, the device breaks its contract and lands an ended
-command's bytes again, and a read asks for the header's identity and the
-payload's checksum. Where it does not hold, the device keeps its contract and a
-read asks neither, which no read of the code does. A payload that lands on
-another write's unit is damage in `P`'s terms, so `P`'s `safety` holds through
-it: the later fill is lost, and no byte of the earlier attempt is served.
-Reductions: a fill writes by one command and publishes as it issues it, so a
-removal can come ahead of the terminal, which the code allows for an ended fill
-alone; a unit holds one checksummed chunk; one tenure fills and one recovery
-runs; replacements, split records, capture passes, certification and damage of
-the suffix, and the captures, tombstones, barrier, takeover and recovery of the
-preservation model, stay with those models' own cases.
-
 ### Bounds, states and seconds
 
 | Case | Root | `BOUND` | After the root | Distinct states | Depth | Seconds |
@@ -5082,18 +5143,15 @@ preservation model, stay with those models' own cases.
 | `join-capture-suffix-safety` | two entries, their INSERT blocks durable (8 steps) | 24 | 16 | 241,723 | 25 | 35.4 |
 | `join-coverage-preserve-safety` | both keys filled under tenure 1's fenced coverage, captured, published and settled: S = {1, 2} (5 steps) | 19 | 14 | 5,851,736 | 20 | 149.6 |
 | `join-prefix-saturation-safety` | the initial state | 11 | 11 | 8,031,786 | 12 | 79.4 |
-| `join-suffix-preserve-safety` | the initial state | 18 | 18 | 1,427,904 | 19 | 119.5 |
 
-The first and the last row are from a 32-vCPU Graviton4 (Neoverse V2) host at eight workers
+The first row is from a 32-vCPU Graviton4 (Neoverse V2) host at eight workers
 under Quint 0.33.0 and Apalache 0.62.1 with that host's aarch64 builds of
-Node.js v24.22.3 and Temurin 21.0.12.1. At a bound of 12 the last search ends at
-depth 13 with 257,528 distinct states in 24 seconds there, and it reaches no
-recovery of an entry that a stale landing hit: the first stands at step 14.
+Node.js v24.22.3 and Temurin 21.0.12.1.
 
 Quint hands Apalache a case as one JSON text and Apalache takes at most
-20,000,000 characters. The cases of `coveragePreserve` and `suffixPreserve` make
-about 17.1 and 19.9 million, so a case holds one projection and its two sources,
-and `joins.qnt` itself, at about 47.6 million, is past the bound.
+20,000,000 characters. The cases of `coveragePreserve` make about 17.1 million,
+so a case holds one projection and its two sources, and `joins.qnt` itself is
+past the bound.
 
 Steps of each reach and mutant trace, the states after the initial one, from
 one run at eight TLC workers at revision 0a296d414; a parallel search need
@@ -5104,14 +5162,13 @@ and `fallback-before-page-fence` came with the fallback, whose 1,014 more
 distinct states the `join-coverage-preserve-safety` row counts, and their
 steps are from a run of that text; `acknowledged-entry-stays-live`, whose
 acknowledgment adds the entry to `acked` and leaves it live, is from one
-run of this text on aarch64, and so is the row of `suffix-preserve`:
+run of this text on aarch64:
 
 | Projection | Witnesses (steps) | Mutants (property, steps) |
 |---|---|---|
 | capture-suffix | `witnessSavedExcluded` (18), `witnessSavedKept` (16), `witnessReuseAfterDurable` (24), `witnessLostMidPass` (11), `witnessAbandonedRecovered` (15), `witnessRefusedInPass` (12) | `release-ignores-hold` (`AllocatorHonorsHold`, 10), `pass-published-at-completion` (`CutIsCapture`, 15) |
 | coverage-preserve | `witnessAckedExcludedRetained` (18), `witnessSuccessorRefusesAcked` (19), `witnessFailedCasRetained` (18), `witnessLostReplyRetained` (18), `witnessFallbackKeepsAcked` (19) | `recover-before-page-fence` (`ExclusionCovered`, 12), `exclusion-at-submission` (`ExclusionCovered`, 16), `fallback-before-page-fence` (`DropCovered`, 14), `acknowledged-entry-stays-live` (`InvalidationNotReinstated`, 8) |
 | prefix-saturation | `witnessReuseAfterSettle` (8), `witnessConfirmSettles` (8), `witnessPendingKeepsFloor` (4), `witnessUnknownNamedRecovered` (5) | `floor-on-unknown-outcome` (`ReachableHistoryIntact`, 7), `floor-at-capture` (`ReachableHistoryIntact`, 6) |
-| suffix-preserve | `witnessStaleLandingOnReusedUnit` (10), `witnessStaleLandingRecovered` (14), `witnessKeptContractReuse` (13) | `return-under-an-outstanding-command` (`StaleAttemptServesNoHit`, 9), `read-asks-no-identity-and-no-checksum` (`StaleAttemptServesNoHit`, 10) |
 
 The 23 TLC join cases and `join-typecheck` took 544 seconds at eight
 workers on a shared development workstation, one case at a time, before the
@@ -5134,11 +5191,6 @@ conditional on the `END` and NEW-EXCLUSION provider and lineage-fence
 premises provider-contract-handoff holds, and `preserve-p4-retention-proposed` keeps that credit
 blocked. A warm miss, an empty recovered set or a cold replacement satisfies
 no retained-S witness here: each requires a nonempty recovered set.
-
-The suffix-preserve projection establishes nothing about the device: that a
-completed write never lands again stays a premise, and its half of the runs in
-which the device breaks it rests on two assumptions, that a header names one
-allocation and that no stale payload has the later header's checksum.
 
 The coverage-preserve projection checks that the recovering tenure's fenced
 coverage covers every invalidation recovery excludes (`ExclusionCovered`). It
