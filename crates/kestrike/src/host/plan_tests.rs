@@ -7179,7 +7179,7 @@ fn the_plan_admits_a_sizing_at_an_engine_bytes_of_its_charge_and_refuses_it_one_
         "needs more than one owner or a larger `engine_bytes`, which the host's memory bounds";
     assert!(past.refusal.contains(lifted), "{}", past.refusal);
     let most = keyed(1_834_944, ENGINE_BYTES).expect("the default's most keys");
-    assert_eq!(most.budgets(), 3_035_870_089);
+    assert_eq!(most.budgets(), 3_055_339_953);
     let plan = keyed(1_835_008, 303_971_600).expect("the sizing plans at its charge");
     assert_eq!(plan.storage.engine_budget().limit(), 303_971_600);
     let start = plan.allowance() as u64;
@@ -7221,7 +7221,7 @@ fn the_capture_s_headroom_stands_at_one_gib_under_the_absent_key_the_start_s_all
     // share beside the entries' terms.
     assert_eq!(
         found,
-        [1_693_591_433, 1_694_019_390, 1_687_716_078, 1_687_716_078]
+        [1_713_057_089, 1_713_508_246, 1_709_019_566, 1_709_019_566]
     );
     let small = sized(1 << 30, KIB, 100_000).expect("the sizing plans");
     let flat = (small.allowance(), small.headroom(), small.budgets());

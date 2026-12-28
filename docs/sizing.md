@@ -194,20 +194,20 @@ start the records of 1,027 blocks a suffix and no coverage, and its
 allowance stood at 1,073,741,824 bytes for every sizing the absent
 `engine_bytes` admits.
 On a volume of 64 GiB with objects of 1,024 bytes the allowance is
-1,073,741,824 bytes at 4,096 keys and at 100,000, 1,396,069,449 at 1,000,000
-and 1,693,668,100 at 1,817,612, the most keys the absent `engine_bytes`
+1,073,741,824 bytes at 4,096 keys and at 99,000, 1,408,914,241 at 1,000,000
+and 1,713,256,909 at 1,817,612, the most keys the absent `engine_bytes`
 admits there.
-An owner of 100,000 keys or fewer asks what it asked under the earlier
+An owner of 99,000 keys or fewer asks what it asked under the earlier
 charge.
-28 owners of 1,000,000 keys ask 9,025,173,500 bytes more for their starts
-than under that charge, and 219 such owners 70,589,749,875.
+28 owners of 1,000,000 keys ask 9,384,827,676 bytes more for their starts
+than under that charge, and 219 such owners 73,402,759,323.
 
 The line `budgets` of the command prints both with their sum, and an owner's
 start ends with status 1 on a host whose available memory is below that sum.
 At 20,000,000 keys of 1,024 bytes on 128 GiB the engine charge is
 3,109,428,496 bytes. Under an `engine_bytes` of 4,294,967,296 the start's
-allowance is about 8,318 MB, the capture's headroom 3,880,034,268 bytes
-and the sum about 16,493 MB.
+allowance is about 8,488 MB, the capture's headroom 3,880,034,268 bytes
+and the sum about 16,663 MB.
 
 The layout follows `keys_max` and no budget, so a start under a changed
 `engine_bytes` opens warm over a volume that the same `keys_max` laid out.
@@ -294,8 +294,8 @@ each takes:
   bound a role's charges at 2,415,919,104 bytes together, and the hugepages
   stand beside that sum. Near the most keys of the first table a warm
   start's charges pass the start budget: at 1,834,944 keys of 1,024 bytes
-  on 1 GiB the start's allowance is 1,088,066,079 bytes and the three
-  budgets hold 2,430,243,359 bytes. A larger owner's three budgets are larger, and so
+  on 1 GiB the start's allowance is 1,713,057,089 bytes and the three
+  budgets hold 3,055,234,369 bytes. A larger owner's three budgets are larger, and so
   is the start budget of an owner whose entries, beside a full delta region
   and the coverage's share, lift a warm start's charges
   past that size ([A larger owner](#a-larger-owner)). An owner's coverage stands beside both: at most
@@ -1215,24 +1215,24 @@ whose record names a standby.
 
 **The terms.**
 
-- **The changes that end a tenure:** 16,355, one for each delta block
-  ahead of the roll's 32, where each change takes a block of its own.
-- **The slots' end:** 240 s behind the open of a tenure that spends a slot
-  on a pass at its open, and 300 s behind a warm start that spends none.
+- **The changes that end a tenure:** 16,259, one for each delta block
+  ahead of the roll's 128, where each change takes a block of its own.
+- **The slots:** they end no such tenure. The capture ceiling starts a pass
+  once a quarter of the delta blocks stands above the tenure's checkpoint,
+  and four such passes span the region
+  ([How a tenure ends](#how-a-tenure-ends)).
 - **The read of a warm start:** one command for each 64 units of the
   checkpoint slot, at 41 residents a unit, and up to 257 commands more for
   the delta blocks, two outstanding: the count of commands times the
   device's answer time, over two.
 - **The supervisor's wait:** none behind a tenure of 50 seconds or longer,
-  and 1 second behind a shorter one, which an owner of more than 327
+  and 1 second behind a shorter one, which an owner of more than 325
   changes a second has.
 
 **The rule,** for an owner of `r` residents that takes `c` changes a
 second:
 
-1. Its tenure lasts the changes that end it over `c`, or the slots' end
-   where that comes first: under 68.1 changes a second behind a pass at
-   the open.
+1. Its tenure lasts the changes that end it over `c`.
 2. Its restart answers nothing for the supervisor's wait and the start's
    read.
 3. So the share of the time with no answer is the wait and the read over
@@ -1245,21 +1245,20 @@ second:
 objects of 2,048 bytes takes 5,000 changes a second, and a feature store
 of 400,000,000 objects of 200 bytes takes 2,000. By their keys they take
 28 and 219 owners on volumes of 16 GiB, where an owner rests `keys_max` less
-960 objects. Each row spreads the workload evenly over its owners. The
-tenures of 240.0 s are the slots'. The two
+960 objects. Each row spreads the workload evenly over its owners. The two
 last columns give the time with no answer, in 100 of the time, where the
 device answers a read command in 1 ms and in 10 ms.
 
 | Owners | Residents an owner | Changes a second an owner | Tenure, s | Restarts an hour | Read commands | At 1 ms | At 10 ms |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 28 | 1,785,715 | 178.6 | 91.6 | 39.2 | 681 | 0.37 | 3.58 |
-| 44 | 1,136,364 | 113.6 | 143.9 | 25.0 | 434 | 0.15 | 1.49 |
-| 56 | 892,858 | 89.3 | 183.2 | 19.6 | 341 | 0.09 | 0.92 |
-| 70 | 714,286 | 71.4 | 229.0 | 15.7 | 273 | 0.06 | 0.59 |
-| 100 | 500,000 | 50.0 | 240.0 | 15.0 | 191 | 0.04 | 0.40 |
-| 219 | 1,826,485 | 9.1 | 240.0 | 15.0 | 697 | 0.14 | 1.43 |
-| 300 | 1,333,334 | 6.7 | 240.0 | 15.0 | 509 | 0.11 | 1.05 |
-| 438 | 913,243 | 4.6 | 240.0 | 15.0 | 349 | 0.07 | 0.72 |
+| 28 | 1,785,715 | 178.6 | 91.1 | 39.4 | 681 | 0.37 | 3.60 |
+| 44 | 1,136,364 | 113.6 | 143.1 | 25.1 | 434 | 0.15 | 1.49 |
+| 56 | 892,858 | 89.3 | 182.1 | 19.8 | 341 | 0.09 | 0.93 |
+| 70 | 714,286 | 71.4 | 227.6 | 15.8 | 273 | 0.06 | 0.60 |
+| 100 | 500,000 | 50.0 | 325.2 | 11.1 | 191 | 0.03 | 0.29 |
+| 219 | 1,826,485 | 9.1 | 1,780.4 | 2.0 | 697 | 0.02 | 0.20 |
+| 300 | 1,333,334 | 6.7 | 2,438.9 | 1.5 | 509 | 0.01 | 0.10 |
+| 438 | 913,243 | 4.6 | 3,560.7 | 1.0 | 349 | 0.00 | 0.05 |
 
 The first five rows are the session store's and the last three the feature
 store's. Where the device answers in 1 ms the count by keys answers nothing
@@ -1268,7 +1267,9 @@ share under 1 in 100 takes 54 owners for the session store and 316 for the
 feature store. The read commands are the checkpoint slot's, and the
 restarts an hour are those at 1 ms.
 
-**The runs behind the rule.** An owner under the plan's values over a
+**The runs behind the rule.** An owner under the values of a plan whose roll
+came due 32 blocks ahead of the last and whose ceiling started a pass behind
+every change, over a
 simulated device and store, with a standby named: one client's PUTs over
 resident keys at an even pace, a GET each millisecond from a second client,
 four whole tenures a row, each row once. On a device that holds each
@@ -1293,8 +1294,7 @@ tenure at 1,667 changes a second it refused 4,297 of 20,684.
   trip apart. Changes that share a block lengthen the tenure, and an
   eviction that takes a block of its own shortens it.
 - An owner whose objects have a lifetime needs room for the new keys of one
-  tenure beside the objects that live at once: 16,355 keys, or its new keys
-  of the slots' end. With less it evicts residents that live while ended
+  tenure beside the objects that live at once: 16,259 keys. With less it evicts residents that live while ended
   ones stand: in the runs a tenure of a full owner evicted 4,565 residents
   while 8,832 stood expired.
 - The rule has no row for deletes, for an owner whose record names no
@@ -1312,7 +1312,7 @@ each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
 
 - **Hosts.** 23 hosts leave 8 roles free. To keep a standby for each shard
   with one host lost takes 24. A host of 10 roles takes 11 network
-  interfaces, 11 CPUs, 10 volume attachments, 30,358,453,800 bytes of memory
+  interfaces, 11 CPUs, 10 volume attachments, 30,554,341,890 bytes of memory
   and 210 hugepages of 2 MiB, beside what the native environment takes. The
   coverage of 10 owners adds at most 7,633,631,200 bytes where each shard's
   pages stand at the create's ceiling.
@@ -1345,15 +1345,12 @@ each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
   ([Invalidated keys](#invalidated-keys)), so `N` owners whose tenures
   last `T` seconds ask the table `N x U / T` write units a second for
   their starts, where `U` is the write units of one start: 172,000 on 430
-  full pages and 129,430 at three quarters. For the 111 owners at the
-  slots' end of 240 s that is 79,550 write units a second on full pages and
-  59,861 at three quarters, beside the writes of their changes. The
+  full pages and 129,430 at three quarters. For the 111 owners at 6 blocks a
+  second, tenures of 2,709 s, that is 7,048 write units a second on full
+  pages and 5,303 at three quarters, beside the writes of their changes. The
   provider's default quota for one table is 40,000 write units a second,
   by its quotas page as read on 28 December 2026, and it is adjustable: it
-  carries the starts of 55 such owners on full pages and of 74 at three
-  quarters. Where no tenure spends a slot at its open,
-  an owner whose objects change restarts once a tenure of
-  303 s ([How a tenure ends](#how-a-tenure-ends)). At the create's
-  ceiling, 430 pages of 400 KB, a start asks 172,000 write units, so the
-  starts of 111 such owners ask the table 63,010 write units a second.
+  carries the starts of 630 such owners on full pages and of 837 at three
+  quarters. The starts follow the blocks, so at 54 blocks a second they ask
+  nine times as much ([Invalidated keys](#invalidated-keys)).
   No store of a provider was called for these figures.

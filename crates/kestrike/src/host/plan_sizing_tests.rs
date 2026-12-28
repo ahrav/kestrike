@@ -1106,11 +1106,11 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let flat = BUDGET as u64;
     let allowed = |keys: u64| sized(64 * GIB, keys, 1024).allowance as u64;
     let most = most_keys(64 * GIB, 1024);
-    assert_eq!([allowed(4_096), allowed(100_000)], [flat; 2]);
+    assert_eq!([allowed(4_096), allowed(99_000)], [flat; 2]);
     let (million, full) = (allowed(1_000_000), allowed(most));
     let sentence = format!(
         "On a volume of 64 GiB with objects of 1,024 bytes the allowance is {} bytes at 4,096 keys and at \
-         100,000, {} at 1,000,000 and {} at {}, the most keys the absent `engine_bytes` admits there.",
+         99,000, {} at 1,000,000 and {} at {}, the most keys the absent `engine_bytes` admits there.",
         grouped(flat),
         grouped(million),
         grouped(full),
@@ -1667,8 +1667,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let ((small, few), (large, many)) = (read(131_072), read(most));
     assert_eq!((few, many), (51, 700));
     page.states(&format!(
-        "so a checkpoint of 131,072 objects is {} bytes in {few} commands, and one of {} objects, the most \
-         that the absent `engine_bytes` admits, is {} bytes in {many} commands.",
+        "so a checkpoint of 131,072 objects is {} bytes in {few} commands, and one of {} objects, about the \
+         most under the absent `engine_bytes`, is {} bytes in {many} commands.",
         grouped(small),
         grouped(most),
         grouped(large)
@@ -1755,18 +1755,13 @@ fn the_sizing_page_states_the_plan_s_figures() {
     page.states("An owner asks its volume its hits a second, at most twice its changes and a pass's commands");
 
     let ends = delta - margin;
-    let pass_s = plan.capture.time_ceiling_ns / 1_000_000_000;
-    let checkpoints = u64::from(example.layout.slots);
-    let (spent, unspent) = (checkpoints * pass_s, (checkpoints + 1) * pass_s);
+    let paced_s = ends / 6;
     page.states(&format!(
         "**The changes that end a tenure:** {}, one for each delta block ahead of the roll's {margin}, where each \
          change takes a block of its own.",
         grouped(ends)
     ));
-    page.states(&format!(
-        "**The slots' end:** {spent} s behind the open of a tenure that spends a slot on a pass at its open, and \
-         {unspent} s behind a warm start that spends none."
-    ));
+    page.states("The capture ceiling starts a pass once a quarter of the delta blocks stands above the tenure's checkpoint");
     page.states(&format!(
         "**The read of a warm start:** one command for each {} units of the checkpoint slot, at {UNIT_ENTRIES} \
          residents a unit, and up to {commands} commands more for the delta blocks, two outstanding",
@@ -1777,10 +1772,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
          a shorter one, which an owner of more than {} changes a second has.",
         ends / least_s
     ));
-    page.states(&format!(
-        "or the slots' end where that comes first: under {} changes a second behind a pass at the open.",
-        tenths(ends, spent)
-    ));
+    page.states("1. Its tenure lasts the changes that end it over `c`.");
     page.states(
         "3. So the share of the time with no answer is the wait and the read over the tenure, the wait and the \
          read together.",
@@ -1811,8 +1803,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     ));
     let us = 1_000_000_u64;
     let owner = |(objects, changes): (u64, u64), owners: u64| {
-        let tenure = (ends * owners * us / changes).min(spent * us);
-        assert!(pass_s * changes > margin * owners, "a pass at the open");
+        let tenure = ends * owners * us / changes;
         assert!(tenure >= least_s * us, "no wait of the supervisor's");
         let residents = objects.div_ceil(owners);
         (residents, tenure, read(residents).1)
@@ -1884,8 +1875,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
          changes a second it refused 4,297 of 20,684.",
     );
     page.states(&format!(
-        "needs room for the new keys of one tenure beside the objects that live at once: {} keys, or its new keys \
-         of the slots' end.",
+        "needs room for the new keys of one tenure beside the objects that live at once: {} keys.",
         grouped(ends)
     ));
     page.states(
@@ -1902,22 +1892,23 @@ fn the_sizing_page_states_the_plan_s_figures() {
         tenths(bytes, million),
         grouped(writes)
     ));
-    let rent = |start: u64| (owners * start + spent / 2) / spent;
+    let rent = |start: u64| (owners * start + paced_s / 2) / paced_s;
     let quota = 40_000_u64;
     page.states(&format!(
         "so `N` owners whose tenures last `T` seconds ask the table `N x U / T` write units a second for their \
          starts, where `U` is the write units of one start: {} on 430 full pages and {} at three quarters. For the \
-         {owners} owners at the slots' end of {spent} s that is {} write units a second on full pages and {} at \
+         {owners} owners at 6 blocks a second, tenures of {} s, that is {} write units a second on full pages and {} at \
          three quarters, beside the writes of their changes. The provider's default quota for one table is {} \
          write units a second, by its quotas page as read on 28 December 2026, and it is adjustable: it carries \
          the starts of {} such owners on full pages and of {} at three quarters.",
         grouped(whole),
         grouped(quarters),
+        grouped(paced_s),
         grouped(rent(whole)),
         grouped(rent(quarters)),
         grouped(quota),
-        quota * spent / whole,
-        quota * spent / quarters
+        quota * paced_s / whole,
+        quota * paced_s / quarters
     ));
     let sparse = (3 * (coverage_ceiling() / 2_400) / 4) as usize;
     let prices = [6_401, 2_688, sparse].map(|entries| units(1, entries, 1024));
