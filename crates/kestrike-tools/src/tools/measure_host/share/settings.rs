@@ -1,12 +1,13 @@
 use std::collections::BTreeSet;
 
 use super::super::unit::{Refusal, refusal, volume};
-use super::series::{Doc, Load, Metric, Series, Side};
+use super::series::{Cache, Doc, Load, Metric, Series, Side};
 use crate::measure::reader::Value;
 use crate::measure::tape::Tape;
 use crate::measure::workload::Workload;
 
 const MACHINE: [&str; 5] = ["instance", "boot", "count of drives", "drives", "span"];
+pub(super) const BURST: &str = "burst left out";
 const WRITE_THROUGH: &str = "write through";
 const FILL_SHARE: f64 = 0.999;
 
@@ -20,6 +21,18 @@ impl Settings {
     pub(super) fn get(&self, name: &str) -> &str {
         let found = self.held.iter().find(|(held, _)| *held == name);
         found.map_or("unstated", |(_, value)| value)
+    }
+
+    pub(super) fn without(&self, names: &[&str]) -> Settings {
+        let mut kept = self.clone();
+        kept.held.retain(|(name, _)| !names.contains(name));
+        kept
+    }
+
+    pub(super) fn with(mut self, name: &'static str, value: String) -> Settings {
+        self.held.retain(|(held, _)| *held != name);
+        self.held.push((name, value));
+        self
     }
 
     fn shown(&self) -> String {
@@ -95,11 +108,13 @@ fn drives(
     Ok(items)
 }
 
+pub(super) fn own_drives(record: &Doc) -> Result<Vec<String>, String> {
+    let number = |path: &str| record.number(&format!("{path}.nsid"));
+    drives(record, "drives", |path| Ok(number(path)?.to_string()))
+}
+
 fn machine(record: &Doc) -> Result<Vec<(&'static str, String)>, String> {
-    let drives = drives(record, "drives", |path| {
-        let number = record.number(&format!("{path}.nsid"))?;
-        Ok(number.to_string())
-    })?;
+    let drives = own_drives(record)?;
     let span = each(record, "drives", |path| {
         let span = record.number(&format!("{path}.span_bytes"))?;
         Ok(span.to_string())
@@ -150,7 +165,55 @@ pub(super) fn condition(of: String, record: &Doc) -> Result<Settings, String> {
     Ok(Settings { of, held })
 }
 
+pub(super) fn climbed(
+    (of, record, rung): (String, &Doc, &str),
+    series: &Series,
+) -> Result<Settings, String> {
+    let mut settings = condition(of, record)?;
+    settings.held.extend([
+        ("mix and pattern", pattern(series.metric).to_owned()),
+        ("sizes", split(record, series)?),
+    ]);
+    settings.held.extend(written(record, series.metric)?);
+    settings.held.extend(place(record, |read| read(rung))?);
+    Ok(settings)
+}
+
 type Read<'r> = &'r dyn Fn(&str) -> Result<String, String>;
+
+fn place(
+    record: &Doc,
+    over: impl Fn(Read<'_>) -> Result<String, String>,
+) -> Result<[(&'static str, String); 2], String> {
+    let road = |path: &str| Ok(record.text(&format!("{path}.road"))?.to_owned());
+    let shape = |path: &str| {
+        let depth = record.number(&format!("{path}.depth"))?;
+        let queues = record.number(&format!("{path}.queues"))?;
+        Ok(format!("depth {depth} on {queues} queues"))
+    };
+    Ok([("road", over(&road)?), ("rung", over(&shape)?)])
+}
+
+fn left_out(record: &Doc, settled: &str) -> Result<Option<(&'static str, String)>, String> {
+    let stated = |name: &str| record.at(&format!("{settled}.{name}")).map(shown);
+    Ok(match record.at(settled)? {
+        Value::Null => None,
+        _ => Some((BURST, burst(&stated("burst_s")?, &stated("burst_bytes")?))),
+    })
+}
+
+fn burst(seconds: &str, bytes: &str) -> String {
+    format!("{seconds} seconds, {bytes} bytes")
+}
+
+pub(super) fn asked_burst(series: &Series, ceiling_per_s: f64) -> String {
+    let seconds = series.burst_s;
+    let bytes = (seconds as f64 * ceiling_per_s) as u64;
+    match (series.metric, series.load) {
+        (Metric::Fill, Load::Saturation) => burst("unstated", &bytes.to_string()),
+        _ => burst(&seconds.to_string(), "unstated"),
+    }
+}
 
 pub(super) fn raw(of: String, side: &Side, series: &Series) -> Result<Settings, String> {
     let record = &side.record;
@@ -182,6 +245,10 @@ pub(super) fn raw(of: String, side: &Side, series: &Series) -> Result<Settings, 
         ("planned length", length),
     ]);
     held.extend(written(record, series.metric)?);
+    held.extend(place(record, rungs)?);
+    if series.load == Load::Saturation {
+        held.extend(left_out(record, "settled")?);
+    }
     Ok(Settings { of, held })
 }
 
@@ -214,8 +281,13 @@ fn planned(workload: &Workload, series: &Series, seed: u64) -> Result<String, St
     Ok(format!("{seconds} seconds"))
 }
 
-pub(super) fn cache(of: String, side: &Side, series: &Series) -> Result<Settings, String> {
-    let (record, workload) = (&side.record, &series.workload);
+pub(super) fn cache(
+    of: String,
+    cache: &Cache,
+    series: &Series,
+    phase: &str,
+) -> Result<Settings, String> {
+    let (record, workload) = (&cache.side.record, &series.workload);
     let digest = record.text("workload_sha256")?;
     if digest != workload.sha256() {
         return Err(format!("{} ran the workload {digest}", record.name));
@@ -233,7 +305,7 @@ pub(super) fn cache(of: String, side: &Side, series: &Series) -> Result<Settings
         record.number("bytes")?.to_string(),
     ];
     let mut held: Vec<_> = MACHINE.into_iter().zip(values).collect();
-    let named = side.condition.text("condition.name")?;
+    let named = cache.side.condition.text("condition.name")?;
     let offered = match series.load {
         Load::Saturation => "unpaced".to_owned(),
         Load::Half | Load::Ninety => {
@@ -252,6 +324,9 @@ pub(super) fn cache(of: String, side: &Side, series: &Series) -> Result<Settings
     ]);
     if series.metric != Metric::Hit {
         held.push(("write guarantee", WRITE_THROUGH.to_owned()));
+    }
+    if series.load == Load::Saturation {
+        held.extend(left_out(record, &format!("{phase}.settled"))?);
     }
     Ok(Settings { of, held })
 }

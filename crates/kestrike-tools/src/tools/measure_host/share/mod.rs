@@ -1,3 +1,4 @@
+mod bound;
 mod command;
 mod pairs;
 mod rows;

@@ -1,38 +1,324 @@
-use super::pairs::Judged;
+use super::super::record::or_null;
+use super::super::unit::{Refusal, listed, refusal};
+use super::bound::{Interval, mean};
+use super::pairs::{Judged, summed};
+use super::series::{Cache, Doc, Load, Metric, Side};
 use crate::measure::tape::quoted;
 use crate::tools::measure_pair::object;
+
+const RATE_BARS: [(&str, f64); 2] = [("0.90", 0.90), ("0.95", 0.95)];
+const LATENCY_BARS: [(&str, f64); 1] = [("1.10", 1.10)];
+const DRIVE_BOUND: f64 = 0.95;
+const BUSY_SHARE: f64 = 0.9;
+const ROUNDING: f64 = 1e-9;
+const NANOS: f64 = 1_000.0;
+const MICROS: f64 = 1_000_000.0;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Figure {
+    Rate,
+    Delivered,
+    Latency {
+        split: &'static str,
+        side: &'static str,
+        rank: &'static str,
+        large: bool,
+    },
+}
+
+const fn latency(split: &'static str, side: &'static str, rank: &'static str) -> Figure {
+    Figure::Latency {
+        split,
+        side,
+        rank,
+        large: false,
+    }
+}
+
+const LARGE: Figure = Figure::Latency {
+    split: "large_hits",
+    side: "read",
+    rank: "p99",
+    large: true,
+};
 
 pub(super) fn members<'m>(members: impl IntoIterator<Item = (&'m str, String)>) -> String {
     let members = members.into_iter();
     object(members.map(|(name, value)| (name.to_owned(), value)))
 }
 
+fn figures(metric: Metric, load: Load) -> Vec<(&'static str, Figure)> {
+    let own: &[(&str, Figure)] = match (load, metric) {
+        (Load::Saturation, _) => return vec![("rate", Figure::Rate)],
+        (_, Metric::Hit) => &[
+            ("p90", latency("hits", "read", "p90")),
+            ("p99", latency("hits", "read", "p99")),
+            ("large-p99", LARGE),
+        ],
+        (_, Metric::Fill) => &[("p99", latency("fills", "write", "p99"))],
+        (_, Metric::Mixed) => &[
+            ("hit-p99", latency("hits", "read", "p99")),
+            ("fill-p99", latency("fills", "write", "p99")),
+        ],
+    };
+    [&[("delivered", Figure::Delivered)], own].concat()
+}
+
+fn quickest(raw: &Doc, path: impl Fn(&str) -> Result<String, String>) -> Result<f64, String> {
+    let rungs = (0..raw.count("rungs")?).map(|at| raw.figure(&path(&format!("rungs.{at}"))?));
+    let rungs = rungs.collect::<Result<Vec<_>, _>>()?;
+    Ok(rungs.into_iter().fold(f64::INFINITY, f64::min))
+}
+
+fn part(raw: &Doc, rung: &str, large: u64) -> Result<String, String> {
+    let parts = format!("{rung}.parts");
+    let mut held = Vec::new();
+    for at in 0..raw.count(&parts)? {
+        let part = format!("{parts}.{at}");
+        held.push((raw.number(&format!("{part}.size"))?, part));
+    }
+    let least = held.into_iter().filter(|(size, _)| *size >= large).min();
+    let least = least.ok_or(format!("{} holds no part of {large} bytes", raw.name))?;
+    Ok(least.1)
+}
+
+struct Read {
+    ratio: f64,
+    cache: f64,
+    intended: Option<f64>,
+}
+
 impl Judged {
+    fn sides(&self, at: usize) -> (&Side, &Cache) {
+        let pair = &self.series.pairs[at];
+        let sides = pair.raw.as_ref().zip(pair.cache.as_ref());
+        sides.expect("a whole pair holds both sides")
+    }
+
+    fn read(&self, figure: Figure, at: usize) -> Result<Read, String> {
+        let (raw, cache) = self.sides(at);
+        let (raw, cache) = (&raw.record, &cache.side.record);
+        let phase = self.series.phase();
+        let (cache, raw, intended) = match figure {
+            Figure::Rate => (
+                cache.figure(&format!("{phase}.settled.bytes_per_s"))?,
+                self.series.raw_rate(raw)?,
+                None,
+            ),
+            Figure::Delivered => {
+                let begin = cache.number(&format!("{phase}.begin_us"))?;
+                let end = cache.number(&format!("{phase}.end_us"))?;
+                let span = end.checked_sub(begin).filter(|span| *span > 0);
+                let span = span.ok_or(format!("{} holds an empty {phase}", cache.name))?;
+                let done = cache.figure("latency.count")? * MICROS / span as f64;
+                (done, summed(raw, "rungs", "requests_per_s")?, None)
+            }
+            Figure::Latency {
+                split,
+                side,
+                rank,
+                large,
+            } => {
+                let raw = quickest(raw, |rung| {
+                    let place = match large {
+                        true => part(raw, rung, self.series.workload.large_object_bytes())?,
+                        false => rung.to_owned(),
+                    };
+                    Ok(format!("{place}.{side}.{rank}_ns"))
+                })?;
+                let own = |from: &str| {
+                    let path = format!("{phase}.latency.{split}.{from}_us.{rank}.value");
+                    Ok::<_, String>(cache.figure(&path)? * NANOS)
+                };
+                (own("submit")?, raw, Some(own("intended")? / raw))
+            }
+        };
+        Ok(Read {
+            ratio: cache / raw,
+            cache,
+            intended,
+        })
+    }
+
+    fn reads(&self, figure: Figure) -> Result<Vec<Read>, Refusal> {
+        let whole = self.whole.iter().map(|at| self.read(figure, *at));
+        let reads = whole.collect::<Result<Vec<_>, _>>();
+        reads.map_err(|why| refusal("unread", why))
+    }
+
+    fn owner_bound(&self) -> Result<bool, String> {
+        let (mut busy, mut span) = (0.0, 0.0);
+        for line in self.whole.iter().flat_map(|at| &self.sides(*at).1.busy) {
+            busy += match line.number("busy_ns") {
+                Ok(busy) => busy as f64,
+                Err(_) => return Ok(false),
+            };
+            span += line.number("span_us")? as f64 * NANOS;
+        }
+        Ok(self.series.metric != Metric::Mixed && span > 0.0 && busy >= BUSY_SHARE * span)
+    }
+
+    fn limit(&self, interval: Option<Interval>) -> Result<&'static str, String> {
+        let Some(interval) = interval else {
+            return Ok("unknown");
+        };
+        Ok(match () {
+            () if interval.low >= DRIVE_BOUND - ROUNDING => "drive",
+            () if self.series.workload.concurrency() < self.ceiling.in_flight => "in-flight",
+            () if self.owner_bound()? => "owner-thread",
+            () => "unknown",
+        })
+    }
+
     fn stated(&self, name: &str) -> String {
         let build = self.build.as_ref();
         quoted(build.map_or("unstated", |build| build.get(name)))
     }
 }
 
-pub(super) fn series(judged: &Judged) -> String {
+fn state(figure: Figure, interval: Interval, bar: f64) -> &'static str {
+    let latency = matches!(figure, Figure::Latency { .. });
+    let (met, missed) = match latency {
+        true => (
+            interval.high <= bar + ROUNDING,
+            interval.low > bar + ROUNDING,
+        ),
+        false => (
+            interval.low >= bar - ROUNDING,
+            interval.high < bar - ROUNDING,
+        ),
+    };
+    match (met, missed) {
+        (true, _) => "met",
+        (_, true) => "missed",
+        _ => "undecided",
+    }
+}
+
+fn decimal(value: Option<f64>) -> String {
+    or_null(value.map(|value| format!("{value:.6}")))
+}
+
+fn row(judged: &Judged, figure: Figure, limit: &str) -> Result<String, Refusal> {
+    let reads = match judged.unjudged {
+        None => judged.reads(figure)?,
+        Some(_) => Vec::new(),
+    };
+    let ratios: Vec<f64> = reads.iter().map(|read| read.ratio).collect();
+    let interval = (!ratios.is_empty()).then(|| Interval::of(&ratios));
+    let bars: &[(&str, f64)] = match figure {
+        Figure::Latency { .. } => &LATENCY_BARS,
+        Figure::Rate | Figure::Delivered => &RATE_BARS,
+    };
+    let word = |bar: f64| interval.map_or("no verdict", |held| state(figure, held, bar));
+    let states = bars.iter().map(|(name, bar)| (*name, quoted(word(*bar))));
+    let bound = interval.map(|held| match figure {
+        Figure::Latency { .. } => held.high,
+        Figure::Rate | Figure::Delivered => held.low,
+    });
+    let rates: Vec<f64> = reads.iter().map(|read| read.cache).collect();
+    let rated = figure == Figure::Rate && !rates.is_empty();
+    let share = rated.then(|| mean(&rates) / judged.ceiling.payload_per_s);
+    let intended: Option<Vec<f64>> = reads.iter().map(|read| read.intended).collect();
+    let intended = intended.filter(|held| !held.is_empty());
     let series = &judged.series;
+    let voids = judged.voids.len().to_string();
+    Ok(members([
+        ("commit", quoted(&series.commit)),
+        ("executable_sha256", quoted(&series.executable)),
+        ("pairs", judged.whole.len().to_string()),
+        ("voids", voids),
+        ("ratio", decimal(interval.map(|held| held.ratio))),
+        ("bound", decimal(bound)),
+        ("states", members(states)),
+        ("share", decimal(share)),
+        ("limit", quoted(limit)),
+        (
+            "one_queue_bytes_per_s",
+            or_null(judged.ceiling.one_queue_per_s),
+        ),
+        ("queue_pairs", judged.stated("queue pairs")),
+        ("intended_ratio", decimal(intended.map(|held| mean(&held)))),
+        ("journal", judged.stated("journal")),
+        ("unjudged", or_null(judged.unjudged.as_deref().map(quoted))),
+    ]))
+}
+
+fn saturated(judged: &Judged) -> Result<&'static str, Refusal> {
+    let reads = match judged.unjudged {
+        None => judged.reads(Figure::Rate)?,
+        Some(_) => Vec::new(),
+    };
+    let ratios: Vec<f64> = reads.iter().map(|read| read.ratio).collect();
+    let interval = (!ratios.is_empty()).then(|| Interval::of(&ratios));
+    let limit = judged.limit(interval);
+    limit.map_err(|why| refusal("unread", why))
+}
+
+pub(super) fn of(judged: &[Judged]) -> Result<Vec<String>, Refusal> {
+    let mut rows: Vec<(String, Vec<String>)> = Vec::new();
+    for one in judged {
+        let mut own = judged.iter().filter(|other| {
+            other.series.load == Load::Saturation && other.series.build() == one.series.build()
+        });
+        let limit = own.next().map_or(Ok("unknown"), saturated)?;
+        for (name, figure) in figures(one.series.metric, one.series.load) {
+            let (metric, load) = one.series.words();
+            let name = format!("{metric}.{load}.{name}");
+            let read = row(one, figure, limit)?;
+            match rows.iter_mut().find(|(held, _)| *held == name) {
+                Some((_, builds)) => builds.push(read),
+                None => rows.push((name, vec![read])),
+            }
+        }
+    }
+    let rows = rows.into_iter().map(|(name, builds)| {
+        let builds = listed(builds.into_iter());
+        members([("row", quoted(&name)), ("builds", builds)])
+    });
+    Ok(rows.collect())
+}
+
+pub(super) fn series(judged: &Judged) -> String {
+    let (series, ceiling) = (&judged.series, &judged.ceiling);
     let (metric, load) = series.words();
+    let voids = judged.voids.iter().map(|void| {
+        members([
+            ("pair", void.pair.to_string()),
+            ("word", quoted(&void.word)),
+            ("reason", quoted(&void.why)),
+        ])
+    });
+    let set = |name: &str| quoted(ceiling.settings.get(name));
     members([
         ("sha256", quoted(&series.sha256)),
         ("metric", quoted(metric)),
         ("load", quoted(load)),
         ("condition", quoted(&series.condition)),
+        ("burst_s", series.burst_s.to_string()),
         (
             "population",
             series.workload.population_objects().to_string(),
         ),
         ("commit", quoted(&series.commit)),
         ("executable_sha256", quoted(&series.executable)),
+        ("instance_type", set("instance")),
+        ("boot_id", set("boot")),
+        ("drives", set("drives")),
+        ("span_bytes", set("span")),
+        ("road", set("road")),
+        ("rung", set("rung")),
+        (
+            "ceiling_bytes_per_s",
+            format!("{:.0}", ceiling.payload_per_s),
+        ),
         ("shape", judged.stated("shape")),
         ("compare", judged.stated("compare")),
         ("clock", judged.stated("clock")),
         ("journal", judged.stated("journal")),
         ("run_phases", judged.stated("phases")),
         ("pairs_set", series.set.to_string()),
+        ("pairs", judged.whole.len().to_string()),
+        ("voids", listed(voids)),
     ])
 }

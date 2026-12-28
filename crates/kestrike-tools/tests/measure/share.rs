@@ -15,6 +15,7 @@ const CEILING: u64 = 100_000 * OBJECT;
 const SPAN: u64 = 64 << 30;
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 const NEXT: &str = "89abcdef0123456789abcdef0123456789abcdef";
+const SPREAD: [f64; 10] = [0.90, 0.92, 0.94, 0.91, 0.95, 0.93, 0.89, 0.96, 0.92, 0.94];
 
 type Edit = fn(&str, String) -> String;
 
@@ -364,10 +365,28 @@ fn said(value: &Value, path: &str) -> String {
     }
 }
 
-fn judged(series: &[Made]) -> Value {
+fn judged(series: &[Made]) -> (String, Value) {
     let (code, out, err, record) = Case::new(series).run();
-    assert_eq!((code, out.as_str(), err.as_str()), (Some(0), "", ""));
-    record
+    assert_eq!((code, err.as_str()), (Some(0), ""), "{out}");
+    let Value::Array(rows) = at(&record, "rows") else {
+        panic!("the rows are no list");
+    };
+    let lines: Vec<_> = out
+        .lines()
+        .map(|line| line.strip_prefix("SHARE "))
+        .collect();
+    let lines = lines
+        .into_iter()
+        .map(|line| parse(line.expect("a SHARE line").as_bytes()));
+    let lines: Vec<_> = lines.map(|line| line.expect("one object")).collect();
+    assert_eq!(&lines, rows);
+    (out, record)
+}
+
+fn stated(record: &Value, rows: &[(&str, &str)]) {
+    for (path, text) in rows {
+        assert_eq!(said(record, path), *text, "{path}");
+    }
 }
 
 fn refused(word: &str, reasons: &[&str], series: &[Made]) {
@@ -381,7 +400,7 @@ fn refused(word: &str, reasons: &[&str], series: &[Made]) {
         assert!(err.contains(reason), "{reason}: {err}");
     }
     assert_eq!(said(&record, "refusal.word"), word);
-    assert_eq!(*at(&record, "series"), Value::Array(Vec::new()));
+    assert_eq!(*at(&record, "rows"), Value::Array(Vec::new()));
 }
 
 fn edited(metric: &'static str, load: &'static str, edit: Edit) -> [Made; 1] {
@@ -389,6 +408,190 @@ fn edited(metric: &'static str, load: &'static str, edit: Edit) -> [Made; 1] {
         edit,
         ..made(metric, load)
     }]
+}
+
+fn states(record: &Value, row: usize, build: usize) -> Vec<String> {
+    match at(record, &format!("rows.{row}.builds.{build}.states")) {
+        Value::Object(held) => held
+            .iter()
+            .map(|(_, state)| match state {
+                Value::Text(state) => state.clone(),
+                other => panic!("a state is {other:?}"),
+            })
+            .collect(),
+        other => panic!("the states are {other:?}"),
+    }
+}
+
+#[test]
+fn ten_pairs_give_the_ratio_the_bound_and_the_share_worked_by_hand() {
+    let series = Made {
+        rates: SPREAD.to_vec(),
+        ..made("hit", "saturation")
+    };
+    let (_, record) = judged(&[series]);
+    let row = "rows.0.builds.0";
+    for (name, digits) in [
+        ("ratio", "0.9258"),
+        ("bound", "0.9130"),
+        ("share", "0.9258"),
+    ] {
+        let value = said(&record, &format!("{row}.{name}"));
+        let value: f64 = value.parse().expect("a number");
+        assert_eq!(format!("{value:.4}"), digits, "{name}");
+    }
+    assert_eq!(states(&record, 0, 0), ["met", "missed"]);
+    stated(
+        &record,
+        &[
+            ("rows.0.row", "hit.saturation.rate"),
+            ("rows.0.builds.0.limit", "owner-thread"),
+            ("rows.0.builds.0.one_queue_bytes_per_s", "4500000000"),
+            ("rows.0.builds.0.queue_pairs", "unstated"),
+            ("rows.0.builds.0.journal", "closed"),
+            ("series.0.compare", "edges"),
+            ("series.0.clock", "scripted"),
+            ("series.0.run_phases", "[load, steady, saturation]"),
+            ("series.0.population", "1000"),
+            ("series.0.burst_s", "20"),
+            ("series.0.rung", "depth 32 on 2 queues"),
+            ("series.0.pairs", "10"),
+        ],
+    );
+}
+
+#[test]
+fn a_cache_at_a_third_of_the_raw_rate_reads_missed_in_rate_and_delivered_with_no_void() {
+    let third = |load| Made {
+        rates: vec![1.0 / 3.0; 10],
+        ..made("hit", load)
+    };
+    let (_, record) = judged(&[third("saturation"), third("half")]);
+    assert_eq!(states(&record, 0, 0), ["missed", "missed"]);
+    assert_eq!(states(&record, 1, 0), ["missed", "missed"]);
+    stated(
+        &record,
+        &[
+            ("rows.0.builds.0.voids", "0"),
+            ("rows.1.row", "hit.half.delivered"),
+            ("rows.1.builds.0.ratio", "0.333333"),
+            ("rows.1.builds.0.voids", "0"),
+            ("rows.1.builds.0.limit", "owner-thread"),
+            ("rows.2.row", "hit.half.p90"),
+            ("rows.4.row", "hit.half.large-p99"),
+        ],
+    );
+}
+
+#[test]
+fn a_rate_at_its_bar_is_met_and_one_part_in_ten_thousand_below_is_not() {
+    let level = |rate: f64| {
+        let series = Made {
+            rates: vec![rate; 10],
+            ..made("hit", "saturation")
+        };
+        states(&judged(&[series]).1, 0, 0)
+    };
+    assert_eq!(level(0.90), ["met", "missed"]);
+    assert_eq!(level(0.8999), ["missed", "missed"]);
+    assert_eq!(level(0.95), ["met", "met"]);
+}
+
+#[test]
+fn a_p99_of_ratio_1_05_whose_upper_bound_is_1_12_reads_undecided() {
+    let series = Made {
+        latencies: [1.167, 0.945].repeat(5),
+        ..made("fill", "half")
+    };
+    let (_, record) = judged(&[series]);
+    stated(
+        &record,
+        &[
+            ("rows.1.row", "fill.half.p99"),
+            ("rows.1.builds.0.ratio", "1.050150"),
+            ("rows.1.builds.0.bound", "1.120079"),
+            ("rows.1.builds.0.limit", "unknown"),
+        ],
+    );
+    assert_eq!(states(&record, 1, 0), ["undecided"]);
+}
+
+#[test]
+fn two_builds_stand_side_by_side_in_each_row_in_the_order_of_the_call() {
+    let next = Made {
+        commit: NEXT,
+        rates: vec![0.96; 10],
+        ..made("mixed", "ninety")
+    };
+    let first = Made {
+        rates: vec![0.80; 10],
+        ..made("mixed", "ninety")
+    };
+    let (out, record) = judged(&[first, next]);
+    assert_eq!(out.lines().count(), 3);
+    stated(
+        &record,
+        &[
+            ("rows.0.row", "mixed.ninety.delivered"),
+            ("rows.0.builds.0.commit", COMMIT),
+            ("rows.0.builds.0.ratio", "0.800000"),
+            ("rows.0.builds.1.commit", NEXT),
+            ("rows.0.builds.1.ratio", "0.960000"),
+            ("rows.1.row", "mixed.ninety.hit-p99"),
+            ("rows.2.row", "mixed.ninety.fill-p99"),
+        ],
+    );
+    assert_eq!(states(&record, 0, 1), ["met", "met"]);
+}
+
+#[test]
+fn two_drives_at_0_95_of_their_summed_sweeps_are_judged_against_the_point_over_both() {
+    let series = Made {
+        drives: 2,
+        point_share: Some(0.95),
+        rates: vec![0.95; 10],
+        ..made("hit", "saturation")
+    };
+    let (_, record) = judged(std::slice::from_ref(&series));
+    stated(
+        &record,
+        &[
+            ("rows.0.builds.0.ratio", "1.000000"),
+            ("rows.0.builds.0.share", "1.000000"),
+            ("rows.0.builds.0.limit", "drive"),
+            ("series.0.ceiling_bytes_per_s", "12451840000"),
+        ],
+    );
+    let alone = Made {
+        point_share: None,
+        ..series
+    };
+    refused("ceiling", &["no raw point over them all"], &[alone]);
+}
+
+#[test]
+fn nine_whole_pairs_give_no_verdict_and_name_the_void() {
+    let absent = edited("hit", "saturation", |name, text| {
+        let Some((ahead, _)) = text
+            .rsplit_once("\"cache\": {")
+            .filter(|_| name == "series")
+        else {
+            return text;
+        };
+        format!("{ahead}\"cache\": null}}]}}")
+    });
+    let (_, record) = judged(&absent);
+    assert_eq!(states(&record, 0, 0), ["no verdict", "no verdict"]);
+    stated(
+        &record,
+        &[
+            ("rows.0.builds.0.pairs", "9"),
+            ("rows.0.builds.0.ratio", "null"),
+            ("rows.0.builds.0.unjudged", "9 whole pairs, under 10"),
+            ("series.0.voids.0.pair", "10"),
+            ("series.0.voids.0.word", "absent"),
+        ],
+    );
 }
 
 type Unequal = (&'static str, &'static str, &'static str, Edit);
@@ -531,10 +734,26 @@ fn each_unequal_setting_of_a_pair_is_refused_with_both_sides_printed() {
     });
     let reasons = ["planned length", "65536000 bytes", "65536001 bytes"];
     refused("unlike", &reasons, &bytes);
+    let ahead = edited("hit", "saturation", |name, text| match name {
+        "raw-3" => swapped(text, "\"burst_s\": 20", "\"burst_s\": 5"),
+        _ => text,
+    });
+    let reasons = [
+        "burst left out",
+        "burst left out: 20 seconds",
+        "burst left out: 5 seconds",
+    ];
+    refused("unlike", &reasons, &ahead);
+    let shape = edited("hit", "saturation", |name, text| match name {
+        "raw-3" => swapped(text, "\"queues\": 2", "\"queues\": 4"),
+        _ => text,
+    });
+    let reasons = ["rung", "depth 32 on 2 queues", "depth 32 on 4 queues"];
+    refused("unlike", &reasons, &shape);
 }
 
 #[test]
-fn a_drive_more_on_one_side_and_a_second_build_or_shape_in_one_series_are_refused() {
+fn a_drive_more_on_one_side_two_roads_and_a_second_build_or_shape_in_one_series_are_refused() {
     let one = Made {
         drives: 2,
         point_share: Some(1.0),
@@ -550,6 +769,25 @@ fn a_drive_more_on_one_side_and_a_second_build_or_shape_in_one_series_are_refuse
     };
     let reasons = ["count of drives: 2", "count of drives: 1"];
     refused("unlike", &reasons, &[one]);
+    let road: Edit = |name, text| match name {
+        "raw-3" => swapped(text, "\"road\": \"kernel\"", "\"road\": \"spdk\""),
+        _ => text,
+    };
+    refused(
+        "unlike",
+        &["road: kernel", "road: spdk"],
+        &edited("hit", "half", road),
+    );
+    let roads = Made {
+        drives: 2,
+        point_share: Some(1.0),
+        edit: |name, text| match name {
+            "sweep-1" => swapped(text, "\"road\": \"kernel\"", "\"road\": \"spdk\""),
+            _ => text,
+        },
+        ..made("hit", "saturation")
+    };
+    refused("unlike", &["road: kernel", "road: spdk"], &[roads]);
     let build: Edit = |name, text| match name {
         "cache-3" => swapped(text, COMMIT, NEXT),
         _ => text,
@@ -586,7 +824,57 @@ fn a_drive_more_on_one_side_and_a_second_build_or_shape_in_one_series_are_refuse
 }
 
 #[test]
-fn a_condition_a_count_an_order_and_a_file_of_another_digest_are_refused_by_their_words() {
+fn a_ceiling_of_another_boot_unsettled_or_of_other_drives_is_refused() {
+    let boot: Edit = |name, text| match name {
+        "sweep-0" => swapped(text, "boot-1", "boot-0"),
+        _ => text,
+    };
+    refused(
+        "unlike",
+        &["boot-0", "boot-1"],
+        &edited("hit", "half", boot),
+    );
+    let later = Made {
+        point_share: Some(1.0),
+        edit: boot,
+        ..made("hit", "saturation")
+    };
+    judged(&[later]);
+    let open: Edit = |name, text| match name {
+        "sweep-0" => swapped(text, "\"bound\": \"drive\"", "\"bound\": \"unsettled\""),
+        _ => text,
+    };
+    refused(
+        "ceiling",
+        &["reads unsettled"],
+        &edited("hit", "half", open),
+    );
+    let other = Made {
+        drives: 2,
+        point_share: Some(1.0),
+        edit: |name, text| match name {
+            "sweep-1" => swapped(text, "DRIVE1", "DRIVE7"),
+            _ => text,
+        },
+        ..made("hit", "saturation")
+    };
+    refused("ceiling", &["DRIVE7", "DRIVE1"], &[other]);
+    let offered: Edit = |name, text| match name.split_once('-') {
+        Some(("raw", at)) if !at.starts_with("state") => {
+            swapped(text, "\"asked_per_s\": 50000", "\"asked_per_s\": 60000")
+        }
+        _ if name == "workload" => swapped(text, "50000", "60000"),
+        _ => text,
+    };
+    refused(
+        "unlike",
+        &["3932160000", "3276800000"],
+        &edited("hit", "half", offered),
+    );
+}
+
+#[test]
+fn a_condition_a_count_an_order_a_digest_and_a_volatile_write_cache_are_refused_by_their_words() {
     let sustained: Edit = |name, text| match name {
         "series" => swapped(
             text,
@@ -632,6 +920,13 @@ fn a_condition_a_count_an_order_and_a_file_of_another_digest_are_refused_by_thei
         &["pair 2", "[601000000, 600000000, 661000900]"],
         &edited("hit", "half", early),
     );
+    let volatile: Edit = |_, text| text.replace("write through", "write back");
+    refused(
+        "volatile",
+        &["write back"],
+        &edited("fill", "half", volatile),
+    );
+    judged(&edited("hit", "half", volatile));
     let digest: Edit = |name, text| match name {
         "series" => {
             let (ahead, behind) = text.split_once("raw-3\", \"sha256\": \"").expect("raw-3");
@@ -660,12 +955,178 @@ fn a_condition_a_count_an_order_and_a_file_of_another_digest_are_refused_by_thei
 }
 
 #[test]
+fn each_planted_fault_of_a_run_voids_its_pair_by_name() {
+    let rows: [(&str, Edit); 9] = [
+        ("idle", |name, text| match name {
+            "raw-3" => swapped(
+                text,
+                "\"load\": \"random-read\"",
+                "\"load\": \"random-read\"",
+            )
+            .replacen("\"bytes_per_s\": 6553600000", "\"bytes_per_s\": 1000", 1),
+            _ => text,
+        }),
+        ("generator", |name, text| match name {
+            "cache-3" => refusal(text, "generator"),
+            _ => text,
+        }),
+        ("doubled", |name, text| match name {
+            "cache-3" => refusal(text, "doubled"),
+            _ => text,
+        }),
+        ("stale", |name, text| match name {
+            "cache-3" => refusal(text, "stale"),
+            _ => text,
+        }),
+        ("cut", |name, text| match name {
+            "raw-3" => {
+                let text = swapped(text, "\"exit\": 0", "\"exit\": 1");
+                swapped(text, "\"refusal\": null", "\"refusal\": \"the limit\"")
+            }
+            _ => text,
+        }),
+        ("failed", |name, text| match name {
+            "cache-3" => swapped(
+                text,
+                "\"refused\": 0, \"failed\": 0",
+                "\"refused\": 60, \"failed\": 41",
+            ),
+            _ => text,
+        }),
+        ("short", |name, text| match name {
+            "cache-3" => {
+                let (ahead, _) = text.rsplit_once("\"settled\"").expect("the settled rate");
+                let (_, behind) = text
+                    .rsplit_once("}], \"latency\"")
+                    .expect("the phases' end");
+                format!("{ahead}\"settled\": null}}], \"latency\"{behind}")
+            }
+            _ => text,
+        }),
+        ("band", |name, text| match name {
+            "raw-3" => swapped(
+                text,
+                "\"payload_bytes_per_s\": 13107200000",
+                "\"payload_bytes_per_s\": 15204352000",
+            ),
+            _ => text,
+        }),
+        ("late", |name, text| match name {
+            "series" => {
+                let own = "\"released_us\": 661000000";
+                swapped(text, own, "\"released_us\": 662000001")
+                    .replace("\"first_us\": 661000900", "\"first_us\": 662000901")
+            }
+            _ => text,
+        }),
+    ];
+    for (word, edit) in rows {
+        let series = Made {
+            drives: 2,
+            point_share: Some(1.0),
+            edit,
+            ..made("hit", "saturation")
+        };
+        let (_, record) = judged(&[series]);
+        let voids = at(&record, "series.0.voids");
+        assert!(
+            matches!(voids, Value::Array(voids) if voids.len() == 1),
+            "{word}: {voids:?}"
+        );
+        assert_eq!(said(&record, "series.0.voids.0.word"), word);
+    }
+}
+
+fn refusal(text: String, word: &str) -> String {
+    let text = swapped(text, "\"exit\": 0", "\"exit\": 1");
+    let stated = format!("\"refusal\": {{\"word\": \"{word}\", \"reason\": \"made\"}}");
+    swapped(text, "\"refusal\": null", &stated)
+}
+
+#[test]
+fn two_pairs_void_by_the_cache_s_own_failures_or_a_raw_mean_off_the_ceiling_give_no_verdict() {
+    let failing: Edit = |name, text| match name {
+        "cache-3" | "cache-4" => swapped(text, "\"failed\": 0", "\"failed\": 101"),
+        _ => text,
+    };
+    let one: Edit = |name, text| match name {
+        "cache-3" => swapped(text, "\"failed\": 0", "\"failed\": 101"),
+        _ => text,
+    };
+    let twelve = |edit| Made {
+        rates: vec![1.0; 12],
+        latencies: vec![1.0; 12],
+        edit,
+        ..made("hit", "half")
+    };
+    assert_eq!(states(&judged(&[twelve(one)]).1, 0, 0), ["met", "met"]);
+    let (_, record) = judged(&[twelve(failing)]);
+    assert_eq!(states(&record, 0, 0), ["no verdict", "no verdict"]);
+    let why = said(&record, "rows.0.builds.0.unjudged");
+    assert!(why.contains("the cache's own refusals"), "{why}");
+    let low: Edit = |name, text| match name.split_once('-') {
+        Some(("raw", at)) if !at.starts_with("state") => swapped(
+            text,
+            "\"payload_bytes_per_s\": 6553600000",
+            "\"payload_bytes_per_s\": 6291456000",
+        ),
+        _ => text,
+    };
+    let (_, record) = judged(&edited("hit", "saturation", low));
+    let why = said(&record, "rows.0.builds.0.unjudged");
+    assert!(why.contains("mean is 0.9600 of the ceiling"), "{why}");
+}
+
+#[test]
+fn a_raw_side_whose_first_seconds_are_faster_reads_as_an_even_one_does() {
+    let fast: Edit = |name, text| match name.split_once('-') {
+        Some(("raw", at)) if !at.starts_with("state") => {
+            let (ahead, behind) = text.split_once("\"rungs\"").expect("the rungs");
+            let behind = swapped(behind.to_owned(), "6553600000", "9830400000");
+            format!("{ahead}\"rungs\"{behind}")
+        }
+        _ => text,
+    };
+    for metric in ["hit", "fill", "mixed"] {
+        let even = Made {
+            rates: SPREAD.to_vec(),
+            ..made(metric, "saturation")
+        };
+        let burst = Made {
+            edit: fast,
+            ..even.clone()
+        };
+        assert_eq!(judged(&[burst]).0, judged(&[even]).0, "{metric}");
+    }
+}
+
+#[test]
+fn a_fill_leaves_out_the_bytes_that_the_ceiling_moves_in_the_burst_s_seconds() {
+    judged(&[made("fill", "saturation")]);
+    let less: Edit = |name, text| match name {
+        "cache-3" => swapped(
+            text,
+            "\"burst_bytes\": 131072000000",
+            "\"burst_bytes\": 65536000000",
+        ),
+        _ => text,
+    };
+    let reasons = ["131072000000 bytes", "65536000000 bytes"];
+    refused("unlike", &reasons, &edited("fill", "saturation", less));
+    let short: Edit = |name, text| match name {
+        "series" => swapped(text, "\"burst_s\": 20", "\"burst_s\": 4"),
+        _ => text,
+    };
+    refused("unread", &["under 5"], &edited("hit", "saturation", short));
+}
+
+#[test]
 fn a_call_holds_the_loads_of_two_builds_once_each_and_the_record_names_what_a_series_ran() {
     let next = Made {
         commit: NEXT,
         ..made("mixed", "ninety")
     };
-    let record = judged(&[
+    let (_, record) = judged(&[
         made("mixed", "ninety"),
         next.clone(),
         made("mixed", "saturation"),

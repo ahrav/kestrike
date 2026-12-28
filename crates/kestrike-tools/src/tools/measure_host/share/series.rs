@@ -7,6 +7,7 @@ use crate::measure::workload::Workload;
 
 const FILE_MAX_BYTES: u64 = 1 << 26;
 const FORM: u64 = 1;
+const BURST_LEAST_S: u64 = 5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Metric {
@@ -63,6 +64,13 @@ impl Doc {
         }
     }
 
+    pub(super) fn figure(&self, path: &str) -> Result<f64, String> {
+        match self.number(path)? {
+            0 => Err(format!("{} reads 0 at {path}", self.name)),
+            number => Ok(number as f64),
+        }
+    }
+
     pub(super) fn count(&self, path: &str) -> Result<usize, String> {
         match self.at(path)? {
             Value::Array(items) => Ok(items.len()),
@@ -94,10 +102,15 @@ pub(super) struct Side {
     pub(super) first_us: u64,
 }
 
+pub(super) struct Cache {
+    pub(super) side: Side,
+    pub(super) busy: Vec<Doc>,
+}
+
 pub(super) struct Pair {
     pub(super) raw_first: bool,
     pub(super) raw: Option<Side>,
-    pub(super) cache: Option<Side>,
+    pub(super) cache: Option<Cache>,
 }
 
 pub(super) struct Series {
@@ -105,11 +118,14 @@ pub(super) struct Series {
     pub(super) sha256: String,
     pub(super) metric: Metric,
     pub(super) load: Load,
+    pub(super) burst_s: u64,
     pub(super) condition: String,
     pub(super) commit: String,
     pub(super) executable: String,
     pub(super) workload: Workload,
     pub(super) sizes: Workload,
+    pub(super) sweeps: Vec<Doc>,
+    pub(super) point: Option<Side>,
     pub(super) set: u64,
     pub(super) pairs: Vec<Pair>,
 }
@@ -170,7 +186,33 @@ impl Reader<'_> {
         }))
     }
 
-    fn pair(&self, at: usize) -> Result<Pair, String> {
+    fn cache(&self, path: &str, metric: Metric) -> Result<Option<Cache>, String> {
+        let Some(side) = self.side(path, &["busy"])? else {
+            return Ok(None);
+        };
+        let lines = format!("{path}.busy");
+        let (word, phase) = match metric {
+            Metric::Fill => ("FILL-BUSY ", "load"),
+            Metric::Hit | Metric::Mixed => ("BUSY ", "saturation"),
+        };
+        let line = |at: usize| {
+            let place = format!("{lines}.{at}");
+            let object = self.doc.text(&place)?.strip_prefix(word);
+            let object = object.ok_or(format!("{place} is no line {}", word.trim_end()))?;
+            let value = reader::parse(object.as_bytes());
+            let value = value.map_err(|fault| format!("{place}: {fault}"))?;
+            let line = Doc { name: place, value };
+            match line.text("phase")? == phase {
+                true => Ok(line),
+                false => Err(format!("{} is not of the phase {phase}", line.name)),
+            }
+        };
+        let busy = (0..self.doc.count(&lines)?).map(line);
+        let busy = busy.collect::<Result<_, String>>()?;
+        Ok(Some(Cache { side, busy }))
+    }
+
+    fn pair(&self, at: usize, metric: Metric) -> Result<Pair, String> {
         let path = format!("pairs.{at}");
         self.doc.exactly(&path, &["first", "raw", "cache"])?;
         let raw_first = match self.doc.text(&format!("{path}.first"))? {
@@ -181,7 +223,7 @@ impl Reader<'_> {
         Ok(Pair {
             raw_first,
             raw: self.side(&format!("{path}.raw"), &[])?,
-            cache: self.side(&format!("{path}.cache"), &["busy"])?,
+            cache: self.cache(&format!("{path}.cache"), metric)?,
         })
     }
 }
@@ -219,6 +261,12 @@ impl Series {
         if doc.number("form")? != FORM {
             return Err("its form is not 1".to_owned());
         }
+        let burst_s = doc.number("burst_s")?;
+        if burst_s < BURST_LEAST_S {
+            return Err(format!(
+                "its burst_s reads {burst_s}, under {BURST_LEAST_S}"
+            ));
+        }
         let metric = match doc.text("metric")? {
             "hit" => Metric::Hit,
             "fill" => Metric::Fill,
@@ -235,17 +283,22 @@ impl Series {
         let dir = parent.unwrap_or(Path::new("."));
         let reader = Reader { dir, doc };
         let doc = &reader.doc;
-        let pairs = (0..doc.count("pairs")?).map(|at| reader.pair(at));
+        let sweeps = 0..doc.count("ceiling.sweeps")?;
+        let sweeps = sweeps.map(|at| reader.record(&format!("ceiling.sweeps.{at}")));
+        let pairs = (0..doc.count("pairs")?).map(|at| reader.pair(at, metric));
         Ok(Series {
             name: name.to_owned(),
             sha256: sha256::hex(bytes),
             metric,
             load,
+            burst_s,
             condition: doc.text("condition")?.to_owned(),
             commit: doc.text("build.commit")?.to_owned(),
             executable: doc.text("build.executable_sha256")?.to_owned(),
             workload: reader.workload("workload")?,
             sizes: reader.workload("sizes")?,
+            sweeps: sweeps.collect::<Result<_, _>>()?,
+            point: reader.side("ceiling.point", &[])?,
             set: doc.number("pairs_set")?,
             pairs: pairs.collect::<Result<_, _>>()?,
         })
