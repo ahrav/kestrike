@@ -532,7 +532,7 @@ impl<'t> ExtentAllocator<'t> {
     ///
     /// # Panics
     ///
-    /// On an address-ordered volume or one of several parts, and for a `count` that [`part_count`](parts::part_count) of the payload does not return for `count`, which holds for 1 and for a power of two from 8 to 64 whose share of the payload holds three periods. Both checks precede any change.
+    /// On an address-ordered volume or one of several parts, and for a `count` that [`part_count`](parts::part_count) of the payload does not return for `count`, which holds for 1 and, on a payload whose eighth holds three periods, for 8. Both checks precede any change.
     pub(crate) fn place_in_parts(&mut self, count: u64) {
         assert!(
             self.root.places == 0 && self.root.parts == 1,
