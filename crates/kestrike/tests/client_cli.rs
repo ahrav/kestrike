@@ -1,5 +1,6 @@
 //! `kestrike-client` refuses its words before any effect, and at 2 also
-//! where its error stream takes no byte, answers `check`
+//! where its error stream takes no byte, answers `--help` with its usage on
+//! standard output at 0, answers `check`
 //! with one line, written with no lock held, runs the stop's words
 //! whatever the records read and
 //! judges the end record behind them, ends a start that cannot run
