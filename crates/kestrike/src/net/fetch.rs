@@ -1122,7 +1122,6 @@ impl<'p> FetchCore<'p> {
             && fetch.peer == peer
             && fetch.epoch == header.epoch
             && fetch.key == header.key
-            && fetch.manifest == Some(manifest)
             && fetch.fits(header, manifest)
             && self.held[entries(id, window).start + fetch.entry_of(header.index, window)]
                 .is_none())

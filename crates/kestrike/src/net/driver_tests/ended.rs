@@ -871,8 +871,8 @@ fn a_get_cancelled_with_its_fragments_on_the_link_gives_no_byte() {
             }
             assert_eq!(
                 scene.net.borrow().pending(0),
-                4,
-                "premise: the get's START and its three fragments stand on the link"
+                3,
+                "premise: the get's three fragments stand on the link"
             );
             assert!(scene.cancel(id), "a get in flight takes a cancel");
             scene.held = false;
