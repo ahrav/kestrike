@@ -986,7 +986,13 @@ period and one tick period, while each read of the report source returns the
 newest sealed report. A pause of the agent between the clock reading that it
 hands to `Agent::turn` and the delivery of that turn's report adds its length
 to the real age and is in no term: the seal dates the attempt by that
-reading. The end's last reads and its write follow the end's reading and are
+reading. A caller of `Agent::turn` hands over in that reading the time at
+which each datagram of the turn came: the turn gives it to the detector as
+the receipt time of every heartbeat (`Agent::admit`), so a datagram that
+waited for its turn counts as received at the reading, later than it came,
+and that reading dates the evidence that its sender was heard
+(`Watch::admit`). The end's last reads and its write follow the end's
+reading and are
 not counted, so neither figure is a deadline for the write.
 
 Behind the owner's ended entry the end of another displaced host needs the
