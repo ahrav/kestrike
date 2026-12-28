@@ -753,7 +753,8 @@ fn identity_slip(error: &IdentityError, arguments: &Arguments) -> Option<Slip> {
         IdentityError::NotFound => Slip::of(
             format!(
                 "no controller on the kernel's nvme driver, which /sys/class/nvme lists, carries \
-                 the serial {looked_up}"
+                 the serial {looked_up}; a controller on vfio-pci or on no driver has no entry \
+                 in that listing"
             ),
             format!(
                 "give the --volume, and for an instance storage disk the --serial, of a volume \
@@ -1304,22 +1305,35 @@ fn other_owner_slip(
             format!(
                 "{other} is of the running boot of this instance and names the PCI address \
                  {bdf}, where a device of this command stands: a record of the running boot \
-                 holds the device at its address, which its owner bound in this boot"
+                 holds the device at its address, where its owner bound a device in this boot"
             ),
             format!(
-                "that owner's release, with the directories as its bind named them, returns \
-                 the device and removes that record, and its operator rules on it; {kept}"
+                "where the binding meant belongs to another directory, give that one as \
+                 --state-dir; otherwise that owner's release, with the directories as its bind \
+                 named them, ends that binding and removes that record, and its operator rules \
+                 on it; {kept}"
             ),
         ),
-        OtherRecord::Named { boot } => (
-            format!(
-                "{other} is of the earlier boot {boot} of this instance and names the serial \
-                 of this command's controller or the ID of its ENI, the device at {bdf}: a \
-                 record of an earlier boot holds the device that carries its serial or its ENI \
-                 ID, at whatever address that device stands"
-            ),
-            format!("two state directories name one device: {rules}; {kept}"),
-        ),
+        OtherRecord::Named { boot, at } => {
+            let binds = matches!(arguments.action, Action::Bind(_));
+            let names = match (binds, &arguments.volume, &arguments.eni) {
+                (true, Some(_), None) => "the serial of this command's controller",
+                (true, None, Some(_)) => "the ID of this command's ENI",
+                _ => "the serial of this command's controller or the ID of its ENI",
+            };
+            (
+                format!(
+                    "{other} is of the earlier boot {boot} of this instance and names {names}, \
+                     the device at {bdf}, which that record names at {at}: a record of an \
+                     earlier boot holds the device that carries its serial or its ENI ID, at \
+                     whatever address that device stands"
+                ),
+                format!(
+                    "where the binding meant belongs to another directory, give that one as \
+                     --state-dir; where two state directories name one device, {rules}; {kept}"
+                ),
+            )
+        }
         OtherRecord::Unheld { boot } => (
             format!(
                 "{other} is of the earlier boot {boot} of this instance and names the PCI \
@@ -5740,7 +5754,7 @@ mod tests {
                 "kestrike-bind: identity: not-found",
                 &[
                     nvme,
-                    "carries the serial vol0123456789abcdef0, the vol form of --volume vol-0123456789abcdef0",
+                    "carries the serial vol0123456789abcdef0, the vol form of --volume vol-0123456789abcdef0; a controller on vfio-pci or on no driver has no entry in that listing",
                 ],
                 &["give the --volume", release],
             ),
@@ -6360,6 +6374,10 @@ mod tests {
         };
         let first = "kestrike-bind: OtherOwner { bdf: \"0000:00:1f.0\", state_dir: \"/run/b\" }";
         let boot = || "6f2a9a1c-0000-4000-8000-000000000001".to_owned();
+        let named = || OtherRecord::Named {
+            boot: boot(),
+            at: "0000:00:1d.0".to_owned(),
+        };
         let other = "the record /run/b/mappings, of the state directory of another owner that \
                      this command names as --other-state-dir,";
         let kept = "keep every --other-state-dir of this command, and where that owner cannot \
@@ -6374,24 +6392,53 @@ mod tests {
             &[
                 other,
                 "is of the running boot of this instance and names the PCI address \
-                 0000:00:1f.0, where a device of this command stands",
+                 0000:00:1f.0, where a device of this command stands: a record of the running \
+                 boot holds the device at its address, where its owner bound a device in this \
+                 boot",
             ],
             &[
-                "that owner's release, with the directories as its bind named them, returns \
-                 the device and removes that record",
+                "where the binding meant belongs to another directory, give that one as \
+                 --state-dir; otherwise that owner's release, with the directories as its bind \
+                 named them, ends that binding and removes that record",
                 kept,
             ],
         );
+        let moved = "where the binding meant belongs to another directory, give that one as \
+                     --state-dir; where two state directories name one device, that owner's \
+                     operator rules";
         assert_slip(
-            &bind_lines(&refused(OtherRecord::Named { boot: boot() }), &bind, None),
+            &bind_lines(&refused(named()), &bind, None),
             first,
             &[
                 other,
                 "is of the earlier boot 6f2a9a1c-0000-4000-8000-000000000001 of this instance \
-                 and names the serial of this command's controller or the ID of its ENI, the \
-                 device at 0000:00:1f.0",
+                 and names the serial of this command's controller, the device at 0000:00:1f.0, \
+                 which that record names at 0000:00:1d.0: a record of an earlier boot",
             ],
-            &["two state directories name one device", rules, kept],
+            &[moved, rules, kept],
+        );
+        let eni = "eni-0123456789abcdef0";
+        let eni = request(&[
+            "--wc-manifest",
+            MANIFEST,
+            "--eni",
+            eni,
+            "--peer",
+            "10.0.1.9",
+        ]);
+        let lines = bind_lines(&refused(named()), &eni, None);
+        assert!(
+            lines[1].contains("and names the ID of this command's ENI, the device at"),
+            "{lines:#?}"
+        );
+        let freeing = release_request(&["--other-state-dir", "/run/b"]);
+        let lines = bind_lines(&refused(named()), &freeing, None);
+        assert!(
+            lines[1].contains(
+                "and names the serial of this command's controller or the ID of its ENI, the \
+                 device at"
+            ),
+            "{lines:#?}"
         );
         let release = release_request(&["--other-state-dir", "/run/b"]);
         assert_slip(
