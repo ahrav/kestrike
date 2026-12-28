@@ -52,7 +52,7 @@ fn judged(paths: &[Vec<u8>], marked: &HashMap<Vec<u8>, String>) -> Vec<Finding> 
             (path.clone(), mark)
         })
         .collect();
-    findings(&entries, &marked, &[], &[])
+    findings(&entries, &marked, &[], &[], false)
 }
 
 #[test]
@@ -397,12 +397,18 @@ fn a_path_listed_as_a_link_and_as_a_file_is_covered_as_a_file() {
     for both in [[false, true], [true, false]] {
         let entries = both.map(record);
         assert!(
-            findings(&entries, &HashMap::new(), &admitted, &[]).is_empty(),
+            findings(&entries, &HashMap::new(), &admitted, &[], false).is_empty(),
             "{both:?}"
         );
     }
     assert_eq!(
-        lines(&findings(&[record(false)], &HashMap::new(), &admitted, &[])),
+        lines(&findings(
+            &[record(false)],
+            &HashMap::new(),
+            &admitted,
+            &[],
+            false
+        )),
         [
             "refuses bench-path:bench/a.txt has a component named bench\n",
             "refuses stale-admission:bench/a.txt admits no path the scan refuses\n",

@@ -9,9 +9,11 @@ use std::os::unix::ffi::OsStrExt;
 use super::TOOL;
 use super::admissions::{ADMISSIONS, MANIFEST, admissions};
 use super::manifests::{self, on_stack};
-use super::rules::{Entry, Finding, findings, marked_lines, tree_entries};
+use super::rules::{Entry, Finding, PROFILE, RECORD, findings, marked_lines, tree_entries};
 use crate::environ::{Environ, set};
 use crate::git;
+use crate::json::{self, Value};
+use crate::python::hexdigest;
 use crate::stream::emit;
 use crate::text::{Text, strip_str};
 
@@ -149,7 +151,10 @@ fn judged(environ: &Environ, head: &OsStr) -> Result<(String, Vec<Finding>), Unj
     let entries = tree_entries(&read(environ, &words, &[0])?);
     let reads: Vec<&Entry> = entries
         .iter()
-        .filter(|entry| entry.path == ADMISSIONS.as_bytes() || manifest(entry))
+        .filter(|entry| {
+            let named = [ADMISSIONS, PROFILE, RECORD];
+            named.iter().any(|path| entry.path == path.as_bytes()) || manifest(entry)
+        })
         .collect();
     let lookup = (!listed(environ, &commit, &reads)).then_some(commit.as_str());
     let twice = |path: &[u8]| {
@@ -223,7 +228,50 @@ fn judged(environ: &Environ, head: &OsStr) -> Result<(String, Vec<Finding>), Unj
             ))
         })?
     };
-    Ok((commit, findings(&entries, &marked, &admitted, &parsed)))
+    let sealed = sealed(environ, &entries, lookup);
+    Ok((
+        commit,
+        findings(&entries, &marked, &admitted, &parsed, sealed),
+    ))
+}
+
+/// The scan reads a profile of at most this many bytes.
+const PROFILE_BOUND: u64 = 4 << 20;
+
+/// `sealed` is `true` where the tree lists [`PROFILE`] and [`RECORD`] once each, both regular files,
+/// the record is a JSON object with no repeated key whose `sha256` is a string, and that string is
+/// the SHA-256 of the profile's blob in lowercase hexadecimal digits. A blob the scan cannot read, a
+/// profile above [`PROFILE_BOUND`] and a record of another form give `false`, so the profile keeps
+/// its refusal: only a complete read of both blobs admits it.
+fn sealed(environ: &Environ, entries: &[Entry], lookup: Option<&str>) -> bool {
+    let one = |path: &str| {
+        let mut listed = entries.iter().filter(|entry| entry.path == path.as_bytes());
+        listed.next().filter(|_| listed.next().is_none())
+    };
+    let (Some(profile), Some(record)) = (one(PROFILE), one(RECORD)) else {
+        return false;
+    };
+    let Ok(text) = blob_text(environ, record, &Text::from(RECORD), lookup) else {
+        return false;
+    };
+    let stated = on_stack(|| match json::parse_unique(&text) {
+        Ok(Value::Object(record)) => match record.get("sha256") {
+            Some(Value::String(digest)) => digest.to_str().map(str::to_owned),
+            _ => None,
+        },
+        _ => None,
+    });
+    let Ok(Some(stated)) = stated else {
+        return false;
+    };
+    blob(
+        environ,
+        profile,
+        &Text::from(PROFILE),
+        lookup,
+        PROFILE_BOUND,
+    )
+    .is_ok_and(|bytes| hexdigest(&bytes) == stated)
 }
 
 fn manifest(entry: &Entry) -> bool {
@@ -271,28 +319,40 @@ fn listed(environ: &Environ, commit: &str, reads: &[&Entry]) -> bool {
         })
 }
 
-/// The scan rejects a manifest or an admissions file whose listed size or whose read exceeds this
-/// many bytes.
+/// The scan rejects a manifest, an admissions file or a profile's record whose listed size or whose
+/// read exceeds this many bytes.
 const BOUND: u64 = 1 << 20;
 
-/// `blob_text` reads the blob of `entry` by its object id and returns its text. It refuses, in this
-/// order, a non-regular entry, a listed size above [`BOUND`], a missing object id, a `<lookup>:<path>`
-/// that `git rev-parse` fails on or resolves to another object where `lookup` names a commit, a failed
-/// read, returned bytes above [`BOUND`] and invalid UTF-8. Each error displays `path` using
-/// [`Text`]'s `Display` implementation.
+/// `blob_text` returns the text of the blob [`blob`] reads under [`BOUND`], and refuses what `blob`
+/// refuses, then invalid UTF-8. Each error displays `path` using [`Text`]'s `Display` implementation.
 fn blob_text(
     environ: &Environ,
     entry: &Entry,
     path: &Text,
     lookup: Option<&str>,
 ) -> Result<String, Unjudged> {
+    String::from_utf8(blob(environ, entry, path, lookup, BOUND)?)
+        .map_err(|error| Unjudged::Failed(format!("{path}: {}", error.utf8_error())))
+}
+
+/// `blob` reads the blob of `entry` by its object id and returns its bytes. It refuses, in this
+/// order, a non-regular entry, a listed size above `bound`, a missing object id, a `<lookup>:<path>`
+/// that `git rev-parse` fails on or resolves to another object where `lookup` names a commit, a failed
+/// read and returned bytes above `bound`.
+fn blob(
+    environ: &Environ,
+    entry: &Entry,
+    path: &Text,
+    lookup: Option<&str>,
+    bound: u64,
+) -> Result<Vec<u8>, Unjudged> {
     if !entry.regular {
         return Err(Unjudged::Failed(format!(
             "{path} is a link or a submodule, and no regular file"
         )));
     }
-    if let Some(size) = entry.size.filter(|&size| size > BOUND) {
-        return Err(over(path, size));
+    if let Some(size) = entry.size.filter(|&size| size > bound) {
+        return Err(over(path, size, bound));
     }
     let Some(id) = &entry.id else {
         return Err(Unjudged::Failed(format!(
@@ -325,16 +385,15 @@ fn blob_text(
     ];
     let bytes = read(environ, &words, &[0]).map_err(at_path)?;
     let size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
-    if size > BOUND {
-        return Err(over(path, size));
+    if size > bound {
+        return Err(over(path, size, bound));
     }
-    String::from_utf8(bytes)
-        .map_err(|error| Unjudged::Failed(format!("{path}: {}", error.utf8_error())))
+    Ok(bytes)
 }
 
-fn over(path: &Text, size: u64) -> Unjudged {
+fn over(path: &Text, size: u64, bound: u64) -> Unjudged {
     Unjudged::Failed(format!(
-        "{path} holds {size} bytes, over the {BOUND} the scan reads"
+        "{path} holds {size} bytes, over the {bound} the scan reads"
     ))
 }
 

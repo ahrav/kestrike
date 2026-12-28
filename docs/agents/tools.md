@@ -2184,7 +2184,14 @@ scan-research-artifacts.py of the repository's history at commit
   line. Where `git grep` exits 0 or 1 beside an error for a blob Git cannot read, such as one a partial
   clone has not fetched, that file is judged by its path alone, as the script judges it.
 - `profile-output`: the file's base name is one a profiler writes, a row of `PROFILE_OUTPUT` in
-  `crates/kestrike-tools/src/research_artifacts/rules.rs`.
+  `crates/kestrike-tools/src/research_artifacts/rules.rs`. One file passes: the profile that guides the
+  release build, `crates/kestrike/profile/aarch64.profdata`, where an entry of the admissions file has
+  exactly that `path` and the SHA-256 of the file's blob is the member `sha256` of the record
+  `crates/kestrike/profile/aarch64.json` of the same tree, 64 lowercase hexadecimal digits in a JSON
+  object with no repeated key. The scan reads a record of at most 1,048,576 bytes and a profile of at
+  most 4,194,304. A record or a profile it cannot read whole, a record of another form, a link at
+  either path and a directory entry in the admissions file leave the profile refused, and every other
+  profile is refused whatever entry names it.
 - `stale-admission`: an entry of the admissions file admits nothing the scan refuses in the tree.
 
 The admissions file is `verification/end-to-end-benchmarks.json` at the head: a JSON object whose one
@@ -2205,7 +2212,9 @@ whether it is in use, by a target it admits or by a covered file that credits it
 credits them where one of its attribute lines has ASCII white space alone ahead of its `#` and ASCII
 alone from the line's start through the first `bench` or `feature` behind that `#`. `name`
 and `reason` each hold a character that is not white space. No entry admits a path that is a link or a
-submodule, a profiler's output, or a harness crate by its path. A tree without the file admits nothing.
+submodule, a profiler's output other than the one profile `profile-output` passes, or a harness crate by
+its path. The entry of that profile is in use where the scan passes the profile. A tree without the
+file admits nothing.
 
 Exit 0 passes and writes nothing. Exit 1 is a refusal: the lines, sorted by class, path and detail, then
 one summary line on standard error. Exit 2 is a Git command that failed, such as a head Git cannot read,

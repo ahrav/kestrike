@@ -47,6 +47,14 @@ static FEATURE_ATTRIBUTE: LazyLock<Regex> = LazyLock::new(|| {
     ))
 });
 
+/// The one profiler's output a tree may hold: the profile that guides the release build on AArch64. An
+/// admission whose path is this one admits the file where its bytes are those [`RECORD`] states.
+pub const PROFILE: &str = "crates/kestrike/profile/aarch64.profdata";
+
+/// The record beside [`PROFILE`]: a JSON object whose member `sha256` holds the SHA-256 of the profile's
+/// bytes as 64 lowercase hexadecimal digits.
+pub const RECORD: &str = "crates/kestrike/profile/aarch64.json";
+
 const BENCHES: &[u8] = b"benches";
 const BENCH_COMPONENTS: [&str; 2] = ["bench", "benchmarks"];
 
@@ -234,12 +242,14 @@ fn attribute(line: &str) -> Option<&'static str> {
 /// `admitted` holds each admission once, as [`super::admissions::admissions`] returns it, so an index
 /// stands for one admission, and `manifests` holds each path once, so each [`Build`] stands for one
 /// manifest. When `admitted` is nonempty, `paths` treats every entry sharing a regular entry's path as
-/// regular; when it is empty, `paths` receives each entry's own `regular` flag.
+/// regular; when it is empty, `paths` receives each entry's own `regular` flag. `sealed` is `true`
+/// where the tree's blob at [`PROFILE`] holds the bytes the tree's [`RECORD`] states.
 pub fn findings(
     entries: &[Entry],
     marked: &HashMap<Vec<u8>, Mark>,
     admitted: &[Admission],
     manifests: &[(Text, Manifest)],
+    sealed: bool,
 ) -> Vec<Finding> {
     let mut used = HashSet::new();
     let (mut found, builds) = targets(manifests, admitted, &mut used);
@@ -251,7 +261,10 @@ pub fn findings(
     for entry in entries {
         let path = entry.path.as_slice();
         let file = entry.regular || regular.contains(path);
-        found.extend(paths(path, file, marked, admitted, &builds, &mut used));
+        let sealed = sealed && file && path == PROFILE.as_bytes();
+        found.extend(paths(
+            path, file, marked, admitted, &builds, &mut used, sealed,
+        ));
     }
     found.extend(harness_crates(manifests, admitted, &used));
     found.extend(stale(admitted, &used));
@@ -303,7 +316,10 @@ fn targets(
 /// three refuses a path whose `file` is `true` and an admission [`covers`] it, `paths` suppresses all
 /// three; it adds each covering admission's index to `used` where the path has a `benches-path` or
 /// `bench-path` refusal or a [`Mark`] with `credited`. It also gives `profile-output` for each row of
-/// [`PROFILE_OUTPUT`] that matches the whole base name, even when an admission covers the file.
+/// [`PROFILE_OUTPUT`] that matches the whole base name, even when an admission covers the file. The
+/// one exception is a path for which `sealed` is `true`, which its caller gives for [`PROFILE`] alone
+/// and only with the bytes [`RECORD`] states: an [`Admission::Path`] of exactly that path clears the
+/// file's `profile-output` refusal, and `paths` adds its index to `used`.
 fn paths(
     path: &[u8],
     file: bool,
@@ -311,6 +327,7 @@ fn paths(
     admitted: &[Admission],
     builds: &HashMap<Text, Build>,
     used: &mut HashSet<usize>,
+    sealed: bool,
 ) -> Vec<Finding> {
     let mut components = path.rsplit(|&byte| byte == b'/');
     let base = components
@@ -332,11 +349,18 @@ fn paths(
     if let Some(mark) = mark {
         refused.push(("bench-line", mark.detail.clone()));
     }
-    let profiles: Vec<&str> = PROFILES
+    let mut profiles: Vec<&str> = PROFILES
         .iter()
         .filter(|(_, pattern)| pattern.is_match(base))
         .map(|&(kind, _)| kind)
         .collect();
+    let own = admitted.iter().position(
+        |admission| matches!(admission, Admission::Path(admitted) if admitted.as_bytes() == path),
+    );
+    if let (true, Some(at)) = (sealed, own) {
+        used.insert(at);
+        profiles.clear();
+    }
     if refused.is_empty() && profiles.is_empty() {
         return Vec::new();
     }
