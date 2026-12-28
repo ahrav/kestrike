@@ -476,6 +476,13 @@ Pull requests and pushes to `main` run, in dependency order:
    that starts from an empty target directory gains nothing from it. With
    it off Cargo's dev profile would take 16 codegen units, so the lane
    sets the 256 that it takes with it on.
+   The lane exports `CARGO_PROFILE_DEV_LTO=off` as well. At an
+   optimization level above 0 the compiler runs thin LTO over a crate's
+   own codegen units unless the profile turns LTO off, and under 256
+   units that pass optimizes each module of a whole-tree target a second
+   time. The lane's builds feed its tests and nothing that ships, so the
+   lane turns the pass off. The lane `barriers` pins the profile's LTO
+   setting itself.
    Clippy runs on one Cargo job (`--jobs 1`): on two it checks two of the
    kernel crate's six whole-tree targets at once, and the two checks
    together passed the 12,288 MiB that a runner's service then had: 12,443
@@ -771,9 +778,10 @@ Pull requests and pushes to `main` run, in dependency order:
    five values, so a change to that file's `inputs` fails the step until
    the copy follows. The step's `env` unsets
    `CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG`,
-   `CARGO_PROFILE_DEV_CODEGEN_UNITS` and `CARGO_INCREMENTAL`, which the
+   `CARGO_PROFILE_DEV_CODEGEN_UNITS`, `CARGO_PROFILE_DEV_LTO` and
+   `CARGO_INCREMENTAL`, which the
    lane exports. No case needs that: the check's build refuses an
-   environment that sets one of the three, and its cases either run it in
+   environment that sets one of the four, and its cases either run it in
    a child with a cleared environment or take that refusal. Neither
    package holds a build script or a procedural macro, so the first
    variable changes no unit of theirs. In three runs of the step's text from an
@@ -7747,9 +7755,10 @@ pull request that cites a mutation report, follow
   to `/opt/spdk-v25.05.1-x86-64-v2/lib/pkgconfig`, since `build.rs` defaults
   to `/usr/local/lib/pkgconfig`; for the workspace lane,
   `CARGO_PROFILE_DEV_OPT_LEVEL=1`,
-  `CARGO_PROFILE_DEV_DEBUG=line-tables-only` and
+  `CARGO_PROFILE_DEV_DEBUG=line-tables-only`,
+  `CARGO_PROFILE_DEV_LTO=off` and
   `CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG=line-tables-only`, which the lane
-  exports and which changes no code of a test binary (its other two exports,
+  exports and the last of which changes no code of a test binary (its other two exports,
   `CARGO_INCREMENTAL=0` and `CARGO_PROFILE_DEV_CODEGEN_UNITS=256`, leave the
   units built for the target from the workspace's own packages at the 256
   codegen units that Cargo takes without them, and raise those of every other

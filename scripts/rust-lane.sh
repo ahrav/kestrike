@@ -1281,6 +1281,11 @@ workspace() {
   # Cargo's dev profile takes 256 codegen units under incremental compilation and 16 without it, so the lane sets
   # the 256 it builds with. Both hold for every step, since Cargo builds a unit again where its profile differs.
   export CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_CODEGEN_UNITS=256
+  # At an optimization level above 0 the compiler runs thin LTO over a crate's own codegen units unless the
+  # profile turns LTO off, and under the 256 units that pass optimizes the modules of each whole-tree target a
+  # second time. The lane's builds feed its tests and nothing that ships, so the lane turns the pass off. The
+  # lane `barriers` pins the profile's LTO setting itself.
+  export CARGO_PROFILE_DEV_LTO=off
   commit_record
   pins
   printf '%s\n' "${PINS[@]}" > "$EVIDENCE/pins.txt"
@@ -1416,7 +1421,7 @@ workspace() {
   # with the Rust evidence in place.
   step census deadline 1m bash scripts/tool.sh classify-atomics check
   peak_bound
-  step campaign-perf deadline 2m env -u CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG -u CARGO_PROFILE_DEV_CODEGEN_UNITS -u CARGO_INCREMENTAL bash --posix -c '\unset -f cargo &&
+  step campaign-perf deadline 2m env -u CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG -u CARGO_PROFILE_DEV_CODEGEN_UNITS -u CARGO_PROFILE_DEV_LTO -u CARGO_INCREMENTAL bash --posix -c '\unset -f cargo &&
     "$@" clippy --locked --manifest-path campaign-perf/bench/Cargo.toml --all-targets -- -D warnings &&
     "$@" test --locked --manifest-path campaign-perf/bench/Cargo.toml &&
     "$@" clippy --locked --manifest-path campaign-perf/bench/check/Cargo.toml --all-targets -- -D warnings &&
