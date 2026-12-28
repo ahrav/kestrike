@@ -2334,7 +2334,7 @@ fn single_reach_tenure_on(
     let sim = SimConfig {
         seed: 7,
         capacity: bytes,
-        queue_depth: plan.spdk().queue_depth,
+        queue_depth: QUEUE.get().unwrap_or(plan.spdk().queue_depth),
         max_transfer: AttachShape::expected_grant(kind),
         form: StatusForm::Kernel,
         mode: Mode::Direct,
@@ -2397,8 +2397,8 @@ fn the_plan_asks_two_queue_pairs_of_an_nvme_device_and_one_of_every_other() {
     );
 }
 
-#[test]
-fn an_owner_from_an_nvme_plan_is_live_under_the_serving_gate_and_publishes_a_put_of_each_client() {
+fn nvme_owner_room(queue: Option<u32>) -> usize {
+    QUEUE.set(queue);
     let config = Config {
         volume_bytes: 1 << 25,
         object_bytes: 253_888,
@@ -2438,12 +2438,33 @@ fn an_owner_from_an_nvme_plan_is_live_under_the_serving_gate_and_publishes_a_put
         }
     };
     let exit = single_reach_tenure(&plan, config.volume_bytes, &volume, script);
+    QUEUE.set(None);
     assert_eq!(exit, Exit::Stopped);
     assert_eq!(outcomes, [Some(UploadOutcome::Published); 2]);
+    room
+}
+
+#[test]
+fn an_owner_from_an_nvme_plan_is_live_under_the_serving_gate_and_publishes_a_put_of_each_client() {
     assert_eq!(
-        room,
+        nvme_owner_room(None),
         23 + 1,
         "23 write slots and the unclaimed metadata slot"
+    );
+}
+
+#[test]
+fn an_owner_from_an_nvme_plan_over_a_driver_that_keeps_48_or_24_commands_is_live_with_that_driver_s_write_slots()
+ {
+    assert_eq!(
+        nvme_owner_room(Some(48)),
+        11 + 1,
+        "a driver of 48 commands: 11 write slots and the unclaimed metadata slot"
+    );
+    assert_eq!(
+        nvme_owner_room(Some(24)),
+        7 + 1,
+        "a driver of 24 commands: 7 write slots and the unclaimed metadata slot"
     );
 }
 
