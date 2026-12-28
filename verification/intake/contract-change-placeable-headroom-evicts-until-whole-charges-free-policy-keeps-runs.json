@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-placeable-headroom-evicts-until-whole-charges-free-policy-keeps-runs",
+  "kind": "contract-change",
+  "changed": "The invariant of the record placeable-headroom-evicts-until-whole-charges-free in its clause on the low-unit mark, with its transition and its tests. The mark counted the free units, in whatever runs they lay, on every volume. It now counts whole charges of the largest object's first extent, rounded up by one charge less a unit and never above the free units, on a volume that meets three bounds: a slot table longer than one step of the window, 4,096 slots; members that hold an eighth of that charge or more on the average; and free units of at most twice the mark or a 32nd of the payload, whichever is more. There a volume whose free units lie in holes shorter than the charge reads short, so the stage takes victims in the policy's order until runs of whole charges cover the mark or the free units pass the third bound. Elsewhere the mark, the kept run and the window stand as they were. A window left between its victims ends where the policy keeps the runs. The clause on free units in holes of 16 and of 62 to 64 units keeps its cases, whose volumes have fewer slots. The record's list takes three cases.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "placeable-headroom-evicts-until-whole-charges-free",
+    "reason": "A full volume of objects of four sizes met the mark with free units in small holes, and the window makes one run for each pass over the slot table: at 978,370 objects one run in 239 calls. On a drive the volume refused 758,487 of 974,000 fills for want of a run. The new case of 102,400 keys refuses 11,935 of 97,015 fills on that tree. The bound on the slots leaves the runs to the window where its pass is one call. The bound on the mean leaves a pool of small objects under a large cap to the free-unit mark, since the policy's victims there make a run only by chance. The bound on the free units ends a sweep where the policy's order is not the order of place, as behind a warm start."
+  }
+}

@@ -33,8 +33,8 @@ use crate::storage::warm_sim::{
     suffix_block, tenure_replacing,
 };
 use crate::storage::{
-    BufferArena, CaptureEntry, EngineBudget, IO_UNIT, MetadataOutcome, Operation, PoolKind,
-    Readiness, Storage, WorkBudget,
+    BufferArena, CaptureEntry, EngineBudget, HostGrant, IO_UNIT, MetadataOutcome, Operation,
+    PoolKind, Readiness, Storage, WorkBudget,
 };
 
 /// The bytes of object `n`: four metadata bytes, then a body of `fill`.
@@ -260,6 +260,7 @@ pub(crate) fn attachment(storage: &Storage<TestPlatform>) -> Attachment<'_, Test
         storage,
         clock: ScriptedClock::trusted(),
         depth: DEPTH,
+        grant: HostGrant::UNSTATED,
         tick: TICK,
     }
 }
