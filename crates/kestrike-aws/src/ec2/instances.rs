@@ -16,6 +16,23 @@
 //! `Unlisted` before any request. When a read returns `Unlisted`, the
 //! adapter holds its first failure as a `Refusal` (`Instances::refused`).
 //!
+//! A row that names another availability zone makes the view `Unlisted`:
+//! a row that holds an `availabilityZone` field whose text is not exactly
+//! the listing's name (`ZoneListing::check_row`). The adapter holds the
+//! row as `Refusal::Row`, with the action and the row's place in reply
+//! order, as it holds any row it refuses. Each request is filtered by the
+//! zone's name, so such a row is the one sign a reply gives that it is not
+//! the zone's listing. The zone loop counts a host's instance absent from
+//! a whole listing that omits it (`zone_loop::evidence`), and a reply that
+//! holds another zone's rows where the zone's own should stand would read
+//! as such a listing; as `Unlisted` it is no answer, and the loop counts
+//! no absence from it. A row with no `availabilityZone` field lists: an
+//! omitted field shows nothing against the filter. For as long as a reply
+//! holds a row that names another zone the zone has no instance listing,
+//! as when the control plane is unavailable. The check reads the rows a
+//! reply holds: a reply that omits an instance and holds no row of another
+//! zone lists whole.
+//!
 use std::collections::BTreeMap;
 
 use kestrike::failover::attachments::{InstanceId, Unlisted};
@@ -77,6 +94,7 @@ impl<W: Wire, C: Clock> Instances<W, C> {
         let mut rows = BTreeMap::new();
         self.listing
             .read(&mut self.client, &ZONE_INSTANCES, deadline, |item| {
+                self.listing.check_row(item)?;
                 let instance = instance(item).ok_or(Unlisted)?;
                 match rows.insert(instance.instance, instance) {
                     Some(prior) if prior != instance => Err(Unlisted),
