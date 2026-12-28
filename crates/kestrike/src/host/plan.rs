@@ -1109,12 +1109,15 @@ impl Plan {
         let fixed = (side.used(), backing, storage.place_bytes());
         let terms = warm_terms(&layout, payload, guard, (shape.buffer_bytes, warm), fixed);
         let passes = pass_bytes(&layout);
-        let (Some(charges), Some(headroom)) = (terms, passes.map(|pass| pass.max(BUDGET))) else {
+        let (Some(charges), Some(allowance), Some(headroom)) = (
+            terms,
+            terms.map(|terms| terms.max(BUDGET)),
+            passes.map(|pass| pass.max(BUDGET)),
+        ) else {
             return Err(sizing(format!(
                 "a warm start's charges or a capture pass's for {slots} entries pass their type"
             )));
         };
-        let allowance = charges.max(BUDGET);
         let judged = CapturePolicy::new(capture, 0, &mut EngineBudget::new(allowance));
         judged.map_err(|error| sizing(format!("capture policy: {error:?}")))?;
         let budgets = (u64::try_from(allowance).ok())
