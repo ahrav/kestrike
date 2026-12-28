@@ -2177,6 +2177,11 @@ fn an_owner_with_no_earlier_open_exits_2_and_a_start_behind_one_that_ends_ahead_
         assert_eq!(owner(&cycle), 1, "a tenure that reaches no Report");
         let steps: Vec<String> = log.borrow().iter().map(|step| step.0.clone()).collect();
         assert_eq!(steps, ["admitted", "bound", "release"]);
+        assert_eq!(
+            custody::opened(&cycle.state, 2)["reason_code"],
+            custody::refused_at_the_arena(),
+            "the tenure ends at the arena the case refuses"
+        );
         let mut out = Vec::new();
         let read = behind(1, &cycle.base(), 1, &mut out);
         let record = cycle.state.join("cell-returned.2");

@@ -1167,7 +1167,7 @@ fn worded(words: &[(&str, &str)]) -> Result<Words, String> {
     Words::read(&var)
 }
 
-const STATED: [(&str, &str); 5] = [
+pub(super) const STATED: [(&str, &str); 5] = [
     ("FORMER_INSTANCE", "i-0123456789abcdef0"),
     ("FORMER_SESSION", "4294967298"),
     ("DETACHED_US", "1700000000000000"),
