@@ -71,7 +71,17 @@
     "\n#define SPDK_SYS_CPU_REFUSED 126\n",
     "\": refused: this host's CPU lacks \"",
     "\", which the native install in this process is compiled for (\" RTE_MACHINE",
-    "\"); start it on a host whose CPU has them, or start a build made for this host's CPU\\n\""
+    "\"); start it on a host whose CPU has them, or start a build made for this host's CPU\\n\"",
+    "append(line, capacity, &used, program);\n\tappend(line, capacity, &used, \": refused: this host's CPU lacks \");",
+    "spdk_sys_cpu_gate(getauxval(AT_HWCAP), program_invocation_short_name);"
+   ]
+  },
+  {
+   "case": "the_reconciler_unit_stops_on_the_cpu_check_s_refusal_and_the_runbooks_give_its_line_and_its_remedy",
+   "document": "crates/kestrike-reconciler/src/cli.rs",
+   "region": [],
+   "in": [
+    "let _ = writeln!(std::io::stderr(), \"kestrike-reconciler: {message}\");"
    ]
   },
   {
@@ -81,6 +91,7 @@
    "in": [
     "the check prints one line on standard error and the process exits 126",
     "`kestrike-reconciler: refused: this host's CPU lacks <features>, which the native install in this process is compiled for (<core>); start it on a host whose CPU has them, or start a build made for this host's CPU`",
+    "The line opens with the name the file was started under: `kestrike-reconciler` for the unit's file, and the file's own name for a staged or a kept file that is started by its path.",
     "The tree holds AArch64 install records for the cores `neoverse-v1` (Graviton3) and `neoverse-v2` (Graviton4) alone",
     "the CPU check ends it at 126 ahead of any read, as it ends the service; a run that exits 2 or 126, or 1 on a failed clock, prints no line on standard output and names its cause on standard error",
     "`status=4/NOPERMISSION` or `status=126/n/a`"
@@ -91,7 +102,7 @@
    "document": "docs/runbooks/failover/RB-control-plane.md",
    "region": [{"step": "2", "field": "Action"}],
    "in": [
-    "Behind an exit 126, `grep -q -x -E \"kestrike-reconciler: refused: this host's CPU lacks [a-z0-9, ]+, which the native install in this process is compiled for \\([a-z0-9-]+\\); start it on a host whose CPU has them, or start a build made for this host's CPU\" <capture>; echo $?` tells by a 0 the CPU check's line, a line this step reads whole",
+    "Behind an exit 126, `grep -q -x -E \"kestrike-reconciler: refused: this host's CPU lacks [a-z0-9, ]+, which the native install in this process is compiled for \\([a-z0-9-]+\\); start it on a host whose CPU has them, or start a build made for this host's CPU\" <capture>; echo $?` tells by a 0 the CPU check's line, a line this step reads whole: it holds the name `kestrike-reconciler`, under which this step's command starts the file, the kernel's names of CPU features and a core's name, and no word of `{config}`",
     "it shows nothing of the control plane, and the unit's next start of that file ends at the same line",
     "Record the line, leave a running unit as it is and escalate to `{escalation_owner}` with step 3's branch for exit 126"
    ]
@@ -128,6 +139,7 @@
    "in": [
     "On a host whose CPU lacks one, the process prints one line on standard error and exits 126",
     "`kestrike-reconciler: refused: this host's CPU lacks <features>, which the native install in this process is compiled for (<core>); start it on a host whose CPU has them, or start a build made for this host's CPU`",
+    "The line opens with the name the file was started under, the last part of the first word of its command line: `kestrike-reconciler` for the file at the shipped unit's path, and the file's own name for a staged or a kept file that is started by its path, as `kestrike-reconciler.staged: refused: ...`. The lines that the program itself prints name it `kestrike-reconciler` under any file name.",
     "The remedy is the service on a host whose CPU has those features, or an executable built for that host's CPU",
     "it has none for 126, whose line reads `status=126/n/a`"
    ]
