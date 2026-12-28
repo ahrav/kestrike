@@ -505,6 +505,34 @@ fn an_ipv6_rule_names_the_device_by_a_name_of_its_link_in_the_rules_own_process(
     }
 }
 
+/// A link listing that holds no link at the ENI's index answers neither
+/// whose route a route is nor by which names a rule selects the ENI, and
+/// the capture refuses with `ip`. Here the listing lacks the ENI's index
+/// and gives the ENI's name to a link at another index, so each route
+/// that names `ens6` resolves to that link: a read that asks no link at
+/// the index takes the ENI's routes for that device's and captures. The
+/// class of rules a bind prints keeps the rule it read by the address
+/// listing's names and does not count as read whole. The index decides
+/// and no name: the standing case takes the ENI's index under another
+/// name.
+#[test]
+fn a_link_listing_with_no_link_at_the_eni_s_index_refuses_the_capture() {
+    let lo = Link::ether(1, "lo", "00:00:00:00:00:00");
+    let elsewhere = [lo, Link::ether(9, "ens6", "0a:00:00:00:00:09")];
+    let rule = Rule::lookup(32765, 7).iif("ens6");
+    let (state, class) = listed_beside(&elsewhere, std::slice::from_ref(&rule));
+    assert_eq!(
+        (state, class.listed, class.whole),
+        (
+            IP,
+            vec!["priority 32765 src all iif ens6 table 7 protocol 3".to_owned()],
+            false
+        ),
+        "(the capture, the rules listed, the class read whole)"
+    );
+    assert_eq!(listed_beside(&elsewhere, &[]).0, IP);
+}
+
 /// What a capture answers beside the kernel's own entries, where the
 /// ENI holds the alternative names `altnames` and the host's IPv6 rules
 /// are the two it holds until one is added and `rules` behind them.

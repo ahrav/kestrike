@@ -549,7 +549,8 @@ impl Listings {
     /// the link at that index in the IPv6 program's own link listing
     /// ([`names6`]). Where that listing is outside its row or holds no
     /// link at the index, the rules read are listed all the same, by the
-    /// address listing's names, and do not count as read whole.
+    /// address listing's names, and neither they nor the route classes
+    /// count as read whole.
     fn classes6(
         &self,
         classes: &mut EniClasses,
@@ -578,7 +579,7 @@ impl Listings {
         });
         let ruled = rules.is_some() && own.is_some();
         let rules = rules.unwrap_or_default();
-        let (Some(device), Some(links)) = (device, links.as_deref()) else {
+        let (Some(device), Some(links), Some(_)) = (device, links.as_deref(), own) else {
             return (false, ruled, rules);
         };
         let Ok(routes) = listing::routes(&routes, links) else {
@@ -2220,7 +2221,8 @@ fn spaced(line: &str) -> bool {
 ///
 /// # Errors
 ///
-/// `"ip"` for an output outside the form and for a link outside its row;
+/// `"ip"` for an output outside the form, for a link outside its row and
+/// for a link listing that holds no link at the device's index;
 /// `"tables"` for a route whose `table` member is absent, as a listing of
 /// one table prints each, or is no number in a string; `"routes"` for any
 /// other route outside its row, a string `encap` and a device's name that
@@ -2239,9 +2241,10 @@ fn ipv6_state(
     let [links, routes, rules] =
         listing::arrays(output).map_err(|_| EniError::Unverifiable("ip"))?;
     let links = listing::links(&links).map_err(|_| EniError::Unverifiable("ip"))?;
-    // By which names a rule selects the device rests on the link at the device's index, beside
-    // the names of the device's address listing.
-    let own = links.iter().find(|link| link.index == index);
+    // Whose route a route is, and by which names a rule selects the device, rest on the link at
+    // the device's index. A listing with no link there answers neither.
+    let own =
+        (links.iter().find(|link| link.index == index)).ok_or(EniError::Unverifiable("ip"))?;
     let routes = listing::routes(&routes, &links).map_err(|refusal| match refusal {
         listing::Refusal::Route("table") => EniError::Unverifiable("tables"),
         _ => EniError::Unverifiable("routes"),
@@ -2260,7 +2263,7 @@ fn ipv6_state(
             return Err(EniError::Unverifiable("routes"));
         }
     }
-    if (rules.iter()).any(|rule| names6(rule, netdev, altnames, own, link_local)) {
+    if (rules.iter()).any(|rule| names6(rule, netdev, altnames, Some(own), link_local)) {
         return Err(EniError::Unverifiable("rules"));
     }
     Ok(witnessed)
