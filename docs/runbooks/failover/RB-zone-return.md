@@ -897,8 +897,8 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   finds that run. Under the directory lock of that runbook's edit and ahead of the write, record again the hold's
   value as read, the reason recorded for it, and whether this run changes it. Where a stop of the check in step
   2 of RB-zone-hold ends this step's pass under the lock before the hold is read, write nothing, record no
-  completion, release the lock, run step 1 again and then repeat this step's full precondition once a fresh
-  admitted sample reads true without calling for another read under the lock.
+  completion, release the lock, run step 1 again as that stop orders and then repeat this step's full
+  precondition once a fresh admitted sample reads true without calling for another read under the lock.
   If the hold reads false under the lock, take the false branch below.
   If it reads true, before clearing the hold or recording completion, the two persons compare the `version`
   now read under the
