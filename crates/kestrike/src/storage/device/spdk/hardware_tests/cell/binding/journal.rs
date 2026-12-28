@@ -155,7 +155,10 @@ impl Journal {
         let parts = (&mut self.store, &mut self.policy);
         let ended = driven(rig, volume, parts, pass, (now, admit))?;
         match &ended {
-            Ended::Published { .. } => self.counts.publications += 1,
+            Ended::Published { .. } => {
+                self.counts.publications += 1;
+                self.stamp = None;
+            }
             Ended::Quarantined(_) => self.counts.quarantined += 1,
             Ended::Unwritten(_) => {}
         }
@@ -192,9 +195,10 @@ impl Journal {
         let (stepped, due) = suffix_step(client, possible, held, storage, self.bounds, &mut lost);
         *read = stepped.map_err(|refused| Cut::new(format!("suffix-step {refused:?}")))?;
         if due.is_some() {
-            self.stamp = Some(storage.suffix_stamp());
             self.counts.steps += 1;
         }
+        let whole = due.is_some() && lost == LostTries::default();
+        self.stamp = whole.then(|| storage.suffix_stamp());
         Ok(())
     }
 

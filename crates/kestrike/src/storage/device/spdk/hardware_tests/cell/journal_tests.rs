@@ -926,4 +926,49 @@ fn the_record_count_follows_the_log_s_for_a_removal_an_absent_key_and_a_repeat()
     assert_eq!((journal.counts().records, logged()), (counted, counted));
     stop(&mut rig, tenure).unwrap();
 }
+
+#[test]
+fn a_store_step_follows_a_publication_whose_log_stands_still() {
+    let scratch = Scratch::new();
+    let arena = shape().cell_arena(TestPlatform::heap(4096));
+    let mut sim = Sim::shaped(&arena, &shape());
+    zero(&mut sim, scratch.path(), &shape()).unwrap();
+    let (tick, clocks) = clocks();
+    clocks.draw(1).unwrap();
+    let mut rig = Clocked::over(&mut sim, &clocks);
+    let storages = Storages::default();
+    let mut tenure = cold(&mut rig, scratch.path(), &storages);
+    let classes = shape().classes;
+    let storage = tenure.volume().storage();
+    let mut journal = journaled(&mut rig, &mut tenure, bounds(8, 8), &tick).unwrap();
+
+    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &classes).unwrap();
+    ops.journal = Some(&mut journal);
+    for key in 0..KEYS {
+        assert_eq!(sent(&mut ops, key, fill(key, 1), &mut || {}), Some(Outcome::Acked));
+    }
+    idled(&mut ops, 64);
+    drop(ops);
+    journal.certify(storage).unwrap();
+    let settled = journal.counts().steps;
+    journal.certify(storage).unwrap();
+    assert_eq!(journal.counts().steps, settled, "a log that stands still asks no step");
+
+    let (volume, _) = tenure.parts();
+    let mut now = || Some(tick.get());
+    let last = journal.stopped(&mut rig, volume, (&mut now, &mut || Ok(())));
+    assert!(matches!(last, Ok(Some(Ended::Published { .. }))), "{last:?}");
+    let stamp = storage.suffix_stamp();
+    let mut out = Vec::new();
+    for _ in 0..64 {
+        super::owner::idle(&mut rig, volume, &mut out);
+    }
+    journal.certify(storage).unwrap();
+    let behind = journal.counts().steps;
+    assert!(behind > settled, "a step runs behind the publication");
+    assert_eq!(storage.suffix_stamp(), stamp, "the log's ends moved");
+    journal.certify(storage).unwrap();
+    assert_eq!(journal.counts().steps, behind, "one step behind one publication");
+    stop(&mut rig, tenure).unwrap();
+}
 }
