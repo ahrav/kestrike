@@ -592,7 +592,7 @@ the device posted:
   the layout of a volume in service stands as it is. The blocks above the
   certified end are those a
   restart may read as the unflushed tail: a block there that the device
-  lost, with no whole block of the tenure behind it, costs the tenure's
+  lost, with no whole block of a later write command behind it, costs the tenure's
   records from that block on and holds no load, so a plan can lose the
   records of 256 blocks that way, and of 64 in the smaller region.
   Runs of this journal on a simulated device that answers a block's write
