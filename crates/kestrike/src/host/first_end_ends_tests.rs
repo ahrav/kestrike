@@ -16,7 +16,9 @@ use crate::storage::store::sim::{Arm, MemLog, Point, hooked};
 use crate::storage::store::{Client, StoreError};
 use crate::storage::test_platform::TestPlatform;
 
-struct Listed(Box<dyn FnMut(&VolumeId) -> Result<Vec<String>, Unlisted>>);
+type Listing = Result<Vec<String>, Unlisted>;
+
+struct Listed(Box<dyn FnMut(&VolumeId) -> Listing>);
 
 impl ControlPlane for Listed {
     fn attachments(&mut self, volume: &VolumeId) -> Result<Vec<String>, Unlisted> {

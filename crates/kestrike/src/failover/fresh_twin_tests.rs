@@ -211,7 +211,7 @@ impl Device for Seam<Plug> {
     }
 
     fn report(&mut self) -> Result<Vec<u8>, Failed> {
-        self.asks(|card| Device::report(card))
+        self.asks(Device::report)
     }
 
     fn look(
@@ -255,7 +255,7 @@ impl restart::Device for Seam<Plug> {
     }
 
     fn report(&mut self) -> Result<Vec<u8>, Failed> {
-        self.asks(|card| restart::Device::report(card))
+        self.asks(restart::Device::report)
     }
 
     fn preempt(&mut self, preempt: crate::storage::SelfPreempt) -> Result<(), Failed> {
