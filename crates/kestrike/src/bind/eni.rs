@@ -3077,7 +3077,7 @@ impl Reach {
             let typed = host.kind.is_some_and(|kind| !DEVICE_LESS.contains(&kind));
             let local_table = matches!(host.table, Some("local" | "255"));
             let counts = match typed {
-                true => host.encap || local_table,
+                true => host.encap || local_table || host.table.is_none(),
                 false => local_table && !host.encap && host.tos.is_none(),
             };
             let metric = host.metric.map_or(Some(0), |metric| metric.parse().ok());
