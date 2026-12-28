@@ -262,9 +262,9 @@ Beside the completion table, a start allocates, on its calling thread, the room 
 
 Each block is one reservation that the allocator can refuse. Where it refuses one, `start` returns `Config` of the kind `EntryStorage`, naming `entries`. Nothing of the room is kept, no thread was spawned, no stage was called and the start is not spent: a smaller `entries` starts in the same process, and so does the same value once the process has the memory to give.
 
-The room holds no value. The polling thread fills each block where it builds it, behind the bring-up's stages, and the fill allocates nothing, so behind the port's start the allocator is asked for nothing that grows with `entries`. The blocks are process heap. The budget of `dataplane.engine_bytes` is debited for them where it was, at `Memory` and at `Driver`, so a budget that is short of them is still refused there ([The table's memory](#the-tables-memory)).
+The room holds no value. The polling thread fills each block where it builds it, behind the bring-up's stages, and the fill allocates nothing, so behind the port's start the allocator is asked for nothing that grows with `entries`. The blocks are process heap. The budget of `dataplane.engine_bytes` is debited for them at `Memory` and at `Driver`, behind the bring-up's stages, so a budget that is short of them is refused there and not at the reservation ([The table's memory](#the-tables-memory)).
 
-The reservation leaves two things as they were:
+Two things stand outside the reservation:
 
 - The completion table's own records and buffers, and its lock's waiters, are allocated on the calling thread as well, by allocations that end the process where the allocator refuses them. No native step was taken by then.
 - **What grows with the client's request slots is still allocated behind the port's start**: the release board, the engine's request table and the engine client's own tables, the largest of which holds a fragment holder for each of `clients[0].caps.slots` times the fetch window, and the source slots, one for each `ReadResponse` buffer. On a host that cannot back one of those, the allocator ends the process with the port up, and no release runs.
