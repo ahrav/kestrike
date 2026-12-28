@@ -1986,9 +1986,9 @@ fn a_later_client_s_refusal_has_the_number_of_its_kind_s_field() {
     assert_eq!([number(0), number(1)], [112, 112]);
 }
 
-/// Each refused argument of the rows' call returns `KESTRIKE_REFUSED` and leaves the rows and the count as they stood: another size of a row and zero, a count that is null or off its alignment, an array that is null beside a capacity or off a row's alignment, and a token that names no handle. A misplaced array is refused over a runtime that holds no row as well, where no write would follow it. The same call with every argument whole then writes the count and the row.
+/// Each refused argument of the rows' call returns `KESTRIKE_REFUSED` and leaves the rows and the count as they stood: a size one above a row's own, one below it and zero, a count that is null or off its alignment, an array that is null beside a capacity or off a row's alignment, and a token that names no handle. A misplaced array is refused over a runtime that holds no row as well, where no write would follow it. The same call with every argument whole then writes the count and the row.
 ///
-/// The case rejects a call that writes the count ahead of its checks, one that reads the array at a size it was not built for, one that takes a misplaced pointer as it is, and one that judges the array only where it holds a row to write.
+/// The case rejects a call that writes the count ahead of its checks, one that reads the array at a size it was not built for, one that takes each size from one up to a row's own, one that takes a misplaced pointer as it is, and one that judges the array only where it holds a row to write.
 #[test]
 fn every_refused_argument_of_the_rows_call_writes_no_row_and_no_count() {
     let runtime = started_over(&config(), proven(), reporting(vec![held(4, true)]), || {});
@@ -2008,6 +2008,10 @@ fn every_refused_argument_of_the_rows_call_writes_no_row_and_no_count() {
     let rowless = handle_of(unreported);
     let refused = [
         ("another size of a row", peers(handle, ROW + 1, at, 2, word)),
+        (
+            "one size below a row's own",
+            peers(handle, ROW - 1, at, 2, word),
+        ),
         ("a size of zero", peers(handle, 0, at, 2, word)),
         (
             "a null count",
