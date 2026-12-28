@@ -1629,7 +1629,6 @@ loom() {
   judge 60m --cfg loom --module "$module"
 }
 
-ASAN_TARGET=x86_64-unknown-linux-gnu
 ASAN_RUSTFLAGS="-Zsanitizer=address -Cforce-frame-pointers=yes"
 # The Cargo job count of each of the five sanitized build steps. On 4 December
 # 2026, with a four-CPU mask on an x86-64 host, the process tree of the `build`
@@ -1646,18 +1645,16 @@ ASAN_RUN_MINUTES=531
 # `cell_unit`, built
 # with the pinned nightly's -Zbuild-std against the sanitized install
 # SPDK_PKG_CONFIG_PATH names, judged under the asan cfg, with the qualified
-# envelope the receipt binds written to qualified.json. The install's own
-# -lasan selects the sanitized generated directory; an unsanitized install is
-# refused before any build, and so is a host other than x86-64: the lane
-# builds for ASAN_TARGET, and the sanitized install records are of x86-64
-# installs.
+# envelope the receipt binds written to qualified.json.
 asan() {
-  local sysroot runtime llvm symbolizer version envelope archive sanitized failover storage cell measured code=0
+  local machine target sysroot runtime llvm symbolizer version envelope archive sanitized failover storage cell measured code=0
   rm -f -- "$EVIDENCE"/{exit.txt,failure.txt,pins.txt,list.txt,ignored.txt,selection.json,qualified.json} \
     "$EVIDENCE"/{replay.txt,run.txt,report.json,build.txt,build-net.txt,build-failover.txt,build-storage.txt} \
     "$EVIDENCE"/{build-cell.txt,pkg-config.txt,measure.txt,native.txt,native-lineage.txt} \
     "$EVIDENCE"/{native-archives.txt,native-configure.txt,native-archive-rows.txt}
-  [ "$(uname -m)" = x86_64 ] || fail "the ASan lane needs a native x86-64 host, not $(uname -m)"
+  machine=$(uname -m)
+  [[ $machine == x86_64 || $machine == aarch64 ]] || fail "the ASan lane needs a native x86-64 or aarch64 host, not $machine"
+  target=$machine-unknown-linux-gnu
   export CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
   pins
   native_identity
@@ -1676,8 +1673,9 @@ asan() {
   # The library's tests hold a reservation the allocator must refuse, and under the option they get the null
   # the system allocator returns.
   export RUSTFLAGS="$ASAN_RUSTFLAGS" ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1
+  [ "$machine" != aarch64 ] || RUSTFLAGS+=" -Ctarget-feature=+lse"
   sysroot=$(rustc "+$NIGHTLY" --print sysroot)
-  runtime=$sysroot/lib/rustlib/$ASAN_TARGET/lib/librustc-nightly_rt.asan.a
+  runtime=$sysroot/lib/rustlib/$target/lib/librustc-nightly_rt.asan.a
   [ -f "$runtime" ] || fail "the nightly supplies no address sanitizer runtime at $runtime"
   llvm=$(rustc "+$NIGHTLY" -vV | sed -n 's/^LLVM version: //p')
   [ -n "$llvm" ] || fail "the nightly reports no LLVM version"
@@ -1706,7 +1704,7 @@ asan() {
   cell=$(bash scripts/tool.sh qualified-envelope minutes asan build-cell) \
     || fail "the sanitized build of cell_unit has no measured deadline; verification/asan/measurement.json needs build_cell_seconds"
   envelope=$(bash scripts/tool.sh qualified-envelope asan --record "$NATIVE_RECORD" --bindings "$NATIVE_OUTPUT/bindings.rs" \
-    --target "$ASAN_TARGET" \
+    --target "$target" \
     --rustflags="$RUSTFLAGS" --sanitizer address --compilers "$NATIVE_COMPILERS" --configure "$NATIVE_CONFIGURE" \
     --archives "$NATIVE_ARCHIVES" --archive-rows "$EVIDENCE/native-archive-rows.txt" --archive-rows-sha256 "$SPDK_SYS_ARCHIVES" --lineage "$NATIVE_LINEAGE" --runtime "$runtime" --rustc "$(rustc "+$NIGHTLY" --version)" --llvm "$llvm" \
     --build-minutes "$ASAN_BUILD_MINUTES" --run-minutes "$ASAN_RUN_MINUTES") \
@@ -1717,7 +1715,7 @@ asan() {
   # targets, `build-net` builds `net_unit` behind it and `build-failover` builds `failover_unit` behind that, and
   # the listings and the run, which name all three, compile nothing.
   # Each build step names the lane's job count, which Cargo takes ahead of the environment's CARGO_BUILD_JOBS.
-  sanitized=(cargo "+$NIGHTLY" test --locked -Zbuild-std --target "$ASAN_TARGET" -p spdk-sys -p kestrike)
+  sanitized=(cargo "+$NIGHTLY" test --locked -Zbuild-std --target "$target" -p spdk-sys -p kestrike)
   step build deadline "${ASAN_BUILD_MINUTES}m" "${sanitized[@]}" --jobs "$ASAN_BUILD_JOBS" --lib --no-run
   step build-net deadline "${ASAN_BUILD_MINUTES}m" "${sanitized[@]}" --jobs "$ASAN_BUILD_JOBS" --test net_unit --no-run
   step build-failover deadline "${failover}m" "${sanitized[@]}" --jobs "$ASAN_BUILD_JOBS" --test failover_unit --no-run

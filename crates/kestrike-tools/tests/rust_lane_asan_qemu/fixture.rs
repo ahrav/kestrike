@@ -31,6 +31,7 @@ pub(super) const BUNDLED: [&str; 3] = [ARCHIVES[0], ARCHIVES[1], "libisal.a"];
 pub(super) struct Fixture {
     pub lane: Lane,
     pub root: PathBuf,
+    machine: &'static str,
 }
 
 #[test]
@@ -58,6 +59,10 @@ fn the_native_launcher_uses_its_fixture_when_cdpath_names_another_scripts_direct
 
 impl Fixture {
     pub fn new() -> Self {
+        Self::on("x86_64")
+    }
+
+    pub fn on(machine: &'static str) -> Self {
         let lane = Lane::new();
         let root = lane.path("top");
         let mut listing = lane.command("git");
@@ -85,9 +90,13 @@ impl Fixture {
         new_file(&root.join("scripts/tool.sh"), launcher.as_bytes());
         std::os::unix::fs::symlink(top().join("scripts"), lane.path("scripts"))
             .expect("link the verifier scripts beside the lane evidence");
-        uname(&lane.bin(), "x86_64");
+        uname(&lane.bin(), machine);
         made(&lane.path("home"));
-        Self { lane, root }
+        Self {
+            lane,
+            root,
+            machine,
+        }
     }
 
     pub fn write(&self, name: &str, bytes: impl AsRef<[u8]>) {
@@ -95,7 +104,19 @@ impl Fixture {
     }
 
     pub fn native(&self, sanitized: bool, instrumented: bool) {
-        self.native_with("x86-64-v2", &ARCHIVES, sanitized, instrumented, None);
+        let core = if self.machine == "aarch64" {
+            "neoverse-v2"
+        } else {
+            "x86-64-v2"
+        };
+        self.native_with(core, &ARCHIVES, sanitized, instrumented, None);
+    }
+
+    pub fn runtime(&self) -> String {
+        format!(
+            "sysroot/lib/rustlib/{}-unknown-linux-gnu/lib/librustc-nightly_rt.asan.a",
+            self.machine
+        )
     }
 
     pub fn native_with(
@@ -180,6 +201,11 @@ impl Fixture {
         let include = format!("-I{root}");
         let first = first_flag.unwrap_or(&include);
         let asan = if sanitized { " -lasan" } else { "" };
+        let core = if march.starts_with("neoverse") {
+            format!("-mcpu={march}")
+        } else {
+            format!("-march={march} -mrtm")
+        };
         let stub = format!(
             concat!(
                 "#!/usr/bin/env bash\n",
@@ -188,7 +214,7 @@ impl Fixture {
                 "  *' --variable=includedir spdk_nvme '*) ;;\n",
                 "  *' --variable=includedir libdpdk '*) echo {0} ;;\n",
                 "  *' --variable=libdir '*) echo {1} ;;\n",
-                "  *' --cflags '*) echo '{3} -include rte_config.h -march={4} -mrtm ' ;;\n",
+                "  *' --cflags '*) echo '{3} -include rte_config.h {4} ' ;;\n",
                 "  *' --static --libs libdpdk '*) echo '-L{1} -Wl,--whole-archive -l:librte_eal.a -Wl,--no-whole-archive{2} -lm' ;;\n",
                 "  *) echo 25.03.0 ;;\nesac\n",
             ),
@@ -196,7 +222,7 @@ impl Fixture {
             shell_word(Path::new(lib)),
             asan,
             first,
-            march,
+            core,
         );
         executable(&lane.bin().join("pkg-config"), &stub);
     }

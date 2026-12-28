@@ -15,6 +15,7 @@ use crate::select::{
 const X86: &str = "x86_64-unknown-linux-gnu";
 const NATIVE: &str = "x86_64-unknown-linux-gnu-native";
 const NATIVE_ASAN: &str = "x86_64-unknown-linux-gnu-native-asan";
+const GRAVITON4_ASAN: &str = "aarch64-unknown-linux-gnu-neoverse-v2-asan";
 const PORTABLE: &str = "x86_64-unknown-linux-gnu-x86-64-v2";
 const PORTABLE_ASAN: &str = "x86_64-unknown-linux-gnu-x86-64-v2-asan";
 const ARM: &str = "aarch64-unknown-linux-gnu";
@@ -155,9 +156,6 @@ fn a_bindings_only_build_reads_the_named_record_of_a_foreign_target_alone() {
     }
 }
 
-/// A bindings-only build compiles what the named record's own build
-/// compiles, so it takes the sanitizer from the record's target line: the
-/// two ASan records alone state one, and the line reads back as it was formed.
 #[test]
 fn a_record_states_the_sanitizer_its_target_line_was_formed_with() {
     let installs = installs();
@@ -168,6 +166,7 @@ fn a_record_states_the_sanitizer_its_target_line_was_formed_with() {
     assert_eq!(
         sanitized,
         [
+            (GRAVITON4_ASAN.to_string(), "address"),
             (NATIVE_ASAN.to_string(), "address"),
             (PORTABLE_ASAN.to_string(), "address")
         ]
@@ -275,7 +274,7 @@ fn a_bindings_only_build_emits_the_sanitizer_cfg_of_an_asan_record_alone() {
 #[test]
 fn no_two_records_name_one_install() {
     let installs = installs();
-    assert_eq!(installs.len(), 6);
+    assert_eq!(installs.len(), 7);
     for install in &installs {
         assert_eq!(
             matching(&install.target, &installs),
@@ -294,7 +293,7 @@ fn no_two_records_name_one_install() {
         .filter(|install| install.target.contains(" Sanitizer: address. "))
         .map(name)
         .collect();
-    assert_eq!(asan, [NATIVE_ASAN, PORTABLE_ASAN]);
+    assert_eq!(asan, [GRAVITON4_ASAN, NATIVE_ASAN, PORTABLE_ASAN]);
 }
 
 #[test]
@@ -473,7 +472,7 @@ fn an_install_and_a_record_give_their_prefixes_from_include_roots_under_them() {
         .collect();
     let (local, asan) = ("/usr/local", "/opt/spdk-v25.05.1-asan");
     let portable = "/opt/spdk-v25.05.1-x86-64-v2";
-    assert_eq!(taken, [local, local, local, asan, portable, asan]);
+    assert_eq!(taken, [local, local, asan, local, asan, portable, asan]);
 }
 
 /// What the word `digest-prefixes` of the tool `native-install` prints for an include root, a
