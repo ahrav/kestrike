@@ -268,10 +268,10 @@ fn hit() -> Replied {
     }
 }
 
-/// Each covered key takes a fill and then a read. A fill refused as `Contended` with a missed read passes the
+/// Each covered key takes a fill and then a read. A fill refused as `Covered` with a missed read passes the
 /// key. An acknowledged fill and a hit behind a refused fill each name the key and end the step with no further
 /// request. Each other answer, and an answer under another session than the open record's, is an error. So is
-/// a fill that the owner refuses with no status or as another one than `Contended`: an owner that lost the
+/// a fill that the owner refuses with no status or as another one than `Covered`: an owner that lost the
 /// invalidation and failed the fill for a device error, a pressure or a closed gate answers `Refused` as well.
 #[test]
 fn an_acknowledged_covered_fill_or_a_hit_behind_it_fails_the_step_and_other_answers_end_it() {
@@ -285,7 +285,7 @@ fn an_acknowledged_covered_fill_or_a_hit_behind_it_fails_the_step_and_other_answ
         asked: Vec::new(),
         refused_as,
     };
-    let under = |session: u64, replied: &[Replied]| stating(session, replied, Some("Contended"));
+    let under = |session: u64, replied: &[Replied]| stating(session, replied, Some("Covered"));
     let (refused, miss) = (Replied::Refused, Replied::Miss);
     let all = [refused.clone(), miss.clone(), refused.clone(), miss.clone()];
     let mut call = under(BEHIND, &all);

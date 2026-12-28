@@ -326,7 +326,7 @@ fn a_fill_hits_an_invalidation_misses_and_a_fill_at_the_next_version_hits() {
     let local = |seen: &&Seen| matches!(seen, Seen::Refused(_) | Seen::Late(_));
     let locals: Vec<_> = log.borrow().iter().filter(local).copied().collect();
     assert_eq!(locals, [Seen::Refused(Op::Invalidate)], "an empty interval");
-    let refused = Seen::Uploaded(UploadOutcome::Failed(Status::Contended));
+    let refused = Seen::Uploaded(UploadOutcome::Failed(Status::Covered));
     assert!(log.borrow().contains(&refused), "{:?}", log.borrow());
 
     let (tenured, replies) = served(
@@ -2492,7 +2492,7 @@ fn recorded(setup: &Setup, ordinal: u64) -> Vec<Line> {
 
 /// The armed twin of the script around one key. The record holds one line for each fill and each invalidation,
 /// in the order of their ends, and no line for a get. Each of the two fills the owner refused reads `failed`
-/// with the owner's status 3 at `begin`, where its reply reads `refused`; the invalidation the client refused
+/// with the owner's status 30 at `begin`, where its reply reads `refused`; the invalidation the client refused
 /// reads `unsent`, where its reply reads `error`; the second fill of version 2 is that request's second arrival.
 #[test]
 fn an_armed_tenure_leaves_one_line_for_each_fill_and_invalidation_of_the_script_in_the_order_of_their_ends()
@@ -2538,11 +2538,11 @@ fn an_armed_tenure_leaves_one_line_for_each_fill_and_invalidation_of_the_script_
         [
             ("fill", 1, 1, 1, "published", None, Some("data")),
             ("invalidate", 1, 1, 1, "acked", None, None),
-            ("fill", 1, 0, 1, "failed", Some(3), Some("begin")),
+            ("fill", 1, 0, 1, "failed", Some(30), Some("begin")),
             ("fill", 1, 2, 1, "published", None, Some("data")),
             ("invalidate", 1, 0, 1, "unsent", None, None),
             ("invalidate", 1, 2, 1, "acked", None, None),
-            ("fill", 1, 2, 2, "failed", Some(3), Some("begin")),
+            ("fill", 1, 2, 2, "failed", Some(30), Some("begin")),
             ("fill", 1, 3, 1, "published", None, Some("data")),
         ]
     );
