@@ -9,8 +9,8 @@ use std::os::unix::fs::symlink;
 use std::path::Path;
 
 use super::binder::{
-    BindError, BindRequest, Binder, DeviceState, EarlierBoot, EniRequest, Released, VfioPosture,
-    mappings_path, prepare_state_dir, private_state_dir, sole_member,
+    BindError, BindRequest, Binder, DeviceState, EarlierBoot, EniRequest, OtherRecord, Released,
+    VfioPosture, mappings_path, prepare_state_dir, private_state_dir, sole_member,
 };
 use super::eni::EniError;
 use super::fake_links::{self, Address, Link};
@@ -1737,7 +1737,7 @@ fn a_device_another_owner_records_refuses() {
         });
         let recorded_here = mappings_path(&fixture.state_dir()).exists();
         match (refused, recorded) {
-            (Err(BindError::OtherOwner { bdf, state_dir }), Some(expected))
+            (Err(BindError::OtherOwner { bdf, state_dir, .. }), Some(expected))
                 if (bdf.as_str(), &state_dir) == (expected, &others[0]) && !recorded_here => {}
             (Err(BindError::Mappings(ref error)), None) if !recorded_here && refusal(error) => {}
             (unexpected, _) => {
@@ -2228,7 +2228,7 @@ fn a_record_published_between_the_first_lookup_and_the_read_refuses_with_other_o
     drop(ahead);
     let refused = matches!(
         &result,
-        Err(BindError::OtherOwner { bdf, state_dir }) if bdf == ENI_BDF && *state_dir == other
+        Err(BindError::OtherOwner { bdf, state_dir, .. }) if bdf == ENI_BDF && *state_dir == other
     );
     let result = format!("{result:?}");
     let wrote = binder.kernel.writes.borrow().len() != writes;
@@ -2401,7 +2401,7 @@ fn an_own_state_path_re_pointed_at_a_listed_peer_ahead_of_the_consult_refuses_wi
         drop(ahead);
         let refused = matches!(
             &result,
-            Err(BindError::OtherOwner { bdf, state_dir }) if bdf == ENI_BDF && *state_dir == peer
+            Err(BindError::OtherOwner { bdf, state_dir, .. }) if bdf == ENI_BDF && *state_dir == peer
         );
         let wrote = binder.kernel.writes.borrow().len() != writes;
         let kept = bounded_record(&mappings_path(&peer)) == record;
@@ -3472,7 +3472,7 @@ fn a_contending_owner_cannot_publish_a_device_another_owner_s_bind_holds() {
             }
             let refused = owner_b.bind(&request);
             assert!(
-                matches!(&refused, Err(BindError::OtherOwner { bdf: found, state_dir }) if found == bdf && *state_dir == owner_a),
+                matches!(&refused, Err(BindError::OtherOwner { bdf: found, state_dir, .. }) if found == bdf && *state_dir == owner_a),
                 "{bdf} after A's {name}: {refused:?}"
             );
             assert!(without_effects(&owner_b), "{bdf} after A's {name}");
@@ -7593,6 +7593,7 @@ fn each_refusal_prints_its_first_line_from_its_name() {
             BindError::OtherOwner {
                 bdf: BDF.to_owned(),
                 state_dir: "/run/other".into(),
+                record: OtherRecord::Running,
             },
             format!("OtherOwner {{ bdf: \"{BDF}\", state_dir: \"/run/other\" }}"),
         ),
@@ -8226,7 +8227,7 @@ enum Ended {
     Instance,
     Version,
     OtherVersion(u32, u32),
-    OtherOwner(String, std::path::PathBuf),
+    OtherOwner(String, std::path::PathBuf, OtherRecord),
     Locked,
     Other(String),
 }
@@ -8240,7 +8241,11 @@ fn ended(result: Result<Released, BindError>) -> Ended {
         Err(BindError::Mappings(MappingsError::OtherVersion { record, build })) => {
             Ended::OtherVersion(record, build)
         }
-        Err(BindError::OtherOwner { bdf, state_dir }) => Ended::OtherOwner(bdf, state_dir),
+        Err(BindError::OtherOwner {
+            bdf,
+            state_dir,
+            record,
+        }) => Ended::OtherOwner(bdf, state_dir, record),
         Err(BindError::Lock(error)) if error.kind() == io::ErrorKind::WouldBlock => Ended::Locked,
         Err(other) => Ended::Other(format!("{other:?}")),
     }
@@ -8585,7 +8590,11 @@ fn a_clear_takes_the_locks_and_consults_the_other_owners_ahead_of_its_device_che
     let others = [other.state_dir.clone()];
     assert_eq!(
         ended(binder.release_kept(&others).0),
-        Ended::OtherOwner(BDF.to_owned(), other.state_dir.clone()),
+        Ended::OtherOwner(
+            BDF.to_owned(),
+            other.state_dir.clone(),
+            OtherRecord::Running
+        ),
         "the other owner's record names the controller"
     );
     assert_eq!(
@@ -8700,7 +8709,11 @@ fn another_owner_s_record_of_a_recorded_device_alone_keeps_the_record_of_an_earl
     let beside = [peer.state_dir.clone()];
     assert_eq!(
         ended(owner.release_kept(&beside).0),
-        Ended::OtherOwner(ENI_BDF.to_owned(), peer.state_dir.clone())
+        Ended::OtherOwner(
+            ENI_BDF.to_owned(),
+            peer.state_dir.clone(),
+            OtherRecord::Running
+        )
     );
     assert_eq!(fs::read(mappings_path(&owner.state_dir)).unwrap(), record);
     assert_eq!(fs::read(mappings_path(&peer.state_dir)).unwrap(), peers);
@@ -8708,11 +8721,35 @@ fn another_owner_s_record_of_a_recorded_device_alone_keeps_the_record_of_an_earl
     let peers = fs::read(mappings_path(&peer.state_dir)).unwrap();
     assert_eq!(
         ended(owner.release_kept(&beside).0),
-        Ended::OtherOwner(ENI_BDF.to_owned(), peer.state_dir.clone()),
-        "the peer's record of the earlier boot names the ENI as its record of this boot did"
+        Ended::OtherOwner(
+            ENI_BDF.to_owned(),
+            peer.state_dir.clone(),
+            OtherRecord::Named {
+                boot: BOOT.to_owned()
+            }
+        ),
+        "the peer's record of the earlier boot names the ENI's ID"
     );
     assert_eq!(fs::read(mappings_path(&owner.state_dir)).unwrap(), record);
     assert_eq!(fs::read(mappings_path(&peer.state_dir)).unwrap(), peers);
+    let unformed: fn(&mut Mappings) = |record| record.boot = "an-earlier-boot".to_owned();
+    let elsewhere: fn(&mut Mappings) = |record| record.instance = "i-0fedcba9876543210".to_owned();
+    for (change, what) in [
+        (unformed, "a boot ID of another form"),
+        (elsewhere, "another instance's ID"),
+    ] {
+        rewritten(&peer, change);
+        assert_eq!(
+            ended(owner.release_kept(&beside).0),
+            Ended::OtherOwner(
+                ENI_BDF.to_owned(),
+                peer.state_dir.clone(),
+                OtherRecord::Other
+            ),
+            "the peer's record with {what} names the ENI's address"
+        );
+        assert_eq!(fs::read(mappings_path(&owner.state_dir)).unwrap(), record);
+    }
     fs::remove_file(mappings_path(&peer.state_dir)).unwrap();
     assert_eq!(
         ended(owner.release_kept(&beside).0),
