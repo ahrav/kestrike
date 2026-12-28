@@ -4855,53 +4855,50 @@ who owns the state directories. It starts no owner, and no program of the reposi
   `owners`, the sum of the bytes and that sum's rate, each rate rounded down once, and under `steady` the
   latencies of the hits, of the hits of `large_object_bytes` and of the fills. Its stamps are microseconds of
   `CLOCK_MONOTONIC`.
-- Under each of the three phases `requests` counts the rows that ended in the shared window: `all`, and of them
-  `refused` and `failed` (outcome `error`).
+- Under each of the three phases `requests` counts the requests that ended in the shared window: `all`, and of them
+  `refused` and `failed` (outcome `error`). A get that misses and the fill that answers it are one request of
+  `all`, and a refused or failed answer still counts under its word.
 - `settled` under a phase is its rate behind a drive's burst, the rate above the held one that a drive can serve
-  to the first load that asks for more. It leaves out `--burst-s` seconds of the shared window, or for `load` the
-  first `--burst-bytes` bytes that ended in it. Give bytes to compare a load with a raw run of another speed: a
-  slower side takes less of the burst in the same seconds. It is null where under five seconds stand behind.
+  to the first load that asks for more, with each owner's part under `owners`. It leaves out `--burst-s` seconds of
+  the shared window, or for `load` the bytes that ended up to the request that brought `--burst-bytes` together.
+  Give bytes to compare a load with a raw run of another speed: a slower side takes less of the burst in the same
+  seconds. For `saturation` it counts the hits alone, so a miss lowers it. It is null where under five seconds
+  stand behind.
 - Compare two records only where `instance_type`, the drives, `workload_sha256` and `shape` agree and
   `instance_type` is not null. The record states no condition of the drives, so the caller holds it alike.
 
-### The cache's share of the ceiling
+### Series of raw and cache runs
 
 ```sh
 bash scripts/tool.sh measure-host share --series FILE [--series FILE]... --record FILE
 ```
 
-`share` reads runs of the raw drives and of the cache in pairs and prints the cache's share of the drives'
-ceiling with its one-sided 95 percent bound. It refuses sides that do not compare, and it starts no run. A series file holds one metric (`hit`, `fill` or `mixed`), one load (`saturation`, `half` or `ninety`) and
+`share` reads runs of the raw drives and of the cache in pairs and refuses sides that do not compare with
+each other or with the ceiling. It starts no run. A series file holds one metric (`hit`, `fill` or `mixed`), one load (`saturation`, `half` or `ninety`) and
 one build, and names each record by a file under its own directory with that file's SHA-256. `measure-host share`
-without words prints the rows, the states, the words of a void pair and of a refusal, and the exit codes.
+without words prints the words of a refusal and the exit codes.
 
 - Two sides of unequal settings refuse the whole call, with both sides' settings printed: a ratio of such sides
   compares nothing. The settings are the instance, the boot, the drives by serial and namespace, the span, the
   condition, the mix and pattern, the sizes, the offered rate, the planned length and, where a side writes, what
-  the drive reports of its write cache.
+  the drive reports of its write cache. The offered rate of a raw side is fio's own, within 1 percent of the rate
+  that was asked: the division over queues and sizes rounds down. An equal rate does not show an equal split.
+- The raw point runs behind a condition record of its own and reads `as-found` itself; its condition is then that
+  record's. A drive's namespace is the NSID on the raw side and the number of the node's name on the cache's, since
+  no record of an owner states an NSID. The two agree on a drive of one namespace.
 - One series holds one build, one shape and one value each of `compare`, `clock`, `journal` and `run_phases`. The
   record names them, `unstated` where the host's record has no such member.
 - Set `pairs_set` ahead of the first run. A series of another count is refused, so a run that went badly cannot be
   left out unseen.
 - The three instants of a side are microseconds of `CLOCK_MONOTONIC`: the end of its condition, its release and its
-  first request. They hold the order that the series states.
-- Name the series of two builds in one call to see a change: each row then holds both, the first named ahead.
-  The loads of one build also belong in one call, since a paced row takes its `limit` from the saturation's.
-- `ratio` compares the cache with the raw side of its own pair, and `share` with the ceiling. Read `bound`
-  against a bar and no other figure: `met` holds at 95 percent, and `undecided` asks for more pairs.
-- The pairs are the sample. The bound takes the logarithms of their ratios as independent and normal, and it
-  covers the drives, the boot and the condition of the series alone.
-- A fault of one run voids its pair, and a row under ten whole pairs reads `no verdict`. So does a row behind two
-  pairs that the cache's own side voided, since a cache that fails its slow runs would else be judged by its fast
-  ones.
-- At `saturation` both sides leave out a drive's burst, the series' `burst_s` seconds. For fills they leave out the
-  bytes that the ceiling moves in those seconds, since a slower side takes less of the burst in the same time. A
-  side with under five seconds behind the burst voids its pair as `short`: a fill's load ends with the owner's
-  keys, so read the row's `population` beside it.
-- The raw side runs at the shape of the ceiling's climb for the row's own load, so reads and writes each stand
-  against the drive's best.
-- `limit` is a reading of the run and no proof of a cause. `owner-thread` rests on the owners' `BUSY` lines, or
-  `FILL-BUSY` for fills, and `unknown` says that none of the three signs held.
+  first request. They hold the order that the series states, and no record is named by two sides.
+- A series names the sweep of each drive. Its climb of the row's own load over the workload's sizes gives the ceiling,
+  so a sweep that ended with exit 1 for an unsettled climb of another load or size still serves.
+- Several drives, and a sweep of an earlier boot, take the ceiling from a raw point over all drives at once: unpaced,
+  behind a condition record of its own, with the series' `burst_s` left out and no drive under half of an even
+  share. The point runs at the shape of the slowest drive's climb, and `climbed` lists each drive's own.
+- `half` and `ninety` hold the workload's rate to that share of the ceiling within 1 percent, and the mix at
+  `saturation` to 1.10 of it beside an unpaced raw side.
 
 ## The raw drive words
 

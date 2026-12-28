@@ -25,25 +25,24 @@ pub(super) enum Load {
 
 pub(super) struct Doc {
     pub(super) name: String,
+    pub(super) sha256: String,
     pub(super) value: Value,
 }
 
 impl Doc {
     pub(super) fn at(&self, path: &str) -> Result<&Value, String> {
-        let step = |value: &'_ Value, key: &str| match value {
-            Value::Object(held) => held.iter().position(|(name, _)| name == key),
-            Value::Array(items) => key.parse().ok().filter(|at| *at < items.len()),
-            _ => None,
-        };
-        let lacks = || format!("{} lacks the member {path}", self.name);
-        path.split('.').try_fold(&self.value, |value, key| {
-            let at: usize = step(value, key).ok_or_else(lacks)?;
+        fn step<'v>(value: &'v Value, key: &str) -> Option<&'v Value> {
             match value {
-                Value::Object(held) => Ok(&held[at].1),
-                Value::Array(items) => Ok(&items[at]),
-                _ => Err(lacks()),
+                Value::Object(held) => {
+                    let own = held.iter().find(|(name, _)| name == key);
+                    own.map(|(_, value)| value)
+                }
+                Value::Array(items) => items.get(key.parse::<usize>().ok()?),
+                _ => None,
             }
-        })
+        }
+        let found = path.split('.').try_fold(&self.value, step);
+        found.ok_or_else(|| format!("{} lacks the member {path}", self.name))
     }
 
     fn other(&self, path: &str, form: &str) -> String {
@@ -102,15 +101,10 @@ pub(super) struct Side {
     pub(super) first_us: u64,
 }
 
-pub(super) struct Cache {
-    pub(super) side: Side,
-    pub(super) busy: Vec<Doc>,
-}
-
 pub(super) struct Pair {
     pub(super) raw_first: bool,
     pub(super) raw: Option<Side>,
-    pub(super) cache: Option<Cache>,
+    pub(super) cache: Option<Side>,
 }
 
 pub(super) struct Series {
@@ -128,6 +122,26 @@ pub(super) struct Series {
     pub(super) point: Option<Side>,
     pub(super) set: u64,
     pub(super) pairs: Vec<Pair>,
+}
+
+impl Series {
+    pub(super) fn build(&self) -> (&str, &str) {
+        (&self.commit, &self.executable)
+    }
+
+    pub(super) fn words(&self) -> (&'static str, &'static str) {
+        let metric = match self.metric {
+            Metric::Hit => "hit",
+            Metric::Fill => "fill",
+            Metric::Mixed => "mixed",
+        };
+        let load = match self.load {
+            Load::Saturation => "saturation",
+            Load::Half => "half",
+            Load::Ninety => "ninety",
+        };
+        (metric, load)
+    }
 }
 
 struct Reader<'r> {
@@ -154,13 +168,28 @@ impl Reader<'_> {
         }
     }
 
-    fn record(&self, path: &str) -> Result<Doc, String> {
+    fn record(&self, path: &str, word: Option<&str>) -> Result<Doc, String> {
         let (name, bytes) = self.bytes(path)?;
         let value = reader::parse(&bytes).map_err(|fault| format!("{name}: {fault}"))?;
-        let record = Doc { name, value };
-        match record.number("form")? {
-            FORM => Ok(record),
-            form => Err(format!("{} is of the unknown form {form}", record.name)),
+        let sha256 = sha256::hex(&bytes);
+        let record = Doc {
+            name,
+            sha256,
+            value,
+        };
+        let form = record.number("form")?;
+        if form != FORM {
+            return Err(format!("{} is of the unknown form {form}", record.name));
+        }
+        let Some(word) = word else {
+            return Ok(record);
+        };
+        match record.text("word")? {
+            own if own == word => Ok(record),
+            own => Err(format!(
+                "{} is of the word {own} and not {word}",
+                record.name
+            )),
         }
     }
 
@@ -169,50 +198,25 @@ impl Reader<'_> {
         Workload::read(&bytes).map_err(|refusal| format!("{name}: {refusal}"))
     }
 
-    fn side(&self, path: &str, more: &[&str]) -> Result<Option<Side>, String> {
+    fn side(&self, path: &str, word: Option<&str>) -> Result<Option<Side>, String> {
         if *self.doc.at(path)? == Value::Null {
             return Ok(None);
         }
         let instants = ["conditioned_us", "released_us", "first_us"];
+        let more = if word.is_none() { &["busy"][..] } else { &[] };
         let own = [&["record", "condition"], &instants[..], more].concat();
         self.doc.exactly(path, &own)?;
         let instant = |name: &str| self.doc.number(&format!("{path}.{name}"));
         Ok(Some(Side {
-            record: self.record(&format!("{path}.record"))?,
-            condition: self.record(&format!("{path}.condition"))?,
+            record: self.record(&format!("{path}.record"), word)?,
+            condition: self.record(&format!("{path}.condition"), Some("condition"))?,
             conditioned_us: instant(instants[0])?,
             released_us: instant(instants[1])?,
             first_us: instant(instants[2])?,
         }))
     }
 
-    fn cache(&self, path: &str, metric: Metric) -> Result<Option<Cache>, String> {
-        let Some(side) = self.side(path, &["busy"])? else {
-            return Ok(None);
-        };
-        let lines = format!("{path}.busy");
-        let (word, phase) = match metric {
-            Metric::Fill => ("FILL-BUSY ", "load"),
-            Metric::Hit | Metric::Mixed => ("BUSY ", "saturation"),
-        };
-        let line = |at: usize| {
-            let place = format!("{lines}.{at}");
-            let object = self.doc.text(&place)?.strip_prefix(word);
-            let object = object.ok_or(format!("{place} is no line {}", word.trim_end()))?;
-            let value = reader::parse(object.as_bytes());
-            let value = value.map_err(|fault| format!("{place}: {fault}"))?;
-            let line = Doc { name: place, value };
-            match line.text("phase")? == phase {
-                true => Ok(line),
-                false => Err(format!("{} is not of the phase {phase}", line.name)),
-            }
-        };
-        let busy = (0..self.doc.count(&lines)?).map(line);
-        let busy = busy.collect::<Result<_, String>>()?;
-        Ok(Some(Cache { side, busy }))
-    }
-
-    fn pair(&self, at: usize, metric: Metric) -> Result<Pair, String> {
+    fn pair(&self, at: usize) -> Result<Pair, String> {
         let path = format!("pairs.{at}");
         self.doc.exactly(&path, &["first", "raw", "cache"])?;
         let raw_first = match self.doc.text(&format!("{path}.first"))? {
@@ -222,8 +226,8 @@ impl Reader<'_> {
         };
         Ok(Pair {
             raw_first,
-            raw: self.side(&format!("{path}.raw"), &[])?,
-            cache: self.cache(&format!("{path}.cache"), metric)?,
+            raw: self.side(&format!("{path}.raw"), Some("point"))?,
+            cache: self.side(&format!("{path}.cache"), None)?,
         })
     }
 }
@@ -240,6 +244,7 @@ impl Series {
         let value = reader::parse(bytes).map_err(|fault| fault.to_string())?;
         let doc = Doc {
             name: "the series".to_owned(),
+            sha256: sha256::hex(bytes),
             value,
         };
         let keys = [
@@ -284,11 +289,11 @@ impl Series {
         let reader = Reader { dir, doc };
         let doc = &reader.doc;
         let sweeps = 0..doc.count("ceiling.sweeps")?;
-        let sweeps = sweeps.map(|at| reader.record(&format!("ceiling.sweeps.{at}")));
-        let pairs = (0..doc.count("pairs")?).map(|at| reader.pair(at, metric));
+        let sweeps = sweeps.map(|at| reader.record(&format!("ceiling.sweeps.{at}"), Some("sweep")));
+        let pairs = (0..doc.count("pairs")?).map(|at| reader.pair(at));
         Ok(Series {
             name: name.to_owned(),
-            sha256: sha256::hex(bytes),
+            sha256: doc.sha256.clone(),
             metric,
             load,
             burst_s,
@@ -298,7 +303,7 @@ impl Series {
             workload: reader.workload("workload")?,
             sizes: reader.workload("sizes")?,
             sweeps: sweeps.collect::<Result<_, _>>()?,
-            point: reader.side("ceiling.point", &[])?,
+            point: reader.side("ceiling.point", Some("point"))?,
             set: doc.number("pairs_set")?,
             pairs: pairs.collect::<Result<_, _>>()?,
         })

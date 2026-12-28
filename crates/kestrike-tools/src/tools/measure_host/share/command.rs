@@ -1,6 +1,4 @@
 use std::ffi::OsString;
-use std::io;
-use std::os::fd::AsFd;
 use std::path::PathBuf;
 
 use super::super::command::said;
@@ -8,88 +6,38 @@ use super::super::record::or_null;
 use super::super::unit::{Refusal, listed, refusal};
 use super::pairs::Judged;
 use super::rows::{self, members};
-use super::series::{Load, Metric, Series};
+use super::series::Series;
 use super::settings::BURST;
 use crate::measure::input;
 use crate::measure::tape::quoted;
-use crate::stream::emit;
+use crate::text::escaped;
 use crate::tools::measure_pair::published;
 
 const BUILDS_MOST: usize = 2;
 
 const USAGE: &str = "\
 usage: measure-host share --series FILE [--series FILE]... --record FILE
-share reads series of raw and cache runs in pairs on the same drives and prints the cache's share of
-the drives' ceiling with its 95 percent bound. FILE is one JSON object of form 1 for one metric (hit,
-fill or mixed), one load (saturation, half or ninety) and one build. A call takes the three loads of
-one build, and those of a second build beside them: each row then holds both, the first named ahead.
-A series names each record by a file under its own directory and that file's SHA-256: the sweeps of
-measure-raw that give the ceiling, a raw point over all drives where there are several or the boot is
-later than the sweep's, and for each pair the record of measure-raw point, the record of measure-host
-judge, the record of measure-raw condition ahead of each, three instants of CLOCK_MONOTONIC and the
-owners' BUSY lines, FILL-BUSY for fills.
-The figure of a pair is the cache's over the raw side's. ratio is the geometric mean over the whole
-pairs. bound is one-sided at 95 percent by Student's t on the logarithms: the lower one of a rate and
-of delivered, the upper one of a latency. A state stands for each bar, 0.90 and 0.95 or 1.10 for a
-latency: met where bound holds the bar, missed where the other side's bound is past it, undecided
-between, and no verdict where unjudged says why. A bar is met, of a trial where the clock is scripted or an
-owner ran a shape that the product did not select. counted_s is the least count of seconds behind a figure.
-  <metric>.saturation.rate       payload bytes a second behind the drive's burst: hits of the saturation,
-                                 fills of the load, both of steady for mixed. Each side leaves out the
-                                 series' burst_s seconds, or for fills the bytes that the ceiling
-                                 moves in them. share is the cache's rate over the ceiling's
-  <metric>.<load>.delivered      hits and acknowledged fills a second of steady, over the raw requests
-  <metric>.<load>.p90, .p99, .large-p99, .hit-p99, .fill-p99
-                                 from the submit; a fill's begins at the offer of its whole object.
-                                 intended_ratio counts the cache from the intended send. Over several
-                                 drives the raw figure is that of the quickest, so a row can read the
-                                 cache slower than it is
-limit names what bounds the saturation: drive where bound is 0.95 or more; in-flight where the
-workload holds fewer requests than the ceiling needed; owner-thread where the busy turns fill nine
-tenths of the phase; unstated where an owner printed no such line; else unknown. Paced rows repeat it from the same call. one_queue_bytes_per_s is
-the best rate of the ceiling's climb on one queue. On nvme the cache
-writes a large object's second piece ahead of its first and the raw side writes in order, so a p99 of
-hits can differ by that alone.
-A pair is void, by one word: absent, cut, late (a release other than 60 to 61 seconds behind the condition
-or a first request over 10 behind it), failed (more than 1 in 1,000 requests of the phase refused or failed), short (a side with under five seconds behind the burst), idle (a drive under half of
-an even share), band (the raw side outside 0.85 to 1.15 of the ceiling or of the offered load),
-segment-untrusted (a clock that lost a segment in this pair and not in each), or the word by which
-measure-host judge refused the cache's side. No verdict stands under ten whole pairs, behind two pairs void
-as failed, judge or missing, and where the raw sides' mean is outside 0.97 to 1.05 of the ceiling at
-saturation.
+share reads series of raw and cache runs in pairs on the same drives and refuses sides that do not
+compare. FILE is one JSON object of form 1 for one metric (hit, fill or mixed), one load (saturation, half
+or ninety) and one build. A call takes the three loads of one build, and those of a second build beside
+them. A series names each record by a file under its own directory and that file's SHA-256: the sweeps of
+measure-raw that give the ceiling, a raw point over all drives where there are several or the boot is later
+than the sweep's, and for each pair the record of measure-raw point, the record of measure-host judge and the
+record of measure-raw condition ahead of each. This command judges the ceiling and prints no share.
 A refusal prints one word and the reason, for unlike with both sides' settings:
   unread     a file or member that is absent, not read, of another digest or of no known form
-  unlike     sides, ceiling, series or builds of different settings
-  ceiling    a ceiling that is unsettled, absent or not of the series' drives
+  unlike     sides, ceiling, series or builds of different settings, or two metrics in one call
+  ceiling    a ceiling that is unsettled, absent or not of the series' drives, or a point that was paced or
+             left a drive idle
   condition  a condition other than fresh and preconditioned
   count      under ten pairs, or another count than was set ahead of the first run
-  order      instants against the stated order, or whole pairs of one order alone
+  order      instants against the order that the series states
   volatile   fills or mixed on a drive that does not report write through
-  doubled    two series of one load and build, or more than two builds
-A figure is one line SHARE. Exit 0: the record and every line are written whole, whatever the states.
-Exit 1: a refusal, with its record and no line. Exit 2: a usage fault or an entry at --record. Exit 3:
-a write failed, and the record may stand.
+  doubled    two series of one load and build, more than two builds, or one record named by two sides
+A side that its own record says was cut is compared with none. --record writes one JSON object to FILE, a
+new file, also at exit 1. Exit 0: no refusal holds. Exit 1: a refusal. Exit 2: a usage fault or an entry at
+--record. Exit 3: a write failed, and the record may stand.
 ";
-
-impl Series {
-    pub(super) fn build(&self) -> (&str, &str) {
-        (&self.commit, &self.executable)
-    }
-
-    pub(super) fn words(&self) -> (&'static str, &'static str) {
-        let metric = match self.metric {
-            Metric::Hit => "hit",
-            Metric::Fill => "fill",
-            Metric::Mixed => "mixed",
-        };
-        let load = match self.load {
-            Load::Saturation => "saturation",
-            Load::Half => "half",
-            Load::Ninety => "ninety",
-        };
-        (metric, load)
-    }
-}
 
 fn arguments(args: &[OsString]) -> Result<(Vec<PathBuf>, PathBuf), String> {
     let (mut series, mut others) = (Vec::new(), Vec::new());
@@ -131,24 +79,32 @@ fn read(paths: &[PathBuf]) -> Result<Vec<Series>, Refusal> {
             let why = format!("{} is of a third build", series.name);
             return Err(refusal("doubled", why));
         }
+        if let Some(first) = held.iter().find(|first| first.metric != series.metric) {
+            let names = [first.name.as_str(), series.name.as_str()];
+            let [(one, _), (other, _)] = [first.words(), series.words()];
+            let why = format!("a call holds one metric, and they are of {one} and {other}");
+            return Err(refusal("unlike", why).within(&names.join(" and ")));
+        }
         held.push(series);
     }
     Ok(held)
 }
 
-pub(super) fn judged(paths: &[PathBuf]) -> Result<(Vec<Judged>, Vec<String>), Refusal> {
+fn judged(paths: &[PathBuf]) -> Result<Vec<Judged>, Refusal> {
     let mut held: Vec<Judged> = Vec::new();
     for series in read(paths)? {
-        let judged = series.judged()?;
+        let name = series.name.clone();
+        let judged = series.judged().map_err(|refusal| refusal.within(&name))?;
         if let Some(first) = held.first() {
             let own = ["boot", "rung", BURST];
             let one = first.ceiling.settings.without(&own);
-            one.alike(&judged.ceiling.settings)?;
+            let alike = one.alike(&judged.ceiling.settings);
+            alike
+                .map_err(|refusal| refusal.within(&format!("{} and {name}", first.series.name)))?;
         }
         held.push(judged);
     }
-    let rows = rows::of(&held)?;
-    Ok((held, rows))
+    Ok(held)
 }
 
 pub(in super::super) fn run(args: &[OsString]) -> u8 {
@@ -162,30 +118,23 @@ pub(in super::super) fn run(args: &[OsString]) -> u8 {
     };
     let judged = judged(&paths);
     if let Err(refusal) = &judged {
-        said(&format!("{}: {}", refusal.word, refusal.why));
+        said(&escaped(&format!("{}: {}", refusal.word, refusal.why)));
     }
-    let held = judged.as_ref().ok();
     let refused = judged.as_ref().err().map(|refusal| {
         members([
             ("word", quoted(refusal.word)),
             ("reason", quoted(&refusal.why)),
         ])
     });
-    let series = held.into_iter().flat_map(|(series, _)| series);
-    let rows = held.into_iter().flat_map(|(_, rows)| rows.iter().cloned());
+    let series = judged.as_ref().map_or(&[][..], Vec::as_slice);
     let text = members([
         ("form", "1".to_owned()),
         ("word", quoted("share")),
-        ("series", listed(series.map(rows::series))),
-        ("rows", listed(rows.clone())),
+        ("series", listed(series.iter().map(rows::series))),
         ("exit", u8::from(judged.is_err()).to_string()),
         ("refusal", or_null(refused)),
     ]);
-    let lines: String = rows.map(|row| format!("SHARE {row}\n")).collect();
-    let written = published(&record, &format!("{text}\n")).and_then(|()| {
-        let written = emit(io::stdout().as_fd(), &lines);
-        written.map_err(|error| format!("the lines are not written whole: {error}"))
-    });
+    let written = published(&record, &format!("{text}\n"));
     match written {
         Ok(()) => u8::from(judged.is_err()),
         Err(why) => {

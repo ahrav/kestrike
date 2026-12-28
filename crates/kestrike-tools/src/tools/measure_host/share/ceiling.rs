@@ -1,0 +1,209 @@
+use super::super::unit::{Refusal, refusal};
+use super::pairs::{cut, unread};
+use super::series::{Doc, Load, Metric, Series, Side};
+use super::settings::{self, Settings};
+use crate::measure::workload::Workload;
+
+const REST_US: u64 = 60_000_000;
+const LATE_US: u64 = 1_000_000;
+const OPENED_US: u64 = 10_000_000;
+const OFFERED_WITHIN: f64 = 0.01;
+
+pub(super) struct Ceiling {
+    pub(super) settings: Settings,
+    pub(super) payload_per_s: f64,
+    pub(super) shapes: String,
+}
+
+fn object_mean(workload: &Workload) -> f64 {
+    let classes = workload.object_bytes().iter().zip(workload.weights());
+    let (bytes, weight) = classes.fold((0.0, 0.0), |(bytes, weight), (each, share)| {
+        let share = *share as f64;
+        (bytes + *each as f64 * share, weight + share)
+    });
+    bytes / weight
+}
+
+pub(super) fn late(side: &Side) -> Option<String> {
+    let rest = side.released_us.checked_sub(side.conditioned_us);
+    let start = side.first_us.checked_sub(side.released_us);
+    let rested = rest.is_some_and(|us| (REST_US..=REST_US + LATE_US).contains(&us));
+    let started = start.is_some_and(|us| us <= OPENED_US);
+    (!rested || !started).then(|| {
+        format!(
+            "its condition ended at {}, it was released at {} and its first request stands at {}, \
+             where a release stands {REST_US} to {} us behind the condition and a first request \
+             at most {OPENED_US} us behind the release",
+            side.conditioned_us,
+            side.released_us,
+            side.first_us,
+            REST_US + LATE_US
+        )
+    })
+}
+
+pub(super) fn idle(doc: &Doc, list: &str) -> Result<Option<String>, String> {
+    let rate = |at: usize| {
+        doc.number(&format!("{list}.{at}.bytes_per_s"))
+            .map(u128::from)
+    };
+    let count = doc.count(list)?;
+    let rates = (0..count).map(rate).collect::<Result<Vec<_>, _>>()?;
+    let total: u128 = rates.iter().sum();
+    let even = |own: &u128| *own > 0 && own * count as u128 * 2 >= total;
+    let Some(at) = rates.iter().position(|own| !even(own)) else {
+        return Ok(None);
+    };
+    let serial = doc.text(&format!("{list}.{at}.serial"))?;
+    Ok(Some(format!(
+        "the drive {serial} gave {} of {total} bytes a second in {}, none or under half of an even \
+         share",
+        rates[at], doc.name
+    )))
+}
+
+impl Series {
+    fn climb(&self, sweep: &Doc) -> Result<(String, f64), Refusal> {
+        let load = settings::pattern(self.metric);
+        let count = sweep.count("climbs").map_err(unread)?;
+        let own = (0..count).map(|at| format!("climbs.{at}")).find(|climb| {
+            sweep.text(&format!("{climb}.load")) == Ok(load)
+                && sweep.text(&format!("{climb}.size")) == Ok("workload")
+        });
+        let refused = |why: String| refusal("ceiling", format!("{}: {why}", sweep.name));
+        let climb = own.ok_or_else(|| refused(format!("no {load} climb of the workload")))?;
+        let bound = sweep.text(&format!("{climb}.bound")).map_err(unread)?;
+        if bound != "drive" {
+            return Err(refused(format!("its {load} climb reads {bound}")));
+        }
+        let held = sweep.figure(&format!("{climb}.ceiling.payload_bytes_per_s"));
+        Ok((climb, held.map_err(unread)?))
+    }
+
+    pub(super) fn ceiling(&self) -> Result<Ceiling, Refusal> {
+        let refused = |why: &str| refusal("ceiling", why.to_owned());
+        let mut climbs = Vec::new();
+        for sweep in &self.sweeps {
+            let (climb, payload) = self.climb(sweep)?;
+            let held = sweep
+                .number(&format!("{climb}.held_rung"))
+                .map_err(unread)?;
+            let rung = format!("{climb}.rungs.{held}");
+            let of = format!("the ceiling {}", sweep.name);
+            let settings = settings::climbed((of, sweep, &rung), self).map_err(unread)?;
+            if settings.get("count of drives") != "1" {
+                return Err(refused(&format!("{} is of several drives", sweep.name)));
+            }
+            climbs.push((payload, climb, sweep, settings));
+        }
+        let least = climbs.iter().min_by(|one, other| one.0.total_cmp(&other.0));
+        let (payload, .., least) = least.ok_or(refused("no sweep is named"))?;
+        let shapes = climbs.iter().map(|(_, _, _, own)| own.get("rung"));
+        let mut ceiling = Ceiling {
+            settings: least.clone(),
+            payload_per_s: *payload,
+            shapes: shapes.collect::<Vec<_>>().join(", "),
+        };
+        let Some(point) = &self.point else {
+            return match climbs.len() {
+                1 => Ok(ceiling),
+                _ => Err(refused("several drives have no raw point over them all")),
+            };
+        };
+        if let Some(why) = cut(point).map_err(unread)?.or_else(|| late(point)) {
+            return Err(refused(&format!("its raw point: {why}")));
+        }
+        let of = format!("the ceiling's point {}", point.record.name);
+        let settings = settings::raw(of, point, self).map_err(unread)?;
+        let of = format!("the condition {}", point.condition.name);
+        let made = settings::condition(of, &point.condition, self.workload.kind());
+        made.map_err(unread)?.alike(&settings)?;
+        let rate = settings.get(settings::OFFERED);
+        if rate != settings::UNPACED {
+            return Err(refused(&format!("its raw point was held to {rate}")));
+        }
+        let burst_s = point.record.number("settled.burst_s").map_err(unread)?;
+        if burst_s != self.burst_s {
+            let own = self.burst_s;
+            let why = format!("its raw point leaves out {burst_s} seconds and the series {own}");
+            return Err(refusal("unlike", why));
+        }
+        if let Some(why) = idle(&point.record, "rungs").map_err(unread)? {
+            return Err(refused(&why));
+        }
+        least
+            .without(&["boot", "count of drives", "drives"])
+            .alike(&settings)?;
+        let mut swept = Vec::new();
+        for (_, _, sweep, own) in &climbs {
+            own.without(&["boot", "count of drives", "drives", "rung"])
+                .alike(&settings)?;
+            swept
+                .extend(settings::numbered(sweep, self.workload.kind(), "drives").map_err(unread)?);
+        }
+        swept.sort_unstable();
+        if swept.join(", ") != settings.get("drives") {
+            let drives = settings.get("drives");
+            let why = format!("its sweeps are of the drives {swept:?} and its point of {drives}");
+            return Err(refused(&why));
+        }
+        let held = point.record.figure("settled.payload_bytes_per_s");
+        ceiling.payload_per_s = held.map_err(unread)?;
+        ceiling.settings = settings.without(&[settings::OFFERED, "planned length"]);
+        Ok(ceiling)
+    }
+
+    pub(super) fn offered_per_s(&self, drives: usize) -> f64 {
+        let rate = self.workload.requests_per_second() as f64;
+        rate * object_mean(&self.workload) * drives as f64
+    }
+
+    pub(super) fn drives(&self) -> usize {
+        self.sweeps.len()
+    }
+
+    fn held_load(&self, ceiling: &Ceiling) -> Result<(), Refusal> {
+        let share = match (self.metric, self.load) {
+            (Metric::Mixed, Load::Saturation) => 1.10,
+            (_, Load::Saturation) => return Ok(()),
+            (_, Load::Half) => 0.50,
+            (_, Load::Ninety) => 0.90,
+        };
+        let offered = self.offered_per_s(self.drives());
+        let asked = share * ceiling.payload_per_s;
+        if (offered / asked - 1.0).abs() <= OFFERED_WITHIN {
+            return Ok(());
+        }
+        let why = format!(
+            "the workload offers {offered:.0} payload bytes a second, where its load is {share} of \
+             the ceiling's {:.0}, which is {asked:.0}",
+            ceiling.payload_per_s
+        );
+        Err(refusal("unlike", why))
+    }
+
+    pub(super) fn held_ceiling(&self) -> Result<Ceiling, Refusal> {
+        let mut ceiling = self.ceiling()?;
+        let burst = settings::asked_burst(self, ceiling.payload_per_s);
+        ceiling.settings = ceiling.settings.with(settings::BURST, burst);
+        if ceiling.settings.get("condition") != self.condition {
+            let made = ceiling.settings.get("condition");
+            let why = format!(
+                "the ceiling is of {made} and the series of {}",
+                self.condition
+            );
+            return Err(refusal("unlike", why));
+        }
+        if self.metric != Metric::Hit && ceiling.settings.get("write guarantee") != "write through"
+        {
+            let cache = ceiling.settings.get("write guarantee");
+            let why = format!(
+                "the raw side's write counts at its end on a drive that reports write through, and \
+                 its drives report {cache}"
+            );
+            return Err(refusal("volatile", why));
+        }
+        self.held_load(&ceiling)?;
+        Ok(ceiling)
+    }
+}
