@@ -224,10 +224,10 @@ One part of that time is the fence of the coverage. A start reads and then
 writes each of the shard's `B` pages ahead of its first answer
 (`Fencing::fenced` in `crates/kestrike/src/storage/cache/coverage.rs`), in
 store calls of 64 pages, and of fewer where 64 pages of `C_page` bytes pass
-the bytes of sixteen pages at the store's limit: as many pages as those
-bytes hold, sixteen at the least. That is two store round trips for each
-such call, so 32 round trips for 1,024 pages where a call carries 64, and
-up to 30 s on a table sized by
+sixteen times the 409,600 bytes of the store's item: as many pages as
+those bytes hold, sixteen at the least. That is two store round trips for
+each such call, so 32 round trips for 1,024 pages where a call carries 64,
+and up to 30 s on a table sized by
 [the store guide's rule](agents/reconciler.md#store-reads).
 
 ## Invalidated keys
