@@ -59,9 +59,9 @@ Pull requests and pushes to `main` run, in dependency order:
    `failover_unit-<hash>`, `storage_unit-<hash>` or `cell_unit-<hash>`,
    which run the library's unit tests of `net`, of `failover` and `host`,
    of `storage` and of the measurement cell's trees, peaked itself above
-   `LIBRARY_PEAK_MIB` in `scripts/rust-lane.sh` (4096 MiB on four test
+   `LIBRARY_PEAK_MIB` in `scripts/rust-lane.sh` (3584 MiB on four test
    threads), when the largest process of its tree peaked above
-   `LIBRARY_TREE_PEAK_MIB` (7168 MiB), when its row holds no own figure,
+   `LIBRARY_TREE_PEAK_MIB` (7680 MiB), when its row holds no own figure,
    as the row of a process that a signal ended or that ran no exit
    handler does, or when the record holds no row of one of the five, and
    the message names that process's figures; credit refuses the same
@@ -97,13 +97,16 @@ Pull requests and pushes to `main` run, in dependency order:
    an aarch64 host on 2026-12-22, where the test process itself read
    2,972 to 3,441 MiB in seven runs; the entry of 2026-12-23 under
    "Judges and receipts" in `docs/DECISIONS.md` holds the measurement.
+   On 2026-12-28 that compiler read 6,980 to 7,191 MiB and the largest
+   test process 2,733, and the entry of that date in the same section
+   says why the sum of the two bounds was cut anew.
    A test executable of the `kestrike` crate fixes glibc's trim
    threshold at 128 KiB at its start where `PEAK_RSS_OWN` and
    `PEAK_RSS_RUNNER` are set, the process that `PEAK_RSS_RUNNER` names
    is its parent and its C library is glibc, behind which
    the process of `net_unit` read 2,257 and 2,357 MiB in two runs of
    the whole executable, which the entry of 2026-12-23 under "Tests"
-   holds, and 2,518 MiB, 1,578 MiB under the bound, in one whole run
+   holds, and 2,518 MiB, 1,066 MiB under the bound, in one whole run
    of the lane on the same day. That run of the lane used four Cargo
    jobs and four test threads on an aarch64 host, at the commit that
    added the setting, its record's row of

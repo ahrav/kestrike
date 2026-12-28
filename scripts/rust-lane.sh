@@ -285,8 +285,8 @@ LAB_DOC_CASES=("crates/kestrike/src/soak/store.rs - soak::store::lab_client:3"
   "crates/kestrike/src/host/lab.rs - host::lab:1")
 # With four test threads, the workspace lane fails if any process matched by `UNIT_TEST_PROCESSES` exceeds
 # `LIBRARY_PEAK_MIB` MiB in its own peak resident memory.
-LIBRARY_PEAK_MIB=4096
-LIBRARY_TREE_PEAK_MIB=7168
+LIBRARY_PEAK_MIB=3584
+LIBRARY_TREE_PEAK_MIB=7680
 # The workspace lane requires a separate receipt row for each matched process to verify its peak resident memory
 # against `LIBRARY_PEAK_MIB`.
 UNIT_TEST_PROCESSES=('kestrike-[0-9a-f]+' 'net_unit-[0-9a-f]+' 'failover_unit-[0-9a-f]+' 'storage_unit-[0-9a-f]+' 'cell_unit-[0-9a-f]+')

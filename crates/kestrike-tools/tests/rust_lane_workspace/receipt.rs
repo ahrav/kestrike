@@ -218,8 +218,8 @@ fn the_peak_bound_and_credit_give_one_verdict_on_each_peak_record() {
         .expect("a count in MiB");
     assert_eq!(
         (mib, tree_mib),
-        (4096, 7168),
-        "the lane script holds a test process to 4096 MiB and its tree's largest process to 7168"
+        (3584, 7680),
+        "the lane script holds a test process to 3584 MiB and its tree's largest process to 7680"
     );
     let tree_at = tree_mib.checked_mul(1024).expect("the bound fits in KiB");
     let at = mib.checked_mul(1024).expect("the bound fits in KiB");
