@@ -2241,8 +2241,10 @@ pub fn bounded(path: &[u8], held: Option<&[u8]>, room: &mut u64) -> Result<Vec<F
 
 /// `shells` returns the `Finding::Shell` of the entry at `path` where [`shell`] takes it, by
 /// its path or by `first`, a regular file's first line, and charges it to `room` as [`bounded`]
-/// charges a finding. It is all that the range check compares of an entry of a commit's first
-/// parent: it reads no line behind the first and no Rust source.
+/// charges a finding. It gives [`Spent::Room`] where `room` does not hold the charge and, ahead
+/// of the charge, where the allocator refuses the finding's place or the copy of its path, and
+/// each leaves `room` as it was. It is all that the range check compares of an entry of a
+/// commit's first parent: it reads no line behind the first and no Rust source.
 pub fn shells(path: &[u8], first: &[u8], room: &mut u64) -> Result<Vec<Finding>, Spent> {
     if !shell(path, first) {
         return Ok(Vec::new());
