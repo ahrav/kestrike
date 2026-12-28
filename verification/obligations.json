@@ -19107,6 +19107,10 @@
           "violation": "StopFailure::Drained"
         },
         {
+          "test": "storage::device::spdk::hardware_tests::a_table_that_holds_no_command_fails_the_outstanding_witness",
+          "violation": "StopFailure::Drained"
+        },
+        {
           "test": "storage::device::spdk::hardware_tests::a_partial_drain_fails_the_outstanding_witness",
           "violation": "StopFailure::Drained"
         },
