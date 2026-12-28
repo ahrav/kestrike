@@ -552,7 +552,7 @@
   {"case": "the_committed_runbooks_take_a_writer_of_the_sealed_root_by_one_definition_that_counts_the_measure_build_and_the_test_build",
    "document": "crates/kestrike/src/storage/device/spdk/disk.rs",
    "region": [],
-   "count": {"unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {": 1,
+   "count": {"unsafe impl<N: Native, H: Holder> Disk for SpdkDisk<'_, N, H> {": 1,
              "Disk for ": 1}},
   {"case": "the_committed_runbooks_take_a_writer_of_the_sealed_root_by_one_definition_that_counts_the_measure_build_and_the_test_build",
    "document": "crates/kestrike/src/storage/device/mod.rs",
