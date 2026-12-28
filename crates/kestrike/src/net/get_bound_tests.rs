@@ -7,7 +7,7 @@ use super::put_tests::{Scene, request, scene_over, scene_with};
 use super::serve::{PressureRefusals, STATUSES};
 use super::session::Caps;
 
-/// Six request slots over the fixture's four read operation records: the PUT cap of two leaves four slots, the read-backed count, and two slots that only a PUT's record holds while four GETs are live. Each peer's share of three keeps both reserves of one. The session slot cap is that share, as a start that held the cap to the share would ask, so a peer's wire slots are 0 to 2.
+/// Six request slots over the fixture's four read operation records: the PUT cap of two leaves four slots, the read-backed count, and two slots that only a PUT's record holds while four GETs are live. Each peer's share of three keeps both reserves of one. The session slot cap is that share, so a peer's wire slots are 0 to 2.
 const WIDER: OwnerConfig = OwnerConfig {
     caps: Caps {
         slots: 3,
