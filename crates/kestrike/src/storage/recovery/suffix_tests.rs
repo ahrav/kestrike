@@ -2305,6 +2305,7 @@ fn a_log_that_turns_takes_the_region_s_blocks_above_each_settled_floor_and_one_t
         if turns {
             log.turns();
         }
+        assert_eq!(log.turning(), turns.then_some(2), "the floor at the open");
         for lsn in 2..10 {
             assert_eq!(one_block(&mut log, lsn), Ok(position(lsn, 0)));
         }
@@ -2322,6 +2323,11 @@ fn a_log_that_turns_takes_the_region_s_blocks_above_each_settled_floor_and_one_t
         log.extend(20);
         let end = if turns { 7 + 8 } else { 2 + 8 };
         assert_eq!((log.capacity(), log.reserved()), (end, end));
+        assert_eq!(
+            log.turning(),
+            turns.then_some(7),
+            "the floor the capacity counts"
+        );
         if !turns {
             refused(&mut log, 0, &insert(10, 80), SuffixRefusal::Exhausted);
             continue;
@@ -2372,6 +2378,7 @@ fn a_block_s_failed_write_and_a_stray_of_the_metadata_area_each_end_the_ring_at_
         log.written(queued);
         refused(&mut log, 0, &insert(12, 96), SuffixRefusal::Exhausted);
         assert!(log.handoff_due(1) && !log.publication_due(1));
+        assert_eq!(log.turning(), None);
         log.turns();
         log.covered(11);
         refused(&mut log, 0, &insert(12, 96), SuffixRefusal::Exhausted);

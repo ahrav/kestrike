@@ -560,6 +560,12 @@ impl SuffixLog {
         self.exhausted(self.region.0)
     }
 
+    /// For a log that turns, the floor its capacity counts: the capacity less the region's `J` blocks.
+    pub fn turning(&self) -> Option<u64> {
+        let (_, j) = self.open?;
+        (self.ring == Ring::Turns).then(|| self.capacity.saturating_sub(j))
+    }
+
     pub fn exit_reach(&self) -> u64 {
         self.region.0 / 2
     }

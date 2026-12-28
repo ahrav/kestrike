@@ -3,8 +3,8 @@
 use std::sync::atomic::Ordering;
 
 use super::{
-    DeviceKind, LAB, Plan, Round, Volume, configured, created, first_generation, fresh_tests,
-    media, nvme_facts, opened, planned_on, shared_table, single, single_reach_serving,
+    DeviceKind, LAB, Plan, Round, Stepping, Volume, configured, created, first_generation,
+    fresh_tests, media, nvme_facts, opened, planned_on, shared_table, single, single_reach_serving,
     volume_record,
 };
 use crate::failover::records::{Reach, VolumeRecord, delta_blocks};
@@ -46,6 +46,10 @@ struct Turned {
 }
 
 fn turned(keys: u64, changes: u64) -> Turned {
+    turned_under(keys, changes, LAB)
+}
+
+fn turned_under(keys: u64, changes: u64, stepping: Stepping) -> Turned {
     roll_tests::reset();
     let (config, plan, volume) = single_reach(keys);
     let (mut taken, mut refused) = (0_u64, None);
@@ -67,7 +71,7 @@ fn turned(keys: u64, changes: u64) -> Turned {
             round.stop.store(true, Ordering::Relaxed);
         }
     };
-    let serving = (1, Some(LAB));
+    let serving = (1, Some(stepping));
     let device = (DeviceKind::Nvme, nvme_facts(config.volume_bytes));
     let held = (config.volume_bytes, &volume);
     let exit = single_reach_serving(device, &plan, held, serving, script);
@@ -83,6 +87,12 @@ fn turned(keys: u64, changes: u64) -> Turned {
     }
 }
 
+/// A pass leads the capacity by the margin's 32 blocks and the block it lets in: at 200 changes a second a pass
+/// of the fixture, which lasts under 5 ms, lets in one. The capacity at the open is the region's `J` blocks, and
+/// each publication raises it to its cut and `J`, so pass `k` cuts at `k * (J - LEAD)` and the record names
+/// capture `k + 1`, behind the open's.
+const LEAD: u64 = 32 + 1;
+
 #[test]
 fn a_tenure_of_single_reach_takes_200_changes_a_second_through_eight_regions_of_64_keys() {
     let left = turned(64, 8 * 259);
@@ -92,9 +102,10 @@ fn a_tenure_of_single_reach_takes_200_changes_a_second_through_eight_regions_of_
         (8 * 259, &None, 0, &Exit::Stopped),
         "{left:?}"
     );
-    assert!(
-        left.cut >= 7 * 259 - 32 && left.capture > 4,
-        "the last publication cuts inside the eighth region, behind more passes than slots: {left:?}"
+    assert_eq!(
+        (left.cut, left.capture),
+        (9 * (259 - LEAD), 10),
+        "nine passes, more than the four slots, the last inside the eighth region: {left:?}"
     );
     assert_ne!(left.exit, Exit::Rerun(Rerun::Planned));
 }
@@ -108,7 +119,11 @@ fn a_tenure_of_single_reach_takes_200_changes_a_second_through_three_regions_of_
         (3 * 1_027, &None, 0, &Exit::Stopped),
         "{left:?}"
     );
-    assert!(left.cut >= 2 * 1_027 - 32, "{left:?}");
+    assert_eq!(
+        (left.cut, left.capture),
+        (3 * (1_027 - LEAD), 4),
+        "{left:?}"
+    );
 }
 
 #[test]
@@ -120,7 +135,28 @@ fn a_tenure_of_single_reach_takes_200_changes_a_second_past_one_region_of_1_024_
         (4_099 + 2_000, &None, 0, &Exit::Stopped),
         "{left:?}"
     );
-    assert!(left.cut >= 4_099 - 32, "{left:?}");
+    assert_eq!((left.cut, left.capture), (4_099 - LEAD, 2), "{left:?}");
+}
+
+/// A store that answers in 10 ms leaves 100 rounds between a Publish's answer and the step that raises the
+/// capacity over its cut. A pass of 20 ms and more lets in at most 8 blocks at 200 changes a second, so each pass
+/// leads the capacity by 40 blocks at the most and adds 219 or more: ten passes take the 2,072 blocks.
+#[test]
+fn a_tenure_whose_store_answers_in_10_ms_starts_one_pass_for_each_cut_its_capacity_counts() {
+    let slow = Stepping {
+        store_us: 10_000,
+        ..LAB
+    };
+    let left = turned_under(64, 8 * 259, slow);
+    assert_eq!(
+        (left.taken, &left.refused, left.rolls, &left.exit),
+        (8 * 259, &None, 0, &Exit::Stopped),
+        "{left:?}"
+    );
+    assert!(
+        (10..=11).contains(&left.capture),
+        "nine or ten passes behind the open's: {left:?}"
+    );
 }
 
 #[derive(Debug)]
@@ -230,12 +266,13 @@ fn an_owner_of_single_reach_that_evicts_through_four_regions_keeps_the_keys_it_p
     assert!(kept.members >= 32_000, "premise: {kept:?}");
     let refused: u64 = kept.refused.values().sum();
     assert!(
-        refused * 50 <= kept.published
+        refused * 1_000 <= kept.published
             && kept
                 .refused
                 .keys()
                 .all(|kind| kind == "Failed(ObjectPressure)"),
-        "the log refuses a PUT while a pass runs, and fewer than one in fifty: {kept:?}"
+        "a pass starts ahead of the capacity by the blocks it lets in, so the log refuses fewer than one PUT \
+         in a thousand: {kept:?}"
     );
     assert_eq!(
         kept.complete, kept.members,

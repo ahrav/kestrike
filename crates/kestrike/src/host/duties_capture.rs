@@ -687,9 +687,10 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let read = storage.with_suffix_counted(|log| {
             let at = (log.head(), log.paid());
             let bytes = (log.payload_ahead(), log.payload_left(), log.cut());
-            (at, log.headroom(), bytes, log.exit_reach())
+            let room = (log.headroom(), log.turning());
+            (at, room, bytes, log.exit_reach())
         });
-        let ((head, paid), room, (ahead, unpaid, kept), reach) = match read {
+        let ((head, paid), (room, turning), (ahead, unpaid, kept), reach) = match read {
             Ok(read) => read,
             Err(CaptureError::Unavailable) => return Err(CaptureError::Unavailable),
             Err(_) => return Ok(false),
@@ -750,8 +751,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 let paced_us = capture.policy.paced_unit_ns().div_ceil(1_000);
                 let shared_us = owner.unit_share_span(units.saturating_mul(2));
                 let written_us = units.saturating_mul(paced_us).max(shared_us);
-                let slots = (capture.policy.n_max() as u64).div_ceil(UNIT_ENTRIES);
-                let walked_us = slots.saturating_mul(turn_us);
+                let walk_slots = u64::from(capture.policy.walk_slots());
+                let walks = (capture.policy.n_max() as u64).div_ceil(walk_slots);
+                let walked_us = walks.saturating_mul(turn_us);
                 u128::from(trips_us)
                     .saturating_add(u128::from(walked_us))
                     .saturating_add(u128::from(written_us))
@@ -770,7 +772,15 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let bytes_in = running.1.max(last.1).max(earlier.1);
         let lets = blocks_in.saturating_add(margin);
         let outside = unpublished || behind.is_some_and(|behind| behind > reach);
-        let for_capacity = unpublished && short > margin;
+        let for_capacity = match turning {
+            // A log that turns has no bound: each pass leads the capacity by the blocks it lets in and the margin,
+            // once the capacity counts the cut the record names.
+            Some(floor) => {
+                let counted = cut.is_some_and(|cut| cut <= floor);
+                (unpublished || counted) && left <= lets
+            }
+            None => unpublished && short > margin,
+        };
         let edge = reach.min(blocks_in.saturating_mul(2).saturating_add(margin));
         let for_bound = outside && lets <= reach.saturating_mul(2) && to_bound <= edge;
         let seen = [running_window, capture.rates[0], capture.rates[1]];
