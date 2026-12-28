@@ -237,7 +237,7 @@ fn group(at: u64, job: &Job, entry: &Value) -> Result<Group, String> {
             }
         }
         (*kept, beyond) = side(job, read, (issued, bytes), ran_ms)
-            .map(|(side, over)| (side, beyond + over))
+            .map(|(side, over)| (side, over.saturating_add(beyond)))
             .map_err(|why| format!("its {name} side {why}"))?;
     }
     if beyond > job.depth * job.queues {

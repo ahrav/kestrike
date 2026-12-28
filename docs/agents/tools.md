@@ -4773,17 +4773,19 @@ bash scripts/tool.sh measure-raw point --drive /dev/nvme1n1=SERIAL --condition f
   prints the serial. The command needs read and write access to the drive's node and no other right.
 - The command makes the condition itself: `fresh` or `preconditioned`. Without one the record reads
   `as-found`, and no ceiling and no share is read from such a record.
-- The command holds the drive with `O_EXCL`, which another fio started by hand passes by. It
-  therefore compares the kernel's count of the drive's sectors around each run of fio with the
-  sectors its own fio moved, and refuses the run where the drive moved more. fio's own count holds
-  what it read from every disk, so a foreign request smaller than fio's reads of its own program can
-  pass on the first run.
-- The record is one JSON object of `form` 1. It names the drive, the machine, the boot, the tools
-  binary's digest, the condition's steps and, for each point, the rates, the p50, p90 and p99 of the
-  reads and of the writes from ahead of the submit, a queue's share of its processor and fio's own
-  depth levels. It states the entries of a device queue: a depth above them waits in the
-  kernel, so a rung holds `depth` as asked and `device_depth` as the device holds it. `exit` is 1 and `refusal` holds the cause where the command ended early. An empty
-  file is the record of a command that was killed.
+- The command refuses a run of fio during which another program moved sectors of the drive. fio's own
+  count holds what it read from every disk, so a foreign request smaller than fio's reads of its own
+  program can pass on the first run.
+- A local disk can serve a burst above the rate it holds to the first load behind a pause. A point
+  that is to read the held rate runs behind a load that spent the burst.
+- The record is one JSON object of `form` 1, and its member `word` tells it from the standing mode's
+  `cell-record`. `condition.name` is the condition asked, and `steps` holds what was done of it. It
+  names the drive, the machine, the boot, the tools binary's digest, the condition's steps and, for
+  each point, the rates, the p50, p90 and p99 of the reads and of the writes from ahead of the
+  submit, a queue's share of its processor and fio's own depth levels. It states the entries of a
+  device queue: requests above them wait in the kernel. A point of N queues ran on the first N of
+  its drive's processors, in the order of `cpus`. `exit` is 1 and `refusal` holds the cause where
+  the command ended early. An empty file is the record of a command that was killed.
 
 ## The tool lane-supervise
 

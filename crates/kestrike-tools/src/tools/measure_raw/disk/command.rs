@@ -1,3 +1,6 @@
+//! Attributing the child-sector increase to fio requires fio to be the only child the process reaps
+//! during the `Command::ran` measurement.
+
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Write};
@@ -8,7 +11,7 @@ use std::time::{Duration, Instant};
 use super::super::NAME;
 use super::super::run::{helped, said};
 use super::asked::{self, Asked, Condition, MIB, Point, Word, processors};
-use super::drive::{Drive, Host, reaped_sectors};
+use super::drive::{Drive, Host};
 use super::rung::{Group, Job, Load, Side, groups};
 use crate::measure::input;
 use crate::measure::sha256;
@@ -117,9 +120,10 @@ impl Command<'_> {
 
     fn ran(&self, jobs: &[Job]) -> Result<Vec<Group>, String> {
         let uncounted = |error: io::Error| format!("fio's own sectors are not read: {error}");
-        let (before, reaped) = (self.sectors()?, reaped_sectors().map_err(uncounted)?);
+        let own = || (self.host.moved)(&self.host.root).map_err(uncounted);
+        let (before, reaped) = (self.sectors()?, own()?);
         let output = self.ended(jobs)?;
-        let own = reaped_sectors().map_err(uncounted)?.saturating_sub(reaped);
+        let own = own()?.saturating_sub(reaped);
         let after = self.sectors()?;
         if !output.status.success() {
             let said = String::from_utf8_lossy(&output.stderr);
@@ -245,15 +249,14 @@ fn rung(drive: &Drive, point: Point, group: &Group) -> String {
     let levels = levels.map(|(level, share)| format!("{}: {share}", quoted(level)));
     let asked = point.load.percents();
     format!(
-        "{{\"road\": \"kernel\", \"serial\": {}, \"load\": {}, \"size\": {}, \"depth\": {}, \
-         \"device_depth\": {}, \
+        "{{\"road\": \"kernel\", \"serial\": {}, \"nsid\": {}, \"load\": {}, \"size\": {}, \"depth\": {}, \
          \"queues\": {}, \"requests_per_s\": {}, \"bytes_per_s\": {}, \"read\": {}, \"write\": {}, \
          \"processor_percent\": {:.2}, \"depth_levels\": {{{}}}}}",
         quoted(&drive.facts.serial),
+        drive.facts.nsid,
         quoted(point.load.name()),
         point.size,
         point.depth,
-        point.depth.min(drive.facts.queue_entries),
         point.queues,
         read.requests_per_s.saturating_add(write.requests_per_s),
         read.bytes_per_s.saturating_add(write.bytes_per_s),

@@ -1,4 +1,3 @@
-use super::super::drive::block_device;
 use super::*;
 use crate::measure::reader::{Value, parse};
 use crate::paths::tests::Scratch;
@@ -17,7 +16,7 @@ side() {
   local bytes=$((${2} * unit)) count=$2
   [ -n "$whole" ] && [ "$count" -gt 0 ] && bytes=$whole
   echo "\"$1\": {\"total_ios\": $count, \"io_bytes\": $bytes, \"runtime\": $span, \"short_ios\": 0," \
-    "\"drop_ios\": 0, \"lat_ns\": {\"N\": $count, \"bins\": {\"$latency\": $count}}}"
+    "\"drop_ios\": 0, \"lat_ns\": {\"N\": $count, \"bins\": {\"$((latency + $3))\": $count}}}"
 }
 group() {
   [ -z "$options" ] && return
@@ -34,7 +33,7 @@ group() {
     *) writes=$all ;;
   esac
   groups+=("{\"groupid\": ${#groups[@]}, \"error\": ${error:-0}, \"job options\": {${options%, }},
-    $(side read $reads), $(side write $writes), $(side trim $trims),
+    $(side read $reads 0), $(side write $writes 1), $(side trim $trims 0),
     \"job_runtime\": $((span * held[numjobs])), \"usr_cpu\": 1.5, \"sys_cpu\": 2.0,
     \"iodepth_level\": {\"1\": 60.5, \"2\": 39.5}}")
 }
@@ -83,6 +82,10 @@ impl Cell {
             root: scratch.0.clone(),
             number,
             hold: measure_judge::admitted,
+            moved: |root| {
+                let own = fs::read_to_string(root.join("own")).unwrap_or_default();
+                Ok(own.trim().parse().unwrap_or(0))
+            },
         };
         let cell = Cell { scratch, host };
         cell.write("sys/devices/virtual/dmi/id/product_name", "made.large\n");
@@ -98,6 +101,7 @@ impl Cell {
             cell.fact(minor, "queue/write_cache", "write through\n");
             cell.fact(minor, "queue/discard_max_bytes", "4096\n");
             cell.fact(minor, "stat", STAT);
+            cell.fact(minor, "queue/iostats", "1\n");
             cell.fact(minor, "device/sqsize", "0\n");
         }
         cell
@@ -195,7 +199,10 @@ fn a_refusal_ahead_of_the_first_write_starts_no_fio_and_makes_no_record() {
             |cell| cell.fact(0, "stat", "1 2 3\n"),
             "its I/O counters read \"1 2 3\"",
         ),
-        (|cell| cell.host.number = block_device, "is no block device"),
+        (
+            |cell| cell.fact(0, "queue/iostats", "0\n"),
+            "its queue/iostats reads 0 and not 1",
+        ),
         (
             |cell| cell.host.hold = held_elsewhere,
             "is mounted or held open exclusively",
@@ -225,7 +232,8 @@ fn a_refusal_ahead_of_the_first_write_starts_no_fio_and_makes_no_record() {
         let mut cell = Cell::new("measure-raw-refused");
         edit(&mut cell);
         let line = format!(
-            "{} --condition fresh --span 2097152 {COMMON} {POINT}",
+            "{} {} --condition fresh --span 2097152 {COMMON} {POINT}",
+            cell.drive(1),
             cell.drive(0)
         );
         let refusal = cell.run(Word::Point, &line).expect_err(cause);
@@ -250,15 +258,30 @@ fn a_record_that_exists_is_left_as_it_is_and_starts_no_fio() {
 #[test]
 fn a_point_drives_every_drive_in_one_run_of_fio_and_holds_each_locked() {
     let cell = Cell::new("measure-raw-point");
+    let moved = STAT.trim_end().replacen(" 72 ", " 82 ", 1);
+    cell.fact(1, "stat.behind", &moved);
     cell.write(
         "behavior",
-        "flock -xn \"$dir/drive1\" true && echo free > \"$dir/unlocked\"\n",
+        "cd \"$dir/sys/dev/block/259:1\" && cat stat.behind > stat; echo 10 > \"$dir/own\"\nflock -xn \"$dir/drive1\" true; echo $? > \"$dir/lock\"\nprintf '%s\\n' \"$@\" > \"$dir/words\"\n",
     );
     let drives = format!("{} {}", cell.drive(0), cell.drive(1));
-    let line = format!("{drives} {COMMON} --load mixed-95-5 --size 8192 --depth 2 --queues 1");
+    let shape = "--load mixed-95-5 --size 8192 --depth 2 --queues 1 --span 4194304";
+    let line = format!("{drives} {COMMON} {shape}");
     cell.run(Word::Point, &line).expect("the point is taken");
     assert_eq!(cell.starts(), 1);
-    assert!(!cell.at("unlocked").exists());
+    let kept = |name: &str| fs::read_to_string(cell.at(name)).expect("the stand-in's file");
+    assert_eq!(kept("lock"), "1\n");
+    let words = kept("words");
+    let given = |key: &str| {
+        let given = words.lines().filter_map(|word| word.strip_prefix(key));
+        given.map(str::to_owned).collect::<Vec<_>>()
+    };
+    let paths = ["drive0", "drive1"].map(|name| cell.at(name).display().to_string());
+    assert_eq!(given("--filename="), paths);
+    assert_eq!(given("--cpus_allowed="), ["0", "1"]);
+    assert_eq!(given("--size="), ["4194304"; 2]);
+    assert_eq!(given("--ramp_time="), ["2"; 2]);
+    assert_eq!(given("--runtime="), ["10"; 2]);
     let record = cell.record();
     assert_eq!(*of(&record, "exit"), Value::Integer(0));
     assert_eq!(*of(&record, "refusal"), Value::Null);
@@ -274,19 +297,23 @@ fn a_point_drives_every_drive_in_one_run_of_fio_and_holds_each_locked() {
     assert_eq!(*of(&record, "drives.1.queue_entries"), Value::Integer(1));
     assert_eq!(*of(&record, "cpus.1"), Value::Integer(1));
     assert_eq!(*of(&record, "drives.1.bytes"), Value::Integer(DRIVE_BYTES));
+    assert_eq!(*of(&record, "drives.1.span_bytes"), Value::Integer(4 << 20));
     let rungs = items(of(&record, "rungs"));
     assert_eq!(rungs.len(), 2);
     for (rung, serial) in rungs.iter().zip(["SERIAL0", "SERIAL1"]) {
         assert_eq!(*of(rung, "serial"), text(serial));
         assert_eq!(*of(rung, "road"), text("kernel"));
         assert_eq!(*of(rung, "depth"), Value::Integer(2));
-        assert_eq!(*of(rung, "device_depth"), Value::Integer(1));
+        assert_eq!(*of(rung, "nsid"), Value::Integer(1));
         assert_eq!(*of(rung, "requests_per_s"), Value::Integer(2_000));
         assert_eq!(*of(rung, "bytes_per_s"), Value::Integer(2_000 * 8192));
         assert_eq!(*of(rung, "read.requests_per_s"), Value::Integer(1_900));
         assert_eq!(*of(rung, "write.requests_per_s"), Value::Integer(100));
-        for figure in ["read.p50_ns", "read.p90_ns", "read.p99_ns", "write.p99_ns"] {
-            assert_eq!(*of(rung, figure), Value::Integer(8192 + 2), "{figure}");
+        for figure in ["p50_ns", "p90_ns", "p99_ns"] {
+            for (side, latency) in [("read", 8192 + 2), ("write", 8192 + 2 + 1)] {
+                let path = format!("{side}.{figure}");
+                assert_eq!(*of(rung, &path), Value::Integer(latency), "{path}");
+            }
         }
         assert_eq!(
             *of(rung, "processor_percent"),
@@ -302,12 +329,24 @@ fn a_point_drives_every_drive_in_one_run_of_fio_and_holds_each_locked() {
 #[test]
 fn a_run_that_another_program_a_changed_drive_or_fio_spoils_is_refused_in_the_record() {
     let stat = "sys/dev/block/259:0/stat";
-    let bumped = STAT.replacen(" 72 ", " 72000000000000 ", 1);
+    let read = STAT.trim_end().replacen(" 72 ", " 72000000000000 ", 1);
+    let written = STAT
+        .trim_end()
+        .replacen("72 1 0 1 1", "72000000000000 1 0 1 1", 1);
+    let shared = STAT.trim_end().replacen(" 72 ", " 82 ", 1);
     let trimmed = STAT.trim_end().replace("9 0 72 1 0 0", "9 0 80 1 0 0");
     let cases = [
         (
-            format!("echo '{}' > \"$dir/{stat}\"", bumped.trim_end()),
+            format!("echo '{read}' > \"$dir/{stat}\""),
             "another program used the drive",
+        ),
+        (
+            format!("echo '{written}' > \"$dir/{stat}\""),
+            "another program used the drive",
+        ),
+        (
+            format!("echo '{shared}' > \"$dir/{stat}\"; echo 9 > \"$dir/own\""),
+            "counts 10 sectors moved and 0 discarded, and fio's own are 9 and 0",
         ),
         (
             format!("echo '{trimmed}' > \"$dir/{stat}\""),

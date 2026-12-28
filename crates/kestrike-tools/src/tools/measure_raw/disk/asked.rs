@@ -209,7 +209,8 @@ each ahead of its first write. It opens the drive with O_EXCL and locks it (floc
 O_EXCL refuses a mounted drive and one that another program opened with O_EXCL. It does not refuse
 a program that opens the drive without it, such as an fio started by hand. So the command reads
 the kernel's I/O counters of the drive around each run of fio and refuses a run in which the
-drive moved more sectors than the command's own fio did. The lock keeps udev from reading the
+drive moved more sectors than the command's own fio did. A drive whose queue/iostats is not 1 counts
+nothing and is refused. The lock keeps udev from reading the
 drive behind each run. Behind each run the command reads the drive's identity again.
 A drive bound to a user-space driver has no path and is refused as absent.
   --span BYTES   the part of the drive that the loads use, from its start, a multiple of 1 MiB;
@@ -231,8 +232,8 @@ Conditions, made by the command:
 the drive or the span once is bounded by --limit-s alone. SIGINT, SIGTERM, SIGHUP, the limit and a
 refused run end fio, and the command writes its record with exit 1 and the cause as refusal. A
 SIGKILL of the command leaves fio to its own end and the record empty.
-The record states the entries of a device queue. device_depth is the part of a queue's depth that
-those entries hold; the rest waits in the kernel.
+processor_percent is one queue's mean share of its processor. The record states the entries of a
+device queue: requests above them wait in the kernel.
 The latency figures are fio's lat_ns, from ahead of a request's submit to its completion. A write
 is direct; the record holds the drive's write-cache report, and the command flushes nothing.
 Exit 0 behind a whole record, 1 for a refusal, 2 for a command line of another form."
@@ -252,7 +253,9 @@ pub(super) fn usage(word: Word) -> &'static str {
 --depth is a queue's, 1 to 256, and --queues each drive's; the drives share LIST in equal parts.
 The loads are random reads, sequential writes and a mix of 95 percent random reads and 5 percent
 sequential writes. --size is a multiple of 4 KiB up to 1 MiB.",
-            "Without --condition the record reads as-found, which is no condition for a ceiling or a share.
+            "Without --condition the record reads as-found, which is no condition for a ceiling or a share. A
+block that was never written can answer a read without the medium. A drive that was idle can serve a
+burst above the rate it holds, and the 2 s of warm-up need not spend it.
 "
         ),
         Word::Condition => usage!(

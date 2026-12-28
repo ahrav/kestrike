@@ -135,12 +135,14 @@ fn an_output_that_is_not_the_job_s_is_refused_by_name() {
 #[test]
 fn counts_at_issue_and_at_completion_differ_by_the_requests_in_flight_at_most() {
     let read = job(Load::Read);
-    let issued = |count: u64| {
-        let text = made(&read).replace("\"total_ios\": 1000", &format!("\"total_ios\": {count}"));
-        groups(text.as_bytes(), std::slice::from_ref(&read)).map(drop)
+    let issued = |job: &Job, count: u64| {
+        let text = made(job).replace("\"total_ios\": 1000", &format!("\"total_ios\": {count}"));
+        groups(text.as_bytes(), std::slice::from_ref(job)).map(drop)
     };
-    assert_eq!(issued(1000 - 8), Ok(()));
-    let refusal = issued(1000 - 9).expect_err("one more than two queues of depth 4 hold");
+    assert_eq!(issued(&read, 1000 - 8), Ok(()));
+    let mixed = issued(&job(Load::Mixed), 1000 - 5).expect_err("five more on each side");
+    assert!(mixed.contains("differ by 10, above its 8"), "{mixed}");
+    let refusal = issued(&read, 1000 - 9).expect_err("one more than two queues of depth 4 hold");
     assert!(
         refusal.contains("differ by 9, above its 8 in flight"),
         "{refusal}"
