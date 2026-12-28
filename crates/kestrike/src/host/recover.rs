@@ -1586,8 +1586,9 @@ pub fn held_load_status(
 /// entry names no tenure and no serving state and holds no flip flag: the zone loop joins it to no shard and reads
 /// no request from it.
 ///
-/// `None` for every other end: another exit, a restart role's request, whose attempt reads another kind and whose
-/// incarnation hands the request to its caller, and an end with no refused fresh attempt.
+/// `None` for every other end: another exit, and an end whose last attempt is no refused one of kind `fresh`
+/// ([`fresh_request`]). The builder takes no role: its caller admits a role read of `Role::Fresh` alone, and the
+/// builder requires a refused fresh attempt.
 pub(super) fn fresh_request_status(
     key: (&Holder, Shard, Run),
     exit: &Exit,
@@ -1597,10 +1598,20 @@ pub(super) fn fresh_request_status(
     let Exit::Retire(target) = *exit else {
         return None;
     };
-    let part = recovery.recovery(now_us);
-    let refused =
-        part.kind == Some(RecoveryKind::Fresh) && part.outcome == Some(RecoveryOutcome::Refused);
-    refused.then(|| early_end(key, (Phase::Parked, exit), Some(target), (None, part)))
+    fresh_request(exit, recovery).then(|| {
+        let part = recovery.recovery(now_us);
+        early_end(key, (Phase::Parked, exit), Some(target), (None, part))
+    })
+}
+
+/// Whether an end is one [`fresh_request_status`] builds a status for: `exit` is [`Exit::Retire`], and the last
+/// attempt `recovery` reads is a refused one of kind `fresh`. The judgment reads no clock and builds no status, so
+/// a caller that dates the status at a reading of its own takes that reading behind it, and builds the status once.
+pub(super) fn fresh_request(exit: &Exit, recovery: &RecoveryStatus) -> bool {
+    let part = recovery.recovery(0);
+    matches!(exit, Exit::Retire(_))
+        && part.kind == Some(RecoveryKind::Fresh)
+        && part.outcome == Some(RecoveryOutcome::Refused)
 }
 
 /// What a bring-up that ended short of `Live` reads of the owner in its custody for the entry of its request to

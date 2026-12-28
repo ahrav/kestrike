@@ -175,8 +175,9 @@ use super::lane::{Lane, Plane};
 use super::link::{Incarnation, Link, Run, Status, StatusCell};
 use super::recover::{
     Ended, Reached, Recovery, Role, Selected, Settling, Signals, Sources, Tenure, Vet,
-    device_status, discarded, fresh_request_status, fresh_rerun_status, gaining, hand_over,
-    held_status, recover, retried, stand_by, survey, uncompletable_status, unheld_status,
+    device_status, discarded, fresh_request, fresh_request_status, fresh_rerun_status, gaining,
+    hand_over, held_status, recover, retried, stand_by, survey, uncompletable_status,
+    unheld_status,
 };
 use super::renewal::Renewal;
 use super::serve::{
@@ -784,16 +785,14 @@ where
                 .map(|_| contain(&mut now_us).unwrap_or(started))
                 .and_then(status_at);
             // The parked status of a fresh request to retire is dated the same way, at one reading of its own,
-            // and handed over by nothing here: the park behind this end publishes it. It is built for a role
-            // read of `Role::Fresh` alone, ahead of that reading: a restart role that ends on an attempt of kind
-            // `fresh` hands its request to the caller's intake (RETIRE-HANDED), so no park publishes it as well.
-            let request_at = |at| match role {
-                Role::Fresh => fresh_request_status(key, &exit, recovery, at),
-                _ => None,
-            };
-            let requested = request_at(started)
-                .map(|_| contain(&mut now_us).unwrap_or(started))
-                .and_then(request_at);
+            // and handed over by nothing here: the park behind this end publishes it. Whether this end builds it
+            // is judged first, with no status built: a role read of `Role::Fresh`, the exit and the refused fresh
+            // attempt (`fresh_request`). A restart role that ends on an attempt of kind `fresh` hands its request
+            // to the caller's intake (RETIRE-HANDED), so no park publishes it as well. The reading stands behind
+            // that judgment, and the status is built once, at the reading, or at the start where it unwinds.
+            let requested = (matches!(role, Role::Fresh) && fresh_request(&exit, recovery))
+                .then(|| contain(&mut now_us).unwrap_or(started))
+                .and_then(|at| fresh_request_status(key, &exit, recovery, at));
             // STOP-BEFORE-WAIT: this end reads no record behind its sequence, so what the fencer released
             // reaches the caller's stop behind no store request. A restart can meet another shard's name that
             // landed behind the role read, at one of its own reads of the volume's record; `foreign` is the role
