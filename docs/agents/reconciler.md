@@ -5696,11 +5696,13 @@ service stays on that host and is sent to nobody.
 The unit sets no `LimitNOFILE=`, `TasksMax=` or `MemoryMax=`. A site that
 adds one keeps it above what a run takes:
 
-- Descriptors. A run that holds one idle connection for each of its three
-  clients holds ten between ticks: its three standard streams, three on
-  the state directory, `watermark` and the three connections. Each tick's
-  reread of the directory file opens two more for the read, a status
-  publish opens an eleventh, one staged file at a time, each credential
+- Descriptors. A store call of the survey sends sixteen reads at once, each on
+  a connection of its own, and the client keeps those connections. A run that
+  keeps them beside one idle connection for each of its two other clients
+  holds twenty-five between ticks: its three standard streams, three on the
+  state directory, `watermark` and the eighteen connections. Each tick's
+  reread of the directory file opens two more for the read, a status publish
+  opens one more, one staged file at a time, each credential
   refresh in flight one more, and a name
   lookup in flight holds one socket for each name server of the resolver
   file that it has asked, until it returns; the C library reads three
@@ -5737,10 +5739,12 @@ adds one keeps it above what a run takes:
   `Too many open files (os error 24)` on standard error, and so does each
   later tick under that limit. Its status line reads `shards=0` where the
   run has admitted no directory, and each shard of the directory it last
-  admitted reads `Unobserved` where it has. The start is the largest of
-  these needs while each lookup answers. Name servers that stop answering
-  raise a run past it, since each lookup then holds its sockets until the
-  C library gives up. The shipped binary with its three clients, run on
+  admitted reads `Unobserved` where it has. A tick needs more than a start
+  does, by the connections of its store calls. Name servers that stop
+  answering raise a run further, since each lookup then holds its sockets
+  until the C library gives up. The runs measured below are of a build whose
+  store call sent one read, so each count of a tick takes up to fifteen
+  connections more. The shipped binary with its three clients, run on
   one aarch64 host against local stand-ins and a resolver file of three
   name servers that answered nothing, held 37 descriptors at the highest
   of its samples. Under each limit tried from 23 to 36 a status publish
@@ -5749,25 +5753,27 @@ adds one keeps it above what a run takes:
   named its failed reads; where a name server answered again, tried under
   no limit and under 40, it read whole again from the third tick. With
   two name servers in the resolver file it held 26. So a site keeps
-  `LimitNOFILE=` at 128 or above, a round figure above the count: the ten
-  between ticks, the reread's two, the publish's one, two refreshes for
-  each client and the 36 sockets of twelve lookups make 55, and each
+  `LimitNOFILE=` at 128 or above, a round figure above the count: the
+  twenty-five between ticks, the reread's two, the publish's one, two
+  refreshes for each client and the 36 sockets of twelve lookups make 70, and
+  each
   lookup opens the resolver's files for a moment beside them. The child
   process of the crate's
   service cases (`runs::child` in
   `crates/kestrike-reconciler/tests/service.rs`), which runs the loop over
   fakes that hold no connection and reads three inputs whose paths each
-  pass five directories, the root among them, held seven descriptors at a tick, the ten
-  less the three connections, and its start took 29: under a limit of 21
+  pass five directories, the root among them, held seven descriptors at a
+  tick, the count between ticks less its connections, and its start took 29:
+  under a limit of 21
   or less the load failed on the first input it could not open, which the
   binary reports with exit 2, under 22
   and 23 the state directory's open exited 4, under 24 to 28 the
   comparison behind the lock exited 2 on the configuration file, and under
-  29 the child ran whole. At these counts a limit that a start passes holds
-  each tick's reread and publish while the run's lookups answer, so the
-  exits of a publish and of a reread
-  stand for a run that gains descriptors behind its start, as by refreshes
-  and lookups in flight, or whose limit is lowered while it runs. The
+  29 the child ran whole. A start passes from a limit of 23, and a tick meets
+  a limit below its own count: a read whose connection does not open is lost,
+  and a publish and a reread end as stated above. The same exits stand for a
+  run that gains descriptors behind its start, as by refreshes and lookups in
+  flight, or whose limit is lowered while it runs. The
   shipped binary with its three clients, against local stand-ins on one
   aarch64 host, ended by the bands above under each limit tried below 23
   and started under 23, and under 21 with its three files in one
@@ -5783,11 +5789,20 @@ adds one keeps it above what a run takes:
   threads. A client runs one refresh at a time, and starts a second refresh
   thread only where a refresh begins before the thread of the one ahead of
   it has returned. It starts up to four lookup threads while lookups are in
-  flight, so at most nineteen threads run. Under a bound of 1 each start exits 1 with
+  flight, so those threads are nineteen at the most. A store call of the
+  survey starts one thread more for each of its reads behind the first, up to
+  fifteen, and they end with the call. So a run holds twenty-two threads while
+  such a call is out beside the seven, and thirty-four at the most. A site
+  keeps `TasksMax=` at 64 or above, a round figure above the thirty-four.
+  Under a bound of 1 each start exits 1 with
   `stage: Credentials, kind: WouldBlock`, and under a bound of 2 with
   `stage: Connect, step: lookup, kind: WouldBlock`; the unit starts it again each time.
-  Under a bound of 3 to 6 the run goes on, and a listing whose client has
-  no helper thread stays out of `complete=`. The runs measured printed no
+  Under a bound of 3 to 21 the run goes on short. A listing whose client has
+  no helper thread stays out of `complete=`. A read of the survey whose thread
+  does not start is lost. A tick sends sixteen lost reads a second time, and
+  each one behind those leaves its shard `Unobserved`, so under a bound of 20
+  a zone of more than some 48 shards reads two shards of each group so on
+  every tick. The runs measured printed no
   line for it: their build preceded the tick's line for a failed read
   ([Failed reads](#failed-reads)), which names such a listing's first
   failure on standard error.
