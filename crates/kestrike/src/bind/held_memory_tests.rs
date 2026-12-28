@@ -362,39 +362,63 @@ fn a_clean_up_unlinks_behind_an_entry_whose_length_does_not_read() {
 }
 
 #[test]
-fn a_short_pool_s_line_names_the_pool_the_pages_and_what_earlier_starts_left() {
+fn a_short_pool_s_line_tells_this_owner_s_earlier_files_from_another_owner_s_and_names_the_reboot_for_its_own()
+ {
     let (one, mut other) = (Place::new(), Place::new());
     let _ = fs::remove_dir_all(std::mem::replace(&mut other.pool, one.pool.clone()));
     let pool = one.pool.display();
     let start = one.lock.held_start(&one.pool).unwrap();
+    let short = |free: &str| {
+        format!(
+            "the hugepage pool {pool} is short: the arena takes 64 pages of 2097152 bytes and {free} are free"
+        )
+    };
+    assert_eq!(start.short_pool(64, 2 << 20, Some(3)), short("3"));
+
+    filled(&other.start(), "arena", 4096);
+    let others = format!(
+        "; 1 file of 4096 bytes in length of another owner of this host, running or ended, under {}",
+        other.owner_dir().display()
+    );
+    let beside = format!("{}{others}", short("3"));
     assert_eq!(
         start.short_pool(64, 2 << 20, Some(3)),
-        format!(
-            "the hugepage pool {pool} is short: the arena takes 64 pages of 2097152 bytes and 3 are free; no \
-             file of an earlier start stands under it; files of earlier starts keep their pages until the \
-             host restarts, and a restart frees them"
-        )
+        beside,
+        "another owner's files ask for no reboot"
     );
+    filled(start.directory().unwrap(), "arena", 4096);
+    assert_eq!(
+        start.short_pool(64, 2 << 20, Some(3)),
+        beside,
+        "the start's own directory is no earlier start's"
+    );
+
     filled(&one.start(), "arena", 8192);
-    filled(&other.start(), "arena", 4096);
-    let mut left = [
-        format!(
-            "1 file of 8192 bytes in length under {}",
-            one.owner_dir().display()
-        ),
-        format!(
-            "1 file of 4096 bytes in length under {}",
-            other.owner_dir().display()
-        ),
-    ];
-    left.sort_by_key(|said| said.rsplit(' ').next().unwrap().to_owned());
+    let earlier = format!(
+        "; earlier starts of this owner left 1 file of 8192 bytes in length under {}",
+        one.owner_dir().display()
+    );
+    let mut parts = [(one.owner_dir(), earlier), (other.owner_dir(), others)];
+    parts.sort();
+    let stood: String = parts.iter().map(|(_, part)| part.as_str()).collect();
+    let reboot = "; this owner's earlier files keep their pages until the instance reboots by a platform \
+                  reset, the reboot that step M1 of RB-hold-device asks for, and a stop and start of the \
+                  instance loses a local disk";
+    assert_eq!(
+        start.short_pool(64, 2 << 20, Some(63)),
+        format!("{}{stood}{reboot}", short("63"))
+    );
     assert_eq!(
         start.short_pool(64, 2 << 20, None),
+        format!("{}{stood}", short("an unread count of")),
+        "an unread count asks for no reboot"
+    );
+    assert_eq!(
+        start.short_pool(64, 2 << 20, Some(64)),
         format!(
-            "the hugepage pool {pool} is short: the arena takes 64 pages of 2097152 bytes and an unread count \
-             of are free; earlier starts left {}; files of earlier starts keep their pages until the host \
-             restarts, and a restart frees them",
-            left.join(", ")
+            "the hugepage pool {pool} holds the pages and the mapping still ended for want of memory: the \
+             arena takes 64 pages of 2097152 bytes and 64 are free{stood}; the mapping met a limit on this \
+             start, as the hugetlb limit of its control group, and a reboot of the host lifts no such limit"
         )
     );
 }

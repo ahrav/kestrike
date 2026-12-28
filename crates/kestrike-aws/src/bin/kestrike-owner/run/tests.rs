@@ -2606,19 +2606,27 @@ fn a_lab_word_answered_under_a_file_size_limit_ends_with_its_status_and_not_on_a
 }
 
 #[test]
-fn a_failed_clean_up_ends_the_run_failed_and_keeps_the_end_of_a_store_cycle() {
+fn a_failed_clean_up_keeps_the_end_of_an_incarnation_that_ran_and_ends_a_start_where_none_ran_failed()
+ {
     let failed = || Err::<(), _>(io::Error::other("an entry stays"));
-    for end in [End::Stopped, End::Failed, End::Cycle, End::Marked] {
+    for end in [End::Stopped, End::Failed, End::Held, End::Fault, End::Cycle] {
+        for ran in [false, true] {
+            assert_eq!(
+                cleaned(end, ran, &Ok(())),
+                end,
+                "a clean-up that removed its files"
+            );
+        }
         assert_eq!(
-            cleaned(end, &Ok(())),
+            cleaned(end, true, &failed()),
             end,
-            "a clean-up that removed its files"
+            "an incarnation that ran keeps its end"
         );
     }
-    assert_eq!(cleaned(End::Stopped, &failed()), End::Failed);
-    assert_eq!(cleaned(End::Marked, &failed()), End::Failed);
+    assert_eq!(cleaned(End::Held, false, &failed()), End::Failed);
+    assert_eq!(cleaned(End::Failed, false, &failed()), End::Failed);
     assert_eq!(
-        cleaned(End::Cycle, &failed()),
+        cleaned(End::Cycle, false, &failed()),
         End::Cycle,
         "the reset is still owed"
     );

@@ -65,7 +65,7 @@
 //!   where standard error still takes a line, and by its status, but for the three ends that keep their
 //!   own (`lines::written`).
 
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
 use std::ffi::OsString;
 use std::fmt::{self, Display};
 use std::fs::File;
@@ -773,6 +773,7 @@ impl Start<'_> {
                 return short(refused);
             }
             let starved = OnceCell::new();
+            let ran = Cell::new(false);
             let custody = left(|| {
                 keys.with_view(|keys| {
                     let parts = Parts {
@@ -809,6 +810,7 @@ impl Start<'_> {
                         &mut budget,
                         &mut stage,
                         |dataplane, stage| {
+                            ran.set(true);
                             lines.say(ahead.fall(&NodePages::read(host)));
                             incarnation(parts, dataplane, stage)
                         },
@@ -840,7 +842,7 @@ impl Start<'_> {
                                     pool.display()
                                 ));
                             }
-                            cleaned(end, cleared)
+                            cleaned(end, ran.get(), cleared)
                         }
                         None => end,
                     };
@@ -866,12 +868,12 @@ impl Start<'_> {
     }
 }
 
-/// Status 9 requests a reset, so `cleaned` preserves `End::Cycle` when cleanup fails.
-pub(crate) fn cleaned<T>(end: End, cleared: &io::Result<T>) -> End {
+/// A failed clean-up keeps the end of an incarnation that ran. Where none ran, it keeps `End::Cycle`, whose
+/// status 9 requests a reset, and returns `End::Failed` for every other end.
+pub(crate) fn cleaned<T>(end: End, ran: bool, cleared: &io::Result<T>) -> End {
     match cleared {
-        Ok(_) => end,
-        Err(_) if end == End::Cycle => end,
-        Err(_) => End::Failed,
+        Err(_) if !ran && end != End::Cycle => End::Failed,
+        _ => end,
     }
 }
 

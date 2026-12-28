@@ -105,10 +105,15 @@ impl Standing {
     }
 }
 
-fn under(owner: &Path) -> io::Result<Held> {
+/// `under` sums the files in the start directories of `owner`, leaving out the start directory `own`.
+fn under(owner: &Path, own: Option<&Path>) -> io::Result<Held> {
     let mut held = Held::default();
     for start in fs::read_dir(owner)? {
-        for file in fs::read_dir(start?.path())? {
+        let start = start?.path();
+        if Some(start.as_path()) == own {
+            continue;
+        }
+        for file in fs::read_dir(start)? {
             held = held.with(file?.metadata()?.len());
         }
     }
@@ -204,7 +209,7 @@ impl HeldStart {
 
     pub fn short_pool(&self, wanted: u64, page: u64, free: Option<u64>) -> String {
         let pool = self.pool.display();
-        let free = free.map_or("an unread count of".to_owned(), |free| free.to_string());
+        let count = free.map_or("an unread count of".to_owned(), |free| free.to_string());
         let mut stood = Vec::new();
         let listed = fs::read_dir(&self.pool).map(|entries| {
             let named = |entry: io::Result<fs::DirEntry>| entry.ok().map(|entry| entry.path());
@@ -216,22 +221,41 @@ impl HeldStart {
             owners.sort();
             owners
         });
+        let (own, made) = (self.pool.join(&self.owner), self.made.get());
+        let mut earlier = false;
         for owner in listed.unwrap_or_default() {
-            match under(&owner) {
+            let ours = owner == own;
+            match under(&owner, made.map(HeldMemory::path).filter(|_| ours)) {
                 Ok(held) if held.is_empty() => {}
-                Ok(held) => stood.push(format!("{held} under {}", owner.display())),
+                Ok(held) if ours => {
+                    earlier = true;
+                    let at = owner.display();
+                    stood.push(format!(
+                        "earlier starts of this owner left {held} under {at}"
+                    ));
+                }
+                Ok(held) => stood.push(format!(
+                    "{held} of another owner of this host, running or ended, under {}",
+                    owner.display()
+                )),
                 Err(error) => stood.push(format!("{} did not read ({error})", owner.display())),
             }
         }
-        let stood = match stood.is_empty() {
-            true => "no file of an earlier start stands under it".to_owned(),
-            false => format!("earlier starts left {}", stood.join(", ")),
-        };
-        format!(
-            "the hugepage pool {pool} is short: the arena takes {wanted} pages of {page} bytes and {free} \
-             are free; {stood}; files of earlier starts keep their pages until the host restarts, and a \
-             restart frees them"
-        )
+        let stood: String = stood.iter().map(|part| format!("; {part}")).collect();
+        let asked = format!("the arena takes {wanted} pages of {page} bytes and {count} are free");
+        match free {
+            Some(free) if free >= wanted => format!(
+                "the hugepage pool {pool} holds the pages and the mapping still ended for want of memory: \
+                 {asked}{stood}; the mapping met a limit on this start, as the hugetlb limit of its control \
+                 group, and a reboot of the host lifts no such limit"
+            ),
+            Some(_) if earlier => format!(
+                "the hugepage pool {pool} is short: {asked}{stood}; this owner's earlier files keep their \
+                 pages until the instance reboots by a platform reset, the reboot that step M1 of \
+                 RB-hold-device asks for, and a stop and start of the instance loses a local disk"
+            ),
+            _ => format!("the hugepage pool {pool} is short: {asked}{stood}"),
+        }
     }
 
     /// `directory_of` returns the start's directory when it resides on a hugetlbfs mount with `page`-byte pages.

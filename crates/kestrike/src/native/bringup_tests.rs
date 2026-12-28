@@ -4654,13 +4654,10 @@ fn a_short_pool_s_words_come_for_a_held_start_whose_arena_s_mapping_ended_for_wa
     let arena = config.arena.validate().unwrap();
     let wanted = arena.backing_len() / arena.hugepage().bytes();
     let words = super::short_pool(&config, &ended(libc::ENOMEM), Some(&start), &free).unwrap();
-    let opens = format!(
-        "the hugepage pool {} is short: the arena takes {wanted} pages of 2097152 bytes and ",
-        scratch.pool().display()
-    );
-    assert!(words.starts_with(&opens), "{words}");
+    let opens = format!("the hugepage pool {} ", scratch.pool().display());
+    let asked = format!("the arena takes {wanted} pages of 2097152 bytes and ");
     assert!(
-        words.ends_with("until the host restarts, and a restart frees them"),
+        words.starts_with(&opens) && words.contains(&asked),
         "{words}"
     );
 
