@@ -277,6 +277,7 @@ mod pmull {
             first: Option<&[u8; BLOCK]>,
             blocks: &[u8],
         ) -> [u8; BLOCK] {
+            // SAFETY: The caller guarantees CPU support for `crc`.
             unsafe { blocks_and_fold(self, sum, register, first, blocks) }
         }
     }
@@ -1077,6 +1078,7 @@ mod pmull {
             (sum, crc) = fold_and_crc(&powers.entries, sum, crc, first, head);
         }
         if count >= STEP {
+            // SAFETY: `steps` contains at least one whole step and covers all `count / STEP` steps that `steps_eor3_crc` reads.
             (sum, crc) =
                 unsafe { steps_eor3_crc(&powers.entries, sum, crc, steps.as_ptr(), count / STEP) };
         }
