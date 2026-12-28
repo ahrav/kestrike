@@ -206,8 +206,10 @@ later record that closed either. With no such record, or where one of the reads 
   `bump` of unknown reply committed parks over a record at `E = 1`. If the park's first role read returns the
   restart role, the park ends ahead of its first wait, after one offer of its status, and the entry may reach no
   report. A first read that fails on a usable store client, or that finds another shard's name on the volume,
-  keeps the park and its entry. That request stays
-  admissible at `E + 1` (Target proof). A fresh acquisition's
+  keeps the park and its entry. Whether the request is admitted is a separate rule (Target proof). The commit
+  wrote `E = 1`: the request of a plain `bump` refusal with store class `unknown` is admitted there, on the same
+  shard, generation, owner and active volume, and the request of that refusal inside `retention` names its exact
+  tenure and is stale there (step 2). A fresh acquisition's
   entry names no tenure at any `E` and reads kind `fresh` with `next` `flip` and `entries.flip` false. A bring-up's
   names the bring-up's own tenure and reads its authority's state, its flip flag and its withdrawal beside
   `entries.metadata`. If the restart sequence itself parks on that exit, it publishes nothing after `Starting` unless
@@ -389,8 +391,10 @@ later record that closed either. With no such record, or where one of the reads 
     `next` `flip`. A parked entry whose `entries.recovery.store` reads `unknown`, as a fresh bump of unknown outcome
     leaves it, pages `unknown-recovery-write` as well, and [RB-unknown-write](RB-unknown-write.md) comes first for it.
     Where that bump committed and the park's first role read returns the restart role, the park ends at that read
-    and its entry, offered once, may reach no report (step 1): neither row then fires on it, and the request stays
-    admissible at `E + 1`.
+    and its entry, offered once, may reach no report (step 1): neither row then fires on it. The commit wrote
+    `E = 1`: the request of a plain `bump` refusal is admitted there, on the same shard, generation, owner and
+    active volume, and the request of a `retention` entry that wraps `bump` is stale there, as its item below
+    states.
     The check names the cause, where the cause sits, and whether the fresh path retained the refusal, and step 3
     chooses by all three:
     - Before the bump, where this run wrote no marker. The volume, its record or its attachment listing:

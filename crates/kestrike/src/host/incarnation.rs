@@ -23,8 +23,9 @@
 //!   nothing behind its `Starting` status, so the agent's
 //!   silence rule reads the host as it reads a process that holds no tenure; the exceptions publish a parked
 //!   status with the exit's label. Behind an end of [`begin`] the park chooses what it begins on in one order
-//!   and takes the first that stands. First, the status of a shared-reach restart's refusal of a shard record
-//!   that no host can complete on ([`Unbegun::unrepaired`]): the park begins on it and judges no role read for
+//!   and takes the first that stands. First, the status of a restart refused `restart::Check::Named` or the
+//!   `PageCap` of `restart::Check::Coverage` ([`Unbegun::unrepaired`], which `recover::uncompletable_status`
+//!   fills by the exit, for those two refusals alone): the park begins on it and judges no role read for
 //!   a name, as the further exception below states. Second, another refusal's status ([`Unbegun::unheld`]):
 //!   [`incarnate`] parks a restart refused `Unheld` on the status
 //!   of `recover::unheld_status`, and a restart or a fresh role refused [`Refusal::SingleReach`] over a record of
@@ -1634,11 +1635,10 @@ pub struct Ending<S, L, Z, T> {
 /// whether or not that run hands a request over, so it stands only while `run` is the volume's latest run; an
 /// incarnation number orders a volume's runs within one host boot alone. The request is current while the shard
 /// record holds `target` with `volume` active: a restart's request names its exact tenure and takes no later
-/// attempt. `observed` is the `(g, owner, E)` of the record the role read returned and decides no currency. It is
-/// no value derived from `target`: it equals `target` where the restart refused ahead of its bump; where nothing
-/// else moved the record between the role read and the sequence's own read, the restart's bump accounts for a
-/// difference of one attempt; and it stands further below `target` where another write moved the record between
-/// those two reads.
+/// attempt. `observed` is the `(g, owner, E)` of the record the role read returned, and `target` is the exit's.
+/// `observed` decides no currency and is no value derived from `target`: for example, `(observed.E, target.E)`
+/// reads `(4, 6)` where a write moved the record between the role read and the sequence's read and the restart
+/// then bumped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Retiring {
     pub host: Host,

@@ -5091,9 +5091,9 @@ fn a_fresh_request_parks_on_an_entry_a_report_seals() {
 /// A bring-up that ends short of `Live` with a request to retire parks on a status that carries the entry of its
 /// own tenure, and its park offers that status as it begins and ahead of each of its waits. The warm volume holds
 /// an earlier build's format here, so the attach refuses it under an authority that stands. At the caller's stop
-/// the cell still holds the last status the start published, which is the `Starting` status here: the coverage
-/// fence of this fixture's restart passes inside one status period, and a start that published a `Recovering`
-/// status of its progress behind it leaves that one there. The request's status is the park's to publish. In
+/// the cell still holds the `Starting` status: ahead of this fixture's stop no status of the start's progress was
+/// published and no reader took the cell. In another run the last publication ahead of the stop can be a
+/// `Recovering` status. The request's status is the park's to publish. In
 /// this case the host's agent holds
 /// the one volume and turns once in each call of `park`: each of eight
 /// turns, a status period apart, takes the parked status, whose target is the exit's, the
@@ -6879,9 +6879,10 @@ fn started_under<R: HoldSource + HoldRecords>(
     }
 }
 
-/// An end that builds no status reads the turn clock at its start alone: the reading that dates a status is
-/// taken for an end that builds one, and for no other. A retired role ends ahead of its sequence with no status
-/// of its own to date: it takes the start's reading alone and calls no connect. The two other rows are controls,
+/// An end that builds no status takes no reading of the turn clock to date one: the reading that dates a status
+/// is taken for an end that builds one, and for no other. A retired role ends ahead of its sequence with no
+/// status of its own to date: with no wait for the initial take, as in this fixture, it takes one reading, the
+/// start's, and calls no connect. The two other rows are controls,
 /// each of an end that builds a status and takes a second reading to date it. A fresh acquisition whose connect
 /// refuses ends with a request to retire, whose parked status the second reading dates. A restart whose connect
 /// refuses ends held ahead of its bump, and the second reading dates the held status it hands over.

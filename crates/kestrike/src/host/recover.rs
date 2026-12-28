@@ -70,7 +70,10 @@
 //!   announced settled and `Rerun::RoleUnsettled` otherwise (`Settling::changed`), and the next run surveys anew.
 //!   The commit alone does not give that read: a first read that fails on a usable client keeps the park, and so
 //!   does a volume record that names another shard, which reads as the retired role and leaves the request's
-//!   status as it stands. The request stays admissible at `E + 1` in each case. The
+//!   status as it stands. What the park does at that read is one rule, and whether the request is admitted is
+//!   another (`Retirement::admit`). The commit wrote `E = 1`: the request of the plain refusal of that bump
+//!   (`fresh::Check::Bump`) is admitted there, on the same shard, generation, owner and active volume, and the
+//!   request of that refusal inside `fresh::Check::Retention`, which names its exact target, is stale there. The
 //!   status confers nothing, as every report entry (`ReportsConferNoAuthority`). A restart's request to retire
 //!   parks on no such status: its incarnation hands the request to its caller (RETIRE-HANDED in `incarnation`).
 
