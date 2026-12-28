@@ -13,7 +13,7 @@
 //!    hand moves on;
 //! 2. a count of zero is an unpublished resident, retained;
 //! 3. a count above one is a leased object, retained;
-//! 4. a set visited bit is cleared with one `fetch_and`, which changes no
+//! 4. at zero places, a set visited bit is cleared with one `fetch_and`, which changes no
 //!    other bit of the word, and the hand moves on;
 //! 5. otherwise the member is unflagged and `refs == 1`, the
 //!    index's anchor alone: the candidate. Its fingerprint word is copied
