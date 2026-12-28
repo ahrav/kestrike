@@ -85,6 +85,7 @@ struct Host {
     replaced: bool,
     boot: &'static str,
     names: [bool; 2],
+    one: bool,
     runs: std::cell::RefCell<Vec<String>>,
 }
 
@@ -170,6 +171,7 @@ impl Host {
             replaced,
             boot,
             names: [true; 2],
+            one: false,
             runs: std::cell::RefCell::default(),
         };
         for &(device, at) in layout {
@@ -228,6 +230,10 @@ impl Host {
         self.act_with(act, |_| ())
     }
 
+    fn bound_volume(&self, b: bool) -> &'static str {
+        volume(b && !self.one)
+    }
+
     fn act_with(
         &self,
         act: Act,
@@ -247,20 +253,20 @@ impl Host {
         let set = self.sets[usize::from(b)];
         let new = self.replaced && matches!(act, Act::Bind(_));
         let device = set.disk.map(|disk| match disk {
-            Disk::Ebs => DeviceRequest::ebs(volume(b)),
+            Disk::Ebs => DeviceRequest::ebs(self.bound_volume(b)),
             Disk::Nvme => DeviceRequest {
                 kind: DeviceKind::Nvme,
-                volume: volume(b),
+                volume: self.bound_volume(b),
                 serial: Some(stated(b, new)),
             },
             Disk::HddEbs => DeviceRequest {
                 kind: DeviceKind::Hdd,
-                volume: volume(b),
+                volume: self.bound_volume(b),
                 serial: None,
             },
             Disk::HddLocal => DeviceRequest {
                 kind: DeviceKind::Hdd,
-                volume: volume(b),
+                volume: self.bound_volume(b),
                 serial: Some(stated(b, new)),
             },
         });
@@ -656,4 +662,17 @@ fn stopped_two_owners_and_one_interface() {
 #[test]
 fn stopped_two_owners_and_two_interfaces() {
     walked([EBS_ENI, EBS_ENI], &[], false);
+}
+
+#[test]
+fn stopped_two_owners_with_interfaces() {
+    for sets in [
+        [EBS_ENI, EBS],
+        [EBS, EBS_ENI],
+        [EBS_ENI, EBS_ENI],
+        [EBS_ENI, ENI_ALONE],
+    ] {
+        walked(sets, &[], false);
+    }
+    walked([EBS_ENI, NVME], &[], true);
 }

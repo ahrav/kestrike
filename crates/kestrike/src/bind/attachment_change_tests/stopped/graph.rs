@@ -30,6 +30,7 @@ struct Graph {
     sets: [Holds; 2],
     boots: Vec<&'static str>,
     names: [bool; 2],
+    one: bool,
 }
 
 struct Edge {
@@ -56,6 +57,7 @@ impl Graph {
         let at = [Some(X), Some(Y)];
         let mut host = Host::new(self.sets, &layout(at), self.boots[0], false);
         host.names = self.names;
+        host.one = self.one;
         Live { host, at, boots: 0 }
     }
 
@@ -73,7 +75,9 @@ impl Graph {
                     .then(|| live.host.world.dir(owner(!b)))
                     .into_iter()
                     .collect();
-                let ended = binder.release_expecting(&others, volume(b), true).0;
+                let ended = binder
+                    .release_expecting(&others, live.host.bound_volume(b), true)
+                    .0;
                 line = match ended {
                     Ok(Released::Cleared { .. }) => "cleared 0".to_owned(),
                     Ok(released) => format!("{released:?} 0"),
@@ -101,6 +105,7 @@ impl Graph {
                 };
                 let mut host = walk.host();
                 host.names = self.names;
+                host.one = self.one;
                 live = Live {
                     host,
                     at: [a, b],
@@ -157,9 +162,11 @@ fn key(live: &Live) -> Key {
     (held, named)
 }
 
-fn whole(key: &Key) -> [bool; 2] {
+fn whole(key: &Key, one: bool) -> [bool; 2] {
     [0, 1].map(|b| {
-        let (Some((at, driver, _)), Some((bdf, now))) = (&key.0[b], &key.1[b]) else {
+        let (Some((at, driver, _)), Some((bdf, now))) =
+            (&key.0[if one { 0 } else { b }], &key.1[b])
+        else {
             return false;
         };
         *now && at == bdf && driver == "vfio-pci"
@@ -195,7 +202,7 @@ fn explored(graph: &Graph) -> (Vec<(Key, Vec<Event>)>, Vec<Edge>) {
                                 | Event::Detached(b) => Some(b),
                                 _ => None,
                             };
-                            let other = caller.and_then(|b| stood[usize::from(!b)]);
+                            let other = caller.and_then(|b| stood[usize::from(!b || graph.one)]);
                             let foreign = (writes.into_iter())
                                 .filter(|(path, value)| {
                                     other.is_some_and(|bdf| path.contains(bdf) || value == bdf)
@@ -246,13 +253,18 @@ fn settles(count: usize, edges: &[Edge], done: &[bool], acts: impl Fn(Event) -> 
     }
 }
 
-fn walked_whole(sets: [Holds; 2], names: [bool; 2]) {
+fn walked_whole(sets: [Holds; 2], names: [bool; 2], one: bool) {
     let boots = (0..64)
         .map(|n| leaked(format!("6f2a9a1c-0000-4000-8000-0000000001{n:02x}")))
         .collect();
-    let graph = Graph { sets, boots, names };
+    let graph = Graph {
+        sets,
+        boots,
+        names,
+        one,
+    };
     let (states, edges) = explored(&graph);
-    let head = format!("{sets:?} names {names:?}");
+    let head = format!("{sets:?} names {names:?} one volume {one}");
     println!(
         "GRAPH | {head} | states {} | edges {}",
         states.len(),
@@ -286,8 +298,11 @@ fn walked_whole(sets: [Holds; 2], names: [bool; 2]) {
     let attached = |key: &Key| [0, 1].map(|b| key.0[b].is_some());
     let done: Vec<bool> = (states.iter())
         .map(|(key, _)| {
-            let (whole, attached) = (whole(key), attached(key));
-            (0..2).all(|b| whole[b] || !attached[b])
+            let (whole, attached) = (whole(key, one), attached(key));
+            match one {
+                true => !attached[0] || whole[0] || whole[1],
+                false => (0..2).all(|b| whole[b] || !attached[b]),
+            }
         })
         .collect();
     let call = |event: Event| matches!(event, Event::Call(_) | Event::Detached(_));
@@ -303,7 +318,11 @@ fn walked_whole(sets: [Holds; 2], names: [bool; 2]) {
         .collect();
     let every_record: Vec<bool> = (states.iter().zip(&behind_a_reboot))
         .map(|(((held, named), _), behind)| {
-            *behind && (0..2).all(|b| held[b].is_none() || named[b].is_some())
+            *behind
+                && match one {
+                    true => held[0].is_some(),
+                    false => (0..2).all(|b| held[b].is_none() || named[b].is_some()),
+                }
         })
         .collect();
     for (name, reach) in [("calls", &by_calls), ("units", &by_units)] {
@@ -342,13 +361,18 @@ fn walked_whole(sets: [Holds; 2], names: [bool; 2]) {
 #[test]
 fn two_owners_through_every_order_of_acts_moves_and_reboots() {
     for sets in [[EBS, EBS], [EBS, NVME]] {
-        walked_whole(sets, [true, true]);
+        walked_whole(sets, [true, true], false);
     }
 }
 
 #[test]
 fn two_owners_who_do_not_name_each_other_through_every_order() {
     for names in [[true, false], [false, true], [false, false]] {
-        walked_whole([EBS, EBS], names);
+        walked_whole([EBS, EBS], names, false);
     }
+}
+
+#[test]
+fn one_volume_and_two_directories_through_every_order() {
+    walked_whole([EBS, EBS], [true, true], true);
 }
