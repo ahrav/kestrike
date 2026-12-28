@@ -174,16 +174,15 @@ impl Drive {
         }
     }
 
-    fn capture(self) -> Option<(CaptureConfig, EngineBudget, u32)> {
+    fn capture(self) -> Option<(CaptureConfig, EngineBudget, (u32, u32, u64))> {
         let names = self.steps().contains(&Step::Names);
         names.then(|| {
-            let (config, headroom, run_units) =
-                super::capturing().capture.expect("a capture policy");
+            let (config, headroom, pass) = super::capturing().capture.expect("a capture policy");
             let config = CaptureConfig {
                 time_ceiling_ns: 1_000_000,
                 ..config
             };
-            (config, headroom, run_units)
+            (config, headroom, pass)
         })
     }
 
@@ -493,6 +492,7 @@ where
     let (fetched, writes_at_fetch) = (RefCell::new(Vec::new()), Cell::new(0));
     let (first, read_ahead) = (Cell::new(None), Cell::new(0));
     let (mut getting, mut filling, mut at) = (Getting::default(), None, 0);
+    let mut dropped = false;
     let ends = Cell::new(None);
     let hook = as_hook::<D, _>(|owner, _, now| {
         let since = first.get().unwrap_or(now);
@@ -506,7 +506,8 @@ where
             None => {
                 if failing.get() {
                     let status = link.status.take();
-                    served.set(status.filter(|status| status.entry.is_some()));
+                    let behind = std::mem::replace(&mut dropped, true);
+                    served.set(status.filter(|status| behind && status.entry.is_some()));
                 }
                 let told = !failing.get() || served.get().is_some();
                 if told && ends.get().is_none() {
@@ -545,8 +546,6 @@ where
                         );
                         failing.set(true);
                         read_ahead.set(rig.reads());
-                        // A status taken from here on was published behind the failure.
-                        let _ = link.status.take();
                     }
                     Some(_) => {}
                 }

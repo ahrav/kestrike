@@ -185,6 +185,14 @@ fn a_plan_holds_no_class_whose_buffer_one_allocation_of_the_target_cannot_take()
     assert!(on(32, 8, top - 16).is_ok(), "a buffer of 2^31 - 8 bytes");
     assert_eq!(on(32, 8, top - 8), refused, "a sum of 2^31 bytes");
     assert_eq!(on(32, 4, top - 9), refused, "a sum that rounds up to 2^31");
+    // A sum of 2^32 bytes, and one of 2^32 - 4 that rounds up to 2^32, are above that bound
+    // too: a sum or a rounding computed in 32 bits wraps to 0 and takes each.
+    assert_eq!(on(32, top, top), refused, "a sum of 2^32 bytes");
+    assert_eq!(
+        on(32, top - 4, top),
+        refused,
+        "a sum that rounds up to 2^32"
+    );
     // A count of 0 reads as 1, a pointer whose one allocation takes no byte.
     assert_eq!(on(0, 0, 1), refused);
     // This build's target takes a plan's largest class where its pointer has 64 bits, and a
@@ -463,9 +471,14 @@ fn the_tape_s_reader_refuses_a_line_out_of_its_written_form_and_a_row_out_of_its
         let whole = format!("line {}: {refusal}", first_changed(&tape, &text));
         assert_eq!(refused, whole, "{what}");
     }
-    // A kind of 32 bytes, the most a header names, is read.
+    // A kind of 32 bytes, the most a header names, is read as the header names it.
     let widest = format!("\"kind\":\"{}\"", "k".repeat(32));
     let widest = written("\"kind\":\"io2-served\"", &widest);
     assert_ne!(widest, tape, "a kind of 32 bytes stands in the tape");
-    assert!(Tape::read(&widest, plan()).is_ok(), "a kind of 32 bytes");
+    let read = Tape::read(&widest, plan()).expect("a kind of 32 bytes");
+    assert_eq!(
+        read.kind(),
+        "k".repeat(32),
+        "the kind the tape was read with"
+    );
 }

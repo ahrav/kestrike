@@ -1529,6 +1529,7 @@ fn the_zone_rule_accepts_the_end_of_one_non_role_entry_alone_and_refuses_every_o
                 host: *host,
                 pair,
                 attach: seq as u32,
+                limits: None,
             })
             .collect(),
         ..crate::failover::poll_tests::volume(VolumeState::Active, owner)

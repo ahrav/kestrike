@@ -2635,8 +2635,7 @@ fn answer_in_flight(
     (id, report)
 }
 
-/// The refusals of a later `get`, `put` and `invalidate` on client 0's session, `None` for an admitted request. An
-/// admitted GET and PUT stay live together, inside the session's request slots.
+/// Client 0's refusals of a later `get`, `put` and `invalidate`, `None` for an admitted request; [`ended`] retires the GET.
 fn later_requests(
     scene: &mut Scene<'_, '_>,
 ) -> (
@@ -2647,7 +2646,8 @@ fn later_requests(
     use crate::net::owner_tests::key;
     let now = scene.turn * 100;
     let client = &mut scene.clients[0];
-    let get = client.get(key(10), 0, 1 << 20, now, 30_000_000).err();
+    let get = client.get(key(10), 0, 1 << 20, now, 30_000_000);
+    let get = ended(get, client, now);
     let put = client.put(key(11), CacheVersion(4), now, 30_000_000).err();
     (get, put, client.invalidate(key(12), 3, 5).err())
 }
@@ -4040,4 +4040,21 @@ fn a_store_outage_keeps_the_tenure_serving_and_its_route_bound() {
             );
         }
     });
+}
+
+/// The refusal of a GET its client was asked for, `None` for an admitted one, which the client cancels, polls once so
+/// that its CANCEL leaves, and retires ahead of the caller's next request, so the two take one wire slot in turn.
+fn ended<'m>(
+    get: Result<RequestId, super::super::client::GetRefused>,
+    client: &mut crate::net::client::Client<'m, crate::net::link::LinkEnd<'m>>,
+    now: u64,
+) -> Option<super::super::client::GetRefused> {
+    let id = match get {
+        Ok(id) => id,
+        Err(refused) => return Some(refused),
+    };
+    client.cancel(id);
+    client.poll(now);
+    assert!(client.retire(id), "the cancelled GET retires");
+    None
 }

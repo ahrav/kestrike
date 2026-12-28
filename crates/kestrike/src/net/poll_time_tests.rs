@@ -1,7 +1,8 @@
 //! One client holds a session with an owner that serves one object of several fragments, over a
 //! link without faults. The client polls once per turn at `turn * 100` and admits each GET at a time that no
 //! poll and no other admission has, so the poll or admission a decision time names is unambiguous. Four GETs
-//! of that client run in turn, and `Client::terminal` is read for each:
+//! of that client run in turn. `Client::terminal` is read for each, and the client retires each of the first
+//! three once its terminal is read, so the next GET finds a wire slot of the session:
 //!
 //! - The first GET completes. Its COMPLETE arrives in a later poll than the poll that received its START, and
 //!   its terminal carries the time passed to the poll that received the COMPLETE, with its own id as the
@@ -155,6 +156,9 @@ fn four_gets() -> Observed {
         },
     );
     completed.terminal = client.terminal(id);
+    if !client.retire(id) {
+        return Err("premise: the first GET retires once it is decided".to_owned());
+    }
 
     // The GET cancelled between two polls: admitted after the poll of turn `turn - 1`, polled once, cancelled,
     // polled again.
@@ -196,6 +200,11 @@ fn four_gets() -> Observed {
         between,
         after: client.terminal(id),
     };
+    if !client.retire(id) {
+        return Err(
+            "premise: the second GET retires after the poll that follows its cancel".to_owned(),
+        );
+    }
 
     // The GET whose wait passes: its deadline falls between the first and the second poll after its admission.
     let admitted_us = poll_us(turn - 1) + ADMIT_AFTER_POLL_US;
@@ -234,6 +243,11 @@ fn four_gets() -> Observed {
         deadline_poll_us,
         terminal: client.terminal(id),
     };
+    if !client.retire(id) {
+        return Err(
+            "premise: the third GET retires after the poll that passed its deadline".to_owned(),
+        );
+    }
 
     // The GET the owner refuses: no object is published under its key, so the owner answers with an ERROR.
     let admitted_us = poll_us(turn - 1) + ADMIT_AFTER_POLL_US;

@@ -1214,6 +1214,7 @@ fn owner_over<'s, 'a, 'm>(
     };
     let mut config = owner_config(derived, storage.maintain_minimum());
     config.peer_requests = config.request_slots / peers as u32;
+    config.caps.slots = config.peer_requests;
     let bundle = Bundle {
         cache,
         registration,

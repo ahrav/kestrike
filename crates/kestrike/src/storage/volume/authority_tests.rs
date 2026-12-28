@@ -8305,6 +8305,7 @@ fn a_registrant_under_an_ended_key_is_deferred_then_admitted_by_the_owner_poll()
         host: holder.host,
         pair: own(),
         attach: 0,
+        limits: None,
     }];
     record.next = 3;
     record.events.push(AttachmentEvent {
@@ -8567,6 +8568,7 @@ fn a_registrant_under_an_ended_key_is_deferred_then_admitted_by_the_owner_poll()
                 host,
                 pair: fresh,
                 attach: 3,
+                limits: None,
             });
             assert_eq!(reattached.succeeds(&record), Ok(()));
             assert_eq!(reattached.registrant(&late), Registration::Ended);
@@ -8646,6 +8648,7 @@ fn a_registrant_under_an_ended_key_is_deferred_then_admitted_by_the_owner_poll()
                 host,
                 pair: rekeyed,
                 attach: 2,
+                limits: None,
             });
             assert_eq!(revived.succeeds(&record), Err(SuccessorRule::Events));
             assert_eq!(revived.succeeds(&reattached), Err(SuccessorRule::Events));
@@ -8704,6 +8707,7 @@ fn lapse_records(
         host: holder.host,
         pair: own(),
         attach: 0,
+        limits: None,
     }];
     let mut admitting = record.clone();
     let host = Host::new(holder.host.get() + 77).unwrap();
@@ -8722,6 +8726,7 @@ fn lapse_records(
         host,
         pair: second,
         attach: seq,
+        limits: None,
     });
     (record, admitting)
 }

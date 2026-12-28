@@ -7,6 +7,8 @@
 //!   - start refuses a per-peer PUT cap of 2 with `OwnerError::GetReserve` and accepts the exact fit of 1;
 //!   - on the accepted configuration, a peer's one live upload leaves the share's second record to the
 //!     peer's GET, and the GET that is refused for the peer's share is refused beside one live GET record.
+//!     The refused GET names the wire slot the upload freed: the upload ends with its writes at the device,
+//!     and its record drains inside the share.
 //!
 //! Each test computes what it saw into plain values while its fixtures are alive, lets the fixtures go, and
 //! asserts last.
@@ -15,11 +17,12 @@ use crate::storage::owner_fixture::{arena, storage};
 
 use super::datagram::PeerId;
 use super::frame::{Kind, Status};
+use super::geometry::FRAGMENT_LEN;
 use super::link::{Faults, network};
 use super::owner::{OwnerConfig, OwnerError};
-use super::owner_tests::{OWNER, PRINCIPALS, pool};
+use super::owner_tests::{OWNER, PRINCIPALS, payload, pool};
 use super::put::PutConfig;
-use super::put_tests::{error, request, scene_with, start_owner};
+use super::put_tests::{cancel, error, prepare, request, scene_with, start_owner};
 use super::serve::PressureRefusals;
 
 /// A peer's share of the request table, in records.
@@ -118,6 +121,9 @@ struct Seen {
     /// The peer's live records and its PUT records after its first GET, and the ERROR frames toward the
     /// peer for that GET.
     reserved_get: (u32, u32, usize),
+    /// The PUT ERROR statuses for the upload's CANCEL and the peer's active and draining record counts after
+    /// cancellation. Both fragment writes are at the device when the CANCEL arrives.
+    drained: (Vec<Status>, u32, u32),
     /// The statuses of the ERROR frames for the peer's further GET, the GET refusals for request pressure
     /// by cause, and the peer's live records and PUT records at that refusal.
     further_get: (Vec<Status>, PressureRefusals, u32, u32),
@@ -129,11 +135,15 @@ struct Seen {
 /// `RequestPressure` for the peer's PUT cap, its GET takes the share's second record, and a further GET,
 /// issued while both records are live, is refused `RequestPressure` for the peer's share. At that refusal
 /// the peer holds `RESERVE` live GET records.
+///
+/// A CANCEL ends the upload ahead of the further GET, with both fragment writes at the device. The upload's
+/// record drains inside the share, and the further GET names the wire slot the upload freed.
 #[test]
 fn one_live_upload_leaves_the_peers_get_the_reserved_record_of_its_share() {
     let config = capped(SHARE - RESERVE);
     let (upload_at, begin_at, get_at, further_at) =
-        (request(3, 1), request(2, 1), request(1, 1), request(0, 1));
+        (request(0, 1), request(1, 1), request(1, 2), request(0, 2));
+    let object = payload(2 * FRAGMENT_LEN as usize, 67);
     let mut seen = None;
     scene_with(config, &PRINCIPALS, |mut scene| {
         let peer = PeerId(0);
@@ -144,14 +154,28 @@ fn one_live_upload_leaves_the_peers_get_the_reserved_record_of_its_share() {
                 scene.owner.put_occupancy().records[0],
             )
         };
-        scene.begin(0, upload_at, 5);
+        let serial = scene.begin(0, upload_at, 5);
         let upload = live(&scene);
 
         let begin = scene.frame(0, Kind::PutBegin, begin_at, 7, |_| {});
         let refused = error(&scene.one(0, &begin));
         let second_begin = (refused, scene.owner.put_report().refused_peer_share);
 
-        // The disk stays untouched, so the GET's read is pending and its record stays live.
+        let ready = scene.frame(
+            0,
+            Kind::PutPrepare,
+            upload_at,
+            5,
+            prepare(serial, object.len() as u32, 60_000),
+        );
+        assert_eq!(scene.one(0, &ready).kind, Kind::PutReady);
+        // The polls below run the owner alone, so the upload's writes and the GET's read stay pending at the device.
+        for index in 0..2 {
+            let (header, body) = scene.fragment_from(0, upload_at, serial, 5, &object, index);
+            scene.inject_edited(0, &header, &body, |_| {});
+        }
+        scene.polls(2);
+
         let get = scene.get(0, get_at, 1);
         scene.inject(0, &get);
         scene.polls(2);
@@ -162,6 +186,13 @@ fn one_live_upload_leaves_the_peers_get_the_reserved_record_of_its_share() {
             .count();
         let (records, puts) = live(&scene);
         let reserved_get = (records, puts, errors);
+
+        let stop = scene.frame(0, Kind::PutCancel, upload_at, 5, cancel(serial));
+        scene.inject(0, &stop);
+        scene.polls(2);
+        let ended = scene.replies(0).iter().filter_map(error).collect();
+        let census = scene.owner.peer_census(peer);
+        let drained = (ended, census.active, census.draining);
 
         let further = scene.get(0, further_at, 1);
         scene.inject(0, &further);
@@ -185,6 +216,7 @@ fn one_live_upload_leaves_the_peers_get_the_reserved_record_of_its_share() {
             upload,
             second_begin,
             reserved_get,
+            drained,
             further_get,
             served,
         });
@@ -203,6 +235,7 @@ fn one_live_upload_leaves_the_peers_get_the_reserved_record_of_its_share() {
             upload: (1, 1),
             second_begin: (Some(Status::RequestPressure), 1),
             reserved_get: (SHARE, SHARE - RESERVE, 0),
+            drained: (vec![Status::Cancelled], 1, 1),
             further_get: (
                 vec![Status::RequestPressure],
                 peer_share,
@@ -212,6 +245,7 @@ fn one_live_upload_leaves_the_peers_get_the_reserved_record_of_its_share() {
             served: true,
         },
         "the upload holds one record of the share, the second BEGIN is refused, the GET takes the reserved \
-         record, and the further GET is refused for the peer's share beside {RESERVE} live GET record"
+         record, the cancelled upload drains, and the further GET is refused for the peer's share beside \
+         {RESERVE} live GET record"
     );
 }

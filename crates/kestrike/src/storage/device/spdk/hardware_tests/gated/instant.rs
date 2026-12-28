@@ -25,7 +25,7 @@
 
 use std::ffi::OsString;
 
-use super::super::cell::commands::Var;
+use super::super::cell::commands::{Var, once_each};
 use super::super::cell::inputs::Reader;
 use super::super::cell::rules::Arm;
 
@@ -281,11 +281,7 @@ pub(crate) fn observed(var: Var<'_>) -> impl Fn(&str) -> Option<OsString> + '_ {
 /// the value observed here, whatever `var` gives for the name later. Every other variable reads as `var`
 /// gives it.
 pub(crate) fn once(var: Var<'_>, name: String) -> impl Fn(&str) -> Option<OsString> + '_ {
-    let word = var(&name);
-    move |asked| match asked == name {
-        true => word.clone(),
-        false => var(asked),
-    }
+    once_each(var, vec![name])
 }
 
 /// `beside` is the one refusal of a gated start and of a gated owner for what the crash's reader refused,

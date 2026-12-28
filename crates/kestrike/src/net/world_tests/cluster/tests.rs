@@ -441,7 +441,7 @@ fn roots_vary_the_topology_inside_its_ranges() {
 /// passing terminal.
 #[test]
 fn a_cluster_bundle_replays_to_its_digest() {
-    let manifest = manifest("cluster-broad", 5);
+    let manifest = manifest("cluster-broad", 4);
     replays_to_its_digest(admit(&manifest).unwrap());
 }
 
@@ -970,11 +970,15 @@ fn a_version_counter_at_its_end_refuses_without_wrapping() {
 
 /// A run that its turn limit ends after the first healthy phase has rested
 /// less than the first rest's gap: the rest is credited as the clock passes
-/// through it, so the rested time never exceeds the clock's advance.
+/// through it, so the rested time never exceeds the clock's advance. The
+/// four-slot owner admits the upload of cell 0's first client beside that
+/// client's two GETs, so root 7 publishes it and reaches its first healthy
+/// phase in its 270th turn; the turn behind it moves the clock through the
+/// whole rest, so a limit of 270 ends the run inside the first rest.
 #[test]
 fn rest_is_credited_as_virtual_time_passes() {
     let shape = shape("cluster-long").unwrap();
-    let ran = run_for(shape, 7, 250, &mut ());
+    let ran = run_for(shape, 7, 270, &mut ());
     assert_eq!(ran.reached.healthy, 1, "{:?}", ran.report.end);
     assert!(
         ran.rested_us < shape.gap_us,
@@ -1975,7 +1979,7 @@ fn a_detected_leak_names_its_unsuccessful_check_in_its_bundle() {
             .count();
         assert_eq!(observed, 1, "{profile}");
     }
-    let passing_bytes = traced(admit(&manifest("cluster-broad", 5)).unwrap(), Vec::new()).sink;
+    let passing_bytes = traced(admit(&manifest("cluster-broad", 4)).unwrap(), Vec::new()).sink;
     assert_eq!(
         unsuccessful_rule(&load(&passing_bytes, u64::MAX).unwrap()),
         None
@@ -3066,15 +3070,18 @@ fn every_cluster_candidate_names_its_operation() {
 /// carries an earlier turn's result. The misses and refused GETs the
 /// coverage event counts equal the missing and refused results the turns
 /// record, and its hits and publications are among the complete reads and
-/// published uploads. Roots 1 and 2 record GETs refused under pressure or
-/// failed and failed uploads, so those results occur in the cluster world.
+/// published uploads. Root 47 records a GET refused under pressure and
+/// failed GETs; root 1 records a failed upload. A session's slot cap is at
+/// most its peer's share, so a client sends no request past its share while
+/// its requests are live; at root 47 the owner refuses a GET whose wire slot
+/// still binds the request its client retired.
 #[test]
 fn cluster_turns_record_the_results_their_reads_and_outcomes_collected() {
     let seen = cluster_observations("cluster-broad", 5);
     assert!(seen[1] > 0 && seen[6] > 0, "{seen:?}");
-    let refused = cluster_observations("cluster-broad", 1);
+    let refused = cluster_observations("cluster-broad", 47);
     assert!(refused[3] > 0 && refused[4] > 0, "{refused:?}");
-    let failed = cluster_observations("cluster-broad", 2);
+    let failed = cluster_observations("cluster-broad", 1);
     assert!(failed[7] > 0, "{failed:?}");
 }
 

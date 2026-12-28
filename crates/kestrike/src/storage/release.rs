@@ -669,6 +669,21 @@ impl<P: Platform> Storage<P> {
             tables.clear_waiting(prefix);
         }
         let waiting = tables.state.waiting;
+        // When `waiting == retired`, the waiting-set mask filters out every
+        // retired slot.
+        if parked == 0 && waiting == retired {
+            let halted = live.journal_words().halted.load(Ordering::Relaxed);
+            access.release();
+            return Ok(ServiceReport {
+                first,
+                covered: unwalked(passes.retired),
+                park_first,
+                park_covered: unwalked(passes.parked),
+                pending: true,
+                awaiting_journal: if halted { 0 } else { waiting },
+                ..ServiceReport::default()
+            });
+        }
         let mut report = ServiceReport {
             first,
             park_first,
