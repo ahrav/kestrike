@@ -1443,7 +1443,7 @@ pub(super) fn owner_lock_on(host: &Host, mappings: &Path) -> Result<OwnerLock, S
         .map_err(|error| format!("state directory: the mount table: {error}"))?;
     let trusted = crate::bind::Trusted::read(owner)
         .map_err(|error| format!("state directory: {}: {error}", named.display()))?;
-    let walked = trusted.canonical_outside_proc(state, &proc_mounts);
+    let walked = trusted.canonical_outside_proc(state);
     let state = walked.map_err(|unmet| {
         let component = unmet.path;
         if component.starts_with("/proc") {

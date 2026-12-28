@@ -300,15 +300,18 @@ const SMALL: &str = r#"{
 }
 "#;
 
-/// `unmasked` runs `kestrike-tools <checkout>` with `words` in a child whose file mode mask is
-/// 000 and returns its standard output. A shell sets the mask, creates `witness` by a
+/// `masked` runs `kestrike-tools <checkout>` with `words` in a child whose file mode mask is
+/// `mask` and returns its standard output. A shell sets the mask, creates `witness` by a
 /// redirection of its own and then replaces itself with the binary, so the binary creates its
-/// files under that mask. The run exits 0, and `witness` holds the mode 0666, which shows that
-/// the mask stood in the child; [`bounded`] ends a run past [`WITHIN`].
-fn unmasked(witness: &Path, words: &[&OsStr]) -> String {
+/// files under that mask. The run exits 0, and `witness`, a path of this child's alone that
+/// holds no entry ahead of it, holds the mode 0666 less the mask, which shows that the mask
+/// stood in this child; [`bounded`] ends a run past [`WITHIN`].
+fn masked(mask: u32, witness: &Path, words: &[&OsStr]) -> String {
+    assert!(!witness.exists(), "{witness:?} is another child's witness");
+    let masking = format!("umask {mask:03o}; : > \"$0\"; exec \"$@\"");
     let mut command = Command::new("/bin/sh");
     command
-        .args(["-c", "umask 000; : > \"$0\"; exec \"$@\""])
+        .args(["-c", masking.as_str()])
         .arg(witness)
         .arg(BINARY)
         .arg(tree())
@@ -317,7 +320,12 @@ fn unmasked(witness: &Path, words: &[&OsStr]) -> String {
     let status = output.status;
     let notes = String::from_utf8_lossy(&output.stderr).into_owned();
     assert_eq!(status.code(), Some(0), "{words:?}: {status}: {notes}");
-    assert_eq!(mode(witness), 0o666, "the shell's own file under its mask");
+    let shown = mode(witness);
+    assert_eq!(
+        shown,
+        0o666 & !mask,
+        "the shell's own file under {mask:03o}"
+    );
     String::from_utf8(output.stdout).expect("standard output is UTF-8")
 }
 
@@ -327,8 +335,10 @@ fn mode(path: &Path) -> u32 {
     entry.permissions().mode() & 0o7777
 }
 
-/// Each word of `words` with its path of `paths` behind it.
+/// Each word of `words` with its path of `paths` behind it. The two hold one count: a word
+/// with no path, or a path with no word, is refused and not left out of the child's words.
 fn words<'a>(words: &[&'a str], paths: &[&'a Path]) -> Vec<&'a OsStr> {
+    assert_eq!(words.len(), paths.len(), "{words:?} and {paths:?}");
     let pairs = words.iter().zip(paths);
     pairs
         .flat_map(|(word, path)| [OsStr::new(*word), path.as_os_str()])
@@ -354,8 +364,12 @@ fn full_device() -> fs::File {
 
 /// `measure-drive dry` creates its samples file and `measure-pair lines --record` its record
 /// with the mode 0644 at most: each open asks for that mode, so the file holds no write bit of
-/// the group or of others whatever the mask. Each command runs in a child whose mask is 000,
-/// under which a file opened with the default mode holds 0666. The tape and the plan of the
+/// the group or of others whatever the mask. Each command runs in a child under a mask of 000,
+/// under which a file opened with the default mode holds 0666, and each file holds 0644 itself:
+/// an open that asked for fewer bits would hold the bound and not the mode. Each runs once more
+/// under a mask of 077, on paths of its own, and each file holds 0600: a writer that set the
+/// mode behind its open would widen that caller's mask and hold 0644 there. Each child has a
+/// witness of its own, so each child's mask is shown. The tape and the plan of the
 /// dry run come from the binary's own `measure-tape tape` and `measure-drive plan`, and the
 /// record is the one `measure-pair` writes for the dry run's samples file. The case writes the
 /// workload file, the tape and the plan itself, and fails ahead of each where the test
@@ -368,7 +382,7 @@ fn a_samples_file_and_a_record_created_under_a_mask_of_000_hold_no_bit_outside_0
     crate::pre_push_checks::row_place::clear_default_list(&scratch.0);
     let at = |name: &str| scratch.0.join(name);
     let (workload, plan, tape) = (at("workload.json"), at("plan.txt"), at("tape.jsonl"));
-    let (samples, record, witness) = (at("samples.jsonl"), at("record.json"), at("witness"));
+    let (samples, record) = (at("samples.jsonl"), at("record.json"));
     let put = |path: &Path, text: &str, what: &str| {
         soft_file_size_at_least(u64::try_from(text.len()).expect("a length"));
         fs::write(path, text).expect(what);
@@ -378,20 +392,22 @@ fn a_samples_file_and_a_record_created_under_a_mask_of_000_hold_no_bit_outside_0
     let mut taped = vec![OsStr::new("measure-tape"), OsStr::new("tape")];
     taped.extend(words(&["--workload"], &[&workload]));
     taped.extend([OsStr::new("--seed"), OsStr::new("1")]);
-    put(&tape, &unmasked(&witness, &taped), "the tape is written");
+    let taped = masked(0o000, &at("witness-tape"), &taped);
+    put(&tape, &taped, "the tape is written");
     let mut planned = vec![OsStr::new("measure-drive"), OsStr::new("plan")];
     planned.extend(words(&["--workload"], &[&workload]));
     planned.extend([OsStr::new("--run"), OsStr::new("mode-1")]);
-    put(&plan, &unmasked(&witness, &planned), "the plan is written");
+    let planned = masked(0o000, &at("witness-plan"), &planned);
+    put(&plan, &planned, "the plan is written");
 
     let mut dry = vec![OsStr::new("measure-drive"), OsStr::new("dry")];
     dry.extend(words(
         &["--plan", "--tape", "--samples"],
         &[&plan, &tape, &samples],
     ));
-    let printed = unmasked(&witness, &dry);
+    let printed = masked(0o000, &at("witness-dry"), &dry);
     let held = mode(&samples);
-    assert_eq!(held & !0o644, 0, "the samples file's mode {held:o}");
+    assert_eq!(held, 0o644, "the samples file's mode {held:o}");
     // The dry run prints one line and nothing else: the SHA-256 of the bytes it wrote, here by
     // the tools crate's own SHA-256, another implementation than the library the dry run
     // hashes its bytes with.
@@ -408,9 +424,32 @@ fn a_samples_file_and_a_record_created_under_a_mask_of_000_hold_no_bit_outside_0
     // A driver's file is read beside the client class's sustained rate.
     let sustained = ["--sustained-bits-per-second", "3750000000"];
     lines.extend(sustained.map(OsStr::new));
-    unmasked(&witness, &lines);
+    masked(0o000, &at("witness-lines"), &lines);
     let held = mode(&record);
-    assert_eq!(held & !0o644, 0, "the record's mode {held:o}");
+    assert_eq!(held, 0o644, "the record's mode {held:o}");
+
+    // Under a mask of 077 each open's 0644 loses the group's and the others' bits: the files
+    // hold 0600. The dry run writes the same bytes, so the same digest names its file.
+    let (narrow_samples, narrow_record) = (at("narrow.jsonl"), at("narrow.json"));
+    let mut dry = vec![OsStr::new("measure-drive"), OsStr::new("dry")];
+    dry.extend(words(
+        &["--plan", "--tape", "--samples"],
+        &[&plan, &tape, &narrow_samples],
+    ));
+    let narrow = masked(0o077, &at("witness-narrow-dry"), &dry);
+    assert_eq!(narrow, printed, "the dry run's line under a mask of 077");
+    let held = mode(&narrow_samples);
+    assert_eq!(held, 0o600, "the samples file's mode {held:o} under 077");
+    let mut lines = vec![OsStr::new("measure-pair"), OsStr::new("lines")];
+    lines.extend(words(
+        &["--workload", "--samples", "--record"],
+        &[&workload, &narrow_samples, &narrow_record],
+    ));
+    lines.extend([OsStr::new("--samples-sha256"), OsStr::new(&digest)]);
+    lines.extend(sustained.map(OsStr::new));
+    masked(0o077, &at("witness-narrow-lines"), &lines);
+    let held = mode(&narrow_record);
+    assert_eq!(held, 0o600, "the record's mode {held:o} under 077");
 
     // A dry run whose line is not printed whole exits 1: its standard output is the full
     // device, which takes no byte, handed to the child as the descriptor the case opened and
