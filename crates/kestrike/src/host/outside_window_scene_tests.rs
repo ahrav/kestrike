@@ -34,7 +34,7 @@ fn class(body: usize) -> usize {
     }
 }
 
-fn churned_wide(mix: &Mix, slots: u64, pause: u32, peers: usize) -> Wide {
+fn churned_wide(mix: &Mix, slots: u64, pause: u32, (peers, each): (usize, usize)) -> Wide {
     let sized = |volume_bytes| Config {
         endpoint: OWNER.endpoint,
         keys_max: slots,
@@ -57,7 +57,7 @@ fn churned_wide(mix: &Mix, slots: u64, pause: u32, peers: usize) -> Wide {
         let before = last_suffix(&volume);
         let (mut rounds, mut open, mut refused) = (0_u64, false, 0_u32);
         let mut cut = None::<Volume>;
-        let mut lanes: Vec<_> = (0..peers)
+        let mut lanes: Vec<_> = (0..peers * each)
             .map(|_| (None, None, None::<u32>, None::<u32>, 0_u32))
             .collect();
         let (mut first, mut late, mut filled) = (None::<u64>, Vec::new(), 0_u32);
@@ -94,7 +94,7 @@ fn churned_wide(mix: &Mix, slots: u64, pause: u32, peers: usize) -> Wide {
                     _ => {}
                 }
             }
-            if refused == 2 || left == 0 || filled == 1_027 {
+            if refused >= 2 || left == 0 || filled >= 1_027 {
                 if left == 0 || journal_at_rest(round) {
                     totals = Some(round.storage.maintain_totals());
                     round.control.cut(7);
@@ -103,7 +103,7 @@ fn churned_wide(mix: &Mix, slots: u64, pause: u32, peers: usize) -> Wide {
                 }
                 return;
             }
-            for (peer, lane) in lanes.iter_mut().enumerate() {
+            for (place, lane) in lanes.iter_mut().enumerate() {
                 let (fetch, upload, reading, putting, rest) = lane;
                 if left == 0 {
                     break;
@@ -112,7 +112,7 @@ fn churned_wide(mix: &Mix, slots: u64, pause: u32, peers: usize) -> Wide {
                     *rest -= 1;
                     continue;
                 }
-                let client = &mut round.clients[peer];
+                let client = &mut round.clients[place % peers];
                 if let Some(index) = *putting {
                     let body = (mix.body)(index);
                     let key = (turning_key(index), 0);
@@ -138,7 +138,9 @@ fn churned_wide(mix: &Mix, slots: u64, pause: u32, peers: usize) -> Wide {
                             }
                         }
                         UploadOutcome::Failed(Status::StoragePressure) => {}
-                        other if peers == 1 => panic!("a PUT of tenure {turn} ended {other:?}"),
+                        other if peers * each == 1 => {
+                            panic!("a PUT of tenure {turn} ended {other:?}")
+                        }
                         _ => counts.other += u64::from(counted),
                     }
                     if counted {
@@ -157,7 +159,7 @@ fn churned_wide(mix: &Mix, slots: u64, pause: u32, peers: usize) -> Wide {
                     None => continue,
                     Some((Fetched::Complete, _)) => true,
                     Some((Fetched::Missing, _)) => false,
-                    Some((other, _)) if peers == 1 => {
+                    Some((other, _)) if peers * each == 1 => {
                         panic!("a GET of tenure {turn} ended {other:?}")
                     }
                     Some(_) => {
@@ -252,7 +254,7 @@ fn outside_the_scene_under_a_slot_table_of_its_own_length() {
     };
     let (slots, requests, seed, settle) = (number(), number(), number(), number());
     let pause = number() as u32;
-    let peers = number() as usize;
+    let (peers, each) = (number() as usize, number() as usize);
     let body = match name {
         "spread" => spread as fn(u32) -> usize,
         "thousandth" => thousandth,
@@ -269,7 +271,7 @@ fn outside_the_scene_under_a_slot_table_of_its_own_length() {
         body,
     };
     let start = Instant::now();
-    let counts = churned_wide(&mix, slots, pause, peers);
+    let counts = churned_wide(&mix, slots, pause, (peers, each));
     let seconds = start.elapsed().as_secs_f64();
     let mut spells = counts.spells.clone();
     spells.sort_unstable();
@@ -278,7 +280,7 @@ fn outside_the_scene_under_a_slot_table_of_its_own_length() {
         spells.get(place).copied().unwrap_or(0)
     };
     println!(
-        "OUTSIDE_SCENE mix={name} slots={slots} pause={pause} peers={peers} other={} requests={requests} seed={seed} settle={settle} \
+        "OUTSIDE_SCENE mix={name} slots={slots} pause={pause} peers={peers} each={each} other={} requests={requests} seed={seed} settle={settle} \
          tenures={} rounds={} reads={} hits={} published={} sent={:?} refused={:?} late={:?} most={} \
          used_mean={} used_least={} evicted={} placed={} evicted_units={} short_stages={} \
          short_rounds={} spells={} spell_p50={} spell_p90={} spell_max={} spell_sum={} kept={:?} \
