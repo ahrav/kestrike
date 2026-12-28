@@ -4796,7 +4796,15 @@ The cases stand in the `*_tests.rs` files of the directory, each of which says a
 holds, and run in the library's test executable
 (`cargo test -p kestrike-tools --lib -- tools::measure_drive::`). The cases of `measure_drive::` of the
 crate's integration target (`cargo test -p kestrike-tools --test tools -- measure_drive::`) start the
-built tool.
+built tool. `command_tests.rs` runs the two commands on a workload of kind `io2-served` (the dry run
+closes, and a second run writes the same bytes). Many of the other cases run the driver on the
+stand-in behind a rig that plants faults and records what the driver asked, and read the tape and the
+samples file through the repository's JSON reader. Four controls among them run a second driver,
+compiled from `driver.rs` and `closed.rs` by `#[path]` beside one planted sibling and the crate's
+compiled `client`, `samples` and `tape`. `planted_compare_tests.rs` also compiles `steady.rs` and
+plants a `content` whose comparison is a constant false, over the crate's own generator;
+`planted_loop_tests.rs` plants a `steady` that sends in a closed loop of one slot. Each control
+shows the check of its property fire.
 
 ## The tool measure-pair
 
