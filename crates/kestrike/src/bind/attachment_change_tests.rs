@@ -856,8 +856,35 @@ fn a_detached_release_admits_no_function_that_the_clear_refuses_at_the_recorded_
     assert_eq!(world.driver(X).as_deref(), Some("nvme"));
 }
 
-/// When the recorded ENI's PCI function leaves and the controller remains on the host, `release` retains
-/// `Owner::A`'s record.
+#[test]
+fn a_detached_release_holds_the_recorded_eni_of_an_earlier_boot_s_record_to_its_own_check() {
+    let world = World::detached_with_eni();
+    let boot = "proc/sys/kernel/random/boot_id";
+    world.fixture.file(boot, &format!("{LATER_BOOT}\n"));
+    let read = |unmet| match unmet {
+        EarlierBoot::Device {
+            bdf,
+            kernel,
+            driver,
+            ..
+        } => (bdf, kernel, driver),
+        unmet => panic!("{unmet:?}"),
+    };
+    assert_eq!(
+        read(unmet(&world, "the recorded ENI on vfio-pci")),
+        (ENI_BDF.to_owned(), "ena", Some(Some("vfio-pci".to_owned())))
+    );
+    world.interface_on_ena(ENI_MAC);
+    let outcome = world.call(Op::Detached(Owner::A), true);
+    let boot = BOOT.to_owned();
+    let cleared = Outcome {
+        end: Some(Released::Cleared { boot }),
+        ..released(&[])
+    };
+    assert_eq!(outcome, cleared, "the recorded ENI on ena");
+    assert!(world.gone(Owner::A), "the record is removed");
+}
+
 #[test]
 fn a_release_keeps_the_record_where_the_recorded_eni_left() {
     let world = World::with_eni();
