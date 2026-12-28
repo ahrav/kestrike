@@ -262,6 +262,11 @@ const DRAINED: &[&str] = &[FILL_X, "seal", COMPLETE, FILL_Y, "seal", "stopFills"
 const PENDING_REMOVE: &[&str] = &[FILL_X, "seal", COMPLETE, "certify", "stopFills", "publish", EVICT_X, "seal",
                                   "stopMutations"];
 
+const SUFFIX_REPLAYED: &str = concat!(
+    r#"ev == "handoffRecover" and recovered == prior._1 and not(damage) and cut == 1 "#,
+    "and base.map(r => r.id) == Set(1) and recovered.map(r => r.id) == Set(2) and excludedIds == Set(1)"
+);
+
 #[rustfmt::skip]
 const HANDOFF_RUNS: &[(&str, Recipe, &str)] = &[
     ("handoffCutExact", &[DRAINED, &["transfer", "recover"]],
@@ -276,6 +281,12 @@ const HANDOFF_RUNS: &[(&str, Recipe, &str)] = &[
                           "publish", EVICT_X, "seal", "stopMutations", COMPLETE, "certify", "transfer"]],
      concat!(r#"phase == "transferred" and cut == 2 and certified == 3 and base.map(r => r.id) == Set(1, 2) "#,
              "and live.map(r => r.id) == Set(2)")),
+    ("handoffOnEarlierPublish", &[&[FILL_X, "seal", COMPLETE, "certify", "publish", FILL_Y, "seal", COMPLETE,
+                                    "stopFills", EVICT_X, "seal", "stopMutations", COMPLETE, "certify", "transfer",
+                                    "recover"]], SUFFIX_REPLAYED),
+    ("handoffPassUnderWay", &[&[FILL_X, "seal", COMPLETE, "startPass", FILL_Y, "seal", COMPLETE, "stopFills", EVICT_X,
+                                "seal", "publishPass", "stopMutations", COMPLETE, "certify", "transfer", "recover"]],
+     SUFFIX_REPLAYED),
 ];
 
 #[rustfmt::skip]
@@ -284,13 +295,20 @@ const SEALS_OPEN: (&str, &str) = (
     "    val sealed = open.length() == 0\n",
     "    val sealed = true\n",
 );
-const SKIPS_PUBLISH: (&str, &str) = (
-    r#"phase == "published", sealed, tick("stopMutations"),"#,
-    r#"Set("fillsStopped", "published").contains(phase), sealed, tick("stopMutations"),"#,
+const STANDING: &str = r#"phase == "fillsStopped" and named and cut >= start and passCut < 0"#;
+const ANY_CHECKPOINT: (&str, &str) = (
+    STANDING,
+    r#"phase == "fillsStopped" and named and passCut < 0"#,
+);
+const LEAVES_PASS: (&str, &str) = (
+    STANDING,
+    r#"phase == "fillsStopped" and named and cut >= start"#,
 );
 const CERTIFIED_HEAD: &str = "val certifiedThroughHead = certified == lsnHead";
 const SKIPS_CERTIFY: (&str, &str) = (CERTIFIED_HEAD, "val certifiedThroughHead = true");
 const RECOVERED_DAMAGE: &str = "recovered' = loaded.map(p => p._2), damage' = damaged,";
+
+const STOPPED: &[&str] = &["stopFills", "stopMutations"];
 
 #[rustfmt::skip]
 const HANDOFF_MUTANTS: &[(&str, &str, Recipe, Pairs)] = &[
@@ -301,11 +319,8 @@ const HANDOFF_MUTANTS: &[(&str, &str, Recipe, Pairs)] = &[
      &[(CERTIFIED_HEAD, "val certifiedThroughHead = certified == durable")]),
     ("transfer-unsealed", "HandoffCutIsExact", &[UNSEALED, &["transfer", "recover"]], &[SEALS_OPEN]),
     ("transfer-with-open-block", "TransferAtCertifiedHead", &[UNSEALED, &["transfer"]], &[SEALS_OPEN]),
-    ("transfer-before-publish", "TransferFollowsPublish",
-     &[&[FILL_X, "seal", COMPLETE, "certify", "stopFills", "stopMutations", "transfer"]], &[SKIPS_PUBLISH]),
-    ("transfer-on-earlier-publish", "TransferFollowsPublish",
-     &[&[FILL_X, "seal", COMPLETE, "certify", "publish", "stopFills", EVICT_X, "seal", COMPLETE, "certify",
-         "stopMutations", "transfer"]], &[SKIPS_PUBLISH]),
+    ("transfer-before-publish", "TransferNamesOwnCheckpoint",
+     &[&[FILL_X, "seal", COMPLETE, "lose", "recover", "stopFills", "stopMutations", "transfer"]], &[ANY_CHECKPOINT]),
     ("fill-after-stop", "TransferFollowsPublish",
      &[&["stopFills", "publish", FILL_X, "seal", COMPLETE, "certify", "stopMutations", "transfer"]],
      &[(r#"phase == "serving", open.length() == 0, not(owned.contains(u)), live.forall(x => x.key != k),"#,
@@ -314,11 +329,25 @@ const HANDOFF_MUTANTS: &[(&str, &str, Recipe, Pairs)] = &[
      &[SKIPS_CERTIFY, (RECOVERED_DAMAGE, "recovered' = loaded.map(p => p._2), damage' = true,")]),
     ("handoff-damage-unreported", "HandoffCutIsExact", &[DRAINED, &["transfer", "corrupt(2)", "recover"]],
      &[(RECOVERED_DAMAGE, "recovered' = loaded.map(p => p._2), damage' = false,")]),
+    ("standing-insert-uncertified", "HandoffCutIsExact",
+     &[&[FILL_Y, "seal", COMPLETE, "publish", FILL_X, "seal"], STOPPED, &["transfer", "recover"]], &[SKIPS_CERTIFY]),
+    ("standing-removal-uncertified", "HandoffCutIsExact",
+     &[PUBLISHED_X, EVICT_SEALED, STOPPED, &["transfer", "recover"]], &[SKIPS_CERTIFY]),
+    ("standing-unsealed", "HandoffCutIsExact",
+     &[PUBLISHED_X, &["certify", EVICT_X], STOPPED, &["transfer", "recover"]], &[SEALS_OPEN]),
+    ("standing-leaves-pass", "TransferNamesOwnCheckpoint",
+     &[PUBLISHED_X, &[FILL_Y, "seal", COMPLETE, "certify", "startPass"], STOPPED, &["transfer"]], &[LEAVES_PASS]),
 ];
 
 const FALLBACK_TURNS: usize = 7;
 const FALLBACK_WITNESSES: &[&str] = &["witnessWarmBehindDrop", "witnessColdAgain"];
 const DRAIN_ROOT: &[&str] = &[FILL_X, "seal", COMPLETE, "certify"];
+const STANDING_ROOT: &[&str] = &[FILL_X, "seal", COMPLETE, "publish", FILL_Y, "seal"];
+const PASS_ROOT: &[&str] = &[FILL_X, "seal", COMPLETE, "startPass", FILL_Y, "seal"];
+const ROAD_WITNESSES: &[&str] = &[
+    "witnessHandoffInsertLoaded",
+    "witnessHandoffInsertAndRemoval",
+];
 const DRAIN_TURNS: usize = 10;
 const HANDOFF_WITNESSES: &[&str] = &[
     "witnessHandoffRecovered",
@@ -422,7 +451,10 @@ fn declaration() -> Result<Declaration, Refusal> {
             metadata.insert("steps", Value::Integer(Integer::from(recipe.len())));
             metadata.insert("uncertified", uncertified(&settings));
             let steps = match name {
-                "handoffSealed" | "appenderWrap" => recipe.len(),
+                "handoffSealed"
+                | "handoffOnEarlierPublish"
+                | "handoffPassUnderWay"
+                | "appenderWrap" => recipe.len(),
                 _ => driven(name, &recipe),
             };
             Trace::new(name, MODEL, metadata)?.driven(steps)
@@ -541,30 +573,43 @@ fn fallback_cases(cases: &mut Vec<Case>) -> Result<(), Refusal> {
 }
 
 // The safety depth counts the initial state and all drain turns.
-fn handoff_cases(cases: &mut Vec<Case>) -> Result<(), Refusal> {
-    let root: Vec<_> = DRAIN_ROOT.iter().copied().map(String::from).collect();
-    let bound = DRAIN_ROOT.len() + DRAIN_TURNS;
+fn drain_cases(
+    cases: &mut Vec<Case>,
+    name: &str,
+    root: &[&str],
+    witnesses: &[&str],
+) -> Result<(), Refusal> {
+    let after = Integer::from(root.len() + 1);
+    let bound = root.len() + DRAIN_TURNS;
+    let root: Vec<_> = root.iter().copied().map(String::from).collect();
     let common = CaseFields {
         step: Some("prefixed".into()),
         settings: settings(bound, &[]),
         extra: prefixed(&root, Some("drainStep")),
-        ..forms::declaration(FAMILY, "suffix-handoff-safety".into())
+        ..forms::declaration(FAMILY, format!("suffix-{name}-safety"))
     };
     cases.push(Case::try_from(CaseFields {
         invariant: Some("safety".into()),
         depth: Some(Depth::after(&Integer::from(bound))),
         ..common.clone()
     })?);
-    for witness in HANDOFF_WITNESSES {
+    for witness in witnesses {
         cases.push(Case::try_from(CaseFields {
-            name: format!("suffix-handoff-reach-{witness}"),
+            name: format!("suffix-{name}-reach-{witness}"),
             invariant: Some("unreached".into()),
             expected: Expected::Violation,
-            after: Some(Integer::from(DRAIN_ROOT.len() + 1)),
+            after: Some(after.clone()),
             extra: format!("{}  val unreached = not({witness})\n", common.extra),
             ..common.clone()
         })?);
     }
+    Ok(())
+}
+
+fn handoff_cases(cases: &mut Vec<Case>) -> Result<(), Refusal> {
+    drain_cases(cases, "handoff", DRAIN_ROOT, HANDOFF_WITNESSES)?;
+    drain_cases(cases, "standing", STANDING_ROOT, ROAD_WITNESSES)?;
+    drain_cases(cases, "pass", PASS_ROOT, ROAD_WITNESSES)?;
     for &(name, recipe, outcome) in HANDOFF_RUNS {
         let recipe = recipe.concat();
         cases.extend(run_cases(name, &recipe, outcome, run_settings(name))?);

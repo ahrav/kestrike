@@ -832,7 +832,7 @@ const WRITERS: [Writer; 30] = [
     Writer {
         tool: "suffix_fixtures",
         style: Style::Record,
-        count: 32,
+        count: 34,
         recipes: &[
             "tombLost",
             "replaceOther",
@@ -866,6 +866,8 @@ const WRITERS: [Writer; 30] = [
             "handoffLostDuringDrain",
             "handoffResumeAdmitsFill",
             "handoffSealed",
+            "handoffOnEarlierPublish",
+            "handoffPassUnderWay",
         ],
         model: "suffix",
         fixtures: "crates/kestrike/src/storage/suffix_replay_fixtures",

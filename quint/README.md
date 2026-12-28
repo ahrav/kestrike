@@ -4593,19 +4593,21 @@ blocks it read whole.
 | `InTenureCapacity` | The head and the reserved end stay at or below the capacity, and the capacity at or below `start + J`; `HistoryNotReused` covers the floor. |
 | `RefusalChangesNothing` | A refused append leaves the live set, the held units, the open block, the head and the reserved end unchanged. |
 | `UncertifiedBounded` | The head runs at most `UNCERTIFIED` blocks past the certified end, so the acknowledged records a replay could count as an unflushed tail stay bounded (P7, R9). |
-| `HandoffCutIsExact` | The recovery after a planned transfer loads exactly the membership at the withdrawal, the drain's checkpoint and its sealed suffix certified through the head, unless a fault damaged a block from the cut to the head and the replay reports damage (failover-completion FP-HAND-06, END). `prior`, the state the recovery started from, holds that membership and that head, which the transfer fixed. `transfer-before-certify`, `transfer-below-head`, whose transfer needs the certified end only at the durable end, and `transfer-unsealed`, whose mutations stop with a REMOVE in the open block, break it; so do `transfer-before-certify-reports-damage`, whose recovery reports damage where no fault damaged a block, and `handoff-damage-unreported`, whose recovery reports none after a fault damaged X's REMOVE. |
+| `HandoffCutIsExact` | The recovery after a planned transfer loads exactly the membership at the withdrawal, the exit's checkpoint and the sealed suffix certified through the head, unless a fault damaged a block from the cut to the head and the replay reports damage (failover-completion FP-HAND-06, END). `prior`, the state the recovery started from, holds that membership and that head, which the transfer fixed. `transfer-before-certify`, `transfer-below-head`, whose transfer needs the certified end only at the durable end, and `transfer-unsealed`, whose mutations stop with a REMOVE in the open block, break it; so do `transfer-before-certify-reports-damage`, whose recovery reports damage where no fault damaged a block, and `handoff-damage-unreported`, whose recovery reports none after a fault damaged X's REMOVE. Over a standing checkpoint `standing-insert-uncertified` loses X, `standing-removal-uncertified` and `standing-unsealed` bring X back, and each breaks it. |
 | `TransferAtCertifiedHead` | The planned transfer follows a certify through the head, the durable end of the sealed suffix, with no record in the open block (failover-completion FP-HAND-06). `transfer-at-durable-head`, whose transfer needs only the durable end at the head, breaks it at the transfer while X's durable REMOVE is uncertified, a state whose recovery still replays the REMOVE, and `transfer-with-open-block` breaks it at the transfer with X's REMOVE in the open block. |
-| `TransferFollowsPublish` | At the planned transfer the exit has published its checkpoint after fills stopped (the ghost `drainPublished`), and every block on the medium from the cut on holds REMOVE records alone: the drain's checkpoint holds every entry the recovery loads, and the suffix past it only removes (failover-completion FP-HAND-06). `transfer-before-publish`, whose mutations stop before the drain's publish, and `fill-after-stop`, whose fill is admitted after that publish, each leave X's INSERT above the cut and break it at the transfer. `transfer-on-earlier-publish`, whose mutations stop before the drain's publish under a checkpoint published before fills stopped, leaves X's REMOVE alone above that cut and breaks it at the transfer. |
+| `TransferFollowsPublish` | Where the exit published its checkpoint at the head after fills stopped (the ghost `drainPublished`), every block on the medium from the cut on holds REMOVE records alone at the planned transfer: that checkpoint holds every entry the recovery loads, and the suffix past it only removes (failover-completion FP-HAND-06). `fill-after-stop`, whose fill is admitted after that publish, leaves X's INSERT above the cut and breaks it at the transfer. |
+| `TransferNamesOwnCheckpoint` | At every planned transfer the record names a checkpoint cut at the tenure's start or above, so the recovery replays the tenure's own suffix alone, and no pass is under way whose publish would name another cut. `transfer-before-publish`, a second tenure that hands over its predecessor's checkpoint with none of its own, and `standing-leaves-pass`, whose pass is still under way over an earlier checkpoint, break it at the transfer. |
 
-[The suffix family](../crates/kestrike-tools/src/quint_check/suffix.rs) declares 125 cases. `UNCERTIFIED` is 4,
+[The suffix family](../crates/kestrike-tools/src/quint_check/suffix.rs) declares 138 cases. `UNCERTIFIED` is 4,
 which never binds inside one tenure of `J = 4` blocks, except in
 `UncertifiedBounded`, the `uncertifiedCap` run and the `cap-skipped` mutant,
 where it is 2. `suffix-safety` checks
 `safety` under the free scheduler at `BOUND = 12`; each of the thirteen
 free-scheduler properties alone and the six witnesses run at `BOUND = 9`.
-`HandoffCutIsExact`, `TransferAtCertifiedHead` and `TransferFollowsPublish`
-have no case of their own: `handoff-safety` checks them within `safety` under
-`drainStep`, and the ten handoff mutants break them. The NO-SKIP and cross-level
+`HandoffCutIsExact`, `TransferAtCertifiedHead`, `TransferFollowsPublish` and
+`TransferNamesOwnCheckpoint` have no case of their own: `handoff-safety`,
+`standing-safety` and `pass-safety` check them within `safety` under
+`drainStep`, and the thirteen handoff mutants break them. The NO-SKIP and cross-level
 supersession hazards need 13 and 14 transitions, so the directed runs and
 mutants below cover them, each checked with `safety` over its whole recipe. Each run is a recipe checked with
 `safety` and its outcome, with `BOUND` the recipe length, beside a reach case
@@ -4669,29 +4671,66 @@ recipe.
 | `cold-open-reloads-durable` | `ColdOpenIsEmpty`: a cold open that loads the lost cold tenure's durable entries serves an entry that no checkpoint and no suffix holds. |
 
 A planned exit runs under `drainStep`, the free scheduler with four more
-actions: `stopFills` refuses fills and REPLACEs while REMOVEs continue,
-`stopMutations` stops every append once the open block is sealed, `transfer`
-withdraws and transfers once the certified end reaches the head, and
-`resumeDrain` resumes in place before the transfer (D21). The free
-scheduler's atomic `publish`, taken after `stopFills`, is the drain's
-checkpoint: it moves the phase to `published` and sets the ghost
-`drainPublished`, which a resume, a host loss and a recovery clear. The host may be lost
-at any drain step, and the recovery after the transfer, the target's or the
+actions: `stopFills` refuses fills and REPLACEs while REMOVEs continue and a
+pass under way goes on, `stopMutations` stops every append once the open block
+is sealed, `transfer` withdraws and transfers once the certified end reaches
+the head, and `resumeDrain` resumes in place before the transfer (D21). The
+exit hands over a checkpoint by one of three roads:
+
+- Its own publish. The atomic `publish`, taken after `stopFills` with no pass
+  under way, cuts at the head, moves the phase to `published` and sets the
+  ghost `drainPublished`, which a resume, a host loss and a recovery clear.
+- A pass under way. `publishPass`, taken after `stopFills`, publishes at the
+  cut that the pass sealed at its start, ahead of that stop, so the tenure's
+  INSERTs can stand above it. The checkpoint then stands as on the third road.
+- A standing checkpoint. With no pass under way, `stopMutations` follows
+  `stopFills` over a checkpoint cut at the tenure's start or above.
+
+In the code a transfer takes the standing road where the view's record names a
+checkpoint of the tenure's own session, the duties' read agrees with that view
+and owes no Confirm, no pass is under way, and the head lies at most half the
+region above the cut (`publication_stands` in
+`crates/kestrike/src/host/duties_roll.rs`). With a pass under way it takes that
+pass's Publish, and otherwise it runs a pass of its own. Each road ends in THE
+CUT RULE of `crates/kestrike/src/failover/planned/machine.rs`: the open block is
+sealed, the certify reaches the head, and the record that the certify
+acknowledged names the checkpoint and the cut that the exit took. The model's
+condition reads the cut in place of the session, so it also admits a
+predecessor's checkpoint cut at that tenure's reserved end, where the code runs
+a pass. It leaves out the distance to the head and joins the view with the
+duties' read.
+
+The membership rests on the sealed block and on the certify through the head.
+Three searches of a changed model, run by hand, held `HandoffCutIsExact` with
+the other conditions taken out one at a time, each for ten turns behind a
+prefix of its own: a transfer over an earlier tenure's checkpoint (430,387
+distinct states), a pass left under way whose publish lands behind the stop or
+behind the transfer (305,994), and fills admitted until all mutations stop
+(678,327). So these conditions keep the order of the exit's record writes and
+bound its work, as the distance to the head bounds the suffix that the target
+replays. A fourth search by hand, of the unchanged model behind three blocks
+above the cut, held `safety` and reached the recovery there (514,907), at a
+distance where the code runs a pass.
+
+The host may be lost at any drain step, and the recovery after the transfer, the target's or the
 outgoing owner's same-host restart after a refused or unknown transfer, is
-`recover`, which then records `handoffRecover`. `handoff-safety` searches
-`safety` with `drainStep` for ten turns after X's block is durable and
-certified and must reach its last turn, and its three witnesses, each after
-that prefix, reach a recovery after a transfer that loads a nonempty
-membership, one that reports damage and one that reports none and excludes
-an entry by a REMOVE of the sealed suffix. That search takes every action of
-`drainStep`. It reaches no transfer with a capture pass in flight, since
-fills stop only with none, and no recovery after a transfer that replays an
-earlier tenure's suffix, since the drain's publish drops the chain below its
-cut; within its bound every damage report after a transfer comes with a
-membership that differs from the withdrawal's. The recovery reads the record's
-checkpoint, cut and suffix chain as the drain left them: the tenure model's
-transfer write keeps them, a premise no Quint case checks and the transfer
-writer's Rust tests carry.
+`recover`, which then records `handoffRecover`. Three searches check `safety`
+with `drainStep` for ten turns each and must reach their last turn.
+`handoff-safety` starts after X's block is durable and certified. Its three
+witnesses, each after that prefix, reach a recovery after a transfer that loads
+a nonempty membership, one that reports damage and one that reports none and
+excludes an entry by a REMOVE of the sealed suffix. `standing-safety` starts
+after X's checkpoint is published and Y's INSERT is sealed above its cut, and
+`pass-safety` after the same INSERT is sealed above the cut of a pass that is
+still under way. Behind each of these two prefixes one witness reaches a
+recovery after a transfer that loads an entry by an INSERT above the cut, which
+no exit behind its own publish leaves there, and one such a recovery that also
+leaves an entry of the checkpoint out by a REMOVE above the cut. The searches
+take every action of `drainStep`. No recovery after a transfer replays an
+earlier tenure's suffix, since the checkpoint's cut lies at the tenure's start
+or above. The recovery reads the record's checkpoint, cut and suffix chain as
+the drain left them: the tenure model's transfer write keeps them, a premise no
+Quint case checks and the transfer writer's Rust tests carry.
 
 | Case | Outcome |
 |---|---|
@@ -4700,16 +4739,21 @@ writer's Rust tests carry.
 | `run-handoffLostDuringDrain` | The host is lost after the drain's publish: the successor recovers as after any host loss. |
 | `run-handoffResumeAdmitsFill` | A planned exit resumes before the transfer and admits a fill again. |
 | `run-handoffSealed` | All mutations stop with a REMOVE behind the drain's publish pending: the block completes, a certify covers it and the transfer follows. |
+| `run-handoffOnEarlierPublish` | The exit takes the checkpoint that its tenure published ahead of the stop of fills. Y's INSERT and X's REMOVE stand above that cut, the REMOVE pending when all mutations stop: the recovery loads Y from the suffix and leaves X out. |
+| `run-handoffPassUnderWay` | Fills stop with a pass under way, which publishes X behind the stop at a cut below Y's INSERT and X's REMOVE: the recovery loads Y from the suffix and leaves X out. |
 | `mutant-transfer-before-certify` | Breaks `HandoffCutIsExact`: the transfer ignores the certified end, the fence ends X's pending REMOVE, and X resurrects. |
 | `mutant-transfer-below-head` | Breaks `HandoffCutIsExact`: the certified end at the durable end admits a transfer while X's REMOVE is pending. |
 | `mutant-transfer-at-durable-head` | Breaks `TransferAtCertifiedHead`: the durable end at the head admits a transfer while X's durable REMOVE is uncertified. |
 | `mutant-transfer-unsealed` | Breaks `HandoffCutIsExact`: mutations stop with X's REMOVE in the open block, which never takes an LSN. |
 | `mutant-transfer-with-open-block` | Breaks `TransferAtCertifiedHead` at that transfer, one step before the recovery. |
-| `mutant-transfer-before-publish` | Breaks `TransferFollowsPublish`: mutations stop before the drain's publish, and X's INSERT lies above the cut at the transfer. |
-| `mutant-transfer-on-earlier-publish` | Breaks `TransferFollowsPublish`: mutations stop before the drain's publish under a checkpoint published before fills stopped, so X's REMOVE alone lies above the cut and the transfer follows no publish of the exit. |
+| `mutant-transfer-before-publish` | Breaks `TransferNamesOwnCheckpoint`: a second tenure that published nothing transfers over its predecessor's checkpoint, whose cut lies below its start. |
 | `mutant-fill-after-stop` | Breaks `TransferFollowsPublish`: a fill admitted after the drain's publish leaves its INSERT above the cut at the transfer. |
 | `mutant-transfer-before-certify-reports-damage` | Breaks `HandoffCutIsExact`: X resurrects under a damage report with no damaged block. |
 | `mutant-handoff-damage-unreported` | Breaks `HandoffCutIsExact`: a fault damages X's REMOVE after the transfer and the recovery reports no damage. |
+| `mutant-standing-insert-uncertified` | Breaks `HandoffCutIsExact`: over a standing checkpoint the transfer ignores the certified end, the fence ends X's pending INSERT above the cut, and X is lost. |
+| `mutant-standing-removal-uncertified` | Breaks `HandoffCutIsExact`: the same transfer with X's REMOVE pending above the cut, and X resurrects from the checkpoint. |
+| `mutant-standing-unsealed` | Breaks `HandoffCutIsExact`: over a standing checkpoint all mutations stop with X's REMOVE in the open block, and X resurrects. |
+| `mutant-standing-leaves-pass` | Breaks `TransferNamesOwnCheckpoint`: the transfer over the checkpoint cut at LSN 1 leaves a pass under way whose publish would name the cut at LSN 2. |
 
 The model states and does not establish END, DURABLE and NEW-EXCLUSION, as
 the preservation model does. The model's atomic publish captures and
@@ -4760,6 +4804,23 @@ final certify follows the stop and seal, an order the model's shared
 `certify` action alone cannot enforce without ruling out earlier elective
 certification.
 
+`handoffOnEarlierPublish` and `handoffPassUnderWay` (16 steps each) take the
+other two roads. The first record names an earlier tenure's empty checkpoint, so
+an exit stands over a checkpoint only behind a publish of the trace. In the
+first trace the machine is told that the checkpoint at cut 1 stands, asks for no
+capture and stops mutations on its next clock reading. In the second the pass
+starts ahead of `stopFills`, the machine asks for a capture, and `publishPass`
+hands it that pass's Publish. Both stop with X's REMOVE pending above Y's
+INSERT, wait, certify at LSN 3 and withdraw; the loads at `transfer` and at the
+closing `recover` hold Y alone. The driver decides that a checkpoint stands by
+the session, the cut and the log's own reach, where the duties also read their
+view and their pass. The tenure replay drives that decision: over each of its
+three traces it runs the duties once with a pass of the exit and once over a
+checkpoint that the tenure published ahead of a fill, and holds the certified
+record of the second to that checkpoint and cut, with the fill's INSERT above
+it. In a hand run, duties that never stand over a checkpoint failed it at state
+2 of `handoffAcknowledged`.
+
 `appenderWrap` (18 steps) certifies the first durable block, publishes a
 checkpoint at cut 2, reads it back and reopens under the same owner. The second
 tenure writes LSNs 3 and 4, and LSN 4 replaces LSN 0 on unit 0. The tenure is
@@ -4774,8 +4835,9 @@ model's `recover` shortens it to the capacity, and the code refuses the
 reservation (`WriteRefused::Chain`) and keeps its log closed until a Publish
 raises the cut. The code is the stricter side: the model can admit appends
 there, and the code acknowledges none. The closing `recover` of `appenderWrap`
-reaches that bound. The model's reserve is empty there, and the replay requires
-the refusal and a closed log.
+reaches that bound with an empty reserve, and those of the two traces above
+reach it with a reserve of two blocks. The replay requires the refusal and a
+closed log at each.
 
 The traces check the transfer decision or suffix reopen, with an inline store
 and byte image under atomic encoding. They do not qualify provider durability,
@@ -4783,9 +4845,9 @@ crash timing, installation into a live owner or the sealed encoding.
 
 ### Replay against the suffix log and its store steps
 
-`crates/kestrike/src/storage/suffix_replay_fixtures` holds 32 directed traces,
-403 steps in all. Thirty traces of 369 steps use the replay against the
-log below. `handoffSealed` and `appenderWrap` use the manifest replay. The
+`crates/kestrike/src/storage/suffix_replay_fixtures` holds 34 directed traces,
+435 steps in all. Thirty traces of 369 steps use the replay against the
+log below. The other four use the manifest replay. The
 mutants, which run on an altered model text, have no trace,
 `suffix-mutant-release-before-durable` and every other one whose recipe is
 its own among them. Each trace carries its recipe, its step count, the
@@ -4996,14 +5058,14 @@ refused by name.
 
 The `suffix-replay` case makes the traces again with `suffix_fixtures`,
 requires each to equal its committed fixture byte for byte and replays them;
-the runner holds its report to the 255 steps the family declares as driven, 221
-of the replay against the log and 34 of the manifest replay. The 148 steps
+the runner holds its report to the 287 steps the family declares as driven, 221
+of the replay against the log and 66 of the manifest replay. The 148 steps
 behind a stop are held to the model's bytes alone.
 Its result and its receipt state under `trace_bounds`, by the name of each
 trace, the `BOUND` and the `UNCERTIFIED` it ran under and, apart from them,
 the steps driven of it. They stand there in the place of the `constants` of
 every other case, since the defaults of the replay's own case text describe
-two of the 32 traces alone, `logFull` and `midRegion`. The replay is a
+two of the 34 traces alone, `logFull` and `midRegion`. The replay is a
 simulation result: it shows agreement on these schedules and is
 exhaustive over no bound of the model or of the code. It rests on no
 assumption about a provider, and a reader who takes it to a deployment takes

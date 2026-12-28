@@ -10,9 +10,10 @@
 /// time, so a tenure uses only LSNs below the floor of required history plus `J`, and refuses an append at the
 /// reserved end. An evicted entry's payload unit stays held until its tombstone's block is durable, and a fill writes
 /// its payload at issue. A planned exit (`drainStep`) stops fills, publishes the drain's checkpoint at the head,
-/// keeps appending REMOVEs, stops all mutations with the open block sealed, and transfers once the certified end
-/// reaches the head; the recovery after the transfer replays that checkpoint and suffix, and before the transfer the
-/// exit may resume in place. A successor whose warm load refuses a damaged suffix history falls back (`fallBack`):
+/// or takes the publish of a pass under way or a checkpoint that its tenure published before, keeps appending
+/// REMOVEs, stops all mutations with the open block sealed, and transfers once the certified end reaches the head;
+/// the recovery after the transfer replays that checkpoint and suffix, and before the transfer the exit may resume
+/// in place. A successor whose warm load refuses a damaged suffix history falls back (`fallBack`):
 /// one write of its record drops the checkpoint with its cut and its chain, its tenure ends, and the next
 /// incarnation's recovery reads that record, which names no checkpoint and no earlier suffix, and opens cold.
 /// The record keeps its checkpoint's presence (`named`) apart from the checkpoint's entries: the initial record
@@ -82,8 +83,8 @@ module suffix {
   var tombAt: int -> Set[(int, int)]
   var insAt: int -> int
   var damagedLsns: Set[int]
-  /// Ghost: the planned exit published its checkpoint after fills stopped. A resume, a host loss and a recovery end
-  /// the exit and clear it.
+  /// Ghost: the planned exit published its checkpoint at the head after fills stopped. A resume, a host loss and a
+  /// recovery end the exit and clear it.
   var drainPublished: bool
   /// Ghost: the next entry id at the last fallback, 0 before any. Every entry acknowledged before that fallback has
   /// a lower id.
@@ -262,9 +263,10 @@ module suffix {
     passCut' = lsnHead, passBase' = live, drainPublished' = drainPublished,
   }
   /// The pass publishes its snapshot at its cut, after removals of snapshot members that the suffix recorded above
-  /// it; the durable evidence is the snapshot until a block at or above the cut is durable.
+  /// it; the durable evidence is the snapshot until a block at or above the cut is durable. A pass under way when a
+  /// planned exit stops fills publishes that exit's checkpoint, whose cut lies ahead of the stop.
   action publishPass: bool = all {
-    phase == "serving", passCut >= 0, tick("publishPass"), phase' = phase, sameLive,
+    Set("serving", "fillsStopped").contains(phase), passCut >= 0, tick("publishPass"), phase' = phase, sameLive,
     lsnHead' = lsnHead, open' = open, reserved' = reserved, start' = start,
     capacity' = { val raised = (if (passCut < start) passCut else start) + J
       if (raised > capacity) raised else capacity },
@@ -288,26 +290,31 @@ module suffix {
   action lose: bool = all {
     tenureOpen, tick("lose"), phase' = "lost", sameLog, sameMedia, sameStore, drainPublished' = false, sameLive,
   }
-  /// A planned exit stops fills: fills and REPLACEs are refused, and REMOVEs continue until all mutations stop.
+  /// A planned exit stops fills: fills and REPLACEs are refused, REMOVEs continue until all mutations stop, and a
+  /// pass under way goes on.
   action stopFills: bool = all {
-    phase == "serving", passCut < 0, tick("stopFills"), phase' = "fillsStopped", sameLog, sameMedia, sameRecord, sameLive,
+    phase == "serving", tick("stopFills"), phase' = "fillsStopped", sameLog, sameMedia, sameRecord, sameLive,
   }
   /// A planned exit that fails before the withdrawal resumes in place and serves its tenure again.
   action resumeDrain: bool = all {
     Set("fillsStopped", "published", "sealed").contains(phase), tick("resumeDrain"), phase' = "serving", sameLog,
     sameMedia, sameStore, drainPublished' = false, sameLive,
   }
-  /// After the drain's publish, all mutations stop with the open block sealed.
+  /// All mutations stop with the open block sealed, behind the exit's publish at the head or over a standing
+  /// checkpoint: one cut at the tenure's start or above, with no pass under way. Each checkpoint that a tenure
+  /// publishes has such a cut. A predecessor's checkpoint has one where it was cut at the predecessor's reserved
+  /// end. The code runs a pass of its own over that one, so the model holds more exits than the code.
   action stopMutations: bool = {
     val sealed = open.length() == 0
+    val standing = phase == "fillsStopped" and named and cut >= start and passCut < 0
     all {
-      phase == "published", sealed, tick("stopMutations"), phase' = "sealed", sameLog, sameMedia, sameRecord,
+      phase == "published" or standing, sealed, tick("stopMutations"), phase' = "sealed", sameLog, sameMedia, sameRecord,
       sameLive,
     }
   }
   /// The withdrawal and the transfer write, once the certified end reached the head, the durable end of the sealed
   /// suffix: the target's recovery, or the outgoing owner's same-host restart after a refused or unknown transfer,
-  /// replays the drain's checkpoint and that suffix.
+  /// replays the exit's checkpoint and that suffix.
   action transfer: bool = {
     val certifiedThroughHead = certified == lsnHead
     all {
@@ -416,8 +423,7 @@ module suffix {
     fallBack,
   }
 
-  /// The free scheduler with a planned exit: fills stop, the drain's publish, all mutations stop, the transfer, and
-  /// a resume before it.
+  /// The free scheduler with a planned exit: fills stop, all mutations stop, the transfer, and a resume before it.
   action drainStep = any { step, stopFills, resumeDrain, stopMutations, transfer }
 
   /// The block holding LSN `l` is on the medium and undamaged.
@@ -477,13 +483,16 @@ module suffix {
   /// The planned transfer follows a certify through the head, the durable end of the sealed suffix, with no record in
   /// the open block.
   val TransferAtCertifiedHead = ev == "transfer" implies (certified == lsnHead and open.length() == 0)
-  /// The planned transfer follows the drain's publish: the exit published its checkpoint after fills stopped, and
-  /// every block on the medium from the cut on holds REMOVE records alone, so that checkpoint holds every entry the
-  /// recovery loads and the suffix past it only removes.
-  val TransferFollowsPublish = ev == "transfer" implies (drainPublished and 0.to(J - 1).forall(u =>
-    region.get(u).lsn < cut or region.get(u).recs.foldl(true, (rems, r) => rems and r.kind == "rem")))
+  /// Where the exit published its checkpoint at the head after fills stopped, every block on the medium from the cut
+  /// on holds REMOVE records alone at the planned transfer, so that checkpoint holds every entry the recovery loads
+  /// and the suffix past it only removes.
+  val TransferFollowsPublish = (ev == "transfer" and drainPublished) implies 0.to(J - 1).forall(u =>
+    region.get(u).lsn < cut or region.get(u).recs.foldl(true, (rems, r) => rems and r.kind == "rem"))
+  /// At every planned transfer the record names a checkpoint cut at the tenure's start or above, so the recovery
+  /// replays the tenure's own suffix alone, and no pass is under way whose publish would name another cut.
+  val TransferNamesOwnCheckpoint = ev == "transfer" implies (named and cut >= start and passCut < 0)
   /// HANDOFF-CUT-IS-EXACT (END): the recovery after a planned transfer loads exactly the membership at the
-  /// withdrawal, the drain's checkpoint and its sealed suffix certified through the head, unless a fault damaged a
+  /// withdrawal, the exit's checkpoint and the sealed suffix certified through the head, unless a fault damaged a
   /// block from the cut to the head and the replay reports damage. `prior` holds the state the recovery started
   /// from, whose live set and head the transfer fixed.
   val HandoffCutIsExact = ev == "handoffRecover" implies (recovered == prior._1
@@ -499,7 +508,7 @@ module suffix {
   val safety = OneOwner and ReplayReflectsCut and NoResurrection and RecoveredIntact and Retained and NoConflict
     and HistoryNotReused and InTenureCapacity and RefusalChangesNothing and UncertifiedBounded and HandoffCutIsExact
     and TransferAtCertifiedHead and TransferFollowsPublish and DroppedNeverReturns and UnnamedHoldsNothing
-    and ColdOpenIsEmpty
+    and ColdOpenIsEmpty and TransferNamesOwnCheckpoint
 
   val witnessRecovered = ev == "recover" and recovered.size() >= 1
   val witnessDamage = ev == "recover" and damage
@@ -521,4 +530,9 @@ module suffix {
   /// A recovery after a planned transfer reports no damage and excludes an entry by a REMOVE of the sealed suffix.
   val witnessHandoffSuffixReplayed = ev == "handoffRecover" and not(damage) and excludedIds.size() >= 1
     and recovered == prior._1
+  /// A recovery after a planned transfer reports no damage and loads an entry by an INSERT above the cut, and one
+  /// that does so leaves out an entry of the checkpoint by a REMOVE above it.
+  val witnessHandoffInsertLoaded = ev == "handoffRecover" and not(damage) and recovered == prior._1
+    and recovered.exists(r => not(base.contains(r)))
+  val witnessHandoffInsertAndRemoval = witnessHandoffInsertLoaded and base.exists(r => excludedIds.contains(r.id))
 }

@@ -544,6 +544,16 @@ fn replay_layout() -> Layout {
     }
 }
 
+fn empty_image(layout: &Layout, named: NamedCheckpoint) -> Vec<u8> {
+    let empty = Checkpoint {
+        shard: shard(),
+        session: named.session,
+        capture: named.capture,
+    };
+    let units = encode(Crc32c::detect(), empty, &[], layout.slot_units).unwrap();
+    prefix(layout, named.slot, &units)
+}
+
 fn replay_limits(uncertified: u64) -> SuffixLimits {
     SuffixLimits {
         flush_ns: u64::MAX - 1,
@@ -573,15 +583,9 @@ fn opened(uncertified: u64) -> Start {
     let log = &mut capture.suffix;
     let opened = log.open((Crc32c::detect(), shard()), (limits, &layout), suffix, 0);
     assert!(opened, "the log opens at the model's start");
-    let empty = Checkpoint {
-        shard: shard(),
-        session: named.session,
-        capture: named.capture,
-    };
-    let units = encode(Crc32c::detect(), empty, &[], layout.slot_units).unwrap();
     Start {
         capture,
-        image: prefix(&layout, named.slot, &units),
+        image: empty_image(&layout, named),
         client,
         possible,
         own,

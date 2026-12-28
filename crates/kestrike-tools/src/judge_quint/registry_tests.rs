@@ -580,7 +580,7 @@ fn each_cited_control_s_violation_is_the_outcome_of_its_case_and_of_its_registry
 
 /// The controls that name a case of `added_cases.json` or of a family that
 /// `tests/quint_starts/born_in_rust.json` lists, each with its record and its violation.
-const CITED: [(&str, &str, &str); 73] = [
+const CITED: [(&str, &str, &str); 77] = [
     (
         "a-final-status-never-replaces-a-successors",
         "starting-mutant-hand-over-after-start",
@@ -945,6 +945,26 @@ const CITED: [(&str, &str, &str); 73] = [
         "detect-declared-finite-models",
         "detect-mutant-empty-window-declares-behind-reattempt",
         "violation DeclaredNeedsOnsetCount",
+    ),
+    (
+        "suffix-handoff-cut-model",
+        "suffix-mutant-standing-insert-uncertified",
+        "violation HandoffCutIsExact",
+    ),
+    (
+        "suffix-handoff-cut-model",
+        "suffix-mutant-standing-removal-uncertified",
+        "violation HandoffCutIsExact",
+    ),
+    (
+        "suffix-handoff-cut-model",
+        "suffix-mutant-standing-unsealed",
+        "violation HandoffCutIsExact",
+    ),
+    (
+        "suffix-handoff-cut-model",
+        "suffix-mutant-standing-leaves-pass",
+        "violation TransferNamesOwnCheckpoint",
     ),
 ];
 

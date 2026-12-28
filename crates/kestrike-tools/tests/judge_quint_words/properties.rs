@@ -495,6 +495,7 @@ const MODELS: [(&str, &[&str]); 50] = [
             "Retained",
             "TransferAtCertifiedHead",
             "TransferFollowsPublish",
+            "TransferNamesOwnCheckpoint",
             "UncertifiedBounded",
             "UnnamedHoldsNothing",
             "safety",
