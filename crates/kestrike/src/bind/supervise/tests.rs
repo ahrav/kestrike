@@ -2964,11 +2964,20 @@ fn the_exercise_s_kill_ends_the_recorded_child_alone_and_its_note_names_that_chi
             assert_eq!(super::killed(&stage.state).unwrap(), Some(sent));
             let note = fs::read_to_string(stage.state.join(KILL_NAME)).unwrap();
             assert_eq!(note, format!("{sent}\n"));
-            // A state directory with no kill file holds no note, and a kill file of other bytes is refused.
+            // A state directory with no kill file holds no note, and a kill file of other bytes is refused. So
+            // is one longer than the reader's bound whose first bytes read as a note: the note's last number
+            // padded with zeros to the bound, which reads as the note, and then one byte behind it.
             assert_eq!(super::killed(&other).unwrap(), None);
             fs::write(other.join(KILL_NAME), note.replace(" pid=", " pid=x")).unwrap();
             let unread = super::killed(&other).expect_err("a kill file that holds no note");
             assert_eq!(unread.kind(), io::ErrorKind::InvalidData);
+            let zeros = "0".repeat((1 << 16) - note.len());
+            let padded = note.replace(" after_us=", &format!(" after_us={zeros}"));
+            fs::write(other.join(KILL_NAME), &padded).unwrap();
+            assert_eq!(super::killed(&other).unwrap(), Some(sent));
+            fs::write(other.join(KILL_NAME), format!("{padded}x")).unwrap();
+            let cut = super::killed(&other).expect_err("a kill file longer than the bound");
+            assert_eq!(cut.kind(), io::ErrorKind::InvalidData);
         },
     );
 }

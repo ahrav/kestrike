@@ -222,7 +222,8 @@ fn command_line(proc: &Path, pid: u32) -> Option<Vec<u8>> {
 }
 
 /// The note of the kill file in the state directory `state`, and `None` where no kill file stands. It takes
-/// no lock and follows no link at the file's name.
+/// no lock and follows no link at the file's name. The file is read whole or refused: one longer than
+/// [`READ_BYTES`] holds no note, whatever its first bytes read as.
 ///
 /// # Errors
 ///
@@ -234,9 +235,8 @@ pub fn killed(state: &Path) -> io::Result<Option<Killed>> {
         Err(absent) if absent.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
-    let mut note = Vec::new();
-    file.take(READ_BYTES).read_to_end(&mut note)?;
     let unread = || io::Error::new(io::ErrorKind::InvalidData, "the kill file holds no note");
+    let note = Host::bytes_within(file, READ_BYTES)?.ok_or_else(unread)?;
     Killed::read(&note).map(Some).ok_or_else(unread)
 }
 
