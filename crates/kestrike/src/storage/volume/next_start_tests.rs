@@ -1525,6 +1525,64 @@ fn a_start_on_a_smaller_queue_attaches_with_that_queue_s_counts_and_is_admitted(
     }
 }
 
+/// The counts an attach takes stand at or under its storage's. A shape of the storage's own read share gives
+/// its counts, and so does one of fewer read operations and commands. A shape with one read operation, one
+/// read command or one command ahead more than the storage holds is refused by that member, with the storage's
+/// count as the one held: an attach over such counts would run more reads than its storage was built for.
+#[test]
+fn the_counts_of_an_attach_are_refused_where_one_passes_the_storage_s() {
+    let storage = storage(1);
+    let own = AttachShape {
+        read_ops: storage.read_ops,
+        read_commands: storage.read_commands,
+        read_ahead: storage.read_ahead,
+        table_depth: DEPTH,
+        ..AttachShape::EBS
+    };
+    assert_eq!(
+        Counts::under(&storage, &own),
+        Ok(Counts::of(&storage, DEPTH))
+    );
+    let fewer = AttachShape {
+        read_commands: own.read_commands - 1,
+        table_depth: DEPTH - 1,
+        ..own
+    };
+    let under = Counts::under(&storage, &fewer).expect("counts under the storage's");
+    assert_eq!(under.depth(), DEPTH - 1);
+    let departs = |member, held| {
+        Err(ShapeRefusal::Departs {
+            member,
+            held,
+            shape: held + 1,
+        })
+    };
+    let more_ops = AttachShape {
+        read_ops: own.read_ops + 1,
+        ..own
+    };
+    assert_eq!(
+        Counts::under(&storage, &more_ops),
+        departs(ShapeMember::ReadOps, own.read_ops)
+    );
+    let more_commands = AttachShape {
+        read_commands: own.read_commands + 1,
+        ..own
+    };
+    assert_eq!(
+        Counts::under(&storage, &more_commands),
+        departs(ShapeMember::ReadCommands, own.read_commands)
+    );
+    let more_ahead = AttachShape {
+        read_ahead: own.read_ahead + 1,
+        ..own
+    };
+    assert_eq!(
+        Counts::under(&storage, &more_ahead),
+        departs(ShapeMember::ReadAhead, u32::from(own.read_ahead))
+    );
+}
+
 pub(crate) fn capped(config: &mut StorageConfig, metadata: usize, body: usize) {
     (config.metadata_cap, config.body_cap) = (Some(metadata), body);
     config.volume.alloc_search_words = super::super::work_bound(65, 64, 64);
