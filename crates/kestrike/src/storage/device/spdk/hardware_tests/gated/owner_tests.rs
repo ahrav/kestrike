@@ -327,6 +327,8 @@ pub(super) struct Run<'r> {
     /// The creator of the endings record's file that the tenure's `Gated` carries; `None` arms no record.
     pub(super) endings: Option<&'r super::endings::Create<'r>>,
     pub(super) successor: Option<&'r super::successor::Taking>,
+    /// The span of the watchdog of [`tenured_by`] over the tenure; [`WATCHDOG`] where a case states none.
+    pub(super) watchdog: Duration,
 }
 
 pub(super) const SEED: u64 = 0x6761_7465_6400_0001;
@@ -398,6 +400,7 @@ impl Run<'_> {
             intake: &|| true,
             endings: None,
             successor: None,
+            watchdog: WATCHDOG,
         }
     }
 }
@@ -418,6 +421,7 @@ where
     let flagged = || requested.load(Ordering::Acquire);
     let stop_asked = run.asked.unwrap_or(&flagged);
     let (done, fired) = (AtomicBool::new(false), AtomicBool::new(false));
+    let span = run.watchdog;
     let opened = || {
         (run.opened)(setup);
         if run.stops_at_open {
@@ -434,7 +438,7 @@ where
         threads.spawn(|| {
             let started = Instant::now();
             while !done.load(Ordering::Acquire) {
-                if started.elapsed() > WATCHDOG {
+                if started.elapsed() > span {
                     fired.store(true, Ordering::Release);
                     requested.store(true, Ordering::Release);
                     stop.store(true, Ordering::Release);
@@ -478,7 +482,7 @@ where
     });
     assert!(
         !fired.load(Ordering::Acquire),
-        "the tenure outlived {WATCHDOG:?}: {tenured:?}"
+        "the tenure outlived {span:?}: {tenured:?}"
     );
     tenured
 }
@@ -700,6 +704,71 @@ fn each_run_that_states_a_patience_of_200_ms_opens_the_paced_clock() {
         let paced = runs[0].contains("\n            serving_clock: &Paced::open,\n");
         assert!(paced, "{name}: {}", runs[0]);
     }
+}
+
+/// The open hook here holds the owner's thread for longer than the run's watchdog span on the host's clock,
+/// as a sync on a slow disk holds it between two readings of its turn clock. The tenure then stops clean by
+/// its own request at the open and the fixture passes it: the time its thread stood held is none of the
+/// tenure's age. The span stands well above the age that a tenure which stops at its open reaches while it
+/// turns.
+#[test]
+fn a_tenure_whose_open_hook_outwaits_the_watchdog_s_span_stops_clean_by_its_own_request() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let span = Duration::from_secs(10);
+    let outwaits = |_: &Setup| std::thread::sleep(span + span / 4);
+    let run = Run {
+        opened: &outwaits,
+        serving_clock: &Paced::open,
+        watchdog: span,
+        ..Run::of(1)
+    };
+    let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+    assert_eq!(
+        (tenured.open, &tenured.stopped),
+        (Opened::Cold, &Stopped::Clean),
+        "{tenured:?}"
+    );
+}
+
+/// The control of the watchdog: a tenure that turns and that nothing stops ends at the run's span, with the
+/// fixture's own line for that span and no less than the span passed on the host's clock. The case bounds
+/// itself by a paced count of its own, taken at each reading of the turn clock: at ten spans it requests the
+/// tenure's stop, and a tenure that returns with no line of the watchdog fails the case.
+#[test]
+fn a_tenure_that_turns_and_that_nothing_stops_ends_at_the_watchdog_s_span_with_its_line() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let span = Duration::from_millis(300);
+    let (own, begun, requested) = (Paced::default(), Instant::now(), AtomicBool::new(false));
+    let host_us = || u64::try_from(begun.elapsed().as_micros()).unwrap_or(u64::MAX);
+    let seed = own.paced(host_us());
+    let ticks = || {
+        if Duration::from_micros(own.paced(host_us()) - seed) > 10 * span {
+            requested.store(true, Ordering::Release);
+        }
+        boot_ticks()
+    };
+    let run = Run {
+        ticks_ns: &ticks,
+        requested: Some(&requested),
+        stops_at_open: false,
+        watchdog: span,
+        ..Run::of(1)
+    };
+    let mut doubled = Doubled::new();
+    let watched = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        tenured_by(&mut rig, &mut doubled, &setup, run)
+    }));
+    let host = begun.elapsed();
+    let line = match watched {
+        Ok(tenured) => panic!("no watchdog ended the tenure inside ten spans: {tenured:?}"),
+        Err(unwound) => *unwound.downcast::<String>().expect("the fixture's line"),
+    };
+    assert!(line.starts_with("the tenure outlived 300ms: "), "{line}");
+    assert!(host >= span, "the watchdog's line behind {host:?}");
 }
 
 #[test]
