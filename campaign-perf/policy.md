@@ -41,6 +41,13 @@ driver prints both metrics of a run, `busy_ns_per_hit` and `busy_ns_per_fill`, o
 kind, and this unit's row reads the first. A change of the shared driver or check makes
 this unit's records stale, since they bind those files.
 
+**A session that a provider's stop ended.** The agent command of a run exits non-zero
+whenever a provider's filter or a safety classifier ended its session, also where a
+result file stands. With `retries = 0` under `[budgets]` the task's row then stays
+stalled, and nobody grants such a task again: a request that such a stop ended is not
+sent again. A case of the check holds `retries` at 0 in this contract's file and in that
+of `campaign-perf/nvme/`.
+
 **The surveys ran another executable.** The three surveys under `campaign-perf/survey/`
 and the record of the oracle mutant ran the release test executable that `check build`
 built at their commits. `check build` now publishes the binary `kestrike-measure`, which
