@@ -1061,7 +1061,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 let ended = write_withdrew(owner, &stepped, now);
                 self.stepped(possible, stepped, due);
                 if lost.sample > 0 {
+                    // A missed sample invalidates `suffix_seen`.
                     self.need_at = 0;
+                    self.suffix_seen = !self.lane.storage().suffix_stamp();
                 }
                 if ended {
                     return Some(Exit::Rerun(Rerun::Withdrawn));

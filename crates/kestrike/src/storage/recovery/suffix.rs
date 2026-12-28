@@ -656,7 +656,7 @@ impl SuffixLog {
         self.head
     }
 
-    fn seal(&mut self) {
+    pub(crate) fn seal(&mut self) {
         self.packer.seal();
         self.collect(self.opened.unwrap_or_default());
     }
@@ -675,6 +675,11 @@ impl SuffixLog {
     pub(crate) fn queued(&self) -> (usize, usize) {
         let open = self.packer.open.len();
         (self.sealed.len() + usize::from(open > 0), open)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn paid(&self) -> u32 {
+        self.paid
     }
 
     /// `last_block` identifies the block containing the latest record's final bytes.
