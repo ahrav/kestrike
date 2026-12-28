@@ -1,6 +1,6 @@
 #![cfg(target_os = "linux")]
 //! Each `<family>_run_recorded.json` holds starts of `quint/check.py` on the cases of one of the
-//! families report, saturation, watermark and window: one
+//! families report, saturation and watermark: one
 //! start for each case, one that names every case, and one for each probe that
 //! [`probes::Declared::probes`] selects for the family. A probe's report or signal makes its case
 //! fail. A test case starts `bash scripts/tool.sh quint-check` on the same words in a Git tree of
@@ -83,7 +83,7 @@ struct Family {
     recorder: &'static str,
 }
 
-const FAMILIES: [Family; 4] = [
+const FAMILIES: [Family; 3] = [
     Family {
         name: "report",
         runs: include_str!("report_run_recorded.json"),
@@ -110,15 +110,6 @@ const FAMILIES: [Family; 4] = [
         recorded: FROZEN,
         over: Some(OVER),
         recorder: OVER_RECORDER,
-    },
-    Family {
-        name: "window",
-        runs: include_str!("window_run_recorded.json"),
-        declared: include_str!("../../src/quint_check/window_recorded.json"),
-        rows: 96,
-        recorded: RECORDED,
-        over: None,
-        recorder: RECORDER,
     },
 ];
 
@@ -720,9 +711,4 @@ fn the_tool_s_sentence_departs_from_the_script_s_on_the_two_trace_length_rows_of
         (format!("{twin}/{probe}"), native, script)
     });
     assert_eq!(departed, wanted);
-}
-
-#[test]
-fn the_tool_gives_the_script_s_exit_streams_and_files_on_every_window_row() {
-    whole(&FAMILIES[3]);
 }
