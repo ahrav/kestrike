@@ -151,12 +151,13 @@ int main(void)
 	client.batch = 8;
 
 	/*
-	 * The three members the initializer's record is refused
-	 * KESTRIKE_REFUSED for: the credential and the two enumerations.
+	 * The four members the initializer's record is refused
+	 * KESTRIKE_REFUSED for: the credential and the three enumerations.
 	 */
 	config.key = credential;
 	config.page = KESTRIKE_PAGE_2M;
 	config.no_iommu = KESTRIKE_NO_IOMMU_REFUSED;
+	config.key_function = KESTRIKE_KEY_FUNCTION_KEY_NUMBER;
 
 	config.pools = pools;
 	config.pools_count = 3;
@@ -168,7 +169,6 @@ int main(void)
 	config.clients_count = 1;
 	config.slots = slots;
 	config.slots_count = 1;
-	config.key_function = KESTRIKE_KEY_FUNCTION_KEY_NUMBER;
 	config.hugepage_dir = (const uint8_t *)hugepage_dir;
 	config.hugepage_dir_len = (uint32_t)(sizeof hugepage_dir - 1);
 	config.mappings = (const uint8_t *)mappings;
