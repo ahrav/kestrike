@@ -833,7 +833,7 @@ fn the_production_reader_trusts_a_fresh_segment_on_the_host_clocks() {
     use super::clock::PhysicalClock;
     use super::segment_v2::SegmentV2;
 
-    let live = Live::new("segment-v2");
+    let live = Live::shared("segment-v2");
     live.device();
     let mut reader = live.behind(|| {
         SegmentV2::open(
@@ -1075,6 +1075,35 @@ fn a_restarted_daemon_at_a_cached_generation_replaces_the_body() {
         (read.earliest, read.latest),
         (REAL - 500_000, REAL + 500_000)
     );
+}
+
+/// Generation zero in the opening header alone, or in the closing header alone, ends the snapshot of an earlier ordered attempt: after three such attempts the reading is `NoSnapshot`.
+#[test]
+fn a_zero_generation_at_either_end_of_an_attempt_ends_the_held_snapshot() {
+    let whole = image(SYNCED);
+    let wiped = {
+        let mut bytes = whole.clone();
+        bytes[12..16].fill(0);
+        bytes[16..].fill(0);
+        bytes
+    };
+    let scripts = [
+        ("opening", [&wiped, &whole, &whole]),
+        ("closing", [&whole, &whole, &wiped]),
+    ];
+    for (end, reads) in scripts {
+        let mut reader = reader(SYNCED);
+        assert_eq!(cause(reader.read()), None, "premise: a trusted body");
+        for _ in 0..3 {
+            let attempt = reads.iter().map(|image| Some((*image).clone()));
+            reader.host_mut().then(attempt);
+        }
+        assert_eq!(
+            cause(reader.read()),
+            Some(Untrusted::NoSnapshot),
+            "generation zero in the {end} header"
+        );
+    }
 }
 
 /// A short read fails one attempt and a later attempt of the same reading succeeds; a short read beside a cached snapshot re-evaluates the snapshot.
@@ -2658,6 +2687,8 @@ struct Live {
     marker: std::path::PathBuf,
     record: std::path::PathBuf,
     euid: u32,
+    /// `shared` keeps the descriptor open so `segment` continues to resolve to the anonymous tmpfs file.
+    shared: Option<std::fs::File>,
 }
 
 impl Drop for Live {
@@ -2677,14 +2708,37 @@ pub(super) fn sleeper() -> Pending {
 
 impl Live {
     fn new(name: &str) -> Self {
-        let dir = scratch_dir(name);
+        Self::under(scratch_dir(name))
+    }
+
+    fn under(dir: std::path::PathBuf) -> Self {
         Self {
             segment: dir.join("shm0"),
             marker: dir.join("vmclock0"),
             record: dir.join("record"),
             euid: crate::bind::fixture::euid(),
             dir,
+            shared: None,
         }
+    }
+
+    /// `shared` places the segment in an anonymous `memfd_create` file, which `fstatfs` reports as tmpfs, and sets `segment` to its `/proc/self/fd` link. A write to that path changes the file in place.
+    fn shared(name: &str) -> Self {
+        use std::os::fd::{AsRawFd, FromRawFd};
+        // SAFETY: `c"shm0"` supplies a valid NUL-terminated name to `memfd_create`.
+        let fd = unsafe { libc::memfd_create(c"shm0".as_ptr(), libc::MFD_CLOEXEC) };
+        assert!(fd >= 0, "{}", std::io::Error::last_os_error());
+        // SAFETY: `memfd_create` succeeded, so `fd` is an open descriptor that this fixture alone owns.
+        let file = unsafe { std::fs::File::from_raw_fd(fd) };
+        let mut live = Self::new(name);
+        live.segment = format!("/proc/self/fd/{}", file.as_raw_fd()).into();
+        live.shared = Some(file);
+        live
+    }
+
+    fn on_disk(name: &str) -> Self {
+        let base = crate::bind::fixture::disk_temp_base();
+        Self::under(crate::scratch::own_dir(&base, name, 0o700))
     }
 
     fn device(&self) {
@@ -3047,9 +3101,9 @@ fn a_reader_with_no_recorded_writer_waits_for_no_absent_marker_and_opens_none_la
 fn a_host_with_no_recorded_writer_answers_ordered_on_x86_64_alone() {
     use super::clock::PhysicalClock;
 
-    let live = Live::new("segment-v2-unrecorded");
+    let live = Live::shared("segment-v2-unrecorded");
     live.device();
-    live.made(2);
+    live.publish(2);
     let mut reader = super::segment_v2::SegmentV2::from_files(
         std::fs::File::open(&live.segment).ok(),
         std::fs::File::open(&live.marker).ok(),
@@ -3094,7 +3148,7 @@ fn a_segment_rewritten_in_place_ends_trust_in_the_body_it_held() {
     use super::clock::PhysicalClock;
     use std::os::unix::fs::MetadataExt;
 
-    let live = Live::new("segment-v2-stamp");
+    let live = Live::shared("segment-v2-stamp");
     live.device();
     let mut reader = live.behind(|| {
         super::segment_v2::SegmentV2::stamped(
@@ -3121,6 +3175,59 @@ fn a_segment_rewritten_in_place_ends_trust_in_the_body_it_held() {
     assert_eq!(cause(reader.read()), Some(Untrusted::UnorderedWriter));
     std::thread::sleep(TICKS);
     assert_eq!(cause(reader.read()), Some(Untrusted::NoWriterUpdate));
+}
+
+/// A disk-backed segment can retain a body from an earlier boot whose `as_of` falls after reader construction. Without a writer record, every read therefore settles as `UnorderedWriter`.
+#[test]
+fn a_segment_on_a_file_system_that_outlives_a_boot_reads_unordered_at_every_reading() {
+    use super::clock::PhysicalClock;
+
+    let live = Live::on_disk("segment-v2-disk");
+    live.device();
+    let mut reader = live.behind(|| {
+        super::segment_v2::SegmentV2::stamped(
+            std::fs::File::open(&live.segment).ok(),
+            std::fs::File::open(&live.marker).ok(),
+            3,
+            100_000_000,
+        )
+    });
+    for _ in 0..2 {
+        let reading = reader.read();
+        assert_eq!(cause(reading), Some(Untrusted::UnorderedWriter));
+        assert!(reader.settled(&reading), "a start waits for no later trust");
+        std::thread::sleep(TICKS);
+    }
+}
+
+/// A later write can share the segment's `ctime` within one coarse clock tick. Matching clock samples before the host opens and after `writer_stores_ordered` returns establish that the call ran within that tick.
+#[test]
+fn a_host_asked_inside_the_clock_value_of_a_write_answers_unordered() {
+    use std::os::unix::fs::MetadataExt;
+
+    let coarse = || super::super::os::clock_ticks(libc::CLOCK_REALTIME_COARSE).unwrap();
+    for _ in 0..64 {
+        let live = Live::shared("segment-v2-tick");
+        live.publish(2);
+        let meta = std::fs::metadata(&live.segment).unwrap();
+        let stamp = u64::try_from(meta.ctime()).unwrap() * NANOS_PER_SECOND
+            + u64::try_from(meta.ctime_nsec()).unwrap();
+        let before = coarse();
+        let mut reader = super::segment_v2::SegmentV2::stamped(
+            std::fs::File::open(&live.segment).ok(),
+            None,
+            3,
+            100_000_000,
+        );
+        let inside = reader.host_mut().writer_stores_ordered();
+        if before == stamp && coarse() == stamp {
+            assert!(!inside, "a later change at {stamp} carries the same time");
+            std::thread::sleep(TICKS);
+            assert!(reader.host_mut().writer_stores_ordered());
+            return;
+        }
+    }
+    panic!("premise: one round of 64 stands inside the coarse clock value that stamped its write");
 }
 
 #[test]
