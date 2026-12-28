@@ -149,7 +149,10 @@ fn an_owner_past_the_limit_is_left_running_unsignalled_and_named() {
     let scratch = Scratch::new("measure-host-start");
     let mut asked = asked(&scratch.0, "");
     let fifo = scratch.0.join("hold");
-    let hold = format!("trap 'exit 9' TERM INT HUP; until [ -e {fifo:?} ]; do sleep 0.05; done");
+    let hold = format!(
+        "trap 'exit 9' TERM INT HUP; until [ -e {fifo:?} ]; do sleep 0.05; done; \
+         echo whole >> \"$LOG\""
+    );
     asked.args = vec!["-c".into(), hold.into()];
     let (first, reads) = (now_us().expect("the clock"), Cell::new(0));
     let stepped = || {
@@ -165,4 +168,10 @@ fn an_owner_past_the_limit_is_left_running_unsignalled_and_named() {
         assert!(Path::new(&format!("/proc/{pid}")).exists());
     }
     fs::write(&fifo, "").expect("the owners are let go");
+    let log = || fs::read_to_string(scratch.0.join("log")).unwrap_or_default();
+    let whole = (0..200).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        log().matches("whole").count() == 3
+    });
+    assert!(whole, "an owner did not outlive the command: {:?}", log());
 }
