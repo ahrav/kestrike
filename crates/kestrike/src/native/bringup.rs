@@ -176,14 +176,16 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use spdk_sys as sys;
+
 use super::burst::{Burst, BurstError, BurstRefusal, Port, Unproven};
 use super::dataplane::{
     Claimed, DataplaneError, StartupReport, allowed_devices, attach_port, claim, current,
     start_port, stations, stop_allowed, stop_port,
 };
 use super::dma::{DmaObserved, DmaPolicy, DmaReport, NativeDma};
-use super::ena::{EnaPort, PortError, PortReading, Unclosed, identified};
-use super::env::{EnvConfig, EnvError, Environment, Reservation, Unfinished};
+use super::ena::{EnaPort, PortError, PortReading, Unclosed, identified, unmarked, unreset};
+use super::env::{EnvConfig, EnvError, Environment, Reservation, Unfinished, echo};
 use super::handoff::Handoff;
 use super::mempool::{MempoolError, OpsReport, PacketMempool};
 use super::pci::Command;
@@ -194,7 +196,7 @@ use super::registration::{
 };
 use super::watchdog::{Supervisor, Watchdog};
 use super::wire::{Station, Wire, WireError, stations_charge};
-use crate::bind::{BootMark, Host, Mappings, OwnerLock};
+use crate::bind::{BootMark, HeldStart, Host, Mappings, OwnerLock};
 use crate::net::{PacketPool, PacketPoolError};
 use crate::storage::{
     ArenaFailure, BufferArena, BufferConfig, BufferConfigError, EngineBudget, Platform, PoolKind,
@@ -955,7 +957,8 @@ pub(crate) trait Stages<P: Platform> {
     ///
     /// `NotFound` where nothing was claimed, and the error of the claim's `stop`.
     fn stop_function(&mut self) -> std::io::Result<()>;
-    /// The environment's native log of initialization, taken once, where
+    /// The environment's native log of initialization, with each line the
+    /// stages noted behind it, taken once, where
     /// the stages kept it for their caller in place of its echo to the
     /// native libraries' log stream; `None` where they echoed it there or
     /// made none, and where a sharer of their slot took it first.
@@ -1025,11 +1028,12 @@ impl Custody {
 
 /// The environment's native log of one start, in the one slot the start's
 /// stages and its caller share: the environment's stage fills the slot,
-/// once a start, and whoever takes the log first has it, so a start's log
+/// once a start, the port's stage puts behind that fill each line it
+/// notes, and whoever takes the log first has it, so a start's log
 /// goes out once. The slot does not close: a take leaves it empty until
-/// the next fill. The slot's
-/// lock is held for the fill and for the take alone, never across a write
-/// of the log.
+/// the next fill or note. The slot's
+/// lock is held for the fill, for a note and for the take alone, never
+/// across a write of the log.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct KeptLog(Arc<Mutex<Option<String>>>);
 
@@ -1048,9 +1052,18 @@ impl KeptLog {
 
     /// Takes the log that stands in the slot out of it, so each kept log
     /// goes to one taker: `None` for a slot that holds none or an empty
-    /// one, as it does behind a take until the next [`keep`](Self::keep).
+    /// one, as it does behind a take until the next [`keep`](Self::keep)
+    /// or [`note`](Self::note).
     pub(crate) fn take(&self) -> Option<String> {
         self.slot().take().filter(|log| !log.is_empty())
+    }
+
+    /// Puts `line`, which ends with its line feed, at the end of the log
+    /// that stands in the slot, where the port's stage notes a line behind
+    /// the environment's fill. A slot that holds none, as behind a take,
+    /// holds the line alone until the next take or fill.
+    pub(crate) fn note(&self, line: &str) {
+        self.slot().get_or_insert_with(String::new).push_str(line);
     }
 
     /// The slot as it stands: a thread that unwound while it held the lock
@@ -1065,12 +1078,15 @@ impl KeptLog {
 pub(crate) struct Native {
     /// `Some` for a start that keeps the environment's native log to
     /// itself: the environment's stage puts the log in this slot and echoes
-    /// none of it to the native libraries' log stream. The slot stays with
-    /// the stages behind a take of the log, so they stay in the form that
-    /// keeps it.
+    /// none of it to the native libraries' log stream, and the port's stage
+    /// puts behind it each line it notes of the linked driver. The slot
+    /// stays with the stages behind a take of the log, so they stay in the
+    /// form that keeps it.
     log: Option<KeptLog>,
     /// What the start's caller claimed ahead of the bring-up, as a hosted start does, and what shows the start to control that function; empty for a start whose caller claimed nothing.
     custody: Custody,
+    /// When `held` is `Some`, the arena uses `held` and the native environment uses `held.path()` as its hugepage directory.
+    held: Option<Arc<HeldStart>>,
 }
 
 impl Native {
@@ -1093,6 +1109,20 @@ impl Native {
     #[cfg(test)]
     pub(crate) fn keeps_log(&self) -> bool {
         self.log.is_some()
+    }
+
+    /// Puts `line` where this start puts the environment's native log: at
+    /// the end of the kept log where the start keeps one, with nothing
+    /// written, and through `write` where it keeps none. Of the starts that
+    /// keep the log, the program writes it by its own rule, and a linked
+    /// `start` and the C interface's start write no log that holds a noted
+    /// line, so a line written here would stand outside the start's rule
+    /// for its log.
+    pub(crate) fn note(&mut self, line: &str, write: impl FnOnce(&str)) {
+        match self.log.as_ref() {
+            Some(kept) => kept.note(line),
+            None => write(line),
+        }
     }
 
     /// The slot these calls keep the environment's native log in, for a
@@ -1126,7 +1156,10 @@ impl<P: Platform> Stages<P> for Native {
         platform: P,
         budget: &mut EngineBudget,
     ) -> Result<BufferArena<P>, ArenaFailure> {
-        BufferArena::initialize(config, platform, budget)
+        match &self.held {
+            Some(held) => BufferArena::initialize_held(config, held, platform, budget),
+            None => BufferArena::initialize(config, platform, budget),
+        }
     }
 
     fn environment(
@@ -1136,7 +1169,8 @@ impl<P: Platform> Stages<P> for Native {
     ) -> Result<Environment, EnvError> {
         // The log is kept whatever the initialization returned.
         let mut kept = self.log.is_some().then(String::new);
-        let env = Environment::initialize_reserved(config, reservation, kept.as_mut());
+        let held = self.held.as_deref();
+        let env = Environment::initialize_placed(config, held, reservation, kept.as_mut());
         if let (Some(slot), Some(log)) = (&self.log, kept) {
             slot.keep(log);
         }
@@ -1162,7 +1196,7 @@ impl<P: Platform> Stages<P> for Native {
         read: &mut PortReading,
     ) -> Result<EnaPort<'e>, DataplaneError> {
         let host = Host::system();
-        attach_port(
+        let port = attach_port(
             env,
             registration,
             &host,
@@ -1170,7 +1204,17 @@ impl<P: Platform> Stages<P> for Native {
             receive,
             supervisor,
             read,
-        )
+        )?;
+        // What the linked driver lacks stands behind the driver's probe log, once for the
+        // attached port.
+        let lacks = [
+            unmarked(sys::ENA_STATISTICS_MARKED, sys::ENA_STATISTICS_MARK),
+            unreset(sys::ENA_PROBE_MARKED, sys::ENA_PROBE_MARK),
+        ];
+        for line in lacks.iter().flatten() {
+            self.note(line, echo);
+        }
+        Ok(port)
     }
 
     fn map(&mut self, registration: &mut ArenaRegistration<'_>) -> Result<(), RegistrationError> {
@@ -1469,7 +1513,12 @@ impl<P: Platform> Stages<P> for Native {
 /// or held. It is no example for an unwind out of this call: its reading
 /// does not stand on that path, where it keeps the lock of the mappings'
 /// directory and clears nothing. A caller that such an unwind can reach
-/// reads the function's stop on that path itself.
+/// reads the function's stop on that path itself. The rule holds for each
+/// function the start attached: a device that the caller's stage attached
+/// beside the port needs that stage's stop proven as well, which the
+/// caller reads from the release where this call returns and asks of the
+/// stage itself where it unwinds, and where it is not proven the caller
+/// keeps its process the same way.
 #[expect(
     clippy::too_many_arguments,
     reason = "each argument is one of the caller's own resources, which the stages borrow for the call"
@@ -1478,6 +1527,7 @@ pub fn bring_up<P, C, B, R>(
     config: &DataplaneConfig<'_>,
     mappings: &Mappings,
     mark: MarkKeeper<'_>,
+    held: Option<Arc<HeldStart>>,
     supervisor: Arc<dyn Supervisor>,
     lines: &Handoff,
     platform: P,
@@ -1491,7 +1541,10 @@ where
     B: for<'b, 'e> FnOnce(Dataplane<'b, 'e, P>, &mut C) -> (Returned<'b, 'e>, R),
 {
     run(
-        &mut Native::default(),
+        &mut Native {
+            held,
+            ..Native::default()
+        },
         config,
         mappings,
         match mark {

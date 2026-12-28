@@ -264,7 +264,8 @@ const OTHER: &str = "format=4\nnvme.bdf=0000:00:1f.0\nnvme.kind=ebs\n";
 pub(super) const OTHER_SHA256: &str =
     "a92b3254b33ea492969dfa34efd20863289fe63879c58c278d391cb447426a04";
 
-/// `release_state` returns a state whose profile `prerequisites` runs on [`ROW`] with one role,
+/// `release_state` returns a state whose profile `prerequisites` reads `runs` on [`ROW`], whatever
+/// the committed manifest reads there, with one role,
 /// `owner`, that holds the committed manifest's release case alone, which names
 /// `KESTRIKE_RELEASE_STATE_DIR` and no `KESTRIKE_MAPPINGS`. The directory `state` holds [`RECORD`]
 /// as its mappings file. Behind a listing, which leaves the file as it stands, the test executable
@@ -275,7 +276,9 @@ pub(super) const OTHER_SHA256: &str =
 /// `observe: ` lines on standard error, the second behind the unlink.
 pub(super) fn release_state(steps: &str) -> State {
     let mut state = State::new();
-    let roles = at(at(at(&mut state.manifest, "profiles"), RELEASE), "roles");
+    let profile = at(at(&mut state.manifest, "profiles"), RELEASE);
+    at(profile, "platforms").insert(ROW, text("runs"));
+    let roles = at(profile, "roles");
     let Some(Value::Object(mut owner)) = roles.remove("host") else {
         panic!("the profile holds its role host")
     };

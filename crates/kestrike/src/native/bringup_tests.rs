@@ -1616,6 +1616,61 @@ pub(super) fn run_in_scratch(id: &str, deadline: Duration, body: impl FnOnce()) 
     removed.unwrap_or_else(|error| panic!("remove {}: {error}", root.display()));
 }
 
+/// Runs `body`, then runs test `id` again in a fresh child. The child's mode-0777 `TMPDIR` triggers the scratch-base fallback under `HOME`. Tests that compare a fixture root's parent with the checked base can therefore detect a root created under `TMPDIR`.
+///
+/// The helper removes the child's two directories once the child is reaped, whatever its outcome. Where `ExactChild::spawn` fails or `finish` returns `Outcome::Unreaped`, a process may still use them: the helper keeps both and names their root in the panic message.
+pub(super) fn also_under_a_refused_temporary_directory(id: &str, body: impl FnOnce()) {
+    use crate::exact_child::{ExactChild, Outcome, credited, entered, is_child, report};
+    use crate::scratch::{HOME_BASE, checked, own_dir};
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    let caller = std::thread::current();
+    let declared = "the test on this thread declares another ID";
+    assert_eq!(caller.name(), Some(id), "{declared}");
+    if is_child(id) {
+        report(&entered(id));
+        return body();
+    }
+    body();
+    let user = crate::bind::fixture::euid();
+    let home = PathBuf::from(std::env::var_os("HOME").expect("premise: HOME is set"));
+    let private = home.join(HOME_BASE);
+    crate::bind::prepare_state_dir(&private, user).expect("premise: a private home fallback");
+    // `root` uses the fallback's canonical path, so `open` equals the level the check names on refusal.
+    let private = checked(&private, user).expect("premise: the home fallback passes the check");
+    let root = own_dir(&private, "refused-temp", 0o700);
+    let [open, stand_in] = ["open", "home"].map(|name| {
+        let dir = root.join(name);
+        let mut private = std::fs::DirBuilder::new();
+        private.mode(0o700).create(&dir).unwrap();
+        dir
+    });
+    std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let refused = checked(&open, user);
+    let env = [("TMPDIR", open.as_os_str()), ("HOME", stand_in.as_os_str())];
+    let within = Duration::from_secs(60);
+    let kept = || format!("its directories are kept at {}", root.display());
+    let started = ExactChild::spawn(id, &env);
+    let child = started.unwrap_or_else(|error| panic!("spawn {id}: {error}; {}", kept()));
+    let outcome = child.finish(std::time::Instant::now() + within);
+    if let Outcome::Unreaped { .. } = outcome {
+        panic!("{id} in a fresh child: {outcome:?}; {}", kept());
+    }
+    let left = std::fs::read_dir(&open).map(Iterator::count);
+    let removed = std::fs::remove_dir_all(&root);
+    assert_eq!(
+        refused,
+        Err(open),
+        "premise: the check refuses the child's temporary directory"
+    );
+    assert!(credited(id, &outcome), "{id} in a fresh child: {outcome:?}");
+    assert_eq!(
+        left.ok(),
+        Some(0),
+        "the refused temporary directory's entries"
+    );
+    removed.unwrap_or_else(|error| panic!("remove {}: {error}", root.display()));
+}
+
 /// A latch of a scripted process that several hosted starts share, as the
 /// starts of one process share its one environment.
 pub(super) fn process_latch() -> &'static AtomicBool {
@@ -4250,13 +4305,16 @@ fn native_state() -> PathBuf {
 #[test]
 fn the_native_binding_s_state_directory_is_an_entry_of_the_checked_scratch_base() {
     use std::os::unix::fs::MetadataExt;
-    let state = native_state();
-    let base = crate::bind::fixture::disk_temp_base();
-    let mode = std::fs::metadata(&state).map(|entry| entry.mode());
-    let _ = std::fs::remove_dir_all(&state);
-    assert_eq!(state.parent(), Some(base.as_path()), "the case's base");
-    let mode = mode.expect("the state directory reads");
-    assert_eq!(mode & 0o077, 0, "the state directory: {mode:o}");
+    const ID: &str = "native::bringup_tests::the_native_binding_s_state_directory_is_an_entry_of_the_checked_scratch_base";
+    also_under_a_refused_temporary_directory(ID, || {
+        let state = native_state();
+        let base = crate::bind::fixture::disk_temp_base();
+        let mode = std::fs::metadata(&state).map(|entry| entry.mode());
+        let _ = std::fs::remove_dir_all(&state);
+        assert_eq!(state.parent(), Some(base.as_path()), "the case's base");
+        let mode = mode.expect("the state directory reads");
+        assert_eq!(mode & 0o077, 0, "the state directory: {mode:o}");
+    });
 }
 
 /// The process's own binding through the public entry, in a child process,
@@ -4289,6 +4347,7 @@ fn the_native_binding_refuses_a_stale_inventory_and_a_second_start_with_nothing_
                 config,
                 inventory,
                 MarkKeeper::Start(&lock),
+                None,
                 Arc::new(Recorder::new()),
                 &lines,
                 platform,
@@ -4466,6 +4525,47 @@ fn the_stages_charge_the_caller_s_budget_to_its_limit() {
     assert_eq!(downs(&log), down);
     assert_eq!(process.unmaps(), 1);
     assert_eq!(process.supervisor.requests(), 0);
+}
+
+/// A line the native stages note goes where their start puts the
+/// environment's native log. Stages that keep that log, as a hosted start's
+/// do, put the line at the end of the kept log and write nothing, and the
+/// start takes the line with the log. The line stands in the slot itself,
+/// behind the environment's log: a sharer of the slot that takes it once,
+/// as a supervisor does ahead of a park, has the log first and the line
+/// behind it, and the stages then have none. Stages that keep none hand the
+/// line to the write and keep nothing. Stages that wrote the line under a
+/// kept log would put it ahead of the log it stands behind and outside the
+/// rule by which their start writes that log; ones that kept it and wrote
+/// nothing where no log is kept, or dropped it, would lose the line; and
+/// ones that kept noted lines beside the slot, for their own take alone,
+/// would hand the slot's sharer the log without them.
+#[test]
+fn the_native_stages_note_a_line_in_the_kept_log_or_write_it_where_none_is_kept() {
+    let taken = |stages: &mut Native| Stages::<TestPlatform>::native_log(stages);
+    let mut written = Vec::new();
+
+    let mut keeping = Native::keeping_log();
+    keeping.note("first\n", |line| written.push(line.to_owned()));
+    keeping.note("second\n", |line| written.push(line.to_owned()));
+    assert_eq!(written, [""; 0], "a write under a kept log");
+    assert_eq!(taken(&mut keeping).as_deref(), Some("first\nsecond\n"));
+
+    let mut shared = Native::keeping_log();
+    shared.kept_log().keep("probe".to_owned());
+    shared.note("noted\n", |line| written.push(line.to_owned()));
+    assert_eq!(
+        shared.kept_log().take().as_deref(),
+        Some("probe\nnoted\n"),
+        "the slot's sharer takes the log without the noted line"
+    );
+    assert_eq!(written, [""; 0], "a write under a kept log");
+    assert_eq!(taken(&mut shared), None, "a log that goes out twice");
+
+    let mut plain = Native::default();
+    plain.note("first\n", |line| written.push(line.to_owned()));
+    assert_eq!(written, ["first\n"]);
+    assert_eq!(taken(&mut plain), None, "a line kept where no log is kept");
 }
 
 /// A start gives the port it attaches the start's writer, and a start that has none leaves the port its

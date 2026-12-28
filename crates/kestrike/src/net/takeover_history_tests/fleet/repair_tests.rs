@@ -1487,6 +1487,7 @@ fn a_duties_drop_lists_its_pairs_by_the_stores_commit_of_its_own_write() {
             key: crate::failover::records::attachment_key(attach).expect("the entry's key"),
         },
         attach,
+        limits: None,
     };
     let (first, second) = (pinned(2, 1), pinned(3, 2));
     let record = VolumeRecord {
