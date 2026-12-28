@@ -450,6 +450,7 @@ pub(crate) struct Takeover<'t> {
     pub(crate) former: Tenure<'t>,
     pub(crate) successor: Tenure<'t>,
     pub(crate) last_seq: Option<u64>,
+    pub(crate) marked: Option<u64>,
     pub(crate) replies: &'t [(Op, Outcome)],
     pub(crate) store: Store,
     pub(crate) silent: bool,
@@ -480,6 +481,7 @@ impl<'t> Takeover<'t> {
             former: self.former.session,
             successor: Some((self.successor.session, self.store)),
             last_seq: self.last_seq,
+            marked: self.marked,
             probed: None,
             replies: self.replies,
             silent: self.silent,
@@ -499,6 +501,7 @@ pub(crate) struct Boundary<'b> {
     former: u64,
     successor: Option<(u64, Store)>,
     last_seq: Option<u64>,
+    marked: Option<u64>,
     probed: Option<Line>,
     replies: &'b [(Op, Outcome)],
     silent: bool,
@@ -542,6 +545,7 @@ impl<'b> Boundary<'b> {
             former,
             successor: None,
             last_seq,
+            marked: last_seq,
             probed,
             replies,
             silent,
@@ -566,7 +570,18 @@ impl<'b> Boundary<'b> {
     /// Each line's `seq` equals its index in an admitted ledger. With `former` of `None`, `held` accepts a `last_seq` of `None` alone.
     fn held(&self, former: Option<&Ledger>) -> bool {
         let lines = former.map_or(0, |former| former.lines.len() as u64);
-        self.last_seq.is_none_or(|last| last < lines)
+        (self.last_seq.iter().chain(&self.marked)).all(|at| *at < lines)
+    }
+
+    pub(crate) fn unmarked_where_held(self, own: &Ledger) -> Self {
+        match self.here && self.held(Some(own)) {
+            true => Self {
+                last_seq: None,
+                marked: None,
+                ..self
+            },
+            false => self,
+        }
     }
 
     fn produced(&self) -> bool {
