@@ -552,6 +552,15 @@ impl<S: PolicySlot> Queue<'_, S> {
         (self.domain.hand, self.domain.swept) = (hand, true);
     }
 
+    pub(crate) fn domain(&self) -> &Domain {
+        self.domain
+    }
+
+    pub(crate) fn return_to_tail(&mut self) -> u32 {
+        self.domain.hand = self.domain.tail;
+        self.domain.tail
+    }
+
     /// The oldest member, or [`POLICY_NONE`].
     #[inline(always)]
     pub(crate) fn tail(&self) -> u32 {

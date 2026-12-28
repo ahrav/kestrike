@@ -245,7 +245,7 @@ fn with_volume(set: FormatSet, reads: (u32, u32), writes: (u32, u32)) -> FormatS
 fn compatibility_failures() -> (Vec<&'static str>, Vec<Decision>) {
     let current = FormatSet::current();
     let writer = with_volume(current, (2, 3), (2, 3));
-    let reader = with_volume(current, (2, 4), (2, 2));
+    let reader = with_volume(current, (2, 5), (2, 2));
     let early = with_volume(current, (2, 2), (2, 2));
     let ahead = with_volume(current, (2, 4), (4, 4));
     let mut failures = Vec::new();
@@ -398,7 +398,7 @@ fn the_format_table_reads_from_the_codecs_and_admits_itself() {
     );
     assert_eq!(compatible(&current, &current, false), Ok(()));
     let volume = current.versions(Family::VolumeRecord);
-    assert_eq!((volume.reads, volume.writes), ((2, 4), (2, 4)));
+    assert_eq!((volume.reads, volume.writes), ((2, 5), (2, 5)));
     let shard = current.versions(Family::ShardRecord);
     assert_eq!((shard.reads, shard.writes), ((2, 7), (2, 7)));
     assert_eq!(
@@ -438,7 +438,7 @@ fn the_format_table_reads_from_the_codecs_and_admits_itself() {
     assert_eq!(one(Family::Probe), (probe, probe));
     let request = u32::from(crate::failover::planned::SCHEMA);
     assert_eq!(one(Family::Request), (request, request));
-    let ahead = with_volume(current, (2, 5), (5, 5));
+    let ahead = with_volume(current, (2, 6), (6, 6));
     assert_eq!(
         compatible(&current, &ahead, false),
         Err(FormatRefusal::PresentReads(Family::VolumeRecord))
@@ -545,6 +545,36 @@ fn a_reader_of_volume_format_4_is_admitted_beside_the_build_before_it_and_beside
 }
 
 #[test]
+fn a_reader_of_volume_format_5_is_admitted_beside_the_build_before_it_and_beside_a_writer() {
+    let current = FormatSet::current();
+    let reader = with_volume(current, (2, 5), (2, 4));
+    let before = with_volume(current, (2, 4), (2, 4));
+    let writer = with_volume(current, (2, 5), (2, 5));
+    assert_eq!(current, writer, "this build reads and writes format 5");
+    let unread = Family::VolumeRecord;
+    for (what, present, target, expected) in [
+        ("the reader as the target", before, reader, Ok(())),
+        ("the reader rolled back", reader, before, Ok(())),
+        ("the writer as the target", reader, writer, Ok(())),
+        ("the writer rolled back", writer, reader, Ok(())),
+        (
+            "the writer over the build before the reader",
+            before,
+            writer,
+            Err(FormatRefusal::PresentReads(unread)),
+        ),
+        (
+            "the writer rolled back past the reader",
+            writer,
+            before,
+            Err(FormatRefusal::TargetReads(unread)),
+        ),
+    ] {
+        assert_eq!(compatible(&present, &target, false), expected, "{what}");
+    }
+}
+
+#[test]
 fn this_build_writes_shard_formats_2_to_7_and_is_refused_beside_a_build_whose_reads_end_below_7() {
     let current = FormatSet::current();
     let with_shard = |reads, writes| {
@@ -620,13 +650,10 @@ fn this_build_writes_shard_formats_2_to_7_and_is_refused_beside_a_build_whose_re
     }
 }
 
-/// This build's volume writers name a shard, which format 4 holds, so its table declares writes of volume formats
-/// 2 to 4: the gate refuses it beside a build that reads formats 2 to 3, as the target and as the present build,
-/// and admits it beside a build that reads format 4 and writes none, in both directions.
 #[test]
 fn a_build_that_reads_volume_formats_2_to_3_is_refused_beside_this_build() {
     let current = FormatSet::current();
-    let reader = with_volume(current, (2, 4), (2, 3));
+    let reader = with_volume(current, (2, 5), (2, 3));
     let before = with_volume(current, (2, 3), (2, 3));
     let unread = Family::VolumeRecord;
     for (what, present, target, expected) in [
@@ -772,7 +799,11 @@ fn a_rollout_onto_a_sealed_writer_and_its_rollback_are_admitted_beside_readers_o
 fn a_start_and_a_rollback_across_the_mappings_step_from_3_to_4_are_refused_in_both_directions() {
     let family = Family::Mappings;
     let current = FormatSet::current();
-    assert_eq!(current.versions(family), Versions::one(4));
+    let reader = Versions {
+        reads: (4, 5),
+        writes: (4, 4),
+    };
+    assert_eq!(current.versions(family), reader);
     let earlier = with_row(current, family, Versions::one(3));
     let (ok, no) = (Decision::Accepted, Decision::Refused(Reason::Incompatible));
     let (onto, back): (Make, Make) = (|release| start(A, release), super::baseline::rollback_of);
@@ -1079,29 +1110,30 @@ fn a_peer_that_writes_family_version_1_is_refused_beside_this_build_in_both_orde
     }
 }
 
-/// This build is the bridge of the watermark log's formats: it reads formats 2 and 3 and writes format 2. The
-/// comparison admits it, in both directions, beside a build that reads and writes format 2 alone and beside the
-/// writer, which reads both and writes format 3. The control holds the comparison to the row: the writer beside the
-/// build of format 2 alone is refused in both directions, by the side that cannot read format 3.
+/// This build is the writer of the watermark log's formats: it reads formats 2 and 3 and writes format 3. The
+/// comparison admits it, in both directions, beside the bridge, which reads both and writes format 2, and admits
+/// the bridge beside a build that reads and writes format 2 alone. It refuses this build beside the build of
+/// format 2 alone in both directions, by the side that cannot read format 3: `PresentReads` where that build is
+/// present and `TargetReads` where it is the target.
 #[test]
-fn the_watermark_bridge_is_admitted_beside_format_2_alone_and_beside_the_writer_of_format_3() {
-    let bridge = FormatSet::current();
+fn the_watermark_writer_is_admitted_beside_the_bridge_and_refused_beside_format_2_alone() {
+    let writer = FormatSet::current();
     assert_eq!(
-        bridge.versions(Family::Watermark),
+        writer.versions(Family::Watermark),
         Versions {
             reads: (2, 3),
-            writes: (2, 2),
+            writes: (3, 3),
         },
         "this build's row"
     );
     let unread = Family::Watermark;
-    let alone = with_row(bridge, unread, Versions::one(2));
-    let writer = with_row(
-        bridge,
+    let alone = with_row(writer, unread, Versions::one(2));
+    let bridge = with_row(
+        writer,
         unread,
         Versions {
             reads: (2, 3),
-            writes: (3, 3),
+            writes: (2, 2),
         },
     );
     for (what, present, target, expected) in [
@@ -1745,7 +1777,7 @@ fn a_build_of_today_that_reports_behind_the_start_of_this_build_halts_the_wave_w
 fn each_row_of_the_format_table_holds_its_codec_s_version() {
     use crate::failover::{detect, planned, records, report};
     let one = |version: u32| (version, version);
-    let expected: [(Family, (u32, u32)); Family::COUNT - 4] = [
+    let expected: [(Family, (u32, u32)); Family::COUNT - 5] = [
         (
             Family::ShardRecord,
             (
@@ -1757,7 +1789,7 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
             Family::VolumeRecord,
             (
                 u32::from(records::VOLUME_VERSION),
-                u32::from(records::STAMP_VERSION),
+                u32::from(records::LIMITS_VERSION),
             ),
         ),
         (Family::CoveragePage, one(records::PAGE_VERSION.into())),
@@ -1822,6 +1854,7 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
             Family::Watermark => wide(crate::storage::store::WATERMARK_READS),
             Family::Link => wide(crate::host::link::READS),
             Family::Report => wide(report::READS),
+            Family::Mappings => crate::bind::MAPPINGS_READS,
             _ => range,
         };
         let range = match family {
@@ -2038,7 +2071,7 @@ fn an_owner_s_bump_of_a_stored_format_4_shard_writes_format_4_inside_the_declare
 fn a_target_whose_attachment_era_floor_lies_above_a_present_build_s_era_is_incompatible() {
     use crate::failover::records::{ERA, MIN_ERA};
     let current = FormatSet::current();
-    assert_eq!(Family::ALL[Family::COUNT - 4], Family::AttachmentEra);
+    assert_eq!(Family::ALL[Family::COUNT - 5], Family::AttachmentEra);
     let era = current.versions(Family::AttachmentEra);
     assert_eq!((era.reads, era.writes), ((MIN_ERA, u32::MAX), (ERA, ERA)));
     let with_era = |floor: u32, era: u32| {

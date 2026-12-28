@@ -23,7 +23,9 @@ use super::os::Platform;
 use super::owner::{Pool, Storage};
 use super::recovery::delta::{Cause, Change, Frame, Identity};
 use super::recovery::suffix::SuffixRefusal;
-use super::recovery::{Attachment, Capture, CaptureEntry, CaptureError, SideMark, Unvisited};
+use super::recovery::{
+    Attachment, Capture, CaptureEntry, CaptureError, SideList, SideMark, Unvisited,
+};
 use super::tables::{SlotIndex, Tables};
 use super::word;
 use std::sync::atomic::Ordering;
@@ -714,7 +716,7 @@ impl<P: Platform> Storage<P> {
     /// # Errors
     ///
     /// Access can report `Unavailable`, `Poisoned` or `Closed`; pass validation can report `Superseded`, `Idle`, `Abandoned` or `Incomplete`.
-    pub fn capture_saved(&self, counter: u32) -> Result<Vec<CaptureEntry>, CaptureError> {
+    pub fn capture_saved(&self, counter: u32) -> Result<SideList, CaptureError> {
         let pool = self.live_pool().ok_or(CaptureError::Closed)?;
         let mut capture = pool.capture_lock_counted()?;
         capture.check_counter(counter)?;
@@ -745,6 +747,14 @@ impl<P: Platform> Storage<P> {
                 std::panic::resume_unwind(payload)
             }
         }
+    }
+    pub fn hold_capture(&self, counter: u32) -> Result<(), CaptureError> {
+        let pool = self.live_pool().ok_or(CaptureError::Closed)?;
+        let mut capture = pool.capture_lock_counted()?;
+        capture.check_counter(counter)?;
+        capture.submission_allowed()?;
+        capture.suffix.hold(true);
+        Ok(())
     }
     /// The proof that pass `counter`'s cut may publish as a checkpoint of `tenure`, taken under the `capture` mutex and returned with the mutex released, so the Publish's store round trip holds no membership change. `tenure` is the shard and session of the tenure this storage serves, as the caller holds them: the proof carries them, and a Publish takes the proof only for a stage of that shard and session. A returned proof requires the tenure's suffix, so every later logical membership change is recorded once the log opens and refused until then; the caller mints the proof directly before its Publish.
     ///
@@ -807,6 +817,18 @@ impl<P: Platform> Storage<P> {
 
     pub(crate) fn attached_pair(&self) -> Option<(crate::net::ownership::Shard, u64)> {
         self.live_pool()?.journal_words().attachment()?.1
+    }
+
+    pub(crate) fn strayed(&self) -> bool {
+        self.live_pool()
+            .is_none_or(|pool| pool.journal_words().strayed())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn stray(&self) {
+        if let Some(pool) = self.live_pool() {
+            pool.journal_words().stray();
+        }
     }
 
     #[cfg(test)]
@@ -936,6 +958,21 @@ impl<P: Platform> Storage<P> {
     pub(crate) fn suffix_stamp(&self) -> u64 {
         self.live_pool()
             .map_or(0, |pool| pool.suffix_stamp.load(Ordering::Relaxed))
+    }
+
+    /// Whether the tenure's suffix log has room for the records of `puts` PUTs
+    /// ([`SuffixLog::admits_puts`](super::recovery::suffix::SuffixLog::admits_puts)), read under one counted try of
+    /// the capture mutex; `None` where the try finds the mutex held or poisoned and during finalization, when the
+    /// room is unknown. A later change of the log can take the room behind this read, so a caller that admits by it
+    /// still takes the log's own refusal at its record.
+    pub(crate) fn suffix_admits(&self, puts: u32) -> Option<bool> {
+        self.with_suffix_counted(|log| log.admits_puts(u64::from(puts)))
+            .ok()
+    }
+
+    pub(crate) fn members(&self) -> usize {
+        self.live_pool()
+            .map_or(0, |pool| pool.eligible.load(Ordering::Relaxed))
     }
     /// Ends pass `counter`, abandoned or complete, then calls `policy.finished()` so its triggers can start the next pass.
     ///

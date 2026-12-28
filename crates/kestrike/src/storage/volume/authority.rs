@@ -337,8 +337,7 @@ pub struct AuthorityReport {
 pub struct ReportCounts {
     /// Reports the table accepted.
     pub submitted: u64,
-    /// Reports whose terminal applied inside the Report deadline.
-    pub certified: u64,
+    pub ended: u64,
     /// Reports the deadline pass took past the Report deadline.
     pub given_up: u64,
 }
@@ -1161,7 +1160,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             Some(report) if report.0 == terminal.token() => {
                 self.authority.report = None;
                 let counts = &mut self.authority.reports;
-                counts.certified = counts.certified.saturating_add(1);
+                counts.ended = counts.ended.saturating_add(1);
                 Some((report, true, self.gate_awaits(report.0)))
             }
             _ => self

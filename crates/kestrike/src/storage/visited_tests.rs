@@ -104,8 +104,9 @@ fn only_a_retain_sets_visited() {
     assert!(!visited(&storage, id));
 }
 
-/// Eviction selection reads and clears `VISITED`. The extent return clears all flags, including `VISITED`. Capture
-/// reads `VISITED` when copying a member. Installing a restored binding sets `VISITED` from the binding's mark.
+/// Eviction selection reads and clears `VISITED`, and on an ordered volume masks it from each visit. The extent
+/// return clears all flags, including `VISITED`. Capture reads `VISITED` when copying a member. Installing a
+/// restored binding sets `VISITED` from the binding's mark.
 #[test]
 fn only_eviction_the_return_the_capture_and_the_restored_install_name_the_visited_bit() {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/src/storage");
@@ -147,6 +148,7 @@ fn only_eviction_the_return_the_capture_and_the_restored_install_name_the_visite
             "evict.rs: current & (ABANDONED | VISITED | RESERVED | WRITE_MARKS | STATE) == set",
             "evict.rs: if current & VISITED != 0 && candidate(current & !VISITED) && visits >= 2 && others {",
             "evict.rs: if current & VISITED != 0 {",
+            "evict.rs: if ordered { !VISITED } else { u64::MAX }",
             "evict.rs: let set = SlotState::Resident.bits() | VISITED;",
             "evict.rs: record.ident.fetch_and(!VISITED, Ordering::Relaxed);",
             "evict.rs: record.ident.fetch_and(!VISITED, Ordering::Relaxed);",

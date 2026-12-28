@@ -35,7 +35,10 @@ use super::record::{
 };
 use super::sequence_tests::{Object, built_for};
 use super::test_platform::TestPlatform;
-use super::volume::{Grant, MAX_READ_AHEAD, ReadEvent, ReadOp, ReadStatus, VerifiedReadInfo};
+use super::volume::{
+    Grant, KeyReadError, MAX_READ_AHEAD, ReadEvent, ReadOp, ReadRefusal, ReadStatus,
+    VerifiedReadInfo,
+};
 use super::volume_fixture::{
     BUFFER, Device, SESSION, arena, arena_sized, arena_with, attach_shaped, attach_with, place,
     settle, step,
@@ -1174,6 +1177,39 @@ fn an_unchanged_object_read_by_key_completes_with_its_information() {
     assert!(seen.bytes == payload, "{case}: the exact payload");
     let info = seen.info.expect("a complete read carries its information");
     names_the_object(&info, &payload, case);
+}
+
+#[test]
+fn a_two_extent_object_s_read_asks_its_admission_with_its_last_record_s_sector() {
+    let _sessions = restart_sessions();
+    let storage = sequence_storage();
+    let buffers = arena_with(8, 4);
+    let mut device = Device::new(&storage, &buffers);
+    publish_sequence(&storage, &mut device, &KEY, 2, 0, None);
+    let mut reader = storage.register().expect("a registration");
+    let prepared = super::prepare::Preparation::new(&storage).scalar(&KEY);
+    let mut asked = Vec::new();
+    let refused = device.volume.read_key_prepared(
+        &mut reader,
+        &prepared,
+        None,
+        3,
+        &mut budget(),
+        u64::MAX,
+        |bound| {
+            asked.push(bound);
+            false
+        },
+    );
+    assert_eq!(
+        refused.err(),
+        Some(KeyReadError::Read(ReadRefusal::Declined))
+    );
+    assert_eq!(
+        asked,
+        [EXTENT_PAYLOAD + 512],
+        "one full extent, and the one sector of a last record of a header and {LAST} bytes"
+    );
 }
 
 /// A first header whose checksum-valid lengths name fewer extents than

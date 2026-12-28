@@ -319,3 +319,33 @@ fn a_walk_hands_no_digest_under_another_session_past_its_verified_bytes_or_behin
     assert_eq!(taken.whole, 0, "a fold with no key ends the walk's digests");
     assert_eq!(taken.body_crcs, expected(&bytes, &(0..len), len));
 }
+
+#[test]
+fn a_slot_s_next_operation_takes_its_own_bytes_and_a_run_past_a_gap_hands_nothing() {
+    let hash = DataHash::new([0x6c; 16]);
+    let (dropped, bytes) = (payload(40_000, 24), payload(40_000, 25));
+    let len = bytes.len() as u64;
+    let chunks = chunks(len, 148, 0..5);
+    let key = Some((&hash, SESSION));
+    let later = ReadOp {
+        generation: OP.generation + 1,
+        ..OP
+    };
+    let mut walks = Walks::new(Crc32c::detect(), 4, 17);
+    keyed(&mut walks, OP, &dropped, &chunks[..2], 3000, key);
+    keyed(&mut walks, later, &bytes, &chunks, 3000, key);
+    walks.seal(later, &(0..len), len, &hash);
+    let taken = walks.take(later, &(0..len), Some(SESSION));
+    assert_eq!(taken.whole, (1 << 5) - 1, "the later operation's fragments");
+    assert_eq!(taken.digests, digests(&hash, &bytes, 0..5));
+    assert_eq!(taken.body_crcs, expected(&bytes, &(0..len), len));
+    keyed(&mut walks, OP, &bytes, &chunks[..2], 3000, key);
+    keyed(&mut walks, OP, &bytes, &chunks[3..], 3000, key);
+    let taken = walks.take(OP, &(0..len), Some(SESSION));
+    assert_eq!(
+        taken.body_crcs,
+        &[] as &[u32],
+        "the run past the gap begins a walk of its own"
+    );
+    assert_eq!(taken.whole, 0);
+}

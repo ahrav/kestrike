@@ -10,7 +10,8 @@
 //!   over the layout to be seeded initializes.
 //! - PAIR-BEFORE-CONNECT: The connect hands out the rig's driver only when the host-local record holds the caller's
 //!   whole pair and the adapter's driver issues as that pair.
-//! - FENCE-BEFORE-MEDIUM: The tenure's first medium command follows its fence. The connect takes the fencer's driver
+//! - FENCE-BEFORE-MEDIUM: The tenure's first medium command follows its fence. Over a volume that two hosts reach,
+//!   the connect takes the fencer's driver
 //!   from [`Inside::gated`], and the device adapter's driver admits reads and writes at the gate pass for its own
 //!   pair.
 //! - SEED-ONCE: The owner seeds an empty store with shard and volume records and refuses a half-seeded store.
@@ -75,7 +76,8 @@ use crate::failover::reconcile::{ReconcileError, Reconciler, StandbyGate};
 use crate::failover::record::LocalRecord;
 use crate::failover::records::{
     Ancestry, AttachmentEvent, CoveragePage, CreationSource, ERA, EXECUTION, EventKind, Execution,
-    Layout, Lineage, Namespace, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
+    Layout, Lineage, NamedCheckpoint, Namespace, Reach, ShardRecord, VolumeId, VolumeRecord,
+    VolumeState,
 };
 use crate::failover::report::{Ended, RecoveryRefusal, RecoveryStatus};
 use crate::failover::restart::LocalSource;
@@ -96,6 +98,7 @@ use crate::net::link::Faults;
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration, session_of};
 use crate::net::{Keys, OwnerConfig, PacketPool};
 use crate::storage::checkpoint::SuffixBounds;
+use crate::storage::device::ShapeHeld;
 use crate::storage::device::spdk::connect::{
     Compared, ConnectError, FreshAdmission, SingleConnected, admit_fresh, connect_single_fresh,
     connect_single_restart,
@@ -469,7 +472,10 @@ pub(crate) fn shaped<'a, R: CellRig<'a>>(
     storage: &Stored,
 ) -> Result<(R::Disk, Attacher), Refused> {
     let depth = rig.planner().table_depth;
-    match AttachShape::admit_granted(storage, rig.arena(), &disk, depth) {
+    let held = ShapeHeld::of(storage, rig.arena());
+    let kind = disk.attach_facts().map(|facts| facts.kind);
+    let driver = (disk.geometry(), disk.reservation_limits());
+    match AttachShape::admit_derived(&held, driver, kind, depth, &sizing::grant()) {
         Ok(_) => Ok((disk, attacher)),
         Err(refusal) => {
             let refused = Refused {
@@ -1268,6 +1274,31 @@ fn first_publish(named: bool, turn_us: Option<u64>) -> Value {
     json!({"cause": cause, "turn_us": turn_us})
 }
 
+/// Whether `named`, the checkpoint a read of the shard record names, is the committed first Publish of the tenure
+/// that serves at `session`. The serving turn that hands the open to its writer and the read at the tenure's end
+/// both ask here, so a start's record states a first Publish by one rule.
+///
+/// The session says whose the checkpoint is: a tenure's session is its own acknowledged bump of the attempt
+/// counter, and the record takes a new checkpoint only from a Publish, whose stage states its tenure's session.
+/// The unit count says that a Publish stands behind it: a Publish names the units of its stage, and a stage holds
+/// its unit 0 whatever its rows, so a checkpoint of the session that names no unit is one that no Publish of the
+/// tenure submitted.
+///
+/// A checkpoint of the session that names a unit reads as the tenure's own, whoever wrote the record: the rule
+/// refuses no such checkpoint that the tenure did not submit. One takes a write to the store's files, which lie
+/// in the state directory beside the records this answer goes to. The serving turn asks only while the duties'
+/// open stands `Opened`. While the duties hold their read of the record, a view of a newer record stops that
+/// open where it names a checkpoint that is neither the one their read names nor one that an unsettled Publish
+/// of theirs submitted. A tenure that holds no read, which a store error at a write or a reservation that the
+/// chain refused leaves, is judged by less: with no Publish unsettled, a tenure over a warm layout takes the
+/// next record it views as its base, whatever checkpoint that record names, and stays `Opened`, and only a
+/// tenure whose attach loaded no checkpoint stops there, unless the record names none or one that its own
+/// Publish wrote. Over a warm layout the duties therefore refuse nothing ahead of this rule for a checkpoint
+/// that was written while they held no read.
+fn first_publish_committed(named: Option<NamedCheckpoint>, session: u64) -> bool {
+    named.is_some_and(|named| named.session == session && named.units != 0)
+}
+
 /// The reason code of an accepted open: warm, or cold behind a restart, or fresh behind a first acquisition.
 fn open_code(open: Opened, fresh: bool) -> String {
     let reason = match (open, fresh) {
@@ -2054,6 +2085,7 @@ where
             storage,
             clock: provider,
             depth: planner.table_depth,
+            grant: sizing::grant(),
             tick: planner.tick,
         },
         endpoint,
@@ -2062,7 +2094,11 @@ where
             plane: None,
             bounds: BOUNDS,
             periods,
-            capture: Some((captured, EngineBudget::unlimited(), 1)),
+            capture: Some((
+                captured,
+                EngineBudget::unlimited(),
+                (1, crate::failover::records::UNIT_ENTRIES as u32, 0),
+            )),
             roll: None,
             requests: None,
             status_us: Some(STATUS_US),
@@ -2374,7 +2410,7 @@ where
                                 .then(|| owner.report_entry(now, &duties.observed()))
                                 .flatten()
                                 .and_then(|entry| entry.checkpoint);
-                            let named = checkpoint.is_some_and(|named| named.session == session.1);
+                            let named = first_publish_committed(checkpoint, session.1);
                             if named && !turns.failed() && serving.wire.ready() {
                                 observed.set(Some(now));
                                 let line = gated.successor.map(|taking| {
@@ -2511,23 +2547,25 @@ where
         (Write::Done(Ok(())), _) => Ok(false),
         (_, Some(mut client)) => (client.read::<ShardRecord>(Key::Shard(shard)))
             .map_err(|error| format!("first publish read {}", store_code(&error)))
-            .map(|read| {
-                let checkpoint = read.value().checkpoint;
-                checkpoint.is_some_and(|checkpoint| checkpoint.session == session.1)
-            }),
+            .map(|read| first_publish_committed(read.value().checkpoint, session.1)),
     };
     let written = match write {
         Write::Done(done) => Some(done),
         Write::Idle | Write::Running => None,
     };
     if !matches!(written, Some(Ok(()))) {
-        let record = match named_at_end {
-            Ok(true) => {
-                let turn_us = observed.or_else(|| turns.read());
-                scope.start(named, &seeded, Some(turn_us)).err()
+        // A turn that saw the tenure's first Publish is its witness: the start's record states the Publish from
+        // that turn whatever the end's read answers, since the read can fail, the client can be lost and the
+        // record can name a later pointer by then. The read's error stands beside the record's. The read alone
+        // answers for a Publish that no turn saw.
+        let record = match (observed, named_at_end) {
+            (Some(turn_us), read) => {
+                let restated = scope.start(named, &seeded, Some(Some(turn_us))).err();
+                joined(restated, read.err())
             }
-            Ok(false) => None,
-            Err(why) => Some(why),
+            (None, Ok(true)) => scope.start(named, &seeded, Some(turns.read())).err(),
+            (None, Ok(false)) => None,
+            (None, Err(why)) => Some(why),
         };
         let (code, reason) = refusal(written, &exit);
         return Err(clocked(Ending {

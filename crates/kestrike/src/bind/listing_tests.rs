@@ -48,19 +48,57 @@ fn named(output: &str, index: u32) -> Result<(String, Vec<String>), Refusal> {
     Ok((own.name.to_owned(), altnames))
 }
 
+/// The operator's texts state the floor in the numbers of [`FLOOR`]: the
+/// help in its three statements of it, and the tool's explanation of the
+/// word `version`, read in the function that gives it and not in the
+/// table of the case that pins it. A change of the constant alone fails
+/// this case for each text that still states the numbers before it. The
+/// help's mentions of 6.1.0 name a release and stand apart from the floor.
+#[test]
+fn the_help_and_the_tool_s_explanation_state_the_floor_s_numbers() {
+    let Version(major, minor, patch) = FLOOR;
+    let floor = format!("{major}.{minor}.{patch}");
+    let joined = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let help = joined(include_str!("../../help/kestrike-bind.md"));
+    for statement in [
+        format!("need the `ip` of iproute2 {floor} or newer"),
+        format!("so 6.10.0 stands above {floor}"),
+        format!("binds an ENI only with an `ip` of {floor} or newer"),
+    ] {
+        assert!(help.contains(&statement), "the help lacks: {statement}");
+    }
+    let tool = include_str!("../bin/kestrike-bind.rs");
+    let explained = tool
+        .split_once("\nfn unverifiable(")
+        .and_then(|(_, behind)| behind.split_once("\nfn "))
+        .map(|(body, _)| joined(&body.replace("\\\n", " ")))
+        .expect("premise: the tool's source holds the function that explains a refusal's word");
+    let statement = format!("the host's ip is no iproute2 {floor} or newer");
+    assert!(
+        explained.contains(&statement),
+        "the tool's explanation lacks: {statement}"
+    );
+}
+
 /// The line of `ip -V` is taken in its one form, alone or with the libbpf
-/// version, at or above 6.1.0 as three numbers: 10.0.0 stands above the
+/// version, at or above 6.2.0 as three numbers: 10.0.0 stands above the
 /// floor, where a comparison of the texts puts it below, and 6.10.0 above
-/// 6.9.0. A lower version is refused by its numbers, and every other text
+/// 6.9.0. The libbpf version is one, two or three numbers: the tool
+/// prints behind `libbpf` what stands behind `libbpf.so.` in the name of
+/// the library file it has mapped, so a library laid under its soname
+/// alone prints `libbpf 1`, and that part decides nothing of the floor. A
+/// lower version is refused by its numbers, 6.1.0 and each later
+/// 6.1 among them, alone and with the libbpf version, and every other text
 /// by its form: the form of iproute2 before its releases took the
 /// kernel's numbers, two numbers, four, a leading zero, a sign, a space,
 /// a second line, a carriage return, no newline, and a libbpf version of
-/// another form.
+/// no number, of four, with a dot at either end or two in a row, with a
+/// leading zero, a sign or a number past 32 bits, or with text behind it.
 #[test]
 fn the_version_line_is_taken_in_its_one_form_at_or_above_the_floor() {
-    assert_eq!(FLOOR, Version(6, 1, 0));
+    assert_eq!(FLOOR, Version(6, 2, 0));
     let taken = [
-        ("ip utility, iproute2-6.1.0\n", Version(6, 1, 0)),
+        ("ip utility, iproute2-6.2.0\n", Version(6, 2, 0)),
         (
             "ip utility, iproute2-6.10.0, libbpf 1.6.1\n",
             Version(6, 10, 0),
@@ -69,19 +107,31 @@ fn the_version_line_is_taken_in_its_one_form_at_or_above_the_floor() {
             "ip utility, iproute2-6.9.0, libbpf 0.8.1\n",
             Version(6, 9, 0),
         ),
+        ("ip utility, iproute2-6.10.0, libbpf 1\n", Version(6, 10, 0)),
+        ("ip utility, iproute2-6.2.0, libbpf 1.6\n", Version(6, 2, 0)),
+        ("ip utility, iproute2-6.2.0, libbpf 0\n", Version(6, 2, 0)),
         ("ip utility, iproute2-10.0.0\n", Version(10, 0, 0)),
-        ("ip utility, iproute2-6.1.1\n", Version(6, 1, 1)),
+        ("ip utility, iproute2-6.2.1\n", Version(6, 2, 1)),
     ];
     for (line, version) in taken {
         assert_eq!(admitted(line), Ok(version), "{line:?}");
     }
     assert!(Version(6, 10, 0) > Version(6, 9, 0) && Version(6, 10, 0) > FLOOR);
     let below = [
+        ("ip utility, iproute2-6.1.0\n", Version(6, 1, 0)),
+        (
+            "ip utility, iproute2-6.1.0, libbpf 1.3.0\n",
+            Version(6, 1, 0),
+        ),
+        ("ip utility, iproute2-6.1.1\n", Version(6, 1, 1)),
+        ("ip utility, iproute2-6.1.99\n", Version(6, 1, 99)),
         ("ip utility, iproute2-6.0.0\n", Version(6, 0, 0)),
         (
             "ip utility, iproute2-6.0.9, libbpf 1.0.0\n",
             Version(6, 0, 9),
         ),
+        ("ip utility, iproute2-6.1.0, libbpf 1\n", Version(6, 1, 0)),
+        ("ip utility, iproute2-6.1.0, libbpf 1.3\n", Version(6, 1, 0)),
         ("ip utility, iproute2-5.19.0\n", Version(5, 19, 0)),
         ("ip utility, iproute2-5.5.0\n", Version(5, 5, 0)),
     ];
@@ -92,18 +142,30 @@ fn the_version_line_is_taken_in_its_one_form_at_or_above_the_floor() {
         "",
         "\n",
         "ip utility, iproute2-ss200127\n",
-        "ip utility, iproute2-6.1\n",
-        "ip utility, iproute2-6.1.0.1\n",
-        "ip utility, iproute2-6.01.0\n",
-        "ip utility, iproute2-+6.1.0\n",
-        "ip utility, iproute2-6.1.0 \n",
-        "ip utility, iproute2-6.1.0",
-        "ip utility, iproute2-6.1.0\r\n",
-        "ip utility, iproute2-6.1.0\nip utility, iproute2-6.1.0\n",
-        " ip utility, iproute2-6.1.0\n",
-        "ip utility, iproute2-6.1.0, libbpf 1.6\n",
-        "ip utility, iproute2-6.1.0, libbpf 1.6.1, extra\n",
-        "ip utility, iproute2-6.1.0, libbpf \n",
+        "ip utility, iproute2-6.2\n",
+        "ip utility, iproute2-6.2.0.1\n",
+        "ip utility, iproute2-6.02.0\n",
+        "ip utility, iproute2-+6.2.0\n",
+        "ip utility, iproute2-6.2.0 \n",
+        "ip utility, iproute2-6.2.0",
+        "ip utility, iproute2-6.2.0\r\n",
+        "ip utility, iproute2-6.2.0\nip utility, iproute2-6.2.0\n",
+        " ip utility, iproute2-6.2.0\n",
+        "ip utility, iproute2-6.2.0, libbpf 1.6.1, extra\n",
+        "ip utility, iproute2-6.2.0, libbpf 1, extra\n",
+        "ip utility, iproute2-6.2.0, libbpf \n",
+        "ip utility, iproute2-6.2.0, libbpf\n",
+        "ip utility, iproute2-6.2.0, libbpf 1.6.1.0\n",
+        "ip utility, iproute2-6.2.0, libbpf .1\n",
+        "ip utility, iproute2-6.2.0, libbpf 1.\n",
+        "ip utility, iproute2-6.2.0, libbpf 1..6\n",
+        "ip utility, iproute2-6.2.0, libbpf 01\n",
+        "ip utility, iproute2-6.2.0, libbpf 1.06\n",
+        "ip utility, iproute2-6.2.0, libbpf +1\n",
+        "ip utility, iproute2-6.2.0, libbpf -1\n",
+        "ip utility, iproute2-6.2.0, libbpf 1 \n",
+        "ip utility, iproute2-6.2.0, libbpf 4294967296\n",
+        "ip utility, iproute2-6.2.0, libbpf 1.6.1\n, libbpf 1\n",
         "ip utility, iproute2-4294967296.0.0\n",
     ];
     for line in outside {
@@ -111,8 +173,9 @@ fn the_version_line_is_taken_in_its_one_form_at_or_above_the_floor() {
     }
 }
 
-/// A listing of the floor's release reads as one of the release the cases
-/// ran: iproute2 6.1.0 prints a link without the two members 6.10.0 adds,
+/// A listing of iproute2 6.1.0, which the floor's release prints byte for
+/// byte the same, reads as one of the release the cases ran: it holds a
+/// link without the two members 6.10.0 adds,
 /// which the reader does not read, and both listings give the device at
 /// the index with its alternative names.
 #[test]

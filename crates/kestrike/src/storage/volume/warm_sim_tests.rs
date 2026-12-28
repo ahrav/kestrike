@@ -781,7 +781,7 @@ fn tenure_on(
     for entry in &entries {
         cut.push(entry, &EngineBudget::unlimited()).unwrap();
     }
-    cut.save(Vec::new());
+    cut.save(Vec::new().into());
     if STATES_PAIR.get() {
         cut.key(storage.index_key_pair().expect("an indexed storage"));
     }
@@ -1396,6 +1396,7 @@ pub(crate) fn checkpoint_entries(
         slot_count: descriptor.slot_count,
         n_max: descriptor.slot_count,
         record_chunk_len: storage.record.chunk_len(),
+        extents: crate::storage::geometry::EXTENT_LIMIT as usize,
     };
     let checkpoint = Checkpoint {
         shard,
@@ -1466,11 +1467,26 @@ pub(crate) fn shard_store_with(
         standby: Some(c_host()),
         ..restart_tests::shard_record(attempts)
     };
-    let volume = VolumeRecord {
+    let volume = stating(VolumeRecord {
         layout: layout(),
         ..if with_b { with_c_and_b() } else { with_c() }
-    };
+    });
     restart_tests::store(shard, volume)
+}
+
+pub(crate) fn stating(mut record: VolumeRecord) -> VolumeRecord {
+    let limits = stated(&storage(1));
+    (record.pairs.iter_mut()).for_each(|pair| pair.limits = Some(limits));
+    record
+}
+
+/// A restarting standby reports `storage`'s limits at enrollment.
+pub(crate) fn stated(storage: &Storage<TestPlatform>) -> crate::failover::records::StatedLimits {
+    let atomic = crate::storage::device::BlockWrite::Atomic;
+    crate::failover::records::StatedLimits {
+        admitted: true,
+        ..storage.stated_limits(atomic).expect("a live storage")
+    }
 }
 
 pub(crate) type Manifest = (
