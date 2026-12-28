@@ -313,28 +313,35 @@
 //!   begin read and starts toward its depth for `saturation_s` from there, so a drain moves no part against
 //!   a schedule, and the open part, whose rows are due at offsets from its begin, stands ahead of the first
 //!   drain. What a drain took of a run's time stands in the samples file between the `end_us` of the part
-//!   ahead of it and the `begin_us` of the part behind it, beside the two bounds' asks and the lines'
+//!   ahead of it and the `begin_us` of the part behind it, beside the bounds' asks and the lines'
 //!   write. A drain ends at the first turn that brings none, so it takes what its port's ring holds and what
 //!   arrives while it empties the ring: a datagram that arrives behind that turn is taken by the opening
 //!   ask's turns, or falls inside the part, where the pinger drops and counts it. A drain makes
-//!   [`DRAIN_TURNS`] turns at the most, and one that ends there is counted, and written on the pinger's
-//!   fourth closing line as `drain-bounded`.
-//! - DROPS: an end counts each datagram it receives and drops under one of seven reasons, the first that
-//!   holds as the end reads the datagram. `cut`: the transport cut it. `another-peer`: it came from another
-//!   peer than the pair's. `no-header`: it is shorter than a header. `no-slot`: it names a slot the end holds
-//!   none of. `no-exchange`: it is of no exchange the end has in flight. At the pinger that is a datagram of
-//!   another word, sequence, object bytes or kind than its slot awaits, or on a slot that awaits nothing,
-//!   and every datagram that an ask or a drain takes but the ask's first answer. At the responder it is a
-//!   DATA datagram or a receipt of another exchange than its slot's, a receipt of an exchange that is not
-//!   held, an ask of a pinger whose exchange slot 0 does not hold, and a datagram of a kind the responder
-//!   awaits none of. At either end it is a datagram of the awaited kind that arrives while its slot has
-//!   still to send what that datagram answers. `another-length`: it is of another length than its kind's
-//!   and place's, a request, a receipt or an ask with a byte behind its header among them.
-//!   `moved-nothing`: it is of an exchange of its slot, at its length, and the rule of its kind takes it
-//!   for nothing: a request of a sequence or an object no pinger sends, one no newer than its slot's last,
-//!   and one of a pinger the slot has no entry for; a DATA datagram of a place counted already or past its
-//!   run; a receipt that raises no count; an ask out of its form, and one of the served pinger that the
-//!   turn does not answer. A datagram that an end takes is no drop: a request that starts a run, a DATA
+//!   [`DRAIN_TURNS`] turns at the most, and one whose every turn brought a datagram is counted, and written
+//!   on the pinger's fourth closing line as `drain-bounded`.
+//! - DROPS: an end counts each datagram it receives and drops under one of seven reasons: that of the first
+//!   test of the end's reading that the datagram fails. Four tests stand ahead of every slot's rule, in this
+//!   order. `cut`: the transport cut it. `another-peer`: it came from another peer than the pair's.
+//!   `no-header`: it is shorter than a header. `no-slot`: it names a slot the end holds none of. Behind them
+//!   a datagram is read by the rule of its kind: a request's length ahead of its form and of whether it is
+//!   newer; a DATA datagram's exchange ahead of its place and its place ahead of its length; a receipt's
+//!   exchange ahead of its length and its count; an ask's length ahead of its form, and its form ahead of
+//!   the pinger that slot 0 serves. `no-exchange`: it is of no exchange the end has in flight. At the pinger
+//!   that is a datagram of another word, sequence, object bytes or kind than its slot awaits, or on a slot
+//!   that awaits nothing, and every datagram that an ask or a drain takes but the ask's first answer. At
+//!   the responder it is a DATA datagram or a receipt of another exchange than its slot's, a receipt of an
+//!   exchange that is not held, an ask in its form of a pinger whose exchange slot 0 does not hold, as the
+//!   turn reads the ask or behind the turn's receive, and a datagram of a kind the responder awaits none
+//!   of. At either end it is a datagram of the awaited kind that arrives while its slot has still to send
+//!   what that datagram answers. `another-length`: a request, an ask or a receipt of its slot's held
+//!   exchange with a byte behind its header, and a datagram of the awaited kind, a DATA datagram of a place
+//!   its run still awaits among them, at another length than its kind's and place's. `moved-nothing`: the
+//!   rule of its kind takes it for nothing: a request, a header alone, of a sequence or an object no pinger
+//!   sends, one no newer than its slot's last, and one of a pinger the slot has no entry for; a DATA
+//!   datagram of its slot's exchange at a place counted already or past its run, at any length; a receipt
+//!   of its slot's held exchange, a header alone, that raises no count; an ask, a header alone, out of its
+//!   form, and one of the served pinger that the turn does not answer. A datagram that an end takes is no
+//!   drop: a request that starts a run, a DATA
 //!   datagram its run counts, a reply, an acknowledgment, a receipt that raises the count, an ask that is
 //!   answered and the answer an ask takes. The counts are whole numbers of the end that stand before its
 //!   first part, and a drop is one add, inside the turn that drops the datagram. A drop stays apart from a
@@ -432,8 +439,9 @@ const SCAN: u32 = 16;
 const STRIPE: u32 = 64;
 /// DRAIN: the turns a drain makes at the most, as many as the DATA datagrams a responder holds queued for a
 /// pinger where every slot holds an unheld hit of a whole stripe: `SLOTS * STRIPE`, 65,536. A turn that does
-/// not end the drain took one datagram at the least, so a drain that ends at the bound took 65,536 datagrams
-/// or more, and a drain that ends below it ended at a turn that brought none. A working value: it bounds a
+/// not end the drain took one datagram at the least, so a drain whose every turn brought a datagram took
+/// 65,536 datagrams or more and is counted as one that ended at its bound, and every other drain ended at a
+/// turn that brought none. A working value: it bounds a
 /// drain against a sender that does not stop, and is no measured figure of a pair.
 const DRAIN_TURNS: u32 = SLOTS * STRIPE;
 /// The DATA datagrams of a held exchange the responder sends ahead of the count its pinger's receipts named,
@@ -974,8 +982,8 @@ enum Arrival {
 }
 
 /// Why an end drops a datagram it received, as the rule DROPS states the reasons, in the order the closing
-/// line states their counts. A dropped datagram counts under one reason, the first that holds of it as its
-/// end reads it.
+/// line states their counts. A dropped datagram counts under one reason: that of the first test of its
+/// end's reading that it fails.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Dropped {
     /// The transport cut it.
@@ -990,7 +998,7 @@ enum Dropped {
     NoExchange,
     /// It is of another length than its kind's and place's.
     AnotherLength,
-    /// It is of an exchange of its slot, at its length, and the rule of its kind takes it for nothing.
+    /// The rule of its kind takes it for nothing.
     MovedNothing,
 }
 
@@ -1006,7 +1014,8 @@ const REASONS: [&str; 7] = [
 ];
 
 /// What an end counts of the datagrams it dropped: one count for each reason of [`Dropped`], and the drains
-/// of its pinger that ended at [`DRAIN_TURNS`]. The counts stand in the end before its first part, a drop is
+/// of its pinger whose every turn of [`DRAIN_TURNS`] brought a datagram. The counts stand in the end before
+/// its first part, a drop is
 /// one add of a whole number, and no row, no loss count and no line of the samples file reads them.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 struct Drops {
@@ -1419,6 +1428,8 @@ impl<'p, 'a, D: Datagrams<'a>> End<'p, 'a, D> {
         let got = self.link.receive(self.pool, &mut into, &mut meta);
         let got = got.unwrap_or_else(|error| panic!("the transport failed a receive: {error:?}"));
         let mut asked: [Option<Stamped>; BATCH] = [None; BATCH];
+        // Whether the turn noted an ask: a turn that noted none counts none behind its receive.
+        let mut asks = false;
         for ((lease, meta), noted) in into.iter_mut().zip(&meta).zip(&mut asked).take(got) {
             let Some(lease) = lease.take() else { continue };
             let len = lease.bytes().len();
@@ -1522,6 +1533,7 @@ impl<'p, 'a, D: Datagrams<'a>> End<'p, 'a, D> {
                         Some(Dropped::MovedNothing)
                     } else if serving.sequence > 0 && serving.pinger == read.pinger {
                         *noted = Some(read);
+                        asks = true;
                         None
                     } else {
                         Some(Dropped::NoExchange)
@@ -1537,22 +1549,25 @@ impl<'p, 'a, D: Datagrams<'a>> End<'p, 'a, D> {
         // behind the receive, where it stands above the bound kept under that word, zero in a free entry.
         // Each other noted ask is dropped: one of a pinger the slot holds no longer as of no exchange in
         // flight, one of the served pinger as an ask that moved nothing.
-        let served = self.slots[0].pinger;
-        let noted = asked.iter().flatten().filter(|ask| ask.pinger == served);
-        let mut unanswered = noted.clone().count() as u64;
-        let unserved = asked.iter().flatten().count() as u64 - unanswered;
-        self.drops.by[Dropped::NoExchange as usize] += unserved;
-        if let Some(&ask) = noted.max_by_key(|ask| ask.sequence) {
-            let known = |(word, bound): &(u64, u32)| *bound > 0 && *word == ask.pinger;
-            let entry = self.answered.iter().position(known);
-            let entry = entry.or_else(|| self.answered.iter().position(|(_, bound)| *bound == 0));
-            if let Some(entry) = entry.filter(|at| ask.sequence > self.answered[*at].1) {
-                self.answered[entry] = (ask.pinger, ask.sequence);
-                self.tell(ask);
-                unanswered -= 1;
+        if asks {
+            let served = self.slots[0].pinger;
+            let noted = asked.iter().flatten().filter(|ask| ask.pinger == served);
+            let mut unanswered = noted.clone().count() as u64;
+            let unserved = asked.iter().flatten().count() as u64 - unanswered;
+            self.drops.by[Dropped::NoExchange as usize] += unserved;
+            if let Some(&ask) = noted.max_by_key(|ask| ask.sequence) {
+                let known = |(word, bound): &(u64, u32)| *bound > 0 && *word == ask.pinger;
+                let entry = self.answered.iter().position(known);
+                let free = || self.answered.iter().position(|(_, bound)| *bound == 0);
+                let entry = entry.or_else(free);
+                if let Some(entry) = entry.filter(|at| ask.sequence > self.answered[*at].1) {
+                    self.answered[entry] = (ask.pinger, ask.sequence);
+                    self.tell(ask);
+                    unanswered -= 1;
+                }
             }
+            self.drops.by[Dropped::MovedNothing as usize] += unanswered;
         }
-        self.drops.by[Dropped::MovedNothing as usize] += unanswered;
         self.flush();
     }
 }

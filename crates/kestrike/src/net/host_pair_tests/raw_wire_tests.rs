@@ -3493,8 +3493,9 @@ fn the_runner_under_a_rule_panics_with_its_refusal_ahead_of_the_pools_release() 
 }
 
 /// The environment value that makes a child case of this file the child of the case behind it: `ready` for
-/// [`a_child_writes_the_readiness_line_and_waits`] and `unwritable` for
-/// [`a_child_s_line_fails_where_standard_error_takes_no_write`].
+/// [`a_child_writes_the_readiness_line_and_waits`], `unwritable` for
+/// [`a_child_s_line_fails_where_standard_error_takes_no_write`] and `closing` for
+/// [`a_child_writes_the_closing_lines`].
 const LINE_CHILD: &str = "KESTRIKE_RAW_WIRE_LINE_CHILD";
 
 /// The line a launcher waits for, byte for byte.
@@ -7056,9 +7057,9 @@ fn a_child_writes_the_closing_lines() {
 /// A case's closing lines are four, on standard error, in one order: the transport's report, the allowance
 /// counters, the pools' reports and, last, the datagrams the end dropped, each reason's name ahead of its
 /// count in the reasons' order with the drains that ended at their bound behind them. The first three
-/// lines are the lines a case wrote before it counted a drop, byte for byte. A harness on a child that
-/// writes them shows the four lines alone on its standard error. A case that wrote the drops' line ahead
-/// of another line, under another name or with two counts exchanged fails here.
+/// lines are the transport's, the allowance counters' and the pools' lines, byte for byte. A harness on a
+/// child that writes them shows the four lines alone on its standard error. A case that wrote the drops'
+/// line ahead of another line, under another name or with two counts exchanged fails here.
 #[test]
 fn a_case_s_closing_lines_are_four_and_the_dropped_datagrams_line_is_the_last() {
     use std::process::Stdio;

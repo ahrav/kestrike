@@ -3494,9 +3494,10 @@ fn the_rig_adds_no_allocation_to_a_rate_part_of_reads_or_of_writes() {
                     sent += 1;
                     // SAFETY: the range and the memory hold the command's bytes, whole blocks of the
                     // device. The buffer is the entry's alone until the command's completion is picked,
-                    // and the case holds every buffer to its end; the scripted driver reaches no
-                    // command's memory. The token names a submit and its entry, which no other
-                    // outstanding command holds.
+                    // and the case holds every buffer to its end and forms no reference to a buffer's
+                    // bytes; the scripted driver reaches no command's memory. The token names a submit
+                    // and its entry, which no other outstanding command holds. The driver is the case's
+                    // own, made with no command outstanding, and no other code submits through it.
                     let taken = unsafe {
                         match write {
                             true => disk.submit_write(token, range, memory),
