@@ -3165,6 +3165,13 @@ fn mixed_gets_and_lossy_uploads_hold_every_bound() {
             let extra = scene.clients[0]
                 .put(key(40), CacheVersion(0), now, 30_000_000)
                 .unwrap();
+            // The extra PUT meets the upload's place while the upload holds it: no fragment is supplied until the owner's refusal stands, whichever of the extra's BEGINs the link carries.
+            for _ in 0..2_000 {
+                if scene.clients[0].put_outcome(extra).is_some() {
+                    break;
+                }
+                drive(&mut scene, 1);
+            }
             let mut reads = None;
             let (mut next, mut grant) = (0, count.min(4));
             let eager = round % 2 == 1;
@@ -3989,10 +3996,11 @@ fn ready_on_the_last_prepare_attempt_restarts_the_attempts() {
     core.supply(&mut requests, id, 0, &object).unwrap();
     let wire = requests.upload(id).unwrap().wire();
     assert_eq!(staged(&mut core, &mut requests, 8), [(wire, 0)]);
-    core.tick(&mut requests, 3_010, &0);
+    // The READY came behind a resend of the PREPARE, so the wait behind it is two intervals.
+    core.tick(&mut requests, 4_010, &0);
     assert_eq!(core.outcome(&requests, id), None);
     assert_eq!(staged(&mut core, &mut requests, 8), [(wire, 0)]);
-    assert_eq!(sent(&mut core, &mut requests, 3_010), [Kind::PutPrepare]);
+    assert_eq!(sent(&mut core, &mut requests, 4_010), [Kind::PutPrepare]);
 }
 
 #[test]
@@ -5928,11 +5936,12 @@ fn an_untaken_put_send_returns_its_count_and_a_reply_resets_it() {
     core.prepare(&mut requests, id, 0, 2 * 8192, TTL_MS)
         .unwrap();
     assert_eq!(sent(&mut core, &mut requests, 20), [Kind::PutPrepare]);
-    core.tick(&mut requests, 1_020, &0);
-    assert_eq!(sent(&mut core, &mut requests, 1_020), [Kind::PutPrepare]);
+    // Each reply of this upload comes behind a resend of the frame it answers, so each of its waits is twice the one before it, up to eight intervals: 2,000 behind the AUTHORITY, 4,000 behind the READY and 8,000 behind each ACK.
+    core.tick(&mut requests, 2_020, &0);
+    assert_eq!(sent(&mut core, &mut requests, 2_020), [Kind::PutPrepare]);
     assert_eq!(UploadCore::sends(&requests, id), Some(2));
     let ready = reply(id, &requests, Kind::PutReady, |reply| reply.grant = 2);
-    assert!(core.receive(&mut requests, SESSION, &ready, 1_030));
+    assert!(core.receive(&mut requests, SESSION, &ready, 2_030));
     assert_eq!(
         UploadCore::sends(&requests, id),
         Some(0),
@@ -5943,13 +5952,19 @@ fn an_untaken_put_send_returns_its_count_and_a_reply_resets_it() {
         assert_eq!(core.supply(&mut requests, id, index, piece), Ok(8192));
     }
     assert_eq!(staged(&mut core, &mut requests, 8).len(), 2);
-    let mut now = 1_030;
-    for (event, index) in [("ACK", 1), ("ACK of every fragment", 2)] {
-        now += 1_001;
+    let mut now = 2_030;
+    for (event, index, wait_us) in [("ACK", 1, 4_000), ("ACK of every fragment", 2, 8_000)] {
+        now += wait_us + 1;
         core.tick(&mut requests, now, &0);
         assert_eq!(
             sent(&mut core, &mut requests, now),
             [Kind::PutPrepare],
+            "{event}"
+        );
+        // The retry's fragments go out with its PREPARE, as in a client's turn, so the ACK answers two sends of the fragment it receipts.
+        assert_eq!(
+            staged(&mut core, &mut requests, 8).len() as u32,
+            3 - index,
             "{event}"
         );
         assert_eq!(UploadCore::sends(&requests, id), Some(1), "{event}");
@@ -5964,7 +5979,7 @@ fn an_untaken_put_send_returns_its_count_and_a_reply_resets_it() {
             "put-retry-reply-reset: an {event} restarts the count"
         );
     }
-    now += 1_001;
+    now += 8_001;
     core.tick(&mut requests, now, &0);
     assert_eq!(sent(&mut core, &mut requests, now), [Kind::PutPrepare]);
     core.cancel(&mut requests, id);

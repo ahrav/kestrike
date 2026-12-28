@@ -10,6 +10,14 @@
 //!   DATA leaves only below the grant. A receipt covering every fragment
 //!   moves the upload to `Received`, which awaits PUT RESULT, the only reply
 //!   that publishes.
+//! - Waits. A reply gets `retry_us` before the next resend, and longer where
+//!   the owner's answers took longer: the core keeps a retransmission timer's
+//!   estimate of the owner's answer time (`AnswerTime`) from the replies to
+//!   frames that went out once, and a reply that brings no sample behind a
+//!   retry timer that fired doubles its upload's next wait. An interval under
+//!   the owner's answer time therefore costs resends until the first sample
+//!   and none behind it, where a fixed interval resends the held window once
+//!   or more for each answer.
 //! - Outcomes. See [`UploadOutcome`]. A PUT RESULT or PUT ERROR in the same
 //!   session still settles an upload its deadline or resends ended
 //!   `Unknown`; every other outcome is final.
@@ -78,7 +86,7 @@ use crate::storage::{
 use super::client_namespace::{ClientRequest, ClientRequests, IdentityPressure, Left};
 use super::datagram::PeerId;
 use super::fetch::{FetchCoreError, Releases};
-use super::frame::{Header, Kind, Status};
+use super::frame::{Header, Kind, Status, retry_wait};
 use super::geometry::{FRAGMENT_LEN, FragmentGeometry};
 use super::namespace::Operation;
 use super::requests::RequestId;
@@ -89,9 +97,41 @@ use super::slot_index::{Marks, Timers};
 const PARKED: u8 = 1;
 const ARMED: u8 = 2;
 
+/// The owner's answer time as the core's uploads measured it: the estimator of a retransmission timer (Jacobson, *Congestion Avoidance and Control*, SIGCOMM 1988, in the form of RFC 6298) under Karn's rule (Karn and Partridge, *Improving Round-Trip Time Estimates in Reliable Transport Protocols*, SIGCOMM 1987), which every upload of the core shares, since they share one owner and one link.
+///
+/// A sample is the time from the one send of a frame to the reply that moves its upload on: a BEGIN to its AUTHORITY, a PREPARE to its READY, and the last fragment an ACK receipts to that ACK, where the ACK advances the receipt base. A frame that went out more than once gives none, since its reply may answer either send. Where such a reply comes behind a retry timer that fired, it doubles its upload's next waits instead ([`Upload::late`]), until a reply of that upload brings a sample.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct AnswerTime {
+    /// The smoothed sample; zero until the first sample.
+    smoothed_us: u64,
+    /// The smoothed distance of a sample from `smoothed_us`.
+    deviation_us: u64,
+}
+
+impl AnswerTime {
+    /// Takes one sample: the first sets the smoothed time to it and the deviation to half of it, and each later one moves the deviation a quarter of the way to its distance from the smoothed time and then the smoothed time an eighth of the way to it.
+    fn sample(&mut self, sample_us: u64) {
+        let sample_us = sample_us.max(1);
+        if self.smoothed_us == 0 {
+            self.smoothed_us = sample_us;
+            self.deviation_us = sample_us / 2;
+        } else {
+            let distance = self.smoothed_us.abs_diff(sample_us);
+            self.deviation_us = (self.deviation_us.saturating_mul(3)).saturating_add(distance) / 4;
+            self.smoothed_us = (self.smoothed_us.saturating_mul(7)).saturating_add(sample_us) / 8;
+        }
+    }
+
+    /// The wait a reply gets before the next resend: `retry_us`, or where the samples put it higher, the smoothed answer time and the larger of four deviations and a quarter of the smoothed time; and that doubled as the fetch ladder doubles ([`retry_wait`]), once for each of the upload's `late` waits. The quarter stands where RFC 6298 has the clock's granularity: the core is polled and has no tick of its own, and a wait of the smoothed time alone would fall due in the turn that brings the answer.
+    fn wait(self, retry_us: u64, late: u32) -> u64 {
+        let margin = (self.deviation_us.saturating_mul(4)).max(self.smoothed_us / 4);
+        retry_wait(retry_us.max(self.smoothed_us.saturating_add(margin)), late)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UploadConfig {
-    /// Microseconds a sent BEGIN, PREPARE or PUT CANCEL waits for its reply before the next resend; the interval, from entering `Ready`, the last PREPARE send, or the last ACK that advanced the receipt base, before a `Ready` or `Received` upload resends its PREPARE, in `Ready` with every held fragment the receipt has not passed; the least time between two receipt masks marking one fragment they name as a hole due; and how long the client sleeps before it retries a PUT frame the transport refused or that failed to seal. At least 1: [`Client::initialize`](super::Client::initialize) refuses zero, under which a resend falls due again at each poll with no time passed.
+    /// The least microseconds of a wait, which the core raises to the owner's answer time as its replies measure it. A wait is the time a sent BEGIN, PREPARE or PUT CANCEL waits for its reply before the next resend; the interval, from entering `Ready`, the last PREPARE send, or the last ACK that advanced the receipt base, before a `Ready` or `Received` upload resends its PREPARE, in `Ready` with every held fragment the receipt has not passed; and the least time between two receipt masks marking one fragment they name as a hole due. The value by itself, with no raise, is how long the client sleeps before it retries a PUT frame the transport refused or that failed to seal. At least 1: [`Client::initialize`](super::Client::initialize) refuses zero, under which a resend falls due again at each poll with no time passed.
     pub retry_us: u64,
     /// Resends of a BEGIN, PREPARE or PUT CANCEL after its first send before a silent owner ends the upload `Unknown`, or `NotStarted` when no send call reached any of its frames; a READY or ACK resets the count.
     pub attempts: u32,
@@ -202,6 +242,12 @@ pub struct Upload {
     /// Control frames the upload staged since admission or its latest prepare, READY, ACK, full receipt or cancel, less those the transport left untaken, the first send included; 64 bits wide, so it passes any `u32` resend budget without wrapping.
     sends: u64,
     retry_us: u64,
+    /// The time of the first send of the BEGIN or of the PREPARE that awaits its reply. A resend leaves it.
+    asked_us: u64,
+    /// Whether the retry timer fired since the upload last moved on, so a reply that brings no sample doubles the next wait.
+    resent: bool,
+    /// The upload's replies since its last sample that moved it on behind a retry timer that fired: the doublings of its next wait, which [`retry_wait`] holds to [`RETRY_DOUBLINGS`](super::RETRY_DOUBLINGS).
+    late: u32,
     deadline_us: u64,
     outcome: Option<UploadOutcome>,
 }
@@ -358,6 +404,8 @@ pub struct SourceSlot<'a> {
     due: bool,
     /// Whether the held fragment counts as sent; `fill` starts each fragment at `No`.
     sent: Sent,
+    /// The time of the held fragment's latest send, as the core's turn had it ([`UploadCore::now_us`]).
+    sent_us: u64,
     /// The crc32c of the held fragment's bytes, as the frame's body crc carries it.
     crc: u32,
 }
@@ -373,6 +421,7 @@ impl<'a> SourceSlot<'a> {
             guard_us: 0,
             due: false,
             sent: Sent::No,
+            sent_us: 0,
             crc: 0,
         }
     }
@@ -416,6 +465,10 @@ impl<'a> SourceSlot<'a> {
 /// - `marked` names every upload with a control frame due, and `data` every upload that may hold a due fragment below its grant.
 pub struct UploadCore<'a> {
     config: UploadConfig,
+    /// The owner's answer time by the replies of every upload of the core.
+    answer: AnswerTime,
+    /// The time of the core's latest `receive`, `tick` or `poll`. A client's turn makes those calls ahead of its DATA sends, so this is the time [`data`](Self::data) sends at.
+    now_us: u64,
     /// The release board of the namespace the core was built from, and that namespace's number on it.
     releases: &'a Releases,
     board: u64,
@@ -485,6 +538,8 @@ impl<'a> UploadCore<'a> {
         let releases = requests.releases();
         Ok(Self {
             config,
+            answer: AnswerTime::default(),
+            now_us: 0,
             releases,
             board: releases.board(),
             crc: Crc32c::detect(),
@@ -617,6 +672,9 @@ impl<'a> UploadCore<'a> {
                 handed: false,
                 sends: 0,
                 retry_us: now_us,
+                asked_us: now_us,
+                resent: false,
+                late: 0,
                 deadline_us: now_us.saturating_add(wait_us),
                 outcome: None,
             })
@@ -1043,6 +1101,7 @@ impl<'a> UploadCore<'a> {
         }
         let taken = &mut self.slots[at as usize];
         taken.due = false;
+        taken.sent_us = self.now_us;
         // A mark this send finds is that of a send that stood: the report of a first send left unsent clears it.
         taken.sent = if taken.sent == Sent::No {
             Sent::First
@@ -1095,6 +1154,7 @@ impl<'a> UploadCore<'a> {
         now_us: u64,
     ) -> bool {
         self.check_pair(requests);
+        self.now_us = now_us;
         let Some((id, upload)) = requests
             .route_upload_mut(session.peer, header.request)
             .filter(|(_, upload)| {
@@ -1111,8 +1171,47 @@ impl<'a> UploadCore<'a> {
             Self::ended(requests, session, header);
             return false;
         };
-        let retry_us = self.config.retry_us;
         let settled = !upload.undecided();
+        // A reply that moves an upload on ends its wait, and one sample of the owner's answer time stands behind a reply to a frame that went out once: an AUTHORITY or a READY behind one send of its BEGIN or PREPARE, from that send, and an ACK that advances the receipt base behind one send of the last fragment it receipts, from that send. A reply that brings no sample behind a retry timer that fired doubles the upload's next wait. A cancelled upload's reply may answer its PUT CANCEL, so it brings neither.
+        let progress = !settled
+            && !upload.cancelled
+            && match header.kind {
+                Kind::PutAuthority => upload.phase == Phase::Begin,
+                Kind::PutReady => upload.phase == Phase::Prepared && upload.fits(header),
+                Kind::PutAck => {
+                    matches!(upload.phase, Phase::Ready | Phase::Received)
+                        && upload.fits(header)
+                        && header.index > upload.base
+                        && header.index <= upload.sent_prefix
+                }
+                _ => false,
+            };
+        if progress {
+            let asked_us = if header.kind == Kind::PutAck {
+                let mut at = upload.first;
+                loop {
+                    let Some(held) = at.map(|here| &self.slots[here as usize]) else {
+                        break None;
+                    };
+                    if held.index() + 1 == header.index {
+                        break (held.sent == Sent::First).then_some(held.sent_us);
+                    }
+                    at = held.next;
+                }
+            } else {
+                (upload.sends == 1).then_some(upload.asked_us)
+            };
+            match asked_us {
+                Some(asked_us) => {
+                    self.answer.sample(now_us.saturating_sub(asked_us));
+                    upload.late = 0;
+                }
+                None if upload.resent => upload.late = upload.late.saturating_add(1),
+                None => {}
+            }
+            upload.resent = false;
+        }
+        let retry_us = self.answer.wait(self.config.retry_us, upload.late);
         let mut follows = false;
         match (header.kind, upload.phase) {
             _ if settled && !matches!(header.kind, Kind::PutResult | Kind::PutError) => {
@@ -1261,6 +1360,7 @@ impl<'a> UploadCore<'a> {
     #[inline]
     pub fn tick(&mut self, requests: &mut ClientRequests<'_>, now_us: u64, accepted: &u32) {
         self.check_pair(requests);
+        self.now_us = now_us;
         if self.timers.floor().is_none_or(|floor| now_us < floor) && self.pending == 0 {
             debug_assert!(
                 self.uploads(requests)
@@ -1286,7 +1386,8 @@ impl<'a> UploadCore<'a> {
 
     /// Acts on every upload whose timer is due, retries parked releases, and refolds the floor.
     fn scan(&mut self, requests: &mut ClientRequests<'_>, now_us: u64, accepted: &u32) {
-        let (retry_us, attempts) = (self.config.retry_us, self.config.attempts);
+        let (answer, config) = (self.answer, self.config);
+        let attempts = config.attempts;
         let end = requests.table().high_water() as usize;
         let mut from = 0;
         while let Some(slot) = self.timers.next_due(from, end, now_us) {
@@ -1308,7 +1409,9 @@ impl<'a> UploadCore<'a> {
                     left = upload.handed.then(|| upload.left());
                 } else {
                     upload.due = true;
-                    upload.retry_us = now_us.saturating_add(retry_us);
+                    upload.resent = true;
+                    upload.retry_us =
+                        now_us.saturating_add(answer.wait(config.retry_us, upload.late));
                     self.marked.set(slot as u16);
                     // A retry in `Ready` resends every held fragment the receipt has not passed, with the PREPARE it queued.
                     if upload.takes_data() {
@@ -1391,6 +1494,7 @@ impl<'a> UploadCore<'a> {
         send: impl FnMut(u64, Header) -> bool,
     ) -> usize {
         self.check_pair(requests);
+        self.now_us = now_us;
         debug_assert!(
             self.live.iter().all(|&slot| {
                 self.marked.contains(slot)
@@ -1413,6 +1517,7 @@ impl<'a> UploadCore<'a> {
         mut send: impl FnMut(u64, Header) -> bool,
     ) -> usize {
         let slots = requests.table().slots();
+        let (answer, retry_us) = (self.answer, self.config.retry_us);
         let (mut staged, mut visited, mut from) = (0, 0, self.cursor);
         // Visits marked slots in slot order from the cursor, wrapping, until every slot is passed once; the cursor stays on the first due slot the budget left unsent.
         while visited < slots {
@@ -1449,9 +1554,13 @@ impl<'a> UploadCore<'a> {
                 self.end(slot, upload);
                 continue;
             }
+            // The first send of a BEGIN or of a PREPARE begins the wait for its reply; a resend leaves the wait's start.
+            if upload.sends == 0 && matches!(upload.phase, Phase::Begin | Phase::Prepared) {
+                upload.asked_us = now_us;
+            }
             upload.due = false;
             upload.sends += 1;
-            upload.retry_us = now_us.saturating_add(self.config.retry_us);
+            upload.retry_us = now_us.saturating_add(answer.wait(retry_us, upload.late));
             self.timers.set(usize::from(slot), upload.timer());
             staged += 1;
         }
