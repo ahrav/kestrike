@@ -678,7 +678,7 @@ fn reserved_entry(mappings: &Mappings) -> &NvmeBinding {
     let (kind, (vendor, device)) = (entry.kind.name(), entry.pci);
     assert!(
         exclusion(kind, entry.pci) == Some(Exclusion::Reservations),
-        "the holder's gate needs a volume that NVMe reservations guard, and the locked entry is of kind {kind} on {vendor:04x}:{device:04x}"
+        "the holder's gate needs a volume that NVMe reservations guard, and the locked entry of kind {kind} on {vendor:04x}:{device:04x} takes no NVMe reservations"
     );
     entry
 }
