@@ -4,8 +4,8 @@
 //! The property is the one the obligation record
 //! `a-fill-acknowledged-under-a-store-fault-is-served-where-its-block-landed-and-is-the-tail-where-it-did-not` states,
 //! by the rows "An acknowledged mutation" and "The unflushed tail of a suffix" of `docs/durability-guarantees.md`: a
-//! whole record that landed ahead of its suffix's first hole replays whether or not the store had certified its block,
-//! and a record that did not land may be lost with the tail.
+//! whole record that landed ahead of its suffix's first hole, in a block that the store had not certified, replays at
+//! the recovery behind the loss, and a record that did not land may be lost with the tail.
 //!
 //! The history. Tenure A leaves objects 1 to 4 in its checkpoint and is lost. C takes the shard over, loads warm and
 //! opens its suffix over the record that names that checkpoint. An outage then stops every request of C's own store
@@ -17,8 +17,9 @@
 //!
 //! The arms ([`Arm`]) differ in what C does between the fill and its loss. In `Kept` a capture pass seals the block, C's
 //! rounds land it, and a second store step tries to certify it: the outage stops the step's one write, so the certified
-//! end stays at the suffix's start. In `Tail` nothing follows the fill, so the record stays in the open block. No
-//! tenure of the history runs a Publish, so no checkpoint captures the fill.
+//! end stays at the suffix's start. In `Tail` C runs no capture pass, no round and no store step behind the fill, so
+//! the record stays in the open block. In either arm C's client reads the shard record once more at the loss and is
+//! refused. No tenure of the history runs a Publish, so no checkpoint captures the fill.
 //!
 //! The position ([`Position`]) is read with no GET, ahead of D's takeover, and each arm requires its own as a premise:
 //! the log's head and queue around the fill give the record's last block, and at the loss the durable prefix is C's
@@ -34,15 +35,14 @@
 //! suffix's open, the capture pass and the store steps, so the outage reaches no code of the owner, and the history
 //! shows nothing of how the duties or a serving window behave in one. It runs no position in which the store had
 //! certified the block and none in which the block's write is outstanding, whose neighbors are the arms `Landed` and
-//! `Lost` of `held_write`. D's load counts one unflushed tail in either arm, since C's suffix is the last of the
-//! ancestry and no tenure wrote the last block of its reservation, so the tail count tells no lost INSERT from none
-//! and names no object.
+//! `Lost` of `held_write`. The tail count tells no lost INSERT from none and names no object: C's suffix is the last of
+//! the ancestry and no tenure wrote the last block of its reservation, so the suffix has a hole in either arm, and a
+//! load counts a suffix's first hole alone. `Tail` alone asserts the count.
 
 use super::held_write::durable;
-use super::readmitted::{Hits, Tenured, firsts, loaded, read_sweep};
+use super::readmitted::{Sweep, Tenured, firsts, loaded, read_sweep};
 use super::*;
 use crate::failover::records::{CoveragePage, Suffix};
-use crate::failover::retire::Target;
 use crate::oracle::{ActionKind, OpId, Row};
 use crate::storage::checkpoint::{
     LostTries, PossiblyNamed, SuffixBounds, SuffixDue, WriteRefused, suffix_step,
@@ -102,8 +102,7 @@ impl OwnStore {
         let key = Key::Shard(world.shard);
         let held = client.read::<ShardRecord>(key);
         let held = held.expect("premise: C reads the shard record ahead of the outage");
-        let tenure = serving.tenure;
-        let session = crate::net::ownership::session_of(tenure.g as u32, tenure.a as u32);
+        let session = serving.owner.tenure().get();
         let named = held.value().checkpoint;
         let possible = PossiblyNamed::new((world.shard, session), layout(), named);
         faults.borrow_mut().outage(Some(C_ACTOR), 0, u64::MAX);
@@ -130,7 +129,7 @@ impl OwnStore {
     /// One store step of the tenure on the read C holds. Its premise: the step sampled the open log under C's own
     /// record, so it lost no try and returned the log's signals, none of which is due.
     fn step(&mut self, serving: &Serving<'_>) -> Result<Read<ShardRecord>, WriteRefused> {
-        let tenure = (self.held.clone(), Target::of(self.held.value()));
+        let tenure = (self.held.clone(), serving.owner.tenure().target());
         let mut lost = LostTries::default();
         let (stepped, due) = suffix_step(
             &mut self.client,
@@ -143,7 +142,7 @@ impl OwnStore {
         assert_eq!(
             (due, lost),
             (Some(SuffixDue::default()), LostTries::default()),
-            "premise: the store step samples C's open log"
+            "premise: the store step samples C's open log, and no handoff and no publication is due"
         );
         stepped
     }
@@ -165,9 +164,17 @@ impl OwnStore {
         );
     }
 
-    /// The store step behind the block's landing sends one write, which the outage stops ahead of the store. Under
-    /// [`bounds`] the certification of the block is the one write the step owes.
+    /// The store step behind the block's landing sends one write, which the outage stops ahead of the store. Its
+    /// premise: under [`bounds`] the log owes no extension, so the certification of the block is the one write the step
+    /// owes. The value of the stopped write is not read.
     fn refuses_the_certification(&mut self, serving: &Serving<'_>) {
+        let SuffixBounds { step, margin, .. } = bounds();
+        let extension = (serving.storage).with_suffix(|log| log.extension(step, margin));
+        assert_eq!(
+            extension,
+            Ok(None),
+            "premise: the log owes no extension of its reserved end behind the landed block"
+        );
         let sent = Sent {
             reads: 2,
             writes: 1,
@@ -192,9 +199,10 @@ struct Position {
     outage: bool,
     /// The last block of the INSERT's record.
     last: u64,
-    /// C's durable prefix, and the certified end of C's suffix in the store's record.
+    /// C's durable prefix, and the certified and the reserved end of C's suffix in the store's record.
     durable: u64,
     certified: u64,
+    reserved: u64,
     /// The commands and the undelivered completions that C's medium held.
     outstanding: usize,
     /// Whether the block's unit held the bytes it held before C attached, and whether it held the INSERT whole and
@@ -211,6 +219,8 @@ struct Seen {
     joined: Option<OpId>,
     /// The world's judgment of the whole history.
     judged: Result<Vec<Preserved>, Verdict>,
+    /// The oracle's judgment of the key groups that do not hold the fill.
+    others: Result<(), Verdict>,
 }
 
 /// C fills [`FILL`] with its log idle. Its premises: the fill's publication acknowledges it, its record lies whole in
@@ -231,7 +241,7 @@ fn acknowledged(world: &mut World, serving: &mut Serving<'_>) -> u64 {
     assert_eq!(
         (behind, blocks, asked_behind),
         (ends, 1, asked),
-        "premise: the fill's record lies in the open block, and its publication waited for no block and no store"
+        "premise: the fill's record lies in the open block, and its publication waited for no log block and no store"
     );
     last
 }
@@ -285,6 +295,7 @@ fn lose_c(world: &mut World, arm: Arm, joined: bool) -> Suffix {
             last,
             durable: durable(serving),
             certified: suffix.certified,
+            reserved: suffix.end,
             outstanding: serving.control.outstanding(),
             untouched: world.as_written(u64::from(unit)),
             inserted,
@@ -297,6 +308,7 @@ fn lose_c(world: &mut World, arm: Arm, joined: bool) -> Suffix {
             last: 0,
             durable: u64::from(landed),
             certified: 0,
+            reserved: 7,
             outstanding: 0,
             untouched: !landed,
             inserted: landed,
@@ -315,8 +327,8 @@ fn lose_c(world: &mut World, arm: Arm, joined: bool) -> Suffix {
 /// # Panics
 ///
 /// Where the record that D's takeover returned, from which its load reads, names other than A's checkpoint at cut 0,
-/// at or below the fill's block, with C's `suffix` the last behind it, and where the coverage that D fenced excludes a
-/// version of the fill's key.
+/// at or below the fill's block, with C's `suffix` the last behind it, and where the coverage page of the fill's key,
+/// as the store holds it behind D's tenure, is saturated or holds an entry.
 fn recovered(mut world: World, suffix: Suffix) -> Seen {
     world.designate_fresh();
     let recovery = |world: &mut World, serving: &mut Serving<'_>, outcome: MetadataOutcome| {
@@ -337,16 +349,17 @@ fn recovered(mut world: World, suffix: Suffix) -> Seen {
     let page = page.expect("premise: the coverage page reads").into_value();
     assert!(
         !page.saturated && page.entries.is_empty(),
-        "the coverage that D fenced excludes no version of the fill's key: {page:?}"
+        "the coverage page of the fill's key is unsaturated and empty behind D's tenure: {page:?}"
     );
-    let mut groups = world.key_groups().into_iter();
-    let group = groups.find(|group| group.contains(&FILL));
-    let history = world.history(group.as_deref());
+    let groups = world.key_groups().into_iter();
+    let (of_fill, others): (Vec<_>, Vec<_>) = groups.partition(|group| group.contains(&FILL));
+    let history = world.history(Some(&of_fill.concat()));
     let captured = |row: &&Row| row.kind == ActionKind::Captured && row.key() == Some(KeyId(FILL));
     Seen {
         d,
         joined: history.rows().iter().find(captured).map(|row| row.op),
         judged: world.judged(),
+        others: (others.iter()).try_for_each(|group| world.judged_group(group).map(drop)),
     }
 }
 
@@ -358,20 +371,21 @@ fn run(arm: Arm, joined: bool) -> Seen {
 }
 
 /// What each arm asks of D's recovery, with objects 1 to `kept` retained, the fill among them for `Kept` and not for
-/// `Tail`: the oracle passes the whole history with each retained entry served and none excused; the load installs
+/// `Tail`: [`World::judged`] passes the history with each retained entry served and none excused; the load installs
 /// those entries and counts no damage, no unread unit or block, no omission, no expiry and no other loss but its tails,
 /// which the judge leaves unread; and the GETs return the exact bytes of those objects and a miss for every other.
 ///
 /// # Errors
 ///
-/// The oracle's verdict where it is no pass, ahead of every other judgment.
+/// The verdict of [`World::judged`] where it is no pass, ahead of every other judgment: the history oracle's, the
+/// ownership monitor's or the report match's.
 fn judge_recovery(seen: &Seen, kept: u8) -> Result<(), Verdict> {
     let accounts = seen.judged.as_ref().map_err(|verdict| *verdict)?;
     let account = accounts.last().expect("D's activation names A's cut");
     assert_eq!(
         (account.members, account.served, account.excused.as_slice()),
         (u32::from(kept), u32::from(kept), [].as_slice()),
-        "D serves every retained entry and none is excused"
+        "the retained set holds {kept} entries, and D serves each and excuses none"
     );
     let warm = seen.d.report.warm;
     let mut clean = RecoveryReport::default().warm;
@@ -385,28 +399,20 @@ fn judge_recovery(seen: &Seen, kept: u8) -> Result<(), Verdict> {
         "D's load installs the retained entries and counts no loss but its tails"
     );
     assert_eq!(
-        answers(seen),
-        (
-            firsts(&(1..=kept).collect::<Vec<u8>>()),
-            vec![],
-            (kept + 1..=FILL).collect()
-        ),
+        seen.d.sweeps,
+        swept(kept),
         "each retained object hits with its exact bytes and every other object misses"
     );
     Ok(())
 }
 
-/// What D's one pass of GETs answered: each hit's object with its label, the hits whose bytes are not their label's, and
-/// the misses.
-fn answers(seen: &Seen) -> (Hits, Vec<u8>, Vec<u8>) {
-    let [sweep] = seen.d.sweeps.as_slice() else {
-        panic!("D reads every object once behind its open load");
-    };
-    (
-        sweep.hits.clone(),
-        sweep.inexact.clone(),
-        sweep.missed.clone(),
-    )
+/// D's one pass of GETs, in which objects 1 to `kept` hit with their exact bytes, every other object misses and no GET
+/// ends any other way.
+fn swept(kept: u8) -> [Sweep; 1] {
+    let mut sweep = Sweep::default();
+    sweep.hits = firsts(&(1..=kept).collect::<Vec<u8>>());
+    sweep.missed = (kept + 1..=FILL).collect();
+    [sweep]
 }
 
 /// A fill acknowledged under the outage whose block landed ahead of the loss, at the certified end that the outage
@@ -414,7 +420,7 @@ fn answers(seen: &Seen) -> (Hits, Vec<u8>, Vec<u8>) {
 #[test]
 fn a_fill_whose_block_landed_uncertified_ahead_of_the_loss_is_served_its_exact_bytes() {
     let seen = run(Arm::Kept, true);
-    judge_recovery(&seen, FILL).expect("the oracle passes with the fill retained");
+    judge_recovery(&seen, FILL).expect("the judgment passes with the fill retained");
 }
 
 /// A fill acknowledged under the outage whose record was in the open block at the loss: the next recovery installs the
@@ -422,7 +428,8 @@ fn a_fill_whose_block_landed_uncertified_ahead_of_the_loss_is_served_its_exact_b
 #[test]
 fn a_fill_left_in_the_open_block_at_the_loss_misses_behind_a_load_that_counts_a_tail() {
     let seen = run(Arm::Tail, false);
-    judge_recovery(&seen, FILL - 1).expect("the oracle passes with the fill off the retained set");
+    judge_recovery(&seen, FILL - 1)
+        .expect("the judgment passes with the fill off the retained set");
     assert_eq!(
         seen.d.report.warm.suffix_tails, 1,
         "D's load counts the unflushed tail of C's suffix"
@@ -440,15 +447,20 @@ fn control_a_fill_joined_to_the_retained_set_with_its_block_off_the_medium_fails
     let Err(Verdict::Violation(broken)) = judge_recovery(&seen, FILL) else {
         panic!("the joined fill fails the oracle: {:?}", seen.judged);
     };
+    // An op counts from the start of its key group's history, so it names the fill only where every other group passes.
+    assert_eq!(
+        seen.others,
+        Ok(()),
+        "every key group without the fill passes"
+    );
     assert_eq!(
         (broken.obligation, broken.rule.text(), Some(broken.op)),
         (Obligation::Restart, lost, seen.joined),
         "the oracle fails the joined fill"
     );
-    // Operations count from the start of each key group's history, so the fill's op alone does not name the fill.
     assert_eq!(
-        answers(&seen),
-        (firsts(&[1, 2, 3, 4]), vec![], vec![FILL]),
+        seen.d.sweeps,
+        swept(FILL - 1),
         "D serves every object but the fill"
     );
 }
