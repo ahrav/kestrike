@@ -1,9 +1,0 @@
-{
-  "id": "contract-change-a-kill-restart-holds-in-the-fleet-world",
-  "kind": "contract-change",
-  "changed": "One sentence of the reference of the obligation record a-kill-restart-holds-in-the-fleet-world. The record read that the product's own hand from the status cell to a host agent was not written yet and that Agent::new was called in test files alone. The supervisor's shell of a lab build now builds one host agent behind its read of the state directory's host key and assignment, through the one construction in crates/kestrike/src/bind/mod.rs, and takes the volume's cell for it twice behind each turn's poll and ahead of each start (crates/kestrike/src/bind/supervise/agent.rs). The sentence now states that hand and that call. The record's invariant, its tests and its controls stand as they were: the fleet still samples a killed owner's final status itself, and no case of the record runs the shell.",
-  "property_action": {
-    "action": "none",
-    "reason": "No property is added or changed: the sentence states where the product's hand from the cell to an agent stands, which the record names as outside what its cases run. The order in which that agent takes a supervised volume's statuses is the record agent-orders-a-volume-s-statuses-by-incarnation, whose invariant keeps its words."
-  }
-}
