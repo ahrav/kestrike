@@ -47,6 +47,7 @@ struct Stepped {
     call_us: Option<u64>,
     now_us: Rc<Cell<u64>>,
     read_at: Rc<RefCell<Vec<u64>>>,
+    order: Log,
 }
 
 impl Stepped {
@@ -59,6 +60,7 @@ impl Stepped {
             call_us: None,
             now_us: Rc::default(),
             read_at: Rc::default(),
+            order: Log::default(),
         }
     }
 
@@ -87,6 +89,7 @@ impl Store for Stepped {
 
     fn write(&mut self, key: &Key, write: &Write) -> Outcome {
         self.asks();
+        self.order.borrow_mut().push("write");
         self.spends();
         self.inner.write(key, write)
     }
@@ -190,6 +193,7 @@ fn spare_holder() -> Holder {
 struct Later {
     first: Option<Plane>,
     then: Plane,
+    order: Log,
 }
 
 impl Later {
@@ -197,16 +201,20 @@ impl Later {
         Self {
             first: Some(plane()),
             then,
+            order: Log::default(),
         }
     }
 }
 
 impl ControlPlane for Later {
     fn attachments(&mut self, volume: &VolumeId) -> Result<Vec<String>, Unlisted> {
-        match self.first.take() {
+        let listed = match self.first.take() {
             Some(mut first) => first.attachments(volume),
             None => self.then.attachments(volume),
-        }
+        };
+        let answer = listed.as_ref().map_or("no listing", |_| "listing");
+        self.order.borrow_mut().push(answer);
+        listed
     }
 }
 
@@ -558,9 +566,20 @@ fn a_listing_that_fails_inside_the_settlement_is_asked_again_in_the_next_round()
     let store = awaiting(&[LOST]);
     let mut host = Host::new();
     let mut listing = Later::new(Plane { down: 1, ..plane() });
-    let end = host.start_as(&holder(), store.clone(), MemLog::default(), &mut listing);
+    let stepped = Stepped::over(&store, 0, || ());
+    listing.order = Rc::clone(&stepped.order);
+    let end = host.start_as(&holder(), stepped, MemLog::default(), &mut listing);
     assert_eq!((end, host.commands()), (Ok(1), COMMANDS.to_vec()));
     assert_eq!((bumps(&store), shard_now(&store)), (1, shard_record(1)));
+    let through_the_second_bump = [
+        "listing",
+        "write",
+        "write",
+        "no listing",
+        "listing",
+        "write",
+    ];
+    assert_eq!(listing.order.borrow()[..6], through_the_second_bump);
 }
 
 #[test]
@@ -582,8 +601,15 @@ fn a_round_whose_reads_outlast_the_span_sends_no_bump() {
 
 #[test]
 fn a_second_host_that_reached_its_boundary_behind_a_flip_keeps_the_shard_from_both_late_bumps() {
-    for at in [VOLUME_REREAD, SETTLING_READ, SECOND_BUMP] {
-        let store = awaiting(&[Arm::Hold]);
+    let first_alone: &[Arm] = &[Arm::Hold];
+    let both: &[Arm] = &[Arm::Hold, Arm::Pass, Arm::Pass, Arm::Hold];
+    for (arms, at, held) in [
+        (first_alone, VOLUME_REREAD, 1),
+        (first_alone, SETTLING_READ, 1),
+        (first_alone, SECOND_BUMP, 1),
+        (both, SECOND_BUMP + 1, 2),
+    ] {
+        let store = awaiting(arms);
         let shared = store.clone();
         let seen = Rc::new(RefCell::new(None));
         let ran = Rc::clone(&seen);
@@ -613,7 +639,8 @@ fn a_second_host_that_reached_its_boundary_behind_a_flip_keeps_the_shard_from_bo
             (spare_holder().host, spare_holder().volume, 1),
             "{at}"
         );
-        assert_eq!(late, [Outcome::NotCommitted(Refusal::Condition)], "{at}");
+        let refused = vec![Outcome::NotCommitted(Refusal::Condition); held];
+        assert_eq!(late, refused, "{at}: each bump the store held");
         assert_eq!((end, host.commands()), (unknown(), vec![]), "{at}");
         assert_eq!(shard_now(&store), owned, "{at}: the second host's tenure");
         assert_eq!(bumps(&store), 1, "{at}: the second host's bump alone");
