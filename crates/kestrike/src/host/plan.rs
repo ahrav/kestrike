@@ -128,7 +128,13 @@
 //! sizing of 256 keys or fewer therefore holds four changes a key of one client in one tenure that does not
 //! roll. A larger sizing, the lab configuration's 1,024 keys among them, takes 1,027 such changes a tenure, and
 //! four changes a key take it one tenure for each 256 keys. The ceiling stands where the warm attach's bounds
-//! fit the start's budget, as the text on that charge above states.
+//! fit the start's budget, as the text on that charge above states. It is sized for the most entries the engine
+//! budget admits, and a sizing of fewer entries leaves the start's budget room for more blocks:
+//! [`Plan::with_region`] plans a region that its caller names in the place of the four a key, up to the blocks
+//! whose full replay fits the start's budget beside the warm attach's bounds for the sizing's own entries and
+//! 160 MiB ([`Plan::region_ceiling`]). A case of this module holds a tenure over the lab configuration's widest
+//! region, 9,795 blocks, to a PUT for each block and a warm restart behind them. No program of this tree names
+//! a region: each plans by [`Plan::of`].
 //!
 //! A session holds four request slots and a peer's share of the owner's table of eight is four, so the share
 //! refuses no GET that a client's session lets it send once the peer's earlier requests have left the table, and
@@ -182,7 +188,8 @@ use super::lane::Plane;
 use crate::bind::{NvmeBinding, identity_reach};
 use crate::failover::planned::Deadline;
 use crate::failover::records::{
-    Layout, MAX_ROOT_UNIT, Reach, ShardRecord, UNIT_ENTRIES, VolumeRecord, prefix_floor, slot_units,
+    Layout, MAX_ROOT_UNIT, NamedCheckpoint, Reach, ShardRecord, Suffix, UNIT_ENTRIES, VolumeRecord,
+    prefix_floor, slot_units,
 };
 use crate::index::{IndexConfig, Ratio, ShardLimits, ValidatedIndex, shard_room};
 use crate::native::{DataplaneConfig, DmaPolicy, SOURCE_PORTS, Station, Wire};
@@ -190,16 +197,16 @@ use crate::net::{
     Caps, EndpointConfig, EndpointConfigError, FollowConfig, OwnerConfig, PutConfig, ServeConfig,
 };
 
-use crate::storage::checkpoint::{READ_LEN, SuffixBounds, SuffixLimits, WINDOWS};
+use crate::storage::checkpoint::{READ_LEN, SlotReader, SuffixBounds, SuffixLimits, WINDOWS};
 use crate::storage::device::MAX_COMMAND;
 use crate::storage::page_coverage::loaded_within;
 
 use crate::storage::{
     AttachShape, BufferConfig, CaptureConfig, CapturePolicy, Cleanup, ClockContract, ClockScale,
-    CpuSet, EXTENT_PAYLOAD, EngineBudget, FeedContract, HostShare, HugepageSize, IO_UNIT, NodeMask,
-    PlacementConfig, Platform, PoolKind, PoolSpec, RecordConfig, RecoveryLimits, SpdkConfig,
-    Storage, StorageCharges, StorageConfig, TickConfig, ValidatedBufferConfig, ValidatedConfig,
-    VolumeConfig, VolumeWatermarks,
+    CpuSet, EXTENT_PAYLOAD, EngineBudget, FeedContract, HostShare, HugepageSize, IO_UNIT,
+    LoadLimits, NodeMask, PlacementConfig, Platform, PoolKind, PoolSpec, RecordConfig,
+    RecoveryLimits, SpdkConfig, Storage, StorageCharges, StorageConfig, TickConfig,
+    ValidatedBufferConfig, ValidatedConfig, VolumeConfig, VolumeWatermarks,
 };
 
 /// The three keys of the configuration that size the storage.
@@ -242,6 +249,11 @@ const CHANGES_A_KEY: u64 = 4;
 /// together; a case of this module holds the sum with the storage's own estimate of the slot decode and the
 /// replay.
 const JOURNAL_MAX: u64 = 1024;
+/// The bytes of the start's budget that a region above [`JOURNAL_MAX`] blocks leaves free beside the warm attach's
+/// bounds and the side list: the bracket under which the ceiling's case holds the slack of the largest sizing.
+const JOURNAL_RESERVE: usize = 160 << 20;
+/// The warm attach's bound for an entry beside the slot decode, as the ceiling's case reads it.
+const WARM_ENTRY: usize = 136;
 /// The layout reserves capacity for `SPARE` objects beyond `keys_max`.
 const SPARE: u32 = 64;
 /// The widest guard a warm load's input holds, in bytes.
@@ -385,12 +397,66 @@ pub fn recovery_cpus() -> Result<(CpuSet, u32), String> {
     Ok((cpus, owner))
 }
 
-/// The volume record's layout for `keys` keys whose largest object holds `largest` bytes: [`SLOTS`] checkpoint
-/// slots for the entry cap and, beyond them, a delta block for each of [`CHANGES_A_KEY`] changes a key, held
-/// between [`JOURNAL_MIN`] and [`JOURNAL_MAX`], rounded up to the root's unit. The rounding adds three blocks for
-/// every sizing: the slots end one unit past a multiple of the root's four, and the blocks asked are a multiple
-/// of four.
-fn layout(keys: u64, largest: u64, spare: u32) -> Result<Layout, String> {
+/// The most delta blocks a layout of `entries` entries asks, ahead of the three of the root's rounding:
+/// [`JOURNAL_MAX`], or where the start's budget holds more, the blocks whose full replay fits it beside the warm
+/// attach's other bounds for those entries, the side list of that many entries and [`JOURNAL_RESERVE`], in whole
+/// steps of a reservation. The terms are the ceiling's case's: the storage's estimate of the slot decode and of
+/// one block's replay, read in one window of [`READ_LEN`] into one destination under the guard's widest payload,
+/// [`WARM_ENTRY`] bytes an entry with the guard's two copies and a window, and the policy's charge.
+fn journal_ceiling(entries: u32, slot_units: u32, floor: u64) -> u64 {
+    let room = || {
+        let slots = entries as usize;
+        let units = (floor.checked_add(JOURNAL_MIN))?
+            .checked_next_multiple_of(MAX_ROOT_UNIT / IO_UNIT as u64)?;
+        let least = Layout {
+            units,
+            slots: SLOTS as u32,
+            slot_units,
+            entries,
+        };
+        let words = (GUARD_LIMIT / 8).checked_sub(slots.div_ceil(64))?;
+        let limits = LoadLimits {
+            payload_start: 0,
+            payload_end: words as u64 * 64,
+            reserve_units: 1,
+            slot_count: slots,
+            n_max: slots,
+            record_chunk_len: CHUNK,
+        };
+        let named = NamedCheckpoint {
+            units: slot_units,
+            ..NamedCheckpoint::default()
+        };
+        let estimate = |blocks: u64| {
+            let suffix = Suffix {
+                session: 1,
+                start: 0,
+                certified: blocks,
+                end: blocks,
+            };
+            let manifest = (named, 0, &[suffix][..]);
+            SlotReader::estimate(&least, manifest, (&limits, SHARDS), (READ_LEN, 1)).ok()
+        };
+        let (bare, one) = (estimate(0)?, estimate(1)?);
+        let block = one.checked_sub(bare).filter(|block| *block > 0)?;
+        let warm =
+            (slots.checked_mul(WARM_ENTRY))?.checked_add(2 * GUARD_LIMIT + READ_LEN as usize)?;
+        let mut side = EngineBudget::new(BUDGET);
+        CapturePolicy::new(capture(slots), 0, &mut side).ok()?;
+        let held = (bare.checked_add(warm))?
+            .checked_add(side.used())?
+            .checked_add(JOURNAL_RESERVE)?;
+        // The root's rounding adds up to three blocks to the region a layout asks, and their replay is held too.
+        let rounding = MAX_ROOT_UNIT / IO_UNIT as u64 - 1;
+        let blocks = ((BUDGET.checked_sub(held)? / block) as u64).checked_sub(rounding)?;
+        Some(blocks - blocks % SUFFIX.step)
+    };
+    room().map_or(JOURNAL_MAX, |blocks| blocks.max(JOURNAL_MAX))
+}
+
+/// The entry cap of `keys` keys and `spare` more whose largest object holds `largest` bytes, with the prefix
+/// floor of [`SLOTS`] checkpoint slots for it and one slot's units.
+fn entry_cap(keys: u64, largest: u64, spare: u32) -> Result<(u32, u64, u32), String> {
     let extents = largest.div_ceil(EXTENT_PAYLOAD);
     let cap = (keys.checked_add(u64::from(spare)))
         .and_then(|objects| objects.checked_mul(extents))
@@ -398,7 +464,41 @@ fn layout(keys: u64, largest: u64, spare: u32) -> Result<Layout, String> {
     let entries = u32::try_from(cap).map_err(|_| "the entry cap passes its type")?;
     let floor = prefix_floor(SLOTS, cap).ok_or("the entry cap has no prefix floor")?;
     let slot = u32::try_from(slot_units(cap)).map_err(|_| "the slot's units pass their type")?;
-    let journal = (keys.saturating_mul(CHANGES_A_KEY)).clamp(JOURNAL_MIN, JOURNAL_MAX);
+    Ok((entries, floor, slot))
+}
+
+/// The volume record's layout for `keys` keys whose largest object holds `largest` bytes: [`SLOTS`] checkpoint
+/// slots for the entry cap and, beyond them, a delta block for each of [`CHANGES_A_KEY`] changes a key, held
+/// between [`JOURNAL_MIN`] and [`JOURNAL_MAX`], rounded up to the root's unit. The rounding adds three blocks for
+/// every sizing: the slots end one unit past a multiple of the root's four, and the blocks asked are a multiple
+/// of four.
+fn layout(keys: u64, largest: u64, spare: u32) -> Result<Layout, String> {
+    layout_over(keys, largest, spare, None)
+}
+
+/// [`layout`] where `region` is `None`. A `region` of `Some(blocks)` asks that many delta blocks in the place of
+/// the four a key: a multiple of four between [`JOURNAL_MIN`] and [`journal_ceiling`] of the layout's entries,
+/// so a full region's replay fits the start's budget beside the warm attach's other bounds for those entries.
+///
+/// # Errors
+///
+/// The words of an entry cap outside its type, and of a region outside those bounds, which name the bounds.
+fn layout_over(keys: u64, largest: u64, spare: u32, region: Option<u64>) -> Result<Layout, String> {
+    let (entries, floor, slot) = entry_cap(keys, largest, spare)?;
+    let journal = match region {
+        None => (keys.saturating_mul(CHANGES_A_KEY)).clamp(JOURNAL_MIN, JOURNAL_MAX),
+        Some(blocks) => {
+            let ceiling = journal_ceiling(entries, slot, floor);
+            if !(JOURNAL_MIN..=ceiling).contains(&blocks) || blocks % 4 != 0 {
+                return Err(format!(
+                    "a delta region of {blocks} blocks is refused: a layout of {entries} entries takes a \
+                     multiple of four from {JOURNAL_MIN} to {ceiling}, the most whose full replay the start's \
+                     budget holds beside the warm attach's other bounds"
+                ));
+            }
+            blocks
+        }
+    };
     let units = (floor.checked_add(journal))
         .and_then(|units| units.checked_next_multiple_of(MAX_ROOT_UNIT / IO_UNIT as u64))
         .ok_or("the metadata prefix passes its type")?;
@@ -703,6 +803,40 @@ impl Plan {
         recovery: CpuSet,
         mapped: Option<&NvmeBinding>,
     ) -> Result<Self, Refused> {
+        Self::over(config, recovery, mapped, None)
+    }
+
+    /// The plan of `config` over a delta region of `blocks` blocks in the place of the four a key that
+    /// [`Plan::of`] asks: every other value is that plan's.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Plan::of`], and the entry cap's two keys for a region outside the bounds [`layout_over`]
+    /// states.
+    pub fn with_region(
+        config: &Config,
+        recovery: CpuSet,
+        mapped: Option<&NvmeBinding>,
+        blocks: u64,
+    ) -> Result<Self, Refused> {
+        Self::over(config, recovery, mapped, Some(blocks))
+    }
+
+    /// The most delta blocks [`Plan::with_region`] admits for `config`'s sizing, ahead of the three of the
+    /// root's rounding; `None` for a largest object or an entry cap that [`Plan::of`] refuses.
+    pub fn region_ceiling(config: &Config) -> Option<u64> {
+        let largest = (config.object_bytes <= OBJECT_LIMIT)
+            .then(|| config.object_bytes.checked_add(METADATA_CAP as u64))??;
+        let (entries, floor, slot) = entry_cap(config.keys_max, largest, SPARE).ok()?;
+        Some(journal_ceiling(entries, slot, floor))
+    }
+
+    fn over(
+        config: &Config,
+        recovery: CpuSet,
+        mapped: Option<&NvmeBinding>,
+        region: Option<u64>,
+    ) -> Result<Self, Refused> {
         let shape = mapped.map_or(AttachShape::EBS, |entry| {
             AttachShape::expected(entry.kind, CHUNK)
         });
@@ -722,7 +856,8 @@ impl Plan {
             ))
         })?;
         let caps = owner(config.endpoint);
-        let layout = layout(config.keys_max, largest as u64, SPARE).map_err(refused(&ENTRIES))?;
+        let layout = layout_over(config.keys_max, largest as u64, SPARE, region)
+            .map_err(refused(&ENTRIES))?;
         let keys = usize::try_from(config.keys_max)
             .map_err(|_| typed(&KEYS, "the key count passes its type"))?;
         // The storage's object slots are the layout's entry cap, and the index admits an entry for each slot, so

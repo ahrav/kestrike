@@ -26,8 +26,8 @@ use crate::failover::fresh::tests as fresh_tests;
 use crate::failover::fresh::tests::volume_record;
 use crate::failover::reconcile::{ReconcileError, Reconciler, StandbyGate};
 use crate::failover::records::{
-    Ancestry, CodecError, CoveragePage, ERA, Host, MAX_ROOT_UNIT, NamedCheckpoint, Namespace,
-    Reach, Record, ShardRecord, Suffix, VolumeRecord, delta_blocks,
+    Ancestry, CodecError, CoveragePage, ERA, Host, Layout, MAX_ROOT_UNIT, NamedCheckpoint,
+    Namespace, Reach, Record, ShardRecord, Suffix, VolumeRecord, delta_blocks,
 };
 use crate::failover::report::RecoveryStatus;
 use crate::failover::restart::FENCE_ROUNDS;
@@ -1626,8 +1626,10 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
         depth: plan.depth(),
         tick: TICK,
     };
+    // A warm bootstrap replays the region's blocks, so its bound is the lab's 4,000 rounds for each 1,027 of them.
+    let bound = 4_000 * delta_blocks(&plan.layout()).div_ceil(1_027);
     let bootstrap = || {
-        assert!(turn.get() < 4_000, "the bootstrap never ended");
+        assert!(turn.get() < bound, "the bootstrap never ended");
         control.tick(64);
         round()
     };
@@ -2298,15 +2300,38 @@ fn a_power_cut_behind_an_acknowledged_put_on_a_fresh_volume_restarts_warm_on_the
 /// a few blocks more for the volume's roots and the slot.
 #[test]
 fn a_tenure_at_its_journals_bound_refuses_puts_and_restarts_warm_on_its_objects() {
-    const KEYS: u64 = 8;
     // The lab configuration, under the endpoint identifier that the fixture's client names.
     let config = Config {
         endpoint: OWNER.endpoint,
         ..configured()
     };
     let plan = planned(&config).expect("the lab configuration plans");
-    assert_eq!(delta_blocks(&plan.layout()), 1027);
-    let volume = Volume::fresh(&plan, config.volume_bytes);
+    bound_and_restart(&config, &plan, 1027);
+}
+
+/// The same tenure and restart over the widest region the start's budget holds for the lab configuration's
+/// entries: 9,792 blocks and the three of the root's rounding. One client's PUTs, a round trip apart, take a
+/// block each, so the tenure publishes 9,795 of them where the plan's own region takes 1,027, and the restart
+/// behind the power cut replays the whole region warm inside the same budget of the start.
+#[test]
+fn a_tenure_over_the_budgets_region_publishes_a_put_for_each_of_its_blocks_and_restarts_warm() {
+    let config = Config {
+        endpoint: OWNER.endpoint,
+        ..configured()
+    };
+    assert_eq!(Plan::region_ceiling(&config), Some(9_792));
+    let plan = Plan::with_region(&config, cpus(), None, 9_792).expect("the ceiling's region plans");
+    bound_and_restart(&config, &plan, 9_795);
+}
+
+/// The tenure of `plan` at the bound of its region of `blocks` blocks, the power cut there and the restart, as
+/// the two cases above state them.
+fn bound_and_restart(config: &Config, plan: &Plan, blocks: u64) {
+    const KEYS: u64 = 8;
+    // The last version of `key` behind `blocks` PUTs over the eight keys in turn.
+    let last_version = |key: u64| blocks / KEYS - u64::from(key >= blocks % KEYS);
+    assert_eq!(delta_blocks(&plan.layout()), blocks);
+    let volume = Volume::fresh(plan, config.volume_bytes);
     // Each PUT's bytes name its key and its version, so a served object says which version it is.
     let object = |key: u64, version: u64| {
         let mut bytes = vec![0x5A_u8; 1024];
@@ -2360,16 +2385,16 @@ fn a_tenure_at_its_journals_bound_refuses_puts_and_restarts_warm_on_its_objects(
         }
     };
     let fresh = (Role::Fresh, &volume);
-    tenure(&plan, config.volume_bytes, fresh, (1, true), script);
-    assert_eq!(published, 1027);
+    tenure(plan, config.volume_bytes, fresh, (1, true), script);
+    assert_eq!(published, blocks);
     let cut = cut.expect("the power was cut at the bound");
     // The record the restart loads names the whole region for replay: its cut stands at the region's first block,
-    // and its one suffix starts there and certifies and ends at the 1,027th.
+    // and its one suffix starts there and certifies and ends at the region's last.
     let stored = cut.shard();
     let spans: Vec<_> = (stored.ancestry.as_slice().iter())
         .map(|suffix| (suffix.start, suffix.certified, suffix.end))
         .collect();
-    assert_eq!((stored.cut, spans), (0, vec![(0, 1027, 1027)]));
+    assert_eq!((stored.cut, spans), (0, vec![(0, blocks, blocks)]));
 
     let (mut fetch, mut served) = (None, Vec::new());
     let (mut upload, mut taken, mut rounds) = (None, false, 0_u64);
@@ -2389,24 +2414,22 @@ fn a_tenure_at_its_journals_bound_refuses_puts_and_restarts_warm_on_its_objects(
             return;
         }
         let client = &mut round.clients[0];
-        let bytes = object(0, 129);
-        match put(client, &mut upload, (object_key(1), 129), &bytes, round.now).0 {
+        let next = last_version(0) + 1;
+        let (named, bytes) = ((object_key(1), next), object(0, next));
+        match put(client, &mut upload, named, &bytes, round.now).0 {
             Some(UploadOutcome::Published) => taken = true,
             Some(UploadOutcome::Failed(Status::ObjectPressure)) | None => {}
             Some(other) => panic!("the restart's PUT ended {other:?}"),
         }
     };
     let restart = (Role::Restart, &cut);
-    let (exit, warm) = tenure(&plan, config.volume_bytes, restart, (1, true), script);
+    let (exit, warm) = tenure(plan, config.volume_bytes, restart, (1, true), script);
     assert_eq!((exit, warm), (Exit::Stopped, true));
-    assert!(reads < 64, "{reads} reads");
+    // A window of 256 KiB holds 64 blocks, and the bring-up reads fewer than 47 blocks beside the region's
+    // windows: 1,027 blocks take fewer than 64 reads.
+    assert!(reads < blocks.div_ceil(64) as usize + 47, "{reads} reads");
     // Of 1,027 PUTs over eight keys the first three keys end at version 128 and the other five at 127.
-    let last = |key: u64| {
-        (
-            Fetched::Complete,
-            object(key, if key < 3 { 128 } else { 127 }),
-        )
-    };
+    let last = |key: u64| (Fetched::Complete, object(key, last_version(key)));
     assert_eq!(served, (0..KEYS).map(last).collect::<Vec<_>>());
     assert!(taken, "the restarted tenure takes no PUT");
     // The restarted tenure's log opened behind a checkpoint of its own: the second slot, the first capture of
@@ -2422,7 +2445,7 @@ fn a_tenure_at_its_journals_bound_refuses_puts_and_restarts_warm_on_its_objects(
     let starts: Vec<_> = (record.ancestry.as_slice().iter())
         .map(|suffix| suffix.start)
         .collect();
-    assert_eq!((record.cut, starts), (1027, vec![1027]));
+    assert_eq!((record.cut, starts), (blocks, vec![blocks]));
 }
 
 #[path = "plan_roll_tests.rs"]
@@ -3884,6 +3907,92 @@ fn a_full_journal_at_the_ceiling_fits_the_starts_budget_beside_the_warm_attachs_
     assert!(sum <= BUDGET, "{read} + {warm} + {}", side.used());
     assert_eq!(blocks, 1_027);
     assert!(BUDGET - sum < 160 << 20, "{sum}");
+}
+
+/// A region at the ceiling of its sizing fits the start's budget beside the warm attach's bounds and the side
+/// list with 160 MiB to spare, and a region one reservation step wider does not, for each sizing whose ceiling
+/// stands above the plan's own 1,024 blocks. The terms are those of the case above, read for the sizing's own
+/// entries: the storage's estimate of the slot decode and the replay of the region's every block, 136 bytes an
+/// entry with the guard's two copies and a window, and the charge of the plan's own policy. The plan refuses
+/// four blocks above the ceiling with the bounds in its words, and at the largest sizing the engine budget
+/// admits the ceiling is the plan's own.
+#[test]
+fn a_region_at_its_sizings_ceiling_leaves_the_starts_budget_160_mib_and_a_step_more_does_not() {
+    const RESERVE: usize = 160 << 20;
+    let sized = |keys_max| Config {
+        keys_max,
+        object_bytes: 1 << 10,
+        ..configured()
+    };
+    let mut ceilings = Vec::new();
+    for keys_max in [1024, 65_536, 262_144, 1_000_000, 1_533_858, 1_760_860] {
+        let config = sized(keys_max);
+        let ceiling = Plan::region_ceiling(&config).expect("the sizing has a ceiling");
+        ceilings.push(ceiling);
+        let plan = Plan::with_region(&config, cpus(), None, ceiling).expect("the ceiling plans");
+        let layout = plan.layout();
+        assert_eq!(delta_blocks(&layout), ceiling + 3);
+        let entries = layout.entries as usize;
+        let limits = LoadLimits {
+            payload_start: 0,
+            payload_end: ((1 << 23) - entries.div_ceil(64) as u64) * 64,
+            reserve_units: 1,
+            slot_count: entries,
+            n_max: entries,
+            record_chunk_len: 8192,
+        };
+        let named = NamedCheckpoint {
+            units: layout.slot_units,
+            ..NamedCheckpoint::default()
+        };
+        let mut side = EngineBudget::new(BUDGET);
+        CapturePolicy::new(plan.capture, 0, &mut side).expect("the sizing's side list alone");
+        let warm = entries * 136 + 2 * (1 << 26) + 262_144;
+        // A region of `blocks` blocks over the sizing's slots, and the sum for a suffix of its every block.
+        let sum = |blocks: u64| {
+            let layout = Layout {
+                units: layout.units - delta_blocks(&layout) + blocks,
+                ..layout
+            };
+            let full = Suffix {
+                session: 1,
+                start: 0,
+                certified: blocks,
+                end: blocks,
+            };
+            let read =
+                SlotReader::estimate(&layout, (named, 0, &[full][..]), (&limits, 1), (262_144, 1));
+            read.expect("an estimate inside its type") + warm + side.used()
+        };
+        assert!(
+            sum(ceiling + 3) + RESERVE <= BUDGET,
+            "{keys_max} keys: {}",
+            sum(ceiling + 3)
+        );
+        assert!(
+            sum(ceiling + 64 + 3) + RESERVE > BUDGET,
+            "{keys_max} keys: {}",
+            sum(ceiling + 64 + 3)
+        );
+        let refused = Plan::with_region(&config, cpus(), None, ceiling + 4).unwrap_err();
+        let words = format!("a multiple of four from 256 to {ceiling}, the most whose full replay");
+        assert!(refused.refusal.contains(&words), "{}", refused.refusal);
+        assert_eq!(refused.keys, &["keys_max", "object_bytes"][..]);
+    }
+    // More entries leave the region fewer blocks, and each of these sizings more than the plan's own 1,024.
+    assert!(
+        ceilings.is_sorted_by(|wider, narrower| wider > narrower),
+        "{ceilings:?}"
+    );
+    assert!(
+        ceilings.iter().all(|ceiling| *ceiling > 1_024),
+        "{ceilings:?}"
+    );
+    assert_eq!(Plan::region_ceiling(&sized(1_834_944)), Some(1_024));
+    let own = planned(&sized(1_834_944)).expect("the sizing plans");
+    let named =
+        Plan::with_region(&sized(1_834_944), cpus(), None, 1_024).expect("the plan's own region");
+    assert_eq!(named.layout(), own.layout());
 }
 
 fn full_pages(record: &ShardRecord) -> Vec<Vec<u8>> {
