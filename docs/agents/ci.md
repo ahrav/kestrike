@@ -3873,8 +3873,10 @@ one.
                          at or after its file's `from`; with none the shard ends as `roles.json` names it, since a
                          version before the span may be followed by one the collection lacks.
   others-keep-owner      clause 2: every version a shard the target did not own holds after its reference names the
-                         reference's owner; a change of a shard with no role on the target meets the guardrail "a
-                         takeover of a shard with no role on the stopped host".
+                         reference's owner, and names the target standby only where the shard's last reference
+                         version does; a change of owner of a shard with no role on the target meets the guardrail
+                         "a takeover of a shard with no role on the stopped host", and a version that names the
+                         target standby meets none.
   no-volume-created      clause 3: `provider.jsonl` holds no volume created in the run window and no CreateVolume call
                          by the reconciler principal in it, the guardrail "any CreateVolume by the reconciler
                          principal".
