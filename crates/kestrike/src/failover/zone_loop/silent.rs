@@ -145,6 +145,8 @@ thread_local! {
     pub(crate) static UNWAITED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// When `UNQUIET` is true, `quiet_beside` returns false for every standby.
     pub(crate) static UNQUIET: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// When `WAITS_US` holds a value, it takes the place of `STANDBY_WAIT_US` in the bound of a standby's silence.
+    pub(crate) static WAITS_US: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
 }
 
 impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
@@ -165,6 +167,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             BTreeSet::new(),
         );
         let bound_us = self.bounds.standby_silent_us();
+        #[cfg(test)]
+        let bound_us = WAITS_US.get().map_or(bound_us, |wait_us| {
+            wait_us.saturating_add(self.bounds.fresh_us())
+        });
         let reports = &self.reports;
         // A wait for the mark's standby, shard, and volume clears the return mark when `at_us >= since_us`.
         // A survey clears every mark when it occurs more than `self.bounds.fresh_us()` after the previous survey.
