@@ -184,8 +184,8 @@ pub(crate) enum Scenario {
     /// H0's loss of [`Scenario::Reenroll`]; inside the census read of loop 0's first designation after the loss,
     /// another writer moves that shard's census slot to another running host.
     SlotMoved,
-    /// H0, H1 and H2 of `trio`, the hosts of its largest partition, crash at once. Three suspects reach the host
-    /// agent's self-suspicion threshold (`host::agent::SELF_SUSPECT`), so no takeover starts (FC12).
+    /// H0, H2 and H6 of `trio` crash simultaneously. The three suspects span two partitions and reach
+    /// `host::agent::SELF_SUSPECT`, so the host agent suppresses takeover.
     PartitionLossAt,
     /// The loss of [`Scenario::PartitionLossAt`] with the reconciler running. Self-suspicion holds the standbys'
     /// nominations until the reconciler's designation for s2 removes the lost H2 from s2's record, and the standbys
@@ -638,7 +638,7 @@ impl Scenario {
     /// Refuses a shape the scenario's script cannot run: a reconciler scenario needs one zone outside the `az` and
     /// `large` layouts, the two-reconciler scenario two reconcilers, and a script that names hosts or cells by index
     /// the layout it indexes, `tiny` for an enrollment crash cell that is not fresh and a replacement crash cell, `az`
-    /// for a zone script, `trio` for the two scripts that lose its largest partition, `large` for the drawn cycles
+    /// for a zone script, `trio` for the two scripts, `large` for the drawn cycles
     /// and `small` for every other host or reconciler script, a fresh enrollment crash cell among them. A crash-table
     /// scenario, of enrollment or of replacement, needs one reconciler: `Fleet::aim` arms a cell only for
     /// reconciler 0. The drawn cycles need one or two reconcilers, since a drawn reconciler fault names one of its
@@ -3304,7 +3304,7 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
             ]
         }
         Scenario::PartitionRepairAt => vec![
-            (suspected == BTreeSet::from([1, 2]), SELF_SUSPECT),
+            (suspected == BTreeSet::from([1, 5]), SELF_SUSPECT),
             (taken.len() >= 2, TAKEOVERS),
         ],
         Scenario::PartitionRepair => vec![

@@ -192,6 +192,8 @@ mod kept_shard_tests;
 #[cfg(test)]
 mod lost_owner_tests;
 #[cfg(test)]
+mod lost_partition_tests;
+#[cfg(test)]
 mod lost_tests;
 #[cfg(test)]
 mod own_build_tests;
@@ -1423,8 +1425,8 @@ impl Config {
         }
     }
 
-    /// The loss of `trio`'s three-host first partition ([`Scenario::PartitionLossAt`]), at the host agent's
-    /// self-suspicion threshold.
+    /// Losing three `trio` hosts across two partitions reaches `host::agent::SELF_SUSPECT`
+    /// ([`Scenario::PartitionLossAt`]).
     pub(crate) fn partition_loss_at(root: u64) -> Self {
         Self {
             scenario: Scenario::PartitionLossAt,

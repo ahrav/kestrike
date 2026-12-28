@@ -2889,20 +2889,24 @@ pub(crate) fn planted<R>(defect: &'static str, body: impl FnOnce() -> R) -> R {
 /// put the observer in self-suspicion at that close.
 #[test]
 fn declarations_that_age_out_count_toward_self_suspicion_again() {
-    let records = [record(1, 11, 2), record(2, 12, 2), record(3, 23, 2)];
-    let mut w = watch(&records);
-    let three = |n: u64| vec![held(11, n), held(12, n), held(23, n)];
-    let (_, repair) = run_one_class(&mut w, 3, &three, &|_| SILENT);
-    assert_eq!(repair, None, "fresh declarations");
-    assert_eq!(w.census().suspected, 0);
-    assert_eq!(
-        tick(&mut w, 40),
-        Some(RepairDemand {
-            suspects: 3,
-            until: 60
-        }),
-        "aged declarations count"
-    );
+    let demand = Some(RepairDemand {
+        suspects: 3,
+        until: 60,
+    });
+    for (third, aged) in [(14, demand), (23, None)] {
+        let records = [record(1, 11, 2), record(2, 12, 2), record(3, third, 2)];
+        let mut w = watch(&records);
+        let three = |n: u64| vec![held(11, n), held(12, n), held(third, n)];
+        let (_, repair) = run_one_class(&mut w, 3, &three, &|_| SILENT);
+        assert_eq!(repair, None, "fresh declarations");
+        assert_eq!(w.census().suspected, 0);
+        assert_eq!(
+            tick(&mut w, 40),
+            aged,
+            "aged declarations count, two at most from partition 1: owner {third}"
+        );
+        assert_eq!(w.census().suspected, 3, "owner {third}");
+    }
 }
 
 /// A pause over three fresh declarations at a threshold of 3: the late close reads each declaration gray, and the
@@ -3082,23 +3086,24 @@ fn a_recovering_declaration_counts_again_without_progress() {
 /// An unobserved close resets the gray exit count, so every recovering host counts at that tick.
 #[test]
 fn an_observer_pause_counts_recovering_declarations() {
-    let records = [record(1, 11, 2), record(2, 12, 2), record(3, 23, 2)];
-    let mut w = watch(&records);
-    let three = |n: u64| vec![held(11, n), held(12, n), held(23, n)];
-    assert_eq!(run_one_class(&mut w, 3, &three, &|_| SILENT).1, None);
-    for owner in [11, 12, 23] {
-        w.heartbeat(&beat(owner, 7, 4, &[]), key, 35).unwrap();
+    let demand = Some(RepairDemand {
+        suspects: 3,
+        until: 86,
+    });
+    for (third, paused) in [(14, demand), (23, None)] {
+        let records = [record(1, 11, 2), record(2, 12, 2), record(3, third, 2)];
+        let mut w = watch(&records);
+        let three = |n: u64| vec![held(11, n), held(12, n), held(third, n)];
+        assert_eq!(run_one_class(&mut w, 3, &three, &|_| SILENT).1, None);
+        for owner in [11, 12, third] {
+            w.heartbeat(&beat(owner, 7, 4, &[]), key, 35).unwrap();
+        }
+        assert_eq!(tick(&mut w, 40), None, "one progressing window");
+        assert_eq!(w.census().suspected, 0);
+        // The tick comes more than a window and the jitter after the last one, so the close is unobserved.
+        assert_eq!(tick(&mut w, 66), paused, "owner {third}");
+        assert_eq!(w.census().suspected, 3, "owner {third}");
     }
-    assert_eq!(tick(&mut w, 40), None, "one progressing window");
-    assert_eq!(w.census().suspected, 0);
-    // The tick comes more than a window and the jitter after the last one, so the close is unobserved.
-    assert_eq!(
-        tick(&mut w, 66),
-        Some(RepairDemand {
-            suspects: 3,
-            until: 86
-        })
-    );
 }
 
 /// The exemption holds between a healthy, progressing heartbeat and the window close that turns the declared
@@ -3106,19 +3111,19 @@ fn an_observer_pause_counts_recovering_declarations() {
 /// flat counters and outstanding work in the open window counts its sender.
 #[test]
 fn a_healthy_progressing_heartbeat_exempts_its_sender_before_the_window_closes() {
-    let run = |beats: fn(u64, u64) -> Vec<u8>| {
-        let records = [record(1, 11, 2), record(2, 12, 2), record(3, 23, 2)];
+    let run = |third: u64, beats: fn(u64, u64) -> Vec<u8>| {
+        let records = [record(1, 11, 2), record(2, 12, 2), record(3, third, 2)];
         let mut w = watch(&records);
-        let three = |n: u64| vec![held(11, n), held(12, n), held(23, n)];
+        let three = |n: u64| vec![held(11, n), held(12, n), held(third, n)];
         assert_eq!(run_one_class(&mut w, 3, &three, &|_| SILENT).1, None);
-        for owner in [11, 12, 23] {
+        for owner in [11, 12, third] {
             w.heartbeat(&beats(owner, 4), key, 35).unwrap();
         }
         (w.census().suspected, tick(&mut w, 36))
     };
-    assert_eq!(run(|owner, n| beat(owner, 7, n, &[])), (0, None));
+    assert_eq!(run(14, |owner, n| beat(owner, 7, n, &[])), (0, None));
     assert_eq!(
-        run(stalled),
+        run(14, stalled),
         (
             3,
             Some(RepairDemand {
@@ -3126,6 +3131,11 @@ fn a_healthy_progressing_heartbeat_exempts_its_sender_before_the_window_closes()
                 until: 56
             })
         )
+    );
+    assert_eq!(
+        run(23, stalled),
+        (3, None),
+        "three stalled senders of partition 1 count as two"
     );
 }
 
@@ -3930,3 +3940,6 @@ fn a_gray_suspicion_that_reads_silent_behind_a_cut_stands_again_from_the_close_b
 
 #[path = "detect_attempt_tests.rs"]
 mod attempt;
+
+#[path = "detect_partition_tests.rs"]
+mod partition;

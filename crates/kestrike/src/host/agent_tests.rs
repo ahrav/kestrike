@@ -1531,16 +1531,20 @@ fn a_nomination_goes_only_to_the_process_whose_status_shows_standby_for_its_shar
 /// nominations it sent. Owner 11 falls silent first and is nominated, 12 falls silent at 30 and 13 at 60, so one
 /// window holds two suspects before the third reaches the threshold of 3.
 fn self_suspected() -> Vec<(usize, bool, usize)> {
+    three_silent_in_turn(14)
+}
+
+fn three_silent_in_turn(third: u64) -> Vec<(usize, bool, usize)> {
     let records = [
         record(1, 11, Some(OWN)),
         record(2, 12, Some(OWN)),
-        record(3, 13, Some(OWN)),
+        record(3, third, Some(OWN)),
     ];
     let statuses = [status(1, Phase::Standby)];
     let mut agent = synced(&records, &statuses);
     let mut windows = Vec::new();
     for (sequence, t) in (10..=140).step_by(10).enumerate() {
-        let senders: Vec<u64> = [(12, 30), (13, 60)]
+        let senders: Vec<u64> = [(12, 30), (third, 60)]
             .into_iter()
             .filter(|(_, until)| t <= *until)
             .map(|(h, _)| h)
@@ -1583,6 +1587,21 @@ fn an_observer_that_suspects_itself_sends_no_nomination_and_reports_the_repair_d
     assert!(
         (windows.iter()).all(|&(_, repair, sent)| !repair || sent == 0),
         "no nomination once the observer suspects itself: {windows:?}"
+    );
+}
+
+#[test]
+fn three_silent_owners_of_one_partition_are_each_nominated_with_no_repair_demand() {
+    let windows = three_silent_in_turn(13);
+    assert!(
+        windows.iter().all(|&(_, repair, _)| !repair),
+        "owners 11, 12 and 13 share partition 1: {windows:?}"
+    );
+    assert!(
+        windows
+            .iter()
+            .any(|&(suspects, _, sent)| suspects == 3 && sent > 0),
+        "the nomination is sent beside three suspects: {windows:?}"
     );
 }
 
@@ -3709,6 +3728,55 @@ fn a_self_suspecting_prober_answers_unknown() {
         ),
         "{decoded:?}"
     );
+}
+
+fn asked_beside_three_silent_peers(third_in: u32, held: bool) -> (Reading, bool) {
+    let mut placement = probing_placement();
+    placement.pop();
+    placement.push((host(13), Partition(third_in)));
+    let records = [
+        record(1, 11, Some(12)),
+        record(2, 13, Some(12)),
+        record(3, 50, Some(12)),
+    ];
+    let phase = if held { Phase::Held } else { Phase::Serving };
+    let mut prober = probing_agent_over(50, &placement, &records, &[status(3, phase)]);
+    let mut repaired = false;
+    for t in [10, 20, 30] {
+        repaired |= at(&mut prober, t, &[]).repair.is_some();
+    }
+    assert_eq!(prober.watch().census().suspected, 3);
+    assert_eq!(prober.healthy(30), !held);
+    let (_, out) = probing();
+    let asked: Vec<_> = (out.probes.iter())
+        .filter(|(to, _)| *to == host(50))
+        .map(|(_, bytes)| bytes.to_vec())
+        .collect();
+    let answered = at(&mut prober, 31, &asked);
+    let [(_, reply)] = answered.probes[..] else {
+        panic!("one reply: {:?}", answered.probes);
+    };
+    match probe::decode(&reply, host(OWN), |h| Some(probe_key(h))).unwrap() {
+        (_, _, Message::Reply { reading, .. }) => (reading, repaired),
+        decoded => panic!("no reply: {decoded:?}"),
+    }
+}
+
+#[test]
+fn a_prober_of_three_silent_peers_answers_dead_where_one_partition_holds_them_and_unknown_where_two_do()
+ {
+    for held in [false, true] {
+        assert_eq!(
+            asked_beside_three_silent_peers(1, held),
+            (SILENT, false),
+            "peers 11, 12 and 13 share partition 1, own process held: {held}"
+        );
+        assert_eq!(
+            asked_beside_three_silent_peers(4, held),
+            (Reading::Unknown, true),
+            "peer 13 stands in partition 4, own process held: {held}"
+        );
+    }
 }
 
 #[test]
@@ -7639,11 +7707,22 @@ fn refused_seals_beside(
     beats: impl Fn(u64) -> Option<Header>,
     own: impl Fn(u64) -> (Clock, Phase),
 ) -> Vec<(u64, Option<u64>, bool)> {
+    refused_seals_among([12, 14], health_of_12_and_14, until, reads, beats, own)
+}
+
+fn refused_seals_among(
+    others: [u64; 2],
+    health_of_others: impl Fn(u64) -> Option<bool>,
+    until: u64,
+    reads: impl Fn(u64) -> [Reading; 2],
+    beats: impl Fn(u64) -> Option<Header>,
+    own: impl Fn(u64) -> (Clock, Phase),
+) -> Vec<(u64, Option<u64>, bool)> {
     let records = [
         record(1, 11, Some(OWN)),
         record(2, OWN, Some(11)),
-        record(3, 12, None),
-        record(4, 14, None),
+        record(3, others[0], None),
+        record(4, others[1], None),
     ];
     let target = Target::of(&records[0]);
     let mut agent = synced(&records, &[]);
@@ -7656,8 +7735,8 @@ fn refused_seals_beside(
                 voted.map(move |(prober, read)| answer(request, prober, host(OWN), read))
             })
             .collect();
-        let others = [12, 14].into_iter().filter_map(|owner| {
-            health_of_12_and_14(now).map(|healthy| Header {
+        let others = others.into_iter().filter_map(|owner| {
+            health_of_others(now).map(|healthy| Header {
                 healthy,
                 ..header(owner, 1, now / H)
             })
@@ -7869,6 +7948,12 @@ fn a_lapsed_quorum_excuses_no_other_refusal_and_no_heartbeat_of_the_owner() {
         let expected = [(60, stood, false), (90, age, false)];
         assert_eq!(seals, expected, "{row}");
     }
+    let seals = refused_seals_among([12, 13], falling_silent, 90, lapsed, none, sound);
+    assert_eq!(
+        seals,
+        [(60, stood, false), (90, stood, false)],
+        "three silent owners of partition 1 leave the observer unsuspecting"
+    );
 }
 
 #[test]

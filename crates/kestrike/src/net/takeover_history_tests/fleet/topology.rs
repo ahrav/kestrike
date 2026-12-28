@@ -59,10 +59,11 @@ pub(crate) enum Placing {
     Az,
     /// The `trio` layout: one zone of eight hosts in the partitions (H0, H1, H2), (H3, H4), (H5, H6) and (H7), and six
     /// shards placed owner to standby s0 H0 to H3, s1 H1 to H5, s2 H4 to H2, s3 H5 to H7, s4 H6 to H4 and s5 H7 to
-    /// H3. The first partition is the zone's largest and holds three hosts, so its loss reaches the host agent's
-    /// self-suspicion threshold (`host::agent::SELF_SUSPECT`, 3) and stays within the zone loop's host hold, which
-    /// counts lost hosts beyond the largest partition. Every shard with a host in it keeps its other host outside it,
-    /// and after its loss every survivor keeps probers in two partitions other than the lost one. H2 holds a standby
+    /// H3. The at-threshold loss spans two partitions: H0 and H2 belong to the first, and H6 belongs to another.
+    /// Three suspects in two partitions reach the host agent's
+    /// self-suspicion threshold (`host::agent::SELF_SUSPECT`, 3) and stay within the zone loop's host hold, which
+    /// counts lost hosts beyond the largest partition. Every shard with one of the three keeps its other host
+    /// running, and every survivor keeps probers in two partitions other than each lost host's. H2 holds a standby
     /// role alone, so the designation that replaces s2's standby drops it from every record.
     Trio,
     /// The `large` layout: two zones, each of six hosts in the partitions (H0, H1), (H2, H3), (H4) and (H5), and eight
@@ -86,8 +87,10 @@ impl Placing {
     pub(crate) const TINY: [(usize, usize); 2] = [(0, 1), (3, 2)];
     pub(crate) const TRIO_PARTITIONS: [u32; 8] = [0, 0, 0, 1, 1, 2, 2, 3];
     pub(crate) const TRIO: [(usize, usize); 6] = [(0, 3), (1, 5), (4, 2), (5, 7), (6, 4), (7, 3)];
-    /// The hosts of the `trio` layout's largest partition, whose loss the at-threshold partition arms run.
-    pub(crate) const TRIO_LOST: [usize; 3] = [0, 1, 2];
+    /// The at-threshold partition scenarios lose three hosts across two partitions.
+    pub(crate) const TRIO_LOST: [usize; 3] = [0, 2, 6];
+    /// `TRIO_PARTITION` contains every host in `trio`'s first partition.
+    pub(crate) const TRIO_PARTITION: [usize; 3] = [0, 1, 2];
     pub(crate) const LARGE: [(usize, usize); 8] = [
         (0, 3),
         (0, 5),
