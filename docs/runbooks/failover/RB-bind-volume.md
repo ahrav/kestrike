@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 98 |
+| Revision | 99 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host on which the volume's controller reports the PCI pair `1d0f:8061`, a hardware lane's host included. Under kind `ebs` the tool binds a controller of the EBS model on that pair and on no other, and refuses one on another pair with `identity: kind-pci`, whose item in step 3's Deviation gives the stop: a virtualized instance showed `1d0f:8061`, and one bare-metal instance showed `1d0f:0065` on its data volume and `1d0f:0061` on its root volume. The entry conditions read that pair ahead of the stop of every service that opens the volume's namespace. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). A bind of an instance's NVMe disk, kind `nvme`, takes both options and has a section of its own, [The bind of an instance's NVMe disk](#the-bind-of-an-instances-nvme-disk), apart from step 3. Excludes a bind of kind `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals and the section on an ENI that the image's network service configures, and a release, whose procedure this runbook does not hold. The release of a host's build change across a mappings format step is item 6 of [RB-wave](RB-wave.md) step 9, made under the conditions of step 3's Rollback. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its command alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. Step U1 applies ahead of an upgrade of the binaries and holds no bind. The section The bind at boot serves a bind of each kind that the unit `crates/kestrike/kestrike-bind.service` makes again behind a reboot, by `kestrike-bind --earlier-boot`: it states the unit's install, its read-back, its ends and its removal, and it sends a line of a bind of kind `ebs` to step 3's Deviation; for a unit of kind `nvme` or `hdd` that ends `failed` it gives the escalation and no read or act of steps 1 to 3. |
@@ -3946,7 +3946,7 @@ statements, and what does not:
   (Linux 6.12) as an unprivileged user, on a `kestrike-inspect` and a `kestrike-bind` of one build by the build
   command of the tool's help, its build line naming both. Each printed its name and the checkout's commit in its
   first line and exited 0. The inspector's cases hold its answer, that of a build given no value among them:
-  `unrecorded` in the commit's place and exit 1. The read ran 0 times as root and 0 times behind a bind.
+  `unrecorded` in the commit's place and exit 1. It ran once as root, ahead of the first bind of the run of 2026-12-28 that the item below on a release of a record whose controller's function has left states, and 0 times behind a bind.
 - The Timeout's read, `kestrike-inspect bind-record`, which holds the reads that revision 17 wrote into step 3's
   Timeout: its code stands under `bind/` with its cases, which run it over a planted root and a record that the
   tool's own writer wrote. In those cases a record of the root's boot and instance that names the volume and the
@@ -3970,10 +3970,7 @@ statements, and what does not:
   an ENI was given, `record: names no ENI: no read of its device` behind them; its one line for another volume and
   for another address; `record: unread: Format("nvme.bdf")` for the record with a second address line of another
   value; `record: none:` for a directory with no record; and `record: refused:` for an absent directory and for one
-  its group can write; 2 runs with an argument outside its form exited 2. It ran 0 times as root, 0 times beside a
-  running bind, 0 times behind a bind, 0 times under a mount over a device's entry and 0 times for a device whose
-  lock a driver write held, so no run shows a `driver:` line that ends in `/vfio-pci`, a cover's `unread:` line or a
-  read that passed its bound on a host. In the form that names a record's format, the word ran in one case of the
+  its group can write; 2 runs with an argument outside its form exited 2. It ran 12 times as root on one host, in that run of 2026-12-28, where 4 reads behind a bind printed a `driver:` line that ends in `/vfio-pci`. It ran 0 times beside a running bind, 0 times under a mount over a device's entry and 0 times for a device whose lock a driver write held, so no run shows a cover's `unread:` line or a read that passed its bound on a host. In the form that names a record's format, the word ran in one case of the
   crate's CLI cases on one aarch64 host, over a scratch record whose one line named the format behind the
   build's: it printed `record: unread: OtherVersion { record: 5, build: 4 }`.
 - The series of starts and its rule (step 3's Deviation): the rule's rows are the crate's two readings,
@@ -4262,8 +4259,7 @@ statements, and what does not:
 - The read behind `AlreadyBound` (step 3's Deviation): no run has made it behind that refusal. That the refusal
   comes ahead of the checks of the devices, names the state directory and the requested volume and leaves the
   record's bytes as they stood is the binder's code, which cases of the binder's tests hold over a fixture; 0
-  refusals were read on a host. The read is the Timeout's read, whose runs stand above: none of them was behind a
-  bind, so no run shows the four or six lines of a bind that stands. The release of a record of another boot, which
+  refusals were read on a host. The read is the Timeout's read, whose runs stand above: 4 of them, in the run of 2026-12-28, stood behind a bind and printed the four lines of a bind that stands; none was behind this refusal, and none shows the six lines of a bind with an ENI. The release of a record of another boot, which
   that item names behind the read's line `record: of another boot`, ran in the binder's cases over a fixture host,
   where it cleared the record of a volume, of an ENI and of both and kept the record under each failed condition,
   and 3 times on one host, in the run of 2026-12-28 that the item below on a release of a record whose
@@ -4321,8 +4317,7 @@ statements, and what does not:
   [RB-retirement step 7](RB-retirement.md#step-7-detach-a-stray-attachment-that-no-entry-binds) names with
   `--volume` and `--detached`: it ran once on a host, on 2026-12-28, as a rehearsal outside a run of either
   runbook, on one virtualized `r8g.2xlarge` instance (aarch64, Linux 6.12.115, `/sys/class/iommu` with no
-  entry) that served no shard, with `kestrike-bind` and `kestrike-inspect` of the commit `2840c33ef7b7`.
-  `{runbook_owner}` approved the run. The one who ran it wrote neither runbook nor the list of the run's
+  entry) that served no shard, with `kestrike-bind` and `kestrike-inspect` of the commit `2840c33ef7b7`, which stands on a branch and not in this file's history: this revision's skip makes one check more, that the mount table's parent links place the `sysfs` mount at `/sys` above every other mount there (`Host::whole` in `bind/identity.rs`), and the run shows nothing of it. `{runbook_owner}` approved the run. The one who ran it wrote neither runbook nor the list of the run's
   commands, and nobody observed it beside him: its record is two logs, of the provider's calls and of the
   instance's shell, kept outside this repository. The volume was one gp3 volume of 1 GiB, whose controller
   showed the model `Amazon Elastic Block Store` and the pair `1d0f:8061` at `0000:23:00.0`. The bind took no
@@ -4331,8 +4326,7 @@ statements, and what does not:
   ahead of the detach, and `available` with no attachment 12.3 seconds behind the call, read every 5
   seconds; the detach took no force. Behind it the record condition's read of RB-retirement step 7 exited
   0 and printed the `record:` line of the running boot and, for the address, a `driver:` and an `override:`
-  line that each held `unread:` and ended in `No such file or directory`. The release printed
-  `skipped the controller 0000:23:00.0, whose PCI function has left the host, and removed the record` on
+  line that each held `unread:` and ended in `No such file or directory`. A second volume then stood at the address and was detached as well, as the refusals below state: the address that the release met was last left by a controller on `nvme`, 17 seconds ahead of the release by that volume's listing, and the same read, made again behind that detach, printed the same lines. The release printed `skipped the controller 0000:23:00.0, whose PCI function has left the host, and removed the record` on
   standard output and exited 0, 9 milliseconds behind its start, and the state directory then held
   `bind.lock` and no `mappings`. Ahead of it 2 releases of the same command refused, each with exit status 1
   and the one line `kestrike-bind: NotRecorded(...)` on standard error, with no `cause:` and no `remedy:`
