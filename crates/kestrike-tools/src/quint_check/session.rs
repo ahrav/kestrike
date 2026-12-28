@@ -112,9 +112,9 @@ fn replay_instance(text: String) -> Result<String, Refusal> {
 
 /// The session replay's Cargo test reads the checkout's model and no staged copy, and it reports the agreement of its
 /// traces alone. So `inputs` refuses a replay that carries a setting, a mutation or extra text, that declares a
-/// violation, a depth or a lasso, or that names an invariant or a temporal property, ahead of its reads of a model
-/// file, and `command` refuses it ahead of naming the test. A step needs no refusal here: `Case` refuses a nonempty one
-/// of the session family and reads an empty one as unset.
+/// violation, a depth or a lasso, or that names an invariant, a temporal property or a step, before reading a model
+/// file, and `command` refuses it before naming the test. `unaltered_replay` refuses an empty step, which `Case`
+/// preserves; `Case` refuses a nonempty step of the session family.
 pub(super) fn unaltered_replay(case: &Case) -> Result<(), Refusal> {
     let f = case.fields();
     if f.command != Command::Replay {
@@ -135,9 +135,9 @@ pub(super) fn unaltered_replay(case: &Case) -> Result<(), Refusal> {
             f.name
         )));
     }
-    if super::traces::names_a_property(case) {
+    if super::traces::names_a_property_or_step(case) {
         return Err(Refusal(format!(
-            "{}: the session replay's verdict is the agreement of its traces, which checks no invariant or temporal property",
+            "{}: the session replay's verdict is the agreement of its traces, which checks no invariant, temporal property or step",
             f.name
         )));
     }

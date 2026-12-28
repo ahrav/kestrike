@@ -261,7 +261,7 @@ pub(super) fn unaltered(replay: &Case) -> Result<(), Refusal> {
             f.name
         )));
     }
-    if names_a_property(replay) || f.step.is_some() {
+    if names_a_property_or_step(replay) {
         return Err(Refusal(format!(
             "{}: a replay of committed traces checks no invariant, temporal property or step",
             f.name
@@ -270,10 +270,9 @@ pub(super) fn unaltered(replay: &Case) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// Holds where `case` names an invariant or a temporal property, an empty one included.
-pub(super) fn names_a_property(case: &Case) -> bool {
+pub(super) fn names_a_property_or_step(case: &Case) -> bool {
     let f = case.fields();
-    f.invariant.is_some() || f.temporal.is_some()
+    f.invariant.is_some() || f.temporal.is_some() || f.step.is_some()
 }
 
 /// Holds where `case` declares an outcome that an agreement of traces does not show: a violation, a depth or a lasso.
