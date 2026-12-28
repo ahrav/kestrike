@@ -20,11 +20,12 @@ objects inside KESTRIKE_CELL_BYTES, and removes the state directory's owner file
 disposable volume and a state directory of this cell alone. An admitted run removes the state directory's
 cell-record and cell-samples of an earlier run ahead of the bind: save them before a retry.
 Each tenure attaches with the bounds of the shape record KESTRIKE_CELL_SHAPE names. Where the variable is
-unset, the tenure attaches with the shape that the product selects for the workload's kind, and the run holds
-as many requests in flight as that shape has read operations, whatever rates.concurrency reads. That shape
-passes the checks a record passes: a population whose attach passes the kind's attach budget is refused, at
-the input check or, on the plan sized from the tape, behind the bind with exit 1. Such a run takes a smaller
-population or names a record.
+unset, the tenure attaches with the shape that the product selects for the workload's kind. The run holds in
+flight what rates.concurrency says under either, and RECORD states that count under concurrency. The selected
+shape passes the checks a record passes: a workload whose rates.concurrency is above the shape's read
+operations is refused at the input check, with both counts, and so is a population whose attach passes the
+kind's attach budget, at the input check or, on the plan sized from the tape, behind the bind with exit 1.
+Such a run takes a smaller count or population, or names a record.
 A run for a row that an earlier seal holds names KESTRIKE_CELL_CLOCK=scripted and its shape record. Where such
 a row ran with no record, it ran with the harness's bounds: a command table of 8
 over a requested SPDK queue depth of 10, 4 read commands, 1 metadata command, 2 reservation commands, a read-ahead

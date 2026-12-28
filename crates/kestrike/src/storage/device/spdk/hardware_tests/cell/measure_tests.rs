@@ -3970,7 +3970,7 @@ fn a_run_with_no_get_reported_from_the_draining_state_reads_zeros_in_every_phase
     let workload = digest();
     let generator = stated_generator();
     let ahead = format!(
-        r#"{{"authority":"fixture","class":"baseline","clock":"scripted","clock_cause":null,"commit":"0123456789abcdef0123456789abcdef01234567","commit_patches":"{committed}","compare":"whole","coverage":"harness","cpus":{{"owner":5,"recovery":3}},"cut":null,"cycle":0,"executable_sha256":"{e}","exit":0,"form":1,"generator":{generator},"#
+        r#"{{"authority":"fixture","class":"baseline","clock":"scripted","clock_cause":null,"commit":"0123456789abcdef0123456789abcdef01234567","commit_patches":"{committed}","compare":"whole","concurrency":2,"coverage":"harness","cpus":{{"owner":5,"recovery":3}},"cut":null,"cycle":0,"executable_sha256":"{e}","exit":0,"form":1,"generator":{generator},"#
     );
     let opens = r#"[{"authority":"fixture","coverage":"harness","fallback":null,"format_version":32772,"generation":3,"open":"cold","owner_file":false,"reason_code":"Open","session":12884901894,"warm_reads_peak":null},{"authority":"fixture","coverage":"harness","fallback":"harness","format_version":32772,"generation":3,"open":"cold","owner_file":true,"reason_code":"Unloadable","session":12884901898,"warm_reads_peak":null},{"authority":"fixture","coverage":"harness","fallback":null,"format_version":32772,"generation":3,"open":"cold","owner_file":false,"reason_code":"Open","session":12884901900,"warm_reads_peak":null}]"#;
     let behind = format!(
@@ -4239,7 +4239,7 @@ fn a_get_in_error_reported_from_the_draining_state_is_counted_in_the_record_of_a
 }
 
 #[test]
-fn the_record_line_stays_within_4849_bytes_with_every_count_and_both_patch_sets_at_their_largest() {
+fn the_record_line_stays_within_4874_bytes_with_every_count_and_both_patch_sets_at_their_largest() {
     let storage = plan().shape.storage(false).unwrap();
     let arena = plan().shape.arena(TestPlatform::heap(4096));
     let scratch = Scratch::new();
@@ -4287,6 +4287,7 @@ fn the_record_line_stays_within_4849_bytes_with_every_count_and_both_patch_sets_
         shape_selected: Some(false),
         notes: vec![note; 3],
         pool_bytes: Some(u64::MAX),
+        concurrency: u32::MAX,
         ..Attached::scripted()
     };
     let end = super::record::ended_attached(sets, run, &ran, refused, (noted, attached));
@@ -4327,6 +4328,7 @@ fn the_record_line_stays_within_4849_bytes_with_every_count_and_both_patch_sets_
         ),
         (r#""clock_wait_us":18446744073709551615"#, 3),
         (r#""pool_bytes":18446744073709551615"#, 1),
+        (r#""concurrency":4294967295"#, 1),
         (r#""label":"committed""#, 3),
     ];
     let caused = format!("\"clock_cause\":{}", amended.record["clock_cause"]);
@@ -4336,7 +4338,7 @@ fn the_record_line_stays_within_4849_bytes_with_every_count_and_both_patch_sets_
         .sum::<usize>()
         + caused.len()
         + 1;
-    assert!((623..=625).contains(&added), "{added}");
+    assert!((648..=650).contains(&added), "{added}");
     assert_eq!(line.matches(&caused).count(), 1, "{caused}");
     for (member, times) in members {
         assert_eq!(line.matches(member).count(), times, "{member}");
@@ -4694,6 +4696,7 @@ fn the_record_states_the_clock_the_compare_the_phases_and_the_journal() {
         shape_selected: None,
         notes: Vec::new(),
         pool_bytes: Some(1 << 31),
+        concurrency: 2,
         compare: "edges",
         end: super::phases::End::Saturation,
     };

@@ -82,7 +82,7 @@ noise, characterization or candidate, a seed under 16777216, a commit of 40 lowe
 workload_sha256, an executable_sha256 and a tools_sha256 of 64, a clock of scripted, segment or
 segment-untrusted, a compare of whole or
 edges, with edges beside the class characterization alone, a pool_bytes of null beside whole and of a count
-above 0 beside edges, a journal of closed or open, and a shape that is
+above 0 beside edges, a concurrency above 0, a journal of closed or open, and a shape that is
 null where unit 1's
 shape_sha256 is null and otherwise one whose sha256 is that digest and whose members the rules below admit, whose
 units are at most 64 objects of the ten members the record lists for a unit, of their types, each with a
@@ -163,7 +163,7 @@ the unit's samples file, one whose hit_bytes is the largest 64-bit count, or is 
 hit_bytes under the whole compare, or a share_ppm at or above the bound; a clock other than scripted, segment or
 segment-untrusted, a compare other than whole or
 edges, the edges compare or the clock segment-untrusted beside a class other than characterization, a
-pool_bytes beside the whole compare or none beside edges, a
+pool_bytes beside the whole compare or none beside edges, a concurrency of 0, a
 clock_cause beside another clock than segment-untrusted or none beside it, a journal other than closed or open,
 phases other than the five in order, which a unit that ended
 behind its saturation states, or the five phases beside no restart or refill key of
@@ -183,7 +183,7 @@ a run where the merge's read of its own executable fails, where no cell-record t
 run's directory;
 units that differ in form, run,
 cycle, kind, class, seed, commit, executable_sha256, tools_sha256, workload_sha256 or the members of shape,
-in clock, compare, pool_bytes or journal,
+in clock, compare, pool_bytes, concurrency or journal,
 or whose identities differ in bytes;
 units whose loads differ in rows or in filled bytes, which one seed and one workload make alike; two
 units of one
@@ -239,7 +239,7 @@ opens in the place of a closed standard descriptor: the merge prints RECORD ther
 
 const UNITS_MAX: usize = 64;
 pub(crate) const BOUND_PPM: u64 = 250_000;
-pub(crate) const COMPARED: [&str; 15] = [
+pub(crate) const COMPARED: [&str; 16] = [
     "form",
     "run",
     "cycle",
@@ -254,6 +254,7 @@ pub(crate) const COMPARED: [&str; 15] = [
     "clock",
     "compare",
     "pool_bytes",
+    "concurrency",
     "journal",
 ];
 const PHASE_LINES_MAX: u64 = 2 * 96;
@@ -520,6 +521,7 @@ fn unitless(mut record: Value) -> Value {
         }
     }
     fields.entry("pool_bytes").or_insert(Value::Null);
+    fields.entry("concurrency").or_insert(Value::Null);
     record
 }
 
@@ -807,6 +809,7 @@ struct Record {
     compare: String,
     #[serde(deserialize_with = "stated")]
     pool_bytes: Option<u64>,
+    concurrency: u32,
     phases: Vec<String>,
     journal: String,
     cpus: Keyed<Owned>,
@@ -937,6 +940,8 @@ struct Merged {
     #[serde(deserialize_with = "stated")]
     pool_bytes: Option<u64>,
     #[serde(deserialize_with = "stated")]
+    concurrency: Option<u32>,
+    #[serde(deserialize_with = "stated")]
     journal: Option<String>,
     units: Vec<Keyed<MergedUnit>>,
     phases: Vec<Keyed<MergedPhase>>,
@@ -996,6 +1001,7 @@ impl Merged {
                 self.clock.is_none(),
                 self.compare.is_none(),
                 self.pool_bytes.is_none(),
+                self.concurrency.is_none(),
                 self.journal.is_none(),
             ];
             return unstated.iter().all(|&none| none);
@@ -1007,6 +1013,7 @@ impl Merged {
             && classed.is_some_and(|(class, compare)| paired(class, compare))
             && sealed.is_some_and(|(class, clock)| trusted(class, clock))
             && (self.compare.as_deref()).is_some_and(|compare| drawn(compare, self.pool_bytes))
+            && self.concurrency.is_some_and(|slots| slots > 0)
             && self.journal.as_deref().is_some_and(journaled);
         if !owned {
             return false;
@@ -1400,6 +1407,7 @@ impl Record {
             && paired(&self.class, &self.compare)
             && trusted(&self.class, &self.clock)
             && drawn(&self.compare, self.pool_bytes)
+            && self.concurrency > 0
             && caused(
                 self.clock == "segment-untrusted",
                 self.clock_cause.as_deref(),

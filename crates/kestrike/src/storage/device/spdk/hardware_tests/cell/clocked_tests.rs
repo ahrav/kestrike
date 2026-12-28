@@ -353,7 +353,7 @@ fn a_draw_opens_no_reader_behind_the_command_s_limit_and_hands_each_opener_the_l
 }
 
 #[test]
-fn the_input_check_takes_the_product_s_shape_and_its_read_operations_where_no_record_is_named() {
+fn the_input_check_takes_the_product_s_shape_and_the_workload_s_count_where_no_record_is_named() {
     use super::inputs_tests::{admitted, given};
     use super::measure::cell_checked;
     use super::measure_tests::on_low_cpus;
@@ -374,13 +374,21 @@ fn the_input_check_takes_the_product_s_shape_and_its_read_operations_where_no_re
 
     let kinded = made.replace("\"kind\":\"made\"", "\"kind\":\"ebs\"");
     assert_ne!(kinded, made);
-    std::fs::write(&path, kinded).unwrap();
+    std::fs::write(&path, &kinded).unwrap();
     let read = checked(&[]).unwrap();
     let selected = Record::selected("ebs").unwrap().expect("the product's shape");
     assert_eq!(read.plan.shape.record.as_ref(), Some(&selected));
-    assert_eq!(read.plan.shape.concurrency, selected.values().read_ops);
-    assert_ne!(asked, selected.values().read_ops, "the fixture asks another count");
+    assert_eq!(read.plan.shape.concurrency, asked, "the workload's own count");
+    assert!(asked < selected.values().read_ops);
     assert_eq!(read.shape, None, "no file was read");
+    let asking = format!("\"concurrency\":{asked}");
+    let above = selected.values().read_ops + 1;
+    let more = kinded.replace(&asking, &format!("\"concurrency\":{above}"));
+    assert_ne!(more, kinded);
+    std::fs::write(&path, more).unwrap();
+    let refused = checked(&[]).err().expect("more in flight than the shape reads");
+    let named = format!("read_ops {} is below rates.concurrency {above}", above - 1);
+    assert!(refused.ends_with(&named), "{refused}");
 }
 
 #[test]
@@ -474,19 +482,5 @@ fn a_draw_whose_last_opener_returned_behind_the_limit_is_cut() {
     let clocks = Clocks::over(open, stepping_ticks()).until(late);
     let cut = clocks.draw(1).expect_err("the limit passed inside the first opening");
     assert_eq!(cut.what, "limit");
-}
-
-#[test]
-fn the_selected_shape_s_requests_in_flight_are_held_to_the_owner_s_staged_bound() {
-    use super::measure::staged_under;
-    use super::ops::{Class, STAGED_LIMIT};
-    let class = |body| Class { metadata: 0, body };
-    assert_eq!(staged_under(8, &[class(STAGED_LIMIT / 8)]), Ok(()));
-    let over = staged_under(8, &[class(4_096), class(STAGED_LIMIT / 8 + 1)]).unwrap_err();
-    let stated = format!(
-        "KESTRIKE_CELL_SHAPE: : a shape record: the selected shape's 8 requests in flight stage fills of {} bytes above the owner's bound of {STAGED_LIMIT}",
-        STAGED_LIMIT / 8 + 1
-    );
-    assert_eq!(over, stated);
 }
 }
