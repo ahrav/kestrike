@@ -603,6 +603,15 @@ pub(super) fn raw_body_crc(bytes: &[u8]) -> u32 {
     be32(bytes, BODY_CRC_AT)
 }
 
+/// Callers may trust the fragment index only after [`parse`] and authentication succeed on the same datagram.
+///
+/// # Panics
+///
+/// - If `bytes` ends before the field does.
+pub(super) fn raw_index(bytes: &[u8]) -> u32 {
+    be32(bytes, INDEX_AT)
+}
+
 /// The kind of a whole 192-byte header that passes every check [`checked`] makes from the magic through the field constraints, else `None`; [`parse`] applies the truncation flag and the 192-byte minimum before it.
 ///
 /// It tests the constraints of the fixed-field checks and of [`check_kind`] in one combined pass, combining each kind's zero fields into one value, so a canonical header costs few branches. It accepts only what those checks accept; `None` sends the datagram to [`checked`], which names the failure.

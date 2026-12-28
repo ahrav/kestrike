@@ -2,8 +2,10 @@
 
 use super::super::super::cell::ops::key_bytes;
 use super::super::commands::recorded;
+use super::super::commands_tests::UNBOUNDED_US;
 use super::super::hold::{self, Arming, Recording, TRIP, Trip, WRITES};
 use super::super::instant::Instant as State;
+use super::super::ops::{Link, PLANT, Plant};
 use super::super::owner::{BOUNDS, Inside, TIME_CEILING_NS};
 use super::super::owner_tests::{Made, shard_record, widened};
 use super::super::sizing;
@@ -921,16 +923,10 @@ fn a_hold_at_the_tenure_s_first_write_with_no_publication_ahead_is_no_result_ove
     assert!(why.contains("waited for no publication"), "{why}");
 }
 
-#[test]
-fn the_fill_s_relay_takes_the_trip_record_of_its_own_start_and_point_alone() {
-    let cycle = Cycle::new();
-    let point = State::SegmentWrite;
-    cycle.started(1, &given(point));
+fn kept_trip(cycle: &Cycle, point: State) -> Trip {
     let (dir, base) = (cycle.dir(), cycle.base());
-    let held = |ordinal, point| super::super::point::held(dir, (base, ordinal), point);
-    assert_eq!(held(1, point), Ok(None), "no trip record stands");
     let digest = "0".repeat(64);
-    let trip = Trip {
+    Trip {
         of: hold::Header {
             run: base.run.clone(),
             cycle: base.cycle,
@@ -945,7 +941,18 @@ fn the_fill_s_relay_takes_the_trip_record_of_its_own_start_and_point_alone() {
         new: vec![digest],
         prefixes: Vec::new(),
         removed: Vec::new(),
-    };
+    }
+}
+
+#[test]
+fn the_fill_s_relay_takes_the_trip_record_of_its_own_start_and_point_alone() {
+    let cycle = Cycle::new();
+    let point = State::SegmentWrite;
+    cycle.started(1, &given(point));
+    let (dir, base) = (cycle.dir(), cycle.base());
+    let held = |ordinal, point| super::super::point::held(dir, (base, ordinal), point);
+    assert_eq!(held(1, point), Ok(None), "no trip record stands");
+    let trip = kept_trip(&cycle, point);
     state::publish(dir, TRIP, trip.line().as_bytes()).unwrap();
     assert_eq!(held(1, point), Ok(Some(trip.line())));
     assert!(held(2, point).is_err(), "the trip record of another start");
@@ -959,6 +966,50 @@ fn the_fill_s_relay_takes_the_trip_record_of_its_own_start_and_point_alone() {
         held(1, point).is_err(),
         "another start record at the ordinal"
     );
+}
+
+/// The fill's word and the limit of the fill's wait bind the relay of a point's trip record as they bind the
+/// owner's record. The clock's reading takes the record's entry away, so a watcher that read the clock ahead of the
+/// record finds none.
+#[test]
+fn a_watcher_relays_a_point_s_trip_record_under_an_open_word_and_inside_the_limit_of_the_fill_s_wait_alone()
+ {
+    const LIMIT: u64 = 1_000_000;
+    let cycle = Cycle::new();
+    let point = State::SegmentWrite;
+    cycle.started(1, &given(point));
+    let (dir, entry) = (cycle.dir(), cycle.dir().join(TRIP));
+    let trip = kept_trip(&cycle, point).line();
+    let lines = format!("\nHELD {}\n\nINSTANT {}\n", trip.trim_end(), point.name());
+    let rows = [
+        (false, None, true),
+        (true, None, false),
+        (false, Some(Some(LIMIT - 1)), true),
+        (false, Some(Some(LIMIT)), false),
+        (false, Some(Some(LIMIT + 1)), false),
+        (false, Some(None), false),
+    ];
+    for (closed, reading, relays) in rows {
+        let limit = reading.map(|_| LIMIT);
+        let row = format!("closed {closed}, the limit {limit:?}, the clock's reading {reading:?}");
+        state::publish(dir, TRIP, trip.as_bytes()).unwrap();
+        let word = std::sync::OnceLock::new();
+        if closed {
+            assert!(word.set(Word::Closed).is_ok());
+        }
+        let now = || {
+            std::fs::remove_file(&entry).unwrap();
+            reading.flatten()
+        };
+        let (relayed, out, _) = last_turn(&cycle, Instant::Point(point), &word, (limit, &now));
+        let expected = if relays { lines.as_str() } else { "" };
+        assert_eq!((relayed, out.as_str()), (Ok(relays), expected), "{row}");
+        assert_eq!(
+            matches!(word.get(), Some(Word::Taken)),
+            relays,
+            "{row}: the watcher takes the word that it relays under"
+        );
+    }
 }
 
 #[test]
@@ -1102,4 +1153,54 @@ fn the_points_planted_forms_read_the_same_over_each_kind_of_disk_that_one_host_r
         a_hold_at_the_tenure_s_first_write_with_no_publication_ahead_is_no_result_over::<Alone>();
         an_invalidation_s_point_is_no_result_where_no_invalidation_the_ledger_shows_sent_asked_for_the_held_removal_over::<Alone>();
     }
+}
+
+/// A tenure reaches its point where the state directory's volume holds the owner's thread. Each of the first
+/// three syncs of the writes record behind the first fill's start holds that thread for 1.1 s of the host's
+/// clock ([`hold::SYNCING`]), longer than the Report's deadline of one second.
+///
+/// On a tenure whose serving authority reads the boot clock, the first two stalls make the owner's Report
+/// due, and the turn that submits it syncs the line of the fill's next write: the third stall holds that
+/// turn past the Report's deadline with the Report outstanding, the serving window closes and the fill ends
+/// refused.
+///
+/// The fixture's tenure reads the paced clock ([`Paced`]) for its serving authority. Each stall advances that
+/// clock by at most its pace, so no Report is held past its deadline on it. The case asserts that three
+/// syncs stalled, that the fill command ends 0 and that the owner parks once: the first fill is
+/// acknowledged, and the second fill's first payload write is the held one.
+///
+/// The wire's wait is unbounded here ([`UNBOUNDED_US`]): the wire counts a fill's wait on the turn clock,
+/// which reads the boot ticks with no pace, so the three stalls alone would spend 3.3 s of its default 5 s
+/// and a loaded host could spend the rest.
+#[test]
+fn a_tenure_reaches_its_point_where_three_syncs_of_the_writes_record_outlast_the_report_s_deadline()
+{
+    const STALL: Duration = Duration::from_millis(1_100);
+    let cycle = Cycle::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let (filling, stalls) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(0)));
+    let (begun, stalled) = (Rc::clone(&filling), Rc::clone(&stalls));
+    let link: Link = Box::new(move |(flight, _), _| {
+        begun.set(begun.get() || flight.is_some_and(|request| request.op == Op::Fill));
+    });
+    PLANT.set(Plant {
+        link: Some(link),
+        wait_us: Some(UNBOUNDED_US),
+        ..Plant::default()
+    });
+    hold::SYNCING.set(Some(Box::new(move || {
+        if filling.get() && stalled.get() < 3 {
+            stalled.set(stalled.get() + 1);
+            std::thread::sleep(STALL);
+        }
+    })));
+    let first = killed::<Doubled>(&cycle, &mut rig, State::SegmentWrite);
+    hold::SYNCING.take();
+    assert_eq!(
+        stalls.get(),
+        3,
+        "premise: three syncs behind the first fill's start stalled"
+    );
+    assert_eq!((first.fill.0, first.parks), (0, 1));
 }

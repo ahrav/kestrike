@@ -22,7 +22,7 @@ use crate::net::ownership::ShardGeneration;
 use crate::storage::store::{Key, StoreError};
 use crate::storage::store_tests::OWNER;
 
-use super::actuate::Cell;
+use super::actuate::{Cell, stored};
 use super::directory::instance;
 use super::loss::garble;
 use super::observe::{START, id, in_use, owner_of, reconciler};
@@ -415,27 +415,6 @@ pub(super) fn list(cell: &mut Cell, disks: &[DiskEntry]) {
 }
 
 #[test]
-fn the_loop_reads_the_record_of_each_listed_disk_past_a_failed_read() {
-    let mut cell = Cell::new(6, 1);
-    let volumes = ["vol-0a1", "vol-0a2", "vol-0a3", "vol-0a4"];
-    list(&mut cell, &volumes.map(|volume| disk(4, volume, NEEDED)));
-    let [garbled, unread, recorded, absent] = volumes.map(named);
-    garble(cell.store(), Key::Volume(garbled));
-    cell.faults.borrow_mut().unread = Some(Key::Volume(unread));
-    let made = reconciler(cell.store()).provision(id(1), recorded, layout(), Reach::Shared);
-    let made = made.unwrap().into_value();
-    let directory = cell.fixture.directory();
-    let read = cell.zone.disk_records(&directory);
-    let undecoded = |read| matches!(read, &Err(Source::Store(StoreError::Codec(_))));
-    assert!(undecoded(&read[&garbled]), "{:?}", read[&garbled]);
-    let failed = Err(Source::Store(StoreError::Unavailable));
-    assert_eq!(read[&unread], failed);
-    assert_eq!(read[&recorded], Ok(Some(made)));
-    assert_eq!(read[&absent], Ok(None));
-    assert_eq!(read.len(), 4);
-}
-
-#[test]
 fn the_create_takes_the_disk_picked_for_an_attached_shard_and_the_next_pick_gives_it_again() {
     let attached = |number, volume| DiskEntry {
         reach: Reach::Attached,
@@ -464,7 +443,12 @@ fn the_create_takes_the_disk_picked_for_an_attached_shard_and_the_next_pick_give
     let receipt = claimed.unwrap().unwrap().into_value();
     let picked = |cell: &mut Cell, survey: &Survey, due: Due| {
         let view = survey.observation().zone.as_ref().unwrap();
-        let read = cell.zone.disk_records(&view.directory);
+        let held = |disk: &DiskEntry| {
+            let key = Key::Volume(disk.volume);
+            let stands = cell.store().0.borrow().current(&key).is_some();
+            (disk.volume, Ok(stands.then(|| stored(cell.store(), key))))
+        };
+        let read: DiskRecords = view.directory.disks().iter().map(held).collect();
         picks_of(view, &Moves::NONE, &read, &[due])
     };
     let first = picked(&mut cell, &survey, (record, receipt.clone()));
@@ -489,4 +473,250 @@ fn the_create_takes_the_disk_picked_for_an_attached_shard_and_the_next_pick_give
     let due = (neighbor, receipt_of(&neighbor, Phase::Issued));
     assert_eq!(picked(&mut cell, &survey, due), [Ok(lower)]);
     cell.clean();
+}
+
+mod pass {
+    use std::cell::{Cell as Flag, RefCell};
+    use std::collections::BTreeSet;
+    use std::rc::Rc;
+
+    use crate::failover::attachments::Unlisted;
+    use crate::failover::reconcile::Reconciler;
+    use crate::failover::records::{Host, Namespace, VolumeId};
+    use crate::failover::standbys::Zone as ZoneId;
+    use crate::failover::zone_loop::ZoneLoop;
+    use crate::failover::zone_loop::evidence::Instance;
+    use crate::failover::zone_loop::sources::{
+        InstanceSource, ListedVolume, ReportSource, Unreachable, VolumeSource,
+    };
+    use crate::storage::store::dynamo::{Dynamo, Fault};
+    use crate::storage::store::sim::{AsReconciler, Faulting, MemLog, Shared};
+    use crate::storage::store::{
+        Client, Item, Key, Outcome, ReadFailure, Store, Unavailable, Write,
+    };
+
+    use super::super::config::config_of;
+    use super::super::loss::garble;
+    use super::super::observe::{Fixture, S, START, ZONE};
+    use super::super::world::World;
+    use super::{NEEDED, disk, named};
+
+    type Rule = Box<dyn FnMut(&Key, usize) -> Option<Fault>>;
+
+    struct Sends {
+        log: Vec<(Key, bool)>,
+        rule: Rule,
+        took_us: u64,
+    }
+
+    struct Lossy {
+        inner: AsReconciler<Shared>,
+        sends: Rc<RefCell<Sends>>,
+    }
+
+    impl Store for Lossy {
+        fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
+            self.read_cause(key).map_err(|_| Unavailable)
+        }
+
+        fn read_cause(&mut self, key: &Key) -> Result<Option<Item>, ReadFailure> {
+            let fault = {
+                let mut sends = self.sends.borrow_mut();
+                let number = sends.log.len() + 1;
+                let fault = (sends.rule)(key, number);
+                sends.log.push((*key, fault.is_none()));
+                fault
+            };
+            match fault {
+                Some(fault) => Dynamo(Faulting(fault)).read_cause(key),
+                None => self.inner.read_cause(key),
+            }
+        }
+
+        fn write(&mut self, key: &Key, write: &Write) -> Outcome {
+            self.inner.write(key, write)
+        }
+
+        fn namespace(&self) -> Namespace {
+            self.inner.namespace()
+        }
+    }
+
+    struct Timed<'a> {
+        world: &'a mut World,
+        sends: Rc<RefCell<Sends>>,
+    }
+
+    impl ReportSource for Timed<'_> {
+        fn latest(&mut self, host: Host) -> Result<Option<Vec<u8>>, Unreachable> {
+            self.world.latest(host)
+        }
+    }
+
+    impl InstanceSource for Timed<'_> {
+        fn instances(&mut self, zone: ZoneId) -> Result<Vec<Instance>, Unlisted> {
+            self.world.instances(zone)
+        }
+    }
+
+    impl VolumeSource for Timed<'_> {
+        fn volumes(&mut self, zone: ZoneId) -> Result<Vec<ListedVolume>, Unlisted> {
+            self.world.volumes(zone)
+        }
+
+        fn spent_us(&mut self) -> Option<u64> {
+            let sends = self.sends.borrow();
+            Some(sends.log.len() as u64 * sends.took_us)
+        }
+    }
+
+    struct Listed {
+        fixture: Fixture,
+        zone: ZoneLoop<Lossy, MemLog>,
+        sends: Rc<RefCell<Sends>>,
+        disks: Vec<VolumeId>,
+        surveys: u64,
+    }
+
+    fn listed(count: usize, rule: impl FnMut(&Key, usize) -> Option<Fault> + 'static) -> Listed {
+        let mut fixture = Fixture::new(2, 2);
+        let mut listing = super::super::directory::listing(2, 2);
+        let entries = (0..count).map(|at| disk(2, &format!("vol-0d{at:04x}"), NEEDED));
+        listing.disks = entries.collect();
+        let disks = listing.disks.iter().map(|disk| disk.volume).collect();
+        fixture.listing = Some(listing);
+        let sends = Rc::new(RefCell::new(Sends {
+            log: Vec::new(),
+            rule: Box::new(rule),
+            took_us: 0,
+        }));
+        let store = Lossy {
+            inner: AsReconciler(fixture.store.clone()),
+            sends: Rc::clone(&sends),
+        };
+        let client = Client::open(store, MemLog::default()).unwrap();
+        let bounds = config_of(2).validate().unwrap();
+        Listed {
+            fixture,
+            zone: ZoneLoop::new(Reconciler::new(client), bounds),
+            sends,
+            disks,
+            surveys: 0,
+        }
+    }
+
+    impl Listed {
+        fn survey(&mut self) -> Vec<(VolumeId, bool)> {
+            let now_us = START + self.surveys * 10 * S;
+            self.surveys += 1;
+            let directory = Ok(self.fixture.directory());
+            let mut sources = Timed {
+                world: &mut self.fixture.world,
+                sends: Rc::clone(&self.sends),
+            };
+            self.zone.survey(directory, &mut sources, now_us);
+            let listed: BTreeSet<VolumeId> = self.disks.iter().copied().collect();
+            let log = std::mem::take(&mut self.sends.borrow_mut().log);
+            let sent = log.into_iter().filter_map(|(key, answered)| match key {
+                Key::Volume(volume) if listed.contains(&volume) => Some((volume, answered)),
+                _ => None,
+            });
+            sent.collect()
+        }
+
+        fn reads(&mut self) -> Vec<VolumeId> {
+            let sent = self.survey().into_iter();
+            sent.map(|(volume, _)| volume).collect()
+        }
+
+        fn answered(&mut self) -> usize {
+            let sent = self.survey().into_iter();
+            sent.filter(|(_, answered)| *answered).count()
+        }
+    }
+
+    fn refused() -> Fault {
+        Fault::Error("com.amazonaws.dynamodb.v20120810#AccessDeniedException".to_owned())
+    }
+
+    #[test]
+    fn a_pass_ends_at_its_first_failed_read_and_the_next_survey_reads_on_behind_it() {
+        let fails = Rc::new(Flag::new(true));
+        let (unread, held) = (named("vol-0d0001"), Rc::clone(&fails));
+        let mut zone = listed(5, move |key, _| {
+            (held.get() && *key == Key::Volume(unread)).then(refused)
+        });
+        let [a, b, c, d, e] = zone.disks[..] else {
+            panic!("five listed disks");
+        };
+        garble(&zone.fixture.store, Key::Volume(d));
+        assert_eq!(zone.reads(), [a, b]);
+        assert_eq!(zone.reads(), [c, d, e, b]);
+        assert_eq!(zone.reads(), [b]);
+        fails.set(false);
+        assert_eq!(zone.reads(), [b]);
+        assert_eq!(zone.reads(), []);
+    }
+
+    #[test]
+    fn a_pass_makes_no_read_on_a_survey_whose_census_read_failed() {
+        let fails = Rc::new(Flag::new(true));
+        let held = Rc::clone(&fails);
+        let mut zone = listed(3, move |key, _| {
+            (held.get() && *key == Key::Standbys(ZONE)).then_some(Fault::Transport)
+        });
+        assert_eq!(zone.reads(), []);
+        fails.set(false);
+        let disks = zone.disks.clone();
+        assert_eq!(zone.reads(), disks);
+        assert_eq!(zone.reads(), []);
+    }
+
+    #[test]
+    fn a_pass_over_4096_disks_ends_on_its_third_survey_under_a_store_that_loses_one_send_in_a_hundred()
+     {
+        let mut zone = listed(4096, |_, number| {
+            (number % 100 == 0).then_some(Fault::Transport)
+        });
+        let answered: Vec<usize> = (0..4).map(|_| zone.answered()).collect();
+        assert_eq!(answered, [1676, 1676, 744, 0]);
+    }
+
+    #[test]
+    fn the_second_sends_of_a_pass_end_once_its_reads_have_taken_half_a_tick() {
+        let pass = |shards: bool| {
+            let mut lost = BTreeSet::new();
+            let mut zone = listed(20, move |key, _| {
+                let disk =
+                    matches!(key, Key::Volume(volume) if volume.as_str().starts_with("vol-0d"));
+                let shard = shards && matches!(key, Key::Shard(_));
+                ((disk || shard) && lost.insert(*key)).then_some(Fault::Transport)
+            });
+            zone.sends.borrow_mut().took_us = S;
+            let reads = zone.reads();
+            (reads, zone.zone.resent(), zone.disks.clone())
+        };
+        let (reads, resent, disks) = pass(false);
+        let [a, b, c, d, e, f] = disks[..6] else {
+            panic!("twenty listed disks");
+        };
+        assert_eq!(
+            reads,
+            [a, a, b, b, c, c, d, d, e, e, f],
+            "each send takes 1 s and the tick's seven other reads lose none: the pass's fifth second send brings \
+             the second sends to 5 s of a tick of 10 s, and the sixth disk is sent once"
+        );
+        assert_eq!(resent, 5);
+        let (reads, resent, _) = pass(true);
+        assert_eq!(
+            reads,
+            [a, a, b, b, c, c, d],
+            "the second sends of the tick's two shard records count in the same sum, so the pass's third second \
+             send brings it to 5 s; a pass with a sum of its own sends five"
+        );
+        assert_eq!(
+            resent, 5,
+            "two second sends of the shard records and three of the pass, in one count"
+        );
+    }
 }
