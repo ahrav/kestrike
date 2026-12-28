@@ -723,9 +723,10 @@ fn ended_with_no_word(whole: &mut Object) {
 /// `absent` and the two summary fields rewritten; and the recorded digest set as the end digest
 /// with the word taken out, which the pass over the receipt's own values takes. The judge refuses
 /// each by the exit event, whose word the receipt no longer holds. A judge that reads the word
-/// from the receipt alone credits all three. A fourth receipt has its word set to `absent` in the
-/// entry and in the entry's own copy of the exit event: the log holds no such event, and the judge
-/// refuses it by that.
+/// from the receipt alone credits the first and the third, and refuses the second by another
+/// line, that of the role's `end` event, which holds the status 1. A fourth receipt has its word
+/// set to `absent` in the entry and in the entry's own copy of the exit event: the log holds no
+/// such event, and the judge refuses it by that.
 #[test]
 fn a_word_of_the_read_behind_a_case_changed_in_the_receipt_alone_earns_no_credit() {
     let past = super::past_the_limit();

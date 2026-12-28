@@ -492,8 +492,10 @@ fn lines_rewritten(recorded: &str, edits: &[(&str, &str)]) -> String {
 /// and no other byte of it changed, the judge still refuses it, by the pass's sentence on the
 /// digest at the case's end: the entry says that the lane's read was refused. The control is the
 /// same stand-in with no file behind its release, which the lane and the judge credit. A judge
-/// that takes a release's null on the two events alone credits the rewritten receipt, and so does
-/// one beside a lane that records a refused read as a path with no entry.
+/// that takes a release's null on the two events alone finds no reason in the rewritten receipt's
+/// own values, and so does one beside a lane that records a refused read as a path with no
+/// entry: each then refuses that receipt by another line, that of the role's `end` event, which
+/// holds the status 1.
 #[test]
 fn a_release_the_lane_turned_down_behind_its_second_read_stays_refused_with_its_summary_rewritten()
 {
@@ -593,7 +595,8 @@ fn a_release_whose_path_holds_a_directory_behind_the_case_earns_no_credit() {
 /// changed; the log and the transcripts stand as the run left them, and they hold the release's
 /// start, its two observations and its exit. The judge refuses both by the pass's sentence on
 /// the digest at the case's end. A pass that takes the recorded digest without reading the word
-/// beside it credits both.
+/// beside it leaves no reason for either: the judge then credits the first and refuses the
+/// second by another line, that of the role's `end` event, which holds the status 1.
 #[test]
 fn a_release_s_end_digest_set_to_the_recorded_one_beside_the_lane_s_word_earns_no_credit() {
     let past = super::past_the_limit();
