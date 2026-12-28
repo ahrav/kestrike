@@ -14,6 +14,7 @@ pub const RUN_TABLE: &[&str] = &[
     "creation",
     "custody",
     "detect",
+    "displaced",
     "endbind",
     "episode",
     "escrow",

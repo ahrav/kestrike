@@ -700,7 +700,7 @@ that made the tool `judge-kani` the one implementation of the Kani judge.
 The `quint` lane runs `bash scripts/tool.sh quint-check`. Ahead of its first case the runner
 holds the program behind `--quint` and the `java` on `PATH` to the versions that
 `verification/quint/expected.json` declares, as [the Quint guide](../../quint/README.md) states.
-The Rust runner selects all 47
+The Rust runner selects all 48
 families through `RUN_TABLE` and preserves the declaration order. The `cases` word prints one
 JSON array in that order with case fields, input texts and the projection module for each join
 projection. `cases --fields` prints every case from its declaration alone, with empty `inputs` and a
@@ -717,7 +717,9 @@ its order with its declaration's fields, the input texts the dispatch gives and 
 registry and to each other. A family's recording holds the fields, argv and input texts of the cases
 it records. The family `starting`, which `crates/kestrike-tools/tests/quint_starts/born_in_rust.json`
 lists, has no recording: `crates/kestrike-tools/src/quint_check/starting_tests.rs` and
-`crates/kestrike-tools/tests/quint_starting_cli.rs` hold its cases. A case of `added_cases.json` stands
+`crates/kestrike-tools/tests/quint_starting_cli.rs` hold its cases. The family `displaced` stands in
+that list as well, and `crates/kestrike-tools/src/quint_check/displaced_tests.rs` and
+`crates/kestrike-tools/tests/quint_displaced_cli.rs` hold its cases. A case of `added_cases.json` stands
 in no recording either, and its family's test file holds it. The family CLI tests replay recorded
 outputs and refusals. The loss writer's recording test in
 `crates/kestrike-tools/src/fixtures/loss_tests.rs` checks the frozen writer blob ID and the row

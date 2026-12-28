@@ -7,7 +7,7 @@ active session and a re-key of every endpoint.
 The network loses, duplicates, reorders and delays frames until the
 environment sets `stable`. The tool `quint-check` runs every case and refuses
 any outcome other than the one the case declares. The scheduled and manual
-`quint` lane runs all 47 families through the Rust runner. The `judge-quint`
+`quint` lane runs all 48 families through the Rust runner. The `judge-quint`
 tool evaluates the evidence against those same declarations.
 
 ## Handlers and the client rule
@@ -256,7 +256,7 @@ there where it is absent. `quint-check cases` starts neither program and
 makes none of these checks.
 
 The tool `quint-check` runs on Linux. `scripts/tool.sh` builds it with the
-pinned Rust toolchain. `quint-check cases` lists the 3,149 cases from all 47
+pinned Rust toolchain. `quint-check cases` lists the 3,188 cases from all 48
 families in declaration order, each with its input texts; `cases --fields`
 lists them without the texts, and `cases --case NAME` lists the named cases
 alone. The `--fields` form alone adds the member `stepped` to each case: for
@@ -12929,3 +12929,140 @@ the SHA-256 of `starting.qnt` fail at that place.
 The replay covers these traces with stand-in incarnations on one thread; it
 is evidence for them and for no other schedule, and it runs no process and
 no device.
+
+## Displaced writer model
+
+[displaced.qnt](displaced.qnt) models a takeover and a restart of one shard
+over a journal region that has turned, while a write of an earlier tenure is
+still open. The medium holds two journal units, two checkpoint slots of two
+units each and two payload units. An owner uses each place again within its
+own tenure behind two gates: nobody needs the place's content, and each
+command of each earlier write on it ended in a success that the device posted.
+One other end, an error status or an end that the driver made up, stops every
+second use for the rest of the tenure. The model lets a tenure do so on a
+volume that a second host can reach. The tree's owner takes a second use for a
+shard that its own host alone reaches (`Duties::begin` of
+`crates/kestrike/src/host/duties.rs`) and uses each place of a shared volume
+once a tenure.
+
+It is a model of its own beside the suffix model for two reasons. The suffix
+model holds no slot, no payload byte and no coverage page. And it counts its
+steps, so a search of it ends at its bound, while a search here ends when it
+has no new state.
+
+A write that is still out when its tenure ends can land behind the next
+tenure's first writes. Each of four switches lets a start end such writes:
+
+| Switch | What it lets a start end | What stands behind it |
+|---|---|---|
+| `END_SELF` | At a restart, every write under the own key, by the preempt of that key. | Measured false: on a shared volume with one attached host, writes ended with a success behind that preempt's completion. Every search but one runs without it. |
+| `END_FOREIGN` | At a takeover, every write under the holder's key, by the preempt of that key. | An assumption. No change was seen behind another host's preempt in 270 trials with writes open. |
+| `DETACH` | At a takeover, every write of the holder's host, by its detach with two settled listings. | An assumption, FENCE-EXCLUSION of `docs/storage-assumptions.md`. A write that a forced detach ends with an error can stand whole on the volume, so that error is no end. |
+| `DISABLE` | At any start, every write of the starting host, by the controller's disable in the connect. | An assumption, STOPPED-ENDS-LANDING of `docs/storage-assumptions.md`. |
+
+`STAYS_LANDED` is COMPLETED-LANDS-NO-LATER: a write whose success the device
+posted lands no later. NEW-EXCLUSION has no switch.
+
+### What each rule rests on
+
+`writesEnd` joins the six rules that rest on an end of the earlier writes, and
+`checksHold` the five that hold whatever becomes of those writes.
+
+| Rule | A takeover needs | A restart needs | Without it | What else keeps it |
+|---|---|---|---|---|
+| `PlaceHasNoEarlierWrite` | `END_FOREIGN` or `DETACH` | `DISABLE` | A later tenure takes a place on which an earlier write can still land. | Nothing. |
+| `HistoryStands`, `LoadKeepsRecords`, `LoadIsWhole` | `END_FOREIGN` or `DETACH` | `DISABLE` | A late block replaces the later one. Below the certified end the load finds damage. Above it the load takes the hole for the tail: a durable block is lost and nothing reports it. | The tenure and the LSN turn the late block into a hole; they bring the lost block back at no load. |
+| `NamedSlotStands`, `LoadIsWhole` | `END_FOREIGN` or `DETACH` | `DISABLE` | The load finds damage. | The unit's stage. |
+| `PayloadStands` | `END_FOREIGN` or `DETACH` | `DISABLE` | The GET answers a miss. | The payload's entry in its header. |
+| `LoadTakesItsOwn`, `HitIsOwn` | nothing | nothing | holds | The same three comparisons. |
+| `InvalidationHolds` | nothing | nothing | holds | The coverage page, which the store holds. |
+| `BarredStaysOut` | nothing | nothing | holds | A load reads an earlier suffix below its certified end alone (CLOSED-TAIL). |
+| `PublicationDropsEarlier` | nothing | nothing | holds | A publication's cut lies at or above the end of every recorded suffix. |
+
+A restart does not cover a displaced owner. Where a takeover ended none of the
+displaced owner's writes, the successor's own restart ends none of them
+either, since the disable and the preempt of the own key reach the successor's
+host alone (`no-end-foreign-place-behind-a-restart`).
+
+The REMOVE that the silent loss of the second row takes is an eviction's, an
+expiry's or the old half of a REPLACE, since an acknowledged INVALIDATE stands
+on its page. So what comes back is a whole object under its own key.
+
+A block that lands behind the load which took it for the tail can come back at
+the next load. That ends at the first of two writes of the tenure between: the
+record of its own suffix, or a publication that the store took. Ahead of both,
+that tenure's journal is closed, so it acknowledged no fill and no removal of
+an entry that it held. Where it wrote a fill's payload over the late entry's
+unit, the entry comes back and its GET answers a miss
+(`witnessLateReturnMisses`). An unanswered publication that the store never
+took ends nothing.
+
+### Cases of the displaced writer model
+
+A load that finds damage opens cold in the step that finds it. In the code two
+starts stand for that step: the first ends held and drops the checkpoint where
+the cold fallback's conditions hold, and the next opens cold.
+
+The searches bind two tenures, three blocks, two entries and one stage, or
+three tenures, two blocks and one entry. The first pair of bounds holds a
+tenure's own second use of a unit and the next tenure's load over it. One
+larger instance, of three tenures, three blocks and two entries, was searched
+outside the cases: `safety` holds over its 10,263,710 states with the ends,
+and `checksHold` over its 10,555,002 with none. Where each landed write can
+land again, a search can have fewer states than one with the ends, since the
+model then keeps no mark of which writes ended badly.
+
+Each name below stands behind `displaced-` in the family's list.
+
+| Case | Outcome |
+|---|---|
+| `safety`, `safety-three-tenures` | Every rule holds with `END_FOREIGN`, `DETACH` and `DISABLE`. |
+| `safety-detach-for-end-foreign` | Every rule holds with `DETACH` in the place of `END_FOREIGN`. |
+| `safety-end-self-for-disable` | Every rule would hold with `END_SELF` in the place of `DISABLE`. |
+| `checks-hold-alone`, `checks-hold-alone-three-tenures` | `checksHold` holds with no switch on, so that every earlier write stays out and each landed one can land again. |
+| `run-turned`, `reach-witnessTurned` | A tenure uses unit 0 twice, and its successor loads the entry of the second use. |
+| `reach-witnessSlotTwice` | A tenure takes a slot again. |
+| `reach-witnessLateReturn`, `reach-witnessLateReturnMisses` | An entry that one load left out comes back at the next, over its own bytes and over another entry's. |
+| `no-end-foreign-*` | A takeover that ends nothing breaks each rule of `writesEnd`. |
+| `no-disable-*` | A restart that ends nothing breaks each rule of `writesEnd`. |
+
+| Mutant | Breaks |
+|---|---|
+| `reuse-behind-a-made-up-completion`, `reuse-behind-an-error-status` | `PlaceHasNoEarlierWrite`: one of the two ends lets the tenure go on with its second uses. |
+| `reuse-with-a-child-open` | `PlaceHasNoEarlierWrite`: a slot is free once the first command of its joined write ended. |
+| `reuse-ahead-of-the-cut`, `unanswered-publication-settles` | `HistoryStands`: the journal takes a unit at or above the record's cut. |
+| `late-block-taken-for-the-later-one` | `LoadTakesItsOwn`: a load that asks neither the tenure nor the LSN takes the displaced owner's block. |
+| `block-of-the-turn-before-taken` | `LoadTakesItsOwn`: a load that asks the tenure alone takes the block of the turn before. |
+| `late-unit-taken-for-the-later-one` | `LoadTakesItsOwn`: a load that does not ask the unit's stage takes the earlier stage. |
+| `late-payload-served` | `HitIsOwn`: a GET that does not ask the payload's entry serves the earlier bytes. |
+| `page-unread-at-the-load` | `InvalidationHolds`: a load that skips the pages installs an invalidated entry. |
+| `closed-journal-takes-a-fill` | `LoadKeepsRecords`: a fill acknowledged ahead of the tenure's suffix is lost with its host. |
+| `earlier-suffix-read-past-its-end` | `BarredStaysOut`: the late block comes back behind the successor's own suffix. |
+| `last-suffix-read-to-its-certified-end` | `LoadKeepsRecords`: the rule applied where no suffix follows drops durable records. |
+| `publication-keeps-the-earlier-suffix` | `PublicationDropsEarlier`. |
+
+### Where the displaced writer model meets the code
+
+No trace ties the model to the code. Each row pairs a line of the model with
+the item that carries it, or says that none does.
+
+| Model | Code |
+|---|---|
+| `room`, `given` | `SuffixLog::covered` and `SuffixLog::turns` of `crates/kestrike/src/storage/recovery/suffix.rs` |
+| `freeSlot` | `PossiblyNamed::reuses` and `PossiblyNamed::admits` of `crates/kestrike/src/storage/checkpoint.rs` |
+| `fails`, `stopsReuse` | `SuffixLog::failed`, `SuffixLog::strayed` and `JournalWords::stray`, for a write of the metadata area. A payload write that ends badly stops no second use of the journal or of a slot: open. |
+| `freeUnit` | The write right that slot service reads (`reusable` of `crates/kestrike/src/storage/recovery/durable.rs`) |
+| `publish` | `publish` of `crates/kestrike/src/storage/checkpoint.rs`, which refuses a cut below the end of every recorded suffix |
+| `starts`, its reads | `replayed` under CLOSED-TAIL and CHECK-BEFORE-APPLY of `crates/kestrike/src/storage/recovery/delta_replay.rs`, and the unit's identity in `crates/kestrike/src/storage/recovery/checkpoint.rs` |
+| `opens`, `takesRecords` | `open_suffix` of `crates/kestrike/src/storage/checkpoint.rs`, and `SuffixLog::require`, under which an unopened log refuses each change |
+| `answer` | The header and checksum comparison of a read; `a_tail_entry_a_later_load_installs_over_units_a_payload_write_took_answers_a_miss` of `crates/kestrike/src/host/duties_capture_tests.rs` |
+| `DISABLE` | `connect_locked` of `crates/kestrike/src/storage/device/spdk/disk.rs` |
+| `DETACH`, `END_FOREIGN` | The takeover fence's marks and the takeover's preempt (`crates/kestrike/src/failover/takeover.rs`) |
+| A second use on a shared volume | None in this tree: open. |
+
+LIMITS: a finite instance of a model written by hand. A block holds one
+record. A load's read of the medium is one step, so a landing between two
+reads of one load is absent. The raise of the earlier suffix's certified end
+and the record of the tenure's own suffix are one step. The serving window's
+time, damage by a fault, a planned exit, a third host and an entry's expiry
+are absent. No case says that an assumption of the first table is true.

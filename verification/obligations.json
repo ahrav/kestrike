@@ -10088,6 +10088,138 @@
       "reference": "the patterns and sentinels the contract writes before each command and at each completion"
     },
     {
+      "id": "displaced-owner-late-write-model",
+      "property": "PlaceHasNoEarlierWrite; HistoryStands; NamedSlotStands; PayloadStands; LoadKeepsRecords; LoadIsWhole; HitIsOwn; LoadTakesItsOwn; InvalidationHolds; BarredStaysOut; PublicationDropsEarlier",
+      "transition": "quint/displaced.qnt over two hosts, two journal units, two checkpoint slots of two units and two payload units: a tenure fills an entry by a payload write and its INSERT's block, removes one by a REMOVE's block, acknowledges an INVALIDATE once the store holds its page, certifies its durable blocks, writes a slot by one joined write of two commands, and sends a publication that the store takes with an answer, takes with none or never takes; it uses a place again below the settled cut once each command of each earlier write on the place ended in a posted success, and one end by an error status or by the driver's own completion stops every second use for the rest of the tenure; each write can land from its submission on, and behind a posted success it lands no later; the tenure ends with its open writes, and the next one starts by a takeover on the other host or by a restart on the same one, whose switches END_SELF, END_FOREIGN, DETACH and DISABLE say which earlier writes it ends; the start loads the record's slot, each earlier suffix below its certified end and the last suffix over its whole range, or opens cold over damage, and its journal stays closed until its own suffix stands in the record",
+      "invariant": "class: bounded check, every history of two tenures, three blocks, two entries and one stage, and every one of three tenures, two blocks, one entry and one stage; each search ends with no new state. With END_FOREIGN, DETACH and DISABLE on and END_SELF off, all eleven rules hold: each write that can still land is the last one sent to its place (PlaceHasNoEarlierWrite); each durable block from the cut on and each block that an earlier suffix keeps stands on its unit (HistoryStands), the named slot holds its own stage (NamedSlotStands) and a live entry's unit its own payload (PayloadStands); a load gives the entries behind the lost tenure's last durable block or behind the one that was out (LoadKeepsRecords) and finds no damage (LoadIsWhole). The same holds with DETACH in the place of END_FOREIGN and, for END_SELF, in the place of DISABLE. With every switch off and each landed write able to land again, the five other rules hold: a GET answers with the entry's own bytes or a miss (HitIsOwn), a load takes no older block and no older unit for the later one (LoadTakesItsOwn), an entry under an acknowledged INVALIDATE is live behind no load (InvalidationHolds), an entry that a load left out stays out once that tenure's own suffix stands in the record (BarredStaysOut), and a publication that the store took leaves no earlier suffix in the record (PublicationDropsEarlier). Where a takeover or a restart ends no earlier write, each of the first six rules falls, by a directed history a rule: an earlier write stands on a place that the later tenure took; a late slot unit leaves the named checkpoint damaged; a late payload turns a GET into a miss; and a late block over the later tenure's REMOVE leaves damage below the certified end. Above that end the load takes the hole for the tail, so the removed entry comes back: the lost block was durable, and nothing reports the loss. The REMOVE is an eviction's, an expiry's or the old half of a REPLACE, since an acknowledged INVALIDATE stands on its page. END_SELF does not cover a displaced owner: where a takeover ended none of its writes, the successor's own restart ends none of them either, under DISABLE as well. Reach cases show a second use of a unit and of a slot in one tenure, a successor's load over the region that turned, an entry that comes back at the load behind the one that left it out, and the same over another entry's bytes, whose GET answers a miss; that return ends at the first of two writes of the tenure between, the record of its own suffix or a publication that the store took. LIMITS: the check holds for the model alone, which is written by hand, and no trace ties it to the code. END_SELF was measured false on a shared volume with one attached host and stands as a switch that shows what falls. END_FOREIGN, DETACH, DISABLE, STAYS_LANDED and NEW-EXCLUSION are assumptions about the device, and no case says that one of them is true. A start that finds damage opens cold in one step; in the code the first start ends held and drops the checkpoint where the cold fallback's conditions hold, and the next one opens cold. The tree's owner takes no second use on a shared volume, and a payload write that ends badly stops none on a volume that its own host alone reaches. A block holds one record; a landing between two reads of one load, the raise of the earlier suffix's certified end apart from the record of the tenure's own, the serving window's time, damage by a fault, a planned exit, a third host and an entry's expiry are absent",
+      "job": "quint",
+      "tests": [
+        "displaced-typecheck",
+        "displaced-safety",
+        "displaced-safety-three-tenures",
+        "displaced-safety-detach-for-end-foreign",
+        "displaced-safety-end-self-for-disable",
+        "displaced-checks-hold-alone",
+        "displaced-checks-hold-alone-three-tenures",
+        "displaced-reach-witnessSlotTwice",
+        "displaced-reach-witnessLateReturn",
+        "displaced-reach-witnessLateReturnMisses",
+        "displaced-run-turned",
+        "displaced-reach-witnessTurned"
+      ],
+      "controls": [
+        {
+          "test": "displaced-no-end-foreign-place",
+          "violation": "violation PlaceHasNoEarlierWrite"
+        },
+        {
+          "test": "displaced-no-end-foreign-place-behind-a-restart",
+          "violation": "violation PlaceHasNoEarlierWrite"
+        },
+        {
+          "test": "displaced-no-end-foreign-history",
+          "violation": "violation HistoryStands"
+        },
+        {
+          "test": "displaced-no-end-foreign-lost-remove",
+          "violation": "violation LoadKeepsRecords"
+        },
+        {
+          "test": "displaced-no-end-foreign-refused-load",
+          "violation": "violation LoadIsWhole"
+        },
+        {
+          "test": "displaced-no-end-foreign-slot",
+          "violation": "violation NamedSlotStands"
+        },
+        {
+          "test": "displaced-no-end-foreign-payload",
+          "violation": "violation PayloadStands"
+        },
+        {
+          "test": "displaced-no-disable-place",
+          "violation": "violation PlaceHasNoEarlierWrite"
+        },
+        {
+          "test": "displaced-no-disable-history",
+          "violation": "violation HistoryStands"
+        },
+        {
+          "test": "displaced-no-disable-lost-remove",
+          "violation": "violation LoadKeepsRecords"
+        },
+        {
+          "test": "displaced-no-disable-refused-load",
+          "violation": "violation LoadIsWhole"
+        },
+        {
+          "test": "displaced-no-disable-slot",
+          "violation": "violation NamedSlotStands"
+        },
+        {
+          "test": "displaced-no-disable-payload",
+          "violation": "violation PayloadStands"
+        },
+        {
+          "test": "displaced-mutant-reuse-behind-a-made-up-completion",
+          "violation": "violation PlaceHasNoEarlierWrite"
+        },
+        {
+          "test": "displaced-mutant-reuse-behind-an-error-status",
+          "violation": "violation PlaceHasNoEarlierWrite"
+        },
+        {
+          "test": "displaced-mutant-reuse-with-a-child-open",
+          "violation": "violation PlaceHasNoEarlierWrite"
+        },
+        {
+          "test": "displaced-mutant-reuse-ahead-of-the-cut",
+          "violation": "violation HistoryStands"
+        },
+        {
+          "test": "displaced-mutant-unanswered-publication-settles",
+          "violation": "violation HistoryStands"
+        },
+        {
+          "test": "displaced-mutant-late-block-taken-for-the-later-one",
+          "violation": "violation LoadTakesItsOwn"
+        },
+        {
+          "test": "displaced-mutant-block-of-the-turn-before-taken",
+          "violation": "violation LoadTakesItsOwn"
+        },
+        {
+          "test": "displaced-mutant-late-unit-taken-for-the-later-one",
+          "violation": "violation LoadTakesItsOwn"
+        },
+        {
+          "test": "displaced-mutant-late-payload-served",
+          "violation": "violation HitIsOwn"
+        },
+        {
+          "test": "displaced-mutant-page-unread-at-the-load",
+          "violation": "violation InvalidationHolds"
+        },
+        {
+          "test": "displaced-mutant-closed-journal-takes-a-fill",
+          "violation": "violation LoadKeepsRecords"
+        },
+        {
+          "test": "displaced-mutant-earlier-suffix-read-past-its-end",
+          "violation": "violation BarredStaysOut"
+        },
+        {
+          "test": "displaced-mutant-last-suffix-read-to-its-certified-end",
+          "violation": "violation LoadKeepsRecords"
+        },
+        {
+          "test": "displaced-mutant-publication-keeps-the-earlier-suffix",
+          "violation": "violation PublicationDropsEarlier"
+        }
+      ],
+      "reference": "quint/displaced.qnt at the settings that crates/kestrike-tools/src/quint_check/displaced.rs gives each case; the code that each line of the model restates stands in the table of quint/README.md's section on the displaced writer model, which names the open rows; the code's own histories of a late write are the records stale-attempt-on-a-reused-extent-serves-no-byte, for a landed payload header, and suffix-closed-end-model, for the model of the closed end over whole records"
+    },
+    {
       "id": "dpdk-chain-judges-refuse-changed-custody",
       "property": "dpdk-chain-judges-refuse-changed-custody",
       "transition": "the frozen twelve-case real-native chain inventory and the parent judges over synthetic transcripts",
