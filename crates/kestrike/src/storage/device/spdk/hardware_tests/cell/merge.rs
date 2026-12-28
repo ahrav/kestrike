@@ -1397,6 +1397,7 @@ impl Shaped {
             write_join: self.write_join.unwrap_or(0),
             read_buffers: None,
             write_buffers: None,
+            payload_parts: None,
             fills: None,
         }
     }

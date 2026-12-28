@@ -64,6 +64,9 @@ pub(crate) struct Values {
     pub(crate) read_buffers: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) write_buffers: Option<u32>,
+    /// The payload parts the volume's configuration asks for, where the host's plan states them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) payload_parts: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) fills: Option<u32>,
 }
@@ -84,6 +87,7 @@ impl Values {
             write_join: 0,
             read_buffers: None,
             write_buffers: None,
+            payload_parts: None,
             fills: None,
         }
     }
@@ -228,6 +232,7 @@ impl Record {
                 write_join: write_join.map_or(Ok(0), |join| whole(&join, u32::MAX))?,
                 read_buffers: None,
                 write_buffers: None,
+                payload_parts: None,
                 fills: None,
             })
         };
@@ -257,7 +262,7 @@ impl Record {
         self.journal
     }
 
-    /// The shape, the storage poll and the buffers of the host's plan for a volume of `kind`.
+    /// The shape, the storage poll, the buffers and the payload parts of the host's plan for a volume of `kind`.
     pub(crate) fn selected(kind: &str) -> Result<Option<Self>, String> {
         let members = super::binding::selected(kind);
         let read = |members: Value| Self::parse(members.to_string().as_bytes());
@@ -268,6 +273,7 @@ impl Record {
             values: Values {
                 read_buffers,
                 write_buffers,
+                payload_parts: super::binding::parts(kind),
                 ..record.values
             },
             ..record

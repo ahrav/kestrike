@@ -413,6 +413,7 @@ impl Shape {
         volume.read_ahead = values.read_ahead;
         volume.metadata_commands = values.metadata_commands;
         super::binding::joined(&mut volume, values.write_join)?;
+        super::binding::parted(&mut volume, values.payload_parts);
         volume.block_roots = self.roots()?;
         const GUARDED: usize = 2;
         let jobs = (crate::storage::checkpoint::WINDOWS + GUARDED) as u32;

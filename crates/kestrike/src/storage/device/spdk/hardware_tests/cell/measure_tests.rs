@@ -4290,7 +4290,7 @@ fn a_get_in_error_reported_from_the_draining_state_is_counted_in_the_record_of_a
 }
 
 #[test]
-fn the_record_line_stays_within_5895_bytes_with_every_count_and_both_patch_sets_at_their_largest() {
+fn the_record_line_stays_within_5949_bytes_with_every_count_and_both_patch_sets_at_their_largest() {
     let storage = plan().shape.storage(false).unwrap();
     let arena = plan().shape.arena(TestPlatform::heap(4096));
     let scratch = Scratch::new();
@@ -4328,7 +4328,7 @@ fn the_record_line_stays_within_5895_bytes_with_every_count_and_both_patch_sets_
         ..provenance()
     };
     let refused = Err(long.clone());
-    let bounds = r#"{"queue_pairs":4294967295,"table_depth":4294967295,"read_ops":4294967295,"read_commands":4294967295,"read_ahead":255,"metadata_commands":4294967295,"write_commands":4294967295,"open_writes":4294967295,"write_join":4294967295,"buffer_bytes":4294967295,"read_buffers":4294967295,"write_buffers":4294967295,"maintenance_buffers":4294967295,"submit_burst":4294967295,"terminal_burst":4294967295,"validate_bytes":18446744073709551615,"events":18446744073709551615}"#;
+    let bounds = r#"{"queue_pairs":4294967295,"table_depth":4294967295,"read_ops":4294967295,"read_commands":4294967295,"read_ahead":255,"metadata_commands":4294967295,"write_commands":4294967295,"open_writes":4294967295,"write_join":4294967295,"payload_parts":4294967295,"buffer_bytes":4294967295,"read_buffers":4294967295,"write_buffers":4294967295,"maintenance_buffers":4294967295,"submit_burst":4294967295,"terminal_burst":4294967295,"validate_bytes":18446744073709551615,"events":18446744073709551615}"#;
     let bounds = || serde_json::from_str::<serde_json::Value>(bounds).unwrap();
     let sets = (Some(PATCH_SET), PATCH_SET);
     let run = (&inputs, "made");
@@ -4400,7 +4400,7 @@ fn the_record_line_stays_within_5895_bytes_with_every_count_and_both_patch_sets_
         + caused.len()
         + objects.len()
         + 2;
-    assert!((1669..=1671).contains(&added), "{added}");
+    assert!((1723..=1725).contains(&added), "{added}");
     assert_eq!(line.matches(&caused).count(), 1, "{caused}");
     for (member, times) in members {
         assert_eq!(line.matches(member).count(), times, "{member}");

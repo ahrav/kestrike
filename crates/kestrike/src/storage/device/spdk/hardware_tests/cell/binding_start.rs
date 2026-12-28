@@ -309,6 +309,10 @@ pub(crate) fn joined(volume: &mut crate::storage::VolumeConfig, join: u32) -> Re
     }
 }
 
+pub(crate) fn parted(volume: &mut crate::storage::VolumeConfig, parts: Option<u32>) {
+    let _ = (volume, parts);
+}
+
 pub(crate) fn joins(join: u32) -> bool {
     join == 0
 }
@@ -2231,6 +2235,10 @@ pub(crate) fn buffers(_kind: &str) -> Option<(u32, u32)> {
 }
 
 pub(crate) fn puts(_kind: &str) -> Option<u32> {
+    None
+}
+
+pub(crate) fn parts(_kind: &str) -> Option<u32> {
     None
 }
 
