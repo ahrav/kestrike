@@ -5958,22 +5958,40 @@ fn a_publish_first_read_behind_a_failed_clock_is_recorded_with_no_turn_beside_a_
 /// states one, with the turn of the end's reading. A pointer of another session is another tenure's. A pointer
 /// of the tenure's session with one unit reads as a Publish of the tenure leaves it, so the first pointer is
 /// refused for its units and for no session the case states wrongly. Each start's record must hold the member
-/// `first_publish`: a record without it fails the case and does not read as one that states none. The three
+/// `first_publish`: a record without it fails the case and does not read as one that states none. The
 /// values are compared whole, the third with the turn its own record states, which must be a number.
+///
+/// A fourth tenure is not stopped at its first turn and runs to its first Publish. A serving turn sees that
+/// Publish and hands the open to the writer, whose first update of the start record the case refuses once; the
+/// tenure ends on that, and the hook then lays the pointer of the tenure's session with no unit over the record
+/// that names the Publish. The end's read answers that no first Publish stands there, and the start's record
+/// still states the one the turn saw, as the object the refused update held, with that turn: the end writes the
+/// record again from the turn's observation. An end that takes its read alone for the answer leaves the member
+/// null for a Publish the tenure saw committed.
 #[test]
 fn a_pointer_of_the_tenure_s_session_that_names_no_unit_is_no_committed_first_publish() {
     use crate::failover::records::{NamedCheckpoint, Record};
     let arena = shape().arena(TestPlatform::heap(4096));
-    let mut stated = Vec::new();
-    for (own, units) in [(true, 0), (false, 1), (true, 1)] {
-        let what = format!("a pointer of the tenure's session {own} with {units} units");
+    let (mut stated, mut refusals) = (Vec::new(), Vec::new());
+    let rows = [
+        (true, 0, false),
+        (false, 1, false),
+        (true, 1, false),
+        (true, 0, true),
+    ];
+    for (own, units, seen) in rows {
+        let what = format!(
+            "a pointer of the tenure's session {own} with {units} units, behind a Publish a turn saw {seen}"
+        );
         let setup = Rc::new(owner_setup());
         let (mut rig, _) = rig(&arena);
         let stop = Rc::new(AtomicBool::new(false));
         let raised = Rc::clone(&stop);
-        super::owner::DOMAIN.with(|hook| {
-            *hook.borrow_mut() = Some(Box::new(move |_| raised.store(true, Ordering::Release)));
-        });
+        if !seen {
+            super::owner::DOMAIN.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move |_| raised.store(true, Ordering::Release)));
+            });
+        }
         let named_ahead = Rc::new(Cell::new(None));
         let (held, ahead) = (Rc::clone(&setup), Rc::clone(&named_ahead));
         super::owner::LANE_ENDS.with(|hook| {
@@ -5988,7 +6006,7 @@ fn a_pointer_of_the_tenure_s_session_that_names_no_unit_is_no_committed_first_pu
                         record.generation.get() as u32,
                         attempts * 2,
                     ),
-                    capture: 1,
+                    capture: record.checkpoint.map_or(1, |named| named.capture + 1),
                     units,
                 };
                 let written = ShardRecord {
@@ -5999,17 +6017,33 @@ fn a_pointer_of_the_tenure_s_session_that_names_no_unit_is_no_committed_first_pu
                 crate::soak::planted(&held.lock, key, read.version(), written.encode());
             }));
         });
+        // The writer's first update of the start record that names a Publish is refused where a turn saw one,
+        // and what it stated is kept.
+        let refused = std::sync::Mutex::new(None);
+        let publish = |dir: &Path, name: &str, bytes: &[u8], form: Put| {
+            let mut refused = refused.lock().unwrap();
+            if seen && refused.is_none() && names_a_publish(name, bytes) {
+                let start: serde_json::Value = serde_json::from_slice(bytes).unwrap();
+                *refused = Some(start["first_publish"].clone());
+                return Err(io::Error::other("the writer's first update"));
+            }
+            put(dir, name, bytes, form)
+        };
         let run = Run {
             stop: Some(&stop),
+            publish: &publish,
             ..Run::of(1)
         };
         let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
         super::owner::DOMAIN.with(|hook| drop(hook.borrow_mut().take()));
         super::owner::LANE_ENDS.with(|hook| drop(hook.borrow_mut().take()));
+        let published = (named_ahead.get())
+            .map(|named| named.is_some_and(|named: NamedCheckpoint| named.units != 0));
         assert_eq!(
-            named_ahead.get(),
-            Some(None),
-            "premise: the lane ended once, over a record that named no checkpoint: {tenured:?}"
+            published,
+            Some(seen),
+            "premise: the lane ended once, over a record that named a Publish where a turn saw one and no \
+             checkpoint else: {tenured:?}"
         );
         assert_eq!(
             shard_record(&setup).checkpoint.map(|named| named.units),
@@ -6022,13 +6056,25 @@ fn a_pointer_of_the_tenure_s_session_that_names_no_unit_is_no_committed_first_pu
             panic!("{what}: the record lacks the member: {start}");
         };
         stated.push(first.clone());
+        refusals.push(refused.into_inner().unwrap());
     }
     let turn = stated[2]["turn_us"].clone();
     assert!(turn.is_u64(), "the turn of the end's reading: {stated:?}");
     let object = serde_json::json!({"cause": "cold-open", "turn_us": turn});
+    let seen = refusals.pop().flatten();
+    let seen = seen.expect("premise: the writer's first update of the fourth start was refused");
+    assert!(
+        seen["turn_us"].is_u64(),
+        "the turn that saw the Publish: {seen}"
+    );
     assert_eq!(
         stated,
-        [serde_json::Value::Null, serde_json::Value::Null, object],
+        [
+            serde_json::Value::Null,
+            serde_json::Value::Null,
+            object,
+            seen
+        ],
         "the first publish each start's record states, by the pointer written"
     );
 }

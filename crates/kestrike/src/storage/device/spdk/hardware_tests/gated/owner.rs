@@ -2538,13 +2538,18 @@ where
         Write::Idle | Write::Running => None,
     };
     if !matches!(written, Some(Ok(()))) {
-        let record = match named_at_end {
-            Ok(true) => {
-                let turn_us = observed.or_else(|| turns.read());
-                scope.start(named, &seeded, Some(turn_us)).err()
+        // A turn that saw the tenure's first Publish is its witness: the start's record states the Publish from
+        // that turn whatever the end's read answers, since the read can fail, the client can be lost and the
+        // record can name a later pointer by then. The read's error stands beside the record's. The read alone
+        // answers for a Publish that no turn saw.
+        let record = match (observed, named_at_end) {
+            (Some(turn_us), read) => {
+                let restated = scope.start(named, &seeded, Some(Some(turn_us))).err();
+                joined(restated, read.err())
             }
-            Ok(false) => None,
-            Err(why) => Some(why),
+            (None, Ok(true)) => scope.start(named, &seeded, Some(turns.read())).err(),
+            (None, Ok(false)) => None,
+            (None, Err(why)) => Some(why),
         };
         let (code, reason) = refusal(written, &exit);
         return Err(clocked(Ending {
