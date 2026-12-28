@@ -1,4 +1,8 @@
+//! Attributing the child-sector increase to fio requires fio to be the only child the process reaps
+//! during the `Command::ran` measurement.
+
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Write};
@@ -10,9 +14,9 @@ use super::super::NAME;
 use super::super::run::{helped, said};
 use super::asked::{self, Asked, Condition, MIB, Point, SIZE_LEAST, Word, processors};
 use super::climb::{
-    Bound, Limits, OVERWRITE_S, Overwrite, Reached, better, climbed, overwritten, plateau,
+    Bound, Limits, OVERWRITE_S, Overwrite, Reached, better, climbed, least_in_flight, overwritten,
 };
-use super::drive::{Drive, Host, reaped_sectors};
+use super::drive::{Drive, Facts, Host};
 use super::rung::{Group, Job, Load, Options, Side, groups};
 use super::spdk::{Seats, Stop};
 use super::split::Split;
@@ -26,8 +30,8 @@ const SECTOR_BYTES: u64 = 512;
 const WORKLOAD_MAX_BYTES: u64 = 1 << 20;
 const SLACK: Duration = Duration::from_secs(30);
 const RUNG_S: (u64, u64) = (2, 10);
+const _: () = assert!(3 * (RUNG_S.0 + RUNG_S.1) >= 30);
 const PASS: (u64, u64) = (131_072, 32);
-const OVERWRITES_LEAST: Duration = Duration::from_secs(1_800);
 const OVERWRITE_QUEUES: u64 = 4;
 const OVERWRITE_DEPTH: u64 = 32;
 
@@ -104,9 +108,8 @@ fn paced(point: Point, share: u64) -> Result<Option<[u64; 3]>, String> {
         return Ok(None);
     };
     let each = point.load.percents().map(|percent| {
-        let parts = u128::from(rate) * u128::from(share * percent);
-        let each = parts / u128::from(10_000 * point.queues);
-        (parts > 0).then(|| u64::try_from(each).unwrap_or(u64::MAX))
+        let parts = rate * share * percent;
+        (parts > 0).then(|| parts / (10_000 * point.queues))
     });
     match each.contains(&Some(0)) {
         true => Err(format!(
@@ -180,7 +183,7 @@ impl Command<'_> {
         let block = shares.map(|share| share.0).fold(MIB, u64::max);
         for drive in &self.drives {
             let (path, span) = (&drive.path, self.span(drive));
-            if span > drive.bytes || span / most < block {
+            if span > drive.bytes || span / most / MIB * MIB < block {
                 return Err(format!(
                     "the span of {span} bytes passes the {} of {path:?} or gives one of {most} \
                      queues under {block}",
@@ -231,9 +234,10 @@ impl Command<'_> {
 
     fn ran(&self, jobs: &[Job]) -> Result<Vec<Group>, String> {
         let uncounted = |error: io::Error| format!("fio's own sectors are not read: {error}");
-        let (before, reaped) = (self.sectors()?, reaped_sectors().map_err(uncounted)?);
+        let own = || (self.host.moved)(&self.host.root).map_err(uncounted);
+        let (before, reaped) = (self.sectors()?, own()?);
         let output = self.ended(jobs)?;
-        let own = reaped_sectors().map_err(uncounted)?.saturating_sub(reaped);
+        let own = own()?.saturating_sub(reaped);
         let after = self.sectors()?;
         if !output.status.success() {
             let said = String::from_utf8_lossy(&output.stderr);
@@ -283,21 +287,39 @@ impl Command<'_> {
         Ok(jobs)
     }
 
-    fn read(&self, road: Road, point: Point, jobs: &[Job], groups: &[Group]) -> Vec<Rung> {
+    fn read(
+        &self,
+        road: Road,
+        (point, load_s): (Point, u64),
+        jobs: &[Job],
+        groups: &[Group],
+    ) -> Vec<Rung> {
         let parts = self.parts(point);
         let rates = jobs[..parts.len()].iter().filter_map(|job| job.rates);
         let offered = rates.flatten().sum::<u64>() * point.queues;
-        let each = self.drives.iter().zip(groups.chunks(parts.len()));
+        let each = self
+            .drives
+            .iter()
+            .zip(groups.chunks(parts.len()))
+            .enumerate();
         let split = self.split.as_ref().filter(|_| point.size.is_none());
-        let each =
-            each.map(|(drive, groups)| rung(road, drive, (point, offered), split, &parts, groups));
+        let each = each.map(|(at, (drive, groups))| {
+            let held = match (road, &self.seats) {
+                (Road::Spdk, Some(seats)) => {
+                    seats.in_flight(at, point.depth) * point.queues * parts.len() as u64
+                }
+                _ => self.device_in_flight(at, point, parts.len()),
+            };
+            let measured = (point, load_s, offered, held);
+            rung(road, &drive.facts, measured, split, &parts, groups)
+        });
         each.collect()
     }
 
-    fn rungs(&self, point: Point, timed: (u64, u64)) -> Result<Vec<Rung>, String> {
+    fn rungs(&self, point: Point, timed: (u64, u64), load_s: u64) -> Result<Vec<Rung>, String> {
         let jobs = self.jobs(Road::Kernel, point, timed)?;
         let groups = self.ran(&jobs)?;
-        Ok(self.read(Road::Kernel, point, &jobs, &groups))
+        Ok(self.read(Road::Kernel, (point, load_s + timed.0), &jobs, &groups))
     }
 
     fn buffers(&self, point: Point) -> u64 {
@@ -309,9 +331,9 @@ impl Command<'_> {
         requests.saturating_mul(queues * point.depth)
     }
 
-    fn rungs_on(&mut self, road: Road, point: Point) -> Result<Vec<Rung>, Stop> {
+    fn rungs_on(&mut self, road: Road, point: Point, load_s: u64) -> Result<Vec<Rung>, Stop> {
         if road == Road::Kernel {
-            return Ok(self.rungs(point, RUNG_S)?);
+            return Ok(self.rungs(point, RUNG_S, load_s)?);
         }
         let (jobs, buffers) = (self.jobs(road, point, RUNG_S)?, self.buffers(point));
         let (asked, end) = (self.asked, self.end);
@@ -320,7 +342,7 @@ impl Command<'_> {
         let seats = self.seats.as_mut();
         let seats = seats.ok_or_else(|| "no drive takes SPDK's road".to_owned())?;
         let groups = seats.run(&mut self.drives, &asked.fio, &jobs, buffers, allowed)?;
-        Ok(self.read(road, point, &jobs, &groups))
+        Ok(self.read(road, (point, load_s + RUNG_S.0), &jobs, &groups))
     }
 
     fn released(&mut self) -> Result<(), String> {
@@ -337,6 +359,15 @@ impl Command<'_> {
         drives
             .map(|(at, drive)| drive.queues(self.cpus(at)))
             .collect()
+    }
+
+    fn device_in_flight(&self, at: usize, point: Point, parts: usize) -> u64 {
+        let mut asked = HashMap::<u64, u64>::new();
+        for queue in self.queues[at].iter().take(point.queues as usize) {
+            *asked.entry(*queue).or_default() += point.depth * parts as u64;
+        }
+        let entries = self.drives[at].facts.queue_entries;
+        asked.values().map(|requests| *requests.min(&entries)).sum()
     }
 
     fn whole(&self, log: &mut Log, step: &str, ahead: Option<Load>) -> Result<(), String> {
@@ -371,7 +402,8 @@ impl Command<'_> {
     }
 
     fn overwrites(&self, log: &mut Log, ahead: Option<Load>) -> Result<(), String> {
-        let least = ahead.map_or(OVERWRITES_LEAST, |_| Duration::ZERO);
+        let (least, most) = self.host.overwrites;
+        let least = ahead.map_or(least, |_| Duration::ZERO);
         let point = Point {
             load: Load::Overwrite,
             size: Some(SIZE_LEAST),
@@ -380,9 +412,9 @@ impl Command<'_> {
             rate: None,
         };
         let begun = Instant::now();
-        let settling = overwritten(least, || {
+        let settling = overwritten((least, most), || {
             let start = begun.elapsed();
-            let rungs = self.rungs(point, (0, OVERWRITE_S))?;
+            let rungs = self.rungs(point, (0, OVERWRITE_S), 0)?;
             Ok::<_, String>(Overwrite {
                 start,
                 end: begun.elapsed(),
@@ -453,7 +485,14 @@ impl Command<'_> {
                 queues,
                 rate: None,
             };
-            let read = self.rungs_on(road, point)?;
+            let ahead = |rungs: &[Rung]| {
+                let ahead = rungs.iter().rev();
+                ahead
+                    .take_while(|rung| rung.in_flight >= depth * queues)
+                    .count()
+            };
+            let load_s = ahead(&rungs.borrow()) as u64 * (RUNG_S.0 + RUNG_S.1);
+            let read = self.rungs_on(road, point, load_s)?;
             let rate = read.last().map_or(0, |rung| rung.bytes_per_s);
             rungs.borrow_mut().extend(read);
             Ok::<_, Stop>(rate)
@@ -512,13 +551,23 @@ impl Command<'_> {
                 joined(ended, self.released())?;
             }
         }
-        Ok(())
+        let firsts = self.firsts(&log.climbs);
+        let open = firsts.filter(|first| self.better(&log.climbs, first).is_none());
+        match (open.count(), self.roads()) {
+            (0, _) => Ok(()),
+            (open, [_]) => Err(format!("{open} climbs read unsettled and hold no ceiling")),
+            (open, _) => Err(format!(
+                "{open} loads and sizes hold no ceiling on both roads"
+            )),
+        }
     }
 
     fn worked(&mut self, word: Word, log: &mut Log) -> Result<(), String> {
         self.conditioned(log, None)?;
         if let Some(point) = self.asked.point {
-            let read = self.rungs_on(self.roads()[0], point).map_err(String::from);
+            let read = self
+                .rungs_on(self.roads()[0], point, 0)
+                .map_err(String::from);
             log.rungs = joined(read, self.released())?;
         }
         match word {
@@ -527,16 +576,24 @@ impl Command<'_> {
         }
     }
 
+    fn firsts<'l>(&self, climbs: &'l [Climb]) -> impl Iterator<Item = &'l Climb> {
+        let road = self.roads()[0];
+        climbs.iter().filter(move |climb| climb.road == road)
+    }
+
+    fn better<'l>(&self, climbs: &'l [Climb], first: &Climb) -> Option<&'l Climb> {
+        let climbs: Vec<_> = climbs.iter().filter(|climb| climb.pairs(first)).collect();
+        let reached: Option<Vec<_>> = climbs.iter().map(|climb| climb.reached()).collect();
+        let roads = self.roads().len();
+        let open = if self.refused() { 1 } else { roads };
+        let reached = reached.filter(|reached| reached.len() == open)?;
+        better(&reached).map(|at| climbs[at])
+    }
+
     fn ceiling(&self, climbs: &[Climb], first: &Climb) -> String {
-        let of_both = |climb: &&Climb| (climb.load, climb.size) == (first.load, first.size);
-        let climbs: Vec<&Climb> = climbs.iter().filter(of_both).collect();
-        let reached: Option<Vec<Reached>> = climbs.iter().map(|climb| climb.reached()).collect();
-        let open = self.roads().len() - usize::from(self.refused() && self.roads().len() > 1);
-        let better = reached
-            .filter(|reached| reached.len() == open)
-            .and_then(|reached| better(&reached));
-        let better = better.map(|at| climbs[at]);
-        let mut roads: Vec<String> = climbs.iter().map(|climb| climb.summary()).collect();
+        let better = self.better(climbs, first);
+        let own = climbs.iter().filter(|climb| climb.pairs(first));
+        let mut roads: Vec<String> = own.map(Climb::summary).collect();
         if self.refused() {
             roads.push("{\"road\": \"spdk\", \"bound\": \"none\"}".to_owned());
         }
@@ -581,10 +638,7 @@ impl Command<'_> {
                 list(shares)
             )
         });
-        let firsts = log
-            .climbs
-            .iter()
-            .filter(|climb| climb.road == self.roads()[0]);
+        let firsts = self.firsts(&log.climbs);
         let ceilings = firsts.map(|first| self.ceiling(&log.climbs, first));
         format!(
             "{{\"form\": 1, {head}, \"drives\": {}, \"spdk\": {}, \"split\": {}, \
@@ -604,27 +658,46 @@ impl Command<'_> {
     }
 }
 
+struct Marks {
+    best: Option<usize>,
+    held: Option<usize>,
+    least: Option<u64>,
+}
+
 impl Climb {
-    fn plateau(&self) -> Option<(usize, u64)> {
+    fn pairs(&self, other: &Climb) -> bool {
+        (self.load, self.size) == (other.load, other.size)
+    }
+
+    fn marks(&self) -> Marks {
         let rungs = self.rungs.iter();
         let read: Vec<_> = rungs
             .map(|rung| (rung.in_flight, rung.bytes_per_s))
             .collect();
-        plateau(&read)
+        let best = (0..read.len()).max_by_key(|at| read[*at].1);
+        let held = read
+            .len()
+            .checked_sub(1)
+            .filter(|_| self.bound == Bound::Drive);
+        let least = held
+            .or(best)
+            .and_then(|at| least_in_flight(&read, read[at].1));
+        Marks { best, held, least }
     }
 
     fn reached(&self) -> Option<Reached> {
-        let (best, _) = self.plateau()?;
+        let marks = self.marks();
+        let rung = &self.rungs[marks.held.or(marks.best)?];
         Some(Reached {
             bound: self.bound,
-            bytes_per_s: self.rungs[best].bytes_per_s,
-            p99_ns: self.rungs[best].p99_ns,
+            bytes_per_s: rung.bytes_per_s,
+            p99_ns: rung.p99_ns,
         })
     }
 
     fn ceiling(&self) -> Option<String> {
-        let plateau = self.plateau().filter(|_| self.bound == Bound::Drive);
-        plateau.map(|(best, _)| format!("{{{}}}", self.rungs[best].rates))
+        let held = self.marks().held;
+        held.map(|at| format!("{{{}}}", self.rungs[at].rates))
     }
 
     fn bound(&self) -> &'static str {
@@ -647,7 +720,7 @@ impl Climb {
     }
 
     fn text(&self) -> String {
-        let plateau = self.plateau();
+        let marks = self.marks();
         let ran_out = match self.bound {
             Bound::Unsettled(what) => Some(quoted(what)),
             Bound::Drive | Bound::Cut => None,
@@ -657,8 +730,8 @@ impl Climb {
         });
         format!(
             "{{\"road\": {}, \"load\": {}, \"size\": {}, \"bound\": {}, \"ran_out\": {}, \
-             \"pages\": {}, \"ceiling\": {}, \"best_rung\": {}, \"least_in_flight\": {}, \
-             \"rungs\": {}}}",
+             \"pages\": {}, \"ceiling\": {}, \"held_rung\": {}, \"best_rung\": {}, \
+             \"least_in_flight\": {}, \"rungs\": {}}}",
             quoted(self.road.name()),
             quoted(self.load.name()),
             sized(self.size),
@@ -666,8 +739,9 @@ impl Climb {
             stated(ran_out),
             stated(pages),
             stated(self.ceiling()),
-            stated(plateau.map(|(best, _)| best)),
-            stated(plateau.map(|(_, least)| least)),
+            stated(marks.held),
+            stated(marks.best),
+            stated(marks.least),
             list(self.rungs.iter().map(|rung| rung.text.clone()))
         )
     }
@@ -675,36 +749,35 @@ impl Climb {
 
 fn rung(
     road: Road,
-    drive: &Drive,
-    (point, offered): (Point, u64),
+    facts: &Facts,
+    (point, load_s, offered, held): (Point, u64, u64, u64),
     split: Option<&Split>,
     parts: &[Part],
     groups: &[Group],
 ) -> Rung {
+    let asked = point.load.percents();
+    let side = |at: usize, side: &Side| {
+        let [half, most, last] = [50, 90, 99].map(|percent| stated(side.percentile_ns(percent)));
+        let text = format!(
+            "{{\"requests_per_s\": {}, \"bytes_per_s\": {}, \"p50_ns\": {half}, \"p90_ns\": {most}, \
+             \"p99_ns\": {last}}}",
+            side.requests_per_s, side.bytes_per_s
+        );
+        stated((asked[at] > 0).then_some(text))
+    };
     let part = |((size, ..), group): (&Part, &Group)| {
-        let [read, write] = [0, 1].map(|at: usize| group.sides[at].percentile_ns(99));
         let levels = group.depth_levels.iter();
-        let levels: Vec<_> = levels
-            .map(|(level, share)| format!("{}: {share}", quoted(level)))
-            .collect();
+        let levels = levels.map(|(level, share)| format!("{}: {share}", quoted(level)));
         format!(
-            "{{\"size\": {}, \"read_p99_ns\": {}, \"write_p99_ns\": {}, \"depth_levels\": {{{}}}}}",
+            "{{\"size\": {}, \"read\": {}, \"write\": {}, \"depth_levels\": {{{}}}}}",
             sized(*size),
-            stated(read),
-            stated(write),
-            levels.join(", ")
+            side(0, &group.sides[0]),
+            side(1, &group.sides[1]),
+            levels.collect::<Vec<_>>().join(", ")
         )
     };
     let pooled = |at: usize| Side::joined(groups.iter().map(|group| &group.sides[at]));
     let (read, write) = (pooled(0), pooled(1));
-    let side = |side: &Side| {
-        let [half, most, last] = [50, 90, 99].map(|percent| stated(side.percentile_ns(percent)));
-        format!(
-            "{{\"requests_per_s\": {}, \"bytes_per_s\": {}, \"p50_ns\": {half}, \"p90_ns\": {most}, \
-             \"p99_ns\": {last}}}",
-            side.requests_per_s, side.bytes_per_s
-        )
-    };
     let bytes_per_s = read.bytes_per_s.saturating_add(write.bytes_per_s);
     let rates = format!(
         "\"requests_per_s\": {}, \"bytes_per_s\": {bytes_per_s}, \"payload_bytes_per_s\": {}",
@@ -722,23 +795,23 @@ fn rung(
     let given = (road == Road::Spdk).then(|| list(queue_ids.iter().map(u64::to_string)));
     let every = Side::joined([&read, &write].into_iter());
     let share: f64 = groups.iter().map(|group| group.processor_percent).sum();
-    let asked = point.load.percents();
     let text = format!(
-        "{{\"road\": {}, \"serial\": {}, \"load\": {}, \"size\": {}, \"depth\": {}, \
-         \"device_depth\": {}, \
-         \"queues\": {}, \"queue_ids\": {}, \"pacing\": {}, {rates}, \"read\": {}, \"write\": {}, \
+        "{{\"road\": {}, \"serial\": {}, \"nsid\": {}, \"load\": {}, \"size\": {}, \"depth\": {}, \
+         \"queues\": {}, \"queue_ids\": {}, \"asked_in_flight\": {}, \"device_in_flight\": {held}, \
+         \"load_ahead_s\": {load_s}, \"pacing\": {}, {rates}, \"read\": {}, \"write\": {}, \
          \"processor_percent\": {share:.2}, \"parts\": {}}}",
         quoted(road.name()),
-        quoted(&drive.facts.serial),
+        quoted(&facts.serial),
+        facts.nsid,
         quoted(point.load.name()),
         sized(point.size),
         point.depth,
-        point.depth.min(drive.facts.queue_entries),
         point.queues,
         stated(given),
+        point.depth * point.queues * parts.len() as u64,
         stated(pacing),
-        stated((asked[0] > 0).then(|| side(&read))),
-        stated((asked[1] > 0).then(|| side(&write))),
+        side(0, &read),
+        side(1, &write),
         list(parts.iter().zip(groups).map(part))
     );
     Rung {

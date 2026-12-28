@@ -180,11 +180,17 @@ fn a_sweep_on_both_roads_binds_once_a_load_and_names_the_better_road() {
     let spdk = climbs
         .iter()
         .find(|climb| *of(climb, "road") == text("spdk"));
-    let last = items(of(spdk.expect("a climb"), "rungs"))
-        .last()
-        .expect("a rung");
+    let rungs = items(of(spdk.expect("a climb"), "rungs"));
+    let [.., wide, held] = rungs else {
+        panic!("two rungs: {rungs:?}");
+    };
+    assert_eq!(
+        *of(held, "queue_ids"),
+        Value::Array(vec![Value::Integer(1)])
+    );
+    assert_eq!(*of(held, "device_in_flight"), Value::Integer(8));
     let given = [1, 2].map(Value::Integer).to_vec();
-    assert_eq!(*of(last, "queue_ids"), Value::Array(given));
+    assert_eq!(*of(wide, "queue_ids"), Value::Array(given));
     assert_eq!(state_dirs(&cell), 0);
     let mut preload = lines(&cell, "preload");
     preload.dedup();
@@ -301,7 +307,8 @@ fn short_memory_ends_a_climb_as_unsettled_with_both_counts() {
     let cell = seated("measure-raw-memory");
     pages(&cell, 256);
     let line = format!("{} --condition fresh {COMMON}", cell.drive(0));
-    ran(&cell, Word::Sweep, "both", &line).expect("the kernel's sweep ends");
+    let refusal = ran(&cell, Word::Sweep, "both", &line).expect_err("no road is compared");
+    assert_eq!(refusal, "27 loads and sizes hold no ceiling on both roads");
     assert!(lines(&cell, "binds").is_empty());
     let record = cell.record();
     let climbs = items(of(&record, "climbs")).iter();
@@ -316,7 +323,7 @@ fn short_memory_ends_a_climb_as_unsettled_with_both_counts() {
     let cell = seated("measure-raw-memory-later");
     pages(&cell, 257);
     let line = format!("{} --condition fresh {COMMON}", cell.drive(0));
-    ran(&cell, Word::Sweep, "both", &line).expect("the sweep ends");
+    ran(&cell, Word::Sweep, "both", &line).expect_err("the pages run short");
     let record = cell.record();
     let climbs = items(of(&record, "climbs")).iter();
     let last = climbs.filter(|climb| *of(climb, "size") == Value::Integer(1 << 20));

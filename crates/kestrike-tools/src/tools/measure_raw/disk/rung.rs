@@ -179,10 +179,11 @@ impl Side {
 
     pub(super) fn joined<'s>(sides: impl Iterator<Item = &'s Side>) -> Side {
         sides.fold(Side::default(), |mut whole, side| {
-            whole.requests_per_s += side.requests_per_s;
-            whole.bytes_per_s += side.bytes_per_s;
+            whole.requests_per_s = whole.requests_per_s.saturating_add(side.requests_per_s);
+            whole.bytes_per_s = whole.bytes_per_s.saturating_add(side.bytes_per_s);
             for (bin, count) in &side.bins {
-                *whole.bins.entry(*bin).or_default() += count;
+                let held = whole.bins.entry(*bin).or_default();
+                *held = held.saturating_add(*count);
             }
             whole
         })
@@ -315,7 +316,7 @@ fn group(at: u64, engine: Engine, job: &Job, entry: &Value) -> Result<Group, Str
             }
         }
         (*kept, beyond) = side(job, read, (issued, bytes), ran_ms)
-            .map(|(side, over)| (side, beyond + over))
+            .map(|(side, over)| (side, over.saturating_add(beyond)))
             .map_err(|why| format!("its {name} side {why}"))?;
     }
     if beyond > job.depth * job.queues {

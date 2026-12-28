@@ -300,6 +300,10 @@ impl<'c> Seats<'c> {
         })
     }
 
+    pub(super) fn in_flight(&self, at: usize, depth: u64) -> u64 {
+        depth.min(self.seats[at].entries * 3 / 4)
+    }
+
     fn free_pages(&self) -> Result<u64, String> {
         let count = |name: &str| {
             let text = self.host.line(&format!("{PAGES}/{name}"))?;
