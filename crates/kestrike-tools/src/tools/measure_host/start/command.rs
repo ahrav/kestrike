@@ -92,6 +92,13 @@ pub(in super::super) fn doubled(owners: &[Owner]) -> Option<String> {
     })
 }
 
+pub(in super::super) fn absolute(dir: PathBuf) -> Result<PathBuf, String> {
+    let up = dir.components().any(|part| part == Component::ParentDir);
+    let formed = dir.is_absolute() && !up && dir.to_str().is_some();
+    let why = "--dir takes an absolute path in UTF-8 with no .. in it";
+    formed.then_some(dir).ok_or(why.to_owned())
+}
+
 fn number(name: &str, text: Option<&OsString>) -> Result<u64, String> {
     let read = text.and_then(|text| measure_raw::number(name, text.to_str()?).ok());
     read.ok_or_else(|| format!("{name} takes a whole number, not {text:?}"))
@@ -138,11 +145,7 @@ fn arguments(args: &[OsString], environ: Environ) -> Result<Asked, String> {
     if !(1..=LIMIT_MAX_S).contains(&limit_s) {
         return Err(format!("{limit} takes 1 to {LIMIT_MAX_S}"));
     }
-    let dir = PathBuf::from(dir.ok_or("--dir is missing")?);
-    let up = dir.components().any(|part| part == Component::ParentDir);
-    if !dir.is_absolute() || up || dir.to_str().is_none() {
-        return Err("--dir takes an absolute path in UTF-8 with no .. in it".to_owned());
-    }
+    let dir = absolute(PathBuf::from(dir.ok_or("--dir is missing")?))?;
     let words = match environ::get(&environ, "KESTRIKE_CELL_ENDS") {
         None => &WORDS[..],
         Some(end) if end == "saturation" => &WORDS[..3],
@@ -226,22 +229,26 @@ fn record(asked: &Asked, ran: &Ran, boot: &str) -> String {
     format!("{record}\n")
 }
 
-fn prepared(args: &[OsString], environ: Environ) -> Result<Asked, String> {
-    let mut asked = arguments(args, environ).map_err(|why| format!("{why}\n{USAGE}"))?;
-    if asked.dir.symlink_metadata().is_ok() {
-        return Err(format!("{:?}: an entry stands at --dir", asked.dir));
+pub(in super::super) fn destination(dir: &Path) -> Result<PathBuf, String> {
+    if dir.symlink_metadata().is_ok() {
+        return Err(format!("{dir:?}: an entry stands at --dir"));
     }
-    let above = asked.dir.parent().unwrap_or(&asked.dir).canonicalize();
-    let above = above.map_err(|error| format!("--dir {:?}: {error}", asked.dir))?;
+    let above = dir.parent().unwrap_or(dir).canonicalize();
+    let above = above.map_err(|error| format!("--dir {dir:?}: {error}"))?;
     let shared = shared_directories(&above).map_err(|error| format!("--dir: {error}"))?;
     if !shared.is_empty() {
         return Err(format!("--dir: another user can write {shared:?}"));
     }
-    asked.dir = above.join(asked.dir.file_name().unwrap_or_default());
     let host = host_clock(Path::new("/proc/self/ns"));
     if !host.map_err(|error| format!("the time namespace is not read: {error}"))? {
         return Err("a time namespace of this command is not the host's".to_owned());
     }
+    Ok(above.join(dir.file_name().unwrap_or_default()))
+}
+
+fn prepared(args: &[OsString], environ: Environ) -> Result<Asked, String> {
+    let mut asked = arguments(args, environ).map_err(|why| format!("{why}\n{USAGE}"))?;
+    asked.dir = destination(&asked.dir)?;
     asked.pages = free_share(asked.owners.len())?;
     process::install_handlers()
         .map_err(|error| format!("the signal handlers are not installed: {error}"))?;

@@ -225,3 +225,28 @@ fn a_length_and_what_it_leaves_out_stand_together_or_are_refused() {
         assert!(refused.contains(reason), "{rest}: {refused}");
     }
 }
+
+#[test]
+fn a_refresh_stands_where_a_flag_is_due_once_and_beside_a_condition_it_can_refresh() {
+    let rest = "--drive /d=A --cpus 0 --limit-s 9 --fio /f";
+    let line = format!("--condition fresh {rest} --record r");
+    let again = |line: &str| read(Word::Condition, &words(line)).map(|asked| asked.again);
+    assert_eq!(again(&line), Ok(false));
+    for line in [format!("--again {line}"), format!("{line} --again")] {
+        assert_eq!(again(&line), Ok(true), "{line}");
+    }
+    for (line, reason) in [
+        (
+            format!("--condition fresh {rest} --record --again out"),
+            "\"--record\" takes a value",
+        ),
+        (format!("--again {line} --again"), "--again"),
+        (
+            format!("--condition sustained {rest} --record r --again"),
+            "--again takes fresh or preconditioned",
+        ),
+    ] {
+        let refused = again(&line).expect_err(&line);
+        assert!(refused.contains(reason), "{line}: {refused}");
+    }
+}
