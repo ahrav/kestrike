@@ -1359,7 +1359,7 @@ fn the_command_hands_ended_the_generator_as_the_probe_states_it() {
         "                let run = |bench: &mut Bound<'_, '_>| {\n",
         "                    drop(cycle.take());\n",
         "                    let ran = gated_pooled(\n",
-        "                        bench.under(budget),\n",
+        "                        bench.under(budget).bounded(),\n",
         "                        &inputs.state,\n",
         "                        &plan,\n",
         "                        tape,\n",
@@ -4702,6 +4702,47 @@ fn the_input_check_reads_the_two_words_beside_the_class_characterization_alone()
     }
 }
 
+/// A record states the member `serving` it is handed and holds none otherwise. A run that the rig's look cut states the cut's word, starts no judge and prints no figure.
+#[test]
+fn the_record_states_serving_where_it_is_handed_and_a_run_the_look_cut_gives_no_figure() {
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let mut ran = whole(&scratch);
+    let run = (&inputs, "made");
+    let judge = || Ok::<_, Unjudged>(Vec::new());
+    let fixture = cell_ended(
+        run,
+        Ok(&ran),
+        released(),
+        judge,
+        provenance(),
+        Attached::scripted(),
+    );
+    assert_eq!(fixture.record.get("serving"), None);
+    let serving = serde_json::json!({
+        "clock": "boottime",
+        "period_us": 100_000,
+        "deadline_us": 1_000_000,
+        "reports": {"sent": 12, "ended": 11, "given_up": 1},
+        "answer_us": {"p99": 930, "max": 262_000},
+        "start_gap_us_max": 100_400,
+    });
+    let served = || Attached {
+        serving: Some(serving.clone()),
+        ..Attached::scripted()
+    };
+    let stated = cell_ended(run, Ok(&ran), released(), judge, provenance(), served());
+    assert_eq!(stated.record["serving"], serving);
+    for word in ["read-step window-closed", "read-step serving-withdrawn"] {
+        ran.cut = Some(Cut::new(word));
+        let unstarted = || -> Result<Vec<String>, Unjudged> { panic!("the judge started") };
+        let cut = cell_ended(run, Ok(&ran), released(), unstarted, provenance(), served());
+        assert_eq!((cut.exit, cut.measures.len()), (1, 0), "{word}");
+        assert_eq!(cut.record["cut"], word);
+        assert_eq!(cut.record["serving"], serving, "{word}");
+    }
+}
+
 #[test]
 fn the_record_states_the_clock_the_compare_the_phases_and_the_journal() {
     let scratch = Scratch::new();
@@ -4726,6 +4767,7 @@ fn the_record_states_the_clock_the_compare_the_phases_and_the_journal() {
         notes: Vec::new(),
         compare: "edges",
         end: super::phases::End::Saturation,
+        serving: None,
     };
     let short = super::phases_tests::short();
     let ended = cell_ended(run, Ok(&short), released(), judge, provenance(), edges);
