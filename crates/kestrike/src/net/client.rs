@@ -268,6 +268,8 @@ pub struct Client<'m, D> {
     meta: Box<[Received]>,
     /// The encoded and tagged request frames of one send batch, `batch` of them kept between polls.
     frames: Box<[[u8; HEADER_LEN]]>,
+    /// `header_tags[i]` holds the header tag of `frames[i]` when `frames[i]` is a sealed PUT DATA frame.
+    header_tags: Box<[[u8; TAG_LEN]]>,
     /// What each frame staged in `frames` asks, in order, kept between polls at its full capacity.
     asked: Vec<Asked>,
     staged: Vec<Staged>,
@@ -402,6 +404,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
                 * (size_of::<Option<PacketLease<'m>>>()
                     + size_of::<Received>()
                     + HEADER_LEN
+                    + TAG_LEN
                     + size_of::<Asked>()
                     + size_of::<Staged>())
                 + INVALIDATED_INBOX * size_of::<Invalidated>();
@@ -437,6 +440,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
             scratch: std::iter::repeat_with(|| None).take(batch).collect(),
             meta: vec![Received::default(); batch].into_boxed_slice(),
             frames: vec![[0; HEADER_LEN]; batch].into_boxed_slice(),
+            header_tags: vec![[0; TAG_LEN]; batch].into_boxed_slice(),
             asked: Vec::with_capacity(batch),
             staged: Vec::with_capacity(batch),
             state: SessionState::Idle,
@@ -1128,6 +1132,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
             bootstrap_sent,
             bootstrap_due_us,
             frames,
+            header_tags,
             asked,
             staged,
             lone_send_to_upload,
@@ -1317,6 +1322,14 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
             &mut frames[data..fetched + staged.len()],
             (&staged[polled..], upload.slots()),
         );
+        // The header tag covers the data tag embedded in the sealed header.
+        let tagged = ring.header_tags(
+            OWNER,
+            config.endpoint,
+            &frames[data..data + sealed],
+            &mut header_tags[data..data + sealed],
+        );
+        let sealed = if tagged.is_some() { sealed } else { 0 };
         // Unsealed frames are PUT DATA, so their upload's retry sets the wake.
         if polled + sealed < staged.len() {
             Sent::Failed(None).record(report);
@@ -1357,7 +1370,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         } else {
             send_staged(
                 transport,
-                &frames[..total],
+                (&frames[..total], &header_tags[..total]),
                 block,
                 (&staged[..polled + sealed], upload.slots()),
                 report,
@@ -1884,7 +1897,7 @@ fn seal_tagged<'b>(
 #[inline(never)]
 fn send_staged<'a, D: Datagrams<'a>>(
     transport: &mut D,
-    frames: &[[u8; HEADER_LEN]],
+    (frames, header_tags): (&[[u8; HEADER_LEN]], &[[u8; TAG_LEN]]),
     block: Range<usize>,
     (staged, slots): (&[Staged], &[SourceSlot<'a>]),
     report: &mut PollReport,
@@ -1905,6 +1918,7 @@ fn send_staged<'a, D: Datagrams<'a>>(
             .and_then(|at| staged[at].2)
             .and_then(|slot| slots.get(usize::from(slot)))
             .and_then(SourceSlot::piece)
+            .map(|piece| (&header_tags[at], piece))
     };
     let (mut done, mut reached) = (0, 0);
     while done < frames.len() {
@@ -1924,8 +1938,8 @@ fn send_staged<'a, D: Datagrams<'a>>(
                 let end = cut(at);
                 let datagram = &mut datagrams[count];
                 datagram.header = frames[at..end].as_flattened();
-                if let Some(piece) = piece(at) {
-                    datagram.payload[0] = Payload::Retained(piece);
+                if let Some((header_tag, piece)) = piece(at) {
+                    datagram.payload = [Payload::Inline(header_tag), Payload::Retained(piece)];
                 }
                 (count, at) = (count + 1, end);
             }
@@ -1964,15 +1978,15 @@ fn send_staged<'a, D: Datagrams<'a>>(
 fn send_one<'a, D: Datagrams<'a>>(
     transport: &mut D,
     frames: &[[u8; HEADER_LEN]],
-    piece: Option<SourceRange<'_, 'a>>,
+    piece: Option<(&[u8; TAG_LEN], SourceRange<'_, 'a>)>,
 ) -> Result<usize, DatagramError> {
     let datagram = Outgoing {
         peer: OWNER,
         header: frames.as_flattened(),
-        payload: [
-            piece.map_or(Payload::EMPTY, Payload::Retained),
-            Payload::EMPTY,
-        ],
+        payload: match piece {
+            Some((header_tag, piece)) => [Payload::Inline(header_tag), Payload::Retained(piece)],
+            None => [Payload::EMPTY, Payload::EMPTY],
+        },
     };
     transport.send(std::slice::from_ref(&datagram))
 }

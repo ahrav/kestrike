@@ -11,6 +11,7 @@
 //! - For any other kind byte with an empty covered body, the 180-byte MAC input consists of the domain block, header bytes `[0, 160)` and the body crc `[164, 168)`. Tag computation uses this layout for listed and unlisted kind bytes, including header bytes that [`parse`] has not checked. [`parse`] requires empty bodies for GET, START, ACK, COMPLETE, ERROR, CANCEL, PUT BEGIN, PUT AUTHORITY, PUT PREPARE, PUT READY, PUT ACK, PUT RESULT, PUT ERROR, PUT CANCEL, INVALIDATE, INVALIDATED and PARKED.
 //! - For every other input, the MAC input consists of the domain block, header bytes `[0, 176)` and the covered body, and is at least 192 bytes long. HELLO, CHALLENGE, CONFIRM, READY and the six ownership kinds use this layout. Their covered body is the whole declared body, which [`parse`] requires to be nonempty.
 //! - The kind byte is at MAC input offset 26. MAC inputs of different layouts differ in length or in the kind byte.
+//! - A PUT DATA datagram carries a 16-byte header tag at `[192, 208)`. Its body starts at offset 208.
 //! - For a 180-byte MAC input, [`parse`] requires the header crc `[160, 164)` to equal the fold over `[0, 160)` and `[164, 176)`. For the 180-byte layout of DATA and PUT DATA, [`parse`] also fixes the values in `[112, 128)`: the datagram body length equals the length the fragment rule gives the frame's index under its total and offset field, and the remaining twelve bytes are zero. Two accepted frames that differ in a header byte before the tag therefore have different MAC inputs.
 //! - Zero is reserved: the client boot nonce is nonzero on every frame, and the owner boot nonce and the peer session epoch are zero exactly on HELLO, which precedes both, so every session epoch an endpoint issues is at least 1.
 //! - The version field holds [`VERSION`]: a frame with any other value, version 2 included, fails with `FrameError::Version` after the magic and header-length checks. [`Kind`] and [`Status`] are closed sets: an unlisted value rejects the frame. The eleven bootstrap and GET kinds are 1 to 11, the nine PUT kinds 12 to 20, the six ownership kinds 21 to 26, INVALIDATE and INVALIDATED 27 and 28, and PARKED 29. The 23 GET statuses are 1 to 23 and the five PUT statuses 24 to 28.
@@ -24,7 +25,7 @@
 
 use crate::storage::Crc32c;
 
-use super::datagram::{HEADER_LEN, MAX_PAYLOAD_SLICES};
+use super::datagram::{HEADER_LEN, HEADER_TAG_LEN, MAX_PAYLOAD_SLICES};
 use super::geometry::{FRAGMENT_LEN, FragmentGeometry};
 
 /// `IMGNET01`: the first eight bytes of every frame.
@@ -489,7 +490,8 @@ impl std::error::Error for OtherVersion {}
 pub struct Frame<'b> {
     kind: Kind,
     head: &'b [u8; HEADER_LEN],
-    body: &'b [u8],
+    /// The datagram behind its header: the body, and for PUT DATA the header tag ahead of the body.
+    rest: &'b [u8],
 }
 
 fn be16(bytes: &[u8], at: usize) -> u16 {
@@ -570,12 +572,12 @@ fn body_crc<'s>(crc: Crc32c, pieces: impl IntoIterator<Item = &'s [u8]>) -> u32 
 ///
 /// The first failing check, in the module's processing order.
 pub fn parse(crc: Crc32c, bytes: &[u8], truncated: bool) -> Result<Frame<'_>, FrameError> {
-    if !truncated && let Some((head, body)) = bytes.split_first_chunk::<HEADER_LEN>() {
+    if !truncated && let Some((head, rest)) = bytes.split_first_chunk::<HEADER_LEN>() {
         let fold = header_fold(crc, head);
-        if let Some(kind) = canonical(head, body)
+        if let Some(kind) = canonical(head, rest)
             && fold() == be32(head, HEADER_CRC_AT)
         {
-            return Ok(Frame { kind, head, body });
+            return Ok(Frame { kind, head, rest });
         }
     }
     checked(crc, bytes, truncated)
@@ -616,7 +618,7 @@ pub(super) fn raw_index(bytes: &[u8]) -> u32 {
 ///
 /// It tests the constraints of the fixed-field checks and of [`check_kind`] in one combined pass, combining each kind's zero fields into one value, so a canonical header costs few branches. It accepts only what those checks accept; `None` sends the datagram to [`checked`], which names the failure.
 #[inline(always)]
-pub(super) fn canonical(head: &[u8; HEADER_LEN], body: &[u8]) -> Option<Kind> {
+pub(super) fn canonical(head: &[u8; HEADER_LEN], rest: &[u8]) -> Option<Kind> {
     // Read little-endian, each word keeps its fields' bytes in place: a 4-byte field at word offset 0 is the low half, and a word is zero exactly when every field in it is.
     let word = |at: usize| u64::from_le_bytes(array(head, at));
     // The word at 8 holds the version in bytes 0 and 1, the kind in byte 2, the flags in byte 3, the header length in bytes 4 and 5 and the reserved field in bytes 6 and 7.
@@ -625,6 +627,7 @@ pub(super) fn canonical(head: &[u8; HEADER_LEN], body: &[u8]) -> Option<Kind> {
     let fixed = u64::from_le_bytes([high, low, 0, 0, 0, HEADER_LEN as u8, 0, 0]);
     let hello = kind == Kind::Hello;
     let datagram = be32(head, DATAGRAM_AT);
+    let body = rest.get(lead_len(kind)..)?;
     let common = word(0) == u64::from_le_bytes(MAGIC)
         && word(VERSION_AT) & !(0xFF << 16) == fixed
         && usize::try_from(datagram).is_ok_and(|len| len == body.len())
@@ -797,7 +800,7 @@ pub(super) fn checked(crc: Crc32c, bytes: &[u8], truncated: bool) -> Result<Fram
     if truncated {
         return Err(FrameError::Truncated);
     }
-    let Some((head, body)) = bytes.split_first_chunk::<HEADER_LEN>() else {
+    let Some((head, rest)) = bytes.split_first_chunk::<HEADER_LEN>() else {
         return Err(FrameError::Short { len: bytes.len() });
     };
     if bytes[..8] != MAGIC {
@@ -823,19 +826,31 @@ pub(super) fn checked(crc: Crc32c, bytes: &[u8], truncated: bool) -> Result<Fram
         return Err(FrameError::Reserved);
     }
     let datagram_len = be32(bytes, DATAGRAM_AT);
-    if datagram_len as usize != body.len() {
-        return Err(FrameError::DatagramLen {
+    // A datagram holds its header, its kind's lead and exactly the declared body.
+    let body = rest
+        .get(lead_len(kind)..)
+        .filter(|body| datagram_len as usize == body.len())
+        .ok_or(FrameError::DatagramLen {
             declared: datagram_len,
-            received: body.len(),
-        });
-    }
+            received: rest.len().saturating_sub(lead_len(kind)),
+        })?;
     check_kind(&decode(kind, head), body).map_err(|field| bad(kind, field))?;
     let stored = be32(bytes, HEADER_CRC_AT);
     let computed = header_crc(crc, head);
     if stored != computed {
         return Err(FrameError::HeaderCrc { stored, computed });
     }
-    Ok(Frame { kind, head, body })
+    Ok(Frame { kind, head, rest })
+}
+
+/// Bytes between a frame's header and its body: [`HEADER_TAG_LEN`] for PUT DATA and zero for every other kind.
+#[inline(always)]
+fn lead_len(kind: Kind) -> usize {
+    if kind == Kind::PutData {
+        HEADER_TAG_LEN
+    } else {
+        0
+    }
 }
 
 #[inline(always)]
@@ -1299,7 +1314,23 @@ impl<'b> Frame<'b> {
     /// The datagram's body; its crc is unchecked until [`check_body`](Self::check_body) passes.
     #[inline]
     pub fn raw_body(&self) -> &'b [u8] {
-        self.body
+        // `parse` builds a frame only from a datagram that holds its kind's lead.
+        &self.rest[lead_len(self.kind)..]
+    }
+
+    /// A PUT DATA frame's header tag, the [`HEADER_TAG_LEN`] bytes between its header and its body; `None` for every other kind.
+    #[inline]
+    pub fn header_tag(&self) -> Option<[u8; HEADER_TAG_LEN]> {
+        if self.kind != Kind::PutData {
+            return None;
+        }
+        self.rest.first_chunk().copied()
+    }
+
+    /// The header's 192 bytes as the datagram carries them.
+    #[inline]
+    pub(super) fn encoded(&self) -> &'b [u8; HEADER_LEN] {
+        self.head
     }
 
     /// [`parse`] admits HELLO, CHALLENGE and CONFIRM only with exactly [`BOOTSTRAP_BODY_LEN`] body bytes, and READY only with its longer body, which starts with the same caps.
@@ -1310,7 +1341,7 @@ impl<'b> Frame<'b> {
     #[inline]
     pub(super) fn bootstrap_body(&self) -> [u8; BOOTSTRAP_BODY_LEN] {
         *self
-            .body
+            .rest
             .first_chunk()
             .expect("a bootstrap kind's body holds its caps")
     }
@@ -1324,7 +1355,7 @@ impl<'b> Frame<'b> {
             endpoint,
             direction,
             header: self.authenticated(),
-            body: [self.body, &[]],
+            body: [self.rest, &[]],
         })
     }
 
@@ -1349,11 +1380,12 @@ impl<'b> Frame<'b> {
     #[inline]
     pub fn check_body(&self, crc: Crc32c) -> Result<&'b [u8], FrameError> {
         let stored = self.body_crc();
-        let computed = body_crc(crc, [self.body]);
+        let body = self.raw_body();
+        let computed = body_crc(crc, [body]);
         if computed != stored {
             return Err(FrameError::BodyCrc { stored, computed });
         }
-        Ok(self.body)
+        Ok(body)
     }
 }
 
@@ -1760,6 +1792,58 @@ pub(super) fn data_mac_input<'b>(
 
 /// Bytes of a DATA frame's body digest, the covered body of its MAC input.
 pub const DATA_DIGEST_LEN: usize = 16;
+
+/// The value of byte 13 of a header tag's domain block. Every other MAC input's domain block holds zero in byte 13.
+pub const HEADER_TAG_LABEL: u8 = b'H';
+
+/// A header tag's MAC input contains a 16-byte domain block followed by 100 header bytes selected by [`HeaderTagInput::blocks`].
+pub const HEADER_TAG_INPUT_LEN: usize = 116;
+
+/// A PUT DATA frame's header tag binds the owner endpoint and direction to selected header bytes, including the frame tag in bytes `[176, 192)`.
+#[derive(Debug, Clone, Copy)]
+pub struct HeaderTagInput<'b> {
+    pub endpoint: u32,
+    pub direction: Direction,
+    pub header: &'b [u8; HEADER_LEN],
+}
+
+impl HeaderTagInput<'_> {
+    /// The header tag's domain block encodes the owner endpoint, direction and peer session epoch, with [`HEADER_TAG_LABEL`] in byte 13.
+    #[inline(always)]
+    pub fn domain(&self) -> [u8; 16] {
+        let mut block = [0; 16];
+        block[..4].copy_from_slice(&self.endpoint.to_be_bytes());
+        block[4] = self.direction as u8;
+        block[5..13].copy_from_slice(&self.header[EPOCH_AT..EPOCH_AT + 8]);
+        block[13] = HEADER_TAG_LABEL;
+        block
+    }
+
+    /// The first MAC input block holds the domain block followed by header bytes `[8, 56)`. The second concatenates header bytes `[56, 72)`, `[88, 96)`, `[104, 112)`, `[164, 168)` and `[176, 192)`.
+    #[inline(always)]
+    pub fn blocks(&self) -> ([u8; 64], [u8; HEADER_TAG_INPUT_LEN - 64]) {
+        let header = self.header;
+        let mut first = [0; 64];
+        first[..16].copy_from_slice(&self.domain());
+        first[16..].copy_from_slice(&header[VERSION_AT..REQUEST_AT]);
+        let mut last = [0; HEADER_TAG_INPUT_LEN - 64];
+        last[..16].copy_from_slice(&header[REQUEST_AT..ALLOCATION_AT]);
+        last[16..24].copy_from_slice(&header[METADATA_AT..INDEX_AT]);
+        last[24..32].copy_from_slice(&header[OFFSET_AT..DATAGRAM_AT]);
+        last[32..36].copy_from_slice(&header[BODY_CRC_AT..EPOCH_AT]);
+        last[36..].copy_from_slice(&header[TAG_AT..]);
+        (first, last)
+    }
+}
+
+const _: () = assert!(
+    REQUEST_AT - VERSION_AT == 48
+        && ALLOCATION_AT - REQUEST_AT == 16
+        && INDEX_AT - METADATA_AT == 8
+        && DATAGRAM_AT - OFFSET_AT == 8
+        && EPOCH_AT - BODY_CRC_AT == 4
+        && HEADER_LEN - TAG_AT == 16
+);
 
 /// Writes `tag` into an encoded header; the header crc excludes the tag, so the header stays canonical.
 #[inline]

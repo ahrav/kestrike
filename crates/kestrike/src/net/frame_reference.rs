@@ -22,6 +22,15 @@
 /// The offset of the body: a datagram's bytes from here on are its body, and the datagram body length counts them.
 pub const BODY_START: usize = 192;
 
+/// For kind 16, the body length counts bytes from offset 208 onward. For every other kind, it counts bytes from [`BODY_START`] onward.
+pub fn body_start(bytes: &[u8]) -> usize {
+    if bytes.get(10) == Some(&16) {
+        BODY_START + 16
+    } else {
+        BODY_START
+    }
+}
+
 /// The fields [`decode`] returns for a datagram that passes the fixed-field checks: the kind byte, the variable header fields and the stored body crc. The body stays in the caller's slice. Multibyte integers are read big-endian, and `body_crc` is the stored value at offset 164, returned unchecked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Fields {
@@ -94,7 +103,9 @@ pub fn decode(bytes: &[u8], truncated: bool) -> Result<Fields, Refusal> {
     if be(bytes, 14, 2) != 0 || be(bytes, 122, 2) != 0 {
         return Err(Refusal::Reserved);
     }
-    if be(bytes, 112, 4) != (bytes.len() - BODY_START) as u64 {
+    if be(bytes, 112, 4) + (body_start(bytes) - BODY_START) as u64
+        != (bytes.len() - BODY_START) as u64
+    {
         return Err(Refusal::DatagramLen);
     }
     if be(bytes, 160, 4) != header_crc(bytes) as u64 {

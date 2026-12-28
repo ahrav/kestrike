@@ -417,13 +417,13 @@ fn scene_of(
     let releases = Releases::new(shape.request_slots, &mut budget).unwrap();
     let routes = super::client_tests::routes();
     let capacity = 64.max(2 * sizes.batch as usize);
-    let (end, owner_end, net) = network(capacity, 8384, seed, [super::link::Faults::default(); 2]);
+    let (end, owner_end, net) = network(capacity, 8400, seed, [super::link::Faults::default(); 2]);
     let address = owner_end.rejoin();
     // The uploader joins a link of its own, which the owner serves as its second peer.
     let (uploader, owner_ends) = match &upload_memory {
         Some((receive, sourcing, releases)) => {
             let (end, owner_side, net) =
-                network(64, 8384, seed.rotate_left(17), Default::default());
+                network(64, 8400, seed.rotate_left(17), Default::default());
             let slots = sources(sourcing, 2, &mut EngineBudget::new(1 << 20)).unwrap();
             let client = sourced_client(1, receive, releases, end, slots, fixed(0xC1));
             (Some(Uploader { client, net }), vec![owner_end, owner_side])
@@ -747,7 +747,7 @@ pub(crate) fn linked(
         .expect("the arena's receive view");
     let releases = Releases::new(SHAPE.request_slots, &mut budget).unwrap();
     let capacity = 64.max(2 * batch as usize);
-    let (end, owner_end, net) = network(capacity, 8384, seed, [super::link::Faults::default(); 2]);
+    let (end, owner_end, net) = network(capacity, 8400, seed, [super::link::Faults::default(); 2]);
     let address = owner_end.rejoin();
     let device = Device::new(&storage, &buffers);
     let (mut owner, control) = super::put_tests::start_on(
@@ -3963,7 +3963,7 @@ fn the_last_failure_follows_each_failed_poll_through_a_failed_send_another_numbe
         scene.net.borrow_mut().set_max_len(1);
         scene.round();
         // The maximum every scene's link starts with.
-        scene.net.borrow_mut().set_max_len(8384);
+        scene.net.borrow_mut().set_max_len(8400);
         assert_eq!(
             failed_polls(&scene),
             (2, Some(Some(libc::EMSGSIZE))),
@@ -4130,7 +4130,7 @@ fn refusal_and_table(
         peers,
         routes,
     };
-    let (mut end, _owner_end) = super::link::link(64, 8384);
+    let (mut end, _owner_end) = super::link::link(64, 8400);
     end.set_ring(stand.ring);
     let before = *budget;
     let mut drawn = 0;

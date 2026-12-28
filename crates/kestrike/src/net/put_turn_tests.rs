@@ -1,5 +1,6 @@
 //! These tests check the owner's turn order for fills.
 
+use super::checkers::HOLD_VERDICTS;
 use super::frame::{Header, Kind};
 use super::owner::{OwnerConfig, Step, TURN_STEPS};
 use super::owner_tests::{OWNER, PRINCIPALS, payload};
@@ -192,6 +193,7 @@ fn two_fills_that_end_in_one_poll_take_a_look_for_offers_between_their_publishes
                 Step::Offered,
                 Step::Published,
                 Step::Received,
+                Step::Verdicts,
                 Step::Hits,
                 Step::Progress
             ],
@@ -267,5 +269,164 @@ fn a_turn_with_no_fill_at_work_runs_no_fill_step_and_reads_no_fill() {
             "{steps:?}"
         );
         assert_eq!(take_fill_reads(), 0, "a turn with no fill reads none");
+    });
+}
+
+struct Held;
+
+impl Held {
+    fn hold() -> Self {
+        HOLD_VERDICTS.set(true);
+        Self
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        HOLD_VERDICTS.set(false);
+    }
+}
+
+fn free(scene: &Scene<'_, '_>) -> u32 {
+    scene.owner.receive_pool().report().free
+}
+
+fn acks(replies: &[Header]) -> Vec<u32> {
+    let acks = replies.iter().filter(|reply| reply.kind == Kind::PutAck);
+    acks.map(|ack| ack.index).collect()
+}
+
+#[test]
+fn a_piece_lent_ahead_of_its_verdict_is_settled_from_the_kept_packet() {
+    scene_roomy(OWNER, &PRINCIPALS, |mut scene| {
+        scene.owner.lend_ahead(true);
+        let object = payload(45_000, 4207);
+        let (upload, count) = ready(&mut scene, PEER, request(1, 1), 5, &object);
+        let before = scene.owner.volume_report().writes_submitted;
+        let held = Held::hold();
+        for index in 0..4 {
+            let (header, body) = piece(&mut scene, upload, &object, index);
+            scene.inject_edited(PEER, &header, &body, |_| {});
+            scene.turns(2);
+        }
+        let early = acks(&scene.replies(PEER));
+        assert!(
+            early.iter().all(|base| *base == 0),
+            "no check passed yet: {early:?}"
+        );
+        drop(held);
+        scene.turns(2);
+        assert_eq!(
+            acks(&scene.replies(PEER)).last(),
+            Some(&4),
+            "the four verdicts settle the four lent pieces"
+        );
+        for index in 4..count {
+            let (header, body) = piece(&mut scene, upload, &object, index);
+            scene.inject_edited(PEER, &header, &body, |_| {});
+            scene.turns(2);
+        }
+        scene.turns(8);
+        assert!(scene.owner.volume_report().writes_submitted > before);
+        assert_eq!(scene.owner.put_report().published, 1);
+        assert_eq!(scene.fetch(5), object);
+    });
+}
+
+#[test]
+fn an_ack_with_pieces_lent_past_the_receipt_base_names_the_base() {
+    scene_roomy(OWNER, &PRINCIPALS, |mut scene| {
+        scene.owner.lend_ahead(true);
+        let object = payload(45_000, 4208);
+        let (upload, _) = ready(&mut scene, PEER, request(1, 1), 5, &object);
+        let first = piece(&mut scene, upload, &object, 0);
+        scene.inject_edited(PEER, &first.0, &first.1, |_| {});
+        scene.turns(2);
+        assert_eq!(acks(&scene.replies(PEER)), [1]);
+        let _held = Held::hold();
+        for index in 1..3 {
+            let (header, body) = piece(&mut scene, upload, &object, index);
+            scene.inject_edited(PEER, &header, &body, |_| {});
+            scene.turns(2);
+        }
+        let again = piece(&mut scene, upload, &object, 0);
+        scene.inject_edited(PEER, &again.0, &again.1, |_| {});
+        scene.turns(2);
+        let bases = acks(&scene.replies(PEER));
+        assert!(
+            !bases.is_empty() && bases.iter().all(|base| *base == 1),
+            "each ACK names the base below the two lent pieces: {bases:?}"
+        );
+        assert_eq!(scene.owner.put_report().failed_other, 0);
+    });
+}
+
+fn send(scene: &mut Scene<'_, '_>, upload: Upload, object: &[u8], pieces: std::ops::Range<u32>) {
+    for index in pieces {
+        let (header, body) = piece(scene, upload, object, index);
+        scene.inject_edited(upload.peer, &header, &body, |_| {});
+        scene.polls(2);
+    }
+}
+
+fn written(scene: &Scene<'_, '_>) -> u64 {
+    scene.owner.volume_report().writes_submitted
+}
+
+#[test]
+fn a_held_tenure_sends_no_write_ahead_of_a_count_and_both_roads_publish_the_same_object() {
+    let mut ends = Vec::new();
+    for ahead in [false, true] {
+        scene_roomy(OWNER, &PRINCIPALS, |mut scene| {
+            scene.owner.lend_ahead(ahead);
+            let object = payload(45_000, 4209);
+            let (upload, count) = ready(&mut scene, PEER, request(1, 1), 5, &object);
+            let before = written(&scene);
+            let held = Held::hold();
+            send(&mut scene, upload, &object, 0..4);
+            assert_eq!(
+                written(&scene) - before,
+                u64::from(ahead),
+                "lends ahead {ahead}: the first segment's four pieces are lent and none is counted"
+            );
+            drop(held);
+            scene.turns(2);
+            send(&mut scene, upload, &object, 4..count);
+            scene.turns(8);
+            let put = scene.owner.put_report();
+            let writes = written(&scene) - before;
+            let stored = scene.fetch(5);
+            assert_eq!(stored, object, "lends ahead {ahead}");
+            ends.push((put.published, put.failed_other, writes, stored));
+        });
+    }
+    assert_eq!(ends[0].0, 1, "the held road publishes once");
+    assert_eq!(ends[0], ends[1], "both roads end alike");
+}
+
+#[test]
+fn a_fill_answers_its_client_behind_its_last_verdict_and_its_last_terminal() {
+    scene_roomy(OWNER, &PRINCIPALS, |mut scene| {
+        scene.owner.lend_ahead(true);
+        let object = payload(12_000, 4210);
+        let (upload, count) = ready(&mut scene, PEER, request(1, 1), 5, &object);
+        let before = written(&scene);
+        let held = Held::hold();
+        send(&mut scene, upload, &object, 0..count);
+        scene.turns(6);
+        assert_eq!(written(&scene) - before, 0, "the header's command waits");
+        assert_eq!(results(&scene.replies(PEER)), 0, "a verdict is out");
+        drop(held);
+        scene.polls(3);
+        assert_eq!(
+            written(&scene) - before,
+            1,
+            "the counts release the command"
+        );
+        assert_eq!(results(&scene.replies(PEER)), 0, "the write is out");
+        assert_eq!(scene.owner.put_report().published, 0);
+        scene.turns(2);
+        assert_eq!(results(&scene.replies(PEER)), 1);
+        assert_eq!(scene.fetch(5), object);
     });
 }

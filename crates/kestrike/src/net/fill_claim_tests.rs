@@ -125,7 +125,7 @@ fn case(config: OwnerConfig, body: impl FnOnce(Case<'_, '_, '_>)) {
     let storage = storage_joining_filling(JOIN, SHAPE, FILLS);
     let buffers = arena_with(8, FILLS as u32 + 1);
     let receive = pool();
-    let (_client_end, owner_end, _net) = network(64, 8384, 33, [Faults::default(); 2]);
+    let (_client_end, owner_end, _net) = network(64, 8400, 33, [Faults::default(); 2]);
     let device = Device::new(&storage, &buffers);
     let (owner, control) = start_on(
         config,

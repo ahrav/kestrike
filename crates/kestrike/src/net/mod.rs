@@ -106,6 +106,8 @@ mod attribution_tests;
 #[cfg(test)]
 pub(crate) mod audit;
 mod auth;
+mod body_check;
+mod checkers;
 pub(crate) use auth::SHA256_IV;
 pub(crate) use auth::{Keyed, digest_bytes, keyed, outer_block, padded};
 #[cfg(test)]
@@ -285,6 +287,8 @@ mod owner;
 #[cfg(test)]
 pub(crate) use owner::tests as owner_tenure_tests;
 #[cfg(test)]
+mod header_tag_tests;
+#[cfg(test)]
 mod overload_allowance_tests;
 #[cfg(test)]
 mod owner_deep_read_tests;
@@ -368,6 +372,8 @@ mod put_conflict_tests;
 mod put_expired_clock_tests;
 #[cfg(test)]
 mod put_fragment_length_tests;
+#[cfg(test)]
+mod put_header_tag_tests;
 #[cfg(test)]
 mod put_lend_tests;
 #[cfg(test)]
@@ -548,8 +554,8 @@ pub(crate) mod world_tests;
 mod write_tiling_tests;
 
 pub use auth::{
-    AuthError, Authenticated, EntropyError, KEY_LEN, KeyEntry, KeyError, KeyRing, TAG_LEN,
-    boot_nonce,
+    AuthError, Authenticated, EntropyError, HeaderAuthenticated, KEY_LEN, KeyEntry, KeyError,
+    KeyRing, TAG_LEN, boot_nonce,
 };
 pub use client::{
     ActiveSession, AdmissionRefusals, Client, ClientConfig, ClientConfigField, ClientError,
@@ -560,8 +566,8 @@ pub use client_namespace::{
     ClientNamespace, ClientRecord, ClientRequest, ClientRequests, IdentityPressure,
 };
 pub use datagram::{
-    DatagramError, Datagrams, FRAME_OVERHEAD, HEADER_LEN, MAX_DATAGRAM, MAX_PACKED_GETS,
-    MAX_PAYLOAD_SLICES, MAX_PEERS, Outgoing, Payload, PeerId, Received,
+    DatagramError, Datagrams, FRAME_OVERHEAD, HEADER_LEN, HEADER_TAG_LEN, MAX_DATAGRAM,
+    MAX_PACKED_GETS, MAX_PAYLOAD_SLICES, MAX_PEERS, Outgoing, Payload, PeerId, Received,
 };
 pub use fetch::{
     Ask, Decider, FIRST_SEND_BUCKETS, Fetch, FetchConfig, FetchCore, FetchCoreError,
@@ -569,9 +575,10 @@ pub use fetch::{
     OutcomeCounts, Releases, Terminal, Wanted,
 };
 pub use frame::{
-    AUTHENTICATED_LEN, BOOTSTRAP_BODY_LEN, Direction, Field, Frame, FrameError, Header, Kind,
-    MAGIC, MAX_SLOT_CAP, MAX_WINDOW, MacInput, OtherVersion, RETRY_DOUBLINGS, Status, VERSION,
-    encode, mac_input_for, parse, seal,
+    AUTHENTICATED_LEN, BOOTSTRAP_BODY_LEN, Direction, Field, Frame, FrameError,
+    HEADER_TAG_INPUT_LEN, HEADER_TAG_LABEL, Header, HeaderTagInput, Kind, MAGIC, MAX_SLOT_CAP,
+    MAX_WINDOW, MacInput, OtherVersion, RETRY_DOUBLINGS, Status, VERSION, encode, mac_input_for,
+    parse, seal,
 };
 pub(crate) use frame::{INDEX_AT, KIND_AT, REQUEST_AT};
 #[cfg(fuzzing)]
@@ -612,7 +619,7 @@ pub use serve::{
 };
 pub use served::{Outcome as OwnerOutcome, Request as OwnerRequest, Requests as OwnerRequests};
 pub use session::{
-    Activation, Admitted, Bootstrap, CONFIRM_REPEATS, Caps, RekeyError, Replaced, Role,
+    Activation, Admitted, Bootstrap, CONFIRM_REPEATS, Caps, Opened, RekeyError, Replaced, Role,
     SessionReject, SessionReport, Sessions,
 };
 pub use upload::{

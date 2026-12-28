@@ -17,7 +17,7 @@ use std::num::NonZeroU64;
 
 use crate::storage::{EngineBudget, EngineBudgetExceeded};
 
-use super::auth::{Authenticated, KeyEntry, KeyError, KeyRing};
+use super::auth::{Authenticated, HeaderAuthenticated, KeyEntry, KeyError, KeyRing};
 use super::datagram::PeerId;
 use super::frame::{BOOTSTRAP_BODY_LEN, Direction, Header, Kind, MAX_SLOT_CAP, MAX_WINDOW};
 use super::requests::RequestCensus;
@@ -94,6 +94,13 @@ pub struct Admitted {
     pub peer: PeerId,
     pub epoch: u64,
     pub caps: Caps,
+}
+
+/// `Opened` identifies the active session under which [`Sessions::admit_header`] admitted a PUT DATA header.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Opened {
+    pub peer: PeerId,
+    pub epoch: u64,
 }
 
 /// An owner's answer to a CONFIRM: its READY reply and, for a new activation, the session it replaced.
@@ -720,11 +727,39 @@ impl Sessions {
     /// `Kind` for a bootstrap frame, an ownership frame other than PROBE and its WrongOwner answer, or one this role never receives, `Retired`, `Mismatch`, `Stale` or `Duplicate`.
     #[inline]
     pub fn admit(&mut self, frame: &Authenticated<'_, '_>) -> Result<Admitted, SessionReject> {
-        let header = frame.header();
+        self.admit_from(frame.peer(), &frame.header())
+    }
+
+    /// `admit_header` admits a PUT DATA frame whose header tag verified, under the checks of [`admit`](Self::admit); the replay window records the frame's sequence.
+    ///
+    /// # Errors
+    ///
+    /// As [`admit`](Self::admit).
+    #[inline]
+    pub fn admit_header(
+        &mut self,
+        frame: &HeaderAuthenticated<'_, '_>,
+    ) -> Result<Opened, SessionReject> {
+        let Admitted { peer, epoch, .. } = self.admit_from(frame.peer(), &frame.header())?;
+        Ok(Opened { peer, epoch })
+    }
+
+    /// The active session of `frame`'s peer when that session's epoch and nonces match `frame`. `holds` leaves the replay window and every counter unchanged.
+    pub fn holds(&self, frame: &Authenticated<'_, '_>) -> Option<Admitted> {
+        let peer = frame.peer();
+        let state = self.peers.get(usize::from(peer.0))?;
+        let active = state.active.as_ref().filter(|_| !state.retired)?;
+        active
+            .handshake
+            .names(&frame.header())
+            .then(|| active.handshake.admitted(peer))
+    }
+
+    #[inline(always)]
+    fn admit_from(&mut self, peer: PeerId, header: &Header) -> Result<Admitted, SessionReject> {
         if !self.admitted[usize::from(header.kind as u8)] {
             return Err(SessionReject::Kind);
         }
-        let peer = frame.peer();
         let at = usize::from(peer.0);
         let state = self.peers.get_mut(at).ok_or(SessionReject::Mismatch)?;
         if state.retired {
@@ -733,7 +768,7 @@ impl Sessions {
         let Some(active) = state
             .active
             .as_mut()
-            .filter(|active| active.handshake.names(&header))
+            .filter(|active| active.handshake.names(header))
         else {
             self.report.mismatched += 1;
             return Err(SessionReject::Mismatch);

@@ -50,8 +50,11 @@ pub const MAX_PAYLOAD_SLICES: usize = 2;
 /// Bytes of every frame's fixed header.
 pub const HEADER_LEN: usize = 192;
 
-/// The longest datagram either endpoint sends: a header and one whole fragment.
-pub const MAX_DATAGRAM: usize = HEADER_LEN + FRAGMENT_LEN as usize;
+/// Bytes of a PUT DATA frame's header tag, which lies between the frame's header and its body.
+pub const HEADER_TAG_LEN: usize = 16;
+
+/// The longest datagram either endpoint sends: a PUT DATA frame's header, its header tag and one whole fragment.
+pub const MAX_DATAGRAM: usize = HEADER_LEN + HEADER_TAG_LEN + FRAGMENT_LEN as usize;
 
 /// The most GET frames one packed datagram carries: 2 to `MAX_PACKED_GETS` canonical GET frames back to back, each a
 /// 192-byte header with an empty body under its own session sequence and tag.
@@ -66,10 +69,10 @@ const _: () = assert!(MAX_PACKED_GETS >= 2 && MAX_PACKED_GETS * HEADER_LEN <= MA
 /// Bytes of the Ethernet, IPv4 and UDP headers in front of every datagram.
 pub const FRAME_OVERHEAD: usize = 14 + 20 + 8;
 
-// A BODY STARTS ON A UNIT: a frame the card lays at the start of a receive buffer's data room takes its Ethernet, IPv4
-// and UDP headers and its frame header ahead of its body, so the body starts one I/O unit into the buffer, where a
-// drive's command can take it in place.
-const _: () = assert!(RECEIVE_DATA + FRAME_OVERHEAD + HEADER_LEN == IO_UNIT);
+// A PUT DATA BODY STARTS ON A UNIT: a PUT DATA frame the card lays at the start of a receive buffer's data room takes
+// its Ethernet, IPv4 and UDP headers, its frame header and its header tag ahead of its body, so the body starts one
+// I/O unit into the buffer, where a drive's command can take it in place.
+const _: () = assert!(RECEIVE_DATA + FRAME_OVERHEAD + HEADER_LEN + HEADER_TAG_LEN == IO_UNIT);
 
 /// A configured peer, by its index in the endpoint's fixed peer list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]

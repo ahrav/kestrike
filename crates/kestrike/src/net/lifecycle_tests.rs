@@ -59,7 +59,7 @@ fn scene(rights: usize, body: impl FnOnce(Scene<'_, '_>)) {
         .collect();
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 77, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 77, [Faults::default(); 2]);
     let (owner, control) = start(&storage, &buffers, &receive, &published, vec![owner_end]);
     let mut config = client_config(0);
     config.fetch.boxes = 24;
@@ -536,9 +536,12 @@ fn put_frames_naming_get_identities_move_only_counters() {
                 .unwrap();
             let tag = ring.tag(PeerId(0), &input).unwrap();
             seal(&mut encoded, tag);
-            let mut datagram = encoded.to_vec();
-            datagram.extend_from_slice(body);
-            datagram
+            ring.datagram(
+                PeerId(0),
+                (OWNER.endpoint, Direction::ClientToOwner),
+                &encoded,
+                body,
+            )
         };
         // Turns the owner alone until the link toward it is empty, returning the received, dropped and request count changes; one receive batch holds eight datagrams.
         let drain = |scene: &mut Scene<'_, '_>| {
@@ -615,7 +618,7 @@ fn put_frames_naming_get_identities_move_only_counters() {
         scene.nets[0].borrow_mut().inject(1, &at_begin);
         scene.nets[0].borrow_mut().inject(1, &at_authority);
         assert_eq!(drain(&mut scene), (2, 1, 1));
-        // A PUT DATA body changed so that its crc32c holds fails its tag at the endpoint, and its sequence stays unseen.
+        // A PUT DATA body changed so that its crc32c holds passes its header tag, which records its sequence, and names no upload.
         let (data, body) = put_frame(
             Kind::PutData,
             &Header {
@@ -636,7 +639,11 @@ fn put_frames_naming_get_identities_move_only_counters() {
         scene.nets[0]
             .borrow_mut()
             .inject(1, &sealed(&fresh(3, get.sequence + 10), &[]));
-        assert_eq!(drain(&mut scene), (1, 0, 1), "the sequence stayed unseen");
+        assert_eq!(
+            drain(&mut scene),
+            (1, 1, 0),
+            "the header tag recorded the sequence"
+        );
         let mut held = Vec::new();
         assert_eq!(scene.finish(id, &mut held), Some(Outcome::Complete));
         assert_eq!(joined(&held), object(1));

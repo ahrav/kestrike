@@ -304,7 +304,7 @@ impl<'a> PacketPool<'a> {
         let first = self.layout.data_offset + lease.start;
         let (start, end) = (first + range.start, first + range.end);
         let unit = end.next_multiple_of(IO_UNIT);
-        if end < unit {
+        if end < unit && lease.buffer.bytes()[end..unit].iter().any(|byte| *byte != 0) {
             lease.buffer.bytes_mut()[end..unit].fill(0);
         }
         let source = self.pool.source(&lease.buffer, start..end);
