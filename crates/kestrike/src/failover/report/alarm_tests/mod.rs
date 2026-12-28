@@ -1982,7 +1982,7 @@ fn the_part_count_refuses_an_empty_slice() {
 fn the_shipped_catalog_validates() {
     let catalog = catalog();
     assert_eq!(validate(&catalog, &controls::names()), []);
-    assert_eq!(catalog["rows"].as_array().unwrap().len(), 95);
+    assert_eq!(catalog["rows"].as_array().unwrap().len(), 96);
     let routes = catalog["routes"].as_array().unwrap();
     assert_eq!(routes.len(), 9, "nine route classes");
 }
@@ -2025,6 +2025,7 @@ const PAGING: &[&str] = &[
     "enumeration-foreign",
     "registrant-foreign",
     "owner-report-stale",
+    "replacement-refused",
     "self-suspect-host",
     "replacement-held",
     "replacement-exhausted",
@@ -2374,6 +2375,16 @@ fn filter_twins() -> Vec<(&'static str, &'static str, Value)> {
         ("owner-ended-fault", "entries.role", "standby".into()),
         ("metadata-unsupported", "entries.phase", "held".into()),
         ("first-format-held", "entries.phase", "held".into()),
+        (
+            "replacement-refused",
+            "entries.publication_due",
+            false.into(),
+        ),
+        (
+            "replacement-refused",
+            "entries.retention.first_damage",
+            "content".into(),
+        ),
     ]
 }
 

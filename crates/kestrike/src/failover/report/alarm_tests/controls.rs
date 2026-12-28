@@ -386,6 +386,15 @@ pub(crate) fn publication_stuck() -> Twin<Option<bool>> {
     }
 }
 
+/// Only the fault twin produces the one-report increase in `captures.refused` that the `replacement-refused` alarm
+/// requires.
+pub(crate) fn replacement_refused() -> Twin<[u64; 2]> {
+    Twin {
+        fault: [0, 1],
+        clean: [0, 0],
+    }
+}
+
 /// Both twins have one abandoned pass so the capture-side-list alarm test isolates `captures.side_list`.
 pub(crate) fn capture_side_list() -> Twin<Captures> {
     let clean = Captures {
@@ -911,7 +920,7 @@ type Build = fn(&Value, bool) -> Vec<Step>;
 /// The history builder of each row's control, keyed by the name the row's `control` field holds; its clean twin is
 /// the same builder under the name the row's `clean` field holds.
 pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
-    let rows: [(&'static str, Build); 95] = [
+    let rows: [(&'static str, Build); 96] = [
         ("store_regression", |row, f| {
             entries(span(row), |_, e| e.watermark = store_regression().pick(f))
         }),
@@ -1087,6 +1096,17 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
         ("publication_stuck", |row, f| {
             entries(span(row), |_, e| {
                 e.publication_due = publication_stuck().pick(f)
+            })
+        }),
+        ("replacement_refused", |row, f| {
+            let counts = replacement_refused().pick(f);
+            entries(span(row), |at, e| {
+                e.publication_due = Some(true);
+                e.retention = unit_disputed().clean;
+                e.captures = Captures {
+                    refused: Some(counts[(at as usize).min(1)]),
+                    ..capture_side_list().clean
+                }
             })
         }),
         ("capture_side_list", |row, f| {
