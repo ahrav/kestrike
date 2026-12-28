@@ -251,8 +251,10 @@ the drive or the span once is bounded by --limit-s alone. SIGINT, SIGTERM, SIGHU
 refused run end fio, and the command writes its record with exit 1 and the cause as refusal. The
 steps of the condition hold no refused or cut step, which can have changed the drive all the same. A
 line of another form, a refusal of the drive or the shape and a record that cannot be made leave no
-record. A SIGKILL of the command leaves fio to its own end. An empty record is that of a command
-that was killed or could not write it.
+record. A SIGKILL of the command leaves fio to its own end. The outcome is decided once behind the
+last run of fio: a stop up to there leaves the finished point in a record of exit 1, and a later one
+changes neither the record nor the exit. An empty record is that of a command that was killed or
+could not write it.
 A point is taken where each queue ran its 10 s and all ran at least half of them together. requests
 and ran_ms hold the requests that completed behind the warm-up and the milliseconds of the longest
 queue, and the rates are their quotient. processor_percent is one queue's mean share of its
