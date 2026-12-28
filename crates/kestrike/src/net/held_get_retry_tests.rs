@@ -1,7 +1,7 @@
 //! A held-back GET, one whose granted fragments have all arrived and await the application's release,
 //! sends no retry and counts none; its only timer is its deadline.
 //!
-//! Each test brings a GET to the held-back state: START bound, every fragment below the grant received,
+//! Each test brings a GET to the held-back state: every fragment below the grant received,
 //! fragments of the manifest still owed, no lease released. It then runs `tick` and `poll` through more
 //! time than the whole retry schedule (`attempts` retries with their doubling waits) and still before the
 //! deadline: `deadline()` reads the request's deadline, `FetchReport::ack_retries` and `get_retries` do
@@ -67,11 +67,11 @@ fn sent(client: &mut Fetcher<'_>, now_us: u64) -> Vec<Header> {
     frames
 }
 
-/// Delivers DATA fragment `index` of `start`'s manifest as an encoded datagram in a lease of `pool`.
+/// Delivers DATA fragment `index` of `hit`'s manifest as an encoded datagram in a lease of `pool`.
 fn deliver<'p>(
     client: &mut Fetcher<'p>,
     pool: &'p PacketPool<'_>,
-    start: &Header,
+    hit: &Header,
     index: u32,
     now_us: u64,
 ) {
@@ -80,7 +80,7 @@ fn deliver<'p>(
         kind: Kind::Data,
         index,
         offset: u64::from(index) * FRAGMENT,
-        ..*start
+        ..*hit
     };
     header.principal = 1;
     header.key_epoch = 1;
@@ -96,9 +96,7 @@ fn deliver<'p>(
     client.data(SESSION, &header, lease_of(pool, &bytes), now_us);
 }
 
-/// Brings a GET admitted at time zero to the held-back state: START bound, fragments 0 and 1 (the whole grant)
-/// received and not taken, fragments 2 and 3 still owed, the receipt ACK sent. Returns the request, its START
-/// and that ACK's `(kind, index, grant)`.
+/// The client holds fragments 0 and 1 and has sent the receipt ACK. The sender still owes fragments 2 and 3. `held_back` returns the request ID, the DATA header template that `deliver` uses, and the receipt ACK’s `(kind, index, grant)`.
 fn held_back<'p>(
     client: &mut Fetcher<'p>,
     pool: &'p PacketPool<'_>,
@@ -108,8 +106,8 @@ fn held_back<'p>(
         .unwrap();
     let get = sent(client, 0).pop().expect("the GET");
     let total = u64::from(FRAGMENTS) * FRAGMENT;
-    let start = Header {
-        kind: Kind::Start,
+    let hit = Header {
+        kind: Kind::Data,
         allocation: 9,
         total,
         body_len: total as u32,
@@ -119,14 +117,13 @@ fn held_back<'p>(
         remaining_ms: 0,
         ..get
     };
-    client.start(SESSION, &start, 0);
-    deliver(client, pool, &start, 0, 0);
-    deliver(client, pool, &start, 1, 0);
+    deliver(client, pool, &hit, 0, 0);
+    deliver(client, pool, &hit, 1, 0);
     let acks = sent(client, 0)
         .iter()
         .map(|ack| (ack.kind, ack.index, ack.grant))
         .collect();
-    (id, start, acks)
+    (id, hit, acks)
 }
 
 /// What the client shows over a stretch of time while the request is held back.
@@ -250,7 +247,7 @@ fn a_release_before_the_deadline_lets_the_held_back_get_complete() {
     let pool = super::packet::test_pool(8, 2).unwrap();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
     let mut client = client(&releases);
-    let (id, start, acks) = held_back(&mut client, &pool);
+    let (id, hit, acks) = held_back(&mut client, &pool);
     let release_at = DEADLINE_US / 2;
     let waited = wait(&mut client, id, release_at);
     let taken = [client.take(id).is_some(), client.take(id).is_some()];
@@ -258,8 +255,8 @@ fn a_release_before_the_deadline_lets_the_held_back_get_complete() {
         .iter()
         .map(|ack| (ack.kind, ack.index, ack.grant))
         .collect();
-    deliver(&mut client, &pool, &start, 2, release_at);
-    deliver(&mut client, &pool, &start, 3, release_at);
+    deliver(&mut client, &pool, &hit, 2, release_at);
+    deliver(&mut client, &pool, &hit, 3, release_at);
     let rest = [client.take(id).is_some(), client.take(id).is_some()];
     let at_once = sent(&mut client, release_at).len();
     client.tick(release_at + GAP_WAIT_US);
@@ -272,7 +269,7 @@ fn a_release_before_the_deadline_lets_the_held_back_get_complete() {
         &Header {
             kind: Kind::Complete,
             index: FRAGMENTS,
-            ..start
+            ..hit
         },
     );
     let outcome = client.outcome(id);
@@ -336,7 +333,7 @@ fn a_cancel_an_owner_error_and_the_session_end_still_end_a_held_back_get() {
         ),
     ] {
         let mut client = client(&releases);
-        let (id, start, acks) = held_back(&mut client, &pool);
+        let (id, hit, acks) = held_back(&mut client, &pool);
         let waited = wait(&mut client, id, 1_000_000);
         let free_before = pool.report().free;
         match decider {
@@ -346,7 +343,7 @@ fn a_cancel_an_owner_error_and_the_session_end_still_end_a_held_back_get() {
                 &Header {
                     kind: Kind::Error,
                     status: Status::DeviceError as u16,
-                    ..start
+                    ..hit
                 },
             ),
             _ => client.end_session(SESSION.epoch, Status::SessionMismatch),
