@@ -1382,10 +1382,17 @@ pub(super) fn authorize(device: &Path, serial: &str, line: &[u8]) -> Result<(), 
             record.len()
         )));
     }
-    let failed =
-        |error: std::io::Error| Cut::new(format!("owner-authorization {:?}", error.kind()));
+    let failed = |error: std::io::Error| custody_cut("owner-authorization", &error);
     state::made_private(device).map_err(failed)?;
     state::publish(device, &entry(serial), record.as_bytes()).map_err(failed)
+}
+
+fn custody_cut(code: &str, error: &std::io::Error) -> Cut {
+    let kind = error.kind();
+    match state::foreign_staging(error) {
+        true => Cut::new(format!("{code} {kind:?}: {error}")),
+        false => Cut::new(format!("{code} {kind:?}")),
+    }
 }
 
 /// `open` selects a cold open when the owner file is absent, empty, noncanonical, or names another serial. For a canonical file matching the device serial, a [`scoped`] refusal ends `open` before session selection and preserves the owner file and any scope line. A `placed` or `sourced` refusal selects a cold open. After a warm load yields a refusal code, `open` attempts a cold open under the next session if the warm volume shuts down. In the warm attempt, a refused attach, terminal replay, replay wait ending without a refusal code, or failed volume shutdown preserves the owner file and scope line. Before a cold attach, `open` removes the owner file if present and syncs the directory regardless of file presence.
@@ -1615,7 +1622,7 @@ fn checkpoint<'a, R: CellRig<'a>>(
     admit: &mut dyn FnMut() -> Result<(), Cut>,
     draw: impl FnOnce(&mut [u8; 16]) -> Result<(), crate::entropy::EntropyError>,
 ) -> Result<OwnerFile, Cut> {
-    let failed = |error: std::io::Error| Cut::new(format!("owner-file {:?}", error.kind()));
+    let failed = |error: std::io::Error| custody_cut("owner-file", &error);
     // A refusal keeps the owner file.
     admit()?;
     let storage = volume.storage();
@@ -1703,7 +1710,7 @@ fn checkpoint<'a, R: CellRig<'a>>(
         .map_err(|error| Cut::new(format!("capture {error:?}")))?;
     authorize(&device, rig.serial(), line.as_bytes())?;
     state::publish(dir, state::SCOPE, scope.as_bytes())
-        .map_err(|error| Cut::new(format!("owner-scope {:?}", error.kind())))?;
+        .map_err(|error| custody_cut("owner-scope", &error))?;
     state::publish(dir, state::OWNER, line.as_bytes()).map_err(failed)?;
     Ok(file)
 }

@@ -386,9 +386,6 @@ where
                     None => cli::report(format_args!("tick {number}: {failed}")),
                 }
             }
-            if let Some(lost) = lost {
-                cli::report(format_args!("tick {number}: {lost}"));
-            }
         };
         let report_refused = || {
             if let DirectoryRead::Succession(refusal) = &directory_read {

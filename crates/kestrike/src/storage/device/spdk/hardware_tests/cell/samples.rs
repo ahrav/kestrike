@@ -36,6 +36,7 @@ pub(crate) struct Samples {
     keys_lost: bool,
     spans: Vec<Spanned>,
     compare_ns: Option<u64>,
+    mismatched: u64,
 }
 
 #[derive(Default)]
@@ -124,6 +125,7 @@ impl Samples {
             keys_lost: false,
             spans: Vec::new(),
             compare_ns: None,
+            mismatched: 0,
         }
     }
 
@@ -210,7 +212,12 @@ impl Samples {
         self.staged.try_reserve(1).map_err(short)?;
         self.bytes = total;
         self.staged.push(sample);
+        self.mismatched += u64::from(outcome == Outcome::Mismatched);
         Ok(())
+    }
+
+    pub(crate) fn mismatched(&self) -> u64 {
+        self.mismatched
     }
 
     #[cfg(test)]

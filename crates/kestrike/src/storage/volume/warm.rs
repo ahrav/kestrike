@@ -538,6 +538,7 @@ pub(super) struct Converted {
 }
 
 impl Converted {
+    /// If `cause` is `Some(c)` and `c.droppable()` is true, `refuse` stores the refusal and cause only in an empty refusal slot and returns `false`. Otherwise, `refuse` stores both unconditionally and returns `true`.
     fn refuse(&mut self, refusal: LoadRefusal, cause: Option<LoadCause>) -> bool {
         let holds = !cause.is_some_and(LoadCause::droppable);
         if holds || self.refusal.is_none() {
@@ -1289,6 +1290,7 @@ pub(super) struct Warm {
     sample: (Option<u64>, Reading),
     /// Conversions dispatched and not yet landed.
     converting: usize,
+    /// `deferred` retains the first `Unloadable` piece refusal with a droppable cause, along with that cause.
     deferred: Option<(LoadRefusal, Option<LoadCause>)>,
     units: usize,
     payload: usize,
@@ -1458,7 +1460,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let clock = clock_verdict(&self.storage.clock, &sample);
         let clocked = (LoadRefusal::Unrestorable, Some(LoadCause::Clock));
         // `convert` omits an absent pair at every clock reading, so the clock's refusal applies only to a load that
-        // may hold a present pair: in an entry the replay kept or dropped, or on a damaged unit.
+        // may hold a present pair: in an entry the replay kept or dropped, or on a failed or lost data unit.
         let judges = || {
             let paired = || load.shards.iter().flatten().any(Chunk::paired);
             #[cfg(test)]

@@ -12,7 +12,7 @@ use crate::failover::records::{Host, NamedCheckpoint};
 use crate::failover::report::status::{
     self, ALARMS, ATTACHES, Alarmed, AttachOutcome, CLASSES, Class, ExceptionRow, HoldAlarm,
     RECEIPTS, REFUSED, ReceiptCount, Refused, STANDBYS, Standby, StatusReader, StoreAlarm,
-    ZonePart,
+    ZonePart, verdict_at,
 };
 use crate::failover::report::tests::{bare, view};
 use crate::failover::report::{
@@ -27,6 +27,7 @@ use crate::failover::serving::State;
 use crate::failover::sim::host;
 use crate::failover::standbys::Need;
 use crate::failover::standbys::Zone;
+use crate::failover::zone_loop::evidence::HostEvidence;
 use crate::failover::zone_loop::status::Blocker;
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
 use crate::storage::LoadCause;
@@ -1477,6 +1478,7 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
             zones(span(row), |_, z| {
                 (z.flags.instances, z.flags.volumes) = (true, true);
                 z.classes[slot(CLASSES, Class::Fresh)] = 1;
+                z.hosts.verdicts[verdict_at(HostEvidence::Lost)] = 1;
                 z.owners_lost_unfenced = unfenced
             })
         }),

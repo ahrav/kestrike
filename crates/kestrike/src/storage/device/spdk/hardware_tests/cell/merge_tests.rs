@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use super::super::TICK;
 use super::binding::OwnerLock;
-use super::commands_tests::private_scratch;
+use super::commands_tests::{private_scratch, stalled, stalled_child_root};
 use super::measure::{PATTERN_BYTES, generator, hugepaged, published, sealed, share_ppm};
 use super::measure_tests::{WORKLOAD, inputs, provenance};
 use super::merge::{
@@ -6994,6 +6994,90 @@ fn compared_bytes_below_the_hit_bytes_merge_under_the_edges_compare_alone() {
     );
 }
 
+#[test]
+fn a_refusal_of_units_of_two_compares_is_replaced_by_the_next_merge() {
+    let (hit_bytes, span_us) = saturation();
+    let read = hit_bytes / 2;
+    let below = json!({
+        "pattern_bytes": PATTERN_BYTES,
+        "pattern_us": 1,
+        "hit_bytes": hit_bytes,
+        "compared_bytes": read,
+        "span_us": span_us,
+        "share_ppm": share_ppm(read, 1, span_us).unwrap(),
+    });
+    let mut pair = Pair::golden();
+    set(&mut pair, 1, "compare", json!("edges"));
+    set(&mut pair, 1, "generator", below.clone());
+    let refusal = refused(&pair, None);
+    assert!(
+        refusal.contains("differs from unit 1 in compare"),
+        "{refusal}"
+    );
+    set(&mut pair, 0, "compare", json!("edges"));
+    set(&mut pair, 0, "generator", below);
+    let (exit, record) = pair.merged(None);
+    assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
+    assert_eq!(record["compare"], "edges");
+}
+
 fn read_record(pair: &Pair) -> String {
     read(pair.run.path(), RECORD).unwrap()
+}
+
+fn merged_over_a_directory_at_the_record_s_staging_name(root: &Path) {
+    use std::os::unix::ffi::OsStrExt;
+    let noted = |path: &Path, bytes: &[u8]| {
+        let mut file = std::fs::File::create_new(path).unwrap();
+        file.write_all(bytes).unwrap();
+    };
+    let pair = Pair::golden();
+    let run = pair.run.path();
+    std::fs::create_dir(run.join(format!("{RECORD}.tmp"))).unwrap();
+    noted(&root.join("state"), run.as_os_str().as_bytes());
+    let mut locking = |state: &Path| {
+        let lock = OwnerLock::acquire(state)?;
+        noted(&root.join("held"), b"");
+        Ok(lock)
+    };
+    let effects = Effects {
+        built: &executable,
+        placed: &super::merge::identity,
+        lock: &mut locking,
+        publish: &mut state::publish,
+        remove: &mut state::remove,
+        told: &mut super::merge::told,
+    };
+    let units = [pair.units[0].path(), pair.units[1].path()];
+    let (exit, _) = merging_with(run, &units, None, effects);
+    noted(&root.join("ended"), exit.to_string().as_bytes());
+}
+
+#[test]
+fn a_merge_frees_the_owner_lock_ahead_of_the_stalled_line_of_its_refusal() {
+    use std::os::unix::ffi::OsStringExt;
+    const ROOT: &str = "KESTRIKE_CELL_CASE_STALLED_MERGE";
+    if let Some(root) = stalled_child_root(ROOT) {
+        merged_over_a_directory_at_the_record_s_staging_name(&root);
+        return;
+    }
+    let case = concat!(
+        "storage::device::spdk::hardware_tests::cell::merge_tests::",
+        "a_merge_frees_the_owner_lock_ahead_of_the_stalled_line_of_its_refusal",
+    );
+    let scratch = Scratch::new();
+    let root = scratch.path();
+    let state = || {
+        let path = std::fs::read(root.join("state"))?;
+        Ok::<_, std::io::Error>(std::path::PathBuf::from(std::ffi::OsString::from_vec(path)))
+    };
+    let (text, ended) = stalled(case, (ROOT, root), || OwnerLock::acquire(&state()?));
+    let usage = super::merge::USAGE;
+    assert_eq!(
+        text,
+        format!("merge: {RECORD}.tmp: no regular file\n{usage}\n")
+    );
+    let exit = std::fs::read_to_string(root.join("ended"));
+    assert_eq!(exit.as_deref().ok(), Some("2"), "the child's end: {ended}");
+    assert!(ended.success(), "{ended}");
 }
