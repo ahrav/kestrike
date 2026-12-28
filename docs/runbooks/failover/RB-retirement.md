@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 100 |
+| Revision | 101 |
 | Status | DRAFT |
 | Outcome | The request is served by one of two operator exits, or it stands with the volume, its generation and its records retained. Nothing is provisioned by this procedure. |
 | Applies to / excludes | A serving owner's flip request (`entries.flip`), a restart or fresh acquisition that parked with a flip request (`Exit::Retire`), and a bring-up that parked on a volume of another format (`entries.metadata` `foreign-format`, [RB-unsupported-volume](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). A request whose active volume also reads lost is served here, and step 3 names its exit by the zone's list of impaired and lost volumes, except a `foreign-format` request that [RB-blocker step M1](RB-blocker.md#step-m1-recognise-the-refusal) holds, which step 3 holds at no exit with the volume retained. Only the recorded owner's entry for the active volume with `entries.tenure` matching the shard record's `(g, 2E)` at `E > 0` can put the shard in `RetirementRequested` (`assess` in `failover/zone_loop/plan.rs`). The plan reads `entries.flip` true or, on shared reach, `entries.metadata` `foreign-format` with `entries.serving` present and neither `withdrawn` nor `closed` ahead of the receipt and the volume's health. Without a requesting entry, the plan follows a pending replacement receipt, except an unheld one on shared reach beside an active volume that reads available while the shard record names no spare that awaits its flip (`resumes`, same file): that shard takes the state its own records give it, and its receipt keeps its replace step. If there is also no pending receipt, the usual loss checks can start replacement. Excludes a loss the reconciler judged from EC2 evidence with no retirement request beside it ([RB-correlated-hold](RB-correlated-hold.md)), a planned withdrawal, which keeps the volume, and a single-reach open that ended `other-device` or `blank-device`, which parks with no request ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). |
@@ -189,7 +189,13 @@ later record that closed either. With no such record, or where one of the reads 
   command that shows an incarnation's exit text reads `TBD - BLOCKS EXECUTION`
   ([RB-blocker step 2](RB-blocker.md#step-2-read-the-owners-recovery-fields)). Without that text, use a separate entry
   in hand only if it names this request's target and its source ties it to this owner, boot, volume and incarnation.
-  The command that shows an incarnation's `open` line reads `TBD - BLOCKS EXECUTION`. Use a kept
+  The command that shows an incarnation's `open` line is a lab build's alone: for an owner under
+  `kestrike-owner supervise`, `cat <state>/open` on the owner's host as the owner's user, with `<state>` the
+  directory that the `state` line of the volume's configuration file names, beside
+  `kestrike-owner status --config <file>`, as
+  [RB-blocker's line check](RB-blocker.md#a-record-read-failed-or-a-host-local-refusal) states it with what
+  each reading of the file means. The file keeps the newest open line alone. On every other build, and for a
+  line that a later child's line replaced, the command reads `TBD - BLOCKS EXECUTION`. Use a kept
   `open volume=<id> incarnation=<n> refused <cause>` line only if the capture shows one whole write by the incarnation
   driver through its final line feed, not a fragment joined to another write. Match the source of the capture to the
   owner host and the boot of the run under check. Match `<id>` and `<n>` to that run's volume and incarnation. The

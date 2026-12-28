@@ -1,8 +1,9 @@
 use super::super::super::device::RefusalReason;
 use super::super::super::device::sim::media;
 use super::super::super::device::{
-    AtomicsRefusal, DeriveRefusal, PoolKind, PoolSpec, ProfileRefusal, SupplyRefusal,
+    AtomicsRefusal, DeriveRefusal, DeviceStatus, PoolKind, PoolSpec, ProfileRefusal, SupplyRefusal,
 };
+use super::super::super::recovery::checkpoint::ReadEnd;
 use super::super::super::recovery::{
     FormatId, LoadCause, LoadRefusal, MetadataOutcome, Root, Slot,
 };
@@ -535,7 +536,7 @@ fn samples() -> [OpenReason; 21] {
             None,
         ),
         OpenReason::Unfit,
-        OpenReason::Unread(LoadRefusal::Unreadable, None, unread()),
+        OpenReason::Unread(LoadRefusal::Unreadable, None, Box::new(unread())),
         OpenReason::OpenedWarm,
         OpenReason::OpenedCold,
         OpenReason::OpenedFresh,
@@ -887,13 +888,15 @@ fn unread() -> super::Unread {
         disputed_units: 1,
         disputed_blocks: 0,
         second_reads: 4,
+        unit_read: Some(ReadEnd::Status(DeviceStatus::Nvme((2 << 9) | (0x81 << 1)))),
+        lsn_read: None,
     }
 }
 
 #[test]
 fn an_unread_reason_prints_its_refusal_code_its_cause_and_the_unread_account() {
     let account = "unread_units=2 first_unread_unit=5 unread_blocks=3 first_unread_lsn=- disputed_units=1 \
-                   disputed_blocks=0 second_reads=4";
+                   disputed_blocks=0 second_reads=4 first_unit_read=Nvme(1282) first_lsn_read=-";
     for (cause, code) in [
         (None, "LoadRefusal::Unreadable"),
         (
@@ -901,19 +904,44 @@ fn an_unread_reason_prints_its_refusal_code_its_cause_and_the_unread_account() {
             "LoadRefusal::Unreadable cause=Saved",
         ),
     ] {
-        let reason = OpenReason::Unread(LoadRefusal::Unreadable, cause, unread());
+        let reason = OpenReason::Unread(LoadRefusal::Unreadable, cause, Box::new(unread()));
         assert_eq!(reason.to_string(), format!("{code} {account}"));
     }
     let located = super::Unread {
         first_lsn: Some(7),
         ..unread()
     };
-    let printed = OpenReason::Unread(LoadRefusal::Units, Some(LoadCause::Limit), located);
+    let printed = OpenReason::Unread(
+        LoadRefusal::Units,
+        Some(LoadCause::Limit),
+        Box::new(located),
+    );
     assert!(
         (printed.to_string()).starts_with("LoadRefusal::Units cause=Limit unread_units=2 ")
             && printed.to_string().contains(" first_unread_lsn=7 "),
         "{printed}"
     );
+    // A kernel result, a transfer of 8,192 bytes, a stop and a refused submission, each in the block's field
+    // behind the unit's status word 0x0502.
+    for (end, word) in [
+        (ReadEnd::Status(DeviceStatus::Kernel(-5)), "Kernel(-5)"),
+        (ReadEnd::Short { transferred: 8192 }, "Short(8192)"),
+        (ReadEnd::Stopped, "Stopped"),
+        (
+            ReadEnd::Refused(Some(RefusalReason::InvalidRange)),
+            "Refused(InvalidRange)",
+        ),
+        (ReadEnd::Refused(None), "Refused(Table)"),
+    ] {
+        let ended = super::Unread {
+            lsn_read: Some(end),
+            ..located
+        };
+        let printed =
+            OpenReason::Unread(LoadRefusal::Unreadable, None, Box::new(ended)).to_string();
+        let tail = format!(" second_reads=4 first_unit_read=Nvme(1282) first_lsn_read={word}");
+        assert!(printed.ends_with(&tail), "{printed}");
+    }
 }
 
 #[test]
@@ -969,13 +997,14 @@ fn a_clock_reason_prints_ahead_of_the_unread_account_and_a_clock_cause_alone_kee
     let both = OpenReason::refused(refusal, clock, Some(reason), Some(unread()));
     assert_eq!(
         both,
-        OpenReason::Clocked(refusal, reason, Some(unread())),
+        OpenReason::Clocked(refusal, reason, Some(Box::new(unread()))),
         "the clock's reason stands ahead of an unread account"
     );
     assert_eq!(
         both.to_string(),
         "LoadRefusal::Unrestorable cause=Clock reason=MissingInput sub_reason=Missing unread_units=2 \
-         first_unread_unit=5 unread_blocks=3 first_unread_lsn=- disputed_units=1 disputed_blocks=0 second_reads=4"
+         first_unread_unit=5 unread_blocks=3 first_unread_lsn=- disputed_units=1 disputed_blocks=0 second_reads=4 \
+         first_unit_read=Nvme(1282) first_lsn_read=-"
     );
     assert_eq!(
         OpenReason::refused(refusal, clock, Some(reason), None),
@@ -984,13 +1013,13 @@ fn a_clock_reason_prints_ahead_of_the_unread_account_and_a_clock_cause_alone_kee
     );
     assert_eq!(
         OpenReason::refused(refusal, clock, None, Some(unread())),
-        OpenReason::Unread(refusal, clock, unread()),
+        OpenReason::Unread(refusal, clock, Box::new(unread())),
         "a clock cause with no reason keeps the unread account"
     );
     for cause in [None, Some(LoadCause::Saved), Some(LoadCause::Limit)] {
         assert_eq!(
             OpenReason::refused(refusal, cause, Some(reason), Some(unread())),
-            OpenReason::Unread(refusal, cause, unread()),
+            OpenReason::Unread(refusal, cause, Box::new(unread())),
             "{cause:?}: a reason beside another cause is no clock reason"
         );
         assert_eq!(
