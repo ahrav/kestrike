@@ -45,12 +45,7 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   then `entries.watermark`, with `entries.tenure`, from the series' entry in that report, not from the firing.
   If the report cannot be identified or its entry cannot be read, record the entry as unread, with what is known
   of the report's writer host, writer boot and sequence, any reference supplied and its source, and what stopped
-  the read. For this alarm the firing alone grounds the route, and the read is evidence for the escalation of
-  the store restore's step R3. The step completes on the unread record, also where the blocked tool that shows
-  a host report stopped the read: the shared rule of a blocked read
-  ([the rules every runbook follows](README.md#rules-every-runbook-follows)) stops a step at a read the step
-  needs, and this route needs the firing alone.
-  Go on to step G2. For a `store-regression` or `store-regression-reconciler` alarm, first read what
+  the read. Go on to step G2. For a `store-regression` or `store-regression-reconciler` alarm, first read what
   the alarm's firing names. The reference firing, a firing of the test-only reference evaluator (`Fired` in
   `failover/report/alarm_tests/mod.rs`), names three values beside the row, the series, the time and the
   severity: the field its row reads, `entries.watermark` for `store-regression` and `zones.store.alarm` for
@@ -97,8 +92,7 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   of the series, and where the value read is none of the three, `Namespace` on the journal line among them.
   Record that the label is unread, with each read made and its source, escalate to `{escalation_store}`, and open
   no procedure in step G2.
-- **Expected invariant:** the field reads the value the row's condition names; for a `withdrawn-regression`
-  alarm whose entry the Action recorded as unread, that record stands in the field's place.
+- **Expected invariant:** the field reads the value the row's condition names.
 - **Timeout:** none for the reads; `{store_wait}`, the parameter by which steps 2 and 3 of RB-store-degraded wait
   on the store, for the wait of the `log` procedure for step R1's record of the unit, counted from this guide's
   opening of the store restore.
