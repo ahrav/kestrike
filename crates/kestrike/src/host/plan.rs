@@ -105,9 +105,9 @@
 //! The delta region holds a block for each of four changes a key, no fewer than the 256 blocks of the suffix
 //! bounds' margins, and for every sizing three blocks more, by which the root's unit
 //! rounds the prefix up. A tenure's suffix holds at most the region's blocks from its own start, whatever the
-//! tenure publishes, and under the plan's flush interval of one nanosecond a block is sealed at the poll behind
-//! its first record: the records that one poll gathers, or that wait behind a journal write in flight, share a
-//! block, and one client's changes, a round trip apart, take a block each. A publication, an invalidation, an
+//! tenure publishes. With a one-nanosecond flush interval, the first poll after a block's first record seals the
+//! block: the records that one poll gathers, or that wait behind a journal write in flight, share a block, and
+//! one client's changes, a round trip apart, take a block each. A publication, an invalidation, an
 //! eviction and an expiry are each a change, and each is recorded only behind the suffix's opening: the changes
 //! of a fresh tenure ahead of its first publication take no block. So the region bounds the blocks a tenure
 //! records and, for one client's changes behind the opening, their count. At the bound a PUT ends as failed for
@@ -301,7 +301,7 @@ pub const fn coverage_ceiling() -> u64 {
 /// The intervals of one key a coverage page keeps.
 pub const INTERVALS: usize = 4;
 const PLACEMENT: PlacementConfig = PlacementConfig { control_home: 0 };
-/// The bounds a tenure's mutation suffix runs under.
+/// The bounds a tenure's mutation suffix runs under on a shared volume.
 pub const SUFFIX: SuffixBounds = SuffixBounds {
     limits: SuffixLimits {
         flush_ns: 1,
@@ -312,6 +312,25 @@ pub const SUFFIX: SuffixBounds = SuffixBounds {
     step: 64,
     margin: 32,
 };
+
+fn suffix_bounds(flush_ns: u64, uncertified: u64, region: u64) -> SuffixBounds {
+    let (step, margin) = (uncertified, uncertified / 2);
+    let held = (step.saturating_add(margin).saturating_mul(2)).saturating_add(uncertified);
+    let (uncertified, step, margin) = match held <= region {
+        true => (uncertified, step, margin),
+        false => (SUFFIX.limits.uncertified, SUFFIX.step, SUFFIX.margin),
+    };
+    let limits = SuffixLimits {
+        flush_ns,
+        uncertified,
+        ..SUFFIX.limits
+    };
+    SuffixBounds {
+        limits,
+        step,
+        margin,
+    }
+}
 
 /// The bounded-clock contract the volume records: smeared UTC, readings up to 10 ms wide and a 200 ppm writer
 /// rate-error bound.
@@ -716,6 +735,7 @@ pub struct Plan {
     allowance: usize,
     headroom: usize,
     budgets: u64,
+    suffix: SuffixBounds,
 }
 
 impl Plan {
@@ -757,6 +777,12 @@ impl Plan {
         let shape = mapped.map_or(AttachShape::EBS, |entry| {
             AttachShape::expected(entry.kind, CHUNK)
         });
+        let flush_ns = mapped.map_or(SUFFIX.limits.flush_ns, |entry| {
+            AttachShape::suffix_flush_ns(entry.kind)
+        });
+        let uncertified = mapped.map_or(SUFFIX.limits.uncertified, |entry| {
+            AttachShape::suffix_uncertified(entry.kind)
+        });
         let reach = mapped.map_or(Reach::Shared, |entry| identity_reach(entry.kind, entry.pci));
         let queue_pairs = mapped.map_or(1, |entry| AttachShape::queue_pairs(entry.kind));
         let sizing = refused(&SIZING);
@@ -775,6 +801,8 @@ impl Plan {
         })?;
         let caps = owner(config.endpoint, config.clients.len());
         let layout = layout(config.keys_max, largest as u64, SPARE).map_err(refused(&ENTRIES))?;
+        let region = crate::failover::records::delta_blocks(&layout);
+        let suffix = suffix_bounds(flush_ns, uncertified, region);
         let keys = usize::try_from(config.keys_max)
             .map_err(|_| typed(&KEYS, "the key count passes its type"))?;
         // The storage's object slots are the layout's entry cap, and the index admits an entry for each slot, so
@@ -914,6 +942,7 @@ impl Plan {
             allowance,
             headroom,
             budgets,
+            suffix,
         };
         let arena = (planned.arena().validate())
             .map_err(|error| reservations(format!("arena config: {error:?}")))?;
@@ -1017,17 +1046,11 @@ impl Plan {
         }
     }
 
-    /// The serving values of an incarnation started from this plan, over the caller's attachment listing and its
-    /// periods: the suffix bounds the plan's delta region is sized for ([`SUFFIX`]), the capture policy's
-    /// configuration that [`Plan::of`] judged through the policy's own constructor, with the capture's headroom,
-    /// the owner's next start from the same plan and `hosted` ([`Next`]),
-    /// and the roll cap. The request key and the status period stay unset: each is its caller's to set where it
-    /// holds a request intake or a status link.
     pub fn serving(&self, plane: Plane, periods: Periods, hosted: Hosted) -> Serving {
         let run_units = self.shape.buffer_bytes / IO_UNIT as u32;
         Serving {
             plane: Some(plane),
-            bounds: SUFFIX,
+            bounds: self.suffix,
             periods,
             capture: Some((self.capture, EngineBudget::new(self.headroom), run_units)),
             roll: Deadline::new(ROLL_US).ok().map(|cap| (cap, ROLL_LEAST_US)),
