@@ -863,7 +863,7 @@ fn groups_of(index: &ValidatedIndex) -> (Vec<usize>, usize) {
     let offsets = (index.enabled().iter())
         .map(|shard| {
             let first = groups;
-            groups += (shard.bucket_mask >> RUN_BITS) + 1;
+            groups += ((shard.base - 1) >> RUN_BITS) + 1;
             first
         })
         .collect();

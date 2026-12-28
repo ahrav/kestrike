@@ -46,8 +46,10 @@
 //! - A [`KeyHasher`] holds the initial SipHash state of one key pair drawn
 //!   at initialization and derives route, bucket, tag and fingerprint from
 //!   one 32-byte SipHash-1-3 pass for a fixed [`HASH_CHARGE`]: the
-//!   fingerprint is the whole word, the bucket its low bits under `B - 1`,
-//!   the tag the 16 bits above those, and the route a reduction of its low
+//!   fingerprint is the whole word, the bucket its low bits under `B - 1`
+//!   for a power of two and, for `B = q * 2^z` with `q` odd, its low `z`
+//!   bits below a reduction of the spread word into `q`,
+//!   the tag the 16 bits above those low bits, and the route a reduction of its low
 //!   57 bits, so the high seven bits never enter the route; routing is
 //!   bounded to enabled shards but not unbiased, and no derivation
 //!   allocates. A multi-key pass derives up to eight keys' words together,

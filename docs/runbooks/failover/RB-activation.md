@@ -1043,7 +1043,7 @@ blocked for a host that lacks one of the three conditions of its Pass.
   tree holds for it and what it lacks.
   One owner's plan bounds the keys that a shard's volume takes (`Plan::of` in `host/plan.rs`), by two ceilings
   that no key of the configuration sets. The engine budget (`ENGINE_BUDGET`, 256 MiB) bounds the plan's entries
-  with the volume's units: over a volume of 1 TiB the plan admits at most 1,533,858 keys where the largest object
+  with the volume's units: over a volume of 1 TiB the plan admits at most 1,656,502 keys where the largest object
   holds 4 KiB, 64 KiB or 253,888 bytes, the most the plan admits. The warm load's guard (`GUARD_LIMIT`, 64 MiB) holds a
   bit for each object slot and each payload unit of 4 KiB, so the plan admits no key count over a payload, the
   volume less its metadata prefix, above 2 TiB less 256 KiB.

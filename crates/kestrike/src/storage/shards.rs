@@ -136,7 +136,6 @@ impl IndexImage {
             runs.push(BucketRun {
                 offset: image.buckets.offset(),
                 summaries: image.summaries.offset(),
-                bucket_mask: geometry.base - 1,
                 buckets: image.buckets.len(),
                 base: geometry.base,
                 depth: image.depth,
@@ -151,7 +150,7 @@ impl IndexImage {
                 && runs
                     .iter()
                     .zip(index.enabled())
-                    .all(|(run, enabled)| run.bucket_mask == enabled.bucket_mask)
+                    .all(|(run, enabled)| run.base == enabled.base)
         );
         let inventory = index.inventory();
         let scratch_identities = inventory.scratch_identities;

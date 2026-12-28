@@ -82,9 +82,9 @@ fn the_figures_follow_the_three_sizing_keys_under_another_configuration_of_an_ow
 
 #[test]
 fn a_refused_sizing_returns_the_plan_s_own_refusal() {
-    let past_budget = Sizing::of(20 * GIB, 1_830_629, 20_000).unwrap_err();
+    let past_budget = Sizing::of(20 * GIB, 1_927_293, 20_000).unwrap_err();
     assert_eq!(past_budget.keys, SIZING);
-    let opens = "storage: EngineBudgetExceeded { limit: 268435456, used: 0, requested: 268438792 }; \
+    let opens = "storage: EngineBudgetExceeded { limit: 268435456, used: 0, requested: 268438784 }; \
         the engine budget is the plan's and no key sets it";
     assert!(past_budget.refusal.starts_with(opens), "{past_budget}");
     for (volume, keys, object, named, words) in [

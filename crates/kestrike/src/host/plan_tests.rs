@@ -197,9 +197,9 @@ fn a_plan_of_2_048_slots_holds_them_in_one_shard_with_the_bytes_and_the_layout_o
     let shard = ShardGeometry {
         visible: 2048,
         base: 512,
-        overflow: 147,
-        physical: 9226,
-        extent: 90_112,
+        overflow: 37,
+        physical: 7686,
+        extent: 77_824,
     };
     assert_eq!(plan.index.shards(), [shard]);
     let inventory = plan.index.inventory();
@@ -209,7 +209,7 @@ fn a_plan_of_2_048_slots_holds_them_in_one_shard_with_the_bytes_and_the_layout_o
         inventory.geometry_bytes,
         inventory.total,
     );
-    assert_eq!(bytes, (90_112, 94_208, 64, 94_632));
+    assert_eq!(bytes, (77_824, 81_920, 64, 82_336));
     let layout = crate::failover::records::Layout {
         units: 1240,
         slots: 4,
@@ -225,8 +225,8 @@ fn a_plan_of_2_048_slots_holds_them_in_one_shard_with_the_bytes_and_the_layout_o
         charges.index,
         charges.startup,
     );
-    assert_eq!(charged, (4096, 325_472, 94_632, 1024));
-    assert_eq!(charges.total(), Some(425_224));
+    assert_eq!(charged, (4096, 325_472, 82_336, 1024));
+    assert_eq!(charges.total(), Some(412_928));
 }
 
 /// The serving gate admits the lab configuration's plan: its storage, its arena and its command table's depth
@@ -873,7 +873,7 @@ fn a_sizing_value_its_constructor_refuses_is_refused_with_the_sizing_keys() {
     assert_eq!(entries, 150_064);
     let wide_volume = |volume_bytes| Config {
         volume_bytes,
-        keys_max: 1_834_944,
+        keys_max: 1_932_394,
         object_bytes: 1 << 10,
         ..configured()
     };
@@ -3811,7 +3811,7 @@ fn an_owner_from_a_plan_of_eight_keys_keeps_eight_of_ten_objects_at_rest() {
 /// - The slot decode and the replay: the storage's own estimate, which the warm attach charges, for a slot whose
 ///   every unit is written, read in the plan's window of 256 KiB into one destination, and a suffix of the
 ///   region's every block behind the record's cut. Its limits hold the sizing's slots and, for the guard it
-///   counts, the most payload units the plan's guard limit admits beside them: 2^23 words less the 28,672 of
+///   counts, the most payload units the plan's guard limit admits beside them: 2^23 words less the 30,195 of
 ///   the slots, at 64 units a word.
 /// - The warm attach's estimate beside the decode: 136 bytes an entry, a reading of an estimate the storage
 ///   states to no caller, so the case would not see it grow; that estimate's terms beside the 136 bytes an
@@ -3824,22 +3824,22 @@ fn a_full_journal_at_the_ceiling_fits_the_starts_budget_beside_the_warm_attachs_
         object_bytes: 1 << 10,
         ..configured()
     };
-    let plan = planned(&sized(1_834_944)).expect("the sizing plans");
+    let plan = planned(&sized(1_932_394)).expect("the sizing plans");
     let over = "storage: EngineBudgetExceeded { limit: 268435456, used: 0, requested: ";
-    let (_, words) = refusal(&sized(1_834_945));
+    let (_, words) = refusal(&sized(1_932_395));
     assert!(words.starts_with(over), "{words}");
     let layout = plan.layout();
     let (entries, blocks) = (layout.entries, delta_blocks(&layout));
-    assert_eq!(entries, 1_835_008);
+    assert_eq!(entries, 1_932_458);
     // The storage's estimate of the slot decode and the replay, as the warm attach asks it: the sizing's slots
     // with the most payload units the guard's limit admits beside them, a slot whose every unit is written, and
     // one suffix of the region's every block behind a cut at its start.
     let limits = LoadLimits {
         payload_start: 0,
-        payload_end: ((1 << 23) - 28_672) * 64,
+        payload_end: ((1 << 23) - 30_195) * 64,
         reserve_units: 1,
-        slot_count: 1_835_008,
-        n_max: 1_835_008,
+        slot_count: 1_932_458,
+        n_max: 1_932_458,
         record_chunk_len: 8192,
     };
     let named = NamedCheckpoint {
@@ -3868,7 +3868,7 @@ fn a_full_journal_at_the_ceiling_fits_the_starts_budget_beside_the_warm_attachs_
     );
     let read = SlotReader::estimate(&layout, manifest, (&limits, 1), (262_144, 1));
     let read = read.expect("an estimate inside its type");
-    let warm = 1_835_008 * 136 + 2 * (1 << 26) + 262_144;
+    let warm = 1_932_458 * 136 + 2 * (1 << 26) + 262_144;
     let mut side = EngineBudget::new(BUDGET);
     // The side list is the plan's own policy, an entry for each of the layout's entries.
     let widest = plan.capture;
@@ -3878,7 +3878,7 @@ fn a_full_journal_at_the_ceiling_fits_the_starts_budget_beside_the_warm_attachs_
         widest.q_cap,
         widest.extent_words,
     );
-    assert_eq!(bounds, (1_835_008, 1_835_008, 1_835_008, 1_835_008));
+    assert_eq!(bounds, (1_932_458, 1_932_458, 1_932_458, 1_932_458));
     CapturePolicy::new(widest, 0, &mut side).expect("the largest side list alone");
     let sum = read + warm + side.used();
     assert!(sum <= BUDGET, "{read} + {warm} + {}", side.used());
@@ -3922,9 +3922,9 @@ fn a_shard_created_at_the_coverage_ceiling_loads_every_page_full_inside_a_warm_s
         keys_max,
         ..configured()
     };
-    let (_, words) = refusal(&sized(1_834_945));
+    let (_, words) = refusal(&sized(1_932_395));
     assert!(words.contains("EngineBudgetExceeded"), "{words}");
-    let plan = planned(&sized(1_834_944)).expect("the largest sizing plans");
+    let plan = planned(&sized(1_932_394)).expect("the largest sizing plans");
     let storage = plan.storage(TestPlatform::heap(4096));
     let storage = storage.expect("the storage initializes");
     let pools = plan.dataplane().arena.validate();
@@ -4096,13 +4096,13 @@ fn an_nvme_start_over_a_full_journal_holds_a_coverage_of_3_670_015_entries_in_it
         keys_max,
         ..configured()
     };
-    let over = planned_on(&sized(1_834_945), DeviceKind::Nvme).expect_err("one key more");
+    let over = planned_on(&sized(1_932_395), DeviceKind::Nvme).expect_err("one key more");
     assert!(over.refusal.contains("EngineBudgetExceeded"), "{over}");
     let Composed {
         plan,
         storage,
         arena,
-    } = Composed::over(&sized(1_834_944), &mapped(DeviceKind::Nvme));
+    } = Composed::over(&sized(1_932_394), &mapped(DeviceKind::Nvme));
     let bytes = configured().volume_bytes;
     let config = SimConfig {
         seed: 7,
@@ -4719,8 +4719,10 @@ fn a_full_shard_of_each_sizing_passes_a_chain_in_under_one_placement_in_a_millio
         (14_272, 14_336, 2_048, 1),
         (14_273, 14_337, 4_096, 2),
         (28_608, 28_672, 4_096, 2),
+        (28_609, 28_673, 4_097, 2),
         (458_688, 458_752, 65_536, 2),
         (1_834_944, 1_835_008, 262_144, 2),
+        (1_932_394, 1_932_458, 276_066, 2),
     ];
     for (keys, slots, base, depth) in rows {
         let (_, plan) = of_keys(keys);
@@ -5022,9 +5024,9 @@ const TIB: u64 = 1 << 40;
 const ENGINE: &str = "storage: EngineBudgetExceeded { limit: 268435456, ";
 const GUARD: &str = "the warm load's guard for ";
 const OWNER_KEYS_AT_ONE_TIB: [(u64, u64); 3] = [
-    (4 * KIB, 1_533_858),
-    (64 * KIB, 1_533_858),
-    (super::OBJECT_LIMIT, 1_533_858),
+    (4 * KIB, 1_656_502),
+    (64 * KIB, 1_656_502),
+    (super::OBJECT_LIMIT, 1_656_502),
 ];
 const OWNERS_OF_TEN_MILLION_KEYS: [u64; 3] = [7; 3];
 const GUARD_PAYLOAD_UNITS: usize = (1 << 29) - 64;
@@ -5077,21 +5079,20 @@ fn one_owner_s_plan_admits_the_table_s_keys_at_one_tib_and_no_payload_past_the_g
 fn the_start_s_budget_holds_a_coverage_of_the_stated_entries_beside_a_plan_at_the_engine_budget_and_none_of_one_more()
  {
     let largest = [
-        (1 << 30, KIB, 1_834_944),
-        (TIB, 4 * KIB, 1_533_858),
-        (TIB, super::OBJECT_LIMIT, 1_533_858),
+        (1 << 30, KIB, 1_932_394),
+        (TIB, 4 * KIB, 1_656_502),
+        (TIB, super::OBJECT_LIMIT, 1_656_502),
     ];
     let empty = crate::storage::volume_fixture::fenced(&[]);
     let copy = |entries| empty.successor_bytes(entries, false);
     let page_len = crate::storage::page_coverage::page_len;
     assert_eq!(page_len(0), 19);
     assert!(page_len(1_364) <= 65_536 && 65_536 < page_len(1_365));
-    for (volume, object, keys) in largest {
+    // The room the start's budget leaves beside the warm attach's bounds for a plan of `keys`: the storage's
+    // estimate of the slot decode and the replay, 136 bytes an entry, the plan's own two guards and the capture
+    // policy's side list.
+    let room_beside = |volume: u64, object: u64, keys: u64| {
         let plan = sized(volume, object, keys).expect("the sizing plans");
-        assert!(
-            sized(volume, object, keys + 1).is_err(),
-            "{volume} {object}"
-        );
         let layout = plan.layout();
         let (entries, blocks) = (layout.entries as usize, delta_blocks(&layout));
         let limits = LoadLimits {
@@ -5123,19 +5124,32 @@ fn the_start_s_budget_holds_a_coverage_of_the_stated_entries_beside_a_plan_at_th
         CapturePolicy::new(plan.capture, 0, &mut side).expect("the plan's side list alone");
         let sum = read + entries * WARM_ATTACH_BYTES_AN_ENTRY + 2 * guard + side.used();
         let room = BUDGET.checked_sub(sum);
-        let room = room.expect("the summed terms fit the start's budget");
+        (
+            room.expect("the summed terms fit the start's budget"),
+            guard,
+        )
+    };
+    for (volume, object, keys) in largest {
+        assert!(
+            sized(volume, object, keys + 1).is_err(),
+            "{volume} {object}"
+        );
+        let (room, _) = room_beside(volume, object, keys);
         assert!(
             copy(START_COVERAGE_ENTRIES) <= room && room < copy(START_COVERAGE_ENTRIES + 1),
-            "{volume} {object}: {room} bytes beside {sum}"
-        );
-        let at_the_limit = BUDGET.checked_sub(sum - 2 * guard + 2 * (1 << 26));
-        let at_the_limit =
-            at_the_limit.expect("the terms fit with both guards at the plan's limit");
-        assert!(
-            copy(START_COVERAGE_ENTRIES) <= at_the_limit,
-            "{volume} {object}: {at_the_limit}"
+            "{volume} {object}: {room} bytes"
         );
     }
+    // Each row's guards are its own volume's. A volume near the guard's limit takes far fewer keys than the
+    // engine admits, since the guard holds a bit for each slot beside each unit: over 2 TiB less 1 GiB the
+    // guard refuses the 291,521st key, both guards stand within a hundredth of their limit, and the coverage
+    // keeps its room beside them.
+    let (widest, most) = (2 * TIB - (1 << 30), 291_520);
+    let past = sized(widest, 4 * KIB, most + 1).expect_err("one key more");
+    assert!(past.refusal.starts_with(GUARD), "{}", past.refusal);
+    let (room, guard) = room_beside(widest, 4 * KIB, most);
+    assert!(((1 << 26) - (1 << 26) / 100..=(1 << 26) + 262_144).contains(&guard));
+    assert!(copy(START_COVERAGE_ENTRIES) <= room, "{room}");
     assert_eq!(
         copy(START_COVERAGE_ENTRIES + 1) - copy(0),
         2 * (copy(START_COVERAGE_ENTRIES) - copy(0))

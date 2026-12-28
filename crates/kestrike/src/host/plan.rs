@@ -604,11 +604,12 @@ fn watermarked(
 
 /// `limit` counts visible entries per shard. The return value counts overflow links per chain.
 ///
-/// The sizing model assumes `B = next_power_of_two(ceil(N / 7))` base buckets for `N` visible entries per shard,
-/// `14 * (1 + D)` pairs per chain of depth `D`, and `N` keys placed independently and uniformly, so that one base
-/// bucket receives `Bin(N, 1 / B)` keys. Under that model `B * P(Bin(N, 1 / B) > 14 * (1 + D))` bounds the
-/// probability that some chain of a full shard receives more keys than it has pairs: `8.8e-7` at depth 1 for
-/// `N = 14336`, `1.8e-6` at depth 1 for `N = 28672`, and `1.1e-14` at depth 2 for `N = 1835008`.
+/// The sizing model assumes `B = ceil(N / 7)` base buckets for `N` visible entries per shard, rounded up to a
+/// power of two at or below 4,096, `14 * (1 + D)` pairs per chain of depth `D`, and `N` keys placed independently
+/// and uniformly, so that one base bucket receives `Bin(N, 1 / B)` keys. Under that model
+/// `B * P(Bin(N, 1 / B) > 14 * (1 + D))` bounds the probability that some chain of a full shard receives more
+/// keys than it has pairs: `8.8e-7` at depth 1 for `N = 14336`, `1.8e-6` at depth 1 for `N = 28672`, and
+/// `1.1e-14` at depth 2 for `N = 1835008`.
 fn links(limit: usize) -> usize {
     if limit.saturating_mul(SHARDS) > ONE_LINK {
         2
@@ -621,6 +622,12 @@ fn links(limit: usize) -> usize {
 /// each as `storage` holds object slots, with [`FILLS`] fill records. A tenure bounds the history a later load
 /// replays by its slots, so an index of fewer entries would refuse a load that its own layout admits; with the
 /// two counts equal, no plan a layout fits refuses a load for its index's limit of visible entries.
+///
+/// The overflow reserve is `ceil(N / 56)` buckets for `N` visible entries, an eighth of a full shard's base
+/// buckets. A chain links an overflow bucket where a placement finds every pair of its linked buckets held, and
+/// a removal that empties one returns it, so a resident in an overflow bucket keeps it linked while its base
+/// bucket drains. The reserve is a sizing choice and no bound: a placement that finds the reserve empty is
+/// refused as one that finds its chain at its depth is.
 fn index(storage: &ValidatedConfig) -> Result<ValidatedIndex, String> {
     let room = shard_room(storage.volume().slot_count, SHARDS);
     let (limits, fills) = ([room; SHARDS], [FILLS; SHARDS]);
@@ -632,7 +639,7 @@ fn index(storage: &ValidatedConfig) -> Result<ValidatedIndex, String> {
         },
         overflow: Ratio {
             numerator: 1,
-            denominator: 1,
+            denominator: 4,
         },
         depth: links(room),
         batch_max: 4,

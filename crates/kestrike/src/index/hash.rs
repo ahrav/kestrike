@@ -6,25 +6,30 @@
 //! The pass is SipHash-1-3 over exactly the 32 key bytes: no label, no
 //! length prefix (`Hash for [u8; N]` would prefix one) and no terminator
 //! (`write_str` would append one). Its 64 bits are the fingerprint, and the
-//! route and the bucket are fields of the same word: the bucket is the low
-//! bits, masked by `B - 1`; the route reduces the low [`ROUTE_BITS`] (57)
+//! route and the bucket are fields of the same word. A shard's base bucket
+//! count is `B = q * 2^z` with `q` odd ([`bucket_of`]): the bucket's low `z`
+//! bits are the word's low `z` bits, and its part above them reduces the
+//! word's product with an odd constant into `0..q` by a widening multiply,
+//! so for a power of two the bucket is the low bits, masked by `B - 1`, and
+//! any other count is reached with a relative bias of at most `q / 2^64`;
+//! the route reduces the low [`ROUTE_BITS`] (57)
 //! into the list of enabled shards by a widening multiply and a shift by the
 //! same count, so the shard is decided by the top of those bits, the
 //! fingerprint's high seven never enter it, and a disabled shard is never
 //! selected. The reduction is bounded but not unbiased: over `k` shards the
-//! relative bias is at most `k / 2^57`. The bucket's bits lie inside the
+//! relative bias is at most `k / 2^57`. The bucket's low bits lie inside the
 //! route's range (a bucket array fits `isize::MAX`, so `B < 2^56`) and reach
 //! the shard only through the carry into the product's high part: two words
 //! that differ only in their bucket bits select the same shard unless they
 //! straddle a boundary of the reduction. Each field is a keyed function of
 //! the whole key with the pass's full diffusion.
 //! Within one bucket the pair filter is the tag, the 16 bits directly above
-//! the bucket's; tag equality makes a pair a candidate and the slot's
+//! the bucket's low `z`; tag equality makes a pair a candidate and the slot's
 //! incarnation and fingerprint equality decide, so two keys of one bucket
 //! share a tag with chance `2^-16` and the cost is one record read. The
 //! fingerprint is the object's identity in RAM. Two keys of one bucket of a
 //! shard with `B` buckets, out of `k` enabled shards, share the word's low
-//! `log2(B)` bits and a shard, and the shard is the top of the low 57 bits,
+//! `z` bits, the reduced part and a shard, and the shard is the top of the low 57 bits,
 //! which costs about `log2(k)` more bits: the pair's words agree with chance
 //! `2^-64` and the pair shares a shard and a bucket with chance about
 //! `1 / (k·B)`, so they share the whole word with chance about
@@ -91,7 +96,7 @@ pub(super) const MESSAGE_BYTES: usize = std::mem::size_of::<Key>();
 /// Low bits of the fingerprint the route is reduced from. The shard is the
 /// high part of their product with the shard count, so it is decided by the
 /// top of these bits and the fingerprint's high seven bits never enter it.
-/// The bucket mask keeps bits of the same range, which reach the shard only
+/// The bucket's low bits lie in the same range and reach the shard only
 /// through the carry into the product's high part. The width is part of the
 /// routing contract: another width sends keys to other shards.
 const ROUTE_BITS: u32 = 57;
@@ -158,11 +163,10 @@ pub(crate) struct BucketRun {
     pub(crate) offset: usize,
     /// The byte offset of the first chain summary.
     pub(crate) summaries: usize,
-    /// `B - 1`, which selects the base bucket from a hash word.
-    pub(crate) bucket_mask: usize,
     /// The bucket count `B + A`.
     pub(crate) buckets: usize,
-    /// The base bucket count `B`, which is also the index of overflow
+    /// The base bucket count `B`, which [`bucket_of`] selects the base
+    /// bucket of a hash word by and which is also the index of overflow
     /// bucket zero.
     pub(crate) base: usize,
     /// Overflow links a chain may follow, `D`.
@@ -197,7 +201,7 @@ impl Prefetch<'_> {
     /// caller's purpose selects.
     #[inline(always)]
     fn hint(&self, run: &BucketRun, word: u64) {
-        let bucket = (word as usize) & run.bucket_mask;
+        let bucket = bucket_of(word, run.base);
         let summary = self
             .base
             .wrapping_add(run.summaries)
@@ -253,9 +257,9 @@ impl KeyRoute {
         self.fingerprint
     }
 
-    /// The 16 bits of the word directly above the bucket bits, zero past
-    /// bit 63: the pair filter within the bucket. Equality makes a pair a
-    /// candidate; the slot's incarnation and the fingerprint decide.
+    /// The 16 bits of the word directly above the bucket's low bits, zero
+    /// past bit 63: the pair filter within the bucket. Equality makes a pair
+    /// a candidate; the slot's incarnation and the fingerprint decide.
     pub fn tag(&self) -> u16 {
         self.tag
     }
@@ -611,12 +615,32 @@ fn cut(word: u64, index: &ValidatedIndex, prefetch: Prefetch<'_>) -> KeyRoute {
     KeyRoute {
         shard: selected.shard,
         position,
-        bucket: (word as usize) & selected.bucket_mask,
+        bucket: bucket_of(word, selected.base),
         fingerprint: word,
-        // Geometry sizes `B` as a power of two, so the trailing ones of
-        // `B - 1` equal log2(B), the hash bits the bucket index consumes.
-        tag: (word >> selected.bucket_mask.trailing_ones()) as u16,
+        // The trailing zeros of `B` count the hash bits the bucket's low
+        // part consumes, all of the bucket's for a power of two.
+        tag: (word >> selected.base.trailing_zeros()) as u16,
     }
+}
+
+/// The odd multiplier a word is spread by ahead of the reduction into the
+/// odd factor of a base bucket count, `2^64` over the golden ratio, so the
+/// reduced part follows every bit of the word.
+const SPREAD: u64 = 0x9E37_79B9_7F4A_7C15;
+
+/// The base bucket of a fingerprint among `base` buckets, for `base` at
+/// least 1. With `base = q * 2^z` and `q` odd, the bucket's low `z` bits are
+/// the fingerprint's and the part above them is the high word of the
+/// product of `q` with the fingerprint spread by [`SPREAD`], which is below
+/// `q` for every `q` and zero for `q = 1`: for a power of two the bucket is
+/// the fingerprint under `base - 1`.
+#[inline(always)]
+pub(crate) fn bucket_of(fingerprint: u64, base: usize) -> usize {
+    let low_bits = base.trailing_zeros();
+    let odd = (base >> low_bits) as u128;
+    let spread = u128::from(fingerprint.wrapping_mul(SPREAD));
+    let high = ((spread * odd) >> u64::BITS) as usize;
+    (fingerprint as usize & ((1 << low_bits) - 1)) | high << low_bits
 }
 
 /// The panic of a route cut against an index with no enabled shard, out of
@@ -845,9 +869,9 @@ pub(super) mod tests {
         KeyRoute {
             shard: selected.shard,
             position,
-            bucket: word as usize & selected.bucket_mask,
+            bucket: word as usize & (selected.base - 1),
             fingerprint: word,
-            tag: (word >> (selected.bucket_mask + 1).trailing_zeros()) as u16,
+            tag: (word >> selected.base.trailing_zeros()) as u16,
         }
     }
 
@@ -934,6 +958,46 @@ pub(super) mod tests {
         }
     }
 
+    /// The base bucket of a word among a count that is no power of two, worked
+    /// by hand: the spread of a word `w` is `w * 0.6180339887...` of `2^64`
+    /// modulo `2^64`, so over 12 buckets, three times four, the words 1 to 4
+    /// spread to 0.618, 0.236, 0.854 and 0.472 of `2^64`, whose thirds are 1,
+    /// 0, 2 and 1, above the words' low two bits 1, 2, 3 and 0. Over a power
+    /// of two the bucket is the word under the count less one, and over 1 it
+    /// is 0. A sum that took the count as a mask would give 1, 2, 3 and 0
+    /// over 12, and one that reduced the whole bucket would move a power of
+    /// two's.
+    ///
+    /// Over 88 buckets, eleven times eight, 2^20 words of a counter spread by
+    /// SplitMix64's finalizer land on every bucket within a seventh of the
+    /// mean 11,915: the count's deviation is 109, so a uniform choice stays
+    /// inside 15 deviations, and a part reduced from the word's low bits
+    /// alone, or from fewer buckets, would leave buckets empty.
+    #[test]
+    fn a_count_that_is_no_power_of_two_takes_its_odd_factor_from_the_spread_word() {
+        assert_eq!(
+            [1, 2, 3, 4].map(|word| bucket_of(word, 12)),
+            [1 | 1 << 2, 2, 3 | 2 << 2, 1 << 2]
+        );
+        for word in [0, 1, 0x1234_5678_9ABC_DEF0, u64::MAX] {
+            assert_eq!(bucket_of(word, 1), 0);
+            assert_eq!(bucket_of(word, 4096), word as usize & 4095);
+            assert_eq!(bucket_of(word, 1 << 40), word as usize & ((1 << 40) - 1));
+            for base in [3, 12, 88, 4097, 273_640, (1 << 40) + 1] {
+                assert!(bucket_of(word, base) < base, "{word:#x} over {base}");
+            }
+        }
+        let mut counts = [0u32; 88];
+        for counter in 0..1u64 << 20 {
+            let mut word = counter.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            word = (word ^ (word >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            word = (word ^ (word >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            counts[bucket_of(word ^ (word >> 31), 88)] += 1;
+        }
+        let (least, most) = (counts.iter().min().unwrap(), counts.iter().max().unwrap());
+        assert!(*least > 10_213 && *most < 13_617, "{least} {most}");
+    }
+
     /// A derivation with prefetch runs names the same route and charges the
     /// same as one without, with one run or several, so the hint decides
     /// nothing; a reroute from the route's fingerprint names the same route
@@ -944,12 +1008,11 @@ pub(super) mod tests {
         let hasher = KeyHasher::seeded();
         let limits = [16usize, 0, 16];
         let index = geometry(&limits);
-        let chained = |offset: usize, bucket_mask: usize| BucketRun {
+        let chained = |offset: usize, last: usize| BucketRun {
             offset,
             summaries: offset / 2,
-            bucket_mask,
-            buckets: bucket_mask + 1,
-            base: bucket_mask + 1,
+            buckets: last + 1,
+            base: last + 1,
             depth: 1,
             control: 0,
         };

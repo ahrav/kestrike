@@ -126,7 +126,7 @@ impl Oracle {
     fn route(&self, key: &Key) -> (usize, usize) {
         let enabled = self.index.enabled();
         let shard = enabled[usize::from(key[0] % 8) * enabled.len() / 8];
-        (shard.shard.0, (self.bucket_of)(key, shard.bucket_mask))
+        (shard.shard.0, (self.bucket_of)(key, shard.base - 1))
     }
 
     fn predict_insert(&self, key: &Key) -> Predicted {

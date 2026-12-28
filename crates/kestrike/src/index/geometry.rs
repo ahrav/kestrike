@@ -18,8 +18,9 @@
 //! For each shard with visible limit `N`, load `a/b`, overflow ratio `r/t`
 //! and depth `D`:
 //!
-//! - base buckets `B = next_power_of_two(max(1, ceil(N * b / (14 * a))))`,
-//!   each with one 64-bit chain summary;
+//! - base buckets `B`, each with one 64-bit chain summary: with
+//!   `M = max(1, ceil(N * b / (14 * a)))`, `B = next_power_of_two(M)` where
+//!   that is at most [`POWER_BASE`], and `B = M` above it;
 //! - overflow buckets `A = ceil(N * r / (14 * t))`;
 //! - physical pairs `T = 14 * (B + A)`;
 //! - a complete chain examines at most `14 * (1 + D)` pairs, which is also
@@ -37,9 +38,15 @@
 //!
 //! A shard whose `N` is zero is disabled: it has no arrays and routing never
 //! selects it. The base load `N / (14 * B)` and the physical load `N / T` are
-//! reported separately: they differ by the overflow reserve `A`. Rounding
-//! `B` up to a power of two keeps the base load, and so the physical load,
-//! at most the configured `a / b`.
+//! reported separately: they differ by the overflow reserve `A`. The ceiling
+//! in `M`, and the rounding of a small `B` up to a power of two, keep the
+//! base load, and so the physical load, at most the configured `a / b`.
+//!
+//! Above [`POWER_BASE`] a shard takes exactly `M` base buckets: rounding `M`
+//! up to a power of two there would add up to `M - 1` buckets, each 136 bytes
+//! with its summary, so one visible entry above `7 * 2^18` at a load of 1/2
+//! would add 35.6 MB. At or below [`POWER_BASE`] the rounding adds under
+//! 557 kB.
 
 use std::alloc::Layout;
 use std::sync::atomic::AtomicU64;
@@ -196,7 +203,7 @@ pub fn shard_room(slots: usize, shards: usize) -> usize {
 pub struct ShardGeometry {
     /// Visible limit `N`; zero for a disabled shard.
     pub visible: usize,
-    /// Base buckets `B`; a power of two, or zero when disabled.
+    /// Base buckets `B`, or zero when disabled.
     pub base: usize,
     /// Preallocated overflow buckets `A`.
     pub overflow: usize,
@@ -220,10 +227,10 @@ impl ShardGeometry {
         self.visible != 0
     }
 
-    /// Mask that selects the base bucket from a hash, `B - 1`; `None` for a
-    /// disabled shard, which has no buckets.
-    pub fn bucket_mask(&self) -> Option<usize> {
-        self.base.checked_sub(1)
+    /// The base bucket count `B` a hash selects the base bucket by; `None`
+    /// for a disabled shard, which has no buckets.
+    pub fn bucket_count(&self) -> Option<usize> {
+        self.is_enabled().then_some(self.base)
     }
 
     /// Visible keys per base pair, `N / (14 * B)`; `None` when disabled.
@@ -243,12 +250,15 @@ impl ShardGeometry {
     }
 }
 
-/// One shard routing may select, with the mask its base bucket is chosen by.
+/// The most base buckets a shard's count is rounded up to a power of two for.
+const POWER_BASE: usize = 4096;
+
+/// One shard routing may select, with the count its base bucket is selected by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EnabledShard {
     pub shard: ShardIndex,
-    /// `B[shard] - 1`.
-    pub bucket_mask: usize,
+    /// `B[shard]`.
+    pub base: usize,
 }
 
 /// Fixed per-shard control bytes charged beside the arrays.
@@ -399,8 +409,8 @@ impl IndexConfig<'_> {
                 return Err(GeometryError::FillLayoutOverflow { shard });
             }
             let geometry = self.shard_geometry(shard, visible, storage.page_size())?;
-            if let Some(bucket_mask) = geometry.bucket_mask() {
-                enabled.push(EnabledShard { shard, bucket_mask });
+            if let Some(base) = geometry.bucket_count() {
+                enabled.push(EnabledShard { shard, base });
                 shard_bytes = shard_bytes
                     .checked_add(geometry.extent)
                     .ok_or(GeometryError::InventoryOverflow)?;
@@ -483,11 +493,13 @@ impl IndexConfig<'_> {
             .checked_mul(self.load.denominator)
             .ok_or(overflow_err)?;
         let per_pair = self.load.numerator.checked_mul(PAIRS).ok_or(overflow_err)?;
-        let base = scaled
-            .div_ceil(per_pair)
-            .max(1)
-            .checked_next_power_of_two()
-            .ok_or(overflow_err)?;
+        let least = scaled.div_ceil(per_pair).max(1);
+        let rounded = least.checked_next_power_of_two().ok_or(overflow_err)?;
+        let base = if rounded <= POWER_BASE {
+            rounded
+        } else {
+            least
+        };
         let scaled = visible
             .checked_mul(self.overflow.numerator)
             .ok_or(overflow_err)?;
@@ -656,7 +668,7 @@ pub(crate) mod tests {
     };
 
     /// Independent arithmetic for one shard: ceilings through [`ceil`],
-    /// powers of two by doubling, the extent by hand from 128-byte buckets,
+    /// powers of two by doubling up to 4,096, the extent by hand from 128-byte buckets,
     /// 8-byte chain summaries, 8-byte stack entries and three 128-byte
     /// control blocks.
     fn expected(
@@ -668,12 +680,12 @@ pub(crate) mod tests {
         if n == 0 {
             return OFF;
         }
-        let base = ceil(n * b, 14 * a).max(1);
+        let least = ceil(n * b, 14 * a).max(1);
         let mut pow = 1;
-        while pow < base {
+        while pow < least {
             pow *= 2;
         }
-        let base = pow;
+        let base = if pow <= 4096 { pow } else { least };
         let overflow = ceil(n * r, 14 * t);
         let bytes = (base + overflow) * 128 + base * 8 + overflow * 8;
         let bytes = ceil(bytes, 128) * 128 + 384;
@@ -691,7 +703,7 @@ pub(crate) mod tests {
     fn tiny_domain_geometry_matches_independent_arithmetic() {
         let loads = [(1, 2), (2, 3), (9, 10), (1, 100)];
         let overflows = [(0, 1), (1, 4), (1, 1), (3, 2)];
-        let limits: [usize; 7] = [0, 1, 2, 3, 5, 64, 1000];
+        let limits: [usize; 8] = [0, 1, 2, 3, 5, 64, 1000, 60_000];
         for &load in &loads {
             for &overflow in &overflows {
                 for depth in [0, 1, 2] {
@@ -739,11 +751,17 @@ pub(crate) mod tests {
                                 validated.enabled(),
                                 &[EnabledShard {
                                     shard: ShardIndex(0),
-                                    bucket_mask: shard.base - 1,
+                                    base: shard.base,
                                 }]
                             );
-                            assert!(shard.base.is_power_of_two());
-                            assert_eq!(shard.bucket_mask(), Some(shard.base - 1));
+                            assert_eq!(shard.bucket_count(), Some(shard.base));
+                            // At or below 4,096 base buckets the count is a power of
+                            // two, and above it one bucket fewer would pass the load.
+                            if shard.base <= 4096 {
+                                assert!(shard.base.is_power_of_two());
+                            } else {
+                                assert!(n * load.1 > 14 * (shard.base - 1) * load.0);
+                            }
                             // The base load never exceeds the target a/b.
                             assert!(n * load.1 <= 14 * shard.base * load.0);
                             assert_eq!(
@@ -764,7 +782,7 @@ pub(crate) mod tests {
                             assert_eq!(shard.extent % PAGE, 0);
                         } else {
                             assert!(validated.enabled().is_empty());
-                            assert_eq!(shard.bucket_mask(), None);
+                            assert_eq!(shard.bucket_count(), None);
                             assert_eq!(shard.base_load(), None);
                             assert_eq!(shard.physical_load(), None);
                         }
@@ -984,7 +1002,7 @@ pub(crate) mod tests {
             // Arrays that fit `usize` but not `isize`: one key whose load
             // ratio asks for 2^56 buckets of 128 bytes.
             (
-                config(ShardLimits::Explicit(&one), (1, 1 << 59), (0, 1), 1),
+                config(ShardLimits::Explicit(&one), (1, 7 << 57), (0, 1), 1),
                 1,
                 GeometryError::LayoutOverflow {
                     shard: ShardIndex(0),
