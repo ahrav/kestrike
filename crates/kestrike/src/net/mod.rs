@@ -285,6 +285,8 @@ mod other_nonce_floor_tests;
 mod outside_hit_path_tests;
 #[cfg(test)]
 mod outside_put_path_tests;
+#[cfg(test)]
+mod outside_shaper_tests;
 mod owner;
 #[cfg(test)]
 pub(crate) use owner::tests as owner_tenure_tests;

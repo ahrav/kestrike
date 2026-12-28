@@ -4,6 +4,7 @@
 use crate::storage::device::stamps::{self, Point, Stamp};
 use crate::storage::owner_fixture::{
     Device, Shape, SimControl, SimDisk, TestPlatform, publish, storage_for_hits,
+    storage_for_population,
 };
 use crate::storage::{BufferArena, EngineBudget, Storage};
 
@@ -359,6 +360,292 @@ fn run(rounds: usize, flight: usize, commands: u32, mut each: impl FnMut(usize, 
             each(round, class, &trace);
         }
     }
+}
+
+fn spread_key(n: u64) -> [u8; 32] {
+    let mut words = crate::storage::seeded::SplitMix64::new(n);
+    let mut key = [0u8; 32];
+    for chunk in key.chunks_mut(8) {
+        chunk.copy_from_slice(&words.next_u64().to_le_bytes());
+    }
+    key
+}
+
+/// Hands `each` the trace of every GET: `gets` GETs, one at a time, of keys drawn by `seed` from `keys` published
+/// objects of `class`.
+fn run_population(
+    (keys, class): (usize, usize),
+    gets: usize,
+    commands: u32,
+    seed: u64,
+    mut each: impl FnMut(usize, &[Stamp]),
+) {
+    let (body, metadata) = CLASSES[class];
+    let unit = crate::storage::IO_UNIT;
+    let per = (body + metadata + 256).div_ceil(unit);
+    let shape = Shape {
+        units: keys * per + 512,
+        slots: keys + 16,
+    };
+    let storage = storage_for_population(body, (4, commands), 8, shape, 8);
+    let buffers = crate::storage::volume_fixture::arena_sized(READ_BUFFERS, 16_384, 9);
+    let capacity = (((shape.units + 64) * unit) as u64).next_multiple_of(1 << 20);
+    let receive = pool();
+    let client_pool = pool();
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let (client_end, owner_end, net) = network(256, 8384, 11, [Faults::default(); 2]);
+    let (volume, control) = crate::storage::volume_fixture::attach_sized(
+        &storage,
+        &buffers,
+        crate::storage::volume_fixture::DEPTH,
+        16_384,
+        capacity,
+    )
+    .map_err(|_| "the attach refused")
+    .unwrap();
+    let mut device = Device { volume, control };
+    let object = payload(body + metadata, 11);
+    let filled = std::time::Instant::now();
+    for at in 0..keys {
+        publish(
+            &storage,
+            &mut device,
+            &spread_key(at as u64),
+            metadata,
+            &object,
+        );
+        if at % 4 == 3 {
+            crate::storage::owner_fixture::service(&storage);
+        }
+    }
+    println!(
+        "pop published {keys} objects of {} bytes in {} ms, units {} capacity {capacity}",
+        object.len(),
+        filled.elapsed().as_millis(),
+        shape.units
+    );
+    let Device { volume, control } = device;
+    let cache = storage.issue_cache().unwrap();
+    let registration = cache.register().unwrap();
+    let keys_of = Keys {
+        principals: &PRINCIPALS[..1],
+        entries: &entries()[..1],
+        epoch: 1,
+        put: &[],
+    };
+    let bundle = Bundle {
+        cache,
+        registration,
+        volume,
+    };
+    let owner = Owner::start(
+        config(1),
+        bundle,
+        keys_of,
+        Stamped(Mux::new(vec![owner_end])),
+        &receive,
+        &mut EngineBudget::new(1 << 26),
+    )
+    .map_err(|refused| refused.error)
+    .unwrap();
+    let mut client_config = client_config(0);
+    client_config.caps.slots = 4;
+    let memory = ClientMemory {
+        receive: &client_pool,
+        releases: &releases,
+        requests: RequestTable::new(4, 1, 4),
+        sources: Box::default(),
+        routes: super::client_tests::routes(),
+    };
+    let key_entry = [entries()[0]];
+    let client = Client::initialize(
+        client_config,
+        memory,
+        client_end,
+        &key_entry,
+        1,
+        &mut EngineBudget::new(1 << 24),
+    )
+    .unwrap();
+    let mut scene = Scene {
+        owner,
+        control,
+        client,
+        net,
+        turn: 0,
+    };
+    scene.client.session(0);
+    while scene.client.state() != SessionState::Active && scene.turn < 5_000 {
+        scene.turn();
+    }
+    assert_eq!(scene.client.state(), SessionState::Active);
+    let mut order = crate::storage::seeded::SplitMix64::new(seed);
+    for get in 0..gets {
+        let at = order.next_u64() % keys as u64;
+        stamps::arm(1 << 16);
+        let bytes = scene.gets(spread_key(at), 1);
+        let trace = stamps::disarm();
+        assert_eq!(bytes, object.len(), "get {get} key {at}");
+        assert!(trace.len() < 1 << 16, "the trace kept every stamp");
+        each(get, &trace);
+    }
+}
+
+fn middle(values: &mut [u64], part: usize) -> u64 {
+    values.sort_unstable();
+    values[(values.len() - 1) * part / 100]
+}
+
+/// Runs where `OUTSIDE_POP` is set: `OUTSIDE_POP_GETS` GETs, one at a time, over `OUTSIDE_POP_KEYS` objects of
+/// class `OUTSIDE_POP_CLASS` under `OUTSIDE_POP_COMMANDS` read commands, the first tenth left out of the printed
+/// figures.
+#[test]
+fn outside_probe_prints_the_owner_clock_of_a_hit_over_a_population() {
+    if std::env::var_os("OUTSIDE_POP").is_none() {
+        return;
+    }
+    let keys = setting("OUTSIDE_POP_KEYS", 1_024);
+    let class = setting("OUTSIDE_POP_CLASS", 1);
+    let gets = setting("OUTSIDE_POP_GETS", 20_000);
+    let commands = setting("OUTSIDE_POP_COMMANDS", 4) as u32;
+    let seed = setting("OUTSIDE_POP_SEED", 7) as u64;
+    let skip = gets / 10;
+    let mut tally = Tally::default();
+    let (mut busy, mut doubles) = (Vec::with_capacity(gets), Vec::with_capacity(gets));
+    let mut span = (0, 0);
+    run_population((keys, class), gets, commands, seed, |get, trace| {
+        if get < skip {
+            return;
+        }
+        if get == skip {
+            span.0 = stamps::counter();
+        }
+        let mut one = Tally::default();
+        one.add(trace);
+        busy.push(one.busy());
+        doubles.push(one.doubles);
+        tally.add(trace);
+        span.1 = stamps::counter();
+    });
+    let (body, metadata) = CLASSES[class];
+    let count = busy.len() as f64;
+    let mut both: Vec<u64> = busy.iter().zip(&doubles).map(|(a, b)| a + b).collect();
+    let names = ["crc_volume", "crc_frame", "digest", "sha", "crc_copy"];
+    let passes: Vec<String> = (names.iter().zip(tally.passes))
+        .map(|(name, (calls, bytes))| {
+            format!(
+                "{name} {:.2} {:.0}",
+                calls as f64 / count,
+                bytes as f64 / count
+            )
+        })
+        .collect();
+    println!(
+        "pop keys {keys} class {class} body {body} metadata {metadata} commands {commands} gets {count} \
+         busy {:.0} median {} p90 {} doubles {:.0} median {} p90 {} both median {} p90 {} idle {:.0} reads {:.2} \
+         read_bytes {:.0} wall {:.0} ticks {} | {}",
+        tally.busy() as f64 / count,
+        middle(&mut busy, 50),
+        middle(&mut busy, 90),
+        tally.doubles as f64 / count,
+        middle(&mut doubles, 50),
+        middle(&mut doubles, 90),
+        middle(&mut both, 50),
+        middle(&mut both, 90),
+        tally.cells[0][8].1 as f64 / count,
+        tally.commands as f64 / count,
+        tally.command_bytes as f64 / count,
+        (span.1 - span.0) as f64 / count,
+        stamps::frequency(),
+        passes.join("; "),
+    );
+}
+
+/// Runs where `OUTSIDE_CPUS` is set: samples the thread's processors as an owner's start does, binds the thread to
+/// the owner's one and polls for `OUTSIDE_CPUS_MS` milliseconds.
+#[test]
+fn outside_probe_prints_the_cpus_a_start_takes() {
+    if std::env::var_os("OUTSIDE_CPUS").is_none() {
+        return;
+    }
+    let ahead = setting("OUTSIDE_CPUS_AHEAD_MS", 0) as u64;
+    let from = std::time::Instant::now();
+    let mut sink = 0u64;
+    while (from.elapsed().as_millis() as u64) < ahead {
+        sink = sink.wrapping_add(stamps::counter());
+    }
+    let (recovery, owner) = crate::host::plan::recovery_cpus().unwrap();
+    let bound = crate::storage::CpuSet::from_cpus(&[owner as usize]).map(|one| one.apply_current());
+    let list: Vec<String> = recovery.cpus().map(|cpu| cpu.to_string()).collect();
+    println!(
+        "cpus owner {owner} bound {} recovery {} list {}",
+        matches!(bound, Some(Ok(()))),
+        list.len(),
+        list.join(",")
+    );
+    let spin = setting("OUTSIDE_CPUS_MS", 1_000) as u64;
+    let from = std::time::Instant::now();
+    let mut turns = 0u64;
+    while (from.elapsed().as_millis() as u64) < spin {
+        turns += 1;
+        sink = sink.wrapping_add(stamps::counter());
+    }
+    println!(
+        "cpus owner {owner} turns {turns} now {:?} sink {sink}",
+        crate::soak::current_cpu()
+    );
+}
+
+/// Runs where `OUTSIDE_COLD` is set: for `OUTSIDE_COLD_MS` milliseconds each, the checksum, a copy, a copy with
+/// the checksum of the copy, and the data digest, over buffers of `OUTSIDE_COLD_LEN` bytes taken in turn from a
+/// region of `OUTSIDE_COLD_MIB` MiB, and prints each pass's bytes a second.
+#[test]
+fn outside_probe_prints_the_rate_of_a_pass_over_a_region() {
+    if std::env::var_os("OUTSIDE_COLD").is_none() {
+        return;
+    }
+    let bytes = setting("OUTSIDE_COLD_MIB", 1_024) << 20;
+    let len = setting("OUTSIDE_COLD_LEN", 16_384);
+    let ms = setting("OUTSIDE_COLD_MS", 3_000) as u128;
+    let mut words = crate::storage::seeded::SplitMix64::new(3);
+    let mut far = vec![0u8; bytes];
+    for chunk in far.chunks_mut(8) {
+        chunk.copy_from_slice(&words.next_u64().to_le_bytes()[..chunk.len()]);
+    }
+    let crc = crate::storage::Crc32c::detect();
+    let hash = super::data_hash::DataHash::new([0x5A; 16]);
+    let strides = bytes / len;
+    let mut into = vec![0u8; len];
+    let mut sink = 0u64;
+    let mut rates = [0f64; 4];
+    for (pass, rate) in rates.iter_mut().enumerate() {
+        let (mut done, mut at) = (0u64, 0usize);
+        let from = std::time::Instant::now();
+        while from.elapsed().as_millis() < ms {
+            for _ in 0..64 {
+                let buffer = &far[at * len..][..len];
+                match pass {
+                    0 => sink ^= u64::from(crc.checksum(buffer)),
+                    1 => {
+                        into.copy_from_slice(buffer);
+                        sink ^= u64::from(into[len / 2]);
+                    }
+                    2 => {
+                        into.copy_from_slice(buffer);
+                        sink ^= u64::from(crc.checksum(&into));
+                    }
+                    _ => sink ^= u64::from(hash.digest([buffer, &[]])[0]),
+                }
+                at = (at + 1) % strides;
+            }
+            done += 64 * len as u64;
+        }
+        *rate = done as f64 / from.elapsed().as_secs_f64() / 1e6;
+    }
+    println!(
+        "cold region {bytes} len {len} crc {:.0} copy {:.0} copy_crc {:.0} digest {:.0} MB a second, sink {sink}",
+        rates[0], rates[1], rates[2], rates[3]
+    );
 }
 
 /// The read commands and the device bytes a hit of each class takes under buffers of 16,384 bytes.

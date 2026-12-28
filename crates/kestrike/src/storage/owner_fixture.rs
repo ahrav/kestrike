@@ -496,6 +496,22 @@ pub(crate) fn storage_for_hits(
     object_rights: usize,
     shape: Shape,
 ) -> Storage<TestPlatform> {
+    storage_for_population(
+        body_cap,
+        (read_ops, read_commands),
+        object_rights,
+        shape,
+        shape.slots,
+    )
+}
+
+pub(crate) fn storage_for_population(
+    body_cap: usize,
+    (read_ops, read_commands): (u32, u32),
+    object_rights: usize,
+    shape: Shape,
+    fills: usize,
+) -> Storage<TestPlatform> {
     let mut config = sized_config((object_rights, CHUNK_LEN, 0, 64), read_ops, shape);
     config.body_cap = body_cap;
     config.volume.read_commands = read_commands;
@@ -509,7 +525,7 @@ pub(crate) fn storage_for_hits(
         &config,
         super::publish_tests::BATCH_MAX,
         &[shape.slots],
-        &[shape.slots],
+        &[fills],
     )
 }
 
@@ -1482,4 +1498,11 @@ fn the_fixture_s_root_readers_refuse_a_drained_storage_ahead_of_its_root_mapping
         "a live storage whose root mapping holds the registration records",
         "registration_records"
     );
+}
+
+pub(crate) fn service(storage: &Storage<TestPlatform>) {
+    let shard = crate::index::ShardIndex(0);
+    storage
+        .service_fills(shard, TRIES, &mut budget())
+        .expect("a service pass");
 }
