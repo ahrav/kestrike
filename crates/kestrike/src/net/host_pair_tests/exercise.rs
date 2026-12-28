@@ -511,6 +511,14 @@ enum OpenLine {
 }
 
 impl OpenLine {
+    /// The line of `bytes`, the whole of a carried open file, taken as text with the replacement
+    /// character for each run of bytes that is no character. The owner's supervisor cuts an open line at
+    /// a count of bytes, so a cut can fall inside a character of a refusal's cause, and the refused open
+    /// still reads with its code.
+    fn of(bytes: &[u8]) -> Option<Self> {
+        Self::read(&String::from_utf8_lossy(bytes))
+    }
+
     /// The line of `text`, the whole of a carried open file: one line of the owner's form and its line
     /// feed. `None` for an empty file, as a reset leaves it, and for every other text.
     fn read(text: &str) -> Option<Self> {
@@ -817,8 +825,8 @@ fn check_the_keys<'e>(
     } = dataplane;
     let file = std::env::var_os("KESTRIKE_OPEN_LINE")
         .expect("set KESTRIKE_OPEN_LINE; see the module docs");
-    let line = std::fs::read_to_string(file).ok();
-    let line = line.as_deref().and_then(OpenLine::read);
+    let line = std::fs::read(file).ok();
+    let line = line.as_deref().and_then(OpenLine::of);
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 24)).unwrap();
     let mut pump = Wall {
         start: started,
@@ -1356,7 +1364,9 @@ fn the_words_of_a_load_are_held_to_their_ranges_and_to_the_greatest_key_number()
 /// the three accepted opens with the `(g, a)` of their tenure, and a refused open with its cause's first
 /// word. An empty file, as a reset leaves it, a line without its line feed, two lines, a line of another
 /// tag, a missing volume, an incarnation or a tenure that is no number, and words behind the tenure each
-/// read as no line. The three accepted words are the ones the owner's open reason prints.
+/// read as no line. The three accepted words are the ones the owner's open reason prints. A refused open
+/// whose cause was cut inside a character reads with its code, and a tenure with such bytes reads as no
+/// line.
 #[test]
 fn the_carried_file_reads_as_one_open_line_of_the_owner_s_form_or_as_none() {
     use crate::storage::OpenReason;
@@ -1422,6 +1432,12 @@ fn the_carried_file_reads_as_one_open_line_of_the_owner_s_form_or_as_none() {
     ] {
         assert_eq!(OpenLine::read(text), None, "{text:?}");
     }
+    let cut =
+        b"open volume=vol-0a incarnation=3 refused restart::Check::Held the lock of \xe2\x82\n";
+    let code = "restart::Check::Held".to_owned();
+    assert_eq!(OpenLine::of(cut), Some(OpenLine::Refused(code)));
+    let unread = b"open volume=vol-0a incarnation=3 opened warm tenure=5.\xe2\x82\n";
+    assert_eq!(OpenLine::of(unread), None);
 }
 
 /// One row of [`judged`]'s table: the open and its tenure, the session's `(g, a)`, the reads the keys give
