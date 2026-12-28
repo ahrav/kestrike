@@ -4971,7 +4971,7 @@
           "let end = from + run.min(CARRIED);",
           "let full = self.invalidations.len() + self.kept.len() >= INVALIDATIONS;\n        if full && repeat.is_none_or(|asker| self.serve.replies_full(asker.peer)) {\n            self.report.invalidations_full += 1;\n            return Err(InvalidateError::Contended);",
           "(self.coverage.as_ref()).is_some_and(|fencing| fencing.acknowledged_blocks(entry));",
-          "let pending = self.invalidations.iter().any(|held| held.0 == entry);\n        let repeat = asker.filter(|_| !pending).filter(|_| {",
+          "let pending = covered && self.invalidations.iter().any(|held| held.0 == entry);\n        let repeat = asker.filter(|_| !pending).filter(|_| {",
           "let removal = if pending {\n            None",
           "let removed = self.remove(&entry.0, Some(entry.1), tries, budget);",
           "if let Some(asker) = repeat {\n            if !self.serve.queue_invalidated(asker, entry) {\n                self.kept.push((asker, entry));\n            }\n            return Ok(removal);",
