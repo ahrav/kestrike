@@ -811,6 +811,72 @@ fn a_scripted_read_sends_its_fragments_and_ends_at_the_final_ack() {
     assert_eq!(core.requests().census(), Default::default());
 }
 
+fn round(core: &mut Core<Chunk>, budget: usize) -> Vec<(u16, Kind)> {
+    let mut sent = Vec::new();
+    core.poll(0, budget, |frames| {
+        frames
+            .map(|out| {
+                let slot = RequestId::from_wire(out.header.request).slot();
+                sent.push((slot, out.header.kind));
+            })
+            .count()
+    });
+    sent
+}
+
+fn two_read(empty: bool) -> Core<Chunk> {
+    let mut core = core();
+    let one = Manifest {
+        allocation: 7,
+        metadata_len: 100,
+        body_len: 900,
+    };
+    let none = Manifest {
+        allocation: 7,
+        metadata_len: 0,
+        body_len: 0,
+    };
+    let data = payload(1000);
+    for (slot, manifest) in [(1, one), (2, if empty { none } else { one })] {
+        let id = started(&mut core, &get(slot, 0, 8), 8);
+        if manifest.count() == 1 {
+            assert!(core.chunk(id, manifest, 0..1000, data[..].into(), &[], 0));
+        }
+        core.read_done(id, ReadEnd::Complete(manifest), 0);
+    }
+    core
+}
+
+/// If a round has staged a frame and only one budget slot remains, it defers a START with a granted, retained first fragment. The next poll starts at that request. A round can spend its first slot on START alone, and an empty object's START can use the last slot.
+#[test]
+fn a_start_leaves_in_the_poll_that_takes_its_first_fragment() {
+    let mut core = two_read(false);
+    assert_eq!(
+        round(&mut core, 3),
+        [(1, Kind::Start), (1, Kind::Data)],
+        "the third frame would be the second request's START alone"
+    );
+    assert_eq!(
+        round(&mut core, 3),
+        [(2, Kind::Start), (2, Kind::Data)],
+        "the held request is the next round's first"
+    );
+    let mut core = two_read(false);
+    assert_eq!(
+        round(&mut core, 1),
+        [(1, Kind::Start)],
+        "a round's first frame is staged"
+    );
+    assert_eq!(round(&mut core, 2), [(2, Kind::Start), (2, Kind::Data)]);
+    assert_eq!(round(&mut core, 2), [(1, Kind::Data)]);
+    let mut core = two_read(true);
+    assert_eq!(
+        round(&mut core, 3),
+        [(1, Kind::Start), (1, Kind::Data), (2, Kind::Start)],
+        "an empty object's START has no fragment to wait for"
+    );
+}
+
 /// The hand-over builds every frame's header from the request's state: START, DATA and COMPLETE carry the request's wire ID, key and manifest, DATA its fragment's index, offset and length, and a refusal's ERROR its status; frames a partial batch leaves are offered again with the same header, payload and body crc.
 #[test]
 fn handed_over_frames_carry_their_headers_and_repeat_unchanged_when_left() {

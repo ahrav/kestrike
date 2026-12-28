@@ -15,7 +15,7 @@ use std::fmt;
 use std::io;
 use std::path::Path;
 
-use super::shared::{Unread, system};
+use super::shared::{Crash, Unread, system};
 use crate::json::{Text, Value};
 use crate::ownership::PathError;
 use crate::python;
@@ -94,6 +94,12 @@ impl fmt::Display for Fault {
 }
 
 impl std::error::Error for Fault {}
+
+impl From<Crash> for Fault {
+    fn from(crash: Crash) -> Self {
+        crash.into_fault()
+    }
+}
 
 impl From<PathError> for Fault {
     fn from(error: PathError) -> Self {

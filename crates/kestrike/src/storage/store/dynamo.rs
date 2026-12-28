@@ -18,7 +18,8 @@
 //! (UNKNOWN-MAY-COMMIT in [`super::contract`]).
 
 use super::{
-    ITEM_LIMIT, Item, Key, Outcome, ReadFailure, Refusal, Store, Unavailable, Version, Write,
+    AT_ONCE, ITEM_LIMIT, Item, Key, Outcome, ReadFailure, Refusal, Store, Unavailable, Version,
+    Write,
 };
 use crate::failover::records::Namespace;
 
@@ -72,6 +73,15 @@ pub trait Exchange {
     /// [`Dynamo`] delegates [`Store::pause`] to this method.
     fn pause(&mut self, _us: u64) -> Option<u64> {
         None
+    }
+
+    /// The client uses `at_once` to size batches for [`Store::read_all`] and [`Store::write_all`].
+    fn at_once(&self) -> usize {
+        AT_ONCE
+    }
+
+    fn call_bytes(&self) -> usize {
+        usize::MAX
     }
 
     /// `limit` returns the maximum byte length of `val` for a `write` under `key`.
@@ -138,6 +148,14 @@ impl<X: Exchange> Store for Dynamo<X> {
 
     fn pause(&mut self, us: u64) -> Option<u64> {
         self.0.pause(us)
+    }
+
+    fn at_once(&self) -> usize {
+        self.0.at_once()
+    }
+
+    fn call_bytes(&self) -> usize {
+        self.0.call_bytes()
     }
 
     fn limit(&self, key: &Key) -> usize {

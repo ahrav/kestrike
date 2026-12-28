@@ -2,27 +2,33 @@
 //! `closed.rs`, `driver.rs` and `steady.rs` are loaded by `#[path]` as they stand, the way a program
 //! outside this crate compiles the driver's own files, beside the siblings they name. The sibling
 //! `content` is the crate's own behind a record of each key it generates, so a case counts the
-//! generations of a fill's content: one for a fill, at its first offer, however many turns the
+//! generations of a fill's content: one for a fill, at its first offer and behind the offer of an
+//! older call that waits, however many turns the
 //! fill waits for its admission and whatever hits the driver compares meanwhile. The generator of a
-//! case can take time on the clock the driver reads, so a case holds a fill's stamps to the clock
-//! at its call, behind the generation of its content, and a request that comes due while a
+//! case can take time on the clock the driver reads, so a case holds a fill's `attempted_us` to the
+//! clock at its first call and its `start_us` to the clock at the call the client admits, each
+//! behind the generation of its content, a load fill's `intended_us` to its `start_us`, and a
+//! request that comes due while a
 //! fill's content is generated to a first offer ahead of the next turn.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-use super::support_tests::{Call, File, Sample};
+use super::support_tests::{Call, Case, File, POPULATION, Sample};
 use super::{Admission, Client, Decided, Decision, StandIn, TURN_US};
 use super::{client, samples, span_tests, tape};
 
 /// What the driver of this thread did with content, in its order: each content it generated,
-/// by its key and the capacity of the buffer the driver handed the generator for it, and the key
-/// of each PUT of a new key it offered.
+/// by its key and the capacity of the buffer the driver handed the generator for it, the key of
+/// each GET it offered, the key of each PUT of a new key it offered, and that key again where
+/// the client admitted the PUT.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Event {
     Generated(u64, usize),
+    Get(u64),
     Put(u64),
+    Admitted(u64),
 }
 
 thread_local! {
@@ -61,18 +67,25 @@ mod driver;
 #[path = "steady.rs"]
 mod steady;
 
-/// The keys of the load of the cases' workload. A key from here on is new: its GET misses until
-/// its fill is published, and its PUT is a steady fill.
-const LOADED: u64 = 12;
-
 /// The count of contents the driver has generated for the keys `of` takes.
 fn generated(of: impl Fn(u64) -> bool) -> usize {
     let counted = |event: &&Event| matches!(event, Event::Generated(key, _) if of(*key));
     TRACE.with_borrow(|trace| trace.iter().filter(counted).count())
 }
 
+/// Whether `key` is new: a key from the load's count on, whose GET misses until its fill is
+/// published and whose PUT is a steady fill.
 fn new(key: u64) -> bool {
-    key >= LOADED
+    key >= POPULATION
+}
+
+/// The place in `trace` of the admission of the PUT of the new key `key`. An offer the client
+/// answered `busy` is no admission.
+fn admitted(trace: &[Event], key: u64) -> usize {
+    let admission = trace
+        .iter()
+        .position(|event| *event == Event::Admitted(key));
+    admission.expect("the fill's admission")
 }
 
 /// The place in `trace` of the generation of the fill of the new key `key`, the key's first
@@ -110,6 +123,10 @@ struct Shut {
     /// A turn that takes the clock into this span lasts until the span's end, so every request
     /// that comes due meanwhile is offered in one pass behind it.
     long_us: Range<u64>,
+    /// Where this holds a reading, the first GET offered once the clock reads it or later is
+    /// answered `busy`, so that GET waits a turn beside the calls behind it. `late` is its key.
+    late_us: Option<u64>,
+    late: Option<u64>,
     /// The misses handed over, and the most of them in one turn.
     misses: usize,
     together: usize,
@@ -125,6 +142,14 @@ struct Shut {
 
 impl Client for Shut {
     fn get(&mut self, token: u64, key: u64) -> Admission {
+        TRACE.with_borrow_mut(|trace| trace.push(Event::Get(key)));
+        if self
+            .late_us
+            .is_some_and(|late_us| self.inner.now_us() >= late_us)
+        {
+            (self.late_us, self.late) = (None, Some(key));
+            return Admission::Busy;
+        }
         self.inner.get(token, key)
     }
 
@@ -143,6 +168,7 @@ impl Client for Shut {
                 self.busy += 1;
                 return Admission::Busy;
             }
+            TRACE.with_borrow_mut(|trace| trace.push(Event::Admitted(key)));
         }
         self.inner.put(token, key, metadata, body)
     }
@@ -196,7 +222,7 @@ fn a_fill_that_waits_for_admission_generates_its_content_once() {
     // The client answers the load's first PUT `busy` three times, and takes no fill of a new key
     // for three quarters of the steady phase's two seconds, so several fills wait at once while
     // the driver compares the hits of the requests between them.
-    let (client, _) = runs(Shut {
+    let (client, trace) = runs(Shut {
         busy_load: 3,
         open_us: 1_500_000,
         ..Shut::default()
@@ -212,14 +238,27 @@ fn a_fill_that_waits_for_admission_generates_its_content_once() {
         "{busy} offers and {hits} hits"
     );
     assert_eq!(generated, waited, "a fill that waits generates once");
+    // Each fill was admitted, whatever offers of it the client answered `busy`: the client
+    // admitted the PUTs of the tape's new keys, each once and in the tape's order. A driver that
+    // dropped a fill it had kept names fewer keys here, and its file closes all the same.
+    let admitted = trace.iter().filter_map(|event| match event {
+        Event::Admitted(key) => Some(*key),
+        _ => None,
+    });
+    let admitted: Vec<u64> = admitted.collect();
+    let steady = Case::new().steady;
+    let fresh = steady.iter().map(|asked| asked.key).filter(|key| new(*key));
+    assert_eq!(admitted, fresh.collect::<Vec<u64>>());
 }
 
 #[test]
 fn each_fill_generates_its_content_at_its_own_first_offer() {
     // One turn lasts from a tenth of a second to 1.2 seconds, so the misses of the requests that
     // came due meanwhile reach the driver in one turn, and the client admits each fill at once.
+    // The client answers the first GET behind that turn `busy`.
     let (client, trace) = runs(Shut {
         long_us: 100_000..1_200_000,
+        late_us: Some(1_200_000),
         ..Shut::default()
     });
     assert!(client.together >= 2, "{} misses in a turn", client.together);
@@ -239,6 +278,13 @@ fn each_fill_generates_its_content_at_its_own_first_offer() {
             );
         }
     }
+    // The GET the client answered `busy` is older than each miss of the long turn and waits
+    // beside their fills. The pass behind the turn that hands the misses over offers it ahead
+    // of the generation of the first fill's content: a call that waits is offered ahead of the
+    // generation of a younger fill's content.
+    let late = client.late.expect("the client answered a GET busy");
+    let (at, _) = handed(&trace, POPULATION);
+    assert_eq!(trace[at - 1], Event::Get(late), "{:?}", &trace[..at]);
 }
 
 #[test]
@@ -248,13 +294,13 @@ fn a_fill_generated_into_a_shorter_spare_buffer_stands_in_exactly_its_content_s_
     // first two wait together, the first with the load's buffer and the second with one of its
     // own, and are admitted in that order, so the second's buffer is the run's spare one as the
     // third fill is generated.
-    let [first, second, third, fourth] = [LOADED, LOADED + 1, LOADED + 2, LOADED + 3];
+    let [first, second, third, fourth] =
+        [POPULATION, POPULATION + 1, POPULATION + 2, POPULATION + 3];
     let (_, trace) = runs(Shut {
         open_us: 650_000,
         ..Shut::default()
     });
-    let admitted = |key: u64| trace.iter().rposition(|event| *event == Event::Put(key));
-    let admitted = |key: u64| admitted(key).expect("the fill's PUT");
+    let admitted = |key: u64| admitted(&trace, key);
     assert!(admitted(first) < admitted(second), "{trace:?}");
     assert!(admitted(second) < handed(&trace, third).0, "{trace:?}");
     // The generator is handed that buffer for the third fill, and it holds between half and all
@@ -275,8 +321,8 @@ fn the_run_keeps_one_spare_buffer_and_no_buffer_of_an_earlier_backlog() {
     // fill of a new key until 0.65 seconds, so the fills of the first two wait together and are
     // admitted together, and none again from 0.7 seconds to one second, so the next two wait
     // together as well.
-    let first = [LOADED, LOADED + 1];
-    let next = [LOADED + 2, LOADED + 3];
+    let first = [POPULATION, POPULATION + 1];
+    let next = [POPULATION + 2, POPULATION + 3];
     let (client, trace) = runs(Shut {
         open_us: 650_000,
         shut_us: 700_000..1_000_000,
@@ -284,10 +330,16 @@ fn the_run_keeps_one_spare_buffer_and_no_buffer_of_an_earlier_backlog() {
     });
     assert!(client.busy > 4, "{} offers answered busy", client.busy);
     let handed = |key: u64| handed(&trace, key);
+    let admitted = |key: u64| admitted(&trace, key);
+    // The fills of each pair wait together: the second is generated ahead of the first's
+    // admission, so the run holds two contents at once and the client has taken neither.
+    for [earlier, later] in [first, next] {
+        let together = handed(later).0 < admitted(earlier);
+        assert!(together, "{earlier} and {later} wait together: {trace:?}");
+    }
     // Both fills of the first backlog were admitted ahead of the next two fills' generation.
-    let offered = |key: u64| trace.iter().rposition(|event| *event == Event::Put(key));
-    let last = first.map(|key| offered(key).expect("the fill's PUT"));
-    assert!(last.iter().all(|at| *at < handed(next[0]).0), "{trace:?}");
+    let ahead = first.iter().all(|key| admitted(*key) < handed(next[0]).0);
+    assert!(ahead, "{trace:?}");
     // The first of the next two fills is generated into the run's one spare buffer. The second
     // is generated while the first waits with that buffer, so it is handed a buffer with no
     // allocation: the run kept no second buffer of the two it had admitted.
@@ -361,33 +413,50 @@ impl Client for Timed {
 #[test]
 fn a_fill_s_stamps_are_read_behind_the_generation_of_its_content() {
     // Each content the driver generates takes seven microseconds of the clock the driver reads,
-    // which stands still otherwise between two turns.
+    // which stands still otherwise between two turns. The client answers the first PUT of a new
+    // key `busy`.
     TRACE.with_borrow_mut(Vec::clear);
     GENERATED_US.set(0);
     COST_US.set(7);
     COSTS_FROM.set(0);
-    let mut client = Timed::default();
+    let mut client = Timed {
+        busy_fills: 1,
+        ..Timed::default()
+    };
     let mut out = Vec::new();
     let ended = driver::drive(&mut client, &span_tests::tape(), false, None, &mut out);
     assert!(ended.is_ok(), "{ended:?}");
-    let generations = generated(|_| true) as u64;
-    assert_eq!(GENERATED_US.get(), 7 * generations, "the generator moved");
+    // The run's first call is the PUT of the load's first fill. No turn has moved the stand-in's
+    // clock by then, so the clock the driver reads holds the generation of that fill's content
+    // and nothing else.
+    assert_eq!(client.puts[0], (0, 7), "the generator moved the clock");
     // Each fill row in the file's order: its key, its first offer and its admission.
     let text = String::from_utf8(out).expect("the samples file is UTF-8");
-    let fill = |line: &str| {
-        let values: Vec<&str> = line.trim_matches(['[', ']']).split(',').collect();
-        let number = |at: usize| values[at].parse::<u64>().expect("a number of a row");
-        (number(4), number(8), number(1))
-    };
-    let fills = text.lines().filter(|line| line.contains(",\"fill\","));
-    let fills: Vec<(u64, u64, u64)> = fills.map(fill).collect();
-    assert!(fills.iter().any(|(key, _, _)| new(*key)), "{fills:?}");
-    // The stand-in admits each PUT at its first offer, in the file's order, and the sample clock
-    // is the client's, which read 0 as the run started. A fill's first offer and its admission
-    // are the clock at its call: the generation of its content stands ahead of both stamps.
+    let file = File::read(&text);
+    let rows = file.spans.iter().flat_map(|span| &span.rows);
+    let fills = rows.filter(|row| row.op == "fill");
+    let fills: Vec<(u64, u64, u64)> = fills
+        .map(|row| (row.key, row.attempted_us, row.start_us))
+        .collect();
+    // The sample clock is the client's, which read 0 as the run started, and the client admits
+    // each PUT at its first offer, in the file's order, but the first PUT of a new key: a fill's
+    // first offer and its admission are the clock at its call, so the generation of its content
+    // stands ahead of both stamps.
     let puts = client.puts.iter();
-    let puts: Vec<(u64, u64, u64)> = puts.map(|(key, at_us)| (*key, *at_us, *at_us)).collect();
+    let mut puts: Vec<(u64, u64, u64)> = puts.map(|(key, at_us)| (*key, *at_us, *at_us)).collect();
+    // The fill the client answered `busy` is offered again in the next call of a PUT, which the
+    // client admits: its first offer is the clock at the first of the two calls and its
+    // admission the clock at the second.
+    let busy = puts.iter().position(|(key, ..)| new(*key));
+    let busy = busy.expect("the steady phase fills a new key");
+    let (key, offered_us, _) = puts.remove(busy);
+    let again = puts.get_mut(busy).filter(|put| put.0 == key);
+    again.expect("the fill is offered again").1 = offered_us;
     assert_eq!(fills, puts);
+    // A fill of the load is intended at its start, behind the generation of its content.
+    for row in &file.span("load").rows {
+        assert_eq!(row.intended_us, row.start_us, "{}", row.line);
+    }
 }
 
 /// The time the generator takes for the content of a new key in the two cases below: longer
@@ -403,7 +472,7 @@ fn slowly(mut client: Timed) -> (Timed, File) {
     TRACE.with_borrow_mut(Vec::clear);
     GENERATED_US.set(0);
     COST_US.set(SLOW_US);
-    COSTS_FROM.set(LOADED);
+    COSTS_FROM.set(POPULATION);
     let mut out = Vec::new();
     let ended = driver::drive(&mut client, &span_tests::tape(), false, None, &mut out);
     assert!(ended.is_ok(), "{ended:?}");

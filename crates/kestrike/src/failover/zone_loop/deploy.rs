@@ -314,7 +314,7 @@ fn answered(view: &ZoneView, action: &Action) -> bool {
 /// holds none.
 fn idle(view: &ZoneView, action: &Action, active: VolumeId) -> bool {
     let owner = (view.hosts.iter()).find(|host| host.entry.host == action.host);
-    let read = owner.filter(|host| host.verdict == HostEvidence::Live && host.answered);
+    let read = owner.filter(|host| host.verdict == HostEvidence::Live && host.read);
     let Some(report) = read.and_then(|host| host.report.as_deref()) else {
         return false;
     };

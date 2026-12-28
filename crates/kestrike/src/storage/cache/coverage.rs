@@ -1686,7 +1686,19 @@ impl Coverage {
             return;
         }
         let (chunks, _) = value.entries.as_chunks::<ENTRY_LEN>();
-        self.reserve(chunks.len());
+        let mut more = chunks.len();
+        if self.full + self.deleted + more > self.limit() {
+            more = chunks
+                .iter()
+                .filter(|chunk| {
+                    let (key, interval) =
+                        entry_of(chunk).expect("entries_on checked every interval");
+                    let held = |other| interval.within(other);
+                    self.find(&key, self.hash(&key), held).is_none()
+                })
+                .count();
+        }
+        self.reserve(more);
         let mut hashes = [KeyHash(0); 32];
         for batch in chunks.chunks(hashes.len()) {
             for (hash, chunk) in hashes.iter_mut().zip(batch) {
@@ -1787,6 +1799,8 @@ struct Passed {
     throttled: usize,
     /// The writes that committed or failed their condition.
     answered: usize,
+    /// `unread` counts reads that returned `StoreError::Unavailable`.
+    unread: usize,
     unfenced: usize,
 }
 
@@ -2179,14 +2193,18 @@ impl Fencing {
             if fencing.complete() {
                 return Ok(fencing);
             }
-            if passed.unfenced > passed.throttled {
+            let held = match started {
+                Some(_) => passed.throttled + passed.unread,
+                None => passed.throttled,
+            };
+            if passed.unfenced > held {
                 calls -= pass;
             }
-            if passed.throttled == 0 {
+            if held == 0 {
                 most = most.saturating_mul(2);
                 continue;
             }
-            if passed.throttled * 2 >= passed.written {
+            if held * 2 >= passed.written + passed.unread {
                 most = passed.answered.max(1);
             }
             let within = match (started, client.pause(FENCE_WAIT_US)) {
@@ -2489,8 +2507,9 @@ impl Fencing {
             .map(|&page| Key::Page(self.shard, page))
             .collect();
         let mut refusal = None;
+        let bytes = self.coverage.limits.page_bytes;
         let mut shown = unfenced.iter();
-        let reads = client.read_until(&keys, |read| {
+        let reads = client.read_until(&keys, bytes, |read| {
             let page = *shown
                 .next()
                 .expect("the client shows one read for each key");
@@ -2510,10 +2529,11 @@ impl Fencing {
         // any store error does. The refused read, where there is one, is the last, and its withdrawal returns below,
         // ahead of any write.
         let mut basis = Vec::with_capacity(reads.len());
+        let mut unread = 0;
         for (page, read) in unfenced.into_iter().zip(reads) {
             match read {
                 Ok(read) => basis.push((page, read)),
-                Err(StoreError::Unavailable) => {}
+                Err(StoreError::Unavailable) => unread += 1,
                 Err(error) => return self.latched(Err(Withdraw::Store(error))),
             }
         }
@@ -2521,16 +2541,20 @@ impl Fencing {
             return self.latched(Err(withdraw));
         }
         let own = self.own;
-        let written = client.replace_all(basis.iter().map(|(_, read)| {
-            let next = CoveragePage {
-                fence: own,
-                ..read.value().clone()
-            };
-            (read, next)
-        }));
+        let written = client.replace_within(
+            bytes,
+            basis.iter().map(|(_, read)| {
+                let next = CoveragePage {
+                    fence: own,
+                    ..read.value().clone()
+                };
+                (read, next)
+            }),
+        );
         Arc::make_mut(&mut self.coverage).reserve_for(written.iter().flatten().map(Read::value));
         let mut passed = Passed {
             written: basis.len(),
+            unread,
             ..Passed::default()
         };
         for ((page, _), written) in basis.iter().zip(written) {
