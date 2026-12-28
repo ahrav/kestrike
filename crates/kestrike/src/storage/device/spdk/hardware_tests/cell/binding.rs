@@ -2168,7 +2168,7 @@ pub(crate) fn members_of(shape: &crate::storage::AttachShape) -> serde_json::Val
     })
 }
 
-/// The grant of the host's plan for the rates stated of a run's volume, beside the reservation limits the run's owner serves under. A rated run derives each of its bounds from the two; a run that states no rate derives them from the plan of no rate.
+/// The grant of the host's plan for the rates stated of a run's volume, beside the reservation limits the run's owner serves under. A rated run derives the bounds of its attach from the two: the command table and its shares, the read-ahead, the storage poll, the buffers and the open writes. A run that states no rate derives them from the plan of no rate.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Rated {
     pub(crate) host: crate::storage::HostGrant,
@@ -2188,6 +2188,20 @@ pub(crate) fn granted(
     rates: Option<(u64, u64)>,
     limits: ReservationLimits,
 ) -> Result<Option<Rated>, String> {
+    granted_by(kind, rates, limits, crate::host::plan::Plan::starting)
+}
+
+/// [`granted`] with `start` as the constructor that decides on the rates.
+///
+/// # Errors
+///
+/// Those of [`granted`].
+pub(crate) fn granted_by(
+    kind: &str,
+    rates: Option<(u64, u64)>,
+    limits: ReservationLimits,
+    start: crate::host::plan::sizing::Planner,
+) -> Result<Option<Rated>, String> {
     let Some((operations, bytes)) = rates else {
         return Ok(None);
     };
@@ -2195,12 +2209,12 @@ pub(crate) fn granted(
     let kind = DeviceKind::parse(kind)
         .ok_or_else(|| refused(format!("the product plans no start for the kind {kind}")))?;
     let rates = (Some(operations), Some(bytes));
-    let plan = plan_of(kind, rates, Some(limits), crate::host::plan::Plan::starting);
+    let plan = plan_of(kind, rates, Some(limits), start);
     let host = plan.map_err(|plan| refused(plan.to_string()))?.grant();
     Ok(Some(Rated { host, limits }))
 }
 
-/// The plan a run over a device of `kind` derives its bounds from: the plan of the rates `rated` holds, under its limits, or the plan of no rate. [`Plan::of`](crate::host::plan::Plan::of) makes it, which plans the table of a rate that [`granted`] admitted.
+/// The plan a run over a device of `kind` derives the bounds of its attach from: the plan of the rates `rated` holds, under its limits, or the plan of no rate. [`Plan::of`](crate::host::plan::Plan::of) makes it, which plans the table of a rate that [`granted`] admitted.
 ///
 /// # Errors
 ///

@@ -382,7 +382,7 @@ fn rates_of_256_000_operations_and_4_194_304_000_bytes_run_a_table_of_192_with_1
     let members = ["table_depth", "read_commands", "read_ops", "submit_burst"];
     let stated: Vec<_> = members.iter().map(|member| &product[*member]).collect();
     assert_eq!(stated, [192, 128, 128, 192]);
-    assert_eq!(product["open_writes"], ran["open_writes"]);
+    assert_eq!(ran["open_writes"], 32, "32 PUTs, each writing the one command of its object");
 
     let (selected, compared) = rated_run(record, None);
     assert_eq!(selected, Some(false), "judged with no rate");
@@ -625,6 +625,65 @@ fn a_stated_rate_takes_the_answer_of_an_owner_s_start_ahead_of_the_state_directo
     let unset = checked(&[]).unwrap();
     assert_eq!((unset.rated, unset.inputs.volume_rates), (None, None));
     assert!(!scratch.path().join("state").exists());
+}
+
+#[test]
+fn the_two_words_reach_an_attach_of_192_commands_and_128_reads_through_the_input_check() {
+    use super::clocked::Clocked;
+    use super::inputs_tests::{admitted, given};
+    use super::measure::{Granted, checked_over};
+    use super::measure_tests::on_low_cpus;
+    use super::owner::CellRig;
+    use super::shape::Arena;
+    use crate::storage::volume_fixture::facts_for;
+    use crate::storage::{AttachFacts, AttachShape, QueueGrant, ReportShare};
+    let scratch = Scratch::new();
+    let whole = admitted(&scratch);
+    let path = whole.get("KESTRIKE_CELL_WORKLOAD").unwrap().clone();
+    let made = std::fs::read_to_string(&path).unwrap();
+    let kinded = made.replace("\"kind\":\"made\"", "\"kind\":\"ebs\"");
+    assert_ne!(kinded, made);
+    std::fs::write(&path, kinded).unwrap();
+    let both = [("VOLUME_IOPS", "256000"), ("VOLUME_BYTES_PER_SEC", "4194304000")];
+    let stated = given(&whole, &both);
+    let var = |name: &str| stated.get(name).cloned().map(Into::into);
+    let planning: Granted = |kind, rates, limits| {
+        binding::granted_by(kind, rates, limits, crate::host::plan::Plan::of)
+    };
+    let sets = binding::patch_sets();
+    let read = on_low_cpus(|| checked_over(&var, Arena::Cell, sets, planning));
+    let read = read.unwrap_or_else(|refused| panic!("{refused}"));
+    assert!(!scratch.path().join("state").exists());
+    let rated = read.rated.expect("the plan's grant");
+    let rates = (rated.host.operations, rated.host.bytes);
+    assert_eq!(rates, (Some(256_000), Some(4_194_304_000)));
+    let report = ReportShare::of(rated.limits);
+    assert_eq!((report.commands, report.deadline_us), (2, 1_000_000), "the bounded draw's");
+
+    fn granting(capacity: u64) -> Option<AttachFacts> {
+        let (kind, _) = crate::host::plan::planned_shape("ebs");
+        let mut facts = facts_for(capacity, 262_144);
+        facts.kind = kind;
+        let pairs = AttachShape::queue_pairs(kind);
+        facts.identify.grant(QueueGrant { entries: 256, commands: 192, pairs });
+        Some(facts)
+    }
+    let shape = read.plan.shape;
+    let arena = shape.cell_arena(TestPlatform::heap(4096));
+    let storage = shape.storage(false).unwrap();
+    let mut rig = Sim::shaped(&arena, &shape);
+    rig.facts = Some(granting);
+    let clocks = Clocks::scripted().rated(Some(rated));
+    let mut clocked = Clocked::over(&mut rig, &clocks);
+    let authority = clocked.authority().unwrap();
+    let volume = clocked.try_attach(&storage, authority).unwrap();
+    super::owner::shut(&mut clocked, volume).unwrap();
+    assert_eq!(clocks.selected(), Some(true));
+    let (ran, product) = clocks.compared().expect("both objects");
+    assert_eq!(ran, product);
+    let members = ["table_depth", "read_commands", "read_ops"];
+    let stated: Vec<_> = members.iter().map(|member| &ran[*member]).collect();
+    assert_eq!(stated, [192, 128, 128]);
 }
 
 #[test]

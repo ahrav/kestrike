@@ -41,7 +41,9 @@ The command runs the phases, the bind, the release and the judge of the cell's m
 volume. It reads the variables of the cell's measure command as that command's usage text states them, less
 KESTRIKE_CELL_COMPARE, KESTRIKE_CELL_ENDS and KESTRIKE_CELL_CLOCK, which it ignores: it compares whole, runs
 five phases, attaches the cases' clock and keeps the harness's bounds where KESTRIKE_CELL_SHAPE is unset. It
-refuses a set KESTRIKE_CELL_STEP. Run the ignored case as root in the host's PID namespace:
+refuses a set KESTRIKE_CELL_STEP. It refuses a stated rate of the volume by both names, KESTRIKE_CELL_VOLUME_IOPS
+and KESTRIKE_CELL_VOLUME_BYTES_PER_SEC, ahead of the state directory: its attach derives no shape from a rate.
+Run the ignored case as root in the host's PID namespace:
   <test executable> --ignored --exact storage::device::spdk::hardware_tests::cell::plan_tests::composed::measure::measure --nocapture
 A run that enters a row starts a release test executable built with KESTRIKE_MEASURE_INSTALL_RUN=shipped, as
 the workload's rules file states, and its record then reads 1048576 at warm.install_run.
@@ -181,6 +183,12 @@ pub(super) fn checked(var: Var<'_>) -> Result<Checked, String> {
     let inputs = Inputs::read(var)?;
     if inputs.step.is_some() {
         return Err("KESTRIKE_CELL_STEP: the composed measure takes no step gate".to_owned());
+    }
+    if inputs.volume_rates.is_some() {
+        let names = binding::RATES;
+        return Err(format!(
+            "{names}: the composed measure takes no rate of its volume: its attach derives no shape from one"
+        ));
     }
     let upward = |part| part == std::path::Component::ParentDir;
     if inputs.state.components().any(upward) {

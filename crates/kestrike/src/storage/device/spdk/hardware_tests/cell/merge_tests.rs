@@ -2862,7 +2862,7 @@ fn a_merge_whose_run_or_unit_directory_overlaps_the_device_directory_is_refused_
     assert_eq!(of_unit(Overlap::StateUnread(denied)), listed);
 }
 
-const RECORD_KEYS: [&str; 52] = [
+const RECORD_KEYS: [&str; 53] = [
     "form",
     "run",
     "cycle",
@@ -2907,6 +2907,7 @@ const RECORD_KEYS: [&str; 52] = [
     "clock",
     "clock_cause",
     "shape_selected",
+    "shape_scope",
     "shape_run",
     "shape_product",
     "volume_rates",

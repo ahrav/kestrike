@@ -205,6 +205,8 @@ hit_bytes (gets that hit) and
 fill_bytes (fills acknowledged), with their sums; bound_ppm; the merged file's samples_sha256; refusal; and exit.
 It holds no serving: the merge reads a unit's serving for its form alone and writes none, so a merged record
 without it says nothing of the owner that ran, and each unit's own cell-record shows which owner did.
+It holds no shape_scope either: a unit's shape_selected, shape_run and shape_product cover that unit's attach
+alone, as the unit's own cell-record says under shape_scope.
 The merge reads no boot and no device: the operator hands it the directories of one run and keeps them stable
 from the units' runs to the merge, and the merge holds no defence against a directory replaced in between. Every
 unit ran on one host in one boot and read one monotonic clock; the operator holds the units to that, and the
@@ -871,6 +873,7 @@ struct Record {
     clock_cause: Option<String>,
     #[serde(deserialize_with = "stated")]
     shape_selected: Option<bool>,
+    shape_scope: String,
     #[serde(rename = "shape_run", deserialize_with = "stated")]
     _shape_run: Option<Map<String, Value>>,
     #[serde(rename = "shape_product", deserialize_with = "stated")]

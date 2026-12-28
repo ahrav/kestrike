@@ -2926,15 +2926,22 @@ pub(crate) fn collides(state: &Path, path: &Path) -> io::Result<bool> {
     Ok(crossed || owned(state, &located(path)?))
 }
 
+/// [`binding::granted`] evaluates the stated volume rates under the owner's reservation limits using `Plan::starting`.
+pub(crate) type Granted = fn(
+    &str,
+    Option<(u64, u64)>,
+    crate::storage::ReservationLimits,
+) -> Result<Option<binding::Rated>, String>;
+
 pub(crate) fn cell_checked(
     var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
 ) -> Result<Checked, String> {
-    checked_over(var, Arena::Cell, binding::patch_sets())
+    checked_over(var, Arena::Cell, binding::patch_sets(), binding::granted)
 }
 
 #[cfg(test)]
 pub(crate) fn checked(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Result<Checked, String> {
-    checked_over(var, Arena::Stand, binding::patch_sets())
+    checked_over(var, Arena::Stand, binding::patch_sets(), binding::granted)
 }
 
 /// A `candidate` run requires matching installed and committed patch sets because its sealed row uses the commit's native library. `patched` accepts every other class.
@@ -2959,6 +2966,7 @@ pub(crate) fn checked_over(
     var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
     arena: Arena,
     sets: (Option<&str>, &str),
+    granted: Granted,
 ) -> Result<Checked, String> {
     let cpus = cpus()?;
     startable(&cpus)?;
@@ -3042,7 +3050,7 @@ pub(crate) fn checked_over(
         #[cfg(test)]
         Arena::Stand => super::device::limits().map_err(|limits| limits.code)?,
     };
-    let rated = binding::granted(&workload.kind, inputs.volume_rates, limits)?;
+    let rated = granted(&workload.kind, inputs.volume_rates, limits)?;
     let selected = match arena {
         Arena::Cell => Record::selected(&workload.kind, rated.as_ref())?,
         #[cfg(test)]

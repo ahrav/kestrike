@@ -1588,7 +1588,7 @@ fn an_admitted_serial_of_another_form_is_refused_by_its_name() {
     assert!(!scratch.path().join("state").exists());
 }
 
-/// Each of the two rates is read by the rule of a count above 0, and one that is set without the other is refused by a line that names both. With neither set the reader holds no rate. Every refusal comes ahead of the state directory.
+/// If either rate fails the digits-only check of 1 to 18446744073709551615, or exactly one rate is set, validation names both rate variables before state-directory creation. If both are unset, `Inputs::read` returns no rate.
 #[test]
 fn a_rate_of_another_form_or_one_without_the_other_is_refused_by_name_and_neither_reads_as_no_rate()
 {
@@ -1606,7 +1606,9 @@ fn a_rate_of_another_form_or_one_without_the_other_is_refused_by_name_and_neithe
             "1.5",
             "18446744073709551616",
         ] {
-            let rule = "a whole number of digits alone, 1 to 18446744073709551615";
+            let rule = "a whole number of digits alone, 1 to 18446744073709551615: \
+                        KESTRIKE_CELL_VOLUME_IOPS and KESTRIKE_CELL_VOLUME_BYTES_PER_SEC are the two \
+                        rates a volume is provisioned for";
             let named = Some(format!("KESTRIKE_CELL_{name}: {rate}: {rule}"));
             let refused = refusal(&whole, &[(name, rate), (other, "4096")]);
             assert_eq!(refused, named, "{name} {rate:?}");
@@ -1629,6 +1631,9 @@ fn a_rate_of_another_form_or_one_without_the_other_is_refused_by_name_and_neithe
 const NUMBER: Option<&str> = Some("a whole number of digits alone, at most 18446744073709551615");
 const ABSOLUTE: Option<&str> = Some("an absolute path");
 const COUNT: Option<&str> = Some("a whole number of digits alone, 1 to 18446744073709551615");
+const RATE: Option<&str> = Some(
+    "a whole number of digits alone, 1 to 18446744073709551615: KESTRIKE_CELL_VOLUME_IOPS and KESTRIKE_CELL_VOLUME_BYTES_PER_SEC are the two rates a volume is provisioned for",
+);
 pub(crate) const EMPTIED: [(&str, Option<&str>); 20] = [
     ("RUN", Some("1 to 64 of A-Z a-z 0-9 . _ -")),
     ("CYCLE", NUMBER),
@@ -1667,8 +1672,8 @@ pub(crate) const EMPTIED: [(&str, Option<&str>); 20] = [
         "ADMITTED_SERIAL",
         Some("1 to 20 printable ASCII characters with no space and no ="),
     ),
-    ("VOLUME_IOPS", COUNT),
-    ("VOLUME_BYTES_PER_SEC", COUNT),
+    ("VOLUME_IOPS", RATE),
+    ("VOLUME_BYTES_PER_SEC", RATE),
 ];
 
 const BEHIND: [(&str, &str); 3] = [
