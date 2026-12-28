@@ -107,9 +107,9 @@ pub struct WarmReport {
     pub second_reads: u32,
     pub first_unread_unit: Option<u32>,
     pub first_unread_lsn: Option<u64>,
-    /// How the newest read that spans `first_unread_unit` ended without its bytes, and the newest one that spans
-    /// `first_unread_lsn`, as the load carries them. Each is `None` where the unit or the LSN is `None` and where
-    /// no read that spans it ended so: two completed reads returned other bytes, or no reader finished the load.
+    /// How the read that left `first_unread_unit` unread ended, and the one that left `first_unread_lsn` unread, as
+    /// the load carries them. Each is `None` where the unit or the LSN is `None` and where no failed read left it
+    /// unread: two completed reads returned other bytes, or no reader finished the load.
     pub first_unit_read: Option<ReadEnd>,
     pub first_lsn_read: Option<ReadEnd>,
     /// `suffix_overlong` counts the suffixes recorded longer than their region.

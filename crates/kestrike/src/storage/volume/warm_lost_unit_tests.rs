@@ -521,11 +521,11 @@ fn a_load_with_a_lost_unit_and_an_untrusted_clock_holds_and_its_line_prints_the_
     assert_eq!(store.borrow()[..], before[..], "the media are unchanged");
 }
 
-/// The open line of a held load ends in `first_unit_read` and `first_lsn_read`: how the newest read that left the
-/// lowest unread unit, and the lowest unread LSN, ended without its bytes. A device status prints as the driver
-/// returned it, a short transfer as `Short` with its byte count, and a field reads `-` where no read of the load
-/// left a unit or a block unread. A line that carries the counts alone prints neither field, and a carry that
-/// took one read's end for both fields would print the unit's status for the block.
+/// The open line of a refused load with at least one unit or block unread ends in `first_unit_read` and
+/// `first_lsn_read`: how the read that left the lowest unread unit, and the lowest unread LSN, unread ended. A device
+/// status prints as the driver returned it, a short transfer as `Short` with its byte count, and a field reads `-`
+/// where no failed read left a unit or a block unread. A line that carries the counts alone prints neither field,
+/// and a carry that took one read's end for both fields would print the unit's status for the block.
 #[test]
 fn a_held_load_s_open_line_names_how_the_read_of_its_lowest_unread_unit_and_of_its_lowest_unread_lsn_ended()
  {

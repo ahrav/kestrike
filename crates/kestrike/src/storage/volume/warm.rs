@@ -364,7 +364,8 @@ pub(super) fn read_len(buffer_len: u32, max_transfer: u32) -> u64 {
 }
 
 /// How a warm bootstrap's read of slot units or suffix blocks ended: with its bytes, or without them by the
-/// `ReadEnd` its terminal gave, which `Unreadable` carries where that end is the status Unrecovered Read Error.
+/// `ReadEnd` that its terminal or its final submit refusal gave. `Unreadable` carries the end where it is the status
+/// Unrecovered Read Error.
 pub(super) enum SlotEnd<'b> {
     Read(&'b [u8]),
     Failed(ReadEnd),

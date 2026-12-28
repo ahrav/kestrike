@@ -29,6 +29,9 @@ pub(crate) const FAILED_READ: ReadEnd = ReadEnd::Status(DeviceStatus::Kernel(-5)
 /// The end of a read in the NVMe status Unrecovered Read Error: status code type 2, status code 0x81.
 pub(crate) const UNRECOVERED_READ: ReadEnd =
     ReadEnd::Status(DeviceStatus::Nvme((2 << 9) | (0x81 << 1)));
+/// [`UNRECOVERED_READ`] with the do-not-retry bit, which a case gives the read of one unit alone.
+const UNRECOVERED_ALONE: ReadEnd =
+    ReadEnd::Status(DeviceStatus::Nvme((1 << 15) | (2 << 9) | (0x81 << 1)));
 
 pub(crate) fn tenure_of(possible: &PossiblyNamed) -> (Shard, u64) {
     possible.tenure
@@ -6254,12 +6257,10 @@ fn a_second_read_and_every_later_read_that_end_in_an_unrecovered_read_error_end_
     reader.complete(second, &bytes[at..at + second.byte_len() as usize]);
     let job = reader.unreadable(first, UNRECOVERED_READ).job();
     settle(reader.decode(), job);
-    // The read of a unit alone ends in the same status with the do-not-retry bit, which the window's read lacks.
-    let alone_end = ReadEnd::Status(DeviceStatus::Nvme((1 << 15) | (2 << 9) | (0x81 << 1)));
     let mut alone = Vec::new();
     while let Some(range) = reader.next_read() {
         alone.push(range);
-        let job = reader.unreadable(range, alone_end).job();
+        let job = reader.unreadable(range, UNRECOVERED_ALONE).job();
         settle(reader.decode(), job);
     }
     assert!(
@@ -6276,8 +6277,8 @@ fn a_second_read_and_every_later_read_that_end_in_an_unrecovered_read_error_end_
     assert!(!slot.installable() && slot.lost.is_empty());
     assert_eq!(
         slot.first_unit_read,
-        Some(alone_end),
-        "of the two reads that span unit 0, the load names the end of the newer one, the read of the unit alone"
+        Some(UNRECOVERED_ALONE),
+        "of the two failed reads that span unit 0, the load names the end of the read of the unit alone"
     );
     let decoded = first.byte_len() / IO_UNIT as u32;
     assert_eq!(
@@ -6290,8 +6291,8 @@ fn a_second_read_and_every_later_read_that_end_in_an_unrecovered_read_error_end_
 /// `second_window_load` reads the first window in full and returns the slot load, read counts for
 /// `[lost.0, misread.0]` in that order, and the second window's starting unit index. Both units count from that
 /// index. A read that covers unit `lost.0` ends in an unrecovered read error when `lost.1` holds the number of
-/// earlier reads that covered it. Each of the first `misread.1` reads that return unit `misread.0` fails that
-/// unit's check.
+/// earlier reads that covered it, in [`UNRECOVERED_ALONE`] where it reads that unit alone. Each of the first
+/// `misread.1` reads that return unit `misread.0` fails that unit's check.
 fn second_window_load(
     retries: u32,
     lost: (u32, std::ops::Range<usize>),
@@ -6322,7 +6323,13 @@ fn second_window_load(
         reads[0] += usize::from(covers(range, lost.0));
         reads[1] += usize::from(covers(range, misread.0));
         let job = if fails {
-            reader.unreadable(range, UNRECOVERED_READ).job()
+            let alone = range.byte_len() as usize == IO_UNIT;
+            let end = if alone {
+                UNRECOVERED_ALONE
+            } else {
+                UNRECOVERED_READ
+            };
+            reader.unreadable(range, end).job()
         } else {
             let misreads = covers(range, misread.0) && returned < misread.1;
             returned += usize::from(covers(range, misread.0));
@@ -6397,6 +6404,101 @@ fn a_second_read_that_ends_in_an_unrecovered_read_error_is_read_unit_by_unit_and
     let damage = load.damage.as_ref().expect("the unread units");
     assert_eq!(damage.unread, (base + 2..ck.units).collect::<Vec<_>>());
     assert!(load.lost.is_empty() && !load.installable());
+}
+
+/// The load names an end for its lowest unread unit only where a failed read left that unit unread. In the first two
+/// rows that unit's two completed reads differ and a read of its whole window failed on another unit, so a load that
+/// names the newest failed read over the unit fails there. In the last two the unit's reads alone fail, and the
+/// window's second read fails in another status or returns every unit, so a load that names the second read's end
+/// fails there.
+#[test]
+fn a_load_names_the_end_of_the_read_that_left_its_lowest_unread_unit_and_none_where_two_reads_differ()
+ {
+    let rows = [
+        ((4, 0..usize::MAX), (2, 1)),
+        ((4, 1..2), (2, 1)),
+        ((2, 0..usize::MAX), (4, 1)),
+        ((2, 0..4), (4, 1)),
+    ];
+    let named = rows.map(|(lost, misread)| {
+        let (load, _, base) = second_window_load(2, lost, misread);
+        let first = load.first_unread_unit().map(|unit| unit - base);
+        let lost: Vec<u32> = load.lost.iter().map(|unit| unit - base).collect();
+        (first, load.disputed_units, lost, load.first_unit_read)
+    });
+    let alone = Some(UNRECOVERED_ALONE);
+    assert_eq!(
+        named,
+        [
+            (Some(2), 1, vec![4], None),
+            (Some(2), 1, vec![], None),
+            (Some(2), 1, vec![2], alone),
+            (Some(2), 1, vec![], alone),
+        ]
+    );
+}
+
+/// A reader each of whose reads fails, under a budget of its own estimate, holds the same bytes for either count of
+/// retries and stays within the estimate, so no record of the failed reads grows with their number.
+#[test]
+fn a_reader_whose_every_read_fails_holds_the_same_bytes_for_either_count_of_retries() {
+    let count = 41 * 4 * 6;
+    let entries = entries(count);
+    let mut limits = load_limits(count);
+    limits.slot_count = 2 * count + 1200;
+    (limits.payload_end, limits.n_max) = (8 * limits.slot_count as u64, limits.slot_count);
+    let fresh = (1000..1400).map(|serial| suffix_entry(serial, count, 5, 0, &limits));
+    let levels = vec![fresh.map(Record::Insert).collect::<Vec<_>>()];
+    let (layout, ck, ancestry, _) = suffix_image_at(&entries, &levels, (&[], false), (0, false));
+    let shape = (4 * IO_UNIT as u64, 2);
+    let estimate = SlotReader::estimate(&layout, (ck, 0, &ancestry), (&limits, 4), shape).unwrap();
+    let failing = |retries: u32| {
+        let live = crate::instrument::live_bytes();
+        crate::instrument::reset_peak();
+        let mut reader = SlotReader::with_read_len(
+            (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
+            &layout,
+            shard(),
+            (ck, 0, &ancestry),
+            SUFFIX_READER,
+            (limits, &EngineBudget::new(estimate)),
+            routing(4),
+            shape,
+        )
+        .expect("the budget holds the estimate")
+        .reading_units(retries);
+        let mut reads = 0;
+        while !reader.done() {
+            if let Some(range) = reader.next_read() {
+                reads += 1;
+                let job = reader.unreadable(range, UNRECOVERED_READ).job();
+                settle(reader.decode(), job);
+            } else {
+                let job = reader.resume().or_else(|| reader.decode().work());
+                settle(reader.decode(), Some(job.expect("a read or a job is due")));
+            }
+        }
+        let held = crate::instrument::live_bytes().wrapping_sub(live);
+        let peak = crate::instrument::peak_bytes().wrapping_sub(live);
+        let load = reader.finish().expect("no helper failed");
+        let named = (load.first_unread_unit(), load.suffix.first_missed);
+        assert_eq!(named, (Some(0), Some(0)), "each unit and block is unread");
+        let ended = Some(UNRECOVERED_READ);
+        assert_eq!((load.first_unit_read, load.first_lsn_read), (ended, ended));
+        (reads, held, peak)
+    };
+    let (few, many) = (failing(1), failing(200));
+    assert_eq!(
+        many.0 - few.0,
+        199,
+        "premise: unit 0 takes each further retry"
+    );
+    assert_eq!(
+        (many.1, many.2),
+        (few.1, few.2),
+        "the bytes held and their peak"
+    );
+    assert!(many.2 <= estimate, "peak {} within {estimate}", many.2);
 }
 
 struct Windowed {

@@ -50,8 +50,8 @@ pub enum OpenReason {
 }
 
 /// `Unread` summarizes unread slot units and suffix blocks for a refused warm load. `unit_read` and `lsn_read`
-/// state how the newest read that spans `first_unit`, and the newest one that spans `first_lsn`, ended without its
-/// bytes; each is `None` where no read that spans it ended so.
+/// state how the read that left `first_unit` unread, and the one that left `first_lsn` unread, ended; each is
+/// `None` where no failed read left it so.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Unread {
     pub units: u32,

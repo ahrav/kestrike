@@ -1491,9 +1491,10 @@ pub struct SlotLoad {
     pub(crate) hand: Option<u32>,
     /// `second_reads` counts rereads when the decoder returns them for issuance, saturating at `u32::MAX`.
     pub second_reads: u32,
-    /// How the newest read that spans [`first_unread_unit`](Self::first_unread_unit) ended without its bytes, and
-    /// the newest one that spans the suffix's `first_missed` LSN, as the slot's reader recorded them. Each is
-    /// `None` where no read that spans it ended so, and in a load that no reader finished.
+    /// How the read that left [`first_unread_unit`](Self::first_unread_unit) unread ended, the unit's own read where
+    /// one failed, and how the one that left the suffix's `first_missed` LSN unread ended. Each is `None` where no
+    /// failed read left the place unread, as where its two completed reads returned other bytes, and in a load that
+    /// no reader finished.
     pub first_unit_read: Option<ReadEnd>,
     pub first_lsn_read: Option<ReadEnd>,
     /// The replay's patch, which the load holds until it is dropped: finishing a load then releases no large
