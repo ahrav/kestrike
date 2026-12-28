@@ -4,9 +4,11 @@
 //!
 //! Each run builds one client request table and upload core, publishes and retires a first upload, admits a
 //! successor of the same key on the same wire slot and drives it to READY, then delivers frames under the same
-//! session. The run returns what it observed and drops the table and the core before any test asserts, so a failed
-//! check unwinds through no fixture.
+//! session. Each upload hands its first fragment to a send before the owner's receipt or result of it arrives, as
+//! an owner that received the fragment would send them. The run returns what it observed and drops the table and
+//! the core before any test asserts, so a failed check unwinds through no fixture.
 
+use crate::storage::owner_fixture::arena;
 use crate::storage::{CacheVersion, EngineBudget};
 
 use super::client_namespace::ClientRequests;
@@ -14,6 +16,7 @@ use super::datagram::PeerId;
 use super::fetch::Releases;
 use super::frame::{Header, Kind, Status};
 use super::geometry::FRAGMENT_LEN;
+use super::memory::sources;
 use super::owner_tests::key;
 use super::requests::{RequestId, RequestTable};
 use super::serve::{Manifest, header, manifest_header};
@@ -168,6 +171,18 @@ fn prepared(
     Ok(wire)
 }
 
+/// Supplies fragment 0 of upload `id`, which is ready, and stages its DATA frame through a send that takes it.
+/// Returns whether the one frame went out.
+fn sends_fragment_zero(
+    core: &mut UploadCore<'_>,
+    requests: &mut ClientRequests<'_>,
+    id: RequestId,
+) -> bool {
+    let fragment = [0x5A; FRAGMENT_LEN as usize];
+    core.supply(requests, id, 0, &fragment).is_ok()
+        && core.data(requests, 8, |_, _, _, _| true) == 1
+}
+
 /// Publishes and retires a first upload, drives a successor of the same key on the same wire slot to READY,
 /// delivers each frame of `frames` under the wire identity `named` selects, then the successor's own PUT RESULT.
 ///
@@ -175,16 +190,19 @@ fn prepared(
 ///
 /// The name of the premise that did not form; the run then checked nothing.
 fn run(named: Named, frames: &[Late]) -> Result<Observed, &'static str> {
+    let shared = arena(2);
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20))
         .map_err(|_| "premise: the release table fits its budget")?;
     let mut budget = EngineBudget::new(1 << 20);
+    let slots = sources(&shared, 2, &mut budget)
+        .map_err(|_| "premise: the source slots fit their budget")?;
     let mut requests = ClientRequests::new(RequestTable::new(4, 1, 4), &releases, &mut budget)
         .map_err(|_| "premise: the request table fits its budget")?;
     let config = UploadConfig {
         retry_us: 1_000,
         attempts: 3,
     };
-    let mut core = UploadCore::new(config, Box::default(), &mut requests, &mut budget)
+    let mut core = UploadCore::new(config, slots, &mut requests, &mut budget)
         .map_err(|_| "premise: the upload core fits its budget")?;
 
     let first = core
@@ -204,6 +222,20 @@ fn run(named: Named, frames: &[Late]) -> Result<Observed, &'static str> {
         (RETIRED_SERIAL, RETIRED_BODY),
         0,
     )?;
+    let ready = Header {
+        grant: 1,
+        ..manifest_header(
+            Kind::PutReady,
+            retired,
+            key(6),
+            &manifest(RETIRED_SERIAL, RETIRED_BODY),
+        )
+    };
+    if !core.receive(&mut requests, SESSION, &ready, 25)
+        || !sends_fragment_zero(&mut core, &mut requests, first)
+    {
+        return Err("premise: the first upload sends its one fragment");
+    }
     let own_result = late_frame(Late::OwnResult, retired);
     if !core.receive(&mut requests, SESSION, &own_result, 30)
         || core.outcome(&requests, first) != Some(UploadOutcome::Published)
@@ -245,6 +277,11 @@ fn run(named: Named, frames: &[Late]) -> Result<Observed, &'static str> {
         || core.receipt(&requests, next) != Some(AT_READY)
     {
         return Err("premise: the successor is undecided at READY with its own receipt");
+    }
+    if !sends_fragment_zero(&mut core, &mut requests, next)
+        || core.receipt(&requests, next) != Some(AT_READY)
+    {
+        return Err("premise: the successor sends fragment 0 and keeps the receipt READY gave it");
     }
 
     let wire = match named {

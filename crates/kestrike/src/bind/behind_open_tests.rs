@@ -10,9 +10,9 @@ use std::rc::Rc;
 
 use super::authority_tests::{hold_files, hold_path, owner_records, owner_setup};
 use super::behind_open::{BehindOpen, STAND_IN_READ};
-use super::binder::{BindError, BindRequest, EniRequest, mappings_path};
-use super::binder_tests::{ALLOWLISTED, PEERS, new_binder, observed, untouched};
-use super::fixture::{ENI, ENI_BDF, FakeMetadata, Fixture};
+use super::binder::{BindError, mappings_path};
+use super::binder_tests::{new_binder, observed, request, untouched};
+use super::fixture::{ENI_BDF, FakeMetadata, Fixture};
 use super::held_directory::HeldDirectory;
 use super::mappings::{MAPPINGS_BYTES, MAPPINGS_NAME, Mappings, MappingsError};
 use super::record_step::{RecordStep, SCRIPT, Script, Scripted};
@@ -26,7 +26,7 @@ type Ask = (&'static str, String, bool);
 
 /// Dropping `StandIn` clears the calling thread's stand-in reader.
 #[must_use]
-struct StandIn {
+pub(super) struct StandIn {
     asked: Rc<RefCell<Vec<Ask>>>,
     thread: PhantomData<*const ()>,
 }
@@ -34,7 +34,7 @@ struct StandIn {
 impl StandIn {
     /// `nth` counts from zero among this thread's reads of `operation` through the object displayed as
     /// `opened`. The stand-in returns `Some(libc::ENOENT)` for that read and `None` for every other call.
-    fn not_found(operation: &'static str, opened: &str, nth: usize) -> Self {
+    pub(super) fn not_found(operation: &'static str, opened: &str, nth: usize) -> Self {
         assert!(
             STAND_IN_READ.with_borrow(Option::is_none),
             "a thread holds one stand-in reader at a time"
@@ -58,7 +58,7 @@ impl StandIn {
         }
     }
 
-    fn asked_of(&self, opened: &str) -> Vec<(&'static str, bool)> {
+    pub(super) fn asked_of(&self, opened: &str) -> Vec<(&'static str, bool)> {
         let asked = self.asked.borrow();
         let of = asked.iter().filter(|(_, object, _)| object == opened);
         of.map(|(operation, _, failed)| (*operation, *failed))
@@ -94,7 +94,7 @@ fn behind(operation: &'static str, opened: &str) -> Cause {
 
 fn scratch(name: &str) -> std::path::PathBuf {
     crate::scratch::own_dir(
-        &super::fixture::temp_base(),
+        &super::fixture::disk_temp_base(),
         &format!("behind-{name}"),
         0o700,
     )
@@ -230,17 +230,7 @@ fn bind_eni_beside(
 ) -> Result<Mappings, BindError> {
     let manifest = Fixture::manifest_of(&fixture.host);
     let metadata = FakeMetadata::new();
-    binder.bind(&BindRequest {
-        device: None,
-        eni: Some(EniRequest {
-            id: ENI,
-            peers: &PEERS,
-            metadata: &metadata,
-        }),
-        posture: ALLOWLISTED,
-        wc: &manifest,
-        others,
-    })
+    binder.bind(&request(false, true, &metadata, &manifest, others))
 }
 
 #[test]

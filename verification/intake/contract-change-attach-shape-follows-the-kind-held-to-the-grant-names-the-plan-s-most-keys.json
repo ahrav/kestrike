@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-attach-shape-follows-the-kind-held-to-the-grant-names-the-plan-s-most-keys",
+  "kind": "contract-change",
+  "changed": "The clause START-FITS of the invariant of attach-shape-follows-the-kind-held-to-the-grant names 1,834,944 keys as the most the plan admits, where it named 917,504. The plan lays out an entry for each key and 64 spare entries, where it laid out two entries a key, so the same 1,835,008 entries stand behind 1,834,944 keys. The clause's volume, journal, slot, coverage and terms of the charge are unchanged.",
+  "property_action": {
+    "action": "none",
+    "reason": "No clause is dropped and none is weaker: the clause states the same entries and the same charge under the key count that plans them. host::plan::tests::an_nvme_start_over_a_full_journal_holds_a_coverage_of_3_670_015_entries_in_its_budget holds it at 1,834,944 keys and reads one key more refused."
+  }
+}

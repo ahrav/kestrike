@@ -25,6 +25,15 @@ provisional numbers".
 
 ## ebs-hit-path
 
+**The unit's records are of older sources than this tree's.** The calibration record
+`campaign-perf/controls/ebs-hit-path.calibration.json` and the audit
+`campaign-perf/audit/ebs-hit-path.json` bind the files under `campaign-perf/bench/` and
+the cell's start recipe by blob, and files of both differ from those blobs in this
+tree. The freeze stage refuses the unit until it is enrolled anew. `check build`
+refuses this tree's recipe, whose section "A later build of the kind" holds no measure
+build line, so the contract's build command fails until the unit is enrolled anew. An
+enrollment needs a measured run on the unit's cell.
+
 One run is one measure run of the cell's committed measure command on the bound ebs
 volume of c-ebs-6: the workload `campaign-perf/bench/workload.json` with the seed the
 driver takes for the run, under the shape record `campaign-perf/bench/shape.json`, class
@@ -218,17 +227,18 @@ are of twenty runs of one build inside 55 minutes, with no block and no second b
 - Correctness command: `target/campaign-perf/check verify`, the check that `check build`
   publishes beside the measure, run as it stands so that every status the judge reads is
   the check's own. It makes one measure run that fails by an assertion (status
-  101) where the measure exits non-zero, where a get row of the saturation phase reads
-  `error`, or where that phase holds no hit; it exits 128, an unknown outcome that the
+  101) where the measure exits non-zero, where a get row of any phase reads
+  `mismatched`, where a get row of the saturation phase reads `error`, or where that
+  phase holds no hit; it exits 128, an unknown outcome that the
   campaign's judge reads as no assertion, where it starts no measure, where the run's
   samples file cannot be read whole in the writer's five phases, or where it cannot write
   one of its two lines to standard output, as where the reader of that output has gone:
   it writes each line through a locked standard output and ends at 128 on the first line
   before any measure starts, or on the last behind a verified run. Status 101 means a
-  refused result alone, one of the three assertions above. The measure compares
-  each hit chunk with its key's pattern and writes a mismatch as `error`; a device error
-  writes `error` too, so a candidate can be refused for a device fault and is never kept
-  on a wrong byte of a saturation get.
+  refused result alone, one of the four assertions above. The measure compares
+  each hit chunk with its key's pattern and writes a mismatch as `mismatched` and a
+  device error as `error`, so a candidate can be refused for a device fault and is never
+  kept on a wrong byte of a get.
 - The commit `check verify` hands the measure as `KESTRIKE_CELL_COMMIT`: the base commit
   that `CAMPAIGN_PERF_BASE_COMMIT` names, which `env_pass` carries to a judged command
   where the campaign's driver sets it, and otherwise the Git tree id of the checkout's
@@ -244,7 +254,8 @@ are of twenty runs of one build inside 55 minutes, with no block and no second b
   late, with its length kept, where the chunk's range ends at byte 65,536 of its buffer
   or beyond. `check verify` refuses it through an assertion, as the correctness command
   must refuse each row's oracle mutant. The survey's record on c-ebs-6 with the mutant in
-  place: `check build --survey` exits 0, and `check verify` exits 101, with 231,127 of the
+  place, of a measure that wrote a mismatch as `error`: `check build --survey` exits 0,
+  and `check verify` exits 101, with 231,127 of the
   saturation's 916,796 get rows reading `error`. The trigger is one the short workload
   reaches: the cell's records use windows of 8,192 bytes, so a get of the largest class
   (a payload of 241,059 bytes) hands its chunk from byte 232 of a 262,144-byte buffer,
@@ -353,11 +364,23 @@ holds.
   while a run directory under `CAMPAIGN_PERF_STATE_ROOT` holds such a mark of the current
   boot, or of no boot. A run killed between its bind and the cell's mark, or between its
   release's restore and the removal of its bind record, leaves the record `mappings` in
-  its state directory or in its handoff `cell-release/`: `check verify` and the driver
+  its state directory or in its handoff `cell-release/`, or leaves it in its state
+  directory as `cell-discard`, the name the cell's discard moves the record to ahead of
+  its removal: `check verify` and the driver
   start no measure while a run directory holds such a record of the current boot, or of
-  no boot, until the cell's pass that empties that directory or a reboot ends it. Each
+  no boot, until the cell's pass that empties that directory or a reboot ends it. A
+  reboot ends the hold of a mark or a record that states one well-formed boot ID, and of
+  no other entry: a mark or a record that states none, a record that states two or runs
+  past the cell's record bound, and an entry at one of those names that is no regular
+  file hold through a reboot, until the run directory is archived and removed behind
+  that reboot. The cell's pass refuses, and leaves in place, an entry at `cell-discard`
+  that it cannot read as a record or that stands beside a `mappings` file: with no
+  command of the cell running, the operator moves that entry to a free name outside the
+  state directory, leaves `mappings` where it stands and runs the pass again. Each
   reads a mark or a record through one descriptor opened without blocking and refuses one
-  whose device and inode differ from the entry it typed.
+  whose device and inode differ from the entry it typed. The scan of a run directory and
+  the cell's renames share no lock: the scan reads `mappings`, `cell-discard` and
+  `mappings` again, which holds a record that one rename moves between the two names.
 - A run directory that holds no stop mark and no bind record may be archived and removed
   between sessions; one that holds either stays until the host has rebooted or the cell's
   pass has emptied it. `check verify` starts no measure while the state root's file

@@ -686,6 +686,13 @@ fn cell_cases() -> Vec<String> {
     cases.extend(
         ["measure", "owner", "start", "stop"].map(|case| format!("{CELL}binding::kinds::{case}")),
     );
+    cases.extend(
+        [
+            "prepare", "start", "owner", "fill", "kill", "reuse", "check", "loop", "blank",
+            "return",
+        ]
+        .map(|case| format!("{CELL}binding::kinds::gated_{case}")),
+    );
     cases
 }
 
@@ -1106,13 +1113,18 @@ fn measure_setters(
             Some(bytes) => {
                 let mut joined = Vec::with_capacity(bytes.len());
                 let mut at = 0;
-                while let Some(&byte) = bytes.get(at) {
-                    if byte == b'\\' && bytes.get(at + 1) == Some(&b'\n') {
-                        at += 2;
-                    } else {
-                        joined.push(byte);
-                        at += 1;
-                    }
+                // One carriage return directly ahead of a line feed is part of that line's end, as a
+                // checkout that converts line endings writes it. Any other is a byte of its line.
+                while let Some(rest @ [byte, ..]) = bytes.get(at..) {
+                    at += match rest {
+                        [b'\\', b'\n', ..] => 2,
+                        [b'\\', b'\r', b'\n', ..] => 3,
+                        [b'\r', b'\n', ..] => 1,
+                        _ => {
+                            joined.push(*byte);
+                            1
+                        }
+                    };
                 }
                 joined.split(|&byte| byte == b'\n').any(|line| {
                     line.windows(name.len()).any(|part| part == name.as_bytes())
@@ -1227,8 +1239,6 @@ fn same(left: Option<&Value>, right: &Value) -> bool {
     left.is_some_and(|left| python::equal(left, right))
 }
 
-const ORDINARY_ALONE: [&str; 1] = ["cell_unit"];
-
 fn asan_entry(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     let declared = &loaded.declared;
     let mut problems = Vec::new();
@@ -1250,6 +1260,7 @@ fn asan_entry(loaded: &Loaded) -> Result<Vec<Text>, Error> {
             "net_unit",
             "failover_unit",
             "storage_unit",
+            "cell_unit",
         ]),
         "targets",
     );
@@ -1258,35 +1269,33 @@ fn asan_entry(loaded: &Loaded) -> Result<Vec<Text>, Error> {
         strings_value(&["bind", "native", "index"]),
         "modules of kestrike",
     );
-    let unit = |module: &str| {
+    let unit = |modules: &[&str]| {
         let mut object = crate::json::Object::new();
-        object.insert("modules", strings_value(&[module]));
+        object.insert("modules", strings_value(modules));
         object.insert("tests", Value::Array(Vec::new()));
         Value::Object(object)
     };
     expect(
         &["asan", "required", "net_unit"],
-        unit("net"),
+        unit(&["net"]),
         "witnesses of net_unit",
     );
     expect(
         &["asan", "required", "failover_unit"],
-        unit("failover"),
+        unit(&[FAILOVER.module, HOST.module]),
         "witnesses of failover_unit",
     );
     expect(
         &["asan", "required", "storage_unit"],
-        unit("storage"),
+        unit(&["storage"]),
         "witnesses of storage_unit",
     );
-    if at(declared, &["asan", "required", "cell_unit"]).is_some() {
-        let trees: Vec<&str> = CELL_UNIT.iter().map(|tree| tree.module).collect();
-        expect(
-            &["asan", "required", "cell_unit", "modules"],
-            strings_value(&trees),
-            "modules of cell_unit",
-        );
-    }
+    let trees: Vec<&str> = CELL_UNIT.iter().map(|tree| tree.module).collect();
+    expect(
+        &["asan", "required", "cell_unit"],
+        unit(&trees),
+        "witnesses of cell_unit",
+    );
     let shim = [
         "shim_tests::a_one_byte_header_read_is_reported_at_the_shim_frame",
         "shim_tests::the_golden_header_checksums_to_its_published_value",
@@ -1298,18 +1307,14 @@ fn asan_entry(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     );
     let targets = names(declared, &["asan", "targets"]);
     let unit_tests = names(&loaded.committed, &["ordinary", "kestrike", "unit_tests"]);
-    let sanitized: Vec<&String> = unit_tests
-        .iter()
-        .filter(|target| !ORDINARY_ALONE.contains(&target.as_str()))
-        .collect();
-    if targets.iter().skip(1).collect::<Vec<_>>() != sanitized {
+    if targets.iter().skip(1).collect::<Vec<_>>() != unit_tests.iter().collect::<Vec<_>>() {
         problems.push(Text::from(
-            "the asan entry's targets past spdk_sys are other than Kestrike's unit-test targets less cell_unit",
+            "the asan entry's targets past spdk_sys are other than Kestrike's unit-test targets",
         ));
     }
     let mut ignored = crate::json::Object::new();
     ignored.insert("spdk_sys", strings_value(&[]));
-    for target in ["kestrike", "net_unit", "failover_unit", "storage_unit"] {
+    for target in targets.iter().skip(1).map(String::as_str) {
         let mut tests = names(declared, &["ordinary", "kestrike", "ignored", target]);
         tests.extend(
             rows(loaded)
@@ -2662,10 +2667,14 @@ const FAILOVER_LIBRARY: [(&str, &str); 7] = [
     ("tenure_replay_tests.rs", "failover::tenure_replay_tests::"),
 ];
 
-const STORAGE_LIBRARY: [(&str, &str); 36] = [
+const STORAGE_LIBRARY: [(&str, &str); 39] = [
     ("barrier_tests.rs", "storage::barrier_tests::"),
     ("capture_replay_tests.rs", "storage::capture_replay_tests::"),
     ("churn_tests.rs", "storage::churn_tests::"),
+    (
+        "coverage_replay_tests.rs",
+        "storage::coverage_replay_tests::",
+    ),
     ("credit_model.rs", "storage::credit_model::"),
     ("device/arena_tests.rs", "storage::device::arena_tests::"),
     ("device/nic_tests.rs", "storage::device::nic_tests::"),
@@ -2704,10 +2713,12 @@ const STORAGE_LIBRARY: [(&str, &str); 36] = [
         "portable/segment_v2_tests.rs",
         "storage::portable::segment_v2_tests::",
     ),
+    ("prefix_replay_tests.rs", "storage::prefix_replay_tests::"),
     ("publication_model.rs", "storage::publication_model::"),
     ("publication_tests.rs", "storage::publication_tests::"),
     ("readiness.rs", "storage::readiness::authority_model::"),
     ("record/crc32c_tests.rs", "storage::record::crc32c_tests::"),
+    ("suffix_replay_tests.rs", "storage::suffix_replay_tests::"),
     (
         "volume/helpers_model.rs",
         "storage::volume::helpers_model::",
@@ -4827,8 +4838,8 @@ const SEARCHED: &str = "a report";
 ///
 /// The table holds no row for a target that the lane script hands no name to.
 const DECLARED: [Declared; 5] = [
-    ("TSAN_FILTERS", &["storage_unit"], false, true),
-    ("TSAN_POSITIVE", &["storage_unit"], true, false),
+    ("TSAN_FILTERS", &["storage_unit", "cell_unit"], false, true),
+    ("TSAN_POSITIVE", &["storage_unit", "cell_unit"], true, false),
     ("TSAN_CONTROL", &[], true, false),
     ("TSAN_FRAME", &[SEARCHED], false, false),
     ("LITMUS_TESTS", &[], true, true),
@@ -5505,12 +5516,9 @@ fn library_lists(loaded: &Loaded, target: &str, routings: &[Routing]) -> Vec<Tex
             let moved = if path.last() == Some(&"modules") {
                 routings.iter().any(|routing| routing.library_lacks(&name))
             } else {
-                let shared = path[0] == "ordinary";
                 routings.iter().any(|routing| {
                     let command = routing.prefixes.commands && routing.prefixes.kept(&name);
-                    routing.builds(&name)
-                        || routing.prefixes.names_tree(&name)
-                        || (shared && command)
+                    routing.builds(&name) || routing.prefixes.names_tree(&name) || command
                 })
             };
             if moved {

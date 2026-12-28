@@ -147,18 +147,58 @@ pub(crate) fn pools_with<P: super::os::Platform>(
     maintenance_len: u32,
     reservation: u32,
 ) -> BufferArena<P> {
-    let maintenance_len = maintenance_len.max(MAINTENANCE_LEN.with(std::cell::Cell::get));
-    pools_maintained(platform, read, receive, (1, maintenance_len), reservation)
+    let pools = specs_with(read, receive, maintenance_len, reservation);
+    arena_of(platform, &pools)
 }
 
 #[cfg(test)]
 pub(crate) fn pools_maintained<P: super::os::Platform>(
     platform: P,
+    read: (u32, u32),
+    receive: (u32, u32),
+    maintenance: (u32, u32),
+    reservation: u32,
+) -> BufferArena<P> {
+    arena_of(
+        platform,
+        &pool_specs(read, receive, maintenance, reservation),
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn arena_of<P: super::os::Platform>(platform: P, pools: &[PoolSpec]) -> BufferArena<P> {
+    let validated = buffer_config(pools).validate().expect("valid");
+    BufferArena::initialize(&validated, platform, &mut EngineBudget::new(usize::MAX))
+        .expect("arena")
+}
+
+#[cfg(test)]
+pub(crate) fn specs_with(
+    read: (u32, u32),
+    receive: (u32, u32),
+    maintenance_len: u32,
+    reservation: u32,
+) -> Vec<PoolSpec> {
+    let maintenance_len = maintenance_len.max(MAINTENANCE_LEN.with(std::cell::Cell::get));
+    pool_specs(read, receive, (1, maintenance_len), reservation)
+}
+
+#[cfg(test)]
+pub(crate) fn buffer_config(pools: &[PoolSpec]) -> BufferConfig<'_> {
+    BufferConfig {
+        hugepage: HugepageSize::TwoMiB,
+        nodes: NodeMask::from_nodes(&[0]).expect("node 0"),
+        pools,
+    }
+}
+
+#[cfg(test)]
+fn pool_specs(
     (read, read_len): (u32, u32),
     (receive, receive_len): (u32, u32),
     (maintenance, maintenance_len): (u32, u32),
     reservation: u32,
-) -> BufferArena<P> {
+) -> Vec<PoolSpec> {
     let mut pools = vec![
         PoolSpec {
             kind: PoolKind::ReadResponse,
@@ -183,15 +223,7 @@ pub(crate) fn pools_maintained<P: super::os::Platform>(
             buffer_len: 4096,
         });
     }
-    let validated = BufferConfig {
-        hugepage: HugepageSize::TwoMiB,
-        nodes: NodeMask::from_nodes(&[0]).expect("node 0"),
-        pools: &pools,
-    }
-    .validate()
-    .expect("valid");
-    BufferArena::initialize(&validated, platform, &mut EngineBudget::new(usize::MAX))
-        .expect("arena")
+    pools
 }
 
 #[cfg(test)]
@@ -433,11 +465,18 @@ impl super::ServingClock for ServingTime {
 ///
 /// # Panics
 ///
-/// When the bootstrap refuses or stays unfinished after 64 rounds; the outcome is read once more after the last.
+/// `bootstrap` checks the outcome once more after the final round. It panics if the bootstrap refuses or remains unfinished after 64 rounds plus one round per metadata unit in the prefix.
 #[cfg(test)]
 pub(crate) fn bootstrap(volume: &mut TestVolume<'_, '_>, control: &SimControl) {
     let mut out = Vec::with_capacity(16);
-    for round in 0..=ROUNDS {
+    let prefix = volume
+        .storage()
+        .pool()
+        .descriptor()
+        .geometry
+        .metadata_units();
+    let rounds = u64::from(ROUNDS) + prefix;
+    for round in 0..=rounds {
         match volume.metadata_outcome() {
             MetadataOutcome::Open => {
                 let feed = volume.storage().feed;
@@ -456,7 +495,7 @@ pub(crate) fn bootstrap(volume: &mut TestVolume<'_, '_>, control: &SimControl) {
             MetadataOutcome::Bootstrapping => {}
             outcome => panic!("the bootstrap ended {outcome:?}\n{}", control.describe()),
         }
-        if round == ROUNDS {
+        if round == rounds {
             break;
         }
         // Outside the controller's rounds, so a test's generated schedule orders the same rounds with or without the bootstrap before them.
@@ -497,12 +536,12 @@ pub(crate) const MEDIA: u64 = 1 << 22;
 #[cfg(test)]
 pub(crate) fn seeded_media(seed: u64) -> Media {
     use super::recovery::unwritten_tests::{led_root, led_unit, seed as fill};
-    use super::warm_sim::{PREFIX, block_unit, region};
+    use super::warm_sim::{block_unit, prefix, region};
     let store = media(MEDIA);
     let mut words = super::seeded::SplitMix64::new(seed);
     let roots = super::recovery::Layout {
         unit: IO_UNIT as u32,
-        metadata_units: PREFIX,
+        metadata_units: prefix(),
     };
     let mut bytes = store.borrow_mut();
     fill(&mut words, &mut bytes[..]);
@@ -875,6 +914,21 @@ pub(crate) fn root_formats(store: &Media, unit: u32) -> [Option<super::recovery:
         .map(|root| root.map(|(format, _)| format))
 }
 
+/// # Panics
+///
+/// Panics when either root of `store` does not decode or the two roots carry different format IDs.
+#[cfg(test)]
+pub(crate) fn committed_label(store: &Media) -> crate::failover::records::Label {
+    let [Some(id), Some(other)] = root_formats(store, IO_UNIT as u32) else {
+        panic!("the device holds two roots");
+    };
+    assert_eq!(id, other, "both roots carry one format ID");
+    crate::failover::records::Label {
+        state: crate::failover::records::LabelState::Committed,
+        id,
+    }
+}
+
 #[cfg(test)]
 pub(crate) use super::recovery::Undecodable as RootRefusal;
 
@@ -965,7 +1019,7 @@ pub(crate) fn probed_root(store: &Media, slot: super::recovery::Slot) -> RootPro
 }
 
 /// A tenure's fenced coverage holding version 0 of each key of `covered`.
-pub(crate) fn fenced(covered: &[[u8; 32]]) -> super::cache::coverage::Coverage {
+pub(crate) fn fenced(covered: &[[u8; 32]]) -> std::sync::Arc<super::cache::coverage::Coverage> {
     fenced_over(covered, (0, 0))
 }
 
@@ -973,7 +1027,7 @@ pub(crate) fn fenced(covered: &[[u8; 32]]) -> super::cache::coverage::Coverage {
 pub(crate) fn fenced_over(
     covered: &[[u8; 32]],
     (low, high): (u64, u64),
-) -> super::cache::coverage::Coverage {
+) -> std::sync::Arc<super::cache::coverage::Coverage> {
     use super::cache::coverage::{Coverage, Interval, Limits, merged};
     let limits = Limits {
         intervals: 4,
@@ -984,7 +1038,7 @@ pub(crate) fn fenced_over(
         crate::failover::records::CoveragePage::default(),
         |page, key| merged(&page, (*key, interval), limits).unwrap(),
     );
-    Coverage::of_pages(std::num::NonZeroU16::MIN, &[page])
+    std::sync::Arc::new(Coverage::of_pages(std::num::NonZeroU16::MIN, &[page]))
 }
 
 /// A layout over `storage`'s metadata units: three slots of two units, each holding one data unit's entries, the

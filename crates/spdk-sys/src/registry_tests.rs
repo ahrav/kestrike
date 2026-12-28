@@ -11,7 +11,7 @@
 use std::env;
 use std::format;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::string::String;
 use std::sync::OnceLock;
@@ -110,9 +110,27 @@ fn probe(plain: Option<&str>) -> String {
     let out = Path::new(env!("OUT_DIR"));
     let dir = out.join(format!("probe-{}", plain.unwrap_or("whole")));
     fs::create_dir_all(&dir).unwrap();
-    let stub = dir.join("stub.rs");
-    fs::write(&stub, "#![no_main]\n").unwrap();
     let binary = dir.join("probe");
+    link(out, "probe.o", &binary, plain, &[]);
+    let run = Command::new(&binary).output().unwrap();
+    assert!(
+        run.status.success(),
+        "the probe failed: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    String::from_utf8(run.stdout).unwrap().trim().into()
+}
+
+pub(crate) fn link(
+    objects: &Path,
+    object: &str,
+    binary: &Path,
+    plain: Option<&str>,
+    wrapped: &[&str],
+) {
+    let out = Path::new(env!("OUT_DIR"));
+    let stub = binary.with_file_name("stub.rs");
+    fs::write(&stub, "#![no_main]\n").unwrap();
     // The linker inherits the tunable through rustc's environment.
     let tunables = env::var("GLIBC_TUNABLES").map_or_else(
         |_| HUGE_PAGE_MALLOC.into(),
@@ -126,12 +144,18 @@ fn probe(plain: Option<&str>) -> String {
         .env("GLIBC_TUNABLES", tunables)
         .arg(&stub)
         .arg("-o")
-        .arg(&binary)
+        .arg(binary)
         .arg("-Cstrip=debuginfo")
         .args(["-Cprefer-dynamic", "-Crpath"])
+        .arg(format!("-Lnative={}", objects.display()))
         .arg(format!("-Lnative={}", out.display()))
         .arg(format!("-Lnative={}", out.join("archives").display()))
-        .arg("-lstatic:+verbatim=probe.o");
+        .arg(format!("-lstatic:+verbatim={object}"))
+        .args(
+            wrapped
+                .iter()
+                .map(|symbol| format!("-Clink-arg=-Wl,--wrap={symbol}")),
+        );
     let plan = fs::read_to_string(out.join("link-plan.txt")).unwrap();
     let mut plain_archives = 0;
     for line in plan.lines() {
@@ -177,14 +201,40 @@ fn probe(plain: Option<&str>) -> String {
         "the plain archive is not in the plan"
     );
     let linked = rustc.arg("-lstatic=spdk_sys_shim").status().unwrap();
-    assert!(linked.success(), "linking the probe failed");
-    let run = Command::new(&binary).output().unwrap();
+    assert!(linked.success(), "linking {object} failed");
+}
+
+/// The probe compiler inherits only `PATH`, `HOME`, and `TMPDIR` when set, isolating header
+/// lookup from the caller's `CPATH`.
+pub(crate) fn compiled_probe(
+    dir: &Path,
+    stem: &str,
+    source: &str,
+    flags: &[String],
+    wrapped: &[&str],
+) -> PathBuf {
+    let file = |extension: &str| dir.join(stem).with_extension(extension);
+    fs::write(file("c"), source).unwrap();
+    let kept = ["PATH", "HOME", "TMPDIR"]
+        .into_iter()
+        .filter_map(|name| env::var_os(name).map(|value| (name, value)));
+    let compiled = Command::new("cc")
+        .env_clear()
+        .envs(kept)
+        .args(["-c", "-fPIC"])
+        .args(flags)
+        .arg("-o")
+        .args([file("o"), file("c")])
+        .output()
+        .unwrap();
     assert!(
-        run.status.success(),
-        "the probe failed: {}",
-        String::from_utf8_lossy(&run.stderr)
+        compiled.status.success(),
+        "compiling {stem}.c: {}",
+        String::from_utf8_lossy(&compiled.stderr)
     );
-    String::from_utf8(run.stdout).unwrap().trim().into()
+    let binary = dir.join(stem);
+    link(dir, &format!("{stem}.o"), &binary, None, wrapped);
+    binary
 }
 
 #[test]

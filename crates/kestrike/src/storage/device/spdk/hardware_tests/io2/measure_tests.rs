@@ -136,11 +136,31 @@ pub(super) fn inputs(state: &Path, targets: bool) -> Inputs {
         shape: None,
         step: None,
         hugepages: None,
+        admitted_serial: None,
     }
 }
 
 pub(super) fn quoted(path: &Path) -> String {
     format!("'{}'", path.to_str().unwrap().replace('\'', r"'\''"))
+}
+
+/// Copying `/bin/sh` gives the runner an executable it owns for [`Tools::pinned`]'s ownership check.
+pub(super) fn shell_in(dir: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let shell = dir.join("sh");
+    std::fs::copy("/bin/sh", &shell).unwrap();
+    std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
+    shell
+}
+
+/// # Panics
+///
+/// `shell_pinned` panics if [`Tools::pinned`] refuses the copy.
+pub(super) fn shell_pinned() -> Result<Tools, String> {
+    let dir = Dir::new();
+    let pinned = Tools::pinned(&shell_in(dir.path()));
+    Ok(pinned
+        .unwrap_or_else(|refused| panic!("premise: the case's own shell is pinned: {refused:?}")))
 }
 
 /// The stand-in at `inputs.top` appends one line of arguments per run to `words`, the supplied targets file to `seen`, and the supplied samples digest to `judged`. Each run appends the digest at the capture samples path to `stood`, or `absent` if the path is missing. If the supplied digest matches the capture samples digest at setup or at judgment, the stand-in prints `capture` and exits with `status`. Otherwise, the stand-in prints the `none` arm's lines.
@@ -259,7 +279,7 @@ impl Run {
             capture,
             sealing,
             copies: (stored, std::cell::OnceCell::new()),
-            tools: Tools::pinned(Path::new("/bin/sh")).map_err(|_| "unpinned".to_owned()),
+            tools: shell_pinned(),
             spanned,
         }
     }
@@ -1578,7 +1598,7 @@ fn an_input_that_is_the_claim_mark_s_entry_by_device_and_inode_is_refused_inside
     let mark = format!("{IDENTITY}.tmp");
     let mappings = crate::bind::MAPPINGS_NAME;
     let staged = format!("{mappings}.tmp");
-    let added = ["cell-unstopped", OWNER, SCOPE, HANDOFF];
+    let added = ["cell-unstopped", OWNER, SCOPE, HANDOFF, "cell-discard"];
     let added_staging = added.map(|name| format!("{name}.tmp"));
     let first = [IDENTITY, mark.as_str(), mappings, staged.as_str()];
     let rows = (first.into_iter().chain(added)).chain(added_staging.iter().map(String::as_str));
@@ -1598,7 +1618,7 @@ fn an_input_that_is_the_claim_mark_s_entry_by_device_and_inode_is_refused_inside
         std::fs::remove_file(&entry).unwrap();
         refusals += 1;
     }
-    assert_eq!(refusals, 12, "each name and its staging name");
+    assert_eq!(refusals, 14, "each name and its staging name");
 
     let names = |all: &[Entry]| -> Vec<PathBuf> {
         all.iter()
@@ -2083,7 +2103,6 @@ fn an_input_that_is_a_hard_link_of_a_record_of_the_store_is_refused_ahead_of_the
     assert_eq!((named.get(), read.get()), (None, 1), "other numbers");
 }
 
-/// When an entry at a reserved name or its `.tmp` form shares the input's device and inode, `aliased_input` returns `None` for `cell-measures`, `cell-tape`, `bind.lock`, and their `.tmp` forms. For the remaining reserved names and their `.tmp` forms, it returns the input's variable name.
 #[test]
 fn the_names_compared_by_device_and_inode_are_the_cell_s_reserved_names_but_three() {
     use super::super::cell::binding::HANDOFF;
@@ -2109,6 +2128,7 @@ fn the_names_compared_by_device_and_inode_are_the_cell_s_reserved_names_but_thre
         ("state::OWNER", OWNER),
         ("state::SCOPE", SCOPE),
         ("binding::HANDOFF", HANDOFF),
+        ("binding::DISCARD", "cell-discard"),
     ];
     let named = |item: &'static str| match item.strip_prefix('"') {
         Some(quoted) => quoted.strip_suffix('"').expect(item),
@@ -3058,12 +3078,17 @@ fn a_refused_directory_s_entry_is_asked_again_behind_a_guard_that_another_holder
     assert_eq!(probes.get(), 0, "no owner lock taken and no device read");
 }
 
-/// A symlink retarget can invalidate `Overlap::Apart`. `entered_beside` therefore rechecks the directory opened by the guard and returns `Err("KESTRIKE_CELL_STATE")` on overlap before creating the lifecycle lock file or calling the probe.
+/// A symlink retarget can invalidate `Overlap::Apart`. `entered_beside` therefore rechecks the directory opened by the guard and refuses `KESTRIKE_CELL_STATE` on overlap before creating the lifecycle lock file or calling the probe.
 #[test]
 fn a_guarded_directory_that_overlaps_the_device_directory_is_refused_ahead_of_the_lifecycle_lock() {
     use super::super::cell::owner::{Overlap, overlap};
     use super::measure::entered_beside;
-    let refusal = Err("KESTRIKE_CELL_STATE".to_owned());
+    let refusal = |device: &Path| {
+        let device = device.display();
+        Err(format!(
+            "KESTRIKE_CELL_STATE: the directory the run holds: a directory apart from the device directory {device}: none at, inside or holding it"
+        ))
+    };
     let probes = Cell::new(0);
 
     let state = Dir::new();
@@ -3075,7 +3100,11 @@ fn a_guarded_directory_that_overlaps_the_device_directory_is_refused_ahead_of_th
     let before = entries(state.path());
     let user = owner(state.path());
     let refused = entered_beside(&own.base(), user, state.path(), |_| None, probe).map(|_| ());
-    assert_eq!(refused, refusal, "the device directory itself");
+    assert_eq!(
+        refused,
+        refusal(state.path()),
+        "the device directory itself"
+    );
     assert_eq!(entries(state.path()), before, "no lock file is made");
 
     let (first, second, links) = (Dir::new(), Dir::new(), Dir::new());
@@ -3096,7 +3125,11 @@ fn a_guarded_directory_that_overlaps_the_device_directory_is_refused_ahead_of_th
     let before = entries(device);
     let user = owner(&given.state);
     let refused = entered_beside(&given.base(), user, device, |_| None, probe).map(|_| ());
-    assert_eq!(refused, refusal, "a path led to the device directory");
+    assert_eq!(
+        refused,
+        refusal(device),
+        "a path led to the device directory"
+    );
     assert_eq!(entries(device), before, "no lock file is made");
     assert_eq!(probes.get(), 0, "no owner lock taken and no device read");
 }
@@ -3670,7 +3703,7 @@ fn an_unsynced_admission_with_no_identity_record_of_the_run_ends_with_exit_1_and
     assert!(custody.is_some(), "premise: the lock is taken again");
     let publishing = publishing_as(custody.as_ref(), retired, &line, &claim);
     assert!(publishing.is_none(), "no lock to publish under");
-    let tools = Tools::pinned(Path::new("/bin/sh")).map_err(|_| "unpinned".to_owned());
+    let tools = shell_pinned();
     let end = End {
         inputs: &inputs,
         kind: "made",
@@ -3783,7 +3816,7 @@ fn a_failed_identity_read_at_the_admission_keeps_the_run_from_publishing_and_rel
     );
     let publishing = publishing_as(custody.as_ref(), retired, &line, &claim);
     let locked = publishing.is_some();
-    let tools = Tools::pinned(Path::new("/bin/sh")).map_err(|_| "unpinned".to_owned());
+    let tools = shell_pinned();
     let end = End {
         inputs: &inputs,
         kind: "made",
@@ -5054,7 +5087,7 @@ fn a_run_whose_pin_of_its_output_names_was_not_read_is_cut_ahead_of_the_bind() {
     let held = (&binder as &dyn Steps, &guard);
     let released = unwound(&device, standing, held, u64::MAX);
     assert_eq!(binder.asked.get(), 0, "no release is asked");
-    let tools = Tools::pinned(Path::new("/bin/sh")).map_err(|_| "unpinned".to_owned());
+    let tools = shell_pinned();
     let end = End {
         inputs: &inputs,
         kind: "made",

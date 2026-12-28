@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-fleet-rerun-arm-queues-a-held-process-s-next-incarnation",
+  "kind": "contract-change",
+  "changed": "The invariant of fleet-rerun-arm-queues-a-held-process-s-next-incarnation in verification/obligations.json gains one clause and one limit, and the record's tests gain one case. The record's transition says that the impaired scenario, the detached-owner rows of the ended-attach table, the handoff case of a fence end inside the transfer and the declared-hold cases run with the arm on, and that every other standing history keeps it off, and no case the record listed shows a history's setting. The new clause: \"in the handoff case of a fence end inside the transfer, which sets the arm itself, the target's restart holds Unfenced at each of its first five incarnations and holds once in the host log, and its sixth incarnation refuses its local record\". The new limit: \"no case of this record asserts which standing histories run with the arm on: the fleet takes the arm from the scenario or from the row of the ended-attach table (Scenario::held_rerun, ended::rerun), a case can set it itself, and the cases of the impaired scenario, of the detached-owner rows and of the declared hold stand under their own records\". The case listed is net::takeover_history_tests::fleet::handoff_tests::a_fence_end_inside_the_transfer_holds_the_target_and_a_third_host_takes_the_shard_over, which the record of the handoff target lists as well. No code, case or rule text changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "fleet-rerun-arm-queues-a-held-process-s-next-incarnation",
+    "reason": "The invariant states the handoff case in the clause that begins \"in the handoff case of a fence end inside the transfer\" and the limit at the head of LIMITS. The listed case sets Fleet::held_rerun_rounds to the arm's 8 rounds, plays the handoff script with the fence's End inside the transfer, and asserts that the shard's blockers read Unfenced five times and then Local and that the host log holds one held entry of the shard for the target: the reruns behind that one hold are the arm's. The statement on the other histories stays in the transition as the setup the fleet makes, and the limit says that no case of this record holds it."
+  }
+}

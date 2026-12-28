@@ -556,6 +556,7 @@ fn the_counters_join_the_table_s_with_the_engine_s_last_report() {
         (None, None),
         "no turn has finished"
     );
+    assert_eq!(counters.poll_turns, 0, "no turn has reported");
     let refusals = AdmissionRefusals {
         request_pressure: 4,
         ..AdmissionRefusals::default()
@@ -575,6 +576,7 @@ fn the_counters_join_the_table_s_with_the_engine_s_last_report() {
     let counters = handle.counters();
     assert_eq!(counters.fetch, Some(FetchReport::default()));
     assert_eq!(counters.refusals, Some(refusals));
+    assert_eq!(counters.poll_turns, 1, "the one report's one turn");
     assert_eq!(
         counters.late_results, 3,
         "the driver's two and the table's one"
@@ -635,7 +637,7 @@ fn the_other_entry_s_buffer_stands(shell: &Shell) {
         lent.buffer().len(),
         (LIMITS.metadata_cap + LIMITS.body_cap) as usize
     );
-    shell.lock.unlend(lent);
+    shell.lock.unlend(lent).unwrap();
 }
 
 /// The table's end today, with a taken completion kept: behind the runtime's reference and every handle, the completion alone keeps the table with its other entry's buffer, and the table goes with the completion's drop.
@@ -715,7 +717,7 @@ fn the_last_handle_still_takes_an_unread_result() {
     assert!(table.upgrade().is_none());
 }
 
-/// The counters' two instants today: the engine's report is the last finished turn's and stays the same between two reads with no turn between them, while the table's two gauges are read at the call. On a table of one entry a loan and a refused second loan move `entries_in_use` and `busy` to one each, and the engine's report in the second read equals the first read's; another finished turn's report then replaces it. The strangers are the report's too: zero with no turn finished, then the count of the last finished turn, which a later turn's count replaces. A snapshot that drops the count reads zero behind a report of seven, and one that adds the reports up reads nineteen behind the second.
+/// The counters' two instants today: the engine's report is the last finished turn's and stays the same between two reads with no turn between them, while the table's two gauges are read at the call. On a table of one entry a loan and a refused second loan move `entries_in_use` and `busy` to one each, and the engine's report in the second read equals the first read's; another finished turn's report then replaces it. The strangers are the report's too: zero with no turn finished, then the count of the last finished turn, which a later turn's count replaces. A snapshot that drops the count reads zero behind a report of seven, and one that adds the reports up reads nineteen behind the second. The count of turns is the report's too: the same in two reads with no turn between them, and one more behind the next report.
 #[test]
 fn a_last_finished_turn_snapshot_stays_the_same_until_another_turn_finishes() {
     let shell = shell(1);
@@ -738,6 +740,7 @@ fn a_last_finished_turn_snapshot_stays_the_same_until_another_turn_finishes() {
     assert_eq!((first.entries_in_use, first.busy), (0, 0));
     assert_eq!(first.refusals, Some(finished(4).refusals));
     assert_eq!(first.strangers, 7);
+    assert_eq!(first.poll_turns, 1);
     let lent = handle.lend().expect("the one entry is free");
     assert_eq!(handle.lend().unwrap_err().cause, Refusal::Busy);
     let second = handle.counters();
@@ -757,10 +760,18 @@ fn a_last_finished_turn_snapshot_stays_the_same_until_another_turn_finishes() {
         ),
         "no turn finished between the two reads"
     );
+    assert_eq!(
+        second.poll_turns, 1,
+        "no turn finished between the two reads"
+    );
     shell.report(finished(9), None, 0);
     let third = handle.counters();
     assert_eq!(third.refusals, Some(finished(9).refusals));
     assert_eq!(third.strangers, 12, "the last turn's count, no sum");
+    assert_eq!(
+        third.poll_turns, 2,
+        "the second report's turn beside the first"
+    );
     assert_eq!((third.entries_in_use, third.busy), (1, 1));
     drop(lent);
 }
@@ -786,11 +797,12 @@ fn row(seed: u8) -> PeerRow {
             activations: u64::from(seed) + 4,
             active: Some(active),
         },
+        other_version: None,
     }
 }
 
 /// A finished turn's counters with nothing counted.
-fn quiet() -> driver::Counters {
+pub(super) fn quiet() -> driver::Counters {
     driver::Counters {
         fetch: FetchReport::default(),
         refusals: AdmissionRefusals::default(),
@@ -1118,32 +1130,31 @@ fn a_put_that_still_waits_in_its_entry_ends_not_started_at_its_deadline_and_at_t
     );
 }
 
-/// A put of three written bytes with `wait_us` to its deadline, drained by one turn of the polling side: its ticket, its start's key and the request the turn holds for it.
-fn driven_put(shell: &Arc<Shell>, wait_us: u64) -> (Ticket, Started, Submit) {
+/// A put of three written bytes with `wait_us` to its deadline, drained by one turn of the polling side: its ticket, its start's key, the request the turn holds for it, and the turn's time, which stands at or behind the put's attempt.
+fn driven_put(shell: &Arc<Shell>, wait_us: u64) -> (Ticket, Started, Submit, u64) {
     let handle = shell.handle();
     let lent = written(&handle, b"abc");
     let deadline_us = handle.now_us() + wait_us;
     let submitted = lent.put(KEY, 1, 1, 2, 1_000, 0, deadline_us);
     let ticket = submitted.expect("the table takes the put").ticket;
     let mut work = Vec::new();
-    shell.lock.drain(&mut work);
+    let (turn_us, _closed) = shell.lock.drain(&mut work);
     let Some(Work::Start { started, submit }) = work.pop() else {
         panic!("the turn starts the put");
     };
-    (ticket, started, submit)
+    (ticket, started, submit, turn_us)
 }
 
-/// The admission's report through the lock, in its three orders against the ending of a put the polling side holds. Published first, the stamp stands in the terminal a waiter writes, at the deadline and at the proven stop. With the waiter first, the terminal holds no stamp, the report that comes behind it changes nothing, and the ending stays the conservative one of a put a turn started: `Expired` or `Stopped`, not `NotStarted`. With the polling side's own terminal first, the completion reads that terminal's stamp.
+/// The admission's report through the lock, in its three orders against the ending of a put the polling side holds. Published first, the stamp stands in the terminal a waiter writes, at the deadline and at the proven stop. With the waiter first, the terminal holds no stamp, the report that comes behind it changes nothing, and the ending stays the conservative one of a put a turn started: `Expired` or `Stopped`, not `NotStarted`. With the polling side's own terminal first, the completion reads that terminal's stamp, and the report behind it is counted as refused.
 #[test]
 fn an_admission_is_carried_by_the_ending_it_was_published_ahead_of() {
-    let admitted_us = 7;
-    let admit = |scene: &Shell, started| {
+    // The count of the reports the table refused of one admission's publication. Each admission is reported at the time of the turn that started its put, as the polling side reports it: a time the table's check of a call's time against the request's attempt holds, where a fixed one stands before the attempt once the shell's clock has run past it.
+    let admit = |scene: &Shell, started, admitted_us| {
         let mut reports = vec![Report::Admitted {
             started,
             admitted_us,
         }];
-        let refused = scene.lock.publish(&mut reports);
-        assert_eq!(refused, 0, "an admission is refused nowhere");
+        scene.lock.publish(&mut reports)
     };
     // The waiter's read: a take, repeated to the put's deadline where the put is still pending.
     let ended = |scene: &Arc<Shell>, ticket| loop {
@@ -1164,30 +1175,34 @@ fn an_admission_is_carried_by_the_ending_it_was_published_ahead_of() {
     for (waiter, wait_us, end, outcome) in waiters {
         // The publication first.
         let scene = shell(1);
-        let (ticket, started, _held) = driven_put(&scene, wait_us);
-        admit(&scene, started);
+        let (ticket, started, _held, turn_us) = driven_put(&scene, wait_us);
+        assert_eq!(admit(&scene, started, turn_us), 0, "{waiter}");
         end(&scene);
         let completion = ended(&scene, ticket);
         assert_eq!(completion.outcome(), outcome, "{waiter}");
-        assert_eq!(completion.admitted_us(), Some(admitted_us), "{waiter}");
+        assert_eq!(completion.admitted_us(), Some(turn_us), "{waiter}");
         // The waiter first.
         let scene = shell(1);
-        let (ticket, started, _held) = driven_put(&scene, wait_us);
+        let (ticket, started, _held, turn_us) = driven_put(&scene, wait_us);
         end(&scene);
         let completion = ended(&scene, ticket);
-        admit(&scene, started);
+        assert_eq!(
+            admit(&scene, started, turn_us),
+            0,
+            "{waiter}: the entry still owes its terminal"
+        );
         assert_eq!(completion.outcome(), outcome, "{waiter}");
         assert_eq!(completion.admitted_us(), None, "{waiter}");
     }
-    // The terminal first: the polling side's own answer carries its own stamp, and a report behind it changes nothing.
+    // The terminal first: the polling side's own answer carries its own stamp, and a report behind it is refused, since the entry owes no terminal, and changes nothing.
     let scene = shell(1);
-    let (ticket, started, submit) = driven_put(&scene, FAR_US);
+    let (ticket, started, submit, turn_us) = driven_put(&scene, FAR_US);
     let mut terminal = Terminal::of(submit, Outcome::Published, scene.lock.now_us());
-    terminal.admitted_us = Some(admitted_us + 1);
+    terminal.admitted_us = Some(turn_us);
     let mut reports = vec![Report::Ended { started, terminal }];
     assert_eq!(scene.lock.publish(&mut reports), 0);
-    admit(&scene, started);
+    assert_eq!(admit(&scene, started, turn_us + 1), 1);
     let completion = ended(&scene, ticket);
     assert_eq!(completion.outcome(), Outcome::Published);
-    assert_eq!(completion.admitted_us(), Some(admitted_us + 1));
+    assert_eq!(completion.admitted_us(), Some(turn_us));
 }

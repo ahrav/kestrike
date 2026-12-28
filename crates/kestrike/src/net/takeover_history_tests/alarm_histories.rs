@@ -29,6 +29,9 @@
 //! `Owner::report_entry` builds over `Duties::observed`, and the driver seals each as one report. While every
 //! capture start is refused, the tenure owes its publication and the history fires `chain-at-cap` and
 //! `publication-stuck`; its twin, whose capture publishes, fires `chain-at-cap` alone.
+//!
+//! The histories of a duties-run tenure over a device that answers, stands behind a stopped process or stalls are
+//! in `device`.
 
 use super::*;
 use crate::failover::records::{ShardRecord, VolumeRecord};
@@ -44,6 +47,8 @@ use crate::storage::store::sim::Arm;
 use crate::storage::store::{Key, StoreError, Tallied, Tally};
 
 use super::fleet::alarms;
+
+mod device;
 
 /// The successor's process: its store client, the client's tally at the start of its served tenure, its volume's
 /// recovery status and the records it published.

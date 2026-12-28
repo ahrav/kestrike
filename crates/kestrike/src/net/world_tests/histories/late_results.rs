@@ -117,10 +117,10 @@ fn deadline_passed(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
 /// The history requires `Unknown` because the write is still pending at the judgment.
 fn judge_outcome(world: &mut Mixed<'_, '_, '_>, outcome: UploadOutcome) -> u64 {
     match outcome {
-        UploadOutcome::Published => fail(world, Obligation::History, PUBLISHED_EARLY),
+        UploadOutcome::Published => fail(world, Obligation::History, rule!(PUBLISHED_EARLY)),
         UploadOutcome::Unknown => mark(world, UNKNOWN),
         UploadOutcome::NotStarted | UploadOutcome::Failed(_) => {
-            fail(world, Obligation::History, NO_EFFECT)
+            fail(world, Obligation::History, rule!(NO_EFFECT))
         }
     }
 }
@@ -188,13 +188,15 @@ fn judge_in_time(world: &mut Mixed<'_, '_, '_>, outcome: UploadOutcome, accepted
     let crossed = captured(world, Kind::PutResult, false);
     match outcome {
         UploadOutcome::Published if unbacked(Some(outcome), accepted, crossed) => {
-            fail(world, Obligation::History, UNBACKED)
+            fail(world, Obligation::History, rule!(UNBACKED))
         }
         UploadOutcome::Published => mark(world, PUBLISHED),
         UploadOutcome::NotStarted | UploadOutcome::Failed(_) => {
-            fail(world, Obligation::History, UNPUBLISHED)
+            fail(world, Obligation::History, rule!(UNPUBLISHED))
         }
-        UploadOutcome::Unknown if accepted > 0 => fail(world, Obligation::History, UNPUBLISHED),
+        UploadOutcome::Unknown if accepted > 0 => {
+            fail(world, Obligation::History, rule!(UNPUBLISHED))
+        }
         UploadOutcome::Unknown => premised(world, false, PUBLISHED),
     }
 }
@@ -443,7 +445,7 @@ mod tests {
     /// counted, the run ends unsuccessful under `PUBLISHED` and records no violation.
     #[test]
     fn an_upload_released_in_time_fails_history_for_each_end_its_result_excludes() {
-        let unpublished = || Some(Failure::Violation(Obligation::History, UNPUBLISHED));
+        let unpublished = || Some(Failure::Violation(Obligation::History, rule!(UNPUBLISHED)));
         for root in [1, 250, 500] {
             assert_eq!(
                 ended_under(root, &FAILED, false),
@@ -472,7 +474,7 @@ mod tests {
                 ended_under(root, &COUNTED_OVER_A_DROP, true),
                 (
                     End::Done,
-                    Some(Failure::Violation(Obligation::History, UNBACKED))
+                    Some(Failure::Violation(Obligation::History, rule!(UNBACKED)))
                 ),
                 "{root}"
             );

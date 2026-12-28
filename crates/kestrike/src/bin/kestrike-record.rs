@@ -14,7 +14,7 @@ use std::process::ExitCode;
 
 use kestrike::failover::evidence::Pair;
 use kestrike::failover::identity::Key as ReservationKey;
-use kestrike::failover::loss::{FenceMark, Phase, Receipt, Request};
+use kestrike::failover::loss::{Cause, FenceMark, JudgedTenure, Phase, Receipt, Request};
 use kestrike::failover::records::{
     AttachmentEvent, CodecError, CoveragePage, CreationSource, EventKind, Label, LabelState,
     Layout, Lineage, Modification, NamedCheckpoint, Record, RecordedPair, ShardRecord, Suffix,
@@ -457,6 +457,8 @@ fn receipt_lines(out: &mut String, receipt: &Receipt) {
         held,
         released,
         fence,
+        judged,
+        cause,
     } = receipt;
     let Request {
         namespace,
@@ -488,6 +490,31 @@ fn receipt_lines(out: &mut String, receipt: &Receipt) {
         )
     });
     line(out, "fence", fence);
+    let judged = or_none(*judged, |tenure| {
+        let JudgedTenure {
+            owner,
+            attempts,
+            committed,
+        } = tenure;
+        let label = match committed {
+            true => "committed",
+            false => "uncommitted",
+        };
+        format!("owner {} attempts {attempts} label {label}", owner.get())
+    });
+    line(out, "judged", judged);
+    let cause = match *cause {
+        Cause::Loss => "loss".to_owned(),
+        Cause::OwnerLostUnfenced {
+            owner,
+            attempts,
+            run,
+        } => format!(
+            "owner-lost-unfenced owner {} attempts {attempts} run {run}",
+            owner.get()
+        ),
+    };
+    line(out, "cause", cause);
     line(out, "token", receipt.token());
 }
 
@@ -828,6 +855,11 @@ mod tests {
                 false,
             ),
         ];
+        let exit = Cause::OwnerLostUnfenced {
+            owner: Host::new(9).unwrap(),
+            attempts: 1,
+            run: 2,
+        };
         for (phase, wanted, held, released) in phases {
             let receipt = Receipt {
                 request: Request {
@@ -850,13 +882,32 @@ mod tests {
                     streak: 3,
                     origin_us: 41,
                 }),
+                judged: (!held).then(|| JudgedTenure {
+                    owner: Host::new(11).unwrap(),
+                    attempts: u32::from(released),
+                    committed: released,
+                }),
+                cause: match held {
+                    true => exit,
+                    false => Cause::Loss,
+                },
             };
             let out = printed(|out| receipt_lines(out, &receipt));
-            let fence = match held {
-                true => "fence: volume vol-0a streak 3 origin_us 41",
-                false => "fence: none",
+            let (fence, cause) = match held {
+                true => (
+                    "fence: volume vol-0a streak 3 origin_us 41",
+                    "cause: owner-lost-unfenced owner 9 attempts 1 run 2",
+                ),
+                false => ("fence: none", "cause: loss"),
+            };
+            let judged = match (held, released) {
+                (true, _) => "judged: none",
+                (false, true) => "judged: owner 11 attempts 1 label committed",
+                (false, false) => "judged: owner 11 attempts 0 label uncommitted",
             };
             assert_line(&out, fence);
+            assert_line(&out, judged);
+            assert_line(&out, cause);
             assert_line(&out, wanted);
             assert_line(&out, &format!("held: {held}"));
             assert_line(&out, &format!("released: {released}"));

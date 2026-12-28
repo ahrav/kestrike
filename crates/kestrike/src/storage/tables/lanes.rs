@@ -12,10 +12,15 @@
 //!   lane found them.
 //! - FOLD-ONCE: [`Tables::fold_lanes`] applies every effect a lane leaves pending exactly once: the summary bits of
 //!   each level-0 word a lane emptied, the lane's policy sublist spliced at the domain head in lane order, the slot
-//!   ledger, the capture membership count, the insertion clock at the last step a lane gave and the earliest
-//!   deadline.
-//!   A lane installs with the capture lock and the pool gate held by the caller, so the result equals installing the
-//!   same bindings one at a time in lane order.
+//!   ledger, the capture membership count, the insertion clock at the last step a lane gave, the earliest
+//!   deadline and, as the pool's kept run, the units of the longest `Held::Direct` extent a lane installed.
+//!   A lane installs with the capture lock and the pool gate held by the caller, so a fold whose `turn` is `None`
+//!   equals installing the same bindings one at a time in lane order.
+//! - TAIL-BY-SESSION: at a load's last install tick, the fold receives the load's writer session and, once every
+//!   lane is spliced, rotates the policy list so that its tail is the first linked slot at or above
+//!   [`drawn_slot`] for that session, wrapping to slot zero. The rotation keeps the list's cyclic order, so the
+//!   policy links equal the one-at-a-time install's rotated to the same tail. The search reads each slot's word at
+//!   most once.
 
 use std::sync::MutexGuard;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -57,6 +62,8 @@ pub(crate) struct Folded {
     pub(crate) installed: usize,
     /// The extent rows of the installed bindings.
     rows: u64,
+    /// The lane records the longest installed `Held::Direct` extent in units, or zero if none qualify.
+    longest: u32,
     /// The level-0 free words the lane emptied, the first inline, so a lane of one binding allocates nothing.
     emptied: (Option<usize>, Vec<usize>),
     /// The lane's policy sublist, newest first.
@@ -65,6 +72,14 @@ pub(crate) struct Folded {
     earliest: u32,
     /// The last insertion step the lane gave, or the clock it started from.
     last: u64,
+}
+
+/// The slot index where [`Tables::fold_lanes`] starts its search for the list's tail: `slots` scaled by bits 32 to
+/// 63 of `writer * floor(2^64 / φ)`, where φ is the golden ratio. For positive `slots`, the result lies in
+/// `0..slots`.
+fn drawn_slot(writer: u64, slots: usize) -> usize {
+    let fraction = writer.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32;
+    ((fraction * slots as u64) >> 32) as usize
 }
 
 /// The lane length for `slots` slots over `lanes` lanes: a multiple of 64.
@@ -135,6 +150,7 @@ impl<'t> Tables<'t> {
                 folded: Folded {
                     installed: 0,
                     rows: 0,
+                    longest: 0,
                     emptied: (None, Vec::new()),
                     head: POLICY_NONE,
                     tail: POLICY_NONE,
@@ -148,17 +164,20 @@ impl<'t> Tables<'t> {
     }
 
     /// Folds the lanes' pending effects into the tables, in lane order, consuming each, and returns whether the earliest deadline
-    /// lowered, which the caller publishes.
+    /// lowered, which the caller publishes. `turn` holds the writer session at a load's last install tick and `None`
+    /// at every earlier fold (TAIL-BY-SESSION).
     pub(in crate::storage) fn fold_lanes(
         &mut self,
         live: &Pool,
         _capture: &MutexGuard<'_, Capture>,
         folds: impl IntoIterator<Item = Folded>,
+        turn: Option<u64>,
     ) -> bool {
         let slots = self.records.len();
         let mut free = super::super::free::FreeSlots::attach(self.free_slots, slots);
         let (mut installed, mut rows, mut earliest, mut clock) =
             (0, 0, u32::MAX, live.insert_step.load(Ordering::Relaxed));
+        let mut longest = 0;
         for fold in folds {
             for &emptied in fold.emptied.0.iter().chain(&fold.emptied.1) {
                 free.emptied(emptied);
@@ -176,15 +195,39 @@ impl<'t> Tables<'t> {
             }
             installed += fold.installed;
             rows += fold.rows;
+            longest = longest.max(fold.longest);
             earliest = earliest.min(fold.earliest);
             clock = clock.max(fold.last);
         }
         self.state.ledger.free -= installed;
         self.state.ledger.resident += installed;
+        if let Some(writer) = turn.filter(|_| self.domain.head != self.domain.tail) {
+            let drawn = drawn_slot(writer, slots);
+            let linked = |&slot: &usize| word::checked(self.records[slot].word()) & LINKED != 0;
+            if let Some(member) = (drawn..slots).chain(0..drawn).find(linked) {
+                self.cut_at(member as u32);
+            }
+        }
         live.insert_step.store(clock, Ordering::Relaxed);
         live.eligible.fetch_add(installed, Ordering::Relaxed);
         live.member_rows.fetch_add(rows, Ordering::Relaxed);
+        live.telemetry().keep_run(self, u64::from(longest));
         installed > 0 && self.state.note_deadline(earliest)
+    }
+
+    /// Rotates the domain's list so that `member` is its tail and `member`'s tail-side neighbour its head, which
+    /// joins the old head and the old tail. A `member` that is the tail stays.
+    fn cut_at(&mut self, member: u32) {
+        let (head, tail) = (self.domain.head, self.domain.tail);
+        let below = self.policy_next[member as usize];
+        if below == POLICY_NONE {
+            return;
+        }
+        self.records[head as usize].set_prev(tail);
+        self.policy_next[tail as usize] = head;
+        self.policy_next[member as usize] = POLICY_NONE;
+        self.records[below as usize].set_prev(POLICY_NONE);
+        (self.domain.tail, self.domain.head) = (member, below);
     }
 }
 
@@ -306,10 +349,14 @@ impl Lane<'_> {
             "a free slot's word changed under the pool gate"
         );
         folded.installed += 1;
-        folded.rows += match Held::decode(restored.locator) {
-            Some(held) => held.extents(),
+        let held = match Held::decode(restored.locator) {
+            Some(held) => held,
             None => panic!("a restored binding's locator names neither an extent nor a sequence"),
         };
+        folded.rows += held.extents();
+        if let Held::Direct(extent) = held {
+            folded.longest = folded.longest.max(extent.len_units());
+        }
         Ok(())
     }
 

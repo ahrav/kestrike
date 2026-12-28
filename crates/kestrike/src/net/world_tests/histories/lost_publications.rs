@@ -106,7 +106,7 @@ fn publish_judged_published(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
 /// A lost volume publishes no fill: a publication breaks the rule.
 fn judge_lost(world: &mut Mixed<'_, '_, '_>, published: bool) -> u64 {
     if published {
-        return fail(world, Obligation::History, PUBLISHED_LOST);
+        return fail(world, Obligation::History, rule!(PUBLISHED_LOST));
     }
     mark(world, REFUSED)
 }

@@ -8,23 +8,66 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::batch_tests::{key, publish, ready};
+use super::AllocationId;
 use super::budget::WorkBudget;
 use super::free::{WINDOW, window_of};
-use super::lookup::LookupError;
+use super::lookup::{ACQUISITION, GUARD_STEPS, LookupError};
 use super::owner::Storage;
 use super::placed_claim_hint_tests::{Hinted, logged};
 use super::prefetch::READ_HINTS;
 use super::prepare::{DEPTH, PEEK, Preparation, SLOTS, STAGE};
-use super::publish_tests::{RETRIES, index_config, install_seam, one_chain, spread, storage};
+use super::publish_tests::{
+    BATCH_MAX, RETRIES, TRIES, budget, index_config, install_seam, one_chain, spread, storage,
+};
 use super::test_platform::TestPlatform;
 use crate::index::{
-    Bucket, DERIVATIONS, Identity, Key, KeyHasher, LANES, Lanes, SCALAR_PASSES, VECTOR_PASSES,
-    excludes, summary_bits,
+    Bucket, DERIVATIONS, HASH_CHARGE, Identity, Key, KeyHasher, LANES, Lanes, SCALAR_PASSES,
+    VECTOR_PASSES, excludes, summary_bits,
 };
 
 /// A deadline 100 seconds into the engine's nanosecond timeline.
 const DEADLINE: u64 = 100 * 1_000_000_000;
+/// The charge of one hit on the `ready` geometry, `D = 1`: the guard bundle,
+/// the hash, the prepaid chain bound of two visits and `14 (1 + D) + 2`
+/// comparisons, the matching candidate's identity and fingerprint checks, the
+/// acquisition's bundle and the two reservation attempts.
+pub(super) const HIT: usize = GUARD_STEPS + HASH_CHARGE + (2 + 30) + 2 + ACQUISITION + 2;
+
+/// The spreading seam gives each test key its own bucket, keeping lookup
+/// charges independent of the process's keyed state.
+pub(super) fn ready() -> Storage<TestPlatform> {
+    let slot_count = 16;
+    let limits = [16usize];
+    let index = crate::index::IndexConfig {
+        batch_max: BATCH_MAX,
+        ..index_config(&limits, (1, 1), 1)
+    };
+    let mut storage = storage(slot_count, &index);
+    install_seam(&mut storage, spread);
+    storage
+}
+
+pub(super) fn key(n: u8) -> Key {
+    [n; 32]
+}
+
+pub(super) fn publish(
+    storage: &Storage<TestPlatform>,
+    key: Key,
+    deadline: u64,
+    body: &[u8],
+) -> AllocationId {
+    let mut allocation = storage
+        .reserve(Some(4), Some(body.len()), &mut budget())
+        .unwrap();
+    allocation.mark_written();
+    allocation
+        .complete(key, deadline, &mut budget())
+        .ok()
+        .unwrap()
+        .publish(TRIES, &mut budget())
+        .unwrap()
+}
 
 fn generous() -> WorkBudget {
     WorkBudget::new(if cfg!(miri) { 4096 } else { 1024 })
@@ -181,7 +224,7 @@ fn a_foreign_context_routes_itself() {
 /// An indexed storage hashing with the keyed rounds of a fixed pair on the
 /// multi-key mechanism `lanes`.
 fn keyed(lanes: Lanes) -> Storage<TestPlatform> {
-    let limits = [16usize, 16];
+    let limits = [32usize, 32];
     let mut storage = storage(32, &index_config(&limits, (1, 1), 1));
     storage.install_hasher(
         KeyHasher::with_key_pair(0x0706_0504_0302_0100, 0x0f0e_0d0c_0b0a_0908).with_lanes(lanes),

@@ -23,7 +23,7 @@ fn blocked() -> BTreeMap<String, String> {
         .collect()
 }
 
-/// The bounds a credited report states for `case`: its command, its constants, its seconds and
+/// The bounds a credited report states for `case`: its command, what it ran under, its seconds and
 /// its result's facts, with the distinct count of `states` under `distinct`.
 fn bounds(case: &Made, blocked: &BTreeMap<String, String>) -> String {
     let command = match case.form {
@@ -33,8 +33,8 @@ fn bounds(case: &Made, blocked: &BTreeMap<String, String>) -> String {
         Form::Simulate => "simulate",
     };
     let mut members = format!(
-        "\"command\": \"{command}\", \"constants\": {}, \"seconds\": 1.0{}",
-        case.constants, case.tail
+        "\"command\": \"{command}\", {}, \"seconds\": 1.0{}",
+        case.stated, case.tail
     );
     if let Some(gate) = blocked.get(&case.name) {
         members.push_str(&format!(", \"blocked\": {gate}, \"credited\": false"));
@@ -146,6 +146,30 @@ fn words<'a>(scratch: &'a crate::paths::tests::Scratch, scenario: &Scenario) -> 
     [printed, derived, observed(scratch, scenario, "judge")]
 }
 
+/// The credited result of the suffix replay in `report` states what each trace ran under, apart from the steps the
+/// replay drives of it, and no constants of the case: the run whose uncertified limit binds, and one of the other
+/// limit.
+fn states_each_trace_s_bounds(report: &str, of: &str) {
+    let member = |held: &json::Object, key: &str| match held.get(key) {
+        Some(Value::Object(member)) => member.clone(),
+        other => panic!("{of}: {key} is no object: {other:?}"),
+    };
+    let cases = member(&parsed(report, of), "cases");
+    let replay = member(&cases, "suffix-replay");
+    assert_eq!(replay.get("constants"), None, "{of}");
+    let bounds = member(&replay, "trace_bounds");
+    for (trace, own) in [
+        (
+            "uncertifiedCap",
+            r#"{"BOUND": 9, "UNCERTIFIED": 2, "driven": 7}"#,
+        ),
+        ("tombLost", r#"{"BOUND": 8, "UNCERTIFIED": 4, "driven": 3}"#),
+    ] {
+        let stated = json::line_sorted(&Value::Object(member(&bounds, trace)));
+        assert_eq!(stated, own, "{of}: {trace}");
+    }
+}
+
 /// `credits` lays the scenario's evidence and holds each word to whole credit: `pins` prints the
 /// registry's entry of every case, and `judge` and `derive` report every case's bounds at code 0.
 fn credits(scenario: &Scenario, run: Option<Variables>) {
@@ -175,6 +199,7 @@ fn credits(scenario: &Scenario, run: Option<Variables>) {
         "{of}"
     );
     assert_eq!(judged.ended.out, format!("{report}\n"), "{of}");
+    states_each_trace_s_bounds(&judged.ended.out, of);
     assert_eq!(indented(&judged.read("report.json"), of), report, "{of}");
     let mut written = vec!["evidence/receipt.json", "evidence/report.json"];
     let mut evidence = judged.evidence_files(&judged.after);

@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use super::completion::{Completion, interrupted};
 use super::controls::control_runs;
 use super::envelope::ARCHIVE_ROWS;
-use super::evidence::{named, opened, read_committed, read_open};
+use super::evidence::{bytes_of, named, read_committed};
 use super::fault::Fault;
 use super::fuzz::{Logs, count, fuzz_completion_through};
 use super::lane_evidence::lane_evidence;
@@ -45,6 +45,9 @@ const INPUTS: [&str; 17] = [
     "peak-rss.txt",
     ARCHIVE_ROWS,
 ];
+
+/// The evidence file that names the commit a lane ran on: the commit's id and one line feed.
+pub(crate) const COMMIT_RECORD: &str = "commit.txt";
 
 /// The members of a selection report in which a saved report can differ from the judged one.
 const VERDICT_FIELDS: [&str; 6] = ["code", "credited", "cfg", "module", "rows", "targets"];
@@ -206,14 +209,15 @@ pub fn selection_args(
     Ok(Some(vec![text!("--cfg=", cfg)]))
 }
 
-/// `bytes_of` returns the bytes of the evidence file `name`, or `None` where no entry stands at
-/// the name.
-fn bytes_of(evidence: &Path, name: &str, limit: u64) -> Result<Option<Vec<u8>>, Fault> {
-    let path = named(evidence, name);
-    match opened(evidence, name)? {
-        Some(file) => read_open(file, &path, limit).map(Some),
-        None => Ok(None),
+/// `other_commit` returns `None` when `record` is `revision` followed by one line feed, and
+/// otherwise returns `Some` containing up to 80 bytes from the start of `record`,
+/// ASCII-escaped and enclosed in double quotes.
+pub(super) fn other_commit(record: &[u8], revision: &[u8]) -> Option<String> {
+    if record.strip_suffix(b"\n") == Some(revision) {
+        return None;
     }
+    let head = &record[..record.len().min(80)];
+    Some(format!("\"{}\"", head.escape_ascii()))
 }
 
 /// `Selected` holds the text the selector derives from a file's bytes or the error it returns
@@ -300,13 +304,19 @@ impl<'a> Held<'a> {
     ///
     /// # Errors
     ///
-    /// `record` returns the faults of [`Held::bytes`].
+    /// `record` returns the faults of [`Held::bytes`], and the crash of [`json_of`] for a parse
+    /// that found no room ([`Fault::found_no_room`]): such a read says nothing of the record,
+    /// so it is no record the parse refuses.
     fn record(&mut self, name: &str) -> Result<Value, Fault> {
         let path = named(self.evidence, name);
-        let parsed = self
-            .bytes(name)?
-            .and_then(|bytes| json_of(&path, &bytes, NUMBER_BYTES, json::try_parse).ok());
-        Ok(parsed.unwrap_or(Value::Null))
+        let Some(bytes) = self.bytes(name)? else {
+            return Ok(Value::Null);
+        };
+        match json_of(&path, &bytes, NUMBER_BYTES, json::try_parse) {
+            Ok(record) => Ok(record),
+            Err(crash) if crash.found_no_room() => Err(crash.into()),
+            Err(_) => Ok(Value::Null),
+        }
     }
 
     /// `digest` returns the recorded digest of `name`, or `None` for a recorded absence. A name
@@ -438,7 +448,14 @@ struct Judged {
 /// opens with `-` reads as a path. Where `held.selected` returns `Ok(None)` for `list.txt` or
 /// `ignored.txt`, where `run` or `exit_text` is `None`, or where `exit_text`
 /// is no exit code, no judgment runs and `unbound` names each such input; a judge that refuses
-/// its arguments gives one `unbound` reason with its exit.
+/// its arguments gives one `unbound` reason with its exit. Under `--cfg=ordinary`, `judged_selection`
+/// reads each name of `selector::record_names` through `held.selected` and, where there is one, adds
+/// `--outcomes=` with the evidence directory to the judge's words.
+///
+/// # Errors
+///
+/// `judged_selection` returns the faults of [`Held::selected`] and of [`written`], a parse of
+/// the judge's document that finds no room among them.
 fn judged_selection(
     top: &Path,
     cfg_args: &[Text],
@@ -474,6 +491,18 @@ fn judged_selection(
     if !unbound.is_empty() {
         return Ok(none(unbound));
     }
+    let ordinary = cfg_args.iter().any(|word| *word == "--cfg=ordinary");
+    let names = match ordinary {
+        true => selector::record_names(held.evidence),
+        false => Ok(Vec::new()),
+    };
+    let recorded = !matches!(&names, Ok(names) if names.is_empty());
+    let mut records = Vec::new();
+    for name in names.unwrap_or_default() {
+        if let Some(text) = held.selected(&name)? {
+            records.push((held.evidence.join(&name), text));
+        }
+    }
     let mut words = Vec::new();
     for word in cfg_args {
         words.push(word.to_os().ok_or_else(|| {
@@ -496,7 +525,16 @@ fn judged_selection(
         "--exit={}",
         exit_text.unwrap_or("None")
     )));
-    let inputs = |path: &Path| match served.iter().find(|(served, _)| served == path) {
+    if recorded {
+        let mut word = OsString::from("--outcomes=");
+        word.push(held.evidence);
+        words.push(word);
+    }
+    let served = served.iter().map(|(path, text)| (path, *text));
+    let served: Vec<(&PathBuf, &Selected)> = served
+        .chain(records.iter().map(|(path, text)| (path, text)))
+        .collect();
+    let inputs = |path: &Path| match served.iter().find(|(served, _)| *served == path) {
         Some((_, Ok(text))) => Ok(Cow::Borrowed(text)),
         Some((_, Err(error))) => Err(error.clone()),
         None => Err(selector::Error::Fault(text!(
@@ -514,9 +552,26 @@ fn judged_selection(
             usize::from(exit)
         )]));
     }
+    written(&out)
+}
+
+/// `written` reads the document the selection judge wrote: an object whose `report` is an
+/// object, with the run's `summaries` where they are an object.
+///
+/// # Errors
+///
+/// `written` returns a `ValueError` fault for an output that is no such document, and the
+/// crash `the selection judge wrote a document whose read found no room: <n> more bytes do not
+/// fit in memory` for a parse that the allocator refuses a reservation: such a read says
+/// nothing of the judgment, so it is no output of another form.
+fn written(out: &[u8]) -> Result<Judged, Fault> {
     let unread = || Fault::new("ValueError", "the selection judge wrote no judged document");
-    let document = str::from_utf8(&out).map_err(|_| unread())?;
-    let Ok(Value::Object(mut document)) = json::parse(document.trim_end_matches('\n')) else {
+    let document = str::from_utf8(out).map_err(|_| unread())?;
+    let read = json::try_parse(document.trim_end_matches('\n')).map_err(|unfit| {
+        let room = "the selection judge wrote a document whose read found no room: ";
+        Fault::no_room("Crash", text!(room, unfit.to_string()))
+    })?;
+    let Ok(Value::Object(mut document)) = read else {
         return Err(unread());
     };
     let Some(Value::Object(report)) = document.remove("report") else {
@@ -689,6 +744,21 @@ pub(super) fn derived(lane: &LaneRun<'_>, evidence: &Path) -> Result<(Value, Pas
             }
         },
     };
+    if matches!(job.to_str(), Some("workspace" | "loom" | "tlc"))
+        && let Some(record) = held.bytes(COMMIT_RECORD)?
+        && let Some(stated) = other_commit(&record, lane.revision.as_bytes())
+    {
+        let reason = text!(
+            "the evidence's ",
+            COMMIT_RECORD,
+            " holds ",
+            stated,
+            ", and the receipt's revision is ",
+            lane.revision.repr(),
+            ": the lane ran on another commit than the receipt would name"
+        );
+        return Err(Fault::new("Refusal", reason));
+    }
     let exit_text = held.text("exit.txt")?;
     let cfg_args = selection_args(lane.inventory, job, module)?;
     let exit_code = match &exit_text {
@@ -794,6 +864,9 @@ pub(super) fn derived(lane: &LaneRun<'_>, evidence: &Path) -> Result<(Value, Pas
         .collect(),
         None => Vec::new(),
     };
+    if *job == "loom" {
+        held.digest("loom-env.txt")?;
+    }
     let qualified = match job.to_str() {
         Some(job) if ENVELOPED.contains(&job) => Some(held.record("qualified.json")?),
         _ => None,

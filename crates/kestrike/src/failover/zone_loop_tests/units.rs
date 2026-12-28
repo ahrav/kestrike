@@ -25,7 +25,7 @@ use crate::failover::retire::Target;
 use crate::failover::standbys::{Census, Need};
 use crate::failover::zone_loop::actuate::Verdict;
 use crate::failover::zone_loop::plan::{ShardPlan, Step, Survey, Unit};
-use crate::failover::zone_loop::status::{Blocker, EnrollPhase, ShardState};
+use crate::failover::zone_loop::status::{Blocker, EnrollPhase, Limit, ShardState};
 use crate::storage::store::Key;
 use crate::storage::store::sim::Arm;
 
@@ -170,9 +170,14 @@ impl Held {
                 EnrollPhase::Attached,
             ];
             let number = held.shard.get();
+            let record = self.volume(number);
+            let view = survey.observation().zone.as_ref().ok();
+            let unread = view.is_some_and(|view| view.listing(record.volume).is_none());
+            let blocked = record.live(host).is_none() && unread;
             let named = self.shard(number).standby == Some(host);
-            let relisting = named && self.volume(number).enrolled(host).is_some();
-            if past.contains(&phase) && !relisting && !self.waited(survey, number, host) {
+            let relisting = named && record.enrolled(host).is_some();
+            let idle = blocked || relisting;
+            if past.contains(&phase) && !idle && !self.waited(survey, number, host) {
                 waiting.insert(number);
             }
         }
@@ -658,6 +663,31 @@ fn a_named_standby_whose_bare_slot_opens_beside_another_start_waits_for_its_unit
     takes_its_unit_behind_the_other_start(&mut cell);
 }
 
+#[test]
+fn a_named_standby_s_bare_slot_beside_an_unfenced_owner_gives_its_unit_to_the_other_start() {
+    use crate::failover::zone_loop::actuate::Reason;
+    let (mut cell, standby, _) = reserved_standby(1, true);
+    release_named(&mut cell, 1, standby);
+    let generation = cell.shard(1).generation.get();
+    super::unfenced::stamp(&cell, (generation << 32) | 3);
+    let (_, outcomes) = cell.tick();
+    let record = |outcome: &&crate::failover::zone_loop::actuate::Outcome| matches!(outcome.step, Step::RecordAttach { host, .. } if host == standby);
+    let waited: Vec<Verdict> = (outcomes.iter().filter(record))
+        .map(|outcome| outcome.verdict)
+        .collect();
+    assert_eq!(waited, [Verdict::Wait(Reason::OwnerNotReady)]);
+    assert_eq!(slot_host(&cell, 1), Some(standby));
+    assert!(cell.volume(1).live(standby).is_none());
+    let behind = cell.survey();
+    let plan = behind.plan();
+    assert_eq!((plan.shards[0].unit, plan.inflight), (Unit::Absent, 0));
+    let started: Vec<_> = (plan.steps.iter())
+        .filter(|step| reserves(step))
+        .map(Step::shard)
+        .collect();
+    assert_eq!(started, [shard(2)], "{plan:?}");
+}
+
 /// A named standby whose entry binds `bound`, which the attach step refuses, stays in the stuck set on its own
 /// slot and gives its unit to shard 2's start. The entry then binds the directory's instance again.
 fn binding_repaired(bound: Option<crate::failover::attachments::InstanceId>) {
@@ -718,7 +748,12 @@ fn restarted(cell: &mut Held, done: impl Fn(&Survey) -> bool) -> usize {
         if done(&survey) {
             return planned;
         }
-        assert_eq!(survey.plan().inflight, 1, "{:?}", survey.plan());
+        let (counted, warming) = (survey.plan().inflight, survey.plan().holds.warm_up);
+        assert!(
+            counted == 1 || (counted == 0 && warming),
+            "{:?}",
+            survey.plan()
+        );
         assert!(!attaches(&survey, 2), "{:?}", survey.plan().steps);
         planned += usize::from(!survey.plan().holds.warm_up);
     }
@@ -1100,6 +1135,11 @@ fn a_returned_slot_behind_a_start_under_a_device_hold_waits_and_counts_as_enroll
         );
         assert_eq!(held.blocker, Some(Blocker::DeviceFailureHold), "{held:?}");
         assert_eq!((waiting.unit, held.unit), (Unit::Waiting, Unit::Held));
+        let rows = &survey.status().shards;
+        let limits = (rows[0].limit, rows[1].limit);
+        assert_eq!(limits, (Some(Limit::EnrollInflightMax), None), "{rows:?}");
+        let unit = (shard(2), Host::new(holder).unwrap());
+        assert_eq!(survey.status().holders, Some(vec![unit]));
         past = round.part.enrolling_past;
         assert_eq!(past > 0, at > STUCK_TICKS, "{at}: {:?}", round.part);
     }
@@ -1253,4 +1293,48 @@ fn a_start_over_a_volume_whose_record_names_another_shard_leaves_its_unit_and_it
         let held_back: Vec<_> = plan.refused.iter().map(Step::shard).collect();
         assert_eq!(held_back, [shard(1)], "{plan:?}");
     }
+}
+
+#[test]
+fn a_waiting_slot_whose_attach_the_operator_s_hold_stops_names_no_limit() {
+    let (mut cell, _) = waiting_standby();
+    stall_other(&mut cell);
+    let survey = cell.survey();
+    let limit = Some(Limit::EnrollInflightMax);
+    assert_eq!(survey.status().shards[0].limit, limit);
+    let mut held = cell.fixture.listing.clone().unwrap();
+    held.version += 1;
+    held.zone_hold = true;
+    cell.fixture.listing = Some(held);
+    let under = cell.survey();
+    assert!(under.plan().holds.operator);
+    assert_eq!(under.plan().shards[0].unit, Unit::Waiting);
+    assert_eq!(under.status().shards[0].limit, None);
+}
+
+#[test]
+fn a_slot_host_with_no_entry_waits_under_a_listing_that_cannot_tell_and_holds_its_unit_again_behind_it()
+ {
+    let mut scene = Scene::new();
+    for event in [Event::Shows, Event::Closes, Event::Ages] {
+        scene.apply(event).unwrap();
+    }
+    assert!(scene.cell.last.contains(&1));
+    let host = slot_host(&scene.cell, 1).unwrap();
+    assert_ne!(host, scene.standby);
+    assert!(scene.cell.volume(1).live(host).is_none());
+    row_of(&mut scene.cell).push("i-unreadable".to_owned());
+    let blocked = scene.tick().unwrap();
+    assert_eq!(slot_host(&scene.cell, 1), Some(host));
+    assert!(scene.cell.volume(1).live(host).is_none());
+    let row = blocked.plan().shards[0];
+    assert!(
+        matches!(row.state, ShardState::Enrolling { host: of, .. } if of == host),
+        "{row:?}"
+    );
+    assert_ne!(row.unit, Unit::Held);
+    row_of(&mut scene.cell).retain(|id| id != "i-unreadable");
+    let listed = scene.tick().unwrap();
+    assert_eq!(slot_host(&scene.cell, 1), Some(host));
+    assert_eq!(listed.plan().shards[0].unit, Unit::Held);
 }

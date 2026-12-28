@@ -198,6 +198,8 @@ fn hold_name(record: &LocalRecord) -> String {
 /// Checks that the state directory is a 0700 directory of this process's
 /// user that passes `private_canonical`, with a canonical form outside
 /// `/run` and `/var/run`, and returns that user's ID when [`durable_type`] accepts the file system type result.
+/// The returned descriptor refers to the same open directory as the descriptor used for the identity and file
+/// system type checks.
 ///
 /// [`volatile`] checks the canonical path against `/run` and `/var/run` by path prefix and directory identity.
 /// The held descriptor ties the file system type check to the checked directory even if `state_dir` changes after
@@ -207,13 +209,16 @@ fn hold_name(record: &LocalRecord) -> String {
 ///
 /// The state directory check can report `OverflowUser` or `StateDirectory`.
 ///
-/// `authority_directory` returns `StateDirectory` when the directory fails the type, owner or mode check, when
+/// `held_authority_directory` returns `StateDirectory` when the directory fails the type, owner or mode check, when
 /// `private_canonical` refuses its path, when [`volatile`] reads the canonical path as volatile, and when a
 /// lookup fails: of the directory, of `/proc/self`, or of the canonical path or a directory above it. After a
-/// prefix miss, `authority_directory` returns `StateDirectory` if either root lookup fails with an error other
-/// than `NotFound`. `authority_directory` also returns `StateDirectory` if the open or descriptor metadata lookup
-/// fails, the directory identity changes, or [`durable_type`] rejects the file system type result.
-pub(crate) fn authority_directory(state_dir: &Path) -> Result<u32, AdmissionError> {
+/// prefix miss, `held_authority_directory` returns `StateDirectory` if either root lookup fails with an error other
+/// than `NotFound`. `held_authority_directory` also returns `StateDirectory` if the open, the descriptor metadata
+/// lookup or the descriptor's duplication fails, the directory identity changes, or [`durable_type`] rejects the
+/// file system type result.
+pub(crate) fn held_authority_directory(
+    state_dir: &Path,
+) -> Result<(u32, HeldDirectory), AdmissionError> {
     use std::os::fd::AsFd;
     let meta = fs::symlink_metadata(state_dir).map_err(|_| AdmissionError::StateDirectory)?;
     let owner = admitted_directory(state_dir, &meta)?;
@@ -226,18 +231,20 @@ pub(crate) fn authority_directory(state_dir: &Path) -> Result<u32, AdmissionErro
         return Err(AdmissionError::StateDirectory);
     }
     durable_type(super::binder::file_system_type(held.as_fd()))?;
-    Ok(owner)
+    let held =
+        HeldDirectory::duplicate(held.as_fd()).map_err(|_| AdmissionError::StateDirectory)?;
+    Ok((owner, held))
 }
 
-/// `durable_type` rejects failed type reads and file system types that [`tmpfs_or_ramfs`] identifies. In test
-/// builds, `durable_type` returns `Ok(())` for every input while the calling thread's `STAND_IN_ROOTS` is `Some`.
+#[cfg(test)]
+pub(crate) fn authority_directory(state_dir: &Path) -> Result<u32, AdmissionError> {
+    held_authority_directory(state_dir).map(|(owner, _)| owner)
+}
+
+/// `durable_type` rejects failed type reads and file system types that [`tmpfs_or_ramfs`] identifies.
 pub(super) fn durable_type(
     kind: std::io::Result<super::local_fs::Magic>,
 ) -> Result<(), AdmissionError> {
-    #[cfg(test)]
-    if STAND_IN_ROOTS.with_borrow(Option::is_some) {
-        return Ok(());
-    }
     durable(kind.map(tmpfs_or_ramfs))
 }
 
@@ -402,7 +409,7 @@ impl OwnerLock {
     ///
     /// `Instance` when the host shows no instance and boot as the binder stamps them
     /// (`Host::shown_instance_and_boot`): an ID's file cannot be read, a mount covers its lookup, or the thread's
-    /// mount table cannot be read or checked. `Binding` when the file mismatches the host's instance or boot, when
+    /// mount table cannot be read or fails its check. `Binding` when the file mismatches the host's instance or boot, when
     /// `record` names another instance, and when the file holds no device entry of `record`'s volume.
     pub(crate) fn restart_authority(
         &self,
@@ -591,6 +598,11 @@ impl OwnerLock {
     /// path conditions only at the time of the reads. The lock's record reads, writes and removals that follow the
     /// check resolve their names in the held directory, whatever directory the path names by then.
     ///
+    /// A held descriptor that reads `tmpfs` or `ramfs` is refused with `StateDirectory` where no earlier refusal
+    /// stands, since a reboot discards a memory file system wherever it is mounted. `local_fs::local` rejects
+    /// `ramfs`. It accepts `tmpfs`, and so does `OwnerLock::acquire` through `HeldDirectory::is_local`, so
+    /// [`durable_type`] refuses `tmpfs` here, behind the identity check.
+    ///
     /// Before walking the path, the check rejects a saved path that [`volatile`] classifies as volatile and a
     /// held directory that [`held_volatile`] classifies as volatile. `volatile` checks the saved path first:
     /// replacing an ancestor can redirect the walk outside the volatile root. `held_volatile` follows the held
@@ -659,7 +671,7 @@ impl OwnerLock {
     ///
     /// The errors of [`verified_assignment`](Self::verified_assignment); `Instance` for a host that shows no
     /// instance and boot as the binder stamps them (an ID file that cannot be read, a mount over an ID's lookup, a
-    /// mount table that cannot be read or checked), an instance `metadata` does not confirm and an assignment
+    /// mount table that cannot be read or fails its check), an instance `metadata` does not confirm and an assignment
     /// that names another instance; `Volume` for a mappings file that cannot be read or holds no NVMe mapping and
     /// `Binding` for one that is not of this instance and boot; and the admission checks' errors.
     pub fn admitted_binding(
@@ -824,7 +836,7 @@ impl OwnerLock {
     ///
     /// The host's instance and boot are the pair the binder stamps (`Host::shown_instance_and_boot`): `binding`
     /// returns `Instance` where the host shows no such pair, for an ID file that cannot be read, a mount over an
-    /// ID's lookup or a mount table that cannot be read or checked.
+    /// ID's lookup or a mount table that cannot be read or fails its check.
     fn binding(
         &self,
         host: &Host,
@@ -999,7 +1011,7 @@ impl crate::failover::fresh::LocalRecords for FreshRecords<'_> {
     /// mappings file to its instance and boot, as the binder stamps them (`Host::shown_instance_and_boot`). Once
     /// the directory check has passed and ahead of its write of the local record, it returns `Instance` where the
     /// host shows no such pair: an ID's file cannot be read, a mount covers its lookup, or the thread's mount table
-    /// cannot be read or checked. It returns `Retained` for a refused attachment once the checks ahead of its read
+    /// cannot be read or fails its check. It returns `Retained` for a refused attachment once the checks ahead of its read
     /// of the refusal marker have passed; an earlier error of those checks says nothing of a retained refusal.
     fn persist(
         &mut self,
@@ -1068,12 +1080,13 @@ impl crate::failover::fresh::LocalRecords for FreshRecords<'_> {
             self.lock
                 .retained_refusal(owner, record.binding(), record.pair().key.incarnation())
         };
-        let write = || stands().and_then(|_| self.lock.write_record_file(&name, record));
-        let mut retained = write();
-        // A directory open or sync can fail after the rename makes the marker visible. If the marker is still
-        // present, retry the full write once.
+        let write = || self.lock.write_record_file(&name, record);
+        let mut retained = stands().and_then(|_| write());
+        // The rename makes a marker visible ahead of the directory open and sync, either of which can fail the
+        // write. After `stands()` confirms the marker, the retry proceeds directly to `write()`, and `retained`
+        // keeps the first attempt's error when that write fails.
         if retained.is_err() && stands() == Ok(true) {
-            retained = write();
+            retained = write().or(retained);
         }
         // The cleanup acts in the directory the lock holds, also where the directory check refused the path, and
         // an absent record counts as removed only behind that directory's sync.

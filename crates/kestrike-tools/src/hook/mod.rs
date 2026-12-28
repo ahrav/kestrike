@@ -20,7 +20,7 @@ mod reads;
 mod table;
 
 pub use failure::Failure;
-pub use guard::{Record, account_number, account_numbers, host_value, record_values};
+pub use guard::{Record, account_number, account_numbers, host_value, record_values, unhosted};
 pub use members::Members;
 pub use plan::{Plan, Skipped};
 pub use reads::{Probe, SENT_LIMIT, destination_refs, ignored_tests};

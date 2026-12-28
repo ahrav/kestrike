@@ -1,6 +1,6 @@
 use std::ffi::OsString;
 use std::fs;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
 
 use super::super::admit::{Checkout, WORKFLOW};
@@ -11,21 +11,32 @@ use super::super::pointer_sides::Tree;
 use super::super::quint_cases::Runner;
 use super::super::quint_declaration::QuintDeclaration;
 use super::super::row::{Arm, Mutant, Run, verdict};
+use super::super::row_copy::Scratch as ScratchCopy;
+use super::super::row_copy_tests::Temporary;
 use super::super::row_receipt::Outcome;
 use super::super::starts::Starts;
+use super::super::unheld::LANE_SCRIPT;
 use super::{
-    BEHIND_THE_LANE, HOSTED_STEPS, LANE_ENVIRONMENT_RECORD, Loom, RERUN_BUILD, WORKFLOW_VALUES,
-    bound, bracketed, library, overridden, reruns,
+    BEHIND_THE_LANE, Build, HOSTED_STEPS, LANE_ENVIRONMENT_RECORD, LIBRARY, Loom, RERUN_BUILD,
+    Rerun, WORKFLOW_VALUES, bound, bracketed, library, overridden, rerun, reruns,
 };
 use crate::environ::{self, Environ};
 use crate::json::{self, Text, Value};
+use crate::measurement_frame::tracked_tree::{self, commit, repository};
+use crate::ownership::foreign_toolchain_paths;
 use crate::paths::tests::Scratch;
+use crate::temp_dir::make_temp_dir;
 
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 const MODULE: &str = "route_model";
 const PASSING: &str = "net::route_model::a_read_takes_one_binding";
 const CONTROL: &str = "net::route_model::negative_control_a_read_tears";
 const SEARCH: &str = "search loom v0.7.2: no LOOM_ variable in the lane's environment";
+/// `EMPTY_RECORD` is the SHA-256 digest of an empty `loom-env.txt`.
+const EMPTY_RECORD: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+const KEPT_VARIABLE: &str = "LOOM_MAX_PERMUTATIONS=1\n";
+/// `KEPT_RECORD` is the SHA-256 digest of [`KEPT_VARIABLE`].
+const KEPT_RECORD: &str = "167e19fc515ff65d72df0532cdb3e8be91a15575acce7e17c2134dce51388f6e";
 
 fn inventory() -> Value {
     let text = r#"{"loom": {"route_model": {"target": "replay"}, "twice_model": {"target": "shared"},
@@ -176,11 +187,15 @@ fn a_row_of_the_loom_lane_ends_in_each_outcome_by_the_lane_s_judgment() {
 fn the_search_is_read_from_the_run_s_evidence_and_a_run_that_states_none_gives_no_verdict() {
     let scratch = Scratch::new("row-loom-search");
     let evidence = scratch.0.as_path();
-    let receipt = |pins: &str| {
-        let text = format!(r#"{{"tool": {{"name": "cargo test", "provenance": [{pins}]}}}}"#);
+    let bound = |pins: &str, digest: &str| {
+        let text = format!(
+            r#"{{"inputs": {{"loom-env.txt": "{digest}"}}, "tool": {{"name": "cargo test", "provenance": [{pins}]}}}}"#
+        );
         json::parse(&text).expect("a receipt")
     };
-    let pinned = receipt(r#""- rustc 1.99.0", "- loom v0.7.2", "- release codegen units 16""#);
+    let receipt = |pins: &str| bound(pins, EMPTY_RECORD);
+    let pins = r#""- rustc 1.99.0", "- loom v0.7.2", "- release codegen units 16""#;
+    let pinned = receipt(pins);
     let unstated = "the lane run states no effective search of Loom, so it gives no verdict: ";
     let refused = |receipt: &Value, why: &str| {
         let reason = reason(Loom.search(evidence, receipt, false));
@@ -189,9 +204,9 @@ fn the_search_is_read_from_the_run_s_evidence_and_a_run_that_states_none_gives_n
     let absent = "the evidence holds no loom-env.txt, in which the lane records the LOOM_ variables its environment kept";
     refused(&pinned, absent);
     let kept = evidence.join(LANE_ENVIRONMENT_RECORD);
-    fs::write(&kept, "LOOM_MAX_PERMUTATIONS=1\n").expect("the lane's record");
+    fs::write(&kept, KEPT_VARIABLE).expect("the lane's record");
     let overriding = "loom-env.txt holds a LOOM_ variable that the lane's environment kept, under which Loom searches otherwise than the models set";
-    refused(&pinned, overriding);
+    refused(&bound(pins, KEPT_RECORD), overriding);
     fs::write(&kept, "").expect("the lane's record");
     let stored = format!("{SEARCH}; Cargo's env table unread");
     let marker = evidence.join("loom-cargo-env.txt");
@@ -225,6 +240,53 @@ fn the_search_is_read_from_the_run_s_evidence_and_a_run_that_states_none_gives_n
     symlink(&marker, &kept).expect("a link at the lane's record");
     let linked = reason(Loom.search(evidence, &pinned, true));
     assert!(linked.ends_with("is a symbolic link"), "{linked}");
+}
+
+#[test]
+fn a_record_added_replaced_or_cut_short_behind_the_receipt_states_no_search() {
+    let scratch = Scratch::new("row-loom-record");
+    let evidence = scratch.0.as_path();
+    let receipt = |inputs: &str| {
+        let text = format!(
+            r#"{{"inputs": {inputs}, "tool": {{"name": "cargo test", "provenance": ["- loom v0.7.2"]}}}}"#
+        );
+        json::parse(&text).expect("a receipt")
+    };
+    let unstated = "the lane run states no effective search of Loom, so it gives no verdict: ";
+    let unbound = "the lane's receipt binds no digest of loom-env.txt, so the record that the evidence holds is none that the receipt's run is held to";
+    let changed = "loom-env.txt is not the file whose digest the lane's receipt binds: the record changed behind the receipt";
+    let refused = |shows: &str, receipt: &Value, why: &str| {
+        let reason = reason(Loom.search(evidence, receipt, false));
+        assert_eq!(reason, format!("{unstated}{why}"), "{shows}");
+    };
+    let kept = evidence.join(LANE_ENVIRONMENT_RECORD);
+    fs::write(&kept, "").expect("a record is added");
+    for inputs in [r#"{"pins.txt": "0"}"#, "null", r#"["loom-env.txt"]"#] {
+        refused("added", &receipt(inputs), unbound);
+    }
+    let held = receipt(&format!(r#"{{"loom-env.txt": "{KEPT_RECORD}"}}"#));
+    fs::write(&kept, KEPT_VARIABLE).expect("the lane's record");
+    let aside = evidence.join("aside");
+    fs::write(&aside, "").expect("another record");
+    fs::rename(&aside, &kept).expect("the record is replaced");
+    refused("replaced", &held, changed);
+    fs::write(&kept, KEPT_VARIABLE).expect("the lane's record");
+    let opened = fs::OpenOptions::new().write(true).open(&kept);
+    let cut = opened.and_then(|record| record.set_len(0));
+    cut.expect("the record is cut short");
+    refused("cut short", &held, changed);
+    for digest in [
+        "null",
+        "7",
+        r#""E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855""#,
+    ] {
+        let other = receipt(&format!(r#"{{"loom-env.txt": {digest}}}"#));
+        refused(digest, &other, changed);
+    }
+    let own = receipt(&format!(r#"{{"loom-env.txt": "{EMPTY_RECORD}"}}"#));
+    let stated = Loom.search(evidence, &own, false).expect("a stated search");
+    let stored = format!("{SEARCH}; Cargo's env table unread");
+    assert_eq!(stated.as_deref(), Some(stored.as_str()));
 }
 
 #[test]
@@ -415,4 +477,200 @@ fn the_cargo_configuration_is_read_ahead_of_the_lane_and_again_behind_its_steps(
     let stopped = Some("signal 15 stopped the lane's run");
     let interrupted = Ok(stopped.map(str::to_owned));
     assert_eq!(ran(&[true, false], stopped), (interrupted, 1, true));
+}
+
+/// A mutant's rerun of the Loom lane starts neither of the workspace lane's two builds of
+/// library tests. The Loom rerun's words for the reproducer name no selection over the
+/// workspace's packages, so the reproducer builds the test's own package alone, under the
+/// lane's `--cfg loom`: the two builds would compile the kernel library's and the tools
+/// library's tests under that flag ahead of the rerun, and end the row at exit 2 where either
+/// failed to build. The case drives `rerun` in a copy of a commit whose lane script states the
+/// two selections, with a stand-in Cargo first on the search path that adds the words of each
+/// call to the file `selections` of the build directory. Under the Loom arm's own build no
+/// such file stands and the run reaches the reproducer; under a build whose words name the
+/// workspace's selection, the control, the file holds the lane's two builds in the lane's
+/// order. The reproducer is the test executable itself, which takes none of the reproducer's
+/// words and gives no verdict, so each run ends in that refusal. A `rerun` that builds the
+/// selections wherever a test of the selection is a library's writes the file under the Loom
+/// arm's build as well.
+#[test]
+fn a_rerun_under_the_loom_arm_s_build_starts_neither_of_the_workspace_lane_s_two_builds() {
+    let script = "library=(--exclude replay-guest --exclude replay-step)\n\
+                  tools_library=(--exclude replay-step)\n";
+    let workflow = "env:\n  STABLE: \"1.99.0\"\n\njobs:\n  workspace:\n";
+    let source: &[u8] = b"pub fn held() -> u8 {\n    7\n}\n";
+    let repository = repository(
+        "row-loom-rerun",
+        &[
+            ("crates/replay/src/lib.rs", source),
+            (WORKFLOW, workflow.as_bytes()),
+            (LANE_SCRIPT, script.as_bytes()),
+        ],
+    );
+    let top = repository.0.as_path();
+    let head = commit(top, "a commit");
+    let beside = std::env::current_exe().expect("the test executable's path");
+    let beside = beside.parent().expect("the executable's directory");
+    let scratch = Temporary(make_temp_dir("row-loom-rerun-tmp-", beside).expect("a directory"));
+    if !foreign_toolchain_paths(&scratch.0)
+        .expect("the directory's owners read")
+        .is_empty()
+    {
+        return;
+    }
+    let tools = Scratch::new("row-loom-rerun-tools");
+    let cargo = tools.0.join("cargo");
+    let stand_in = "#!/bin/sh\nmkdir -p \"$CARGO_TARGET_DIR\" || exit 9\n\
+                    printf '%s\\n' \"$*\" >> \"$CARGO_TARGET_DIR/selections\"\n";
+    fs::write(&cargo, stand_in).expect("the stand-in Cargo is written");
+    fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).expect("it is executable");
+    let mut environ = tracked_tree::environ();
+    environ::set(&mut environ, "TMPDIR", scratch.0.clone().into());
+    let mut path = tools.0.clone().into_os_string();
+    if let Some(caller) = environ::get(&environ, "PATH").cloned() {
+        path.push(":");
+        path.push(caller);
+    }
+    environ::set(&mut environ, "PATH", path);
+    let checkout = checkout(top);
+    let judge = judge(Selection::Record("route-binds"));
+    let run = Run {
+        top,
+        environ: &environ,
+        checkout: &checkout,
+        commit: &head,
+        side: Tree::new(top, &environ).at(&head),
+        judge: &judge,
+        mutant: Mutant {
+            path: "crates/replay/src/lib.rs",
+            old: "7",
+            new: "8",
+            expect: "a torn binding",
+        },
+        reported: None,
+    };
+    let tests = [Rerun {
+        package: "replay",
+        target: LIBRARY,
+        test: PASSING,
+    }];
+    let workspace = Build {
+        reproducer_words: &["--workspace"],
+        lane_variables: |_| {},
+    };
+    let built = |build: &Build| {
+        let mut selections = None;
+        let ended = ScratchCopy::within(top, &environ, &head, |copy| {
+            let ended = rerun(&run, copy, &tests, build);
+            let written = copy.beside("target").join("selections");
+            selections = Some(fs::read_to_string(written).ok());
+            ended.map(|_| ())
+        });
+        (reason(ended), selections.expect("the copy was made"))
+    };
+    let unjudged = format!("the reproducer gave no verdict on {PASSING}: ");
+    let (ended, selections) = built(&RERUN_BUILD);
+    assert!(ended.starts_with(&unjudged), "{ended}");
+    assert_eq!(selections, None, "the Loom rerun builds no selection");
+    let (ended, selections) = built(&workspace);
+    assert!(ended.starts_with(&unjudged), "{ended}");
+    let lane = "test --locked --workspace --no-run --lib --exclude replay-guest --exclude replay-step\n\
+                test --locked --workspace --no-run --lib --exclude replay-step\n";
+    assert_eq!(selections.as_deref(), Some(lane), "the control builds both");
+}
+
+/// The recipe starts no step of the lane behind a home that an earlier step replaced. The
+/// recipe makes the home beside the copy's worktree, and a step can leave a link at its name,
+/// below which the next step would write outside the copy. The case runs the recipe in a copy
+/// of a commit whose lane script is a stand-in. Called as the lane's first step with
+/// `LINK_AT_HOME` set, the stand-in removes the empty home and leaves there a link to the
+/// directory which that variable names, one of the case's own with no access for another user;
+/// called as the summary step, it writes the file `reached` below its home. A stand-in Cargo,
+/// first on the search path, prints an empty configuration table. The recipe ends in the
+/// refusal of the home, and the linked directory holds no file. Under the control, the
+/// stand-in with the variable unset, the home stays the recipe's own, the summary step runs
+/// and the file stands in that home. A recipe that holds the home to no rule between its steps
+/// writes the file below the link, and so does one that reads the home behind its last step
+/// alone, or with the link followed, since the caller alone owns the linked directory. Where
+/// the build's directory is one another user can write, no copy is made there, and the case
+/// holds the copy's own refusal.
+#[test]
+fn the_recipe_starts_no_step_behind_a_home_that_an_earlier_step_replaced() {
+    let stated: String = WORKFLOW_VALUES
+        .iter()
+        .map(|name| format!("  {name}: \"1\"\n"))
+        .collect();
+    let workflow = format!("env:\n{stated}\njobs:\n  loom:\n");
+    let script = r#"case "$1" in
+  loom) [ -z "${LINK_AT_HOME-}" ] || { rmdir "$HOME" && ln -s "$LINK_AT_HOME" "$HOME"; } ;;
+  summary) : > "$HOME/reached" ;;
+esac
+"#;
+    let repository = repository(
+        "row-loom-home",
+        &[
+            (WORKFLOW, workflow.as_bytes()),
+            (LANE_SCRIPT, script.as_bytes()),
+        ],
+    );
+    let top = repository.0.as_path();
+    let head = commit(top, "a commit");
+    let beside = std::env::current_exe().expect("the test executable's path");
+    let beside = beside.parent().expect("the executable's directory");
+    let scratch = Temporary(make_temp_dir("row-loom-home-tmp-", beside).expect("a directory"));
+    let tools = Scratch::new("row-loom-home-tools");
+    let cargo = tools.0.join("cargo");
+    fs::write(&cargo, "#!/bin/sh\necho '{}'\n").expect("the stand-in Cargo is written");
+    fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).expect("it is executable");
+    let mut environ = tracked_tree::environ();
+    environ::set(&mut environ, "TMPDIR", scratch.0.clone().into());
+    let mut path = tools.0.clone().into_os_string();
+    if let Some(caller) = environ::get(&environ, "PATH").cloned() {
+        path.push(":");
+        path.push(caller);
+    }
+    environ::set(&mut environ, "PATH", path);
+    let shared = foreign_toolchain_paths(&scratch.0).expect("the directory's owners read");
+    if !shared.is_empty() {
+        let refused = reason(ScratchCopy::within(top, &environ, &head, |_| Ok(())));
+        assert!(
+            refused.starts_with("no scratch copy: another user owns or can write "),
+            "{refused}"
+        );
+        return;
+    }
+    let checkout = checkout(top);
+    let judge = judge(Selection::Record("route-binds"));
+    let ended = |link: Option<&Path>| {
+        let mut environ = environ.clone();
+        if let Some(link) = link {
+            environ::set(&mut environ, "LINK_AT_HOME", link.into());
+        }
+        let mut run = run(&checkout, &environ, &judge);
+        run.commit = &head;
+        run.side = Tree::new(top, &environ).at(&head);
+        let mut reached = false;
+        let ended = ScratchCopy::within(top, &environ, &head, |copy| {
+            let ended = Loom.recipe(&run, copy, &copy.beside("evidence"));
+            let home = fs::symlink_metadata(copy.beside("home"));
+            let own = home.is_ok_and(|home| home.is_dir());
+            reached = own && copy.beside("home").join("reached").exists();
+            ended.map(drop)
+        });
+        let ended = ended.map_err(|refused| refused.reason().to_string());
+        (ended, reached)
+    };
+    let aside = Scratch::new("row-loom-home-aside");
+    let (refused, _) = ended(Some(&aside.0));
+    let written = aside.0.join("reached").exists();
+    let home = "the entry home of the scratch copy is no directory of the caller's alone";
+    assert!(
+        refused.as_ref().is_err_and(|said| said.starts_with(home)) && !written,
+        "the recipe ended with {refused:?}, and a file stands below the linked directory: {written}"
+    );
+    let (unjudged, reached) = ended(None);
+    assert!(
+        reached && !unjudged.as_ref().is_err_and(|said| said.starts_with(home)),
+        "the control's summary step writes below the recipe's own home: {reached}, {unjudged:?}"
+    );
 }

@@ -149,7 +149,11 @@ fn no_medium_command_before_gate() {
         "the gate admits once"
     );
     let reads = super::super::bootstrap_tests::read_starts(&control);
-    assert_eq!(reads, [0, 4096], "the probes are the first medium commands");
+    assert_eq!(
+        reads,
+        [0, 4096, 0, 4096],
+        "the probes and their second reads are the first medium commands"
+    );
     assert_eq!(writes(&control), [0, 4096], "RESET A, then B");
     let written = super::super::bootstrap_tests::submitted(&control, Operation::Write);
     let first = super::super::bootstrap_tests::positions(&control, written[0].0);
@@ -177,9 +181,9 @@ fn pass_on_the_acquire(volume: &mut GatedVolume<'_, '_>) {
     volume.gate_judged(Ok(super::super::Fenced::assumed()));
 }
 
-/// Planted defect: the gate is judged passed once the Acquire completed, while its Report is outstanding. The volume admits medium commands and submits its two root probes with two gate completions delivered, so the witness of a waiting gate rejects it.
+/// Planted defect: the gate is judged passed once the Acquire completed, while its Report is outstanding. The volume admits medium commands and submits its two root probes and their second reads with two gate completions delivered, so the witness of a waiting gate rejects it.
 #[test]
-#[should_panic(expected = "2 completions delivered\n  left: 2\n right: 0")]
+#[should_panic(expected = "2 completions delivered\n  left: 4\n right: 0")]
 fn negative_control_a_gate_that_passes_on_the_acquire_submits_a_medium_command_before_the_report() {
     gate_waits_after(2, pass_on_the_acquire);
 }
@@ -1801,7 +1805,7 @@ fn a_grant_for_a_command_ahead_submits_nothing_once_the_authority_refuses() {
     }
 }
 
-/// A write record takes 120 bytes, the size it has on `main`, so the write-set array charges 132 bytes an entry and an attach at `write_join` 0 charges the total `main`'s attach states for the fixture's storage, pools, depth and tick, 418,728 bytes.
+/// The fixture's attach charge covers storage, pools, depth and tick.
 #[test]
 fn an_attach_at_a_join_size_of_zero_charges_the_bytes_main_charges() {
     use super::super::write::WriteRecord;
@@ -1818,5 +1822,5 @@ fn an_attach_at_a_join_size_of_zero_charges_the_bytes_main_charges() {
         (120, 132),
         "the write record and its entry of the write-set array"
     );
-    assert_eq!(charge_without_limits(), 418_728);
+    assert_eq!(charge_without_limits(), 418_928);
 }

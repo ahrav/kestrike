@@ -273,7 +273,7 @@ fn each_added_step_keeps_its_own_evidence_and_budget() {
                 .captures(&lane_script)
                 .unwrap_or_else(|| panic!("job {job}: {LANE_SCRIPT} defines no function {step}"));
             let calls = find_all(
-                &format!(r"(?m)^{SPACE}*(?:step {WORD}+ )?deadline{SPACE}+({NONSPACE}+)"),
+                &format!(r"(?m)^{SPACE}*(?:step {NONSPACE}+ )?deadline{SPACE}+({NONSPACE}+)"),
                 body_of.get(1).expect("group 1 matched").as_str(),
             );
             let minute = compiled(&format!(r#"\A"\$\{{({WORD}+)\}}m"\z"#));
@@ -743,7 +743,10 @@ fn the_workspace_measure_step_checks_and_then_lints_the_measure_binary_under_one
             "check --locked -p kestrike",
         ),
         ("\n  step measure ", "\n  step measured "),
-        ("bash --posix -c ", "bash -c "),
+        (
+            "step measure deadline 2m bash --posix -c ",
+            "step measure deadline 2m bash -c ",
+        ),
         ("'\\unset -f cargo &&\n    \"$@\" check", "'\"$@\" check"),
     ] {
         assert_eq!(
@@ -1406,7 +1409,13 @@ fn the_asan_builds_take_the_job_count_their_measurement_was_taken_at() {
     );
     assert_eq!(
         named,
-        ["build", "build-net", "build-failover", "build-storage"]
+        [
+            "build",
+            "build-net",
+            "build-failover",
+            "build-storage",
+            "build-cell"
+        ]
     );
     let measured = document("verification/asan/measurement.json");
     let count = python::decimal(jobs[0]).unwrap_or_else(|error| panic!("{error}"));
@@ -1490,6 +1499,7 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
             "build-tools-library",
             "build",
             "census",
+            "campaign-perf",
             "contract",
             "lab-clippy",
             "lab-test",
@@ -1501,6 +1511,31 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
             "lab-refused-empty",
         ]
     );
+    let perf = concat!(
+        "\n  peak_bound\n",
+        "  step campaign-perf deadline Nm env -u CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG -u CARGO_PROFILE_DEV_CODEGEN_UNITS -u CARGO_INCREMENTAL bash --posix -c '\\unset -f cargo &&\n",
+        "    \"$@\" clippy --locked --manifest-path campaign-perf/bench/Cargo.toml --all-targets -- -D warnings &&\n",
+        "    \"$@\" test --locked --manifest-path campaign-perf/bench/Cargo.toml &&\n",
+        "    \"$@\" clippy --locked --manifest-path campaign-perf/bench/check/Cargo.toml --all-targets -- -D warnings &&\n",
+        "    \"$@\" test --locked --manifest-path campaign-perf/bench/check/Cargo.toml' bash \\\n",
+        "    \"${STABLE_CARGO[@]}\"\n",
+    );
+    assert!(
+        compiled(r"deadline \d+m")
+            .replace_all(lane, "deadline Nm")
+            .contains(perf),
+        "the step campaign-perf changed: {lane}"
+    );
+    for exported in find_all(r"(?m)^  export ([^\n]*)$", lane) {
+        for name in find_all(r"\b(CARGO_(?:PROFILE_[A-Z_]+|INCREMENTAL))=", exported) {
+            let profile =
+                ["CARGO_PROFILE_DEV_OPT_LEVEL", "CARGO_PROFILE_DEV_DEBUG"].contains(&name);
+            assert!(
+                profile || perf.contains(&format!(" -u {name} ")),
+                "the lane exports {name}, which the check's build refuses, and the step campaign-perf leaves it set"
+            );
+        }
+    }
     let recorded = |name| {
         format!(
             r#"  step {name} deadline \d+m env PEAK_RSS_RECORD="\$EVIDENCE/{name}-peak\.txt" "\$\{{built\[@\]\}}" "#
@@ -1603,7 +1638,9 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
     );
     let listings = calls * kinds[0].split(' ').count();
     seconds.extend(std::iter::repeat_n(int(&listed[0][1]), listings));
-    assert!(compiled(r"judge \d+m --cfg ordinary\n(?:  #[^\n]*\n)*  step census ").is_match(lane));
+    let judged =
+        r#"judge \d+m --cfg ordinary --outcomes "\$EVIDENCE"\n(?:  #[^\n]*\n)*  step census "#;
+    assert!(compiled(judged).is_match(lane));
     let (_, contract) = lane
         .split_once("  step contract ")
         .expect("workspace runs the contract step");
@@ -1751,7 +1788,8 @@ fn the_suite_s_watchdog_holds_the_multiple_it_reaches_and_the_owner_binary_s_lab
     let comment = lane.replace("\n  # ", " ");
     let suite = matched(r"the suite took (\d+),(\d+) s:", &comment);
     let suite = int(&format!("{}{}", &suite[1], &suite[2]));
-    let watchdog = int(&matched(r"\n  judge (\d+)m --cfg ordinary\n", lane)[1]);
+    let judged = r#"\n  judge (\d+)m --cfg ordinary --outcomes "\$EVIDENCE"\n"#;
+    let watchdog = int(&matched(judged, lane)[1]);
     let [.., build] = behind_the_suite();
     let owner = int(&matched(r"\n  step lab-owner deadline (\d+)m ", lane)[1]);
     for (name, took, minutes, hundredths) in [
@@ -1793,8 +1831,9 @@ fn leaving(lane: &str) -> Vec<&str> {
 /// package with `-p`; the flags deny warnings and carry `lse` on
 /// aarch64; the test command selects the binaries, so the step runs no doctest. The lane prints the step's marker
 /// and flags ahead of it and requires the passing line of each case of `LAB_CASES`, which are the `#[test]`
-/// functions of the binary's lab cases and, behind them, of the cases of its word `run`, each file's in its
-/// order: a case of either file that the list lacks fails here. The script's text holds the cfg's name once, in
+/// functions of the binary's lab cases and, behind them, of the cases of its word `run` and of its words
+/// `supervise` and `status`, each file's in its
+/// order: a case of one of the three files that the list lacks fails here. The script's text holds the cfg's name once, in
 /// the flags of that step, and the marker's name once, where the step assigns it; the case reads the script's
 /// text and no value the shell could assemble. The lane case of the lab guard stands behind the step, and
 /// `the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three_refused_builds` holds it.
@@ -1877,6 +1916,7 @@ fn the_lab_step_sets_the_lab_cfg_in_three_commands_and_requires_each_lab_case_an
     let declared: Vec<String> = [
         ("lab_tests", "lab_tests.rs"),
         ("run::tests", "run/tests.rs"),
+        ("supervise_tests", "supervise_tests.rs"),
     ]
     .into_iter()
     .flat_map(|(module, file)| {
@@ -1943,11 +1983,11 @@ fn the_lab_step_sets_the_lab_cfg_in_three_commands_and_requires_each_lab_case_an
 /// inside the guard's item.
 /// The owner binary's file holds one `main`, its last item, and one lab line. Under the lab cfg `main` calls its
 /// `answered` with the process's words, ahead of the default build's two statements, and the literal below
-/// holds `main` whole. `answered`, which answers the three lab words `init`, `reset` and `run`, opens with the
-/// setting of the write signals and, behind it, the one write of the lab line whole, its words, the pair the
-/// lab module renders from the kernel crate's item and the line feed in one buffer, by its text: an `answered`
-/// that hands the line to standard error in pieces, as a formatting write does on that unbuffered stream,
-/// fails here, and so does one that writes the line ahead of the signals' setting.
+/// holds `main` whole. `answered`, which answers the five lab words (`init`, `reset`, `run`, `supervise` and
+/// `status`), opens with the setting of the write signals and, behind it, the one write of the lab line whole,
+/// its words, the pair the lab module renders from the kernel crate's item and the line feed in one buffer, by
+/// its text: an `answered` that hands the line to standard error in pieces, as a formatting write does on that
+/// unbuffered stream, fails here, and so does one that writes the line ahead of the signals' setting.
 #[test]
 fn the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three_refused_builds() {
     let script = read(LANE_SCRIPT);

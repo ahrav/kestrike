@@ -186,6 +186,9 @@ pub(super) struct Script {
     pub(super) registers: VecDeque<(u32, u32)>,
     /// The controller Identify data attach reads; `None` answers a null pointer.
     pub(super) controller: Option<Box<sys::spdk_nvme_ctrlr_data>>,
+    /// Whether a connect that answers null adds one to `kept`.
+    pub(super) keeps: bool,
+    pub(super) kept: u64,
     /// The namespace Identify data attach reads; `None` answers a null pointer.
     pub(super) namespace_data: Option<Box<sys::spdk_nvme_ns_data>>,
     /// The PCI vendor and device IDs attach reads.
@@ -270,6 +273,10 @@ pub(super) struct Script {
     /// The `io_queue_size`, `io_queue_requests` and `delay_cmd_submit` options of the last qpair allocation.
     pub(super) allocated: Option<(u32, u32, bool)>,
     pub(super) connected_host_id: Option<[u8; 8]>,
+    pub(super) connected_queue_size: Option<u32>,
+    pub(super) largest_queue: Option<u32>,
+    pub(super) granted_pairs: Option<u32>,
+    pub(super) live_pairs: Vec<usize>,
     /// The controller address the last successful connect answered.
     pub(super) connected_ctrlr: Option<usize>,
     /// The notices the admin poll in progress has served; each adds 1 to that poll's unscripted result.
@@ -604,6 +611,14 @@ impl Scripted {
         SCRIPT.with_borrow_mut(|script| script.connecting = Some(hook));
     }
 
+    /// Subsequent scripted connects on this thread return null.
+    pub(crate) fn unconnected(keeps: bool) {
+        SCRIPT.with_borrow_mut(|script| {
+            script.controller = None;
+            script.keeps = keeps;
+        });
+    }
+
     /// `hook` runs inside this thread's next scripted disconnect, the call that starts a controller's disable,
     /// before the disconnect answers.
     pub(crate) fn on_disconnect(hook: Box<dyn FnOnce()>) {
@@ -651,6 +666,7 @@ impl Scripted {
 // controller, namespace, qpair and PCI device pointers as opaque handles.
 // On the next call matching the pause set by `Scripted::entering`, `record`
 // blocks the calling thread on `paused` until the test resumes the call.
+// `process_completions` panics under `poll_unwinds` ahead of its first `run_io`.
 unsafe impl Native for Scripted {
     unsafe fn connect_options(opts: &mut sys::spdk_nvme_ctrlr_opts, exhid: Option<[u8; 16]>) {
         record(Call::ConnectOptions, 0);
@@ -658,6 +674,7 @@ unsafe impl Native for Scripted {
         opts.extended_host_id = [0xa5; 16];
         super::native::set_host_id(opts, exhid);
         opts.disable_read_changed_ns_list_log_page = 0;
+        opts.io_queue_size = DEFAULT_QUEUE_ENTRIES;
     }
 
     /// Records the options' extended host identifier and the transport address, and connects whenever the script
@@ -677,6 +694,7 @@ unsafe impl Native for Scripted {
             script.connected = Some((opts.extended_host_id, address));
             script.connected_list_option = Some(opts.disable_read_changed_ns_list_log_page);
             script.connected_host_id = Some(opts.host_id);
+            script.connected_queue_size = Some(opts.io_queue_size);
             script.uncleared = false;
         });
         if let Some(connecting) = SCRIPT.with_borrow_mut(|script| script.connecting.take()) {
@@ -692,8 +710,13 @@ unsafe impl Native for Scripted {
             SCRIPT.with_borrow_mut(|script| script.connected_ctrlr = Some(address));
             std::ptr::without_provenance_mut(address)
         } else {
+            SCRIPT.with_borrow_mut(|script| script.kept += u64::from(script.keeps));
             std::ptr::null_mut()
         }
+    }
+
+    fn kept_controllers() -> u64 {
+        SCRIPT.with_borrow(|script| script.kept)
     }
 
     fn one_controller() -> bool {
@@ -864,7 +887,11 @@ unsafe impl Native for Scripted {
                 script.looked_up.map(|(_, ctrlr)| ctrlr),
                 "`namespace_facts` takes the controller of the last successful namespace lookup"
             );
-            let facts = script.facts.expect("scripted namespace facts");
+            let mut facts = script.facts.expect("scripted namespace facts");
+            if let Some(largest) = script.largest_queue {
+                let asked = script.connected_queue_size.expect("a recorded connect");
+                facts.max_queue_size = asked.min(largest);
+            }
             script.attached_sector = Some(usize::try_from(facts.sector_size).unwrap());
             (facts, script.default_requests)
         });
@@ -883,12 +910,19 @@ unsafe impl Native for Scripted {
         let delayed = unsafe { opts.__bindgen_anon_1.delay_cmd_submit };
         SCRIPT.with_borrow_mut(|script| {
             script.allocated = Some((opts.io_queue_size, opts.io_queue_requests, delayed));
-        });
-        if SCRIPT.with_borrow(|script| script.no_qpair) {
-            std::ptr::null_mut()
-        } else {
-            NonNull::dangling().as_ptr()
-        }
+            let held = script.live_pairs.len();
+            let granted = script
+                .granted_pairs
+                .is_none_or(|granted| held < granted as usize);
+            if script.no_qpair || !granted {
+                return std::ptr::null_mut();
+            }
+            let first = NonNull::<sys::spdk_nvme_qpair>::dangling().as_ptr().addr();
+            let lowest = (first..).find(|handle| !script.live_pairs.contains(handle));
+            let handle = lowest.expect("a free handle");
+            script.live_pairs.push(handle);
+            std::ptr::without_provenance_mut(handle)
+        })
     }
 
     unsafe fn register_timeout(
@@ -985,6 +1019,7 @@ unsafe impl Native for Scripted {
             run_io(submission, status);
         }
         let budget = limit.min(qpair_cap());
+        let polled = qpair.addr();
         let (scripted, ready, children, room): (Option<i32>, Vec<usize>, u32, u32) = SCRIPT
             .with_borrow_mut(|script| {
                 let (rc, runs) = script
@@ -997,6 +1032,9 @@ unsafe impl Native for Scripted {
                     0 => limit,
                     _ => budget - children,
                 };
+                let mine: Vec<usize> = (script.queued.iter().copied())
+                    .filter(|&submission| script.submits[submission].qpair == polled)
+                    .collect();
                 let count = if runs {
                     let finished = script.finished.pop_front().unwrap_or(usize::MAX);
                     let reaped = if script.fanout {
@@ -1004,11 +1042,15 @@ unsafe impl Native for Scripted {
                     } else {
                         room as usize
                     };
-                    script.queued.len().min(reaped).min(finished)
+                    mine.len().min(reaped).min(finished)
                 } else {
                     0
                 };
-                (rc, script.queued.drain(..count).collect(), children, room)
+                let ready = mine[..count].to_vec();
+                script
+                    .queued
+                    .retain(|submission| !ready.contains(submission));
+                (rc, ready, children, room)
             });
         let reaped = ready.len().min(room as usize);
         for (position, &submission) in ready.iter().enumerate() {
@@ -1145,8 +1187,14 @@ unsafe impl Native for Scripted {
     /// Completes every queued command with an abort status, however many there are.
     unsafe fn free_io_qpair(qpair: *mut sys::spdk_nvme_qpair) -> i32 {
         record(Call::Free, qpair.addr());
-        let aborted: Vec<usize> =
-            SCRIPT.with_borrow_mut(|script| script.queued.drain(..).collect());
+        let freed = qpair.addr();
+        let aborted: Vec<usize> = SCRIPT.with_borrow_mut(|script| {
+            script.live_pairs.retain(|&held| held != freed);
+            let (aborted, kept): (VecDeque<usize>, VecDeque<usize>) = (script.queued.drain(..))
+                .partition(|&submission| script.submits[submission].qpair == freed);
+            script.queued = kept;
+            Vec::from(aborted)
+        });
         for submission in aborted {
             run_io(submission, Some(ABORTED_BY_REQUEST));
         }
@@ -1400,6 +1448,8 @@ fn a_service_call_that_polls_an_outstanding_statistics_command_allocates_nothing
     );
     assert_eq!(least, (0, 0), "allocations and bytes of one polling call");
 }
+
+pub(super) const DEFAULT_QUEUE_ENTRIES: u32 = 256;
 
 /// A 1 GiB namespace of 512-byte sectors with a 128 KiB transfer limit.
 pub(super) fn facts() -> NamespaceFacts {
@@ -1860,6 +1910,219 @@ fn a_stopped_table_leaves_no_statistics_request_unanswered() {
     );
     drop((none, out, table));
     assert!(arena.release().is_ok());
+}
+
+/// The admin callbacks the scripted driver has run: a page command's or a list read's, one for each.
+pub(super) fn admin_callbacks() -> usize {
+    SCRIPT.with_borrow(|script| {
+        let admin = script.origins.iter().filter(|ran| ran.submission.is_none());
+        admin.count()
+    })
+}
+
+/// A request's receipt ends at its page command's completion and no earlier, and requests coalesce. Two requests
+/// made ahead of one service call hold different receipts and are answered by one page command: both read open
+/// while it is outstanding and ended once its callback has run. A request made with that command outstanding
+/// stays open across that completion and across the completion of the driver's list read, and ends at its own
+/// command's. The script's record stands beside each reading of the receipts: the page commands the driver
+/// submitted and the admin callbacks it ran.
+#[test]
+fn a_receipt_ends_at_its_page_command_s_completion_and_coalesced_requests_end_together() {
+    let mut disk = SpdkDisk::<Scripted>::scripted("scripted:receipt-completion", limits(2));
+    script_accepted();
+    let handle = disk.statistics();
+    let coalesced = [handle.request(), handle.request()];
+    assert_ne!(
+        coalesced[0], coalesced[1],
+        "each request holds a receipt of its own"
+    );
+    let ended = || coalesced.map(|receipt| handle.ended(receipt));
+    assert_eq!(ended(), [false, false], "no service call has run");
+    disk.service();
+    let later = handle.request();
+    assert_eq!((count(Call::LogPage), admin_callbacks()), (1, 0));
+    assert_eq!((ended(), handle.ended(later)), ([false, false], false));
+    disk.service();
+    assert_eq!((count(Call::LogPage), admin_callbacks()), (1, 1));
+    assert_eq!(
+        (ended(), handle.ended(later)),
+        ([true, true], false),
+        "the one command's completion ends the two requests made ahead of its submit, and no later one"
+    );
+    disk.service();
+    assert_eq!(
+        (count(Call::LogPage), admin_callbacks(), handle.ended(later)),
+        (1, 2, false),
+        "the list read's callback ran"
+    );
+    disk.service();
+    assert_eq!(
+        (count(Call::LogPage), admin_callbacks(), handle.ended(later)),
+        (2, 2, false),
+        "the later request's command is outstanding"
+    );
+    disk.service();
+    assert_eq!((admin_callbacks(), handle.ended(later)), (3, true));
+    assert_eq!(ended(), [true, true], "an ended receipt stays ended");
+    assert_eq!(handle.latest().map(|reading| reading.sequence), Some(2));
+    assert!(!disk.lost());
+}
+
+/// A submit SPDK refuses ends the receipt: the driver publishes the refusal with the receipt its consumption
+/// returned and holds no command. The script's record shows the one refused submit and no admin callback, on a
+/// driver that still runs, and the next request's command is submitted at the next service call.
+#[test]
+fn a_refused_submit_ends_the_receipt_with_no_command_outstanding() {
+    let mut disk = SpdkDisk::<Scripted>::scripted("scripted:receipt-refused", limits(2));
+    script_accepted();
+    SCRIPT.with_borrow_mut(|script| script.log_page_rc.push_back(-libc::ENOMEM));
+    let handle = disk.statistics();
+    let refused = handle.request();
+    assert!(!handle.ended(refused));
+    disk.service();
+    assert_eq!(
+        handle.latest().map(|reading| reading.outcome),
+        Some(Err(StatisticsFailure::Refused(-libc::ENOMEM)))
+    );
+    assert!(handle.ended(refused), "the refusal ends the request");
+    assert_eq!(
+        (count(Call::LogPage), admin_callbacks(), disk.lost()),
+        (1, 0, false)
+    );
+    let next = handle.request();
+    disk.service();
+    assert_eq!((count(Call::LogPage), handle.ended(next)), (2, false));
+    disk.service();
+    assert!(handle.ended(next));
+}
+
+/// An abandonment ends the receipt of the outstanding command and of the request coalesced behind it with one
+/// `DeviceGone`. The script holds the page command, so its callback never runs; an admin poll that fails with
+/// the code 6 turns the driver gone, which abandons the command. The script's record shows the command's
+/// callback still queued and not run, and `FREED`, which counts the cleanups a driver's drop runs, stands as
+/// it was: no drop's cleanup ran. A request of the gone driver ends at the next service call, by a
+/// `DeviceGone` of its own.
+#[test]
+fn an_abandonment_ends_the_command_s_receipt_and_the_one_coalesced_behind_it() {
+    let mut disk = SpdkDisk::<Scripted>::scripted("scripted:receipt-abandoned", limits(2));
+    script_accepted();
+    SCRIPT.with_borrow_mut(|script| script.log_page_held = true);
+    let handle = disk.statistics();
+    let outstanding = handle.request();
+    disk.service();
+    let behind = handle.request();
+    disk.service();
+    let ended = || [outstanding, behind].map(|receipt| handle.ended(receipt));
+    assert_eq!((handle.latest(), ended()), (None, [false, false]));
+    let freed = super::disk::FREED.get();
+    SCRIPT.with_borrow_mut(|script| script.admin_rc.push_back(-libc::ENXIO));
+    disk.service();
+    let gone = Err(StatisticsFailure::DeviceGone(Some(libc::ENXIO)));
+    assert_eq!(
+        handle
+            .latest()
+            .map(|reading| (reading.sequence, reading.outcome)),
+        Some((1, gone)),
+        "one publication answers the command and the request behind it"
+    );
+    assert_eq!(ended(), [true, true]);
+    let queued = SCRIPT.with_borrow(|script| script.admin.len());
+    assert_eq!(
+        (admin_callbacks(), queued, super::disk::FREED.get()),
+        (0, 1, freed),
+        "the abandoned command's callback is queued and has not run, and no cleanup of a driver's drop ran"
+    );
+    let late = handle.request();
+    assert!(!handle.ended(late));
+    disk.service();
+    assert!(handle.ended(late));
+    assert_eq!(
+        handle
+            .latest()
+            .map(|reading| (reading.sequence, reading.outcome)),
+        Some((2, gone))
+    );
+}
+
+/// The stop ends every request. A request made while the driver stops, which no service call consumes, reads
+/// open until the quiesce that proves the stop and ended behind it. A request made behind the stop publishes its
+/// own `DeviceGone` and holds a receipt that reads ended when `request` returns, with no native call made.
+#[test]
+fn the_stop_ends_a_pending_request_and_a_request_behind_it_ends_on_its_return() {
+    let mut disk = SpdkDisk::<Scripted>::scripted("scripted:receipt-stop", limits(2));
+    let handle = disk.statistics();
+    assert_eq!(disk.quiesce(), QuiesceStatus::Pending);
+    let pending = handle.request();
+    assert!(!handle.ended(pending));
+    assert_eq!(disk.quiesce(), QuiesceStatus::Stopped);
+    assert!(
+        handle.ended(pending),
+        "the stop answers the pending request"
+    );
+    let gone = Err(StatisticsFailure::DeviceGone(None));
+    let published = || {
+        let latest = handle.latest();
+        latest.map(|reading| (reading.sequence, reading.outcome))
+    };
+    assert_eq!(published(), Some((1, gone)));
+    let stopped = calls().len();
+    let behind = handle.request();
+    assert!(
+        handle.ended(behind),
+        "a request behind the stop is answered inside the request"
+    );
+    assert_eq!(published(), Some((2, gone)));
+    assert_eq!(
+        calls().len(),
+        stopped,
+        "the native call log ends at the stop"
+    );
+    assert!(disk.detach(&Unregistered::scripted()).is_ok());
+}
+
+/// The completion of the driver's read of the Changed Namespace List ends no receipt. A request made while that
+/// read is outstanding waits behind it: the read's callback runs, the request reads open and the driver has
+/// submitted no page command for it. Its own page command, submitted at the next service call, ends it.
+#[test]
+fn a_request_behind_the_list_read_stays_open_across_that_read_s_completion() {
+    let mut disk = SpdkDisk::<Scripted>::scripted("scripted:receipt-listing", limits(2));
+    script_accepted();
+    let handle = disk.statistics();
+    let first = handle.request();
+    disk.service();
+    disk.service();
+    assert!(handle.ended(first));
+    assert_eq!(
+        (
+            count(Call::LogPage),
+            count(Call::ChangedList),
+            admin_callbacks()
+        ),
+        (1, 1, 1),
+        "the list read stands outstanding behind the page"
+    );
+    let waiting = handle.request();
+    disk.service();
+    assert_eq!(
+        (count(Call::LogPage), admin_callbacks()),
+        (1, 2),
+        "the list read's callback ran, and no page command followed it in that call"
+    );
+    assert!(
+        !handle.ended(waiting),
+        "the list read's completion ends no request"
+    );
+    disk.service();
+    assert_eq!(
+        (
+            count(Call::LogPage),
+            admin_callbacks(),
+            handle.ended(waiting)
+        ),
+        (2, 2, false)
+    );
+    disk.service();
+    assert_eq!((admin_callbacks(), handle.ended(waiting)), (3, true));
 }
 
 /// `spdk_nvme_detach` returns `-ENOMEM` and leaves the controller attached
