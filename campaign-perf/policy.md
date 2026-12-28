@@ -303,8 +303,9 @@ leaves draft: `verification/measurement/targets/workload-ebs.json` at depth 16 (
 600,000 objects and all five phases), five runs a side, interleaved, of the kept change
 and its base, each read as a run of the unit is read. A gain counts where the median
 difference of `busy_ns_per_hit` stands above both `min_effect` and twice the noise of
-one run that the third survey reads, scaled to five runs. Every floor row stands inside
-its sealed floor. A kept change counts as a gain of the work run once its confirmation
+one run, scaled to five runs. The third survey's noise is of the test executable, so no
+gain is confirmed until the head lead has ruled which reading of the binary that noise
+is. Every floor row stands inside its sealed floor. A kept change counts as a gain of the work run once its confirmation
 holds.
 
 ### What must stay

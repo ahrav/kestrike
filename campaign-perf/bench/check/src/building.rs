@@ -37,6 +37,12 @@ pub(crate) const RECIPE_LIMIT: u64 = 1 << 20;
 /// `measure` and `kestrike-tools` are built in a directory of `target/` that an ordinary Cargo build of the checkout leaves alone.
 pub(crate) const NATIVE: &str = "campaign-perf-native";
 
+/// The largest executable that `check build` stages, the limit of `measure-symbols` as well.
+pub(crate) const BUILT_LIMIT: u64 = 1 << 30;
+
+/// The two variables of the dev profile that may stand: no build here reads that profile.
+pub(crate) const DEV: [&str; 2] = ["CARGO_PROFILE_DEV_OPT_LEVEL", "CARGO_PROFILE_DEV_DEBUG"];
+
 const EXCERPT: usize = 4096;
 
 pub(crate) const LOCK_LIMIT: Duration = Duration::from_secs(1800);
@@ -96,6 +102,7 @@ pub(crate) fn built(
         "--bin",
         "driver",
     ];
+    regulars(top, &["Cargo.toml", "Cargo.lock"])?;
     let native = directory(&target.join(NATIVE))?;
     let tools = cargo(top, &native, TOOLS_NAME, &tools_arguments, &held)?;
     let tools = Staged::copy(&tools, &out, TOOLS_NAME)?;
@@ -112,7 +119,11 @@ pub(crate) fn built(
         if survey {
             return Ok(None);
         }
-        bench(top)?;
+        let bench = Path::new(DRIVER).parent().unwrap_or(Path::new(""));
+        regulars(
+            top,
+            &["Cargo.lock", "src/main.rs"].map(|name| bench.join(name)),
+        )?;
         let driver_target = directory(&target.join("campaign-perf-bench"))?;
         let driver = cargo(top, &driver_target, DRIVER_NAME, &driver_arguments, &held)?;
         Staged::copy(&driver, &out, DRIVER_NAME).map(Some)
@@ -147,11 +158,10 @@ pub(crate) fn finish(
     Ok(())
 }
 
-pub(crate) fn bench(top: &Path) -> Result<(), String> {
-    let directory = Path::new(DRIVER).parent().unwrap_or(Path::new(""));
-    for name in ["Cargo.lock", "src/main.rs"] {
-        let path = directory.join(name);
-        if !fs::symlink_metadata(top.join(&path)).is_ok_and(|found| found.is_file()) {
+pub(crate) fn regulars(top: &Path, paths: &[impl AsRef<Path>]) -> Result<(), String> {
+    for path in paths {
+        let path = path.as_ref();
+        if !fs::symlink_metadata(top.join(path)).is_ok_and(|found| found.is_file()) {
             return Err(format!(
                 "{} is no regular file of the checkout",
                 path.display()
@@ -194,11 +204,7 @@ pub(crate) fn refused(name: &str) -> bool {
             | "CARGO_BUILD_RUSTC"
             | "CARGO_BUILD_RUSTC_WRAPPER"
             | "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER"
-    ) || (name.starts_with("CARGO_PROFILE_")
-        && !matches!(
-            name,
-            "CARGO_PROFILE_DEV_OPT_LEVEL" | "CARGO_PROFILE_DEV_DEBUG"
-        ))
+    ) || (name.starts_with("CARGO_PROFILE_") && !DEV.contains(&name))
         || target("_RUSTFLAGS")
         || target("_LINKER")
         || target("_RUNNER")
@@ -305,6 +311,7 @@ fn cargo(
         .current_dir(top)
         .env("CARGO_TARGET_DIR", target)
         .env("CARGO_BUILD_BUILD_DIR", target)
+        .env("CARGO_INCREMENTAL", "0")
         .env("CARGO_TERM_COLOR", "never")
         .env("CARGO_TERM_QUIET", "false")
         .env("CARGO_TERM_VERBOSE", "false")
@@ -376,15 +383,16 @@ fn cargo(
 
 /// `configured` refuses the checkout where `cargo-config` finds a setting that changes the compiler, its flags, the profile or the lock file. It reads the settings once, behind the build of `tools` and ahead of the other two builds.
 fn configured(top: &Path, tools: &Path) -> Result<(), String> {
-    let arguments = [
+    let mut arguments: Vec<&OsStr> = vec![
         top.as_os_str(),
         "cargo-config".as_ref(),
         "check".as_ref(),
         "--directory".as_ref(),
         top.as_os_str(),
-        "--assigned".as_ref(),
-        "CARGO_TARGET_DIR".as_ref(),
     ];
+    for name in ["CARGO_TARGET_DIR"].iter().chain(&DEV) {
+        arguments.extend::<[&OsStr; 2]>(["--assigned".as_ref(), name.as_ref()]);
+    }
     match bounded(tools, &arguments, RUN_LIMIT)? {
         (status, _) if status.success() => Ok(()),
         (status, said) => Err(format!("cargo-config exited {status}:\n{said}")),
@@ -562,12 +570,16 @@ pub(crate) struct Staged {
 
 impl Staged {
     pub(crate) fn copy(built: &Path, out: &Path, name: &str) -> Result<Self, String> {
+        Self::copied(built, out, name, BUILT_LIMIT)
+    }
+
+    pub(crate) fn copied(built: &Path, out: &Path, name: &str, limit: u64) -> Result<Self, String> {
         let published = out.join(name);
         let path = out.join(format!(".{name}.staged"));
         let shown = published.display().to_string();
         let failed = |error: io::Error| format!("{shown} cannot be staged: {error}");
-        let mut source =
-            custody::regular(built).map_err(|fault| format!("{}: {fault}", built.display()))?;
+        let named = |fault: String| format!("{}: {fault}", built.display());
+        let source = custody::regular(built).map_err(named)?;
         custody::remove_entry(&path)?;
         let mut file = fs::OpenOptions::new()
             .write(true)
@@ -575,9 +587,9 @@ impl Staged {
             .mode(0o755)
             .open(&path)
             .map_err(failed)?;
-        let opened = fs::File::open(&path);
+        let opened = custody::regular(&path).map_err(|fault| format!("{shown}: {fault}"));
         let staged = Self {
-            held: opened.map_err(failed).inspect_err(|_| {
+            held: opened.inspect_err(|_| {
                 let _ = fs::remove_file(&path);
             })?,
             path,
@@ -585,15 +597,14 @@ impl Staged {
             vetted: None,
             kept: false,
         };
-        let same = |one: &fs::File, other: &fs::File| {
-            let (one, other) = (one.metadata()?, other.metadata()?);
-            io::Result::Ok((one.dev(), one.ino()) == (other.dev(), other.ino()))
-        };
-        if !same(&staged.held, &file).map_err(failed)? {
+        if !same(&staged.held, &file.metadata().map_err(failed)?).map_err(failed)? {
             return Err(failed(io::Error::other("its staging name was replaced")));
         }
-        io::copy(&mut source, &mut file)
-            .and_then(|_| file.set_permissions(fs::Permissions::from_mode(0o755)))
+        let copied = io::copy(&mut source.take(limit + 1), &mut file).map_err(failed)?;
+        if copied > limit {
+            return Err(named(format!("it passes {limit} bytes")));
+        }
+        file.set_permissions(fs::Permissions::from_mode(0o755))
             .and_then(|()| file.sync_all())
             .map_err(failed)?;
         Ok(staged)
@@ -609,25 +620,35 @@ impl Staged {
         Ok(sha256::hex(&bytes))
     }
 
-    /// `publish` renames the staged file. A file that `measure-symbols` passed is compared again behind the rename, by its identity and its digest.
+    /// `publish` renames the staged file. It holds a file that `measure-symbols` passed to its identity and its digest ahead of the rename and behind it.
     pub(crate) fn publish(mut self) -> Result<(), String> {
         let shown = self.published.display().to_string();
         let failed = |error: io::Error| format!("{shown} cannot be published: {error}");
+        self.passed_at(&self.path)?;
         fs::rename(&self.path, &self.published).map_err(failed)?;
         self.kept = true;
+        self.passed_at(&self.published)
+    }
+
+    fn passed_at(&self, path: &Path) -> Result<(), String> {
         let Some(vetted) = &self.vetted else {
             return Ok(());
         };
-        let held = self.held.metadata().map_err(failed)?;
-        let named = fs::symlink_metadata(&self.published).map_err(failed)?;
-        let same = (held.dev(), held.ino()) == (named.dev(), named.ino());
-        match same && self.digest()? == *vetted {
+        let named = fs::symlink_metadata(path).and_then(|named| same(&self.held, &named));
+        let named = named.map_err(|error| format!("{} cannot be read: {error}", path.display()))?;
+        match named && self.digest()? == *vetted {
             true => Ok(()),
             false => Err(format!(
-                "{shown} holds other bytes than measure-symbols passed"
+                "{} holds other bytes than measure-symbols passed",
+                path.display()
             )),
         }
     }
+}
+
+fn same(held: &fs::File, other: &fs::Metadata) -> io::Result<bool> {
+    let held = held.metadata()?;
+    Ok((held.dev(), held.ino()) == (other.dev(), other.ino()))
 }
 
 impl Drop for Staged {
