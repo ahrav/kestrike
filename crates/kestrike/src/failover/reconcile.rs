@@ -3306,7 +3306,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         let shard = current.request.shard;
         let tenure = self.client.read::<ShardRecord>(Key::Shard(shard))?;
         if !current.cause.names(tenure.value()) {
-            return Ok(true);
+            return Ok(lost);
         }
         match self.page_zero(shard, tenure.value(), true)? {
             PageZero::Unfenced => Ok(true),
