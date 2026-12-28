@@ -567,6 +567,12 @@ fn a_lost_attribute_is_counted_over_the_fns_of_one_name_and_of_one_cfg() {
             both.clone(),
             lost,
         ),
+        (
+            "one of two under one cfg",
+            &[test.as_str(), &test].concat(),
+            twin(a, "") + &test,
+            lost,
+        ),
         ("a literal", &quoted("#[test] "), quoted(""), ""),
     ] {
         repo.change(&[("src/twin_tests.rs", base)]);
