@@ -243,15 +243,16 @@ impl<'t> Tables<'t> {
         members.sort_unstable_by_key(|&slot| start(slot));
         let cursor = self.extent_root.cursor();
         let oldest = members.partition_point(|&slot| start(slot) < cursor) % members.len();
-        members.rotate_left(oldest);
+        let (low, high) = members.split_at(oldest);
+        let mut order = high.iter().chain(low).copied().peekable();
         let mut older = POLICY_NONE;
-        for (at, &slot) in members.iter().enumerate() {
-            let newer = members.get(at + 1).copied().unwrap_or(POLICY_NONE);
+        while let Some(slot) = order.next() {
+            let newer = order.peek().copied().unwrap_or(POLICY_NONE);
             self.policy_next[slot as usize] = older;
             records[slot as usize].set_prev(newer);
             older = slot;
         }
-        (self.domain.tail, self.domain.head) = (members[0], older);
+        (self.domain.tail, self.domain.head) = (high[0], older);
         (self.domain.hand, self.domain.swept) = (POLICY_NONE, false);
     }
 
