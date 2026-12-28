@@ -107,6 +107,25 @@ fn the_policy_holds_the_driver_to_each_admission_rule_of_verify() {
 }
 
 #[test]
+fn the_policy_bars_a_harness_task_from_every_source_that_the_check_includes() {
+    let own = tracked("campaign-perf/bench/check/src/main.rs");
+    let included = own.split("#[path = \"../../src/").skip(1);
+    let included: Vec<&str> = included.filter_map(|rest| rest.split('"').next()).collect();
+    assert!(!included.is_empty());
+    let policy = tracked("campaign-perf/policy.md");
+    let policy = policy.split_whitespace().collect::<Vec<_>>().join(" ");
+    let (_, rest) = policy
+        .split_once("A harness task changes none of ")
+        .expect("the policy states the bar");
+    let (bar, _) = rest.split_once(". ").expect("the sentence ends");
+    assert!(bar.contains("`campaign-perf/bench/check/`"), "{bar}");
+    for source in included {
+        let named = format!("`campaign-perf/bench/src/{source}`");
+        assert!(bar.contains(&named), "{named}");
+    }
+}
+
+#[test]
 fn env_pass_carries_each_name_the_check_reads() {
     let passed = command(&project(), "env_pass");
     for name in PASSED.iter().chain(&ALLOWANCES).chain([&BASE, &LINK]) {

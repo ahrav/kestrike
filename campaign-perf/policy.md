@@ -69,13 +69,14 @@ byte for byte: each merge of `main` into the contract's branch sets the list aga
 the merged sealed file. A case of the check compares the two files whole and admits the
 five values alone as their difference.
 
-A harness task changes none of `campaign-perf/bench/check/`,
+A harness task changes none of `campaign-perf/bench/check/`, the source that the check
+includes from the driver (`campaign-perf/bench/src/sha256.rs`),
 `campaign-perf/bench/workload.json` and `campaign-perf/bench/shape.json`. They are the
 contract's correctness check and the unit's two inputs, and they stand under
 `campaign-perf/bench/` because the campaign's judge keeps that directory alone of the
 contract in its session, smoke and doctor copies. The driver's own files are
-`campaign-perf/bench/Cargo.toml`, `campaign-perf/bench/Cargo.lock`, its sources under
-`campaign-perf/bench/src/` and its run files.
+`campaign-perf/bench/Cargo.toml`, `campaign-perf/bench/Cargo.lock`, its other sources
+under `campaign-perf/bench/src/` and its run files.
 
 The metric is `busy_ns_per_hit`, and lower is better: the time the owner's thread spends
 in the busy turns of the saturation phase's timed loop, in nanoseconds, divided by the
