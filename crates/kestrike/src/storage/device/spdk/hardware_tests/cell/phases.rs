@@ -811,7 +811,8 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         let (volume, _) = tenure.parts();
         let mut admit = admitting(&mut self.clock, self.plan.limit_us);
         let opened = Journal::begun(rig, volume, (layout, stored), &mut admit);
-        let (tenure, journal) = live(rig, tenure, opened)?;
+        let (mut tenure, journal) = live(rig, tenure, opened)?;
+        journal.lends(tenure.parts().0);
         self.journaled.opening = Some(Opening {
             region: journal.region(),
             share_bytes: share.bytes,

@@ -2430,6 +2430,13 @@ impl Journal {
         match *self {}
     }
 
+    pub(crate) fn lends<D: crate::storage::Disk>(
+        &self,
+        _volume: &mut crate::storage::warm_cycle::RigVolume<'_, '_, D>,
+    ) {
+        match *self {}
+    }
+
     pub(crate) fn laid(_keys: u64) -> Option<(u64, u64)> {
         None
     }

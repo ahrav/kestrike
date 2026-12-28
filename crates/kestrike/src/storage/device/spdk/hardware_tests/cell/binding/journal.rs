@@ -8,7 +8,7 @@ use super::planned_record;
 use crate::failover::records::{Layout, ShardRecord};
 use crate::failover::retire::Target;
 use crate::storage::checkpoint::{
-    LostTries, PossiblyNamed, SuffixBounds, open_suffix, suffix_step,
+    LostTries, PossiblyNamed, SuffixBounds, certain_end, inherited, open_suffix, suffix_step,
 };
 use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::store::{Client, Read};
@@ -234,6 +234,15 @@ impl Journal {
 
     pub(crate) fn record(&self) -> &ShardRecord {
         self.store.read.value()
+    }
+
+    pub(crate) fn lends<D: Disk>(&self, volume: &mut RigVolume<'_, '_, D>) {
+        let (record, session) = (self.record(), volume.tenure().get());
+        let ahead = !inherited(record, session);
+        volume.lend_ahead(ahead);
+        if ahead {
+            volume.certify_to(certain_end(record, session));
+        }
     }
 }
 

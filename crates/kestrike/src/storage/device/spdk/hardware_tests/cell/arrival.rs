@@ -104,7 +104,7 @@ pub(crate) fn asked(
     var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
     word: Word,
     edges: bool,
-    (turn, checks): (Option<(u32, usize)>, Option<(u32, bool)>),
+    (turn, checks): (Batch, Checks),
 ) -> Result<Option<(Turn, u64)>, String> {
     let pace = paced(var)?;
     let refused = |rule| Reader::refused(Word::VARIABLE, word.word(), rule);
@@ -133,6 +133,9 @@ pub(crate) fn packets(classes: &[Class], run: usize) -> Option<u32> {
     let apart = 2 * classes.len() * PLACES.min(run / FRAGMENT);
     u32::try_from(held.div_ceil(FRAGMENT).checked_add(apart)?).ok()
 }
+
+pub(crate) type Batch = Option<(u32, usize)>;
+pub(crate) type Checks = Option<(u32, bool)>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Turn {
@@ -774,7 +777,8 @@ impl Arrival {
         );
         let failed = match fill.lends(volume) {
             Some(first) if first == parts.first => {
-                let lent = self.lent(copy_left, buffers, &parts, inbound, fill, volume, &mut io);
+                let budgets = (copy_left, &mut io);
+                let lent = self.lent(budgets, buffers, &parts, inbound, fill, volume);
                 let edges = &mut state.counts.edges;
                 for (edge, lent) in edges.iter_mut().zip(std::mem::take(&mut inbound.edges)) {
                     match lent {
@@ -788,7 +792,7 @@ impl Arrival {
             Some(_) => true,
             None => {
                 inbound.unlent = true;
-                self.copied(copy_left, buffers, &parts, inbound, fill, volume, &mut io)
+                self.copied((copy_left, &mut io), buffers, &parts, inbound, fill, volume)
             }
         };
         let counters = volume.counters();
@@ -810,13 +814,12 @@ impl Arrival {
 
     fn lent<'s, 'a, D: Disk>(
         &self,
-        copy_left: &mut usize,
+        (copy_left, io): (&mut usize, &mut WorkBudget),
         buffers: &Buffers<'a>,
         parts: &Parts,
         inbound: &mut Inbound,
         fill: &mut WritableFill<'s, 'a, TestPlatform>,
         volume: &mut RigVolume<'s, 'a, D>,
-        io: &mut WorkBudget,
     ) -> bool {
         let (class, slice) = (inbound.object.2, inbound.slice);
         let ends = [0, parts.count - 1].map(|at| self.buffer(class, &slice, at).0);
@@ -895,13 +898,12 @@ impl Arrival {
 
     fn copied<'s, 'a, D: Disk>(
         &self,
-        copy_left: &mut usize,
+        (copy_left, io): (&mut usize, &mut WorkBudget),
         buffers: &Buffers<'a>,
         parts: &Parts,
         inbound: &mut Inbound,
         fill: &mut WritableFill<'s, 'a, TestPlatform>,
         volume: &mut RigVolume<'s, 'a, D>,
-        io: &mut WorkBudget,
     ) -> bool {
         let failed = |taken: &Result<usize, ReceiveError>| {
             taken.as_ref().is_err_and(|refusal| !Self::stands(refusal))

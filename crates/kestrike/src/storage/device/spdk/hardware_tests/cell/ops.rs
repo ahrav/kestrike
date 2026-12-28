@@ -1380,6 +1380,7 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
         if let Some(journal) = self.journal.as_deref_mut() {
             let began = clock_ns();
             let stepped = journal.certify(self.storage);
+            journal.lends(self.volume);
             journal.timed(began.zip(clock_ns()));
             if let Err(cut) = stepped {
                 self.ended.get_or_insert(cut.what);
