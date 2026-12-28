@@ -175,8 +175,8 @@
 //!   the host holds them, each main-table route whose preferred source is
 //!   one of them. That lock is taken last, behind the owner lock and the
 //!   device locks, and nothing is acquired under it.
-//!   It waits for its holder, for 180 seconds at the most, where every
-//!   other lock of the module refuses at once. A replay keeps it for one
+//!   It waits for its holder, for 180 seconds at the most, where the owner
+//!   lock and the device locks refuse at once. A replay keeps it for one
 //!   route read and the route commands behind it, and a bind for the
 //!   ENI's second check and the driver writes of its move. A route of the
 //!   recorded key that
