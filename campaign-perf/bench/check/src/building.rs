@@ -140,20 +140,33 @@ pub(crate) fn finish(
     held: &Link,
     driver: impl FnOnce() -> Result<Option<Staged>, String>,
 ) -> Result<(), String> {
+    finish_by(out, staged, held, driver, sync_directory)
+}
+
+/// `finish_by` withdraws what a failed publication or a failed sync behind it leaves: every name for the first three, and `driver` alone for the driver.
+pub(crate) fn finish_by(
+    out: &Path,
+    staged: Vec<Staged>,
+    held: &Link,
+    driver: impl FnOnce() -> Result<Option<Staged>, String>,
+    sync: impl Fn(&Path) -> Result<(), String>,
+) -> Result<(), String> {
+    let withdrawn = |cause: String, left: Result<(), String>| match left {
+        Ok(()) => cause,
+        Err(left) => format!("{cause}; the withdrawal behind it failed: {left}"),
+    };
     held.unmoved()?;
-    for staged in staged {
-        staged.publish().inspect_err(|_| {
-            let _ = unpublish(out);
-        })?;
-    }
-    sync_directory(out)?;
+    let published = staged.into_iter().try_for_each(Staged::publish);
+    let published = published.and_then(|()| sync(out));
+    published.map_err(|cause| withdrawn(cause, unpublish(out)))?;
     let driver = driver().map_err(|cause| {
         format!("the driver step: {cause}; {MEASURE_NAME}, {TOOLS_NAME} and {CHECK_NAME} stand published")
     })?;
     if let Some(driver) = driver {
         held.unmoved()?;
-        driver.publish()?;
-        sync_directory(out)?;
+        let published = driver.publish().and_then(|()| sync(out));
+        published
+            .map_err(|cause| withdrawn(cause, custody::remove_entry(&out.join(DRIVER_NAME))))?;
     }
     Ok(())
 }
@@ -537,14 +550,14 @@ fn ended(child: &mut std::process::Child, group: u32, reason: String) -> String 
 
 fn directory(path: &Path) -> Result<PathBuf, String> {
     match fs::symlink_metadata(path) {
-        Ok(found) if found.is_dir() => Ok(path.to_owned()),
-        Ok(_) => Err(format!("{} is no directory", path.display())),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => match fs::create_dir(path) {
-            Ok(()) => sync_directory(path.parent().unwrap_or(path)).map(|()| path.to_owned()),
-            Err(error) => Err(format!("{} cannot be made: {error}", path.display())),
-        },
-        Err(error) => Err(format!("{} cannot be read: {error}", path.display())),
+        Ok(found) if found.is_dir() => {}
+        Ok(_) => return Err(format!("{} is no directory", path.display())),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => fs::create_dir(path)
+            .map_err(|error| format!("{} cannot be made: {error}", path.display()))?,
+        Err(error) => return Err(format!("{} cannot be read: {error}", path.display())),
     }
+    sync_directory(path.parent().unwrap_or(path))?;
+    Ok(path.to_owned())
 }
 
 fn sync_directory(path: &Path) -> Result<(), String> {
@@ -553,18 +566,26 @@ fn sync_directory(path: &Path) -> Result<(), String> {
         .map_err(|error| format!("{} cannot be synced: {error}", path.display()))
 }
 
+/// `unpublish` tries every name and the sync, and returns each fault.
 pub(crate) fn unpublish(out: &Path) -> Result<(), String> {
-    for name in NAMES {
-        custody::remove_entry(&out.join(name))?;
+    let left = NAMES.map(|name| custody::remove_entry(&out.join(name)));
+    let faults = left.into_iter().chain([sync_directory(out)]);
+    let faults: Vec<String> = faults.filter_map(Result::err).collect();
+    match faults.is_empty() {
+        true => Ok(()),
+        false => Err(faults.join("; ")),
     }
-    sync_directory(out)
 }
+
+pub(crate) type Rename = fn(&Path, &Path) -> io::Result<()>;
 
 pub(crate) struct Staged {
     pub(crate) path: PathBuf,
     published: PathBuf,
-    held: fs::File,
-    vetted: Option<String>,
+    pub(crate) held: fs::File,
+    limit: u64,
+    pub(crate) vetted: Option<String>,
+    pub(crate) rename: Rename,
     kept: bool,
 }
 
@@ -587,14 +608,19 @@ impl Staged {
             .mode(0o755)
             .open(&path)
             .map_err(failed)?;
-        let opened = custody::regular(&path).map_err(|fault| format!("{shown}: {fault}"));
+        let opened = file
+            .set_permissions(fs::Permissions::from_mode(0o755))
+            .map_err(failed)
+            .and_then(|()| custody::regular(&path).map_err(|fault| format!("{shown}: {fault}")));
         let staged = Self {
             held: opened.inspect_err(|_| {
                 let _ = fs::remove_file(&path);
             })?,
             path,
             published,
+            limit,
             vetted: None,
+            rename: |from, to| fs::rename(from, to),
             kept: false,
         };
         if !same(&staged.held, &file.metadata().map_err(failed)?).map_err(failed)? {
@@ -604,44 +630,50 @@ impl Staged {
         if copied > limit {
             return Err(named(format!("it passes {limit} bytes")));
         }
-        file.set_permissions(fs::Permissions::from_mode(0o755))
-            .and_then(|()| file.sync_all())
-            .map_err(failed)?;
+        file.sync_all().map_err(failed)?;
         Ok(staged)
     }
 
     /// `digest` hashes the staged file through the descriptor opened when it was made.
-    fn digest(&self) -> Result<String, String> {
-        let mut held = &self.held;
+    pub(crate) fn digest(&self) -> Result<String, String> {
+        let (mut held, limit) = (&self.held, self.limit);
         let mut bytes = Vec::new();
         held.rewind()
-            .and_then(|()| held.read_to_end(&mut bytes))
+            .and_then(|()| held.take(limit + 1).read_to_end(&mut bytes))
             .map_err(|error| format!("{} cannot be read: {error}", self.path.display()))?;
+        if bytes.len() as u64 > limit {
+            return Err(format!("{} passes {limit} bytes", self.path.display()));
+        }
         Ok(sha256::hex(&bytes))
     }
 
-    /// `publish` renames the staged file. It holds a file that `measure-symbols` passed to its identity and its digest ahead of the rename and behind it.
+    /// `publish` renames the staged file. Ahead of the rename and behind it, the name has to be the staged file's own, and a file that `measure-symbols` passed has to hold its passed bytes.
     pub(crate) fn publish(mut self) -> Result<(), String> {
         let shown = self.published.display().to_string();
         let failed = |error: io::Error| format!("{shown} cannot be published: {error}");
         self.passed_at(&self.path)?;
-        fs::rename(&self.path, &self.published).map_err(failed)?;
+        (self.rename)(&self.path, &self.published).map_err(failed)?;
         self.kept = true;
         self.passed_at(&self.published)
     }
 
     fn passed_at(&self, path: &Path) -> Result<(), String> {
-        let Some(vetted) = &self.vetted else {
-            return Ok(());
-        };
-        let named = fs::symlink_metadata(path).and_then(|named| same(&self.held, &named));
-        let named = named.map_err(|error| format!("{} cannot be read: {error}", path.display()))?;
-        match named && self.digest()? == *vetted {
-            true => Ok(()),
-            false => Err(format!(
+        if let Some(vetted) = &self.vetted
+            && self.digest()? != *vetted
+        {
+            return Err(format!(
                 "{} holds other bytes than measure-symbols passed",
                 path.display()
+            ));
+        }
+        let named = fs::symlink_metadata(path).and_then(|named| same(&self.held, &named));
+        match named {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(format!(
+                "{} is another file than the staged one",
+                path.display()
             )),
+            Err(error) => Err(format!("{} cannot be read: {error}", path.display())),
         }
     }
 }

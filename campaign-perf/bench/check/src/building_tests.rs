@@ -6,8 +6,8 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::time::{Duration, Instant};
 
 use crate::building::{
-    LINE_LIMIT, LINK, Link, NAMES, NATIVE, RECIPE_LIMIT, Said, Staged, TURN, artifact, bounded,
-    built, finish, lines, measure_words, passed, refused, regulars, unpublish,
+    LINE_LIMIT, LINK, Link, NAMES, NATIVE, RECIPE_LIMIT, Rename, Said, Staged, TURN, artifact,
+    bounded, built, finish, finish_by, lines, measure_words, passed, refused, regulars, unpublish,
 };
 use crate::custody::Lock;
 use crate::custody_tests::Scratch;
@@ -48,6 +48,9 @@ fn a_recipe_that_is_no_regular_file_or_passes_its_limit_is_refused_by_its_name()
     fs::write(&path, &text).expect("written");
     let refusal = measure_words(&scratch.0, Path::new("long.md"));
     assert_eq!(refusal, Err("long.md: it passes 1048576 bytes".to_owned()));
+    fs::write(&path, b"\xff\n").expect("written");
+    let refusal = measure_words(&scratch.0, Path::new("long.md"));
+    assert_eq!(refusal, Err("long.md: it is not UTF-8".to_owned()));
 }
 
 #[test]
@@ -281,6 +284,100 @@ fn nothing_is_published_behind_a_moved_link_and_a_failed_publication_withdraws_t
 }
 
 #[test]
+fn a_measure_changed_at_its_rename_or_behind_a_failed_sync_is_withdrawn() {
+    let scratch = Scratch::new("withdrawn");
+    let (top, out) = (scratch.0.join("top"), scratch.0.join("out"));
+    fs::create_dir(&top).expect("made");
+    fs::create_dir(&out).expect("made");
+    let built = scratch.0.join("built");
+    fs::write(&built, b"bytes").expect("written");
+    let held = Link::point(&link_in(&scratch), &top, Duration::ZERO).expect("pointed");
+    let copied = |name: &str| Staged::copy(&built, &out, name).expect("staged");
+    let vetted = || {
+        let mut measure = copied("measure");
+        measure.vetted = Some(measure.digest().expect("a digest"));
+        measure
+    };
+    let undriven = || -> Result<Option<Staged>, String> { panic!("the driver step runs") };
+    let replaced = |from: &Path, to: &Path| {
+        fs::rename(from, to)?;
+        fs::copy(to, to.with_extension("new"))?;
+        fs::rename(to.with_extension("new"), to)
+    };
+    let written = |from: &Path, to: &Path| {
+        fs::rename(from, to)?;
+        fs::write(to, b"other")
+    };
+    let changes: [(Rename, &str); 2] = [
+        (replaced, "/measure is another file than the staged one"),
+        (
+            written,
+            "/measure holds other bytes than measure-symbols passed",
+        ),
+    ];
+    for (rename, wanted) in changes {
+        let mut measure = vetted();
+        measure.rename = rename;
+        let staged = vec![copied("kestrike-tools"), measure];
+        let refusal = finish(&out, staged, &held, undriven).expect_err("refused");
+        assert!(refusal.ends_with(wanted), "{refusal}");
+        assert!(NAMES.iter().all(|name| !out.join(name).exists()));
+    }
+    let mut tools = copied("kestrike-tools");
+    tools.rename = replaced;
+    let refusal = finish(&out, vec![vetted(), tools], &held, undriven).expect_err("refused");
+    let wanted = "/kestrike-tools is another file than the staged one";
+    assert!(refusal.ends_with(wanted), "{refusal}");
+    let core = || vec![vetted(), copied("kestrike-tools"), copied("check")];
+    let unsynced = |_: &Path| Err("no sync".to_owned());
+    let refusal = finish_by(&out, core(), &held, undriven, unsynced).expect_err("refused");
+    assert_eq!(refusal, "no sync");
+    assert!(NAMES.iter().all(|name| !out.join(name).exists()));
+    let syncs = std::cell::Cell::new(0);
+    let second = |_: &Path| {
+        syncs.set(syncs.get() + 1);
+        match syncs.get() {
+            1 => Ok(()),
+            _ => Err("no sync".to_owned()),
+        }
+    };
+    let driven = || Ok(Some(copied("driver")));
+    let refusal = finish_by(&out, core(), &held, driven, second).expect_err("refused");
+    assert_eq!(refusal, "no sync");
+    let stand = NAMES.map(|name| out.join(name).exists());
+    assert_eq!(stand, [true, true, true, false], "{NAMES:?}");
+    fs::remove_file(out.join("measure")).expect("removed");
+    fs::create_dir(out.join("measure")).expect("a directory at a published name");
+    let refusal = finish(&out, core(), &held, undriven).expect_err("refused");
+    for fault in [
+        "cannot be published",
+        "the withdrawal behind it failed",
+        "is a directory",
+    ] {
+        assert!(refusal.contains(fault), "{fault}: {refusal}");
+    }
+}
+
+#[test]
+fn a_staged_file_that_grows_past_its_limit_is_refused_by_its_size() {
+    let scratch = Scratch::new("grown");
+    let built = scratch.0.join("built");
+    fs::write(&built, b"bytes").expect("written");
+    let staged = Staged::copied(&built, &scratch.0, "measure", 5).expect("staged");
+    assert!(staged.digest().is_ok());
+    let mut grown = fs::OpenOptions::new();
+    let grown = grown.append(true).open(&staged.path).expect("opens");
+    std::io::Write::write_all(&mut &grown, b" and more").expect("written");
+    let refusal = staged.digest().expect_err("the file has grown");
+    assert!(
+        refusal.ends_with(".measure.staged passes 5 bytes"),
+        "{refusal}"
+    );
+    let read = std::io::Seek::stream_position(&mut &staged.held).expect("a position");
+    assert_eq!(read, 6, "one byte past the limit");
+}
+
+#[test]
 fn a_link_in_a_directory_others_may_write_is_refused_before_its_lock_is_made() {
     let scratch = Scratch::new("shared-link");
     let shared = scratch.0.join("shared");
@@ -446,6 +543,11 @@ fn unpublishing_removes_the_four_names_and_refuses_a_directory() {
     }
     fs::create_dir(scratch.0.join("driver")).expect("a directory stands");
     assert!(unpublish(&scratch.0).is_err_and(|refusal| refusal.contains("is a directory")));
+    fs::create_dir(scratch.0.join("measure")).expect("a directory stands at the first name");
+    fs::write(scratch.0.join("check"), b"x").expect("written");
+    let refusal = unpublish(&scratch.0).expect_err("two directories stand");
+    assert_eq!(refusal.matches("is a directory").count(), 2, "{refusal}");
+    assert!(!scratch.0.join("check").exists());
     let file = scratch.0.join("file");
     fs::write(&file, b"").expect("written");
     let beyond = crate::custody::remove_entry(&file.join("measure"));
@@ -464,6 +566,7 @@ fn shell(script: &str) -> Result<(std::process::ExitStatus, String), String> {
 fn output_above_its_limit_is_drained_and_refused() {
     let refusal = shell("seq 1 200000").expect_err("the output passes its limit");
     assert!(refusal.contains("reaches 65536 bytes"), "{refusal}");
+    assert!((4096..4096 + 256).contains(&refusal.len()), "{refusal}");
     let exact = "head -c 65536 /dev/zero | tr '\\0' a";
     let refusal = shell(exact).expect_err("output of the limit's length is refused");
     assert!(refusal.contains("reaches 65536 bytes"), "{refusal}");
@@ -763,11 +866,17 @@ impl StandIn {
         fs::write(sources.join("main.rs"), b"fn main() {}\n").expect("written");
         fs::write(top.join("campaign-perf/bench/Cargo.lock"), b"").expect("written");
         fs::write(top.join("Cargo.toml"), b"[workspace]\n").expect("written");
-        match mode {
-            "lock" => std::os::unix::fs::symlink("Cargo.toml", top.join("Cargo.lock")),
-            _ => fs::write(top.join("Cargo.lock"), b""),
+        fs::write(top.join("Cargo.lock"), b"").expect("written");
+        let linked = match mode {
+            "lock" => Some("Cargo.lock"),
+            "manifest" => Some("Cargo.toml"),
+            "driver" => Some("campaign-perf/bench/Cargo.lock"),
+            _ => None,
+        };
+        if let Some(name) = linked {
+            fs::remove_file(top.join(name)).expect("removed");
+            std::os::unix::fs::symlink(top.join("recipe.md"), top.join(name)).expect("linked");
         }
-        .expect("the lock file is laid");
         let line = crate::recipe::command();
         let recipe = format!("{}\n\n```bash\n{line}\n```\n", crate::recipe::SECTION);
         fs::write(top.join("recipe.md"), recipe).expect("written");
@@ -902,6 +1011,10 @@ fn a_build_over_stand_ins_for_cargo_publishes_what_the_recipe_s_line_builds() {
     assert_eq!(survey.published(), NAMES[..3]);
     assert_eq!(survey.cargo_runs().len(), 2);
     assert_eq!(tools_log(&survey), asked(&survey));
+    let undriven = StandIn::build("stand-in-driver", "driver", &[]);
+    let cause = "campaign-perf/bench/Cargo.lock is no regular file";
+    assert!(undriven.result.contains(cause), "{}", undriven.result);
+    assert_eq!(undriven.published(), NAMES[..3]);
 }
 
 #[test]
@@ -916,7 +1029,7 @@ fn a_build_over_stand_ins_publishes_nothing_behind_a_refused_measure_or_environm
         ("silent", &[], digest, 2),
         ("failed", &[], digest, 2),
         ("other", &[], digest, 2),
-        ("replaced", &[], bytes, 2),
+        ("replaced", &[], ".measure.staged is another file", 2),
         ("written", &[], bytes, 2),
         ("loud", &[], kept, 2),
         ("loud", &[], "refused first::tests::y", 2),
@@ -928,6 +1041,7 @@ fn a_build_over_stand_ins_publishes_nothing_behind_a_refused_measure_or_environm
         ("stranger", &[], "Cargo names 0 executables", 2),
         ("cargo", &[], "exited exit status: 101", 2),
         ("lock", &survey, "Cargo.lock is no regular file", 0),
+        ("manifest", &survey, "Cargo.toml is no regular file", 0),
         ("good", &environment("RUSTFLAGS"), "sets RUSTFLAGS", 0),
         (
             "good",
