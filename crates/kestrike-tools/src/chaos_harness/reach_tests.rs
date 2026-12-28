@@ -256,6 +256,7 @@ fn no_field_of_a_fence_receipt_names_the_role_or_the_instance_of_an_assumed_role
         let (code, output, err) = stand.probe(&command);
         let written = ["<account>", "<instance>", "<cut>"];
         let kept = denied(fence.refusal, fence.operation, shown, written);
+        let kept = kept.replace("<instance>. Encoded", "<session> Encoded");
         assert_eq!(
             (code, output.as_str(), err.as_str()),
             (1, format!("{kept}\naws exit 254\n").as_str(), ""),
@@ -299,7 +300,15 @@ fn no_field_of_a_fence_receipt_names_the_role_or_the_instance_of_an_assumed_role
         ),
         (
             "assumed-role/r/i-01234567. Encoded",
-            "assumed-role/<role>/<instance>. Encoded",
+            "assumed-role/<role>/<session> Encoded",
+        ),
+        (
+            "assumed-role/r/i-01234567@+",
+            "assumed-role/<role>/<session>",
+        ),
+        (
+            "assumed-role/r/assumed-role/x",
+            "assumed-role/<role>/assumed-role/<role>",
         ),
         ("assumed-role/r/", "assumed-role/<role>/"),
         ("assumed-role/r//s", "assumed-role/<role>//s"),

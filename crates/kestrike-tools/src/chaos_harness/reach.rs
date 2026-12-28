@@ -203,7 +203,7 @@ fn unnamed(text: &str) -> String {
             continue;
         };
         let session = &session[..session.find(|c| !named(c)).unwrap_or(session.len())];
-        if !session.is_empty() && !hosted(session) {
+        if !session.is_empty() && !hosted(session) && !rest[1..].starts_with(ASSUMED) {
             out.push('/');
             out.push_str(SESSION);
             rest = &rest[1 + session.len()..];
@@ -219,7 +219,7 @@ fn hosted(session: &str) -> bool {
         return false;
     };
     let id = 2 + digits.find(|c| !hex(c)).unwrap_or(digits.len());
-    is_instance(&session[..id]) && !session[id..].contains(is_word)
+    is_instance(&session[..id]) && id == session.len()
 }
 
 /// `unhosted` replaces `i-` and the maximal run of lowercase hexadecimal digits following it with
