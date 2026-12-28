@@ -268,17 +268,18 @@ fn answered(bin: &Path, query: &[&str]) -> (Option<i32>, String, String) {
 /// flags' four, parted in the answer by one space and by two, and the one word of a value. The
 /// `--exists` query answers by its exit status, so the word prints nothing at exit 0 whatever the
 /// stand-in printed. The word reads both streams at once and standard error no further than the
-/// bound: a stand-in that writes to standard error without end ahead of its answer ends at the
-/// closed pipe, and the word prints the answer. Every other outcome is one line on standard
-/// error at exit 1, with nothing on standard output: a query that printed its line and exited
-/// 3, by the query, the status and what the stand-in wrote to standard error; a stand-in that
-/// itself writes past the bound to standard error ahead of its answer, which the closed pipe
-/// ends, by the bound and that stream's name; an answer that
-/// holds a tab, by the query, the byte and its offset; a stand-in that writes its answer without
-/// end, by the bound, inside the case's limit; a query outside the reader's lists, for which the
-/// word starts no `pkg-config`, with a line feed and bytes above ASCII of such a query written
-/// escaped on the refusal's one line; and a `PATH` that holds no `pkg-config`, by the query and the
-/// error of its start.
+/// bound: a stand-in whose child writes 4 MiB to standard error ahead of its answer meets the
+/// closed pipe, the child leaves no mark of a whole write, and the word prints the answer.
+/// Every other outcome is one line on standard error at exit 1, with nothing on standard
+/// output: a query that printed its line and exited 3, by the query, the status and what the
+/// stand-in wrote to standard error; a stand-in that itself writes past the bound to standard
+/// error ahead of its answer, which the closed pipe ends, by the bound and that stream's name;
+/// an answer that holds a tab, by the query, the byte and its offset; a stand-in that writes an
+/// answer of 4 MiB, by the bound, with no mark of a whole write, so the word read no further
+/// than the bound; a query outside the reader's lists, for which the word starts no
+/// `pkg-config`, with a line feed and bytes above ASCII of such a query written escaped on the
+/// refusal's one line; and a `PATH` that holds no `pkg-config`, by the query and the error of
+/// its start.
 #[test]
 fn answer_prints_the_words_of_an_answer_one_a_line_and_one_refusal_line_for_every_other() {
     const TABLE: &str = "of the table of an answer in crates/spdk-sys/native/answer.rs)";
@@ -292,11 +293,13 @@ fn answer_prints_the_words_of_an_answer_one_a_line_and_one_refusal_line_for_ever
             "  '--cflags libdpdk spdk_nvme spdk_env_dpdk')",
             " echo '-I/x/include  -include rte_config.h -mcpu=stub ' ;;\n",
             "  '--variable=prefix libdpdk') echo /x ;;\n",
-            "  '--variable=includedir libdpdk') yes >&2; echo /x/include ;;\n",
+            "  '--variable=includedir libdpdk')",
+            " head -c 4194304 /dev/zero >&2 && : > \"$0.said\"; echo /x/include ;;\n",
             "  '--print-errors --exists libdpdk') echo 25.03.0 ;;\n",
             "  '--static --libs libdpdk') echo '-L/x/lib -lm'; echo gone >&2; exit 3 ;;\n",
             "  '--variable=libdir libdpdk') printf '/x\\tlib\\n' ;;\n",
-            "  '--libs-only-L spdk_nvme') exec yes -- -L/x/lib ;;\n",
+            "  '--libs-only-L spdk_nvme')",
+            " head -c 4194304 /dev/zero | tr '\\0' a && : > \"$0.answered\" ;;\n",
             "  '--modversion libdpdk')",
             " for _ in {{1..512}}; do printf '%08191d\\n' 0 >&2; done; echo 25.03.0 ;;\n",
             "esac\n",
@@ -316,6 +319,10 @@ fn answer_prints_the_words_of_an_answer_one_a_line_and_one_refusal_line_for_ever
     assert_eq!(starts, "/metadata /metadata\n".repeat(3));
     let includedir = ["--variable=includedir", "libdpdk"];
     assert_eq!(answered(&case.0, &includedir), printed("/x/include\n"));
+    assert!(
+        !case.0.join("pkg-config.said").exists(),
+        "the word read 4 MiB of standard error"
+    );
     let refused = |what: &str| (Some(1), String::new(), format!("native-install: {what}\n"));
     assert_eq!(
         answered(&case.0, &["--modversion", "libdpdk"]),
@@ -343,6 +350,10 @@ fn answer_prints_the_words_of_an_answer_one_a_line_and_one_refusal_line_for_ever
         refused(&format!(
             "pkg-config --libs-only-L spdk_nvme answered more than 65536 bytes (row A2 {TABLE}"
         ))
+    );
+    assert!(
+        !case.0.join("pkg-config.answered").exists(),
+        "the word read 4 MiB behind the byte above the bound"
     );
     fs::remove_file(&started).unwrap();
     assert_eq!(
