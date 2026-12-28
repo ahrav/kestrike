@@ -46,6 +46,8 @@ const TYPED: [Typed; 3] = [Typed::Plain, Typed::Volume, Typed::Detached];
 #[derive(Debug, Clone, Copy)]
 struct Killed;
 
+type Act<'a> = Box<dyn Fn(&Binder<FakeKernel>) -> (String, u8) + 'a>;
+
 fn off_driver(world: &World, bdf: &str, value: &str) {
     fs::remove_file(world.fixture.host.pci(bdf).join("driver")).unwrap();
     let path = format!("sys/bus/pci/devices/{bdf}/driver_override");
@@ -298,28 +300,27 @@ fn walk_each_command_behind_a_reboot_over_the_record_that_stayed() {
             let mut world = World::detached(true);
             reboot(&mut world, LATER_BOOT, back);
             let others = [world.dir(Owner::B)];
-            let (label, act): (&str, Box<dyn Fn(&Binder<FakeKernel>) -> (String, u8)>) =
-                match command {
-                    0 => ("release", Box::new(|b| typed(b, Typed::Plain, &others))),
-                    1 => (
-                        "release --volume V1",
-                        Box::new(|b| typed(b, Typed::Volume, &others)),
-                    ),
-                    2 => (
-                        "release --volume V1 --detached",
-                        Box::new(|b| typed(b, Typed::Detached, &others)),
-                    ),
-                    3 => (
-                        "unit: --earlier-boot V1",
-                        Box::new(|b| bind_as(b, V1, true, &others)),
-                    ),
-                    4 => ("bind V1", Box::new(|b| bind_as(b, V1, false, &others))),
-                    5 => (
-                        "--earlier-boot V3",
-                        Box::new(|b| bind_as(b, V3, true, &others)),
-                    ),
-                    _ => ("bind V3", Box::new(|b| bind_as(b, V3, false, &others))),
-                };
+            let (label, act): (&str, Act<'_>) = match command {
+                0 => ("release", Box::new(|b| typed(b, Typed::Plain, &others))),
+                1 => (
+                    "release --volume V1",
+                    Box::new(|b| typed(b, Typed::Volume, &others)),
+                ),
+                2 => (
+                    "release --volume V1 --detached",
+                    Box::new(|b| typed(b, Typed::Detached, &others)),
+                ),
+                3 => (
+                    "unit: --earlier-boot V1",
+                    Box::new(|b| bind_as(b, V1, true, &others)),
+                ),
+                4 => ("bind V1", Box::new(|b| bind_as(b, V1, false, &others))),
+                5 => (
+                    "--earlier-boot V3",
+                    Box::new(|b| bind_as(b, V3, true, &others)),
+                ),
+                _ => ("bind V3", Box::new(|b| bind_as(b, V3, false, &others))),
+            };
             row(&world, &format!("reboot {back:?} | {label}"), act);
         }
     }
