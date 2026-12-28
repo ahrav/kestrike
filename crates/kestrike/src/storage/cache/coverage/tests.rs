@@ -8,7 +8,7 @@ use super::super::super::seeded::SplitMix64;
 use super::{
     Coverage, Draft, ENTRIES_READ, ENTRY_LEN, Entry, Fencing, GROUP_BYTES, Held, Interval, KeyHash,
     Limits, Marks, Progress, SHRINKS, Withdraw, decode_entries, encode_entries, loaded_within,
-    merge, merge_each, merged, page_len, page_of,
+    merge, merge_each, merged, page_len, page_of, pages_of,
 };
 use crate::failover::records::{CoveragePage, Record, ShardRecord, SuccessorRule};
 use crate::storage::store::sim::Shared;
@@ -1850,4 +1850,357 @@ fn a_fencing_changes_its_coverage_in_a_copy_while_a_clone_of_its_pointer_lives_a
         "the change lands in place"
     );
     assert!(own.covers(&keys[2], CacheVersion(4)));
+}
+
+/// A key of `pages` pages, two or more, whose first page is `first` and whose second page is `second`, another page.
+fn key_beside(rng: &mut SplitMix64, pages: NonZeroU16, first: u16, second: u16) -> [u8; 32] {
+    let mut key = key_among(rng, pages, first);
+    let (pages, others) = (u64::from(pages.get()), u64::from(pages.get()) - 1);
+    let past = (u64::from(second) + pages - u64::from(first)) % pages;
+    let word = rng.next_u64() / others * others + past - 1;
+    key[8..16].copy_from_slice(&word.to_le_bytes());
+    key
+}
+
+/// With 4 pages, a key whose first eight bytes read 6 and whose next eight read 5 has the first page `6 mod 4`,
+/// page 2, and its second page lies `1 + 5 mod 3`, three pages, past it: page 1.
+#[test]
+fn the_second_page_of_a_key_lies_one_to_b_less_one_pages_past_its_first() {
+    let key = |head: u64, word: u64| {
+        let mut key = [0xA5; 32];
+        key[..8].copy_from_slice(&head.to_le_bytes());
+        key[8..16].copy_from_slice(&word.to_le_bytes());
+        key
+    };
+    let pages = |count: u16| NonZeroU16::new(count).unwrap();
+    assert_eq!(pages_of(&key(6, 5), pages(4)), [2, 1]);
+    // 2^64 - 1 is a multiple of 3, so the second page is the one past the first, and the one past page 3 is page 0.
+    assert_eq!(pages_of(&key(7, u64::MAX), pages(4)), [3, 0]);
+    assert_eq!(pages_of(&key(2_399, 2_398), pages(2_400)), [2_399, 2_398]);
+    assert_eq!(pages_of(&key(6, 5), pages(2)), [0, 1]);
+    assert_eq!(pages_of(&key(7, 4), pages(2)), [1, 0]);
+    assert_eq!(pages_of(&key(6, 5), pages(1)), [0, 0]);
+    let mut rng = SplitMix64::new(0x7A61);
+    for count in [2, 3, 430, 2_400, u16::MAX] {
+        for _ in 0..512 {
+            let key = key(rng.next_u64(), rng.next_u64());
+            let [first, second] = pages_of(&key, pages(count));
+            assert_eq!(first, page_of(&key, pages(count)));
+            assert!(
+                second < count && second != first,
+                "{count} pages: {first} and {second}"
+            );
+        }
+    }
+}
+
+/// Four pages of two entries each. A key that holds no interval takes its first page at equal counts and its
+/// second where that one holds fewer intervals, so eight keys that all name page 0 fill the four pages evenly, and
+/// the ninth saturates page 0. The saturated page then blocks every version of each key that names it, the six
+/// keys whose intervals lie on their other page among them; their entries stay held.
+#[test]
+fn a_key_takes_the_lighter_of_its_two_pages_and_a_saturated_page_blocks_each_key_that_names_it() {
+    let limits = Limits {
+        intervals: 4,
+        page_bytes: page_len(2),
+    };
+    let mut rng = SplitMix64::new(0x7A64);
+    let mut coverage = Coverage::lighter(PAGES, limits);
+    let pages: [(u16, u16); 9] = [
+        (0, 1),
+        (0, 2),
+        (0, 3),
+        (1, 0),
+        (0, 1),
+        (0, 2),
+        (0, 1),
+        (0, 3),
+        (0, 1),
+    ];
+    let keys = pages.map(|(first, second)| key_beside(&mut rng, PAGES, first, second));
+    let counts = [
+        [1, 0, 0, 0],
+        [1, 0, 1, 0],
+        [1, 0, 1, 1],
+        [1, 1, 1, 1],
+        [2, 1, 1, 1],
+        [2, 1, 2, 1],
+        [2, 2, 2, 1],
+        [2, 2, 2, 2],
+    ];
+    for (key, on_page) in keys.iter().zip(counts) {
+        coverage.add(*key, interval(5, 9));
+        assert_eq!(coverage.on_page, on_page);
+    }
+    assert_eq!(coverage.saturated, [false; 4]);
+    coverage.add(keys[8], interval(5, 9));
+    assert_eq!(coverage.saturated, [true, false, false, false]);
+    assert_eq!(coverage.on_page, [0, 2, 2, 2]);
+    let mut held: Vec<Entry> = [1, 2, 3, 5, 6, 7]
+        .map(|at| (keys[at], interval(5, 9)))
+        .to_vec();
+    held.sort_unstable();
+    assert_eq!(coverage.entries(), held);
+    for key in &keys {
+        assert!(coverage.covers(key, CacheVersion(1)) && coverage.excludes(key, CacheVersion(0)));
+    }
+    let apart = key_beside(&mut rng, PAGES, 1, 2);
+    assert!(
+        !coverage.covers(&apart, CacheVersion(1)) && !coverage.excludes(&apart, CacheVersion(0))
+    );
+    coverage.add(keys[1], interval(20, 21));
+    assert_eq!(coverage.on_page, [0, 2, 2, 2]);
+}
+
+/// A page value is absorbed where each of its keys names the page as its first or its second page.
+#[test]
+fn a_lighter_coverage_absorbs_a_key_on_either_of_its_pages_and_on_no_other() {
+    let limits = Limits {
+        intervals: 2,
+        page_bytes: 1 << 20,
+    };
+    let mut rng = SplitMix64::new(0x7A63);
+    let held = (key_beside(&mut rng, PAGES, 1, 3), interval(1, 2));
+    let value = CoveragePage {
+        entries: encode_entries(&[held]),
+        ..CoveragePage::default()
+    };
+    for page in [0, 2, PAGES.get()] {
+        let mut coverage = Coverage::lighter(PAGES, limits);
+        assert!(!coverage.absorb(page, &value), "page {page}");
+        assert_eq!(coverage, Coverage::lighter(PAGES, limits));
+    }
+    for page in [1, 3] {
+        let mut coverage = Coverage::lighter(PAGES, limits);
+        assert!(coverage.absorb(page, &value), "page {page}");
+        assert!(coverage.covers(&held.0, CacheVersion(2)));
+        let mut on_page = [0; 4];
+        on_page[usize::from(page)] = 1;
+        assert_eq!(coverage.on_page, on_page);
+        coverage.add(held.0, interval(7, 8));
+        on_page[usize::from(page)] = 2;
+        assert_eq!(
+            coverage.on_page, on_page,
+            "the key's next interval joins it"
+        );
+    }
+}
+
+/// LighterModel stores an interval antichain for each key and the page that took the key's first interval, which
+/// takes each later one, and tracks each page's interval count and the saturated pages.
+struct LighterModel {
+    limits: Limits,
+    keys: BTreeMap<[u8; 32], BTreeSet<Interval>>,
+    lain: BTreeMap<[u8; 32], u16>,
+    on_page: Vec<usize>,
+    saturated: Vec<bool>,
+}
+
+impl LighterModel {
+    fn new(limits: Limits) -> Self {
+        let pages = usize::from(PAGES.get());
+        Self {
+            limits,
+            keys: BTreeMap::new(),
+            lain: BTreeMap::new(),
+            on_page: vec![0; pages],
+            saturated: vec![false; pages],
+        }
+    }
+
+    fn blocked(&self, key: &[u8; 32]) -> bool {
+        let [first, second] = pages_of(key, PAGES);
+        self.saturated[usize::from(first)] || self.saturated[usize::from(second)]
+    }
+
+    fn add(&mut self, key: [u8; 32], interval: Interval) {
+        if self.blocked(&key) {
+            return;
+        }
+        let [first, second] = pages_of(&key, PAGES);
+        let page = match self.lain.get(&key) {
+            Some(page) => *page,
+            None if self.on_page[usize::from(second)] < self.on_page[usize::from(first)] => second,
+            None => first,
+        };
+        self.add_on(page, key, interval);
+    }
+
+    fn add_on(&mut self, page: u16, key: [u8; 32], interval: Interval) {
+        let at = usize::from(page);
+        if self.saturated[at] {
+            return;
+        }
+        assert_eq!(*self.lain.entry(key).or_insert(page), page);
+        let held = self.keys.entry(key).or_default();
+        if held.iter().any(|other| interval.within(*other)) {
+            return;
+        }
+        let before = held.len();
+        let interval = run_of(interval, held.iter().copied());
+        held.retain(|other| !other.within(interval));
+        held.insert(interval);
+        if held.len() > self.limits.intervals {
+            let hull = held.iter().fold(interval, |hull, other| hull.hull(*other));
+            held.clear();
+            held.insert(hull);
+        }
+        self.on_page[at] = self.on_page[at] - before + held.len();
+        if page_len(self.on_page[at]) > self.limits.page_bytes {
+            self.saturate(page);
+        }
+    }
+
+    fn saturate(&mut self, page: u16) {
+        let at = usize::from(page);
+        if !self.saturated[at] {
+            self.saturated[at] = true;
+            self.on_page[at] = 0;
+            self.keys.retain(|key, _| self.lain[key] != page);
+        }
+    }
+
+    fn covers(&self, key: &[u8; 32], version: CacheVersion) -> bool {
+        self.blocked(key)
+            || (self.keys.get(key))
+                .is_some_and(|held| held.iter().any(|interval| interval.contains(version)))
+    }
+
+    fn entries(&self) -> Vec<Entry> {
+        self.keys
+            .iter()
+            .flat_map(|(key, held)| held.iter().map(|&interval| (*key, interval)))
+            .collect()
+    }
+}
+
+#[test]
+fn a_lighter_coverage_matches_a_set_model_through_growth_removal_and_saturation() {
+    let mut rng = SplitMix64::new(0x1289_0007);
+    let (mut on_second, mut held_beside_a_saturated_page, mut saturations) = (0, 0, 0);
+    for case in 0..48 {
+        let limits = Limits {
+            intervals: 1 + rng.below(3) as usize,
+            page_bytes: page_len([6, 40, 160, 4096][rng.below(4) as usize]),
+        };
+        let mut coverage = Coverage::lighter(PAGES, limits);
+        let mut model = LighterModel::new(limits);
+        let keys: Vec<[u8; 32]> = (0..240).map(|n| key(&mut rng, n % PAGES.get())).collect();
+        for step in 0..1500 {
+            if rng.below(40) == 0 {
+                let page = rng.below(u64::from(PAGES.get())) as u16;
+                // A page's value holds keys that name the page, and no key whose other page took an interval of it.
+                let entries: Vec<Entry> = (0..rng.below(6))
+                    .filter_map(|_| {
+                        let low = rng.below(48);
+                        let past = 1 + rng.below(u64::from(PAGES.get()) - 1) as u16;
+                        let key = match rng.below(3) {
+                            0 => key(&mut rng, page),
+                            1 => key_beside(&mut rng, PAGES, (page + past) % PAGES.get(), page),
+                            _ => keys[rng.below(keys.len() as u64) as usize],
+                        };
+                        let lain = model.lain.get(&key);
+                        let fits = pages_of(&key, PAGES).contains(&page)
+                            && lain.is_none_or(|on| *on == page);
+                        fits.then(|| (key, interval(low, low + rng.below(4))))
+                    })
+                    .collect();
+                let saturated = rng.below(8) == 0;
+                let held = if saturated { &[][..] } else { &entries[..] };
+                let value = CoveragePage {
+                    fence: 0,
+                    saturated,
+                    entries: encode_entries(held),
+                };
+                assert!(coverage.absorb(page, &value), "case {case} step {step}");
+                if saturated {
+                    model.saturate(page);
+                } else {
+                    for (key, interval) in entries {
+                        model.add_on(page, key, interval);
+                    }
+                }
+            } else {
+                let key = keys[rng.below(keys.len() as u64) as usize];
+                let low = rng.below(48);
+                let entry = interval(low, low + rng.below(6));
+                let mut next = coverage.clone();
+                next.add(key, entry);
+                for version in [0, 7, 23, 47, 53].map(CacheVersion) {
+                    assert_eq!(
+                        coverage.admits_with((key, entry), version),
+                        !next.excludes(&key, version),
+                        "case {case} step {step}"
+                    );
+                }
+                coverage = next;
+                model.add(key, entry);
+            }
+            assert_eq!(coverage.on_page, model.on_page, "case {case} step {step}");
+            assert_eq!(
+                coverage.saturated, model.saturated,
+                "case {case} step {step}"
+            );
+            if step % 50 == 0 {
+                assert_eq!(
+                    coverage.entries(),
+                    model.entries(),
+                    "case {case} step {step}"
+                );
+                for probe in &keys {
+                    for version in [0, 7, 23, 47, 53].map(CacheVersion) {
+                        assert_eq!(
+                            coverage.covers(probe, version),
+                            model.covers(probe, version),
+                            "case {case} step {step}"
+                        );
+                    }
+                }
+            }
+        }
+        assert_eq!(coverage.entries(), model.entries(), "case {case}");
+        for key in model.keys.keys() {
+            on_second += usize::from(model.lain[key] != page_of(key, PAGES));
+            held_beside_a_saturated_page += usize::from(model.blocked(key));
+        }
+        saturations += model
+            .saturated
+            .iter()
+            .filter(|&&saturated| saturated)
+            .count();
+    }
+    assert!(
+        on_second > 0 && held_beside_a_saturated_page > 0 && saturations > 0,
+        "the cases end with {on_second} keys on their second page, {held_beside_a_saturated_page} keys held \
+         beside a saturated page and {saturations} saturated pages"
+    );
+}
+
+/// 2,400 pages of 85 entries take nine tenths of their room in evenly spread keys of one entry each with no page
+/// saturated where each key lies on the lighter of its two pages: the fullest page then stands a few entries above
+/// the mean at any count (Berenbrink, Czumaj, Steger and Vöcking, *Balanced Allocations: The Heavily Loaded
+/// Case*, SIAM J. Comput. 35(6), 2006). On first pages alone the fullest page stands about `sqrt(2 m ln B)`
+/// above a mean of `m`, 34 entries above the 76.5 of these keys, so a page saturates inside them.
+#[test]
+fn evenly_spread_keys_fill_nine_tenths_of_a_room_on_lighter_pages_and_saturate_a_first_page() {
+    const WIDE: NonZeroU16 = NonZeroU16::new(2_400).unwrap();
+    const KEYS: usize = 2_400 * 85 * 9 / 10;
+    let limits = Limits {
+        intervals: 4,
+        page_bytes: page_len(85),
+    };
+    let mut rng = SplitMix64::new(0x7A62);
+    let mut lighter = Coverage::lighter(WIDE, limits);
+    let mut first = Coverage::new(WIDE, limits);
+    for _ in 0..KEYS {
+        let mut key = [0; 32];
+        for word in key.as_chunks_mut::<8>().0 {
+            *word = rng.next_u64().to_le_bytes();
+        }
+        lighter.add(key, interval(1, 1));
+        first.add(key, interval(1, 1));
+    }
+    assert_eq!(lighter.saturated_pages, 0);
+    assert_eq!(lighter.on_page.iter().sum::<usize>(), KEYS);
+    assert!(first.saturated_pages > 0);
 }

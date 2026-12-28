@@ -54,6 +54,7 @@
 
 use std::fmt;
 use std::hash::{BuildHasher, RandomState};
+use std::marker::PhantomData;
 use std::num::NonZeroU16;
 
 use std::sync::Arc;
@@ -251,6 +252,46 @@ pub fn page_of(key: &[u8; 32], pages: NonZeroU16) -> u16 {
     (u64::from_le_bytes(*head) % u64::from(pages.get())) as u16
 }
 
+/// The two pages of `key` among `pages`. The first is [`page_of`] the key. The second lies `1 + w mod (pages - 1)`
+/// pages past the first, mod `pages`, where `w` is the key's bytes 8 to 16 as a little-endian `u64`, so with two
+/// pages or more it is another page than the first; one page is both pages of every key.
+pub fn pages_of(key: &[u8; 32], pages: NonZeroU16) -> [u16; 2] {
+    let first = page_of(key, pages);
+    let (pages, others) = (u64::from(pages.get()), u64::from(pages.get()) - 1);
+    if others == 0 {
+        return [first, first];
+    }
+    let word = key[8..16].try_into().expect("a key holds 16 bytes");
+    let past = 1 + u64::from_le_bytes(word) % others;
+    [first, ((u64::from(first) + past) % pages) as u16]
+}
+
+/// The page a coverage keeps a key's intervals on: [`First`] or [`Lighter`]. The placement is a type, so a
+/// coverage of first pages compiles to the code of that placement alone.
+pub trait Placement: Copy + Eq + fmt::Debug {
+    /// Whether a key's intervals may lie on the second of its [`pages_of`].
+    const LIGHTER: bool;
+}
+
+/// A key's intervals lie on [`page_of`] the key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum First {}
+
+/// A key's intervals lie on one of its two [`pages_of`]: the page that holds them while the key holds any, and
+/// for a key that holds none the page with fewer intervals when the key's first interval arrives, the first
+/// page at equal counts (Azar, Broder, Karlin and Upfal, *Balanced Allocations*, SIAM J. Comput. 29(1), 1999).
+/// A saturated page blocks every version of each key that names it as either page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lighter {}
+
+impl Placement for First {
+    const LIGHTER: bool = false;
+}
+
+impl Placement for Lighter {
+    const LIGHTER: bool = true;
+}
+
 /// The key of one encoded entry.
 fn entry_key(chunk: &[u8; ENTRY_LEN]) -> &[u8; 32] {
     chunk.first_chunk::<32>().expect("an entry holds its key")
@@ -281,6 +322,13 @@ fn entries_on(bytes: &[u8], page: u16, pages: NonZeroU16) -> bool {
         && chunks
             .iter()
             .all(|chunk| entry_of(chunk).is_some() && page_of(entry_key(chunk), pages) == page)
+}
+
+/// Whether `bytes` encodes entries, each with `low <= high` and a key one of whose [`pages_of`] is `page`.
+fn entries_beside(bytes: &[u8], page: u16, pages: NonZeroU16) -> bool {
+    let (chunks, rest) = bytes.as_chunks::<ENTRY_LEN>();
+    let beside = |chunk: &[u8; ENTRY_LEN]| pages_of(entry_key(chunk), pages).contains(&page);
+    rest.is_empty() && (chunks.iter()).all(|chunk| entry_of(chunk).is_some() && beside(chunk))
 }
 
 /// Whether the entry bytes `next` block every version of every key that the entry bytes `prior` block.
@@ -779,6 +827,11 @@ fn saturated(fence: u64) -> CoveragePage {
 /// groups as the old. A reservation the new table cannot hold and [`Coverage::reserve_for`] finish the move in
 /// one call.
 ///
+/// The held intervals of one key lie on one page, which the coverage's [`Placement`] names. Under [`Lighter`]
+/// `(k, v)` is covered as well while either of `k`'s [`pages_of`] is saturated, and an entry
+/// on its key's second page holds [`KeyHash::second`] as its control byte, so a probe matches both bytes of the
+/// key and the byte of the slot it finds names the entry's page.
+///
 /// The hash is NH over the key's eight 32-bit words (Black et al., *UMAC: Fast and Secure Message Authentication*,
 /// CRYPTO 1999), whose sums of two distinct keys agree with probability at most `2^-32`, multiplied by an odd
 /// word, whose top bits pick the first group as a multiply-shift hash (Dietzfelbinger et al., *A Reliable
@@ -786,7 +839,7 @@ fn saturated(fence: u64) -> CoveragePage {
 /// [`RandomState`], so two distinct cache keys chosen independently of them share a first group with probability
 /// at most `2^-32 + 2 / groups`.
 #[derive(Clone)]
-pub struct Coverage {
+pub struct Coverage<P = First> {
     pages: NonZeroU16,
     limits: Limits,
     seeds: [u64; 5],
@@ -797,10 +850,11 @@ pub struct Coverage {
     /// `full` counts held entries across the new and draining tables.
     full: usize,
     deleted: usize,
-    /// The number of intervals the table holds for each page's keys.
+    /// The number of intervals the table holds on each page.
     on_page: Vec<usize>,
     saturated: Vec<bool>,
     saturated_pages: usize,
+    placement: PhantomData<P>,
 }
 
 type Slot = [u64; 6];
@@ -913,6 +967,12 @@ impl KeyHash {
 
     fn byte(self) -> u8 {
         0x80 | ((self.0 >> 24) & 0x7F) as u8
+    }
+
+    /// The control byte of an entry on its key's second page of [`pages_of`]: [`KeyHash::byte`] with bit 6
+    /// inverted, which leaves bit 7 set.
+    fn second(self) -> u8 {
+        self.byte() ^ 0x40
     }
 
     fn group(self, groups: usize) -> usize {
@@ -1234,6 +1294,11 @@ fn mark(control: &mut [u64], at: usize, byte: u8) {
     *word = (*word & !(0xFF << shift)) | (u64::from(byte) << shift);
 }
 
+/// The control byte of slot `at`.
+fn byte_at(control: &[u64], at: usize) -> u8 {
+    (control[at / 8] >> ((at % 8) * 8)) as u8
+}
+
 /// The full slots of `control`, in ascending order.
 fn full_in(control: &[u64]) -> impl Iterator<Item = usize> + '_ {
     (0..).zip(control).flat_map(|(group, &word)| {
@@ -1249,8 +1314,9 @@ fn full_in(control: &[u64]) -> impl Iterator<Item = usize> + '_ {
 }
 
 /// `probe` requires `hash` to be the hash of `key`. It returns the first index in probe order whose slot contains
-/// `key` and whose interval satisfies `matches`, and skips an index at or past `slots.len()`.
-fn probe(
+/// `key` and whose interval satisfies `matches`, and skips an index at or past `slots.len()`. It matches the slots
+/// of [`KeyHash::byte`], and under [`Lighter`] those of [`KeyHash::second`] as well.
+fn probe<P: Placement>(
     control: &[u64],
     slots: &[Slot],
     key: &[u64; 4],
@@ -1266,6 +1332,9 @@ fn probe(
     loop {
         let word = control[group];
         let mut candidates = matching(word, hash.byte());
+        if P::LIGHTER {
+            candidates |= matching(word, hash.second());
+        }
         while candidates != 0 {
             let at = group * 8 + (candidates.trailing_zeros() / 8) as usize;
             candidates &= candidates - 1;
@@ -1291,7 +1360,7 @@ fn touch(word: u64) {
     std::hint::black_box(word);
 }
 
-impl fmt::Debug for Coverage {
+impl<P: Placement> fmt::Debug for Coverage<P> {
     /// Formats the coverage's pages, limits, held entries, per-page interval counts and saturated pages. The hash keys
     /// remain private to the coverage, so cache keys stay independent of them, as the collision bound in [`Coverage`]
     /// requires.
@@ -1306,7 +1375,7 @@ impl fmt::Debug for Coverage {
     }
 }
 
-impl PartialEq for Coverage {
+impl<P: Placement> PartialEq for Coverage<P> {
     fn eq(&self, other: &Self) -> bool {
         self.pages == other.pages
             && self.limits == other.limits
@@ -1316,10 +1385,38 @@ impl PartialEq for Coverage {
     }
 }
 
-impl Eq for Coverage {}
+impl<P: Placement> Eq for Coverage<P> {}
 
 impl Coverage {
     fn new(pages: NonZeroU16, limits: Limits) -> Self {
+        Self::empty(pages, limits)
+    }
+
+    /// The exact blocked set of `values`, the values of pages `0..B` in order.
+    #[cfg(any(test, feature = "measure"))]
+    pub(crate) fn of_pages(pages: NonZeroU16, values: &[CoveragePage]) -> Self {
+        let unbounded = Limits {
+            intervals: usize::MAX,
+            page_bytes: usize::MAX,
+        };
+        let mut coverage = Self::new(pages, unbounded);
+        for (page, value) in (0..).zip(values) {
+            assert!(coverage.absorb(page, value), "page {page} absorbs");
+        }
+        coverage
+    }
+}
+
+#[cfg(any(test, feature = "measure"))]
+impl Coverage<Lighter> {
+    /// An empty coverage that keeps each key's intervals on the lighter of its two pages.
+    pub(crate) fn lighter(pages: NonZeroU16, limits: Limits) -> Self {
+        Self::empty(pages, limits)
+    }
+}
+
+impl<P: Placement> Coverage<P> {
+    fn empty(pages: NonZeroU16, limits: Limits) -> Self {
         #[expect(
             clippy::disallowed_methods,
             reason = "slot placement under these seeds changes table capacity, which warm attach budgets; whether a simulated run reaches that budget edge is unverified"
@@ -1342,25 +1439,12 @@ impl Coverage {
             on_page: vec![0; usize::from(pages.get())],
             saturated: vec![false; usize::from(pages.get())],
             saturated_pages: 0,
+            placement: PhantomData,
         }
-    }
-
-    /// The exact blocked set of `values`, the values of pages `0..B` in order.
-    #[cfg(any(test, feature = "measure"))]
-    pub(crate) fn of_pages(pages: NonZeroU16, values: &[CoveragePage]) -> Self {
-        let unbounded = Limits {
-            intervals: usize::MAX,
-            page_bytes: usize::MAX,
-        };
-        let mut coverage = Self::new(pages, unbounded);
-        for (page, value) in (0..).zip(values) {
-            assert!(coverage.absorb(page, value), "page {page} absorbs");
-        }
-        coverage
     }
 
     pub(crate) fn emptied(&self) -> Self {
-        Self::new(self.pages, self.limits)
+        Self::empty(self.pages, self.limits)
     }
 
     #[cfg(test)]
@@ -1380,10 +1464,14 @@ impl Coverage {
 
     /// The held entries, in order.
     fn entries(&self) -> Vec<Entry> {
-        let mut entries: Vec<Entry> = (self.full_slots().map(|at| &self.slots[at]))
-            .chain(self.old.full_slots().map(|at| &self.old.slots[at]))
-            .map(entry_in)
-            .filter(|(key, _)| !self.page_saturated(key))
+        let table = (self.full_slots()).map(|at| (byte_at(&self.control, at), &self.slots[at]));
+        let draining = self.old.full_slots();
+        let draining = draining.map(|at| (byte_at(&self.old.control, at), &self.old.slots[at]));
+        let mut entries: Vec<Entry> = table
+            .chain(draining)
+            .map(|(byte, slot)| (byte, entry_in(slot)))
+            .filter(|(byte, (key, _))| !self.lies_saturated(key, *byte))
+            .map(|(_, entry)| entry)
             .collect();
         entries.sort_unstable();
         entries
@@ -1419,8 +1507,29 @@ impl Coverage {
         }
     }
 
+    /// Whether a page that the placement gives intervals of `key` is saturated.
     fn page_saturated(&self, key: &[u8; 32]) -> bool {
-        self.saturated_pages != 0 && self.saturated[usize::from(page_of(key, self.pages))]
+        let saturated = |page: u16| self.saturated[usize::from(page)];
+        self.saturated_pages != 0
+            && if P::LIGHTER {
+                pages_of(key, self.pages).into_iter().any(saturated)
+            } else {
+                saturated(page_of(key, self.pages))
+            }
+    }
+
+    /// The page of an entry of `key` whose slot holds the control byte `byte`.
+    fn page_at(&self, key: &[u8; 32], byte: u8) -> u16 {
+        if P::LIGHTER {
+            pages_of(key, self.pages)[usize::from(byte != self.hash(key).byte())]
+        } else {
+            page_of(key, self.pages)
+        }
+    }
+
+    /// Whether the page of an entry of `key` whose slot holds the control byte `byte` is saturated.
+    fn lies_saturated(&self, key: &[u8; 32], byte: u8) -> bool {
+        self.saturated_pages != 0 && self.saturated[usize::from(self.page_at(key, byte))]
     }
 
     #[cfg(test)]
@@ -1450,20 +1559,23 @@ impl Coverage {
         mut matches: impl FnMut(Interval) -> bool,
     ) -> Option<Found> {
         let key = key_words(key);
-        if let Some(at) = probe(&self.control, &self.slots, &key, hash, &mut matches) {
+        if let Some(at) = probe::<P>(&self.control, &self.slots, &key, hash, &mut matches) {
             return Some(Found::Table(at));
         }
-        probe(&self.old.control, &self.old.slots, &key, hash, &mut matches).map(Found::Draining)
+        let old = &self.old;
+        probe::<P>(&old.control, &old.slots, &key, hash, &mut matches).map(Found::Draining)
     }
 
-    /// Places `entry`, whose hash is `hash`, in the first free slot of its probe sequence; the table has one.
-    fn place(&mut self, entry: Entry, hash: KeyHash) {
-        self.put(slot_of(entry), hash);
+    /// Places `entry`, whose hash is `hash`, in the first free slot of its probe sequence, under the control byte
+    /// `byte`; the table has one.
+    fn place(&mut self, entry: Entry, hash: KeyHash, byte: u8) {
+        self.put(slot_of(entry), hash, byte);
         self.full += 1;
     }
 
-    /// `put` requires a free slot on `hash`'s probe sequence and leaves `full` unchanged.
-    fn put(&mut self, slot: Slot, hash: KeyHash) {
+    /// `put` requires a free slot on `hash`'s probe sequence and `byte` as [`KeyHash::byte`] of `hash` or its
+    /// [`KeyHash::second`], and leaves `full` unchanged.
+    fn put(&mut self, slot: Slot, hash: KeyHash, byte: u8) {
         let groups = self.control.len();
         let mut group = hash.group(groups);
         let mut step = 0;
@@ -1471,12 +1583,11 @@ impl Coverage {
             step += 1;
             group = (group + step) & (groups - 1);
         }
-        let byte = (free(self.control[group]).trailing_zeros() / 8) as usize;
-        let at = group * 8 + byte;
-        if (self.control[group] >> (byte * 8)) as u8 == DELETED {
+        let at = group * 8 + (free(self.control[group]).trailing_zeros() / 8) as usize;
+        if byte_at(&self.control, at) == DELETED {
             self.deleted -= 1;
         }
-        mark(&mut self.control, at, hash.byte());
+        mark(&mut self.control, at, byte);
         self.slots[at] = slot;
     }
 
@@ -1497,11 +1608,12 @@ impl Coverage {
         for group in (rest..left).rev() {
             let mut full = self.old.control[group] & HIGH;
             while full != 0 {
-                let slot = self.old.slots[group * 8 + (full.trailing_zeros() / 8) as usize];
+                let at = group * 8 + (full.trailing_zeros() / 8) as usize;
+                let (slot, byte) = (self.old.slots[at], byte_at(&self.old.control, at));
                 full &= full - 1;
                 let key = entry_in(&slot).0;
-                if !self.page_saturated(&key) {
-                    self.put(slot, self.hash(&key));
+                if !self.lies_saturated(&key, byte) {
+                    self.put(slot, self.hash(&key), byte);
                 }
             }
         }
@@ -1554,15 +1666,45 @@ impl Coverage {
     /// Covers every version of `key` in `interval`.
     fn add(&mut self, key: [u8; 32], interval: Interval) {
         let hash = self.hash(&key);
-        self.add_on(page_of(&key, self.pages), key, interval, hash);
+        let page = if !P::LIGHTER {
+            page_of(&key, self.pages)
+        } else if self.page_saturated(&key) {
+            return;
+        } else {
+            self.lighter_page(&key, hash)
+        };
+        self.add_on(page, key, interval, hash);
     }
 
-    /// [`Coverage::add`] of `key`, which lies on page `page` and has hash `hash`.
+    /// The page that [`Lighter`] gives the next interval of `key`, whose hash is `hash` and neither of
+    /// whose pages is saturated.
+    fn lighter_page(&self, key: &[u8; 32], hash: KeyHash) -> u16 {
+        let [first, second] = pages_of(key, self.pages);
+        let held = self.find(key, hash, |_| true).map(|found| match found {
+            Found::Table(at) => byte_at(&self.control, at),
+            Found::Draining(at) => byte_at(&self.old.control, at),
+        });
+        let lighter = self.on_page[usize::from(second)] < self.on_page[usize::from(first)];
+        match held {
+            Some(byte) if byte == hash.byte() => first,
+            Some(_) => second,
+            None if lighter => second,
+            None => first,
+        }
+    }
+
+    /// [`Coverage::add`] of `key`, which has hash `hash`, on page `page`. A key's intervals lie on one page for
+    /// the coverage's life: `page` is the page of each interval of `key` that the table took before.
     fn add_on(&mut self, page: u16, key: [u8; 32], interval: Interval, hash: KeyHash) {
         let at = usize::from(page);
         if self.saturated[at] {
             return;
         }
+        let byte = if P::LIGHTER && page != page_of(&key, self.pages) {
+            hash.second()
+        } else {
+            hash.byte()
+        };
         let on_page = match self.adding(at, &key, hash, interval) {
             Adding::Held => return,
             Adding::Hull { hull, on_page } => {
@@ -1570,7 +1712,7 @@ impl Coverage {
                     self.remove(slot);
                 }
                 self.reserve(1);
-                self.place((key, hull), hash);
+                self.place((key, hull), hash, byte);
                 on_page
             }
             Adding::Beside {
@@ -1584,7 +1726,7 @@ impl Coverage {
                     }
                 }
                 self.reserve(1);
-                self.place((key, union), hash);
+                self.place((key, union), hash, byte);
                 on_page
             }
         };
@@ -1627,11 +1769,15 @@ impl Coverage {
     /// Version 0, a saturated page of `key` and a version inside one of the key's resulting intervals each
     /// return `false`.
     pub(crate) fn admits_with(&self, (key, interval): Entry, version: CacheVersion) -> bool {
-        let at = usize::from(page_of(&key, self.pages));
-        if version == CacheVersion(0) || self.saturated[at] {
+        if version == CacheVersion(0) || self.page_saturated(&key) {
             return false;
         }
         let hash = self.hash(&key);
+        let at = usize::from(if P::LIGHTER {
+            self.lighter_page(&key, hash)
+        } else {
+            page_of(&key, self.pages)
+        });
         let (outside, on_page) = match self.adding(at, &key, hash, interval) {
             Adding::Held => return !self.covers(&key, version),
             Adding::Hull { hull, on_page } => (!hull.contains(version), on_page),
@@ -1656,12 +1802,18 @@ impl Coverage {
     }
 
     /// Covers the blocked set of `value`, the value of page `page`. Returns `false` and covers nothing when `page` is
-    /// at or past `B`, or `value`'s entries do not decode or hold a key of another page.
+    /// at or past `B`, or `value`'s entries do not decode or hold a key that the placement gives no interval on
+    /// `page`.
     #[must_use]
     fn absorb(&mut self, page: u16, value: &CoveragePage) -> bool {
-        if usize::from(page) >= self.saturated.len()
-            || !entries_on(&value.entries, page, self.pages)
-        {
+        let placed = |entries: &[u8]| {
+            if P::LIGHTER {
+                entries_beside(entries, page, self.pages)
+            } else {
+                entries_on(entries, page, self.pages)
+            }
+        };
+        if usize::from(page) >= self.saturated.len() || !placed(&value.entries) {
             return false;
         }
         self.absorb_valid(page, value);
