@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 104 |
+| Revision | 105 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host on which the volume's controller reports the PCI pair `1d0f:8061`, a hardware lane's host included. Under kind `ebs` the tool binds a controller of the EBS model on that pair and on no other, and refuses one on another pair with `identity: kind-pci`, whose item in step 3's Deviation gives the stop: a virtualized instance showed `1d0f:8061`, and one bare-metal instance showed `1d0f:0065` on its data volume and `1d0f:0061` on its root volume. The entry conditions read that pair ahead of the stop of every service that opens the volume's namespace. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). A bind of an instance's NVMe disk, kind `nvme`, takes both options and has a section of its own, [The bind of an instance's NVMe disk](#the-bind-of-an-instances-nvme-disk), apart from step 3. Excludes a bind of kind `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals and the section on an ENI that the image's network service configures, and a release, whose procedure this runbook does not hold. The release of a host's build change across a mappings format step is item 6 of [RB-wave](RB-wave.md) step 9, made under the conditions of step 3's Rollback. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its command alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. Step U1 applies ahead of an upgrade of the binaries and holds no bind. The section The bind at boot serves a bind of each kind that the unit `crates/kestrike/kestrike-bind.service` makes again behind a reboot, by `kestrike-bind --earlier-boot`: it states the unit's install, its read-back, its ends and its removal, and it sends a line of a bind of kind `ebs` to step 3's Deviation; for a unit of kind `nvme` or `hdd` that ends `failed` it gives the escalation and no read or act of steps 1 to 3. |
@@ -2706,8 +2706,8 @@ exit status, which the receipt does not hold. A receipt that ends `passed` is a 
   does the refusal of a queue that grants 2 commands or fewer; it prints that one line and exits 2. The optional inputs and their defaults: `KESTRIKE_SOAK_SECONDS` 60,
   `KESTRIKE_SOAK_SEED` 1, and `KESTRIKE_ALLOW_NO_IOMMU` off unless it reads `1`. The gated owner case's
   values are the starting values (`N_REG` 2, `N_RESV` 2, `T_REPORT` and `T_PA` 1,000,000, `N_RETRY` 1, a
-  window of 10,000,000, a period of 100,000, a clock error of 0); no run on a device has measured a pass
-  under them.
+  window of 10,000,000, a period of 100,000, a clock error of 0); six runs of 60 s passed under them on
+  one `io2` volume of one host.
 - A name within two edits of one of the soak's fourteen inputs, and `KESTRIKE_DEVICE_ACCEPTANCE` beside one of
   the soak run's own inputs, are usage errors that exit 2 ahead of every input and every file. Once its receipt
   has opened, a run prints `inputs in force:` on standard error, with each input marked `given` or `default`;
@@ -2793,7 +2793,8 @@ exit status, which the receipt does not hold. A receipt that ends `passed` is a 
   receipt with its room unread, and so
   does a pipe, a terminal or another character device that stands as the receipt.
   The receipt grows by one cut line a window with no cap and no rotation: a test build over the simulated
-  device wrote about 22 kB a second (79 MB an hour), and no run on a device has measured the rate there.
+  device wrote about 22 kB a second (79 MB an hour), and six runs of 60 s on one `io2` volume wrote 51 to
+  53 kB a second (184 to 189 MB an hour).
 - A failed run prints three lines on standard error: the failure, `kestrike-soak: cause:` with the sentence
   that states why the run failed, and `kestrike-soak: remedy:` with the one act the failure asks for. The act
   is one of three. The run proves nothing and runs again (`Inconclusive`, `Interrupted`, `NeverServing`),
@@ -2872,7 +2873,8 @@ exit status, which the receipt does not hold. A receipt that ends `passed` is a 
   it for the memory DPDK itself locks for the device. That limit is the soft `RLIMIT_MEMLOCK` of the running
   thread, and a thread that holds `CAP_IPC_LOCK` effective in the initial user namespace has none; the
   capability in a child user namespace keeps the soft limit. DPDK's own allocations draw from the same
-  hugepage pool; no run on a device has measured either. An `arena:` line whose `Map` failed for lack of memory, or whose
+  hugepage pool: six runs on one `io2` volume had six 2 MiB hugepages in use at the most. No run has measured
+  the memlock limit, since that host has no IOMMU. An `arena:` line whose `Map` failed for lack of memory, or whose
   `Populate` failed with a bad address, names the pages asked for, their size, the nodes and the error, and,
   unless it holds the words `arena rollback retained`, the act: reserve that many free pages of that
   size on those nodes beyond the environment's draw, or raise the limit of the process's hugetlb control group
@@ -2958,8 +2960,10 @@ exit status, which the receipt does not hold. A receipt that ends `passed` is a 
   On a placement refusal keep each file at that
   name and beneath a mount on it as it stands, restore nothing and start no further run, and escalate to
   `{escalation_owner}` with the line, the kernel release (`uname -r`) and what `findmnt` prints for that name.
-- One host and one state directory serve a volume, as the crate's registrant table models it; no run on a
-  controller has shown it. A second start's Register can end the first soak. The soak does not release its
+- One host and one state directory serve a volume, as the crate's registrant table models it. On one `io2`
+  volume the controller read one registrant that holds type 2 behind six soaks that ended with exit 0; no run on
+  a controller has shown a second host, a second state directory or an exit 1. A second start's Register can
+  end the first soak. The soak does not release its
   reservation: a run that passed its gate
   leaves its registration holding a type-2 reservation, at exit 0 as at exit 1, where no other host took it, and
   a run that ended `Withdrawn` can have seen another holder. A run whose Acquire the
@@ -3876,8 +3880,9 @@ statements, and what does not:
   of its eight device calls, it left a device the next count answered for. Killed behind its set of the size
   beside another process's open file, it left 512 bytes on the device while that file stood, each later count
   refused and left 512 bytes, and the first open behind the file's release read 4,096 bytes again. No step
-  wrote `unbind`. 0 runs of the count on an NVMe namespace, on a device of 4,096-byte blocks or ahead of a
-  controller's move.
+  wrote `unbind`. On an NVMe namespace the count ran inside six binds of one `io2` volume that no process held,
+  each ahead of the controller's move. 0 runs on a device of 4,096-byte blocks or beside a holder of an NVMe
+  namespace.
 - Step 2's read: its scans ran on one aarch64 host (Linux 6.18.62) as an unprivileged user, against three scratch
   holders of `/dev/zero`, by descriptor, by mapping alone and by registered file alone, and printed all three;
   step 1's block ran against the sysfs of that host's own controller. Those scans dropped their errors. The scans as
@@ -3890,10 +3895,9 @@ statements, and what does not:
   the one blank for a run of blanks and the `?` between the words of a mark ran in C over the cases' trees
   alone in the session's probe; with the caller's `LC_ALL` set to `C.UTF-8`, to `en_US.UTF-8` and
   to `de_DE.UTF-8`, on one aarch64 host (Linux 6.12) as an unprivileged user, the script printed for
-  each tree the lines the table expects with no locale set, and exited with the expected status. The read ran 0 times
-  as root, so no run shows which
-  error lines, if any, a read as root prints on a host at rest, and no run has followed `map_files`. No read
-  has shown a holder of an NVMe namespace, or shown a namespace that no process holds.
+  each tree the lines the table expects with no locale set, and exited with the expected status. As root the
+  script ran ahead of six binds of one `io2` volume, on a host at rest: each run printed its two headings, no
+  holder and no error line, and exited 0. No read has shown a holder of an NVMe namespace.
 - The script of step 2, `scripts/bind-holders.sh`, whose scans are those scans: its cases ran on that host as
   an unprivileged user, and as `crates/kestrike-tools/tests/readiness_words_waves/bind_read.rs` holds them on
   one x86-64 host (Linux 6.12) as an unprivileged user. The cases answer the script's reads
