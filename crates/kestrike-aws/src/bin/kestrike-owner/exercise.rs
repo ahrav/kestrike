@@ -34,13 +34,17 @@
 //!   runbook runs the bind from its operator's shell, and it is the caller's whole command: the word adds
 //!   no word to it and searches no path for it.
 //! - SERVES-MEANS-RUNS: the record holds no mark of a supervisor's start, and a supervisor that ended
-//!   without its child's `end` line, as at its unit's stop timeout or a loss of power, leaves a newest
+//!   without its child's `end` line, at its unit's stop timeout or at a loss of power, leaves a newest
 //!   child that the record shows at the phase `Serving` with no end, whatever the unit reads then: a unit
 //!   reads `active` from its supervisor's exec, ahead of that supervisor's first `start` line. So `start`
 //!   and `supervised-restart` take the record's newest child as one that serves only where the record
-//!   shows no end of it, its last `status` line is of the phase `Serving`, and the process that its
-//!   `start` line names runs (`running` of the kernel crate). A child that served before the word began
-//!   and still runs is one that serves.
+//!   shows no end of it, the last `status` line that was written for it is of the phase `Serving`, and
+//!   the process that its `start` line names runs at the look (`running` of the kernel crate, under the
+//!   bound of that identity: a process of the same ID, start tick and command line, or one of another
+//!   boot, reads as the child). As a limit, the supervisor takes a status as written also where its
+//!   line's write failed and writes no line for that phase again, so the record can lack a child's change
+//!   of phase for good, and the words read the phase of the last line that was written. A child that
+//!   served before the word began and still runs is one that serves.
 //! - WAITS-HAVE-NO-BOUND: `start` and `supervised-restart` give their waits no bound. A child that ends
 //!   short is followed by the supervisor's next one, which can be the one that serves, so neither ends
 //!   short behind a child's end. `start` ends short where the unit reads `inactive` or `failed`.
@@ -125,8 +129,9 @@ directory and standard error, as the bind runbook runs the bind from its operato
 `bind status=N line=<the program's first output line>`, with `status=signal:N` for a program a signal \
 ended and `status=wait:0x<raw>` for a wait status that is neither an exit nor a signal, and asks for the \
 unit only behind status 0. It then prints \
-`start volume=V incarnation=N serving_us=T` once the supervisor's record shows its newest child at the \
-phase Serving and the process that child's start line names runs. A start that ends short, or that its \
+`start volume=V incarnation=N serving_us=T` once the supervisor's record shows no end of its newest \
+child, the last status line written for that child is of the phase Serving, and the process that \
+child's start line names runs at that look. A start that ends short, or that its \
 caller ends, can leave the volume bound and the unit started.
 kill prints `kill volume=V incarnation=N pid=P start_us=T before_us=T after_us=T`: the child it sent \
 SIGKILL, the time of that child's start line in the supervisor's record, and the two readings around the \
@@ -144,7 +149,8 @@ status line behind the killed child's end, whichever child wrote it. It ends at 
 record shows the killed child's end otherwise than by signal 9, or no end of it and a child started \
 behind it. Where no kill file names a child of \
 the record it prints `supervised-restart volume=V serving=N` once the newest child serves, as start \
-reads it.
+reads it: no end of it in the record, its last written status line of the phase Serving, and its \
+process running at that look.
 stop prints `stop unit=U state=inactive`.
 Every time is a reading of this host's boot clock in microseconds. start and supervised-restart wait \
 with no bound of their own, and their caller's deadline ends them.
@@ -219,8 +225,8 @@ fn unasked(unit: &str, error: &io::Error) -> String {
 }
 
 /// The child of `runs` that serves, with the time of its first `Serving` status (SERVES-MEANS-RUNS): the
-/// newest one, where the record shows no end of it, its last `status` line is of the phase `Serving`, and
-/// `running` reads the process that its `start` line names as one that runs.
+/// newest one, where the record shows no end of it, the last `status` line written for it is of the phase
+/// `Serving`, and `running` reads the process that its `start` line names as one that runs at this look.
 fn serving<'r>(runs: &'r [Run], running: &dyn Fn(&Run) -> bool) -> Option<(&'r Run, u64)> {
     let newest = runs.last()?;
     let serves = newest.end.is_none() && newest.phase == Some(Phase::Serving) && running(newest);

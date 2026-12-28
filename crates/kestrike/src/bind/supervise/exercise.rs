@@ -215,13 +215,16 @@ pub fn kill(state: &Path) -> Result<(Killed, io::Result<()>), Unkilled> {
     Ok((killed, noted))
 }
 
-/// Whether the child that `run` records runs: the process table shows under its process ID the start tick
-/// and the command line that its `start` line holds, and a descriptor of that process reads it as not
-/// ended. These are the reads of HELD-TO-THE-RECORD, and no signal is sent. The record holds no mark of a
-/// supervisor's start, so a supervisor that ended without its child's `end` line, as at its unit's stop
-/// timeout or a loss of power, leaves a child that the record shows with no end; no process stands under
-/// that child's identity, and this reads it as one that does not run. A `start` line with no start tick
-/// names no process, and a descriptor that does not open reads as a child that does not run.
+/// Whether the child that `run` records runs at this look: the process table shows under its process ID
+/// the start tick and the command line that its `start` line holds, and a descriptor of that process
+/// reads it as not ended. These are the reads of HELD-TO-THE-RECORD, under its bound, and no signal is
+/// sent: a process that took the ID behind the child's end reads as the child where it started in the
+/// same tick under the same command line, the owner program's in a record that the owner's supervisor
+/// wrote, and so does one of another boot. The record holds no mark of a supervisor's start, so a
+/// supervisor that ended without its child's `end` line, at its unit's stop timeout or at a loss of
+/// power, leaves a child that the record shows with no end; this reads that child as one that does not
+/// run unless such a process stands under its ID. A `start` line with no start tick names no process, and
+/// a descriptor that does not open reads as a child that does not run.
 #[must_use]
 pub fn running(run: &Run) -> bool {
     held(run).is_ok()

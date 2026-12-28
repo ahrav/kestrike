@@ -902,8 +902,9 @@ fn a_refused_command_line_file_or_bind_program_ends_each_word_of_the_exercise_wi
 
 /// `start` runs the bind command once, with the words behind `--` as they stand, prints its status and its
 /// first line, asks the unit to start behind it, and ends with status 0 once the record's newest child
-/// serves. SERVES-MEANS-RUNS: the record opens with a child at the phase `Serving` with no `end` line
-/// whose process does not run, as a supervisor that ended without that line leaves it, and the unit reads
+/// serves. SERVES-MEANS-RUNS: the record opens with a child whose last written `status` line is of the
+/// phase `Serving`, with no `end` line, whose process does not run at the look, as a supervisor that ended
+/// without that line leaves it, and the unit reads
 /// `active` at every look, as it does from its next supervisor's exec: a word that took the record's
 /// newest child by its lines alone, or by them and the unit's state, would end at once on a child no
 /// process runs. The unit's first child serves and then closes, with no `end` line yet: a word that took a
@@ -1280,8 +1281,9 @@ fn stop_asks_with_no_wait_and_ends_at_0_once_its_unit_reads_inactive_and_at_4_at
 }
 
 /// `supervised-restart` starts nothing and prints what the record shows. With no kill file it waits until
-/// the newest child serves and prints that child. The record of that run opens with a child at the phase
-/// `Serving` with no `end` line whose process does not run, as a supervisor that ended without that line
+/// the newest child serves and prints that child. The record of that run opens with a child whose last
+/// written `status` line is of the phase `Serving`, with no `end` line, whose process does not run at the
+/// look, as a supervisor that ended without that line
 /// leaves it: a word that took the newest child by its lines would print that child at its first look
 /// (SERVES-MEANS-RUNS). Behind a kill it waits for the killed child's end, which
 /// the record shows by signal 9, and for a child behind it that reached `Serving`, and prints the times of
