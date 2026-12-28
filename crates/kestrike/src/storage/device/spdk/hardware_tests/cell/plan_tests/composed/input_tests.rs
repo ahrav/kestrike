@@ -40,6 +40,7 @@ fn the_split_cuts_the_member_s_text_and_leaves_a_workload_file_the_cell_reads() 
             invalidate_share: (25, 100),
             replace_share: (3, 10),
             attach_budget: 1 << 28,
+            spare_slots: 0,
         }
     );
     assert!(Workload::parse(read.plain.as_bytes()).is_ok());

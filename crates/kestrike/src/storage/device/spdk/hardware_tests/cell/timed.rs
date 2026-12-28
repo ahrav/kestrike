@@ -20,6 +20,10 @@ pub(crate) enum Mode {
     Cycle {
         until_us: u64,
     },
+    Fresh {
+        first: u64,
+        until_us: u64,
+    },
     Open {
         begin_us: u64,
         until_us: Option<u64>,
@@ -30,7 +34,7 @@ impl Mode {
     fn until_us(self) -> Option<u64> {
         match self {
             Self::Closed => None,
-            Self::Cycle { until_us } => Some(until_us),
+            Self::Cycle { until_us } | Self::Fresh { until_us, .. } => Some(until_us),
             Self::Open { until_us, .. } => until_us,
         }
     }
@@ -105,10 +109,19 @@ impl Open {
     }
 }
 
+/// `Mode::Fresh` cycles through nonempty `rows` but assigns a distinct key (`first + next`) to each `next`. `row_at` returns `None` if the sum exceeds `u64::MAX`.
 fn row_at(mode: Mode, rows: &[Row], next: usize) -> Option<Row> {
     match mode {
         Mode::Cycle { .. } if !rows.is_empty() => Some(rows[next % rows.len()]),
-        Mode::Closed | Mode::Cycle { .. } | Mode::Open { .. } => rows.get(next).copied(),
+        Mode::Fresh { first, .. } if !rows.is_empty() => {
+            let row = rows[next % rows.len()];
+            let key = first.checked_add(u64::try_from(next).ok()?)?;
+            let request = Request { key, ..row.request };
+            Some(Row { request, ..row })
+        }
+        Mode::Closed | Mode::Cycle { .. } | Mode::Fresh { .. } | Mode::Open { .. } => {
+            rows.get(next).copied()
+        }
     }
 }
 
@@ -163,10 +176,10 @@ pub(crate) fn counted(
             .get(request.class)
             .map_or(0, |class| class.body as u64)
     };
-    let cycle = matches!(mode, Mode::Cycle { .. });
+    let cycle = matches!(mode, Mode::Cycle { .. } | Mode::Fresh { .. });
     let origin = match mode {
         Mode::Open { begin_us, .. } => Some(begin_us),
-        Mode::Closed | Mode::Cycle { .. } => None,
+        Mode::Closed | Mode::Cycle { .. } | Mode::Fresh { .. } => None,
     };
     let timely = |at: u64| match at >= bounds.cut_us {
         true => Err(Cut::new(bounds.cut)),
@@ -249,7 +262,9 @@ pub(crate) fn counted(
                 "replay-behind: {} reached its cutoff {until} with {rows} rows unstarted that were due {slack} us or more before it",
                 bounds.phase
             ))),
-            (None, Mode::Cycle { until_us }) if at >= until_us => Ok(end_us.max(until_us)),
+            (None, Mode::Cycle { until_us } | Mode::Fresh { until_us, .. }) if at >= until_us => {
+                Ok(end_us.max(until_us))
+            }
             (None, _) => Ok(end_us),
         }
     };

@@ -34,7 +34,7 @@ use crate::storage::test_platform::TestPlatform;
 use crate::storage::{AttachFacts, Crc32c, PersistenceProfile, ReservationLimits, Storage};
 
 mod kinds;
-pub(crate) use kinds::kinds_subcommand;
+pub(crate) use kinds::{by_kind, kinds_subcommand, labelled};
 
 pub(crate) mod proof;
 pub(crate) use proof::quiet;

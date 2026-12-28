@@ -9,16 +9,17 @@ use std::path::{Path, PathBuf};
 use super::cell::binding::{self, HeldLog, Host, Manifest, OwnerLock};
 use super::cell::commands::{Var, crosses, own_euid, within};
 use super::cell::device::{Bound, Spdk};
-use super::cell::inputs::Inputs;
+use super::cell::inputs::{Inputs, Reader};
 use super::cell::measure::{
-    Admitted, Claim, Concluded, Device, Kind, MARK_PAUSE, Standing, Tenures, Untenured,
-    admitted_alone, approved, begun, bind, clock_us, collides, concluded, device_of, ebs,
-    finished_held, free_pages_of, generator, guarded, hugepaged, inside, kind_gate, load_of,
-    mark_written, parted, published_pinned, queued, regular, release, runnable, sealing_inputs,
-    settled, shed, stopped_in, tenures, timely, unwound,
+    Admitted, Claim, Concluded, Device, MARK_PAUSE, SEALED_FIVE, SEALED_WHOLE, Standing, Tenures,
+    Untenured, admitted_alone, approved, begun, bind, clock_us, collides, concluded, device_of,
+    finished_held, free_pages_of, generator, generator_timed, guarded, hugepaged, inside,
+    kind_gate, load_of, mark_written, parted, pooled, published_pinned, queued, regular, release,
+    runnable, sealing_inputs, settled, shed, short_held, stopped_in, tenures, timely, unwound,
 };
+use super::cell::ops::Compare;
 use super::cell::owner::{Cpus, Cut, RETIRING, cpus, startable};
-use super::cell::phases::{self, Plan, Stretch};
+use super::cell::phases::{self, End, Plan, Stretch};
 use super::cell::record::{
     Attached, Binding, LOAD_SOURCE, Provenance, RECORD, SAMPLES, busy_relayed, cell_ended,
 };
@@ -30,16 +31,22 @@ use super::cell::tools::{
     children_awaited, limits_as_errors, relayed, tool,
 };
 use super::file::{COMPOSED, closing};
-use super::input::Composed;
+use super::input::{Composed, Fills};
 use super::run::{self, Bench, Given, Runner};
 use super::tape::Taped;
 use crate::storage::warm_cycle;
 
 pub(super) const USAGE: &str = "\
-composed measure: a workload file that ends with a composition member, against a bound EBS volume in five phases.
+composed measure: a workload file that ends with a composition member, against a bound device of the file's
+kind in five phases, or in three, each with or without a phase of fills.
 The command runs the phases, the bind, the release and the judge of the cell's measure command over a full
 volume. It reads the variables of the cell's measure command as that command's usage text states them, and it
-refuses a set KESTRIKE_CELL_STEP. Run the ignored case as root in the host's PID namespace:
+refuses a set KESTRIKE_CELL_STEP. The file's kind picks the binder: ebs binds an EBS volume as the cell's
+measure command does, and nvme and hdd bind a local NVMe disk, an st1 volume or a directly attached HDD
+through the entry binding::kinds, which reads KESTRIKE_CELL_VOLUME, KESTRIKE_CELL_SERIAL and
+KESTRIKE_CELL_KIND as that entry's note states them. The case selects that entry's label at open for the
+stated kind ahead of the command and holds it to the process's end. The start form of the cell holds the EBS
+binder alone, which refuses nvme and hdd by name. Run the ignored case as root in the host's PID namespace:
   <test executable> --ignored --exact storage::device::spdk::hardware_tests::cell::plan_tests::composed::measure::measure --nocapture
 A run that enters a row starts a release test executable built with KESTRIKE_MEASURE_INSTALL_RUN=shipped, as
 the workload's rules file states, and its record then reads 1048576 at warm.install_run.
@@ -128,6 +135,40 @@ cell-owner.tmp or soak-store.retiring.tmp in the state directory, which the run'
 of the soak store's retirement marker, behind a zeroing, would meet, and leaves it as it is. An admitted run removes
 cell-composed of an earlier run ahead of the bind. The judge is measure-composed judge over the workload file,
 the samples and cell-composed.
+KESTRIKE_CELL_COMPARE and KESTRIKE_CELL_ENDS read as the cell's measure command reads them. Under
+KESTRIKE_CELL_ENDS=saturation the run ends behind its saturation, or behind the phase of fills that follows
+it, with the clean stop: it runs no second zeroing, no restart and no refill, no judge starts, and a run in
+which a get ended mismatched ends with exit 1 and that count under judge.
+Optional: KESTRIKE_CELL_FILLS, the phases of fills: load, reads or load,reads. load stands behind the load and
+ahead of steady, reads behind the saturation and ahead of the clean stop. KESTRIKE_CELL_FILLS_S is the seconds
+each runs on the run's clock, 1 to 3600 in digits alone and 120 where unset, and is refused beside an unset
+KESTRIKE_CELL_FILLS. A run of the class candidate, baseline or noise refuses a set KESTRIKE_CELL_FILLS, as it
+refuses edges and KESTRIKE_CELL_ENDS.
+A phase of fills starts fills of new keys one behind the other, rates.concurrency in flight, and starts none
+at or behind its seconds' end. Its keys lie past the keys of the tenure's plan, each start a key of its own,
+in the classes of the tape's load rows in their order. A fill that is refused counts under its cause and
+waits. Behind a maintenance call it starts again where the storage's domain shows a free slot and a free run
+of its record's units, where the free units have grown since the look before, or 10000 microseconds behind
+its last start; at the phase's end it ends refused. A fill that ends otherwise than acknowledged or refused
+cuts the run. The phase writes no row and no phase into cell-samples. cell-composed holds one line for it,
+of a phase line's members and fill_bytes, the summed bodies of its acknowledged fills, under the name
+fills-load or fills-reads; its elapsed_us runs from the phase's first reading to the later of its last end
+and its seconds' end.
+Where a phase of fills is asked, each tenure's plan holds rates.concurrency plus retired_units object slots
+above the tape's keys, one for each fill in flight and one for each unit that a retired object can hold, and
+the free-slot mark of its watermarks is one more than that count. With none asked the plan holds the tape's
+keys and one free slot.
+The input check refuses retired_units below rates.concurrency plus 1 times the units of the largest class,
+and names that product. It plans the owner with the population, the open rows times rates.miss_share rounded
+up, four times the rounded-up square root of the open rows and the spare slots, and refuses a file where the
+watermarks or the attach charge refuse the plan of that count, with the largest count that the plan holds.
+Its refusal of a population names the largest population that fits.
+cell-record holds the member full: drive, the serial and the namespace; boot; span_bytes; condition; marks;
+settings, of ends, fills, fills_s, spare_slots, min_free_slots, retired_units, reserve_units, low_units and
+attach_budget_bytes; and commands, the read commands and the payload write commands of each phase under its
+name. The marks are the measuring cell's and not the product's, which keeps free every slot that its keys do
+not take. measure-composed record prints a run's one record from the workload file, cell-samples,
+cell-composed and cell-record.
 Exit 0, 1 and 2 are the cell's measure command's; a cell-composed that is not published ends the run with exit 1.";
 
 fn usage(why: &str) -> i32 {
@@ -139,6 +180,9 @@ pub(super) struct Checked {
     pub(super) inputs: Inputs,
     pub(super) composed: Composed,
     pub(super) plan: Plan,
+    pub(super) compare: Compare,
+    pub(super) end: End,
+    pub(super) fills: Fills,
     executable_sha256: String,
     tools: Result<Tools, String>,
     shape: Option<serde_json::Value>,
@@ -180,6 +224,23 @@ pub(super) fn checked(var: Var<'_>) -> Result<Checked, String> {
     if inputs.step.is_some() {
         return Err("KESTRIKE_CELL_STEP: the composed measure takes no step gate".to_owned());
     }
+    let (compare, end, fills) = (Compare::named(var)?, End::named(var)?, Fills::named(var)?);
+    if inputs.class != "characterization" {
+        if compare == Compare::Edges {
+            return Err(Reader::refused(
+                Compare::VARIABLE,
+                compare.word(),
+                SEALED_WHOLE,
+            ));
+        }
+        if end == End::Saturation {
+            return Err(Reader::refused(End::VARIABLE, "saturation", SEALED_FIVE));
+        }
+        if fills.any() {
+            let asked = fills.words().join(",");
+            return Err(Reader::refused(Fills::VARIABLE, &asked, SEALED_FIVE));
+        }
+    }
     let upward = |part| part == std::path::Component::ParentDir;
     if inputs.state.components().any(upward) {
         return Err("KESTRIKE_CELL_STATE".to_owned());
@@ -212,7 +273,7 @@ pub(super) fn checked(var: Var<'_>) -> Result<Checked, String> {
         .and_then(|first| first.checked_add(inputs.limit_s.checked_mul(1_000_000)?))
         .ok_or("the clock")?;
     let bytes = regular(&inputs.workload).map_err(|_| "KESTRIKE_CELL_WORKLOAD")?;
-    let composed =
+    let mut composed =
         Composed::parse(&bytes).map_err(|error| format!("KESTRIKE_CELL_WORKLOAD: {error}"))?;
     if !composed.workload.seeds.contains(&inputs.seed) {
         return Err("KESTRIKE_CELL_SEED".to_owned());
@@ -228,7 +289,9 @@ pub(super) fn checked(var: Var<'_>) -> Result<Checked, String> {
         Record::parse(&bytes)
     };
     plan.shape.record = (inputs.shape.as_deref()).map(recorded).transpose()?;
+    composed.spared(fills, plan.shape.concurrency)?;
     composed.held(&plan)?;
+    composed.planned(&plan)?;
     let tools = match Tools::pinned(&inputs.tools) {
         Ok(tools) => Ok(tools),
         Err(Unpinned::File) => return Err("KESTRIKE_CELL_TOOLS".to_owned()),
@@ -253,6 +316,9 @@ pub(super) fn checked(var: Var<'_>) -> Result<Checked, String> {
         inputs,
         composed,
         plan,
+        compare,
+        end,
+        fills,
         executable_sha256,
         tools,
         shape,
@@ -495,7 +561,32 @@ pub(super) fn closed_for(
     closing(text, samples_sha256, cut)
 }
 
-fn measured(var: Var<'_>, kind: Kind<'_>) -> i32 {
+pub(super) const CONDITION: &str = "zeroed by the run and filled by its own load";
+pub(super) const MARKS: &str = "the measuring cell's watermarks: one free slot and the spare slots of a phase of fills stay free, where the product keeps free every slot that its keys do not take";
+
+pub(super) fn full(
+    device: &Device,
+    span_bytes: u64,
+    (settings, commands): (Option<serde_json::Value>, Vec<(&'static str, [u64; 2])>),
+) -> serde_json::Value {
+    let commands: serde_json::Map<String, serde_json::Value> = (commands.into_iter())
+        .map(|(phase, [reads, writes])| {
+            let counts = serde_json::json!({"reads": reads, "writes": writes});
+            (phase.to_owned(), counts)
+        })
+        .collect();
+    serde_json::json!({
+        "drive": {"serial": device.serial, "namespace": device.namespace},
+        "boot": device.boot,
+        "span_bytes": span_bytes,
+        "condition": CONDITION,
+        "marks": MARKS,
+        "settings": settings,
+        "commands": commands,
+    })
+}
+
+fn measured(var: Var<'_>) -> i32 {
     if let Err(reason) = limits_as_errors().and_then(|()| children_awaited()) {
         return usage(&reason);
     }
@@ -503,6 +594,9 @@ fn measured(var: Var<'_>, kind: Kind<'_>) -> i32 {
         inputs,
         composed,
         plan,
+        compare,
+        end,
+        fills,
         executable_sha256,
         tools,
         shape,
@@ -520,7 +614,8 @@ fn measured(var: Var<'_>, kind: Kind<'_>) -> i32 {
         return usage("measure runs as root in the host's PID namespace");
     }
     let kind_word = composed.workload.kind.as_str();
-    let binder = match kind_gate(var, host, &inputs.state, kind_word, kind) {
+    let kind = |binder| binding::by_kind(var, kind_word, binder);
+    let binder = match kind_gate(var, host, &inputs.state, kind_word, &kind) {
         Ok(binder) => binder,
         Err(status) => return status,
     };
@@ -579,6 +674,7 @@ fn measured(var: Var<'_>, kind: Kind<'_>) -> i32 {
     let mut now = clock_us;
     let mut custody: Option<OwnerLock> = None;
     let mut third: Option<String> = None;
+    let mut stated = (None, Vec::new());
     let unbound = |why: String, standing: Standing| Concluded {
         ran: Err(why),
         released: unwound(&device, standing, &*binder, limit_us),
@@ -611,6 +707,8 @@ fn measured(var: Var<'_>, kind: Kind<'_>) -> i32 {
                     return Err(Untenured::refused(late));
                 }
                 let plan = tenured(&composed, &plan, &tape).map_err(Untenured::refused)?;
+                let pool =
+                    pooled(compare, tape.header().seed, &plan).map_err(Untenured::refused)?;
                 let of = Tenures {
                     state: &inputs.state,
                     admitted: claim.dir(),
@@ -628,11 +726,17 @@ fn measured(var: Var<'_>, kind: Kind<'_>) -> i32 {
                         plan: &plan,
                         tape: &tape,
                         member: Some(composed.member),
+                        fills,
+                        end,
+                        pool: pool.as_ref(),
                     };
                     let ran = run::five_phases(bench, &inputs.state, &given, clock_us);
                     let (buffer, seed) = (plan.shape.values().buffer_bytes, tape.header().seed);
                     let clock: Clock<'_> = (&mut clock_us, plan.limit_us);
-                    *generated = generator(&ran.cell.samples, buffer, seed, clock);
+                    *generated = match pool.as_ref() {
+                        None => generator(&ran.cell.samples, buffer, seed, clock),
+                        Some(_) => generator_timed(&ran.cell.samples),
+                    };
                     ran
                 };
                 let last = |ran: &run::Ran| {
@@ -641,6 +745,7 @@ fn measured(var: Var<'_>, kind: Kind<'_>) -> i32 {
                 };
                 let (ran, stopped) = tenures(&of, &mut provenance.io, &mut custody, run, last)?;
                 third = ran.composed;
+                stated = (ran.settings, ran.commands);
                 Ok((ran.cell, stopped))
             });
             concluded(ran, || {
@@ -662,6 +767,7 @@ fn measured(var: Var<'_>, kind: Kind<'_>) -> i32 {
         }
         _ => Err(format!("{COMPOSED} was not published")),
     };
+    let mismatched = ran.as_ref().map_or(0, |ran| ran.samples.mismatched());
     let ran: Result<phases::Ran, String> = ran.map(shed);
     provenance.load_end = load();
     provenance.limit_reached = !inside(clock_us(), limit_us);
@@ -670,6 +776,9 @@ fn measured(var: Var<'_>, kind: Kind<'_>) -> i32 {
     let mut after = clock_us;
     let judge = || {
         let judge = || {
+            if end == End::Saturation {
+                return short_held(mismatched);
+            }
             let tools = tools.as_ref().map_err(Clone::clone)?;
             let samples = copy.as_ref().map_err(Clone::clone)?.path();
             let composed = lines.as_ref().map_err(Clone::clone)?.path();
@@ -682,14 +791,20 @@ fn measured(var: Var<'_>, kind: Kind<'_>) -> i32 {
         };
         guarded(kept, judge, &mut after, limit_us)
     };
-    let ended = cell_ended(
+    let attached = Attached {
+        compare: compare.word(),
+        end,
+        ..Attached::scripted()
+    };
+    let mut ended = cell_ended(
         (&inputs, kind_word),
         ran.as_ref().map_err(Clone::clone),
         released,
         judge,
         provenance,
-        Attached::scripted(),
+        attached,
     );
+    ended.record["full"] = full(&device, inputs.bytes, stated);
     let locked = sealing.is_some();
     drop((copy, lines));
     let ended = busy_relayed(ended, ran.as_ref().ok());
@@ -707,16 +822,18 @@ fn measured(var: Var<'_>, kind: Kind<'_>) -> i32 {
     exit
 }
 
-fn command(var: Var<'_>, kind: Kind<'_>) -> i32 {
+fn command(var: Var<'_>) -> i32 {
     let held = unsafe { HeldLog::begin() };
-    let exit = queued(|| measured(var, kind));
+    let exit = queued(|| measured(var));
     drop(held);
     exit
 }
 
 #[test]
-#[ignore = "needs a cell: root, a disposable EBS volume that is bound or bindable, a state directory of this cell alone, a composed workload file and the KESTRIKE_CELL_* variables of the composed measure's usage text"]
+#[ignore = "needs a cell: root, a disposable device of the workload file's kind that is bound or bindable (an EBS volume, a local NVMe disk, an st1 volume or a directly attached HDD), a state directory of this cell alone, a composed workload file and the KESTRIKE_CELL_* variables of the composed measure's usage text"]
 fn measure() {
     entered();
-    std::process::exit(command(&|name| std::env::var_os(name), &ebs));
+    let var = |name: &str| std::env::var_os(name);
+    let _labelled = binding::labelled(&var);
+    std::process::exit(command(&var));
 }

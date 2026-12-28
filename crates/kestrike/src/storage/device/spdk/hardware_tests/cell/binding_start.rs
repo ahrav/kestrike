@@ -46,6 +46,17 @@ pub(crate) fn quiet(_: &Host, _: &Recorded, state: &Path, boot: &str) -> Result<
     marked(state, boot)
 }
 
+/// `by_kind` returns the EBS binder for every workload kind. Its `attached` method checks the requested kind against `KIND` and reports the requested name on mismatch.
+pub(crate) fn by_kind(
+    _: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+    _: &str,
+    binder: Binder,
+) -> Result<Box<dyn super::measure::Steps>, String> {
+    Ok(Box::new(binder))
+}
+
+pub(crate) fn labelled(_: &dyn Fn(&str) -> Option<std::ffi::OsString>) {}
+
 pub(crate) const KIND: &str = "ebs";
 const KERNEL_DRIVER: &str = "nvme";
 const MANIFEST_BYTES: u64 = 1 << 20;

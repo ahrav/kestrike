@@ -93,13 +93,13 @@ pub(super) fn made() -> u64 {
 pub(super) fn substitute(
     shape: &Shape,
     warm: bool,
-    retired_units: u64,
+    (retired_units, spare_slots): (u64, usize),
 ) -> Result<&'static Storage<TestPlatform>, Refused> {
     let refused = |reason: String| Refused {
         reason: Some(reason),
         ..Refused::new("shape")
     };
-    let planned = watermarked(shape, warm, retired_units).map_err(refused)?;
+    let planned = watermarked(shape, warm, retired_units, spare_slots).map_err(refused)?;
     let placement = PlacementConfig { control_home: 0 };
     let storage = Storage::initialize_indexed(
         &planned.config,
@@ -144,7 +144,8 @@ impl<'r, R> Composed<'r, R> {
     }
 
     fn make(&mut self, warm: bool) -> Result<&'static Storage<TestPlatform>, Refused> {
-        substitute(self.shape, warm, self.member.retired_units)
+        let marks = (self.member.retired_units, self.member.spare_slots);
+        substitute(self.shape, warm, marks)
     }
 }
 

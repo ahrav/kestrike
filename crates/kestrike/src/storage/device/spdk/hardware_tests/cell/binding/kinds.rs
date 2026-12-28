@@ -1027,6 +1027,13 @@ fn measuring(var: Var<'_>, binder: Binder) -> Result<Box<dyn Steps>, String> {
     Local::of(var, binder).map(|local| Box::new(local) as Box<dyn Steps>)
 }
 
+pub(crate) fn by_kind(var: Var<'_>, word: &str, binder: Binder) -> Result<Box<dyn Steps>, String> {
+    match word == super::KIND {
+        true => Ok(Box::new(binder)),
+        false => measuring(var, binder),
+    }
+}
+
 /// # Safety
 ///
 /// If `var("KESTRIKE_CELL_STEP")` returns a value, the caller transfers sole ownership of both descriptors named by that value.
@@ -1132,7 +1139,7 @@ fn noted(status: i32, case: &str) -> i32 {
     status
 }
 
-fn labelled(var: Var<'_>) -> Option<Assumed> {
+pub(crate) fn labelled(var: Var<'_>) -> Option<Assumed> {
     let stated = Stated::read(var, &Host::system()).ok()?;
     Some(assume_label(stated.kind))
 }
