@@ -461,15 +461,23 @@ impl Started for Relisted<'_> {
                 run: stand_in.feed(&listing),
                 listing,
             }),
-            (Ok(listing), None, Some(torn)) => match torn.start(self.settled, self.census) {
-                Ok(stand_in) => Box::new(Noted {
-                    kernel: self.kernel,
-                    read,
-                    run: stand_in.feed(&listing),
-                    listing,
-                }),
-                Err(error) => Box::new(Listed(Err(error))),
-            },
+            (Ok(listing), None, Some(torn)) => {
+                // The runner takes its readings by its input, which is the fake's listing here
+                // and not the binder's commands.
+                assert!(
+                    self.census.is_none() || listing.is_empty() == input.is_empty(),
+                    "premise: a run held to a census lists nothing exactly where it is fed nothing"
+                );
+                match torn.start(self.settled, self.census) {
+                    Ok(stand_in) => Box::new(Noted {
+                        kernel: self.kernel,
+                        read,
+                        run: stand_in.feed(&listing),
+                        listing,
+                    }),
+                    Err(error) => Box::new(Listed(Err(error))),
+                }
+            }
             (listing, _, _) => Box::new(Listed(listing)),
         }
     }

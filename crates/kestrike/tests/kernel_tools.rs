@@ -8,6 +8,7 @@
     reason = "these integration tests exercise host processes and their deadlines"
 )]
 
+use std::cell::Cell;
 use std::fs;
 use std::io;
 use std::net::Ipv4Addr;
@@ -396,6 +397,106 @@ fn a_settled_listing_run_ends_at_its_first_run_that_fails_and_starts_no_further_
         "(the answer, the tool's runs) for the sentence, the status and the byte on the first and \
          on the second run, and for a tool that fails on none"
     );
+    assert_eq!(children(), before, "each tool is reaped");
+    fs::remove_dir_all(&scratch).expect("the scratch directory is removed");
+}
+
+/// A settled listing run of the tool runner takes the readings of its
+/// census itself: none for an input of zero bytes, one in its feed for any
+/// other input, and one behind each run. The tool here, `sh`, notes each
+/// of its runs in a file, reads its input and prints nothing, so an empty
+/// output stands beside an input that is not empty. The census is a
+/// closure that counts its calls and answers each by its place.
+///
+/// An input of zero bytes settles behind two runs with no reading, though
+/// each reading would fail. Under a still census a command settles behind
+/// two runs and three readings, the first of them taken by the feed's
+/// return: that count tells a reading in the feed from one in the finish,
+/// and not a reading ahead of the input from one right behind it. A
+/// reading that fails, as the first, the second or the third, ends the
+/// read with the closure's own error and is the last one taken: behind
+/// the first the fed run is left to its drop, which may come ahead of
+/// the tool's note of its run, and behind a later one no further run
+/// starts. Where one count alone differs from the second run's reading
+/// on, each of the seven in turn, that run does not count and the read
+/// settles behind three runs and four readings: the runner compares the
+/// whole reading it is given. A runner that left a count out would settle
+/// behind two.
+#[test]
+fn a_settled_listing_run_takes_its_census_in_its_feed_and_behind_each_run() {
+    const QUIET: &str = "echo run >> \"$1\"; cat > /dev/null";
+    const STILL: [u32; 7] = [3, 2, 0, 2, 0, 0, 0];
+    // What a read showed: the readings taken by the feed's return, the answer, the readings taken
+    // in all and the tool's runs.
+    type Shown = (usize, Result<String, io::ErrorKind>, usize, usize);
+    let scratch = std::env::temp_dir().join(format!("settled-census-{}", std::process::id()));
+    fs::create_dir_all(&scratch).expect("premise: the scratch directory is made");
+    let before = children();
+    let failed = || io::Error::from(io::ErrorKind::ConnectionReset);
+    let read = |name: &str, input: &str, reading: &dyn Fn(usize) -> io::Result<[u32; 7]>| {
+        let noted = scratch.join(name);
+        let path = noted.to_str().expect("premise: the scratch path is UTF-8");
+        let taken = Cell::new(0);
+        let census: Box<Census<'_>> = Box::new(|| {
+            taken.set(taken.get() + 1);
+            reading(taken.get() - 1)
+        });
+        let kernel = SysfsKernel;
+        let fed = (kernel.start_settled_listing("sh", &["-c", QUIET, "ip", path], Some(census)))
+            .expect("premise: the tool starts")
+            .feed(input);
+        let by_the_feed = taken.get();
+        let answer = fed.finish().map_err(|error| error.kind());
+        let runs = fs::read_to_string(&noted).map_or(0, |noted| noted.lines().count());
+        (by_the_feed, answer, taken.get(), runs)
+    };
+    let reset = Err(io::ErrorKind::ConnectionReset);
+    let quiet = || Ok(String::new());
+    let fails_at = |place: usize| {
+        move |at: usize| {
+            if at == place {
+                Err(failed())
+            } else {
+                Ok(STILL)
+            }
+        }
+    };
+    let (by_the_feed, answer, taken, runs) = read("feed", "route show\n", &fails_at(0));
+    assert_eq!(
+        (by_the_feed, answer, taken, runs <= 1),
+        (1, reset.clone(), 1, true),
+        "a reading that fails in the feed: {runs} runs"
+    );
+    let shown: [Shown; 4] = [
+        read("empty", "", &|_| Err(failed())),
+        read("still", "route show\n", &|_| Ok(STILL)),
+        read("first", "route show\n", &fails_at(1)),
+        read("second", "route show\n", &fails_at(2)),
+    ];
+    assert_eq!(
+        shown,
+        [
+            (0, quiet(), 0, 2),
+            (1, quiet(), 3, 2),
+            (1, reset.clone(), 2, 1),
+            (1, reset, 3, 2),
+        ],
+        "(the readings by the feed's return, the answer, the readings in all, the tool's runs) \
+         for an input of zero bytes, a still census, and a reading that fails behind the first \
+         and behind the second run"
+    );
+    for place in 0..STILL.len() {
+        let moved = |at: usize| {
+            let mut reading = STILL;
+            reading[place] += u32::from(at >= 2);
+            Ok(reading)
+        };
+        assert_eq!(
+            read(&format!("moved-{place}"), "route show\n", &moved),
+            (1, quiet(), 4, 3),
+            "count {place} alone differs from the second run's reading on"
+        );
+    }
     assert_eq!(children(), before, "each tool is reaped");
     fs::remove_dir_all(&scratch).expect("the scratch directory is removed");
 }
