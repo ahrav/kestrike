@@ -693,7 +693,8 @@ fn the_guide_s_table_of_shapes_and_its_counts_of_puts_are_the_host_s_plan_s() {
         );
         assert_eq!(guide.matches(&row).count(), 1, "{row}");
         let word = kind.to_string();
-        let puts = super::super::cell::binding::puts(&word).expect("the plan's PUTs");
+        let puts = super::super::cell::binding::puts(&word, None).unwrap();
+        let puts = puts.expect("the plan's PUTs");
         let buffers = kinded.values().write_buffers.expect("the plan's buffers");
         assert!(
             puts < buffers,
@@ -753,7 +754,8 @@ fn a_gated_tenure_s_puts_are_its_width_within_the_least_and_the_plan_s_and_a_pla
     assert_eq!(super::sizing::puts_in_flight(1), Ok(2));
     for kind in [DeviceKind::Nvme, DeviceKind::Hdd] {
         let _labelled = crate::storage::device::assume_label(kind);
-        let planned = super::super::cell::binding::puts(&kind.to_string()).unwrap();
+        let planned = super::super::cell::binding::puts(&kind.to_string(), None).unwrap();
+        let planned = planned.expect("the plan's PUTs");
         assert!(planned >= least, "{kind}: the plan's {planned} PUTs");
         for width in [1, 8, 1024] {
             let held = super::sizing::puts_in_flight(width);

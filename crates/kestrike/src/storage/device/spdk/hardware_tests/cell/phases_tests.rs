@@ -93,13 +93,16 @@ pub(crate) fn plan() -> Plan {
 }
 
 fn run_with(plan: &Plan, tape: &str, scratch: &Scratch, step_us: u64) -> (Ran, Vec<u8>) {
-    let tape = Tape::parse(tape).unwrap();
+    run_over(plan, &Tape::parse(tape).unwrap(), scratch, step_us)
+}
+
+fn run_over(plan: &Plan, tape: &Tape, scratch: &Scratch, step_us: u64) -> (Ran, Vec<u8>) {
     let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
     let now = Cell::new(FIRST_US);
     let mut rig = Watched::new(&arena, &plan.shape, &now);
     let cap = plan.shape.bytes as usize;
     rig.sim.media.borrow_mut()[cap..].fill(MARKER);
-    let ran = five_phases(&mut rig, scratch.path(), plan, &tape, || {
+    let ran = five_phases(&mut rig, scratch.path(), plan, tape, || {
         now.set(now.get() + step_us);
         Some(now.get())
     });
@@ -811,6 +814,26 @@ fn a_restart_of_single_extent_objects_opens_warm_and_recovers_its_hits() {
     );
     assert_eq!(restart.of("fill", "acked").len(), 0, "{text}");
     assert_eq!(restart.gets().len(), hits.len() + 1);
+}
+
+/// Load fills every object at version 2 and each get asks for version 1, so a get of a loaded key reads the right bytes of the wrong version in each phase that gets.
+#[test]
+fn a_run_whose_gets_ask_for_another_version_than_its_load_wrote_reads_them_mismatched() {
+    let (plan, scratch) = (planned(200_000), Scratch::new());
+    let tape = Tape::parse(WARM_TAPE).unwrap().loaded_at(2);
+    let (ran, _) = run_over(&plan, &tape, &scratch, 250);
+    let text = ran.samples.text();
+    let (_, _, phases) = form(text);
+    for phase in &phases[1..4] {
+        let loaded = |row: &&&Row| row.key < 8;
+        let mismatched = phase.of("get", "mismatched");
+        assert!(mismatched.iter().filter(loaded).count() > 0, "{text}");
+        assert_eq!(
+            phase.of("get", "hit").iter().filter(loaded).count(),
+            0,
+            "{text}"
+        );
+    }
 }
 
 /// On the simulated disk, poll `WARM_TURNS` completes the warm load of `WARM_TAPE`'s checkpoint.
@@ -2222,11 +2245,13 @@ fn together(phase: &Phase) -> usize {
 
 #[test]
 fn a_workload_of_72_in_flight_under_the_plan_s_shape_of_nvme_starts_and_loads_at_the_plan_s_puts() {
-    let puts = super::binding::puts("nvme").expect("the host's plan of nvme");
+    let puts = super::binding::puts("nvme", None)
+        .unwrap()
+        .expect("the host's plan of nvme");
     assert!((1..32).contains(&puts), "{puts}");
     let mut plan = plan();
     (plan.population, plan.shape.keys, plan.shape.concurrency) = (32, 32 + 9, 72);
-    plan.shape.record = super::shape::Record::selected("nvme").unwrap();
+    plan.shape.record = super::shape::Record::selected("nvme", None).unwrap();
     let load: String = (0..32)
         .map(|key| format!("[null,\"fill\",{key},1,1]\n"))
         .collect();

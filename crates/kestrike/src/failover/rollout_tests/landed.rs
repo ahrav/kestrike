@@ -22,7 +22,7 @@ type Row = (&'static str, (u32, u32), (u32, u32));
 
 const LANDED: &[Row] = &[
     ("ShardRecord", (2, 7), (2, 7)),
-    ("VolumeRecord", (2, 5), (2, 4)),
+    ("VolumeRecord", (2, 5), (2, 5)),
     ("CoveragePage", (1, 1), (1, 1)),
     ("Census", (1, 1), (1, 1)),
     ("Receipt", (1, 4), (1, 1)),
@@ -30,14 +30,14 @@ const LANDED: &[Row] = &[
     ("Activation", (1, 1), (1, 1)),
     ("RecordHeader", (3, 3), (3, 3)),
     ("RecoveryBlock", (32772, 32773), (32772, 32773)),
-    ("CheckpointUnit", (0, 2), (2, 2)),
-    ("Watermark", (2, 3), (2, 2)),
+    ("CheckpointUnit", (0, 3), (2, 2)),
+    ("Watermark", (2, 3), (3, 3)),
     ("Assignment", (3, 3), (3, 3)),
     ("Frame", (4, 4), (4, 4)),
     ("ClockContract", (2, 2), (2, 2)),
-    ("Mappings", (4, 4), (4, 4)),
-    ("Link", (10, 12), (12, 12)),
-    ("Report", (9, 11), (11, 11)),
+    ("Mappings", (4, 5), (4, 4)),
+    ("Link", (10, 13), (13, 13)),
+    ("Report", (9, 12), (12, 12)),
     ("Request", (1, 1), (1, 1)),
     ("Heartbeat", (3, 3), (3, 3)),
     ("Probe", (1, 1), (1, 1)),
@@ -49,7 +49,7 @@ const LANDED: &[Row] = &[
 ];
 
 /// `ENTERED` records the initial row for each family introduced in this build.
-const ENTERED: &[Row] = &[];
+const ENTERED: &[Row] = &[("SuffixBound", (1, 2), (2, 2))];
 
 /// `TABLE` is this build's `FormatSet::current()` written as rows, one for each family.
 const TABLE: &[Row] = &[
@@ -78,6 +78,7 @@ const TABLE: &[Row] = &[
     ("WaveGrade", (2, u32::MAX), (2, 2)),
     ("GenerationWait", (1, 1), (1, 1)),
     ("SuffixRun", (0, 1), (0, 0)),
+    ("SuffixBound", (1, 2), (2, 2)),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -826,13 +827,13 @@ fn the_checkpoint_unit_s_break_ends_at_the_reader_s_row_and_this_build_reads_wha
         writes: (3, 3),
     };
     assert_eq!(ends, [reader]);
-    assert_eq!(landed, Some(keyed));
+    assert_eq!(landed, Some(current));
     assert_eq!((current.reads, current.writes), ((0, 3), (2, 2)));
     let without: Vec<Break> = (BREAKS.into_iter())
         .filter(|each| each.family != name)
         .collect();
     assert_eq!(unrecorded(LANDED, &without), [""; 0]);
-    for row in [reader, keyed, marked] {
+    for row in [reader, keyed, current, marked] {
         assert_eq!(
             unrecorded(&with_rows(name, row.reads, row.writes), &without),
             [""; 0],

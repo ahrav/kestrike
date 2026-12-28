@@ -84,6 +84,19 @@ pub(crate) struct Written {
     pub(crate) members: u64,
 }
 
+/// `Work` holds running totals of the owner's work on fills. The timed loop compares two of them for equality.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Work {
+    pub(crate) writes_submitted: u64,
+    pub(crate) writes_done: u64,
+    pub(crate) writes_failed: u64,
+    pub(crate) metadata_submitted: u64,
+    pub(crate) metadata_done: u64,
+    pub(crate) metadata_failed: u64,
+    /// `taken` counts bytes accepted by fills, including bytes whose resulting write the volume refuses.
+    pub(crate) taken: u64,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Class {
     pub(crate) metadata: usize,
@@ -130,6 +143,11 @@ pub(crate) trait Ops {
     /// The timed loop calls `found` between `poll` and `settle` and counts the turn as busy where `found` returns `true`.
     fn found(&self) -> bool {
         false
+    }
+
+    /// In the load, the timed loop calls `work` ahead of `poll` and behind `settle` and counts the turn as busy where the two differ. A wrapper returns the wrapped operations' value.
+    fn work(&self) -> Work {
+        Work::default()
     }
 
     fn failed(&self) -> Option<String> {
@@ -610,6 +628,8 @@ struct Reading {
     class: Class,
     seen: usize,
     pattern: Option<(u64, Check)>,
+    /// `asked` holds the get's version under `holds_version`.
+    asked: Option<u64>,
     whole: bool,
     matched: bool,
     /// `ahead` counts the grants the read still wants: the read-ahead grants of its get, and one for each grant behind a chunk that merged into a kept grant, up to the plan's read-ahead.
@@ -649,6 +669,7 @@ pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     events: Vec<ReadEvent<'a>>,
     departed: bool,
     staged: usize,
+    taken: u64,
     pub(super) staged_limit: usize,
     prepared: Option<Prepared>,
     /// With `keep_hits`, each read retains its bytes for `verified` while the bytes seen stay within the requested
@@ -659,6 +680,8 @@ pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     /// With `keep_hits`, a read's `Done` sets `verified` to `Some` for a complete read under the requested key and to `None` for every other end. The caller takes `verified` after the `settle` that reports that get: in the `Done` turn, or in a later turn for a get that drains. `verified` is one slot and holds the bytes of one get in flight.
     pub(crate) verified: Option<Verified>,
     pub(crate) versions: Option<Vec<(u64, u64)>>,
+    /// With `holds_version`, a hit at another version than its get's reads `Mismatched`.
+    pub(crate) holds_version: bool,
     /// With a pool set, a fill takes its body from the pool and a get's compare reads the pool's object: the first and last `BLOCK` bytes of every get, and every byte of a get that [`Pool::whole`] selects.
     pub(crate) pool: Option<&'t Pool>,
     pub(crate) timed: bool,
@@ -734,11 +757,13 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             events,
             departed: true,
             staged: 0,
+            taken: 0,
             staged_limit: STAGED_LIMIT,
             prepared: None,
             keep_hits: false,
             verified: None,
             versions: None,
+            holds_version: false,
             pool: None,
             timed: false,
             compared: Compared {
@@ -828,7 +853,9 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
     }
 
     /// With `keep_hits`, `get` panics if another get is reading or draining: `verified` holds one get's bytes from its read's `Done` until the `settle` that reports it.
-    fn get(&mut self, id: u64, key: u64, class: Class) -> Option<Outcome> {
+    fn get(&mut self, id: u64, request: Request, class: Class) -> Option<Outcome> {
+        let Request { key, version, .. } = request;
+
         assert!(
             !self.keep_hits || (self.reads.is_empty() && self.draining.is_empty()),
             "a get starts under `keep_hits` while another get reads or drains"
@@ -850,6 +877,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                     class,
                     seen: 0,
                     pattern: None,
+                    asked: self.holds_version.then_some(version),
                     whole: self.pool.is_some_and(|pool| pool.whole(id)),
                     matched: true,
                     ahead: self.storage.read_ahead,
@@ -1151,7 +1179,10 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         self.checked(ended);
         let (mut at, pool) = (0, self.pool);
         while at < self.fills.len() {
+            let ahead = self.fills[at].taken;
             let stage = self.fills[at].stage(self.volume, pool);
+            let took = self.fills[at].taken - ahead;
+            self.taken = self.taken.saturating_add(took as u64);
             if matches!(stage, Stage::Pending) {
                 at += 1;
                 continue;
@@ -1217,14 +1248,14 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                     if let Some(reading) = reading.as_deref_mut() {
                         let version = info.identity().version;
                         let (key, len) = (reading.key, reading.class.staged());
-                        let (_, check) = (reading.pattern).get_or_insert_with(|| {
+                        let (first, check) = (reading.pattern).get_or_insert_with(|| {
                             let check = match pool {
                                 None => Check::Drawn(Pattern::new(seed, key, version)),
                                 Some(pool) => Check::Pooled(pool.slice(key, version, len)),
                             };
                             (version, check)
                         });
-                        let bytes = chunk.bytes();
+                        let (bytes, alike) = (chunk.bytes(), *first == version);
                         let (matched, read) = match (check, pool) {
                             (Check::Drawn(pattern), _) => (pattern.matches(bytes), bytes.len()),
                             (Check::Pooled(Some(slice)), Some(pool)) => {
@@ -1243,7 +1274,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                             }
                             (Check::Pooled(_), _) => (false, 0),
                         };
-                        reading.matched &= matched;
+                        reading.matched &= matched && alike;
                         compared.bytes = compared.bytes.saturating_add(read as u64);
                         reading.seen += bytes.len();
                         if keep {
@@ -1305,7 +1336,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
     }
 }
 
-/// `judge` returns `Mismatched` regardless of `status` when a handed-off chunk differs from the pattern or `reading.seen` exceeds `reading.class.staged()`. Otherwise, `info == None` or `status != ReadStatus::Complete` yields `Error`. When `reading.pattern` is `Some`, a `Hit` requires `identity.version` to match the pattern version.
+/// `judge` returns `Mismatched` regardless of `status` when a handed-off chunk differs from the pattern or from the first chunk's version, or `reading.seen` exceeds `reading.class.staged()`. Otherwise, `info == None` or `status != ReadStatus::Complete` yields `Error`. A `Hit` requires `identity.version` to match the pattern version when `reading.pattern` is `Some`, and `reading.asked` when that is `Some`.
 fn judge(reading: &Reading, info: Option<VerifiedReadInfo>, status: ReadStatus) -> Outcome {
     let Class { metadata, body } = reading.class;
     let length = reading.class.staged();
@@ -1316,8 +1347,9 @@ fn judge(reading: &Reading, info: Option<VerifiedReadInfo>, status: ReadStatus) 
         return Outcome::Error;
     };
     let identity = info.identity();
-    let version =
-        (reading.pattern.as_ref()).is_none_or(|(version, _)| *version == identity.version);
+    let first = reading.pattern.as_ref().map(|(version, _)| *version);
+    let mut held = [first, reading.asked].into_iter().flatten();
+    let version = held.all(|version| version == identity.version);
     let split = (info.metadata_len() as usize, info.body_len() as usize) == (metadata, body);
     let whole = split && reading.seen == length;
     if identity.key == key_bytes(reading.key) && version && whole {
@@ -1400,7 +1432,7 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
             return Some(Outcome::Error);
         }
         match (request.op, body) {
-            (Op::Get, _) => self.get(id, request.key, class),
+            (Op::Get, _) => self.get(id, request, class),
             (Op::Fill, None) => {
                 self.unbegun = Some(Unbegun::Staged);
                 Some(Outcome::Refused)
@@ -1437,6 +1469,19 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
 
     fn found(&self) -> bool {
         !self.events.is_empty()
+    }
+
+    fn work(&self) -> Work {
+        let counted = self.volume.counters();
+        Work {
+            writes_submitted: counted.writes_submitted,
+            writes_done: counted.writes_done,
+            writes_failed: counted.writes_failed,
+            metadata_submitted: counted.metadata_submitted,
+            metadata_done: counted.metadata_done,
+            metadata_failed: counted.metadata_failed,
+            taken: self.taken,
+        }
     }
 
     fn failed(&self) -> Option<String> {

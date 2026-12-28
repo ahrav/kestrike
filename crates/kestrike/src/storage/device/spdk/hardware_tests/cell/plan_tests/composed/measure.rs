@@ -25,7 +25,7 @@ use super::cell::ops::{Compare, Pool, RUN_BYTES};
 use super::cell::owner::{Cpus, Cut, RETIRING, cpus, startable};
 use super::cell::phases::{self, End, Plan, Step, Stretch, ended_behind};
 use super::cell::record::{
-    Attached, Binding, LOAD_SOURCE, Provenance, RECORD, SAMPLES, busy_relayed, cell_ended,
+    Attached, Binding, LOAD_SOURCE, Provenance, RECORD, SAMPLES, cell_ended, composed_busy_relayed,
 };
 use super::cell::said::{entered, said};
 use super::cell::shape::{Arena, Record};
@@ -70,7 +70,9 @@ an EBS volume as the cell's measure command does, and nvme and hdd bind a local 
 directly attached HDD through the entry binding::kinds, which reads KESTRIKE_CELL_VOLUME, KESTRIKE_CELL_SERIAL
 and KESTRIKE_CELL_KIND as that entry's note states them. The case selects that entry's label at open for the
 stated kind ahead of the command and holds it to the process's end. The start form of the cell holds the EBS
-binder alone, which refuses nvme and hdd by name. Run the ignored case as root in the host's PID namespace:
+binder alone, which refuses nvme and hdd by name. It refuses a stated rate of the volume by both names,
+KESTRIKE_CELL_VOLUME_IOPS and KESTRIKE_CELL_VOLUME_BYTES_PER_SEC, ahead of the state directory: its attach
+derives no shape from a rate. Run the ignored case as root in the host's PID namespace:
   <test executable> --ignored --exact storage::device::spdk::hardware_tests::cell::plan_tests::composed::measure::measure --nocapture
 A run that enters a row starts a release test executable built with KESTRIKE_MEASURE_INSTALL_RUN=shipped, as
 the workload's rules file states, and its record then reads 1048576 at warm.install_run.
@@ -180,7 +182,10 @@ did not take the phase's end. A restart's and a
 refill's span begins ahead of their open and the counts beside it begin behind it, and a phase whose open is
 refused has no line. The BUSY line is the saturation loop's, and its busy_ns sums the busy turns, those whose
 poll found a read event: it counts a maintenance call and a second call behind a refusal where the turn they
-run in is busy, and none of an idle turn. cell-composed holds at most 1073741824 bytes, its
+run in is busy, and none of an idle turn. The FILL-BUSY line is the load loop's, under the rule for a busy turn of
+the load that the cell's measure command states. Its made_ns is null: a maintenance call and the restart of each
+refused fill can run between the loop's two readings around a fill's preparation, and a restart that a poll runs
+makes its bytes outside them. cell-composed holds at most 1073741824 bytes, its
 digest line of 171 bytes among them: a row or a phase line that would leave that line no room cuts the run, and the file of such a run can end in rows with no line for their
 phase. The last line of the published cell-composed of a run whose record states no cut states the SHA-256 of the bytes
 ahead of it and of the published cell-samples, as composed_sha256 and samples_sha256, and measure-composed
@@ -321,6 +326,12 @@ pub(super) fn checked_over(var: Var<'_>, sets: (Option<&str>, &str)) -> Result<C
         }
     }
     patched(&inputs.class, sets)?;
+    if inputs.volume_rates.is_some() {
+        let names = binding::RATES;
+        return Err(format!(
+            "{names}: the composed measure takes no rate of its volume: its attach derives no shape from one"
+        ));
+    }
     let upward = |part| part == std::path::Component::ParentDir;
     if inputs.state.components().any(upward) {
         return Err("KESTRIKE_CELL_STATE".to_owned());
@@ -364,7 +375,11 @@ pub(super) fn checked_over(var: Var<'_>, sets: (Option<&str>, &str)) -> Result<C
         return Err("KESTRIKE_CELL_BYTES".to_owned());
     }
     (plan.shape.prefix()).map_err(|error| format!("KESTRIKE_CELL_WORKLOAD: {error}"))?;
-    plan.shape.record = shaped(inputs.shape.as_deref(), &composed.workload.kind, clock)?;
+    plan.shape.record = shaped(
+        inputs.shape.as_deref(),
+        &composed.workload.kind,
+        (clock, None),
+    )?;
     journal_laid(journal, &mut plan, (&composed.workload.kind, end))?;
     let turn = turn::named(var, (&composed.workload.kind, &inputs.class))?;
     if let Some(turn) = &turn {
@@ -378,8 +393,8 @@ pub(super) fn checked_over(var: Var<'_>, sets: (Option<&str>, &str)) -> Result<C
             let count = asked.map(|asked: Asked| asked.count(name, planned));
             count.transpose().map(|count| count.map(Asked::Count))
         };
-        let gets = counted(gets, GETS, binding::gets(kind))?;
-        let filling = counted(filling, FILLS, binding::puts(kind))?;
+        let gets = counted(gets, GETS, binding::gets(kind, None)?)?;
+        let filling = counted(filling, FILLS, binding::puts(kind, None)?)?;
         apart(&mut plan, (gets, filling), &inputs.class, (None, None))?;
         fills_held(&plan)?;
         plan.shape = plan.storing();
@@ -956,7 +971,7 @@ fn measured(var: Var<'_>) -> i32 {
     }
     let locked = sealing.is_some();
     drop((copy, lines));
-    let ended = busy_relayed(ended, ran.as_ref().ok());
+    let ended = composed_busy_relayed(ended, ran.as_ref().ok());
     let sealed_in = sealing_inputs(&inputs, sealing.as_ref());
     let stopped_in = stopped_in(custody.as_ref(), &sealed_in.state);
     let hold = || {

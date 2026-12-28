@@ -177,6 +177,7 @@ pub(crate) use super::duties::{Ahead, blocks_let_in, publish_ahead_due};
 use super::duties::{Composes, Filed, Periods};
 use super::incarnation::Serving;
 use super::lane::Plane;
+use super::supervise::{SPACED_NAME, spaced_of};
 use crate::bind::{NvmeBinding, identity_reach};
 use crate::failover::bounds::Bounds;
 use crate::failover::planned::Deadline;
@@ -1297,6 +1298,7 @@ impl Plan {
             periods,
             capture: Some((self.capture, EngineBudget::new(self.headroom), pass)),
             roll: Deadline::new(ROLL_US).ok().map(|cap| (cap, ROLL_LEAST_US)),
+            spaced: spaced_of(std::env::var_os(SPACED_NAME).as_deref()),
             requests: None,
             status_us: None,
             next_start: Some(Box::new(Next::of(self, hosted))),
@@ -1305,7 +1307,7 @@ impl Plan {
 
     /// The owner endpoint's caps over `storage`, the storage [`Plan::storage`] initialized: the plan's request
     /// and PUT shares, and a maintenance work of that storage's minimum, which is the storage's own and is never
-    /// zero, times the multiple the plan's shape states for its kind, one on each kind today; the minimum reads
+    /// zero, times the multiple the plan's shape states for its kind; the minimum reads
     /// the storage's index and pool, so it has no body ahead of the storage's initialization.
     ///
     /// # Errors
@@ -1715,4 +1717,4 @@ pub mod sizing;
 #[path = "plan_tests.rs"]
 pub(super) mod tests;
 #[cfg(test)]
-pub(crate) use tests::{planned_pace, planned_shape, planned_suffix};
+pub(crate) use tests::{planned_pace, planned_shape, planned_suffix, start_refusal};
