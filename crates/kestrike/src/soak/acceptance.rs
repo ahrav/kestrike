@@ -4,6 +4,12 @@
 //! teardown watchdog. The mode returns a judgment only where each of the three ended inside its deadline. A native
 //! call that has not returned when its deadline passes, and a phase that returns past it, end in the watchdog
 //! supervisor's containment, which parks the process with the custody it still holds.
+//!
+//! The mode holds its DMA policy to the host's posture behind its device claim and ahead of its arena
+//! ([`posture_admitted`]). Where the registration's rule admits neither address mode for what the host shows under
+//! the policy, the mode ends there with an error that names the policy and both readings. It has then built no
+//! arena, and the environment, whose initialization maps, enables and resets the volume's controller, is not
+//! initialized. The registration keeps its own check of the address mode the environment chose.
 
 use std::fmt::Display;
 use std::os::fd::AsFd;
@@ -12,8 +18,8 @@ use std::time::Duration;
 
 use super::SMOKE;
 use super::bound::{
-    Recorded, SPDK, current_cpu, inspection_arena, owner_lock, recorded, release, started_within,
-    startup_notice, torn_down,
+    Recorded, SPDK, current_cpu, inspection_arena, owner_lock, posture_admitted, recorded, release,
+    started_within, startup_notice, torn_down,
 };
 use super::inputs::{Given, InForce};
 use super::output::{Sink, Threaded, sink};
@@ -321,7 +327,7 @@ pub(super) fn opened(
     provenance: Provenance<'_>,
     device: Named<'_>,
     allow_no_iommu: bool,
-    _observed: impl FnOnce() -> DmaObserved,
+    observed: impl FnOnce() -> DmaObserved,
     out: &mut dyn Sink,
 ) -> Result<Judged, Unjudged> {
     let claim = match claimed(host, provenance, device, out) {
@@ -331,6 +337,10 @@ pub(super) fn opened(
     let allowed = [pci_address(&device.entry().bdf).ok_or("the volume's PCI address")?];
     let core = current_cpu().ok_or("the current CPU")?;
     let limits = limits()?;
+    // The policy is held to the posture ahead of the arena and the environment: a start that ends here has mapped
+    // nothing, and the environment's initialization, which probes the volume's controller, was given no address.
+    let policy = DmaPolicy { allow_no_iommu };
+    posture_admitted(observed, policy)?;
     let arena = inspection_arena(LinuxPlatform, limits)?;
     let config = EnvConfig {
         core,
@@ -341,8 +351,7 @@ pub(super) fn opened(
         Ok(env) => env,
         Err(error) => return Err(behind(error, release(arena)).into()),
     };
-    let registration = match ArenaRegistration::register(&env, &arena, DmaPolicy { allow_no_iommu })
-    {
+    let registration = match ArenaRegistration::register(&env, &arena, policy) {
         Ok(registration) => registration,
         Err(error) => {
             let failure = unstepped(

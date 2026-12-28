@@ -350,6 +350,31 @@ pub(super) fn admit(config: &SoakConfig, bound: &BoundConfig) -> Result<(), Stri
     Ok(())
 }
 
+/// The check that holds a start's DMA policy to the host's posture, which each native start of the soak makes
+/// ahead of what it builds. `observed` reads the two host observations of the registration's rule: whether the
+/// kernel's IOMMU class lists a guest IOMMU unit, and whether VFIO runs in no-IOMMU mode. The check calls it once.
+/// Where the rule admits neither address mode for the two readings under `policy`, the registration would refuse
+/// whichever mode the environment chose, behind an initialization that maps, enables and resets the volume's
+/// controller, so the start ends at the check. A posture that passes can still be refused at the registration:
+/// the rule admits one address mode for it, and the environment chooses the effective one.
+///
+/// # Errors
+///
+/// The line of a posture for which the rule admits no address mode under `policy`. It names the policy and both
+/// readings.
+pub(super) fn posture_admitted(
+    observed: impl FnOnce() -> DmaObserved,
+    policy: DmaPolicy,
+) -> Result<(), String> {
+    let observed = observed();
+    if observed.admitted(policy) {
+        return Ok(());
+    }
+    Err(format!(
+        "DMA policy: {policy:?} admits no address mode for {observed:?}"
+    ))
+}
+
 /// How a run ended: the failure it recorded, if any, or the error that
 /// stopped it before it ran.
 type Outcome = Result<Option<SoakFailure>, String>;
@@ -668,16 +693,24 @@ pub(super) fn storage_indexed<P: Platform>(
 /// and before the attach, so an unreachable metadata service refuses the run
 /// ahead of the attach's own local checks.
 ///
+/// The run holds its DMA policy, `bound.allow_no_iommu`, to the host's posture behind its configuration's
+/// admission ([`admit`]) and ahead of its storage ([`posture_admitted`]). Where the registration's rule admits
+/// neither address mode for what the host shows under the policy, the run returns an error that names the policy
+/// and both readings. It has then built no storage and no arena, and the environment, whose initialization maps,
+/// enables and resets the volume's controller, is not initialized.
+///
 /// A storage initialization failure reports any mapping its rollback
 /// retained. Once the storage initialized, an arena-creation or
 /// environment-initialization failure finalizes it through `early_exit`,
 /// releasing an acquired arena first; the retained mapping of an arena
 /// rollback is part of the initiating error, ahead of the storage's cleanup
 /// report. Once the controller attached, `drive` drains the storage once its
-/// stop succeeded. A registration, instance-metadata or attach refusal, and a
-/// stop that failed at the device-stopped record, the watchdog, unregistration
-/// or detach, return their error directly and drop the storage unfinalized, so
-/// the storage's mappings stay mapped until the process exits.
+/// stop succeeded. A registration that refuses behind that check, as at its
+/// mode step for the address mode the environment chose or at its capacity
+/// step, an instance-metadata or attach refusal, and a stop that failed at
+/// the device-stopped record, the watchdog, unregistration or detach, return
+/// their error directly and drop the storage unfinalized, so the storage's
+/// mappings stay mapped until the process exits.
 ///
 /// The run first blocks `SIGXFSZ` on the calling thread and leaves it blocked, so a write past the file size limit
 /// on that thread fails with `EFBIG`. A thread the run starts afterwards inherits the block while the process's
@@ -749,7 +782,7 @@ pub(super) fn guarded<W: Concluding>(
 pub(super) fn bound_run<W: Write>(
     lock: &OwnerLock,
     config: SoakConfig,
-    (bound, _observed): (&BoundConfig, impl FnOnce() -> DmaObserved),
+    (bound, observed): (&BoundConfig, impl FnOnce() -> DmaObserved),
     ((nvme, reach, prepared, claim), host): (StorePrepared, &RecordedHost),
     (reservations, serving): (Option<ReservationLimits>, Bounds),
     receipt: W,
@@ -774,6 +807,13 @@ pub(super) fn bound_run<W: Write>(
     let allowed = [pci_address(&nvme.bdf).ok_or("the volume's PCI address")?];
     let core = current_cpu().ok_or("the current CPU")?;
     admit(&config, bound)?;
+    // The policy is held to the posture ahead of the storage, the arena and the environment: a run that ends here
+    // has mapped nothing, and the environment's initialization, which probes the volume's controller, was given
+    // no address.
+    let policy = DmaPolicy {
+        allow_no_iommu: bound.allow_no_iommu,
+    };
+    posture_admitted(observed, policy)?;
     // `Environment::initialize` pins this thread to `core`. `recovery` reads the affinity mask before
     // initialization so every storage build uses the original CPU set.
     let recovery = recovery(core)?;
@@ -790,9 +830,7 @@ pub(super) fn bound_run<W: Write>(
         nvme: &nvme,
         limits,
         claim,
-        policy: DmaPolicy {
-            allow_no_iommu: bound.allow_no_iommu,
-        },
+        policy,
         built: (&config, bound, recovery),
         native: std::marker::PhantomData,
     };

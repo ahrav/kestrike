@@ -5447,6 +5447,36 @@ fn the_bound_run_ends_ahead_of_its_storage_where_its_policy_admits_no_address_mo
     );
 }
 
+/// A posture for which the registration's rule admits an address mode under the policy passes the check of the
+/// two starts: a guest IOMMU with VFIO in IOMMU mode under either policy, and no guest IOMMU with VFIO in
+/// no-IOMMU mode under the policy that allows such a host. The check reads the posture once.
+#[test]
+fn the_starts_check_passes_a_posture_for_which_the_policy_admits_an_address_mode() {
+    use super::bound::posture_admitted;
+    use crate::native::{DmaObserved, DmaPolicy};
+    let iommu = DmaObserved {
+        guest_iommu: Some(true),
+        vfio_no_iommu: Some(false),
+    };
+    let physical = DmaObserved {
+        guest_iommu: Some(false),
+        vfio_no_iommu: Some(true),
+    };
+    for (shown, allow_no_iommu) in [(iommu, false), (iommu, true), (physical, true)] {
+        let reads = Cell::new(0);
+        let observed = || {
+            reads.set(reads.get() + 1);
+            shown
+        };
+        assert_eq!(
+            posture_admitted(observed, DmaPolicy { allow_no_iommu }),
+            Ok(()),
+            "{shown:?} under allow_no_iommu={allow_no_iommu}"
+        );
+        assert_eq!(reads.get(), 1, "{shown:?}: one read of the posture");
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum Second {
     Parked {
