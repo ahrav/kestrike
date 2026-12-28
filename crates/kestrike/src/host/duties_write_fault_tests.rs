@@ -1399,7 +1399,7 @@ fn a_block_that_fails_past_its_budget_under_a_capture_names_no_partial_checkpoin
 }
 
 #[test]
-fn a_block_that_fails_past_its_budget_under_a_capture_and_a_step_by_need_names_no_partial_checkpoint()
+fn a_block_that_fails_past_its_budget_under_a_capture_and_duties_that_step_by_need_names_no_partial_checkpoint()
  {
     let capturing = Plan {
         cover: true,
@@ -1433,9 +1433,10 @@ fn a_block_that_fails_past_its_budget_under_a_capture_and_a_step_by_need_names_n
         swept >= 10,
         "the tenure wrote its journal for {swept} turns"
     );
-    assert!(
-        met >= 1,
-        "no step by need went out behind a failed journal write in {swept} tenures"
+    assert_eq!(
+        met, 0,
+        "a step by need went out behind a failed journal write in {met} of {swept} tenures, where the head \
+         stands behind the block that waits for its write"
     );
 }
 

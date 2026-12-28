@@ -361,13 +361,21 @@ fn a_resend_of_a_fragment_the_lane_released_is_compared_by_the_digest_taken_then
 }
 
 #[test]
-fn a_refused_data_lease_releases_every_lane_s_copied_fragments_and_their_resends_compare_by_digest()
-{
+fn a_refused_data_lease_releases_one_copied_fragment_and_its_resend_compares_by_digest() {
     let full = FRAGMENT_LEN as usize;
     for changed in [false, true] {
         scene(&PRINCIPALS, |mut scene| {
-            let first = payload(4 * full, 37);
-            let (at, serial) = consumed_upload(&mut scene, &first, 3);
+            let first = payload(5 * full, 37);
+            let (at, serial) = consumed_upload(&mut scene, &first, 2);
+            let (header, body) = scene.fragment(at, serial, &first, 4);
+            scene.inject_edited(PEER, &header, &body, |_| {});
+            scene.polls(4);
+            let replies = scene.replies(PEER);
+            assert_eq!(
+                acks(&replies).last().copied(),
+                Some((2, 0b10, 5)),
+                "premise: fragment 4 waits in slot 0, ahead of the copied fragment 1: {replies:?}"
+            );
             let second = payload(3 * full, 38);
             let other = request(1, 1);
             let other_serial = ready_upload_from(&mut scene, 0, other, 6, &second);
@@ -389,27 +397,35 @@ fn a_refused_data_lease_releases_every_lane_s_copied_fragments_and_their_resends
                 spent.push(lease);
             }
             assert!(!spent.is_empty(), "premise: the case holds data leases");
-            let (header, body) = scene.fragment(at, serial, &first, 3);
-            scene.inject_edited(PEER, &header, &body, |_| {});
+            let (header, body) = scene.fragment_from(0, other, other_serial, 6, &second, 2);
+            scene.inject_edited(0, &header, &body, |_| {});
+            scene.polls(4);
+            let replies = scene.replies(0);
+            assert_eq!(
+                acks(&replies).last().copied(),
+                Some((3, 0, 3)),
+                "the refused fragment is taken: {replies:?}"
+            );
+            assert_eq!(digests(), taken + 1, "one copied fragment was released");
+            drop(spent);
+            for index in 2..4 {
+                let (header, body) = scene.fragment(at, serial, &first, index);
+                scene.inject_edited(PEER, &header, &body, |_| {});
+            }
             scene.polls(4);
             let replies = scene.replies(PEER);
             assert_eq!(
                 acks(&replies).last().copied(),
-                Some((4, 0, 4)),
-                "the refused fragment is taken: {replies:?}"
+                Some((5, 0, 5)),
+                "the waiting fragment 4 was kept: {replies:?}"
             );
-            assert_eq!(
-                digests(),
-                taken + 5,
-                "both lanes released their copied fragments"
-            );
-            let (again, mut body) = scene.fragment_from(0, other, other_serial, 6, &second, 1);
+            let (again, mut body) = scene.fragment(at, serial, &first, 1);
             if changed {
                 body[9] ^= 4;
             }
-            scene.inject_edited(0, &again, &body, |_| {});
+            scene.inject_edited(PEER, &again, &body, |_| {});
             scene.polls(4);
-            let replies = scene.replies(0);
+            let replies = scene.replies(PEER);
             if changed {
                 assert_eq!(errors(&replies), [Status::ConflictingData], "{replies:?}");
                 assert_eq!(acks(&replies), [], "the changed resend is not acknowledged");
@@ -417,12 +433,15 @@ fn a_refused_data_lease_releases_every_lane_s_copied_fragments_and_their_resends
                 assert_eq!(errors(&replies), [], "{replies:?}");
                 assert_eq!(
                     acks(&replies),
-                    [(2, 0, 3)],
+                    [(5, 0, 5)],
                     "the equal resend repeats the ACK"
                 );
             }
-            assert_eq!(digests(), taken + 6, "the resend's own digest");
-            drop(spent);
+            assert_eq!(
+                digests(),
+                taken + 2,
+                "the released fragment's resend is digested"
+            );
         });
     }
 }

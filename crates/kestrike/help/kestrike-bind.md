@@ -242,10 +242,11 @@ and for a reply that reached it cut short, and so is a listing whose
 bytes are no valid UTF-8: a bind refuses, and the replay of a release
 that read it fails at its `network` step, ahead of the commands that
 would rest on the listing. A read of routes or of rules is made as
-several runs of `ip`: each of a bind's two capture programs and a
+several runs of `ip`: each of the two programs of a bind's capture that
+list routes and rules and a
 release's route read runs `ip` again on the same commands, six runs at
 the most, until two runs in a row print the same listings, the count of
-seconds of a lifetime or of an expiry and a route's words `linkdown`
+seconds of an expiry and a route's words `linkdown`
 and `dead` apart, and hold each line a run
 before them printed. A read of which none do is a failed read as well:
 a bind refuses with `ip`, and the replay of a release fails at its
@@ -265,18 +266,29 @@ one newline. A listing outside that form fails the release at its
 `network` step, before any command at the first listing and before any
 route command at the second, with the mappings file kept; `ip`
 prints a control byte of a device's name or alias raw, other than the
-five it escapes, and a listing that holds one is outside it. A release
+five it escapes, and a listing that holds one is outside it. A bind
+reads the ENI's IPv4 addresses and its alternative names as the JSON
+`ip -json -details -N addr show dev <name>` prints, in the same form:
+one object, of the ENI's name, whose `addr_info` is an array; of each
+IPv4 address in it the `label`, the `local` address, the `prefixlen`
+and the `scope`, which `-N` prints as `0` for the global scope, and,
+where the address has them, `metric`, `broadcast`, `noprefixroute`,
+`secondary`, `dynamic` and the two lifetimes. A listing outside that
+form, of another device or with no `addr_info` refuses the bind with
+`ip`, and an address with another member refuses it under the words
+below. The listing holds the ENI's IPv6 addresses as well, which a bind
+reads from the kernel's own table. A release
 whose replay failed looks the
 returned ENI up again and replays from its first command, with listings
 of its own, where the ENI's name changed meanwhile; under an unchanged
 name, and behind the last such rerun, it fails at its `network` step
-with the mappings file kept. `ip` prints an address's label, the device
-name a policy rule selects by and a link's alias as they stand, so the
+with the mappings file kept. `ip` prints the device
+name a policy rule selects by as it stands in the rule's line, so the
 words behind a newline in one print on a line of their own. A bind
-asks each `ip` program for its route listings first and reads a
+asks each of its two `ip` programs that print lines for its route
+listings first and reads a
 line as a route only ahead of the first line an index opens: a line
-behind that one that no index opens refuses a bind with `text`, as an
-indexed line behind the ENI's own link line does. A
+behind that one that no index opens refuses a bind with `text`. A
 release's route read asks its `ip` program for the two route listings
 alone and reads the links from a listing of their own. A bind and a release ask
 `ip` for the routes of `table all`, and `ip` looks the word up among the
@@ -353,15 +365,20 @@ hold:
   behind the route read, or an Ethernet device that holds the
   recorded MAC, takes the commands that follow, and the release removes
   the mappings file where they succeed.
-- No address of the ENI, no policy rule and no link of the host holds
-  a label, a device name or an alias with a newline. `ip` prints each
-  as it stands in its lines, so the words behind the newline print on a
-  line of their own, an alias's with the alternative names of its
-  device. Where no index opens that line, or where one opens it behind
-  the ENI's own link line, a bind refuses with `text`.
-  A release reads the host's links as JSON, in
-  which an alias is one string, and its route read prints no label, no
-  rule and no link: a newline in one fails no release.
+- No policy rule of the host selects by a device name with a newline.
+  `ip` prints the name
+  as it stands in the rule's line, so the words behind the newline print on a
+  line of their own. Where no index opens that line, a bind refuses with `text`.
+  No alternative name of the ENI holds a line feed: a rule that selects
+  by such a name prints over two lines, an index can open the second, and
+  a bind beside that name refuses with `text`.
+  A bind reads the ENI's addresses and names, and a release the host's
+  links, as JSON, in
+  which a label and an alias are each one string, and a release's route
+  read prints no
+  rule: a newline in an alias fails neither, and a label with one
+  refuses a bind with `label`, as every label other than the ENI's name
+  does.
 - The mappings file holds each route as a bind wrote it. A route
   another hand wrote into it, with a `table` word or a type of service
   in another spelling than `ip` lists, is outside what a release
@@ -400,9 +417,8 @@ hold:
 So a deployment that binds an ENI holds these for the bind tool: the
 network namespace whose devices its `/sys` shows; the ENI's name and the word `if<N>`
 reserved against other devices' names and alternative names, and the
-ENI's interface index kept through a release; labels, rule device
-names and link
-aliases with no newline; names
+ENI's interface index kept through a release; rule device
+names with no newline and alternative names of the ENI with no line feed; names
 files in which each name stands for one value and no name spells
 another value's number, with each built-in name at its built-in value
 and each recorded name at its value through the release; one device
@@ -579,7 +595,10 @@ with `master`, and one that another device is stacked on with `upper`.
 An IPv4 address of the ENI refuses the bind with `label` under a label
 other than the ENI's name, as `ens6:1` is, with `scope` at a scope other
 than `global` or inside 127.0.0.0/8, with `peer` where it names a peer,
-and with `deprecated` where it is deprecated; an IPv6 address of the ENI
+with `deprecated` where it is deprecated, and with `addresses` where
+its object in the address listing holds a member outside those named
+above, as `tentative` or `protocol`, or one of them in another type or
+range, as a prefix length above 32; an IPv6 address of the ENI
 other than one link-local address refuses it with `ipv6`. On a link that
 is up, an IPv4 address of the ENI that is the broadcast address of
 another of its addresses, that address's `brd` or the last address of its
@@ -652,8 +671,10 @@ replays first; a route with `onlink` needs neither, and its IPv4 gateway
 must be no address of the ENI and no broadcast address of one, which the
 kernel refuses at the release; an IPv6 gateway
 must be link-local or `onlink`, on an ENI whose MTU is at least 1280 and
-a host whose `net.ipv6.conf.default.disable_ipv6` is 0. An address or
-route line with whitespace outside ASCII refuses.
+a host whose `net.ipv6.conf.default.disable_ipv6` is 0. A
+route line with whitespace outside ASCII refuses. An address has no
+line of its own: a label that holds such whitespace is a label other
+than the ENI's name and refuses with `label`.
 The routes of the host's other devices, and its `blackhole`,
 `unreachable`, `prohibit`, `throw`, `nat` and `xresolve` routes, which
 belong to no device, do not refuse the bind, with these exceptions: a
