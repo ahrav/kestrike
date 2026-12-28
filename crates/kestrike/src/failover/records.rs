@@ -80,6 +80,7 @@
 //!   The pair-identity rule compares consecutive records. Once a write drops a pair, a later write may add its
 //!   EXHID and key again under the same fence; [`VolumeRecord::enroll`] admits that key only on the attach it
 //!   derives from (KEY-PER-ATTACH).
+//!   For `E = 0`, [`SuccessorRule::Checkpoint`] requires the first checkpoint's session to belong to generation `g`.
 //!   [`Record::succeeds`] refuses any other successor.
 //! - KEY-PER-ATTACH: the reservation key of the attach entry numbered `n` is epoch 1 and incarnation `n + 1`
 //!   ([`attachment_key`]). The volume assigns each event a unique sequence number, so distinct attach entries derive
@@ -308,8 +309,12 @@ impl VolumeId {
     /// zero bytes.
     #[inline]
     pub(crate) fn from_field(field: &[u8; VOLUME]) -> Option<Self> {
-        let [len, name @ ..] = *field;
-        is_volume_field(len, &name).then_some(Self { len, name })
+        let mut name = [0; MAX_VOLUME_LEN];
+        name.copy_from_slice(&field[1..]);
+        is_volume_field(field[0], &name).then_some(Self {
+            len: field[0],
+            name,
+        })
     }
 }
 

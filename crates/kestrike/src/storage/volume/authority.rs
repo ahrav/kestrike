@@ -1,6 +1,7 @@
 //! Owner-thread admission binds work to the tenure's token and its Report window.
 //! FRESH-AT-EFFECT: every device command, publication and reply is admitted by [`ServingAuthority::admit`] on a serving-clock reading taken for it.
-//! A check that reads state and issues none of these, a fill's progress or the precheck of a receive, a publication or a turn's replies, is admitted at the owner's latest deadline sample; after the window ends it passes at most until the next deadline sample, and the effect it leads to is refused on that effect's own reading.
+//! A command's reading guards the device, a publication's reading guards the index, and a reply's reading guards the wire: each control reply takes one, and a round of data frames takes one ahead of each transport call.
+//! A check that reads state and issues none of these, a fill's progress or the precheck of a receive, a publication or a turn's replies, is admitted at the owner's latest deadline sample; after the window ends it passes at most until the next deadline sample, and the effect it leads to is refused on that effect's own reading. The availability withhold is judged once, at a GET's admission, at that sample.
 //! An owner turn takes a deadline sample in `poll_terminals` and another in its work step before it applies a terminal or submits a Report.
 //! Serving outside the window and Withdrawn keep metadata state and command custody; Withdrawn issues no medium
 //! command and, after a deposing status or a lapsed deferral's withdrawal, only periodic Reports.

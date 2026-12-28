@@ -1867,8 +1867,8 @@ fn the_decode_s_estimate_counts_a_second_window_for_each_read_split_reads_counts
         let wide = (UNIT_LEN as u128) << 64;
         assert_eq!(
             chunk_bytes((8, 8), destinations, wide) as i128,
-            3 * window,
-            "{destinations} destinations: one window of eight named units and a split for each of its two touched reads"
+            4 * window,
+            "{destinations} destinations: two touched windows of eight named units and a split for each"
         );
     }
     use super::checkpoint::split_reads;
@@ -1877,6 +1877,24 @@ fn the_decode_s_estimate_counts_a_second_window_for_each_read_split_reads_counts
             .map(|(units, reads)| split_reads(units, 1000, reads)),
         [0, 1, 8, 3, 0]
     );
+}
+
+#[test]
+fn the_chunk_state_charge_covers_every_window_a_slot_touches_from_any_start() {
+    use super::checkpoint::chunk_bytes;
+    let window = chunk_bytes((1, 1), 1, UNIT_LEN as u128);
+    for per in 1..=64u32 {
+        for units in 1..=4096u32 {
+            let charged = chunk_bytes((units, units), 1, u128::from(per) * UNIT_LEN as u128);
+            let touched = (0..per).map(|start| (start + units).div_ceil(per)).max();
+            let touched = u128::from(touched.unwrap());
+            assert!(
+                charged >= touched * window,
+                "{units} units in windows of {per} touch {touched} and are charged {}",
+                charged / window
+            );
+        }
+    }
 }
 
 #[test]
