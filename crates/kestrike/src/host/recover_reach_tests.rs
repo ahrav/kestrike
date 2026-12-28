@@ -2525,6 +2525,9 @@ fn reread_that_withdraws(class: Withdraws, raced: Unjudged) -> Parked {
                 ..held
             },
         };
+        if raced == Unjudged::Suffix {
+            return crate::storage::store_tests::overwrite(&writer, &read, &next);
+        }
         other.replace(&read, next).unwrap();
     });
     let lost = LostShardWrite {
