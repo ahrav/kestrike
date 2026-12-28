@@ -4,6 +4,7 @@
 //! [`hold::Recording`] keeps a record of the cache's own writes, and [`TakeoverAdapter`] keeps none of them: its
 //! disk writes blocks of its own to the named extents and records those.
 
+use std::any::Any;
 use std::mem::ManuallyDrop;
 use std::rc::Rc;
 
@@ -14,7 +15,7 @@ use super::super::super::cell::owner::{CellRig, Refused};
 use super::super::hold::{self, Arming, Tenure, recapped};
 use super::super::owner::{Admitting, Attacher, Inside, Restarting, Stored, Tenured};
 use super::block::extents;
-use super::desk::{Armed, Shared, turning};
+use super::desk::{Armed, Shared, laid, turning};
 use super::disk::{Kept, Recorder};
 use super::form::EXTENTS;
 use crate::bind::FreshRecords;
@@ -22,10 +23,22 @@ use crate::failover::evidence::Pair;
 use crate::failover::records::Layout;
 use crate::host::incarnation::Single;
 use crate::storage::owner_fixture::TestPlatform;
-use crate::storage::{BufferArena, DeviceGeometry, Disk, ReservationLimits};
+use crate::storage::{BufferArena, DeviceGeometry, Disk, ReservationLimits, contain};
 
 /// The cause of a tenure's end whose disk could not confirm a record.
 const UNCONFIRMED: &str = "takeover-record";
+/// The cause of a tenure's end whose driver unwound in a pick of the hand-back.
+const UNWOUND: &str = "takeover-pick";
+
+/// The text of an unwind's payload, which is dropped here: a drop that unwinds in its turn is contained, so the driver
+/// behind it still reaches the rig.
+fn words(payload: Box<dyn Any + Send>) -> String {
+    let text = payload.downcast_ref::<String>().map(String::as_str);
+    let text = text.or_else(|| payload.downcast_ref::<&str>().copied());
+    let text = text.unwrap_or("a payload with no text").to_owned();
+    let _ = contain(|| drop(payload));
+    text
+}
 
 struct TakeoverAdapter<'a, W> {
     inner: W,
@@ -123,8 +136,14 @@ impl<'a, R: CellRig<'a>, W: Inside<'a, R>> Inside<'a, R> for TakeoverAdapter<'a,
         recapped(recorder, bytes)
     }
 
+    /// The driver goes on to the adapter below, and so to the rig's stop, also where its last pick here unwound. What that
+    /// pick said stays on the desk for the tenure's end.
     fn unwrap(&mut self, disk: Capped<Self::Inner>) -> R::Disk {
-        self.inner.unwrap(disk.into_inner().returned())
+        let (driver, picked) = disk.into_inner().returned();
+        if let Err(payload) = picked {
+            self.desk.borrow_mut().unwound = Some(words(payload));
+        }
+        self.inner.unwrap(driver)
     }
 
     fn single<'s>(&self, rig: &R, local: &FreshRecords<'s>) -> Result<Option<Single<'s>>, String> {
@@ -138,11 +157,15 @@ impl<'a, R: CellRig<'a>, W: Inside<'a, R>> Inside<'a, R> for TakeoverAdapter<'a,
 
 /// `tenured` is [`hold::tenured`] for a start that was given a takeover's form or none. With no `armed` it is that
 /// call and nothing else. With one the tenure runs over the recording disk, inside the writes record's wrapper
-/// where one runs, and the owner's turns serve the disk's desk. What a driver that was never handed back left there is
-/// published behind the tenure. A buffer that a command of the disk still held at the hand-back returns to its pool
-/// here, behind a stop the rig proved. A tenure whose disk could not confirm a record ends with the cause
-/// `takeover-record`, so its owner publishes no clean end. One that ended with another cause keeps that cause, which
-/// denies a clean end by itself, and the owner tells of the record.
+/// where one runs, and the owner's turns serve the disk's desk through a worker thread, which alone reads and writes the
+/// state directory for the disk. What a driver that was never handed back left on the desk is published behind the
+/// tenure. The exchange is closed behind that and the worker joined, also where the tenure unwinds, so the worker is
+/// gone ahead of the owner lock that holds the directory. One that did not start or that unwound counts as a record that
+/// was not confirmed. What the disk left in [`Kept`] returns to its pool here, behind a stop the rig proved. A tenure
+/// whose driver unwound in a pick of the hand-back ends with the cause `takeover-pick`, and the owner tells what the
+/// pick said. One whose disk could not confirm a record ends with `takeover-record`. So neither owner publishes a clean
+/// end. A tenure that ended with another cause keeps that cause, which denies a clean end by itself, and the owner tells
+/// of the pick or the record.
 pub(crate) fn tenured<'a, R, W, T>(
     rig: &mut R,
     inside: W,
@@ -159,7 +182,7 @@ where
         return hold::tenured(rig, inside, arming, tenure);
     };
     let (kept, ends) = (Kept::default(), armed.ends);
-    let desk = Shared::from(armed);
+    let (desk, worker) = laid(armed);
     let recording = TakeoverAdapter {
         inner: inside,
         arena: rig.arena(),
@@ -167,17 +190,36 @@ where
         ends,
         kept: Rc::clone(&kept),
     };
-    let turning = turning(&desk);
-    let (mut tenured, latched) = hold::tenured(rig, recording, arming, tenure);
-    drop(turning);
-    desk.borrow_mut().publish();
+    let (mut tenured, latched) = std::thread::scope(|threads| {
+        let turning = turning(&desk);
+        let started = std::thread::Builder::new()
+            .name("takeover-record-worker".to_owned())
+            .spawn_scoped(threads, move || worker.serve());
+        let tenured = hold::tenured(rig, recording, arming, tenure);
+        desk.borrow_mut().settled();
+        drop(turning);
+        let served = match started {
+            Ok(worker) => worker.join().is_ok(),
+            Err(error) => {
+                told(format_args!("takeover record worker {:?}", error.kind()));
+                false
+            }
+        };
+        desk.borrow_mut().unconfirmed |= !served;
+        tenured
+    });
+    let mut fails = |word: &str, why: &str| match &tenured.ended {
+        None => tenured.ended = Some(word.to_owned()),
+        Some(cause) => told(format_args!(
+            "{word}: the tenure ended with \"{cause}\", and {why}"
+        )),
+    };
+    if let Some(words) = desk.borrow_mut().unwound.take() {
+        told(format_args!("{UNWOUND}: {words}"));
+        fails(UNWOUND, "its driver unwound in a pick of the hand-back");
+    }
     if desk.borrow().unconfirmed {
-        match &tenured.ended {
-            None => tenured.ended = Some(UNCONFIRMED.to_owned()),
-            Some(cause) => told(format_args!(
-                "{UNCONFIRMED}: the tenure ended with \"{cause}\", and its disk could not confirm a record"
-            )),
-        }
+        fails(UNCONFIRMED, "its disk could not confirm a record");
     }
     if let Stopped::Clean | Stopped::Unfinished(_) = tenured.stopped {
         for buffer in kept.borrow_mut().drain(..) {

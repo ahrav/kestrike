@@ -22,7 +22,7 @@ use super::super::successor::{Report, Row};
 use super::commands::{overwrite, pending, readback, successor};
 use super::disk::{Kept, Recorder};
 use super::disk_tests::{
-    CONFLICT, Handle, LANDED, OWN, SESSION, STEPPED_US, armed, asks, passed, picked, roomy,
+    CONFLICT, Handle, LANDED, OWN, SESSION, STEPPED_US, armed, asks, passed, picked, roomy, turn,
 };
 use super::fence::{Command, Fence, Issuer, Kind};
 use super::form::{Form, lodged};
@@ -198,11 +198,11 @@ fn the_fence_record_holds_each_command_of_the_open_and_the_first_serving_report_
     let stated = |disk: &mut Recorder<'_, Handle>, ask: u64| -> Value {
         let read = || state::read(dir, &record_name("fence", 1)).unwrap();
         asks(dir, ask, Act::Fence);
-        disk.desk.borrow_mut().turned();
+        turn(&disk.desk);
         let before = read();
         picked(disk, 8);
         assert_eq!(read(), before, "a pick publishes no record");
-        disk.desk.borrow_mut().turned();
+        turn(&disk.desk);
         serde_json::from_str(&read().unwrap()).unwrap()
     };
     let (own_key, own_host) = (key.encode(), "01".repeat(16));
