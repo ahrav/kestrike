@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 132 |
+| Revision | 133 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host on which the volume's controller reports the PCI pair `1d0f:8061`, a hardware lane's host included. Under kind `ebs` the tool binds a controller of the EBS model on that pair and on no other, and refuses one on another pair with `identity: kind-pci`, whose item in step 3's Deviation gives the stop: a virtualized instance showed `1d0f:8061`, and one bare-metal instance showed `1d0f:0065` on its data volume and `1d0f:0061` on its root volume. The entry conditions read that pair ahead of the stop of every service that opens the volume's namespace. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). A bind of an instance's NVMe disk, kind `nvme`, takes both options and has a section of its own, [The bind of an instance's NVMe disk](#the-bind-of-an-instances-nvme-disk), apart from step 3. Excludes a bind of kind `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals and the section on an ENI that the image's network service configures, and a release, whose procedure this runbook does not hold. The release of a host's build change across a mappings format step is item 6 of [RB-wave](RB-wave.md) step 9, made under the conditions of step 3's Rollback. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its command alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. Step U1 applies ahead of an upgrade of the binaries and holds no bind. The section The bind at boot serves a bind of each kind that the unit `crates/kestrike/kestrike-bind.service` makes again behind a reboot, by `kestrike-bind --earlier-boot`: it states the unit's install, its read-back, its ends and its removal, and it sends a line of a bind of kind `ebs` to step 3's Deviation; for a unit of kind `nvme` or `hdd` that ends `failed` it gives the escalation and no read or act of steps 1 to 3. The section A hold that RB-hold-device routed here serves a restart of the owner that holds behind a mappings record of another boot or instance or behind a controller off `vfio-pci`: for each it holds reads and an escalation, and it runs no bind and no release. |
@@ -3325,6 +3325,13 @@ Behind such a move the device can read and write memory of another owner. So the
 `kestrike-client` and of `kestrike-soak` refuses such a host, ahead of every device. The line of the refusal holds
 `no IOMMU pins a huge page here`, what stood and the act. A host with a guest IOMMU needs none of this.
 
+A line that says `CmaTotal of /proc/meminfo` or `vm.enable_soft_offline` `gives no reading` shows no open road. The
+start did not read the kernel's own file, and the line names the cause: a mount stands over `/proc/meminfo` or over
+a file of `/proc/sys/vm`, as a container that lays a file of its own there makes, or the text is malformed, or the
+read failed. No item of the act below lifts that refusal, and `cma=0` with a boot does not. Lift the cause that the
+line names, and start the process where the kernel's own file reads. Take the act below for the readings that show
+an open road: a count behind `CmaTotal:`, `vm.enable_soft_offline = 1`, and a kernel that has no such switch.
+
 On each host with no guest IOMMU, make this act ahead of the install of a build that asks: an upgrade makes no bind and
 reads neither setting, and behind it each start on such a host is refused until the act is done.
 
@@ -3343,13 +3350,22 @@ while it serves.
    the one that `numa_cma=` makes. `cma_pernuma=` and `hugetlb_cma=` make areas as well: take each off that stands.
 3. Stop each owner, client and soak of the host by a stop that proves its controllers quiet: its own stop, behind
    which the process exits and prints no line that it keeps its custody. An owner's shards leave the host first, by
-   [RB-handoff](RB-handoff.md). A process that a signal killed, or that keeps its custody, has proven no stop:
-   escalate to `{escalation_owner}` ahead of the boot.
-4. Boot the host.
+   [RB-handoff](RB-handoff.md). A shard of single reach has no standby, and RB-handoff sends it to an escalation:
+   the shard stays with its owner, which keeps running, until `{escalation_owner}` accepts on record that the shard
+   is without service across the boot. Stop that owner behind that record and no earlier. A process that a signal
+   killed, or that keeps its custody, has proven no stop: escalate to `{escalation_owner}` ahead of the boot.
+4. Boot the host: a reboot of the instance, which keeps the host's local disks and its attachments. A stop and a
+   start of the instance is another act, and so are its termination and its replacement: each loses the bytes of
+   a disk that leaves with its instance, as the disk of a shard of reach `Reach::Instance` does
+   ([RB-hold-device, step M1](RB-hold-device.md#step-m1-read-the-refused-start-and-ask-for-the-reboot) has the
+   words for the request).
 5. Run the second block of [step 1](#step-1-read-the-volumes-type-and-name-the-controller-and-the-namespace) again.
    Its Expected invariant states both readings. Where `CmaTotal` still counts above 0, `cat /proc/cmdline` shows
    whether the host booted with the changed command line; where it did, another argument or the platform made the
-   area: keep the host out of service and escalate to `{escalation_owner}` with both outputs.
+   area: keep the host out of service and escalate to `{escalation_owner}` with both outputs. Where the block prints
+   both readings as its Expected invariant states them and a start still refuses with `gives no reading`, that
+   start reads another file than this shell does, under a mount of its own: no further boot lifts that. Read the
+   cause in the start's line, and start the process where the kernel's own file reads.
 
 The boot ends each bind of the host, so a bind behind it is made again, by step 3 or by the unit of
 [The bind at boot](#the-bind-at-boot).
@@ -4993,3 +5009,8 @@ statements, and what does not:
   over four paths of that host, one through a link. The runs under the user's service manager show nothing of
   the system's service manager at a boot, and no run shows the order against a host's mounts, modules and
   network where one of them comes up late, or a power cut.
+- The act for a host whose kernel can move its huge pages
+  ([its section](#a-host-whose-kernel-can-move-its-huge-pages)): it has run on no host, and neither have the three
+  lines that step 1's second block prints for it, of `/proc/meminfo`, of `/proc/sys/vm/enable_soft_offline` and of
+  `/proc/sys/vm/memory_failure_recovery`. No reading recorded here shows a host's network card and its volumes
+  behind a boot with the contiguous memory off.
