@@ -1532,7 +1532,7 @@ fn a_run_table_family_s_recording_holds_in_a_tree_without_its_module() {
         ("settle", include_str!("settle_recorded.json"), 37),
         ("watchdog", include_str!("watchdog_recorded.json"), 24),
         ("watermark", include_str!("watermark_recorded.json"), 133),
-        ("window", include_str!("window_recorded.json"), 63),
+        ("window", include_str!("window_recorded.json"), 94),
     ];
     let named = documents.iter().map(|(name, ..)| *name);
     let born = names_tests::born();
@@ -1785,7 +1785,7 @@ fn each_new_familys_constants_hold_its_declared_defaults_in_order_and_a_setting_
         ("report", &[("BOUND", "7")]),
         ("saturation", &[("BOUND", "8"), ("INIT", "init")]),
         ("watermark", &[("BOUND", "9")]),
-        ("window", &[("BOUND", "14")]),
+        ("window", &[("BOUND", "16")]),
     ];
     let owned = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
         pairs
