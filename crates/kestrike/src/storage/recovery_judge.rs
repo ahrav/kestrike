@@ -466,7 +466,7 @@ impl Generation {
             true
         };
         let bounds = (&prefix, &LIMITS);
-        let (live, report, ..) = patch((self.write, 1), reader, bounds, first.lsn, &[suffix], read)
+        let (live, report, ..) = patch(self.write, reader, bounds, first.lsn, &[suffix], read)
             .expect("the judge's limits are valid");
         report.installable().then_some(live)
     }
@@ -505,7 +505,10 @@ impl Generation {
                 };
                 // As for a slot, the sealer fills a buffer that holds other bytes.
                 let mut again = [!0; UNIT_LEN];
-                delta::seal_under(crc, self.write, block, &packed(&parts), &mut again);
+                let mut payload = packed(&parts);
+                let named = delta::command(block.lsn, unit(bytes, at));
+                delta::name(&mut payload, block.lsn - named);
+                delta::seal_under(crc, self.write, block, &payload, &mut again);
                 held(seals_to(&again, unit(bytes, at)), BLOCK)
             }),
         }

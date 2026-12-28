@@ -630,11 +630,9 @@ impl AttachShape {
         }
     }
 
-    /// The suffix-log writer emits form 1; replay accepts forms 0 and 1.
-    pub(crate) const RUN_FORM_WRITTEN: u32 = 1;
+    pub(crate) const RUN_FORM_WRITTEN: u32 = 2;
 
-    /// The replay reads run forms 0 to 1.
-    pub(crate) const RUN_FORMS_READ: (u32, u32) = (0, 1);
+    pub(crate) const RUN_FORMS_READ: (u32, u32) = (0, 2);
 
     pub(crate) const SHARED_PASS: (u64, u64) = Self::pass_share(DeviceKind::Ebs);
 

@@ -7999,9 +7999,9 @@ fn a_failed_or_short_journal_command_on_hdd_is_outstanding_until_its_terminal_an
 }
 
 #[test]
-fn a_journal_command_that_the_device_tears_ahead_of_its_first_block_reads_as_the_tail_under_the_run_of_hdd()
+fn a_journal_command_that_the_device_tears_ahead_of_its_first_block_reads_as_the_tail_by_the_command_its_blocks_name()
  {
-    use super::super::super::recovery::delta_replay::replay_runs;
+    use super::super::super::recovery::delta_replay::replay;
     use super::super::super::recovery::delta_replay_tests::limits;
     use super::super::super::recovery::delta_tests::wide;
     let _kind = of_hdd();
@@ -8039,7 +8039,7 @@ fn a_journal_command_that_the_device_tears_ahead_of_its_first_block_reads_as_the
         certified: 0,
         end: 16,
     };
-    let replayed = |run: u64| {
+    let replayed = || {
         let reader = (Crc32c::detect(), shard(), predecessor_session().get() + 2);
         let read = |lsn: u64, unit: &mut [u8; IO_UNIT]| {
             let at = (DELTA + lsn) as usize * IO_UNIT;
@@ -8047,9 +8047,9 @@ fn a_journal_command_that_the_device_tears_ahead_of_its_first_block_reads_as_the
             true
         };
         let bounds = (&layout(), &limits());
-        replay_runs(run, reader, bounds, base.clone(), 0, &[own], read).unwrap()
+        replay(reader, bounds, base.clone(), 0, &[own], read).unwrap()
     };
-    let hdd = replayed(64);
+    let hdd = replayed();
     assert_eq!(
         hdd.entries,
         base[1..],
@@ -8058,10 +8058,15 @@ fn a_journal_command_that_the_device_tears_ahead_of_its_first_block_reads_as_the
     let tails: Vec<u64> = hdd.report.tails.iter().map(|hole| hole.lsn).collect();
     assert_eq!((tails, hdd.report.behind.clone()), (vec![1], vec![(1, 2)]));
     assert!(hdd.report.damage.is_empty() && hdd.installable());
-    let ebs = replayed(1);
-    let damage: Vec<u64> = ebs.report.damage.iter().map(|hole| hole.lsn).collect();
-    assert_eq!(damage, [1], "a command of one block");
-    assert!(ebs.report.tails.is_empty() && !ebs.installable());
+    let named = |lsn: u64| {
+        let at = (DELTA + lsn) as usize * IO_UNIT;
+        super::super::super::recovery::delta::command(lsn, &media.borrow()[at..at + IO_UNIT])
+    };
+    assert_eq!(
+        [2, 3].map(named),
+        [1, 1],
+        "each landed block names the command that started at block 1"
+    );
 }
 
 #[derive(Debug)]
@@ -8226,38 +8231,24 @@ fn refilled_behind_a_lost_block(hdd: bool) -> RefilledSeen {
 }
 
 #[test]
-fn a_removed_entry_whose_unit_was_refilled_reads_no_byte_behind_a_lost_block_inside_the_window_of_hdd()
+fn a_lost_block_under_two_whole_blocks_of_later_commands_is_damage_on_hdd_and_on_ebs_behind_a_refilled_unit()
  {
-    let hdd = refilled_behind_a_lost_block(true);
-    assert_eq!(
-        (hdd.outcome, hdd.damage, hdd.tails, hdd.behind),
-        (MetadataOutcome::Open, 0, 1, 2),
-        "the lost block is the tail, with the removal's block and the refill's behind it: {hdd:?}"
-    );
-    assert_eq!(
-        hdd.entry,
-        Some(Ok((
-            ReadStatus::HeaderMismatch(HeaderMismatch::Key),
-            Vec::new()
-        ))),
-        "the restored entry's read ends at the header's key check with no byte of the refill: {hdd:?}"
-    );
-    assert_eq!(
-        hdd.bystander,
-        Some(Ok((ReadStatus::Complete, bytes(&key(1), &[1; 40])))),
-        "{hdd:?}"
-    );
-    assert_eq!(
-        hdd.refill,
-        Some(Err(LookupError::Missing)),
-        "the refill's INSERT stood behind the hole: {hdd:?}"
-    );
-    let ebs = refilled_behind_a_lost_block(false);
-    assert_eq!((ebs.damage, ebs.tails), (1, 0), "{ebs:?}");
-    assert!(
-        ebs.outcome != MetadataOutcome::Open && ebs.entry.is_none(),
-        "{ebs:?}"
-    );
+    for hdd in [true, false] {
+        let seen = refilled_behind_a_lost_block(hdd);
+        assert_eq!(
+            (seen.damage, seen.tails, seen.behind),
+            (1, 0, 0),
+            "{hdd}: {seen:?}"
+        );
+        assert!(
+            seen.outcome != MetadataOutcome::Open && seen.entry.is_none(),
+            "{hdd}: {seen:?}"
+        );
+        assert!(
+            seen.bystander.is_none() && seen.refill.is_none(),
+            "no read behind a refused load, {hdd}: {seen:?}"
+        );
+    }
 }
 
 fn answer_of(looked: &Looked, own: &[u8]) -> &'static str {
@@ -8345,5 +8336,206 @@ fn a_written_block_that_reads_as_fresh_media_under_a_whole_block_is_suffix_damag
         failed.is_empty(),
         "a load took a written block that reads as fresh media, with a whole block of the same suffix behind it, \
          for the unflushed tail: {failed:#?}"
+    );
+}
+
+#[derive(Debug)]
+struct CommandRow {
+    sent: Vec<Option<(u64, u32)>>,
+    outcome: MetadataOutcome,
+    report: (u32, u32, u64),
+    answered: Option<[usize; 4]>,
+}
+
+fn completed_commands_row(
+    (first, second): (usize, usize),
+    lost: usize,
+    hdd: bool,
+) -> Result<CommandRow, String> {
+    use super::super::super::publication_tests::{DEADLINE, filled};
+    use super::super::super::publish_tests::{TRIES, budget};
+    use super::super::super::store::Key;
+    const BYSTANDER: u8 = 2;
+    let _kind = hdd.then(of_hdd);
+    let storage = storage(1);
+    let buffers = run_arena();
+    let mut dev = tenure(&storage, &buffers, 16);
+    let media = dev.control.shared_media();
+    let session = predecessor_session().get();
+    let own = Suffix {
+        session,
+        start: 0,
+        certified: 0,
+        end: 16,
+    };
+    let records = shard_store_with(named(), false, 4, (0, &[own]));
+    let owner = storage.index().expect("an indexed storage");
+    let mut picks: Vec<Vec<u8>> = Vec::new();
+    let mut next = 10_u8;
+    for blocks in [first, second] {
+        let (mut picked, mut routed) = (Vec::new(), [0_usize; 2]);
+        while picked.len() < blocks && next <= 49 {
+            let route = (owner.hasher)
+                .route_unpaid(&key(next), &owner.geometry, crate::index::Prefetch::NONE)
+                .expect("an enabled shard");
+            if routed[route.shard().0] < 4 {
+                routed[route.shard().0] += 1;
+                picked.push(next);
+            }
+            next += 1;
+        }
+        if picked.len() != blocks {
+            return Err(format!(
+                "the fill tables hold {routed:?} fills, short of {blocks}"
+            ));
+        }
+        picks.push(picked);
+    }
+    drop(publish(&storage, &mut dev, &key(BYSTANDER), &[BYSTANDER; 40]).unwrap());
+    let counter = storage.start_capture(1024, true, 1024).unwrap();
+    settle(&storage, &mut dev.volume, &dev.control);
+    let mut host = client(&records);
+    let read = host.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+    let mut possible = PossiblyNamed::new((shard(), session), layout(), Some(named()));
+    let published = entry_cap::publish_pass(
+        &storage,
+        &mut dev,
+        (&mut host, &mut possible),
+        (&read, Own::of(read.value()), Some(named())),
+        (session, counter),
+    );
+    let cut = log(&storage).1;
+    if (published.value().cut, published.value().ancestry.as_slice()) != (cut, &[own][..]) {
+        return Err("the record does not name the tenure's suffix above the cut".to_owned());
+    }
+    let mut lsn = cut;
+    let mut sent = Vec::new();
+    for picked in picks.iter().filter(|picked| !picked.is_empty()) {
+        let written: Vec<_> = (picked.iter())
+            .map(|&n| filled(&storage, &mut dev, &key(n), &[n; 40]))
+            .collect();
+        for fill in written {
+            if let Err(refused) = fill.publish(&mut dev.volume, DEADLINE, TRIES, &mut budget()) {
+                return Err(format!("a fill is refused: {refused:?}"));
+            }
+            storage
+                .with_suffix(|log| log.seal())
+                .expect("the capture mutex");
+        }
+        settle(&storage, &mut dev.volume, &dev.control);
+        for shard in 0..2 {
+            let mut budget = WorkBudget::new(1 << 20);
+            storage
+                .service_fills(crate::index::ShardIndex(shard), 8, &mut budget)
+                .unwrap();
+        }
+        let blocks = picked.len() as u64;
+        let commands = delta_commands(&dev.control);
+        let ends = log_ends(&storage);
+        sent.push(commands.last().copied());
+        let want = match hdd {
+            true => Some(&(DELTA + lsn, blocks as u32)),
+            false => Some(&(DELTA + lsn + blocks - 1, 1)),
+        };
+        if commands.last() != want || ends != (lsn + blocks, lsn + blocks) {
+            return Err(format!(
+                "the blocks went as {commands:?} and the log's ends read {ends:?}, from {lsn} over {blocks}"
+            ));
+        }
+        lsn += blocks;
+    }
+    if !dev.control.held().is_empty() {
+        return Err("the device holds a command at the crash".to_owned());
+    }
+    drop(dev);
+    let at = (DELTA + cut) as usize * IO_UNIT + (lost - 1) * IO_UNIT;
+    media.borrow_mut()[at..at + IO_UNIT].fill(0);
+    let reservation = a_holds_c_registered();
+    let mut card = Card::new(c_pair(), &reservation);
+    let all: Vec<u8> = picks.concat();
+    let row = takeover(
+        &records,
+        &media,
+        (c_host(), &mut card, &stored_c()),
+        |storage, volume, control| {
+            load(volume, control);
+            let warm = volume.recovery_report().warm;
+            let outcome = volume.metadata_outcome();
+            let report = (warm.suffix_damage, warm.suffix_tails, warm.suffix_behind);
+            if outcome != MetadataOutcome::Open {
+                return (outcome, report, None);
+            }
+            live(storage, volume);
+            let mut read = |n: u8| match served(storage, volume, control, &key(n)) {
+                Some(delivered) if delivered == bytes(&key(n), &[n; 40]) => 1_usize,
+                Some(_) => 100,
+                None => 0,
+            };
+            let ahead: usize = all[..lost - 1].iter().map(|&n| read(n)).sum();
+            let gone = read(all[lost - 1]);
+            let behind: usize = all[lost..].iter().map(|&n| read(n)).sum();
+            (
+                outcome,
+                report,
+                Some([ahead, gone, behind, read(BYSTANDER)]),
+            )
+        },
+    );
+    let (outcome, report, answered) = row;
+    Ok(CommandRow {
+        sent,
+        outcome,
+        report,
+        answered,
+    })
+}
+
+#[test]
+fn a_block_lost_in_a_completed_command_is_damage_under_a_later_command_and_the_tail_with_its_own_command_alone_behind_it()
+ {
+    let mut classes = [[0_u32; 3]; 2];
+    for hdd in [true, false] {
+        for first in 2..=4_usize {
+            for lost in 1..=first {
+                for second in 0..=4_usize {
+                    let kind = if hdd { "hdd" } else { "ebs" };
+                    let named = format!("{kind} first={first} lost={lost} second={second}");
+                    let row = completed_commands_row((first, second), lost, hdd)
+                        .unwrap_or_else(|premise| panic!("premise, {named}: {premise}"));
+                    let behind = match hdd {
+                        true => first - lost,
+                        false => 0,
+                    };
+                    let later = match hdd {
+                        true => second > 0,
+                        false => second > 0 || lost < first,
+                    };
+                    if later {
+                        classes[usize::from(hdd)][0] += 1;
+                        assert_eq!((row.report.0, row.report.1), (1, 0), "{named}: {row:?}");
+                        assert!(
+                            row.outcome != MetadataOutcome::Open && row.answered.is_none(),
+                            "{named}: {row:?}"
+                        );
+                    } else {
+                        classes[usize::from(hdd)][1 + usize::from(behind > 0)] += 1;
+                        assert_eq!(row.outcome, MetadataOutcome::Open, "{named}: {row:?}");
+                        assert_eq!(row.report, (0, 1, behind as u64), "{named}: {row:?}");
+                        assert_eq!(
+                            row.answered,
+                            Some([lost - 1, 0, 0, 1]),
+                            "the objects ahead of the lost block answer, and its own and the {behind} \
+                             acknowledged behind it miss, {named}: {row:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(
+        classes,
+        [[42, 3, 0], [36, 3, 6]],
+        "ebs then hdd: damage, the tail at the last written block, the tail under blocks of the lost block's \
+         own command"
     );
 }

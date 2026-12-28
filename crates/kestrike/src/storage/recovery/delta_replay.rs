@@ -4,13 +4,6 @@
 //!
 //! - CHECK-BEFORE-APPLY: a block applies only after its identity, crc, content and continuation checks, and a record
 //!   only when whole; any failed check is a hole.
-//! - FRONTIER: every REMOVE, and the REMOVE half of every REPLACE, in a record that decoded whole of any suffix
-//!   excludes its identity whatever the holes: a tombstone depends on no other record, and an identity names one
-//!   incarnation.
-//! - NO-SKIP: an INSERT applies only before its suffix's first hole; the inserts behind it, each in a whole record
-//!   that passes its own checks, are named as dropped. A hole below the certified end, in a block that passed its
-//!   identity and crc checks, or followed by such a block of its suffix, which the one-outstanding writer wrote only
-//!   after it, is damage; any other hole is the tail.
 //! - CLOSED-TAIL: if a later suffix in the ancestry belongs to a different session, replay stops at the first LSN in
 //!   the earlier suffix's range at or above its certified end. The stop is that suffix's first hole when no earlier
 //!   hole stands, and it is a tail: the report stays installable. Replay reads the ancestry's last suffix, and a
@@ -40,7 +33,7 @@ use super::super::record::{Crc32c, HeaderMismatch, admits};
 use super::capture::CaptureEntry;
 use super::delta::{
     Assembler, Block, BlockHole, INSERT_FIXED, Identity, PART_HEADER, Part, Record, UNIT_LEN,
-    blocks, identity_of, open, room, span, verifies,
+    blocks, command, identity_of, open, room, span, verifies,
 };
 use super::load_guard::{
     LoadCause, LoadLimits, LoadRefusal, checked, extent_range, fingerprint, last_fits, sort_high,
@@ -550,26 +543,15 @@ pub fn replay(
     ancestry: &[Suffix],
     read: impl FnMut(u64, &mut [u8; UNIT_LEN]) -> bool,
 ) -> Result<SuffixLoad, LoadRefusal> {
-    replay_runs(1, reader, bounds, entries, cut, ancestry, read)
-}
-
-#[cfg(test)]
-pub fn replay_runs(
-    run: u64,
-    reader: (Crc32c, Shard, u64),
-    (layout, limits): (&Layout, &LoadLimits),
-    mut entries: Vec<CaptureEntry>,
-    cut: u64,
-    ancestry: &[Suffix],
-    read: impl FnMut(u64, &mut [u8; UNIT_LEN]) -> bool,
-) -> Result<SuffixLoad, LoadRefusal> {
+    let (layout, limits) = bounds;
+    let mut entries = entries;
     let ranged = ranged(limits, reader.2)?;
     let unfit = entries.extract_if(.., |entry| {
         !(super::delta::shaped(entry) && ranged(entry).is_ok())
     });
     let unfit: Vec<Identity> = unfit.map(|entry| identity_of(&entry)).collect();
     let (entries, levels, mut report, _, wide) = records(
-        (BlockWrite::Atomic, run),
+        BlockWrite::Atomic,
         reader,
         (layout, limits),
         entries,
@@ -590,7 +572,7 @@ pub fn replay_runs(
 ///
 /// `Limits` when `limits` are invalid.
 pub fn patch(
-    write: (BlockWrite, u64),
+    write: BlockWrite,
     reader: (Crc32c, Shard, u64),
     (layout, limits): (&Layout, &LoadLimits),
     cut: u64,
@@ -691,7 +673,7 @@ type Records = (
 ///
 /// `Limits` when `limits` are invalid.
 fn records(
-    (write, run): (BlockWrite, u64),
+    write: BlockWrite,
     (crc, shard, reader): (Crc32c, Shard, u64),
     (layout, limits): (&Layout, &LoadLimits),
     mut entries: Vec<CaptureEntry>,
@@ -732,7 +714,9 @@ fn records(
             };
             let below = lsn < suffix.certified;
             let mut crossed = false;
-            let decoded = if read(lsn, &mut unit) {
+            let arrived = read(lsn, &mut unit);
+            let named = command(lsn, &unit[..]);
+            let decoded = if arrived {
                 match open(crc, write, block, reader, &mut unit[..], spare) {
                     Err(hole @ BlockHole::Header(HeaderMismatch::Key))
                         if !below || first.is_none() =>
@@ -764,8 +748,8 @@ fn records(
             if let (Some(first), true) = (first.as_mut(), passed) {
                 first.behind = first.behind.saturating_add(1);
             }
-            let apart = |first: FirstHole| lsn.saturating_sub(first.hole.lsn);
-            let classes = passed && first.is_some_and(|first| apart(first) >= run.max(1));
+            let start = if opened { named } else { lsn };
+            let classes = passed && first.is_some_and(|first| start > first.hole.lsn);
             if let (Some(first), true) = (first.as_mut(), classes) {
                 if !first.damaged && first.hole.cause != BlockHole::Unread {
                     debug_assert!(

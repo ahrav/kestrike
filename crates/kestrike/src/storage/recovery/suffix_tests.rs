@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::capture::CaptureEntry;
-use super::delta::{Cause, Identity, Record, UNIT_LEN, decode, identity_of, room};
+use super::delta::{Cause, Identity, Record, UNIT_LEN, command, decode, identity_of, room};
 use super::delta_replay::{PLANT, Plant, SuffixLoad, replay};
 use super::delta_tests::{SESSION, block, remove, shard, wide};
 use super::durable::{
@@ -1244,7 +1244,7 @@ fn simulate(seed: u64, reach: &mut Reach) -> Result<(), String> {
         // The suffix-only replay and each checkpoint entry's patch fate compose the batch replay's entries; the ghost's
         // check runs first, so a planted defect it catches reports the ghost's property.
         let (live, _, patch, _) = super::delta_replay::patch(
-            (crate::storage::device::BlockWrite::Atomic, 1),
+            crate::storage::device::BlockWrite::Atomic,
             reader,
             (&layout(blocks), &super::delta_replay_tests::limits()),
             cut,
@@ -2391,19 +2391,34 @@ fn a_command_carries_the_sealed_blocks_from_the_durable_end_and_its_completion_a
 }
 
 #[test]
-fn a_failed_command_is_outstanding_until_its_terminal_and_a_shorter_second_attempt_carries_the_same_bytes()
+fn a_failed_command_goes_again_from_its_first_lsn_and_a_command_that_starts_inside_it_names_its_own_start()
  {
+    let named = |units: &[Box<[u8; UNIT_LEN]>], first: u64| -> Vec<u64> {
+        let named = (first..)
+            .zip(units)
+            .map(|(lsn, unit)| command(lsn, &unit[..]));
+        named.collect()
+    };
     let mut log = open(0, 10, 10);
     log.runs(4, 0);
     sealed_blocks(&mut log, 3);
     let (_, first) = take_run(&mut log, 4).expect("blocks 0 to 2");
+    assert_eq!(
+        named(&first, 0),
+        [0, 0, 0],
+        "each block names the durable end"
+    );
     sealed_blocks(&mut log, 1);
     assert_eq!(take_run(&mut log, 4), None, "ahead of the terminal");
     log.failed(0);
     assert_eq!(log.durable(), 0, "a failed command makes no block durable");
     let (lsn, again) = take_run(&mut log, 2).expect("blocks 0 and 1 again");
     assert_eq!(lsn, 0);
-    assert_eq!(again[..], first[..2], "each attempt encodes the same bytes");
+    assert_eq!(
+        again[..],
+        first[..2],
+        "an attempt from the same first LSN encodes the same bytes"
+    );
     log.written(0);
     assert_eq!(
         log.durable(),
@@ -2412,7 +2427,22 @@ fn a_failed_command_is_outstanding_until_its_terminal_and_a_shorter_second_attem
     );
     let (lsn, rest) = take_run(&mut log, 4).expect("blocks 2 and 3");
     assert_eq!((lsn, rest.len()), (2, 2));
-    assert_eq!(rest[0], first[2], "block 2 as its first attempt encoded it");
+    assert_eq!(
+        named(&rest, 2),
+        [2, 2],
+        "a command that starts inside the failed one names its own start, the durable end"
+    );
+    let parts = |unit: &[u8]| {
+        let parts = decode(Crc32c::detect(), block(2), SESSION, unit, Vec::new());
+        let parts = parts.expect("block 2 decodes");
+        Vec::from_iter(parts.iter().map(|(head, body)| (*head, body.to_vec())))
+    };
+    assert_eq!(
+        parts(&rest[0][..]),
+        parts(&first[2][..]),
+        "block 2 keeps its records under either name"
+    );
+    assert_ne!(rest[0], first[2], "the two attempts state two distances");
     log.written(2);
     assert_eq!((log.durable(), log.idle()), (4, true));
 }

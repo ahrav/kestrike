@@ -3,10 +3,15 @@
 //!
 //! - SEQ-IS-LINEARIZATION: records take dense sequence numbers in append order under the capture mutex, which every
 //!   membership change and capture start holds, so a cut sealed at `t0` lies between two records.
-//! - UNIQUE-BLOCK: a log opens once, a sealed block takes the next LSN once and keeps its payload, which every
-//!   attempt encodes to the same unit bytes, and one write command is outstanding at a time, which carries at most
-//!   [`runs`](SuffixLog::runs) consecutive blocks from the durable end, so a valid block proves that every block
-//!   at least [`runs`](SuffixLog::runs) LSNs below the valid block was written.
+//! - UNIQUE-BLOCK: a log opens once, a sealed block takes the next LSN once and keeps its records, and one write
+//!   command is outstanding at a time. A command starts at the queue's front, the first sealed block awaiting
+//!   write completion, and carries at most [`runs`](SuffixLog::runs) consecutive blocks. Each block names
+//!   the command's first LSN (BLOCK-NAMES-COMMAND of `delta`). COMMAND-START: a command starts at LSN `S` only
+//!   after completed writes have covered every block below `S`. A valid block naming `S` therefore proves that
+//!   every block below `S` was written. A failed command stays queued and its next attempt starts at the same LSN,
+//!   so a block keeps its unit bytes across the attempts that carry it at the same distance. When the share cuts
+//!   an attempt shorter and it completes, the next command starts inside the failed one and its blocks name that
+//!   later start.
 //! - BARRIER-GATED-REUSE: the tenure's LSNs lie below `min(floor, start) + J`, `J` the layout's delta blocks and
 //!   `floor` the lowest LSN a replay of the settled record reads. LSN `L` reuses the unit of `L - J`, below the floor
 //!   and the start: an earlier tenure wrote it and its fence ended that write.
@@ -60,7 +65,9 @@ use super::super::device::BlockWrite;
 use super::super::record::Crc32c;
 #[cfg(test)]
 use super::delta::Record;
-use super::delta::{Block, Change, Frame, Packer, UNIT_LEN, blocks, seal_under};
+use super::delta::{
+    Block, COMMAND_BLOCKS, Change, Frame, Packer, UNIT_LEN, blocks, name, seal_under,
+};
 use super::durable::{LSN_LIMIT, advance, position};
 use crate::failover::records::{Layout, Suffix};
 
@@ -756,8 +763,9 @@ impl SuffixLog {
         let first = self.sealed.front()?.lsn;
         let (write, session, j) = (self.packer.write(), self.session, self.region.0);
         let (units, _) = units.as_chunks_mut::<UNIT_LEN>();
+        let most = self.run.0.clamp(1, COMMAND_BLOCKS as usize);
         let mut taken = 0;
-        for (sealed, unit) in (self.sealed.iter().zip(units)).take(self.run.0.max(1)) {
+        for (sealed, unit) in (self.sealed.iter_mut().zip(units)).take(most) {
             let turns = taken > 0 && j > 0 && sealed.lsn.is_multiple_of(j);
             if turns || !share.admit(now, UNIT_LEN as u64, super::IoClass::Suffix) {
                 break;
@@ -767,6 +775,8 @@ impl SuffixLog {
                 session,
                 lsn: sealed.lsn,
             };
+            // COMMAND-START: `first` is the queue's front, so completed writes have covered every block below it.
+            name(&mut sealed.payload, sealed.lsn.saturating_sub(first));
             seal_under(crc, write, block, &sealed.payload, unit);
             taken += 1;
         }
