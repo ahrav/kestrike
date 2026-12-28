@@ -1615,7 +1615,11 @@ fn a_removal_in_the_activated_tenure_shows_a_held_live_only_entry() {
 /// may have taken hold where nothing reads A behind it. A hit of A in T1
 /// shows that it did not, and T1's timed-out publication is no other reading
 /// of that hit, so the entry stays owed. Beside an acknowledged cover the
-/// hit reads T1's publication.
+/// hit reads T1's publication, and beside a timed-out one it may read T1's
+/// acknowledged publication.
+///
+/// An unversioned cover counts between T0's publication and the capture as
+/// it does behind the capture.
 #[test]
 fn a_publication_of_the_activated_tenure_keeps_no_captured_entry_required() {
     use super::tenure_golden::{CUT, T1};
@@ -1633,7 +1637,7 @@ fn a_publication_of_the_activated_tenure_keeps_no_captured_entry_required() {
     }
     const COVERS: Rows = |s| invalidate_version(s, 1, ACK);
     const MAY_COVER: Rows = |s| invalidate_version(s, 1, TIMED_OUT);
-    let omitted: [(&str, Rows, Rows, Due); 11] = [
+    let omitted: [(&str, Rows, Rows, Due); 12] = [
         ("covered, a retry", COVERS, retry, Due::Passes),
         ("not covered, a retry", OMITS, retry, Due::Lost),
         ("covered, republished", COVERS, republish, Due::Passes),
@@ -1674,6 +1678,15 @@ fn a_publication_of_the_activated_tenure_keeps_no_captured_entry_required() {
             Due::Lost,
         ),
         ("covered, a hit", COVERS, retry_and_hit, Due::Passes),
+        (
+            "may be covered, republished, a hit",
+            MAY_COVER,
+            |s| {
+                republish(s);
+                hit_at(s, 1);
+            },
+            Due::Passes,
+        ),
     ];
     for (case, t0, t1, due) in omitted {
         let mut s = Script::new();
@@ -1684,6 +1697,15 @@ fn a_publication_of_the_activated_tenure_keeps_no_captured_entry_required() {
         t1(&mut s);
         judges(case, &s.finish(), due);
     }
+
+    let mut s = Script::new();
+    attempt(&mut s, 1, None);
+    s.invalidate(K, ACK);
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    republish(&mut s);
+    let covered = s.finish();
+    judges("covered ahead of the capture", &covered, Due::Passes);
 }
 
 /// A cut that two tenures activate from in turn. T1 dies ahead of a cut of
@@ -2448,7 +2470,8 @@ fn an_exclusion_read_without_a_dropped_clock_sample_is_unknown() {
 /// which revoked its fill. At second five the attempt may have landed in T0
 /// and A is live-only. At second one A is held to the rules of every other
 /// entry: its omission is a loss, or an unknown exclusion where a timed-out
-/// invalidation behind the capture may have removed A.
+/// invalidation behind the capture may have removed A. It explains no hit
+/// of A either, so beside a plain publication the hit keeps A owed.
 #[test]
 fn a_witnessed_attempt_that_fits_no_clock_makes_no_entry_live_only() {
     use super::preservation::preserved;
@@ -2487,6 +2510,24 @@ fn a_witnessed_attempt_that_fits_no_clock_makes_no_entry_live_only() {
     let (exclusion, captured) = account(1);
     let unknown = Inconclusive::UnknownExclusion { op: captured };
     assert_eq!(exclusion, Err(Verdict::Inconclusive(unknown)));
+
+    let mut s = Script::new();
+    attempt(&mut s, 1, None);
+    let mut other = s.begin_publish(J, C, BODY, None);
+    other.set_clock(ClockSample::Seconds(5));
+    s.close_custody(other, TIMED_OUT);
+    s.untrusted_next(K);
+    let mut witnessed = s.begin_publish(K, A, BODY, None);
+    witnessed.set_version(3);
+    witnessed.set_clock(ClockSample::Seconds(1));
+    witnessed.set_target(Place::AtLeast(Tenure::INITIAL));
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    invalidate_version(&mut s, 1, TIMED_OUT);
+    invalidate_version(&mut s, 3, TIMED_OUT);
+    hit_at(&mut s, 5);
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.close_custody(witnessed, TIMED_OUT);
+    judges("a hit that it cannot explain", &s.finish(), Due::Lost);
 }
 
 /// The reduced view of the preservation account takes out timed-out rows
