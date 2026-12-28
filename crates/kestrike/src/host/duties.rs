@@ -1493,6 +1493,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             let named = record.checkpoint;
             let tenure = (owner.tenure().shard(), session);
             let alone = record.reach != Reach::Shared;
+            #[cfg(test)]
+            let alone = alone || roll_tests::turning();
             let set = PossiblyNamed::new(tenure, layout, named).drained(alone);
             self.possible = Set::Here(set);
         }

@@ -3,11 +3,12 @@
 use std::sync::atomic::Ordering;
 
 use super::{
-    DeviceKind, LAB, Plan, Round, Stepping, Volume, configured, created, first_generation,
-    fresh_tests, media, nvme_facts, opened, planned_on, shared_table, single, single_reach_serving,
-    volume_record,
+    DeviceKind, LAB, Plan, Role, Round, Stepping, Volume, configured, created, first_generation,
+    fresh_tests, media, nvme_facts, opened, planned, planned_on, shared_table, single,
+    single_reach_serving, tenure_under, volume_record,
 };
 use crate::failover::records::{Reach, VolumeRecord, delta_blocks};
+use crate::failover::takeover::tests::{d_host, designate};
 use crate::host::config::Config;
 use crate::host::duties::roll_tests;
 use crate::host::{Exit, Rerun};
@@ -158,6 +159,125 @@ fn a_tenure_whose_store_answers_in_10_ms_starts_one_pass_for_each_cut_its_capaci
     assert!(
         (10..=11).contains(&left.capture),
         "nine or ten passes behind the open's: {left:?}"
+    );
+}
+
+fn shared_reach(keys: u64, standby: bool) -> (Config, Plan, Volume) {
+    let config = Config {
+        endpoint: OWNER.endpoint,
+        keys_max: keys,
+        ..configured()
+    };
+    let plan = planned(&config).expect("the sizing plans");
+    let volume = Volume::fresh(&plan, config.volume_bytes);
+    if standby {
+        designate(&volume.store, Some(d_host()));
+    }
+    assert_eq!(volume.shard().reach, Reach::Shared, "premise");
+    (config, plan, volume)
+}
+
+/// One tenure over `volume`, at 200 changes a second until `changes` are taken. With `strays_at`, the storage's
+/// stray word is set once that many changes are taken, as a write of the metadata area that ends otherwise than
+/// written sets it, and the tenure runs on to its own exit; without it the first refusal stops the tenure.
+fn turned_over(
+    (config, plan, volume): &(Config, Plan, Volume),
+    role: Role,
+    (changes, strays_at): (u64, Option<u64>),
+) -> Turned {
+    roll_tests::reset();
+    let (mut taken, mut refused) = (0_u64, None);
+    let (mut rounds, mut open) = (0_u64, false);
+    let script = &mut |round: &mut Round<'_, '_>| {
+        rounds += 1;
+        if !rounds.is_multiple_of(50) {
+            return;
+        }
+        open = open || opened(volume);
+        if !open {
+            return;
+        }
+        if strays_at == Some(taken) {
+            round.storage.stray();
+        }
+        match round.storage.probe_append(round.now * 1_000) {
+            Some(Ok(_)) => taken += 1,
+            verdict => refused = refused.or(Some(verdict)),
+        }
+        if taken == changes || (refused.is_some() && strays_at.is_none()) {
+            round.stop.store(true, Ordering::Relaxed);
+        }
+    };
+    let held = (role, volume);
+    let (exit, _) = tenure_under(plan, config.volume_bytes, held, (1, Some(LAB)), script);
+    let record = volume.shard();
+    Turned {
+        exit,
+        taken,
+        refused,
+        rolls: roll_tests::starts(),
+        region: delta_blocks(&plan.layout()),
+        cut: record.cut,
+        capture: record.checkpoint.map_or(0, |named| named.capture),
+    }
+}
+
+fn a_tenure_of_shared_reach_turns(standby: bool) {
+    let _turning = roll_tests::Turning::begin();
+    let shared = shared_reach(64, standby);
+    let slots = shared.1.layout().slots;
+    let left = turned_over(&shared, Role::Fresh, (8 * 259, None));
+    assert_eq!(left.region, 259, "premise: 256 blocks and three");
+    assert_eq!(
+        (left.taken, &left.refused, left.rolls, &left.exit),
+        (8 * 259, &None, 0, &Exit::Stopped),
+        "{left:?}"
+    );
+    assert!(
+        8 * 259 - left.cut <= 259 && left.capture > slots,
+        "the last cut stands within one region of the head, behind more publications than the {slots} slots: \
+         {left:?}"
+    );
+    assert_eq!(shared.2.shard().standby.is_some(), standby);
+    let again = turned_over(&shared, Role::Restart, (100, None));
+    assert_eq!(
+        (again.taken, &again.refused, &again.exit),
+        (100, &None, &Exit::Stopped),
+        "the restart opens over the turned region and takes changes: {again:?}"
+    );
+}
+
+#[test]
+fn a_tenure_of_shared_reach_with_a_standby_named_takes_200_changes_a_second_through_eight_regions()
+{
+    a_tenure_of_shared_reach_turns(true);
+}
+
+#[test]
+fn a_tenure_of_shared_reach_with_no_standby_named_takes_200_changes_a_second_through_eight_regions()
+{
+    a_tenure_of_shared_reach_turns(false);
+}
+
+#[test]
+fn a_stray_in_the_third_region_of_a_tenure_of_shared_reach_ends_its_turns_and_the_tenure_rolls() {
+    let _turning = roll_tests::Turning::begin();
+    let shared = shared_reach(64, true);
+    let left = turned_over(&shared, Role::Fresh, (8 * 259, Some(2 * 259 + 100)));
+    assert_eq!(
+        (left.rolls, &left.exit),
+        (1, &Exit::Rerun(Rerun::Planned)),
+        "{left:?}"
+    );
+    assert!(
+        (2 * 259 + 100..=2 * 259 + 101).contains(&left.taken) && left.cut == left.taken,
+        "the log takes the change of the stray's own round at the most, and the roll's cut holds each: {left:?}"
+    );
+    let again = turned_over(&shared, Role::Restart, (100, None));
+    assert_eq!(
+        (again.taken, &again.refused, &again.exit),
+        (100, &None, &Exit::Stopped),
+        "{again:?}"
     );
 }
 
