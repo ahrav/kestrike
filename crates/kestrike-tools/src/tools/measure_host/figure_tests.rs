@@ -9,15 +9,42 @@ use std::path::PathBuf;
 
 use super::super::command::{Asked, Call};
 use super::super::unit::{Host, Refusal, host, in_host_time, read as units};
-use super::{COUNT_MAX, Figures, Latency, P50, P99, QUANTILES, idle, ranked};
+use super::{COUNT_MAX, Figures, Latency, P50, P99, QUANTILES, as_the_cell_ends, idle, ranked};
+use crate::measure::samples::{PhaseName, Row, Samples};
 use crate::measure::sha256;
 use crate::measure::workload::Workload;
 use crate::paths::tests::Scratch;
+use crate::tools::measure_composed::member::split;
 
 type Between = Option<Box<dyn FnOnce()>>;
 
 thread_local! {
     pub(super) static BETWEEN: Cell<Between> = const { Cell::new(None) };
+}
+
+#[test]
+fn a_samples_file_that_the_cell_wrote_closes_as_the_judge_asks() {
+    let written = include_str!(
+        "../../../../kestrike/src/storage/device/spdk/hardware_tests/cell/plan_tests/composed/fixtures/samples.jsonl"
+    );
+    let workload = include_bytes!(
+        "../../../../kestrike/src/storage/device/spdk/hardware_tests/cell/plan_tests/composed/fixtures/workload.json"
+    );
+    let plain = split(workload).expect("a composed workload").plain;
+    let workload = Workload::read(plain.as_bytes()).expect("the workload");
+    let read = |text: &str| Samples::read(text.as_bytes()).expect("a samples file");
+    let samples = read(written);
+    assert_eq!(samples.phases().len(), 5);
+    let mut own = written.to_owned();
+    for name in [PhaseName::Steady, PhaseName::Restart] {
+        let phase = samples.phase(name).expect("a phase of the run");
+        let last = phase.rows().iter().map(Row::end_us).max();
+        let end = |at: u64| format!("{{\"phase\":\"{}\",\"end_us\":{at}}}", name.word());
+        let last = end(last.expect("a row"));
+        assert!(own.contains(&end(phase.end_us())), "{last}");
+        own = own.replace(&end(phase.end_us()), &last);
+    }
+    assert_eq!(as_the_cell_ends(&read(&own), &workload), Ok(()));
 }
 
 #[test]

@@ -26,6 +26,7 @@ const SAMPLES: &str = include_str!("measure/samples.jsonl");
 const SHAPE: &str = "{\"read_ops\":8,\"read_commands\":4,\"read_ahead\":0,\"buffer_bytes\":16384,\"table_depth\":8,\"metadata_commands\":1,\"sha256\":\"4444444444444444444444444444444444444444444444444444444444444444\"}";
 const MERGE: &str =
     include_str!("../../kestrike/src/storage/device/spdk/hardware_tests/cell/merge.rs");
+const OPS: &str = include_str!("../../kestrike/src/storage/device/spdk/hardware_tests/cell/ops.rs");
 const BOUNDED: &str =
     include_str!("../../kestrike/src/storage/device/spdk/hardware_tests/cell/binding/bounded.rs");
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -344,7 +345,7 @@ fn two_owners_that_overlap_in_part_give_the_sums_and_quantiles_worked_by_hand() 
         ("hit-latency-large-p99", "0.284", "0.284", "null"),
         ("submit-fill-latency-p99", "0.890", "0.890", "null"),
         ("fill-latency-p99", "1.184", "1.184", "null"),
-        ("steady-delivered-ppm", "900039", "null", "null"),
+        ("steady-delivered-ppm", "900000", "null", "null"),
     ];
     let expected = expected.map(|(name, value, low, high)| {
         format!(
@@ -387,7 +388,7 @@ fn two_owners_that_overlap_in_part_give_the_sums_and_quantiles_worked_by_hand() 
             ("phases.1.latency.fills.count", 2),
             ("phases.1.latency.fills.intended_us.p99.value", 1_184),
             ("delivered.requests", 9),
-            ("delivered.ppm", 900_039),
+            ("delivered.ppm", 900_000),
             ("exit", 0),
         ],
     );
@@ -464,7 +465,7 @@ fn a_third_owner_bounds_the_window_joins_the_sums_and_is_held_to_each_other() {
         assert_eq!((code, err.as_str()), (Some(0), ""), "{order:?}");
         for line in [
             "ebs.load-throughput\", \"value\": 5226766262,",
-            "ebs.steady-delivered-ppm\", \"value\": 933374,",
+            "ebs.steady-delivered-ppm\", \"value\": 866666,",
         ] {
             assert!(out.contains(line), "{line}: {out}");
         }
@@ -520,7 +521,7 @@ fn a_third_owner_bounds_the_window_joins_the_sums_and_is_held_to_each_other() {
 #[test]
 fn a_row_that_ended_at_a_window_s_first_instant_counts_and_one_microsecond_ahead_does_not() {
     for (end, bytes, hits, delivered) in
-        [("6000357", 3_153_920, 8, 10), ("6000356", 3_149_824, 7, 9)]
+        [("6000357", 3_153_920, 8, 9), ("6000356", 3_149_824, 7, 9)]
     {
         let mut case = Case::new();
         let to = format!("6000004,{end}");
@@ -904,6 +905,11 @@ fn a_row_starts_ahead_of_its_phase_s_cutoff_and_can_end_behind_it() {
         let late = changed(&whole, "[11866716,11866720,11867000,", &row);
         changed(&late, "\"end_us\":11867000", "\"end_us\":12200300")
     };
+    let filled = |start: u64| {
+        let row = format!("[10866716,{start},12200300,\"fill\",");
+        let late = changed(&whole, "[10866716,10867010,10867900,\"fill\",", &row);
+        changed(&late, "\"end_us\":11867000", "\"end_us\":12200300")
+    };
     let long = generator("6303744", "6305472", "1000200", "249949");
     for (phase, [ahead, at], held) in [
         (
@@ -916,6 +922,7 @@ fn a_row_starts_ahead_of_its_phase_s_cutoff_and_can_end_behind_it() {
             [12_200_049, 12_200_050].map(restarted),
             GENERATOR,
         ),
+        ("restart", [12_200_049, 12_200_050].map(filled), GENERATOR),
     ] {
         let mut case = Case::new();
         case.units[1].samples = ahead;
@@ -974,6 +981,20 @@ fn a_refill_s_cap_counts_from_its_command_and_not_from_its_begin() {
     case.write();
     let (code, _, err, _) = case.run();
     assert_eq!((code, err.as_str()), (Some(0), ""));
+    let row = "12400960,\"fill\",3,1048576,\"refused\"";
+    let unfilled = |end: &str| {
+        let late = changed(&samples("ebs"), row, &row.replace("12400960", end));
+        changed(&late, "\"end_us\":12403360", &format!("\"end_us\":{end}"))
+    };
+    let mut case = Case::new();
+    case.units[1].samples = unfilled("13400039");
+    case.write();
+    let (code, _, err, _) = case.run();
+    assert_eq!((code, err.as_str()), (Some(0), ""));
+    let reason = "phase refill holds a row that started, or for refill ended";
+    refused("judge", SECOND, reason, |case| {
+        case.units[1].samples = unfilled("13400040");
+    });
     let known = workload("ebs");
     assert!(known.contains("\"saturation_s\": 1,"));
     let longer = changed(&known, "\"refill_cap_s\": 1", "\"refill_cap_s\": 2");
@@ -1548,6 +1569,38 @@ fn a_record_of_the_kind_ebs_without_its_serving_clock_is_refused_and_one_of_nvme
 }
 
 #[test]
+fn each_word_that_the_cell_writes_for_compare_and_journal_passes() {
+    let (_, compares) = OPS
+        .split_once("Self::Whole => ")
+        .expect("the words of compare");
+    let (compares, _) = compares.split_once("\n        }").expect("their end");
+    let (_, journals) = MERGE
+        .split_once("fn journaled(")
+        .expect("the words of journal");
+    let (journals, _) = journals.split_once(".contains").expect("their end");
+    let words = |text: &str| -> Vec<String> {
+        let words = text.split('"').skip(1).step_by(2);
+        words.map(|word| format!("\"{word}\"")).collect()
+    };
+    let (compares, journals) = (words(compares), words(journals));
+    assert_eq!((compares.len(), journals.len()), (2, 2));
+    for (key, word) in compares
+        .iter()
+        .map(|word| ("compare", word))
+        .chain(journals.iter().map(|word| ("journal", word)))
+    {
+        let mut case = Case::new();
+        for unit in &mut case.units {
+            set(&mut unit.record, "class", "\"characterization\"");
+            set(&mut unit.record, key, word);
+        }
+        case.write();
+        let (code, _, err, _) = case.run();
+        assert_eq!((code, err.as_str()), (Some(0), ""), "{key} {word}");
+    }
+}
+
+#[test]
 fn the_made_serving_states_the_members_that_the_cell_writes() {
     let (_, behind) = BOUNDED.split_once("Some(json!({").expect("the member");
     let (written, _) = behind.split_once("}))").expect("its end");
@@ -1824,7 +1877,7 @@ fn a_failed_write_exits_3_a_closed_output_exits_0_and_an_entry_at_the_record_exi
     assert_eq!(entry.kind(), std::io::ErrorKind::NotFound, "{entry}");
 }
 
-const FAULTS: &str = r#"--unit | made | --unit takes DIR=SERIAL
+const FAULTS: &str = r#"--unit | made | --unit takes DIR=SERIAL, with a SERIAL of 1 to 20 printable characters or a volume ID
 --unit | =vol0a1 | --unit takes DIR=SERIAL
 --unit | made= | --unit takes DIR=SERIAL
 --unit | made=volé0a1 | --unit takes DIR=SERIAL

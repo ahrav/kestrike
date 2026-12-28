@@ -227,7 +227,7 @@ pub(super) struct Figures {
     pub(super) phases: [Shared; 3],
     pub(super) latencies: [Latency; 4],
     pub(super) delivered: usize,
-    pub(super) delivered_ppm: u128,
+    pub(super) delivered_ppm: Option<u128>,
 }
 
 impl Figures {
@@ -247,18 +247,24 @@ impl Figures {
             .take()
             .into_iter()
             .for_each(|between| between());
-        let (mut timed, mut misses) = (Vec::new(), 0);
+        let (mut timed, mut due, mut delivered) = (Vec::new(), 0u128, 0);
         for ((unit, _), (_, named)) in owners.iter().zip(&asked.units) {
             let samples = read(unit).map_err(|refusal| refusal.of(named))?;
             for shared in &mut phases {
                 let (steady, (begin, end)) = (shared.name == PhaseName::Steady, shared.window());
                 let phase = samples.phase(shared.name).expect("a judged phase");
                 let held = |row: &&Row| (begin..=end).contains(&row.end_us());
+                let wanted = |row: &&Row| {
+                    steady && row.op() == Op::Get && (begin..=end).contains(&row.intended_us())
+                };
+                for row in phase.rows().iter().filter(wanted) {
+                    due += 1;
+                    let answered = matches!(row.outcome(), Outcome::Hit | Outcome::Miss);
+                    delivered += usize::from(answered && held(&row));
+                }
                 let mut bytes = 0;
                 for row in phase.rows().iter().filter(held) {
-                    let outcome = row.outcome();
-                    misses += usize::from(steady && outcome == Outcome::Miss);
-                    if matches!(outcome, Outcome::Hit | Outcome::Acked) {
+                    if matches!(row.outcome(), Outcome::Hit | Outcome::Acked) {
                         bytes += u128::from(row.bytes());
                         timed.extend(steady.then_some(*row));
                     }
@@ -274,12 +280,9 @@ impl Figures {
         let hits = Latency::of("hit-latency", &timed, &QUANTILES, hit);
         let large = Latency::of("hit-latency-large", &timed, p99, largest);
         let fills = Latency::of("fill-latency", &timed, p99, |row| !hit(row));
-        let delivered = hits.count + misses;
-        let [_, steady, _] = &phases;
-        let due = u128::from(workload.requests_per_second()) * owners.len() as u128 * steady.us();
         Ok(Figures {
             delivered,
-            delivered_ppm: delivered as u128 * u128::from(MICROS * MICROS) / due,
+            delivered_ppm: (delivered as u128 * u128::from(MICROS)).checked_div(due),
             latencies: [pooled, hits, large, fills],
             phases,
             owners,
