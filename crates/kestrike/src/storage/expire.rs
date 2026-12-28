@@ -46,9 +46,10 @@
 //! bound: `bind` and the restored installs fold the deadline they make resident into the bound and
 //! into the running least of the current pass, and the visit that wraps
 //! the cursor publishes that running least as the bound and starts the next
-//! pass at `u32::MAX`. Every resident at a wrap was either visited in the
-//! pass that ended or bound during it, so the published value is at or
-//! below every resident's deadline; a removal never raises it before the
+//! pass at `u32::MAX`. Every resident at a wrap was visited in the pass that
+//! ended, bound during it, or held by a zone the pass passed whole, whose
+//! bound the pass folded in its place (Zones), so the published value is at
+//! or below every resident's deadline; a removal never raises it before the
 //! next wrap. The holder that changes the bound also publishes it in the
 //! pool's atomic copy, which the step reads before its sample and its gate
 //! attempt: a sample whose whole seconds lie below the bound visits nothing
@@ -57,8 +58,36 @@
 //! bind that lowers the bound after the copy was read delays that resident's
 //! removal to the next call, which is the sweep's one error. Removal still
 //! follows the whole-second rule.
+//!
+//! Zones. The slots stand in zones of [`ZONE`], and the pool keeps one bound
+//! for each zone beside the volume's ([`DeadlineZones`]): no resident of the
+//! zone has a deadline, in whole seconds, below the zone's bound. An attach
+//! allocates the bounds, each zero, so the sweep walks every zone once
+//! before it passes one; a storage that never attached holds none, and the
+//! sweep reads each zone's bound as zero and walks every slot. `bind`
+//! lowers the bound of the zone it makes a resident in, and the hold ahead
+//! of a warm attempt's first install lowers every bound to zero, which
+//! stands for whatever the attempt installs.
+//! The cursor reads a zone's bound where it enters the zone at its first
+//! slot: a sample below the bound passes the zone whole for one visit, with
+//! the bound folded into the pass's running least, since no resident of the
+//! zone can be expired; any other entry starts a walk of the zone. A walk
+//! that began at the zone's first slot, went on each time from the slot it
+//! had stopped at, and reaches the zone's last slot stores the least
+//! deadline it visited, or that a bind made resident in the zone while it
+//! ran, as the zone's bound, so a zone the cursor walked and found nothing
+//! due in is passed until its bound is reached. A removal raises no bound
+//! before the zone's next walk, as it raises the volume's at no time before
+//! the next wrap. A bound is never above a resident's deadline; one that
+//! lies below every resident's costs the zone's next walk and nothing else,
+//! and lookup refuses an expired resident whether or not the sweep has
+//! reached it.
+//! So a pass over a table that holds nothing due costs one visit a zone, and
+//! the visits to an expired resident do not grow with the slots between it
+//! and the cursor.
 
-use std::sync::atomic::Ordering;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
 use super::budget::{WorkBudget, WorkKind};
 use super::evict::{
@@ -78,8 +107,12 @@ use super::word::{self, ABANDONED, RESERVED, STATE, WRITE_MARKS};
 /// One expiry step's exact counts, for this call only.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct ExpiryReport {
-    /// Slots the cursor passed over.
+    /// Visits the run made: one for each slot the cursor examined and one
+    /// for each zone it passed whole.
     pub visited: usize,
+    /// Slots the cursor moved over, those of the zones it passed whole
+    /// among them.
+    pub covered: usize,
     /// Residents retained because a lease holds them.
     pub held: usize,
     /// Residents retained because they are not published.
@@ -170,7 +203,7 @@ impl<P: Platform> Storage<P> {
             let chosen = sweep(tables, live, sample, visits, &mut report, &mut next);
             pay_visits(budget, report.visited);
             if owed != 0 {
-                live.pay_sweep(owed, report.visited);
+                live.pay_sweep(owed, report.covered);
             }
             chosen
         })?;
@@ -214,6 +247,12 @@ impl<P: Platform> Storage<P> {
 /// stopped at folds its deadline into the pass's running least, which the
 /// wrap publishes as the bound.
 ///
+/// A zone the cursor enters at its first slot under a sample below the
+/// zone's bound costs one visit and is passed whole, its bound folded into
+/// the pass's running least. Every other zone is walked slot by slot, and a
+/// walk that covers a zone from its first slot to its last stores the least
+/// deadline it met as the zone's bound (the module's Zones rule).
+///
 /// Passes non-resident slots and only unflagged, anchored-only, unexpired
 /// residents. `retention` decides every stopped
 /// resident, as for eviction, so the scan filters never choose a removal.
@@ -239,44 +278,72 @@ pub(super) fn sweep(
     }
     let records = live.records();
     let count = records.len();
-    let run = visits.min(count);
-    let start = tables.state.cursor_expiry;
-    let (mut cursor, mut left) = (start, run);
+    let zones = &live.deadline_zones;
+    let mut cursor = tables.state.cursor_expiry;
+    // `left` is the visits the allowance still funds, and `ahead` the slots
+    // of the run's one pass that the cursor has not covered.
+    let (mut left, mut ahead) = (visits, count);
     let resident = tables.state.ledger.resident;
     let predictable = resident >= count - count / DENSE_SLACK || resident <= count / SPARSE_SLACK;
     let mut candidate = None;
     let mut pass_earliest = tables.state.pass_earliest;
-    while left > 0 {
-        let stretch = &records[cursor..count.min(cursor + left)];
-        let len = stretch.len();
-        // The stretch's first slot is tested here: a wave of expiry stops
-        // every call there, and needs no out-of-line scan.
-        let first = stop_bit(&stretch[0], sample) != 0;
-        let stop = if first {
-            Some(0)
+    let mut wrapped = false;
+    while left > 0 && ahead > 0 {
+        let zone = cursor / ZONE;
+        let end = count.min((zone + 1) * ZONE);
+        let entering = cursor.is_multiple_of(ZONE);
+        // The zone's bound is read at its first slot alone, so a walk under
+        // way loads no word of the bounds.
+        let passed_whole =
+            (entering.then(|| zones.bound(zone))).filter(|&bound| !expired(sample, bound));
+        let stopped = if let Some(bound) = passed_whole {
+            // No resident of the zone can be expired: its bound stands for
+            // them in the pass's least, and the one visit read it.
+            pass_earliest = pass_earliest.min(bound);
+            left -= 1;
+            ahead = ahead.saturating_sub(end - cursor);
+            cursor = end;
+            None
         } else {
-            first_stop(&stretch[1..len], predictable, sample).map(|at| at + 1)
-        };
-        let passed = stop.map_or(len, |at| at + 1);
-        // The records just scanned are in cache; the fold over them is what
-        // the bound costs the walk.
-        for record in &stretch[..passed] {
-            if is_resident(record.ident.load(Ordering::Relaxed)) {
-                pass_earliest = pass_earliest.min(record.expires_at_s());
+            if entering {
+                zones.enter(cursor);
             }
-        }
-        left -= passed;
-        let slot = cursor + passed - 1;
-        cursor = if slot + 1 == count {
+            let from = cursor;
+            let stretch = &records[cursor..end.min(cursor + left.min(ahead))];
+            let len = stretch.len();
+            // The stretch's first slot is tested here: a wave of expiry stops
+            // every call there, and needs no out-of-line scan.
+            let first = stop_bit(&stretch[0], sample) != 0;
+            let stop = if first {
+                Some(0)
+            } else {
+                first_stop(&stretch[1..len], predictable, sample).map(|at| at + 1)
+            };
+            let passed = stop.map_or(len, |at| at + 1);
+            // The records just scanned are in cache; the fold over them is what
+            // the bounds cost the walk.
+            let mut least = u32::MAX;
+            for record in &stretch[..passed] {
+                if is_resident(record.ident.load(Ordering::Relaxed)) {
+                    least = least.min(record.expires_at_s());
+                }
+            }
+            pass_earliest = pass_earliest.min(least);
+            left -= passed;
+            ahead -= passed;
+            cursor += passed;
+            zones.walked(from..cursor, end, least);
+            stop.map(|_| cursor - 1)
+        };
+        if cursor == count {
             tables.state.earliest_deadline = std::mem::replace(&mut pass_earliest, u32::MAX);
             live.publish_deadline_bound(tables.state.earliest_deadline);
-            0
-        } else {
-            slot + 1
-        };
-        if stop.is_none() {
-            continue;
+            cursor = 0;
+            wrapped = true;
         }
+        let Some(slot) = stopped else {
+            continue;
+        };
         // Relaxed, as eviction's visit: the decision changes only gate-owned
         // state. The scan stops only at a resident or at a malformed word,
         // and only this gate's holder moves the state, so the word read here
@@ -297,7 +364,6 @@ pub(super) fn sweep(
             }
         }
     }
-    let visited = run - left;
     if candidate.is_some()
         && let Some(after) = records.get(cursor)
         && stop_bit(after, sample) != 0
@@ -307,12 +373,159 @@ pub(super) fn sweep(
     }
     tables.state.cursor_expiry = cursor;
     tables.state.pass_earliest = pass_earliest;
-    report.visited = visited;
-    // The run passed the table's last slot exactly when it visited one and
-    // began within `visited` slots of the end.
-    report.wrapped = visited > 0 && start + visited >= count;
-    report.budget_exhausted = candidate.is_none() && visited < count;
+    report.visited = visits - left;
+    report.covered = count - ahead;
+    report.wrapped = wrapped;
+    // The run ended short of one pass exactly when it chose no candidate
+    // and left slots of the pass uncovered.
+    report.budget_exhausted = candidate.is_none() && ahead > 0;
     candidate
+}
+
+/// Slots one deadline zone holds.
+pub(super) const ZONE: usize = 64;
+
+/// The expiry sweep's zone bounds: one word for each run of [`ZONE`] slots,
+/// at or below the deadline, in whole seconds, of every resident the run
+/// holds. [`allocate`](Self::allocate) makes the words, each zero, which
+/// holds over any table; until then every zone's bound reads zero and no
+/// call here stores one, so the sweep walks every slot.
+///
+/// Every word is the pool gate holder's: `bind` lowers the bound of the
+/// zone it makes a resident in ([`note`](Self::note)), the hold ahead of a
+/// warm attempt's first install lowers every bound to zero
+/// ([`clear`](Self::clear)), and the sweep stores a walked zone's bound.
+/// The words are atomics because the pool, which threads share, holds
+/// them; the gate orders every access, so each is `Relaxed`.
+///
+/// `resume` holds the slot at which the walk that began at a zone's first
+/// slot goes on, or `usize::MAX` for none, and `running` the least deadline
+/// that walk visited or that a bind made resident in its zone while it ran.
+/// Only a stretch that starts at `resume` folds into `running`, and only
+/// such a stretch that reaches the zone's last slot stores a bound, so a
+/// cursor that stands anywhere else, inside a zone it did not enter at the
+/// first slot or away from where the walk stopped, leaves the zone's bound
+/// as it is.
+#[derive(Debug)]
+pub(super) struct DeadlineZones {
+    bounds: OnceLock<Box<[AtomicU32]>>,
+    zones: usize,
+    resume: AtomicUsize,
+    running: AtomicU32,
+}
+
+impl DeadlineZones {
+    /// The zones of a volume of `slots` slots, their bounds not allocated.
+    pub(super) const fn new(slots: usize) -> Self {
+        Self {
+            bounds: OnceLock::new(),
+            zones: slots.div_ceil(ZONE),
+            resume: AtomicUsize::new(usize::MAX),
+            running: AtomicU32::new(u32::MAX),
+        }
+    }
+
+    /// The bytes of the handle the pool holds. The engine's charge of the
+    /// volume handle leaves them out, as it leaves out the place lists'.
+    pub(super) const HANDLE: usize = size_of::<Self>();
+
+    /// Allocates the bounds, each zero, unless they stand, and returns
+    /// whether they stand; a refused allocation leaves the zones without
+    /// bounds.
+    pub(super) fn allocate(&self) -> bool {
+        if self.bounds.get().is_none() {
+            let Some(bounds) = super::place::zeroed(self.zones) else {
+                return false;
+            };
+            self.bounds.get_or_init(|| bounds);
+        }
+        true
+    }
+
+    /// Lowers every allocated bound to zero and ends the walk in progress,
+    /// so no bound stands above a deadline that a later install makes
+    /// resident without a call of [`note`](Self::note). The caller holds the
+    /// pool gate.
+    pub(super) fn clear(&self) {
+        for bound in self.bounds.get().into_iter().flatten() {
+            bound.store(0, Ordering::Relaxed);
+        }
+        self.resume.store(usize::MAX, Ordering::Relaxed);
+    }
+
+    /// Folds the deadline, in whole seconds, that `bind` is making resident
+    /// in `slot` into its zone's bound, and into the running least of a walk
+    /// of that zone. The caller holds the pool gate.
+    #[inline(always)]
+    pub(super) fn note(&self, slot: usize, deadline: u32) {
+        let Some(bounds) = self.bounds.get() else {
+            return;
+        };
+        let zone = slot / ZONE;
+        lower(&bounds[zone], deadline);
+        let resume = self.resume.load(Ordering::Relaxed);
+        if resume != usize::MAX && resume / ZONE == zone {
+            lower(&self.running, deadline);
+        }
+    }
+
+    /// `zone`'s bound, or zero while no bounds are allocated.
+    #[inline(always)]
+    pub(super) fn bound(&self, zone: usize) -> u32 {
+        (self.bounds.get()).map_or(0, |bounds| bounds[zone].load(Ordering::Relaxed))
+    }
+
+    /// The running least of the walk in progress.
+    #[cfg(test)]
+    pub(super) fn running(&self) -> u32 {
+        self.running.load(Ordering::Relaxed)
+    }
+
+    /// Test seam: replaces the running least of the walk in progress, which
+    /// undoes a fold into it.
+    #[cfg(test)]
+    pub(super) fn set_running(&self, least: u32) {
+        self.running.store(least, Ordering::Relaxed);
+    }
+
+    /// Begins the walk of a zone at `first`, its first slot.
+    #[inline(always)]
+    fn enter(&self, first: usize) {
+        self.resume.store(first, Ordering::Relaxed);
+        self.running.store(u32::MAX, Ordering::Relaxed);
+    }
+
+    /// Takes one stretch of a walk: the cursor passed the slots `stretch` of
+    /// the zone that ends at `end`, and `least` is the least deadline of the
+    /// residents among them. A stretch that starts where the walk stopped
+    /// folds `least` into the running least and, at the zone's last slot,
+    /// stores that as the zone's bound and ends the walk; any other stretch
+    /// changes nothing.
+    #[inline(always)]
+    fn walked(&self, stretch: std::ops::Range<usize>, end: usize, least: u32) {
+        if self.resume.load(Ordering::Relaxed) != stretch.start {
+            return;
+        }
+        lower(&self.running, least);
+        if stretch.end == end {
+            if let Some(bounds) = self.bounds.get() {
+                let least = self.running.load(Ordering::Relaxed);
+                bounds[stretch.start / ZONE].store(least, Ordering::Relaxed);
+            }
+            self.resume.store(usize::MAX, Ordering::Relaxed);
+        } else {
+            self.resume.store(stretch.end, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Lowers `word` to `deadline` when `deadline` lies below it. The caller is
+/// the word's one writer.
+#[inline(always)]
+fn lower(word: &AtomicU32, deadline: u32) {
+    if deadline < word.load(Ordering::Relaxed) {
+        word.store(deadline, Ordering::Relaxed);
+    }
 }
 
 /// Asks the cache for the lines the removal of `slot` touches after the

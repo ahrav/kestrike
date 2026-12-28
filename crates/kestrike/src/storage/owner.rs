@@ -149,6 +149,10 @@ pub(super) struct Pool {
     /// hold when the bound says nothing can be expired; the gate-held copy
     /// in the pool state stays the one the sweep decides by.
     pub(super) deadline_bound: AtomicU32,
+    /// The expiry sweep's zone bounds, the gate holder's once an attach
+    /// allocated them: `bind` lowers one, a warm attempt's hold lowers all
+    /// of them, and the sweep reads and stores them.
+    pub(super) deadline_zones: super::expire::DeadlineZones,
     pub(super) sweep_owed: AtomicUsize,
     /// Whether a warm attempt holds the restored slots it installed. The
     /// attempt sets it under the pool gate, in the hold that precedes its
@@ -179,10 +183,12 @@ impl Pool {
     }
 
     /// Records that a warm attempt holds every restored slot it installs
-    /// from here to its commit. The caller holds the pool gate and has
-    /// installed no slot yet.
+    /// from here to its commit, and lowers every deadline zone's bound to
+    /// zero, which stands for each deadline the attempt installs. The
+    /// caller holds the pool gate and has installed no slot yet.
     pub(super) fn hold_warm(&self) {
         self.warm_hold.store(true, Ordering::Release);
+        self.deadline_zones.clear();
     }
 
     /// Ends the hold [`hold_warm`](Self::hold_warm) recorded: the attempt

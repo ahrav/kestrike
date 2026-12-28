@@ -1,7 +1,8 @@
 //! The expiry sweep: removal never precedes the per-call sample, a missing
 //! sample skips the stage, validity stays lookup's, a replacement attempt
-//! survives the removal of its expired incumbent, and the persistent cursor
-//! resumes and wraps.
+//! survives the removal of its expired incumbent, the persistent cursor
+//! resumes and wraps, and a zone that holds nothing due is passed for one
+//! visit while a bind keeps its zone's bound at or below its deadline.
 
 use super::admission::Decision;
 use super::budget::WorkBudget;
@@ -798,4 +799,181 @@ fn a_failed_write_mark_on_a_resident_word_stops_the_scan_and_poisons_the_gate() 
             ),
         }
     }
+}
+
+/// A key for a table of more slots than the one-byte keys number.
+fn wide_key(n: u16) -> crate::index::Key {
+    let mut key = [0xA5; 32];
+    key[..2].copy_from_slice(&n.to_le_bytes());
+    key
+}
+
+/// Four zones of residents under allocated bounds, every deadline at 100
+/// but one at 10 in the sixth slot of the last zone and one at 20 in the
+/// eighth slot of the third. The bounds start at zero, so the run at sample
+/// 10 walks every slot to its candidate, 198 visits, and stores the bounds
+/// of the three zones it ended. A run is one pass at the most: the second
+/// makes the 58 slots that end the last zone's walk, which stores the
+/// removed deadline, passes three zones for one visit each and walks the
+/// last zone's first six slots again; the third ends that walk, which met
+/// no deadline below 100, publishes 20 at the wrap and passes all four
+/// zones. At sample 20 the run passes two zones and takes the resident at
+/// the third's eighth slot: ten visits over 136 slots, where a walk of
+/// every slot makes 136. Each visit is one bundle of the allowance, whether
+/// it examined a slot or passed a zone.
+#[test]
+fn a_zone_that_holds_nothing_due_costs_one_visit_and_the_expired_resident_behind_it_is_found() {
+    use super::expire::ZONE;
+    let slots = 4 * ZONE;
+    let storage = roomy(slots);
+    let live = storage.live_pool().unwrap();
+    assert!(live.deadline_zones.allocate());
+    let (first, second) = (3 * ZONE + 5, 2 * ZONE + 7);
+    for n in 0..slots {
+        let deadline = match n {
+            n if n == first => 10,
+            n if n == second => 20,
+            _ => 100,
+        };
+        let id =
+            super::lookup_tests::publish(&storage, wide_key(n as u16), deadline * SECOND, &body(1));
+        assert_eq!(id.slot_index(), n, "the fixture's slots");
+    }
+    let bounds = || -> Vec<u32> { (0..4).map(|zone| live.deadline_zones.bound(zone)).collect() };
+    assert_eq!(bounds(), [0; 4], "a bind lowers no bound below zero");
+    ticks(&storage, &[Some(10)]);
+    let report = expire(&storage);
+    assert_eq!(removed(&report), Some(first));
+    assert_eq!((report.visited, report.covered), (first + 1, first + 1));
+    assert_eq!(
+        bounds(),
+        [100, 100, 20, 0],
+        "each ended walk stored its least"
+    );
+    let report = expire(&storage);
+    assert_eq!((removed(&report), report.visited), (None, 58 + 3 + 6));
+    assert_eq!((report.covered, report.wrapped), (slots, true));
+    assert_eq!(
+        bounds(),
+        [100, 100, 20, 10],
+        "the walk met the removed deadline"
+    );
+    assert_eq!(earliest_deadline(&storage), 10);
+    let allowance = 1 << 16;
+    let mut spent = WorkBudget::new(allowance);
+    let report = storage.expire_step(&mut spent).unwrap();
+    assert_eq!((report.commit, report.visited), (None, 58 + 4));
+    assert_eq!((report.covered, report.wrapped), (slots, true));
+    assert!(!report.budget_exhausted);
+    assert_eq!(
+        allowance - spent.remaining(),
+        SELECT_CONTROLS + (58 + 4) * SELECT_PER_VISIT
+    );
+    assert_eq!(bounds(), [100, 100, 20, 100]);
+    assert_eq!(earliest_deadline(&storage), 20);
+    assert_eq!(
+        expire(&storage).visited,
+        0,
+        "the volume's bound rests the sweep"
+    );
+    assert_eq!(in_flight_and_cursor(&storage).1, 0);
+    ticks(&storage, &[Some(20)]);
+    let report = expire(&storage);
+    assert_eq!(removed(&report), Some(second));
+    assert_eq!((report.visited, report.covered), (2 + 8, second + 1));
+    assert!(!report.wrapped && !report.budget_exhausted);
+    drain(&storage);
+}
+
+/// A bind inside the zone the cursor is walking, behind the cursor, with
+/// the zone's earliest deadline. The zone's allocated bound stands at zero
+/// and the volume's at 10, the deadline of an object an explicit removal
+/// took, so a sample at 15 walks the zone though no resident is due. The walk stops on its allowance at
+/// slot 14 with a running least of 100, the bind lands in slot 12 with a
+/// deadline of 20, and the walk's last two slots end the zone and store its
+/// bound. The bind folded its deadline into the walk's running least, so
+/// that bound is 20 and the pass at sample 20 walks the zone and takes the
+/// resident. With `omit` the fold is undone: the walk stores 100, the pass
+/// at sample 20 passes the zone whole, and the resident is not reached.
+fn bind_inside_the_walked_zone(omit: bool) {
+    const BIND: u64 = 20;
+    const LATER: u64 = 100;
+    let storage = ready(16);
+    let live = storage.live_pool().unwrap();
+    assert!(live.deadline_zones.allocate());
+    let early = super::lookup_tests::publish(&storage, key(1), 10 * SECOND, &body(1));
+    assert_eq!(early.slot_index(), 0);
+    for n in 1..12u8 {
+        assert_eq!(publish(&storage, n + 1, LATER), usize::from(n));
+    }
+    super::lookup_tests::remove(&storage, &key(1), early);
+    drain(&storage);
+    assert_eq!(earliest_deadline(&storage), 10, "a removal raises no bound");
+    ticks(&storage, &[Some(15)]);
+    let minimum = SELECT_MIN + storage.commit_bundle();
+    let fourteen = minimum + 13 * SELECT_PER_VISIT;
+    let report = storage.expire_step(&mut WorkBudget::new(fourteen)).unwrap();
+    assert_eq!((removed(&report), report.visited), (None, 14));
+    assert_eq!(in_flight_and_cursor(&storage).1, 14);
+    assert_eq!(live.deadline_zones.running(), LATER as u32);
+    let slot = publish(&storage, 13, BIND);
+    assert_eq!(
+        slot, 12,
+        "the bind lands behind the cursor, inside its zone"
+    );
+    assert_eq!(live.deadline_zones.running(), BIND as u32);
+    if omit {
+        live.deadline_zones.set_running(LATER as u32);
+    }
+    let two = minimum + SELECT_PER_VISIT;
+    let report = storage.expire_step(&mut WorkBudget::new(two)).unwrap();
+    assert_eq!((removed(&report), report.visited), (None, 2));
+    assert!(report.wrapped, "the walk ended the zone and the pass");
+    ticks(&storage, &[Some(BIND)]);
+    let report = expire(&storage);
+    assert_eq!(
+        removed(&report),
+        Some(slot),
+        "the resident bound inside the walked zone was not the next pass's candidate: {report:?}"
+    );
+    assert_eq!(live.deadline_zones.bound(0), BIND as u32);
+    drain(&storage);
+}
+
+/// A warm attempt installs restored bindings with no word to the zones, so
+/// the hold ahead of its first install lowers every bound to zero: a zone
+/// whose walk had stored 100 reads zero behind the hold, and the sweep
+/// walks it again. A hold that left the bound at 100 would have the sweep
+/// pass a restored resident whose deadline lies below it.
+#[test]
+fn a_warm_attempt_s_hold_lowers_every_zone_s_bound_to_zero() {
+    let storage = ready(16);
+    let live = storage.live_pool().unwrap();
+    assert!(live.deadline_zones.allocate());
+    let early = publish(&storage, 1, 10);
+    publish(&storage, 2, 100);
+    ticks(&storage, &[Some(10)]);
+    assert_eq!(removed(&expire(&storage)), Some(early));
+    // Two passes: the first ends the walk that met the removed deadline,
+    // the second meets 100 alone.
+    assert_eq!(removed(&expire(&storage)), None);
+    assert_eq!(removed(&expire(&storage)), None);
+    assert_eq!(live.deadline_zones.bound(0), 100);
+    let access = live.lock().unwrap();
+    live.hold_warm();
+    live.commit_warm();
+    access.release();
+    assert_eq!(live.deadline_zones.bound(0), 0);
+    drain(&storage);
+}
+
+#[test]
+fn a_bind_inside_the_walked_zone_keeps_the_zone_s_bound_at_its_deadline() {
+    bind_inside_the_walked_zone(false);
+}
+
+#[test]
+#[should_panic(expected = "was not the next pass's candidate")]
+fn negative_control_an_omitted_walk_fold_passes_the_zone_of_the_bind_behind_the_cursor() {
+    bind_inside_the_walked_zone(true);
 }
