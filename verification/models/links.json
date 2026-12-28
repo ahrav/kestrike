@@ -623,8 +623,8 @@
       "anchors": [
         {"path": "crates/kestrike/src/sim/cut/identity.rs", "quote": "Self::MediaEffect => \"permitted-media-effect\","},
         {"path": "crates/kestrike/src/sim/cut/identity.rs", "quote": "Self::Completion => \"completion-posting-and-delivery\","},
-        {"path": "crates/kestrike/src/storage/device/table.rs", "quote": "pub fn submit_write(", "digest": "7411390a643266f1ee6202cf82a41309efeafcb9affabd4c9a11f3e1f8b5066e"},
-        {"path": "crates/kestrike/src/storage/device/table.rs", "quote": "fn submit_command(", "digest": "038cc2bb1c81d4268e0d26421afdc6d85159a35f35ce3b2489c1a66a4b1e89ac"},
+        {"path": "crates/kestrike/src/storage/device/table.rs", "quote": "pub fn submit_write(", "digest": "ffd45daa5bc1f36eba428a915d877fdcce40a9737f3e734426fd733880cdf88e"},
+        {"path": "crates/kestrike/src/storage/device/table.rs", "quote": "fn submit_command(", "digest": "10303c3fdd2e199228fc7bdb3c9e813466724c0a9d09b5de1a9e49678ba63de8"},
         {"path": "crates/kestrike/src/storage/device/table.rs", "quote": "pub fn submit_write_list(", "digest": "04bd9928262462a279a0c687a0dedfab928a08129be86b522b171e7814f40782"},
         {"path": "crates/kestrike/src/storage/volume/tick.rs", "quote": "pub(super) fn apply(&mut self, terminal: Terminal<'a>, now: u64)", "digest": "df32a20c3a3c9e2b9d71d9a6a6dddb6ae852c69f407014584cfc5674c90e267b"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "pub(super) fn apply_write(", "digest": "d0112362f81d82076219534aa91b00faf618a089fcfcfb0d231c14bd30a00341"},
@@ -766,7 +766,7 @@
       "model": "tla/Recovery.tla", "kind": "action", "name": "OldLand",
       "anchors": [
         {"path": "crates/kestrike/src/sim/cut/identity.rs", "quote": "Self::MediaEffect => \"permitted-media-effect\","},
-        {"path": "crates/kestrike/src/storage/device/table.rs", "quote": "pub fn submit_write(", "digest": "7411390a643266f1ee6202cf82a41309efeafcb9affabd4c9a11f3e1f8b5066e"},
+        {"path": "crates/kestrike/src/storage/device/table.rs", "quote": "pub fn submit_write(", "digest": "ffd45daa5bc1f36eba428a915d877fdcce40a9737f3e734426fd733880cdf88e"},
         {"path": "crates/kestrike/src/storage/record/header.rs", "quote": "pub(crate) fn admits(found: &RecordIdentity, named: &RecordIdentity, reader: u64) -> bool", "digest": "83db2b0e7e3c3180caa7b54ef39b823f784ac9a54a655264bdc9a0df47dbd763"},
         {"path": "crates/kestrike/src/storage/record/predicate.rs", "quote": "pub(crate) fn accepts(", "digest": "6da4ebd6e7c9932dda64d072c051182b70a8d113448a26610773ef94a7048340"}
       ],

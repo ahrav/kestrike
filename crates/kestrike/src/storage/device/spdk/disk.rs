@@ -508,7 +508,6 @@ impl Drop for Custody<'_> {
 enum Data {
     Read,
     Write,
-    WriteApart,
 }
 
 fn refusal(reason: RefusalReason, code: Option<i32>) -> SubmitRefusal {
@@ -2771,12 +2770,11 @@ impl<N: Native> SpdkDisk<'_, N> {
         let limits = self.limits;
         let write = data != Data::Read;
         let taken = match data {
-            Data::Write | Data::WriteApart if self.lane.is_some() => {
+            Data::Write if self.lane.is_some() => {
                 let lane = self.lane;
                 self.staging().accept_write(token.raw(), lane)
             }
             Data::Write => self.staging().accept(token.raw()),
-            Data::WriteApart => self.staging().accept_apart(token.raw()),
             Data::Read => (self.staging()).accept_read(token.raw(), (device.start(), device.end())),
         };
         let index = taken.ok_or(refusal(RefusalReason::QueueFull, None))?;
@@ -3136,16 +3134,6 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
         unsafe { self.submit(Data::Write, token, device, memory, false) }
     }
 
-    unsafe fn submit_write_apart(
-        &mut self,
-        token: CommandToken,
-        device: DeviceRange,
-        memory: DmaRange,
-    ) -> Result<(), SubmitRefusal> {
-        // SAFETY: The caller keeps `memory` exclusive to the device until the command reaches a terminal state or the caller has proof that the device stopped.
-        unsafe { self.submit(Data::WriteApart, token, device, memory, false) }
-    }
-
     unsafe fn submit_write_list(
         &mut self,
         token: CommandToken,
@@ -3297,10 +3285,6 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
 
     fn write_lane(&mut self, lane: Option<(u32, u64)>) {
         self.lane = lane;
-    }
-
-    fn writes_apart(&self) -> bool {
-        self.pairs.len() > 1
     }
 
     /// Starts the controller disable on the first call, reporting `Failed`
