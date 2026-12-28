@@ -3140,6 +3140,39 @@ fn a_damaged_slot_loads_its_intact_entries_only_through_the_guard() {
     );
 }
 
+/// A set that takes a slot again stops once a stage ends with a unit write whose result the stage never took.
+#[test]
+fn a_stage_that_ends_with_a_unit_write_out_leaves_each_slot_one_stage_and_one_that_took_its_result_does_not()
+ {
+    for out in [false, true] {
+        let mut possible = set(None).drained(true);
+        let slot = possible.free_slot().expect("a fresh set has a free slot");
+        let checkpoint = Checkpoint {
+            shard: shard(),
+            session: SESSION,
+            capture: 1,
+        };
+        let units = vec![Box::new([0; UNIT_LEN])];
+        let mut stage = StagedCheckpoint::reserved_at(&mut possible, checkpoint, slot, units);
+        stage.wrote(0);
+        if !out {
+            stage.returned();
+        }
+        stage.abandon(&mut possible);
+        assert_eq!(possible.quarantined(), [slot], "{out}");
+        assert_eq!(possible.reuses(), !out, "{out}");
+        assert_eq!(
+            possible.free_slot() == Some(slot),
+            !out,
+            "{out}: the slot the ended stage wrote is free again only where no write of it is out"
+        );
+        assert!(
+            possible.free_slot().is_some(),
+            "{out}: another slot is free"
+        );
+    }
+}
+
 /// A Publish the client refuses before sending removes the stage's slot from the set, and the slot the stage wrote
 /// is quarantined: the next reservation skips it, and a retry of the stage refuses `Superseded`.
 #[test]

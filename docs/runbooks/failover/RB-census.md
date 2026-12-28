@@ -3,10 +3,10 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 51 |
+| Revision | 52 |
 | Status | DRAFT |
 | Outcome | A shard that needs only a standby keeps serving without one, in a named state. For a fresh need the loop counts the owner as lost; the need does not show whether the shard is served. The census admits each once the cap is raised or an entry is released by its recorded rule; no entry is evicted. A shard whose candidates fail another of the planner's checks then reads that blocker, which the full census had masked, and the procedure the Verification row names for that blocker takes it from there. A shard whose enrollment names no blocker shows its host-side blocker where it has one, which the full census had masked as well, and the procedure step 3's Deviation opens for that blocker takes it from there. A shard whose owner reads lost and that the raise leaves `Protected` with `QuorumUnreachable` goes by the procedure step 3's Deviation opens for that blocker. |
-| Applies to / excludes | A zone whose standby census lists `population_cap` shards; a configured cap below the zone's shard count; and a census that is full under a cap at or above the directory's shard count, where `cap_below` reads null because entries of shards the directory does not list hold places (step 3). Excludes a shard with a slot that cannot attach ([RB-attach-slots](RB-attach-slots.md)). |
+| Applies to / excludes | A zone whose standby census lists `population_cap` shards; a cap below the zone's shard count, configured or left there by a shard that an edit added behind the unit's start; and a census that is full under a cap at or above the directory's shard count, where `cap_below` reads null because entries of shards the directory does not list hold places (step 3). Excludes a shard with a slot that cannot attach ([RB-attach-slots](RB-attach-slots.md)). |
 | Entry conditions | One of the entry points below. |
 | Global abort | A step would remove a census entry by hand or edit the census record. |
 | Required access | `{state_dir}`, `{config}` and control of the unit `kestrike-reconciler` on `{reconciler_host}`; for step 3 the zone's directory lock `{directory_lock}`, write access to `{hold_file}`, the unit's lock and the record of its holds, and `{directory_file}`, its `zone` and its `version` for the target proof; `{store_read_role}` (the census read of step 1 and the shard and volume records of step 2); `{report_viewer}` (the owner entries of step 2); for step 3's read of the planner's other checks, what the capacity proof of [RB-host-replacement](RB-host-replacement.md#the-capacity-proof-of-step-4) reads: the content of `{directory_file}`, `{store_read_role}` for the shard, volume and census records and the replacement receipts, `{report_viewer}` for the candidates' reports, and `{ec2_read_role}` for its instance and attachment reads; for step 3's check that no deploy work is in flight, the read of each command's decision and of the gate's unreleased actions, as [RB-wave](RB-wave.md)'s row names it, and of the installed release's color order and its colors done: `TBD - BLOCKS EXECUTION`; and where that check passes on a non-null `gate`, the controller's stop of the zone's deploy dispatch, `{controller_stop}`, and its resume, and the read of whether that dispatch is already stopped and of the procedure that stopped it: `TBD - BLOCKS EXECUTION`; and on a non-null `gate` the read of the controller's action log for each `Abandon` it sent for the zone, as [RB-emergency-stop](RB-emergency-stop.md) step 1 reads it: `TBD - BLOCKS EXECUTION`; for the running-file record that step 3 takes behind a start, the access that the status reader entry of [RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares) states for that record. The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. A host with no such install runs a copy of that build where it holds the shared libraries that section names; on a host that lacks one the read stops, as that section states. |
@@ -31,6 +31,10 @@
   for such a shard (`Zone::releasing`), and `Reconciler::release` refuses it with `SingleReach`.
 - `population_cap` defaults to the directory's shard count when the service starts. A lower configured cap is
   accepted and reported as `cap_below`; a census that already lists more than a lowered cap keeps its entries.
+  A directory that the running loop admits later moves no cap. A shard that an edit adds leaves a default cap below
+  the shard count: `cap_below` reads non-null under a `{config}` that holds no `population_cap`, the run names the
+  cap on that tick, as `tick 8: the directory lists 5 shards and the census cap stays 4`, and the unit's next start
+  takes the directory's count.
 - The cap counts every entry of the census, the entries of shards the directory does not list among them. A
   later directory may leave a shard out: the loop admits a successor by its zone, its version and its hosts
   (`Directory::succeeds`) and compares no shard. The survey reads the records of listed shards alone, so the
@@ -92,7 +96,10 @@
   `zones.blockers.census-full` counts a shard, and fires no second time while each later status counts one, so
   one status is its whole window; the row fires again once a status has ended the firing, as one outside
   warm-up that counts none and reads `zones.flags.store` true does (`run` of the reference evaluator in
-  `failover/report/alarm_tests/mod.rs`).
+  `failover/report/alarm_tests/mod.rs`). A non-null `cap_below` beside no `CensusFull` row goes on to step 4 where
+  the owner chose the cap and to step 3 where nobody did. The run's line of the tick at which `cap_below` turned
+  non-null tells the two apart: it reads `the census cap stays` where `{config}` holds no `population_cap`, and
+  ``above the configuration's `population_cap` `` where it holds one.
 - **Expected invariant:** `census` at most `cap`, unless the cap was lowered under it.
 - **Timeout:** none.
 - **Deviation:** `census` reads null: the census was unread; read the store guide `RB-route-store`.
@@ -328,6 +335,13 @@
   reads: the copy with `population_cap` set to the approved cap, or with the member removed so the service takes
   the directory's shard count at its start. Compare the proposed file with the copy and with the approved cap: the
   two files differ in `population_cap` alone, that change is the approved one, and `{config}` still equals the copy.
+  Where `{config}` holds no `population_cap` and `cap_below` reads non-null, a shard was added behind the unit's
+  start and the member is absent already. Where removing the field is enough by the rule below, write no proposed
+  file and change no name: the comparison is that `{config}` still equals the copy, `{approver}` agrees to the
+  directory's shard count as the new value, and the restart of this Action alone takes that count, under the
+  unit's lock, behind the read of its holds and behind the wait, which counts from the changes of `{config}` and
+  of its parent directories as they stand. Where removing the field is not enough, the proposed file sets the
+  explicit value.
   Only behind that comparison, and under the unit's lock taken ahead of the rename as stated below, give the
   proposed file the owner and the mode of `{config}` and rename it over `{config}`. The unit's next start, whoever
   makes it, loads what stands at that name. The Target proof's copy stands in a directory that is no parent
@@ -529,7 +543,8 @@
   `failover/report/alarm_tests/mod.rs`). `census-near-cap` fires once the census reaches 90 % of the cap.
 - **Expected invariant:** the shards past the cap run without a standby, in a named state.
 - **Timeout:** none.
-- **Deviation:** none.
+- **Deviation:** `{config}` holds no `population_cap`: nobody chose this cap. A shard was added behind the unit's
+  start, and step 3 applies.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** step 3.
 - **Evidence:** the decision.

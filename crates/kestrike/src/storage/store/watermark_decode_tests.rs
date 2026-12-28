@@ -152,20 +152,24 @@ fn an_adopted_checkpoint_at_generation_zero_under_a_resealed_digest_is_refused_w
 }
 
 #[test]
-fn an_adopted_checkpoint_in_a_page_s_slot_or_above_its_mark_s_generation_is_refused_with_field() {
+fn an_adopted_checkpoint_above_its_mark_s_generation_decodes_and_one_in_a_page_s_slot_is_refused_with_field()
+ {
     const CHECKPOINT_FLAG: usize = 1 + 4 + 2 + 8 + 8 + 4;
     let (_, file) = valid();
     let shard = entry(&file, 0);
     assert_eq!(shard[GENERATION..], 5u32.to_be_bytes(), "adopted at 5");
-    let at = |generation: u32| {
+    let at = |generation: u32| -> Result<Option<u64>, CodecError> {
         let mut adopted = shard.clone();
         adopted[GENERATION..].copy_from_slice(&generation.to_be_bytes());
-        Watermark::decode(&with_slot(file.clone(), 0, &adopted)).map(drop)
+        let decoded = Watermark::decode(&with_slot(file.clone(), 0, &adopted))?;
+        let held = decoded.marks[&Entry::Shard(Shard::new(1).unwrap())].adopted;
+        Ok(held.map(|(generation, _)| generation.get()))
     };
-    assert_eq!(at(5), Ok(()), "control: adopted at the mark's generation");
-    assert_eq!(at(1), Ok(()), "control: adopted at an earlier generation");
-    assert_eq!(at(6), Err(CodecError::Field), "one generation later");
-    assert_eq!(at(u32::MAX), Err(CodecError::Field), "the last generation");
+    assert_eq!(at(5), Ok(Some(5)), "adopted at the mark's generation");
+    assert_eq!(at(1), Ok(Some(1)), "adopted at an earlier generation");
+    assert_eq!(at(6), Ok(Some(6)), "one generation above the mark's");
+    let last = u32::MAX;
+    assert_eq!(at(last), Ok(Some(last.into())), "the last generation");
     let page = entry(&file, 2);
     assert_eq!((page[0], page[CHECKPOINT_FLAG]), (1, 0), "a page's slot");
     let mut adopting = page.clone();
