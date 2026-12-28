@@ -1564,8 +1564,8 @@ fn no_judged_entry(cell: &str) -> String {
 /// verdict, and with no other member resolves, and an entry of an unlisted kind or of the verdict
 /// `unrun` does not. That rejects a test of the entry's whole member set, a kind test that takes
 /// any text, a kind test that replaces the verdict's and a test that takes `inconclusive` alone.
-/// Under the first key, an entry of a listed verdict and kind resolves as well, which rejects a
-/// test of the key's field against the frame that stands beside the entry's.
+/// Under the first two keys, an entry of a listed verdict and kind resolves as well, which rejects
+/// a test of the key's field or of the key's kind against the frame that stands beside the entry's.
 #[test]
 fn a_target_resolves_on_an_entry_of_a_listed_verdict_and_evidence_kind_alone() {
     let (records, log) = scored(None, &[&warm_idle()]);
@@ -1641,12 +1641,14 @@ fn a_target_resolves_on_an_entry_of_a_listed_verdict_and_evidence_kind_alone() {
         expected.push((name, outcome_of(&cell, resolves)));
     }
     let judged = r#"{"evidence": "hardware", "verdict": "inconclusive"}"#;
-    let cell = key_of("bind_rate", "hardware");
-    let mut copy = held.clone();
-    object(at_mut(&mut copy, "cells")).insert(cell.as_str(), literal(judged));
-    let name = format!("{judged} under the bind_rate key");
-    found.push((name.clone(), outcome(&mut citing(&cell), &copy, &cell)));
-    expected.push((name, outcome_of(&cell, true)));
+    for (field, kind) in [("bind_rate", "hardware"), ("rto", "simulation")] {
+        let cell = key_of(field, kind);
+        let mut copy = held.clone();
+        object(at_mut(&mut copy, "cells")).insert(cell.as_str(), literal(judged));
+        let name = format!("{judged} under the key of {field} with {kind} evidence");
+        found.push((name.clone(), outcome(&mut citing(&cell), &copy, &cell)));
+        expected.push((name, outcome_of(&cell, true)));
+    }
     let cell = key_of("rto", "hardware");
     let mut campaign = citing(&cell);
     let entries = [

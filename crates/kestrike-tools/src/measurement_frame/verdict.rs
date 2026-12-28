@@ -219,10 +219,11 @@ pub(super) fn term(cell: &Text) -> Option<Term> {
 /// [`crate::json::MAX_DEPTH`] levels or holding an integer of more than 4,300 digits
 /// (`json::MAX_INTEGER_DIGITS`).
 ///
-/// The kind's test is one more condition beside the verdict's, and it follows what a report writes.
-/// For each cell it returns an entry for, [`judge_cell`](super::judge_cell) writes `evidence` where
-/// it knows the cell's field, class and kind and the field admits that kind, and `verdict` and
-/// `reasons` alone otherwise; where it faults, the report ends with no entry. The campaign's problem
+/// The kind's test is one more condition beside the verdict's. It reads the entry's own `evidence`
+/// member alone, and it follows what a report writes. For each cell it returns an entry for,
+/// [`judge_cell`](super::judge_cell) writes `evidence` where it knows the cell's field, class and
+/// kind and the field admits that kind, and `verdict` and `reasons` alone otherwise; where it
+/// faults, the report ends with no entry. The campaign's problem
 /// is reached only with `targeted` and behind an entry that passes both tests: a key whose
 /// `campaign` is no [`text()`], a nonempty text, then gets the problem of a key with no term, since
 /// a report writes its campaign id, a nonempty text, into every key of its cells. The comparison
