@@ -1275,7 +1275,7 @@ impl Plan {
 
     /// The owner endpoint's caps over `storage`, the storage [`Plan::storage`] initialized: the plan's request
     /// and PUT shares, and a maintenance work of that storage's minimum, which is the storage's own and is never
-    /// zero, times the multiple the plan's shape states for its kind, one on each kind today; the minimum reads
+    /// zero, times the multiple the plan's shape states for its kind; the minimum reads
     /// the storage's index and pool, so it has no body ahead of the storage's initialization.
     ///
     /// # Errors
