@@ -1525,7 +1525,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let a_day = |blocks_a_second: u64| 86_400 * blocks_a_second / tenure;
     page.states(&format!(
         "The starts follow the blocks: {} a day at 1 block a second, {} at 10, {} at 54 and {} at 100, and up to \
-         {} times a day with no standby named, {} times these figures.",
+         {} times a day on a shard of shared reach with no standby named, {} times these figures.",
         a_day(1),
         a_day(10),
         a_day(54),

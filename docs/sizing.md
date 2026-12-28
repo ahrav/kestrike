@@ -768,7 +768,7 @@ bulk room, at what the recovery share leaves beside the journal's blocks at
 the fastest of those three paces; and, behind a tenure's first pass, that
 pass's measured time a run for each run. Beside its units a pass takes, ahead
 of a tenure's first pass, a turn of the owner for each 41 key slots of the
-walk, or each 410 on an NVMe device, and the publication's two store calls, and behind it the time the last
+walk, or ten times as many on an NVMe device, and the publication's two store calls, and behind it the time the last
 pass measured beside its units. Its
 roll then takes that checkpoint and runs no pass: it stops changes, seals
 the open block and certifies the journal's end in the store
