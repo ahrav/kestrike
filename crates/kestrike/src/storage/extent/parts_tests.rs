@@ -331,34 +331,6 @@ fn the_lookup_of_the_longest_of_twenty_runs_reads_two_index_nodes_and_the_best_f
     assert_eq!(allocator.work, 1);
 }
 
-/// A payload of 560 GiB that asks for eight parts has a share of 70 GiB, so each part holds more than `2^24 - 1`
-/// units. The held units leave nine free runs of 300 units at the start of part 0 and the rest of the payload
-/// free: nine keys of 300 units and eight of `2^24 - 1` in the tree of long runs, which the restore splits into a
-/// leaf of the nine and a leaf of the eight. The turn's key lies above the nine, so its descent ends in the first
-/// leaf with no key at or above it, and the walk to the next leaf finds part 0's long run: two node reads down
-/// and two across, the lookup's bound of `3h + 1` at one inner level.
-#[test]
-fn the_turn_walks_to_the_next_leaf_where_the_descent_s_leaf_holds_only_shorter_runs() {
-    let units = 560 * GIB;
-    let mut tables = Tables::new(units, 4096);
-    tables.parted(8);
-    let held: Vec<(u64, u64)> = (0..9)
-        .map(|run| (run * 400 + 300, run * 400 + 400))
-        .collect();
-    let mut allocator = tables.restored(&held);
-    let short: Vec<(u64, u64)> = (0..9).map(|run| (run * 400, 300)).collect();
-    assert_eq!(allocator.indexed_runs()[..9], short[..]);
-    assert_eq!(allocator.indexed_runs().len(), 17);
-    allocator.work = 0;
-    let found = allocator.index_part_fit(10).expect("a long run");
-    assert_eq!(super::plan::key_run(found.key).0, 3600, "part 0's long run");
-    assert_eq!(allocator.work, 4);
-    assert_eq!(reserve(&mut allocator, 10), Some(3600));
-    let next = begins(units, 8)[1];
-    assert_eq!(reserve(&mut allocator, 10), Some(next), "the turn goes on");
-    allocator.check(METADATA_UNITS);
-}
-
 /// An index of one entry on a payload of eight parts drops every run but its largest. With the largest run taken
 /// whole the index is empty, and the longest run of a part reads the units that the bitmap's longest stretch
 /// holds in its first part, here the run of 40 units, where the bitmap's longest run is 40 as well. A placement
@@ -446,23 +418,118 @@ fn an_index_miss_past_many_edge_stretches_ends_inside_the_work_bound() {
 
 /// A payload of 512 GiB that asks for eight parts has a share of 64 GiB, `2^24` units, and a stride one step of
 /// 256 MiB longer. Parts 0 to 6 hold a free run longer than the `2^24 - 1` units an index key's length field
-/// counts, so their seven keys hold one length, and part 7 holds the remaining 16,318,467 units. The seven runs
-/// take turns in address order, part 0 first, and the shorter part 7 waits.
+/// counts, so their seven keys hold one length and each run counts the units up to its part's end; part 7
+/// holds the remaining 16,318,467 units. Parts 1 to 6 hold the most, so ten-unit placements take them from the
+/// highest start down; part 0, three units shorter, takes the seventh, and the round begins again ten units on.
 #[test]
-fn runs_of_2_24_units_and_more_take_turns_in_address_order_ahead_of_a_shorter_run() {
+fn runs_of_2_24_units_and_more_count_the_units_up_to_their_part_s_end() {
     let stride = (1 << 24) + 65_536;
     let mut tables = Tables::new(512 * GIB, 4096);
     let mut allocator = tables.parted(8);
     assert_eq!(allocator.part_of(512 * GIB - 1).0, 7 * stride - 3);
     let starts: Vec<_> = (0..14).map(|_| reserve(&mut allocator, 10)).collect();
-    let round: Vec<u64> = (0..7u64)
-        .map(|part| (part * stride).saturating_sub(3))
-        .collect();
-    let expected: Vec<u64> = (round.iter().copied())
-        .chain(round.iter().map(|start| start + 10))
+    let round = [6, 5, 4, 3, 2, 1].map(|part| part * stride - 3);
+    let expected: Vec<u64> = (round.iter().copied().chain([0]))
+        .chain(round.iter().map(|start| start + 10).chain([10]))
         .collect();
     assert_eq!(starts, expected.into_iter().map(Some).collect::<Vec<_>>());
     allocator.check(METADATA_UNITS);
+}
+
+/// Eight parts of a fresh volume hold one run each: parts 1 to 6 a stride, part 0 three units less, part 7 the
+/// rest. With a record out in parts 6 and 5, a new record goes to part 4, the longest run among the parts with
+/// none out; with one out in every part but part 7, it goes to part 7, the shortest. With two out in parts 0 to
+/// 6 and one in part 7 it goes to part 7 again, and with every part at two it goes to part 6, the most units
+/// among equals.
+#[test]
+fn a_new_record_goes_to_the_part_with_the_fewest_records_out_and_then_the_most_units() {
+    let part = |part: u64| (part * STRIDE).saturating_sub(3);
+    let mut tables = Tables::new(UNITS, 4096);
+    let mut allocator = tables.parted(8);
+    allocator.record_out(part(6));
+    allocator.record_out(part(5) + 1000);
+    assert_eq!(allocator.records_out(), [0, 0, 0, 0, 0, 1, 1, 0]);
+    assert_eq!(reserve(&mut allocator, 59), Some(part(4)));
+    for index in 0..5 {
+        allocator.record_out(part(index));
+    }
+    assert_eq!(reserve(&mut allocator, 59), Some(part(7)));
+    for index in 0..8 {
+        allocator.record_out(part(index));
+    }
+    assert_eq!(allocator.records_out(), [2, 2, 2, 2, 2, 2, 2, 1]);
+    assert_eq!(reserve(&mut allocator, 59), Some(part(7) + 59));
+    allocator.record_out(part(7));
+    assert_eq!(reserve(&mut allocator, 59), Some(part(6)));
+    allocator.check(METADATA_UNITS);
+}
+
+/// Free runs of 59 units stand in parts 0, 3 and 5, one leaf of the tree of that length. With no record out a
+/// request of 59 units takes the lowest start, as the best fit does. With a record out in part 0 it takes part
+/// 3's run, and with one more in part 3 it takes part 5's. With one out in each of the three parts the lowest
+/// start is the choice again.
+#[test]
+fn a_record_that_fits_a_short_run_takes_the_run_of_its_length_in_the_part_with_the_fewest_out() {
+    let runs = [100, 3 * STRIDE + 100, 5 * STRIDE + 100];
+    let fresh = |out: &[u64]| {
+        let mut tables = Tables::new(UNITS, 4096);
+        tables.parted(8);
+        let free: Vec<(u64, u64)> = runs.iter().map(|&start| (start, 59)).collect();
+        let mut allocator = tables.restored(&held_around(UNITS, &free));
+        out.iter().for_each(|&unit| allocator.record_out(unit));
+        let placed = reserve(&mut allocator, 59);
+        allocator.check(METADATA_UNITS);
+        placed
+    };
+    assert_eq!(fresh(&[]), Some(runs[0]));
+    assert_eq!(fresh(&[50]), Some(runs[1]));
+    assert_eq!(fresh(&[50, 3 * STRIDE]), Some(runs[2]));
+    assert_eq!(fresh(&[50, 3 * STRIDE, 5 * STRIDE]), Some(runs[0]));
+}
+
+/// Part 2 alone holds a free run, and three records are out in it: a new record takes that run, since no other
+/// part of the leaf holds one. A request longer than the run is refused as before.
+#[test]
+fn a_part_with_records_out_takes_a_record_where_it_alone_holds_a_run() {
+    let start = 2 * STRIDE + 500;
+    let mut tables = Tables::new(UNITS, 4096);
+    tables.parted(8);
+    let mut allocator = tables.restored(&held_around(UNITS, &[(start, 1000)]));
+    (0..3).for_each(|_| allocator.record_out(start));
+    assert_eq!(reserve(&mut allocator, 2000), None);
+    assert_eq!(reserve(&mut allocator, 59), Some(start));
+    assert_eq!(allocator.records_out(), [0, 0, 3, 0, 0, 0, 0, 0]);
+    allocator.check(METADATA_UNITS);
+}
+
+/// A part's count stops at 255 and at zero, and no reservation, return or hold moves it. A volume of one part
+/// counts nothing, by best fit and in address order, where the root's word stays the search's cursor.
+#[test]
+fn the_count_of_records_out_stops_at_255_and_at_zero_and_one_part_counts_nothing() {
+    let mut tables = Tables::new(UNITS, 4096);
+    let mut allocator = tables.parted(8);
+    (0..300).for_each(|_| allocator.record_out(EDGE));
+    assert_eq!(allocator.records_out(), [0, 255, 0, 0, 0, 0, 0, 0]);
+    let placed = reserve(&mut allocator, 59).expect("a fresh volume");
+    release(&mut allocator, placed, 59);
+    assert_eq!(allocator.records_out(), [0, 255, 0, 0, 0, 0, 0, 0]);
+    (0..300).for_each(|_| allocator.record_in(EDGE + 7));
+    allocator.record_in(0);
+    assert_eq!(allocator.records_out(), [0; 8]);
+    allocator.record_out(EDGE);
+    let restored = tables.restored(&[(0, 100)]);
+    assert_eq!(restored.records_out(), [0; 8], "a restart counts from zero");
+    for ordered in [false, true] {
+        let mut tables = Tables::new(UNITS, 4096);
+        let mut allocator = tables.best_fit();
+        if ordered {
+            allocator.place_in_order(1);
+        }
+        let before = snapshot(&allocator);
+        allocator.record_out(EDGE);
+        allocator.record_in(0);
+        assert!(snapshot(&allocator) == before, "one part counts nothing");
+    }
 }
 
 /// The panic's text of `call` on a view of `tables`, which leaves the root, the space words and the index nodes
@@ -549,10 +616,11 @@ fn a_run_reservation_and_its_tail_stay_inside_the_part_of_their_run() {
     }
 }
 
-/// A run reservation of three extents of 10 units and a tail of five from part 0's run of `2^24 - 1` units and
-/// more moves the turn past the whole span of 35 units, so the next placement takes part 1.
+/// A run reservation of three extents of 10 units and a tail of five takes part 6's run of `2^24 - 1` units and
+/// more, the highest start among the six longest. The run then counts 35 units fewer to its part's end, so the
+/// next placement takes part 5.
 #[test]
-fn a_run_reservation_from_a_run_of_2_24_units_moves_the_turn_past_its_span() {
+fn a_run_reservation_from_a_run_of_2_24_units_leaves_its_part_behind_the_others() {
     let stride = (1 << 24) + 65_536;
     let mut tables = Tables::new(512 * GIB, 4096);
     let mut allocator = tables.parted(8);
@@ -560,10 +628,13 @@ fn a_run_reservation_from_a_run_of_2_24_units_moves_the_turn_past_its_span() {
     let mut budget = WorkBudget::new(limit);
     let run = allocator
         .reserve_run(10, 3, 0, Some((5, 0)), limit, &mut budget)
-        .expect("part 0's run");
-    assert_eq!((run.first.start_unit(), run.taken), (0, 3));
-    assert_eq!(run.tail.map(|tail| tail.start_unit()), Some(30));
-    assert_eq!(reserve(&mut allocator, 10), Some(stride - 3));
+        .expect("part 6's run");
+    assert_eq!((run.first.start_unit(), run.taken), (6 * stride - 3, 3));
+    assert_eq!(
+        run.tail.map(|tail| tail.start_unit()),
+        Some(6 * stride + 27)
+    );
+    assert_eq!(reserve(&mut allocator, 10), Some(5 * stride - 3));
     allocator.check(METADATA_UNITS);
 }
 
@@ -629,45 +700,6 @@ fn an_index_miss_takes_the_segment_that_holds_the_request_on_either_side_of_an_e
         assert_eq!(allocator.indexed_runs(), vec![(rest, 5)]);
         allocator.check(METADATA_UNITS);
     }
-}
-
-/// Part 0's free run is its last `2^24 + 99` units, a key of `2^24 - 1` units. A placement of `2^24 - 1` units
-/// takes it and moves the turn past its remainder of 100 units, which the next placement takes whole. Their
-/// returns, the second over the unit below the turn, leave the turn where it stands, so a placement of 10 units
-/// takes part 1.
-#[test]
-fn a_return_over_the_unit_below_the_turn_leaves_the_turn_on_a_volume_of_several_parts() {
-    let (stride, long) = ((1 << 24) + 65_536, (1 << 24) - 1);
-    let low = stride - 3 - (long + 100);
-    let mut tables = Tables::new(512 * GIB, 4096);
-    tables.parted(8);
-    let mut allocator = tables.restored(&[(0, low)]);
-    assert_eq!(reserve(&mut allocator, long as u32), Some(low));
-    assert_eq!(reserve(&mut allocator, 100), Some(low + long));
-    release(&mut allocator, low, long as u32);
-    release(&mut allocator, low + long, 100);
-    assert_eq!(reserve(&mut allocator, 10), Some(stride - 3));
-    allocator.check(METADATA_UNITS);
-}
-
-/// Runs A in part 0 and B and C in part 1 hold `2^24 + 9` units each, with one held unit between B and C. Ten
-/// units go to A and ten to B. The return of the held unit joins the rest of B to C in a run that starts below
-/// the turn, so the turn finds no run at or above it and takes the greatest key, the joined run, once more; the
-/// round then begins again at A.
-#[test]
-fn a_return_that_joins_the_last_long_run_below_the_turn_gives_it_one_more_turn() {
-    let (units, len) = (1024 * GIB, (1 << 24) + 9);
-    let mut tables = Tables::new(units, 4096);
-    tables.parted(8);
-    let b = begins(units, 8)[1];
-    let free = [(0, len), (b, len), (b + len + 1, len)];
-    let mut allocator = tables.restored(&held_around(units, &free));
-    assert_eq!(reserve(&mut allocator, 10), Some(0));
-    assert_eq!(reserve(&mut allocator, 10), Some(b));
-    release(&mut allocator, b + len, 1);
-    assert_eq!(reserve(&mut allocator, 10), Some(b + 10));
-    assert_eq!(reserve(&mut allocator, 10), Some(10));
-    allocator.check(METADATA_UNITS);
 }
 
 /// With no run of 256 units or more, the longest run of a part is the first key of the highest exact tree that
