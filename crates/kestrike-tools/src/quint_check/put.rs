@@ -22,17 +22,25 @@ macro_rules! ready {
 }
 pub(crate) use ready;
 
-/// `READY` leaves both ranges submitted.
+/// `READY` leaves the three ranges submitted.
 pub const READY: &[&str] = ready![];
 
+/// `written!` marks payload ranges 1 and 2 as written before header range 0.
+macro_rules! written {
+    ($($action:expr),* $(,)?) => {
+        ready![$($action,)* "terminal(1, true)", "terminal(2, true)", "terminal(0, true)"]
+    };
+}
+pub(crate) use written;
+
+pub const SUCCESSOR: &[&str] = written!["invalidate", "sbegin", "sterminal(true)"];
 #[rustfmt::skip]
-pub const SUCCESSOR: &[&str] = ready!["invalidate", "sbegin", "sterminal(true)", "terminal(1, true)", "terminal(0, true)"];
-pub const FAILED_HEADER: &[&str] = ready!["terminal(1, true)", "terminal(0, false)"];
+pub const FAILED_HEADER: &[&str] = ready!["terminal(1, true)", "terminal(2, true)", "terminal(0, false)"];
 
 /// Each entry pairs a case name and recipe with the predicate its final state must satisfy.
 #[rustfmt::skip]
 const RUNS: [(&str, &[&str], &str); 3] = [
-    ("put-run-published", ready!["terminal(1, true)", "terminal(0, true)"],
+    ("put-run-published", written![],
      r#"witnessPublished and st.stage == "ended""#),
     ("put-run-late-write-beside-successor", SUCCESSOR,
      r#"witnessLateTerminalAfterSuccessor and st.ev.reply == "Contended" and st.stage == "ended""#),
@@ -58,21 +66,19 @@ const MUTANTS: [(&str, &str, &[&str], forms::Mutation); 7] = [
         r#"val complete = RANGES.forall(x => ws.get(x) == "written")"#,
         r#"val complete = ws.get(0) == "written""#,
     )),
-    ("PublishedComplete-revoked-authority", "PublishedComplete",
-     ready!["invalidate", "terminal(1, true)", "terminal(0, true)"], (
+    ("PublishedComplete-revoked-authority", "PublishedComplete", written!["invalidate"], (
         "else if (st.revoked) {...st, ws: ws, stage: \"ended\", ev: event(\"terminal\", w, ok, \"Contended\", 0)}\n        else {",
         "else {",
     )),
-    ("PublishedComplete-credits-duplicate", "PublishedComplete",
-     ready!["data(0)", "terminal(1, true)", "terminal(0, true)"], (
+    ("PublishedComplete-credits-duplicate", "PublishedComplete", written!["data(0)"], (
         "if (st.credit.get(i) > 0) {...st, ev:",
         "if (st.credit.get(i) > 0) {...st, credit: st.credit.set(i, 2), ev:",
     )),
-    ("PublishedClientBytes", "PublishedClientBytes", ready!["differ(0)", "terminal(1, true)", "terminal(0, true)"], (
+    ("PublishedClientBytes", "PublishedClientBytes", written!["differ(0)"], (
         r#"st' = {...st, conflict: true, stage: ending(st.ws), ev: event("differ", i, true, "ConflictingData", 0)}"#,
         r#"st' = {...st, data: st.data.set(i, 2), ev: event("differ", i, true, "ACK", 0)}"#,
     )),
-    ("HeaderLast", "HeaderLast", READY, ("order: List(1, 0), ev", "order: List(0, 1), ev")),
+    ("HeaderLast", "HeaderLast", READY, ("order: List(1, 2, 0), ev", "order: List(0, 1, 2), ev")),
     ("WriteCustody", "WriteCustody", ready!["cancel"], (
         r#"st' = {...st, stage: ending(st.ws), cancelled: st.stage, ev: event("cancel", 0, true, "Cancelled", 0)}"#,
         r#"st' = {...st, stage: "ended", cancelled: st.stage, ev: event("cancel", 0, true, "Cancelled", 0)}"#,

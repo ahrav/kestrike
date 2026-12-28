@@ -9,7 +9,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::fixtures::{self, Model, Style, Trace, case};
-use crate::quint_check::put::{self, ready};
+use crate::quint_check::put::{self, ready, written};
 
 pub const NAME: &str = "put_fixtures";
 
@@ -27,21 +27,27 @@ const RECIPE_SEED: u64 = 0x2a00;
 pub const SEEDS: [(&str, u64, usize); 3] = [("step_a", 0x2a08, 5), ("step_b", 0x2a0d, 7), ("step_c", 0x2a11, 4)];
 
 #[rustfmt::skip]
-pub const RECIPES: [(&str, &[&str]); 14] = [
-    ("published", ready!["data(1)", "terminal(1, true)", "terminal(0, true)"]),
-    ("out_of_order", &["begin", "prepare", "data(1)", "data(0)", "terminal(0, true)", "terminal(1, true)"]),
+pub const RECIPES: [(&str, &[&str]); 16] = [
+    ("published", written!["data(1)"]),
+    ("out_of_order", &[
+        "begin", "prepare", "data(1)", "data(0)", "terminal(0, true)", "terminal(1, true)", "terminal(2, true)",
+    ]),
+    ("header_first_published", ready!["terminal(0, true)", "terminal(2, true)", "terminal(1, true)"]),
+    ("header_first_failed_payload", ready!["terminal(0, true)", "terminal(1, true)", "terminal(2, false)"]),
     ("successor", put::SUCCESSOR),
     ("failed_header", put::FAILED_HEADER),
-    ("failed_payload", ready!["terminal(1, false)", "terminal(0, true)"]),
-    ("cancel_draining", ready!["cancel", "terminal(1, true)", "terminal(0, true)"]),
+    ("failed_payload", ready!["terminal(1, false)", "terminal(2, true)", "terminal(0, true)"]),
+    ("cancel_draining", written!["cancel"]),
     ("cancel_authority", &["begin", "cancel"]),
     ("conflict_ended", &["begin", "prepare", "data(0)", "differ(0)"]),
-    ("conflict_draining", ready!["differ(1)", "terminal(0, true)", "terminal(1, false)"]),
+    ("conflict_draining", ready!["differ(1)", "terminal(0, true)", "terminal(1, false)", "terminal(2, true)"]),
     ("revoked_at_data", &[
         "begin", "prepare", "data(0)", "invalidate", "data(0)", "data(1)", "sbegin", "sterminal(false)",
     ]),
-    ("revoked_failed", ready!["invalidate", "terminal(1, false)", "terminal(0, true)", "sbegin", "sterminal(true)"]),
-    ("revoked_at_completion", ready!["terminal(1, true)", "invalidate", "terminal(0, true)"]),
+    ("revoked_failed", ready![
+        "invalidate", "terminal(1, false)", "terminal(0, true)", "terminal(2, true)", "sbegin", "sterminal(true)",
+    ]),
+    ("revoked_at_completion", ready!["terminal(1, true)", "invalidate", "terminal(2, true)", "terminal(0, true)"]),
     ("revoked_behind_base", &[
         "begin", "prepare", "invalidate", "data(1)", "sbegin", "data(1)", "sterminal(true)", "data(0)",
     ]),
