@@ -1255,7 +1255,7 @@ impl Volume {
 struct Round<'r, 'm> {
     now: u64,
     clients: &'r mut [Client<'m, LinkEnd<'m>>],
-    /// Each client's link, which holds the datagrams of the last round's polls until this round's advance.
+    /// `nets[i]` is the link of `clients[i]`.
     nets: &'r [Rc<RefCell<Net<'m>>>],
     storage: &'r Storage<TestPlatform>,
     control: &'r SimControl,
