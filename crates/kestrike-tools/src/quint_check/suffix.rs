@@ -161,9 +161,10 @@ const RUNS: &[(&str, Recipe, &str)] = &[
     ("fallBackUnnames", &[COLD_ROOT, &["fallBack"]],
      concat!(r#"ev == "fallBack" and phase == "dropped" and not(named) and base.size() == 0 "#,
              "and chain.length() == 0 and cut == 3 and session == 4")),
-    ("appenderWrap", &[&[FILL_X, "seal", COMPLETE, "certify", FILL_Y, "seal", "extend", COMPLETE, "publish", "lose",
-                          "recover", EVICT_X, "seal", COMPLETE, FILL_X, "seal", COMPLETE]],
-     r#"lsnHead == 6 and replaced == 1 and cut == 2 and live.size() == 2"#),
+    ("appenderWrap", &[&[FILL_X, "seal", COMPLETE, "certify", FILL_Y, "seal", COMPLETE, "publish", "lose", "recover",
+                          EVICT_X, "seal", COMPLETE, FILL_X, "seal", COMPLETE, "lose", "recover"]],
+     concat!(r#"ev == "recover" and replaced == 0 and cut == 2 and start == 6 and reserved == 6 and not(damage) "#,
+             "and recovered.map(r => r.id) == Set(2, 3) and excludedIds == Set(1)")),
 ];
 
 const RUN_SETTINGS: &[(&str, Pairs)] = &[("uncertifiedCap", TIGHT)];
@@ -264,9 +265,10 @@ const HANDOFF_RUNS: &[(&str, Recipe, &str)] = &[
      r#"ev == "recover" and recovered.size() == 1 and recovered.forall(r => r.key == 1)"#),
     ("handoffResumeAdmitsFill", &[&["stopFills", "resumeDrain", FILL_X]],
      r#"ev == "fill" and phase == "serving" and open.length() == 1"#),
-    ("handoffSealed", &[&[FILL_X, "seal", COMPLETE, FILL_Y, "seal", COMPLETE, "stopFills", "publish", "stopMutations",
-                          "certify", "transfer"]],
-     r#"phase == "transferred" and cut == 2 and certified == 2 and base.size() == 2 and base == live"#),
+    ("handoffSealed", &[&[FILL_X, "seal", COMPLETE, "certify", FILL_Y, "seal", "extend", COMPLETE, "stopFills",
+                          "publish", EVICT_X, "seal", "stopMutations", COMPLETE, "certify", "transfer"]],
+     concat!(r#"phase == "transferred" and cut == 2 and certified == 3 and base.map(r => r.id) == Set(1, 2) "#,
+             "and live.map(r => r.id) == Set(2)")),
 ];
 
 #[rustfmt::skip]

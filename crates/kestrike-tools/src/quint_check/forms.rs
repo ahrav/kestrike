@@ -187,18 +187,16 @@ pub fn verify_argv(
 }
 
 pub fn replay_argv(test: &str) -> Vec<OsString> {
+    target_replay_argv(&["--lib"], test)
+}
+
+pub fn target_replay_argv(target: &[&str], test: &str) -> Vec<OsString> {
     [
-        "cargo",
-        "test",
-        "-p",
-        "kestrike",
-        "--lib",
-        "--",
-        "--ignored",
-        "--exact",
-        test,
-        "--nocapture",
+        &["cargo", "test", "-p", "kestrike"],
+        target,
+        &["--", "--ignored", "--exact", test, "--nocapture"],
     ]
+    .concat()
     .into_iter()
     .map(Into::into)
     .collect()

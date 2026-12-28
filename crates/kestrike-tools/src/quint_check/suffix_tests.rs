@@ -770,7 +770,7 @@ fn the_replay_declares_a_trace_for_each_run_with_its_recipe_steps_limit_and_mode
         assert_eq!((trace.name(), trace.model()), (*name, "suffix.qnt"));
         assert_eq!(trace.metadata(), &metadata, "{name}");
     }
-    assert_eq!(steps, 397);
+    assert_eq!(steps, 403);
 }
 
 /// The replay's result and its receipt state what each trace ran under and the steps driven of it, in the place of
@@ -841,10 +841,10 @@ fn the_replay_s_driven_steps_are_those_the_committed_traces_give_and_the_judge_h
         };
         assert_eq!(*driven, Integer::from(leading), "{}", trace.name());
     }
-    assert_eq!(Integer::sum(&steps), Some(Integer::from(158usize)));
+    assert_eq!(Integer::sum(&steps), Some(Integer::from(164usize)));
     let session = SessionModel::no_session();
     let zero = Value::Integer(Integer::from(0u64));
-    for (actions, held) in [(158, true), (159, false), (397, false)] {
+    for (actions, held) in [(164, true), (165, false), (403, false)] {
         let log = format!(
             "core replay: traces=32 actions={actions} agreement=all\ntest result: ok. 1 passed;\n"
         );

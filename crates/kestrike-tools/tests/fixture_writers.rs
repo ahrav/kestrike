@@ -780,7 +780,7 @@ const WRITERS: [Writer; 29] = [
     Writer {
         tool: "prefix_fixtures",
         style: Style::Record,
-        count: 7,
+        count: 8,
         recipes: &[
             "slotsExhausted",
             "entriesAboveCap",
@@ -789,6 +789,7 @@ const WRITERS: [Writer; 29] = [
             "confirmExact",
             "ceWarm",
             "ceE4",
+            "unknownLands",
         ],
         model: "prefix",
         fixtures: "crates/kestrike/src/storage/prefix_replay_fixtures",
@@ -831,7 +832,7 @@ const WRITERS: [Writer; 29] = [
     Writer {
         tool: "suffix_fixtures",
         style: Style::Record,
-        count: 30,
+        count: 32,
         recipes: &[
             "tombLost",
             "replaceOther",
@@ -859,10 +860,12 @@ const WRITERS: [Writer; 29] = [
             "coldThenWarm",
             "coldAgain",
             "fallBackUnnames",
+            "appenderWrap",
             "handoffCutExact",
             "handoffCutDamageReported",
             "handoffLostDuringDrain",
             "handoffResumeAdmitsFill",
+            "handoffSealed",
         ],
         model: "suffix",
         fixtures: "crates/kestrike/src/storage/suffix_replay_fixtures",

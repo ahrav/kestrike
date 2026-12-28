@@ -6,7 +6,7 @@ use std::path::Path;
 use super::cases::family_cases;
 use super::head::CONSTANTS;
 use super::ready::UNDOCUMENTED;
-use super::replay::replay_declaration;
+use super::replay::{handoff_declaration, replay_declaration};
 use crate::fixtures::case::{grouped, module};
 use crate::quint_check::dispatch::Module;
 use crate::quint_check::standbys::reduce::{Names, instance, model};
@@ -14,6 +14,9 @@ use crate::quint_check::{Case, Command, Family, InputTexts, Refusal, Traces, for
 
 pub(super) const REPLAY_TEST: &str =
     "failover::tenure_replay_tests::generated_tenure_traces_replay";
+pub(super) const HANDOFF_REPLAY: &str = "tenure-handoff-replay";
+pub(super) const HANDOFF_REPLAY_TEST: &str =
+    "host::duties::transfer_tests::handoff_replay_tests::generated_handoff_traces_replay";
 const OWN_INIT: &str = "action caseInit";
 
 pub(in crate::quint_check) const FAMILY: Family = Family {
@@ -24,7 +27,10 @@ pub(in crate::quint_check) const FAMILY: Family = Family {
     },
     inputs,
     argv,
-    binds_traces: Traces::Bound(|_| replay_declaration()),
+    binds_traces: Traces::Bound(|case| match case.fields().name.as_str() {
+        HANDOFF_REPLAY => handoff_declaration(),
+        _ => replay_declaration(),
+    }),
 };
 
 pub(super) fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
@@ -62,6 +68,9 @@ pub(super) fn argv(
 ) -> Result<Vec<OsString>, Refusal> {
     let f = case.fields();
     Ok(match f.command {
+        Command::Replay if f.name == HANDOFF_REPLAY => {
+            forms::target_replay_argv(&["--test", "failover_unit"], HANDOFF_REPLAY_TEST)
+        }
         Command::Replay => forms::replay_argv(REPLAY_TEST),
         Command::Typecheck => forms::typecheck_argv(quint, "tenure.qnt"),
         Command::Tlc | Command::Simulate => {

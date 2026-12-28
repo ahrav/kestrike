@@ -7,21 +7,27 @@ use std::rc::Rc;
 use serde_json::{Value, json};
 
 use super::{
-    Answer, HELD_TURNS, Plant, at_open, holding, probed, record_of, requested, transfer_request,
-    warm, with_plant,
+    Answer, Due, HELD_TURNS, LARGE_FILL, LARGE_FILLED, Plant, holding, probed, record_of,
+    requested, transfer_request, warm, with_cell, with_plant,
 };
+use crate::bind::fixture::ReplayScratch;
 use crate::failover::records::{Host, ShardRecord};
-use crate::failover::report::ExitStatus;
+use crate::failover::report::{ExitStatus, Restart};
 use crate::failover::serving::{Cause, State};
-use crate::host::Exit;
+use crate::host::{Exit, Rerun};
 use crate::net::{DrainStage, Handoff};
-use crate::replay_trace::{fixtures, opened};
+use crate::replay_trace::{edited, fixtures, opened};
 use crate::storage::store::Key;
 
 const MODEL: &[u8] = include_bytes!("../../../../quint/tenure.qnt");
-const TRACES: [(&str, &str); 2] = fixtures![
+const TRACES: [(&str, &str); 3] = fixtures![
     "handoff_replay_fixtures";
-    "handoffAcknowledged", "handoffUnknownCommitted",
+    "handoffAcknowledged", "handoffUnknownCommitted", "handoffUnknownUncommitted",
+];
+const ANSWERS: [Answer; 3] = [
+    Answer::Commit,
+    Answer::Unknown { commit: true },
+    Answer::Unknown { commit: false },
 ];
 
 fn var<'a>(state: &'a Value, name: &str) -> &'a Value {
@@ -70,37 +76,26 @@ struct Samples {
     fills: Option<ShardRecord>,
     mutations: Option<ShardRecord>,
     certified: Option<(ShardRecord, bool)>,
-    submitted: Option<(Host, bool)>,
+    submitted: Option<(Host, bool, ShardRecord)>,
 }
 
-fn replay(json: &str, unknown: bool) -> Result<(), String> {
-    let reply = if unknown {
-        "transferTimeout"
-    } else {
-        "transferReply"
+fn replay(json: &str, answer: Answer) -> Result<usize, String> {
+    let (reply, commits) = match answer {
+        Answer::Commit => ("transferReply", true),
+        Answer::Unknown { commit } => ("transferTimeout", commit),
+        other => return Err(format!("no trace answers {other:?}")),
     };
     let trace = opened::<u64>(json, MODEL, "tenure")?;
-    let recipe = [
-        "planDrain(1)",
-        "transferStart(1)",
-        "decideAny",
-        if unknown {
-            "transferTimeout(1)"
-        } else {
-            "transferReply(1)"
-        },
-    ];
+    let mut recipe = vec!["planDrain(1)".to_owned(), "transferStart(1)".into()];
+    recipe.extend(commits.then(|| "decideAny".into()));
+    recipe.push(format!("{reply}(1)"));
+    let last = recipe.len();
     if trace.meta["recipe"] != json!(recipe)
         || trace.meta["root"] != "serving"
-        || trace.states.len() != 5
+        || trace.states.len() != last + 1
     {
         return Err("fixture recipe".into());
     }
-    let answer = if unknown {
-        Answer::Unknown { commit: true }
-    } else {
-        Answer::Commit
-    };
     let samples = Rc::new(RefCell::new(Samples::default()));
     let observe = Rc::clone(&samples);
     let left = holding(HELD_TURNS, || {
@@ -138,16 +133,21 @@ fn replay(json: &str, unknown: bool) -> Result<(), String> {
                 if let Some(Handoff::Outstanding { target }) = turn.owner.transfer() {
                     let closed = authority.withdrawal == Some(Cause::Planned)
                         && turn.owner.blockers().is_none_or(|held| !held.open);
-                    saw.submitted.get_or_insert((target, closed));
+                    saw.submitted.get_or_insert((target, closed, record));
                 }
             },
             || {
-                requested(
-                    (warm(), transfer_request, at_open),
-                    answer,
-                    super::super::roll_tests::deadline(),
-                    |_| {},
-                )
+                let at_open: Due = |duties| duties.open() == super::super::Open::Opened;
+                with_cell(&LARGE_FILL, Some((at_open, 40)), || {
+                    requested(
+                        (warm(), transfer_request, |_| {
+                            LARGE_FILLED.get() == Some(true)
+                        }),
+                        answer,
+                        super::super::roll_tests::deadline(),
+                        |_| {},
+                    )
+                })
             },
         )
     });
@@ -177,56 +177,142 @@ fn replay(json: &str, unknown: bool) -> Result<(), String> {
         .certified
         .ok_or("state 2: no certify after mutation stop")?;
     if !settled
+        || certified.cut <= initial.cut
         || certified.checkpoint == initial.checkpoint
         || (certified.checkpoint, certified.cut) != (published.checkpoint, published.cut)
     {
         return Err("state 2: certify did not settle the drain's published cut".into());
     }
-    let (target, closed) = saw
+    let (target, closed, outstanding) = saw
         .submitted
         .ok_or("state 2: no withdrawn transfer outstanding")?;
-    let pending = &var(&trace.states[2], "pending")["#set"];
-    if !closed || left.held != (HELD_TURNS, true) || pending[0]["to"] != lens.host(target)? {
+    if !closed || left.held != (HELD_TURNS, true) {
         return Err("state 2: transfer was not outstanding after withdrawal".into());
     }
+    if var(&trace.states[2], "pending")["#set"][0]["to"] != lens.host(target)? {
+        return Err("state 2: pending target".into());
+    }
     compare(2, "transferStart", "transferring", certified)?;
-    compare(3, "decide", "transferring", left.record)?;
-    if left.record
-        != (ShardRecord {
+    let decided = match commits {
+        true => ShardRecord {
             owner: target,
-            attempts: left.record.attempts,
+            attempts: outstanding.attempts,
             standby: None,
             ..certified
-        })
-    {
-        return Err("state 3: transfer changed the certified record's recovery fields".into());
+        },
+        false => certified,
+    };
+    if outstanding != decided {
+        return Err("state 3: the record under the held reply".into());
+    }
+    if commits {
+        compare(3, "decide", "transferring", outstanding)?;
+    }
+    if left.record != outstanding {
+        return Err(format!("state {last}: the record moved with the reply"));
     }
     let store = left.volume.0.0.borrow();
     let key = Key::Shard(left.record.shard);
     let ack = store.acknowledged(&key).contains(&store.commit_count(&key));
-    let phase = match (ack, left.exit, left.status) {
-        (true, Exit::Stopped, Some(ExitStatus::Exited)) => "transferred",
-        (false, Exit::Deposed, Some(ExitStatus::Exited)) => "transferUnknown",
-        other => return Err(format!("state 4: reply and exit: {other:?}")),
+    let ended = (ack, left.exit, left.status);
+    let unknown = Restart::TransferUnknown;
+    let (expected, phase) = match answer {
+        Answer::Commit => (
+            (true, Exit::Stopped, Some(ExitStatus::Exited)),
+            "transferred",
+        ),
+        _ if commits => (
+            (false, Exit::Deposed, Some(ExitStatus::Exited)),
+            "transferUnknown",
+        ),
+        _ => (
+            (
+                true,
+                Exit::Rerun(Rerun::Planned),
+                Some(ExitStatus::Restarting(unknown)),
+            ),
+            "transferUnknown",
+        ),
     };
-    compare(4, reply, phase, left.record)?;
-    if (left.commands_after, left.medium_after, left.sends_after) != (Some(0), Some(0), Some(0)) {
-        return Err("state 4: the withdrawn owner emitted after transfer".into());
+    if ended != expected {
+        return Err(format!("state {last}: reply and exit: {ended:?}"));
     }
-    Ok(())
+    compare(last, reply, phase, left.record)?;
+    if (left.commands_after, left.medium_after, left.sends_after) != (Some(0), Some(0), Some(0)) {
+        return Err(format!(
+            "state {last}: the withdrawn owner emitted after transfer"
+        ));
+    }
+    Ok(last)
 }
 
 #[test]
 fn planned_handoff_replays_through_the_transfer_reply() {
-    for (name, json) in TRACES {
-        replay(json, name == "handoffUnknownCommitted")
-            .unwrap_or_else(|error| panic!("{name}: {error}"));
+    for ((name, json), answer) in TRACES.into_iter().zip(ANSWERS) {
+        replay(json, answer).unwrap_or_else(|error| panic!("{name}: {error}"));
     }
 }
 
 #[test]
 fn a_transfer_submitted_while_serving_disagrees_at_submission() {
     let (_, json) = TRACES[0];
-    let failed = with_plant(Plant::EmitAfterTransfer, || replay(json, false)).unwrap_err();
+    let failed = with_plant(Plant::EmitAfterTransfer, || replay(json, ANSWERS[0])).unwrap_err();
     assert_eq!(failed, "state 2: no withdrawn transfer outstanding");
+}
+
+#[test]
+fn an_altered_handoff_trace_fails_at_the_state_and_the_component_it_changes() {
+    fn set(trace: &mut Value, i: usize, name: &str, field: &str, value: Value) {
+        let state = &mut trace["states"][i][format!("coreCase::tenure::{name}")];
+        let holder = match name {
+            "pending" => &mut state["#set"][0],
+            _ => state,
+        };
+        assert!(holder[field].is_string() || holder[field].is_object());
+        holder[field] = value;
+    }
+    let rows = [
+        (0, "state 1: record", (1, "rec", "standby", json!(""))),
+        (
+            0,
+            "state 2: pending target",
+            (2, "pending", "to", json!("h1")),
+        ),
+        (0, "state 3: record", (3, "rec", "owner", json!("h1"))),
+        (
+            1,
+            "state 4: record",
+            (4, "rec", "e", json!({"#bigint": "1"})),
+        ),
+        (2, "state 3: record", (3, "rec", "owner", json!("h2"))),
+    ];
+    for (at, error, (i, name, field, value)) in rows {
+        let (fixture, json) = TRACES[at];
+        let altered = edited(json, |trace| set(trace, i, name, field, value));
+        assert_eq!(
+            replay(&altered, ANSWERS[at]).unwrap_err(),
+            error,
+            "{fixture}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "generated handoff traces; the quint lane runs it with Quint on PATH"]
+fn generated_handoff_traces_replay() {
+    let arguments = ["--handoff", "--timeout", "0"];
+    let traces = ReplayScratch::tool("handoff", "tenure_fixtures", &arguments);
+    let mut actions = 0;
+    for ((name, committed), answer) in TRACES.into_iter().zip(ANSWERS) {
+        let generated = traces.trace(name);
+        assert_eq!(
+            generated, committed,
+            "{name}: the committed trace differs from the model's"
+        );
+        actions += replay(&generated, answer).unwrap_or_else(|error| panic!("{name}: {error}"));
+    }
+    println!(
+        "core replay: traces={} actions={actions} agreement=all",
+        TRACES.len()
+    );
 }

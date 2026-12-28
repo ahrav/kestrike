@@ -1,13 +1,16 @@
 use super::*;
 use crate::failover::planned::machine::{
-    Certified, Deadline, Input, Planned, Position, Published, Step as Effect, Then, tests,
+    Certified, Deadline, Input, Planned, Position, Published, State as Stage, Step as Effect, Then,
+    tests,
 };
 use crate::failover::planned::request::Kind as Request;
 use crate::failover::records::{Host, ShardRecord};
 use crate::storage::checkpoint::tests::{
     land, open_suffix_under_refused_bounds, suffix_step_under_refused_bounds,
 };
-use crate::storage::checkpoint::{self, PossiblyNamed, StagedCheckpoint, SuffixBounds};
+use crate::storage::checkpoint::{
+    self, PossiblyNamed, StagedCheckpoint, SuffixBounds, WriteRefused,
+};
 use crate::storage::publish_tests::{PAGE, index_config, storage_config, storage_from};
 use crate::storage::recovery::checkpoint::Checkpoint;
 use crate::storage::recovery::delta_replay::SuffixReport;
@@ -22,12 +25,12 @@ pub(super) const TRACES: [(&str, &str, usize); 2] = [
     (
         "handoffSealed",
         include_str!("suffix_replay_fixtures/handoffSealed.itf.json"),
-        11,
+        16,
     ),
     (
         "appenderWrap",
         include_str!("suffix_replay_fixtures/appenderWrap.itf.json"),
-        17,
+        18,
     ),
 ];
 
@@ -40,6 +43,7 @@ struct Manifest {
     storage: Storage<TestPlatform>,
     bounds: SuffixBounds,
     capture: u32,
+    opened: bool,
 }
 
 fn attached(layout: Layout, session: &Session) -> Storage<TestPlatform> {
@@ -90,9 +94,11 @@ impl Manifest {
             storage,
             bounds,
             capture: 0,
+            opened: false,
         };
         world.publish(image, 0, &[]).unwrap();
         world.open(&[]).unwrap();
+        assert!(world.opened);
         world
     }
 
@@ -106,11 +112,15 @@ impl Manifest {
             self.bounds,
         )
         .0;
-        let (read, opened) = result.map_err(|error| format!("open: {error:?}"))?;
-        if !opened {
-            return Err("suffix did not open".into());
-        }
-        self.read = read;
+        let (read, opened) = match result {
+            Ok((read, true)) => (read, true),
+            Err(WriteRefused::Chain) => {
+                let read = self.client.read(Key::Shard(shard()));
+                (read.map_err(|error| format!("read: {error:?}"))?, false)
+            }
+            other => return Err(format!("open: {other:?}")),
+        };
+        (self.read, self.opened) = (read, opened);
         Ok(())
     }
 
@@ -166,8 +176,16 @@ impl Manifest {
         Ok(())
     }
 
-    fn restart(&mut self, end: u64) -> Result<(), String> {
-        let ended = (self.session.get(), end);
+    fn restart(&mut self, report: &SuffixReport) -> Result<(), String> {
+        let record = self.read.value();
+        let chain = record.ancestry.as_slice().iter();
+        let ends: Vec<_> = chain
+            .filter_map(|suffix| {
+                let read = suffix.start.max(record.cut)..suffix.end;
+                let tail = report.tails.iter().find(|tail| read.contains(&tail.lsn))?;
+                Some((suffix.session, tail.lsn))
+            })
+            .collect();
         let bumped = self
             .client
             .bump(&self.read)
@@ -181,8 +199,7 @@ impl Manifest {
             layout,
             self.read.value().checkpoint,
         );
-        self.bounds.step = 2;
-        self.open(&[ended])
+        self.open(&ends)
     }
 
     fn position(&self) -> Position {
@@ -216,10 +233,11 @@ impl Manifest {
         if version != self.read.version() || record != *self.read.value() {
             return Err("held read differs from the store".into());
         }
-        if record.cut != field(raw, "cut").as_u64().ok_or("model cut")?
-            || Some(record.checkpoint.is_some()) != field(raw, "named").as_bool()
-        {
-            return Err("checkpoint name or cut".into());
+        if record.cut != field(raw, "cut").as_u64().ok_or("model cut")? {
+            return Err("checkpoint cut".into());
+        }
+        if Some(record.checkpoint.is_some()) != field(raw, "named").as_bool() {
+            return Err("checkpoint name".into());
         }
         let mut chain = field(raw, "chain")
             .as_array()
@@ -236,12 +254,13 @@ impl Manifest {
                 })
             })
             .collect::<Result<Vec<_>, &str>>()?;
-        chain.push(Suffix {
+        let own = Suffix {
             session: session_of(after.session),
             start: after.start,
             certified: after.certified,
             end: after.reserved,
-        });
+        };
+        chain.extend(self.opened.then_some(own));
         if record.ancestry.as_slice() != chain {
             return Err("record suffix chain".into());
         }
@@ -262,7 +281,7 @@ fn expect(actual: Effect, expected: Effect) -> Result<(), String> {
 struct Drain {
     plan: Planned,
     target: Host,
-    published: Option<Effect>,
+    published: Option<ShardRecord>,
     certified: Option<Certified>,
 }
 
@@ -291,19 +310,24 @@ impl Drain {
     }
 
     fn seal(&mut self, manifest: &Manifest) -> Result<(), String> {
+        let record = self.published.take().ok_or("no Publish outcome")?;
+        let published = Published::Acknowledged(record);
         expect(
-            self.published.take().ok_or("no Publish outcome")?,
+            self.plan.step(Input::Published(published)),
             Effect::StopMutations,
         )?;
+        expect(self.plan.step(Input::Clock(2)), Effect::Seal)?;
         expect(
             self.plan.step(Input::Coverage {
                 acknowledgeable: false,
             }),
             Effect::Wait,
         )?;
-        expect(self.plan.step(Input::Clock(2)), Effect::Seal)?;
         manifest.storage.with_suffix(|log| log.seal_cut()).unwrap();
-        Ok(())
+        expect(
+            self.plan.step(Input::Suffix(manifest.position())),
+            Effect::Wait,
+        )
     }
 
     fn certify(&mut self, manifest: &mut Manifest) -> Result<(), String> {
@@ -427,6 +451,9 @@ pub(super) fn replay((name, json, steps): (&str, &str, usize)) -> Result<usize, 
             return Err(at(format!("expected event {action}, got {}", after.ev)));
         }
         let mut effect = || -> Result<(), String> {
+            if !manifest.opened {
+                return Err("step behind a refused open".into());
+            }
             match action {
                 "publish" => {
                     let cut = manifest.storage.with_suffix(|log| log.seal_cut()).unwrap();
@@ -434,9 +461,7 @@ pub(super) fn replay((name, json, steps): (&str, &str, usize)) -> Result<usize, 
                     manifest.publish(&mut image, cut, &rows)?;
                     let _ = compare_rows(&manifest, &image, raw, "base")?;
                     if let Some(drain) = &mut drain {
-                        drain.published = Some(drain.plan.step(Input::Published(
-                            Published::Acknowledged(*manifest.read.value()),
-                        )));
+                        drain.published = Some(*manifest.read.value());
                     }
                 }
                 "stopFills" if name == "handoffSealed" && drain.is_none() => {
@@ -455,19 +480,20 @@ pub(super) fn replay((name, json, steps): (&str, &str, usize)) -> Result<usize, 
                 }
                 "recover" if lost => {
                     let report = compare_rows(&manifest, &image, raw, "recovered")?;
-                    let [tail] = report.tails.as_slice() else {
-                        return Err("expected one predecessor tail".into());
-                    };
-                    manifest.restart(tail.lsn)?;
+                    manifest.restart(&report)?;
+                    if manifest.opened != (after.start + manifest.bounds.step == after.reserved) {
+                        return Err("reservation of the successor".into());
+                    }
                     appender.appended = 0;
                     lost = false;
                 }
                 _ => {
-                    if lost
-                        || drain.as_ref().is_some_and(|drain| {
-                            drain.plan.state() != crate::failover::planned::State::FillsStopped
-                        })
-                    {
+                    let admitted = drain.as_ref().is_none_or(|drain| match drain.plan.state() {
+                        Stage::FillsStopped => true,
+                        Stage::Sealed => action == "complete",
+                        _ => false,
+                    });
+                    if lost || !admitted {
                         return Err("append or medium step outside the traced window".into());
                     }
                     let step = Step::parse(action, arguments, &raw["mbt::nondetPicks"])
@@ -488,6 +514,14 @@ pub(super) fn replay((name, json, steps): (&str, &str, usize)) -> Result<usize, 
                 }
             }
             manifest.agree(raw, &after)?;
+            if !manifest.opened {
+                let log = |log: &mut SuffixLog| (log.is_open(), log.head(), log.durable());
+                let placed = manifest.storage.with_suffix(log).unwrap();
+                let model = (after.start < after.reserved, after.lsn_head, after.durable);
+                return (placed == model)
+                    .then_some(())
+                    .ok_or_else(|| "log of a refused open".into());
+            }
             manifest
                 .storage
                 .with_suffix(|log| {
@@ -519,7 +553,44 @@ fn withdrawal_instead_of_certification_disagrees_before_transfer() {
     let failure =
         tests::with_plant(tests::Plant::TransferBeforeCertify, || replay(TRACES[0])).unwrap_err();
     assert!(
-        failure.starts_with("state 10: expected Certify { end: 2 }, got Withdraw(Transfer"),
+        failure.starts_with("state 15: expected Certify { end: 3 }, got Withdraw(Transfer"),
         "{failure}"
     );
+}
+
+#[test]
+fn a_withdrawal_over_the_removal_pending_at_the_stop_disagrees_at_the_stop() {
+    let failure =
+        tests::with_plant(tests::Plant::PendingReadsSettled, || replay(TRACES[0])).unwrap_err();
+    assert_eq!(failure, "state 13: expected Wait, got Certify { end: 2 }");
+}
+
+#[test]
+fn an_altered_manifest_trace_fails_at_the_state_and_the_component_it_changes() {
+    type Edit = fn(&mut Value);
+    let rows: [(usize, &str, Edit); 6] = [
+        (1, "state 8: checkpoint cut", |trace| {
+            *var(trace, 8, "cut") = int(1);
+        }),
+        (1, "state 8: checkpoint name", |trace| {
+            *var(trace, 8, "named") = false.into();
+        }),
+        (1, "state 8: loaded base differs", |trace| {
+            var(trace, 8, "base")["#set"][0]["id"] = int(3);
+        }),
+        (1, "state 18: loaded recovered differs", |trace| {
+            var(trace, 18, "recovered")["#set"][0]["unit"] = int(3);
+        }),
+        (1, "state 18: record suffix chain", |trace| {
+            var(trace, 18, "chain")[1]["certified"] = int(4);
+        }),
+        (0, "state 16: loaded live differs", |trace| {
+            var(trace, 16, "live")["#set"][0]["key"] = int(1);
+        }),
+    ];
+    for (at, error, edit) in rows {
+        let (name, json, steps) = TRACES[at];
+        let failure = replay((name, &altered(json, edit), steps)).unwrap_err();
+        assert_eq!(failure, error, "{name}");
+    }
 }

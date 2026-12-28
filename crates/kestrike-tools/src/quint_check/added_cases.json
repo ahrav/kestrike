@@ -222,6 +222,7 @@
 {"family": "suffix", "name": "suffix-run-handoffSealed", "after": "suffix-run-handoffResumeAdmitsFill-reached"},
 {"family": "suffix", "name": "suffix-run-handoffSealed-reached", "after": "suffix-run-handoffSealed"},
 {"family": "suffix", "name": "suffix-run-appenderWrap", "after": "suffix-run-fallBackUnnames-reached"},
-{"family": "suffix", "name": "suffix-run-appenderWrap-reached", "after": "suffix-run-appenderWrap"}
+{"family": "suffix", "name": "suffix-run-appenderWrap-reached", "after": "suffix-run-appenderWrap"},
+{"family": "tenure", "name": "tenure-handoff-replay", "after": "tenure-mutant-reclaim-fenced-without-mark"}
 ]
 }
