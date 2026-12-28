@@ -4819,7 +4819,7 @@ The admission is
 `bash scripts/tool.sh verify-receipts admit --base origin/main`.
 With no
 `--ledger` it reads each ledger the list names, one path a line, and none
-while the list is empty; `--ledger <path>`, once for each, names the
+while the list is absent or empty; `--ledger <path>`, once for each, names the
 ledgers it reads in the list's place, as for a ledger the list lacks yet.
 
 A
@@ -4876,8 +4876,10 @@ gives no list to compare, which a repair of the head's file does not lift;
 a ledger that comes to hold the other kind of entries over an
 entry under a credit; a row or a lane-backed property that enters above
 `open` or `unchecked`; a row of the base that comes to read neither `open`
-nor `credited`; and a status that rises beside another edit of an
-entry of a ledger the run reads. A held property's compared items hold its
+nor `credited`; and a status that rises beside any other edit of a
+ledger the run reads: the change that raises a status writes a row's
+`status`, or the `status`, `bounds` and `check` of properties that link a
+record, and no other member of a ledger's document. A held property's compared items hold its
 `text`, `form`, `intent.kind` and `statement`, a member that a side lacks
 reading as `null`, at the commit its `check` names and against the merge
 base alike, so a change of one of them is refused by the property's id and
@@ -4916,6 +4918,30 @@ it at exit 2, naming the member. The
 hosted admission step runs `admit` with a base and no
 `--ledger` on every pull request of this repository and every push to
 `main`, so it reads the listed ledgers.
+
+The refusals join the report behind the contract comparison's. Each is one
+line on standard error, `verify-receipts: <code>: <reason>`, and one object
+of the report's `refusals`, under these codes: `ledger-link`, a link whose
+ledger, row, record, job or file does not resolve, and a row whose members
+or whose selection of tests the command `row` takes no verdict from;
+`ledger-no-link`, an entry the rule cannot read as a link; `ledger-held`, a
+status of a lane-backed property without its evidence form;
+`ledger-change`, a change under a standing credit, which the rule reads
+with a base alone; `ledger-project`, a project file of a verification
+ledger that is missing or gives no list to compare; `ledger-file`, a named
+or listed file that is no ledger; `ledger-argument`, a `--ledger` value
+that names no file of the tree or of the base; `ledger-deleted`, a ledger
+the merge base holds and the head lacks; `ledger-list`, a list that is
+malformed, names a missing path or drops a line the base's list holds. A
+row links a record of the job `workspace`, `quint`, `loom` or `tlc`, and a
+property a record of the job `quint`; a link to a record of another job is
+refused under `ledger-link`. Two notices are lines of the same form that
+refuse nothing: `ledger-left` names each property with no link and no check
+of the lane form, which the rule leaves to the formal validator, and
+`ledger-word` names an assumption of a row or an `intent.ref` that is a
+record's id in one word and so names no record. The report holds the member
+`ledgers`, the paths read, where a ledger was read. The command exits 1
+with a refusal and 0 with notices alone.
 
 ## The row judge
 
