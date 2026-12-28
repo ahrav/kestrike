@@ -245,7 +245,7 @@ fn with_volume(set: FormatSet, reads: (u32, u32), writes: (u32, u32)) -> FormatS
 fn compatibility_failures() -> (Vec<&'static str>, Vec<Decision>) {
     let current = FormatSet::current();
     let writer = with_volume(current, (2, 3), (2, 3));
-    let reader = with_volume(current, (2, 4), (2, 2));
+    let reader = with_volume(current, (2, 5), (2, 2));
     let early = with_volume(current, (2, 2), (2, 2));
     let ahead = with_volume(current, (2, 4), (4, 4));
     let mut failures = Vec::new();
@@ -398,7 +398,7 @@ fn the_format_table_reads_from_the_codecs_and_admits_itself() {
     );
     assert_eq!(compatible(&current, &current, false), Ok(()));
     let volume = current.versions(Family::VolumeRecord);
-    assert_eq!((volume.reads, volume.writes), ((2, 5), (2, 4)));
+    assert_eq!((volume.reads, volume.writes), ((2, 5), (2, 5)));
     let shard = current.versions(Family::ShardRecord);
     assert_eq!((shard.reads, shard.writes), ((2, 7), (2, 7)));
     assert_eq!(
@@ -548,9 +548,9 @@ fn a_reader_of_volume_format_4_is_admitted_beside_the_build_before_it_and_beside
 fn a_reader_of_volume_format_5_is_admitted_beside_the_build_before_it_and_beside_a_writer() {
     let current = FormatSet::current();
     let reader = with_volume(current, (2, 5), (2, 4));
-    assert_eq!(current, reader, "this build reads format 5 and writes to 4");
     let before = with_volume(current, (2, 4), (2, 4));
     let writer = with_volume(current, (2, 5), (2, 5));
+    assert_eq!(current, writer, "this build reads and writes format 5");
     let unread = Family::VolumeRecord;
     for (what, present, target, expected) in [
         ("the reader as the target", before, reader, Ok(())),
@@ -650,13 +650,10 @@ fn this_build_writes_shard_formats_2_to_7_and_is_refused_beside_a_build_whose_re
     }
 }
 
-/// This build's volume writers name a shard, which format 4 holds, so its table declares writes of volume formats
-/// 2 to 4: the gate refuses it beside a build that reads formats 2 to 3, as the target and as the present build,
-/// and admits it beside a build that reads format 4 and writes none, in both directions.
 #[test]
 fn a_build_that_reads_volume_formats_2_to_3_is_refused_beside_this_build() {
     let current = FormatSet::current();
-    let reader = with_volume(current, (2, 4), (2, 3));
+    let reader = with_volume(current, (2, 5), (2, 3));
     let before = with_volume(current, (2, 3), (2, 3));
     let unread = Family::VolumeRecord;
     for (what, present, target, expected) in [
@@ -953,24 +950,87 @@ fn checkpoint_builds(current: FormatSet) -> (FormatSet, FormatSet, FormatSet) {
     )
 }
 
+fn keyed_build(current: FormatSet) -> FormatSet {
+    let version = crate::storage::CHECKPOINT_KEYED_VERSION;
+    let keyed = Versions {
+        reads: (0, version),
+        writes: (version, version),
+    };
+    with_row(current, Family::CheckpointUnit, keyed)
+}
+
+fn marked_writer(current: FormatSet) -> FormatSet {
+    let version = crate::storage::CHECKPOINT_MARKED_VERSION;
+    let writer = Versions {
+        reads: (0, version),
+        writes: (version, version),
+    };
+    with_row(current, Family::CheckpointUnit, writer)
+}
+
 #[test]
-fn this_build_declares_writes_of_checkpoint_version_2_and_stands_beside_its_reader_alone() {
+fn this_build_reads_checkpoint_versions_0_to_3_and_writes_2_and_stands_beside_the_keyed_build_and_beside_the_writer_of_3()
+ {
     let current = FormatSet::current();
     let forms = Family::CheckpointUnit;
     let versions = current.versions(forms);
-    assert_eq!((versions.reads, versions.writes), ((0, 2), (2, 2)));
+    assert_eq!((versions.reads, versions.writes), ((0, 3), (2, 2)));
     let (form_0, both_forms, reader) = checkpoint_builds(current);
+    let (keyed, writer) = (keyed_build(current), marked_writer(current));
     let (present, target) = (
         FormatRefusal::PresentReads(forms),
         FormatRefusal::TargetReads(forms),
     );
     for (what, old, new, expected) in [
-        ("this build over its reader", reader, current, Ok(())),
+        ("this build over the keyed build", keyed, current, Ok(())),
         (
-            "this build rolled back to its reader",
+            "this build rolled back to the keyed build",
+            current,
+            keyed,
+            Ok(()),
+        ),
+        (
+            "this build over the keyed form's reader",
+            reader,
+            current,
+            Ok(()),
+        ),
+        (
+            "this build rolled back to the keyed form's reader",
             current,
             reader,
             Ok(()),
+        ),
+        ("the writer of 3 over this build", current, writer, Ok(())),
+        (
+            "the writer of 3 rolled back to this build",
+            writer,
+            current,
+            Ok(()),
+        ),
+        (
+            "the writer of 3 over the keyed build",
+            keyed,
+            writer,
+            Err(present),
+        ),
+        (
+            "the writer of 3 rolled back to the keyed build",
+            writer,
+            keyed,
+            Err(target),
+        ),
+        (
+            "the writer of 3 over the keyed form's reader",
+            reader,
+            writer,
+            Err(present),
+        ),
+        (
+            "the writer of 3 rolled back to the keyed form's reader",
+            writer,
+            reader,
+            Err(target),
         ),
         (
             "this build over a reader of both forms",
@@ -1029,7 +1089,7 @@ fn this_build_declares_writes_of_checkpoint_version_2_and_stands_beside_its_read
 fn a_peer_that_writes_family_version_1_is_refused_beside_this_build_in_both_orders() {
     let current = FormatSet::current();
     let forms = Family::CheckpointUnit;
-    assert_eq!(current.versions(forms).reads, (0, 2));
+    assert_eq!(current.versions(forms).reads, (0, 3));
     let peer = Versions {
         reads: (0, 1),
         writes: (1, 1),
@@ -1057,29 +1117,30 @@ fn a_peer_that_writes_family_version_1_is_refused_beside_this_build_in_both_orde
     }
 }
 
-/// This build is the bridge of the watermark log's formats: it reads formats 2 and 3 and writes format 2. The
-/// comparison admits it, in both directions, beside a build that reads and writes format 2 alone and beside the
-/// writer, which reads both and writes format 3. The control holds the comparison to the row: the writer beside the
-/// build of format 2 alone is refused in both directions, by the side that cannot read format 3.
+/// This build is the writer of the watermark log's formats: it reads formats 2 and 3 and writes format 3. The
+/// comparison admits it, in both directions, beside the bridge, which reads both and writes format 2, and admits
+/// the bridge beside a build that reads and writes format 2 alone. It refuses this build beside the build of
+/// format 2 alone in both directions, by the side that cannot read format 3: `PresentReads` where that build is
+/// present and `TargetReads` where it is the target.
 #[test]
-fn the_watermark_bridge_is_admitted_beside_format_2_alone_and_beside_the_writer_of_format_3() {
-    let bridge = FormatSet::current();
+fn the_watermark_writer_is_admitted_beside_the_bridge_and_refused_beside_format_2_alone() {
+    let writer = FormatSet::current();
     assert_eq!(
-        bridge.versions(Family::Watermark),
+        writer.versions(Family::Watermark),
         Versions {
             reads: (2, 3),
-            writes: (2, 2),
+            writes: (3, 3),
         },
         "this build's row"
     );
     let unread = Family::Watermark;
-    let alone = with_row(bridge, unread, Versions::one(2));
-    let writer = with_row(
-        bridge,
+    let alone = with_row(writer, unread, Versions::one(2));
+    let bridge = with_row(
+        writer,
         unread,
         Versions {
             reads: (2, 3),
-            writes: (3, 3),
+            writes: (2, 2),
         },
     );
     for (what, present, target, expected) in [
@@ -1407,20 +1468,83 @@ fn an_installed_wave_reads_a_later_host_s_build_by_the_kind_of_the_command_that_
 }
 
 #[test]
-fn the_gate_refuses_a_wave_and_a_rollback_between_this_build_and_a_build_that_reads_through_version_1_alone()
+fn the_gate_admits_this_build_beside_the_keyed_build_and_beside_the_writer_of_version_3_and_refuses_that_writer_beside_a_build_that_reads_through_version_2_alone()
  {
     let current = FormatSet::current();
     let (form_0, both_forms, reader) = checkpoint_builds(current);
+    let (keyed, writer) = (keyed_build(current), marked_writer(current));
     let (ok, no) = (Decision::Accepted, Decision::Refused(Reason::Incompatible));
     let (onto, back): (Make, Make) = (|release| start(A, release), super::baseline::rollback_of);
     for (what, command, present, target, expected) in [
-        ("onto this build over its reader", onto, reader, current, ok),
         (
-            "back from this build to its reader",
+            "onto this build over the keyed build",
+            onto,
+            keyed,
+            current,
+            ok,
+        ),
+        (
+            "back from this build to the keyed build",
+            back,
+            current,
+            keyed,
+            ok,
+        ),
+        (
+            "onto this build over the keyed form's reader",
+            onto,
+            reader,
+            current,
+            ok,
+        ),
+        (
+            "back from this build to the keyed form's reader",
             back,
             current,
             reader,
             ok,
+        ),
+        (
+            "onto the writer of 3 over this build",
+            onto,
+            current,
+            writer,
+            ok,
+        ),
+        (
+            "back from the writer of 3 to this build",
+            back,
+            writer,
+            current,
+            ok,
+        ),
+        (
+            "onto the writer of 3 over the keyed build",
+            onto,
+            keyed,
+            writer,
+            no,
+        ),
+        (
+            "back from the writer of 3 to the keyed build",
+            back,
+            writer,
+            keyed,
+            no,
+        ),
+        (
+            "onto the writer of 3 over the keyed form's reader",
+            onto,
+            reader,
+            writer,
+            no,
+        ),
+        (
+            "back from the writer of 3 to the keyed form's reader",
+            back,
+            writer,
+            reader,
+            no,
         ),
         (
             "onto this build over a reader of both forms",
@@ -1684,7 +1808,7 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
             Family::VolumeRecord,
             (
                 u32::from(records::VOLUME_VERSION),
-                u32::from(records::STAMP_VERSION),
+                u32::from(records::LIMITS_VERSION),
             ),
         ),
         (Family::CoveragePage, one(records::PAGE_VERSION.into())),
@@ -1713,7 +1837,8 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
             Family::CheckpointUnit,
             (
                 crate::storage::CHECKPOINT_WRITTEN_VERSION,
-                crate::storage::CHECKPOINT_KEPT_VERSION,
+                (crate::storage::CHECKPOINT_WRITTEN_VERSION)
+                    .max(crate::storage::CHECKPOINT_KEPT_VERSION),
             ),
         ),
         (
@@ -1744,11 +1869,10 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
         let reads = match family {
             Family::RecoveryBlock => (range.0, crate::storage::RECOVERY_SEALED_VERSION.into()),
             Family::Receipt => (range.0, crate::failover::loss::RECEIPT_CAUSE_VERSION.into()),
-            Family::CheckpointUnit => (0, crate::storage::CHECKPOINT_KEYED_VERSION),
+            Family::CheckpointUnit => (0, crate::storage::CHECKPOINT_MARKED_VERSION),
             Family::Watermark => wide(crate::storage::store::WATERMARK_READS),
             Family::Link => wide(crate::host::link::READS),
             Family::Report => wide(report::READS),
-            Family::VolumeRecord => (range.0, records::LIMITS_VERSION.into()),
             Family::Mappings => crate::bind::MAPPINGS_READS,
             _ => range,
         };
