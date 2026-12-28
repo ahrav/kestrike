@@ -764,17 +764,27 @@ Pull requests and pushes to `main` run, in dependency order:
    and `cargo test --locked --manifest-path <manifest>`: four commands in
    one shell under the step's one deadline, started as the step `measure`
    starts its two. The two packages are the driver and the check of the
-   performance contract `campaign-perf/`. Each is a Cargo workspace of its
+   performance contracts `campaign-perf/` and `campaign-perf/nvme/`. Each is a Cargo workspace of its
    own, so `clippy --workspace` and `test --workspace` build neither. A
    case of the check holds `campaign-perf/bench/workload.json` to the
    sealed `verification/measurement/targets/workload-ebs.json` but for
    five values, so a change to that file's `inputs` fails the step until
-   the copy follows. The step's `env` unsets
+   the copy follows. A second case holds
+   `campaign-perf/nvme/bench/workload.json` to the sealed
+   `verification/measurement/targets/workload-nvme.json` but for three
+   values in the same way. A third case holds
+   `campaign-perf/nvme/bench/shape.json` to the line that
+   `verification/measurement/targets/shape-records.md` states for the
+   `nvme` cells. The step's `env` unsets
    `CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG`,
    `CARGO_PROFILE_DEV_CODEGEN_UNITS` and `CARGO_INCREMENTAL`, which the
    lane exports. No case needs that: the check's build refuses an
-   environment that sets one of the three, and its cases either run it in
-   a child with a cleared environment or take that refusal. Neither
+   environment that sets one of the three, and a case that calls it does
+   one of three things. It runs the build in a child with a cleared
+   environment, or it takes that refusal, or its call in the test process
+   ends ahead of the environment check: at a `target` that is no
+   directory, at a turn that another holder keeps, or at a sync that the
+   case makes fail. Neither
    package holds a build script or a procedural macro, so the first
    variable changes no unit of theirs. In three runs of the step's text from an
    empty target directory, on an aarch64 host of 32 CPUs (Neoverse V2),
@@ -787,7 +797,11 @@ Pull requests and pushes to `main` run, in dependency order:
    so the step adds nothing to the sum of the lane's deadlines. No
    pre-push row starts the four commands. The step is their one automatic
    run, and no runner runs the lane today: run them before pushing a
-   change under `campaign-perf/` or to that sealed file.
+   change under `campaign-perf/`, to either sealed file, to
+   `shape-records.md`, to `merge.rs`, `subcommands.rs`,
+   `start-commit-recipe.md` or the merged samples fixture
+   `fixtures/merged.jsonl` of the cell, or to the tools `measure-symbols`
+   and `cargo-config`, whose words the cases read.
 
    The protocol contract case's target directory holds nothing the
    build steps built, so where that directory is empty the `contract`
@@ -2847,7 +2861,9 @@ controller.
 
 The manifest holds three platform rows: `x86_64-nitro-ebs` and one aarch64
 row per `r8gb` size, `aarch64-r8gb-4xlarge-ebs` and
-`aarch64-r8gb-8xlarge-ebs`. Each is unsupported with every envelope field
+`aarch64-r8gb-8xlarge-ebs`. Each is unsupported: the x86_64 row declares its
+envelope but for `eni` and the network function of `devices`, and the two
+aarch64 rows hold every envelope field
 empty, so no profile credits until the platform owner fills a row and sets
 `supported`. A row's envelope includes `cpu_family`, the raw `/proc/cpuinfo`
 identity lines (`CPU implementer` and `CPU part` on aarch64, `vendor_id`,
@@ -2855,7 +2871,12 @@ identity lines (`CPU implementer` and `CPU part` on aarch64, `vendor_id`,
 profile names a disposition on every row: `runs`, `pending` while the
 platform owner has not decided whether the profile runs there, or `excluded`
 when the profile does not run on that row, as the FIS profiles do not on the
-aarch64 rows because the FIS job routes to x64 hosts. `cr1-controller-reset`
+aarch64 rows because the FIS job routes to x64 hosts. `prerequisites` is
+`pending` on the x86_64 row: two of its cases need a second NUMA node, and
+the row's instance type has one. `ena-failed-start` is `pending` there as
+well: its three cases start only where the host shows the recorded network
+function under an IOMMU, the row's instance type shows none, and the row
+declares `vfio` as `noiommu`. `cr1-controller-reset`
 and `pk1-process-kill` are `pending` on every row, whatever a row's approval:
 their tenures run under fixture authority with a harness-built record and
 coverage copy, and the process-kill case kills a device-holding child outside
@@ -5253,15 +5274,21 @@ holds the tree of each pushed tip to
 `bash scripts/tool.sh pre-push-checks REMOTE` and then
 the user-wide hook, each with those bytes on its standard input through a
 pipe. An exit status of either tool other than 0 ends the hook with that status
-before the next reader starts, and the user-wide hook's exit status is the
-hook's. A reader that exits before it has read the lines decides with its
+before the next reader starts, and so does the user-wide hook's. A reader that
+exits before it has read the lines decides with its
 exit status as one that read them. A writer of the lines that fails
 otherwise, or that a signal ends, fails the push where its reader exits 0.
 A reader that leaves a process holding its standard input open and unread
 holds the hook as it would hold Git, once the lines are more than a pipe
 holds. Before it starts the tool, the hook refuses with
 exit 2 an input that holds a NUL byte, which Git writes in none of its ref
-lines, and with exit 1 an input whose read ends before the input does. The tool
+lines, and with exit 1 an input whose read ends before the input does. Behind
+its last reader the hook reads each pushed source again and refuses the push
+with exit 1 where the source names another object than its ref line gave: for
+an HTTPS remote, Git reads the source's name again behind the hook, so a commit
+made while the checks ran would go out unread. A commit made between the hook's
+read and Git's still does; `git push REMOTE ID:refs/heads/NAME`, with the
+commit's id, sends that commit alone. The tool
 `pre-push-checks` runs the checks
 `AGENTS.md` requires before a push, each in a worktree of the pushed tip that
 it adds under `TMPDIR`, or `/tmp` when `TMPDIR` is unset or empty, and removes

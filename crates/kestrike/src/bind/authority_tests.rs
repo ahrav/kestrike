@@ -1,5 +1,5 @@
 use super::authority::AttachAuthority;
-use super::fixture::{Fixture, StandInType};
+use super::fixture::{Fixture, StandInType, remove_unmounted};
 use super::mappings_tests;
 use super::record_step::{RecordStep, SCRIPT, Script, Scripted, scripted_run};
 use super::{Mappings, Metadata, OwnerLock};
@@ -77,15 +77,15 @@ impl Setup {
     /// Assigning the lock of `root` to `self.lock` drops the setup's lock before `OwnerLock::acquire(&self.state)`
     /// runs.
     pub(crate) fn relock(&mut self) {
-        self.lock = OwnerLock::acquire(&self.root).unwrap();
-        self.lock = OwnerLock::acquire(&self.state).unwrap();
+        self.lock = super::fixture::acquired_once_free(&self.root).unwrap();
+        self.lock = super::fixture::acquired_once_free(&self.state).unwrap();
     }
 }
 impl Drop for Setup {
     /// A panicking test keeps its own panic: the removal's error is checked only outside an unwind.
     fn drop(&mut self) {
-        let state = fs::remove_dir_all(&self.state);
-        let parent = fs::remove_dir_all(&self.parent);
+        let state = remove_unmounted(&self.state);
+        let parent = remove_unmounted(&self.parent);
         if !std::thread::panicking() {
             state.and(parent).unwrap();
         }
@@ -6438,7 +6438,7 @@ fn the_owner_lock_refuses_a_held_directory_of_a_served_or_unread_type_ahead_of_i
     let acquired = |answer: Option<TypeAnswer>| {
         DIRECTORY_TYPE.set(answer.map(|answer| ((meta.dev(), meta.ino()), answer)));
         let reader = StandInType::set(directory_reads);
-        let acquired = OwnerLock::acquire(&state)
+        let acquired = super::fixture::acquired_once_free(&state)
             .map(drop)
             .map_err(|error| error.kind());
         drop(reader);

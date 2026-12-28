@@ -32,7 +32,8 @@
 //!   the in-flight limit or the start window leaves out after a charged fresh need took the in-flight unit or the
 //!   start credit; a start past the in-flight limit whose new attach a hold or the full window would stop with a
 //!   unit free is judged by that hold or window, as FRESH-FIRST states. When a hold or warm-up withholds an
-//!   `Enrolling` shard's step, the plan's holds report it.
+//!   `Enrolling` shard's step, the plan's holds report it. A standby need's start whose new attach the zone host hold
+//!   stops while the operator hold is off also carries `NoEligibleHost`, behind the host-side blocker.
 //!   [`ZoneStatus::inflight`] counts the units in flight before the plan. For a start,
 //!   `Zone::admit` counts those units and, ahead of the start, one for each fresh need it charged (FRESH-FIRST in
 //!   `plan`) and one for each reservation it admitted, one the plan then withholds included; a start on a slot that
@@ -102,7 +103,10 @@ pub enum EnrollPhase {
 pub enum ShardState {
     /// A `Shared` record names a standby whose host reads live and has a live attach of the active volume with its
     /// pair enrolled for that attach, or the record states `Instance` or `Attached` reach at `E > 0` while its
-    /// owner's report is fresh or the loop is in warm-up.
+    /// owner's report is fresh or the loop is in warm-up. A `Shared` row in this state carries `Closed::EntryCap`
+    /// while the owner's attach is live and the active volume's record has no row for a mark the takeover fence
+    /// owes (`Zone::fence_capped`), with `Blocker::AttachClosed` unless QUORUM-PREMISE names the row beside a lost
+    /// owner.
     Protected,
     /// The store holds no shard record and the census no slot for the shard, or the record is at `E = 0`.
     Initial,
@@ -203,7 +207,8 @@ pub enum Blocker {
     /// freed place took the in-flight unit or the start credit that re-reservation needed.
     CensusFull,
     /// The zone has zero live, active non-owner hosts, or `Zone::opens` refuses every live candidate for a new
-    /// attach, including the census slot's own host.
+    /// attach, including the census slot's own host, or the zone host hold blocks a standby need's new attach
+    /// while the operator hold is off.
     NoEligibleHost,
     AttachClosed,
     /// Every remaining candidate lacks recovery or attachment headroom.

@@ -1063,6 +1063,21 @@ pub enum StandbyRefusal {
     SingleReach,
 }
 
+/// [`enroll_standby`] records any supplied `StatedLimits` in the pair it adds for the holder.
+pub struct Enrolling<'h>(&'h Holder, Option<crate::failover::records::StatedLimits>);
+
+impl<'h> From<&'h Holder> for Enrolling<'h> {
+    fn from(holder: &'h Holder) -> Self {
+        Self(holder, None)
+    }
+}
+
+impl<'h> From<(&'h Holder, crate::failover::records::StatedLimits)> for Enrolling<'h> {
+    fn from((holder, limits): (&'h Holder, crate::failover::records::StatedLimits)) -> Self {
+        Self(holder, Some(limits))
+    }
+}
+
 /// Enrolls the standby `holder`'s pair for its live attach in the record of the shard's active volume, and returns
 /// that pair. It reads the volume record, then the shard record, refuses unless they pass STANDBY-TENURE and
 /// `serving`, refuses before `persist` when the host has no live attach or the record holds [`Bounds::pair_cap`]
@@ -1086,14 +1101,15 @@ pub enum StandbyRefusal {
 /// refusals of [`VolumeRecord::enroll`], then `Write`. After enrollment, the shard write-back returns `Tenure` for a
 /// lost version condition and `Write` for any other store error, and the page 0 check can return `Records` or
 /// `Tenure`. A full record returns `Binding` if its live attach entry binds an instance other than the holder's.
-pub fn enroll_standby<S: Store, L: WatermarkLog>(
+pub fn enroll_standby<'h, S: Store, L: WatermarkLog>(
     _gate: &StandbyGate,
     shard: Shard,
-    holder: &Holder,
+    holder: impl Into<Enrolling<'h>>,
     bounds: &Bounds,
     client: &mut Client<S, L>,
     persist: impl FnOnce(ReservationKey) -> Result<LocalRecord, AdmissionError>,
 ) -> Result<Pair, StandbyRefusal> {
+    let Enrolling(holder, limits) = holder.into();
     let read = client
         .read::<VolumeRecord>(Key::Volume(holder.volume))
         .map_err(StandbyRefusal::Records)?;
@@ -1129,7 +1145,7 @@ pub fn enroll_standby<S: Store, L: WatermarkLog>(
     }
     let pair = record.pair();
     let enrolled = (read.value())
-        .enroll(holder.host, pair, bounds)
+        .enroll_stating(holder.host, pair, limits, bounds)
         .map_err(StandbyRefusal::Enrollment)?;
     let written = match enrolled {
         Some(next) => Some(client.replace(&read, next).map_err(StandbyRefusal::Write)?),
@@ -1350,6 +1366,19 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         resends: &mut Resends<'_>,
     ) -> Result<Read<R>, StoreError> {
         self.client.read_resent(key, resends)
+    }
+
+    pub(crate) fn read_all_resent<R: Tracked>(
+        &mut self,
+        keys: &[Key],
+        bytes: usize,
+        resends: &mut Resends<'_>,
+    ) -> Vec<Result<Read<R>, StoreError>> {
+        self.client.read_all_resent(keys, bytes, resends)
+    }
+
+    pub(crate) fn width(&self, bytes: usize) -> usize {
+        self.client.width(bytes)
     }
 
     /// The reconciler supplies its cached census to `Client::read_census` as the decoding memo and replaces the cache

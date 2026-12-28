@@ -1,4 +1,5 @@
 use std::cell::{Cell, RefCell};
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -8,7 +9,7 @@ use super::tests::{
 };
 use super::{Attachment, Served, Teardown, Unbrought, bring_up, recovery_line, serve, teardown};
 use crate::failover::fresh::tests::registrant;
-use crate::failover::records::{ShardRecord, VolumeRecord};
+use crate::failover::records::{FIRST_SLOT_UNIT, Layout, ShardRecord, VolumeRecord, delta_blocks};
 use crate::failover::restart::tests::{own, shard_now, volume_id};
 use crate::failover::retire::Target;
 use crate::failover::serving::{Cause, Deposing, Event, State};
@@ -24,7 +25,7 @@ use crate::net::link::{Faults, Landed, LinkEnd, Net, network};
 use crate::net::owner_tests::{Mux, collect, sourced_client};
 use crate::net::ownership::{ActivatedEpoch, session_of};
 use crate::net::{Client, Outcome as Fetched, Owner, Releases, RequestId, SessionState};
-use crate::storage::device::sim::{Fault, Media, SimControl, SimDisk, Unwind};
+use crate::storage::device::sim::{Fault, Media, SimControl, SimDisk, Stage as Ready, Unwind};
 use crate::storage::gate_fixture::Ticking;
 use crate::storage::gate_fixture::{Control, OwnerClock, Reserving, Strategy, arena_with};
 use crate::storage::portable::scripted::{ClockScript, ScriptedClock, TEST_EARLIEST};
@@ -87,6 +88,28 @@ pub(crate) struct Rounds<'w> {
     pub(crate) clock_reads: Rc<Cell<u32>>,
     /// Microseconds added to every round's time, so a test can move the clock past the round bound.
     pub(crate) skip: Cell<u64>,
+    /// `Some(units)` arms the rounds: each round calls [`end_second_use`] over `units` until it returns `true`.
+    once: RefCell<Option<Range<u64>>>,
+}
+
+pub(crate) fn journal_units(layout: &Layout) -> Range<u64> {
+    layout.units - delta_blocks(layout)..layout.units
+}
+
+/// Injects `DeviceStatus::Kernel(-5)` into at most one pending write whose first unit lies in `units`. The function
+/// returns `true` exactly when a write receives the fault.
+pub(crate) fn end_second_use(control: &SimControl, units: &Range<u64>) -> bool {
+    let ready = control.ready(Ready::Execute);
+    let candidates = control.candidates(Ready::Execute);
+    for (token, candidate) in ready.into_iter().zip(candidates) {
+        let [.., write, _, _, high, mid, low] = candidate.0;
+        let unit = u64::from(u32::from_be_bytes([0, high, mid, low]));
+        let failure = Fault::Status(DeviceStatus::Kernel(-5));
+        if write == 1 && units.contains(&unit) && control.try_fault(token, failure).is_ok() {
+            return true;
+        }
+    }
+    false
 }
 
 /// The `u64` argument is the round number.
@@ -168,11 +191,26 @@ impl Rounds<'_> {
         self.now.set(now);
         self.net.borrow_mut().advance(turn);
         self.client.borrow_mut().poll(now);
+        let planted =
+            (self.once.borrow().as_ref()).is_some_and(|units| end_second_use(&self.control, units));
+        if planted {
+            self.once.replace(None);
+        }
         if !self.frozen.get() {
             self.control.tick(64);
         }
         self.turn.set(turn + 1);
         now
+    }
+
+    /// `write_once` targets writes to `layout`'s checkpoint slots and delta blocks for fault injection.
+    pub(crate) fn write_once(&self, layout: &Layout) {
+        self.once.replace(Some(FIRST_SLOT_UNIT..layout.units));
+    }
+
+    /// `write_journal_once` targets writes to `layout`'s delta blocks for fault injection.
+    pub(crate) fn write_journal_once(&self, layout: &Layout) {
+        self.once.replace(Some(journal_units(layout)));
     }
 
     /// Replaces the faults of the link's direction toward the client.
@@ -679,6 +717,7 @@ fn staged_on<D: crate::storage::Disk, C, R>(
         dropped: Dropped::default(),
         clock_reads,
         skip: Cell::new(0),
+        once: RefCell::new(None),
     };
     let endpoint = endpoint_on(&wire, &receive, owner_end);
     let mut budget = EngineBudget::new(1 << 26);
