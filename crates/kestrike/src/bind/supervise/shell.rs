@@ -107,7 +107,7 @@ use crate::failover::records::VolumeId;
 use crate::failover::report::{Ended, Phase};
 use crate::host::agent::RESTART_GRACE_US;
 use crate::host::incarnation::OPEN;
-use crate::host::link::{Incarnation, Status, StatusCell};
+use crate::host::link::{Incarnation, LinkError, Status, StatusCell};
 use crate::host::supervise::{
     BACKOFF_CAP_US, BACKOFF_US, Core, Event, Output, PUBLISH_TRIES, Policy, State, Terms,
     Unpublished,
@@ -692,8 +692,21 @@ impl Shell<'_> {
                 }
                 Ok(status) => status,
                 Err(refused) => {
+                    let versioned = refused == LinkError::Version;
+                    if versioned {
+                        self.cell.count_other_version();
+                        if std::mem::replace(&mut child.versioned, true) {
+                            continue;
+                        }
+                    }
+                    let counted = match versioned {
+                        true => {
+                            "; the child's later frames of another link version are counted and not said"
+                        }
+                        false => "",
+                    };
                     self.say(format_args!(
-                        "a frame of incarnation {}'s status pipe is refused and dropped: {refused:?}",
+                        "a frame of incarnation {}'s status pipe is refused and dropped: {refused:?}{counted}",
                         running.get()
                     ));
                     continue;

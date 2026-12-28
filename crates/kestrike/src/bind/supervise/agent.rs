@@ -40,7 +40,9 @@
 //!   directory the supervisor's record holds (`report::install`). The period is the status period, one
 //!   second, a lab host's working value. The file holds the latest seal alone, and no seal is made for a
 //!   status's sake: an entry stands in it only where a seal was due while the agent held the entry's status
-//!   fresh and unreplaced, or held it latched. This agent is given no sync, so its latch keeps every final
+//!   fresh and unreplaced, held it latched, or kept it as a tenure's last status whose count of refused
+//!   capture starts stands above what a sealed report carried for that tenure.
+//!   This agent is given no sync, so its latch keeps every final
 //!   held status (HELD-RESTART-LATCH of `host::agent`), and each seal carries that status's entry outside
 //!   the freshness rule: through a successor's `Starting` status labelled `held` for up to the restart
 //!   grace, and for as long as no later start publishes a status. A refused seal and a failed install are
