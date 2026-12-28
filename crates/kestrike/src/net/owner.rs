@@ -2070,6 +2070,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.put.turn_copy_bytes()
     }
 
+    #[cfg(test)]
+    pub(crate) fn receive_pool(&self) -> &'m PacketPool<'a> {
+        self.receive
+    }
+
     /// Steps the last turn's maintenance call spent, zero for a turn that made none, and whether its allowance stopped the call in front of a stage it could not fund.
     #[cfg(test)]
     pub(crate) fn maintain_spent(&self) -> (usize, bool) {
