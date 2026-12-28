@@ -1,0 +1,253 @@
+use std::path::{Component, Path};
+
+use crate::measure::input;
+use crate::measure::reader::{self, Value};
+use crate::measure::sha256;
+use crate::measure::workload::Workload;
+
+const FILE_MAX_BYTES: u64 = 1 << 26;
+const FORM: u64 = 1;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Metric {
+    Hit,
+    Fill,
+    Mixed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Load {
+    Saturation,
+    Half,
+    Ninety,
+}
+
+pub(super) struct Doc {
+    pub(super) name: String,
+    pub(super) value: Value,
+}
+
+impl Doc {
+    pub(super) fn at(&self, path: &str) -> Result<&Value, String> {
+        let step = |value: &'_ Value, key: &str| match value {
+            Value::Object(held) => held.iter().position(|(name, _)| name == key),
+            Value::Array(items) => key.parse().ok().filter(|at| *at < items.len()),
+            _ => None,
+        };
+        let lacks = || format!("{} lacks the member {path}", self.name);
+        path.split('.').try_fold(&self.value, |value, key| {
+            let at: usize = step(value, key).ok_or_else(lacks)?;
+            match value {
+                Value::Object(held) => Ok(&held[at].1),
+                Value::Array(items) => Ok(&items[at]),
+                _ => Err(lacks()),
+            }
+        })
+    }
+
+    fn other(&self, path: &str, form: &str) -> String {
+        format!("{} holds no {form} at {path}", self.name)
+    }
+
+    pub(super) fn text(&self, path: &str) -> Result<&str, String> {
+        match self.at(path)? {
+            Value::Text(text) => Ok(text),
+            _ => Err(self.other(path, "text")),
+        }
+    }
+
+    pub(super) fn number(&self, path: &str) -> Result<u64, String> {
+        match self.at(path)? {
+            Value::Integer(number) => Ok(*number),
+            _ => Err(self.other(path, "whole number")),
+        }
+    }
+
+    pub(super) fn count(&self, path: &str) -> Result<usize, String> {
+        match self.at(path)? {
+            Value::Array(items) => Ok(items.len()),
+            _ => Err(self.other(path, "list")),
+        }
+    }
+
+    fn exactly(&self, path: &str, keys: &[&str]) -> Result<(), String> {
+        let value = match path {
+            "" => &self.value,
+            path => self.at(path)?,
+        };
+        let Value::Object(held) = value else {
+            return Err(self.other(path, "object"));
+        };
+        let unknown = held.iter().find(|(name, _)| !keys.contains(&name.as_str()));
+        match unknown {
+            Some((name, _)) => Err(format!("{} holds the unknown member {name:?}", self.name)),
+            None => Ok(()),
+        }
+    }
+}
+
+pub(super) struct Side {
+    pub(super) record: Doc,
+    pub(super) condition: Doc,
+    pub(super) conditioned_us: u64,
+    pub(super) released_us: u64,
+    pub(super) first_us: u64,
+}
+
+pub(super) struct Pair {
+    pub(super) raw_first: bool,
+    pub(super) raw: Option<Side>,
+    pub(super) cache: Option<Side>,
+}
+
+pub(super) struct Series {
+    pub(super) name: String,
+    pub(super) sha256: String,
+    pub(super) metric: Metric,
+    pub(super) load: Load,
+    pub(super) condition: String,
+    pub(super) commit: String,
+    pub(super) executable: String,
+    pub(super) workload: Workload,
+    pub(super) sizes: Workload,
+    pub(super) set: u64,
+    pub(super) pairs: Vec<Pair>,
+}
+
+struct Reader<'r> {
+    dir: &'r Path,
+    doc: Doc,
+}
+
+impl Reader<'_> {
+    fn bytes(&self, path: &str) -> Result<(String, Vec<u8>), String> {
+        self.doc.exactly(path, &["file", "sha256"])?;
+        let file = self.doc.text(&format!("{path}.file"))?;
+        let digest = self.doc.text(&format!("{path}.sha256"))?;
+        let mut steps = Path::new(file).components();
+        let inside = steps.all(|step| matches!(step, Component::Normal(_)));
+        if file.is_empty() || !inside {
+            let why = format!("{path} names {file:?}, outside the series' directory");
+            return Err(why);
+        }
+        let bytes = input::file(&self.dir.join(file), FILE_MAX_BYTES);
+        let bytes = bytes.map_err(|why| format!("{file}: {why}"))?;
+        match sha256::hex(&bytes) == digest {
+            true => Ok((file.to_owned(), bytes)),
+            false => Err(format!("{file} has another SHA-256 than the series states")),
+        }
+    }
+
+    fn record(&self, path: &str) -> Result<Doc, String> {
+        let (name, bytes) = self.bytes(path)?;
+        let value = reader::parse(&bytes).map_err(|fault| format!("{name}: {fault}"))?;
+        let record = Doc { name, value };
+        match record.number("form")? {
+            FORM => Ok(record),
+            form => Err(format!("{} is of the unknown form {form}", record.name)),
+        }
+    }
+
+    fn workload(&self, path: &str) -> Result<Workload, String> {
+        let (name, bytes) = self.bytes(path)?;
+        Workload::read(&bytes).map_err(|refusal| format!("{name}: {refusal}"))
+    }
+
+    fn side(&self, path: &str, more: &[&str]) -> Result<Option<Side>, String> {
+        if *self.doc.at(path)? == Value::Null {
+            return Ok(None);
+        }
+        let instants = ["conditioned_us", "released_us", "first_us"];
+        let own = [&["record", "condition"], &instants[..], more].concat();
+        self.doc.exactly(path, &own)?;
+        let instant = |name: &str| self.doc.number(&format!("{path}.{name}"));
+        Ok(Some(Side {
+            record: self.record(&format!("{path}.record"))?,
+            condition: self.record(&format!("{path}.condition"))?,
+            conditioned_us: instant(instants[0])?,
+            released_us: instant(instants[1])?,
+            first_us: instant(instants[2])?,
+        }))
+    }
+
+    fn pair(&self, at: usize) -> Result<Pair, String> {
+        let path = format!("pairs.{at}");
+        self.doc.exactly(&path, &["first", "raw", "cache"])?;
+        let raw_first = match self.doc.text(&format!("{path}.first"))? {
+            "raw" => true,
+            "cache" => false,
+            other => return Err(format!("{path}.first reads {other:?}, not raw or cache")),
+        };
+        Ok(Pair {
+            raw_first,
+            raw: self.side(&format!("{path}.raw"), &[])?,
+            cache: self.side(&format!("{path}.cache"), &["busy"])?,
+        })
+    }
+}
+
+impl Series {
+    pub(super) fn read(path: &Path) -> Result<Series, String> {
+        let name = path.display().to_string();
+        let bytes = input::file(path, FILE_MAX_BYTES);
+        let read = bytes.and_then(|bytes| Series::of(path, &name, &bytes));
+        read.map_err(|why| format!("{name}: {why}"))
+    }
+
+    fn of(path: &Path, name: &str, bytes: &[u8]) -> Result<Series, String> {
+        let value = reader::parse(bytes).map_err(|fault| fault.to_string())?;
+        let doc = Doc {
+            name: "the series".to_owned(),
+            value,
+        };
+        let keys = [
+            "form",
+            "metric",
+            "load",
+            "burst_s",
+            "condition",
+            "build",
+            "workload",
+            "sizes",
+            "ceiling",
+            "pairs_set",
+            "pairs",
+        ];
+        doc.exactly("", &keys)?;
+        doc.exactly("build", &["commit", "executable_sha256"])?;
+        doc.exactly("ceiling", &["sweeps", "point"])?;
+        if doc.number("form")? != FORM {
+            return Err("its form is not 1".to_owned());
+        }
+        let metric = match doc.text("metric")? {
+            "hit" => Metric::Hit,
+            "fill" => Metric::Fill,
+            "mixed" => Metric::Mixed,
+            other => return Err(format!("{other:?} is no metric")),
+        };
+        let load = match doc.text("load")? {
+            "saturation" => Load::Saturation,
+            "half" => Load::Half,
+            "ninety" => Load::Ninety,
+            other => return Err(format!("{other:?} is no load")),
+        };
+        let parent = path.parent().filter(|dir| !dir.as_os_str().is_empty());
+        let dir = parent.unwrap_or(Path::new("."));
+        let reader = Reader { dir, doc };
+        let doc = &reader.doc;
+        let pairs = (0..doc.count("pairs")?).map(|at| reader.pair(at));
+        Ok(Series {
+            name: name.to_owned(),
+            sha256: sha256::hex(bytes),
+            metric,
+            load,
+            condition: doc.text("condition")?.to_owned(),
+            commit: doc.text("build.commit")?.to_owned(),
+            executable: doc.text("build.executable_sha256")?.to_owned(),
+            workload: reader.workload("workload")?,
+            sizes: reader.workload("sizes")?,
+            set: doc.number("pairs_set")?,
+            pairs: pairs.collect::<Result<_, _>>()?,
+        })
+    }
+}

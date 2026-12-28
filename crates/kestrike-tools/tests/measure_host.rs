@@ -1106,7 +1106,10 @@ fn a_faulty_call_exits_2_by_its_reason_and_writes_no_record() {
         let at = words.iter().position(|word| word == flag);
         at.expect("the call holds the flag") + 1
     };
-    let mut faults = vec![(vec!["measure-host".into()], "the first word is not judge")];
+    let mut faults = vec![(
+        vec!["measure-host".into()],
+        "the first word is not judge or share",
+    )];
     for row in FAULTS.lines() {
         let [flag, value, reason] = cells(row);
         let mut faulty = words.clone();

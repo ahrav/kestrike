@@ -4861,6 +4861,28 @@ who owns the state directories. It starts no owner, and no program of the reposi
 - Compare two records only where `instance_type`, the drives, `workload_sha256` and `shape` agree and
   `instance_type` is not null. The record states no condition of the drives, so the caller holds it alike.
 
+### Series of raw and cache runs
+
+```sh
+bash scripts/tool.sh measure-host share --series FILE [--series FILE]... --record FILE
+```
+
+`share` reads runs of the raw drives and of the cache in pairs and refuses sides that do not compare. It starts
+no run. A series file holds one metric (`hit`, `fill` or `mixed`), one load (`saturation`, `half` or `ninety`) and
+one build, and names each record by a file under its own directory with that file's SHA-256. `measure-host share`
+without words prints the words of a refusal and the exit codes.
+
+- Two sides of unequal settings refuse the whole call, with both sides' settings printed: a ratio of such sides
+  compares nothing. The settings are the instance, the boot, the drives by serial and namespace, the span, the
+  condition, the mix and pattern, the sizes, the offered rate, the planned length and, where a side writes, what
+  the drive reports of its write cache.
+- One series holds one build, one shape and one value each of `compare`, `clock`, `journal` and `run_phases`. The
+  record names them, `unstated` where the host's record has no such member.
+- Set `pairs_set` ahead of the first run. A series of another count is refused, so a run that went badly cannot be
+  left out unseen.
+- The three instants of a side are microseconds of `CLOCK_MONOTONIC`: the end of its condition, its release and its
+  first request. They hold the order that the series states.
+
 ## The raw drive words
 
 `measure-raw` without a word is sized by a workload file and stays the raw side of the sealed rows.

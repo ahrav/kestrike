@@ -1,0 +1,38 @@
+use super::pairs::Judged;
+use crate::measure::tape::quoted;
+use crate::tools::measure_pair::object;
+
+pub(super) fn members<'m>(members: impl IntoIterator<Item = (&'m str, String)>) -> String {
+    let members = members.into_iter();
+    object(members.map(|(name, value)| (name.to_owned(), value)))
+}
+
+impl Judged {
+    fn stated(&self, name: &str) -> String {
+        let build = self.build.as_ref();
+        quoted(build.map_or("unstated", |build| build.get(name)))
+    }
+}
+
+pub(super) fn series(judged: &Judged) -> String {
+    let series = &judged.series;
+    let (metric, load) = series.words();
+    members([
+        ("sha256", quoted(&series.sha256)),
+        ("metric", quoted(metric)),
+        ("load", quoted(load)),
+        ("condition", quoted(&series.condition)),
+        (
+            "population",
+            series.workload.population_objects().to_string(),
+        ),
+        ("commit", quoted(&series.commit)),
+        ("executable_sha256", quoted(&series.executable)),
+        ("shape", judged.stated("shape")),
+        ("compare", judged.stated("compare")),
+        ("clock", judged.stated("clock")),
+        ("journal", judged.stated("journal")),
+        ("run_phases", judged.stated("phases")),
+        ("pairs_set", series.set.to_string()),
+    ])
+}

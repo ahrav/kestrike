@@ -217,7 +217,7 @@ fn shown(value: &Value) -> String {
     }
 }
 
-fn volume(serial: &str) -> Option<&str> {
+pub(super) fn volume(serial: &str) -> Option<&str> {
     let digits = serial.strip_prefix("vol-").or(serial.strip_prefix("vol"))?;
     let hex = digits.bytes().all(|byte| byte.is_ascii_hexdigit());
     (hex && !digits.is_empty()).then_some(digits)

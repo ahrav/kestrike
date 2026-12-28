@@ -16,7 +16,7 @@ macro_rules! members {
     };
 }
 
-fn or_null<T: ToString>(value: Option<T>) -> String {
+pub(super) fn or_null<T: ToString>(value: Option<T>) -> String {
     value.map_or("null".to_owned(), |value| value.to_string())
 }
 

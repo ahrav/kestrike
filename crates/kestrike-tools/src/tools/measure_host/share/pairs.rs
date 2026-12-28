@@ -1,0 +1,138 @@
+use super::super::unit::{Refusal, refusal};
+use super::series::{Pair, Series, Side};
+use super::settings::{self, Settings};
+
+const PAIRS_LEAST: usize = 10;
+
+pub(super) struct Judged {
+    pub(super) series: Series,
+    pub(super) build: Option<Settings>,
+}
+
+fn unread(why: String) -> Refusal {
+    refusal("unread", why)
+}
+
+fn cut(side: &Side) -> Result<Option<String>, String> {
+    for record in [&side.condition, &side.record] {
+        if record.number("exit")? != 0 {
+            let refusal = settings::shown(record.at("refusal")?);
+            return Ok(Some(format!(
+                "{} ended with exit 1: {refusal}",
+                record.name
+            )));
+        }
+    }
+    Ok(None)
+}
+
+impl Series {
+    fn compared(
+        &self,
+        (at, pair): (usize, &Pair),
+        build: &mut Option<Settings>,
+    ) -> Result<(), Refusal> {
+        let name = |side: &str| format!("the {side} side of pair {}", at + 1);
+        let whole = |side: &Side| cut(side).map(|cut| cut.is_none());
+        let mut sides = Vec::new();
+        if let Some(raw) = &pair.raw
+            && whole(raw).map_err(unread)?
+        {
+            sides.push((raw, settings::raw(name("raw"), raw, self).map_err(unread)?));
+        }
+        if let Some(cache) = &pair.cache
+            && whole(cache).map_err(unread)?
+        {
+            let side = settings::cache(name("cache"), cache, self);
+            sides.push((cache, side.map_err(unread)?));
+            self.built(name("cache"), cache, build)?;
+        }
+        for (side, settings) in &sides {
+            let of = format!("the condition {}", side.condition.name);
+            let made = settings::condition(of, &side.condition).map_err(unread)?;
+            made.alike(settings)?;
+        }
+        match &sides[..] {
+            [(_, raw), (_, cache)] => raw.alike(cache),
+            _ => Ok(()),
+        }
+    }
+
+    fn built(&self, of: String, cache: &Side, build: &mut Option<Settings>) -> Result<(), Refusal> {
+        let own = settings::build(of, &cache.record).map_err(unread)?;
+        if [own.get("commit"), own.get("executable")] != [&self.commit, &self.executable] {
+            let (commit, executable) = (own.get("commit"), own.get("executable"));
+            let why = format!(
+                "the series is of the build {} with the executable {}, and a cache side of the \
+                 build {commit} with the executable {executable}",
+                self.commit, self.executable
+            );
+            return Err(refusal("unlike", why));
+        }
+        match build {
+            Some(first) => first.alike(&own),
+            None => {
+                *build = Some(own);
+                Ok(())
+            }
+        }
+    }
+
+    fn ordered(&self) -> Result<(), Refusal> {
+        let mut last = 0;
+        for (at, pair) in self.pairs.iter().enumerate() {
+            let raw = pair.raw.as_ref();
+            let cache = pair.cache.as_ref();
+            let sides = if pair.raw_first {
+                [raw, cache]
+            } else {
+                [cache, raw]
+            };
+            for side in sides.into_iter().flatten() {
+                let own = [side.conditioned_us, side.released_us, side.first_us];
+                if !own.is_sorted() {
+                    let why = format!(
+                        "a side of pair {} was conditioned, released and first asked at {own:?}",
+                        at + 1
+                    );
+                    return Err(refusal("order", why));
+                }
+                if side.conditioned_us <= last {
+                    let why = format!(
+                        "a side of pair {} was conditioned at {}, ahead of a first request at {last} \
+                         of a side that the series puts before it",
+                        at + 1,
+                        side.conditioned_us
+                    );
+                    return Err(refusal("order", why));
+                }
+                last = side.first_us;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn judged(self) -> Result<Judged, Refusal> {
+        if !["fresh", "preconditioned"].contains(&self.condition.as_str()) {
+            let why = format!("no share is read under the condition {}", self.condition);
+            return Err(refusal("condition", why));
+        }
+        let (named, set) = (self.pairs.len(), self.set);
+        if named < PAIRS_LEAST || named as u64 != set {
+            let why = format!(
+                "it holds {named} pairs where {set} were set ahead of the first run, and \
+                 {PAIRS_LEAST} are the least"
+            );
+            return Err(refusal("count", why));
+        }
+        self.ordered()?;
+        let mut build = None;
+        for (at, pair) in self.pairs.iter().enumerate() {
+            self.compared((at, pair), &mut build)?;
+        }
+        Ok(Judged {
+            series: self,
+            build,
+        })
+    }
+}

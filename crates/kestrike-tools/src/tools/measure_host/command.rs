@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use super::NAME;
 use super::figure::Figures;
 use super::record;
+use super::share;
 use super::unit::{self, Host};
 use crate::measure::workload::Workload;
 use crate::measure::{input, sha256};
@@ -35,6 +36,8 @@ const USAGE: &str = "\
 usage: measure-host judge --owners N --unit DIR=SERIAL [--unit DIR=SERIAL]... --run RUN
                           --cycle CYCLE --workload FILE --commit COMMIT --executable SHA256
                           --record FILE [--generator-ppm PPM] [--burst-s N] [--burst-bytes N]
+       measure-host share --series FILE [--series FILE]... --record FILE
+share holds series of raw and cache runs to one another, and measure-host share alone prints its text.
 On the measurement road this tool stands behind kestrike-measure and ahead of measure-trace:
 docs/agents/tools.md, section The measurement road.
 judge gives one figure for the N owners that ran in step on this host in this boot, each one run of
@@ -106,7 +109,7 @@ fn unit(word: &OsString) -> Option<(PathBuf, String)> {
 
 fn arguments(args: &[OsString]) -> Result<Asked, String> {
     let Some((_, rest)) = args.split_first().filter(|(word, _)| *word == "judge") else {
-        return Err("the first word is not judge".to_owned());
+        return Err("the first word is not judge or share".to_owned());
     };
     let (mut units, mut others) = (Vec::new(), Vec::new());
     let mut words = rest.iter();
@@ -187,11 +190,14 @@ fn prepared(args: &[OsString]) -> Result<Call, String> {
     Ok((asked, workload, unit::host()?))
 }
 
-fn said(text: &str) {
+pub(super) fn said(text: &str) {
     let _ = emit(io::stderr().as_fd(), &format!("{NAME}: {text}\n"));
 }
 
 pub fn run(_top: &Path, args: &[OsString]) -> u8 {
+    if let Some((_, rest)) = args.split_first().filter(|(word, _)| *word == "share") {
+        return share::run(rest);
+    }
     let call = match prepared(args) {
         Ok(call) => call,
         Err(why) => {

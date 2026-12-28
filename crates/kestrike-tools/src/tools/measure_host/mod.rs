@@ -7,6 +7,8 @@ mod figure;
 #[cfg(target_os = "linux")]
 mod record;
 #[cfg(target_os = "linux")]
+mod share;
+#[cfg(target_os = "linux")]
 mod unit;
 
 #[cfg(target_os = "linux")]
