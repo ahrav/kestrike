@@ -225,6 +225,8 @@ mod unlisted_standby_tests;
 #[cfg(test)]
 mod volume_tests;
 #[cfg(test)]
+mod walk_tests;
+#[cfg(test)]
 mod wave_tests;
 #[cfg(test)]
 mod zone_tests;

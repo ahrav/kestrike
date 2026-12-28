@@ -2160,7 +2160,15 @@ impl Fleet<'_> {
             if let Some((volume, instance)) = planted {
                 let _ = calls.attach(volume, instance);
             }
+            let round = self.round.saturating_sub(self.host_start);
+            let first = self.waves.lost.iter().all(|&lost| lost > round);
+            let fits = self
+                .waves
+                .walk
+                .as_ref()
+                .is_some_and(|walk| walk.fits && first);
             let plant = match self.config.profile {
+                _ if fits => Some(crate::failover::rollout::tests::Plant::OwnBuildUnread),
                 super::Profile::Hostile(Plant::BothInFlight, _) => {
                     Some(crate::failover::rollout::tests::Plant::BothInFlight)
                 }
@@ -2283,7 +2291,7 @@ impl Fleet<'_> {
     pub(super) fn drop_loop(&mut self, r: usize) {
         let down = match self.config.scenario {
             Scenario::Replace(cell) => cell.down_rounds(),
-            _ => RESTART_ROUNDS,
+            _ => (self.waves.walk.as_ref()).map_or(RESTART_ROUNDS, |walk| walk.down),
         };
         let until = self.round + down;
         let actor = &mut self.reconcilers[r];

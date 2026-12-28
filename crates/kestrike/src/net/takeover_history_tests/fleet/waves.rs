@@ -172,12 +172,12 @@ fn open(
     (hosts, deadline_us): (u8, u32),
     record: &Record,
     now: u64,
+    named: Predecessor,
 ) {
     let gate = crate::failover::reconcile::StandbyGate::qualified();
     let deadline = NonZeroU32::new(deadline_us).expect("a nonzero deadline");
     let started_s = STARTED_S + record.opens;
-    let opened =
-        zone_loop.open_deploy(&gate, bounds(hosts), deadline, started_s, Predecessor::Read);
+    let opened = zone_loop.open_deploy(&gate, bounds(hosts), deadline, started_s, named);
     opened.expect("the deploy phase opens");
     let handed = record.handed.clone();
     let rebuilt = zone_loop.rebuild_deploy(record.log.clone(), Vec::new(), handed, now);
@@ -371,6 +371,51 @@ pub(super) struct Met {
     pub(super) early: Vec<usize>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Takes {
+    Record,
+    Log,
+    Unopened,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Act {
+    Resume,
+    Start,
+    StartAt(usize),
+    Rollback,
+    Abandon,
+}
+
+#[derive(Debug)]
+pub(super) struct Walk {
+    pub(super) takes: Takes,
+    pub(super) predecessor: Predecessor,
+    pub(super) down: u64,
+    pub(super) until: u64,
+    pub(super) later: Option<Takes>,
+    pub(super) fits: bool,
+    pub(super) acts: Vec<(u64, Act)>,
+    pub(super) shown: Vec<String>,
+    pub(super) last: String,
+}
+
+impl Walk {
+    pub(super) fn new(takes: Takes, predecessor: Predecessor, down: u64) -> Self {
+        Self {
+            takes,
+            predecessor,
+            down,
+            until: 1_500,
+            later: None,
+            fits: false,
+            acts: Vec::new(),
+            shown: Vec::new(),
+            last: String::new(),
+        }
+    }
+}
+
 /// The tenures' links by cell index, which the sink routes a request to, the zone controllers, the admitted
 /// restarts whose shard has yet to restart (`(zone, host, cell, attempts at admission)`), those whose warm load is
 /// in progress, and the log. A cell's link is the one its tenure's duties were built with
@@ -382,6 +427,7 @@ pub(crate) struct Waves {
     controllers: BTreeMap<u16, Controller>,
     records: BTreeMap<u16, Record>,
     pub(super) lost: Vec<u64>,
+    pub(super) walk: Option<Walk>,
     pending: Vec<(u16, u64, usize, u32)>,
     /// Each admitted restart that restarted its shard on its host, while a bring-up of that cell is listed
     /// (`Fleet::rising_at`): the zone, the host and the cell. The restart's warm load runs inside that bring-up,
@@ -750,7 +796,20 @@ impl<'c> Fleet<'c> {
             .zone_loop
             .as_mut()
             .expect("an open loop");
-        open(zone_loop, (hosts, deadline_us), record, now);
+        let mut named = Predecessor::Read;
+        if r == 0
+            && controller.opened
+            && let Some(walk) = self.waves.walk.as_ref()
+        {
+            named = walk.predecessor;
+            let first = record.opens == 1;
+            match walk.later.filter(|_| !first).unwrap_or(walk.takes) {
+                Takes::Record => {}
+                Takes::Log => record.handed = None,
+                Takes::Unopened => return,
+            }
+        }
+        open(zone_loop, (hosts, deadline_us), record, now, named);
         controller.opened = true;
     }
 
@@ -760,6 +819,142 @@ impl<'c> Fleet<'c> {
         if due && self.reconcilers[0].status == super::reconcile::Status::Running {
             self.drop_loop(0);
         }
+    }
+
+    pub(super) fn walked(&mut self, r: usize) -> bool {
+        let round = self.round.saturating_sub(self.host_start);
+        if r != 0 || self.host_start == 0 {
+            return false;
+        }
+        let lost = self.waves.lost.iter().any(|&lost| lost <= round);
+        let zone = self.reconcilers[r].zone;
+        let opens = (self.waves.records.get(&zone.0)).map_or(0, |record| record.opens);
+        let sealing = self.sealing;
+        let Some(walk) = self.waves.walk.as_mut() else {
+            return false;
+        };
+        let at = |&(due, _): &(u64, Act)| due <= round;
+        let mut acts = Vec::new();
+        while walk.acts.first().is_some_and(at) {
+            acts.push(walk.acts.remove(0).1);
+        }
+        let controller = self.waves.controllers.entry(zone.0).or_default();
+        if lost {
+            controller.renew = false;
+        }
+        let started = controller.started.unwrap_or(0);
+        for act in acts {
+            let color = match act {
+                Act::StartAt(color) => color,
+                _ => started,
+            };
+            let zone_loop = self.reconcilers[r]
+                .zone_loop
+                .as_mut()
+                .expect("an open loop");
+            let until_us = u64::MAX - u64::from(u32::MAX) + u64::from(opens) + round;
+            let release = sealing.map_or_else(release, release_sealing);
+            let authorization = Authorization {
+                wave: Wave {
+                    zone,
+                    color: COLORS[color],
+                },
+                target: DIGEST,
+                until_us,
+            };
+            let mut order = || {
+                controller.sent += 1;
+                Order::of(STARTED_S + opens, controller.sent)
+            };
+            let commands = match act {
+                Act::Resume => vec![Command::Resume { order: order() }],
+                Act::Start | Act::StartAt(_) => vec![Command::Start {
+                    release,
+                    authorization,
+                    order: order(),
+                }],
+                Act::Rollback => {
+                    let release = Release {
+                        id: RELEASE + 1,
+                        ..release
+                    };
+                    vec![Command::Rollback {
+                        release,
+                        authorization,
+                        order: order(),
+                    }]
+                }
+                Act::Abandon => (zone_loop.unreleased().unwrap_or_default().iter())
+                    .map(|action| Command::Abandon { id: action.id })
+                    .collect(),
+            };
+            for command in commands {
+                let sent = zone_loop.command(command);
+                walk.shown
+                    .push(format!("{round:>5}  the person sends {act:?}: {sent:?}"));
+            }
+        }
+        lost
+    }
+
+    pub(super) fn show_walk(
+        &mut self,
+        r: usize,
+        survey: &crate::failover::zone_loop::plan::Survey,
+    ) {
+        if r != 0 || self.host_start == 0 || self.waves.walk.is_none() {
+            return;
+        }
+        let round = self.round - self.host_start;
+        let status = survey.status();
+        let gate = status
+            .gate
+            .as_ref()
+            .map_or("gate null".to_string(), |read| {
+                let release = read.release.as_ref();
+                format!(
+                    "gate {:?} {:?} hold_alarm {} unreleased {} rebuilt {} halt {:?} release {}",
+                    read.state,
+                    read.reason,
+                    read.hold_alarm,
+                    read.unreleased,
+                    read.rebuilt,
+                    read.halt,
+                    release.map_or("null".to_string(), |held| format!(
+                        "on_target {:?} canary_released {} color {} done {:?}",
+                        held.on_target, held.canary_released, held.color.0, held.done
+                    )),
+                )
+            });
+        let rows: Vec<String> = (status.shards.iter())
+            .filter(|row| {
+                row.state != crate::failover::zone_loop::status::ShardState::Protected
+                    || row.blocker.is_some()
+            })
+            .map(|row| format!("s{} {:?} {:?}", row.shard.get(), row.state, row.blocker))
+            .collect();
+        let decided = (self.reconcilers[r].zone_loop.as_ref())
+            .and_then(|zone_loop| zone_loop.deployed())
+            .filter(|outcome| !outcome.decisions.is_empty() || !outcome.admitted.is_empty())
+            .map_or(String::new(), |outcome| {
+                let admitted: Vec<(u64, u32)> = (outcome.admitted.iter())
+                    .map(|action| (action.host.get(), action.shard.0.get()))
+                    .collect();
+                format!(
+                    " | the tick decides {:?}, admits {admitted:?}, reads {:?} {:?}",
+                    outcome.decisions, outcome.state, outcome.reason
+                )
+            });
+        let line = format!(
+            "{gate} warm_up {} rows [{}]",
+            status.holds.warm_up,
+            rows.join(", ")
+        );
+        let walk = self.waves.walk.as_mut().expect("a walk");
+        if line != walk.last || !decided.is_empty() {
+            walk.shown.push(format!("{round:>5}  {line}{decided}"));
+        }
+        walk.last = line;
     }
 
     pub(super) fn control_record(&mut self, r: usize) {
@@ -780,6 +975,10 @@ impl<'c> Fleet<'c> {
         };
         record.log.retain(|row| !later(row));
         record.log.extend(&outcome.admitted);
+        if self.waves.walk.is_some() {
+            let ended: Vec<_> = gate.abandoned().map(|action| action.id).collect();
+            record.log.retain(|row| !ended.contains(&row.id));
+        }
         if let Some(handed) = zone_loop.handover() {
             record.handed = Some(handed);
         }
@@ -809,6 +1008,12 @@ impl<'c> Fleet<'c> {
             return;
         };
         let zone = self.reconcilers[r].zone;
+        if self.walked(r)
+            && let Some(zone_loop) = self.reconcilers[r].zone_loop.as_ref()
+            && zone_loop.rebuilt().is_none()
+        {
+            return;
+        }
         let booted = self.booted_all() && self.cells.iter().all(|cell| cell.acknowledged);
         let wide = case.is_none() && hosts > 1 && zone == self.cells[PARTNER].placement.zone;
         if booted && wide && !self.controller(zone).injected {
@@ -1102,6 +1307,9 @@ impl<'c> Fleet<'c> {
         if !self.config.scenario.plans() {
             return true;
         }
+        if let Some(walk) = self.waves.walk.as_ref() {
+            return self.round.saturating_sub(self.host_start) >= walk.until;
+        }
         let halted = |actor: &super::reconcile::ReconcilerActor, state: Option<State>| {
             state == Some(State::Halted) && self.waves.halted.contains(&actor.zone.0)
         };
@@ -1191,6 +1399,7 @@ impl<'c> Fleet<'c> {
         if !self.config.scenario.plans() {
             return;
         }
+        self.show_walk(r, survey);
         let zone = self.reconcilers[r].zone;
         let round = self.round - self.host_start;
         let cells = self.zone_cells(zone);
