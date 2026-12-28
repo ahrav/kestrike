@@ -1,5 +1,7 @@
 //! A single-host tenure reuses delta blocks and checkpoint slots after its own checkpoint publications settle.
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::atomic::Ordering;
 
 use super::{
@@ -7,13 +9,15 @@ use super::{
     fresh_tests, media, nvme_facts, opened, planned_on, shared_table, single, single_reach_served,
     single_reach_serving, volume_record,
 };
-use crate::failover::records::{Reach, VolumeRecord, delta_blocks};
+use crate::failover::records::{Namespace, Reach, Record, ShardRecord, VolumeRecord, delta_blocks};
 use crate::host::config::Config;
 use crate::host::duties::roll_tests;
 use crate::host::recover::Role;
 use crate::host::{Exit, Rerun};
 use crate::net::owner_tests::OWNER;
 use crate::storage::SuffixRefusal;
+use crate::storage::store::sim::{Arm, Shared};
+use crate::storage::store::{Item, Key, Outcome, Store, Unavailable, Write};
 
 fn single_reach(keys: u64) -> (Config, Plan, Volume) {
     let config = Config {
@@ -598,5 +602,356 @@ fn a_warm_tenure_of_single_reach_that_opens_short_publishes_at_once_and_the_next
              stays closed until the third tenure's own first pass publishes: {third:?}"
         );
         assert_eq!((first.rolls, second.rolls, third.rolls), (0, 0, 0));
+    }
+}
+
+fn stream_volume() -> (Config, Plan, Volume) {
+    let config = Config {
+        endpoint: OWNER.endpoint,
+        keys_max: 64,
+        object_bytes: 1 << 10,
+        volume_bytes: 1 << 24,
+        ..configured()
+    };
+    let plan = planned_on(&config, DeviceKind::Nvme).expect("the sizing plans");
+    let record = VolumeRecord {
+        layout: plan.layout(),
+        ..volume_record()
+    };
+    let shard = first_generation(single(fresh_tests::shard_record(0), Reach::Instance));
+    let volume = Volume {
+        store: created(shard, |shared| fresh_tests::store(shared, record)),
+        media: media(config.volume_bytes),
+        registry: shared_table(Vec::new()),
+    };
+    (config, plan, volume)
+}
+
+/// The store of a tenure's lane over [`Shared`]. Once `armed`, the next Publish takes a timeout, which the store
+/// commits when `commit`, and from that write on every request takes [`Arm::Unavailable`] while `down` holds: a
+/// read returns no value and a write is unknown and does not apply.
+struct Away {
+    inner: Shared,
+    armed: Rc<Cell<bool>>,
+    down: Rc<Cell<bool>>,
+    commit: bool,
+}
+
+impl Store for Away {
+    fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
+        if self.down.get() {
+            self.inner.schedule(Arm::Unavailable);
+        }
+        self.inner.read(key)
+    }
+
+    fn write(&mut self, key: &Key, write: &Write) -> Outcome {
+        if self.down.get() {
+            self.inner.schedule(Arm::Unavailable);
+            return self.inner.write(key, write);
+        }
+        let (Write::Create(value) | Write::Exact { value, .. }) = write;
+        let named = ShardRecord::decode(value).map(|record| record.checkpoint);
+        let publish = matches!(key, Key::Shard(_))
+            && named.is_ok_and(|named| named != fresh_tests::shard_now(&self.inner).checkpoint);
+        if publish && self.armed.replace(false) {
+            self.inner.schedule(Arm::Timeout {
+                commit: self.commit,
+            });
+            self.down.set(true);
+        }
+        self.inner.write(key, write)
+    }
+
+    fn namespace(&self) -> Namespace {
+        self.inner.namespace()
+    }
+}
+
+/// The ends of a tenure's suffix log in one round.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Ends {
+    head: u64,
+    durable: u64,
+    reserved: u64,
+    certified: u64,
+    capacity: u64,
+}
+
+#[derive(Debug, Default)]
+struct Outage {
+    region: u64,
+    rolls: u32,
+    store_took_it: bool,
+    /// The log's ends in the round the Publish got no answer, [`SETTLE_ROUNDS`] behind it, and in the round the
+    /// store answers again.
+    at_loss: Ends,
+    settled: Ends,
+    at_return: Ends,
+    /// The writes into the metadata area that the device took between the last two of those rounds.
+    written_away: u64,
+    /// The PUTs and INVALIDATEs the client sent between those rounds, and the PUTs that ended `Unknown`.
+    asked_away: (u64, u64),
+    unknown_away: u64,
+    /// The PUTs published, the INVALIDATEDs and the whole GETs the client took between those rounds.
+    answered_away: (u64, u64, u64),
+    /// The rounds from the store's return to the round in which every block that waited is durable, and to the
+    /// first PUT published, the first INVALIDATED and the first whole GET behind it.
+    drained: Option<u64>,
+    published: Option<u64>,
+    invalidated: Option<u64>,
+    fetched: Option<u64>,
+}
+
+const STREAM_KEYS: u64 = 16;
+/// A view of the fixture is due every 500 rounds, so a view sent this far behind the store's last answer failed.
+const SETTLE_ROUNDS: u64 = 1_000;
+const AWAY_ROUNDS: u64 = 100_000;
+const BEHIND_ROUNDS: u64 = 30_000;
+const RESEND_ROUNDS: u64 = 2_000;
+/// The rounds between two records the case offers the log while the store is away. A writer that ran would seal
+/// each record's block at its flush interval and write it, a block every `PROBE_ROUNDS`, up to the reserved end.
+const PROBE_ROUNDS: u64 = 100;
+
+/// A tenure of single reach over 64 keys takes one PUT of 1 KiB, one INVALIDATE and one GET a millisecond from one
+/// client into its journal's second turn. Its next Publish gets no answer, and from that write on every request
+/// of its lane's store fails for [`AWAY_ROUNDS`], 10 s. From the unanswered Publish to the store's return the case
+/// also offers the log one record every [`PROBE_ROUNDS`], so sealed blocks wait for their write while the store
+/// is away.
+fn store_away(commit: bool) -> (Exit, Outage) {
+    use super::{get, put, single_reach_over};
+    use crate::host::lane::Lane;
+    use crate::net::{Outcome as Fetched, SessionState, UploadOutcome};
+    use crate::storage::IO_UNIT;
+    use crate::storage::device::Operation;
+    use crate::storage::device::sim::Captured;
+    use crate::storage::store::Client as StoreClient;
+    use crate::storage::store::sim::MemLog;
+
+    roll_tests::reset();
+    let (config, plan, volume) = stream_volume();
+    let layout = plan.layout();
+    let mut seen = Outage {
+        region: delta_blocks(&layout),
+        ..Outage::default()
+    };
+    let (armed, down) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
+    let (mut rounds, mut open, mut arming) = (0_u64, false, true);
+    let mut ahead = volume.shard().checkpoint;
+    let mut lost = None::<u64>;
+    let (mut upload, mut putting, mut next) = (None, None::<(u64, u64)>, 0_u64);
+    let (mut fetch, mut fetching) = (None, None::<u64>);
+    let mut stands = [None::<u64>; STREAM_KEYS as usize];
+    let mut leaving = [None::<(u64, u64)>; STREAM_KEYS as usize];
+    let script = &mut |round: &mut Round<'_, '_>| {
+        rounds += 1;
+        if !open {
+            open = rounds.is_multiple_of(50) && opened(&volume);
+            return;
+        }
+        let log = round.storage.with_suffix(|log| {
+            let recorded = log.recorded();
+            Ends {
+                head: log.head(),
+                durable: log.durable(),
+                reserved: recorded.end,
+                certified: recorded.certified,
+                capacity: log.capacity(),
+            }
+        });
+        let Ok(ends) = log else {
+            return;
+        };
+        let written = (round.control.capture().events.iter())
+            .filter(|event| {
+                matches!(
+                    event,
+                    Captured::Submitted { operation: Operation::Write, device, .. }
+                        if device.start() / (IO_UNIT as u64) < layout.units
+                )
+            })
+            .count() as u64;
+        round.control.clear_capture();
+        if lost.is_none() {
+            if arming && ends.head >= seen.region + 40 {
+                (arming, ahead) = (false, volume.shard().checkpoint);
+                armed.set(true);
+            } else if !arming && !armed.get() {
+                lost = Some(rounds);
+                seen.at_loss = ends;
+                seen.store_took_it = volume.shard().checkpoint != ahead;
+            }
+        }
+        let since = lost.map_or(0, |at| rounds - at);
+        let away = (SETTLE_ROUNDS + 1..=AWAY_ROUNDS).contains(&since);
+        let behind = since.checked_sub(AWAY_ROUNDS + 1);
+        if since == SETTLE_ROUNDS {
+            seen.settled = ends;
+        }
+        seen.written_away += if away { written } else { 0 };
+        if since == AWAY_ROUNDS {
+            seen.at_return = ends;
+            down.set(false);
+        }
+        if behind.is_some() && ends.durable >= seen.at_return.head {
+            seen.drained = seen.drained.or(behind);
+        }
+        if (1..AWAY_ROUNDS).contains(&since) && since.is_multiple_of(PROBE_ROUNDS) {
+            round.storage.probe_append(round.now * 1_000);
+        }
+        let client = &mut round.clients[0];
+        if client.state() != SessionState::Active {
+            return;
+        }
+        while let Some(done) = client.take_invalidated() {
+            let n = u64::from_le_bytes(done.key[..8].try_into().unwrap()) as usize;
+            if leaving[n].is_some_and(|(version, _)| version == done.high) {
+                leaving[n] = None;
+                stands[n] = stands[n].filter(|version| *version > done.high);
+                seen.answered_away.1 += u64::from(away);
+                seen.invalidated = seen.invalidated.or(behind);
+            }
+        }
+        if rounds.is_multiple_of(10) {
+            let n = ((next + STREAM_KEYS / 2) % STREAM_KEYS) as usize;
+            if let Some(version) = stands[n]
+                && leaving[n].is_none_or(|(_, sent)| rounds >= sent + RESEND_ROUNDS)
+                && client.invalidate(ring_key(n as u64), 0, version).is_ok()
+            {
+                leaving[n] = Some((version, rounds));
+                seen.asked_away.1 += u64::from(away);
+            }
+            if putting.is_none() {
+                putting = Some((next % STREAM_KEYS, 1 + next / STREAM_KEYS));
+                next += 1;
+                seen.asked_away.0 += u64::from(away);
+            }
+            fetching = fetching.or_else(|| {
+                let from = next + 3;
+                (0..STREAM_KEYS)
+                    .map(|k| (from + k) % STREAM_KEYS)
+                    .find(|k| stands[*k as usize].is_some() && leaving[*k as usize].is_none())
+            });
+        }
+        if let Some(n) = fetching
+            && let Some((outcome, bytes)) = get(client, &mut fetch, ring_key(n), round.now)
+        {
+            if outcome == Fetched::Complete && bytes.len() == 1024 {
+                seen.answered_away.2 += u64::from(away);
+                seen.fetched = seen.fetched.or(behind);
+            }
+            fetching = None;
+        }
+        if let Some((n, version)) = putting {
+            let (named, object) = ((ring_key(n), version), ring_object(n, version));
+            match put(client, &mut upload, named, &object, round.now).0 {
+                None => {}
+                Some(UploadOutcome::Published) => {
+                    stands[n as usize] = Some(version);
+                    seen.answered_away.0 += u64::from(away);
+                    seen.published = seen.published.or(behind);
+                    putting = None;
+                }
+                Some(other) => {
+                    seen.unknown_away += u64::from(away && other == UploadOutcome::Unknown);
+                    putting = None;
+                }
+            }
+        }
+        let answers =
+            seen.published.is_some() && seen.invalidated.is_some() && seen.fetched.is_some();
+        if (answers && seen.drained.is_some())
+            || behind.is_some_and(|rounds| rounds >= BEHIND_ROUNDS)
+        {
+            round.stop.store(true, Ordering::Relaxed);
+        }
+    };
+    let device = (DeviceKind::Nvme, nvme_facts(config.volume_bytes));
+    let held = (config.volume_bytes, (Role::Fresh, &volume));
+    let exit = single_reach_over(
+        device,
+        &plan,
+        held,
+        (1, Some(LAB)),
+        script,
+        |_, _, storage| {
+            let store = Away {
+                inner: volume.store.clone(),
+                armed: Rc::clone(&armed),
+                down: Rc::clone(&down),
+                commit,
+            };
+            let client = StoreClient::open(store, MemLog::default());
+            Lane::inline(client.unwrap(), storage)
+        },
+    );
+    seen.rolls = roll_tests::starts();
+    (exit, seen)
+}
+
+#[test]
+fn a_tenure_of_single_reach_whose_store_is_away_writes_no_block_of_its_metadata_area_until_a_read_names_it_again()
+ {
+    let wrong = "the wrong form is a delta writer that takes a block while the tenure holds no serving window";
+    for commit in [true, false] {
+        let (exit, seen) = store_away(commit);
+        assert_eq!((exit, seen.rolls), (Exit::Stopped, 0), "{commit}: {seen:?}");
+        assert!(
+            seen.at_loss.capacity > seen.region
+                && seen.at_loss.head < seen.at_loss.capacity
+                && seen.store_took_it == commit,
+            "premise: the unanswered Publish is of the second turn, and the store took it or did not: \
+             {commit}: {seen:?}"
+        );
+        assert_eq!(
+            seen.written_away, 0,
+            "{wrong}: a tenure of single reach holds its window by a shard-record read that names it \
+             (RECORD-WINDOW), and outside its window it writes nothing to the metadata area: {commit}: {seen:?}"
+        );
+        assert!(
+            seen.at_return.head >= seen.at_return.durable + 2
+                && seen.at_return.head < seen.at_return.reserved,
+            "{wrong}: the sealed blocks below the reserved end wait in the log while the store is away: \
+             {commit}: {seen:?}"
+        );
+        assert_eq!(
+            (
+                seen.settled.durable,
+                seen.settled.reserved,
+                seen.settled.certified,
+                seen.settled.capacity
+            ),
+            (
+                seen.at_return.durable,
+                seen.at_return.reserved,
+                seen.at_return.certified,
+                seen.at_return.capacity
+            ),
+            "the durable end, the reserved end, the certified end and the capacity stand while the store is \
+             away: {commit}: {seen:?}"
+        );
+        assert!(
+            seen.asked_away.0 >= 100 && seen.asked_away.1 >= 20 && seen.unknown_away >= 100,
+            "premise: the client sends PUTs and INVALIDATEs while the store is away, and its PUTs end \
+             `Unknown`: {commit}: {seen:?}"
+        );
+        assert_eq!(
+            seen.answered_away,
+            (0, 0, 0),
+            "outside its window the owner publishes no PUT, sends no INVALIDATED and serves no GET: \
+             {commit}: {seen:?}"
+        );
+        assert!(
+            seen.drained.is_some_and(|rounds| rounds <= 100),
+            "behind the first read that names the tenure the blocks that waited leave, one a round: \
+             {commit}: {seen:?}"
+        );
+        assert!(
+            seen.published.is_some_and(|rounds| rounds <= 10_000)
+                && seen.invalidated.is_some()
+                && seen.fetched.is_some(),
+            "the owner publishes a PUT within a second of the store's return, 3,897 rounds in the reading, \
+             and answers an INVALIDATE and a GET again: {commit}: {seen:?}"
+        );
     }
 }
