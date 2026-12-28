@@ -5,7 +5,7 @@
 //!
 //! - FOLLOW-SPARES: After the tick applies a whole short read's terminal, the work step may submit one following read. Submission requires a command table that holds following reads alone, an empty waiting set, zero joined write runs or staged metadata commands awaiting submission, available tick submit quota, an open volume, a live device, serving authority that admits a read, and at least two free read-response buffers and two free read-share slots. The work step discards the opportunity if any check fails. A work step that passes those checks while a READ-ORDER round is open ends the round and discards the opportunity, so the held write is the device's next command. At most [`MOST`] following reads can be outstanding; each occupies a read-share slot from accepted submission through terminal application.
 //! - FOLLOW-SILENT: A following read's token maps to `Owner::Following`. Every terminal releases the read-share slot, returns the buffer to the pool, and increments `following_ended`. GET reads own the read records, checksums, [`ReadEvent`](super::ReadEvent)s, and read counters. The table retains the following-read command until its terminal across `close`, loss, and proven stop. A driver unwind during submit loses the volume under the tick's arm and readiness guard. A `Failed` terminal also increments `following_failed` and ends following-read submission for the tenure. The remaining following reads still count toward FOLLOW-CLOSE.
-//! - FOLLOW-CLOSE: A `close` returns `Draining` and leaves the driver running while four conditions hold: following reads are the only commands outstanding, the volume is live, every earlier `close` returned from this wait, and the platform's monotonic clock reads less than [`CLOSE_WAIT_NS`] past its sample at the first such `close`. A `close` whose sample is `None` goes on to the table's quiesce. From the first `close` that reaches the table's quiesce, every later `close` goes on to it.
+//! - FOLLOW-CLOSE: A `close` returns `Draining` and leaves the driver running while four conditions hold: following reads are the only commands outstanding, the volume is live, `stopping` is unset, and the platform's monotonic clock reads less than [`CLOSE_WAIT_NS`] past its sample at the first such `close`. A `close` whose sample is `None` goes on to the table's quiesce. From the first `close` that reaches the table's quiesce, every later `close` goes on to it.
 
 use super::super::device::{AttachFacts, Disk, IO_UNIT, PoolKind, Rejected, Terminal, hdd_on_ebs};
 use super::super::os::Platform;
@@ -84,10 +84,16 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
     }
 
     /// Sets `stopping`, which ends the wait of FOLLOW-CLOSE for the tenure.
-    pub(super) fn close_reaches_quiesce(&mut self) {
+    pub(crate) fn close_reaches_quiesce(&mut self) {
         if let Some(following) = self.following.as_mut() {
             following.stopping = true;
         }
+    }
+
+    /// Returns whether the most recent `close` returned `Draining` from the wait of FOLLOW-CLOSE.
+    pub(crate) fn close_waits(&self) -> bool {
+        let waits = |following: &Following| following.closing.is_some() && !following.stopping;
+        self.following.as_ref().is_some_and(waits)
     }
 
     /// `follow` consumes the send armed by a whole short read's terminal. If FOLLOW-SPARES holds and `quota` is positive, `follow` attempts one following read at the earlier of the short read's first unit and the last start unit that fits the following read in the payload area. It returns the number of commands submitted (0 or 1).

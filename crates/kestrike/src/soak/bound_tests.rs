@@ -25,10 +25,13 @@ use crate::native::{
 };
 use crate::storage::Phase;
 use crate::storage::device::connect::HELD;
-use crate::storage::device::sim::{SimConfig, SimControl, SimDisk};
+use crate::storage::device::sim::{
+    QuiesceMode, SimConfig, SimControl, SimDisk, media, sim_attached,
+};
 use crate::storage::device::{
-    Call, ReservationLimits, SpdkAttachError, calls, cell_cpus_of, scripted_attached,
-    scripted_device_commanded, scripted_registers, scripted_silent, scripted_silent_over,
+    Call, DeviceAcceptance, Operation, ReservationLimits, SpdkAttachError, calls, cell_cpus_of,
+    scripted_attached, scripted_device_commanded, scripted_registers, scripted_silent,
+    scripted_silent_over,
 };
 use crate::storage::gate_fixture::{self, Reserving, gate_log, reserving};
 use crate::storage::owner_fixture::{
@@ -1234,6 +1237,20 @@ fn sim_device() -> (SimDisk, SimControl) {
     })
 }
 
+fn st1_device() -> (SimDisk, SimControl) {
+    let config = SimConfig {
+        capacity: QUICK_BOUND.raw_bytes as u64,
+        queue_depth: u32::from(EBS.table_depth),
+        max_transfer: EBS.buffer_bytes,
+        ..config_for(7)
+    };
+    let stated = facts_for(config.capacity, config.max_transfer);
+    let (kind, pci) = (DeviceKind::Hdd, (0x1d0f, 0x8061));
+    let (facts, _) =
+        DeviceAcceptance::form_over(kind, String::new(), String::new(), pci, stated, true);
+    sim_attached(config, media(config.capacity), facts)
+}
+
 fn sim_arena() -> BufferArena<TestPlatform> {
     arena_with(TestPlatform::heap(4096), Some(gate_fixture::limits()), &EBS)
         .expect("the soak's arena")
@@ -1244,7 +1261,15 @@ fn reserved_soak<'s, 'a>(
     arena: &'a BufferArena<TestPlatform>,
     config: SoakConfig,
 ) -> (Reserved<'s, 'a>, SimControl, gate_fixture::Control) {
-    let (disk, control) = sim_device();
+    reserved_soak_over(storage, arena, config, sim_device())
+}
+
+fn reserved_soak_over<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    arena: &'a BufferArena<TestPlatform>,
+    config: SoakConfig,
+    (disk, control): (SimDisk, SimControl),
+) -> (Reserved<'s, 'a>, SimControl, gate_fixture::Control) {
     let (disk, registry) = reserving(disk);
     let volume = attach(
         storage,
@@ -1551,6 +1576,128 @@ fn a_patience_below_one_microsecond_ends_the_close_at_its_first_unproven_quiesce
         "the close ended with the held read's command still owned by the volume"
     );
     control.release(read);
+}
+
+fn held_following<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    arena: &'a BufferArena<TestPlatform>,
+) -> (
+    Reserved<'s, 'a>,
+    SimControl,
+    gate_fixture::Control,
+    CommandToken,
+) {
+    let (mut soak, control, registry) =
+        reserved_soak_over(storage, arena, SMALL_BODIES, st1_device());
+    publish(&mut soak, 0);
+    assert_eq!(soak.read(0), Ok(()));
+    let mut following = None;
+    for _ in 0..200 {
+        if following.is_some() && soak.reads.is_empty() {
+            break;
+        }
+        soak.poll();
+        if following.is_none() {
+            let long = |held: &crate::storage::device::sim::HeldCommand| {
+                held.operation == Operation::Read && held.len >= 196_608 && !held.posted
+            };
+            following = control.held().into_iter().find(long).map(|held| held.token);
+            if let Some(token) = following {
+                control.hold(token);
+            }
+        }
+    }
+    assert_eq!(
+        (
+            soak.reads.len(),
+            soak.volume.report().following_sent,
+            soak.failure()
+        ),
+        (0, 1, None),
+        "premise: the GET ended, and one following read went out behind it"
+    );
+    let following = following.expect("premise: the device holds the following read");
+    (soak, control, registry, following)
+}
+
+#[test]
+fn a_close_whose_patience_ends_inside_the_wait_for_a_following_read_asks_the_driver_s_stop() {
+    const PATIENCE: Duration = Duration::from_millis(100);
+    const STEP: u64 = 10_000;
+    const STANDS: Option<u64> = Some(1);
+    let storage = soak_storage(&SMALL_BODIES, TestPlatform::heap(4096));
+    let arena = sim_arena();
+    let (mut soak, control, _registry, _following) = held_following(&storage, &arena);
+    set_clock(&storage, &[STANDS]);
+    control.set_quiesce(QuiesceMode::Reset);
+    soak.config.patience = PATIENCE;
+    let at = soak.now();
+    soak.clock = Some(Stepped::by(at, STEP).within(4_096));
+    let ended = soak.close();
+    assert_eq!(ended.failure, None);
+    assert!(
+        matches!(ended.closed, Closed::Drained(_)),
+        "the held read never returns, so the close drains only behind the driver's proven stop"
+    );
+    let receipt = String::from_utf8(ended.receipt).expect("the receipt is text");
+    let last = receipt.lines().last().expect("the receipt holds a line");
+    for field in [
+        "\"lifecycle\": \"drained\"",
+        "\"commands_pending\": 0, \"commands_abandoned\": 0",
+    ] {
+        assert!(last.contains(field), "{field}: {last}");
+    }
+}
+
+#[test]
+fn a_close_counts_the_stop_s_patience_from_the_end_of_its_wait_for_a_following_read() {
+    const STEP: u64 = 10_000;
+    const WAITING: usize = 64;
+    let platform = TestPlatform::heap(4096);
+    let samples = platform.sample_counter();
+    let storage = soak_storage(&SMALL_BODIES, platform);
+    let arena = sim_arena();
+    let (mut soak, control, _registry, following) = held_following(&storage, &arena);
+    let mut script = vec![Some(1); WAITING];
+    script.push(Some(1 + 250_000_000));
+    set_clock(&storage, &script);
+    let scripted = samples.load(Ordering::SeqCst);
+    control.set_quiesce(QuiesceMode::Unproven);
+    assert_eq!(soak.config.patience, Duration::from_secs(30));
+    let at = soak.now();
+    let trace = Trace::of(|| false);
+    soak.clock = Some(Stepped::by(at, STEP).traced(&trace));
+    let ended_at = Rc::new(Cell::new(None));
+    let (wait_end, read) = (Rc::clone(&ended_at), Rc::clone(&trace));
+    let (closes, before) = (Cell::new(0_u32), Cell::new(at));
+    super::AT_QUIESCE.set(Some(Box::new(move || {
+        closes.set(closes.get() + 1);
+        let late = samples.load(Ordering::SeqCst) - scripted > WAITING;
+        if late && wait_end.get().is_none() {
+            wait_end.set(Some((closes.get(), before.get())));
+        }
+        before.set(read.last());
+    })));
+    let ended = soak.close();
+    super::AT_QUIESCE.take();
+    let (closes, ended_at) = ended_at
+        .get()
+        .expect("premise: a close read the platform's clock 250 ms behind the first");
+    assert!(
+        closes > 2 && ended_at > at,
+        "premise: closes waited for the following read ahead of close {closes}"
+    );
+    assert!(
+        matches!(ended.closed, Closed::Retained(_)),
+        "the driver's stop stays unproven, so the close keeps the volume"
+    );
+    let patience = u64::try_from(SMALL_BODIES.patience.as_micros()).unwrap();
+    assert!(
+        trace.last() - ended_at > patience,
+        "the stop had its whole patience behind the wait: the close began at {at}, the close ahead of the wait's end at {ended_at} and its last reading is {}",
+        trace.last()
+    );
+    control.release(following);
 }
 
 #[test]
