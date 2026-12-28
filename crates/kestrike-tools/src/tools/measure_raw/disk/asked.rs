@@ -291,7 +291,9 @@ that is available. That is an estimate of the buffers and no promise against an 
 It refuses one too for which the kernel has too few events of asynchronous I/O left, and a point of
 more jobs than fio runs. The record names each processor with the device queue that the kernel gives
 it, the entries of a queue and the most bytes that one device command carries. A drive that gives a
-processor several queues, as for reads and writes apart or for polling, is refused. N queues run on
+processor several queues, as for reads and writes apart or for polling, is refused. The command
+reads the map again behind each run of fio and refuses a run behind which a processor has another
+queue; a map that changes and returns inside one run is not seen. N queues run on
 the first N processors of the list. device_in_flight is a bound worked out from these and no
 reading: at most so many of asked_in_flight are at the device, since a queue holds one command fewer
 than its entries and each request takes as many commands as the smallest size asked needs. The rest

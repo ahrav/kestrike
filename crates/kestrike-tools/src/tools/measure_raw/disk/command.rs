@@ -30,7 +30,8 @@ use crate::tools::measure_judge;
 
 const SECTOR_BYTES: u64 = 512;
 const WORKLOAD_MAX_BYTES: u64 = 1 << 20;
-const FIO_JOBS_MAX: u64 = 4_096;
+/// The limit is 511 segments of 8 jobs each.
+const FIO_JOBS_MAX: u64 = 4_088;
 const IMAGE_MAX_BYTES: u64 = 1 << 30;
 const SLACK: Duration = Duration::from_secs(30);
 const RELEASE_WITHIN: Duration = Duration::from_secs(10);
@@ -118,6 +119,15 @@ fn sized(size: Option<u64>) -> String {
 
 fn doubled(most: u64) -> u64 {
     most.checked_ilog2().map_or(0, |power| 1 << power)
+}
+
+fn runs(jobs: u64) -> Result<(), String> {
+    match jobs > FIO_JOBS_MAX {
+        true => Err(format!(
+            "the point takes {jobs} jobs, and fio runs {FIO_JOBS_MAX} at most"
+        )),
+        false => Ok(()),
+    }
 }
 
 fn paced(point: Point, share: u64) -> Result<Option<[u64; 3]>, String> {
@@ -239,11 +249,7 @@ impl Command<'_> {
         let each = parts.as_ref().map_or(1, Vec::len) as u64;
         let drives = self.drives.len() as u64;
         let jobs = each * queues * drives;
-        if jobs > FIO_JOBS_MAX {
-            return Err(format!(
-                "the point takes {jobs} jobs, and fio runs {FIO_JOBS_MAX} at most"
-            ));
-        }
+        runs(jobs)?;
         let requests = match (&parts, self.asked.point) {
             (Some(parts), Some(point)) => (parts.iter().map(size).sum(), point.depth),
             _ if word == Word::Sweep => (largest.max(MIB), DEPTH_MAX),
@@ -383,6 +389,14 @@ impl Command<'_> {
         self.drives
             .iter()
             .try_for_each(|drive| drive.unchanged(self.host))?;
+        for (at, drive) in self.drives.iter().enumerate() {
+            if drive.queues(self.cpus(at))? != self.queues[at] {
+                return Err(format!(
+                    "the kernel gave the processors other queues of {:?} during the command",
+                    drive.path
+                ));
+            }
+        }
         let mut moved = [0_u64; 2];
         let mut each = Vec::new();
         let parted = jobs.chunks(jobs.len() / self.drives.len());
@@ -711,14 +725,6 @@ impl Command<'_> {
         }
         if word == Word::Sweep {
             self.swept(log)?;
-        }
-        for (at, drive) in self.drives.iter().enumerate() {
-            if drive.queues(self.cpus(at))? != self.queues[at] {
-                return Err(format!(
-                    "the kernel gave the processors other queues of {:?} during the command",
-                    drive.path
-                ));
-            }
         }
         self.going()
     }
