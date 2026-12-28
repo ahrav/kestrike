@@ -407,9 +407,10 @@ pub(crate) fn status_quiet(command: &mut Command) -> io::Result<ExitStatus> {
 /// The bind module's copy of the stand-in writer of the measurement cell's binding cases, for the case
 /// that forks a copy of the process beside the writer. The function's text is that of
 /// `storage/device/spdk/hardware_tests/cell/binding_tests/stand_in.rs`, whose comment states what the
-/// call does, what the caller owes and when it panics. Two copies stand because the cell's directory
-/// also builds in a second tree, whose bind module holds no stand-in writer, and because the files of
-/// that directory that the second tree compiles name the bind module in the cell's binding file alone.
+/// call does, what the caller owes and when it panics. The cell's cases cannot call this copy: the
+/// cell's directory also builds in the start commit's tree (`cell/start-commit-recipe.md`), whose bind
+/// module holds no such writer, and no code of that directory compiled there names an item of the bind
+/// module outside `cell/binding.rs`.
 /// `the_fixture_module_s_stand_in_writer_has_the_text_of_the_cell_s` holds the two texts equal.
 #[cfg(test)]
 pub(super) fn written_by_a_child(
