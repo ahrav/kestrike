@@ -10776,19 +10776,20 @@ fn a_wrapped_declaration_excludes_its_file_as_the_plain_one_does() {
         }
     }
     let nested = "crates/kestrike/src/sub/inner/held.rs";
-    let inline = |held: &str, root: &str, declared: &str| {
-        let inner = format!("#[cfg(test)]\nmod inner {{\n    #[cfg(test)]\n    {declared}\n}}\n");
-        wrapping_of(held, root, &inner, "")
-    };
-    let live = format!("{WRAPPER}#[path = \"sub/inner/held.rs\"]\nmod live;\n");
-    let outside = inline(HELD, WRAPPER, "mod held;");
-    assert_ne!(outside, excluded, "it loads sub/inner/held.rs");
-    let wrapped = "test_module! { mod held; }";
-    assert_eq!(inline(HELD, WRAPPER, wrapped), outside);
     let excluded = (vec![], vec![nested.to_owned()], vec![], None);
-    assert_eq!(inline(nested, WRAPPER, wrapped), excluded);
     let production = (vec![nested.to_owned()], vec![], vec![], None);
-    assert_eq!(inline(nested, &live, wrapped), production);
+    let live = format!("{WRAPPER}#[path = \"sub/inner/held.rs\"]\nmod live;\n");
+    for gate in ["", "#[cfg(test)]\n"] {
+        for declared in ["mod held;", "test_module! { mod held; }"] {
+            let inner = format!("{gate}mod inner {{\n    #[cfg(test)]\n    {declared}\n}}\n");
+            let read = |held: &str, root: &str| wrapping_of(held, root, &inner, "");
+            assert_eq!(read(nested, WRAPPER), excluded, "{inner}");
+            assert_eq!(read(nested, &live), production, "{inner}");
+            let (built, dropped, refusals, stop) = read(HELD, WRAPPER);
+            assert_eq!((built, dropped, stop), (vec![], vec![], None), "{inner}");
+            assert!(refusals[0].contains("no module file declares it"));
+        }
+    }
 }
 
 /// Each row breaks one thing that the scope rule holds a wrap to: the macro's one definition, or the
@@ -10802,6 +10803,7 @@ fn a_wrap_outside_the_form_the_scope_rule_holds_stops_the_classification() {
     let no_cfg = WRAPPER.replace("#[cfg(test)]\n", "");
     let wider_cfg = WRAPPER.replace("cfg(test)", "cfg(any(test, feature = \"measure\"))");
     let twice = format!("{WRAPPER}{WRAPPER}");
+    let stacked = format!("#[allow(unused_macros)]\n{WRAPPER}");
     let definitions = [
         ("", "", "sub/mod.rs:4"),
         ("", WRAPPER, "sub/mod.rs:4"),
@@ -10810,13 +10812,14 @@ fn a_wrap_outside_the_form_the_scope_rule_holds_stops_the_classification() {
         (&one_target, "", "mod.rs:2"),
         (&no_cfg, "", "mod.rs:1"),
         (&wider_cfg, "", "mod.rs:2"),
+        (&stacked, "", "mod.rs:3"),
     ];
     let calls = [
         "test_module! { mod probe; }\n",
         "#[cfg(any(test, feature = \"measure\"))]\ntest_module! { mod probe; }\n",
         "#[cfg(all(test, loom))]\ntest_module! { mod probe; }\n",
         "#[cfg(test)]\nmod inner {\n    #[cfg(unix)]\n    test_module! { mod probe; }\n}\n",
-        "#[cfg(test)]\n#[allow(dead_code)]\n#[cfg(test)]\ntest_module! { mod probe; }\n",
+        "#[allow(dead_code)]\n#[cfg(test)]\ntest_module! { mod probe; }\n",
         "/// A line.\n#[cfg(test)]\ntest_module! { mod probe; }\n",
         "#[cfg(test)]\ntest_module! { #[path = \"probe.rs\"] mod probe; }\n",
         "#[cfg(test)]\ntest_module! { mod probe; mod other; }\n",
@@ -10888,6 +10891,7 @@ fn a_loom_model_source_is_found_beside_a_wrapped_declaration() {
     let root = committed(TREE);
     let undefined = planted(TREE, WRAPPER, "");
     let no_cfg = planted(TREE, WRAPPER, &WRAPPER.replace("#[cfg(test)]\n", ""));
+    let stray = format!("{root}use super::other as test_module;\n");
     let with = |text: &str| format!("{}{text}", committed(STORAGE));
     let rows = [
         (&root, with(beside), true),
@@ -10896,6 +10900,7 @@ fn a_loom_model_source_is_found_beside_a_wrapped_declaration() {
         (&root, with(CALL), false),
         (&undefined, with(beside), false),
         (&no_cfg, with(beside), false),
+        (&stray, with(beside), false),
         (&root, with(&format!("{beside}{WRAPPER}")), false),
         (
             &root,

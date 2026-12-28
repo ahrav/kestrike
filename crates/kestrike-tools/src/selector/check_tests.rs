@@ -10788,6 +10788,7 @@ fn a_wrap_outside_the_form_the_check_holds_is_an_unread_macro_call() {
     let no_cfg = WRAPPER.replace("#[cfg(test)]\n", "");
     let wider_cfg = WRAPPER.replace("cfg(test)", "cfg(any(test, feature = \"measure\"))");
     let twice = format!("{WRAPPER}{WRAPPER}");
+    let stacked = format!("#[allow(unused_macros)]\n{WRAPPER}");
     let nested = format!("#[cfg(test)]\nmod inner {{\n{WRAPPER}}}\n");
     let other_rules = "mod inner {\n    macro_rules! test_module { () => {}; }\n}\n";
     let elsewhere = "// test_module! stands in another file.\n";
@@ -10800,6 +10801,7 @@ fn a_wrap_outside_the_form_the_check_holds_is_an_unread_macro_call() {
         (&one_target, ""),
         (&no_cfg, ""),
         (&wider_cfg, ""),
+        (&stacked, ""),
         (&nested, ""),
     ];
     let calls = [
@@ -10810,7 +10812,7 @@ fn a_wrap_outside_the_form_the_check_holds_is_an_unread_macro_call() {
         "#[cfg(all(test, target_arch = \"aarch64\", target_os = \"linux\", not(miri), not(loom)))]\ntest_module! { mod probe; }\n",
         "#[cfg(all(test, loom, target_os = \"linux\", target_pointer_width = \"64\"))]\ntest_module! { mod probe; }\n",
         "#[cfg(all(target_os = \"linux\", target_pointer_width = \"64\"))]\ntest_module! { mod probe; }\n",
-        "#[cfg(test)]\n#[allow(dead_code)]\n#[cfg(test)]\ntest_module! { mod probe; }\n",
+        "#[allow(dead_code)]\n#[cfg(test)]\ntest_module! { mod probe; }\n",
         "/// A line.\n#[cfg(test)]\ntest_module! { mod probe; }\n",
         "#[cfg(test)]\n/// A line.\ntest_module! { mod probe; }\n",
         "#[cfg(test)]\ntest_module! { #[path = \"probe.rs\"] mod probe; }\n",
