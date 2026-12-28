@@ -799,6 +799,8 @@ fn a_steady_phase_of_hits_alone_behind_a_load_writes_no_block() {
         (reading.blocks, counts.records, counts.staged_bytes, counts.steps)
     };
     assert_eq!(written(steady.1), written(load.1), "the steady phase's three hits");
+    let steady = steady.1.since(&load.1);
+    assert_eq!((&steady["store_steps"], &steady["store_step_ns"]), (&0.into(), &0.into()));
 }
 
 #[test]
@@ -969,6 +971,96 @@ fn a_store_step_follows_a_publication_whose_log_stands_still() {
     assert_eq!(storage.suffix_stamp(), stamp, "the log's ends moved");
     journal.certify(storage).unwrap();
     assert_eq!(journal.counts().steps, behind, "one step behind one publication");
+    stop(&mut rig, tenure).unwrap();
+}
+
+#[test]
+fn a_phase_s_step_time_and_blocks_are_null_where_a_reading_of_theirs_failed() {
+    use super::journal::{Counts, Reading};
+    let reading = |blocks: Option<u64>, step_ns: u64, step_unread: u64| Reading {
+        blocks,
+        counts: Counts {
+            step_ns,
+            step_unread,
+            ..Counts::default()
+        },
+    };
+    let readings = [
+        reading(Some(0), 0, 0),
+        reading(None, 40, 1),
+        reading(Some(15), 100, 1),
+        reading(Some(17), 130, 2),
+    ];
+    let phases: Vec<_> = (readings.windows(2))
+        .map(|pair| pair[1].since(&pair[0]))
+        .collect();
+    let null = serde_json::Value::Null;
+    assert_eq!((&phases[0]["blocks"], &phases[0]["store_step_ns"]), (&null, &null));
+    assert_eq!((&phases[1]["blocks"], &phases[1]["store_step_ns"]), (&null, &60.into()));
+    assert_eq!((&phases[2]["blocks"], &phases[2]["store_step_ns"]), (&2.into(), &null));
+}
+
+#[test]
+fn a_resumed_journal_whose_capacity_stands_below_its_region_ends_by_capacity() {
+    let shape = planned_shape(400);
+    let scratch = Scratch::new();
+    let arena = shape.cell_arena(TestPlatform::heap(4096));
+    let mut sim = Sim::shaped(&arena, &shape);
+    zero(&mut sim, scratch.path(), &shape).unwrap();
+    let (_, clocks) = clocks();
+    clocks.draw(2).unwrap();
+    let mut rig = Clocked::over(&mut sim, &clocks);
+    let layout = shape.admitted().unwrap();
+
+    let storages = Storages::default();
+    let (record, tenure) = open(&mut rig, scratch.path(), &shape, &storages, &mut || Ok(()));
+    let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+    let (volume, _) = tenure.parts();
+    let mut journal = Journal::begun(&mut rig, volume, (layout, None), &mut || Ok(())).unwrap();
+    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &shape.classes).unwrap();
+    ops.journal = Some(&mut journal);
+    for key in 0..KEYS {
+        assert_eq!(sent(&mut ops, key, fill(key, 1), &mut || {}), Some(Outcome::Acked));
+    }
+    drop(ops);
+    super::owner::clean_stop_journaled(&mut rig, tenure, &mut journal, &mut || Ok(())).unwrap();
+    let stored = *journal.record();
+    let reserved = stored.ancestry.as_slice().last().expect("the tenure's suffix").end;
+    assert!(stored.cut < reserved, "the stop's cut {} below the reserved end", stored.cut);
+    drop(storages);
+
+    let storages = Storages::behind(Some(stored));
+    let (record, tenure) = open(&mut rig, scratch.path(), &shape, &storages, &mut || Ok(()));
+    assert_eq!(record.open, super::owner::Opened::Warm, "{record:?}");
+    let mut tenure = tenure.unwrap();
+    let storage = tenure.volume().storage();
+    let (volume, _) = tenure.parts();
+    let resumed = (layout, Some(&stored));
+    let mut journal = Journal::begun(&mut rig, volume, resumed, &mut || Ok(())).unwrap();
+    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &shape.classes).unwrap();
+    for key in 0..KEYS {
+        assert_eq!(sent(&mut ops, key, get(key), &mut || {}), Some(Outcome::Hit), "key {key}");
+    }
+    ops.journal = Some(&mut journal);
+    ops.again = true;
+    let (mut acked, mut waits) = (0, 0);
+    let unended = loop {
+        let request = fill(KEYS + acked % 300, 1 + acked / 300);
+        match sent(&mut ops, acked + (waits << 32), request, &mut || {}) {
+            Some(Outcome::Acked) => (acked, waits) = (acked + 1, 0),
+            Some(Outcome::Refused) if ops.ended().is_none() && waits < 64 => {
+                idled(&mut ops, 4);
+                waits += 1;
+            }
+            other => break other,
+        }
+    };
+    assert_eq!(unended, None, "behind {acked} fills");
+    assert_eq!(ops.ended().as_deref(), Some("journal-full: capacity"));
+    drop(ops);
+    let (head, bound) = storage.with_suffix(|log| (log.head(), log.bound())).unwrap();
+    assert!(head + 8 < bound, "the head {head} stands below the region's end {bound}");
+    assert_eq!(journal.counts().refusals.capacity, 1, "{:?}", journal.counts());
     stop(&mut rig, tenure).unwrap();
 }
 }

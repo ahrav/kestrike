@@ -853,7 +853,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         ops.pool = self.pool;
         ops.timed = span.phase == "saturation";
         ops.journal = self.journal.as_mut();
-        ops.again = span.filling;
+        ops.again = mode == Mode::Closed;
         let limit_us = self.plan.limit_us;
         let (cut_us, cut) = match span.cap_us {
             Some(cap_us) if cap_us < limit_us => (cap_us, "refill-cap"),

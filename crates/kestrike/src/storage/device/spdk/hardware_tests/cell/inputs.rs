@@ -406,9 +406,12 @@ to a store in memory, and the product's opening of the suffix under the plan's b
 opening stands inside the timed span. A fill is acknowledged once the journal admitted its record. Behind each
 settle the owner runs the product's store step, which certifies the written blocks and extends the reserved
 end. A fill that the journal refuses is counted by its cause, read from the log on the same turn: queue,
-certificate, capacity, or full where the journal's region or its room of record bytes is spent. In the load and
-the refill a refused fill is offered again at each later turn; in the other phases it is a refused row. A full
-journal ends the run with the cut journal-full and the word region or room. The load's blocks are written out
+certificate, or full where the journal's region, its capacity below the region's end or its room of record
+bytes is spent. In the load and the refill a refused fill is offered again at each later turn; in the other
+phases it is a refused row. A full journal ends the run with the cut journal-full and the word region, capacity
+or room: the measured owner runs its capture passes between the phases, so a publication frees nothing while a
+phase runs. The room has no reader in this build: it is the word where the log refuses below every other bound
+and the product's own reading says that the tenure's handoff is due. The load's blocks are written out
 ahead of the steady phase. The clean stop writes the journal's blocks, publishes a last checkpoint where a
 slot is free, and the restart loads the checkpoint that the store's record names, replays the blocks above its
 cut and opens its journal again.

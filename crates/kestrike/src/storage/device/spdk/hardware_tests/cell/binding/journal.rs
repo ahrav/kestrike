@@ -192,10 +192,19 @@ impl Journal {
         } = &mut self.store;
         let held = (read.clone(), *own);
         let mut lost = LostTries::default();
+        let began = crate::storage::os::clock_ticks(libc::CLOCK_MONOTONIC);
         let (stepped, due) = suffix_step(client, possible, held, storage, self.bounds, &mut lost);
+        let ended = crate::storage::os::clock_ticks(libc::CLOCK_MONOTONIC);
         *read = stepped.map_err(|refused| Cut::new(format!("suffix-step {refused:?}")))?;
         if due.is_some() {
             self.counts.steps += 1;
+            match began
+                .zip(ended)
+                .and_then(|(began, ended)| ended.checked_sub(began))
+            {
+                Some(ns) => self.counts.step_ns = self.counts.step_ns.saturating_add(ns),
+                None => self.counts.step_unread += 1,
+            }
         }
         let whole = due.is_some() && lost == LostTries::default();
         self.stamp = whole.then(|| storage.suffix_stamp());
@@ -204,12 +213,12 @@ impl Journal {
 
     pub(crate) fn refused(&mut self, storage: &Storage<TestPlatform>) -> Refused {
         let now = crate::storage::Platform::now_ticks(&storage.platform);
-        let limits = self.bounds.limits;
-        let read = storage.with_suffix(|log| refused::cause(log, &limits, now));
+        let bounds = (&self.bounds.limits, self.bounds.margin);
+        let read = storage.with_suffix(|log| (log.is_open(), refused::cause(log, bounds, now)));
         let refused = match read {
-            Ok(Some(cause)) => Refused::By(cause),
-            Ok(None) => Refused::Closed,
-            Err(_) => Refused::Unread,
+            Ok((false, _)) => Refused::Closed,
+            Ok((true, Some(cause))) => Refused::By(cause),
+            Ok((true, None)) | Err(_) => Refused::Unread,
         };
         self.counts.refusals.count(refused);
         refused
@@ -222,14 +231,6 @@ impl Journal {
     pub(crate) fn acked(&mut self, records: u64, bytes: u64) {
         self.counts.records = self.counts.records.saturating_add(records);
         self.counts.acked_bytes = self.counts.acked_bytes.saturating_add(bytes);
-    }
-
-    pub(crate) fn timed(&mut self, span: Option<(u64, u64)>) {
-        let spent = span.and_then(|(began, ended)| ended.checked_sub(began));
-        match spent {
-            Some(ns) => self.counts.step_ns = self.counts.step_ns.saturating_add(ns),
-            None => self.counts.step_unread = true,
-        }
     }
 
     pub(crate) fn staged(&mut self, bytes: u64) {
