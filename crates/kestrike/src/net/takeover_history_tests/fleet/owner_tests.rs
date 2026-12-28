@@ -284,7 +284,8 @@ fn a_restart_whose_record_names_no_checkpoint_rises_cold_and_its_sweep_fails_the
 /// accounted. The tenure then publishes one FILL and holds the INVALIDATE of its object, as the cycles'
 /// background workload does in a span that fills, and the fleet steps on for twice the rounds the run had run by
 /// then, past twice the time of the tenure's open. Under the standing policy, which [`Fleet::duties_of`] gives
-/// such a tenure, the record names that one capture and no second. A pass by time would name capture 2, as
+/// such a tenure, the record names that one capture and no second, and the tenure serves on with that pass the
+/// last its storage started. A pass by time would name capture 2, as
 /// under a policy whose time ceiling is the time of the tenure's open, where the product's rule
 /// `CeilingNeedsChange` lets that ceiling start a pass; where another zone's outage covers such a pass, its
 /// Publish commits the shard record of a healthy zone inside the outage, which the zone check fails.
@@ -327,6 +328,17 @@ fn a_cold_tenure_of_the_drawn_cycles_names_one_checkpoint_and_takes_no_pass_by_t
         for _ in 0..2 * fleet.round {
             fleet.turn(live);
         }
+        let serving = live[at].as_ref().expect("the cold tenure serves on");
+        assert_eq!(serving.tenure, tenure, "the tenure the restart started");
+        assert!(serving.duty_exit.is_none(), "the tenure's duties run on");
+        // The storage's last started pass is the first, and it ended: a pass started behind it reads
+        // `Superseded` here whether or not its Publish committed.
+        let first = serving.storage.capture_side_len(1);
+        assert_eq!(
+            first,
+            Err(crate::storage::CaptureError::Idle),
+            "a pass started behind the first"
+        );
         named(fleet)
     });
     assert_eq!(
