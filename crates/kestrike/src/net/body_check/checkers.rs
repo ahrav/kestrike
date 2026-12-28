@@ -10,6 +10,7 @@ use crate::storage::NicHold;
 use super::checker::Checker;
 use super::job::{Held, Job, Refused, Verdict};
 use super::runtime::{Runtime, Std};
+use super::worker::{Empty, Source};
 
 pub struct Checkers<H, P, R: Runtime = Std> {
     set: Vec<Checker<H, P, R>>,
@@ -20,11 +21,24 @@ pub type BodyCheckers<'a, P> = Checkers<NicHold<'a>, P, Std>;
 
 impl<H: Held, P: Copy + Send + 'static> Checkers<H, P, Std> {
     pub fn start(capacity: u32, cpus: &[usize], ring: &KeyRing) -> std::io::Result<Self> {
+        Self::start_with(capacity, cpus, ring, Empty)
+    }
+
+    pub(crate) fn start_with(
+        capacity: u32,
+        cpus: &[usize],
+        ring: &KeyRing,
+        source: impl Source + Send + 'static,
+    ) -> std::io::Result<Self> {
         let set = match cpus {
             [] => vec![Checker::start(capacity, None, ring)?],
-            cpus => (cpus.iter())
-                .map(|cpu| Checker::start(capacity, Some(*cpu), ring))
-                .collect::<std::io::Result<_>>()?,
+            [first, rest @ ..] => {
+                let mut set = vec![Checker::start_with(capacity, *first, ring, source)?];
+                for cpu in rest {
+                    set.push(Checker::start(capacity, Some(*cpu), ring)?);
+                }
+                set
+            }
         };
         Ok(Self::over(set))
     }

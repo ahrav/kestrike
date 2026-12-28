@@ -1325,7 +1325,6 @@ impl BodyChecked {
 
 impl BodyKeys {
     /// `with_data_hash` runs `run` with the same session hash as [`KeyRing::with_data_hash`]. It returns `None` if `key_epoch != self.epoch` or `self.keyed` has no entry for `peer`.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the cases make the only calls"))]
     pub(crate) fn with_data_hash<R>(
         &self,
         (peer, key_epoch): (PeerId, u32),

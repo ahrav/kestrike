@@ -1,11 +1,12 @@
 //! The owner sends the optional session, endpoint, and epoch to the checking thread in a `HitNote`. The thread returns a `HitResult` with the epoch and the command's check values.
 
-use super::auth::KeyRing;
+use super::auth::{BodyKeys, KeyRing};
+use super::body_check::worker::Source;
 use super::data_hash::DataHash;
 use super::datagram::PeerId;
 use super::frame::DATA_DIGEST_LEN;
 use super::walk::{Session, Walks};
-use crate::storage::{Crc32c, HitChunk, HitFold, HitNote, HitResult, ReadOp};
+use crate::storage::{Crc32c, HitChunk, HitFold, HitNote, HitResult, HitTaker, ReadOp};
 
 pub(super) const FRAGMENTS: usize = 32;
 const SESSION: u64 = 1 << 63;
@@ -56,13 +57,6 @@ impl Named {
     }
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the checking thread's loop calls the fold once the owner starts that thread"
-    )
-)]
 fn write(result: &mut HitResult, epoch: u32, whole: u64, crcs: &[u32], digests: &[[u8; 16]]) {
     let count = crcs.len().min(FRAGMENTS);
     result[0] = count as u64 | u64::from(epoch) << 32;
@@ -101,13 +95,6 @@ impl Made<'_> {
     }
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the checking thread's loop calls the fold once the owner starts that thread"
-    )
-)]
 pub(crate) trait DataKeys {
     fn with_data_hash<R>(
         &self,
@@ -133,13 +120,6 @@ impl DataKeys for KeyRing {
     }
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the checking thread's loop calls the fold once the owner starts that thread"
-    )
-)]
 pub(crate) struct ThreadWalk {
     crc: Crc32c,
     walks: Walks,
@@ -148,13 +128,6 @@ pub(crate) struct ThreadWalk {
 }
 
 impl ThreadWalk {
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the checking thread's loop calls the fold once the owner starts that thread"
-        )
-    )]
     pub(crate) fn new(crc: Crc32c) -> Self {
         Self {
             crc,
@@ -165,13 +138,6 @@ impl ThreadWalk {
     }
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the checking thread's loop calls the fold once the owner starts that thread"
-    )
-)]
 pub(crate) struct Keyed<'k, K> {
     pub(crate) walk: &'k mut ThreadWalk,
     pub(crate) keys: &'k K,
@@ -222,5 +188,39 @@ impl<K: DataKeys> HitFold for Keyed<'_, K> {
             );
         }
         running.finish()
+    }
+}
+
+impl DataKeys for BodyKeys {
+    fn with_data_hash<R>(
+        &self,
+        keyed: (PeerId, u32),
+        endpoint: u32,
+        nonces: ([u8; 16], [u8; 16]),
+        run: impl FnOnce(&DataHash) -> R,
+    ) -> Option<R> {
+        BodyKeys::with_data_hash(self, keyed, endpoint, nonces, run)
+    }
+}
+
+/// The checking thread's second source of work: each call folds one chunk of a handed hit under the thread's keys.
+pub(crate) struct Hits {
+    taker: HitTaker,
+    walk: ThreadWalk,
+}
+
+impl Hits {
+    pub(crate) fn new(taker: HitTaker, crc: Crc32c) -> Self {
+        Self {
+            taker,
+            walk: ThreadWalk::new(crc),
+        }
+    }
+}
+
+impl Source for Hits {
+    fn take_one(&mut self, keys: &BodyKeys) -> bool {
+        let walk = &mut self.walk;
+        self.taker.take_one_with(&mut Keyed { walk, keys })
     }
 }

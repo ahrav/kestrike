@@ -44,10 +44,10 @@ use crate::storage::page_coverage::{
 };
 use crate::storage::store::{Client, Store, StoreError, WatermarkLog};
 use crate::storage::{
-    AHEAD, Cache, ControlRefusal, Disk, EngineBudget, EngineBudgetExceeded, Grant, Holder,
-    JoinError, JoinedReadError, JoinedRefusal, KeyRead, KeyReadError, LookupError, Platform,
-    Preparation, PreparedLookup, ReadEvent, ReadOp, ReadRefusal, ReadStatus, Refusal, Registration,
-    ValidatedChunk, Volume, WorkBudget,
+    AHEAD, Cache, ChecksApartRefusal, ControlRefusal, Disk, EngineBudget, EngineBudgetExceeded,
+    Grant, Holder, JoinError, JoinedReadError, JoinedRefusal, KeyRead, KeyReadError, LookupError,
+    Platform, Preparation, PreparedLookup, ReadEvent, ReadOp, ReadRefusal, ReadStatus, Refusal,
+    Registration, ValidatedChunk, Volume, WorkBudget,
 };
 use crate::storage::{
     Advance, CoverageError, ExtentLease, FillFailure, FillPublishError, HeaderMismatch,
@@ -72,6 +72,7 @@ use super::frame::{
     put_body_at, raw_sequence, seal,
 };
 use super::geometry::{FragmentGeometry, GeometryError, GeometryInputs, read_backed};
+use super::hit_walk::Hits;
 use super::namespace::{Operation, Route};
 use super::packet::{PacketLease, PacketPool};
 use super::parked::{Entry, FollowConfig, Parked, ParkedReport, joined_status};
@@ -6155,11 +6156,30 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.checks.threads()
     }
 
-    pub fn check_bodies_on(&mut self, cpus: &[usize]) -> std::io::Result<()> {
+    pub fn check_bodies_on(
+        &mut self,
+        cpus: &[usize],
+        budget: &mut EngineBudget,
+    ) -> std::io::Result<()> {
         if self.checks.out() != 0 {
             return Err(std::io::Error::from(std::io::ErrorKind::ResourceBusy));
         }
-        let started = BodyCheckers::start(checks_capacity(&self.config.put), cpus, &self.ring)?;
+        let capacity = checks_capacity(&self.config.put);
+        let hits = match cpus {
+            [] => None,
+            _ => match self.volume.check_hits_apart(budget) {
+                Ok(taker) => Some(Hits::new(taker, self.crc)),
+                Err(ChecksApartRefusal::Given) => None,
+                Err(refusal) => {
+                    let refused = format!("a hit's checks on the checking thread: {refusal:?}");
+                    return Err(std::io::Error::other(refused));
+                }
+            },
+        };
+        let started = match hits {
+            Some(hits) => BodyCheckers::start_with(capacity, cpus, &self.ring, hits)?,
+            None => BodyCheckers::start(capacity, cpus, &self.ring)?,
+        };
         drop(std::mem::replace(&mut self.checks, started).end());
         Ok(())
     }
