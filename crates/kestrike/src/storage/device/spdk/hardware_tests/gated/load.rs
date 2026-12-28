@@ -79,10 +79,6 @@ impl Targets {
         }
     }
 
-    pub(super) fn len(&self) -> usize {
-        self.keys.len()
-    }
-
     /// The target of the next read, in turn.
     pub(super) fn next_read(&mut self) -> Option<Target> {
         let target = *self.keys.get(self.read % self.keys.len().max(1))?;
