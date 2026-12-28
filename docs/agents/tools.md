@@ -4759,6 +4759,50 @@ is not above 365 seconds plus the prefill's seconds plus the workload's timed se
 4 GiB of the span, rounded up. A device that takes the prefill's writes more slowly spends the
 difference inside the limit as well.
 
+## The tool measure-pair
+
+```sh
+bash scripts/tool.sh measure-pair lines --workload FILE --samples FILE [--samples-sha256 DIGEST] [--plan FILE] [--sustained-bits-per-second N] [--targets FILE] [--record FILE] [--member NAME=NUMBER]...
+```
+
+The tool reads one samples file of the host pair into the `MEASURE` lines of the workload file's kind,
+lines on standard output and notes on standard error. It is the judge of the end-to-end measure of a
+device kind on the host pair, which the entry of 2026-12-15 on the tool under "What is committed" in
+`docs/DECISIONS.md` records, and it takes no word for the class of a run. The tool's usage text states
+the two forms of a samples file, the flags, each row with the notes that stand in a line's place, the
+record of `--record` and the exit statuses 0 to 3. The tool takes no `--help`: a command line it cannot
+read, that word among them, prints its cause and the whole usage text on standard error and exits 2.
+The tool runs on Linux, where the hit gate's module is built; on another system it exits 2 with
+`measure-pair: error: the run needs Linux`.
+
+The first line of the samples file names its form. The command reads line 1 with `measure::reader` to
+pick the form and refuses, as no JSON object, a first line that opens with a byte order mark, repeats a
+key or holds a whole number above 2^64 - 1; the hit gate judge's `parse`, which then reads the hit gate's
+header and lines, drops one such mark and keeps a repeated key's last value, so the judge takes a
+header in those two spellings and this tool does not. For a measuring driver's file, `read` of
+`crates/kestrike-tools/src/tools/measure_pair/driven.rs` holds each line to the form, and that file's
+text states the rules. `held` of `schedule.rs` beside it then builds the tape of the workload file and
+the header's seed again with `measure::tape::write` and refuses a file that differs from it. The rows
+are held to the tape last, so a file that differs in a row and in one of the points that read no tape
+row is refused by the point. For the file of the open-loop hit gate's client cell, `read` of `gate.rs`
+reads it through the hit gate judge's own items, as the two rows of that file under
+[Rules held twice](#rules-held-twice) state. `rows.rs` computes the lines, `cap.rs` the cap of the two
+throughput rows, and `record.rs` writes the record and states each of its members.
+
+The cases stand beside the tool's files and run in the library's test executable
+(`cargo test -p kestrike-tools --lib -- tools::measure_pair::`). They make a driver's file from the tape
+of a small workload of the kind `io2-served` and a file in the hit gate's form for the same workload, in
+a scratch directory. `schedule_tests.rs` and `gate_tests.rs` change one point of a file for each refusal,
+`rows_tests.rs` holds each figure to the samples of the file, and `schedule_tests.rs` and
+`rows_tests.rs` each hold one control, a case that plants a fault and must fail by its named assertion.
+The cases of `measure_pair::` of the crate's integration target
+(`cargo test -p kestrike-tools --test tools -- measure_pair::`) start the built tool, among them with
+`--record` under a soft file size limit below the record's size, where it exits 1 with no line and
+leaves no entry, beside a run without the limit that writes the record, and with standard output on a
+file at its soft file size limit, where it exits 3 with the record standing; and the library's case
+`stream::tests::a_tool_without_its_file_size_handler_writes_its_diagnostic_with_the_signal_blocked`
+holds the entry's line for a SIGXFSZ that cannot be caught.
+
 ## The tool lane-supervise
 
 ```sh
