@@ -364,7 +364,7 @@ impl OwnerBudgets {
             processors,
             ended,
             ..
-        } = standing(&table).map_err(at)?;
+        } = standing(&table, "").map_err(at)?;
         let running = owners.into_iter().zip(processors).zip(ended);
         Ok(running
             .filter(|(_, ended)| !ended)
@@ -406,11 +406,15 @@ impl OwnerBudgets {
             processors,
             taken,
             ended,
-        } = standing(&table).map_err(&at)?;
-        if summed(&standing, bytes) > u128::from(total) {
+            own,
+        } = standing(&table, &name).map_err(&at)?;
+        // WHAT-STANDS-COUNTS: an ended entry under this start's own name counts against every other start.
+        let counted = standing.iter().zip(&own).filter(|(_, own)| !**own);
+        let counted: Vec<(String, u64)> = counted.map(|(held, _)| held.clone()).collect();
+        if summed(&counted, bytes) > u128::from(total) {
             return Err(BudgetsRefusal::Over {
                 host: total,
-                standing,
+                standing: counted,
                 start: (name, bytes),
             });
         }
@@ -776,9 +780,12 @@ struct Standing {
     processors: Vec<Option<u32>>,
     taken: Vec<u32>,
     ended: Vec<bool>,
+    /// Whether the entry is an ended one under the name `standing` was given.
+    own: Vec<bool>,
 }
 
-fn standing(table: &HeldDirectory) -> Result<Standing, Failed> {
+fn standing(table: &HeldDirectory, start: &str) -> Result<Standing, Failed> {
+    let named = std::cell::Cell::new(false);
     let mut numbers = Vec::new();
     let mut beside = Vec::new();
     let listed = table.names_where(|name| {
@@ -797,8 +804,9 @@ fn standing(table: &HeldDirectory) -> Result<Standing, Failed> {
         }
     }
     let (mut owners, mut processors, mut taken) = (Vec::new(), Vec::new(), Vec::new());
-    let mut ended = Vec::new();
+    let (mut ended, mut own) = (Vec::new(), Vec::new());
     for at in numbers {
+        named.set(false);
         let name = format!("{ENTRY_PREFIX}{at}");
         let held = format!("{name}{HELD_SUFFIX}");
         let judged = || -> io::Result<Option<(Stated, bool)>> {
@@ -811,6 +819,7 @@ fn standing(table: &HeldDirectory) -> Result<Standing, Failed> {
             let ended = |stated: Option<Stated>, beside: Option<&File>| {
                 let stated = stated.zip(beside);
                 let stood = stated.and_then(|(((owner, bytes), processor), beside)| {
+                    named.set(owner == start);
                     let text = Host::fitting(beside, HELD_BYTES).ok().flatten();
                     let owner = match text.and_then(|text| read_held(&text)) {
                         Some(dir) if stands(&dir) => {
@@ -880,6 +889,7 @@ fn standing(table: &HeldDirectory) -> Result<Standing, Failed> {
                 owners.push(owner);
                 processors.push(processor);
                 ended.push(gone);
+                own.push(gone && named.get());
                 taken.push(at);
             }
             Ok(None) => {}
@@ -891,6 +901,7 @@ fn standing(table: &HeldDirectory) -> Result<Standing, Failed> {
         processors,
         taken,
         ended,
+        own,
     })
 }
 

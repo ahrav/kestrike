@@ -1360,3 +1360,31 @@ fn an_owner_that_ends_between_a_scan_s_two_tries_keeps_the_file_beside_its_entry
     }
     drop(act);
 }
+
+/// Rejects a table that counts a killed owner against its own next start. On a host short by one budget that
+/// start would end at the table with the sum's line, ahead of the boot's mark, whose line names the reboot.
+#[test]
+fn an_ended_owner_s_entry_counts_against_another_owner_s_start_and_not_against_its_own_next_one() {
+    let (fixture, locks) = host("MemTotal: 8 kB\n");
+    let scratch = super::ScratchStart::new("budgets-own");
+    let gone = enter(&fixture.host, &locks, C, 1).expect("an owner that ends clean");
+    let killed = enter(&fixture.host, &locks, A, 5_000).expect("the owner that is killed");
+    let start = scratch.lock.held_start(scratch.pool()).unwrap();
+    let dir = start.directory().unwrap();
+    dir.mapped("arena", 4096, |_| Ok(())).unwrap();
+    drop((gone, killed));
+    let counted = format!(
+        "{A} (ended, its files stand under {}) 5000 bytes",
+        dir.path().display()
+    );
+    let other = enter(&fixture.host, &locks, B, 5_000).expect_err("another owner's start");
+    assert!(other.to_string().contains(&counted), "{other}");
+    let next = enter(&fixture.host, &locks, A, 5_000).expect("the killed owner's own next start");
+    assert_eq!(
+        names(&locks),
+        ["budgets.0", "budgets.1", "budgets.1.held", TABLE_LOCK]
+    );
+    let beside = enter(&fixture.host, &locks, B, 1).expect_err("both count against another owner");
+    assert!(beside.to_string().contains(&counted), "{beside}");
+    drop(next);
+}

@@ -515,7 +515,7 @@
    "count": {"pub(super) const TABLE_LOCK: &str = \"budgets.lock\";": 1,
              "const ENTRY_PREFIX: &str = \"budgets.\";": 1,
              "let total = host.total_memory().map_err(BudgetsRefusal::Memory)?;": 1,
-             "if summed(&standing, bytes) > u128::from(total) {": 1,
+             "if summed(&counted, bytes) > u128::from(total) {": 1,
              "Some(dir) if stands(&dir) => {": 1,
              "const HELD_SUFFIX: &str = \".held\";": 1,
              "table.unlink(OsStr::new(&name))?;": 1,
