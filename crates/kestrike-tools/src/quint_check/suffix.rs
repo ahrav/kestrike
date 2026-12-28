@@ -53,7 +53,8 @@ const SEARCH_BOUND: usize = 9;
 const INVARIANTS: &[&str] = &["OneOwner", "ReplayReflectsCut", "NoResurrection", "RecoveredIntact", "Retained",
                               "NoConflict", "HistoryNotReused", "InTenureCapacity", "RefusalChangesNothing",
                               "UncertifiedBounded", "DroppedNeverReturns", "UnnamedHoldsNothing", "ColdOpenIsEmpty",
-                              "ClosedEndExact"];
+                              "ClosedEndExact", "NoLateReturn", "DamageFromFault", "LostBlockReported",
+                              "LandingsWithinRun"];
 
 /// A cap that binds inside one tenure.
 const TIGHT: &[(&str, &str)] = &[("UNCERTIFIED", "2")];
@@ -78,6 +79,8 @@ const EVICT_X: &str = "nondet r = live.filter(x => x.key == 1).oneOf() evict(r)"
 const REPLACE_X: &str = "nondet r = live.oneOf() replace(r, 2, true)";
 const LOAD_LATE: &str = "nondet b = pending.oneOf() load(Set(b))";
 const LAND: &str = "nondet b = pending.oneOf() land(b)";
+const LAND_2: &str = "nondet b = pending.filter(b => b.lsn == 2).oneOf() land(b)";
+const LAND_3: &str = "nondet b = pending.filter(b => b.lsn == 3).oneOf() land(b)";
 const PUBLISHED_X: &[&str] = &[FILL_X, "seal", COMPLETE, "publish"];
 const EVICT_SEALED: &[&str] = &[EVICT_X, "seal"];
 
@@ -139,7 +142,8 @@ const RUNS: &[(&str, Recipe, &str)] = &[
      "damage and recovered.size() == 1 and recovered.forall(r => r.key == 1) and droppedIds.size() == 1"),
     ("frontierBehindHole", &[PUBLISHED_X, &[FILL_Y, "seal", EVICT_X, "seal",
                                             "nondet b = pending.filter(b => b.lsn == 2).oneOf() land(b)", "lose", "recover"]],
-     "recovered.size() == 0 and excludedIds == Set(1)"),
+     "not(damage) and recovered.size() == 1 and recovered.forall(r => r.id == 1) and excludedIds == Set() \
+      and droppedIds == Set()"),
     ("crossLevelDamage", &[PUBLISHED_X, &[EVICT_X, "seal", COMPLETE, "certify", "lose", "recover", "fill(2, 1, false)",
                                           "seal", COMPLETE, "corrupt(1)", "lose", "recover"]],
      "recovered.size() == 1 and recovered.forall(r => r.key == 2) and supersededIds.size() == 1 and not(conflict)"),
@@ -178,10 +182,6 @@ const RUNS: &[(&str, Recipe, &str)] = &[
     ("fallBackUnnames", &[COLD_ROOT, &["fallBack"]],
      concat!(r#"ev == "fallBack" and phase == "dropped" and not(named) and base.size() == 0 "#,
              "and chain.length() == 0 and cut == 3 and session == 4")),
-    ("appenderWrap", &[&[FILL_X, "seal", COMPLETE, "certify", FILL_Y, "seal", COMPLETE, "publish", "lose", "recover",
-                          EVICT_X, "seal", COMPLETE, FILL_X, "seal", COMPLETE, "lose", "recover"]],
-     concat!(r#"ev == "recover" and replaced == 0 and cut == 2 and start == 6 and reserved == 6 and not(damage) "#,
-             "and recovered.map(r => r.id) == Set(2, 3) and excludedIds == Set(1)")),
     ("stopBetweenWrites", &[LATE_REMOVE, &[LOAD_LATE, "raiseEnd", "lose", LAND, "recover"]],
      concat!("recovered.size() == 0 and excludedIds == Set(1) and not(damage) and session == 6 ",
              "and chain.length() == 1 and chain[0].certified == 2")),
@@ -195,6 +195,10 @@ const RUNS: &[(&str, Recipe, &str)] = &[
      r#"damage and phase == "refused" and live == Set() and chain.length() == 1 and chain[0].certified == 0"#),
     ("damagedTail", &[TWO_UNCERTIFIED, &["corrupt(1)", "lose", "recover"]],
      "not(damage) and chain[0].certified == 1 and recovered.size() == 1 and recovered.forall(r => r.id == 1)"),
+    ("appenderWrap", &[&[FILL_X, "seal", COMPLETE, "certify", FILL_Y, "seal", COMPLETE, "publish", "lose", "recover",
+                          EVICT_X, "seal", COMPLETE, FILL_X, "seal", COMPLETE, "lose", "recover"]],
+     concat!(r#"ev == "recover" and replaced == 0 and cut == 2 and start == 6 and reserved == 6 and not(damage) "#,
+             "and recovered.map(r => r.id) == Set(2, 3) and excludedIds == Set(1)")),
 ];
 
 const RUN_SETTINGS: &[(&str, Pairs)] = &[("uncertifiedCap", TIGHT)];
@@ -214,6 +218,10 @@ const KEEPS_CHAIN: &str = concat!(
 );
 const UNNAME: (&str, &str) = ("    named' = false,", "    named' = named,");
 const TOMB_BLOCKS: &str = "damagedLsns.contains(t._1) or damagedLsns.contains(t._2)";
+const OUTSTANDING: &str = "def outstanding(b: Block): bool = b.lsn < durable + RUN";
+const LATER_COMMAND: &str = "l > hole and valid(sfx, l) and blockAt(l).command > hole";
+/// Blocks 1, 2 and 3 are sealed behind the durable end 1: one more than a command carries.
+const THREE_PENDING: &[&str] = &[FILL_Y, "seal", EVICT_X, "seal", "extend", EVICT_Y, "seal"];
 
 /// Each mutant uses the second field's run settings and default recipe. The third field names the property
 /// the mutant must violate.
@@ -276,6 +284,15 @@ const MUTANTS: &[(&str, &str, &str, Pairs)] = &[
      &[("val refused = damaged", "val refused = false")]),
     ("refused-load-writes-an-end", "damageBelowClosedEnd", "ClosedEndExact",
      &[("chain' = if (opens and end > 0) raised(suffixes, end)", "chain' = if (writes and end > 0) raised(suffixes, end)")]),
+    ("reader-by-distance", "wholeBehindDamage", "LostBlockReported",
+     &[(LATER_COMMAND, "l >= hole + RUN and valid(sfx, l)")]),
+    ("reader-takes-own-command", "frontierBehindHole", "DamageFromFault",
+     &[("blockAt(l).command > hole", "blockAt(l).command >= hole")]),
+    ("removals-behind-tail", "frontierBehindHole", "NoLateReturn",
+     &[("lsns(sfx).filter(l => l < firstInvalid(sfx) or damagedAt(sfx))", "lsns(sfx)")]),
+    ("command-past-run", "frontierBehindHole", "LandingsWithinRun", &[(OUTSTANDING, "def outstanding(b: Block): bool = b.lsn < durable + RUN + 1")]),
+    ("block-names-itself", "frontierBehindHole", "DamageFromFault",
+     &[("else { ...b, command: durable }", "else { ...b, command: b.lsn }")]),
 ];
 
 /// A mutant listed here follows this recipe in place of its run's.
@@ -300,6 +317,11 @@ const MUTANT_RECIPES: &[(&str, Recipe)] = &[
     ("closed-insert-skipped", &[&[FILL_X, "seal", COMPLETE, "lose", "recover", "lose", "recover"]]),
     ("refused-load-writes-an-end", &[&[FILL_X, "seal", COMPLETE, "lose", "recover", FILL_Y, "seal", COMPLETE, "corrupt(0)",
                                        "lose", "recover"]]),
+    ("frontier-before-hole", &[PUBLISHED_X, &[FILL_Y, "seal", COMPLETE, "certify", EVICT_X, "seal", COMPLETE, "corrupt(1)",
+                                              "lose", "recover"]]),
+    ("removals-behind-tail", &[PUBLISHED_X, &[FILL_Y, "seal", EVICT_X, "seal", LAND_2, "lose", "recover", "lose",
+                                              "recover"]]),
+    ("command-past-run", &[PUBLISHED_X, THREE_PENDING, &[LAND_3]]),
 ];
 
 #[rustfmt::skip]
@@ -435,6 +457,17 @@ const ENDED_BEHIND_A_RAISE: &[&str] = &["turnOn", FILL_X, "seal", "publish", ABA
                                         COMPLETE, FILL_Y, "seal", COMPLETE, "extend", EVICT_Y, "seal", COMPLETE,
                                         "publish"];
 
+/// A tenure whose ring turns publishes X and Y at cut 2, so its capacity is 6. The removals of both are durable in
+/// blocks 2 and 3, the certified end is 4 and the reserved end 6: blocks 4 and 5 take the units of blocks 0 and 1.
+#[rustfmt::skip]
+const SECOND_LAP: &[&str] = &["turnOn", FILL_X, "seal", COMPLETE, FILL_Y, "seal", COMPLETE, "publish", EVICT_X, "seal",
+                              COMPLETE, "extend", EVICT_Y, "seal", COMPLETE, "certify", "extend", "extend"];
+/// One command carries blocks 4 and 5, a fill each. Block 5 lands on the unit of block 1, block 4 does not land, and
+/// the host is lost: the unit of block 4 holds block 0 of the same session.
+#[rustfmt::skip]
+const TORN_RUN: &[&str] = &[FILL_X, "seal", FILL_Y, "seal", "nondet b = pending.filter(b => b.lsn == 5).oneOf() land(b)",
+                            "lose"];
+
 #[rustfmt::skip]
 const RING_RUNS: &[(&str, Recipe, &str)] = &[
     ("ringTurns", &[TURNED, NEAR_WRAP, WRAP, &["lose", "recover"]],
@@ -459,10 +492,18 @@ const RING_RUNS: &[(&str, Recipe, &str)] = &[
                             "openSuffix", "lose", "recover"]],
      concat!(r#"ev == "recover" and session == 6 and replaced == 0 and not(damage) and recovered.size() == 1 "#,
              "and recovered.forall(r => r.id == 3)")),
+    ("tornRunInTheSecondTurn", &[SECOND_LAP, TORN_RUN, &["recover"]],
+     concat!(r#"ev == "recover" and not(damage) and phase == "serving" and replaced == 1 and recovered.size() == 0 "#,
+             "and excludedIds == Set(1, 2) and droppedIds == Set() and chain[0].certified == 4 ",
+             "and blockAt(4).lsn == 0 and blockAt(4).session == chain[0].session and blockAt(5).lsn == 5")),
+    ("tornRunLandsLate", &[SECOND_LAP, TORN_RUN, &[LOAD_LATE, LAND, "openSuffix", "lose", "recover"]],
+     concat!(r#"ev == "recover" and session == 6 and replaced == 0 and not(damage) "#,
+             "and recovered.map(r => r.id) == Set(3, 4) and missed == Set(1, 2) and gone == Set()")),
 ];
 
-/// Each mutant removes one gate of a second use, or the premise under it, and a late landing replaces a block at
-/// or above the cut.
+/// The first four mutants weaken the conditions for ring reuse, allowing a late landing to replace a block at or
+/// above the cut. Under `lap-block-is-damage`, a load treats the previous lap's same-session block at the hole as a
+/// checked block of the suffix and reports damage.
 #[rustfmt::skip]
 const RING_MUTANTS: &[(&str, &str, Recipe, Pairs)] = &[
     ("stray-keeps-the-ring", "HistoryNotReused",
@@ -473,12 +514,26 @@ const RING_MUTANTS: &[(&str, &str, Recipe, Pairs)] = &[
         "    start' = raisedStart(passCut, true), capacity' = settled(passCut + J), askedCut' = passCut,\n")]),
     ("completed-lands-later", "HistoryNotReused",
      &[HIDDEN, NEAR_WRAP, WRAP, &["nondet b = hidden.oneOf() landHidden(b)"]],
-     &[("    sameAsked, sameReach, stray' = stray,\n    hidden' = hidden.exclude(Set(b)),\n",
+     &[("    sameAsked, sameReach, stray' = stray,\n    hidden' = hidden.filter(h => h.lsn != b.lsn),\n",
         "    sameAsked, sameReach, stray' = stray,\n    hidden' = hidden,\n")]),
     ("ended-ring-raises-at-a-publication", "HistoryNotReused",
      &[ENDED_BEHIND_A_RAISE,
        &["certify", "extend", FILL_X, "seal", COMPLETE, "nondet b = stray.oneOf() landStray(b)"]],
      &[("lsnHead + J else allowed(raised)) },\n", "lsnHead + J else raised) },\n")]),
+    ("lap-block-is-damage", "DamageFromFault", &[SECOND_LAP, TORN_RUN, &["recover"]],
+     &[("hole < sfx.certified or lsns(sfx).exists(",
+        "hole < sfx.certified or blockAt(hole).session == sfx.session or lsns(sfx).exists(")]),
+];
+
+/// One command carries blocks 0 and 1. Block 1 lands, block 0 completes, and a fault damages block 0: the load
+/// finds a block of the hole's own command behind it.
+#[rustfmt::skip]
+const COMMAND_RUNS: &[(&str, Recipe, &str)] = &[
+    ("lostBlockInsideItsCommand",
+     &[&[FILL_X, "seal", FILL_Y, "seal", "nondet b = pending.filter(b => b.lsn == 1).oneOf() land(b)", COMPLETE,
+         "corrupt(0)", "lose", "recover"]],
+     concat!(r#"not(damage) and phase == "serving" and recovered.size() == 0 and droppedIds == Set() "#,
+             "and blockAt(1).command == 0 and chain[0].certified == 0 and before.size() == 1 and gone == Set(1, 2)")),
 ];
 
 const RING_TURNS: usize = 7;
@@ -733,6 +788,9 @@ fn cases(_witness_model: Option<&str>) -> Result<Vec<Case>, Refusal> {
     closed_cases(&mut cases)?;
     cases.extend(attempt::cases()?);
     ring_cases(&mut cases)?;
+    for &(name, recipe, outcome) in COMMAND_RUNS {
+        cases.extend(run_cases(name, &recipe.concat(), outcome, &[])?);
+    }
     let replay = CaseFields {
         command: Command::Replay,
         family: FAMILY.into(),

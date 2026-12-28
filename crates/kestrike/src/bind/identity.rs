@@ -24,7 +24,7 @@ use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::mem::MaybeUninit;
-use std::os::fd::{AsRawFd, FromRawFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, FromRawFd, RawFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::panic;
@@ -35,7 +35,7 @@ use std::time::Duration;
 
 use super::canonical_number;
 use super::changes::{Changes, Pass};
-use super::held_directory::{Place, opened_path, reopened_regular};
+use super::held_directory::{HeldDirectory, Place, link_target, opened_path, reopened_regular};
 use super::host::{Host, MOUNT_TABLE_BYTES, device_number, is_cache_volume, serial_of};
 use super::kind::{DeviceKind, DeviceRequest, is_serial};
 use super::mappings::canonical_bdf;
@@ -2466,10 +2466,23 @@ impl Host {
     ///
     /// An error when the table cannot be read.
     pub(super) fn mount_table(&self) -> io::Result<String> {
+        let mut table = self.mount_table_read()?;
+        for _ in 1..MOUNT_TABLE_READS {
+            if !lists_an_id_twice(&table) {
+                break;
+            }
+            table = self.mount_table_read()?;
+        }
+        Ok(table)
+    }
+
+    fn mount_table_read(&self) -> io::Result<String> {
         let path = self.proc.join("thread-self/mountinfo");
-        let table = Self::regular(&path)
-            .and_then(|table| Self::bytes_within(table, MOUNT_TABLE_BYTES))
-            .map_err(|error| io::Error::other(UnreadMountTable(path, error)))?;
+        let read =
+            Self::regular(&path).and_then(|table| Self::bytes_within(table, MOUNT_TABLE_BYTES));
+        #[cfg(test)]
+        TABLE_READ.with_borrow_mut(|hook| hook.iter_mut().for_each(|hook| hook(&path)));
+        let table = read.map_err(|error| io::Error::other(UnreadMountTable(path, error)))?;
         let table = table.ok_or_else(|| {
             io::Error::other(format!("the mount table exceeds {MOUNT_TABLE_BYTES} bytes"))
         })?;
@@ -2656,20 +2669,60 @@ impl Host {
         Self::read(self.kernel(entry).ok()?)
     }
 
-    pub(super) fn shown_text(&self, entry: &Path, limit: u64) -> io::Result<String> {
-        let (resolved, pin) = super::binder::pinned(entry)?;
+    pub(super) fn held(&self, entry: &Path) -> io::Result<File> {
+        let pinned = super::binder::pinned(entry);
         let table = self.mount_table()?;
         let mounts = Mounts::of(&table, self)?;
         self.shown(&mounts, entry)?;
+        let (resolved, pin) = match pinned {
+            Ok(pinned) => pinned,
+            Err(absent) if absent.kind() == io::ErrorKind::NotFound => {
+                let (above, name) = HeldDirectory::split(entry)?;
+                let above = HeldDirectory::duplicate(self.held(above)?.as_fd())?;
+                above.pinned(name)?;
+                return Err(io::Error::other("the entry's lookup ended at no object"));
+            }
+            Err(unread) => return Err(unread),
+        };
         if !self.stands(&mounts, entry, &resolved, &pin) {
             return Err(io::Error::other("a mount covers the entry"));
         }
         #[cfg(test)]
         JUDGED.with_borrow_mut(|hook| hook.iter_mut().for_each(|hook| hook(entry)));
+        Ok(pin)
+    }
+
+    pub(super) fn shown_text(&self, entry: &Path, limit: u64) -> io::Result<String> {
+        let pin = self.held(entry)?;
         let file = reopened_regular(entry.as_os_str(), &pin, false)?;
         let text = Self::fitting(file, limit)?;
         let text = text.ok_or_else(|| io::Error::other("the file exceeds its bound"))?;
         Ok(text.trim().to_owned())
+    }
+
+    pub(super) fn shown_names(&self, entry: &Path) -> io::Result<Vec<OsString>> {
+        HeldDirectory::duplicate(self.held(entry)?.as_fd())?.names()
+    }
+
+    /// `shown_target` reads the symbolic link at `link` through a
+    /// descriptor of the link.
+    ///
+    /// # Errors
+    ///
+    /// `shown_target` returns `InvalidInput` when the entry is not a
+    /// symbolic link.
+    pub(super) fn shown_target(&self, mounts: &Mounts<'_>, link: &Path) -> io::Result<PathBuf> {
+        self.shown(mounts, link)?;
+        let (above, name) = HeldDirectory::split(link)?;
+        let pin = HeldDirectory::duplicate(self.held(above)?.as_fd())?.placed(name)?;
+        if !pin.metadata()?.file_type().is_symlink() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        link_target(&pin)
+    }
+
+    pub(super) fn kernel_target(&self, link: &Path) -> io::Result<PathBuf> {
+        self.shown_target(&Mounts::of(&self.mount_table()?, self)?, link)
     }
 
     fn stands(&self, mounts: &Mounts<'_>, entry: &Path, resolved: &Path, pin: &File) -> bool {
@@ -4121,6 +4174,7 @@ type Judged = Box<dyn FnMut(&Path)>;
 #[cfg(test)]
 thread_local! {
     pub(super) static JUDGED: RefCell<Option<Judged>> = const { RefCell::new(None) };
+    pub(super) static TABLE_READ: RefCell<Option<Judged>> = const { RefCell::new(None) };
     /// The number of `statx` records [`mount_id`] still hands to the calling
     /// thread whole, ahead of the mask bits a case
     /// [withholds](super::held_directory::UNREPORTED). Each record it hands
@@ -4128,6 +4182,19 @@ thread_local! {
     /// a field from a later read of one call alone, and reads zero behind
     /// the call where the reads ahead of that one were made.
     pub(super) static SPARED: Cell<u32> = const { Cell::new(0) };
+}
+
+const MOUNT_TABLE_READS: usize = 3;
+
+/// Whether each record of `mounts` parses and two records share a mount ID.
+fn lists_an_id_twice(mounts: &str) -> bool {
+    let ids: Option<Vec<u64>> = records(mounts)
+        .map(|record| record.map(|mount| mount.id))
+        .collect();
+    ids.is_some_and(|mut ids| {
+        ids.sort_unstable();
+        ids.windows(2).any(|pair| pair[0] == pair[1])
+    })
 }
 
 /// `Mount` borrows fields from one `mountinfo` record, preserving any

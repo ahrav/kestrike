@@ -363,9 +363,10 @@ struct Earlier {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 pub(super) struct Block {
     pub(super) lsn: i64,
-    session: u64,
+    pub(super) session: u64,
     recs: Vec<Mutation>,
     pub(super) damaged: bool,
+    pub(super) command: i64,
 }
 
 /// The variables of a model state that the replay reads.
@@ -1358,6 +1359,7 @@ impl Replay {
                 session: before.session,
                 recs,
                 damaged: false,
+                command: -1,
             };
             st.pending.push(block(head, std::mem::take(&mut st.open)));
             if open.split {

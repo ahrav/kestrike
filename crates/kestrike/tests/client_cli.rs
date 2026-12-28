@@ -1648,12 +1648,12 @@ fn a_start_that_cannot_run_ends_at_one_ahead_of_any_stage() {
         refused(step, &state, &record, &rule);
         mode(&record, 0o644);
         let unversioned = format!(
-            "kestrike-client: the mappings: {record:?}: the file holds no line of the format this build reads and writes\n"
+            "kestrike-client: the mappings: {record:?}: the file holds no line of a format this build reads\n"
         );
         refused(step, &state, &record, &unversioned);
         written(&record, "format=3\nan earlier build's record\n");
         let other_build = format!(
-            "kestrike-client: the mappings: {record:?}: the file holds mappings format 3 in its format= line, and this build reads and writes format 4 alone; this start counts as a hosted client's start on this boot, so no release and no bind of this host follows on this boot: run no reset, take no other state directory, withhold the host and escalate with this output to the owner of the host's bindings; step 9 of RB-wave states the crossing, in which the build that wrote the record releases it\n"
+            "kestrike-client: the mappings: {record:?}: the file holds mappings format 3 in its format= line, and this build reads formats 4 to 5 and writes format 5; this start counts as a hosted client's start on this boot, so no release and no bind of this host follows on this boot: run no reset, take no other state directory, withhold the host and escalate with this output to the owner of the host's bindings; step 9 of RB-wave states the crossing, in which the build that wrote the record releases it\n"
         );
         refused(step, &state, &record, &other_build);
         let unformed = format!(
@@ -1759,8 +1759,48 @@ fn foreign_mappings(path: &Path) {
             net,
             next_hops: vec![([10, 0, 2, 7].into(), [0x0a, 0, 0, 0, 1, 1])],
         }),
+        marks: kestrike::bind::Marks::default(),
     };
     mappings.write(path).unwrap();
+}
+
+#[test]
+fn a_start_over_a_record_of_format_5_ends_as_over_the_same_record_of_format_4_and_refuses_one_with_no_mark()
+ {
+    let root = scratch("format-5");
+    let [state, bound] = ["state", "bound"].map(|name| root.join(name));
+    for made in [&state, &bound] {
+        fs::create_dir(made).unwrap();
+        mode(made, 0o700);
+    }
+    let mappings = bound.join("mappings");
+    foreign_mappings(&mappings);
+    let failed = || {
+        let output = client(&start("start-fail", &state, &mappings));
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        let line = stderr
+            .lines()
+            .find(|line| line.contains("the start failed: "));
+        (output.status.code(), line.map(str::to_owned))
+    };
+    let four = failed();
+    assert!(matches!(four, (Some(1), Some(_))), "{four:?}");
+    let text = fs::read_to_string(&mappings).unwrap();
+    let rest = text
+        .strip_prefix("format=4\n")
+        .expect("the writer's format line");
+    fs::write(&mappings, format!("format=5\n{rest}eni.mark=4712\n")).unwrap();
+    assert_eq!(failed(), four, "the same record in format 5");
+    fs::write(&mappings, format!("format=5\n{rest}")).unwrap();
+    let output = client(&start("start-fail", &state, &mappings));
+    let stderr = said(&output.stderr);
+    assert_ne!(output.status.code(), Some(0), "{stderr}");
+    let unmarked = format!(
+        "kestrike-client: the mappings: {mappings:?}: the file's `eni.mark` is missing, repeated, unknown \
+         or malformed\n"
+    );
+    assert_eq!(stderr, unmarked);
+    let _ = fs::remove_dir_all(&root);
 }
 
 /// A start whose output streams are regular files and whose process stands

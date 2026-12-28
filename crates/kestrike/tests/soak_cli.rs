@@ -1401,7 +1401,7 @@ fn a_refusal_of_another_kind_than_a_missing_entry_keeps_its_one_line() {
 fn a_record_of_another_format_names_its_format_this_build_s_and_the_build_that_wrote_it() {
     for (name, first, stated) in [
         ("below", "format=3\n", Some(3)),
-        ("above", "format=5\n", Some(5)),
+        ("above", "format=6\n", Some(6)),
         ("unstated", "", None),
         ("zero", "format=0\n", None),
         ("second-line", "boot=b\nformat=3\n", Some(3)),
@@ -1437,7 +1437,7 @@ fn a_record_of_another_format_names_its_format_this_build_s_and_the_build_that_w
         .unwrap();
     let own = String::from_utf8_lossy(&own.stdout);
     assert!(
-        own.lines().any(|line| line == "family=Mappings reads=4-4"),
+        own.lines().any(|line| line == "family=Mappings reads=4-5"),
         "this build's own answer names the format the remedy states: {own}"
     );
 }
@@ -1485,6 +1485,7 @@ fn a_record_of_an_earlier_boot_of_this_instance_ends_the_run_with_status_2_and_n
             pci: (0x1d0f, 0x8061),
         }),
         eni: None,
+        marks: kestrike::bind::Marks::default(),
     };
     for (case, instance) in [
         ("boot", instance.clone()),
@@ -1532,6 +1533,28 @@ fn a_record_of_an_earlier_boot_of_this_instance_ends_the_run_with_status_2_and_n
         assert!(
             !dir.join("soak-store").exists(),
             "{case}: the refusal stands ahead of the soak store"
+        );
+        let text = String::from_utf8(bytes).unwrap();
+        let rest = text
+            .strip_prefix("format=4\n")
+            .expect("the writer's format line");
+        fs::write(&mappings, format!("format=5\n{rest}nvme.mark=4711\n")).unwrap();
+        let marked = soak(&mappings, &dir.join("receipt"), "1");
+        assert_eq!(
+            (
+                marked.status.code(),
+                after_inputs(&String::from_utf8_lossy(&marked.stderr))
+            ),
+            (Some(2), after_inputs(&stderr)),
+            "{case}: the same record in format 5"
+        );
+        fs::write(&mappings, format!("format=5\n{rest}")).unwrap();
+        let unmarked = soak(&mappings, &dir.join("receipt"), "1");
+        assert_eq!(unmarked.status.code(), Some(2), "{case}: {unmarked:?}");
+        assert_eq!(
+            after_inputs(&String::from_utf8_lossy(&unmarked.stderr)),
+            "kestrike-soak: mappings: Format(\"nvme.mark\")\n",
+            "{case}: format 5 without the controller's mark"
         );
     }
 }
@@ -2575,9 +2598,9 @@ fn the_acceptance_selector_beside_an_input_of_the_soak_run_is_a_usage_error_that
 fn other_format_refusal(state: &std::path::Path, format: u32) -> String {
     let state = fs::canonicalize(state).unwrap();
     format!(
-        "kestrike-soak: mappings: OtherVersion {{ record: {format}, build: 4 }}\n\
+        "kestrike-soak: mappings: OtherVersion {{ record: {format}, build: 5 }}\n\
          kestrike-soak: remedy: the record holds mappings format {format} in its format= line, and this build \
-         reads and writes format 4 alone; this line clears no release and no bind: run no reset and take no \
+         reads formats 4 to 5 and writes format 5; this line clears no release and no bind: run no reset and take no \
          other state directory to get past it; step 9 of RB-wave states when a host crosses and when it is \
          withheld, a host on which a hosted client ran on this boot and a host whose record names a network \
          interface among them; this build did not write the record, and that step withholds a host whose \

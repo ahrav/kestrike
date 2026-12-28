@@ -77,6 +77,7 @@ pub(super) fn mappings(volume: bool) -> Mappings {
             },
             next_hops: vec![(Ipv4Addr::new(10, 0, 2, 7), [0x0a, 0, 0, 0, 1, 1])],
         }),
+        marks: crate::bind::Marks::default(),
     }
 }
 
@@ -854,6 +855,45 @@ fn a_claim_takes_the_recorded_function_on_vfio_pci_and_refuses_every_other_recor
         Err(DataplaneError::Port(not_sysfs)),
         "the judged open"
     );
+    assert_eq!(
+        registers(&host),
+        [Some(LIVE), Some(LIVE)],
+        "no claim writes"
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_claim_holds_the_recorded_function_to_the_record_s_mark_and_passes_a_record_with_none() {
+    let (host, root) = two_functions(LIVE);
+    let opened = std::cell::Cell::new(0);
+    let counted = |host: &Host, bdf: &str| {
+        opened.set(opened.get() + 1);
+        file_backed(host, bdf)
+    };
+    let stamp = |mark: &str| {
+        let file = host.pci(RECORDED).join(crate::bind::INSTANCE_MARK);
+        std::fs::write(file, mark).unwrap();
+    };
+    let mut marked = mappings(false);
+    marked.marks.eni = Some(crate::bind::InstanceMark::of(4712));
+    stamp("4712\n");
+    let own = claim(&host, &marked, counted).map(drop);
+    assert_eq!(own, Ok(()), "the function of the record's mark");
+    assert_eq!(opened.take(), 1, "one open, of the recorded function");
+    for (what, shown) in [
+        ("another interface at the address", "4713\n"),
+        ("a function that shows no mark", "none\n"),
+    ] {
+        stamp(shown);
+        let refused = claim(&host, &marked, counted).map(drop);
+        let function = DataplaneError::Inventory("function");
+        assert_eq!(refused, Err(function), "{what}");
+        assert_eq!(opened.take(), 0, "{what}: nothing is opened");
+        let unmarked = claim(&host, &mappings(false), counted).map(drop);
+        assert_eq!(unmarked, Ok(()), "{what}: a record that states no mark");
+        assert_eq!(opened.take(), 1, "{what}: a record that states no mark");
+    }
     assert_eq!(
         registers(&host),
         [Some(LIVE), Some(LIVE)],

@@ -665,6 +665,7 @@ fn later_start(volume: &Volume) -> Later {
                     periods: periods(),
                     capture: None,
                     roll: None,
+                    spaced: false,
                     requests: None,
                     status_us: Some(STATUS_US),
                     next_start: None,

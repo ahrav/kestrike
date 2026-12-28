@@ -938,7 +938,11 @@ fn every_run_s_twin_and_every_mutant_declares_its_recipe_s_length_plus_one_state
             );
         }
     }
-    let twins = RUNS.iter().chain(HANDOFF_RUNS).chain(RING_RUNS);
+    let twins = RUNS
+        .iter()
+        .chain(HANDOFF_RUNS)
+        .chain(RING_RUNS)
+        .chain(COMMAND_RUNS);
     let twins = twins.map(|row| row.0);
     let twins = twins.map(|run| format!("suffix-run-{run}-reached"));
     let mutants = MUTANTS.iter().map(|row| row.0);
@@ -957,12 +961,22 @@ fn every_run_s_twin_and_every_mutant_declares_its_recipe_s_length_plus_one_state
         let f = case.fields();
         assert_eq!(f.trace.is_some(), declared.contains(&f.name), "{}", f.name);
     }
-    for &(run, recipe, _) in RUNS.iter().chain(HANDOFF_RUNS).chain(RING_RUNS) {
+    for &(run, recipe, _) in RUNS
+        .iter()
+        .chain(HANDOFF_RUNS)
+        .chain(RING_RUNS)
+        .chain(COMMAND_RUNS)
+    {
         let twin = named(&generated, &format!("suffix-run-{run}-reached"));
         assert_eq!(twin.recipe, recipe.concat(), "{run}");
     }
-    let runs = (RUNS.len(), HANDOFF_RUNS.len(), RING_RUNS.len());
-    assert_eq!(runs, (33, 7, 9));
+    let runs = (
+        RUNS.len(),
+        HANDOFF_RUNS.len(),
+        RING_RUNS.len(),
+        COMMAND_RUNS.len(),
+    );
+    assert_eq!(runs, (33, 7, 11, 1));
     let tomb_lost = named(&generated, "suffix-run-tombLost-reached");
     assert_eq!(tomb_lost.trace, Some(Integer::from(9u64)));
 }

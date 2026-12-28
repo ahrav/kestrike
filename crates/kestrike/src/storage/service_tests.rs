@@ -606,8 +606,7 @@ fn a_fragmented_refusal_keeps_the_accounting_exact_and_a_returned_address_is_reu
 /// allowance one step short of the member's visit reads every summary word
 /// on the way, stops in front of the member with the slot untouched and
 /// the cursor on it, and the park pass still decides its slot; the exact
-/// allowance visits and returns the member. A call resumed from the stopped
-/// cursor reaches the member with two probes instead of four.
+/// allowance visits and returns the member.
 /// The retired and the parked slot pass the conservation judge before service,
 /// and the tables pass again with both slots `Free` after the exact call.
 #[test]
@@ -625,8 +624,7 @@ fn a_short_allowance_stops_in_front_and_the_exact_one_completes_the_visit() {
         storage
     };
     let bound = build().pool_report().unwrap().extent_bound;
-    // Summary words 0, 1 and 2, then bitmap word 128.
-    let probes = 4;
+    let probes = 3;
     let held_back = 2 * PARKED_PROBE + SERVICE_PER_SLOT + bound;
     let exact = SERVICE_CONTROLS + probes * RETIRED_PROBE + SERVICE_PER_SLOT + bound + held_back;
     let short = exact - 1;
@@ -644,21 +642,26 @@ fn a_short_allowance_stops_in_front_and_the_exact_one_completes_the_visit() {
     assert_eq!(cursors(&shorted).0, member);
     assert_eq!(report.covered, member);
     assert!(report.budget_exhausted);
-    // The retired pass read its four probes before it stopped. The park pass
-    // read five: summary word 0 and bitmap word 0 to slot 1, then summary
-    // word 1 and the two summary words after it, which end the table.
-    assert_eq!(report.probes, probes + 5);
+    assert_eq!(
+        report.probes,
+        probes + 4,
+        "the retired pass: summary word 0, one probe for the scan of summary words 1 and 2, and bitmap \
+         word 128; the park pass: summary word 0 and bitmap word 0 to slot 1, then summary word 1 and \
+         one probe for the scan of the two summary words behind it, which end the table"
+    );
     // The park pass decided slot 1 from the steps held back for it.
     assert_eq!(state(&shorted, 1), SlotState::Free);
     assert_eq!(pending_marks(&shorted), 0);
     assert_eq!((report.visited, report.serviced), (1, 1));
-    // Resumed: summary word 2 and bitmap word 128 reach the member, which
-    // returns; the summary word already read marks no later word, so
-    // summary word 3 ends the table, and summary words 0, 1 and 2 cover the
-    // positions before the cursor.
     let (resumed, _, _) = serve(&shorted, shorted.service_minimum());
     assert_eq!(resumed.first, member);
-    assert_eq!((resumed.probes, resumed.serviced), (2 + 1 + 3, 1));
+    assert_eq!(
+        (resumed.probes, resumed.serviced),
+        (2 + 1 + 2, 1),
+        "summary word 2 and bitmap word 128 reach the member, which returns; summary word 3 ends the \
+         table; summary word 0 and one probe for the scan of summary words 1 and 2 cover the positions \
+         before the cursor"
+    );
     assert_eq!(resumed.covered, SLOTS);
     assert_eq!(state(&shorted, member), SlotState::Free);
 
@@ -799,11 +802,6 @@ fn a_pass_from_a_mid_table_cursor_wraps_and_visits_each_member_once() {
     }
 }
 
-/// A park in the last slot of a 128-group table, served by calls funded at
-/// the minimum from cursor 0: each call before the one that reaches the
-/// park spends its room on summary probes alone, one group each, charging
-/// a read and a repair update per probe, and the next call resumes where
-/// the last stopped until the park returns.
 #[test]
 fn a_distant_park_is_reached_with_every_summary_probe_charged() {
     let slots = 128 * GROUP_SLOTS;
@@ -811,21 +809,19 @@ fn a_distant_park_is_reached_with_every_summary_probe_charged() {
     let member = slots - 1;
     park_at(&storage, member);
     let minimum = storage.service_minimum();
-    let mut calls = 0;
-    while state(&storage, member) != SlotState::Free {
-        let (_, before) = cursors(&storage);
-        let (report, charged, _) = serve(&storage, minimum);
-        assert_eq!(report.park_first, before);
-        assert!(report.probes * PARKED_PROBE <= minimum - SERVICE_CONTROLS);
-        if report.visited == 0 {
-            assert!(report.budget_exhausted, "{report:?}");
-            assert_eq!(report.park_covered, report.probes * GROUP_SLOTS);
-            assert_eq!(charged.updates, SERVICE_CONTROLS - 1 + report.probes);
-        }
-        calls += 1;
-        assert!(calls <= 129, "no progress: {report:?}");
-    }
-    assert!(calls > 1, "one minimum-funded call scanned the whole table");
+    let (report, charged, _) = serve(&storage, minimum);
+    assert_eq!(state(&storage, member), SlotState::Free, "{report:?}");
+    assert_eq!(
+        (report.probes, report.visited, report.serviced),
+        (18, 1, 1),
+        "by hand: summary word 0, sixteen probes for the 127 summary words behind it and the park's \
+         bitmap word, inside one call at the minimum; the wrong form charges each summary word a probe \
+         and takes several calls"
+    );
+    assert!(
+        charged.updates >= SERVICE_CONTROLS - 1 + report.probes,
+        "a repair update beside each probe's read: {charged:?}"
+    );
 }
 
 /// A stale parked bit beside a clear flag is visited, cleared and counted
@@ -957,16 +953,9 @@ fn a_live_park_is_decided_and_not_skipped() {
     assert_eq!(state(&storage, SLOT), SlotState::Free);
 }
 
-/// A retired member in the last slot of tables of 1, 16 and 128 summary
-/// groups, served by calls funded at the minimum from cursor 0: every call
-/// charges each probe it makes and reads at most one summary word per group
-/// it covers beside its members' reads, the calls together read every
-/// summary word on the way, the member returns, and the larger table takes
-/// more calls, each resuming where the last stopped instead of rereading
-/// its prefix.
 #[test]
 fn a_distant_sparse_obligation_is_reached_across_capacities_with_every_probe_charged() {
-    let mut calls_by_groups = Vec::new();
+    let (mut calls_by_groups, mut probes_by_groups) = (Vec::new(), Vec::new());
     for groups in [1, 16, 128] {
         let slots = groups * GROUP_SLOTS;
         let storage = storage(4, slots);
@@ -993,16 +982,16 @@ fn a_distant_sparse_obligation_is_reached_across_capacities_with_every_probe_cha
             probes += report.probes;
             assert!(calls <= groups + 1, "{groups} groups: no progress");
         }
-        // Each summary word up to the member's, and its bitmap word, read
-        // at least once; the call that returns the member then completes
-        // its lap.
-        assert!(probes > groups, "{groups} groups: {probes} probes");
         calls_by_groups.push(calls);
+        probes_by_groups.push(probes);
     }
-    assert_eq!(calls_by_groups[0], 1);
-    assert!(
-        calls_by_groups[2] > calls_by_groups[1],
-        "{calls_by_groups:?}"
+    assert_eq!(
+        (calls_by_groups, probes_by_groups),
+        (vec![1, 1, 1], vec![2, 4, 18]),
+        "by hand, for tables of 1, 16 and 128 summary groups with the member in the last slot: summary \
+         word 0, a probe for each eight summary words behind it (none, 2 for 15 and 16 for 127), and \
+         the member's bitmap word, inside one call at the minimum; the wrong form charges each summary \
+         word a probe, 17 and 129, and takes more calls on the larger table"
     );
 }
 

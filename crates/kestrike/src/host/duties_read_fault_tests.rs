@@ -245,6 +245,7 @@ struct Plan {
     periodic: bool,
     step: u64,
     gets: Gets,
+    once: bool,
 }
 
 impl Plan {
@@ -258,6 +259,7 @@ impl Plan {
             periodic: true,
             step: 8,
             gets: Gets::Plain,
+            once: false,
         }
     }
 }
@@ -490,6 +492,9 @@ fn live<'w>(
     (held, choices): (&mut Held, &mut Choices),
     plan: Plan,
 ) -> Ran {
+    if plan.once {
+        stage.rounds.write_once(&layout());
+    }
     let mut duties = duties_of(&stage, plan, identity, link);
     let storage = stage.storage;
     let store = stage.store.clone();

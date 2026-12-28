@@ -2695,7 +2695,8 @@ active attempt of the deposed tenure, the state of a deposed attempt that
 never drained, and commands under its own tenure until it observes the loss,
 which withdraws it (`DetectedLossWithdraws`). The Rust machine resumes the
 same way on a passed deadline and on a record that names another tenure
-(`Resume::Store`).
+(`Resume::Store`), and for a transfer whose target's pair states limits that
+cannot hold the owner's set (`Resume::Target`), which no model holds.
 It then withdraws for the planned change and either exits for the same-host
 restart (`planRestart`, the deploy restart and the roll) or, in the same step,
 issues the transfer write (`transferStart`): the model's field-conditioned form
@@ -4546,7 +4547,11 @@ whose checkpoint is the live set. A capture pass also runs in two steps:
 and `publishPass` publishes that snapshot at that cut after membership changes
 the suffix recorded above it; the atomic publish runs only with no pass in
 flight. The head runs at most `UNCERTIFIED` blocks past the certified end. A
-record may be split across two blocks. A
+record may be split across two blocks. One journal command is outstanding at
+a time, starts at the durable end and carries at most `RUN = 2` blocks, so a
+block lands only below the durable end plus `RUN`, and a host loss leaves any
+subset of one command's blocks on the medium. Each block names its command by
+the command's first LSN. A
 block below the certified end may be damaged. So may a landed block above
 it. Host loss keeps the open block
 and every unlanded attempt from the successor; the successor's fence ends the
@@ -4560,8 +4565,9 @@ A successor whose warm load refuses a damaged history falls back
 bring-up's verdict of drop and the drop together, with no held final status
 behind it
 (DECIDE-BEFORE-HAND-OVER in `host/serve.rs`). The action is offered where the
-replay would report damage: a suffix has a hole below its certified end or a
-valid block behind its first hole. One write of the successor's
+replay would report damage: the first hole of a suffix lies below its
+certified end or has a valid block of a later command behind it. One write
+of the successor's
 record drops the checkpoint, the cut and the chain together: the record
 names no checkpoint, no entry and no earlier suffix, and the floor of
 required history is the reserved end. That tenure installed nothing and wrote
@@ -4616,22 +4622,54 @@ record, which a ring that turns moves to the cut of each landed publication.
 
 Replay checks each block before any record applies: a unit holding a block of
 another LSN or session, a damaged block or an empty unit is a hole, and a
-split record is whole only when the next block is valid too. Tombstones of
-whole records exclude their identity whatever the holes; inserts apply only
-up to each suffix's first hole, and the inserts behind it are named as
+split record is whole only when the next block is valid too. Only the first
+hole of a suffix takes a class. It is damage where it lies below the suffix's
+certified end or a valid block of a later command stands behind it: a command
+starts at the durable end, so that block shows that the hole's block was
+durable. Every other first hole is the tail, and a valid block of the hole's
+own command behind it shows a command that a host loss tore (`damagedAt`).
+Tombstones of whole records exclude their identity ahead of their suffix's
+first hole and, where that hole is damage, behind it. Behind a tail the load
+cuts them with the inserts and names no dropped insert. Inserts apply only up
+to each suffix's first hole, and behind a damage hole they are named as
 dropped. The checkpoint is level 0 and each suffix its own later level: a
 later level's entry supersedes an earlier entry on its unit, and two entries
-of one level on a unit are both withheld. A hole below a suffix's certified
-end is damage, and so is a hole of a suffix that a later valid block of it
-follows.
+of one level on a unit are both withheld.
+
+The replay in `storage/recovery/delta_replay.rs` classes a first hole above
+the certified end by the same rule: a block states its distance from its
+command's first LSN, 0 to 63, under its checksum (BLOCK-NAMES-COMMAND of
+`storage/recovery/delta.rs`), and a checked block of a command that starts
+above the hole makes it damage. A writer of run form 2 sends up to 64 blocks in
+a command on `hdd` and 1 on `nvme` and `ebs`, and this build sends 1 on every
+kind. Distance from the hole alone cannot tell a lost block from a torn
+command: `mutant-reader-by-distance` is that rule in the model, and
+it takes a lost block with a later command's block one LSN behind it for the
+tail. The replay through the restarts of a chain writes each block under the
+command that the model names, so its last load of `frontierBehindHole` ties the
+name to the code.
+
+A tenure whose ring turns leaves, on the unit of a block that did not land,
+the block of the lap before: its own session's, `J` LSNs below. The load asks
+each unit for the block of one LSN, so that unit is a hole like an empty one,
+and the block on it classes nothing. `run-tornRunInTheSecondTurn` holds the
+state, and `mutant-lap-block-is-damage` the reader that tells the two apart by
+the session alone.
+
+One loss stays unreported: a lost block with blocks of its own command alone
+behind it. Nothing on the medium tells it from a torn command, so the load
+takes the hole for the tail, installs, and drops the acknowledged records from
+that block on (`run-lostBlockInsideItsCommand`, which stands behind the ring's
+cases in the family's order). The certified end bounds the loss: a hole below
+it is damage whatever stands behind it.
 
 | Property | Guarantee |
 |---|---|
 | `OneOwner` | No two recovered entries own one payload unit or one key (P6). |
 | `ReplayReflectsCut` | A recovery loads only acknowledged entries, and every checkpoint entry it does not load is excluded by a whole tombstone or superseded by a later level (P5). |
-| `NoResurrection` | No recovered entry has a whole tombstone on the medium (FRONTIER), apart from one that a closed end hides from every load. Neither this property nor `ClosedEndExact` speaks of an INVALIDATE that was answered: its answer rests on its coverage page, which this model does not hold. |
+| `NoResurrection` | No recovered entry has a whole tombstone on the medium (FRONTIER), apart from one that a closed end hides from every load and one that stands behind the first hole of the record's last suffix where the load took that hole for the tail and cut it. Neither this property nor `ClosedEndExact` speaks of an INVALIDATE that was answered: its answer rests on its coverage page, which this model does not hold. |
 | `ClosedEndExact` | A load puts into its inserted and its excluded set, from each suffix that a later one follows, exactly the ids that the load which established the suffix's end put there, and it finds no hole below that end. Where a fault damaged a block below a certified end, the load is refused. A refused load installs nothing and hands on no end (CLOSED-TAIL). The property speaks of the earlier suffix's records on a load that installs, and of no entry that the load leaves out for another cause. |
-| `RecoveredIntact` | A recovered entry's unit holds its own payload, unless the first or last block of its newest open tombstone was damaged. The ghost `tombAt` keeps the first and last block LSNs of that tombstone, and forgets one that a closed end hides, unless a fault had damaged it; damage to another record's block grants no exception. The ghost `damagedLsns` keeps the LSN of every block a fault damaged, so the exception survives a later landing that replaces the damaged block. The exception records damage and not its effect: it holds from the first damage to one of those two blocks, a split tombstone that never became whole included. No invariant checks the hold in `evict` and `replace` apart from `RecoveredIntact`. |
+| `RecoveredIntact` | A recovered entry's unit holds its own payload, unless the first or last block of its newest open tombstone was damaged, or a fault damaged a block ahead of that tombstone which the load took for the tail. The second exception is the loss that stays unreported: the tombstone may have been durable and its unit released. The ghost `tombAt` keeps the first and last block LSNs of that tombstone, and forgets one that a closed end hides, unless a fault had damaged it; damage to another record's block grants no exception. The ghost `damagedLsns` keeps the LSN of every block a fault damaged, so the exception survives a later landing that replaces the damaged block. The exception records damage and not its effect: it holds from the first damage to one of those two blocks, a split tombstone that never became whole included. No invariant checks the hold in `evict` and `replace` apart from `RecoveredIntact`. |
 | `Retained` | Every entry live at the last durable block recovers unless a whole tombstone excludes it, a later level superseded it after its removal, a block of its suffix before its insert is not intact on the medium, or a block of its own insert is not intact (R2, R3). A tombstone that a closed end hides excuses no entry. |
 | `DroppedNeverReturns` | A recovery behind a fallback, the cold open first, loads no entry acknowledged before that fallback, so the cold open loads none at all (G3). `fallback-keeps-chain`, whose drop clears the checkpoint's entries and keeps its name, the cut and the chain, breaks it at the next open, which replays X's INSERT. `fallback-keeps-base`, whose drop keeps the checkpoint with its name and clears the chain, breaks `NoResurrection` at the next open, which loads X under its whole REMOVE: a removed key hits. |
 | `UnnamedHoldsNothing` | A record that names no checkpoint holds no entry and no suffix. The shape the Rust refuses is a record with a suffix and no checkpoint, which this property excludes. `fallback-leaves-suffix`, whose drop clears the name and keeps the cut and the chain, breaks it at the fallback. |
@@ -4640,6 +4678,10 @@ follows.
 | `HistoryNotReused` | A landing replaces only a block below the cut (P7). |
 | `InTenureCapacity` | The head and the reserved end stay at or below the capacity, and the capacity at or below `start + J`, where `start` is the start of the tenure's suffix in the stored record: the tenure's first LSN while its ring is `once`, and the cut of the last landed publication once its ring `turns`. `HistoryNotReused` covers the floor. |
 | `AttemptsApart` | No pending block shares its unit with a stray or hidden attempt of another block, which may still land. |
+| `NoLateReturn` | An entry that a load did not install returns at no later load once a store write has closed the suffix it stood in: the record of a later tenure's suffix behind it, or a publication that leaves it out of the record (CLOSED-TAIL). Until that write the entry may return, as it would had its block landed ahead of the load, and the tenure appends no record: it acknowledges no fill and no removal of a resident entry and gives out no place. The ghost `missed` holds the ids that the tenure's load did not install, and `gone` those of them that a store write closed off, with every id issued ahead of a cold open. The model holds no INVALIDATE: an acknowledged one leaves the entry out of a later load by its coverage page, which the coverage model holds. Every publication of a tenure cuts at or above the tenure's first LSN, which is the reserved end of the suffix before it, so no case reaches a record that names the successor's checkpoint over a cut inside that suffix. |
+| `DamageFromFault` | A load reports damage only at a block that a fault damaged. A host loss that tears the outstanding command leaves a tail, also in a region that has turned. A report of damage with no fault is an owner that does not start. |
+| `LostBlockReported` | A load reports a lost block of the record's last suffix where the block lies below the certified end or a valid block of a later command stands behind it. `ClosedEndExact` holds the report for a block below the closed end of an earlier suffix. |
+| `LandingsWithinRun` | Every block of the running tenure on the medium lies below its durable end plus `RUN` and fewer than `RUN` blocks from the first LSN of its command: one command is outstanding, starts at the durable end and carries at most `RUN` blocks. |
 | `RefusalChangesNothing` | A refused append leaves the live set, the held units, the open block, the head and the reserved end unchanged. |
 | `UncertifiedBounded` | The head runs at most `UNCERTIFIED` blocks past the certified end, so the acknowledged records a replay could count as an unflushed tail stay bounded (P7, R9). |
 | `HandoffCutIsExact` | The recovery after a planned transfer loads exactly the membership at the withdrawal, the exit's checkpoint and the sealed suffix certified through the head, unless a fault damaged a block from the cut to the head and the replay reports damage (failover-completion FP-HAND-06, END). `prior`, the state the recovery started from, holds that membership and that head, which the transfer fixed. `transfer-before-certify`, `transfer-below-head`, whose transfer needs the certified end only at the durable end, and `transfer-unsealed`, whose mutations stop with a REMOVE in the open block, break it; so do `transfer-before-certify-reports-damage`, whose recovery reports damage where no fault damaged a block, and `handoff-damage-unreported`, whose recovery reports none after a fault damaged X's REMOVE. Over a standing checkpoint `standing-insert-uncertified` loses X, `standing-removal-uncertified` and `standing-unsealed` bring X back, and each breaks it. |
@@ -4647,12 +4689,12 @@ follows.
 | `TransferFollowsPublish` | Where the exit published its checkpoint at the head after fills stopped (the ghost `drainPublished`), every block on the medium from the cut on holds REMOVE records alone at the planned transfer: that checkpoint holds every entry the recovery loads, and the suffix past it only removes (failover-completion FP-HAND-06). `fill-after-stop`, whose fill is admitted after that publish, leaves X's INSERT above the cut and breaks it at the transfer. |
 | `TransferNamesOwnCheckpoint` | At every planned transfer the record names a checkpoint cut at the tenure's start or above, so the recovery replays the tenure's own suffix alone, and no pass is under way whose publish would name another cut. `transfer-before-publish`, a second tenure that hands over its predecessor's checkpoint with none of its own, and `standing-leaves-pass`, whose pass is still under way over an earlier checkpoint, break it at the transfer. |
 
-[The suffix family](../crates/kestrike-tools/src/quint_check/suffix.rs) declares 217 cases, twelve of them
+[The suffix family](../crates/kestrike-tools/src/quint_check/suffix.rs) declares 233 cases, twelve of them
 over the second module, `suffixClosed`, and seventeen over [attempt.qnt](attempt.qnt). `UNCERTIFIED` is 4,
 which never binds inside one tenure of `J = 4` blocks, except in
 `UncertifiedBounded`, the `uncertifiedCap` run and the `cap-skipped` mutant,
 where it is 2. `suffix-safety` checks
-`safety` under the free scheduler at `BOUND = 12`; each of the fourteen
+`safety` under the free scheduler at `BOUND = 12`; each of the eighteen
 free-scheduler properties alone and the six witnesses run at `BOUND = 9`.
 `HandoffCutIsExact`, `TransferAtCertifiedHead`, `TransferFollowsPublish` and
 `TransferNamesOwnCheckpoint` have no case of their own: `handoff-safety`,
@@ -4675,7 +4717,7 @@ recipe.
 | `run-crossLevelDamage` | A predecessor's certified REMOVE block is damaged after the successor reused its unit: the successor's intact entry supersedes the resurrected one. |
 | `run-splitCut` | A split record whose second block never landed applies nothing. |
 | `run-midRegion` | Replay starts at a cut inside the region; a tombstone above it excludes. |
-| `run-frontierBehindHole` | A whole tombstone behind a hole of its suffix excludes its entry. |
+| `run-frontierBehindHole` | X's REMOVE in block 2 lands while block 1 is pending, one command of two blocks that the host loss tears: the load takes the hole at 1 for the tail, cuts the REMOVE with it and loads X. |
 | `run-logFull` | A fill at the reserved end is refused with nothing changed; an extension admits it. |
 | `run-exhaustedSuccessor` | A successor of a tenure that used every block is refused, and its first publish raises its capacity. |
 | `run-chainABC` | B is lost before its block lands; C replays A's suffix and B's, each from its own start. |
@@ -4693,13 +4735,13 @@ recipe.
 | `run-coldThenWarm` | The cold tenure inserts an entry of its own and publishes its first checkpoint, and the recovery after its host loss loads exactly that entry. |
 | `run-coldAgain` | The cold tenure's entry is durable in its block and the host is lost before the tenure's first checkpoint: the record names none, and the next incarnation opens cold and loads nothing. |
 | `run-fallBackUnnames` | The fallback's one write leaves the record with no checkpoint name, no entry and no suffix, its cut at the reserved end. |
-| `run-appenderWrap` | A successor's REMOVE and INSERT land behind a publish, the INSERT's block on the unit of a block below the cut, and the next recovery reads both back. |
 | `run-stopBetweenWrites` | B raises A's certified end and is lost ahead of its own suffix's record. X's REMOVE lands, and C, for which A is the last suffix, reads it and excludes X. |
 | `run-splitAtClosedEnd` | A's certified end stands between the two blocks of one INSERT. The second block lands behind B's suffix, and C applies nothing of the INSERT. |
 | `run-damageBelowClosedEnd` | A block below A's closed end is damaged: C's load is refused and installs nothing. |
 | `run-landBeforeRaise` | X's REMOVE lands between B's load and B's first store write. The write raises A's end to the one that the load established, below that REMOVE, and C loads X as B did. |
-| `run-wholeBehindDamage` | Two blocks are durable and neither is certified, and the first is damaged: the whole block behind it shows the damage, and the load is refused. |
+| `run-wholeBehindDamage` | Two blocks are durable, each in a command of its own, and neither is certified, and the first is damaged: the whole block of the later command behind it shows the damage, and the load is refused. |
 | `run-damagedTail` | The same with the second block damaged: the load takes it for the tail, installs X alone and raises the end to it. |
+| `run-appenderWrap` | A successor's REMOVE and INSERT land behind a publish, the INSERT's block on the unit of a block below the cut, and the next recovery reads both back. |
 
 | Mutant | Breaks |
 |---|---|
@@ -4707,7 +4749,7 @@ recipe.
 | `blind-skip` | `OneOwner`: hole skipping with no ownership check loads two owners of one unit. |
 | `partial-record` | `Retained`: a REPLACE cut by a hole excludes its old identity from its first block alone. |
 | `no-exclusion` | `NoResurrection`: no record excludes. |
-| `frontier-before-hole` | `NoResurrection`: exclusions stop at a suffix's first hole. |
+| `frontier-before-hole` | `NoResurrection`: exclusions stop at a suffix's first hole, also where that hole is damage, so what the refused load computes holds X under its whole REMOVE. |
 | `withhold-across-levels` | `Retained`: every shared unit withholds all its owners, so the successor's intact entry is lost. |
 | `wrap-before-floor` | `HistoryNotReused`: a capacity that ignores the history below the start lets a landing replace a block the replay needs. |
 | `rebase-past-start` | `InTenureCapacity`: a publish raises the capacity past the start plus `J`. |
@@ -4727,6 +4769,11 @@ recipe.
 | `closed-insert-skipped` | `ClosedEndExact`: a load leaves the INSERTs of every suffix but the last out of its inserted set, while the medium and the end stand. |
 | `load-ignores-its-damage` | `ClosedEndExact`: a load over a damaged block below a closed end installs what it computed and serves. |
 | `refused-load-writes-an-end` | `ClosedEndExact`: a load that is refused for damage below A's closed end still raises B's certified end to the block that it read whole. |
+| `reader-by-distance` | `LostBlockReported`: a reader that asks for a valid block `RUN` or more LSNs behind the hole, whatever its command, takes the lost block of `wholeBehindDamage` for the tail and reports nothing. |
+| `reader-takes-own-command` | `DamageFromFault`: a reader that takes a valid block of the hole's own command for proof reports damage on the torn command of `frontierBehindHole`, where no fault damaged a block. |
+| `removals-behind-tail` | `NoLateReturn`: a load that keeps the tombstones behind a tail excludes X by a REMOVE which its own suffix's record then closes off, and the next load, which reads below the closed end alone, installs X. |
+| `command-past-run` | `LandingsWithinRun`: a landing window of `RUN + 1` blocks lets block 3 land behind the durable end 1. |
+| `block-names-itself` | `DamageFromFault`: a writer that names each block by the block's own LSN makes the torn command of `frontierBehindHole` read as a block of a later command behind a hole, and the load reports damage with no fault. |
 | `cut-at-publish` | `RecoveredIntact`: a pass's cut taken at its publication instead of its start skips the recorded REMOVE of its snapshot member. |
 | `cap-skipped` | `UncertifiedBounded`: an append past the certified end plus the cap is admitted. |
 | `fallback-keeps-base` | `NoResurrection`: a fallback that keeps the checkpoint with its name and clears the chain lets the next open load X under its whole REMOVE. |
@@ -4823,7 +4870,7 @@ Quint case checks and the transfer writer's Rust tests carry.
 The model states and does not establish END, DURABLE and NEW-EXCLUSION, as
 the preservation model does. The model's atomic publish captures and
 publishes in one step and its pass splits the snapshot from the publication,
-its removals are all recorded, its blocks hold one record each, its pending blocks land in any order and it has no slots, so
+its removals are all recorded, its blocks hold one record each, the blocks of one command land in any order and it has no slots, so
 block packing, sequence continuity, the record codec, the slot half of the
 one-owner rule and the admission bounds are checked by the Rust tests of
 `storage::recovery::delta`, `delta_replay` and `suffix`. A released payload
@@ -4841,8 +4888,10 @@ Unlike the preservation model, journal blocks may
 be damaged here: a damaged tombstone brings its entry back, in what a refused
 load computes or, above the certified end, in what a load installs, and the
 entry may sit on a unit a later fill of its own level took; that entry's checked bytes
-then fail the hit's identity check, a safe miss, and `RecoveredIntact` names
-that one exception. The model's `recover` computes its load whatever the
+then fail the hit's identity check, a safe miss. A fault that loses a block
+ahead of a tombstone, with blocks of its own command alone behind it, cuts
+that tombstone with the tail and brings its entry back the same way.
+`RecoveredIntact` names those two exceptions. The model's `recover` computes its load whatever the
 damage and installs none of it over a damaged history, and the Rust `SuffixReport::installable` is false for a load with a
 damage hole, so `Retained` and the `RecoveredIntact` exception describe the
 entries a replay computes.
@@ -4855,6 +4904,15 @@ scheduler of its own, `ringStep`; the free scheduler `step` and every recorded
 recipe leave `ring` at `once`. So every case outside this section states a
 tenure that writes each unit once, which is what a tenure on a volume that a
 second host can reach does.
+
+The ring's rule reads no reach. It rests on the posted completion of each of
+the tenure's own writes and holds no fence step inside the tenure. A second
+host that takes the shard over is `lose` and `load`, which `ringStep` takes
+with one block of the displaced owner's outstanding command late, and the
+hidden attempt and the late landing stand for every reach. The code turns the
+ring for a shard that only its own host reaches, so the cases of this section
+state what a volume of another reach would do behind the same completions,
+and they qualify no kind of volume.
 
 While `ring` is `turns`, an answered publication at a cut above `start` moves
 `start`, the start of the tenure's suffix in the stored record, to the cut and
@@ -4894,7 +4952,7 @@ of the closed end, that a later block on the unit ends a pending attempt, so
 `AttemptsApart` joins `safety`. `ring-safety` searches `safety` under
 `ringStep` for seven free turns behind a root of fourteen steps, at which a
 turning tenure has published at cut 1, completed blocks 0 to 2 and reserved
-through its capacity of 5: 160,858 distinct states. Its two witnesses, each
+through its capacity of 5: 163,464 distinct states. Its two witnesses, each
 behind that root, reach a `complete` of a turning tenure on a unit that the
 tenure wrote (`witnessTurned`) and a `settle` that raises the capacity past
 the tenure's first `J` blocks (`witnessSettledRaise`). No case searches the
@@ -4909,12 +4967,14 @@ checkpoint slots, so it states nothing of a slot's second stage.
 
 Each run is a recipe checked with `safety` and its outcome, beside its reach
 case, and each mutant breaks its property first at the last step of its
-recipe, as in the tables above. `run-lateWriteOverATurnedRegion` states a
-return that no property of the model names: an entry that one takeover did not
-load is loaded by the next, behind a late landing of a displaced owner's block.
-`safety` holds over the run. The return needs the lost suffix to be the record's last: in
-two runs by hand the successor publishes behind that landing, once with a suffix of
-its own recorded behind the publish, and the next takeover does not load the entry.
+recipe, as in the tables above. `run-lateWriteOverATurnedRegion` and
+`run-tornRunLandsLate` state a return that `NoLateReturn` allows: an entry
+that one takeover did not load is loaded by the next, behind a late landing of
+a displaced owner's block, while the successor between them recorded no suffix
+and appended no record. `safety` holds over both runs. The return needs the lost
+suffix to be the record's last: in two runs by hand over the first of them the
+successor publishes behind that landing, once with a suffix of its own recorded
+behind the publish, and the next takeover does not load the entry.
 
 | Case | Outcome |
 |---|---|
@@ -4927,10 +4987,14 @@ its own recorded behind the publish, and the next takeover does not load the ent
 | `run-takeoverAheadOfThePublish` | The host is lost ahead of that commit: the successor loads from cut 0. |
 | `run-endedRingRaisesNothing` | A turning tenure publishes at cut 1 over the pending block 0, that block's write ends with a made-up completion, blocks 0 to 3 complete and the tenure publishes at cut 4: the capacity stays at 4, the tenure's first `J` blocks. |
 | `run-lateWriteOverATurnedRegion` | A turning tenure is lost with block 4 sealed for the unit of block 0 and not landed. The load takes the hole at 4 for the tail, and the successor, whose region is full of required history, records no suffix. Block 4 lands behind the load. The next takeover reads the lost suffix to its reserved end and loads the entry of block 4, with no damage. |
+| `run-tornRunInTheSecondTurn` | A turning tenure that published at cut 2 seals blocks 4 and 5, one command, for the units of blocks 0 and 1. Block 5 lands, block 4 does not, and the host is lost: the unit of block 4 holds block 0 of the same session. The load takes the hole at 4 for the tail, reports no damage, cuts the fill of block 5 and serves. |
+| `run-tornRunLandsLate` | The same tenure and the same torn command. The successor's load leaves block 4 late and records no suffix, since its region is full of required history. Block 4 lands, and the next takeover reads the lost suffix to its reserved end and loads the fills of blocks 4 and 5, with no damage. |
+| `run-lostBlockInsideItsCommand` | No ring turns here. One command carries blocks 0 and 1: block 1 lands, block 0 completes and a fault damages it. The load finds a block of the hole's own command behind it, takes the hole for the tail, reports no damage and installs nothing, and the acknowledged fill of block 0 is gone with no report. |
 | `mutant-stray-keeps-the-ring` | Breaks `HistoryNotReused`: a made-up completion leaves the ring turning, block 4 takes the unit of block 0, and the stray attempt of block 0 lands over it. |
 | `mutant-reuse-ahead-of-the-publication` | Breaks `HistoryNotReused`: a sent Publish raises the start and the capacity as an answered one does, and block 4 lands on the unit of block 0 while the record's cut is 0. |
 | `mutant-completed-lands-later` | Breaks `HistoryNotReused`: the posted completion leaves the hidden attempt of block 0, which lands over block 4. |
 | `mutant-ended-ring-raises-at-a-publication` | Breaks `HistoryNotReused`: the publish at cut 4 of the ended ring raises the capacity to 5, block 4 takes the unit of block 0, and the stray attempt of block 0 lands over it. |
+| `mutant-lap-block-is-damage` | Breaks `DamageFromFault`: a load that takes a block of the suffix's session on the hole's unit for a checked block of that suffix reports damage on `tornRunInTheSecondTurn`, where the unit holds the lap before and no fault damaged a block. |
 
 ### Closed end of an earlier suffix
 
@@ -4968,10 +5032,10 @@ opened, as `openSuffix` followed by a loss does here.
 The host may be lost ahead of each write. A pending block may land behind the
 load, between the writes and in a later tenure, as long as no later block took its
 unit; a landing over a later tenure's block stays outside the model, as END
-states. Blocks of one tenure land in any order, and a load that meets a valid
-block behind a hole is refused. Every landed block can be damaged. A load takes
-damage above the last suffix's certified end for the unflushed tail, and refuses
-where a valid block of that suffix stands behind it. The damage is lasting and
+states. The blocks of one command land in any order, and a load that meets a valid
+block of a later command behind a hole is refused. Every landed block can be damaged.
+A load takes damage above the last suffix's certified end for the unflushed tail, and
+refuses where a valid block of a later command of that suffix stands behind it. The damage is lasting and
 fails the block's checks in every read. The code reads such a hole twice, and
 two of its outcomes stand outside the model: a block that a read does not return,
 or whose two reads differ, holds the load as unread, and a block that passes its
@@ -4983,8 +5047,8 @@ reach its last turn:
 
 | Search | Root | Distinct states | Depth |
 |---|---|---|---|
-| `suffix-chain-one-safety` | One lost tenure: X is durable, and the blocks of X's REMOVE and of Y's INSERT are pending. | 8,751,357 | 21 |
-| `suffix-chain-two-safety` | Two lost tenures: X is durable in the first suffix, and X's REMOVE is pending in the second. | 4,235,684 | 21 |
+| `suffix-chain-one-safety` | One lost tenure: X is durable, and the blocks of X's REMOVE and of Y's INSERT are pending. | 6,971,363 | 21 |
+| `suffix-chain-two-safety` | Two lost tenures: X is durable in the first suffix, and X's REMOVE is pending in the second. | 4,323,563 | 21 |
 
 The second search takes the model with `RESERVE = 1`, so that a region of four
 blocks holds four suffixes. Its witness `witnessFourSuffixes` reaches a load that
@@ -5243,8 +5307,10 @@ crash timing, installation into a live owner or the sealed encoding.
 ### Replay against the suffix log and its store steps
 
 `crates/kestrike/src/storage/suffix_replay_fixtures` holds 40 directed traces,
-495 steps in all. Thirty-six traces of 429 steps use the replay below. The
-other four use the manifest replay above. The ring's nine runs have no trace. The
+495 steps in all. Thirty-six traces of 429 steps use the replay below: the recipe of each
+run of the two tables ahead of the ring's section, four planned-exit
+runs among them. The other four use the manifest replay above. The
+ring's eleven runs and `lostBlockInsideItsCommand` have no trace. The
 mutants, which run on an altered model text, have no trace,
 `suffix-mutant-release-before-durable` and every other one whose recipe is
 its own among them. Each trace carries its recipe, its step count, the
@@ -5488,7 +5554,7 @@ simulated device and the store double, through its fence, its warm load and its
 | `certify`, `publish` | `certify` and `publish` of `storage/checkpoint.rs` |
 | `extend` | the reservation of the longer range; for a tenure with no recorded suffix, `open_suffix` |
 | `seal` | The driver packs the record's blocks with the record codec. |
-| `land`, `complete` | The driver writes the block to the medium. |
+| `land`, `complete` | The driver writes the block to the medium under the first LSN of its command. |
 | `corrupt` | The driver flips one bit of the block. |
 
 The replay drives 30 `recover` steps and five `load` steps. What it compares at
@@ -5503,8 +5569,10 @@ Which of the two a load is, the replay reads from the model's `phase` and holds 
 outcome of the warm load, `Unloadable` for `refused`; and it holds the model's
 `damage` to whether that load counted suffix damage. At every state, that of a refused load among them, it compares the stored cut and
 the stored ancestry, with each suffix's session, start, certified end and reserved
-end. All 283 steps agree. In `landBeforeRaise` a block lands between a load and its
-first store write, and the stored end is the one from the load.
+end. All 283 steps agree. At the last step of `frontierBehindHole` both open the
+load, since block 2 stands behind a hole of its own command. In
+`landBeforeRaise` a block lands between a load and its first store write, and the
+stored end is the one from the load.
 
 What the replay leaves to other cases: a lookup reads no payload, and the installed
 entries are compared and not the records that the load took from each suffix. The
@@ -5836,7 +5904,7 @@ cases.
 
 | Case | Root | `BOUND` | After the root | Distinct states | Depth | Seconds |
 |---|---|---|---|---|---|---|
-| `join-capture-suffix-safety` | two entries, their INSERT blocks durable (8 steps) | 24 | 16 | 241,723 | 25 | 36.2 |
+| `join-capture-suffix-safety` | two entries, their INSERT blocks durable (8 steps) | 24 | 16 | 249,279 | 25 | 36.2 |
 | `join-coverage-preserve-safety` | both keys filled under tenure 1's fenced coverage, captured, published and settled: S = {1, 2} (5 steps) | 19 | 14 | 5,851,736 | 20 | 149.6 |
 | `join-prefix-saturation-safety` | the initial state | 11 | 11 | 8,031,786 | 12 | 79.4 |
 | `join-coverage-replacement-safety` | both keys filled on disk 1 under tenure 1's fenced coverage, captured, published and settled: S = {1, 2} (5 steps) | 51 | 46 | 11,265,567 | 52 | 449.1 |
@@ -8497,7 +8565,7 @@ generation of the adopting record it refuses an older checkpoint and a
 record that names none unless that record is a clear: a tenure activated the
 capturing session, and the record is of that session's generation with a
 value above the session's. It
-keeps the floor behind a clear. The process also keeps in memory the checkpoint the last admitted
+keeps the floor behind a clear. The process also keeps the checkpoint the last admitted
 result named with the value of that result's record, as `Presence` does, and
 refuses a record of that record's generation above the mark that
 names none and is no clear of the checkpoint. A clear keeps the record's value, so the
@@ -8505,8 +8573,15 @@ model also requires that record's version to have risen above the mark of
 that observation by more than its value did, as `check_presence` does. A
 process that observed a record naming no checkpoint refuses a record above
 the mark that names a capture of a value below that record's, as the
-unnamed arm of `check_presence` does; the
-next process starts with no observation. The
+unnamed arm of `check_presence` does. The log holds that observation beside
+the mark and whether it holds one (`logPres`, `logObs`): an observation that
+differs from the one the process holds, or is its first, counts as a raise
+and is recorded before the value returns, as a changed presence is written
+with its mark in the client, and the next process starts with the
+observation its predecessor's log holds. A log that holds the marks and the
+floor and no observation, as a log of the format with no place for one is
+recorded at the open and as a build of that format leaves it, starts a
+process with none: the arm `restartUnobserved`. The
 checkpoint checks run ahead of the mark's, as `observe` runs them. It claims
 nothing stronger. Its purpose is a model whose traces replay against the
 client.
@@ -8611,14 +8686,23 @@ Abstractions:
   kinds: `cleared` of `failover/flip.rs` refuses a clear of such a
   session, and no case of the family shows that refusal.
 - A process that only reads adopts nothing, as in the client: the run
-  `watermark-run-early-clear-refused` rests on the observed checkpoint, and
-  `watermark-run-restarted-reader-holds-no-presence` holds that the next
-  process admits the same record.
+  `watermark-run-early-clear-refused` rests on the observed checkpoint,
+  `watermark-run-restarted-reader-refuses-the-early-clear` holds that the
+  next process, which starts with the logged observation, refuses the same
+  record, and
+  `watermark-run-reader-restarted-unobserved-admits-the-early-clear` holds
+  that a process started from a log with no observation admits it.
 - The dropped checkpoint named again at a higher version passes the floor.
   The process that observed its own drop's record refuses that name by the
   unnamed record's floor, which the run `watermark-run-dropped-named-again`
-  holds. The next process holds the floor and no observation and admits the
-  name, which `watermark-run-restarted-reader-admits-the-dropped-name` holds.
+  holds. The next process holds the floor and its predecessor's observation
+  and refuses the name as well, which
+  `watermark-run-restarted-reader-refuses-the-dropped-name` holds; a process
+  started from a log with no observation holds the floor alone and admits
+  it, which
+  `watermark-run-reader-restarted-unobserved-admits-the-dropped-name` holds.
+  So a log that holds a known observation and is then recorded in the format
+  with no place for one admits what its writer refused.
 - The client bumps the value its last acknowledged read or bump returned, so
   the value it holds is never older than its mark. The client's refusal of
   an acknowledged commit at or below the mark is therefore reached only
@@ -8633,24 +8717,25 @@ Abstractions:
   that call, a checkpoint with its record's value, `under` the mark it held before that call, `had` whether it had
   observed a record before that call, and `grew` whether the last step was a
   client write that the store applied. `obs` is the process's own state:
-  whether it has observed a record.
+  whether it holds an observation, and `logPres` and `logObs` are the
+  observation the host's log holds and whether it holds one.
 
 | Property | Guarantee |
 |---|---|
 | `NoAdoptionBelowMark` | No call returns a value below the mark the client held: a lower version, a lower value, or the mark's version with another value. |
 | `RefusalWithdraws` | A regression, a result beneath the floor and a failed record of the raised mark or floor each leave the client withdrawn. |
 | `WithdrawnIsSilent` | No call reaches the store while the client is withdrawn. |
-| `MarkIsDurable` | While the client is not withdrawn, the mark and the floor it checks results against equal the ones its log holds. |
+| `MarkIsDurable` | While the client is not withdrawn, the mark, the floor and the observation it checks results against, with whether it holds one, equal the ones its log holds. |
 | `NoAdoptionBelowFloor` | No call returns a value beneath a checkpoint that the client's own write of an earlier version named at that generation: an older checkpoint, or no checkpoint at a value at or below the capturing session's. It reads the history of adopted values across restarts, so a floor the client erased does not excuse a later adoption. |
 | `ClearIsAdmitted` | No result is refused for its checkpoint that names none, is a clear of the floor's checkpoint or of another generation than the record that adopted the floor, and stands above the mark in another generation than the observed record's or as a clear of the checkpoint the process last observed, at a version that rose above that mark by more than its value did. It writes each clear out: a capturing session a tenure activated, at the result's generation, below the result's value. |
-| `ClearFollowsPresence` | Within one process, an admitted record that names no checkpoint behind an observed record of its generation that named one holds a value above the capturing session's, which is of that generation and which a tenure activated, at a version that rose above that observation's mark by more than its value did. |
+| `ClearFollowsPresence` | An admitted record that names no checkpoint behind the observation the process holds, its own or the one its log gave it at its start, of a record of its generation that named one holds a value above the capturing session's, which is of that generation and which a tenure activated, at a version that rose above that observation's mark by more than its value did. |
 | `DropKeepsValue` | The record a drop's write appended names no checkpoint and holds the value the client held before the call: the value of the mark before an admitted result, and the value the client still holds behind a refused or lost reply. It reads the appended version of the store's history. |
-| `NameFollowsUnnamed` | Within one process, an admitted record that names a checkpoint above an observed record that named none names a capture of that record's value or a later one. |
+| `NameFollowsUnnamed` | An admitted record that names a checkpoint above the observation the process holds, its own or the one its log gave it at its start, of a record that named none names a capture of that record's value or a later one. |
 | `DropClearsActivated` | The record a drop's write appended is a clear of the checkpoint the client held before the call, and the record of another tenure's drop names no checkpoint and is a clear of the checkpoint the version before it named: a tenure activated the capturing session, and the record is of that session's generation with a value above it. It writes the activation and the value comparison out and calls `sameGeneration`, the one helper it shares with the guard. |
 
-[The watermark family](../crates/kestrike-tools/src/quint_check/watermark.rs) declares 151 cases. It checks
+[The watermark family](../crates/kestrike-tools/src/quint_check/watermark.rs) declares 164 cases. It checks
 `safety`, the conjunction of the ten, and each invariant alone, with the
-free scheduler at `BOUND = 9` steps. Thirty-nine reachability witnesses, each
+free scheduler at `BOUND = 9` steps. Forty-two reachability witnesses, each
 checked as the inverted invariant `not(witness)`, reach every step choice and
 every outcome of the unmutated model but two: an acknowledged drop that keeps
 its floor, a refused drop, a drop that commits behind a lost reply, a record
@@ -8669,7 +8754,10 @@ refused below it, each unknown outcome, a refused condition, a lost write
 acknowledged and then found by the next read, a double win that commits and
 one that regresses, a regression on the version alone, on the value alone
 and on a reused version, a failed record, a call of a withdrawn client, and
-a restart that keeps its mark, also above the store. The committed unknown
+a restart that keeps its mark, also above the store, a restart that keeps
+the observation of a record that names a checkpoint, a restart over a log
+with no observation, and a process's first observation at its marked
+version and value, which its log records. The committed unknown
 outcome is witnessed at the second step, where the record is at the held
 version and the bump's append is the second version. A drop commits at the
 fifth version at the earliest: a bump, the capture of that bump's value, a
@@ -8685,11 +8773,11 @@ witness asks that end. The run
 `watermark-run-drop-timeout-behind-another-writers-fifth-version` holds it
 at six versions on the other side of the version condition, where the
 record stands one version above the held one.
-Twenty-nine directed runs are
+Thirty-three directed runs are
 checked with `BOUND` set to the recipe's length, each with its reachability
 case; `watermark-run-timeout-after-other`, a bump whose reply is lost behind
 another writer's commit, appends nothing and does not meet that witness.
-Twenty-two runs hold the fallback: `watermark-run-drop-admitted-after-restart`,
+Twenty-six runs hold the fallback: `watermark-run-drop-admitted-after-restart`,
 in which the client adopts a capture of value 1 by its bump and drops it, and
 the next process admits the cleared record from the log and keeps the dropped
 checkpoint as its floor; `watermark-run-drop-unknown-then-read`, the same
@@ -8698,8 +8786,17 @@ record is the fifth version, and the outcomes tell the two apart by the
 mark the next process held before its read, the fifth version behind the
 acknowledged drop and the fourth behind the lost reply;
 `watermark-run-early-clear-refused` and
-`watermark-run-restarted-reader-holds-no-presence`, a reading process and
-its successor; `watermark-run-one-version-clear-refused`, in which a process
+`watermark-run-restarted-reader-refuses-the-early-clear`, a reading process
+and its successor, which starts with the logged observation and refuses the
+same record; `watermark-run-reader-restarted-unobserved-admits-the-early-clear`,
+in which a successor started from a log with no observation admits it;
+`watermark-run-first-observation-at-the-mark-is-logged`, in which a process
+started with no observation reads the record at its marked version, the log
+records that first observation, and the process after it refuses the early
+clear; `watermark-run-restarted-reader-admits-the-stepped-clear`, in which
+the successor of a process that observed a capture of value 1 admits the
+cleared record two versions and one value above the observed one;
+`watermark-run-one-version-clear-refused`, in which a process
 refuses a record with no checkpoint one version and one value above the named
 record it observed, which a bump wrote and no clear, and
 `watermark-run-two-version-clear-admitted`, in which a capture of value 1,
@@ -8727,20 +8824,26 @@ process admits the capture the flipped record's own value publishes;
 an observed record of value 0 that names no checkpoint sets a floor every
 capture meets; and, at seven versions, over two captures of value 1,
 `watermark-run-older-behind-the-clear`,
-in which the next process, which holds the floor and no observation,
+in which a process started from a log with no observation, which holds the
+floor alone,
 refuses the older checkpoint named behind the client's
 own drop, whose record the outcome reads at the sixth version with no
 checkpoint and the read's result at the seventh, `watermark-run-dropped-named-again`, in which the process that
 observed its own drop's record refuses the dropped one named again, and
-`watermark-run-restarted-reader-admits-the-dropped-name`, in which the next
-process admits it; `watermark-run-older-behind-a-flip-refused`, at seven
+`watermark-run-restarted-reader-refuses-the-dropped-name`, in which the next
+process, which starts with its predecessor's observation, refuses it as
+well, and
+`watermark-run-reader-restarted-unobserved-admits-the-dropped-name`, in
+which a process started from a log with no observation admits it;
+`watermark-run-older-behind-a-flip-refused`, at seven
 versions, in which a flipped record names a capture of the first
 generation, the client adopts it by its bump, and the floor, which holds
 the generation of that bump's record, refuses the older capture named
 behind it; `watermark-run-clear-of-an-earlier-generations-capture-refused`,
 at seven versions, in which the client adopts by its bump a capture of value
 1 that the flipped record names again, the record then loses that
-checkpoint, and the next process, which holds the floor and no observation,
+checkpoint, and a process started from a log with no observation, which
+holds the floor alone,
 refuses the record, since a clear is of the
 capturing session's generation; and
 `watermark-run-clear-of-an-observed-earlier-generations-capture-refused`, at
@@ -8765,7 +8868,8 @@ its observation and `obs`;
 `watermark-run-clear-of-an-unactivated-capture-refused`, in which the client
 adopts by its bump a capture of value 0, which no tenure activated, the
 record then loses that checkpoint one value above the capturing session's,
-and the next process, which holds the floor and no observation, refuses the
+and a process started from a log with no observation, which holds the floor
+alone, refuses the
 record; and `watermark-run-clear-of-a-capture-at-the-flips-zero-refused`,
 the same behind a flip, in which the capture is of the flipped record's own
 value, the attempt counter zero of the second generation. Nineteen recipe mutations break the checkpoint invariants,
@@ -8773,7 +8877,8 @@ each first at the last step of its recipe: `floor-admits-any-clear`, a rule
 that takes every record without a checkpoint as a clear, under which another
 tenure's drop clears a capture at the capturing session's own value, breaks
 `ClearFollowsPresence`; `clear-erases-floor`, a drop that erases the adopted
-checkpoint, so that the next process admits the older one named behind it,
+checkpoint, so that a process started from a log with no observation admits
+the older one named behind it,
 breaks
 `NoAdoptionBelowFloor` at seven versions; `floor-refuses-the-clear`, a rule
 that takes no record as a clear, under which the kill arm commits the record
@@ -8825,7 +8930,7 @@ results of every generation, refuses the flip's record behind the client's
 adoption of a capture of value 1, so the invariant fails through its two
 terms on a record of another generation, the floor's and the observed
 record's; and `floor-binds-every-generation-behind-a-restart`, the same
-rule in the next process, which holds the floor from the log and no
+rule in a process started from a log that holds the floor and no
 observation, refuses the flip's record, so the invariant fails through its
 term on a record of another generation than the floor's alone: the removal
 of that term ends the violation, and the removal of either term on the
@@ -8836,8 +8941,11 @@ drop: `drop-clears-an-unactivated-capture`, the rule of
 the flipped record's own value; and `drop-clears-at-the-capturing-value`, a
 clear that asks no value above the capturing session's, under which the
 client drops a capture of value 1 at that value.
-Twelve free-scheduler mutations each break the invariant the table names for
-them: `raise-floor-without-record` breaks `MarkIsDurable`,
+Fourteen free-scheduler mutations each break the invariant the table names for
+them: `raise-floor-without-record` breaks `MarkIsDurable`, and so do
+`restart-drops-the-presence`, a restart that starts the process with no
+observation whatever its log holds, and `presence-changes-without-record`,
+an admitted observation that the log does not record;
 `drop-bumps-value`, a drop that writes the next attempt, breaks
 `DropKeepsValue` by the record it appended, read from the store's history,
 `clears-ignores-activation`, a clear that asks no activation, breaks

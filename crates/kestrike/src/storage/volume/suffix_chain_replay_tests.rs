@@ -25,7 +25,7 @@ use crate::storage::lookup::LookupError;
 use crate::storage::lookup_tests::lookup;
 use crate::storage::record::Crc32c;
 use crate::storage::recovery::delta::{self, Cause, Record, identity_of};
-use crate::storage::recovery::delta_tests::packed_at;
+use crate::storage::recovery::delta_tests::{packed_at, renamed};
 use crate::storage::recovery::{Capture, CaptureEntry, CaptureEpoch, SideCap};
 use crate::storage::store::sim::{Arm, Shared};
 use crate::storage::store::{Key, Read, Refusal, StoreError};
@@ -315,7 +315,15 @@ impl World {
     fn landed(&self, before: &State, after: &State) {
         let lands = |b: &&Block| after.pending.iter().all(|kept| kept.lsn != b.lsn);
         for b in before.pending.iter().filter(lands) {
-            self.block(b.lsn).copy_from_slice(&self.sealed[&b.lsn]);
+            let on_unit = after.region.values().find(|on| on.lsn == b.lsn);
+            let command = on_unit.map_or(b.command, |on| on.command);
+            let block = delta::Block {
+                shard: shard(),
+                session: self.sessions[&b.session],
+                lsn: b.lsn as u64,
+            };
+            let unit = renamed(block, command as u64, &self.sealed[&b.lsn]);
+            self.block(b.lsn).copy_from_slice(&unit[..]);
         }
     }
 
@@ -660,7 +668,8 @@ fn replay(json: &str, driver: Driver) -> Result<usize, String> {
 #[test]
 fn committed_traces_replay_through_each_restart_of_their_chain() {
     let replayed = RUNS.map(|(name, _)| (name, replay(run(name).json, Driver::Faithful)));
-    assert_eq!(replayed, RUNS.map(|(name, loads)| (name, Ok(loads))));
+    let expected = RUNS.map(|(name, loads)| (name, Ok(loads)));
+    assert_eq!(replayed, expected);
 }
 
 #[test]
