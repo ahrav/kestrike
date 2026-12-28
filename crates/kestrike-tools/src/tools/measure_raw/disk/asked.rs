@@ -139,6 +139,9 @@ pub(super) fn processors(list: &str) -> Option<Vec<u32>> {
         let (first, last) = part.split_once('-').unwrap_or((part, part));
         let (first, last) = (read(first)? as u32, read(last)? as u32);
         held.extend((first <= last).then_some(first..=last)?);
+        if held.len() > CPUS_MAX as usize {
+            return None;
+        }
     }
     let each: HashSet<u32> = held.iter().copied().collect();
     (each.len() == held.len()).then_some(held)
@@ -154,12 +157,17 @@ fn drive(word: Option<&OsString>) -> Result<(String, String), String> {
 
 pub(super) fn read(word: Word, args: &[OsString]) -> Result<Asked, String> {
     let (mut drives, mut rest, mut allow_no_iommu) = (Vec::new(), Vec::new(), false);
-    let mut words = args.iter();
-    while let Some(arg) = words.next() {
-        match arg.to_str() {
-            Some("--drive") => drives.push(drive(words.next())?),
-            Some(NO_IOMMU) if !allow_no_iommu => allow_no_iommu = true,
-            _ => rest.push(arg.clone()),
+    let mut words = args;
+    while let Some((first, behind)) = words.split_first() {
+        if first == NO_IOMMU && !allow_no_iommu {
+            (allow_no_iommu, words) = (true, behind);
+            continue;
+        }
+        let (pair, behind) = words.split_at(words.len().min(2));
+        words = behind;
+        match first == "--drive" {
+            true => drives.push(drive(pair.get(1))?),
+            false => rest.extend_from_slice(pair),
         }
     }
     let name = word.name();
@@ -322,26 +330,34 @@ macro_rules! usage {
             " --help\n",
             $about,
             "
---drive names a whole block device and the serial that the kernel reports for it. ITS DATA IS
-LOST. The command refuses another serial or none, a partition and a path that is no block device,
-each ahead of its first write. It opens the drive with O_EXCL and locks it (flock) until it ends.
-O_EXCL refuses a mounted drive and one that another program opened with O_EXCL. It does not refuse
-a program that opens the drive without it, such as an fio started by hand. So the command reads
-the kernel's I/O counters of the drive around each run of fio and refuses a run in which the
-drive moved more sectors than the command's own fio did. A drive whose queue/iostats is not 1 counts
-nothing and is refused. The lock keeps udev from reading the drive behind each run. Behind each run
-the command reads the drive's identity again.
+--drive names a whole NVMe block device and the serial that the kernel reports for it. ITS DATA IS
+LOST. Ahead of its first write the command refuses another serial or none, a serial that two
+controllers report or whose controller holds several namespaces, a partition, a path that is no
+block device, a drive that does not open for writing and one whose queue/iostats is not 1.
+The command opens the drive once, holds it with O_EXCL and a flock until it ends, and hands fio that
+open drive, so a path that moves meanwhile leads fio to no other. O_EXCL refuses a drive that is
+mounted or that another program opened with O_EXCL. It does not refuse a program that opens the
+drive without it, such as an fio started by hand. The command therefore compares the kernel's
+counters of the drive with what its own fio moved, for each run and between two runs, and refuses a
+drive that moved more or that has requests in flight behind fio. fio's own count covers its reads of
+every disk, so foreign reads up to that many can pass. The flock keeps udev from reading the drive
+behind each run. Behind each run the command reads the drive's identity and length again.
 A drive bound to a user-space driver has no path and is refused as absent.
   --span BYTES   the part of the drive that the loads use, from its start, a multiple of 1 MiB;
-                 the whole drive without it
-  --cpus LIST    processors, as 0-3,8; each queue is one fio job on a processor of its own
-  --limit-s N    seconds the command may take, 1 to 604800, on CLOCK_MONOTONIC from its start; a
-                 stop of the host's clock is not counted
-  --fio PATH     fio 3.32 with its libaio engine, an absolute path
+                 the whole drive without it. Each queue takes an equal part of it in whole
+                 requests, region_bytes, and what is left over is not used
+  --cpus LIST    processors, as 0-3,8; each queue is one fio job on a processor of its own.
+                 Several drives take equal parts of LIST in the order of --drive
+  --limit-s N    seconds of CLOCK_MONOTONIC from the command's start, 1 to 604800, for its waits
+                 and its runs of fio. The write of the record stands outside them
+  --fio PATH     fio 3.32 with its libaio engine, an absolute path to the program itself and to no
+                 script. The command asks it for its release ahead of the first write
   --record FILE  a new file, made ahead of the first write and written whole at the end
 Conditions, made by the command:
   fresh           a discard of the whole drive, then one sequential write of the span. A drive
-                  whose queue reports no discard is refused.
+                  whose queue reports no discard is refused, and so is a discard that the kernel
+                  did not count whole. Linux counts a discard as done that the device rejects as
+                  unsupported, so fresh means a discard that the kernel accepted.
   preconditioned  two sequential passes of 128 KiB writes over the whole drive, whatever the span:
                   an unwritten rest is a pool of free blocks. The drive's last bytes that fill no
                   128 KiB stay as they are.
@@ -349,16 +365,19 @@ Conditions, made by the command:
             $after,
             "On the kernel's road each run of fio has its own seconds and 30 more, then a kill and no second
 try. A run that writes the drive or the span once is bounded by --limit-s alone. SIGINT, SIGTERM,
-SIGHUP, the limit and a refused run end fio, and the command writes its record with exit 1 and the
-cause as refusal. A SIGKILL of the command leaves fio to its own end and the record empty.
+SIGHUP, the limit and a refused run end fio, and the command writes its record with exit 1 and the cause as refusal. The
+steps of the condition hold no refused or cut step, which changed the drive all the same. A stop
+ahead of the record's making leaves none. A SIGKILL of the command leaves fio to its own end. An
+empty record is that of a command that was killed or could not write it.
 The record names each processor with the device queue that the kernel gives it, and the entries of a
 queue. N queues run on the first N processors of the list. device_in_flight is the most of
-asked_in_flight that those entries hold, and the rest waits in the kernel; a request above the
+asked_in_flight that those queues hold, each one request fewer than its entries, and the rest waits
+in the kernel; a request above the
 queue's max_sectors_kb takes several entries. load_ahead_s counts the seconds ahead of a rung's
 count for which fio had asked for as much in flight or more, its warm-up included. processor_percent
-is one queue's mean share of its processor.
-The latency figures are fio's lat_ns, from ahead of a request's submit to its completion. A write
-is direct; the record holds the drive's write-cache report, and the command flushes nothing.
+is one queue's mean share of its processor, in user and system time.
+The latency figures are fio's lat_ns, from ahead of a request's submit to its completion. A
+write is direct; the record holds the drive's write-cache report, and the command flushes nothing.
 Exit 0 behind a whole record, 1 for a refusal, 2 for a command line of another form."
         )
     };

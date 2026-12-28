@@ -400,8 +400,10 @@ impl<'c> Seats<'c> {
         arguments.extend(jobs.iter().flat_map(|job| job.arguments_on(engine)));
         let command = measure_judge::launch(ENV, &arguments)?;
         let (limit, reached) = allowed()?;
+        let begun = Instant::now();
         let mut run = Started::new(command, &self.seats[0].state.0, "fio")?;
         let status = self.watched(&mut run.child, limit, reached)?;
+        let elapsed = begun.elapsed();
         if !status.success() {
             let reboot = status
                 .signal()
@@ -415,7 +417,7 @@ impl<'c> Seats<'c> {
         let read = run.out.rewind();
         read.and_then(|()| run.out.read_to_end(&mut output))
             .map_err(|error| format!("fio's output is not read: {error}"))?;
-        Ok(groups_on(engine, &output, jobs)?)
+        Ok(groups_on(engine, &output, jobs, elapsed)?)
     }
 
     fn watched(

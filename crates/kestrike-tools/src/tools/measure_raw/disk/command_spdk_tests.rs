@@ -24,6 +24,7 @@ if [ -e "$state/mappings" ]; then
   minor=$(cat "$state/mappings")
   [ -n "$lost" ] && exit 0
   mv "$dir/bound$minor" "$dir/sys/dev/block/259:$minor"
+  mv "$dir/controller$minor" "$dir/sys/class/nvme/nvme$minor"
   ln -s "../dev/block/259:$minor" "$dir/sys/block/${back:-drive}$minor"
   ln "$dir/drive$minor" "$dir/dev/${back:-drive}$minor"
   rm "$state/mappings"
@@ -36,6 +37,7 @@ for block in "$dir"/sys/block/*; do
   flock -xn "$dir/drive$minor" true || { echo "kestrike-bind: identity: in-use" >&2; exit 1; }
   rm "$block" "$dir/dev/${block##*/}"
   mv "$dir/sys/dev/block/259:$minor" "$dir/bound$minor"
+  mv "$dir/sys/class/nvme/nvme$minor" "$dir/controller$minor"
   echo "$minor" > "$state/mappings"
   exit 0
 done
@@ -245,6 +247,7 @@ fn an_ebs_volume_is_bound_by_its_id_and_no_serial() {
         "Amazon Elastic Block Store              \n",
     );
     cell.fact(0, "device/serial", "vol0123456789abcdef0\n");
+    cell.write("sys/class/nvme/nvme0/serial", "vol0123456789abcdef0\n");
     let drive = cell.drive(0).replace("SERIAL0", "vol0123456789abcdef0");
     let line = format!("{drive} {COMMON} {POINT}");
     ran(&cell, Word::Point, "spdk", &line).expect("the point is taken");
@@ -473,7 +476,7 @@ fn a_run_s_own_bound_and_a_signal_to_the_command_each_send_one_sigint() {
     let cell = seated("measure-raw-own-bound");
     let asked = asked(&cell, Word::Point, "spdk", &line(&cell));
     let end = Instant::now() + Duration::from_secs(600);
-    let command = admitted(&cell.host, &asked, end).expect("the command is admitted");
+    let command = admitted(&cell.host, Word::Point, &asked, end).expect("the command is admitted");
     let point = asked.point.expect("a point");
     let jobs = command.jobs(Road::Spdk, point, RUNG_S).expect("the jobs");
     let own = (
@@ -490,7 +493,7 @@ fn a_run_s_own_bound_and_a_signal_to_the_command_each_send_one_sigint() {
         let _ = fs::remove_file(cell.at("signals"));
         let interrupt = Interrupt::new();
         let drive = cell.at("drive0").display().to_string();
-        let mut drives = [Drive::marked(&cell.host, &drive, "SERIAL0").expect("the drive")];
+        let mut drives = [Drive::marked(&cell.host, &drive, "SERIAL0", end).expect("the drive")];
         let spdk = asked.spdk.as_ref().expect("the road through SPDK");
         let mut seats = Seats::admitted(&cell.host, spdk, &drives, &interrupt).expect("the seat");
         let stop = std::thread::scope(|scope| {
