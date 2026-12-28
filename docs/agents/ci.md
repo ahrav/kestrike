@@ -2918,7 +2918,16 @@ of the tools crate's library holds the two `pending` on the row
 `x86_64-nitro-ebs` of the committed manifest. A profile credits only on a row where
 it `runs`, and `judge` credits it only when every role's receipt names that
 one row: the receipt's `platform.row` selects the row, and the current
-manifest supplies its support, machine, envelope and disposition. A hardware
+manifest supplies its support, machine, envelope and disposition. `judge`
+credits a receipt only beside the files of its run: each case's
+`<stem>.stdout` and `<stem>.stderr` in the directory of the receipt's file,
+which must print the summary lines and the witnesses the case records, and
+the exit event the case records under `end` in `observer/<episode>.jsonl`
+of the directory that holds that directory, where a sweep puts the log by
+default. A receipt of a role run with no `--observer`, or with one named
+elsewhere, a receipt of a run whose run id, profile or role holds a path
+separator, and a receipt moved away from its run directory draw no credit
+from `judge`. A hardware
 host names its row in `KESTRIKE_HARDWARE_PLATFORM`; a sweep on a host
 without one refuses, and so do the FIS job and the FIS controller, whose lane
 runs read the same variable. While a custody marker under `/var/tmp/kestrike-hardware-custody`
