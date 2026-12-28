@@ -811,7 +811,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
             // later builder call sets.
             let deadline_us = cap.of(Some(request.request().deadline_us));
             if now >= received_us.saturating_add(deadline_us) {
-                roll.accepted = None;
+                (roll.accepted, self.filed) = (None, false);
                 return self.perform(roll, Step::Resume(Resume::Deadline), owner, now);
             }
             let seen = (roll.seen).filter(|(_, view)| roll.volume_read && *view > views);
