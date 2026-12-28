@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-the-ebs-volume-host-requirement-stands-where-a-host-reads-it",
+  "kind": "contract-change",
+  "changed": "The invariant and the transition of the-ebs-volume-host-requirement-stands-where-a-host-reads-it, in the place they name in the bind runbook. They named the row Entry conditions of docs/runbooks/failover/RB-bind-volume.md. That header row holds a link to the section The entry conditions and no word of the requirement: the statement that an owner's volume of kind ebs is a Multi-Attach io2 volume, and that the bind does not judge the volume type, stands in that section, and the mechanism, the error and the two refused types stand in the section What the entry conditions rest on. Both members now name the entry conditions of the runbook, in the section that the header row Entry conditions links and in the section What the entry conditions rest on. What the two texts must state does not change, and no text of the crate documentation or of the runbook changes. The record's controls gain a second control, which plants on the sentence of the entry conditions, and its reference names the commit at which the walking case fails without the statement.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "the-ebs-volume-host-requirement-stands-where-a-host-reads-it",
+    "reason": "The record named a place that no longer holds the text: the word table crates/kestrike-tools/tests/readiness_words/tables/volume-requirement.json reads the two sections, and its walking case readiness_words::walking::every_word_row_of_the_tables_holds holds their marks. The control readiness_words::controls::a_bind_runbook_without_the_requirement_s_sentence_fails_the_word_row_of_the_entry_conditions takes the requirement's sentence out of the entry conditions of a copy of the runbook and reads two failures of the walk, one for each mark of the section's row that the sentence alone holds; with the sentence left in the copy the control fails, since the walk then holds."
+  }
+}

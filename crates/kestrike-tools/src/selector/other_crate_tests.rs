@@ -568,6 +568,7 @@ const LISTED_BY_ANOTHER_CRATE: &[&str] = &[
     "readiness_words::walking::every_word_row_of_the_tables_holds",
     "readiness_words::controls::a_bind_runbook_without_the_first_form_of_step_1_s_read_fails_the_word_row_of_the_step_s_action",
     "readiness_words::controls::a_bind_runbook_that_orders_the_release_on_the_owner_s_end_alone_fails_the_word_row_of_that_sentence",
+    "readiness_words::controls::a_bind_runbook_without_the_requirement_s_sentence_fails_the_word_row_of_the_entry_conditions",
     "verify_receipts_replay::declaration::the_admission_refuses_a_declaration_that_repeats_a_member_as_unreadable",
     "verify_receipts_replay::declaration::a_fifo_where_the_declaration_stands_is_an_unreadable_declaration_and_holds_no_run",
     "verify_receipts_replay::declaration::a_run_with_no_quint_record_and_no_declaration_ends_with_no_error_under_a_glob_spelling",

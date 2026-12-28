@@ -1708,6 +1708,32 @@ fn a_bind_runbook_that_orders_the_release_on_the_owner_s_end_alone_fails_the_wor
     );
 }
 
+/// Control of the walk over the volume requirement's rows. A copy whose bind runbook holds its entry
+/// conditions without the sentence that the volume it binds under kind `ebs` is a Multi-Attach io2 volume
+/// fails the row of that section twice and no other row: by the key `in`, once for each of the
+/// requirement's two marks that the sentence alone holds there, as absent from the region.
+#[test]
+fn a_bind_runbook_without_the_requirement_s_sentence_fails_the_word_row_of_the_entry_conditions() {
+    let sentence =
+        "  For an owner's attach behind the bind, the volume, which this runbook binds under";
+    let failures = bind_runbook_walked(&|text| {
+        replaced(&text, sentence, "is a Multi-Attach io2 volume.\n", "")
+    });
+    let row = "tables/volume-requirement.json row 1 case ";
+    let document = ": document docs/runbooks/failover/RB-bind-volume.md: ";
+    let absent = [
+        r#"key in "kind `ebs`": absent from the region"#,
+        r#"key in "is a Multi-Attach io2 volume": absent from the region"#,
+    ];
+    let named = |line: &String, mark: &str| {
+        line.starts_with(row) && line.contains(document) && line.ends_with(mark)
+    };
+    let each_once = absent
+        .iter()
+        .all(|mark| failures.iter().filter(|line| named(line, mark)).count() == 1);
+    assert!(each_once && failures.len() == absent.len(), "{failures:#?}");
+}
+
 const WALKED_RECORD: &str = r#"{"entries": [
     {"id": "A", "steps": "On an abort it decides no command", "action": "set in batches", "c": ["kept"]},
     {"id": "B", "steps": "On an abort it waits", "action": "set at once", "c": ["kept"]}]}"#;

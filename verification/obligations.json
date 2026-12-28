@@ -31122,8 +31122,8 @@
     {
       "id": "the-ebs-volume-host-requirement-stands-where-a-host-reads-it",
       "property": "P-E8.1; P-E8.2",
-      "transition": "a change of the crate documentation of kestrike or of the row Entry conditions of docs/runbooks/failover/RB-bind-volume.md",
-      "invariant": "the crate documentation of kestrike, in the paragraph that lists what a host runs with, and the row Entry conditions of docs/runbooks/failover/RB-bind-volume.md each state that an owner's volume of kind ebs is a Multi-Attach io2 volume, with the mechanism (the kind's ownership rests on NVMe reservations, and its attach requires the extended form of the Reservation Report, which a controller offers where bit 0 of CTRATT is set), the error ExtendedReportUnsupported, and the two types the attach so refuses, a gp3 volume and an io2 volume without Multi-Attach, which the requirement takes to report that bit clear; the runbook's row also states that the bind does not judge the volume type",
+      "transition": "a change of the crate documentation of kestrike or of the entry conditions of docs/runbooks/failover/RB-bind-volume.md, in the section that the header row Entry conditions links and in the section What the entry conditions rest on",
+      "invariant": "the crate documentation of kestrike, in the paragraph that lists what a host runs with, and the entry conditions of docs/runbooks/failover/RB-bind-volume.md, in the section that the header row Entry conditions links and in the section What the entry conditions rest on, each state that an owner's volume of kind ebs is a Multi-Attach io2 volume, with the mechanism (the kind's ownership rests on NVMe reservations, and its attach requires the extended form of the Reservation Report, which a controller offers where bit 0 of CTRATT is set), the error ExtendedReportUnsupported, and the two types the attach so refuses, a gp3 volume and an io2 volume without Multi-Attach, which the requirement takes to report that bit clear; the runbook's entry conditions also state that the bind does not judge the volume type",
       "job": "workspace",
       "tests": [
         "readiness_words::walking::every_word_row_of_the_tables_holds"
@@ -31132,9 +31132,13 @@
         {
           "test": "readiness_words::controls::the_walking_cases_hold_a_copy_of_the_committed_tree_and_fail_on_a_record_that_changes_a_word",
           "violation": "absent from the region"
+        },
+        {
+          "test": "readiness_words::controls::a_bind_runbook_without_the_requirement_s_sentence_fails_the_word_row_of_the_entry_conditions",
+          "violation": "key in \"is a Multi-Attach io2 volume\": absent from the region"
         }
       ],
-      "reference": "the marks of crates/kestrike-tools/tests/readiness_words/tables/volume-requirement.json, written apart from both texts and read through the table reader's cuts; at the first commit of the change that adds the rows, which holds them without the statement, the walking case fails with one line for each mark of each row; LIMITS: the cited control shows that the walk reports a word that left its region and plants nothing on these rows; a row removed or weakened together with its text fails no cited case"
+      "reference": "the marks of crates/kestrike-tools/tests/readiness_words/tables/volume-requirement.json, written apart from both texts and read through the table reader's cuts; at the commit 967da912104ba1c3b71ff631abd8b2b849d02674, which adds the first two rows and holds them without the statement, the walking case fails with fifteen lines, one for each mark of each row; the second control takes the sentence that the volume bound under kind ebs is a Multi-Attach io2 volume out of the entry conditions of a copy of the bind runbook, and the walk over the copy fails with two lines, one for each mark of the section's row that the sentence alone holds; LIMITS: the first control shows that the walk reports a word that left its region and plants nothing on these rows; the second plants on the sentence of the entry conditions alone, so a row of the crate documentation, or of the section What the entry conditions rest on, that is removed or weakened together with its text fails no cited case"
     },
     {
       "id": "the-pointer-rule-admits-a-link-that-resolves-and-refuses-the-others-by-name",
