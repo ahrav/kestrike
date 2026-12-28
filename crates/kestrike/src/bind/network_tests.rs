@@ -1061,7 +1061,10 @@ fn the_guest_campaign_requires_each_namespace_tool() {
                 let _ = fs::remove_file(path);
             } else {
                 let stub = match tool {
-                    "ip" => format!("#!/bin/sh\necho '{on_path}'\n"),
+                    // The stub answers the one call the campaign makes of it, `ip -V`, alone.
+                    "ip" => format!(
+                        "#!/bin/sh\n[ \"$#\" -eq 1 ] && [ \"$1\" = -V ] || exit 2\necho '{on_path}'\n"
+                    ),
                     _ => "#!/bin/sh\nexit 0\n".to_owned(),
                 };
                 fs::write(&path, stub).unwrap();
