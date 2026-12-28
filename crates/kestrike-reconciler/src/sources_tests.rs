@@ -251,9 +251,13 @@ fn a_store_line_names_the_first_read_whose_fault_differs_from_the_first_failed_r
 }
 
 #[test]
-fn the_sources_count_a_tick_s_time_from_the_reading_ahead_of_its_take_to_their_last_reading() {
+fn the_sources_count_a_tick_s_time_from_the_reading_ahead_of_its_take_to_a_reading_at_the_call() {
     let mut sources = tick(3, 40, 500);
-    assert_eq!(sources.spent_us(), Some(0), "no reading behind the take");
+    assert_eq!(
+        sources.spent_us(),
+        Some(3),
+        "3 us behind the take, with no reading kept between"
+    );
     sources.instances(ZONE).unwrap();
     assert_eq!(
         sources.spent_us(),
@@ -262,9 +266,27 @@ fn the_sources_count_a_tick_s_time_from_the_reading_ahead_of_its_take_to_their_l
     );
     sources.volumes(ZONE).unwrap();
     assert_eq!(sources.spent_us(), Some(543));
+    let now = Rc::clone(&sources.volumes.now);
+    now.set(now.get() + 4);
+    assert_eq!(
+        sources.spent_us(),
+        Some(547),
+        "4 us of standstill behind the last kept reading"
+    );
+    assert_eq!(sources.spent_us(), Some(547), "the call keeps no reading");
     sources.marks.mark().unwrap();
-    let _ = sources.marks.take();
+    assert_eq!(sources.marks.take(), Ok(500), "the longest kept gap");
     assert_eq!(sources.spent_us(), Some(0), "the next tick's take");
     let unread = Marks::new(|| Ok(7));
     assert_eq!(unread.spent(), None, "no reading and no take");
+    let fails = Cell::new(false);
+    let failing = Marks::new(|| match fails.get() {
+        true => Err(io::Error::other("no reading")),
+        false => Ok(7),
+    });
+    failing.mark().unwrap();
+    let _ = failing.take();
+    assert_eq!(failing.spent(), Some(0));
+    fails.set(true);
+    assert_eq!(failing.spent(), None, "a clock that fails");
 }
