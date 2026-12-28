@@ -38,6 +38,15 @@ use super::attach::{Owner, Volume, map_token};
 
 pub(super) const HOLD_WRITES: u32 = 2;
 
+fn full_runs_stand(runs: &[Run<'_>], write_held: u32, open: usize, join: u32) -> bool {
+    let standing = (runs.iter())
+        .filter(|run| matches!(run.state, RunState::Mapped | RunState::Submitting))
+        .map(|run| u64::from(run.len))
+        .sum::<u64>();
+    write_held.saturating_sub(open as u32) >= HOLD_WRITES
+        && standing >= u64::from(HOLD_WRITES) * u64::from(join)
+}
+
 /// A live write set: a slot in the volume's write-set array and the generation that slot had when the set began.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct WriteSet {
@@ -803,7 +812,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             run.members.push(member);
             return Ok(());
         }
-        if let Some(&index) = self.open_runs.back() {
+        let full = full_runs_stand(&self.runs, self.write_held, self.open_runs.len(), join);
+        if full && let Some(&index) = self.open_runs.back() {
             let run = &mut self.runs[index as usize];
             let head = join.saturating_sub(run.len);
             if run.state == RunState::Open
@@ -891,16 +901,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     fn held_run(&self) -> Option<u32> {
         let &index = self.open_runs.back()?;
         let run = &self.runs[index as usize];
-        let at_device = (self.write_held).saturating_sub(self.open_runs.len() as u32);
-        let standing = (self.runs.iter())
-            .filter(|run| matches!(run.state, RunState::Mapped | RunState::Submitting))
-            .map(|run| u64::from(run.len))
-            .sum::<u64>();
-        (run.state == RunState::Open
-            && run.len < self.write_join
-            && at_device >= HOLD_WRITES
-            && standing >= u64::from(HOLD_WRITES) * u64::from(self.write_join))
-        .then_some(index)
+        let full = full_runs_stand(
+            &self.runs,
+            self.write_held,
+            self.open_runs.len(),
+            self.write_join,
+        );
+        (run.state == RunState::Open && run.len < self.write_join && full).then_some(index)
     }
 
     /// [`flush_runs`](Self::flush_runs) calls `flush_open_runs` only when `open_runs` holds at least one run.
