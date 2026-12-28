@@ -199,6 +199,8 @@ cpus, samples_sha256, shape_sha256, generator, hugepages, clock_cause and shape_
 unit begin_us, end_us, rows,
 hit_bytes (gets that hit) and
 fill_bytes (fills acknowledged), with their sums; bound_ppm; the merged file's samples_sha256; refusal; and exit.
+It holds no serving: the merge reads a unit's serving for its form alone and writes none, so a merged record
+without it says nothing of the owner that ran, and each unit's own cell-record shows which owner did.
 The merge reads no boot and no device: the operator hands it the directories of one run and keeps them stable
 from the units' runs to the merge, and the merge holds no defence against a directory replaced in between. Every
 unit ran on one host in one boot and read one monotonic clock; the operator holds the units to that, and the

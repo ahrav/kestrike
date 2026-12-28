@@ -4239,7 +4239,7 @@ fn a_get_in_error_reported_from_the_draining_state_is_counted_in_the_record_of_a
 }
 
 #[test]
-fn the_record_line_stays_within_4586_bytes_with_every_count_and_both_patch_sets_at_their_largest() {
+fn the_record_line_stays_within_4898_bytes_with_every_count_and_both_patch_sets_at_their_largest() {
     let storage = plan().shape.storage(false).unwrap();
     let arena = plan().shape.arena(TestPlatform::heap(4096));
     let scratch = Scratch::new();
@@ -4281,11 +4281,20 @@ fn the_record_line_stays_within_4586_bytes_with_every_count_and_both_patch_sets_
         wait_us: Some(u64::MAX),
         label: Some("committed"),
     };
+    let serving = serde_json::json!({
+        "clock": "boottime",
+        "period_us": u64::MAX,
+        "deadline_us": u64::MAX,
+        "reports": {"sent": u64::MAX, "certified": u64::MAX, "given_up": u64::MAX},
+        "answer_us": {"p99": u64::MAX, "max": u64::MAX},
+        "start_gap_us_max": u64::MAX,
+    });
     let attached = Attached {
         clock: "segment-untrusted",
         clock_cause: Some("absent MonotonicUnavailable".to_owned()),
         shape_selected: Some(false),
         notes: vec![note; 3],
+        serving: Some(serving),
         ..Attached::scripted()
     };
     let end = super::record::ended_attached(sets, run, &ran, refused, (noted, attached));
@@ -4327,11 +4336,15 @@ fn the_record_line_stays_within_4586_bytes_with_every_count_and_both_patch_sets_
         ),
         (r#""clock_wait_us":18446744073709551615"#, 3),
         (r#""label":"committed""#, 3),
+        (
+            r#""serving":{"answer_us":{"max":18446744073709551615,"p99":18446744073709551615},"clock":"boottime","deadline_us":18446744073709551615,"period_us":18446744073709551615,"reports":{"certified":18446744073709551615,"given_up":18446744073709551615,"sent":18446744073709551615},"start_gap_us_max":18446744073709551615}"#,
+            1,
+        ),
     ];
     let added: usize = (members.iter())
         .map(|(member, times)| times * (member.len() + 1))
         .sum();
-    assert_eq!(added, 362);
+    assert_eq!(added, 674);
     for (member, times) in members {
         assert_eq!(line.matches(member).count(), times, "{member}");
     }
