@@ -3113,11 +3113,11 @@ mod plan_word {
 
     use super::{inspect, status};
 
-    const PLAN: &str = "give plan --volume-bytes <n> --keys-max <n> --object-bytes <n>
-  each value is a decimal count with no sign and no leading zero, as an owner's configuration holds it under volume_bytes, keys_max and object_bytes
-  builds the start plan of the three values with no device, store or port, and prints a first line, sizing, with the values
-  every other key of an owner's configuration is held at the values of an owner of one client, so exit 0 judges the three values alone
-  for a sizing the plan admits, three lines follow: layout, with units, slots, slot_units and entries of the volume record's layout and its delta_blocks; engine, with charge_bytes, the engine bytes of the storage and its index, and budget_bytes, their limit; rest, with objects, the most objects that rest while maintenance can evict, and placed_bytes, the bytes of each with its metadata, which is the largest object the storage places
+    const PLAN: &str = "give plan --volume-bytes <n> --keys-max <n> --object-bytes <n> [--engine-bytes <n>]
+  each value is a decimal count with no sign and no leading zero, as an owner's configuration holds it under volume_bytes, keys_max, object_bytes and engine_bytes; without --engine-bytes the plan takes 268435456, the value of a configuration that omits the key
+  builds the start plan of the values with no device, store or port, and prints a first line, sizing, with the values
+  every other key of an owner's configuration is held at the values of an owner of one client, so exit 0 judges these values alone
+  for a sizing the plan admits, four lines follow: layout, with units, slots, slot_units and entries of the volume record's layout and its delta_blocks; engine, with charge_bytes, the engine bytes of the storage and its index, and budget_bytes, their limit, which is engine_bytes; budgets, with start_bytes, the most a start charges, headroom_bytes, the most a capture pass charges, and sum_bytes, the two with engine_bytes, which an owner's start holds its host's available memory to; rest, with objects, the most objects that rest while maintenance can evict, and placed_bytes, the bytes of each with its metadata, which is the largest object the storage places
   for a sizing the plan refuses, one line follows: the plan's refusal, which names the keys
   exit 0: the plan's figures are printed
   exit 1: the plan refuses the sizing
@@ -3144,17 +3144,32 @@ mod plan_word {
         run(&words.map(OsStr::new))
     }
 
+    fn keyed(sizing: [&str; 3], engine: &str) -> (Option<i32>, String, String) {
+        let words = [
+            "--engine-bytes",
+            engine,
+            "--volume-bytes",
+            sizing[0],
+            "--keys-max",
+            sizing[1],
+            "--object-bytes",
+            sizing[2],
+        ];
+        run(&words.map(OsStr::new))
+    }
+
     fn charge(volume: u64, keys: u64, object: u64) -> usize {
-        let sizing = Sizing::of(volume, keys, object);
-        sizing.expect("the sizing plans").engine_bytes
+        let sizing = Sizing::of(volume, keys, object, 1 << 28);
+        sizing.expect("the sizing plans").engine_charge
     }
 
     #[test]
     fn plan_prints_the_layout_the_engine_charge_and_the_objects_at_rest_of_an_admitted_sizing() {
         let one_extent = format!(
-            "sizing volume_bytes=1073741824 keys_max=1024 object_bytes=253888\n\
+            "sizing volume_bytes=1073741824 keys_max=1024 object_bytes=253888 engine_bytes=268435456\n\
              layout units=4220 slots=4 slot_units=28 entries=1088 delta_blocks=4099\n\
              engine charge_bytes={} budget_bytes=268435456\n\
+             budgets start_bytes=1073741824 headroom_bytes=1073741824 sum_bytes=2415919104\n\
              rest objects=1024 placed_bytes=253952\n",
             charge(1 << 30, 1024, 253_888)
         );
@@ -3170,7 +3185,7 @@ mod plan_word {
         let (ended, bodiless, _) = plan("1073741824", "1024", "0");
         let lines: Vec<&str> = bodiless.lines().collect();
         assert_eq!(
-            (ended, lines[1], lines[3]),
+            (ended, lines[1], lines[4]),
             (
                 Some(0),
                 "layout units=4220 slots=4 slot_units=28 entries=1088 delta_blocks=4099",
@@ -3189,13 +3204,16 @@ mod plan_word {
         };
         assert_eq!(
             asked,
-            "sizing volume_bytes=21474836480 keys_max=1830691 object_bytes=20000"
+            "sizing volume_bytes=21474836480 keys_max=1830691 object_bytes=20000 engine_bytes=268435456"
         );
-        let opens = "the values of volume_bytes, keys_max, object_bytes are refused: storage: \
+        let opens = "the values of volume_bytes, keys_max, object_bytes, engine_bytes are refused: storage: \
             EngineBudgetExceeded { limit: 268435456, used: 0, requested: ";
         assert!(refusal.starts_with(opens), "{refusal}");
-        assert!(refusal.contains("needs more than one owner"), "{refusal}");
-        let typed = "sizing volume_bytes=1073741824 keys_max=1024 object_bytes=18446744073709551615\n\
+        assert!(
+            refusal.contains("needs more than one owner or a larger `engine_bytes`"),
+            "{refusal}"
+        );
+        let typed = "sizing volume_bytes=1073741824 keys_max=1024 object_bytes=18446744073709551615 engine_bytes=268435456\n\
             the values of object_bytes are refused: the largest object of 18446744073709551615 bytes passes its \
             limit of 253888 bytes: an owner caches objects of one extent, whose payload of 253952 bytes holds an \
             object with the 64 bytes of its metadata; set object_bytes to the limit, and over a volume that a \
@@ -3204,7 +3222,7 @@ mod plan_word {
             plan("1073741824", "1024", "18446744073709551615"),
             (Some(1), typed.to_owned(), String::new())
         );
-        let unheld = "sizing volume_bytes=0 keys_max=1024 object_bytes=4096\n\
+        let unheld = "sizing volume_bytes=0 keys_max=1024 object_bytes=4096 engine_bytes=268435456\n\
             the values of volume_bytes, keys_max, object_bytes are refused: layout: TooWide { units: 4220, max: 0 }\n";
         assert_eq!(
             plan("0", "1024", "4096"),
@@ -3216,6 +3234,58 @@ mod plan_word {
             1088 object slots and 4503599627366275 payload units passes its limit of 67108864 bytes";
         let refusal = widest.lines().nth(1).expect("the refusal's line");
         assert!(refusal.starts_with(guard), "{refusal}");
+    }
+
+    /// On a 2 GiB volume with 1,024-byte objects, 1,835,008 keys exceed the default 256 MiB engine budget but fit
+    /// within 512 MiB.
+    #[test]
+    fn plan_judges_the_engine_charge_against_the_engine_bytes_it_is_given() {
+        let sizing = ["2147483648", "1835008", "1024"];
+        let over = "the values of volume_bytes, keys_max, object_bytes, engine_bytes are refused: storage: \
+            EngineBudgetExceeded { limit: 268435456, used: 0, requested: ";
+        for (ended, printed, said) in [
+            plan(sizing[0], sizing[1], sizing[2]),
+            keyed(sizing, "268435456"),
+        ] {
+            assert_eq!((ended, said.as_str()), (Some(1), ""));
+            let refusal = printed.lines().nth(1).expect("the refusal's line");
+            assert!(refusal.starts_with(over), "{refusal}");
+        }
+        let (ended, printed, said) = keyed(sizing, "536870912");
+        assert_eq!((ended, said.as_str()), (Some(0), ""));
+        let lines: Vec<&str> = printed.lines().collect();
+        assert_eq!(
+            lines[0],
+            "sizing volume_bytes=2147483648 keys_max=1835008 object_bytes=1024 engine_bytes=536870912"
+        );
+        let engine = lines[2].split_once(" budget_bytes=");
+        let (charge, budget) = engine.expect("the engine line's budget");
+        assert_eq!(budget, "536870912");
+        let charge = charge.strip_prefix("engine charge_bytes=");
+        let charge: u64 = charge.expect("the engine line's charge").parse().unwrap();
+        assert!((268_435_456..536_870_912).contains(&charge), "{charge}");
+        assert_eq!(
+            lines[3],
+            "budgets start_bytes=1073741824 headroom_bytes=1073741824 sum_bytes=2684354560"
+        );
+        let large = ["137438953472", "20000000", "1024"];
+        let (ended, printed, said) = keyed(large, "4294967296");
+        assert_eq!((ended, said.as_str()), (Some(0), ""));
+        let budgets = printed.lines().nth(3).expect("the budgets' line");
+        let fields: Vec<&str> = budgets.split(' ').collect();
+        let ["budgets", start, headroom, sum] = fields[..] else {
+            panic!("the budgets' line: {budgets}");
+        };
+        let bytes = |field: &str, name: &str| -> u64 {
+            let value = field.strip_prefix(name).expect("the field's name");
+            value.parse().expect("the field's bytes")
+        };
+        let (start, headroom) = (
+            bytes(start, "start_bytes="),
+            bytes(headroom, "headroom_bytes="),
+        );
+        assert!(start > 7 << 30 && headroom > 3 << 30, "{budgets}");
+        assert_eq!(bytes(sum, "sum_bytes="), 4_294_967_296 + start + headroom);
     }
 
     #[test]
@@ -3267,6 +3337,11 @@ mod plan_word {
                     "{name} {outside:?}"
                 );
             }
+            assert_eq!(
+                keyed(["1073741824", "1024", "4096"], outside),
+                refused(&format!("--engine-bytes {count}")),
+                "--engine-bytes {outside:?}"
+            );
         }
         let bytes = OsString::from_vec(vec![b'1', 0xff]);
         let unreadable = [

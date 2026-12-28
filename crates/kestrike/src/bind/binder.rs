@@ -996,7 +996,7 @@ pub(super) fn pinned(path: &Path) -> io::Result<(PathBuf, File)> {
 }
 
 /// Creates `state_dir` where it is missing and checks that only root or
-/// `owner` can reach or write it: the nearest existing ancestor passes
+/// `owner` can write `state_dir` or any of its ancestors: the nearest existing ancestor passes
 /// [`private_state_dir`] before anything is created beneath it, each missing
 /// directory is created with mode `0o700`, top level first, only after the
 /// path above it passes [`private_state_dir`], and the whole path passes
@@ -2591,6 +2591,9 @@ impl<K: Kernel> Binder<K> {
     /// from another instance, and for one of `others` that is not
     /// a readable directory or holds an unreadable, malformed or
     /// other-version file;
+    /// `EarlierBoot` for a record of an earlier boot of this instance,
+    /// where the recorded boot ID or the host's boot ID is not in the
+    /// kernel's form or a recorded device fails the clear's device rule;
     /// `Wc` when the running kernel or VFIO modules differ from the recorded
     /// manifest; `NotRecorded` when an address no longer holds its
     /// recorded device on `vfio-pci`, its original driver or none, or its

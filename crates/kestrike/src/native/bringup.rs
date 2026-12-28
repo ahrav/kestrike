@@ -139,14 +139,16 @@
 //! - The start's DMA policy is held to the host's posture ahead of the
 //!   arena. Behind the inventory's check, the caller's claim, the
 //!   reservation, the core's read and the arena configuration's
-//!   validation, and directly ahead of the arena's stage, a start reads
+//!   validation, and ahead of the boot's mark and of the arena's stage,
+//!   a start reads
 //!   two things ([`Stages::observed`]): whether the kernel's IOMMU class
 //!   lists a guest IOMMU unit, and whether VFIO runs in no-IOMMU mode. It
 //!   asks the registration's rule whether any decided address mode would
 //!   be admitted for them under its policy ([`DmaObserved::admitted`]).
 //!   Where none would, the start returns [`StartError::Dma`] with both
 //!   readings and its reservation given back, and reaches no stage:
-//!   nothing is mapped, and the environment, whose probe maps, enables
+//!   nothing is mapped, a start that keeps the boot's mark reads none and
+//!   lays none, and the environment, whose probe maps, enables
 //!   and resets each device the inventory names, is given no address. The
 //!   read acquires nothing. Over the native binding it is a read of the
 //!   calling thread's mount table, by which no mount covers the kernel's
@@ -190,7 +192,7 @@ use super::registration::{
 };
 use super::watchdog::{Supervisor, Watchdog};
 use super::wire::{Station, Wire, WireError};
-use crate::bind::{Host, Mappings, OwnerLock};
+use crate::bind::{BootMark, Host, Mappings, OwnerLock};
 use crate::net::{PacketPool, PacketPoolError};
 use crate::storage::{
     ArenaFailure, BufferArena, BufferConfig, BufferConfigError, EngineBudget, Platform, PoolKind,
@@ -330,12 +332,15 @@ pub enum StartError<E> {
     /// The arena's configuration is invalid; nothing was mapped.
     Config(BufferConfigError),
     /// The start's DMA policy admits no address mode on the host's posture,
-    /// read ahead of the arena: for the two observations this holds, the
+    /// read ahead of the boot's mark and of the arena: for the two
+    /// observations this holds, the
     /// registration's rule refuses VA and PA alike, whichever the
-    /// environment would choose. No stage ran: nothing was mapped, the
+    /// environment would choose. No stage ran: nothing was mapped, a start
+    /// that keeps the boot's mark read none and laid none, the
     /// environment was given no address, so no device was probed, and this
     /// start gave its reservation back.
     Dma(DmaObserved),
+    BootMark(String),
     Arena(ArenaFailure),
     /// The environment's initialization failed. A failure behind a started
     /// EAL leaves the EAL started: the arena's release is safe, since
@@ -408,7 +413,8 @@ impl<E> StartError<E> {
             | Self::CallerClaim(_)
             | Self::Second
             | Self::Core
-            | Self::Dma(_) => return None,
+            | Self::Dma(_)
+            | Self::BootMark(_) => return None,
             Self::Config(_) | Self::Arena(_) => Stage::Arena,
             Self::Environment(_) => Stage::Environment,
             Self::Registration(_) => Stage::Registration,
@@ -534,6 +540,13 @@ pub type Release<E> = Result<ReleaseReport, Held<E>>;
 pub struct Ended<R, E> {
     pub body: Result<R, StartError<E>>,
     pub release: Release<E>,
+}
+
+/// Who keeps the boot mark of the state directory whose lock a start borrows.
+#[derive(Clone, Copy)]
+pub enum MarkKeeper<'l> {
+    Start(&'l OwnerLock),
+    Caller(&'l OwnerLock),
 }
 
 /// The caller's own device beside the port, on the one registration: none
@@ -1363,13 +1376,6 @@ impl<P: Platform> Stages<P> for Native {
 /// `lines`: the environment's stage echoes it to the environment's stream
 /// on the calling thread, ahead of the port.
 ///
-/// `_lock` is the caller's to pair with `mappings`: the lock of the state
-/// directory the mappings were read from, as
-/// [`OwnerLock::mappings`] reads them. The call borrows it, so no bind or
-/// release of that directory runs while the dataplane is up. Behind a held
-/// release the caller keeps the lock for the life of the process: a release
-/// held ahead of the port's close leaves the device with the port.
-///
 /// The result holds the body's value and the release's outcome. A stage that
 /// refuses ends the start: the release runs for what was acquired, and the
 /// result holds that stage's [`StartError`] in the body's place. A start
@@ -1454,7 +1460,7 @@ impl<P: Platform> Stages<P> for Native {
 pub fn bring_up<P, C, B, R>(
     config: &DataplaneConfig<'_>,
     mappings: &Mappings,
-    _lock: &OwnerLock,
+    mark: MarkKeeper<'_>,
     supervisor: Arc<dyn Supervisor>,
     lines: &Handoff,
     platform: P,
@@ -1471,6 +1477,10 @@ where
         &mut Native::default(),
         config,
         mappings,
+        match mark {
+            MarkKeeper::Start(lock) => Some(lock),
+            MarkKeeper::Caller(_) => None,
+        },
         None,
         supervisor,
         Some(lines),
@@ -1508,6 +1518,7 @@ pub(crate) fn run<P, S, C, B, R>(
     stages: &mut S,
     config: &DataplaneConfig<'_>,
     mappings: &Mappings,
+    mark: Option<&OwnerLock>,
     reserved: Option<Reservation<'static>>,
     supervisor: Arc<dyn Supervisor>,
     lines: Option<&Handoff>,
@@ -1560,12 +1571,24 @@ where
             return unstarted(StartError::Config(error));
         }
     };
-    // THE POLICY IS HELD TO THE POSTURE AHEAD OF THE PROBE: the environment's initialization maps, enables and resets each device the inventory names, and the registration behind it is the first stage that takes the start's policy. Where the registration's rule admits neither address mode for what the host shows now, that stage would refuse whichever mode the environment chose, so the start ends here, with nothing mapped and its reservation given back.
+    // THE POLICY IS HELD TO THE POSTURE AHEAD OF THE PROBE: the environment's initialization maps, enables and resets each device the inventory names, and the registration behind it is the first stage that takes the start's policy. Where the registration's rule admits neither address mode for what the host shows now, that stage would refuse whichever mode the environment chose, so the start ends here, with nothing mapped and its reservation given back. The read stands ahead of the boot's mark: a start that the posture refuses reads no mark and lays none, since no release would lift a mark it laid.
     let observed = stages.observed();
     if !observed.admitted(config.dma) {
         reservation.give_back();
         return unstarted(StartError::Dma(observed));
     }
+    let boot = mappings.boot.as_str();
+    let laid = mark.map(|lock| {
+        lock.admit_boot(Some(boot))?;
+        lock.lay_boot_mark(boot).map(|laid| (lock, laid))
+    });
+    let laid = match laid.transpose() {
+        Ok(laid) => laid,
+        Err(refused) => {
+            reservation.give_back();
+            return unstarted(StartError::BootMark(refused.to_string()));
+        }
+    };
     let arena = match stages.arena(&validated, platform, budget) {
         Ok(arena) => arena,
         Err(failure) => {
@@ -1582,7 +1605,7 @@ where
                 }),
             };
             let body = Err(StartError::Arena(failure));
-            return Ended { body, release };
+            return lifted(Ended { body, release }, laid, false);
         }
     };
     // The arena's value leaves this frame through its release alone. A held release and an unwind leak it with its platform, so no platform's drop unmaps memory a device may still reach.
@@ -1595,6 +1618,7 @@ where
         hugepage_dir: config.hugepage_dir,
         allowed: &allowed,
     };
+    let alone = stages.claims() && mappings.nvme.is_some();
     let mut start = Start {
         stages,
         config,
@@ -1633,7 +1657,34 @@ where
     if release.is_ok() {
         reservation.give_back();
     }
-    Ended { body, release }
+    lifted(Ended { body, release }, laid, alone)
+}
+
+/// A successful release permits a lift after an arena failure or a pre-probe environment refusal. Otherwise, the release must record `PortStop`. With `alone` set, `PortStop` proves only that the claimed network function stopped, so `Registration` and `CallerAttach` errors keep the mark for the next start. `lifted` returns `ended` even if the lift fails.
+fn lifted<R, E>(
+    ended: Ended<R, E>,
+    laid: Option<(&OwnerLock, BootMark)>,
+    alone: bool,
+) -> Ended<R, E> {
+    let unprobed = match &ended.body {
+        Err(StartError::Arena(_)) => true,
+        Err(StartError::Environment(refused)) => !refused.probed(),
+        _ => false,
+    };
+    let refused = matches!(
+        ended.body,
+        Err(StartError::Registration(_) | StartError::CallerAttach(_))
+    );
+    let covers = !(alone && refused);
+    let stopped = |report: &ReleaseReport| {
+        unprobed || (covers && report.stages.contains(&ReleaseStage::PortStop))
+    };
+    if let Some((lock, laid)) = laid
+        && ended.release.as_ref().is_ok_and(stopped)
+    {
+        let _ = lock.lift_boot_mark(laid);
+    }
+    ended
 }
 
 /// A release stage that refused, and why.
