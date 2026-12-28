@@ -3223,9 +3223,11 @@ const EVERY_LISTING_MOVED: [(u32, u32); 6] = [(0, 1), (1, 2), (2, 3), (3, 4), (4
 /// Makes `relative` hand each open for reading the next of `reads`, whole, then end of file: the file as the
 /// kernel returned it to successive listings. Each read is its own pipe, renamed over the path once the reader
 /// holds the pipe before it, so no read sees another's bytes. A read past the last finds a file of one unparsable
-/// line.
+/// line. `reads` holds one read at the least: with none the pipe at the path would have no writer, and a reader
+/// of it would wait with no end.
 pub(super) fn table_reads(fixture: &Fixture, relative: &str, reads: &[&str]) -> TableReads {
     use std::io::Write as _;
+    assert!(!reads.is_empty(), "premise: a script of one read or more");
     let path = fixture.root.join(relative);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     let staged = path.with_extension("next");
