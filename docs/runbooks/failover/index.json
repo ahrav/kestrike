@@ -2653,6 +2653,11 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/storage/capture.rs",
+     "symbol": "pub fn hold_capture",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/failover/standbys.rs",
      "symbol": "pub fn need",
      "sha256": null
