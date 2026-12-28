@@ -877,17 +877,23 @@ impl ExtentAllocator<'_> {
     #[inline(always)]
     pub(super) fn longest_run(&mut self) -> u64 {
         self.work += 1;
-        self.longest_free_run()
-    }
-
-    /// `longest_free_run` returns the volume's longest free run in units in constant time and preserves the visit count.
-    #[inline(always)]
-    pub(crate) fn longest_free_run(&self) -> u64 {
         self.decode(self.levels() - 1, 0).max
     }
 
-    /// The start and length of the lowest longest free run, or `None` when no unit is free.
+    /// `longest_free_run` preserves the visit count and returns a length in units. For one part, it returns the root summary's maximum. For multiple parts, it returns the longest indexed length, or zero if the index is empty.
+    #[inline(always)]
+    pub(crate) fn longest_free_run(&self) -> u64 {
+        if self.root.parts > 1 {
+            return self.index_longest().map_or(0, |run| run.1);
+        }
+        self.decode(self.levels() - 1, 0).max
+    }
+
+    /// `longest_run_at` returns the start and length of a longest free run. For multiple parts, it selects the run from the index and returns `None` if the index is empty.
     pub(crate) fn longest_run_at(&self) -> Option<(u64, u64)> {
+        if self.root.parts > 1 {
+            return self.index_longest();
+        }
         let len = self.longest_free_run();
         let mut visits = 0;
         let start = (len > 0).then(|| self.fit_search(len, &mut visits))??;

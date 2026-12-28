@@ -154,9 +154,10 @@ impl Window {
             return;
         }
         let (at, run) = extents.longest_run_at().unwrap_or((0, 0));
+        let (low, high) = extents.part_of(at);
         let run = run.min(wide);
-        let start = (at + run).saturating_sub(wide);
-        let last = at.min(payload - wide);
+        let start = (at + run).saturating_sub(wide).max(low);
+        let last = at.min(high - wide);
         self.span(start, (last + wide - start) as u32);
         let low = (at - start) as u32;
         self.origin = (low, low + run as u32);

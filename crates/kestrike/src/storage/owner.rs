@@ -335,6 +335,7 @@ impl<P: Platform> Storage<P> {
             ceiling: super::extent::empty_placeable(
                 pool.descriptor().geometry.payload_units(),
                 pool.image.largest.units(0),
+                pool.image.parts,
             ),
             marks: pool.watermarks(),
         })

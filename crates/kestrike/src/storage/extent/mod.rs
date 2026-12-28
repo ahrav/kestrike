@@ -43,6 +43,8 @@ mod partition;
 #[cfg(test)]
 mod partition_tests;
 #[cfg(test)]
+mod parts_tests;
+#[cfg(test)]
 mod placeable_join_tests;
 mod plan;
 #[cfg(test)]
@@ -60,8 +62,8 @@ mod unfunded_reserve_tests;
 mod work_limit_tests;
 
 pub(crate) use allocator::{
-    ExtentAllocator, ExtentRefusal, ExtentRoot, HOLD_LIMIT, HoldFloor, empty_placeable,
-    index_capacity, index_table_nodes, space_words, work_bound,
+    ExtentAllocator, ExtentRefusal, ExtentRoot, HOLD_LIMIT, HoldFloor, PARTS_LIMIT,
+    empty_placeable, index_capacity, index_table_nodes, parts_for, space_words, work_bound,
 };
 #[cfg(test)]
 pub(crate) use allocator::{HeldRun, hold_unit_limit};

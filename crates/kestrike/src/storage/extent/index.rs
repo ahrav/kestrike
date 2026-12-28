@@ -309,6 +309,42 @@ impl ExtentAllocator<'_> {
         self.long_fit(n)
     }
 
+    /// `index_part_fit` returns the first key of the lowest nonempty exact tree at or above `n`. If none qualifies, it returns tree 0's largest key, or `None` if tree 0 is empty.
+    #[inline(always)]
+    pub(super) fn index_part_fit(&mut self, n: u64) -> Option<Found> {
+        let mask = &self.root.index.mask;
+        if n < TREES as u64
+            && let Some(tree) = exact_at_or_above(mask, n as usize)
+        {
+            return Some(self.first_of(tree));
+        }
+        if mask[0] & 1 == 0 {
+            return None;
+        }
+        let leaf = self.descend(0, EMPTY - 1);
+        let node = &self.nodes[leaf as usize];
+        Some(Found {
+            key: node.0[node.len() - 1],
+            tree: 0,
+            leaf,
+            traced: true,
+        })
+    }
+
+    /// `index_longest` uses tree 0's largest key when that tree is nonempty; otherwise it uses the first key of the highest-numbered nonempty exact tree. The lookup preserves the visit count.
+    pub(super) fn index_longest(&self) -> Option<(u64, u64)> {
+        let heads = &self.root.index;
+        if heads.mask[0] & 1 != 0 {
+            let mut node = &self.nodes[heads.roots[0] as usize];
+            for _ in 0..heads.heights[0] {
+                node = &self.nodes[node.child(node.children() - 1) as usize];
+            }
+            return Some(key_run(node.0[node.len() - 1]));
+        }
+        let tree = (1..TREES).rev().find(|&tree| heads.roots[tree] != NONE)?;
+        Some(key_run(self.nodes[heads.firsts[tree] as usize].0[0]))
+    }
+
     /// [`index_best_fit`](Self::index_best_fit) for `n` of at least 256 units in tree 0, which holds a key.
     #[inline(never)]
     fn long_fit(&mut self, n: u64) -> Option<Found> {

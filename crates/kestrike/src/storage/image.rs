@@ -482,6 +482,8 @@ pub(crate) struct PoolImage {
     /// The units the largest object charges, `Cmax`, which bound every
     /// object's charge.
     pub largest_units: u64,
+    /// The allocator divides the payload into `parts` parts, as [`ValidatedConfig::payload_parts`] computes.
+    pub parts: u64,
     /// The record format, which turns a slot's tail and units back into its
     /// payload length.
     pub record: super::record::RecordPricer,
@@ -521,6 +523,7 @@ impl PoolImage {
             extent_bound,
             largest,
             largest_units: largest.total_units(),
+            parts: config.payload_parts(),
             record: config.record().pricer(),
             reserve_units: volume.reserve_units,
             retired_limit: volume

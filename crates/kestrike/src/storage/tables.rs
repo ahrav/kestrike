@@ -1112,6 +1112,10 @@ impl TableImage {
             if places != 0 {
                 extents.place_in_order(places);
             }
+            let parts = config.payload_parts();
+            if parts > 1 {
+                extents.place_in_parts(parts);
+            }
             self.records.init(control, |_| Record::free());
             self.tails.init(control, |_| 0);
             self.free_slots.init(control, |_| 0);

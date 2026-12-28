@@ -245,6 +245,14 @@ impl AttachShape {
         }
     }
 
+    /// `kind` determines `VolumeConfig::payload_parts`.
+    pub(crate) const fn payload_parts(kind: DeviceKind) -> u32 {
+        match kind {
+            DeviceKind::Nvme => 64,
+            DeviceKind::Ebs | DeviceKind::Hdd => 1,
+        }
+    }
+
     pub(crate) const fn expected(kind: DeviceKind, chunk: u32) -> Self {
         match (kind, Self::select(Self::expected_grant(kind), chunk)) {
             (DeviceKind::Hdd, Ok(_)) => Self::HDD,
@@ -345,6 +353,18 @@ mod tests {
                 AttachShape::queue_entries(kind),
             );
             assert_eq!(row, (pairs, entries), "{kind}");
+        }
+    }
+
+    #[test]
+    fn the_row_of_nvme_asks_64_payload_parts_and_the_rows_of_ebs_and_hdd_one() {
+        let rows = [
+            (DeviceKind::Nvme, 64),
+            (DeviceKind::Ebs, 1),
+            (DeviceKind::Hdd, 1),
+        ];
+        for (kind, parts) in rows {
+            assert_eq!(AttachShape::payload_parts(kind), parts, "{kind}");
         }
     }
 
