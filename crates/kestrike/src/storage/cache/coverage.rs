@@ -2,7 +2,8 @@
 //! tenure to the next.
 //!
 //! A page holds a fence, the session of the last tenure that fenced it, a saturation flag and entries
-//! `(key, version interval)` over the client's per-key versions; key `k` lives on page [`page_of`]`(k)`. Every page
+//! `(key, version interval)` over the client's per-key versions; key `k` lives on page [`page_of`]`(k)`, or, under
+//! [`Placement::Two`], on either page of [`pages_of`]`(k)`. Every page
 //! write is an exact-version compare-and-swap on a value the tenure read or wrote, and keeps the page's fence and
 //! blocked set at least as large as the value it replaces. The module upholds:
 //!
@@ -51,6 +52,15 @@
 //!   from one pass over the page. A re-read value above `C_page` builds no index: the length compare stands ahead
 //!   of the build, the reply carries the index as the request held it, and the re-read refuses the page as PAGE-CAP
 //!   states.
+//! - TWO-PAGES: under [`Placement::Two`] an entry of key `k` stands on either page of [`pages_of`]`(k)`, and the
+//!   blocked set of the pages is the union over both: `(k, v)` is blocked when an interval of `k` on either page
+//!   holds `v` or either page is saturated. A key's two pages follow from its bytes alone, so a saturated page
+//!   blocks each key that could have stood on it. A page write merges an entry into its own page's intervals of
+//!   the key and reads no other page, so each rule above holds page by page, and an entry's write goes to the page
+//!   that its hold chose ([`Fencing::hold`], [`Fencing::cover_begin_on`]). The choice only spreads the entries: a
+//!   key new to both pages takes the one with fewer entries. No program of this tree places under it:
+//!   [`Fencing::new`] places under [`Placement::One`], no shard record names a placement, and the cases alone call
+//!   [`Fencing::placed`].
 
 use std::fmt;
 use std::hash::{BuildHasher, RandomState};
@@ -76,6 +86,8 @@ mod index_tests;
 mod saturated_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod two_page_tests;
 
 /// The bytes of one encoded entry: the 32-byte key, then the interval's low and high bounds, each a little-endian
 /// `u64`. A page's entry bytes are its entries' encodings in order; the page record's format version covers this
@@ -249,6 +261,37 @@ pub fn page_of(key: &[u8; 32], pages: NonZeroU16) -> u16 {
     (u64::from_le_bytes(*head) % u64::from(pages.get())) as u16
 }
 
+/// The pages an entry of a key may stand on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Placement {
+    /// The key's page, [`page_of`]'s.
+    One,
+    /// Either of the key's two pages, [`pages_of`]'s: an entry of a key that neither page holds takes the page
+    /// with fewer entries, so no page fills far ahead of the others, and a page saturates only when it and the
+    /// other page of one of its keys lack room.
+    Two,
+}
+
+/// The two pages of `key` among `pages`: [`page_of`]'s, and a second that the key's second 8 bytes, as a
+/// little-endian `u64`, choose among the other `pages - 1`. With one page the second is the first.
+pub fn pages_of(key: &[u8; 32], pages: NonZeroU16) -> [u16; 2] {
+    let (first, pages) = (page_of(key, pages), u64::from(pages.get()));
+    if pages == 1 {
+        return [first, first];
+    }
+    let tail = key[8..16].try_into().expect("a key holds 16 bytes");
+    let step = 1 + u64::from_le_bytes(tail) % (pages - 1);
+    [first, ((u64::from(first) + step) % pages) as u16]
+}
+
+/// Whether an entry of `key` may stand on page `page` under `placement`.
+fn stands_on(key: &[u8; 32], page: u16, pages: NonZeroU16, placement: Placement) -> bool {
+    match placement {
+        Placement::One => page_of(key, pages) == page,
+        Placement::Two => pages_of(key, pages).contains(&page),
+    }
+}
+
 /// The key of one encoded entry.
 fn entry_key(chunk: &[u8; ENTRY_LEN]) -> &[u8; 32] {
     chunk.first_chunk::<32>().expect("an entry holds its key")
@@ -272,13 +315,14 @@ fn entry_of(chunk: &[u8; ENTRY_LEN]) -> Option<Entry> {
     Some((*entry_key(chunk), Interval::new(low, high)?))
 }
 
-/// Whether `bytes` encodes entries, each with `low <= high` and a key on page `page` of `pages`.
-fn entries_on(bytes: &[u8], page: u16, pages: NonZeroU16) -> bool {
+/// Whether `bytes` encodes entries, each with `low <= high` and a key that may stand on page `page` of `pages`
+/// under `placement`.
+fn entries_on(bytes: &[u8], page: u16, pages: NonZeroU16, placement: Placement) -> bool {
     let (chunks, rest) = bytes.as_chunks::<ENTRY_LEN>();
     rest.is_empty()
-        && chunks
-            .iter()
-            .all(|chunk| entry_of(chunk).is_some() && page_of(entry_key(chunk), pages) == page)
+        && chunks.iter().all(|chunk| {
+            entry_of(chunk).is_some() && stands_on(entry_key(chunk), page, pages, placement)
+        })
 }
 
 /// Whether the entry bytes `next` block every version of every key that the entry bytes `prior` block.
@@ -355,6 +399,17 @@ pub(crate) fn well_formed(
     pages: NonZeroU16,
     limits: Limits,
 ) -> bool {
+    formed(value, page, pages, limits, Placement::One)
+}
+
+/// [`well_formed`] for a shard whose entries stand under `placement`.
+fn formed(
+    value: &CoveragePage,
+    page: u16,
+    pages: NonZeroU16,
+    limits: Limits,
+    placement: Placement,
+) -> bool {
     // The length compare stands ahead of the pass over the page's keys, so the check allocates for no page above
     // the bound.
     if value.encoded_len() > limits.page_bytes {
@@ -369,7 +424,7 @@ pub(crate) fn well_formed(
     let bound = limits.intervals.max(1);
     // A saturated page excludes every version of every key on it and holds no entry. A page that reads saturated
     // beside entries is damaged, so its flag is no evidence for the versions it would exclude.
-    entries_on(&value.entries, page, pages)
+    entries_on(&value.entries, page, pages, placement)
         && !keys.chunk_by(|a, b| a == b).any(|run| run.len() > bound)
         && !(value.saturated && !value.entries.is_empty())
 }
@@ -753,7 +808,8 @@ fn saturated(fence: u64) -> CoveragePage {
 }
 
 /// A tenure's in-memory coverage, `Cov_T`: intervals per key and the saturated pages. `(k, v)` is covered when `v`
-/// lies in an interval of `k` or `k`'s page is saturated, and a covered pair stays covered. An interval that a held
+/// lies in an interval of `k` or a page that an entry of `k` may stand on is saturated, and a covered pair stays
+/// covered. An interval that a held
 /// interval of its key contains, or one on a saturated page, is not held. Past `limits.intervals` intervals a key
 /// holds their hull, and a page whose held intervals would encode past `limits.page_bytes` saturates, dropping its
 /// keys.
@@ -789,6 +845,10 @@ fn saturated(fence: u64) -> CoveragePage {
 pub struct Coverage {
     pages: NonZeroU16,
     limits: Limits,
+    /// The pages an entry of a key may stand on. Under [`Placement::Two`] a full slot's control byte holds, in
+    /// [`SECOND`], whether its entry stands on the second page of its key, beside six bits of the key's hash, so an
+    /// entry on each page of one key is a distinct entry of the table.
+    placement: Placement,
     seeds: [u64; 5],
     control: Vec<u64>,
     slots: Vec<Slot>,
@@ -868,6 +928,9 @@ enum Adding {
 }
 /// A slot's control byte after its entry was removed from a group that held no [`EMPTY`] byte.
 const DELETED: u8 = 0x7F;
+/// The bit of a full slot's control byte that, under [`Placement::Two`], states that the slot's entry stands on
+/// the second page of its key.
+const SECOND: u8 = 0x40;
 const LANES: u64 = 0x0101_0101_0101_0101;
 const HIGH: u64 = 0x8080_8080_8080_8080;
 /// [`Coverage::reserve`] moves at most `MOVE_SHARE` groups per reserved entry. During a move the table holds one
@@ -1248,13 +1311,15 @@ fn full_in(control: &[u64]) -> impl Iterator<Item = usize> + '_ {
     })
 }
 
-/// `probe` requires `hash` to be the hash of `key`. It returns the first index in probe order whose slot contains
-/// `key` and whose interval satisfies `matches`, and skips an index at or past `slots.len()`.
+/// `probe` requires `hash` to be the hash of `key` and `byte` the control byte of the key's entries. It returns the
+/// first index in probe order whose slot contains `key` under that byte and whose interval satisfies `matches`,
+/// and skips an index at or past `slots.len()`.
 fn probe(
     control: &[u64],
     slots: &[Slot],
     key: &[u64; 4],
     hash: KeyHash,
+    byte: u8,
     matches: &mut impl FnMut(Interval) -> bool,
 ) -> Option<usize> {
     let groups = control.len();
@@ -1265,7 +1330,7 @@ fn probe(
     let mut step = 0;
     loop {
         let word = control[group];
-        let mut candidates = matching(word, hash.byte());
+        let mut candidates = matching(word, byte);
         while candidates != 0 {
             let at = group * 8 + (candidates.trailing_zeros() / 8) as usize;
             candidates &= candidates - 1;
@@ -1333,6 +1398,7 @@ impl Coverage {
         Self {
             pages,
             limits,
+            placement: Placement::One,
             seeds,
             control: Vec::new(),
             slots: Vec::new(),
@@ -1360,7 +1426,10 @@ impl Coverage {
     }
 
     pub(crate) fn emptied(&self) -> Self {
-        Self::new(self.pages, self.limits)
+        Self {
+            placement: self.placement,
+            ..Self::new(self.pages, self.limits)
+        }
     }
 
     #[cfg(test)]
@@ -1399,13 +1468,31 @@ impl Coverage {
         KeyHash::of(&self.seeds, key)
     }
 
+    /// The control byte of an entry of the key whose hash is `hash`, on the key's second page when `second`.
+    fn tag(&self, hash: KeyHash, second: bool) -> u8 {
+        match self.placement {
+            Placement::One => hash.byte(),
+            Placement::Two => (hash.byte() & !SECOND) | if second { SECOND } else { 0 },
+        }
+    }
+
+    /// Whether an entry of `key` on page `page` stands on the key's second page.
+    fn second_on(&self, key: &[u8; 32], page: u16) -> bool {
+        self.placement == Placement::Two && page_of(key, self.pages) != page
+    }
+
+    /// Whether some interval of `key`, on either of its pages, satisfies `matches`.
+    fn holds(&self, key: &[u8; 32], mut matches: impl FnMut(Interval) -> bool) -> bool {
+        let hash = self.hash(key);
+        self.find(key, hash, false, &mut matches).is_some()
+            || (self.placement == Placement::Two
+                && self.find(key, hash, true, &mut matches).is_some())
+    }
+
     /// Whether `(key, version)` is covered: the membership test that FILL admission and residency query.
     #[inline]
     pub fn covers(&self, key: &[u8; 32], version: CacheVersion) -> bool {
-        self.page_saturated(key)
-            || self
-                .find(key, self.hash(key), |interval| interval.contains(version))
-                .is_some()
+        self.page_saturated(key) || self.holds(key, |interval| interval.contains(version))
     }
 
     /// Whether the coverage excludes `version` of `key` from FILL admission and from warm recovery, the one rule both
@@ -1413,14 +1500,21 @@ impl Coverage {
     /// interval of `key` is held. A saturated page of `key` excludes every version.
     pub(crate) fn excludes(&self, key: &[u8; 32], version: CacheVersion) -> bool {
         if version == CacheVersion(0) {
-            self.page_saturated(key) || self.find(key, self.hash(key), |_| true).is_some()
+            self.page_saturated(key) || self.holds(key, |_| true)
         } else {
             self.covers(key, version)
         }
     }
 
+    /// Whether a page that an entry of `key` may stand on is saturated.
     fn page_saturated(&self, key: &[u8; 32]) -> bool {
-        self.saturated_pages != 0 && self.saturated[usize::from(page_of(key, self.pages))]
+        self.saturated_pages != 0
+            && match self.placement {
+                Placement::One => self.saturated[usize::from(page_of(key, self.pages))],
+                Placement::Two => pages_of(key, self.pages)
+                    .iter()
+                    .any(|&page| self.saturated[usize::from(page)]),
+            }
     }
 
     #[cfg(test)]
@@ -1442,28 +1536,33 @@ impl Coverage {
         }
     }
 
-    /// The slot of an entry of `key`, whose hash is `hash`, with an interval that `matches`.
+    /// The slot of an entry of `key`, whose hash is `hash`, on the key's second page when `second`, with an interval
+    /// that `matches`.
     fn find(
         &self,
         key: &[u8; 32],
         hash: KeyHash,
+        second: bool,
         mut matches: impl FnMut(Interval) -> bool,
     ) -> Option<Found> {
-        let key = key_words(key);
-        if let Some(at) = probe(&self.control, &self.slots, &key, hash, &mut matches) {
+        let (key, byte) = (key_words(key), self.tag(hash, second));
+        let table = probe(&self.control, &self.slots, &key, hash, byte, &mut matches);
+        if let Some(at) = table {
             return Some(Found::Table(at));
         }
-        probe(&self.old.control, &self.old.slots, &key, hash, &mut matches).map(Found::Draining)
+        let (control, slots) = (&self.old.control, &self.old.slots);
+        probe(control, slots, &key, hash, byte, &mut matches).map(Found::Draining)
     }
 
     /// Places `entry`, whose hash is `hash`, in the first free slot of its probe sequence; the table has one.
-    fn place(&mut self, entry: Entry, hash: KeyHash) {
-        self.put(slot_of(entry), hash);
+    fn place(&mut self, entry: Entry, hash: KeyHash, second: bool) {
+        self.put(slot_of(entry), hash, self.tag(hash, second));
         self.full += 1;
     }
 
-    /// `put` requires a free slot on `hash`'s probe sequence and leaves `full` unchanged.
-    fn put(&mut self, slot: Slot, hash: KeyHash) {
+    /// `put` requires a free slot on `hash`'s probe sequence and leaves `full` unchanged. `tag` is the control byte
+    /// of the slot's entry.
+    fn put(&mut self, slot: Slot, hash: KeyHash, tag: u8) {
         let groups = self.control.len();
         let mut group = hash.group(groups);
         let mut step = 0;
@@ -1476,7 +1575,7 @@ impl Coverage {
         if (self.control[group] >> (byte * 8)) as u8 == DELETED {
             self.deleted -= 1;
         }
-        mark(&mut self.control, at, hash.byte());
+        mark(&mut self.control, at, tag);
         self.slots[at] = slot;
     }
 
@@ -1495,13 +1594,26 @@ impl Coverage {
         let left = self.old.slots.len() / 8;
         let rest = left.saturating_sub(groups);
         for group in (rest..left).rev() {
-            let mut full = self.old.control[group] & HIGH;
+            let word = self.old.control[group];
+            let mut full = word & HIGH;
             while full != 0 {
-                let slot = self.old.slots[group * 8 + (full.trailing_zeros() / 8) as usize];
+                let lane = (full.trailing_zeros() / 8) as usize;
+                let slot = self.old.slots[group * 8 + lane];
                 full &= full - 1;
                 let key = entry_in(&slot).0;
-                if !self.page_saturated(&key) {
-                    self.put(slot, self.hash(&key));
+                // The slot's entry stands on one page, and a saturation of that page is what dropped it.
+                let second =
+                    self.placement == Placement::Two && (word >> (lane * 8)) as u8 & SECOND != 0;
+                let dropped = self.saturated_pages != 0 && {
+                    let page = match second {
+                        true => pages_of(&key, self.pages)[1],
+                        false => page_of(&key, self.pages),
+                    };
+                    self.saturated[usize::from(page)]
+                };
+                if !dropped {
+                    let hash = self.hash(&key);
+                    self.put(slot, hash, self.tag(hash, second));
                 }
             }
         }
@@ -1551,26 +1663,95 @@ impl Coverage {
         self.full -= 1;
     }
 
-    /// Covers every version of `key` in `interval`.
-    fn add(&mut self, key: [u8; 32], interval: Interval) {
+    /// Covers every version of `key` in `interval`, and returns the page the interval stands on: the page
+    /// [`Coverage::choose`] names.
+    fn add(&mut self, key: [u8; 32], interval: Interval) -> u16 {
         let hash = self.hash(&key);
-        self.add_on(page_of(&key, self.pages), key, interval, hash);
+        let (page, second) = self.choose(&key, hash, interval);
+        // A saturated page of the key blocks its every version, so no other page of the key takes an entry of it.
+        if !self.page_saturated(&key) {
+            self.add_on(page, second, key, interval, hash);
+        }
+        page
     }
 
-    /// [`Coverage::add`] of `key`, which lies on page `page` and has hash `hash`.
-    fn add_on(&mut self, page: u16, key: [u8; 32], interval: Interval, hash: KeyHash) {
+    /// Covers every version of `key` in `interval` on page `page`, one of the key's pages.
+    fn add_at(&mut self, page: u16, key: [u8; 32], interval: Interval) {
+        let (hash, second) = (self.hash(&key), self.second_on(&key, page));
+        self.add_on(page, second, key, interval, hash);
+    }
+
+    /// The page that takes `interval` of `key`, whose hash is `hash`, and whether it is the key's second page.
+    ///
+    /// Under [`Placement::One`] it is [`page_of`]'s. Under [`Placement::Two`] it is, in this order: the page whose
+    /// held interval of the key contains `interval`; a saturated page of the key, which blocks the interval as it
+    /// stands; and else the first of two pages that has room for what the interval adds to it, where the page that
+    /// holds intervals of the key comes ahead of the other, and for a key that neither holds, the page with fewer
+    /// entries, the first page at a tie. Where neither has room it is the page that came ahead, which
+    /// [`Coverage::add_on`] then saturates.
+    fn choose(&self, key: &[u8; 32], hash: KeyHash, interval: Interval) -> (u16, bool) {
+        if self.placement == Placement::One {
+            return (page_of(key, self.pages), false);
+        }
+        let [first, other] = pages_of(key, self.pages);
+        if first == other {
+            return (first, false);
+        }
+        let page = |second| if second { other } else { first };
+        for second in [false, true] {
+            let contains = |held: Interval| interval.within(held);
+            if self.find(key, hash, second, contains).is_some() {
+                return (page(second), second);
+            }
+        }
+        for second in [false, true] {
+            if self.saturated[usize::from(page(second))] {
+                return (page(second), second);
+            }
+        }
+        let ahead = if self.find(key, hash, false, |_| true).is_some() {
+            false
+        } else if self.find(key, hash, true, |_| true).is_some() {
+            true
+        } else {
+            self.on_page[usize::from(other)] < self.on_page[usize::from(first)]
+        };
+        for second in [ahead, !ahead] {
+            let at = usize::from(page(second));
+            let fits = match self.adding(at, second, key, hash, interval) {
+                Adding::Held => true,
+                Adding::Hull { on_page, .. } | Adding::Beside { on_page, .. } => {
+                    page_len(on_page) <= self.limits.page_bytes
+                }
+            };
+            if fits {
+                return (page(second), second);
+            }
+        }
+        (page(ahead), ahead)
+    }
+
+    /// [`Coverage::add`] of `key` on page `page`, its second page when `second`; its hash is `hash`.
+    fn add_on(
+        &mut self,
+        page: u16,
+        second: bool,
+        key: [u8; 32],
+        interval: Interval,
+        hash: KeyHash,
+    ) {
         let at = usize::from(page);
         if self.saturated[at] {
             return;
         }
-        let on_page = match self.adding(at, &key, hash, interval) {
+        let on_page = match self.adding(at, second, &key, hash, interval) {
             Adding::Held => return,
             Adding::Hull { hull, on_page } => {
-                while let Some(slot) = self.find(&key, hash, |_| true) {
+                while let Some(slot) = self.find(&key, hash, second, |_| true) {
                     self.remove(slot);
                 }
                 self.reserve(1);
-                self.place((key, hull), hash);
+                self.place((key, hull), hash, second);
                 on_page
             }
             Adding::Beside {
@@ -1579,12 +1760,13 @@ impl Coverage {
                 on_page,
             } => {
                 if inside {
-                    while let Some(slot) = self.find(&key, hash, |other| other.within(union)) {
+                    let within = |other: Interval| other.within(union);
+                    while let Some(slot) = self.find(&key, hash, second, within) {
                         self.remove(slot);
                     }
                 }
                 self.reserve(1);
-                self.place((key, union), hash);
+                self.place((key, union), hash, second);
                 on_page
             }
         };
@@ -1594,11 +1776,19 @@ impl Coverage {
         }
     }
 
-    fn adding(&self, at: usize, key: &[u8; 32], hash: KeyHash, interval: Interval) -> Adding {
+    /// What adding `interval` does to the intervals of `key` on page `at`, the key's second page when `second`.
+    fn adding(
+        &self,
+        at: usize,
+        second: bool,
+        key: &[u8; 32],
+        hash: KeyHash,
+        interval: Interval,
+    ) -> Adding {
         let (mut held, mut kept, mut hull, mut union) = (0, 0, interval, interval);
-        // The held intervals of one key lie a version or more apart, so each one that meets the union meets
-        // `interval`, and one pass takes them all in.
-        let contained = self.find(key, hash, |other| {
+        // The held intervals of one key on one page lie a version or more apart, so each one that meets the union
+        // meets `interval`, and one pass takes them all in.
+        let contained = self.find(key, hash, second, |other| {
             held += 1;
             hull = hull.hull(other);
             if union.meets(other) {
@@ -1627,20 +1817,24 @@ impl Coverage {
     /// Version 0, a saturated page of `key` and a version inside one of the key's resulting intervals each
     /// return `false`.
     pub(crate) fn admits_with(&self, (key, interval): Entry, version: CacheVersion) -> bool {
-        let at = usize::from(page_of(&key, self.pages));
-        if version == CacheVersion(0) || self.saturated[at] {
+        if version == CacheVersion(0) || self.page_saturated(&key) {
             return false;
         }
         let hash = self.hash(&key);
-        let (outside, on_page) = match self.adding(at, &key, hash, interval) {
+        let (page, second) = self.choose(&key, hash, interval);
+        let at = usize::from(page);
+        let (outside, on_page) = match self.adding(at, second, &key, hash, interval) {
             Adding::Held => return !self.covers(&key, version),
             Adding::Hull { hull, on_page } => (!hull.contains(version), on_page),
             Adding::Beside { on_page, .. } => {
-                let kept = self.find(&key, hash, |other| other.contains(version));
+                let kept = self.find(&key, hash, second, |other| other.contains(version));
                 (!interval.contains(version) && kept.is_none(), on_page)
             }
         };
-        outside && page_len(on_page) <= self.limits.page_bytes
+        // The key's other page keeps its intervals whatever this one takes.
+        let beside = self.placement == Placement::Two
+            && (self.find(&key, hash, !second, |other| other.contains(version))).is_some();
+        outside && !beside && page_len(on_page) <= self.limits.page_bytes
     }
 
     fn saturate(&mut self, page: u16) {
@@ -1660,7 +1854,7 @@ impl Coverage {
     #[must_use]
     fn absorb(&mut self, page: u16, value: &CoveragePage) -> bool {
         if usize::from(page) >= self.saturated.len()
-            || !entries_on(&value.entries, page, self.pages)
+            || !entries_on(&value.entries, page, self.pages, self.placement)
         {
             return false;
         }
@@ -1695,7 +1889,8 @@ impl Coverage {
                     let (key, interval) =
                         entry_of(chunk).expect("entries_on checked every interval");
                     let held = |other| interval.within(other);
-                    self.find(&key, self.hash(&key), held).is_none()
+                    let second = self.second_on(&key, page);
+                    self.find(&key, self.hash(&key), second, held).is_none()
                 })
                 .count();
         }
@@ -1708,7 +1903,7 @@ impl Coverage {
             }
             for (&hash, chunk) in hashes.iter().zip(batch) {
                 let (key, interval) = entry_of(chunk).expect("entries_on checked every interval");
-                self.add_on(page, key, interval, hash);
+                self.add_on(page, self.second_on(&key, page), key, interval, hash);
             }
         }
     }
@@ -1717,7 +1912,7 @@ impl Coverage {
     fn absorb_accepted(&mut self, page: u16, value: &CoveragePage) {
         debug_assert!(
             usize::from(page) < self.saturated.len()
-                && entries_on(&value.entries, page, self.pages),
+                && entries_on(&value.entries, page, self.pages, self.placement),
             "page {page}'s value was accepted by checked or built from an accepted value"
         );
         self.absorb_valid(page, value);
@@ -2168,6 +2363,23 @@ impl Fencing {
         })
     }
 
+    /// The fencing with its entries standing under `placement`. A shard's every writer and reader places under one
+    /// placement for the shard's life: a tenure under [`Placement::One`] refuses a page that holds an entry on the
+    /// second page of its key ([`Withdraw::Malformed`]), and adopts no part of it.
+    ///
+    /// # Panics
+    ///
+    /// When a page is fenced or the coverage holds an entry.
+    pub fn placed(mut self, placement: Placement) -> Self {
+        let fresh = self.fenced == 0 && self.coverage.full == 0;
+        assert!(
+            fresh,
+            "the placement stands ahead of the first page and the first entry"
+        );
+        Arc::make_mut(&mut self.coverage).placement = placement;
+        self
+    }
+
     /// # Errors
     ///
     /// [`FenceRefused`]: the construction's refusal, the first withdrawing step, or the lowest page still unfenced
@@ -2328,11 +2540,12 @@ impl Fencing {
         if fence > self.own {
             return Err(Withdraw::NewerFence { page, fence });
         }
-        if !well_formed(
+        if !formed(
             read.value(),
             page,
             self.coverage.pages,
             self.coverage.limits,
+            self.coverage.placement,
         ) {
             return Err(Withdraw::Malformed { page });
         }
@@ -2633,12 +2846,36 @@ impl Fencing {
         if let Some(withdraw) = self.withdrawn {
             return Err(withdraw);
         }
-        let page = page_of(&entries[0].0, self.coverage.pages);
+        let (key, interval) = entries[0];
+        let page = Arc::make_mut(&mut self.coverage).add(key, interval);
+        self.cover_begin_on(page, entries)
+    }
+
+    /// [`Fencing::cover_begin`] for entries that stand on page `page`: the page [`Fencing::hold`] returned for each
+    /// of them. Under [`Placement::Two`] a key has two pages, and the write of an entry goes to the page that holds
+    /// it in the coverage, which is the page its hold chose.
+    ///
+    /// # Errors
+    ///
+    /// The latched withdrawal, before any change to the coverage.
+    ///
+    /// # Panics
+    ///
+    /// When `entries` is empty or names a key that may not stand on `page`.
+    pub fn cover_begin_on(
+        &mut self,
+        page: u16,
+        entries: &[Entry],
+    ) -> Result<Option<PageRequest>, Withdraw> {
+        if let Some(withdraw) = self.withdrawn {
+            return Err(withdraw);
+        }
+        assert!(!entries.is_empty(), "a write covers an entry");
         let coverage = Arc::make_mut(&mut self.coverage);
         for &(key, interval) in entries {
-            let on = page_of(&key, coverage.pages);
-            assert_eq!(on, page, "one write covers one page");
-            coverage.add(key, interval);
+            let stands = stands_on(&key, page, coverage.pages, coverage.placement);
+            assert!(stands, "one write covers one page");
+            coverage.add_at(page, key, interval);
         }
         if !self.complete() {
             return Ok(None);
@@ -2659,7 +2896,7 @@ impl Fencing {
         let limits = coverage.limits;
         let merged = |entry: Entry, change| match change {
             Change::Entry => {}
-            Change::Hull(hull) => coverage.add(entry.0, hull),
+            Change::Hull(hull) => coverage.add_at(page, entry.0, hull),
             Change::Saturated => coverage.saturate(page),
         };
         let lookup = index.map(|index| (index, basis.version()));
@@ -2780,7 +3017,7 @@ impl Fencing {
     /// [`weakened`](Fencing::weakened).
     fn regressed(&self, page: u16, value: &CoveragePage) -> bool {
         let (pages, limits) = (self.coverage.pages, self.coverage.limits);
-        well_formed(value, page, pages, limits) && self.weakened(page, value)
+        formed(value, page, pages, limits, self.coverage.placement) && self.weakened(page, value)
     }
 
     /// Issues the next coverage request, on page `page`, as the one request the fencing awaits. The request carries
@@ -2820,9 +3057,10 @@ impl Fencing {
         self.own
     }
 
-    /// Adds `entry` to the coverage with no request, so FILL admission refuses its versions while its write waits.
-    pub fn hold(&mut self, (key, interval): Entry) {
-        Arc::make_mut(&mut self.coverage).add(key, interval);
+    /// Adds `entry` to the coverage with no request, so FILL admission refuses its versions while its write waits,
+    /// and returns the page the entry stands on, whose write carries it ([`Fencing::cover_begin_on`]).
+    pub fn hold(&mut self, (key, interval): Entry) -> u16 {
+        Arc::make_mut(&mut self.coverage).add(key, interval)
     }
 
     /// `spares` returns `true` when `version` exceeds the high end of `entry`'s interval, [`Fencing::coverage`]
@@ -2842,11 +3080,17 @@ impl Fencing {
             .is_some_and(|coverage| !coverage.excludes(key, version))
     }
 
-    /// Returns `true` when every page is fenced, the tenure is not withdrawn, and the known value of `key`'s page is
-    /// saturated. [`Fencing::admits`] checks the coverage, pending entries included; `known_saturated` checks the
+    /// Returns `true` when every page is fenced, the tenure is not withdrawn, and the known value of a page of `key`
+    /// is saturated. [`Fencing::admits`] checks the coverage, pending entries included; `known_saturated` checks the
     /// known page value, which the tenure's acknowledged write or a read set.
     pub fn known_saturated(&self, key: &[u8; 32]) -> bool {
-        let page = page_of(key, self.coverage.pages);
+        let [first, other] = pages_of(key, self.coverage.pages);
+        self.known_saturated_on(first)
+            || (self.coverage.placement == Placement::Two && self.known_saturated_on(other))
+    }
+
+    /// [`Fencing::known_saturated`] of page `page`'s known value.
+    pub fn known_saturated_on(&self, page: u16) -> bool {
         self.coverage().is_some() && self.known(page).is_some_and(|read| read.value().saturated)
     }
 
@@ -2860,7 +3104,16 @@ impl Fencing {
         if self.coverage().is_none() {
             return false;
         }
-        let page = usize::from(page_of(&key, self.coverage.pages));
+        let [first, other] = pages_of(&key, self.coverage.pages);
+        self.acknowledged_on(first, false, (key, interval))
+            || (self.coverage.placement == Placement::Two
+                && other != first
+                && self.acknowledged_on(other, true, (key, interval)))
+    }
+
+    /// [`Fencing::acknowledged_blocks`] by the known value of page `page`, the key's second page when `second`.
+    fn acknowledged_on(&self, page: u16, second: bool, (key, interval): Entry) -> bool {
+        let page = usize::from(page);
         let Some(known) = self.known[page]
             .as_deref()
             .filter(|_| self.acknowledged[page])
@@ -2873,7 +3126,9 @@ impl Fencing {
         }
         let hash = self.coverage.hash(&key);
         let inside = |held: Interval| interval.within(held);
-        if !self.coverage.saturated[page] && self.coverage.find(&key, hash, inside).is_none() {
+        if !self.coverage.saturated[page]
+            && (self.coverage.find(&key, hash, second, inside)).is_none()
+        {
             return false;
         }
         let asked = [(key, interval)];

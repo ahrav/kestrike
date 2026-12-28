@@ -11,6 +11,7 @@ use crate::net::ownership::{
     VolumeState as WireState,
 };
 use crate::net::put_tests::{Scene, keep_answers, request, scene, scene_with};
+use crate::storage::page_coverage::page_of;
 use crate::storage::store::{Key as StoreKey, Read, sim::Shared};
 
 impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'_, 'a, '_, P, D, T> {
