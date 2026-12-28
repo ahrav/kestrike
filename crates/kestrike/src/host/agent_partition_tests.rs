@@ -491,7 +491,11 @@ fn an_observer_whose_tracked_peers_share_one_partition_nominates_nobody_through_
         );
         let owners: Vec<u64> = seen.keys().copied().collect();
         assert_eq!(owners, lost.into_iter().collect::<Vec<_>>(), "{name}");
-        assert!(!suspecting.contains(&4), "{name}: {suspecting:?}");
+        assert_eq!(
+            suspecting,
+            BTreeSet::from([4]),
+            "{name}: host 4 hears neither host 5 nor host 6 through its cut"
+        );
     }
 }
 
@@ -653,4 +657,190 @@ fn drawn_histories_of_stops_declarations_and_cuts_move_no_sound_owner() {
         );
         assert_eq!(tally.by_a_declaring_observer > 0, quorum, "{name}");
     }
+}
+
+fn records_of(owners: &[u64], standbys: &[u64]) -> Vec<ShardRecord> {
+    let pairs = owners
+        .iter()
+        .flat_map(|o| standbys.iter().map(move |s| (*o, *s)));
+    let numbered = pairs.zip(1..);
+    numbered
+        .map(|((owner, standby), shard)| record(shard, owner, Some(standby)))
+        .collect()
+}
+
+fn halves() -> (Vec<u64>, Vec<u64>) {
+    let near = [members(FOUR_OF_THREE, 0), members(FOUR_OF_THREE, 1)].concat();
+    let far = [members(FOUR_OF_THREE, 2), members(FOUR_OF_THREE, 3)].concat();
+    (near, far)
+}
+
+#[test]
+fn half_a_zone_that_tracks_one_partition_of_the_other_half_nominates_none_of_its_owners() {
+    let (near, far) = halves();
+    let owners = members(FOUR_OF_THREE, 0);
+    let mut hosts = zone_of(FOUR_OF_THREE, records_of(&owners, &far));
+    cut(&mut hosts, &near, AT, None);
+    hosts.run_until(AT);
+    assert_eq!(hosts.witnesses, [], "a witness ahead of the cut");
+    let suspecting = watched(&mut hosts, AT + WAIT * H);
+    let read = reading(&hosts, AT, &owners, suspecting);
+    row(
+        "half the partitions cut from the other half, one partition named by no record",
+        &read,
+    );
+    assert_eq!(
+        (&read.gone_nominated, read.pairs),
+        (&vec![], (18, 0)),
+        "hosts 2, 6 and 10 of partition 1 are named by no record and fall silent with the owners"
+    );
+    assert_eq!(read.suspecting, everyone(FOUR_OF_THREE));
+}
+
+#[test]
+fn a_lost_partition_is_nominated_beside_a_spare_host_that_runs_and_left_to_a_person_beside_one_that_is_down()
+ {
+    let owners = members(FOUR_OF_THREE, 0);
+    let standbys = [members(FOUR_OF_THREE, 2), members(FOUR_OF_THREE, 3)].concat();
+    for (name, down, nominated) in [
+        ("that runs", None, &owners[..]),
+        ("that is down", Some(2), &[][..]),
+    ] {
+        let mut hosts = zone_of(FOUR_OF_THREE, records_of(&owners, &standbys));
+        hosts.run_until(AT);
+        let lost: Vec<u64> = owners.iter().copied().chain(down).collect();
+        stop(&mut hosts, &lost);
+        let suspecting = watched(&mut hosts, AT + WAIT * H);
+        let read = reading(&hosts, AT, &owners, suspecting);
+        row(
+            &format!("a lost partition of three beside a spare host {name}"),
+            &read,
+        );
+        assert_eq!(
+            read.gone_nominated, nominated,
+            "host 2 of partition 1, {name}"
+        );
+        let stopped = match down {
+            Some(_) => survivors(FOUR_OF_THREE, &lost),
+            None => Vec::new(),
+        };
+        assert_eq!(read.suspecting, stopped, "host 2 of partition 1, {name}");
+    }
+}
+
+fn links_between(a: &[u64], b: &[u64]) -> Vec<(u64, u64)> {
+    let pairs = a.iter().flat_map(|x| b.iter().map(move |y| (*x, *y)));
+    pairs.collect()
+}
+
+#[test]
+fn an_observer_cut_from_the_hosts_that_hear_a_cut_off_partition_nominates_none_of_its_owners() {
+    let owners = members(FOUR_OF_THREE, 0);
+    let beside = members(FOUR_OF_THREE, 1);
+    let (_, far) = halves();
+    let outside = survivors(FOUR_OF_THREE, &owners);
+    let hearer = [2];
+    let deaf: Vec<u64> = (outside.iter().copied()).filter(|h| *h != 2).collect();
+    let rows = [
+        (
+            "the partition beside the owners hears them",
+            [links_between(&owners, &far), links_between(&[12], &beside)].concat(),
+        ),
+        (
+            "host 2 alone hears the owners",
+            [links_between(&owners, &deaf), links_between(&[12], &hearer)].concat(),
+        ),
+    ];
+    for (name, links) in rows {
+        let mut hosts = zone(FOUR_OF_THREE);
+        cut_links(&mut hosts, &links, AT);
+        hosts.run_until(AT);
+        assert_eq!(hosts.witnesses, [], "a witness ahead of the cut");
+        let suspecting = watched(&mut hosts, AT + WAIT * H);
+        let seen = witnessed(&hosts, AT);
+        let by_12: Vec<u64> = (seen.iter())
+            .filter(|(_, standbys)| standbys.contains_key(&12))
+            .map(|(owner, _)| *owner)
+            .collect();
+        eprintln!(
+            "ROW\tobserver 12 cut from the hosts that hear a cut-off partition, {name}\twitnesses {seen:?}\tobservers that suspected themselves {suspecting:?}"
+        );
+        assert_eq!(by_12, [0u64; 0], "{name}: {seen:?}");
+        assert!(suspecting.contains(&12), "{name}: {suspecting:?}");
+    }
+}
+
+#[test]
+fn a_directory_that_moves_the_second_partition_of_a_half_split_starts_no_nomination() {
+    let (near, _) = halves();
+    let beside = members(FOUR_OF_THREE, 1);
+    for behind in [4, 5, 6, 7, 8, 9] {
+        let mut hosts = zone(FOUR_OF_THREE);
+        cut(&mut hosts, &near, AT, None);
+        hosts.run_until(AT);
+        let mut suspecting = watched(&mut hosts, AT + behind * H);
+        relisted(&mut hosts, FOUR_OF_THREE, &beside, 7);
+        suspecting.extend(watched(&mut hosts, AT + WAIT * H));
+        let seen = witnessed(&hosts, AT);
+        eprintln!(
+            "ROW\thalf the partitions cut from the other half, partition 1 moved {behind} windows behind\twitnesses {seen:?}\tobservers that suspected themselves {suspecting:?}"
+        );
+        assert_eq!(
+            seen,
+            BTreeMap::new(),
+            "moved {behind} windows behind the cut"
+        );
+    }
+}
+
+#[test]
+fn a_partition_whose_link_carries_in_every_second_window_keeps_its_owners() {
+    let group: BTreeSet<u64> = members(FOUR_OF_THREE, 0).into_iter().collect();
+    for every in [2, 3] {
+        let mut hosts = zone(FOUR_OF_THREE);
+        let inside: BTreeSet<usize> = group.iter().map(|&h| hosts.node(h)).collect();
+        hosts.delivery_delays = Box::new(move |sent| {
+            let parted = inside.contains(&sent.from) != inside.contains(&sent.to);
+            let window = sent.at.saturating_sub(AT) / H;
+            let carried = sent.at < AT || (window >= 3 && (window - 3).is_multiple_of(every));
+            if parted && !carried {
+                Vec::new()
+            } else {
+                vec![0]
+            }
+        });
+        hosts.run_until(AT);
+        let suspecting = watched(&mut hosts, AT + 60 * H);
+        let seen = witnessed(&hosts, AT);
+        eprintln!(
+            "ROW\ta partition cut off for 3 windows whose link then carries in every {every}. window\twitnesses {seen:?}\tobservers that suspected themselves {suspecting:?}"
+        );
+        assert_eq!(seen, BTreeMap::new(), "every {every}. window");
+    }
+}
+
+#[test]
+fn one_host_that_hears_a_cut_off_partition_of_four_holds_every_takeover_off_at_sixteen_hosts() {
+    let owners = members(FOUR_OF_FOUR, 0);
+    let outside = survivors(FOUR_OF_FOUR, &owners);
+    let mut named = BTreeMap::new();
+    for &hearer in &outside {
+        let deaf: Vec<u64> = (outside.iter().copied()).filter(|h| *h != hearer).collect();
+        let mut hosts = zone(FOUR_OF_FOUR);
+        cut_links(&mut hosts, &links_between(&owners, &deaf), AT);
+        hosts.run_until(AT);
+        watched(&mut hosts, AT + WAIT * H);
+        let seen = witnessed(&hosts, AT);
+        if !seen.is_empty() {
+            named.insert(hearer, seen.keys().copied().collect::<Vec<u64>>());
+        }
+    }
+    eprintln!(
+        "ROW\ta sound partition of four that every host outside but one has lost, each hearer in turn\towners named by hearer {named:?}"
+    );
+    assert_eq!(
+        named,
+        BTreeMap::new(),
+        "eleven hosts stand outside beside each observer"
+    );
 }

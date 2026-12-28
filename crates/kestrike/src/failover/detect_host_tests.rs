@@ -136,8 +136,13 @@ pub(crate) fn clock(now: u64) -> Clock {
     Clock::Trusted { sampled_at: now }
 }
 
+/// Tests model every host as last heard at `t`.
+pub(crate) fn heard_at(t: u64) -> impl Fn(Host) -> Option<u64> {
+    move |_| Some(t)
+}
+
 fn tick(w: &mut Watch, t: u64) -> Option<RepairDemand> {
-    w.tick(t, clock(t), true).unwrap()
+    w.tick(t, clock(t), true, &heard_at(t)).unwrap()
 }
 
 fn valid(w: &Watch, n: &Nominated, t: u64) -> bool {
@@ -920,7 +925,9 @@ fn a_reply_from_an_earlier_generation_is_stale() {
 
 type SyncFn = fn(&mut Watch, &[ShardRecord], &[(Host, Partition)], u64) -> Result<(), WatchRefusal>;
 type BeatFn = fn(&mut Watch, &[u8], fn(Host) -> Option<BeatKey>, u64) -> Result<(), WatchRefusal>;
-type TickFn = fn(&mut Watch, u64, Clock, bool) -> Result<Option<RepairDemand>, WatchRefusal>;
+type Heard<'a> = &'a dyn Fn(Host) -> Option<u64>;
+type TickFn =
+    fn(&mut Watch, u64, Clock, bool, Heard<'_>) -> Result<Option<RepairDemand>, WatchRefusal>;
 type CheckFn = fn(&Watch, &Nominated, u64, Clock, bool) -> Option<Revalidated>;
 
 #[test]
@@ -1155,9 +1162,9 @@ fn an_unobserved_close_withdraws_and_restarts_the_cycle() {
 fn an_untrusted_clock_publishes_nothing_and_an_unhealthy_observer_publishes() {
     let mut w = suspect();
     answer(&mut w, 30, SILENT);
-    w.tick(40, Clock::Untrusted, true).unwrap();
+    w.tick(40, Clock::Untrusted, true, &heard_at(40)).unwrap();
     assert!(w.published().is_empty());
-    w.tick(50, clock(50), false).unwrap();
+    w.tick(50, clock(50), false, &heard_at(50)).unwrap();
     assert_eq!(w.published().len(), 1);
 }
 
@@ -1797,7 +1804,10 @@ fn sync_and_tick_refusals_leave_the_detector_unchanged() {
         assert_eq!(w.snapshot(), before, "{refusal:?} changed the detector");
     }
     for now in [9, u64::MAX] {
-        assert_eq!(w.tick(now, clock(now), true), Err(WatchRefusal::Time));
+        assert_eq!(
+            w.tick(now, clock(now), true, &heard_at(now)),
+            Err(WatchRefusal::Time)
+        );
         assert_eq!(w.snapshot(), before);
     }
     for records in [&[record(1, 11, 2)][..], &[]] {
@@ -2175,7 +2185,10 @@ fn deadlines_from_reboot_and_tick_must_fit_the_dwell() {
         w.heartbeat(&beat(11, 8, 1, &[]), key, late),
         Err(WatchRefusal::Time)
     );
-    assert_eq!(w.tick(late, clock(late), true), Err(WatchRefusal::Time));
+    assert_eq!(
+        w.tick(late, clock(late), true, &heard_at(late)),
+        Err(WatchRefusal::Time)
+    );
     assert_eq!(w.snapshot(), before);
 }
 
@@ -3559,7 +3572,7 @@ fn run_observer(
             w.heartbeat(&bytes, key, t - 5).unwrap();
         }
         answer_one_class(w, t - H, reading);
-        w.tick(t, clock(t), healthy).unwrap();
+        w.tick(t, clock(t), healthy, &heard_at(t)).unwrap();
         shards.extend(w.published().iter().map(|n| n.shard.get()));
     }
     shards.sort_unstable();
@@ -3603,7 +3616,7 @@ fn an_unhealthy_observer_nominates_a_declared_owner_and_a_silent_one() {
         }
         for t in [70, 80, 90] {
             w.heartbeat(&held(11, t / H), key, t - 5).unwrap();
-            w.tick(t, clock(t), healthy).unwrap();
+            w.tick(t, clock(t), healthy, &heard_at(t)).unwrap();
         }
         for nominated in &both {
             assert!(

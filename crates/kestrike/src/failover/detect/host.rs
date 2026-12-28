@@ -40,7 +40,21 @@
 //!   healthy heartbeat, for as long as fewer than `return_empty_windows` windows stand empty behind it, and
 //!   counts all the same while `self_suspect` or more silent suspects have been heard healthy since their
 //!   suspicion began. The arbiter's own self-suspicion on an empty vote list never arises here, because a peer with no DEAD vote is not judged.
-//!   Each placement partition contributes at most [`PARTITION_SUSPECTS`] peers admitted by [`Watch::counts`].
+//!   Each placement partition contributes at most [`PARTITION_SUSPECTS`] peers admitted by [`Watch::counts`] while
+//!   HEARS-THE-REST holds for that partition, and each admitted peer otherwise. A peer counts in the partition that
+//!   the last accepted sync placed the peer in, and the threshold on returned suspects counts each returned peer.
+//! - HEARS-THE-REST: the observer hears a placed host if the observer received the host's last verified heartbeat
+//!   less than `D` windows before the tick. A tracked peer reads silent after `D` empty windows, so a placed host
+//!   reads unheard at the latest when a tracked peer with the same last heartbeat reads silent. [`Watch::tick`]
+//!   takes the receipt time of every host of the placement, tracked or untracked; a veto, a retrack and a partition
+//!   move leave that receipt time unchanged. HEARS-THE-REST holds for a partition at a tick while the observer
+//!   hears every host that the placement lists outside that partition. A host with no verified heartbeat
+//!   reads unheard. The observer skips its own entry. The tick evaluates HEARS-THE-REST once before the
+//!   count; the revalidation, the seal and the probe answer read the deadline that the count sets.
+//! - WIDE-REQUEST: [`Watch::widens`] holds from a tick at which the partition bound keeps the SELF-SUSPICION count
+//!   below `self_suspect` while the admitted peers number `self_suspect` or more. While `Watch::widens` holds, the
+//!   caller sends each probe request to every placed host outside the suspect's partition, and a suspect with an
+//!   open quorum reaches `Held` one suspect window after the first widening tick.
 //! - DECLARED-FRESH: a peer's declared reading counts, in its local evidence, in [`Watch::liveness`] and so in the
 //!   reading a prober answers with, only from the window close that read it until a heartbeat that reports the
 //!   peer healthy is admitted; the declared reading then reads gray. An unobserved close reads a declaration gray.
@@ -93,8 +107,19 @@ pub const MAX_PROBERS: usize = 8;
 
 const RETURN_EMPTY_WINDOWS: u32 = 2;
 
-/// One placement partition adds at most this many peers to the SELF-SUSPICION count.
+/// One placement partition adds at most this many peers to the SELF-SUSPICION count while HEARS-THE-REST holds for
+/// that partition.
 const PARTITION_SUSPECTS: usize = 2;
+
+/// The partitions of the placed hosts that the observer has not heard within `D` windows (HEARS-THE-REST).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unheard {
+    Nowhere,
+    /// Every unheard host stands in this partition.
+    Within(Partition),
+    /// Unheard hosts stand in two partitions or more.
+    Apart,
+}
 
 pub(crate) struct Outside {
     pub(crate) host: Host,
@@ -411,6 +436,7 @@ pub struct Watch {
     peer_read_at: Option<u64>,
     return_empty_windows: u32,
     suspect_until: Option<u64>,
+    widened_at: Option<u64>,
     /// The nominations the observer published since it started, saturating at `u64::MAX`; nothing reads it but
     /// [`Watch::census`].
     nominations: u64,
@@ -501,6 +527,7 @@ impl Watch {
             cursor: 0,
             peer_read_at: None,
             suspect_until: None,
+            widened_at: None,
             nominations: 0,
         })
     }
@@ -1125,8 +1152,9 @@ impl Watch {
 
     /// Closes every window due at `now` and publishes the nominations the evidence supports, at most `per_tick`.
     /// A window closes unobserved, at `now`, when `now` is at least one window past its end or an observer pause
-    /// preceded it. `healthy` is the observer's own health. Returns the repair demand while the observer suspects
-    /// itself, when the tick publishes nothing.
+    /// preceded it. `healthy` is the observer's own health, and `heard` gives the receipt time of the observer's
+    /// last verified heartbeat from a placed host (HEARS-THE-REST). `tick` returns the repair demand while the
+    /// observer suspects itself, when the tick publishes nothing.
     ///
     /// # Errors
     ///
@@ -1136,6 +1164,7 @@ impl Watch {
         now: u64,
         clock: Clock,
         healthy: bool,
+        heard: &dyn Fn(Host) -> Option<u64>,
     ) -> Result<Option<RepairDemand>, WatchRefusal> {
         let h = self.bounds.detect.h;
         let rounds = self.bounds.arbiter.rounds;
@@ -1196,7 +1225,13 @@ impl Watch {
                 Phase::Vetoed(n) => p.phase = Phase::Vetoed(n - 1),
             }
         }
-        let suspects = self.suspected();
+        let suspects = self.suspected(self.unheard(now, heard));
+        let by_peers = self.census().suspected;
+        let widens = suspects < self.bounds.self_suspect && by_peers >= self.bounds.self_suspect;
+        self.widened_at = match widens {
+            true => self.widened_at.or(Some(now)),
+            false => None,
+        };
         if suspects >= self.bounds.self_suspect {
             // Invariant: `fits(now)` above covers the dwell.
             self.suspect_until = Some(now + self.bounds.arbiter.dwell);
@@ -1259,7 +1294,7 @@ impl Watch {
         let within_span = p
             .returned_at
             .is_some_and(|at| now < at.saturating_add(span));
-        silent && within_span && self.heard_within_return(p)
+        silent && self.heard_within_return(p) && (within_span || self.returned_together())
     }
 
     fn declares(&self, p: &Watched) -> bool {
@@ -1372,6 +1407,9 @@ impl Watch {
             return;
         };
         if let Phase::Open(r) = p.phase {
+            if self.awaits_wide(p) {
+                return;
+            }
             let quorum = self.nomination(p, first.target, at);
             let Ok(_) = quorum else { return };
             self.peers[i].phase = Phase::Held(r);
@@ -1413,6 +1451,18 @@ impl Watch {
         }
     }
 
+    pub(crate) fn widens(&self) -> bool {
+        self.widened_at.is_some()
+    }
+
+    fn awaits_wide(&self, p: &Watched) -> bool {
+        let closed = peer_of(&self.detector, p.slot).window_at();
+        let wide_from = self
+            .widened_at
+            .map(|at| at.saturating_add(self.bounds.detect.h));
+        wide_from.is_some_and(|from| closed < from)
+    }
+
     /// The placement of the last accepted sync, which [`Watch::probe`] reads each prober's partition from.
     pub fn placement(&self) -> &[(Host, Partition)] {
         &self.placement
@@ -1423,36 +1473,65 @@ impl Watch {
         &self.outbox
     }
 
-    /// `counts` admits a held silent suspect heard within the return window only when at least
-    /// `self.bounds.self_suspect` held silent suspects have `returned`. Each returned peer counts separately
-    /// toward that threshold.
-    fn counts(&self) -> impl Fn(&Watched) -> bool + '_ {
-        let held = move |p: &Watched| {
-            let peer = peer_of(&self.detector, p.slot);
-            let (declares, recovers) = (peer.declares(), peer.recovers());
-            #[cfg(test)]
-            let declares = declares && !super::tests::plant("declared-counts");
-            #[cfg(test)]
-            let recovers = recovers && !super::tests::plant("recovering-counts");
-            !(p.vetoed() || peer.suspicion().is_none() || declares || recovers)
-        };
-        let silent = move |p: &Watched| {
-            let peer = peer_of(&self.detector, p.slot);
-            matches!(p.liveness, Liveness::Dead(s) if s.failure == Failure::Silent)
-                || (peer.suspicion()).is_some_and(|s| s.failure == Failure::Silent)
-        };
-        let returned = |p: &&Watched| held(p) && silent(p) && p.returned;
-        let all = self.peers.iter().filter(returned).count() >= self.bounds.self_suspect;
-        move |p| held(p) && (all || !(silent(p) && self.heard_within_return(p)))
+    fn held(&self, p: &Watched) -> bool {
+        let peer = peer_of(&self.detector, p.slot);
+        let (declares, recovers) = (peer.declares(), peer.recovers());
+        #[cfg(test)]
+        let declares = declares && !super::tests::plant("declared-counts");
+        #[cfg(test)]
+        let recovers = recovers && !super::tests::plant("recovering-counts");
+        !(p.vetoed() || peer.suspicion().is_none() || declares || recovers)
     }
 
-    /// Each placement partition contributes at most [`PARTITION_SUSPECTS`] peers admitted by [`Watch::counts`].
-    fn suspected(&self) -> usize {
+    fn silent(&self, p: &Watched) -> bool {
+        let peer = peer_of(&self.detector, p.slot);
+        matches!(p.liveness, Liveness::Dead(s) if s.failure == Failure::Silent)
+            || (peer.suspicion()).is_some_and(|s| s.failure == Failure::Silent)
+    }
+
+    /// Whether at least `self.bounds.self_suspect` held silent suspects have `returned`. While that holds,
+    /// [`Watch::counts`] admits a held silent suspect heard within the return window, and [`Watch::heard_again`] keeps
+    /// that suspect unnominated past the return span.
+    fn returned_together(&self) -> bool {
+        let returned = |p: &&Watched| self.held(p) && self.silent(p) && p.returned;
+        self.peers.iter().filter(returned).count() >= self.bounds.self_suspect
+    }
+
+    fn counts(&self) -> impl Fn(&Watched) -> bool + '_ {
+        let all = self.returned_together();
+        move |p| self.held(p) && (all || !(self.silent(p) && self.heard_within_return(p)))
+    }
+
+    fn unheard(&self, now: u64, heard: &dyn Fn(Host) -> Option<u64>) -> Unheard {
+        let span = u64::from(self.bounds.detect.d).saturating_mul(self.bounds.detect.h);
+        let quiet = |h: Host| heard(h).is_none_or(|at| now.saturating_sub(at) >= span);
+        let mut found = Unheard::Nowhere;
+        for &(h, partition) in &self.placement {
+            if h == self.own || !quiet(h) {
+                continue;
+            }
+            found = match found {
+                Unheard::Nowhere => Unheard::Within(partition),
+                Unheard::Within(first) if first == partition => found,
+                _ => return Unheard::Apart,
+            };
+        }
+        found
+    }
+
+    /// Each placement partition for which HEARS-THE-REST holds under `unheard` contributes at most
+    /// [`PARTITION_SUSPECTS`] peers admitted by [`Watch::counts`]. Every other partition contributes all its admitted peers.
+    fn suspected(&self, unheard: Unheard) -> usize {
         let counts = self.counts();
+        let bounded = |partition: Partition| match unheard {
+            Unheard::Nowhere => true,
+            Unheard::Within(only) => only == partition,
+            Unheard::Apart => false,
+        };
         let within = |at: usize, p: &Watched| {
             let mates = self.peers[..at].iter();
             let mates = mates.filter(|q| q.partition == p.partition && counts(q));
-            mates.take(PARTITION_SUSPECTS).count() < PARTITION_SUSPECTS
+            !bounded(p.partition) || mates.take(PARTITION_SUSPECTS).count() < PARTITION_SUSPECTS
         };
         let peers = self.peers.iter().enumerate();
         peers.filter(|(at, p)| counts(p) && within(*at, p)).count()

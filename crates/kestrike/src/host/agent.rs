@@ -672,7 +672,12 @@ impl Agent {
             .deadline()
             .is_some_and(|deadline| deadline <= now)
         {
-            match self.watch.tick(now, inputs.clock, healthy) {
+            let acked = &self.acked;
+            let heard = |host: Host| {
+                let at = acked.binary_search_by_key(&host, |acked| acked.host);
+                at.ok().map(|at| acked[at].at)
+            };
+            match self.watch.tick(now, inputs.clock, healthy, &heard) {
                 Ok(repair) => {
                     self.suspecting = repair.is_some();
                     out.repair = repair;
@@ -770,9 +775,15 @@ impl Agent {
                     };
                 }
             }
+            Err(WatchRefusal::Prober) if self.wide(&request) => {}
             Err(refusal) => out.refused.push(refusal),
         }
         None
+    }
+
+    fn wide(&self, request: &ProbeRequest) -> bool {
+        let asked = self.asked.get(&request.suspect);
+        asked.is_some_and(|asked| asked.last == *request && asked.sent.len() > MAX_PROBERS)
     }
 
     /// Answers `requester`'s request, echoing the boot nonce it carried, with the detector's reading of its suspect.
@@ -838,7 +849,11 @@ impl Agent {
                 kept.push((host, partition));
             }
         }
-        let free = MAX_PROBERS.saturating_sub(kept.len());
+        let most = match self.watch.widens() {
+            true => candidates.len(),
+            false => MAX_PROBERS,
+        };
+        let free = most.saturating_sub(kept.len());
         let recent = |host: Host| {
             let acked = self.acked.binary_search_by_key(&host, |acked| acked.host);
             acked.is_ok_and(|at| {

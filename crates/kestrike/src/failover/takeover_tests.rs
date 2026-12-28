@@ -3626,7 +3626,7 @@ fn run_watch(
                 watch.probe(reply, t - h).unwrap();
             }
         }
-        demand = watch.tick(t, clock(t), true).unwrap();
+        demand = watch.tick(t, clock(t), true, &detect::heard_at(t)).unwrap();
         published.extend(watch.published().iter().copied());
     }
     (published, demand)
@@ -4206,7 +4206,7 @@ fn a_held_successor_after_an_unknown_cas_is_taken_over_by_the_next_standby() {
                     .unwrap();
             }
         }
-        watch.tick(t, clock(t), true).unwrap();
+        watch.tick(t, clock(t), true, &detect::heard_at(t)).unwrap();
         published.extend(watch.published().iter().copied());
     }
     let nominated = *published.first().expect("D nominates the held C");

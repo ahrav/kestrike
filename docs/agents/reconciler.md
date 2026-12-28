@@ -2757,18 +2757,31 @@ two hosts in each. That shape meets the rule for every owner and standby,
 and it recovers the loss of a whole partition by itself: two lost peers
 stay below a standby's self-suspicion threshold of three (`SELF_SUSPECT` in
 `crates/kestrike/src/host/agent.rs`). A third host in a partition changes
-nothing in that: toward the threshold the suspects of one partition count as
-two at most, each host in the partition that its agent's last accepted sync
-of the directory gave it (SELF-SUSPICION in
-`crates/kestrike/src/failover/detect/host.rs`). So a lost partition of any
-size recovers by itself where two partitions that can vote survive and no
-further host is down that a shard record still names. That recovery holds
+nothing in that for an observer that hears the rest of the zone: toward the
+threshold the suspects of one partition count as two at most while the
+observer has heard, within `D` detector windows, every host that its
+placement holds outside that partition; in every other case each suspect
+counts by itself (SELF-SUSPICION and HEARS-THE-REST in
+`crates/kestrike/src/failover/detect/host.rs`). Each suspect counts in the
+partition that the observer's last accepted sync of the directory gave it.
+Heard is the observer's own receipt of a verified heartbeat, which its agent
+keeps for each placed host, whether a shard record names the host or not; a
+probe vote, a veto and a move between partitions leave it as it is. `D`
+windows are the span after which a tracked peer reads silent. The placement
+holds each listed host that is not retired, and a retired host while a shard
+record names it. So a host that is down, a listed host whose agent has not
+started and a retired host that a record still names each read unheard, and
+each holds the bound off for every partition but its own. A lost partition
+of any size therefore recovers by itself where two partitions that can vote
+survive and each standby hears every placed host outside the lost
+partition. A host that will not come back is retired, or the zone loses this
+recovery while it stands in the directory. That recovery holds
 where a successor can reach the shard's volume and shut the former owner
-out. Two faults still wait
-for a person, since three suspects in two partitions reach the threshold and
-each survivor that watches them suspects itself: a lost partition beside one
-more silent host that a record names, and three hosts lost in three
-partitions. Past
+out. Left to a person, since the count then reaches the threshold and each
+survivor that watches the suspects suspects itself: any three hosts that
+qualify as suspects and stand in two partitions or more, and a lost
+partition of three hosts or more beside any other placed host that the
+observer does not hear, a spare host that is down among them. Past
 that loss the zone host hold
 applies as in any zone: while more hosts read lost or unknown than the
 largest partition holds, and more than `host_hold` of the active hosts, the
@@ -2787,18 +2800,34 @@ takeover fence, whose completing write waits `detach_settle_us` as stated
 above (LAST-MARK); the invocation's line `times in force` prints that time.
 A cut that ends inside three detector windows moves no shard. A longer one
 can move every owner of the partition, also where it has ended before the
-fence completes. For a shard on a device that one host alone reaches the
-record names no standby, so no nomination names it and silence starts no
-replacement. An observer asks at most eight hosts at a time
-(`MAX_PROBERS`), so one host that hears the owner holds a takeover off
+fence completes. A partition whose link, behind a cut of three windows,
+carries in every second or third window alone keeps its owners: while three
+or more of its hosts have been heard again, a suspect that is heard within
+the return window is not nominated, and a prober answers UNKNOWN about it
+(`Watch::heard_again`). For a shard on a device that one host alone reaches
+the record names no standby, so no nomination names it and silence starts no
+replacement. While fewer than three of its peers qualify as suspects, an
+observer asks at most eight hosts at a time (`MAX_PROBERS`), so there
+one host that hears the owner holds a takeover off
 where at most eight hosts stand outside the suspect's partition beside the
-observer: four partitions of three have eight, and twelve hosts in six
-partitions of two have nine. Where more stand there, the DEAD answers of
-two partitions can end the cycle before a hearer is asked.
+observer and its answer reaches the observer in that round: four partitions
+of three have eight, and twelve hosts in six partitions of two have nine.
+Where more stand there, the DEAD answers of two partitions can end the cycle
+before a hearer is asked. While the bound alone keeps an observer from
+suspecting itself, the observer asks every placed host outside the suspect's
+partition and not a draw of eight, and a quorum that it gathered before
+waits one window for those answers (WIDE-REQUEST in
+`crates/kestrike/src/failover/detect/host.rs`). One host that hears a
+partition which every other host outside has lost then holds each takeover
+off wherever its answer reaches the observer: at sixteen hosts in four
+partitions of four no owner is named in 4,000 drawn runs, where a draw of
+eight named one in 2,436.
 
-There is a second price. An observer that has lost a whole partition no
+The bound by itself has a second price, which the wide request ends where
+no message is lost. An observer that has lost a whole partition no
 longer holds its nomination of an owner there that the other hosts have lost
-as well, and it answers DEAD about it where it answered UNKNOWN. So a sound
+as well, and it answers DEAD about it where it answered UNKNOWN. So with a
+draw of eight a sound
 owner that only a few hosts still hear is named somewhat more often. With
 one host alone hearing it, in
 1,496 of 2,112 runs against 1,476 at four partitions of four hosts with no
@@ -2809,18 +2838,31 @@ at four of four and 10 beside 4,917 at four of five. At sixteen hosts in four
 partitions of four, with one, two or three hosts outside the partition still
 hearing the owner, it is named in 2,854, 1,075 and 113 of 4,000 drawn runs
 against 2,818, 1,014 and 99, with no message lost. With two and three
-hearers the owner is named after the change and not before in 61 and 14 of
-4,000 runs, 75 of 8,000 together, which is 6.7 percent more namings (1,188
-against 1,113).
-While hosts read two directory versions that place a host in different
-partitions, a lost partition can read as two partitions at an observer,
-which then suspects itself until every host reads one version.
+hearers the owner is named under the bound with a draw of eight and not
+before in 61 and 14 of 4,000 runs, 75 of 8,000 together, which is 6.7
+percent more namings (1,188 against 1,113). With the wide request the owner
+is named in 2,818, 1,014 and 99 of those runs, which are the runs of the
+count without the bound; at twenty-four hosts with one to eight hearers and
+at forty-eight hosts with ten to sixteen, in no run in which that count does
+not name it and in up to 16 of 4,000 fewer. The rows with messages lost were
+not run again.
+An observer counts by its own last accepted directory version alone. An
+observer whose accepted version places the lost hosts in two partitions
+suspects itself until it accepts one that does not, or until the records
+stop naming enough of them; that state waits for a person.
 
-For one lost partition no host suspects itself, so `self-suspect-host` and
-`self-suspect-zone` stay quiet. `host-silent` fires on the first status that
-counts a host whose report has not advanced inside the fresh window, and
-each survivor's host report reads the lost hosts in `detector.peers` beside
-a `detector.self_suspect_us` of 0.
+For one lost partition no host that hears the rest suspects itself, so
+`self-suspect-host` and `self-suspect-zone` stay quiet. `host-silent` fires
+on the first status that counts a host whose report has not advanced inside
+the fresh window, and each survivor's host report reads the lost hosts in
+`detector.peers` beside a `detector.self_suspect_us` of 0. A survivor that
+does not hear a placed host outside the lost partition suspects itself, and
+both rows fire for it as they did before the bound. In a zone of two
+partitions a lost partition gathers no quorum under either count
+(INDIRECT-QUORUM): the loop reads `QuorumUnreachable` on each of its shards
+from the first status behind the loss, where it read `SelfSuspect` from the
+first report of a survivor's dwell on, the row `quorum-unreachable` pages,
+and the loop plans no step for those shards.
 
 Below the rule the loss of one host can leave a named standby whose
 possible probers span one partition. A standing standby keeps its role, so

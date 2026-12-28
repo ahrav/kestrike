@@ -222,3 +222,146 @@ fn a_silent_partition_s_single_reach_shard_is_named_by_no_nomination() {
         "the record of shard 4 names no standby, so no target of owner 11 holds it"
     );
 }
+
+fn silent_while(heard: fn(Host, u64) -> Option<u64>) -> Vec<Option<RepairDemand>> {
+    let mut w = watch(&owned_by(&ONE_PARTITION));
+    let mut demands = Vec::new();
+    for t in (1..=5).map(|n| n * H) {
+        answer(&mut w, t - H, SILENT);
+        let heard = |h: Host| heard(h, t);
+        demands.push(w.tick(t, clock(t), true, &heard).unwrap());
+    }
+    demands
+}
+
+#[test]
+fn one_partition_adds_two_suspects_while_every_placed_host_outside_it_was_heard_within_d_windows() {
+    let demand = |until| Some(RepairDemand { suspects: 3, until });
+    let by_peers = [None, None, demand(50), demand(60), demand(70)];
+    let inside = |h: Host| ONE_PARTITION.contains(&h.get());
+    type Heard = fn(Host, u64) -> Option<u64>;
+    let rows: [(&str, Heard, bool); 8] = [
+        ("every host heard at the tick", |_, t| Some(t), true),
+        (
+            "no heartbeat of host 24, which no record names",
+            |h, t| (h != host(24)).then_some(t),
+            false,
+        ),
+        (
+            "host 24 heard 29 before the tick",
+            |h, t| {
+                Some(if h == host(24) {
+                    t.saturating_sub(29)
+                } else {
+                    t
+                })
+            },
+            true,
+        ),
+        (
+            "host 24 heard 30 before the tick, three windows",
+            |h, t| {
+                Some(if h == host(24) {
+                    t.saturating_sub(30)
+                } else {
+                    t
+                })
+            },
+            false,
+        ),
+        (
+            "no heartbeat of host 21, a prober of partition 2",
+            |h, t| (h != host(21)).then_some(t),
+            false,
+        ),
+        (
+            "no heartbeat of the observer itself",
+            |h, t| (h != host(OWN)).then_some(t),
+            true,
+        ),
+        (
+            "no heartbeat of the three owners of partition 1",
+            |h, t| (!ONE_PARTITION.contains(&h.get())).then_some(t),
+            true,
+        ),
+        ("no heartbeat of any host", |_, _| None, false),
+    ];
+    assert!(inside(host(23)) && !inside(host(24)));
+    for (name, heard, bounded) in rows {
+        let expected = if bounded { [None; 5] } else { by_peers };
+        assert_eq!(silent_while(heard), expected, "{name}");
+    }
+}
+
+#[test]
+fn a_refused_sync_between_two_ticks_leaves_each_suspect_in_the_partition_of_the_last_accepted_sync()
+{
+    let records = owned_by(&ONE_PARTITION);
+    let moved: Vec<(Host, Partition)> = (placement().into_iter())
+        .map(|(h, p)| {
+            if h == host(23) {
+                (h, Partition(7))
+            } else {
+                (h, p)
+            }
+        })
+        .collect();
+    let twice = [&moved[..], &moved[..1]].concat();
+    for (name, placement, refusal, suspected) in [
+        ("refused", &twice, Err(WatchRefusal::Duplicate), 3),
+        ("accepted", &moved, Ok(()), 2),
+    ] {
+        let mut w = watch(&records);
+        for t in [10, 20, 30] {
+            answer(&mut w, t - H, SILENT);
+            assert_eq!(tick(&mut w, t), None, "{name}");
+        }
+        assert_eq!(w.sync(&records, placement, 35), refusal, "{name}");
+        answer(&mut w, 30, SILENT);
+        assert_eq!(tick(&mut w, 40), None, "{name}");
+        assert_eq!(w.census().suspected, suspected, "{name}: host 23 at 40");
+    }
+}
+
+fn third_owner_silent_a_window_behind(alive_at_41: bool) -> (Vec<u32>, Vec<u32>) {
+    let mut w = watch(&owned_by(&ONE_PARTITION));
+    w.heartbeat(&beat(23, 7, 1, &[]), key, 5).unwrap();
+    for t in [10, 20, 30] {
+        assert_eq!(tick(&mut w, t), None);
+        assert!(
+            !w.widens(),
+            "owners 11 and 12 stand below the threshold at {t}"
+        );
+    }
+    answer(&mut w, 30, SILENT);
+    assert_eq!(tick(&mut w, 40), None);
+    assert!(
+        w.widens(),
+        "owner 23 reads silent at 40 beside owners 11 and 12"
+    );
+    let at_40: Vec<u32> = w.published().iter().map(|n| n.shard.get()).collect();
+    answer(&mut w, 40, SILENT);
+    if alive_at_41 {
+        let wide = request_for(&w, 11);
+        w.probe(reply(wide, 24, Reading::Alive), 41).unwrap();
+    }
+    assert_eq!(tick(&mut w, 50), None);
+    let mut at_50: Vec<u32> = w.published().iter().map(|n| n.shard.get()).collect();
+    at_50.sort_unstable();
+    (at_40, at_50)
+}
+
+#[test]
+fn a_quorum_gathered_before_the_bound_decides_waits_one_window_for_the_answers_of_every_host_asked()
+{
+    assert_eq!(
+        third_owner_silent_a_window_behind(false),
+        (vec![], vec![1, 2, 3]),
+        "the votes of 30 answered a request sent to eight hosts, and the request of 40 goes to every host"
+    );
+    assert_eq!(
+        third_owner_silent_a_window_behind(true),
+        (vec![], vec![2, 3]),
+        "host 24, which answered no request of 30, answers ALIVE for owner 11 at 41"
+    );
+}

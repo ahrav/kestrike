@@ -1531,10 +1531,17 @@ fn a_nomination_goes_only_to_the_process_whose_status_shows_standby_for_its_shar
 /// nominations it sent. Owner 11 falls silent first and is nominated, 12 falls silent at 30 and 13 at 60, so one
 /// window holds two suspects before the third reaches the threshold of 3.
 fn self_suspected() -> Vec<(usize, bool, usize)> {
-    three_silent_in_turn(14)
+    three_silent_in_turn(14, None)
 }
 
-fn three_silent_in_turn(third: u64) -> Vec<(usize, bool, usize)> {
+fn heard(from: &[u64], sequence: u64, to: u64) -> Vec<Vec<u8>> {
+    let beats = from.iter();
+    beats
+        .map(|&h| sealed(&header(h, 1, sequence), &[], to))
+        .collect()
+}
+
+fn three_silent_in_turn(third: u64, down_from_40: Option<u64>) -> Vec<(usize, bool, usize)> {
     let records = [
         record(1, 11, Some(OWN)),
         record(2, 12, Some(OWN)),
@@ -1549,9 +1556,10 @@ fn three_silent_in_turn(third: u64) -> Vec<(usize, bool, usize)> {
             .filter(|(_, until)| t <= *until)
             .map(|(h, _)| h)
             .collect();
-        let beats: Vec<_> = (senders.into_iter())
-            .map(|h| sealed(&header(h, 1, sequence as u64 + 1), &[], OWN))
-            .collect();
+        let rest = [13, 14, 21, 22, 31].into_iter();
+        let rest = rest.filter(|h| *h != third && (t < 40 || Some(*h) != down_from_40));
+        let senders: Vec<u64> = senders.into_iter().chain(rest).collect();
+        let beats = heard(&senders, sequence as u64 + 1, OWN);
         let beats: Vec<&[u8]> = beats.iter().map(Vec::as_slice).collect();
         let votes = votes_on(&agent, |request| request.suspect == host(11));
         let out = agent.turn(
@@ -1592,7 +1600,7 @@ fn an_observer_that_suspects_itself_sends_no_nomination_and_reports_the_repair_d
 
 #[test]
 fn three_silent_owners_of_one_partition_are_each_nominated_with_no_repair_demand() {
-    let windows = three_silent_in_turn(13);
+    let windows = three_silent_in_turn(13, None);
     assert!(
         windows.iter().all(|&(_, repair, _)| !repair),
         "owners 11, 12 and 13 share partition 1: {windows:?}"
@@ -1602,6 +1610,17 @@ fn three_silent_owners_of_one_partition_are_each_nominated_with_no_repair_demand
             .iter()
             .any(|&(suspects, _, sent)| suspects == 3 && sent > 0),
         "the nomination is sent beside three suspects: {windows:?}"
+    );
+}
+
+#[test]
+fn three_silent_owners_of_one_partition_stop_the_observer_while_a_placed_host_outside_it_is_unheard()
+ {
+    let windows = three_silent_in_turn(13, Some(31));
+    let third: Vec<_> = windows.iter().filter(|w| w.0 == 3).collect();
+    assert!(
+        !third.is_empty() && third.iter().all(|&&(_, repair, sent)| repair && sent == 0),
+        "host 31 of partition 5, which no record names, sends its last heartbeat at 30: {windows:?}"
     );
 }
 
@@ -3730,7 +3749,13 @@ fn a_self_suspecting_prober_answers_unknown() {
     );
 }
 
-fn asked_beside_three_silent_peers(third_in: u32, held: bool) -> (Reading, bool) {
+/// Prober 50's answer at 31 about owner 11, and whether a turn through 30 returned the repair demand. The
+/// prober tracks 11, 12 and 13, which send nothing, and receives the heartbeats of `rest` in each window.
+fn asked_beside_three_silent_peers_hearing(
+    rest: &[u64],
+    third_in: u32,
+    held: bool,
+) -> (Reading, bool) {
     let mut placement = probing_placement();
     placement.pop();
     placement.push((host(13), Partition(third_in)));
@@ -3741,9 +3766,21 @@ fn asked_beside_three_silent_peers(third_in: u32, held: bool) -> (Reading, bool)
     ];
     let phase = if held { Phase::Held } else { Phase::Serving };
     let mut prober = probing_agent_over(50, &placement, &records, &[status(3, phase)]);
+    let turn = |prober: &mut Agent, t: u64, probes: &[Vec<u8>]| {
+        let beats = heard(rest, t / 10, 50);
+        prober.turn(
+            t,
+            Inputs {
+                heartbeats: &slices(&beats),
+                probes: &slices(probes),
+                clock: clock(t),
+                ..Inputs::NONE
+            },
+        )
+    };
     let mut repaired = false;
     for t in [10, 20, 30] {
-        repaired |= at(&mut prober, t, &[]).repair.is_some();
+        repaired |= turn(&mut prober, t, &[]).repair.is_some();
     }
     assert_eq!(prober.watch().census().suspected, 3);
     assert_eq!(prober.healthy(30), !held);
@@ -3752,7 +3789,7 @@ fn asked_beside_three_silent_peers(third_in: u32, held: bool) -> (Reading, bool)
         .filter(|(to, _)| *to == host(50))
         .map(|(_, bytes)| bytes.to_vec())
         .collect();
-    let answered = at(&mut prober, 31, &asked);
+    let answered = turn(&mut prober, 31, &asked);
     let [(_, reply)] = answered.probes[..] else {
         panic!("one reply: {:?}", answered.probes);
     };
@@ -3760,6 +3797,12 @@ fn asked_beside_three_silent_peers(third_in: u32, held: bool) -> (Reading, bool)
         (_, _, Message::Reply { reading, .. }) => (reading, repaired),
         decoded => panic!("no reply: {decoded:?}"),
     }
+}
+
+const REST_OF_THE_PROBING_PLACEMENT: [u64; 8] = [OWN, 51, 52, 53, 54, 55, 56, 57];
+
+fn asked_beside_three_silent_peers(third_in: u32, held: bool) -> (Reading, bool) {
+    asked_beside_three_silent_peers_hearing(&REST_OF_THE_PROBING_PLACEMENT, third_in, held)
 }
 
 #[test]
@@ -3777,6 +3820,87 @@ fn a_prober_of_three_silent_peers_answers_dead_where_one_partition_holds_them_an
             "peer 13 stands in partition 4, own process held: {held}"
         );
     }
+}
+
+#[test]
+fn a_prober_of_three_silent_peers_of_one_partition_answers_unknown_while_a_placed_host_outside_it_is_unheard()
+ {
+    let rest = &REST_OF_THE_PROBING_PLACEMENT;
+    assert_eq!(
+        asked_beside_three_silent_peers_hearing(&rest[..7], 1, false),
+        (Reading::Unknown, true),
+        "host 57 of partition 57, which no record names, has sent no heartbeat"
+    );
+    assert_eq!(
+        asked_beside_three_silent_peers_hearing(&[], 1, false),
+        (Reading::Unknown, true),
+        "a prober that hears no host of the placement"
+    );
+}
+
+/// The hosts that agent 50's turn at 30 asks about owner 11. The agent tracks owners 11, 12 and 13 of partition
+/// 1, of which `silent` send nothing, and receives the heartbeats of `rest` in each window; twelve hosts stand
+/// outside partition 1 beside it.
+fn asked_about_a_silent_owner(silent: &[u64], rest: &[u64]) -> Vec<u64> {
+    let mut placement = probing_placement();
+    placement.pop();
+    placement.push((host(13), Partition(1)));
+    placement.extend((60..=63).map(|h| (host(h), Partition(h as u32))));
+    let records = [
+        record(1, 11, Some(12)),
+        record(2, 13, Some(12)),
+        record(3, 50, Some(12)),
+    ];
+    let mut watch = bounds();
+    watch.detect.hosts = placement.len();
+    let mut prober = probing_agent_bounded(50, &placement, &records, &[], watch);
+    let mut asked = Vec::new();
+    for t in [10, 20, 30] {
+        let owners = [11, 12, 13].into_iter().filter(|h| !silent.contains(h));
+        let senders: Vec<u64> = owners.chain(rest.iter().copied()).collect();
+        let beats = heard(&senders, t / 10, 50);
+        let out = prober.turn(
+            t,
+            Inputs {
+                heartbeats: &slices(&beats),
+                clock: clock(t),
+                ..Inputs::NONE
+            },
+        );
+        let about_11 = |(to, bytes): &(Host, [u8; probe::LEN])| {
+            let decoded = probe::decode(bytes, *to, |h| Some(probe_key(h))).unwrap();
+            let asks = matches!(decoded.2, Message::Request(r) if r.suspect == host(11));
+            asks.then_some(to.get())
+        };
+        asked = out.probes.iter().filter_map(about_11).collect();
+    }
+    asked.sort_unstable();
+    asked
+}
+
+#[test]
+fn a_request_goes_to_every_placed_host_outside_the_suspect_s_partition_while_the_bound_keeps_the_count_below_the_threshold()
+ {
+    let rest: Vec<u64> = [OWN, 51, 52, 53, 54, 55, 56, 57, 60, 61, 62, 63]
+        .into_iter()
+        .collect();
+    let mut sorted = rest.clone();
+    sorted.sort_unstable();
+    assert_eq!(
+        asked_about_a_silent_owner(&[11, 12, 13], &rest),
+        sorted,
+        "three silent owners of partition 1 beside twelve hosts that are heard"
+    );
+    assert_eq!(
+        asked_about_a_silent_owner(&[11, 12], &rest).len(),
+        MAX_PROBERS,
+        "two silent owners stand below the threshold by themselves"
+    );
+    assert_eq!(
+        asked_about_a_silent_owner(&[11, 12, 13], &rest[..11]).len(),
+        MAX_PROBERS,
+        "host 63 is unheard, so the three owners count by themselves and the observer suspects itself"
+    );
 }
 
 #[test]
@@ -7718,6 +7842,24 @@ fn refused_seals_among(
     beats: impl Fn(u64) -> Option<Header>,
     own: impl Fn(u64) -> (Clock, Phase),
 ) -> Vec<(u64, Option<u64>, bool)> {
+    refused_seals_hearing(None, others, health_of_others, until, reads, beats, own)
+}
+
+/// [`refused_seals_among`] with the heartbeats of each placed host that no record names, `unheard` excepted,
+/// arriving in every window.
+fn refused_seals_hearing(
+    unheard: Option<u64>,
+    others: [u64; 2],
+    health_of_others: impl Fn(u64) -> Option<bool>,
+    until: u64,
+    reads: impl Fn(u64) -> [Reading; 2],
+    beats: impl Fn(u64) -> Option<Header>,
+    own: impl Fn(u64) -> (Clock, Phase),
+) -> Vec<(u64, Option<u64>, bool)> {
+    let rest = [12, 13, 14, 21, 22, 31].into_iter();
+    let rest: Vec<u64> = rest
+        .filter(|h| !others.contains(h) && Some(*h) != unheard)
+        .collect();
     let records = [
         record(1, 11, Some(OWN)),
         record(2, OWN, Some(11)),
@@ -7741,9 +7883,10 @@ fn refused_seals_among(
                 ..header(owner, 1, now / H)
             })
         });
-        let beats: Vec<_> = (beats(now).into_iter().chain(others))
+        let mut beats: Vec<_> = (beats(now).into_iter().chain(others))
             .map(|beat| sealed(&beat, &[], OWN))
             .collect();
+        beats.extend(heard(&rest, now / H, OWN));
         let (clock, phase) = own(now);
         let waits = waiting(target, RecoveryOutcome::Refused, Some(now));
         let out = agent.turn(
@@ -7756,7 +7899,8 @@ fn refused_seals_among(
                 ..Inputs::NONE
             },
         );
-        assert_eq!((&out.refused, &out.probes_refused), (&vec![], &vec![]));
+        let outside = vec![WatchRefusal::Beat(BeatError::Sender); rest.len()];
+        assert_eq!((&out.refused, &out.probes_refused), (&outside, &vec![]));
         let mints = (agent.kept.iter()).any(|kept| {
             (agent
                 .watch
@@ -7953,6 +8097,12 @@ fn a_lapsed_quorum_excuses_no_other_refusal_and_no_heartbeat_of_the_owner() {
         seals,
         [(60, stood, false), (90, stood, false)],
         "three silent owners of partition 1 leave the observer unsuspecting"
+    );
+    let seals = refused_seals_hearing(Some(31), [12, 13], falling_silent, 90, lapsed, none, sound);
+    assert_eq!(
+        seals,
+        [(60, stood, false), (90, None, false)],
+        "host 31 of partition 5 has sent no heartbeat, so the three owners stop the observer"
     );
 }
 
