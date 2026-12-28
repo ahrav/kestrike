@@ -3461,9 +3461,9 @@ fn regeneration_answering(stub: &Path, query: &str, body: &str) {
 }
 
 /// The regeneration asks `pkg-config` through the tool's word `answer`, which holds each answer to
-/// the reader's table, and stops at the word's exit status. A query that printed its line and then
-/// exited 1 gave a reader of a here-string, which keeps no exit status, that line as the
-/// install's flags, and a tab between two flags parted them for a reader of every blank. The
+/// the reader's table, and stops at the word's exit status. A query that prints its line and then
+/// exits 1 gives a reader of a here-string, which keeps no exit status, that line as the
+/// install's flags, and a tab between two flags parts them for a reader of every blank. The
 /// regeneration stops at each of its three queries that fails behind its line, and at flags that
 /// hold a tab, with the word's line, which names the query and the row, and writes no record and
 /// no output. With the stand-in as it stands the same tree regenerates.
@@ -3573,8 +3573,9 @@ fn the_regeneration_takes_the_metadata_path_variable_by_the_build_s_rule() {
 /// Under an inherited `nocasematch` a pattern of the shell matches without regard to case, and a
 /// library `-lASAN` of libdpdk would read as the sanitizer's `-lasan`. The regeneration turns the
 /// option off at its start: under a start-up file that sets it, an install whose libdpdk links
-/// `-lASAN` gives the record of an ordinary install, and one that links `-lasan` the record of a
-/// sanitized install, so the libraries' words are read and by their bytes.
+/// `-lASAN`, or `-lasan2`, a library whose name opens with the sanitizer's, gives the record of
+/// an ordinary install, and one that links `-lasan` the record of a sanitized install, so the
+/// libraries' words are read whole and by their bytes.
 #[test]
 fn the_regeneration_reads_libdpdk_s_libraries_by_their_bytes_under_an_inherited_nocasematch() {
     let tree = Tree::new("regenerate-nocasematch");
@@ -3587,6 +3588,7 @@ fn the_regeneration_reads_libdpdk_s_libraries_by_their_bytes_under_an_inherited_
     let ordinary = std::format!("{}-unknown-linux-gnu-stand-in", std::env::consts::ARCH);
     for (library, name, sanitizer) in [
         ("-lASAN", ordinary.clone(), ""),
+        ("-lasan2", ordinary.clone(), ""),
         (
             "-lasan",
             std::format!("{ordinary}-asan"),
@@ -3703,7 +3705,8 @@ fn the_regeneration_writes_its_own_checkout_under_a_cdpath() {
 }
 
 /// A noninteractive Bash runs the file `BASH_ENV` names ahead of its script, so text that file prints
-/// under a digest script precedes the script's digest line.
+/// under a digest script precedes the script's digest line, and text it prints under the tool's
+/// launcher precedes a word's answer.
 #[test]
 fn the_regeneration_records_each_digest_script_s_answer_under_a_bash_env_that_prints() {
     let tree = Tree::new("regenerate-bash-env");
@@ -3736,13 +3739,14 @@ fn the_regeneration_records_each_digest_script_s_answer_under_a_bash_env_that_pr
     );
     let startup = root.join("startup.sh");
     for name in [
-        "header-digest.sh",
-        "generator-digest.sh",
-        "output-digest.sh",
+        "native/header-digest.sh",
+        "native/generator-digest.sh",
+        "native/output-digest.sh",
+        "../../scripts/tool.sh",
     ] {
         // Each stand-in is a Bash script that reads `BASH_ENV` too, so the file prints where `$0` names
-        // the row's digest script.
-        let prints = std::format!("[[ $0 != native/{name} ]] || echo startup\n");
+        // the row's script: one of the three digest scripts, or the launcher of the tool's words.
+        let prints = std::format!("[[ $0 != {name} ]] || echo startup\n");
         std::fs::write(&startup, prints).unwrap();
         regenerated(&own, &stub, &[("BASH_ENV", startup.as_os_str())]);
         assert_eq!(generated(&krate), plain, "{name}");
@@ -9557,7 +9561,8 @@ fn listing_tree(root: &Path) -> (PathBuf, PathBuf, PathBuf) {
 }
 
 /// The start of the digest script of `krate` over `words`, the include root and the flags, under
-/// a `PATH` that `stub` leads.
+/// a `PATH` that `stub` leads and without the start-up file of the test's caller, whose text
+/// would stand in the output the cases compare.
 fn listing_command(krate: &Path, stub: &Path, words: &[&OsStr]) -> Command {
     let inherited = std::env::var_os("PATH").unwrap();
     let path = std::env::join_paths(
@@ -9570,6 +9575,7 @@ fn listing_command(krate: &Path, stub: &Path, words: &[&OsStr]) -> Command {
         .args(words)
         .current_dir(krate)
         .env_remove("CDPATH")
+        .env_remove("BASH_ENV")
         .env("PATH", path);
     command
 }
@@ -9631,7 +9637,7 @@ fn stream_digest(root: &Path, stream: &[u8]) -> String {
 
 /// The listing is read as the one rule it is. A stand-in GCC prints the file `deps` beside it. A
 /// rule of two lines gives the digest of its two headers. Every listing outside the table's form
-/// is refused by its row, with no digest, where a reader of every word of every line hashed a
+/// is refused by its row, with no digest, where a reader of every word of every line hashes a
 /// file in a header's place: a name that a line feed cuts, whose first part names a file under
 /// the include root and whose rest stands on a line of its own; a blank line and a second rule
 /// behind the rule's end; the phony target that `-MP` writes for a header, at whose name with
@@ -9700,29 +9706,23 @@ fn the_header_digest_reads_the_listing_as_one_rule_and_refuses_each_line_outside
             "header-digest.sh: cc lists a rule whose last line ends in a continuation".to_string(),
             "L4",
         ),
-    ];
-    for (deps, what, table) in rows {
-        let refused = digest(&deps);
-        assert_eq!(refused.status.code(), Some(1), "{deps:?}");
-        assert!(refused.stdout.is_empty(), "{deps:?} gave a digest");
-        assert_eq!(
         (
             String::new(),
             "header-digest.sh: cc lists no rule of the one target x on its first line: "
                 .to_string(),
             "L3",
         ),
+    ];
+    for (deps, what, table) in rows {
+        let refused = digest(&deps);
+        assert_eq!(refused.status.code(), Some(1), "{deps:?}");
+        assert!(refused.stdout.is_empty(), "{deps:?} gave a digest");
+        assert_eq!(
             String::from_utf8_lossy(&refused.stderr),
             std::format!("{what}{}", listing_row(table)),
             "{deps:?}"
         );
     }
-}
-
-/// A listing holds at most 1,048,576 bytes, and the read ends one byte past that bound. A
-/// stand-in GCC prints the file `deps` beside it and then, where the file `more` stands, that
-/// file, and leaves a mark behind a whole write of it. A rule of the bound's bytes, padded with
-/// spaces, gives the digest of its one header; the same rule with one space more is refused by
     std::fs::write(stub.join("deps"), "").unwrap();
     let forced = [
         include.as_os_str(),
@@ -9739,6 +9739,12 @@ fn the_header_digest_reads_the_listing_as_one_rule_and_refuses_each_line_outside
             listing_row("L3")
         )
     );
+}
+
+/// A listing holds at most 1,048,576 bytes, and the read ends one byte past that bound. A
+/// stand-in GCC prints the file `deps` beside it and then, where the file `more` stands, that
+/// file, and leaves a mark behind a whole write of it. A rule of the bound's bytes, padded with
+/// spaces, gives the digest of its one header; the same rule with one space more is refused by
 /// the bound and its row with no digest, also where 4 MiB follow it, and the mark of a whole
 /// write is absent.
 #[test]
@@ -9888,8 +9894,9 @@ fn the_header_digest_reads_a_nul_byte_of_the_listing_as_a_dollar_sign_and_counts
 }
 
 /// The digest script reads the listing in GCC's form and checks its driver first: it gives `cc`
-/// three names to preprocess, and GCC alone gives a number for `__GNUC__` and leaves `__clang__`
-/// and `__clang_version__` as they stand. A stand-in that answers as Clang does, with its
+/// three names to preprocess and reads a listing only where the answer is GCC's, a number for
+/// `__GNUC__` with `__clang__` and `__clang_version__` as they stand. A stand-in that answers as
+/// Clang does, with its
 /// version for the third name, and one that fails are refused by what they answered and row L1,
 /// with no digest, and neither is asked for a listing: the stand-in leaves a mark where it is.
 #[test]
@@ -10615,6 +10622,7 @@ fn target_line(record: &Path) -> (Option<i32>, String) {
         .arg(launcher)
         .args(["native-install", "target-line"])
         .arg(record)
+        .env_remove("BASH_ENV")
         .output()
         .unwrap();
     (

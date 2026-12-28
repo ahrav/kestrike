@@ -3089,8 +3089,8 @@ fn record_refuses_a_flags_query_that_printed_its_line_and_then_failed() {
 
 /// `record` takes its record's target line from the tool's word `target-line`, which reads the
 /// stored bytes of `record`'s copy and refuses a line outside the form in which the crate's
-/// build reads a record. A record whose flags a tab or two spaces part, which the script parted
-/// at every blank and so compared as the install's own line, and one whose line holds a NUL
+/// build reads a record. A record whose flags a tab or two spaces part, which a script that parts
+/// a line at every blank compares as the install's own line, and one whose line holds a NUL
 /// byte, which a command substitution drops, are each refused with the word's line and the
 /// script's, and the record stays as it stood. The same record with single spaces between its
 /// flags is the install's, and `record` writes its lineage.
@@ -4366,6 +4366,9 @@ fn a_prefix_is_replaced_as_the_bytes_it_holds_and_only_behind_a_quote() {
 /// slash or anywhere in a path would hash one of them with the install's. With the install's
 /// forced `rte_config.h` among the flags, the script refuses each of the three directories as
 /// the include root, since `cc` lists the forced include under the install's root, beside it.
+/// The other way round, with the install's root as the include root, each of the three headers
+/// forced in by its path is refused by row L6 as a forced include outside the root, which a
+/// comparison of the root without its slash, as a pattern or anywhere in a path would pass.
 /// The script prints the
 /// digest computed here from the install's own three headers, and with the prefix of a twin that
 /// includes the same headers as the record's, the twin's raw digest. Where `cc` lists no file
@@ -4421,6 +4424,16 @@ fn a_header_beside_an_include_root_with_a_dot_stays_out_of_the_digest() {
         let forced = format!(
             "cc lists the forced include rte_config.h as {}/rte_config.h, outside the include root (row L6 ",
             shown(&root)
+        );
+        refused(&step, &forced);
+        assert_eq!(step.stdout, "", "{}", step.stderr);
+    }
+    for header in &outside {
+        let forcing = format!("-march=native -include {}", shown(header));
+        let step = listed_under(&root, &forcing);
+        let forced = format!(
+            "cc lists the forced include {0} as {0}, outside the include root (row L6 ",
+            shown(header)
         );
         refused(&step, &forced);
         assert_eq!(step.stdout, "", "{}", step.stderr);
@@ -4519,8 +4532,8 @@ fn a_listed_header_whose_name_cc_escapes_is_refused_and_no_file_of_another_name_
     }
 }
 
-/// An install that differs from a record's in a byte outside the quoted lead of its prefix keeps
-/// another digest and is refused. The
+/// The install of this case differs from a record's in one define outside the quoted lead of
+/// its prefix, so its stream of names and bytes is another and it keeps another digest. The
 /// third install holds the first's headers at a prefix of its own with one further define
 /// changed. Digested with the first's prefix as the record's it has another digest than the
 /// record, the one computed here from its files, and `install.sh record` refuses it, names both

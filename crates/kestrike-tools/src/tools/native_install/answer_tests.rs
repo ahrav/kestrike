@@ -2,7 +2,8 @@ use std::fs;
 use std::path::Path;
 
 /// The path, below the checkout's top, of the file that the source `includer` takes as its
-/// module `answer` through a `#[path]` attribute.
+/// module `answer` through a `#[path]` attribute. A path that climbs above the checkout's top
+/// names no file of the checkout and fails the case.
 fn included(top: &Path, includer: &str) -> String {
     let text = fs::read_to_string(top.join(includer)).unwrap();
     let (ahead, _) = text.split_once("\"]\nmod answer;").expect(includer);
@@ -11,7 +12,10 @@ fn included(top: &Path, includer: &str) -> String {
     parts.pop();
     for part in path.split('/') {
         match part {
-            ".." => drop(parts.pop()),
+            ".." => assert!(
+                parts.pop().is_some(),
+                "{includer}: {path} leaves the checkout"
+            ),
             name => parts.push(name),
         }
     }
