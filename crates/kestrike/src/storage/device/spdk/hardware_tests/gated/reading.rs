@@ -154,7 +154,7 @@ use super::super::cell::state;
 use super::super::cell::tools::sha256_of;
 use super::super::cell::units::digest_formed;
 use super::hold::{
-    Header, LINE_LIMIT, PIECE, PUBLICATION, TRIP, Taken, Trip, WRITES, attested, placed,
+    Full, Header, LINE_LIMIT, PIECE, PUBLICATION, TRIP, Taken, Trip, WRITES, attested, placed,
     publications, refuted, summary,
 };
 use super::instant::Instant;
@@ -547,7 +547,7 @@ impl Parked {
 /// no name, and an edge that is no byte a layout's regions begin at: each is a whole number of units,
 /// the delta region begins at or past the first checkpoint slot's unit, and the payload begins at or
 /// past the delta region's first byte.
-pub(crate) fn armed_by(line: &Value) -> Option<(Instant, (u64, u64), bool)> {
+pub(crate) fn armed_by(line: &Value) -> Option<(Instant, (u64, u64), Arm)> {
     let armed = line.get("armed")?.as_object()?;
     let instant = Instant::parse(armed.get("instant")?.as_str()?)?;
     let edge = |name: &str| {
@@ -562,12 +562,34 @@ pub(crate) fn armed_by(line: &Value) -> Option<(Instant, (u64, u64), bool)> {
         None => false,
         Some(word) => word.as_str()? == PUBLICATION,
     };
-    let members = 3 + usize::from(armed.contains_key("behind"));
-    (armed.len() == members && placed && behind == (members == 4)).then_some((
+    // The count of a hold that waited for a full table stands beside a publication alone.
+    let full = match armed.get("full") {
+        None => None,
+        Some(full) => {
+            let full = full.as_object().filter(|full| full.len() == 3 && behind)?;
+            let count = |name: &str| u32::try_from(full.get(name)?.as_u64()?).ok();
+            Some(Full {
+                reads: count("reads")?,
+                writes: count("writes")?,
+                depth: count("depth")?,
+            })
+        }
+    };
+    let stated = usize::from(armed.contains_key("behind")) + usize::from(full.is_some());
+    let whole = armed.len() == 3 + stated && placed;
+    (whole && behind == armed.contains_key("behind")).then_some((
         instant,
         (delta, payload),
-        behind,
+        Arm { behind, full },
     ))
+}
+
+/// What the line of a record's arming states beside the regions: whether the hold waited for a
+/// publication, and the count it waited for where it is a hold of a loaded tenure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Arm {
+    pub(crate) behind: bool,
+    pub(crate) full: Option<Full>,
 }
 
 /// `parked` is the hold that `line`, a hold's line of the record, states: `None` for a line of another form,
@@ -1141,7 +1163,7 @@ pub(crate) fn replay_within(
     let mut reach: Option<(u64, usize)> = None;
     // The regions the record's hold was armed by, where the record's first line behind its header
     // states them.
-    let mut regions: Option<((u64, u64), bool)> = None;
+    let mut regions: Option<((u64, u64), Arm)> = None;
     for (at, line) in lines.enumerate() {
         let Some(line) = line.strip_suffix(b"\n") else {
             // A last line with no line feed is an append the tenure's end cut. The wrapper appends no line
@@ -1264,15 +1286,15 @@ pub(crate) fn replay_within(
     let ahead = &writes[..landed.unwrap_or(writes.len())];
     let mut counted = None;
     if let Some(hold) = &parked {
-        let Some((regions, behind)) = regions else {
+        let Some((regions, arm)) = regions else {
             return Err(format!(
                 "{WRITES} states a hold and no line of the regions its hold was armed by"
             ));
         };
-        if behind {
+        if arm.behind {
             let taken = took(&writes);
             let held = ((hold.start, hold.len), ahead.len());
-            counted = publications(&header, regions, &taken, held);
+            counted = publications(&header, regions, &taken, held, arm.full);
             if counted.is_none() {
                 return Err(format!(
                     "{WRITES} states the hold of a write that is not the first its state names \
@@ -1304,7 +1326,8 @@ pub(crate) fn replay_within(
         landed,
         stood,
         published: counted,
-        pointed: regions.is_some_and(|(_, behind)| behind),
+        pointed: regions.is_some_and(|(_, arm)| arm.behind),
+        full: regions.and_then(|(_, arm)| arm.full),
         reach,
         sha256: sha256_of(record),
     })
@@ -2616,6 +2639,9 @@ pub(crate) struct Replay {
     /// for a hold whose `armed` line states `behind`.
     pub(crate) published: Option<u64>,
     pub(crate) pointed: bool,
+    /// The count the record's hold waited for, where its `armed` line states one: the hold of a tenure
+    /// whose load filled the command table.
+    pub(crate) full: Option<Full>,
     /// The furthest byte a line of the record states, as the byte behind it, with the number of the first
     /// line that states it: a write's line, a read's line, a hold's line and the line of an arming that
     /// ended with no hold each state a range. `None` for a record with no such line. The wrapper

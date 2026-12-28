@@ -3738,6 +3738,7 @@ fn a_trip_record_of_no_device_range_or_of_another_shape_than_its_state_s_is_none
             false => Trip::prefixes(&held(len)),
         },
         removed: Vec::new(),
+        table: None,
     };
     let whole = stated(Instant::ActivationWrite, 8 * UNIT, UNIT);
     assert_eq!(Trip::parse(&whole.line()), Some(whole.clone()));
@@ -3885,6 +3886,7 @@ fn a_trip_record_s_prefixes_are_exactly_the_shorter_lengths_of_a_landed_hold_s_p
         new: vec![sha256_of(b"the held write's bytes")],
         prefixes: Trip::prefixes(&bytes),
         removed: Vec::new(),
+        table: None,
     };
     let entries = &landed.prefixes;
     let places: Vec<(u64, u32)> = (entries.iter())

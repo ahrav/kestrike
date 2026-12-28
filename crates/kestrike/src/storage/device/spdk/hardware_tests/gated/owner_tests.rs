@@ -227,6 +227,7 @@ pub(super) fn widened(shape: &Shape) -> Wide<'_> {
     Wide {
         shape,
         width: shape.concurrency,
+        ruled: None,
     }
 }
 
@@ -315,6 +316,10 @@ pub(super) struct Run<'r> {
     pub(super) shape: Shape,
     /// The PUT width the tenure's `Gated` carries; the shape's own concurrency where it is `None`.
     pub(super) width: Option<u32>,
+    /// The result of the attach shape's rule that the tenure's wide shape carries.
+    pub(super) ruled: Option<super::sizing::Ruled>,
+    /// The load the tenure's `Gated` carries.
+    pub(super) load: Option<super::load::Plan>,
     pub(super) stop: Option<&'r AtomicBool>,
     pub(super) requested: Option<&'r AtomicBool>,
     /// The live stop the tenure's `Gated` reads; the rig's `requested` flag where it is `None`.
@@ -388,6 +393,8 @@ impl Run<'_> {
             publish: &put,
             shape: shape(),
             width: None,
+            ruled: None,
+            load: None,
             stop: None,
             requested: None,
             asked: None,
@@ -428,6 +435,7 @@ where
     let wide = Wide {
         width: run.width.unwrap_or(shape.concurrency),
         shape: &shape,
+        ruled: run.ruled,
     };
     let _inline = Flag::set(&crate::storage::INLINE_RECOVERY);
     let tenured = std::thread::scope(|threads| {
@@ -472,6 +480,7 @@ where
                 launch: run.launch.clone(),
                 endings: run.endings,
                 successor: run.successor,
+                load: run.load,
                 clock: run.clock,
             },
         )
@@ -1399,16 +1408,19 @@ fn a_refused_gated_start_of_the_adapter_ends_the_tenure_under_its_code_with_no_d
 /// The serving turn tells its watch that the tenure ends on the owner's thread where the duties' turn of that
 /// turn returned an exit or the drain is latched. The incarnation runs the duties' turn itself and hands the
 /// hook no exit, so the gated owner reads the flag that the point of a duties' exit set ahead of the hook. This
-/// case holds the two source lines of that wiring.
+/// case holds the two source lines of that wiring, and the one line more by which the sampler of a loaded
+/// tenure's command table reads the same end beside the live stop.
 #[test]
 fn the_serving_turn_s_watch_reads_a_duties_exit_from_its_point_beside_the_latched_drain() {
     use crate::oracle::guard_tests::tokens;
     let owner = tokens(include_str!("owner.rs")).concat();
     let set = "Point::DutyEnds=>duty_ends.set(true),";
     let read = "ending:duty_ended.get()||serving.drain.is_some(),";
+    let sampled = "ending:duty_ended.get()||serving.drain.is_some()||stopped(),";
     assert_eq!(owner.matches(set).count(), 1);
     assert_eq!(owner.matches(read).count(), 1);
-    assert_eq!(owner.matches("duty_ended.get()").count(), 1);
+    assert_eq!(owner.matches(sampled).count(), 1);
+    assert_eq!(owner.matches("duty_ended.get()").count(), 2);
 }
 
 #[test]
@@ -1772,6 +1784,7 @@ fn a_layout_laid_at_a_width_of_two_carries_a_wider_tenure_only_where_twice_the_k
         let wide = Wide {
             shape: &shape,
             width,
+            ruled: None,
         };
         sizing::sized(&wide, PATTERN, &BOUNDS).unwrap().layout
     };

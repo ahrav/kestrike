@@ -77,6 +77,20 @@ pub(crate) const MAX_PACE_MS: u64 = 60_000;
 pub(crate) const ASK_PERIOD_US: u64 = 10_000;
 /// The word of a record that answers an ask.
 pub(crate) const ASKED: &str = "asked";
+/// The short names of the two variables that state the volume's rate, and of the variable that states the
+/// refills of the load.
+pub(crate) const IOPS: &str = "VOLUME_IOPS";
+pub(crate) const THROUGHPUT: &str = "VOLUME_BYTES_PER_SEC";
+pub(crate) const LOAD: &str = "LOAD_FILLS";
+
+/// The rate stated of the cell's volume: the operations and the bytes it completes in a second, as the host
+/// configuration's `volume_iops` and `volume_bytes_per_sec` state them. Each is above 0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Rate {
+    pub(crate) operations: u64,
+    pub(crate) bytes: u64,
+}
 
 /// The instant of a cycle's kill. The two held instants park the owner; `Streaming` leaves it serving. A record
 /// holds an instant as its word.
@@ -139,13 +153,20 @@ impl From<Instant> for String {
 }
 
 /// What a gated command is given of its cycle's crash: the instant, and the stream's rounds and pace. Beside them
-/// it holds whether the start's words arm the record of the owner's endings.
+/// it holds whether the start's words arm the record of the owner's endings, the rate stated of the volume and
+/// the refills of the load.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Given {
     pub(crate) instant: Option<Instant>,
     pub(crate) rounds: u64,
     pub(crate) pace_ms: u64,
     pub(crate) endings: bool,
+    /// The rate stated of the volume. Under it the owner of a volume that several hosts reach attaches in the
+    /// shape the attach shape's rule derives ([`super::sizing::ruled`]); `None` leaves the exercise's own shape.
+    pub(crate) rate: Option<Rate>,
+    /// The refills the load sends at the most while it keeps the command table full ([`super::load`]); 0 runs no
+    /// load. A count above 0 stands beside a rate alone, and beside no stream.
+    pub(crate) load: u64,
 }
 
 impl Default for Given {
@@ -155,6 +176,8 @@ impl Default for Given {
             rounds: DEFAULT_ROUNDS,
             pace_ms: DEFAULT_PACE_MS,
             endings: false,
+            rate: None,
+            load: 0,
         }
     }
 }
@@ -236,9 +259,23 @@ impl Given {
             }
             (instant, point) => instant.or(point.map(Instant::Point)),
         };
+        let (rate, load) = Self::loaded(&reader)?;
+        let filling = matches!(instant, None | Some(Instant::Point(State::SegmentWrite)));
+        if load != 0 && !filling {
+            // A hold waits for a full table at the kept payload write alone: a landed write's completion
+            // and a delta block wait behind completions the wrapper withholds while the table fills.
+            let beside = format!(
+                "a count beside no instant, or beside the point {} of {}",
+                State::SegmentWrite.name(),
+                Reader::name(POINT)
+            );
+            return Err(admits(LOAD, &beside));
+        }
         if instant != Some(Instant::Streaming) {
             return Ok(Self {
                 instant,
+                rate,
+                load,
                 ..Self::default()
             });
         }
@@ -256,8 +293,48 @@ impl Given {
             instant,
             rounds,
             pace_ms,
+            rate,
             ..Self::default()
         })
+    }
+
+    /// `loaded` reads the volume's rate and the load's refills. An unset or empty variable is absent: no rate,
+    /// and a load of 0.
+    ///
+    /// # Errors
+    ///
+    /// `loaded` returns the variable's name with the values it admits: for text that is no whole number above
+    /// 0, for one of the rate's two variables without the other, and for a load with no rate.
+    fn loaded(reader: &Reader<'_>) -> Result<(Option<Rate>, u64), String> {
+        let above = "a whole number above 0";
+        let count = |short: &str| -> Result<Option<u64>, String> {
+            let Some(text) = reader.set(short)?.filter(|text| !text.is_empty()) else {
+                return Ok(None);
+            };
+            let number = Reader(&|_| Some(text.clone().into())).number(short);
+            match number {
+                Ok(number) if number > 0 => Ok(Some(number)),
+                _ => Err(admits(short, above)),
+            }
+        };
+        let rate = match (count(IOPS)?, count(THROUGHPUT)?) {
+            (Some(operations), Some(bytes)) => Some(Rate { operations, bytes }),
+            (None, None) => None,
+            (Some(_), None) => {
+                let beside = format!("{above} beside {}", Reader::name(IOPS));
+                return Err(admits(THROUGHPUT, &beside));
+            }
+            (None, Some(_)) => {
+                let beside = format!("{above} beside {}", Reader::name(THROUGHPUT));
+                return Err(admits(IOPS, &beside));
+            }
+        };
+        let load = count(LOAD)?.unwrap_or(0);
+        if load != 0 && rate.is_none() {
+            let beside = format!("a count beside {} alone", Reader::name(IOPS));
+            return Err(admits(LOAD, &beside));
+        }
+        Ok((rate, load))
     }
 
     /// `recording` is `self` with the record of the owner's endings as `var` words it: `record` arms it, and an
@@ -277,7 +354,8 @@ impl Given {
     }
 
     /// `passed` is what `start` hands its owner's unit: the point's word, or the instant's word and beside
-    /// `streaming` the stream's rounds, which size the tenure, and its pace; and the endings record's word where
+    /// `streaming` the stream's rounds, which size the tenure, and its pace; the rate's two words and the
+    /// load's count, which shape and size the tenure; and the endings record's word where
     /// the start's words arm that record.
     pub(crate) fn passed(&self) -> Vec<(String, String)> {
         let mut passed = Vec::new();
@@ -297,12 +375,22 @@ impl Given {
         if self.endings {
             passed.push((Reader::name(ENDINGS), RECORD.to_owned()));
         }
+        if let Some(rate) = self.rate {
+            passed.push((Reader::name(IOPS), rate.operations.to_string()));
+            passed.push((Reader::name(THROUGHPUT), rate.bytes.to_string()));
+        }
+        if self.load != 0 {
+            passed.push((Reader::name(LOAD), self.load.to_string()));
+        }
         passed
     }
 
-    /// The full names of the crash's four variables, which a unit unsets where `start` passes none.
+    /// The full names of the crash's four variables, of the rate's two and of the load's, which a unit unsets
+    /// where `start` passes none.
     pub(crate) fn names() -> Vec<String> {
-        [INSTANT, ROUNDS, PACE, POINT].map(Reader::name).to_vec()
+        [INSTANT, ROUNDS, PACE, POINT, IOPS, THROUGHPUT, LOAD]
+            .map(Reader::name)
+            .to_vec()
     }
 
     /// The rounds of the stream that sizes the tenure: `rounds` beside `streaming`, and 0 beside every other
@@ -327,10 +415,12 @@ impl Given {
         }
     }
 
-    /// The refills a stream of this instant sends behind `acts`: `rounds` for each key that [`refilled`] counts
-    /// beside `streaming`, and 0 beside every other instant. `None` where the count passes `u64`.
+    /// The refills a tenure of this crash sends behind `acts`: a stream's `rounds` for each key that
+    /// [`refilled`] counts beside `streaming`, and beside every other instant the load's count, which is 0
+    /// where the words name no load. `None` where the count passes `u64`.
     pub(crate) fn refills(&self, acts: &Pattern) -> Option<u64> {
-        self.streamed().checked_mul(refilled(acts))
+        let stream = self.streamed().checked_mul(refilled(acts))?;
+        stream.checked_add(self.load)
     }
 }
 
@@ -527,8 +617,9 @@ pub(crate) fn same_stream(dir: &Path, base: &Base, given: &Given) -> Result<(), 
     ))
 }
 
-/// The record `cell-armed.<ordinal>` of a gated start that was given an instant: the word, and beside `streaming`
-/// the stream's rounds and pace.
+/// The record `cell-armed.<ordinal>` of a gated start that was given an instant: the word, beside `streaming`
+/// the stream's rounds and pace, and the volume's rate and the load's refills where the start's words stated
+/// them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Armed {
@@ -539,6 +630,12 @@ pub(crate) struct Armed {
     pub(crate) instant: Instant,
     pub(crate) rounds: Option<u64>,
     pub(crate) pace_ms: Option<u64>,
+    /// The rate the start's words stated of the volume, and the refills of its load. A record of a start
+    /// that stated neither holds neither member.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) rate: Option<Rate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) load: Option<u64>,
 }
 
 impl Armed {
@@ -555,6 +652,8 @@ impl Armed {
             instant,
             rounds: streaming.then_some(given.rounds),
             pace_ms: streaming.then_some(given.pace_ms),
+            rate: given.rate,
+            load: (given.load != 0).then_some(given.load),
         })
     }
 
@@ -584,12 +683,13 @@ impl Armed {
         }
     }
 
-    /// Whether `given` is what the start was armed with: the same instant, and beside `streaming` the same rounds
-    /// and pace.
+    /// Whether `given` is what the start was armed with: the same instant, beside `streaming` the same rounds
+    /// and pace, and the same rate and load.
     pub(crate) fn holds(&self, given: &Given) -> bool {
         let stream = (Some(given.rounds), Some(given.pace_ms));
         Some(self.instant) == given.instant
             && (self.instant != Instant::Streaming || (self.rounds, self.pace_ms) == stream)
+            && (self.rate, self.load.unwrap_or(0)) == (given.rate, given.load)
     }
 
     /// `lodged` publishes the armed record of start `ordinal` that was given `given`, and none for a start that

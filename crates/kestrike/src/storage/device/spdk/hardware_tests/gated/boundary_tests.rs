@@ -1623,3 +1623,90 @@ fn a_directory_that_takes_the_copy_s_name_behind_its_creation_gets_no_entry_and_
     std::fs::remove_dir_all(&taken).unwrap();
     std::fs::remove_dir(&aside).unwrap();
 }
+
+/// The words of a former whose volume states 16,000 operations and 1,000 MiB a second and whose load sends
+/// 96 refills: the rule's table of 192 slots reads full at 128 read commands and 32 payload writes.
+fn loaded_words() -> HashMap<String, OsString> {
+    words(&[
+        ("VOLUME_IOPS", "16000"),
+        ("VOLUME_BYTES_PER_SEC", "1048576000"),
+        ("LOAD_FILLS", "96"),
+    ])
+}
+
+/// `tabled` writes the table record of the former's start: one window of two turns whose pending read
+/// commands and payload writes read `held`, closed 500 us behind its last turn.
+fn tabled(former: &Former, held: [(u64, u64); 2], stop_requested: bool) {
+    use super::load::Tally;
+    use super::table::{Pending, Sampler, Seen};
+    let base = &former.exercise.base;
+    let mut sampler = Sampler::new(
+        former.dir(),
+        (&base.run, base.cycle, 1, OPENED),
+        (128, 32, 192),
+    );
+    let turn = |now_us: u64, (reads, writes): (u64, u64), ending: bool| Seen {
+        now_us,
+        pending: Pending {
+            reads,
+            writes,
+            metadata: 0,
+            commands: reads + writes,
+            free: 192 - reads - writes,
+        },
+        load: Tally::default(),
+        ending,
+        stop_requested: ending && stop_requested,
+    };
+    sampler.turn(&turn(1_000, held[0], false), &super::endings::filed);
+    sampler.turn(&turn(2_000, held[1], false), &super::endings::filed);
+    sampler.turn(&turn(2_500, (0, 0), true), &super::endings::filed);
+}
+
+/// A `mark` whose words state a load judges the former's table record ahead of its boundary record. Where the
+/// closing window reached the rule's count it prints `TABLE` with the count, the window and its age, and then
+/// the boundary record. Where the record is void it exits 1 with the reason and leaves no boundary record, so
+/// no check of the successor has a boundary to pass the takeover by: a window that peaked one command under
+/// the count, a tenure that ended on a requested stop, and no record at all. A `mark` whose words state no
+/// load beside a table record exits 2: the record shows that the last start ran one.
+#[test]
+fn mark_prints_the_table_of_a_loaded_former_and_leaves_no_boundary_where_its_record_is_void() {
+    let full = Former::new();
+    full.filled(full.acts.acts().len());
+    tabled(&full, [(120, 30), (128, 32)], false);
+    let (exit, out) = full.mark(&loaded_words());
+    let line = full.record().expect("the boundary record");
+    let table = json!({
+        "reads": 128, "writes": 32, "depth": 192, "low": 150, "high": 160,
+        "last": {"reads": 128, "writes": 32, "metadata": 0, "commands": 160, "free": 32},
+        "turns": 2, "age_us": 500,
+        "load": {"reads": 0, "hits": 0, "refills": 0, "acked": 0},
+    });
+    assert_eq!(
+        (exit, out),
+        (0, format!("\nTABLE {table}\n\nBOUNDARY {line}"))
+    );
+
+    let voids: [(&str, Option<([(u64, u64); 2], bool)>); 3] = [
+        ("one under the count", Some(([(127, 32), (128, 31)], false))),
+        ("a requested stop", Some(([(128, 32), (128, 32)], true))),
+        ("no record", None),
+    ];
+    for (row, record) in voids {
+        let former = Former::new();
+        former.filled(former.acts.acts().len());
+        if let Some((held, stopped)) = record {
+            tabled(&former, held, stopped);
+        }
+        let (exit, out) = former.mark(&loaded_words());
+        assert_eq!((exit, out.as_str()), (1, ""), "{row}");
+        assert_eq!(former.record(), None, "{row}: no boundary record");
+    }
+
+    let unworded = Former::new();
+    unworded.filled(unworded.acts.acts().len());
+    tabled(&unworded, [(128, 32), (128, 32)], false);
+    let (exit, out) = unworded.mark(&words(&[]));
+    assert_eq!((exit, out.as_str()), (2, ""));
+    assert_eq!(unworded.record(), None);
+}

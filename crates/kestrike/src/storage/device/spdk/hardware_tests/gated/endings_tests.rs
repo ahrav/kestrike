@@ -478,6 +478,9 @@ fn the_word_record_arms_the_record_and_reaches_the_unit_only_where_set_and_anoth
         "KESTRIKE_CELL_STREAM_ROUNDS",
         "KESTRIKE_CELL_STREAM_PACE_MS",
         "KESTRIKE_CELL_POINT",
+        "KESTRIKE_CELL_VOLUME_IOPS",
+        "KESTRIKE_CELL_VOLUME_BYTES_PER_SEC",
+        "KESTRIKE_CELL_LOAD_FILLS",
         "KESTRIKE_CELL_ENDINGS",
         "KESTRIKE_CELL_ARM",
         "KESTRIKE_CELL_CLOCK",
@@ -500,6 +503,9 @@ fn the_word_record_arms_the_record_and_reaches_the_unit_only_where_set_and_anoth
     let read = [
         "KESTRIKE_CELL_INSTANT",
         "KESTRIKE_CELL_POINT",
+        "KESTRIKE_CELL_VOLUME_IOPS",
+        "KESTRIKE_CELL_VOLUME_BYTES_PER_SEC",
+        "KESTRIKE_CELL_LOAD_FILLS",
         "KESTRIKE_CELL_ENDINGS",
     ];
     assert_eq!(behind_start, read, "the start");

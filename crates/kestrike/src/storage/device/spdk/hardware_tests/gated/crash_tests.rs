@@ -49,17 +49,75 @@ struct Cycle {
     setup: Setup,
     exercise: Exercise,
     acts: Acts,
+    /// The tenures of a cycle whose words state a rate and a load, and `None` for every other cycle.
+    loaded: Option<Loaded>,
+}
+
+/// What a loaded cycle's tenures run under: the shape with the record of the rule's result, that result with
+/// the load's refills, and the words that state them.
+struct Loaded {
+    shape: super::super::cell::owner::Shape,
+    ruled: super::sizing::Ruled,
+    given: Given,
 }
 
 impl Cycle {
     fn new() -> Self {
+        Self::keyed(KEYS)
+    }
+
+    /// A cycle of `keys` keys whose tenures run under `given`'s rate and load, over a volume of 256 MiB.
+    fn loaded(keys: u64, given: Given) -> Self {
+        let roomy = super::super::cell::owner::Shape {
+            bytes: 1 << 28,
+            keys: 2 * keys,
+            ..shape()
+        };
+        let (shape, ruled) = super::sizing::ruled_as(roomy, &given).unwrap();
+        let ruled = ruled.expect("the words state a rate");
+        Self {
+            loaded: Some(Loaded {
+                shape,
+                ruled,
+                given,
+            }),
+            ..Self::keyed(keys)
+        }
+    }
+
+    /// The shape, the PUT width and the rule's result of the cycle's tenures: the fixture's own where the
+    /// cycle is not loaded.
+    fn tenured(
+        &self,
+    ) -> (
+        super::super::cell::owner::Shape,
+        u32,
+        Option<super::sizing::Ruled>,
+    ) {
+        match &self.loaded {
+            Some(loaded) => (
+                loaded.shape.clone(),
+                loaded.ruled.shaped.puts,
+                Some(loaded.ruled),
+            ),
+            None => (shape(), shape().concurrency, None),
+        }
+    }
+
+    /// The fills and invalidations a tenure of the cycle is sized for: the pattern's, with the load's refills.
+    fn sized_for(&self) -> super::sizing::Pattern {
+        let refills = self.loaded.as_ref().map_or(0, |loaded| loaded.given.load);
+        counted(&self.acts).refilling(refills).unwrap()
+    }
+
+    fn keyed(keys: u64) -> Self {
         let setup = owner_setup();
         super::owner_tests::bind_alone(&setup);
         let exercise = Exercise {
             base: based(&setup.state),
             workload: Path::new(env!("CARGO_MANIFEST_DIR")).join(FIXTURE),
             seed: SEED,
-            keys: KEYS,
+            keys,
             event: Event::Plain,
             arm: Arm::Event,
             peer: None,
@@ -77,6 +135,7 @@ impl Cycle {
             setup,
             exercise,
             acts,
+            loaded: None,
         }
     }
 

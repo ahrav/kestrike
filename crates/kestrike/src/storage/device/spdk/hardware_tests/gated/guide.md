@@ -227,7 +227,8 @@ the cache's own owner.
 - The workload file's `rates.concurrency` is the tenure's PUT width, and `start` exits 2 for a width above 15,
   ahead of its launch and of the device's bind, as the owner does ahead of its tenure: the arena a gated tenure
   places holds 16 receive-write buffers at every width, and a width needs one for each PUT of its cap, the width
-  and 2 at the least, and one more.
+  and 2 at the least, and one more. Under a stated rate the PUT cap and the arena are the rule's, as
+  [the full command table](#a-full-command-table-at-a-takeover-and-at-a-kill) states.
 - An order that reads the owner's statuses sets `KESTRIKE_CELL_ENDINGS=record` on the cycle's gated `start`
   steps, and a gated run copies each `cell-endings.<start>` beside the ledger; the wipe removes them. A
   missing file is no zero, and no comparison of times joins an armed run with an
@@ -1733,6 +1734,157 @@ passes.
 A pass shows that a process was killed while the device kept its power, and that the next start opened
 warm and answered a recovered key with its bytes. It shows no torn command, no lost device cache and no
 power cut.
+
+## A full command table at a takeover and at a kill
+
+On the network-disk kind three more words make a cycle's owner attach in the shape the product's start plan
+gives a volume of a stated rate, and make it keep that shape's command table full. A `start`, its owner, the
+crash exercise's `fill` and `mark` read them under either arm. Unset, every command runs as the sections above
+state it.
+
+| Variable | Value |
+| --- | --- |
+| `KESTRIKE_CELL_VOLUME_IOPS`, `KESTRIKE_CELL_VOLUME_BYTES_PER_SEC` | unset or empty, or the operations and the bytes the volume completes in a second, as the owner file's `volume_iops` and `volume_bytes_per_sec` state them: each a whole number above 0, both or neither. One without the other exits 2, and so do both on a build that serves a kind one host reaches. |
+| `KESTRIKE_CELL_LOAD_FILLS` | unset or empty, or the refills the load sends at the most: a whole number above 0, beside the two words of the rate. It stands beside no instant, or beside `KESTRIKE_CELL_POINT=segment-write`; beside another point or a word of `KESTRIKE_CELL_INSTANT` it exits 2. |
+
+Each start of a cycle carries the three words as the cycle's first start read them: they size the layout the
+first tenure seeds, and a start that sizes another is refused `sizing-carried`. A `fill` and a `mark` whose
+words state another rate or load than the start's exit 2.
+
+**The shape.** Under a rate the owner takes its shape from the one rule the product's start plan takes it from,
+`AttachShape::derive` in `crates/kestrike/src/storage/device/shape.rs`, under the grant the kind's driver is
+expected to give (a queue of 192 commands of 262,144 bytes), the gated owner's reservation limits (2 commands
+and a Report deadline of 1 s) and the bytes a host grants an owner (64 MiB of response buffers and 24 MiB of
+receive-write buffers). The volume completes the lesser of its operations and of its bytes over 262,144 in a
+second, and the table holds at most the commands of half the Report deadline. At 384 such commands a second or
+more the result is a table of 192 slots: 128 read commands for 128 GETs, 1 metadata command, 2 reservation
+commands and 61 write commands, with 32 PUTs. The tenure's storage, its arena and its endpoint take each count
+from that result: 128 read operations, lease and right limits for 160 requests, 256 response buffers, 96
+receive-write buffers and 16 maintenance buffers of 262,144 bytes (368 buffers, 96,468,992 bytes of hugepages
+beside the reservation pool), and an endpoint of 32 PUTs beside 128 GETs. The PUT cap is the rule's: the
+workload's `rates.concurrency` gives no width under a rate, and the refusal of a width above 15 does not apply.
+A rate under 384 commands a second lowers the table (300 a second: 150 slots, 111 read commands, 32 PUTs), and
+one under 32 a second is refused with the rule's refusal and both variables' names, since its table would stand
+under the kind's 16 slots.
+
+**The count.** The table reads full where the pending read commands and payload writes together reach the
+result's read commands plus the writes its PUTs hold open: 128 + 32 = 160 of the 192 slots. A GET holds one
+read command, since an object is one extent and an extent one command at this buffer length, and a PUT writes
+one command, so no GET and no PUT can hold one of the other 32 slots: the metadata command, the two reservation
+commands and the 29 write commands the PUTs do not reach. At a lower rate the count is that table's, 143 at 300
+commands a second. Each judge below takes the count from the rule under the cycle's own words.
+
+**The load.** The owner of the cycle's first tenure runs the load through its own wire, beside the one act of
+the channel. It begins on the turn that finds every act of the pattern acknowledged and none in flight, so
+`fill` first sends the pattern as it always does, one act at a time, and the ledger holds the pattern's rows in
+the pattern's order. From then on the wire keeps 128 reads and 32 refills open at once, and opens none
+while an act of the channel is in flight, so a command's act is never held off by the load. A read and a refill
+name a key whose last acknowledged act is a fill, at that fill's version, so a refill carries the bytes of a
+row the ledger already holds: the load opens no version the ledger lacks, writes no ledger row and counts among
+no act of the owner's record. One refill a key is open at a time, so the pattern must leave at least 32 keys
+whose last act is a fill, or `start` exits 2 with `KESTRIKE_CELL_KEYS` named; 64 keys do. A read of the load
+that completes with other bytes than its key's row holds ends the tenure as a fault of the operations. Each
+refill costs the tenure a delta block and a slot for a retired object until its end, so the count sizes the
+layout as a stream's rounds do. The slot pool holds the shape's keys (twice the key count), the 32 PUTs, the
+slots for retired objects, 120 under `verification/measurement/targets/workload-ebs.json`, one more for each
+refill, and one; it must stay at or under the capture's 4,096 slots, which leaves 3,815 refills at 64 keys. Once
+the refills are spent the reads go on and the writes end, and the table no longer reads full. A tenure that
+stands behind an earlier start of its cycle sizes for the load and runs none.
+
+**The kill.** A cycle is the crash exercise's cycle at a point: `prepare`, `start`, `fill`, `kill`, the host's
+restart on a host with no IOMMU, `start`, `reuse`, `check` and `stop`, with `KESTRIKE_CELL_POINT=segment-write`
+and the three words on both starts and on `fill`. The hold of such a cycle waits for the count. It takes the
+first payload write that reaches the recording wrapper while the read commands the wrapper passed on and has
+not handed back stand at 128 and the payload writes, that write among them, at 32, and it keeps that write
+from the device. Two things bring the table there. A payload write that would be the 32nd while fewer than 128
+read commands stand is answered as behind a full queue, and the cache submits it again. And from the turn the
+pending read commands and payload writes pass half the count, the wrapper hands the cache no completion: what
+the driver completes waits in its order, so each read and each write the load opens stays pending. The stall
+ends at the hold. A table that does not fill inside 16,777,216 picks ends the arming behind an `unheld` line,
+the completions flow again, and `fill` ends 1 at its limit with no `HELD`.
+
+The `armed` line of `cell-writes` states the count the hold waited for, `"full":{"reads":128,"writes":32,
+"depth":192}`, beside `"behind":"publication"`, and the replay holds such a hold to a payload write behind a
+publication, whichever it is: the record states no read, so it does not show which write stood at the count.
+The armed record `cell-armed.<ordinal>` states `rate`, the two rates, and `load`, the refills. The trip record
+gains the member `table`:
+
+| Member | Value |
+| --- | --- |
+| `depth` | the table's slots |
+| `reads` | read commands the wrapper passed on and has not handed back |
+| `writes` | payload writes of the same state, with the kept write, which holds its slot though no driver took it |
+| `metadata` | writes that start ahead of the payload: delta blocks, checkpoint units and root slots |
+| `reservations` | reservation commands |
+| `free` | `depth` less the four counts |
+| `at_us` | the cell clock's reading at the hold, in microseconds, or null where the clock gave none |
+
+The count reaches the disk ahead of the signal by the order the hold already keeps: the wrapper appends the
+hold's line, publishes `cell-trip` as a confirmed record and parks, `fill` prints `INSTANT` only behind the
+confirmed record, and `kill` is started behind that line. The owner's one thread is parked from the publish on
+and picks no completion, so the table at the SIGKILL is the table the record states, and the signal cuts no
+write of it. Commands the device completed meanwhile stand unpicked in the driver's queue: the record counts
+what the owner held, not what the device still owed.
+
+`gated::crash::check` reads the interrupted start's armed record. Where it states a load, the cycle is void,
+with exit 1, no `RESULT` and a reason under `no_result` that opens with `void: `, at the first of these: the
+armed record states no rate, or one the rule refuses; `cell-writes` states a hold that waited for no count, or
+for another than the rule's under that rate; `cell-trip` states no `table`; the table's `reads` and `writes`
+together stand under the count. A void cycle is no result of a kill at a full table and no other result
+either. Behind those the rules of a point's cycle hold as they stand, and the report's `point` gains `table`,
+the trip record's member. The second start runs no load, so `reuse` and the check read and refill one key at
+a time, as in every cycle.
+
+**The takeover.** The steps are those of "The takeover's cases", with the three words on the former's `start`,
+on `mark` and on the successor's `successor_start`, and no point. The former's `fill` is the cell's own and
+returns behind the pattern's last acknowledgment, where the load begins; the caller asks for the detach as
+that `fill` returns. The detach is the provider's and comes at no turn the owner chooses, so the owner states
+its table as its turns read it, in `cell-table.<ordinal>` of the state directory: a first line of the tenure
+(`run`, `cycle`, `ordinal`, `session`), the count (`reads`, `writes`, `depth`) and `period_us`, and then one
+line for each 10,000 us of the turn clock in which the load ran:
+
+| Member | Value |
+| --- | --- |
+| `from_us`, `to_us`, `turns` | the turn clock's readings of the window's first and last turn, and the count of its turns |
+| `low`, `high` | the lowest and the highest count of pending read commands and payload writes together among those turns |
+| `last` | the last turn's `reads`, `writes` and `metadata` (commands the volume's report counts submitted and not ended), `commands` (the table's pending and abandoned commands) and `free` (the depth less `commands`) |
+| `load` | the load's `reads` that ended and the `hits` among them, and its `refills` sent and `acked` |
+| `closing` | on the record's last line alone: `ended_us`, the reading of the first turn that read the tenure ending, and `stop_requested`, whether a stop of the tenure was requested by then |
+
+Each line is one whole append of a turn that read no end of the tenure, so it stands in the file ahead of
+whatever ends the tenure behind that turn. The owner does not sync it: the state directory stands on the
+host's system disk, which the detach does not reach, and the file outlives the owner's process; a host that
+loses its power may lose the last lines. The closing line states the window of the turns ahead of the ending
+turn, and that turn's own count enters no line.
+
+`mark` judges the record ahead of its boundary record. Where its words state a load, it takes the record of
+the last start only where the first line states that start and the rule's count under `mark`'s own words, the
+last line is a closing line that states no requested stop, that line's `high` reaches the count, and
+`ended_us` stands at most 20,000 us behind `to_us`. It then prints one line `TABLE` ahead of `BOUNDARY`: the
+count, the closing window's `low`, `high`, `last` and `turns`, `age_us` (`ended_us` less `to_us`) and `load`.
+Every other record is void: `mark` prints the reason, which opens with `void: `, on the error stream, exits 1
+and lays no boundary record, so no `check` on the successor's host has a boundary to pass the takeover by. A
+`mark` whose words state no load beside a `cell-table` of the last start exits 2. The `check` on the
+successor's host is the cell's, unchanged: the former's pattern stands whole in its ledger ahead of the load,
+so the check excuses no key for a cut act and owes a hit of every key whose last line is a fill. An open
+refill at the detach left the old copy or the new one of the same key, version and bytes, and is no ground to
+excuse a miss.
+
+A takeover reads full only where the device leaves while the refills last. At a full table the payload
+writes complete at about a fifth of the volume's rate, so 3,815 refills last about 1.2 s on a volume of 16,000
+commands a second and about 6 s at 3,000; whether a detach lands inside that on a given volume is not
+established. A run where it does not is void and is run again. The `high` of a window is the peak of its
+turns: a closing window shows that the table reached the count inside the 20,000 us ahead of the end, and
+`low` and `last` show how far under it the other turns stood.
+
+**One run of each on `ebs`.** Both take `KESTRIKE_CELL_KEYS=64`, `KESTRIKE_CELL_VOLUME_IOPS` and
+`KESTRIKE_CELL_VOLUME_BYTES_PER_SEC` as the volume was created, and the cell's own words. For the kill:
+`KESTRIKE_CELL_POINT=segment-write KESTRIKE_CELL_LOAD_FILLS=512` on both starts and on `fill`; `fill` until its
+`INSTANT` line, then `kill`, the restart where the host has no IOMMU, `start`, `reuse`, `check`, `stop`. The run
+is one at a full table where `check` exits 0 and the `point.table` of its report states `reads` and `writes`
+that sum to the count. For the takeover: `KESTRIKE_CELL_LOAD_FILLS=3815` on the former's `start`, on `mark` and
+on `successor_start`; the detach is asked as the former's `fill` returns; `mark` must print `TABLE`, and the
+first `check` on the successor's host must exit 0.
 
 ## The cases on a disk that one host reaches
 

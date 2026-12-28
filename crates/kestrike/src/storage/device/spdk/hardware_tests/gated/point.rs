@@ -10,6 +10,11 @@
 //!   already `Err`.
 //! - CREDIT-BY-HIT: [`ruled`] requires a warm open and an exact `reuse` hit before the judged session's
 //!   first refill.
+//! - FULL-OR-VOID: where the interrupted start's armed record states a load, [`met`] returns `Ok` only
+//!   where the writes record's hold waited for the count of the attach shape's rule under the armed
+//!   record's rate and the trip record states a table whose pending reads and payload writes reach that
+//!   count. Every other record of such a cycle is void: its reason opens with [`VOID`], and [`ruled`]
+//!   gives it no result.
 
 use std::path::Path;
 
@@ -19,9 +24,15 @@ use super::super::cell::inputs::Base;
 use super::super::cell::owner::Opened;
 use super::super::cell::rules::Opening;
 use super::crash::Reused;
-use super::hold::{Removed, TRIP, Trip, WRITES};
+use super::hold::{Full, Removed, TRIP, Table, Trip, WRITES};
 use super::instant::Instant;
+use super::instants::Armed;
 use super::reading::{self, Start};
+use super::sizing;
+
+/// The word a reason opens with where a cycle whose words state a load shows no full command table at its
+/// hold: the cycle is no result of a kill at a full table, and no other result either.
+pub(crate) const VOID: &str = "void";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Met {
@@ -30,6 +41,61 @@ pub(super) struct Met {
     pub(super) len: u32,
     pub(super) published: u64,
     pub(super) removed: Vec<Removed>,
+    /// The table the trip record states, for a hold that waited for a full table.
+    pub(super) table: Option<Table>,
+}
+
+/// `filled` holds the hold of a loaded cycle to FULL-OR-VOID: `armed` is the interrupted start's armed
+/// record, `waited` the count its writes record states its hold waited for, and `table` the table its trip
+/// record states. A cycle whose armed record states no load is held to nothing.
+///
+/// # Errors
+///
+/// A reason that opens with [`VOID`]: for an armed record that states a load and no rate, for a rate the
+/// rule refuses, for a hold that waited for no count or for another than the rule's, for a trip record
+/// that states no table, and for a table whose pending reads and payload writes stand under the count.
+pub(super) fn filled(
+    armed: Option<&Armed>,
+    waited: Option<Full>,
+    table: Option<&Table>,
+) -> Result<(), String> {
+    let Some(armed) = armed.filter(|armed| armed.load.is_some()) else {
+        return Ok(());
+    };
+    let void = |why: String| format!("{VOID}: {why}");
+    let rate = (armed.rate)
+        .ok_or_else(|| void("the armed record states a load and no rate".to_owned()))?;
+    let limits = super::owner::limits().map_err(|refused| void(refused.code))?;
+    let shaped = sizing::ruled(rate, limits).map_err(void)?;
+    let ruled = sizing::Ruled { shaped, load: 0 };
+    let count = Full {
+        reads: shaped.shape.read_commands,
+        writes: shaped.open_writes,
+        depth: u32::from(shaped.shape.table_depth),
+    };
+    if waited != Some(count) {
+        return Err(void(format!(
+            "{WRITES} states a hold that waited for {waited:?}, and the rule's count under the armed \
+             record's rate is {count:?}"
+        )));
+    }
+    let Some(table) = table else {
+        return Err(void(format!(
+            "{TRIP} states no table: the record does not show how full the command table stood at the hold"
+        )));
+    };
+    let pending = table.reads.saturating_add(table.writes);
+    if pending < ruled.full() {
+        return Err(void(format!(
+            "{TRIP} states {} reads and {} payload writes pending at the hold, {pending} in all, under \
+             the {} at which the rule's table of {} slots reads full",
+            table.reads,
+            table.writes,
+            ruled.full(),
+            count.depth
+        )));
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,7 +142,8 @@ pub(super) fn held(
 /// `met` returns the errors of [`reading::record`] and [`reading::tripped`]. It returns an error where the
 /// writes record states a start other than `interrupted` or an instant other than `point`, where no trip
 /// record stands, where [`reading::Replay::published`] is `None`, and where the trip record's `old` and
-/// `new` images are equal.
+/// `new` images are equal. Behind those it returns the refusal of the interrupted start's armed record
+/// and [`filled`]'s reason (FULL-OR-VOID).
 pub(super) fn met(
     dir: &Path,
     (base, judged): (&Base, u64),
@@ -113,12 +180,15 @@ pub(super) fn met(
              the write's bytes ahead of the hold"
         ));
     }
+    let armed = Armed::read(dir, base, interrupted)?;
+    filled(armed.as_ref(), replay.full, trip.table.as_ref())?;
     Ok(Met {
         kept: trip.kept,
         start: trip.start,
         len: trip.len,
         published,
         removed: trip.removed,
+        table: trip.table,
     })
 }
 
@@ -154,6 +224,15 @@ pub(super) fn ruled(
         "start": held.map(|met| met.start),
         "len": held.map(|met| met.len),
         "published": held.map(|met| met.published),
+        "table": held.and_then(|met| met.table).map(|table| json!({
+            "depth": table.depth,
+            "reads": table.reads,
+            "writes": table.writes,
+            "metadata": table.metadata,
+            "reservations": table.reservations,
+            "free": table.free,
+            "at_us": table.at_us,
+        })),
         "open": opening.open.word(),
         "owed": hits.map(|(read, ..)| read),
         "hit": hits.map(|(_, exact, _)| exact),

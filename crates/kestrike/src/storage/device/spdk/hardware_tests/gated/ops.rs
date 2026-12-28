@@ -13,6 +13,12 @@
 //! - ENDING-KEPT: where a fill or an invalidation ends, the wire keeps what the end held ahead of its fold into
 //!   the outcome (its word, a failed put's status, the fill's stage) for the turn whose `settle` hands the
 //!   outcome out, or whose poll failed behind that end.
+//! - LOAD-APART: a wire with a load ([`super::load`]) keeps that load's reads and refills beside the one
+//!   operation of ONE-FLIGHT. The load begins on the first poll that finds as many acts taken and acknowledged
+//!   as its pattern holds and none in flight. No act of the load counts among the acts the wire took or the
+//!   owner acknowledged, none reaches `settle`, and none leaves an ending. A read of the load that completes
+//!   with other bytes than its key's acknowledged fill holds fails the wire. While an operation of the channel
+//!   is in flight or waits for its settle, the load opens no read and no refill.
 
 use std::cell::RefCell;
 use std::num::NonZeroU32;
@@ -21,6 +27,7 @@ use std::sync::Arc;
 
 use super::super::cell::ops::{Class, Op, Ops, Outcome, Request, Verified, content, key_bytes};
 use super::endings::{Ended, Ending, Phase};
+use super::load::{Plan, Tally, Targets};
 use crate::failover::route::HighWater;
 use crate::net::link::{LinkEnd, Net};
 use crate::net::owner_tests::{OWNER, PRINCIPALS, configured_client, packet_arena};
@@ -45,17 +52,33 @@ pub(super) const BACKSTOP_US: u64 = 100_000;
 const TTL_MS: u32 = u32::MAX;
 const ROUTES: u32 = 8;
 
-/// The retry budgets end a fill or get within [`WAIT_US`] when the owner stays silent.
-fn config() -> ClientConfig {
+/// Fragments of one get's window.
+const WINDOW: u32 = 4;
+/// Data boxes the client promises its channel's gets.
+const BOXES: u32 = 16;
+/// Control buffers the client's receive pool keeps from data use, which hold one batch of a poll.
+const CONTROL: u32 = 8;
+
+/// The retry budgets end a fill or get within [`WAIT_US`] when the owner stays silent. A client that carries
+/// `load` asks a request slot for each of the load's reads and refills and promises each read its window beside
+/// the channel's boxes.
+fn config(load: Option<&Plan>) -> ClientConfig {
+    let slots = load.map_or(OWNER.caps.slots, |load| {
+        load.gets.saturating_add(load.puts).max(OWNER.caps.slots)
+    });
+    let reads = load.map_or(0, |load| load.gets);
     ClientConfig {
         endpoint: OWNER.endpoint,
         principal: PRINCIPALS[0],
-        caps: OWNER.caps,
+        caps: crate::net::Caps {
+            slots,
+            ..OWNER.caps
+        },
         fetch: FetchConfig {
             retry_us: 3_000,
             attempts: 30,
-            window: 4,
-            boxes: 16,
+            window: WINDOW,
+            boxes: BOXES.saturating_add(reads.saturating_mul(WINDOW)),
         },
         upload: UploadConfig {
             retry_us: 3_000,
@@ -63,8 +86,14 @@ fn config() -> ClientConfig {
         },
         bootstrap_retry_us: 20_000,
         bootstrap_attempts: 50,
-        batch: 8,
+        batch: CONTROL,
     }
+}
+
+/// The datagrams a direction of the tenure's link queues: 64, and under `load` eight for each of its requests.
+pub(super) fn link_capacity(load: Option<&Plan>) -> usize {
+    let requests = load.map_or(0, |load| load.gets.saturating_add(load.puts));
+    64.max(requests as usize * 8)
 }
 
 /// A planted fault for one tenure's operations. [`Wire::new`] takes the thread's plant and leaves the default.
@@ -117,24 +146,55 @@ pub(super) struct Memory {
     packets: BufferArena<TestPlatform>,
     sourcing: BufferArena<TestPlatform>,
     releases: Releases,
+    /// Upload source slots of the client: [`SOURCES`], and a PUT window more for each refill of a load.
+    sources: u32,
 }
 
 impl Memory {
     pub(super) fn new() -> Result<Self, String> {
-        let mut budget = EngineBudget::new(1 << 20);
-        let releases = Releases::new(config().caps.slots, &mut budget)
+        Self::holding(None)
+    }
+
+    /// The memory of a client that carries `load`: a release slot for each request, the receive boxes its
+    /// configuration promises beside the control reserve, and a source slot for each fragment the refills'
+    /// windows hold unconfirmed.
+    pub(super) fn holding(load: Option<&Plan>) -> Result<Self, String> {
+        let config = config(load);
+        let mut budget = EngineBudget::new(match load {
+            Some(_) => 1 << 24,
+            None => 1 << 20,
+        });
+        let releases = Releases::new(config.caps.slots, &mut budget)
             .map_err(|error| format!("the client's release board {error:?}"))?;
+        let refills = load.map_or(0, |load| load.puts);
+        let sources = SOURCES.saturating_add(refills.saturating_mul(OWNER.put.window));
+        let packets = match load {
+            Some(_) => (CONTROL.saturating_add(config.fetch.boxes)).max(32),
+            None => 32,
+        };
         Ok(Self {
-            packets: packet_arena(32, 16_384),
-            sourcing: crate::storage::owner_fixture::arena(SOURCES),
+            packets: packet_arena(packets, 16_384),
+            sourcing: crate::storage::owner_fixture::arena(sources),
             releases,
+            sources,
         })
     }
 
     pub(super) fn pool(&self) -> Result<PacketPool<'_>, String> {
-        PacketPool::new(&self.packets, PoolKind::PacketReceive, 8)
+        PacketPool::new(&self.packets, PoolKind::PacketReceive, CONTROL)
             .map_err(|error| format!("the client's packet pool {error:?}"))
     }
+}
+
+/// The load a wire carries: its plan, its targets, its open reads and refills, and its tally.
+struct Load {
+    plan: Plan,
+    targets: Targets,
+    flights: Vec<Flight>,
+    tally: Tally,
+    begun: bool,
+    /// Whether the load starts no further read and no further refill: its tenure's drain began.
+    closed: bool,
 }
 
 type Wired<'m> = Client<'m, LinkEnd<'m>>;
@@ -511,6 +571,7 @@ pub(super) struct Wire<'m, 'c> {
     /// The fills and invalidations the wire took, and those of them the owner acknowledged.
     taken: u64,
     acked: u64,
+    load: Option<Load>,
 }
 
 /// The fills and invalidations of one tenure as its wire counts them: those it took, those the owner acknowledged,
@@ -524,17 +585,31 @@ pub(super) struct Counts {
 
 impl<'m, 'c> Wire<'m, 'c> {
     pub(super) fn new(
+        memory: (&'m Memory, &'m PacketPool<'m>),
+        ends: (LinkEnd<'m>, Rc<RefCell<Net<'m>>>),
+        shard: Shard,
+        of: (u64, &'c [Class]),
+    ) -> Result<Self, String> {
+        Self::carrying(memory, ends, shard, of, None)
+    }
+
+    /// A wire that carries `load` over `memory`, which [`Memory::holding`] sized for that load.
+    pub(super) fn carrying(
         (memory, pool): (&'m Memory, &'m PacketPool<'m>),
         (near, net): (LinkEnd<'m>, Rc<RefCell<Net<'m>>>),
         shard: Shard,
         (seed, classes): (u64, &'c [Class]),
+        load: Option<Plan>,
     ) -> Result<Self, String> {
-        let mut budget = EngineBudget::new(1 << 20);
+        let mut budget = EngineBudget::new(match load {
+            Some(_) => 1 << 24,
+            None => 1 << 20,
+        });
         let capacity = NonZeroU32::new(ROUTES).ok_or("the route table's capacity")?;
         let routes = (ShardRoutes::new(capacity, &mut budget))
             .map_err(|error| format!("the client's routes {error:?}"))?;
         let routes = Arc::new(routes);
-        let sources = crate::net::sources(&memory.sourcing, SOURCES, &mut budget)
+        let sources = crate::net::sources(&memory.sourcing, memory.sources, &mut budget)
             .map_err(|error| format!("the client's sources {error:?}"))?;
         let nonce = |bytes: &mut [u8; 16]| {
             *bytes = crate::net::boot_nonce()?;
@@ -543,7 +618,8 @@ impl<'m, 'c> Wire<'m, 'c> {
         let client = crate::storage::contain(|| {
             let routes = Arc::clone(&routes);
             let releases = &memory.releases;
-            configured_client(0, config(), pool, releases, near, sources, nonce, routes)
+            let config = config(load.as_ref());
+            configured_client(0, config, pool, releases, near, sources, nonce, routes)
         })
         .map_err(|_| "the client's initialization panicked".to_owned())?;
         let plant = PLANT.with(|plant| std::mem::take(&mut *plant.borrow_mut()));
@@ -579,7 +655,30 @@ impl<'m, 'c> Wire<'m, 'c> {
             retiring: Vec::new(),
             taken: 0,
             acked: 0,
+            load: load.map(|plan| Load {
+                plan,
+                targets: Targets::default(),
+                flights: Vec::new(),
+                tally: Tally::default(),
+                begun: false,
+                closed: false,
+            }),
         })
+    }
+
+    /// The tally of the wire's load once the load began, and `None` ahead of that and for a wire with no load.
+    pub(super) fn loaded(&self) -> Option<Tally> {
+        (self.load.as_ref())
+            .filter(|load| load.begun)
+            .map(|load| load.tally)
+    }
+
+    /// `close` ends the load's intake: it starts no further read and no further refill, and the ones open run
+    /// to their ends, which [`Wire::in_flight`] counts until then.
+    pub(super) fn close(&mut self) {
+        if let Some(load) = self.load.as_mut() {
+            load.closed = true;
+        }
     }
 
     /// `counts` reads the counts with the act in flight. `start` counts an act as taken ahead of the first frame
@@ -610,7 +709,8 @@ impl<'m, 'c> Wire<'m, 'c> {
             Retire::Get(_) => false,
         };
         let cancelled = self.retiring.iter().filter(undecided).count();
-        usize::from(self.flight.is_some()) + usize::from(self.ended.is_some()) + cancelled
+        let loading = self.load.as_ref().map_or(0, |load| load.flights.len());
+        usize::from(self.flight.is_some()) + usize::from(self.ended.is_some()) + cancelled + loading
     }
 
     pub(super) fn take_verified(&mut self) -> Option<Verified> {
@@ -644,6 +744,9 @@ impl<'m, 'c> Wire<'m, 'c> {
                 Stage::Invalidate(_) | Stage::Get(_) => None,
             };
             let request = flight.request;
+            if let Some(load) = self.load.as_mut() {
+                load.targets.settled(request, outcome);
+            }
             self.ending = ending
                 .filter(|_| request.op != Op::Get)
                 .map(|ending| Ended {
@@ -728,6 +831,132 @@ impl<'m, 'c> Wire<'m, 'c> {
     }
 }
 
+impl Wire<'_, '_> {
+    /// One turn of the wire's load (LOAD-APART): it begins the load where the pattern stands acknowledged,
+    /// steps each open read and refill, counts the ones that ended, and opens reads and refills up to the
+    /// plan's counts.
+    fn loading(&mut self) {
+        let idle = self.flight.is_none() && self.ended.is_none();
+        let Some(load) = self.load.as_mut() else {
+            return;
+        };
+        if !load.begun {
+            let acts = load.plan.acts;
+            if !idle || (self.taken, self.acked) != (acts, acts) {
+                return;
+            }
+            load.begun = true;
+        }
+        let (client, now_us) = (&mut self.client, self.now_us);
+        let mut at = 0;
+        while at < load.flights.len() {
+            let flight = &mut load.flights[at];
+            let deadlines = Deadlines {
+                now_us,
+                end_us: flight.end_us,
+            };
+            let step = match &mut flight.doing {
+                Stage::Fill(filling) => filling.step(client, flight.request, deadlines, 0),
+                Stage::Get(getting) => getting.step(client, flight.request, deadlines, 0),
+                Stage::Invalidate(asked) => asked.step(client, 0, deadlines),
+            };
+            self.retiring.extend(step.retire);
+            let Some(outcome) = step.outcome else {
+                at += 1;
+                continue;
+            };
+            let request = load.flights.swap_remove(at).request;
+            match request.op {
+                Op::Get => {
+                    load.tally.reads += 1;
+                    let class = self.classes.get(request.class);
+                    let owed = class.map(|class| {
+                        content(self.seed, request.key, request.version, class.staged())
+                    });
+                    let exact = step.verified.map(|read| Some(read.bytes) == owed);
+                    match exact {
+                        Some(true) => load.tally.hits += 1,
+                        Some(false) => {
+                            let (key, version) = (request.key, request.version);
+                            self.failure.get_or_insert_with(|| {
+                                format!(
+                                    "a read of the load answered key {key} with other bytes than its \
+                                     acknowledged fill at version {version} holds"
+                                )
+                            });
+                        }
+                        None => {}
+                    }
+                }
+                Op::Fill => load.tally.acked += u64::from(outcome == Outcome::Acked),
+                Op::Invalidate => {}
+            }
+        }
+        // The channel's act comes first: while one is in flight the load opens nothing, so the requests it
+        // holds open end and leave that act its slot.
+        if load.closed || self.failure.is_some() || !idle {
+            return;
+        }
+        let end_us = now_us.saturating_add(self.wait_us);
+        let open = |load: &Load, op: Op| {
+            let of = |flight: &&Flight| flight.request.op == op;
+            load.flights.iter().filter(of).count()
+        };
+        while open(load, Op::Get) < load.plan.gets as usize {
+            let Some(target) = load.targets.next_read() else {
+                break;
+            };
+            let class = self.classes.get(target.class).copied();
+            let Some(split) = class.and_then(lengths) else {
+                break;
+            };
+            load.flights.push(Flight {
+                id: 0,
+                request: target.request(Op::Get),
+                end_us,
+                doing: Stage::Get(Getting {
+                    lengths: self.caps,
+                    split,
+                    manifests: (None, false),
+                    get: None,
+                    taken: Taken::new(self.largest),
+                }),
+            });
+        }
+        while open(load, Op::Fill) < load.plan.puts as usize
+            && load.tally.refills < load.plan.refills
+        {
+            let flights = &load.flights;
+            let refilling = |key: u64| {
+                let of =
+                    |flight: &Flight| flight.request.op == Op::Fill && flight.request.key == key;
+                flights.iter().any(of)
+            };
+            let Some(target) = load.targets.next_refill(refilling) else {
+                break;
+            };
+            let class = self.classes.get(target.class).copied();
+            let Some((class, lengths)) = class.and_then(|class| Some((class, lengths(class)?)))
+            else {
+                break;
+            };
+            load.tally.refills += 1;
+            load.flights.push(Flight {
+                id: 0,
+                request: target.request(Op::Fill),
+                end_us,
+                doing: Stage::Fill(Filling {
+                    lengths,
+                    body: content(self.seed, target.key, target.version, class.staged()),
+                    put: None,
+                    prepared: false,
+                    next: 0,
+                }),
+            });
+        }
+    }
+}
+
 impl Ops for Wire<'_, '_> {
     fn start(&mut self, id: u64, request: Request) -> Option<Outcome> {
         if self.flight.is_some() || self.ended.is_some() {
@@ -806,6 +1035,7 @@ impl Ops for Wire<'_, '_> {
         self.acknowledged();
         self.retired();
         self.progress();
+        self.loading();
         let turned = match (&self.flight, self.ended) {
             (Some(flight), _) => (Some(flight.request), None),
             (None, Some((_, outcome))) => (self.last, Some(outcome)),

@@ -185,6 +185,13 @@ pub(super) fn marking(
         Ok(session) => session,
         Err(why) => return failed(&why),
     };
+    // A former whose words state a load is marked only where its table record shows the table full at
+    // the tenure's end: a void record leaves no boundary record, so no check passes the takeover.
+    let shown = match tabled(var, dir, (base, last)) {
+        Ok(shown) => shown,
+        Err((2, why)) => return usage(&why),
+        Err((_, why)) => return failed(&why),
+    };
     let (last_acknowledged, invalidated, book) = match acknowledged(dir, &exercise) {
         Ok(read) => read,
         Err(why) => return usage(&why),
@@ -218,10 +225,69 @@ pub(super) fn marking(
     let published = state::lodged_first(dir, &name, line.as_bytes());
     drop((book, admitted, hold));
     match published {
-        Ok(()) => printed(out, &line),
+        Ok(()) => {
+            let stated = shown.map(|shown| tagged(out, TABLE, &shown).err());
+            match stated.flatten() {
+                Some(error) => failed(&format!("standard output: {:?}", error.kind())),
+                None => printed(out, &line),
+            }
+        }
         Err(error) if state::replaced(&error) => usage(&format!("{name} already stands")),
         Err(error) => failed(&format!("{name}: {:?}", error.kind())),
     }
+}
+
+/// The word of the line `mark` prints ahead of `BOUNDARY` for a former whose table record shows a full table.
+const TABLE: &str = "TABLE";
+
+/// `tabled` judges the table record of the last start, `last`, for a `mark` whose words state a load, and
+/// returns the line's text: the count, the closing window and its age. `None` for words that state no load
+/// beside no table record.
+///
+/// # Errors
+///
+/// With 2, the refusal of the rate's and the load's words, and a table record of the last start beside
+/// words that state no load. With 1, the reason of a void record ([`super::table::judged`]).
+fn tabled(
+    var: Var<'_>,
+    dir: &Path,
+    (base, last): (&Base, u64),
+) -> Result<Option<String>, (i32, String)> {
+    use super::table::{self, VOID};
+    let given = super::instants::Given::read(var).map_err(|why| (2, why))?;
+    let ruled = super::sizing::ruling(&given).map_err(|why| (2, why))?;
+    let Some(ruled) = ruled.filter(|ruled| ruled.load > 0) else {
+        let name = record_name(table::KIND, last);
+        return match state::read(dir, &name) {
+            Ok(None) => Ok(None),
+            Ok(Some(_)) => Err((
+                2,
+                format!(
+                    "{name} stands: the last start ran a load, and this command's words state none"
+                ),
+            )),
+            Err(error) => Err((2, format!("{name}: {:?}", error.kind()))),
+        };
+    };
+    let shape = ruled.shaped.shape;
+    let count = (shape.read_commands, ruled.shaped.open_writes);
+    let shown = table::judged(dir, (base, last), count).map_err(|void| {
+        debug_assert!(void.starts_with(VOID));
+        (1, void)
+    })?;
+    let closing = &shown.closing;
+    let line = serde_json::json!({
+        "reads": shown.head.reads,
+        "writes": shown.head.writes,
+        "depth": shown.head.depth,
+        "low": closing.low,
+        "high": closing.high,
+        "last": closing.last,
+        "turns": closing.turns,
+        "age_us": shown.age_us(),
+        "load": closing.load,
+    });
+    Ok(Some(line.to_string()))
 }
 
 type Acknowledged = (Option<Last>, Vec<(u64, u64)>, Option<(Ledger, Book)>);

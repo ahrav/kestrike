@@ -14,7 +14,7 @@ use super::super::cell::commands::{
     taken, told,
 };
 use super::super::cell::device::{
-    Spdk, Teardown, arena, finish, halted_event, no_iommu_allowed, reported, unbound,
+    Spdk, Teardown, finish, halted_event, no_iommu_allowed, reported, unbound,
 };
 use super::super::cell::exercise::{
     Exercise, USAGE, clocking, composing, entered, in_host_time, last_start, started,
@@ -618,11 +618,13 @@ pub(crate) fn counted(pattern: &super::super::cell::pattern::Pattern) -> Pattern
 }
 
 /// `carried` returns the tenure's pattern and its workload's PUT width once the sizing and the storage carry both and
-/// the tenure's arena holds the storage's fills: the workload's acts, beside `streaming` the stream's refills that
-/// `crash` counts, and the concurrency that the workload's admitted bytes state. The exercise's shape keeps its own
+/// the tenure's arena holds the storage's fills: the workload's acts, beside `streaming` the stream's refills and
+/// beside a load its refills, as `crash` counts them, and the concurrency that the workload's admitted bytes
+/// state. The exercise's shape keeps its own
 /// concurrency, and the sizing reads the width beside it. The tenure places the arena of that shape's pool plan
-/// ([`arena`]), whose receive-write buffers follow no width, so [`fills_held`] refuses here, on the plan, a width
-/// that the tenure's own check would refuse behind its bind.
+/// ([`sizing::arena`]), whose receive-write buffers follow no width, so [`fills_held`] refuses here, on the plan, a width
+/// that the tenure's own check would refuse behind its bind. Where `crash` states the volume's rate, the width is
+/// the PUTs of the rule's result, and the pool plan holds that result's buffers.
 pub(crate) fn carried(
     exercise: &Exercise,
     workload_sha256: &str,
@@ -638,11 +640,23 @@ pub(crate) fn carried(
         ));
     }
     let (acts, shape) = exercise.shaped(&workload, cpus)?;
-    let shape = sizing::kinded(shape)?;
+    let (shape, ruled) = sizing::ruled_as(shape, crash)?;
     let base = &exercise.base;
     let width = Workload::parse(&workload)
         .map(|read| read.plan(&base.run, base.bytes, u64::MAX).shape.concurrency)
         .map_err(|error| format!("{}: {error}", Reader::name("WORKLOAD")))?;
+    let width = ruled.map_or(width, |ruled| ruled.shaped.puts);
+    if let Some(ruled) = ruled.filter(|ruled| ruled.load > 0) {
+        // The load keeps one refill a key open, so a full table needs a filled key for each PUT.
+        let (filled, puts) = (instants::refilled(&acts), ruled.shaped.puts);
+        if filled < u64::from(puts) {
+            return Err(format!(
+                "{}: the load keeps {puts} refills open, one a key, and the pattern leaves {filled} keys \
+                 whose last act is a fill",
+                Reader::name("KEYS")
+            ));
+        }
+    }
     if let Some(short) = (shape.classes.iter()).find(|class| class.staged() < VERSION_BYTES) {
         return Err(format!(
             "the sizing: a class of {} bytes; a gated class holds at least {VERSION_BYTES}",
@@ -655,12 +669,13 @@ pub(crate) fn carried(
     let wide = Wide {
         shape: &shape,
         width,
+        ruled,
     };
     let sized =
         sizing::sized(&wide, pattern, &BOUNDS).map_err(|why| format!("the sizing: {why}"))?;
     let storage = sizing::storage(&wide, pattern, &sized.layout)
         .map_err(|why| format!("the sizing: {why}"))?;
-    let planned = shape.pools().map_err(|why| format!("the arena: {why}"))?;
+    let planned = sizing::pools(&wide).map_err(|why| format!("the arena: {why}"))?;
     fills_held(planned.pool(PoolKind::ReceiveWrite).count, &storage).map_err(|why| {
         format!(
             "{}: a PUT width of {width} (rates.concurrency): {why}; this command launches nothing and \
@@ -921,8 +936,8 @@ pub(crate) fn served(
     armed: hold::Armed,
     clock: Provider,
 ) -> i32 {
-    let kinded = match sizing::kinded(shape.clone()) {
-        Ok(kinded) => kinded,
+    let kinded = match sizing::ruled_as(shape.clone(), crash) {
+        Ok((kinded, _)) => kinded,
         Err(why) => return usage(&why),
     };
     let shape = &kinded;
@@ -1113,6 +1128,8 @@ pub(super) fn recorded(base: &Base, ordinal: u64, armed: hold::Armed) -> Result<
 /// returns only with the process's end. Where the record armed a hold, it then states the regions that
 /// hold was armed by, in a line of its own behind its header ([`Writes::regioned`]). Every other arming, and a
 /// record over a shape that does not size, pass as they are: the owner's own sizing refuses that tenure.
+/// Where the shape states a load, the hold waits for the count at which the rule's table reads full
+/// ([`sizing::Ruled::full`]), by its reads and its writes, and states the cell clock's reading at its hold.
 pub(super) fn holding(
     mut arming: Arming,
     shape: &Wide<'_>,
@@ -1121,8 +1138,17 @@ pub(super) fn holding(
 ) -> Arming {
     if let Arming::Recorded(writes) = &mut arming
         && let Ok(sized) = sizing::sized(shape, pattern, &BOUNDS)
-        && writes.arm(&sized.layout, park).is_some()
+        && let Some(hold) = writes.arm(&sized.layout, park)
     {
+        if let Some(ruled) = shape.ruled.filter(|ruled| ruled.load > 0) {
+            // The tenure's load fills the command table, and the hold waits for the rule's count.
+            hold.full = Some(hold::Full {
+                reads: ruled.shaped.shape.read_commands,
+                writes: ruled.shaped.open_writes,
+                depth: u32::from(ruled.shaped.shape.table_depth),
+            });
+            hold.clock = Box::new(clock_us);
+        }
         // The record states the regions its hold was armed by, ahead of the tenure's first driver: a
         // replay holds the hold to the write its state names by them. A line that does not sync has
         // latched the record, and the tenure then passes no write on.
@@ -1134,8 +1160,46 @@ pub(super) fn holding(
 /// `handed` pairs the shape a tenure runs over with what [`carried`] returned for it: the wide shape, whose width is
 /// the workload's PUT width, beside the pattern. The tenure's sizing, its check of the arena and its endpoint
 /// read the width from the wide shape, and the shape's own concurrency stays the exercise's.
-pub(super) fn handed(shape: &Shape, (pattern, width): (Pattern, u32)) -> (Wide<'_>, Pattern) {
-    (Wide { shape, width }, pattern)
+/// Under a stated rate `ruled` is the rule's result that [`carried`] took the width from, which the storage's
+/// limits and the arena's buffers follow.
+pub(super) fn handed(
+    shape: &Shape,
+    (pattern, width): (Pattern, u32),
+    ruled: Option<sizing::Ruled>,
+) -> (Wide<'_>, Pattern) {
+    let wide = Wide {
+        shape,
+        width,
+        ruled,
+    };
+    (wide, pattern)
+}
+
+/// `loaded` is the load the tenure of the start `ordinal` runs: the plan of the rule's GETs and PUTs with the
+/// refills `ruled` states, behind the acts of `pattern` that are no refill of the load. `None` where `ruled`
+/// states no refill, and for a tenure that stands behind an earlier start of its cycle: that tenure sizes for
+/// the load, as the cycle's first did, and runs none. A tenure under an instant stands first where it begins
+/// the writes record, and one under no instant where the state directory holds no earlier accepted open; a
+/// start history that does not read runs no load.
+fn loaded(
+    ruled: Option<sizing::Ruled>,
+    pattern: Pattern,
+    armed: hold::Armed,
+    (dir, base, ordinal): (&Path, &Base, u64),
+) -> Option<super::load::Plan> {
+    let ruled = ruled.filter(|ruled| ruled.load > 0)?;
+    let first = match armed {
+        hold::Armed::First(_) | hold::Armed::Pointed(_) => true,
+        hold::Armed::Later(..) => false,
+        hold::Armed::Nothing => matches!(instants::earlier(dir, base, ordinal), Ok(None)),
+    };
+    let acts = (pattern.fills.saturating_add(pattern.invalidations)).saturating_sub(ruled.load);
+    first.then_some(super::load::Plan {
+        gets: ruled.shaped.gets,
+        puts: ruled.shaped.puts,
+        refills: ruled.load,
+        acts,
+    })
 }
 
 pub(super) fn ceiling(armed: hold::Armed, limit_s: u64) -> u64 {
@@ -1156,9 +1220,12 @@ fn tenure(
     (records, crash): (&Records<'_>, &Given),
     (armed, clock, road): (hold::Armed, Provider, &mut impl Road),
 ) -> bool {
-    let (wide, pattern) = handed(shape, carried);
+    // The rule's result is that of the shape `served` handed over: both read the one `crash`.
+    let ruled = sizing::ruling(crash).ok().flatten();
+    let (wide, pattern) = handed(shape, carried, ruled);
     let shape = &wide;
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
+    let loading = loaded(ruled, pattern, armed, (dir, base, ordinal));
     let noted = |record: &OpenRecord| open_published(base, ordinal, record, &mut commands::put);
     let hand = Hand {
         base,
@@ -1209,7 +1276,9 @@ fn tenure(
         let arming = recorded(base, ordinal, armed).map(held);
         arming.map(|arming| (Direct::new(limits), limits, arming))
     };
-    let placed = match arena(shape, TestPlatform::linux()) {
+    let placed = sizing::arena(shape, TestPlatform::linux())
+        .map_err(|why| Refused::new(format!("arena {why}")));
+    let placed = match placed {
         Ok(arena) => match limits().and_then(begun) {
             Ok(begun) => Ok((arena, begun)),
             Err(refused) => Err((refused, Some(arena))),
@@ -1302,6 +1371,7 @@ fn tenure(
         launch: base.launch.as_ref().map(|launch| launch.id.clone()),
         successor: records.successor,
         clock: clock.source(),
+        load: loading,
         endings: (crash.endings).then_some(&endings::filed as &endings::Create<'_>),
     };
     let direct = road.adapter(direct, &rig, &gated.local);

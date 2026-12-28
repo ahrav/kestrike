@@ -4057,6 +4057,7 @@ fn the_gated_owner_s_sizing_and_storage_plan_on_the_pair_they_are_given() {
             let wide = sizing::Wide {
                 shape: &shape,
                 width,
+                ruled: None,
             };
             let layout = sizing::sized(&wide, pattern, &BOUNDS).unwrap().layout;
             let built = sizing::storage(&wide, pattern, &layout);
@@ -4210,6 +4211,7 @@ fn a_workload_at_a_concurrency_of_thirty_two_ends_at_the_preflight_and_a_tenure_
     let handed = sizing::Wide {
         shape: &shape,
         width,
+        ruled: None,
     };
     let config = super::owner::endpoint(&handed, &roomy);
     assert_eq!(
@@ -4275,7 +4277,7 @@ fn the_command_s_handoff_runs_its_tenure_at_the_width_carried_returned() {
         )
     };
     let (keys, shape, carried) = carried_at(15);
-    let (handed, pattern) = super::commands::handed(&shape, carried);
+    let (handed, pattern) = super::commands::handed(&shape, carried, None);
     let placed = shape.arena(TestPlatform::heap(4096));
     let pools = placed.config();
     assert_eq!(
@@ -4326,7 +4328,7 @@ fn the_command_s_handoff_runs_its_tenure_at_the_width_carried_returned() {
         "{tenured:?}"
     );
     let (_, serial, carried) = carried_at(8);
-    let (lesser, _) = super::commands::handed(&serial, carried);
+    let (lesser, _) = super::commands::handed(&serial, carried, None);
     assert_eq!(
         endpoint_of(&lesser, &placed),
         ((8, 8), (2, 2), (10, 10), (10, 10)),
@@ -4351,7 +4353,8 @@ fn the_command_s_handoff_runs_its_tenure_at_the_width_carried_returned() {
         "the binding is the tenure's argument and stands nowhere else"
     );
     let tenure = body("\nfn tenure(");
-    let paired = "    let (wide, pattern) = handed(shape, carried);\n    let shape = &wide;\n";
+    let paired =
+        "    let (wide, pattern) = handed(shape, carried, ruled);\n    let shape = &wide;\n";
     assert_eq!(tenure.matches(paired).count(), 1, "{paired}");
     assert_eq!(
         (

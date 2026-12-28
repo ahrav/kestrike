@@ -21,6 +21,14 @@ fn given(point: State) -> Given {
     }
 }
 
+/// The words of a start of `cycle` at `point`: a loaded cycle's own, which state its rate and its load.
+fn worded(cycle: &Cycle, point: State) -> Given {
+    match &cycle.loaded {
+        Some(loaded) => loaded.given,
+        None => given(point),
+    }
+}
+
 type Devices = Rc<RefCell<Vec<SimControl>>>;
 
 fn served<'a, W: Inside<'a, Sim<'a>>, T: Send>(
@@ -40,6 +48,18 @@ fn served<'a, W: Inside<'a, Sim<'a>>, T: Send>(
         attached.borrow_mut().extend(control.cloned());
     }));
     let (requested, open) = (AtomicBool::new(false), AtomicBool::new(false));
+    let (shape, width, ruled) = cycle.tenured();
+    // The cycle's first tenure runs the load, as the command's tenure does where no earlier start stands.
+    let load = ruled.filter(|ruled| ruled.load > 0 && ordinal == 1);
+    let load = load.map(|ruled| super::super::load::Plan {
+        gets: ruled.shaped.gets,
+        puts: ruled.shaped.puts,
+        refills: ruled.load,
+        acts: counted(&cycle.acts).fills + counted(&cycle.acts).invalidations,
+    });
+    if load.is_some() {
+        slowed(devices);
+    }
     let served = std::thread::scope(|threads| {
         let client = threads.spawn(|| {
             let _requested = Raised(&requested);
@@ -50,8 +70,12 @@ fn served<'a, W: Inside<'a, Sim<'a>>, T: Send>(
             commands(kill)
         });
         let run = Run {
-            pattern: counted(&cycle.acts),
+            pattern: cycle.sized_for(),
             keys: cycle.exercise.keys,
+            shape,
+            width: Some(width),
+            ruled,
+            load,
             stop: Some(stop),
             requested: Some(&requested),
             stops_at_open: false,
@@ -67,6 +91,38 @@ fn served<'a, W: Inside<'a, Sim<'a>>, T: Send>(
     });
     unhooked();
     served
+}
+
+/// `slowed` makes the simulated devices of a loaded tenure slow enough for its load to pile up. The pattern's
+/// one act at a time leaves a device a payload write and a delta block at the most, so a service that finds 3
+/// commands with a device finds the load. From that service on each service holds every command the device
+/// has ready, so none completes. At 100 held commands the devices are let go for good, and from there the
+/// wrapper's own stall fills the table. The hook runs behind the one that stands, the kill's.
+fn slowed(devices: &Devices) {
+    let devices = Rc::clone(devices);
+    let (mut slow, mut released) = (false, false);
+    let mut standing = SERVICING.with(|hook| hook.borrow_mut().take());
+    let servicing = move || {
+        if let Some(standing) = standing.as_mut() {
+            standing();
+        }
+        for device in devices.borrow().iter() {
+            slow |= device.pending() >= 3;
+            if released || !slow {
+                continue;
+            }
+            for token in device.ready(Stage::Execute) {
+                device.hold(token);
+            }
+            if device.held().len() >= 100 {
+                for held in device.held() {
+                    device.release(held.token);
+                }
+                released = true;
+            }
+        }
+    };
+    SERVICING.with(|hook| *hook.borrow_mut() = Some(Box::new(servicing)));
 }
 
 fn flags() -> (Arc<AtomicBool>, Arc<AtomicBool>) {
@@ -101,7 +157,7 @@ fn killed_by<W: Made>(
     point: State,
     armed: hold::Armed,
 ) -> Killed<W> {
-    let given = given(point);
+    let given = worded(cycle, point);
     cycle.started(1, &given);
     let flags = flags();
     let (parks, unkilled) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(false)));
@@ -120,14 +176,28 @@ fn killed_by<W: Made>(
     let Ok(Arming::Recorded(mut writes)) = armed else {
         panic!("the cycle's first tenure begins the writes record");
     };
-    let shape = shape();
-    let sized = sizing::sized(&widened(&shape), counted(&cycle.acts), &BOUNDS).unwrap();
+    let (shape, width, ruled) = cycle.tenured();
+    let wide = sizing::Wide {
+        shape: &shape,
+        width,
+        ruled,
+    };
+    let sized = sizing::sized(&wide, cycle.sized_for(), &BOUNDS).unwrap();
     let devices = Devices::default();
     let ticked = Rc::clone(&devices);
     let hold = writes.arm(&sized.layout, park).expect("a record's hold");
     hold.turn = Box::new(move || {
         (ticked.borrow().iter()).for_each(|device| device.tick(u32::MAX));
     });
+    if let Some(ruled) = ruled.filter(|ruled| ruled.load > 0) {
+        // As the command arms it: the count of the rule's result, and the cell clock.
+        hold.full = Some(hold::Full {
+            reads: ruled.shaped.shape.read_commands,
+            writes: ruled.shaped.open_writes,
+            depth: u32::from(ruled.shaped.shape.table_depth),
+        });
+        hold.clock = Box::new(clock_us);
+    }
     assert!(writes.regioned(), "the line of the hold's regions");
     let mut recording = Recording::new(W::made(), writes);
     let exercise = &cycle.exercise;
@@ -201,7 +271,7 @@ fn recovered<W: Made, T: Send>(
     (doubled, point): (&mut W, State),
     commands: impl FnOnce() -> T + Send,
 ) -> (Tenured, T) {
-    cycle.started(2, &given(point));
+    cycle.started(2, &worded(cycle, point));
     let tenure = (2, TIME_CEILING_NS, &Devices::default());
     served(cycle, (rig, doubled), tenure, &flags(), |_| commands())
 }
@@ -945,6 +1015,7 @@ fn the_fill_s_relay_takes_the_trip_record_of_its_own_start_and_point_alone() {
         new: vec![digest],
         prefixes: Vec::new(),
         removed: Vec::new(),
+        table: None,
     };
     state::publish(dir, TRIP, trip.line().as_bytes()).unwrap();
     assert_eq!(held(1, point), Ok(Some(trip.line())));
@@ -1101,5 +1172,145 @@ fn the_points_planted_forms_read_the_same_over_each_kind_of_disk_that_one_host_r
         an_invalidation_s_point_is_no_result_where_the_ledger_lacks_an_act_ahead_of_the_invalidation_over::<Alone>();
         a_hold_at_the_tenure_s_first_write_with_no_publication_ahead_is_no_result_over::<Alone>();
         an_invalidation_s_point_is_no_result_where_no_invalidation_the_ledger_shows_sent_asked_for_the_held_removal_over::<Alone>();
+    }
+}
+
+/// A volume stated at 16,000 operations and 1,000 MiB a second, under which the rule's table of 192 slots reads
+/// full at 128 read commands and 32 payload writes.
+const RATED: super::super::instants::Rate = super::super::instants::Rate {
+    operations: 16_000,
+    bytes: 1_048_576_000,
+};
+
+fn loaded_words(refills: u64) -> Given {
+    Given {
+        instant: Some(Instant::Point(State::SegmentWrite)),
+        rate: Some(RATED),
+        load: refills,
+        ..Given::default()
+    }
+}
+
+/// A kill at `segment-write` under a load holds at a full table. The cycle fills 48 keys one act at a time, and
+/// behind the pattern's last acknowledgment its owner keeps the rule's 128 reads and 32 refills open. The hold
+/// takes the payload write that brings the pending commands to the count, 128 read commands and 32 payload
+/// writes of a table of 192, and its trip record states that table. The fill relays the hold, the next start
+/// opens warm, the reuse reads exact hits, and the check reads the table into its report and passes. The
+/// ledger holds the pattern's acts alone, in the pattern's order: the load's refills carry the bytes of
+/// acknowledged rows and add none.
+#[test]
+fn a_kill_under_a_load_holds_at_the_rule_s_count_and_the_check_reads_the_table_of_its_trip_record()
+{
+    let cycle = Cycle::loaded(48, loaded_words(96));
+    let (shape, width, ruled) = cycle.tenured();
+    let wide = sizing::Wide {
+        shape: &shape,
+        width,
+        ruled,
+    };
+    let arena = sizing::arena(&wide, TestPlatform::heap(4096)).unwrap();
+    let mut rig = Sim::shaped(&arena, &shape);
+    let point = State::SegmentWrite;
+    let first = killed::<Doubled>(&cycle, &mut rig, point);
+    assert_eq!((first.fill.0, first.parks), (0, 1), "{}", first.fill.1);
+    let trip = Trip::standing(cycle.dir()).unwrap().expect("a trip record");
+    let table = trip
+        .table
+        .expect("the trip record of a loaded hold states its table");
+    assert_eq!(
+        (table.depth, table.reads, table.writes),
+        (192, 128, 32),
+        "{table:?}"
+    );
+    let held = table.reads + table.writes + table.metadata + table.reservations;
+    assert_eq!(table.free, 192 - held, "{table:?}");
+    assert!(table.at_us.is_some(), "{table:?}");
+    let acts = cycle.acts.steps().count();
+    let ledger = cycle.ledger();
+    assert_eq!(ledger.lines.len(), acts, "the load adds no row");
+    let rows = (ledger.lines.iter()).map(|line| (line.op, line.key, line.version));
+    let pattern = (cycle.acts.steps()).map(|act| (act.op, act.key, act.version));
+    assert!(
+        rows.eq(pattern),
+        "the ledger is the pattern's acts in their order"
+    );
+
+    let fresh = sizing::arena(&wide, TestPlatform::heap(4096)).unwrap();
+    let media = Rc::clone(&rig.media);
+    let mut rig = Sim::shaped(&fresh, &shape);
+    rig.media = media;
+    let mut doubled = first.doubled;
+    let exercise = &cycle.exercise;
+    let (second, (reused, (exit, out))) =
+        recovered(&cycle, &mut rig, (&mut doubled, point), || {
+            (reuse(exercise), check(exercise))
+        });
+    assert_eq!(second.open, Opened::Warm, "{second:?}");
+    assert_eq!((reused, exit), (0, 0), "{out}");
+    let report = cycle.report(2);
+    let stated = &report["point"]["table"];
+    assert_eq!(
+        (&stated["depth"], &stated["reads"], &stated["writes"]),
+        (&json!(192), &json!(128), &json!(32)),
+        "{report}"
+    );
+    assert_eq!(report["result"]["ok"], json!(true), "{report}");
+}
+
+/// The rule of a loaded cycle's hold, row by row. An armed record that states no load holds the cycle to
+/// nothing. One that states a load is met only by a hold that waited for the rule's count under the armed
+/// record's rate, 128 reads and 32 writes over 192 slots, and by a trip record whose table states at least
+/// 160 pending reads and payload writes together. A trip record with no table, a table of 127 and 32, a hold
+/// that waited for no count and one that waited for another are void, each by a reason that opens with the
+/// word: none of them passes as a kill at a full table, and none passes as any other kill.
+#[test]
+fn a_loaded_cycle_s_hold_is_void_without_a_table_at_the_rule_s_count() {
+    use super::super::hold::{Full, Table};
+    use super::super::point::filled;
+    let cycle = Cycle::new();
+    let armed = |given: &Given| Armed::of((cycle.base(), 1), given).unwrap();
+    let count = Full {
+        reads: 128,
+        writes: 32,
+        depth: 192,
+    };
+    let table = |reads: u32, writes: u32| Table {
+        depth: 192,
+        reads,
+        writes,
+        metadata: 1,
+        reservations: 0,
+        free: 192 - reads - writes - 1,
+        at_us: Some(7),
+    };
+    let (loaded, plain) = (armed(&loaded_words(96)), armed(&given(State::SegmentWrite)));
+    assert_eq!(filled(Some(&plain), None, None), Ok(()));
+    assert_eq!(filled(None, None, None), Ok(()));
+    assert_eq!(
+        filled(Some(&loaded), Some(count), Some(&table(128, 32))),
+        Ok(())
+    );
+    let lower = Full {
+        reads: 111,
+        ..count
+    };
+    let voids = [
+        ("no table", Some(count), None),
+        ("one read under", Some(count), Some(table(127, 32))),
+        ("one write under", Some(count), Some(table(128, 31))),
+        (
+            "a hold that waited for no count",
+            None,
+            Some(table(128, 32)),
+        ),
+        (
+            "a hold that waited for another count",
+            Some(lower),
+            Some(table(128, 32)),
+        ),
+    ];
+    for (row, waited, stated) in voids {
+        let why = filled(Some(&loaded), waited, stated.as_ref()).unwrap_err();
+        assert!(why.starts_with("void: "), "{row}: {why}");
     }
 }

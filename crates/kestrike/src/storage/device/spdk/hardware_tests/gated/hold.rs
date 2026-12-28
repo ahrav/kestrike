@@ -92,6 +92,17 @@
 //!   hold that write, the hold's count of the writes ahead of its own cannot place it, and the write the
 //!   hold would take then passes on behind the arming's line.
 
+//! - FULL-TABLE: A hold armed with a count ([`Full`]) is one of a tenure whose load fills the command
+//!   table. It takes the first payload write that reaches the wrapper while the read commands it passed
+//!   on and has not handed back stand at the count's reads and the payload writes, that write among
+//!   them, at the count's writes. Until then the wrapper answers a payload write that would complete the
+//!   writes' count as behind a full queue, so the caller submits it again, and from the turn the pending
+//!   reads and payload writes pass half the count it hands on no completion, so the table fills: the
+//!   completions it picks wait in their order. The trip record of such a hold states the table
+//!   ([`Table`]): what the wrapper passed on and has not handed back, by kind, with the held write among
+//!   the writes. The stall is bounded ([`STALL`]): a table that does not fill inside it ends the arming
+//!   behind an `unheld` line, and the completions flow again.
+
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::fs::File;
@@ -360,7 +371,7 @@ pub(crate) fn pointing(dir: &Path) -> Result<Option<bool>, String> {
     });
     let armed = second.and_then(|line| serde_json::from_slice::<Value>(line).ok());
     let armed = armed.as_ref().and_then(super::reading::armed_by);
-    Ok(armed.map(|(_, _, behind)| behind))
+    Ok(armed.map(|(_, _, arm)| arm.behind))
 }
 
 /// `created_by` holds the writes record that stands in `dir` to the start `writer`: its header states that
@@ -606,6 +617,9 @@ impl Writes {
             filled: None,
             landing: None,
             behind: self.pointed.then(Behind::default),
+            full: None,
+            stalled: 0,
+            clock: Box::new(|| None),
             turn: Box::new(std::hint::spin_loop),
             park,
         }));
@@ -640,6 +654,10 @@ impl Writes {
         });
         if hold.behind.is_some() {
             armed["behind"] = PUBLICATION.into();
+        }
+        if let Some(full) = hold.full {
+            armed["full"] =
+                json!({ "reads": full.reads, "writes": full.writes, "depth": full.depth });
         }
         self.line(&json!({ "armed": armed }))
     }
@@ -766,6 +784,69 @@ pub(crate) struct Prefix {
     pub(crate) sha256: String,
 }
 
+/// The count a hold of a loaded tenure waits for (FULL-TABLE): the read commands of the attach shape's read
+/// share and the writes its PUTs hold open, over a table of `depth` slots.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Full {
+    pub(crate) reads: u32,
+    pub(crate) writes: u32,
+    pub(crate) depth: u32,
+}
+
+/// The picks a wrapper answers with no completion while it waits for a full table. A unit's poll picks many
+/// thousand times a second, so the bound is some minutes of an idle device.
+pub(crate) const STALL: u64 = 1 << 24;
+
+/// The command table at a hold, as the wrapper counts it: the commands it passed to the driver and has not
+/// handed back to the cache, by kind, with a kept write among the writes, which holds its slot though no
+/// driver took it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Table {
+    pub(crate) depth: u32,
+    pub(crate) reads: u32,
+    /// Writes that start in the payload.
+    pub(crate) writes: u32,
+    /// Writes that start ahead of the payload: checkpoint units, delta blocks and root slots.
+    pub(crate) metadata: u32,
+    pub(crate) reservations: u32,
+    /// `depth` less the four counts.
+    pub(crate) free: u32,
+    /// The cell clock's reading at the hold, in microseconds, or `None` where the clock gave none.
+    pub(crate) at_us: Option<u64>,
+}
+
+impl Table {
+    fn stated(value: &Value) -> Option<Self> {
+        let object = value.as_object().filter(|object| object.len() == 7)?;
+        let count = |name: &str| u32::try_from(object.get(name)?.as_u64()?).ok();
+        let at_us = match object.get("at_us")? {
+            Value::Null => None,
+            at => Some(at.as_u64()?),
+        };
+        Some(Self {
+            depth: count("depth")?,
+            reads: count("reads")?,
+            writes: count("writes")?,
+            metadata: count("metadata")?,
+            reservations: count("reservations")?,
+            free: count("free")?,
+            at_us,
+        })
+    }
+
+    fn value(&self) -> Value {
+        json!({
+            "depth": self.depth,
+            "reads": self.reads,
+            "writes": self.writes,
+            "metadata": self.metadata,
+            "reservations": self.reservations,
+            "free": self.free,
+            "at_us": self.at_us,
+        })
+    }
+}
+
 /// The trip record: the one line that states a hold that stands. It names the tenure as the header of that
 /// tenure's writes record does, so a reader holds the two records to each other by their members.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -784,6 +865,9 @@ pub(crate) struct Trip {
     /// hold. For a kept hold, `prefixes` stays empty because the medium retains the range's contents.
     pub(crate) prefixes: Vec<Prefix>,
     pub(crate) removed: Vec<Removed>,
+    /// The command table at the hold, for a hold that waited for a full table (FULL-TABLE), and `None` for
+    /// every other hold.
+    pub(crate) table: Option<Table>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -874,6 +958,9 @@ impl Trip {
                 |removed: &Removed| json!({ "key": removed.key, "version": removed.version });
             value["removed"] = self.removed.iter().map(removed).collect();
         }
+        if let Some(table) = &self.table {
+            value["table"] = table.value();
+        }
         format!("{value}\n")
     }
 
@@ -949,6 +1036,10 @@ impl Trip {
             new: digests(&value["new"])?,
             prefixes: prefixes.collect::<Option<_>>()?,
             removed,
+            table: match value.get("table") {
+                None => None,
+                Some(table) => Some(Table::stated(table)?),
+            },
         };
         let pieces = (trip.len as usize).div_ceil(PIECE);
         let whole = trip.len > 0 && (trip.old.len(), trip.new.len()) == (pieces, pieces);
@@ -1404,6 +1495,13 @@ pub(crate) struct Hold {
     /// record its withheld completion leaves.
     landing: Option<(u64, CommandToken, Trip)>,
     behind: Option<Behind>,
+    /// The count the hold waits for (FULL-TABLE), or `None` for a hold that takes the first write its
+    /// state names.
+    pub(crate) full: Option<Full>,
+    /// The picks the wrapper answered with no completion while it waited for the count.
+    stalled: u64,
+    /// The cell clock, which a trip record's table states the reading of.
+    pub(crate) clock: Box<dyn Fn() -> Option<u64>>,
     /// Runs between two looks for the completion of the read at the hold, with that read outstanding. The
     /// record is latched while it runs: it calls into no driver of the tenure, which would read the
     /// latch as the record's loss.
@@ -1465,7 +1563,12 @@ pub(crate) fn placed(instant: Instant, (delta, payload): (u64, u64), range: (u64
 }
 
 impl Hold {
-    fn replaying(of: &Header, (delta, payload): (u64, u64), behind: Option<Behind>) -> Self {
+    fn replaying(
+        of: &Header,
+        (delta, payload): (u64, u64),
+        behind: Option<Behind>,
+        full: Option<Full>,
+    ) -> Self {
         Self {
             dir: PathBuf::new(),
             of: of.clone(),
@@ -1476,9 +1579,20 @@ impl Hold {
             filled: None,
             landing: None,
             behind,
+            full,
+            stalled: 0,
+            clock: Box::new(|| None),
             turn: Box::new(|| {}),
             park: Box::new(|| {}),
         }
+    }
+
+    /// Whether the hold, armed with a count and behind its publication, still waits for its write: the
+    /// state in which the wrapper holds the table to the count (FULL-TABLE).
+    fn fills(&self) -> Option<Full> {
+        let waits = self.void.is_none() && self.landing.is_none();
+        let published = (self.behind.as_ref()).is_none_or(|behind| behind.published > 0);
+        self.full.filter(|_| waits && published)
     }
 
     /// `takes` is whether the write of `range`, its start and its length, the tenure's next, is the one
@@ -1511,7 +1625,10 @@ impl Hold {
             Instant::RootSlotLanded => {
                 first.is_some_and(|(at, width)| at != start && width == range.1)
             }
-            Instant::SegmentWrite | Instant::SegmentLanded => payload && filled.is_none(),
+            // A hold that waits for a full table takes a payload write at the count, whichever it is.
+            Instant::SegmentWrite | Instant::SegmentLanded => {
+                payload && (filled.is_none() || self.full.is_some())
+            }
             Instant::HeaderWrite | Instant::HeaderLanded => {
                 payload && filled.is_some_and(|last| start < last)
             }
@@ -1640,7 +1757,7 @@ pub(crate) fn refuted(
         let first = starts.next();
         return first.is_some_and(|first| first == held.0 || starts.any(|start| start != first));
     }
-    let mut hold = Hold::replaying(of, (delta, payload), None);
+    let mut hold = Hold::replaying(of, (delta, payload), None, None);
     ahead.iter().enumerate().any(|(number, range)| {
         let named = hold.takes(*range);
         hold.passed(number as u64, *range);
@@ -1659,13 +1776,19 @@ pub(crate) struct Taken {
     pub(crate) whole: bool,
 }
 
+/// `publications` counts the publications the record states ahead of the hold of `held` and holds the
+/// hold to its rule: the held write is the first its state names behind the first publication. Under
+/// `full`, the count a hold of a loaded tenure waited for (FULL-TABLE), the held write is one its state
+/// names behind a publication, and a named write ahead of it is none the rule refuses: the record states
+/// no read, so it does not show which write stood at the count.
 pub(crate) fn publications(
     of: &Header,
     regions: (u64, u64),
     taken: &[Taken],
     (held, bound): ((u64, u32), usize),
+    full: Option<Full>,
 ) -> Option<u64> {
-    let mut hold = Hold::replaying(of, regions, Some(Behind::default()));
+    let mut hold = Hold::replaying(of, regions, Some(Behind::default()), full);
     let mut events = Vec::with_capacity(taken.len().saturating_mul(2));
     for write in taken.iter().filter(|write| write.number < bound) {
         events.push(((write.number, true, 0), write));
@@ -1678,7 +1801,7 @@ pub(crate) fn publications(
         let number = write.number as u64;
         if !submitted {
             hold.landed(number, write.range, write.whole);
-        } else if hold.takes(write.range) && !removes(of.instant) {
+        } else if hold.takes(write.range) && !removes(of.instant) && full.is_none() {
             return None;
         } else {
             hold.passed(number, write.range);
@@ -1699,8 +1822,13 @@ pub(crate) struct HoldAt<D> {
     profile: Option<PersistenceProfile>,
     writes: Rc<RefCell<Writes>>,
     passed: Vec<Passed>,
+    /// The reads and the reservation commands the wrapper passed on whose completions it has not handed to
+    /// its caller, by their tokens.
+    reads: Vec<CommandToken>,
+    reserved: Vec<CommandToken>,
     /// Completions the inner driver gave that the caller's sink has not taken, in the inner driver's order: a
-    /// write's completion whose line did not sync or unwound, and one the sink had no room for.
+    /// write's completion whose line did not sync or unwound, one the sink had no room for, and each one
+    /// picked while the wrapper waits for a full table (FULL-TABLE).
     picked: VecDeque<Completion>,
     /// The buffer of one pick from the inner driver, of the queue depth's capacity. It is empty between picks.
     fresh: Vec<Completion>,
@@ -1864,10 +1992,100 @@ impl<D: Disk> HoldAt<D> {
             profile,
             writes,
             passed: Vec::new(),
+            reads: Vec::new(),
+            reserved: Vec::new(),
             picked: VecDeque::new(),
             fresh: Vec::with_capacity(depth.max(1)),
             probe: None,
         }
+    }
+
+    /// The commands this wrapper passed on and has not handed back, by kind: the reads, the writes that
+    /// start at or past `payload`, the other writes, and the reservation commands.
+    fn pending(&self, payload: u64) -> (u32, u32, u32, u32) {
+        let writes = self.writes.borrow();
+        let starts = |passed: &Passed| {
+            let flying = (writes.flying.iter()).find(|(number, ..)| *number == passed.number);
+            flying.map(|&(_, start, _)| start)
+        };
+        let data = |passed: &&Passed| starts(passed).is_some_and(|start| start >= payload);
+        let data = self.passed.iter().filter(data).count();
+        let count = |count: usize| u32::try_from(count).unwrap_or(u32::MAX);
+        (
+            count(self.reads.len()),
+            count(data),
+            count(self.passed.len() - data),
+            count(self.reserved.len()),
+        )
+    }
+
+    /// What the hold's count asks of the write of `range` (FULL-TABLE): `None` for a hold with no count, a
+    /// hold that does not wait, and a write its state does not name. Otherwise whether the table stands at
+    /// the count with that write, and whether the write would complete the writes' count.
+    fn counted(&self, range: (u64, u32)) -> Option<(bool, bool)> {
+        let (full, payload) = {
+            let writes = self.writes.borrow();
+            let hold = writes.hold.as_ref().filter(|_| !writes.latched)?;
+            (hold.fills().filter(|_| hold.takes(range))?, hold.payload)
+        };
+        let (reads, data, ..) = self.pending(payload);
+        let last = data.saturating_add(1) >= full.writes;
+        Some((last && reads >= full.reads, last))
+    }
+
+    /// Whether the wrapper hands on no completion (FULL-TABLE): a hold with a count waits, and the pending
+    /// reads and payload writes passed half the count. It counts the pick, and ends the arming behind an
+    /// `unheld` line once the picks pass [`STALL`].
+    fn stalls(&mut self) -> bool {
+        let waiting = {
+            let writes = self.writes.borrow();
+            let hold = writes.hold.as_ref().filter(|_| !writes.latched);
+            hold.and_then(|hold| Some((hold.fills()?, hold.payload)))
+        };
+        let Some((full, payload)) = waiting else {
+            return false;
+        };
+        let (reads, data, ..) = self.pending(payload);
+        if reads.saturating_add(data) < full.reads.saturating_add(full.writes) / 2 {
+            return false;
+        }
+        let spent = {
+            let mut writes = self.writes.borrow_mut();
+            let hold = writes.hold.as_mut();
+            hold.is_some_and(|hold| {
+                hold.stalled += 1;
+                hold.stalled > STALL
+            })
+        };
+        if spent {
+            let hold = self.writes.borrow_mut().hold.take();
+            if let Some(hold) = hold {
+                let why =
+                    "the command table did not fill to the hold's count inside the stall's bound";
+                self.unheld(hold.of.instant, (0, 0), why);
+            }
+        }
+        !spent
+    }
+
+    /// The table a hold with a count states in its trip record, with the kept write of the hold among the
+    /// writes.
+    fn table(&self, hold: &Hold) -> Option<Table> {
+        let full = hold.full?;
+        let (reads, data, metadata, reservations) = self.pending(hold.payload);
+        let writes = data.saturating_add(u32::from(hold.of.instant.keeps()));
+        let held = (reads.saturating_add(writes))
+            .saturating_add(metadata)
+            .saturating_add(reservations);
+        Some(Table {
+            depth: full.depth,
+            reads,
+            writes,
+            metadata,
+            reservations,
+            free: full.depth.saturating_sub(held),
+            at_us: (hold.clock)(),
+        })
     }
 
     /// `into_inner` gives the inner driver up for its stop. The caller extracts it only once every command it
@@ -1982,6 +2200,7 @@ impl<D: Disk> HoldAt<D> {
         let Some(mut hold) = hold else {
             return false;
         };
+        let table = self.table(&hold);
         let range = (device.start(), device.byte_len());
         let removed = match removes(hold.of.instant) {
             true => {
@@ -2049,6 +2268,7 @@ impl<D: Disk> HoldAt<D> {
             new,
             prefixes,
             removed,
+            table,
         };
         // The trip record's readers take a record's text of the state directory, and no line of the
         // tenure's records passes the record's own bound: a hold whose trip record no reader could read
@@ -2302,6 +2522,10 @@ impl<D: Disk> HoldAt<D> {
             let pushed = sink.push(completion);
             debug_assert!(pushed.is_ok(), "a sink with room refused a completion");
             self.picked.remove(at);
+            if entry.is_none() {
+                self.reads.retain(|token| *token != completion.token);
+                self.reserved.retain(|token| *token != completion.token);
+            }
             if let Some(handed) = entry {
                 let whole = completion.status.classify(handed.len) == Classification::Success;
                 self.landed(handed.number, whole);
@@ -2410,7 +2634,11 @@ unsafe impl<D: Disk> Disk for HoldAt<D> {
             let _ = self.writes.borrow_mut().line(&line);
         }
         // SAFETY: The caller must satisfy the inner driver's `submit_read` preconditions for the unchanged `token`, `device`, and `memory`.
-        unsafe { self.disk.submit_read(token, device, memory) }
+        let submitted = unsafe { self.disk.submit_read(token, device, memory) };
+        if submitted.is_ok() {
+            self.reads.push(token);
+        }
+        submitted
     }
 
     unsafe fn submit_write(
@@ -2431,8 +2659,17 @@ unsafe impl<D: Disk> Disk for HoldAt<D> {
             // line and counts for nothing; the caller submits it again, behind the hold or its end.
             return Err(RANGE_HELD);
         }
+        let under = match self.counted(range) {
+            // The write would complete the count's writes while the reads stand under theirs: the hold
+            // takes a write only at the whole count, so this one waits as behind a full queue. It
+            // reaches no driver and takes no line, and the caller submits it again (FULL-TABLE).
+            Some((false, true)) => return Err(RANGE_HELD),
+            // A named write under the count passes on, and the hold stays armed.
+            Some((false, false)) => true,
+            Some((true, _)) | None => false,
+        };
         // SAFETY: The caller holds `submit_write`'s preconditions for `token` and `memory` through this call.
-        if unsafe { self.held(token, device, memory) } {
+        if !under && unsafe { self.held(token, device, memory) } {
             // The write is kept, and the record is latched behind the hold's line.
             return Err(LATCHED);
         }
@@ -2510,12 +2747,24 @@ unsafe impl<D: Disk> Disk for HoldAt<D> {
             return Err(LATCHED);
         }
         // SAFETY: The caller must satisfy the inner driver's `submit_reservation` preconditions for the unchanged `token`, `command`, and `memory`.
-        unsafe { self.disk.submit_reservation(token, command, memory) }
+        let submitted = unsafe { self.disk.submit_reservation(token, command, memory) };
+        if submitted.is_ok() {
+            self.reserved.push(token);
+        }
+        submitted
     }
 
     fn pick_completions(&mut self, sink: &mut CompletionSink<'_>) {
         // What a pick of the read at the hold pushed ahead of its unwind joins the queue in its place.
         self.picked.extend(self.fresh.drain(..));
+        if self.stalls() {
+            // The table fills toward the hold's count: what the driver gives waits in its order, and
+            // the caller is handed nothing (FULL-TABLE).
+            let mut inner = CompletionSink::new(&mut self.fresh, sink.remaining());
+            self.disk.pick_completions(&mut inner);
+            self.picked.extend(self.fresh.drain(..));
+            return;
+        }
         // What an earlier pick left queued goes first, so no unwind of the inner driver keeps it back.
         self.handed(sink);
         let unwound = {

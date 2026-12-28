@@ -568,6 +568,9 @@ pub(crate) struct Gated<'g> {
     pub(crate) endings: Option<&'g endings::Create<'g>>,
     pub(crate) successor: Option<&'g Taking>,
     pub(crate) clock: Source<'g>,
+    /// The load the tenure's wire carries beside its channel's act ([`super::load`]), or `None` for a tenure
+    /// that runs none: one whose words name no load, and one that stands behind an earlier start of its cycle.
+    pub(crate) load: Option<super::load::Plan>,
 }
 
 impl Gated<'_> {
@@ -1717,7 +1720,7 @@ fn carried(
 /// The control buffers the owner's receive pool keeps from data use.
 const RECEIVE_RESERVE: u32 = 8;
 
-/// The owner's endpoint for a tenure of `shape` over `arena`. Its one principal runs the whole PUT cap, [`sizing::put_cap`]. The request table holds that cap beside the read-backed slots, the lesser of the shape's read operations and the arena's response buffers over one read's, which is the count the owner's start hands its serve core. Both GET reserves are those slots, and the session and serve slots are the table's.
+/// The owner's endpoint for a tenure of `shape` over `arena`. Its one principal runs the whole PUT cap, [`sizing::put_cap`]. The request table holds that cap beside the read-backed slots, the lesser of the shape's read operations and the arena's response buffers over one read's, which is the count the owner's start hands its serve core. Both GET reserves are those slots, and the session and serve slots are the table's. Under the result of the attach shape's rule the reply ring holds the table's slots.
 pub(super) fn endpoint(shape: &Wide<'_>, arena: &BufferArena<TestPlatform>) -> OwnerConfig {
     let values = shape.values();
     let response = arena.config().pool(PoolKind::ReadResponse).count;
@@ -1728,6 +1731,10 @@ pub(super) fn endpoint(shape: &Wide<'_>, arena: &BufferArena<TestPlatform>) -> O
     (config.request_slots, config.peer_requests) = (slots, slots);
     (config.get_reserve, config.peer_get_reserve) = (backed, backed);
     (config.caps.slots, config.serve.slots) = (slots, slots);
+    if shape.ruled.is_some() {
+        // The reply ring holds an answer for each request of the table, as the product's start plan sizes it.
+        config.serve.replies = slots;
+    }
     (
         config.put.puts,
         config.put.peer_puts,
@@ -1837,9 +1844,11 @@ where
         false => ending,
     };
     let entries = crate::net::owner_tests::entries();
-    let memory = Memory::new().map_err(Ending::named("wire"))?;
+    let memory = Memory::holding(gated.load.as_ref()).map_err(Ending::named("wire"))?;
     let pool = memory.pool().map_err(Ending::named("wire"))?;
-    let (near, owner_end, net) = crate::net::link::network(64, 8384, 21, [Faults::default(); 2]);
+    let queued = super::ops::link_capacity(gated.load.as_ref());
+    let (near, owner_end, net) =
+        crate::net::link::network(queued, 8384, 21, [Faults::default(); 2]);
     let principals = &crate::net::owner_tests::PRINCIPALS[..1];
     let barred: RefCell<Option<Ending>> = RefCell::new(None);
     let (pair, lock) = (gated.pair, gated.local.lock);
@@ -2228,6 +2237,7 @@ where
         }
     };
     let latest = Cell::new(None);
+    let sampler = RefCell::new(None::<super::table::Sampler>);
     let (incarnated, write) = std::thread::scope(|threads| {
         let waiting = Cell::new(gated.successor.is_some_and(Taking::waits));
         let (submit, submitted) = mpsc::channel::<(u64, Accepted, Option<String>, clock::Stated)>();
@@ -2278,11 +2288,12 @@ where
                 (spawned.err()).map(|error| format!("open record writer {:?}", error.kind()));
             let wire = match WIRE_REFUSED.with(|refused| refused.replace(false)) {
                 true => Err("the client's wire is refused".to_owned()),
-                false => Wire::new(
+                false => Wire::carrying(
                     (&memory, &pool),
                     (near, net),
                     shard,
                     (gated.seed, &gated.shape.classes),
+                    gated.load,
                 ),
             };
             let fault = match (&writer, &wire) {
@@ -2368,6 +2379,33 @@ where
                             publish: &published,
                         }
                     });
+                    // A tenure whose load began states its command table as this turn read it.
+                    if let Some(load) = serving.wire.loaded()
+                        && let Some(ruled) = gated.shape.ruled
+                    {
+                        let shape = ruled.shaped.shape;
+                        let mut sampler = sampler.borrow_mut();
+                        let sampler = sampler.get_or_insert_with(|| {
+                            let of = (scope.run.as_str(), scope.cycle, scope.ordinal, session.1);
+                            let depth = u32::from(shape.table_depth);
+                            let count = (shape.read_commands, ruled.shaped.open_writes, depth);
+                            super::table::Sampler::new(&scope.dir, of, count)
+                        });
+                        let commands = u64::from(owner.report().retained.commands);
+                        let depth = u32::from(shape.table_depth);
+                        let seen = super::table::Seen {
+                            now_us: now,
+                            pending: super::table::Pending::of(
+                                &owner.volume_report(),
+                                commands,
+                                depth,
+                            ),
+                            load,
+                            ending: duty_ended.get() || serving.drain.is_some() || stopped(),
+                            stop_requested: gated.stopped(),
+                        };
+                        sampler.turn(&seen, &endings::filed);
+                    }
                     match *write {
                         Write::Idle => {
                             let checkpoint = (duties.open() == Open::Opened)
@@ -2655,6 +2693,10 @@ impl Serving<'_, '_> {
         });
         if latching {
             self.drain = Some(Drain::from((gated.clock_us)(), gated.limit_s));
+        }
+        if self.drain.is_some() {
+            // A draining tenure's load opens nothing more, and the drain waits for what it holds open.
+            self.wire.close();
         }
         if let Some(failure) = self.wire.failed() {
             // The poll that failed may have ended an act ahead of its failure: that end has its line.

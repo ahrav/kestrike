@@ -92,6 +92,9 @@ fn the_stream_s_variables_reach_the_unit_beside_streaming_alone_and_no_rounds_ar
         [
             "KESTRIKE_CELL_INSTANT",
             "KESTRIKE_CELL_POINT",
+            "KESTRIKE_CELL_VOLUME_IOPS",
+            "KESTRIKE_CELL_VOLUME_BYTES_PER_SEC",
+            "KESTRIKE_CELL_LOAD_FILLS",
             "KESTRIKE_CELL_STREAM_ROUNDS",
             "KESTRIKE_CELL_STREAM_PACE_MS"
         ]
@@ -111,7 +114,7 @@ fn the_stream_s_variables_reach_the_unit_beside_streaming_alone_and_no_rounds_ar
         [passed("INSTANT", "payload-write-outstanding")]
     );
     assert!(Given::default().passed().is_empty());
-    assert_eq!(Given::names().len(), 4);
+    assert_eq!(Given::names().len(), 7);
     for (name, value) in [
         ("STREAM_ROUNDS", "0"),
         ("STREAM_ROUNDS", "two"),
@@ -2561,4 +2564,101 @@ fn the_point_s_variable_names_one_of_ten_points_and_stands_beside_no_instant() {
         let admits = format!("KESTRIKE_CELL_POINT: it admits one of {listed}");
         assert_eq!(refused, admits, "{word:?}");
     }
+}
+
+/// The rate's two words stand together or not at all, each a whole number above 0, and the load's count stands
+/// beside a rate alone, with no instant or with the point `segment-write`. A start hands its unit the three
+/// words as it read them, and an armed record states the rate and the load, which a later command's words
+/// are held to.
+#[test]
+fn the_rate_s_words_stand_together_and_a_load_stands_beside_a_rate_at_segment_write_or_no_instant()
+{
+    use super::instants::Rate;
+    let rate = [
+        ("VOLUME_IOPS", "16000"),
+        ("VOLUME_BYTES_PER_SEC", "1048576000"),
+    ];
+    let stated = Rate {
+        operations: 16_000,
+        bytes: 1_048_576_000,
+    };
+    let rated = given(&rate).unwrap();
+    assert_eq!((rated.rate, rated.load), (Some(stated), 0));
+    let loaded = given(&[rate[0], rate[1], ("LOAD_FILLS", "96")]).unwrap();
+    assert_eq!(
+        (loaded.rate, loaded.load, loaded.instant),
+        (Some(stated), 96, None)
+    );
+    let passed = |name: &str, value: &str| (format!("KESTRIKE_CELL_{name}"), value.to_owned());
+    assert_eq!(
+        loaded.passed(),
+        [
+            passed("VOLUME_IOPS", "16000"),
+            passed("VOLUME_BYTES_PER_SEC", "1048576000"),
+            passed("LOAD_FILLS", "96"),
+        ]
+    );
+    let pointed = given(&[
+        rate[0],
+        rate[1],
+        ("LOAD_FILLS", "96"),
+        ("POINT", "segment-write"),
+    ]);
+    let pointed = pointed.unwrap();
+    assert_eq!(pointed.load, 96);
+    let refused: [(&[(&str, &str)], &str); 7] = [
+        (&[rate[0]], "KESTRIKE_CELL_VOLUME_BYTES_PER_SEC: "),
+        (&[rate[1]], "KESTRIKE_CELL_VOLUME_IOPS: "),
+        (
+            &[("VOLUME_IOPS", "0"), rate[1]],
+            "KESTRIKE_CELL_VOLUME_IOPS: ",
+        ),
+        (
+            &[rate[0], ("VOLUME_BYTES_PER_SEC", "1e9")],
+            "KESTRIKE_CELL_VOLUME_BYTES_PER_SEC: ",
+        ),
+        (&[("LOAD_FILLS", "96")], "KESTRIKE_CELL_LOAD_FILLS: "),
+        (
+            &[
+                rate[0],
+                rate[1],
+                ("LOAD_FILLS", "96"),
+                ("POINT", "segment-landed"),
+            ],
+            "KESTRIKE_CELL_LOAD_FILLS: ",
+        ),
+        (
+            &[
+                rate[0],
+                rate[1],
+                ("LOAD_FILLS", "96"),
+                ("INSTANT", "streaming"),
+            ],
+            "KESTRIKE_CELL_LOAD_FILLS: ",
+        ),
+    ];
+    for (vars, name) in refused {
+        let why = given(vars).unwrap_err();
+        assert!(why.starts_with(name), "{vars:?}: {why}");
+    }
+
+    let setup = owner_setup();
+    let base = super::commands_tests::based(&setup.state);
+    let armed = Armed::of((&base, 1), &pointed).unwrap();
+    assert_eq!((armed.rate, armed.load), (Some(stated), Some(96)));
+    assert!(armed.holds(&pointed));
+    let unloaded = Given { load: 0, ..pointed };
+    assert!(!armed.holds(&unloaded), "another load than the start's");
+    let plain = Armed::of((&base, 1), &unloaded).unwrap();
+    let unrated = Given {
+        rate: None,
+        ..unloaded
+    };
+    assert!(!plain.holds(&unrated), "another rate than the start's");
+    let bare = Armed::of((&base, 1), &unrated).unwrap();
+    let bare = super::instants::line(&bare);
+    assert!(
+        !bare.contains("rate") && !bare.contains("load"),
+        "a start that states neither writes the record of its instant alone"
+    );
 }
