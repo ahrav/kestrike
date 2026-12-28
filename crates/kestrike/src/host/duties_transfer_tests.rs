@@ -5753,6 +5753,26 @@ pub(crate) fn pending_at_a_no_holder_hold() -> (ShardRecord, crate::host::link::
     )
 }
 
+/// The record a transfer request was sealed for and the first status its tenure published with the request's exit
+/// `withdrawn`, where the tenure withdraws for the plan and the store commits its transfer.
+pub(crate) fn withdrawn_for_a_planned_transfer() -> (ShardRecord, crate::host::link::Status) {
+    use crate::failover::report::ExitStatus;
+    thread_local! {
+        static SEALED_FOR: Cell<Option<ShardRecord>> = const { Cell::new(None) };
+    }
+    let request = |record: &ShardRecord| {
+        SEALED_FOR.set(Some(*record));
+        transfer_request(record)
+    };
+    let statuses = published_statuses(request, Answer::Commit);
+    let record = SEALED_FOR.take().expect("the harness seals the request");
+    let withdrawn = statuses.into_iter().find(|status| {
+        let exit = status.entry.and_then(|entry| entry.exit);
+        exit.is_some_and(|exit| exit.status == ExitStatus::Withdrawn)
+    });
+    (record, withdrawn.expect("a withdrawn status"))
+}
+
 fn later_restart_request(record: &ShardRecord) -> Vec<u8> {
     sealed(record, Kind::Restart, 2)
 }
