@@ -829,6 +829,27 @@ pub(crate) fn first_format_held() -> Twin<Option<Metadata>> {
     }
 }
 
+/// The recovery part of a restart that refused its shard record's named checkpoint, which the volume's layout
+/// cannot hold: it stops with no flip and no recovery hint, and the host parks that refusal and publishes its
+/// entry, whose part carries no age. The clean twin's is that of the restart the next incarnation completes
+/// behind the record's repair. A
+/// page cap below the encoded empty page is refused the same way and reads check `coverage` with next `hold`.
+pub(crate) fn record_uncompletable() -> Twin<Recovery> {
+    let fault = Recovery {
+        age_us: None,
+        ..refused(
+            RecoveryKind::Restart,
+            RecoveryCheck::Named,
+            RecoveryNext::Stop,
+            None,
+        )
+    };
+    Twin {
+        fault,
+        clean: completed(),
+    }
+}
+
 /// One record of a history.
 #[derive(Debug, Clone)]
 pub(crate) enum Step {
@@ -933,7 +954,7 @@ type Build = fn(&Value, bool) -> Vec<Step>;
 /// The history builder of each row's control, keyed by the name the row's `control` field holds; its clean twin is
 /// the same builder under the name the row's `clean` field holds.
 pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
-    let rows: [(&'static str, Build); 98] = [
+    let rows: [(&'static str, Build); 99] = [
         ("store_regression", |row, f| {
             entries(span(row), |_, e| e.watermark = store_regression().pick(f))
         }),
@@ -1537,6 +1558,23 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
             entries(span(row), |_, e| {
                 e.metadata = first_format_held().pick(f);
                 (e.serving, e.phase) = (Some(State::Recovering), Some(Phase::Recovering));
+            })
+        }),
+        ("record_uncompletable", |row, f| {
+            // The control's entry is the park's, which observed no device: the role, the park's phase, the label
+            // of the refusal and the refusal's recovery part, with no tenure and every other field unobserved.
+            // The clean twin's is the serving entry of the tenure the repaired record gave.
+            entries(span(row), |_, e| {
+                e.recovery = record_uncompletable().pick(f);
+                if f {
+                    *e = VolumeEntry {
+                        role: Some(RecordedRole::Owner),
+                        recovery: e.recovery,
+                        phase: Some(Phase::Parked),
+                        ended: Some(Ended::Refused),
+                        ..VolumeEntry::unobserved(e.volume, e.shard)
+                    };
+                }
             })
         }),
     ];

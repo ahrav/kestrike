@@ -271,13 +271,11 @@ pub(crate) fn recorded(
         return Ok(None);
     }
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
-    if exercise.arm == Arm::Event {
-        let name = record_name("check", ordinal);
-        match std::fs::symlink_metadata(dir.join(&name)) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(format!("{name}: {:?}", error.kind())),
-            Ok(_) => return Err(format!("{name} stands: a replace is checked once")),
-        }
+    let name = record_name("check", ordinal);
+    match std::fs::symlink_metadata(dir.join(&name)) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("{name}: {:?}", error.kind())),
+        Ok(_) => return Err(format!("{name} stands: a replace is checked once")),
     }
     if open.open == Opened::Refused {
         return Ok(None);

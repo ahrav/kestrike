@@ -13,7 +13,7 @@
 //!   (`Core::end` of `host::supervise`): its count of ends starts over behind an incarnation that served,
 //!   behind a planned end and behind a run longer than the restart grace.
 //!   The shell marks the end as planned when the caller's table classifies the child's exit code
-//!   as [`Exited::planned`], and the core then restarts behind its first backoff.
+//!   as [`Exited::planned`].
 //! - ONE-END-A-START: each start the core asks for is answered with one end, built by the keeper's
 //!   constructor in one function (`Shell::end`) with the incarnation that start carried. The end of a child
 //!   comes from the wait through that child's own descriptor. A start that made no child is answered at
@@ -100,9 +100,9 @@ pub const START_US: u64 = 10_000_000;
 /// The shell's restart policy: the core's backoff, cap and publish tries with the two bounds above. The
 /// three times of one restart, the run behind the last status, the backoff's cap and the start, sum to the
 /// restart grace: 42 s, 8 s and 10 s. The compiler evaluates it, so terms the core refuses fail the build.
-/// The shell gives the core each status of the running child (CORE-DECIDES), so under this policy the
-/// backoff is 1 s behind an incarnation that served, as it is behind a planned end and behind a run longer
-/// than the restart grace, and doubles to 8 s over the consecutive ends the core counts (`Core::end` of
+/// The shell gives the core each status of the running child (CORE-DECIDES). Under this policy the backoff
+/// after an unplanned end is 1 s for an incarnation that served or ran longer than the restart grace, and
+/// doubles to 8 s over the consecutive ends the core counts (`Core::end` of
 /// `host::supervise`).
 pub const POLICY: Policy = {
     let terms = Terms {

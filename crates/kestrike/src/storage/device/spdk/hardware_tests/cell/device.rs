@@ -10,7 +10,7 @@ use super::super::super::connect::attach_or_hold;
 use super::super::super::disk::{SpdkAttachError, SpdkConfig, SpdkDisk};
 #[cfg(test)]
 use super::super::super::native::Native;
-use super::super::{CONFIG, PATIENCE, TICK, Unreachable, address};
+use super::super::{CONFIG, PATIENCE, Unreachable, address};
 use super::binding::{
     Host, OwnerLock, Recorded, admitted_volume, attach, private_state_dir, quiet,
 };
@@ -34,8 +34,8 @@ use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_cycle::Captured;
 use crate::storage::warm_cycle::{Patience, Rig, RigVolume};
 use crate::storage::{
-    BufferArena, Disk, EngineBudget, PoolKind, QuiesceStatus, ReadEvent, ReservationLimits,
-    ServingAuthority, Storage, Volume,
+    AttachFacts, AttachShape, BufferArena, Disk, EngineBudget, PoolKind, QueueGrant, QuiesceStatus,
+    ReadEvent, ReservationLimits, ServingAuthority, Storage, TickConfig, Volume,
 };
 
 const HUGEPAGES: &str = "/dev/hugepages";
@@ -187,6 +187,42 @@ pub(crate) fn requested(depth: u16) -> SpdkConfig {
     }
 }
 
+pub(crate) fn asked(depth: u16, lock: &OwnerLock) -> SpdkConfig {
+    let entry = (lock.0.mappings().ok()).and_then(|mappings| mappings.nvme);
+    let pairs = entry.map(|entry| AttachShape::queue_pairs(entry.kind));
+    SpdkConfig {
+        queue_pairs: pairs.unwrap_or(CONFIG.queue_pairs),
+        ..requested(depth)
+    }
+}
+
+pub(crate) const QUEUE_SHORT: &str = "queue-pairs";
+
+pub(crate) fn granted(facts: Option<&AttachFacts>) -> Option<(u32, QueueGrant)> {
+    let facts = facts?;
+    Some((
+        AttachShape::queue_pairs(facts.kind),
+        facts.identify.queue()?,
+    ))
+}
+
+pub(crate) fn queued(
+    mut io: serde_json::Value,
+    granted: Option<(u32, QueueGrant)>,
+) -> (serde_json::Value, bool) {
+    let Some((requested, queue)) = granted else {
+        io["queue"] = serde_json::Value::Null;
+        return (io, true);
+    };
+    io["queue"] = serde_json::json!({
+        "pairs_requested": requested,
+        "pairs": queue.pairs,
+        "entries": queue.entries,
+        "commands": queue.commands,
+    });
+    (io, queue.pairs < requested)
+}
+
 pub(crate) fn io_shape(
     storage: &Storage<TestPlatform>,
     arena: &BufferArena<TestPlatform>,
@@ -203,6 +239,13 @@ pub(crate) fn io_shape(
         "reservation_commands": reservation_commands,
         "buffer_bytes": arena.config().pool(PoolKind::ReadResponse).buffer_len,
     })
+}
+
+/// `polled` states in `io` the commands that one storage poll of the attach submits and takes.
+pub(crate) fn polled(mut io: serde_json::Value, tick: TickConfig) -> serde_json::Value {
+    io["submit_burst"] = serde_json::json!(tick.submit_burst);
+    io["terminal_burst"] = serde_json::json!(tick.terminal_burst);
+    io
 }
 
 pub(crate) fn noted(step: &str, detail: &dyn std::fmt::Debug) {
@@ -402,11 +445,17 @@ pub(crate) fn unbound(env: Environment) -> Result<(), String> {
 pub(crate) struct Queued {
     drawn: super::binding::Draw,
     of: u64,
+    limits: Option<ReservationLimits>,
 }
 
 impl Queued {
     pub(crate) fn take(self, lock: &OwnerLock) -> Result<super::binding::Tenancy, String> {
         self.drawn.take(&lock.0)
+    }
+
+    /// The reservation limits the driver of this session's attach starts under: the bounded tenancy's for a session of the measure command's draw, `None` for the rig's own.
+    pub(crate) fn limits(&self) -> Option<ReservationLimits> {
+        self.limits
     }
 }
 
@@ -451,16 +500,30 @@ fn latest(lock: &OwnerLock) -> Option<u64> {
 }
 
 pub(crate) fn authorities(lock: &mut OwnerLock, count: usize) -> VecDeque<Result<Queued, Refused>> {
+    authorities_of(lock, count, false)
+}
+
+/// The sessions of `count` draws under `lock`. `bounded` selects the measure command's draw, the binding file's `draw_bounded`, and gives each session that tenancy's limits.
+fn authorities_of(
+    lock: &mut OwnerLock,
+    count: usize,
+    bounded: bool,
+) -> VecDeque<Result<Queued, Refused>> {
     if count == 0 {
         return VecDeque::new();
     }
     let admitted = drawable(lock).and_then(|()| begun(lock));
+    let draw = match bounded {
+        true => super::binding::draw_bounded,
+        false => super::binding::draw,
+    };
+    let limits = bounded.then(super::binding::bounded_limits);
     (0..count)
         .map(|_| {
             let of = admitted.clone()?;
             let pair = crate::storage::gate_fixture::own();
-            catch_unwind(AssertUnwindSafe(|| super::binding::draw(&mut lock.0, pair)))
-                .map(|drawn| Queued { drawn, of })
+            catch_unwind(AssertUnwindSafe(|| draw(&mut lock.0, pair)))
+                .map(|drawn| Queued { drawn, of, limits })
                 .map_err(|panic| refused_draw(panic.as_ref()))
         })
         .collect()
@@ -528,6 +591,8 @@ impl<'b> Lent<'b> {
 pub(crate) struct Sessions<'b> {
     lock: &'b mut OwnerLock,
     pub(crate) drawn: VecDeque<Result<Queued, Refused>>,
+    /// Set by [`Bound::bounded`]: each draw then makes sessions of the bounded tenancy.
+    bounded: bool,
 }
 
 impl<'b> Sessions<'b> {
@@ -535,6 +600,7 @@ impl<'b> Sessions<'b> {
         Self {
             lock,
             drawn: VecDeque::new(),
+            bounded: false,
         }
     }
 
@@ -562,7 +628,8 @@ impl<'b> Sessions<'b> {
         super::binding::state_held(Some(lock), lock.0.state_dir()).map_err(Cut::new)?;
         let held = super::binding::held_state(lock);
         let named = held == lock.0.state_dir();
-        let draw = || authorities(lock, count);
+        let bounded = self.bounded;
+        let draw = || authorities_of(lock, count, bounded);
         self.drawn = match named {
             true => drawn_behind_zero(&held, draw)?,
             false => drawn_behind_held_zero(&held, draw)?,
@@ -591,6 +658,8 @@ pub(crate) struct Bound<'a, 'b> {
     pub(crate) cycle: u64,
     pub(crate) bytes: u64,
     pub(crate) depth: u16,
+    pub(crate) tick: TickConfig,
+    pub(crate) bounded: bool,
     pub(crate) budget: usize,
     pub(crate) unstopped: bool,
     pub(crate) io: Option<serde_json::Value>,
@@ -607,6 +676,12 @@ impl Bound<'_, '_> {
 
     pub(crate) fn under(&mut self, budget: usize) -> &mut Self {
         self.budget = budget;
+        self
+    }
+
+    /// The word of a measured owner: each later draw makes sessions of the bounded tenancy, whose authority reads the boot clock and sends a Report each period on shared reach.
+    pub(crate) fn bounded(&mut self) -> &mut Self {
+        self.sessions.bounded = true;
         self
     }
 }
@@ -635,6 +710,8 @@ impl<'a> Bench<'a> for Bound<'a, '_> {
             cycle: self.cycle,
             bytes: self.bytes,
             depth: self.depth,
+            tick: self.tick,
+            bounded: self.bounded,
             budget: self.budget,
             unstopped: false,
             io: None,
@@ -713,6 +790,8 @@ pub(crate) struct Spdk<'a, 'l> {
     pub(crate) cycle: u64,
     pub(crate) bytes: u64,
     pub(crate) depth: u16,
+    pub(crate) tick: TickConfig,
+    pub(crate) bounded: bool,
     pub(crate) budget: usize,
     pub(crate) unstopped: bool,
     pub(crate) io: Option<serde_json::Value>,
@@ -836,19 +915,13 @@ impl<'a, 'l> Spdk<'a, 'l> {
             allow_no_iommu: no_iommu_allowed(),
         };
         let limits = self.limits.map_or_else(limits, Ok)?;
+        let config = asked(self.depth, self.lock);
         let mut registration = register(self.env, self.arena, policy)
             .inspect_err(|error| noted("register", error))
             .inspect_err(|error| self.unstopped |= error.retained)
             .map_err(|_| Refused::new("registration"))?;
         let attached = attach_or_hold(&mut registration, |registration| {
-            bind(
-                &self.host,
-                self.lock,
-                registration,
-                requested(self.depth),
-                pair,
-                limits,
-            )
+            bind(&self.host, self.lock, registration, config, pair, limits)
         });
         let mut disk = match attached {
             Ok(disk) => disk,
@@ -918,15 +991,7 @@ impl<'a, 'l> Rig<'a> for Spdk<'a, 'l> {
     }
 
     fn step(&mut self, volume: &mut RigVolume<'_, 'a, Self::Disk>, out: &mut Vec<ReadEvent<'a>>) {
-        if self.failed.is_none()
-            && let Some(records) = &mut self.records
-            && let Err(failure) = super::binding::read_step(volume, records, &mut self.closed)
-        {
-            noted("read-step", &failure);
-            self.failed = Some(format!("{failure:?}"));
-            let _ = volume.close();
-        }
-        let _ = volume.poll_storage(0, out);
+        self.step_at(volume, out, 0);
     }
 
     fn read_failure(&self) -> Option<String> {
@@ -964,13 +1029,14 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
     fn planner(&self) -> Planner {
         Planner {
             table_depth: self.depth,
-            tick: TICK,
+            tick: self.tick,
             budget: self.budget,
         }
     }
 
     fn authority(&mut self) -> Result<ServingAuthority, Refused> {
         let drawn = (self.authorities.pop_front()).unwrap_or_else(|| Err(Refused::new("store")))?;
+        self.limits = drawn.limits().or(self.limits);
         let lock = self.lock;
         let drawn = catch_unwind(AssertUnwindSafe(|| tenancy(lock, drawn)))
             .map_err(|_| Refused::new("store"))??;
@@ -988,6 +1054,16 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
         storage: &'s Storage<TestPlatform>,
         authority: ServingAuthority,
     ) -> Result<RigVolume<'s, 'a, Self::Disk>, Refused> {
+        let clock = crate::storage::portable::scripted::ScriptedClock::trusted();
+        self.try_attach_under(storage, authority, clock)
+    }
+
+    fn try_attach_under<'s>(
+        &mut self,
+        storage: &'s Storage<TestPlatform>,
+        authority: ServingAuthority,
+        clock: Box<dyn crate::storage::PhysicalClock>,
+    ) -> Result<RigVolume<'s, 'a, Self::Disk>, Refused> {
         let disk = self.start_under(&authority, ArenaRegistration::register, attach)?;
         let Planner {
             table_depth,
@@ -997,8 +1073,13 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
         let reserved = disk
             .reservation_limits()
             .map_or(0, |limits| limits.commands());
-        self.io = Some(io_shape(storage, self.arena, table_depth, reserved));
-        let clock = crate::storage::portable::scripted::ScriptedClock::trusted();
+        let io = polled(io_shape(storage, self.arena, table_depth, reserved), tick);
+        let (io, short) = queued(io, granted(disk.attach_facts()));
+        self.io = Some(io);
+        if short {
+            let _ = self.stop_driver(disk);
+            return Err(Refused::new(QUEUE_SHORT));
+        }
         let mut budget = EngineBudget::new(budget);
         match Volume::attach(
             storage,
@@ -1010,7 +1091,12 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
             tick,
             &mut budget,
         ) {
-            Ok(volume) => Ok(volume),
+            Ok(mut volume) => {
+                if self.bounded {
+                    super::binding::bounded(&mut volume);
+                }
+                Ok(volume)
+            }
             Err((error, disk)) => {
                 let _ = self.stop_driver(disk);
                 Err(Refused::new(variant(&error)))
@@ -1031,5 +1117,30 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
 
     fn stop_driver(&mut self, disk: Self::Disk) -> Result<(), Cut> {
         self.halt(disk.into_inner())
+    }
+
+    fn step_at(
+        &mut self,
+        volume: &mut RigVolume<'_, 'a, Self::Disk>,
+        out: &mut Vec<ReadEvent<'a>>,
+        now_us: u64,
+    ) {
+        if self.failed.is_none()
+            && let Some(records) = &mut self.records
+            && let Err(failure) = super::binding::read_step(volume, records, &mut self.closed)
+        {
+            noted("read-step", &failure);
+            self.failed = Some(format!("{failure:?}"));
+            let _ = volume.close();
+        }
+        let _ = volume.poll_storage(now_us, out);
+        // The measure command's rig holds limits once it took a bounded session, and looks at that session's window. A rig of a fixture bench holds none.
+        if self.failed.is_none()
+            && self.limits.is_some()
+            && let Some(ended) = super::binding::window_ended(volume)
+        {
+            noted("serving", &ended);
+            self.failed = Some(ended.to_owned());
+        }
     }
 }
