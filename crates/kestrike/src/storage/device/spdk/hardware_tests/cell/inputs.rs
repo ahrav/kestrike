@@ -446,9 +446,9 @@ invalidation is acknowledged once the store committed the write of its coverage 
 shipped owner names an INVALIDATED: its latency holds that store call, and a later open omits each version
 that the pages cover, whether or not the removal's block was written. Behind each
 settle the owner runs the product's store step, which certifies the written blocks and extends the reserved
-end, and then one step of a capture pass that runs beside the requests, one pass at a time: the policy's slots
-of the walk, the encode on a recovery helper, one command of as many checkpoint units as a maintenance buffer
-holds, its read-back, the proof, or the publication to the store. A pass begins where the store step names a
+end, and then one step of a capture pass that runs beside the requests, one pass at a time: the slots of a
+turn of the walk under the kind (410 on nvme, 41 on ebs and hdd), the encode on a recovery helper, one command of as
+many checkpoint units as a maintenance buffer holds, its read-back, the proof, or the publication to the store. A pass begins where the store step names a
 publication due; where the owner's own rule for a pass ahead of the log's capacity and bound answers so while a
 second slot is free, fed with the blocks that entered the log over windows of 50 ms and with the time of the
 tenure's last pass; or at the capture policy's time ceiling over a log that changed. It stages into a free slot

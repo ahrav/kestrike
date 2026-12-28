@@ -7,7 +7,9 @@ use self::pass::{Pass, driven};
 use super::super::journal::{Admit, Cause, Clock, Counts, Ended, Planned, Refused, Stored};
 use super::super::owner::{CellRig, Cut};
 use super::planned_record;
-use crate::failover::records::{CoveragePage, Layout, ShardRecord, UNIT_ENTRIES, delta_blocks};
+use crate::failover::records::{
+    CoveragePage, Layout, Reach, ShardRecord, UNIT_ENTRIES, delta_blocks,
+};
 use crate::failover::restart::FENCE_ROUNDS;
 use crate::failover::retire::Target;
 use crate::host::plan::{INTERVALS, SLOTS};
@@ -39,7 +41,7 @@ const PAGE_CAP: std::num::NonZeroU32 =
 impl Store {
     fn seeded<D: Disk>(
         volume: &RigVolume<'_, '_, D>,
-        layout: Layout,
+        (layout, alone): (Layout, bool),
         stored: Option<&Stored>,
     ) -> Result<Self, Cut> {
         let session = volume.tenure();
@@ -74,7 +76,6 @@ impl Store {
                 client.replace(&empty, value.clone()).map_err(stored_cut)?;
             }
         }
-        let alone = (volume.attach_facts()).is_some_and(|facts| super::alone(facts.kind));
         let fencing = Fencing::fenced(&mut client, read.value(), session, INTERVALS, FENCE_ROUNDS);
         Ok(Self {
             read,
@@ -132,15 +133,20 @@ impl Journal {
     }
 
     fn seeded<D: Disk>(
-        volume: &RigVolume<'_, '_, D>,
+        volume: &mut RigVolume<'_, '_, D>,
         (layout, bounds, capture): Planned,
         stored: Option<&Stored>,
         (now, admit): (Clock<'_>, Admit<'_>),
     ) -> Result<Self, Cut> {
-        let store = Store::seeded(volume, layout, stored)?;
+        let kind = volume.attach_facts().map(|facts| facts.kind);
+        let stated = volume.table_mut().single_reach();
+        let alone = match stated.map(|stated| stated.reach()) {
+            Some(reach) => reach != Reach::Shared,
+            None => kind.is_some_and(super::alone),
+        };
+        let store = Store::seeded(volume, (layout, alone), stored)?;
         admit()?;
         let at = now().ok_or_else(|| Cut::new("clock"))?;
-        let kind = volume.attach_facts().map(|facts| facts.kind);
         let walk_slots = kind.map_or(UNIT_ENTRIES as u32, AttachShape::walk_slots);
         let defer_blocks = delta_blocks(&layout) / SLOTS;
         let policy = CapturePolicy::new(capture, at, &mut EngineBudget::new(usize::MAX))
