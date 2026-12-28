@@ -83,6 +83,8 @@ mod config_tests;
 mod coverage_tests;
 mod cpus;
 #[cfg(test)]
+mod cpus_tests;
+#[cfg(test)]
 mod cursor_tests;
 #[cfg(test)]
 mod deadline_tests;
@@ -236,6 +238,8 @@ mod sealed_older_slot_b_tests;
 mod sealed_probe_states_tests;
 #[cfg(test)]
 mod sealed_sim_tests;
+#[cfg(test)]
+pub(crate) use sealed_older_root_tests::older_root;
 #[cfg(test)]
 pub(crate) use sealed_sim_tests::wide_root;
 #[cfg(test)]

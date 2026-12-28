@@ -1316,8 +1316,6 @@ fn headed(at: u64) {
     }
 }
 
-/// The store's watermark log: a [`FileLog`] whose path names `watermark` through the held store directory, beside
-/// a clone of that hold, so the path names that directory for as long as the log is in use.
 pub(super) struct HeldLog {
     log: FileLog,
     dir: HeldDir,
@@ -1326,10 +1324,6 @@ pub(super) struct HeldLog {
 impl HeldLog {
     /// The log of `watermark` in `dir`, behind the sweep of the log's staging entries in `dir`, which unlinks
     /// each entry it removes and syncs the directory.
-    ///
-    /// # Errors
-    ///
-    /// [`FileLog::new`]'s, and an error of kind `Other` that lists the entries the sweep kept.
     fn in_dir(dir: &HeldDir) -> io::Result<Self> {
         let log = FileLog::in_dir(dir.0.as_fd(), "watermark")?;
         let (removed, kept) = log.swept(dir.0.as_fd());
@@ -2119,7 +2113,7 @@ type Named = (Shard, Host, Namespace);
 /// line names it:
 ///
 /// 1. A mapping whose reach is not `Shared`, by the comparison the bound soak makes before it opens its store
-///    (`policy::admitted`) and with that refusal's text and code, since a lab owner fences through
+///    (`policy::admitted`), since a lab owner fences through
 ///    reservations alone. The reach is the one the mapping's device kind and PCI identity state: the single
 ///    reach of a kind that has one, and `Shared` for every other. A `Shared` reach does not say that the
 ///    driver attaches the mapping.

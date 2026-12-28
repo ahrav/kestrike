@@ -38,7 +38,7 @@
   {
     "id": "replacement-exhausted",
     "earlier_ticks": null,
-    "names": "`.shards[] | select(.blocker == \"ReplacementExhausted\") | .shard`",
+    "names": "`.shards[] | select(.blocker == \"ReplacementExhausted\") | .shard`; where the count is above 0 and no row reads so, take the shard from an earlier or later document whose row does",
     "first_act": "decision table of RB-route-recovery: read the shard row's state, then RB-correlated-hold step X1 (an exhausted generation)"
   },
   {

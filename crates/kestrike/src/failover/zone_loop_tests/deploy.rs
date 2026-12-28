@@ -5199,6 +5199,7 @@ fn a_committed_transfer_keeps_its_slot_until_the_loop_names_and_enrolls_a_standb
     };
     // The owner withdrew for the plan: its entry of the shard holds the planned cause beside the exit's label.
     let withdrawn = |owned: &mut VolumeEntry| {
+        owned.serving = Some(Serving::Withdrawn);
         owned.withdrawal = Some(Withdrawal::Planned);
         owned.exit = Some(Exit {
             operation,
