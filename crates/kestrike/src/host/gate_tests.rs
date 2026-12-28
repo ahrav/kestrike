@@ -376,6 +376,7 @@ fn a_start_runs_one_body_check_thread_for_a_named_cpu_and_none_for_an_empty_list
         let attached = attachment(&storage, EBS.table_depth);
         let owner = brought_up(&gate, tenure, attached, wide, turns(&control));
         assert_eq!(owner.body_check_threads(), threads);
+        assert_eq!(owner.hits_checked_apart(), threads == 1);
         let stop = AtomicBool::new(true);
         stopped(serve(
             &gate,
