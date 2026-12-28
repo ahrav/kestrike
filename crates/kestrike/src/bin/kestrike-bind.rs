@@ -928,8 +928,8 @@ fn unverifiable(what: &str) -> Option<String> {
         "deprecated" => "an IPv4 address of the interface is deprecated",
         "ipv6" => "the interface holds an IPv6 address other than one link-local address",
         "text" => {
-            "a line behind the routes of an ip listing opens with no index, as the words behind \
-             a newline in the device name of a rule print"
+            "a line behind the routes of the IPv4 ip listing opens with no index, as the words \
+             behind a newline in the device name of an IPv4 rule print"
         }
         "tables" => {
             "the IPv4 route listings show no route with no encapsulation that lists a table, or \
@@ -991,9 +991,10 @@ fn eni_slip(error: &EniError, arguments: &Arguments, classes: &EniClasses) -> Op
             &format!(
                 "a route of the interface of --eni {eni} lies outside what a release restores, \
                  a route of the host stands beside one of its routes or could leave with the \
-                 interface or its addresses, the listing of every table holds a route under \
-                 the interface's name that the listing by device does not, or a route of a \
-                 listing could not be read; kestrike-bind --help states the routes a bind admits"
+                 interface or its addresses, the IPv4 listing of every table holds a route \
+                 under the interface's name that the IPv4 listing by device does not, or a \
+                 route of a listing could not be read; kestrike-bind --help states the routes a \
+                 bind admits"
             ),
             classes,
         ),
@@ -5268,9 +5269,9 @@ mod tests {
                 "kestrike-bind: Eni(Unverifiable(\"routes\"))",
                 "a route of the interface of --eni eni-0123456789abcdef0 lies outside what a \
                  release restores, a route of the host stands beside one of its routes or could \
-                 leave with the interface or its addresses, the listing of every table holds a \
-                 route under the interface's name that the listing by device does not, or a \
-                 route of a listing could not be read",
+                 leave with the interface or its addresses, the IPv4 listing of every table \
+                 holds a route under the interface's name that the IPv4 listing by device does \
+                 not, or a route of a listing could not be read",
             ),
             (
                 EniError::Unverifiable("rules"),

@@ -289,7 +289,7 @@ returned ENI up again and replays from its first command, with listings
 of its own, where the ENI's name changed meanwhile; under an unchanged
 name, and behind the last such rerun, it fails at its `network` step
 with the mappings file kept. `ip` prints the device
-name a policy rule selects by as it stands in the rule's line, so the
+name an IPv4 policy rule selects by as it stands in the rule's line, so the
 words behind a newline in one print on a line of their own. A bind
 asks its `ip` program that prints lines, the one of the IPv4 routes and
 rules, for its route
@@ -423,10 +423,13 @@ hold:
   behind the route read, or an Ethernet device that holds the
   recorded MAC, takes the commands that follow, and the release removes
   the mappings file where they succeed.
-- No policy rule of the host selects by a device name with a newline.
+- No IPv4 policy rule of the host selects by a device name with a newline.
   `ip` prints the name
   as it stands in the rule's line, so the words behind the newline print on a
   line of their own. Where no index opens that line, a bind refuses with `text`.
+  An IPv6 rule's device name is one string of the JSON listing, and a
+  bind compares it whole: a rule whose `iif` or `oif` is a name of the
+  ENI refuses with `rules`, with a newline in it or without.
   A bind reads the ENI's addresses and names, and a release the host's
   links, as JSON, in
   which a label and an alias are each one string, and a release's route
@@ -472,7 +475,7 @@ hold:
 So a deployment that binds an ENI holds these for the bind tool: the
 network namespace whose devices its `/sys` shows; the ENI's name and the word `if<N>`
 reserved against other devices' names and alternative names, and the
-ENI's interface index kept through a release; rule device
+ENI's interface index kept through a release; IPv4 rule device
 names with no newline; names
 files in which each name stands for one value and no name spells
 another value's number, with each built-in name at its built-in value
@@ -654,12 +657,13 @@ ENI in a table other
 than main, apart from the kernel's local-table entries of its addresses,
 refuses the bind with `routes`. So does a main-table route of the ENI
 unless release replays it as the same route. A bind reads the ENI's
-routes in two listings of one `ip` run, the listing by device and the
+IPv4 routes in two listings of one `ip` run, the listing by device and the
 listing of every table, and refuses with `routes` a route that the second
 names under the ENI and the first does not hold in the same words, apart
 from the kernel's own entries of the ENI's addresses: a route added
 between the two listings is one, and a bind started again reads both
-afresh. A route added behind both listings leaves with the device, and a
+afresh. A bind reads the IPv6 routes in one listing of every table. A
+route of either family added behind the listings leaves with the device, and a
 release does not restore it. Where the ENI carries a
 main-table IPv4 route to the destination 0.0.0.0, as its default route
 is, or an IPv6 default route, the bind
@@ -685,8 +689,8 @@ neither one of the ENI's addresses nor inside a prefix route the kernel
 adds with an address or a link-scope or host-scope route that release
 replays first; a route with `onlink` needs neither, and an IPv6 gateway
 must be link-local or `onlink`, on an ENI whose MTU is at least 1280 and
-a host whose `net.ipv6.conf.default.disable_ipv6` is 0. An address or
-route line with whitespace outside ASCII refuses.
+a host whose `net.ipv6.conf.default.disable_ipv6` is 0. A route line
+of an IPv4 listing with whitespace outside ASCII refuses.
 The routes of the host's other devices, and its `blackhole`,
 `unreachable`, `prohibit`, `throw`, `nat` and `xresolve` routes, which
 belong to no device, do not refuse the bind, with these exceptions: a
