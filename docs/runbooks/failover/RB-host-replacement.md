@@ -703,10 +703,10 @@ For the shard of each role, the named host:
    `headroom.attachments` gauge and an entry of the volume; the second of two volume listings
    `detach_settle_us` or more apart that both omit the host's instance on the volume; a survey that reads the
    shard's records with no pending receipt that names the volume; and `debt_max_us` after the debt started. A
-   sighting of the instance between the two listings, in a whole listing, in the rows that a failed listing read
-   or in the replacement step's own read of the volume's attachments, starts that pair again, and so does an
-   attach request of that step that the control plane does not refuse, whether it accepts it, answers it as
-   already listed or leaves its outcome unknown; a failed listing counts as neither of the two listings. The
+   sighting of the instance on the volume between the two listings, in a whole listing, in the rows that a failed
+   listing read or in the replacement step's own read of the volume's attachments, starts that pair again, and so
+   does an attach request of that step that the control plane does not refuse, whether it accepts it, answers it
+   as already listed or leaves its outcome unknown; a failed listing counts as neither of the two listings. The
    loop keeps its
    debts in memory and no record or status field shows one. For `debt_max_us` from its first survey a new loop
    also makes the restart read of ATTACH-DEBT, and while that read is owed it charges every host every
