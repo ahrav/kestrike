@@ -248,6 +248,44 @@ fn the_plan_of_the_lab_configuration_initializes_its_storage_and_validates_its_a
     assert_eq!(layout.check_created_on(1 << 18), Ok(()));
 }
 
+#[test]
+fn the_plan_s_inputs_state_its_storage_s_limits_on_ebs_and_none_where_the_unit_selects_the_encoding()
+ {
+    use crate::failover::takeover::tests::{c_host, holder_of};
+    use crate::storage::device::BlockWrite;
+    let config = configured();
+    let plan = planned(&config).expect("the lab configuration plans");
+    let storage = plan.storage(TestPlatform::heap(4096));
+    let storage = storage.expect("the storage initializes");
+    let shard = crate::storage::store_tests::shard();
+    let on = |kind| plan.inputs(shard, holder_of(c_host()), (&storage, Some(&mapped(kind))));
+    let inputs = on(DeviceKind::Ebs).expect("the configuration's limits agree with its bounds");
+    assert_eq!(
+        (inputs.bounds(), inputs.limits()),
+        (config.bounds, config.limits)
+    );
+    let stated = inputs.stated().expect("a start on `ebs` states its limits");
+    assert_eq!(
+        (
+            stated.slots.get(),
+            stated.payload_units.get(),
+            stated.largest_units.get(),
+            stated.encoding,
+            stated.admitted
+        ),
+        (1_088, (1 << 18) - 4_220, 63, BlockWrite::Atomic, false),
+        "1,024 keys and 64 spare slots, the volume's 2^18 units behind a prefix of 4,220, and the 63 units an \
+         object of the largest size charges"
+    );
+    assert_eq!(Some(stated), storage.stated_limits(BlockWrite::Atomic));
+    let unmapped = plan.inputs(shard, holder_of(c_host()), (&storage, None));
+    assert_eq!(unmapped.map(|inputs| inputs.stated()), Some(Some(stated)));
+    for kind in [DeviceKind::Nvme, DeviceKind::Hdd] {
+        let stated = on(kind).map(|inputs| inputs.stated());
+        assert_eq!(stated, Some(None), "{kind:?}");
+    }
+}
+
 /// The lab configuration over an io2 volume of 16,000 operations a second takes every count from the one shape:
 /// a queue of 192 commands leaves 128 reads and 61 writes, 128 GETs and 32 PUTs, whose 32 writes are the most
 /// that stand open. Each figure
