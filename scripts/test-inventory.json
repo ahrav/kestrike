@@ -5515,6 +5515,7 @@
             "host::ranges::tests::a_range_names_its_drive_and_the_ranges_of_the_two_other_counts_and_a_whole_drive_its_nine_ranges",
             "host::ranges::tests::a_start_that_is_no_first_start_and_a_start_of_another_kind_make_no_read",
             "host::ranges::tests::a_whole_drive_s_first_start_over_a_live_range_is_refused_with_the_other_range_never_formatted",
+            "host::ranges::tests::the_vetting_step_holds_the_records_check_and_the_read_of_the_drive_s_other_layouts",
             "host::recover_reach_tests::a_single_reach_tenure_carries_the_head_its_inputs_state_and_none_where_they_state_none",
             "host::incarnation::tests::a_first_start_on_a_drive_that_is_live_under_another_layout_ends_ahead_of_every_write_and_of_the_connect"
           ]
@@ -7838,11 +7839,14 @@
             "storage::device::spdk::connect_tests::a_stop_whose_registers_never_read_disabled_parks_at_its_patience_and_names_the_stop",
             "storage::device::spdk::connect_tests::a_table_still_unquiesced_at_its_patience_parks_the_table_stop_and_names_the_table",
             "storage::device::spdk::disk::drive::tests::a_disable_that_no_register_read_proves_within_its_bound_keeps_the_process",
+            "storage::device::spdk::disk::drive::tests::a_drive_dropped_ahead_of_its_proven_stop_tells_every_owner_the_controller_s_loss",
             "storage::device::spdk::disk::drive::tests::a_drive_gives_each_range_the_same_count_of_pairs_a_cell_its_slice_and_the_entry_under_its_name",
-            "storage::device::spdk::disk::drive::tests::a_drive_refuses_a_grant_below_one_pair_a_range_a_slice_off_the_namespace_and_two_that_overlap",
+            "storage::device::spdk::disk::drive::tests::a_drive_refuses_a_grant_below_one_pair_a_range_and_a_count_a_name_or_a_size_that_gives_no_ranges",
+            "storage::device::spdk::disk::drive::tests::a_drive_whose_owners_all_stopped_well_is_closed_and_its_detach_hands_back_the_boot_s_mark",
             "storage::device::spdk::disk::drive::tests::a_held_read_refused_for_want_of_a_request_ends_its_own_range_which_drains_and_is_lent_again",
             "storage::device::spdk::disk::drive::tests::a_lent_driver_takes_a_record_of_its_range_s_name_on_this_instance_alone",
             "storage::device::spdk::disk::drive::tests::a_planned_stop_drains_its_own_pairs_beside_a_serving_sibling_and_the_next_tenure_gets_them",
+            "storage::device::spdk::disk::drive::tests::a_quiet_driver_s_calls_on_its_own_thread_leave_its_range_s_cell_to_the_holder_s_disable",
             "storage::device::spdk::disk::drive::tests::a_range_open_at_its_bound_is_closed_and_the_disable_follows_each_seat_s_last_native_call",
             "storage::device::spdk::disk::drive::tests::a_range_with_a_failed_write_serves_on_and_its_stop_ends_every_range_behind_the_sibling_s_drain",
             "storage::device::spdk::disk::drive::tests::a_read_at_the_device_keeps_the_stopped_owner_s_lease_until_the_drive_posts_its_completion",

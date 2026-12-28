@@ -3161,11 +3161,17 @@ with `--other-state-dir {other_state_dir}` for each other owner's state director
   the serial of an EBS volume's controller does not bind under this kind.
 - `--volume` takes `{disk_name}`, a name that the operator gives the disk: `vol-` and 1 to 17 lowercase hexadecimal
   digits. A new name has exactly 15 digits. The name of a range of a disk is the disk's name and two digits behind
-  it, the count of the disk's ranges and the range's index: 17 digits, the most that a name holds. The bind holds
-  no name to that length. A disk under a name of another length is not split into ranges until it is bound under a
-  new name of 15 digits, and a disk under a new name starts cold. The provider gives an instance's disk no volume
-  ID, so the name stands for no object of the provider. The mappings record holds the name, and a soak names the
-  volume of its shard record by it.
+  it, the count of the disk's ranges and the range's index: 17 digits, the most that a name holds. The bind of the
+  kind `nvme` refuses a name that reads as a range with `identity: volume-id`: 15 digits, then a count of 2 to 4 and
+  an index below the count. It holds no other name to a length. A disk that an earlier bind took under a name that
+  reads as a range is bound under a new name of 15 digits. A disk under a name of another length is not split into
+  ranges until it is bound under a new name of 15 digits, and a disk under a new name starts cold. The provider
+  gives an instance's disk no volume ID, so the name stands for no object of the provider. The mappings record
+  holds the name, and a soak names the volume of its shard record by it.
+- A disk that served whole and is then split has its root area zeroed first, its first 32,768 bytes, ahead of the
+  first start of a range. The whole disk's roots stand there. The first range reads them in its own two root slots
+  and each later range in the drive's first two, and each such start ends `other-device`. The zeroing ends the
+  whole disk's volume for good, and no program of this repository makes it.
 - The bind compares no name across state directories. Its read of each `--other-state-dir` compares device
   addresses: it refuses a device that another directory's record holds, and it reads no name there. Two disks
   bound under one name in two directories are told apart by their serials alone, so the operator keeps each name
