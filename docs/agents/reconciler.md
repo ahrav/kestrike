@@ -1133,8 +1133,10 @@ reads, the restart read and the lookups among them. Behind the sixteenth,
 a lost read fails at its first send. The count bounds what the loop adds
 to a store that fails widely: 16 requests a tick, 0.5 % of the 3,001 reads
 of 1,000 shards. Their time has a bound of its own. The loop reads the
-run's clock ahead of the census read, of each shard's records, of the
-lookups and of the restart read, and adds up the time between two such
+run's clock ahead of the census read, of each shard's records, of each
+lookup, of each read of the count of unnamed volumes, of each listed
+disk's record and of each due volume's reads in the restart read, and
+adds up the time between two such
 readings among whose reads it made a second send, and once that sum
 reaches half of `tick_us` the tick makes no further second send
 (`ZoneLoop::clocked`). Where each lost read runs to its deadline of 1 s

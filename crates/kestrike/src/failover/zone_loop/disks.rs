@@ -16,6 +16,7 @@ use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::directory::{Directory, DiskEntry, ReconcilerProjection};
 use crate::failover::zone_loop::observe::{Source, ZoneView, present};
 use crate::failover::zone_loop::plan::pending;
+use crate::failover::zone_loop::sources::VolumeSource;
 use crate::failover::zone_loop::status::Blocker;
 use crate::net::ownership::Shard;
 use crate::storage::PAYLOAD_UNIT_MIN;
@@ -131,9 +132,14 @@ pub fn pick(
 
 impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// `disk_records` issues one volume-record read per listed disk and continues after each read error.
-    pub fn disk_records(&mut self, directory: &Directory<ReconcilerProjection>) -> DiskRecords {
+    pub fn disk_records(
+        &mut self,
+        directory: &Directory<ReconcilerProjection>,
+        sources: &mut impl VolumeSource,
+    ) -> DiskRecords {
         let mut records = DiskRecords::new();
         for disk in directory.disks() {
+            self.clocked(sources);
             let read = self.read::<VolumeRecord>(Key::Volume(disk.volume));
             records.insert(disk.volume, present(read));
         }

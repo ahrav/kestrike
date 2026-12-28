@@ -5101,7 +5101,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// `started_us`, the loop's first survey, whose observation the store answered (`Observation::answered`)
     /// makes one pass (`ZoneLoop::omitted`). The survey judges the shard records the pass read
     /// (`Debts::recall`). Each volume in `Pass::named` starts accruing debt at `started_us`.
-    fn recall(&mut self, observation: &Observation, (started_us, now_us): (u64, u64)) {
+    fn recall(
+        &mut self,
+        observation: &Observation,
+        (started_us, now_us): (u64, u64),
+        sources: &mut impl VolumeSource,
+    ) {
         let memory = &mut self.survey;
         if now_us.saturating_sub(started_us) >= self.bounds.config().debt_max_us {
             memory.unread.clear();
@@ -5111,7 +5116,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let view = observation.zone.as_ref().ok();
         match view.and_then(|view| Some((view, self.due(view)?))) {
             Some((view, due)) if observation.answered => {
-                let pass = self.omitted(view, &due);
+                let pass = self.omitted(view, &due, sources);
                 let debts = &mut self.survey.debts;
                 for held in &pass.omitted {
                     debts.recall(held, started_us);
@@ -5146,11 +5151,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         self.returned(now_us);
         let mut observation = self.observe(directory, sources, now_us);
         if let Ok(view) = &mut observation.zone {
-            self.prove(view, now_us);
+            self.prove(view, now_us, sources);
         }
         let started_us = *self.survey.started_us.get_or_insert(now_us);
         self.clocked(sources);
-        self.recall(&observation, (started_us, now_us));
+        self.recall(&observation, (started_us, now_us), sources);
         let stuck = self.stuck(&observation, now_us);
         let overdue = self.overdue(&observation, now_us);
         let (silent, orphaned, taking) = self.silent(&observation, now_us);

@@ -820,7 +820,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             (census.as_ref()).is_ok_and(|census| shards.iter().all(|shard| !shard.unread(census)));
         let countable = store && volumes.is_ok();
         self.clocked(sources);
-        let (looked_up, unnamed) = self.judge(&mut shards, (viewed, countable), tick, !advanced);
+        let (looked_up, unnamed) =
+            self.judge(&mut shards, (viewed, countable), tick, !advanced, sources);
         let unnamed = unnamed.filter(|_| store && volumes.is_ok());
         let counted = unnamed.is_some() || volumes.is_err();
         let complete = Completeness {
@@ -1129,6 +1130,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         (viewed, countable): (bool, bool),
         tick: u64,
         repeat: bool,
+        sources: &mut impl VolumeSource,
     ) -> (bool, Option<u32>) {
         let mut runs: BTreeMap<Shard, ViewRun> = (shards.iter())
             .filter(|shard| !matches!(shard.records, Ok(Some(_))))
@@ -1148,13 +1150,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let (lookup, unnamed) = match needed {
             true => {
                 let listed: BTreeSet<Shard> = shards.iter().map(|shard| shard.shard).collect();
-                let lookup = self.look_up(read(), &listed, tick);
+                let lookup = self.look_up(read(), &listed, tick, sources);
                 let unnamed = lookup.read.then_some(lookup.unnamed);
                 (lookup, unnamed)
             }
             false => {
                 let unnamed = countable
-                    .then(|| self.count_unnamed(read(), tick))
+                    .then(|| self.count_unnamed(read(), tick, sources))
                     .flatten();
                 let listed = |volume| self.volumes.listed(volume, tick);
                 (Lookup::skipped(read(), listed), unnamed)
@@ -1210,6 +1212,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         &mut self,
         read: impl Iterator<Item = &'r ShardRecords>,
         tick: u64,
+        sources: &mut impl VolumeSource,
     ) -> Option<u32> {
         let (named, settled) = Lookup::named(read, |volume| self.volumes.listed(volume, tick));
         let unavailable: BTreeSet<VolumeId> = self.volumes.unavailable(tick).collect();
@@ -1219,6 +1222,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             if known || self.uncounted.contains(&volume) || !self.unsound(volume, tick) {
                 continue;
             }
+            self.clocked(sources);
             match present(self.read::<VolumeRecord>(Key::Volume(volume))) {
                 Ok(Some(record)) if live(&record) => count = count.map(|n| n.saturating_add(1)),
                 Ok(Some(_)) => {
@@ -1276,6 +1280,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         read: impl Iterator<Item = &'r ShardRecords> + Clone,
         listed: &BTreeSet<Shard>,
         tick: u64,
+        sources: &mut impl VolumeSource,
     ) -> Lookup {
         let issuing = |records: &&ShardRecords| {
             records.record.reach == Reach::Shared
@@ -1294,6 +1299,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let mut orphans = 0u32;
         let unseen: Vec<Shard> = self.issuers.difference(listed).copied().collect();
         for shard in unseen {
+            self.clocked(sources);
             match present(self.read::<Receipt>(Key::Replacement(shard))) {
                 Ok(Some(receipt)) if receipt.phase == Phase::Issued => {
                     issuers.insert(shard);
@@ -1307,6 +1313,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             }
         }
         for volume in unnamed {
+            self.clocked(sources);
             match present(self.read::<VolumeRecord>(Key::Volume(volume))) {
                 Ok(Some(record)) if live(&record) => {
                     named.insert(volume);
@@ -1355,13 +1362,19 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         Some(due.collect())
     }
 
-    pub(super) fn omitted(&mut self, view: &ZoneView, due: &BTreeSet<VolumeId>) -> Pass {
+    pub(super) fn omitted(
+        &mut self,
+        view: &ZoneView,
+        due: &BTreeSet<VolumeId>,
+        sources: &mut impl VolumeSource,
+    ) -> Pass {
         let mut pass = Pass {
             omitted: Vec::new(),
             named: Vec::new(),
             unread: BTreeSet::new(),
         };
         for &volume in due {
+            self.clocked(sources);
             let held = present(self.read::<VolumeRecord>(Key::Volume(volume)));
             let selected = held.map(|held| held.and_then(|held| held.shard.zip(debtor(&held))));
             match selected {

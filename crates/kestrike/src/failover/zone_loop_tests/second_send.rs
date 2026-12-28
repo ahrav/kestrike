@@ -9,6 +9,7 @@ use crate::failover::records::{Namespace, VolumeId};
 use crate::failover::sim::layout;
 use crate::failover::standbys::Zone as ZoneId;
 use crate::failover::zone_loop::ZoneLoop;
+use crate::failover::zone_loop::directory::DiskEntry;
 use crate::failover::zone_loop::evidence::Instance;
 use crate::failover::zone_loop::evidence::{ListedVolumeState, VolumeStatus};
 use crate::failover::zone_loop::observe::{Observation, Source};
@@ -508,4 +509,128 @@ fn the_restart_pass_s_receipt_read_lost_once_answers_at_its_second_send() {
     assert_eq!(sends(&script), expected);
     assert_eq!(zone.resent(), 1);
     assert_eq!(unavailable(&zone), 1);
+}
+
+const BATCH: [&str; 5] = ["vol-0b1", "vol-0b2", "vol-0b3", "vol-0b4", "vol-0b5"];
+
+fn batch() -> [VolumeId; 5] {
+    BATCH.map(|name| VolumeId::new(name).unwrap())
+}
+
+fn list(fixture: &mut Fixture, status: (ListedVolumeState, VolumeStatus), tagged: bool) {
+    for volume in batch() {
+        fixture.world.volumes.push(ListedVolume {
+            volume,
+            condition: condition(status.0, status.1),
+            attachments: Vec::new(),
+            units: UNITS,
+            layout: tagged.then(layout),
+        });
+    }
+}
+
+fn erring(fixture: &mut Fixture) {
+    let active = volume(1);
+    let rows = fixture.world.volumes.iter_mut();
+    let row = rows.filter(|row| row.volume == active).last().unwrap();
+    row.condition = error();
+}
+
+fn batch_survey(
+    (zone, script): (&mut Zone, &Rc<RefCell<Script>>),
+    fixture: &mut Fixture,
+    lost: &[Key],
+    now_us: u64,
+) -> (u32, Vec<Key>) {
+    for key in lost {
+        lose(script, *key, &[Fault::Transport, Fault::Transport]);
+    }
+    sends(script);
+    script.borrow_mut().took_us = S;
+    let directory = Ok(fixture.directory());
+    let mut sources = Clocked {
+        world: &mut fixture.world,
+        script: Rc::clone(script),
+    };
+    zone.survey(directory, &mut sources, now_us);
+    let sent = sends(script);
+    let from = sent.iter().position(|key| *key == lost[0]);
+    (zone.resent(), sent[from.unwrap_or(sent.len())..].to_vec())
+}
+
+fn bounded(lost: &[Key]) -> (u32, Vec<Key>) {
+    let twice = lost[..3].iter().flat_map(|key| [*key; 2]);
+    (3, twice.chain(lost[3..].iter().copied()).collect())
+}
+
+#[test]
+fn the_second_sends_of_a_tick_end_inside_a_batch_once_its_reads_have_taken_half_a_tick() {
+    let volumes = batch().map(Key::Volume);
+    let impaired = (ListedVolumeState::InUse, VolumeStatus::Impaired);
+
+    let mut fixture = Fixture::new(2, 2);
+    list(&mut fixture, impaired, false);
+    let (mut zone, script) = scripted(&fixture, 2);
+    let counted = batch_survey((&mut zone, &script), &mut fixture, &volumes, START);
+    assert_eq!(
+        counted,
+        bounded(&volumes),
+        "the count of unnamed volumes: two sends of 1 s for each of three reads take 6 s of a tick of 10 s"
+    );
+
+    let mut fixture = Fixture::new(2, 2);
+    list(&mut fixture, impaired, false);
+    erring(&mut fixture);
+    let (mut zone, script) = scripted(&fixture, 2);
+    let looked_up = batch_survey((&mut zone, &script), &mut fixture, &volumes, START);
+    assert_eq!(
+        looked_up,
+        bounded(&volumes),
+        "the lookup of unnamed volumes"
+    );
+
+    let mut fixture = Fixture::new(2, 6);
+    (2..=6).for_each(|shard| open_receipt(&fixture, shard));
+    let (mut zone, script) = scripted(&fixture, 6);
+    assert!(observed(&mut zone, &mut fixture, START).complete.store);
+    let mut listed = super::directory::listing(fixture.hosts, fixture.shards);
+    listed.version += 1;
+    listed.shards.retain(|entry| entry.shard == id(1));
+    fixture.listing = Some(listed);
+    erring(&mut fixture);
+    let receipts: Vec<Key> = (2..=6).map(|shard| Key::Replacement(id(shard))).collect();
+    let issuers = batch_survey(
+        (&mut zone, &script),
+        &mut fixture,
+        &receipts,
+        START + 10 * S,
+    );
+    assert_eq!(
+        issuers,
+        bounded(&receipts),
+        "the receipts of issuers the directory omits"
+    );
+
+    let mut fixture = Fixture::new(2, 2);
+    list(
+        &mut fixture,
+        (ListedVolumeState::Available, VolumeStatus::Ok),
+        true,
+    );
+    let (mut zone, script) = scripted(&fixture, 2);
+    let restart = batch_survey((&mut zone, &script), &mut fixture, &volumes, START);
+    assert_eq!(restart, bounded(&volumes), "the restart read");
+
+    let mut fixture = Fixture::new(2, 2);
+    let mut listed = super::directory::listing(fixture.hosts, fixture.shards);
+    listed.disks = Vec::from(batch().map(|volume| DiskEntry {
+        host: crate::failover::sim::host(2),
+        volume,
+        reach: crate::failover::records::Reach::Instance,
+        units: UNITS,
+    }));
+    fixture.listing = Some(listed);
+    let (mut zone, script) = scripted(&fixture, 2);
+    let disks = batch_survey((&mut zone, &script), &mut fixture, &volumes, START);
+    assert_eq!(disks, bounded(&volumes), "the records of the listed disks");
 }
