@@ -1139,15 +1139,16 @@ The drop is issued exactly when all of these hold (`decide` and `fall_back`, mod
   `Clock` and an end with no cause, the code `Limits` included, hold;
 - no slot unit and no suffix block went unread: a read that the device fails, a short read and a read that a stop
   ended are no verification refusal and hold. The start issues no such read again, and one failed read of several
-  units leaves each of them unread; a slot read that ends in an unrecovered read error at a tenure that runs
-  capture passes is the one exception, and a data unit it loses counts as unread here
+  units leaves each of them unread, save the first read of a slot window that the item on a lost data unit takes;
+  a data unit that this read loses counts as unread here
   ([a unit or block that went unread](#a-warm-load-held-on-a-unit-or-block-the-device-cannot-read)). The load
   refuses `unreadable` with no cause, the verdict reads `Hold(Cause)`, and `unread_units` or `suffix_unread` counts
   the unit or block. A load that refuses for another cause beside an unread unit or block holds as well, with
   `Hold(Unread)` beside a refusal of cause `Saved` or `Limit`, and so does one behind a failed slot command whose units
   each then read alone, with no unit counted;
 - the load confirmed each failure it counts. It judges every unit and block by its first read. It then issues once
-  more, whole, each read that the judgment rests on: the window of a failed slot unit, and for a suffix the read of
+  more, whole, each read that the judgment rests on: the window of a failed slot unit, or that unit alone where one
+  command read each unit of the window, and for a suffix the read of
   its first hole, of a block that verifies under the other block-write encoding, of each block that a failed record
   check read, of the block whose passed checks first class a first hole at or above the certified end as damage,
   and, where no read of a block failed, of each block behind a tail up to the suffix's recorded end or, for a
@@ -1765,16 +1766,21 @@ Which unread unit or block holds (`records` in `storage/recovery/delta_replay.rs
   tenure runs capture passes; the slot holds two or more data units; the first read of the window that covered the unit
   ended in the NVMe status Unrecovered Read Error; one read of the unit alone and each of `metadata_retries`
   further ones ended in that status; the load has classed fewer units lost than the lesser of 4 and the units of one read window; and the
-  slot's decoded units hold a whole entry. Where another unit of the window fails a check, the load reads the
-  whole window a second time to confirm it; that read covers the lost unit, so it fails, each unit of the window is
-  unread and the start holds. Four units may be lost in a load, and no more than one read window holds; above that the units
+  slot's decoded units hold a whole entry. Where another unit of the window fails a check, the load reads that
+  unit once more by a command over it alone. Where its two reads agree, the start goes on with the rows of both
+  units lost; where they differ or that command fails, the unit is unread and the start holds. Four units may be lost in a load, and no more than one read window holds; above that the units
   stay unread and the start holds. A device that fails many units at once is no device with a bad unit. The
   number is assumed (`LOST_UNITS` in `storage/checkpoint.rs`), and behind the first read that leaves a unit unread, or the loss of
   unit 0, the load reads no further unit alone. The load reads the units of at most four windows alone
   (`SPLIT_WINDOWS` there); a further window whose command fails stays unread and the start holds. The count of
   reads alone is assumed as well: `metadata_retries` is the setting that bounds the retries of a RESET root's
-  write, and no reading of a real failing disk stands behind it. The load installs the other
-  entries. The owner's entry reads `serving`, `entries.retention` counts the unit in `unread_units`, in units and not in the rows lost with it, and names an
+  write, and no reading of a real failing disk stands behind it. At 64 units a window and four retries a load
+  reads a unit alone at most 524 times: each of 256 units once, each of four units whose own read failed four
+  times more, and each other unit once more where it fails its check. A fifth unit whose own read fails is unread
+  at that read. The reads alone of a start share one deadline, 600 s behind the attempt's begin, at which the
+  serving loop also ends the start's progress statuses (`PROGRESS_US` in `host/agent.rs`): a unit whose read is due
+  or under way then stays unread, and the start holds with its checkpoint named. The load installs the other
+  entries. The owner's entry reads `serving`, `entries.retention` counts the unit in `unread_units`, in units and not in the rows lost with it (`omitted` counts none of those rows), and names an
   unread unit as its first damage where no unit of the slot failed a check, and the row `retention-damage` fires. A GET of a restored entry answers
   `Contended` until the tenure's Publish names another slot, and a FILL is refused meanwhile, with the status
   that a FILL below `Live` takes; the entry reads a
@@ -1785,7 +1791,10 @@ Which unread unit or block holds (`records` in `storage/recovery/delta_replay.rs
   the fills because a start that ends before the Publish reads the slot again, and the rows of a unit that then
   reads may return only where no start served a row beside them. A tenure whose capture start is refused for every later turn, or for want of a free
   checkpoint slot, while that Publish is owed and no roll or accepted restart runs ends with a rerun (the duties' capture start): the next
-  incarnation reads the slot again and holds no slot quarantined. No rule of this tree bounds the count of such
+  incarnation reads the slot again and holds no slot quarantined. The row `replacement-refused` pages a capture start
+  that is refused while the Publish is owed ([RB-route-recovery](RB-route-recovery.md)). Its guard sets aside an
+  entry whose first damage names a failed check, as one of a lost unit beside a damaged unit does: for such an
+  entry read `unread_units` and `entries.captures.refused` yourself. No rule of this tree bounds the count of such
   reruns in a row; each spends one attempt of the shard record and its tenure fires `retention-damage` again. Each
   such tenure reserves a suffix in the record's chain, which only a Publish shortens: once the chain holds
   `MAX_CHAIN` (4) suffixes, the next tenure's suffix reservation is refused, its log stays closed, and it refuses
@@ -1835,9 +1844,11 @@ the held incarnation prints the same two counts beside what the report does not 
 refusal's code it prints `unread_units`, `first_unread_unit`, `unread_blocks`, `first_unread_lsn`,
 `disputed_units`, `disputed_blocks` and `second_reads` (the type `Unread` of the storage's open reason). The line
 carries these fields only where the load counted a unit or a block unread, or a failed command whose units each then
-read alone. Such a command adds `failed_reads`, the count of them. They are no damage: the host report carries no field for them and
+read alone. Such a command adds `failed_reads`, the count of them, and `failed_read_units`, the first unit of each. They are no damage: the host report carries no field for them and
 no row fires on them. The recovery line of an owner that served a hit prints the count under `failed-reads` and the
-first unit of each such command under `failed-read-units`, with `-` where there is none. `unread_blocks` counts the blocks a
+first unit of each such command under `failed-read-units`, with `-` where there is none. The open line of a start that
+a command past its 30 s bound ended prints `failed_reads` and `failed_read_units` alone, behind
+`MetadataOutcome::Bootstrapping`, where such a command came first. `unread_blocks` counts the blocks a
 read left unread, where `suffix_unread` also counts the region end of each suffix recorded past its region and
 the first LSN of a replay that refused its limits. `unread_units` counts a lost data unit of the item above as
 well, where another unit or block holds the load beside it. `first_unread_unit`
@@ -1894,8 +1905,7 @@ of one unit alone behind an unrecovered read error are none of them.
   past the delta region. With such a suffix or without, read the
   owner's next entry within the Timeout: one failed read, or one wrong read that fails a check, ends one start
   alone, and the next start reads
-  anew; a slot read that ends in an unrecovered read error at a tenure that runs capture passes ends no start
-  where the item on a lost data unit above takes each unit it fails. A held entry rises by one `E` each incarnation and reads the same refusal while a read fails or differs. Escalate to `{escalation_owner}` with the entries, the record items as
+  anew; the first read of a slot window that the item on a lost data unit above takes ends no start by itself. A held entry rises by one `E` each incarnation and reads the same refusal while a read fails or differs. Escalate to `{escalation_owner}` with the entries, the record items as
   read and the words that name each fact above that is unread.
 - **Expected invariant:** the shard record names the same checkpoint, cut and ancestry before and after. No step
   of this section clears the checkpoint, rewrites the record, formats the volume or releases a hold.

@@ -505,14 +505,17 @@ fn domain(reason: &OpenReason) -> Vec<String> {
         OpenReason::OwnerLock(_) => vec!["OpenReason::OwnerLock".to_owned()],
         OpenReason::SingleReach(_) => listed::<crate::failover::single_reach::SingleReachCheck>(),
         OpenReason::Unfit => vec!["OpenReason::Unfit".to_owned()],
-        OpenReason::Caused(..) | OpenReason::Clocked(..) | OpenReason::Unread(..) => Vec::new(),
+        OpenReason::Caused(..)
+        | OpenReason::Clocked(..)
+        | OpenReason::Unread(..)
+        | OpenReason::Stopped(..) => Vec::new(),
         OpenReason::OpenedWarm => vec!["opened warm".to_owned()],
         OpenReason::OpenedCold => vec!["opened cold".to_owned()],
         OpenReason::OpenedFresh => vec!["opened fresh".to_owned()],
     }
 }
 
-fn samples() -> [OpenReason; 21] {
+fn samples() -> [OpenReason; 22] {
     [
         OpenReason::Identity(crate::bind::IdentityError::VolumeId),
         OpenReason::Driver(crate::storage::SpdkAttachError::Config),
@@ -536,6 +539,10 @@ fn samples() -> [OpenReason; 21] {
         ),
         OpenReason::Unfit,
         OpenReason::Unread(LoadRefusal::Unreadable, None, unread()),
+        OpenReason::Stopped(
+            MetadataOutcome::Bootstrapping,
+            super::super::report::FailedReads::default(),
+        ),
         OpenReason::OpenedWarm,
         OpenReason::OpenedCold,
         OpenReason::OpenedFresh,

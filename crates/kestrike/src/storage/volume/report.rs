@@ -142,6 +142,13 @@ impl FailedReads {
     pub fn count(&self) -> u32 {
         self.first_units.iter().flatten().count() as u32
     }
+
+    pub(super) fn named(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.count() {
+            0 => Ok(()),
+            count => write!(f, " failed_reads={count} failed_read_units={self}"),
+        }
+    }
 }
 
 impl fmt::Display for FailedReads {
@@ -524,7 +531,15 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 let unread = super::open::Unread::of(&report);
                 super::OpenReason::refused(refusal, report.cause, report.reason, unread)
             }
-            outcome => super::OpenReason::Metadata(outcome),
+            outcome => {
+                let failed_reads = self.recovery.report().warm.failed_reads;
+                match outcome == super::super::MetadataOutcome::Bootstrapping
+                    && failed_reads.count() > 0
+                {
+                    true => super::OpenReason::Stopped(outcome, failed_reads),
+                    false => super::OpenReason::Metadata(outcome),
+                }
+            }
         }
     }
 

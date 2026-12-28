@@ -584,31 +584,64 @@ fn each_kind_of_bootstrap_command_held_past_the_bound_ends_the_open_held_and_dec
     held_as_it_stood("a delayed cold-root read behind a refused load", seen);
     let unreadable = Fault::Status(DeviceStatus::Nvme((2 << 9) | (0x81 << 1)));
     let atomic = BlockWrite::Atomic;
-    let two_data_units = removal_tenure_of(48, atomic, atomic);
-    let (seen, kept) = warm_over(
-        two_data_units,
-        atomic,
-        (1, TICK),
-        |storage, volume, control| {
-            let source = volume.metadata.warm_source.as_mut();
-            (source.expect("premise: the warm source").0).capturing(Some(u64::MAX));
-            held_past(storage, volume, control, None, |_, before, submitted| {
-                let one = IO_UNIT as u32;
-                let failed = before.iter().any(|earlier| {
-                    slot_read(*earlier) && earlier.len > one && earlier.start == submitted.start
+    let reads_of = |units: usize, room: usize| {
+        use crate::storage::volume_fixture::{MAINTENANCE_LEN, RECOVERY_ROOM};
+        MAINTENANCE_LEN.set((units * IO_UNIT) as u32);
+        RECOVERY_ROOM.set(room);
+    };
+    for (row, earlier_alone, line) in [
+        (
+            "a read of one slot unit alone behind its failed read",
+            0,
+            "MetadataOutcome::Bootstrapping",
+        ),
+        (
+            "the confirming read of one slot unit behind its window's reads alone",
+            1,
+            "MetadataOutcome::Bootstrapping failed_reads=1 failed_read_units=0",
+        ),
+    ] {
+        reads_of(4, 16);
+        let (seen, kept) = warm_over(
+            removal_tenure_of(48, atomic, atomic),
+            atomic,
+            (1, TICK),
+            |storage, volume, control| {
+                let source = volume.metadata.warm_source.as_mut();
+                (source.expect("premise: the warm source").0).capturing(Some(u64::MAX));
+                let seen = held_past(storage, volume, control, None, |_, before, submitted| {
+                    let one = IO_UNIT as u32;
+                    let wide = |read: &Submitted| slot_read(*read) && read.len > one;
+                    if wide(&submitted) {
+                        control.fault(submitted.token, unreadable);
+                        return false;
+                    }
+                    let Some(failed) = before.iter().find(|read| wide(read)) else {
+                        return false;
+                    };
+                    let last = failed.start + u64::from(failed.len - one);
+                    if !slot_read(submitted) || submitted.start != last {
+                        return false;
+                    }
+                    assert_eq!(submitted.len, one, "premise: {row}");
+                    let again = |read: &&Submitted| read.start == last && read.len == one;
+                    let held = before.iter().filter(again).count() == earlier_alone;
+                    if !held {
+                        control.fault(submitted.token, Fault::CorruptSuccess);
+                    }
+                    held
                 });
-                if slot_read(submitted) && submitted.len > one {
-                    control.fault(submitted.token, unreadable);
-                }
-                slot_read(submitted) && submitted.len == one && failed
-            })
-        },
-    );
-    assert!(
-        kept,
-        "the record keeps its checkpoint, and the fallback's decision is a hold"
-    );
-    held_as_it_stood("a read of one slot unit alone behind its failed read", seen);
+                assert_eq!(volume.open_reason().to_string(), line, "{row}");
+                seen
+            },
+        );
+        reads_of(0, 1);
+        assert!(
+            kept,
+            "the record keeps its checkpoint, and the fallback's decision is a hold"
+        );
+        held_as_it_stood(row, seen);
+    }
     let seen = warm(BlockWrite::Sealed, true, |storage, volume, control| {
         held_past(
             storage,

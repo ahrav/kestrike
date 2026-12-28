@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 103 |
+| Revision | 105 |
 | Status | DRAFT |
 | Outcome | The operator knows what the recovery alarm means and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `recovery` and whose `runbook` is this guide. The rows `hold-no-holder`, `suffix-only`, `recovery-stuck`, `shard-blocked`, `shard-recovering`, `fresh-refused`, `owner-stalled`, `owner-ended-fault`, `metadata-unsupported`, `first-format-held`, `record-uncompletable`, `replacement-held` and `volume-unnamed` name their procedures directly. An owner entry that reads `entries.metadata` `unsupported`, `foreign-format`, `format-mismatch` or `slot-unreadable` fires no row of this guide; [the section below](#an-owner-entry-that-reads-entriesmetadata-unsupported) routes it. An owner entry that reads `other-device` or `blank-device` fires no row either; [its section below](#an-owner-entry-that-reads-entriesmetadata-other-device-or-blank-device) routes it. An owner entry with `entries.metadata` `unloadable` that RB-blocker's step 3 sends to the row `load-refused` enters at that row. |
@@ -452,7 +452,9 @@ with that refusal, `stale-write` for an inconsistency among its decoded units or
 refusal, which reads `unreadable` in place of `entries` by the rule of the final set where a block of
 the suffix failed its read or its two reads returned other bytes. Where the verdict refuses nothing, the load ends `unloadable` with `unreadable` ahead of the stage's two
 stale-write checks, with a data unit or without. `load-refused` fires for that label too. One failed device
-read gives it as well, and so does a unit or a block whose two reads returned other bytes, as
+read gives it as well, save the first read of a slot window that
+[RB-blocker](RB-blocker.md#a-warm-load-held-on-a-unit-or-block-the-device-cannot-read) states in its item on a
+lost data unit, and so does a unit or a block whose two reads returned other bytes, as
 [the cold fallback](RB-blocker.md#the-cold-fallback-behind-an-unloadable-warm-load) states. RB-blocker's step 3
 sends an `unreadable` entry to its [step K1](RB-blocker.md#step-k1-read-the-hold-and-escalate), which tells the
 suffix past its region from the other causes. A refusal the cold fallback covers, the `stale-write` of a checkpoint with a data unit and

@@ -42,6 +42,7 @@ pub enum OpenReason {
     /// `Unread` formats a warm load's refusal code, then ` cause={cause:?}` for a recorded cause, then the fields
     /// of [`Unread`].
     Unread(LoadRefusal, Option<LoadCause>, Box<Unread>),
+    Stopped(MetadataOutcome, FailedReads),
     OpenedWarm,
     OpenedCold,
     OpenedFresh,
@@ -91,14 +92,7 @@ impl fmt::Display for Unread {
             self.disputed_blocks,
             self.second_reads
         )?;
-        match self.failed_reads.count() {
-            0 => Ok(()),
-            count => write!(
-                f,
-                " failed_reads={count} failed_read_units={}",
-                self.failed_reads
-            ),
-        }
+        self.failed_reads.named(f)
     }
 }
 
@@ -355,6 +349,10 @@ impl fmt::Display for OpenReason {
                     write!(f, " cause={cause:?}")?;
                 }
                 write!(f, " {unread}")
+            }
+            Self::Stopped(outcome, failed_reads) => {
+                outcome.write_code(f)?;
+                failed_reads.named(f)
             }
             Self::OpenedWarm => f.write_str("opened warm"),
             Self::OpenedCold => f.write_str("opened cold"),
