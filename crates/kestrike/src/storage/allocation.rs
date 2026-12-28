@@ -446,7 +446,7 @@ impl<'s, P: Platform> ExtentReservation<'s, P> {
         tables.queue().link_with(slot, bind);
         tables.domain.bound_since = tables.domain.bound_since.saturating_add(1);
         tables.bind_naming(slot, key, expiry, naming);
-        if tables.state.note_deadline(expires_at_s) {
+        if tables.note_deadline(slot, expires_at_s) {
             pool.publish_deadline_bound(tables.state.earliest_deadline);
         }
         // The whole object's payload, which the slot's extents hold together.

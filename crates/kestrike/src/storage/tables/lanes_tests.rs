@@ -94,7 +94,7 @@ fn serial(tables: &mut Tables<'_>, live: &Pool, restored: &Restored) {
     };
     tables.bind_naming(slot, restored.key, restored.expiry, naming);
     live.capture_insert(&capture, slot);
-    if tables.state.note_deadline(restored.expires_at_s) {
+    if tables.note_deadline(slot, restored.expires_at_s) {
         live.publish_deadline_bound(tables.state.earliest_deadline);
     }
     let installed =
@@ -233,6 +233,11 @@ fn snapshot(storage: &Storage<TestPlatform>) -> Vec<Vec<u64>> {
             .iter()
             .map(|&lifetime| u64::from(lifetime))
             .collect(),
+        tables
+            .deadline_zones
+            .iter()
+            .map(|&least| u64::from(least))
+            .collect(),
         atomics(tables.generations),
         atomics(tables.versions),
         atomics(tables.steps),
@@ -308,7 +313,7 @@ fn rounds(
 /// need the 64-slot alignment, and on 5,000 slots, whose free set has three levels, the lanes' tables equal the
 /// one-at-a-time install's in lane order: record words, locators, fingerprints, deadlines, policy links and domain,
 /// every free-set word of every level, tails, keys, portable pairs, generations, versions, insertion steps, the slot
-/// ledger, both deadline bounds, the insertion clock and the membership count.
+/// ledger, both deadline bounds, every deadline zone, the insertion clock and the membership count.
 #[test]
 fn a_range_split_install_equals_the_one_at_a_time_install_in_lane_order() {
     let mut rng = SplitMix64::new(0x1446a);

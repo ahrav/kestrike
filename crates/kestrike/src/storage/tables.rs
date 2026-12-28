@@ -29,6 +29,9 @@
 //! unmarked word per summary bit. The waiting bitmap holds one bit per
 //! slot beside the retired bitmap, set and cleared under the gate by
 //! service for the retired slots its retired pass leaves unvisited. The
+//! deadline zones hold one least deadline, in whole seconds, for each 64
+//! slots, read and written only under the gate; the `expire` module states
+//! their rule. The
 //! parked-slot bitmap holds one atomic
 //! bit per slot, set by a park after its exchange sets the slot's
 //! abandonment flag and cleared by the gate holder that absorbs or returns
@@ -176,7 +179,9 @@ pub(crate) struct PoolState {
 impl PoolState {
     /// Folds a deadline, in whole seconds, that `bind` or a restored install
     /// is making resident into both bounds; `true` when it lowered the
-    /// published bound.
+    /// published bound. The caller folds the deadline into the slot's
+    /// deadline zone as well: [`Tables::note_deadline`] for `bind`, the
+    /// lane's own zones for a restored install.
     #[inline(always)]
     pub(crate) fn note_deadline(&mut self, deadline: u32) -> bool {
         self.pass_earliest = self.pass_earliest.min(deadline);
@@ -186,6 +191,17 @@ impl PoolState {
         }
         lowered
     }
+}
+
+/// Slots one deadline zone covers: the 64 slots of one level-0 word of the free-slot set, so a restore lane, whose
+/// bounds are multiples of 64 slots, holds whole zones.
+pub(crate) const DEADLINE_ZONE: usize = 64;
+
+/// The deadline zones of `slots` slots: one for each [`DEADLINE_ZONE`] slots, a partial zone included, and one at
+/// the least, as the free-slot set's level-0 words.
+pub(crate) const fn deadline_zones(slots: usize) -> usize {
+    let zones = slots.div_ceil(DEADLINE_ZONE);
+    if zones == 0 { 1 } else { zones }
 }
 
 /// What the index names for a bound slot beside its key and allocation word: the session of the tenure that wrote the slot's record and the record's cache version.
@@ -368,6 +384,9 @@ pub(crate) struct TableImage {
     deadlines: Field<u64>,
     /// One portable lifetime per slot in milliseconds, written and cleared with the deadline, gate-held.
     lifetimes: Field<u32>,
+    /// One least deadline, in whole seconds, per [`DEADLINE_ZONE`] slots, gate-held: the zone map the expiry sweep
+    /// skips by. The `expire` module states its invariant.
+    deadline_zones: Field<u32>,
     /// One record generation per slot: the session `g·2^32 + a` that wrote the slot's record. Reads load it without the gate.
     generations: Field<AtomicU64>,
     /// One cache version per slot: the version the slot's record header carries, written beside the record generation and cleared with it, and loaded without the gate by reads.
@@ -434,6 +453,8 @@ pub struct TableInventory {
     pub deadlines: (usize, usize),
     /// Offset and count of the `O` 4-byte portable lifetimes.
     pub lifetimes: (usize, usize),
+    /// Offset and count of the 4-byte deadline zones, one per [`DEADLINE_ZONE`] slots and one at the least.
+    pub deadline_zones: (usize, usize),
     /// Offset and count of the `O` 8-byte record generations.
     pub generations: (usize, usize),
     /// Offset and count of the `O` 8-byte cache versions.
@@ -487,6 +508,8 @@ pub(crate) struct Tables<'a> {
     deadlines: &'a mut [u64],
     /// Every slot's portable lifetime.
     lifetimes: &'a mut [u32],
+    /// One least deadline per [`DEADLINE_ZONE`] slots, in whole seconds.
+    pub deadline_zones: &'a mut [u32],
     /// Every slot's record generation, shared: reads load it without the gate.
     generations: &'a [AtomicU64],
     /// Every slot's cache version, shared as the generations are.
@@ -525,6 +548,17 @@ impl Tables<'_> {
         self.keys[slot] = key;
         self.deadlines[slot] = expiry.deadline_ns;
         self.lifetimes[slot] = expiry.lifetime_ms;
+    }
+
+    /// Folds the deadline, in whole seconds, that `bind` is making resident on `slot` into the slot's deadline zone
+    /// and into the pool state's two bounds; `true` when it lowered the published bound, which the caller
+    /// publishes. `Lane::install` folds a restored install's deadline into its lane's zones, and
+    /// `Tables::fold_lanes` the lanes' least into the two bounds.
+    #[inline(always)]
+    pub(crate) fn note_deadline(&mut self, slot: usize, deadline: u32) -> bool {
+        let zone = &mut self.deadline_zones[slot / DEADLINE_ZONE];
+        *zone = (*zone).min(deadline);
+        self.state.note_deadline(deadline)
     }
 
     #[inline(always)]
@@ -946,6 +980,7 @@ impl TableImage {
         let keys = layout.field::<[u8; 32]>(slot_count)?;
         let deadlines = layout.field::<u64>(slot_count)?;
         let lifetimes = layout.field::<u32>(slot_count)?;
+        let deadline_zones = layout.field::<u32>(deadline_zones(slot_count))?;
         let generations = layout.field::<AtomicU64>(slot_count)?;
         let versions = layout.field::<AtomicU64>(slot_count)?;
         let steps = layout.field::<AtomicU64>(slot_count)?;
@@ -980,6 +1015,7 @@ impl TableImage {
             keys,
             deadlines,
             lifetimes,
+            deadline_zones,
             generations,
             versions,
             steps,
@@ -1023,6 +1059,7 @@ impl TableImage {
             keys: entry(self.keys),
             deadlines: entry(self.deadlines),
             lifetimes: entry(self.lifetimes),
+            deadline_zones: entry(self.deadline_zones),
             generations: entry(self.generations),
             versions: entry(self.versions),
             steps: entry(self.steps),
@@ -1121,6 +1158,7 @@ impl TableImage {
             self.keys.init(control, |_| [0; 32]);
             self.deadlines.init(control, |_| 0);
             self.lifetimes.init(control, |_| 0);
+            self.deadline_zones.init(control, |_| u32::MAX);
             self.generations.init(control, |_| AtomicU64::new(0));
             self.versions.init(control, |_| AtomicU64::new(0));
             self.steps.init(control, |_| AtomicU64::new(0));
@@ -1469,6 +1507,7 @@ impl PoolAccess<'_> {
                 keys: &mut *image.keys.slice_ptr(control).as_ptr(),
                 deadlines: &mut *image.deadlines.slice_ptr(control).as_ptr(),
                 lifetimes: &mut *image.lifetimes.slice_ptr(control).as_ptr(),
+                deadline_zones: &mut *image.deadline_zones.slice_ptr(control).as_ptr(),
                 generations: image.generations.as_slice(control),
                 versions: image.versions.as_slice(control),
                 steps: image.steps.as_slice(control),

@@ -405,10 +405,15 @@ fn a_run_wraps_within_one_call_and_stops_at_its_funded_limit() {
         .collect();
     assert_eq!(slots, [0, 1, 2], "the fixture's slots");
     ticks(&storage, &[Some(50), Some(50)]);
+    // The sweep alone moves the cursor, and leaves a zone by its last slot.
+    // A test that places the cursor names every zone's least unknown, so the
+    // next scan of each zone rebuilds it.
     let set_cursor = |at: usize| {
         let live = storage.live_pool().unwrap();
         let mut access = live.lock().unwrap();
-        access.tables().state.cursor_expiry = at;
+        let tables = access.tables();
+        tables.state.cursor_expiry = at;
+        tables.deadline_zones.fill(0);
     };
     let four = SELECT_MIN + storage.commit_bundle() + 3 * SELECT_PER_VISIT;
     // From slot 5: slots 5, 6, 7 and 0 are funded; slot 1's expired
@@ -642,7 +647,7 @@ fn a_chosen_candidate_names_the_next_expired_resident() {
     let run = |tables: &mut _| {
         let mut report = ExpiryReport::default();
         let mut next = None;
-        let chosen = sweep(tables, live, sample, 16, &mut report, &mut next);
+        let chosen = sweep(tables, live, sample, 16, usize::MAX, &mut report, &mut next);
         (chosen.map(|victim| victim.id.slot_index()), next)
     };
     let fingerprint = |slot: usize| live.records()[slot].fingerprint();
@@ -798,4 +803,121 @@ fn a_failed_write_mark_on_a_resident_word_stops_the_scan_and_poisons_the_gate() 
             ),
         }
     }
+}
+
+/// The least deadline of every deadline zone, in zone order.
+fn zones(storage: &Storage<TestPlatform>) -> Vec<u32> {
+    let live = storage.live_pool().unwrap();
+    let mut access = live.lock().unwrap();
+    access.tables().deadline_zones.to_vec()
+}
+
+/// A table of 200 slots holds three zones of 64 slots and one of 8, every
+/// slot resident, and the sample has reached the deadline of slot 150 alone.
+/// The first call passes zones 0 and 1 for one visit each and scans zone 2
+/// from slot 128 through slot 150, which it removes: 25 visits over 151
+/// slots, where a walk of every slot pays 151.
+///
+/// The candidate's deadline stays in zone 2's least and in the pass's, so the
+/// sweep runs until a pass has read zone 2 again. The second call scans the
+/// 41 slots that zone 2 has left, passes zone 3, wraps, passes zones 0 and 1
+/// and scans zone 2 up to slot 150, where its one pass over the table ends:
+/// 41 + 1 + 1 + 1 + 23 = 67 visits. The third scans the same 41 slots,
+/// passes zone 3, wraps with a bound of 100 and passes zones 0, 1 and 2:
+/// 41 + 1 + 3 = 45 visits. The fourth reads the bound and visits nothing.
+#[test]
+fn a_zone_the_sample_has_not_reached_costs_one_visit() {
+    const SLOTS: usize = 200;
+    const DUE: usize = 150;
+    let storage = roomy(SLOTS);
+    for n in 0..SLOTS {
+        let deadline = if n == DUE { 10 } else { 100 };
+        assert_eq!(publish(&storage, n as u8, deadline), n);
+    }
+    assert_eq!(zones(&storage), [100, 100, 10, 100]);
+    ticks(&storage, &[Some(50)]);
+    let report = expire(&storage);
+    assert_eq!(removed(&report), Some(DUE));
+    assert_eq!((report.visited, report.covered), (25, 151));
+    assert_eq!(in_flight_and_cursor(&storage).1, DUE + 1);
+    let later: Vec<(usize, usize)> = (0..3)
+        .map(|_| {
+            let report = expire(&storage);
+            assert_eq!(removed(&report), None);
+            (report.visited, report.covered)
+        })
+        .collect();
+    assert_eq!(later, [(67, 200), (45, 241), (0, 0)]);
+    assert_eq!(zones(&storage), [100, 100, 100, 100]);
+    assert_eq!(earliest_deadline(&storage), 100);
+    drain(&storage);
+}
+
+/// What [`zone_bind`] leaves out of the bind's update.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ZoneFold {
+    Kept,
+    /// The zone's least goes back to its value before the bind.
+    Omitted,
+}
+
+/// A bind behind the cursor of a zone whose scan is under way lowers the
+/// least that the scan publishes at the zone's end. Slots 0 to 9 hold
+/// deadline 100, and slot 10 held deadline 20 and was removed, which leaves
+/// zone 0's least at 20. At sample 50 a call funded for twelve visits starts
+/// the zone's scan and rests on slot 12, with the least rebuilt to 100 from
+/// the slots it passed. A bind of deadline 60 then takes slot 11, behind the
+/// cursor. The scan's end leaves the zone's least at 60, so the sweep at
+/// sample 60 scans the zone again and removes slot 11.
+///
+/// With [`ZoneFold::Omitted`] the zone's least is 100 at its end, the sweep
+/// at sample 60 passes the zone for one visit, and the resident stays.
+fn zone_bind(fold: ZoneFold) {
+    let storage = ready(128);
+    for n in 0..10u8 {
+        assert_eq!(publish(&storage, n, 100), usize::from(n));
+    }
+    let gone = super::lookup_tests::publish(&storage, key(10), 20 * SECOND, &body(10));
+    assert_eq!(gone.slot_index(), 10);
+    super::lookup_tests::remove(&storage, &key(10), gone);
+    drain(&storage);
+    assert_eq!(zones(&storage), [20, u32::MAX]);
+    ticks(&storage, &[Some(50)]);
+    let twelve = SELECT_MIN + storage.commit_bundle() + 11 * SELECT_PER_VISIT;
+    let report = storage.expire_step(&mut WorkBudget::new(twelve)).unwrap();
+    assert_eq!((removed(&report), report.visited), (None, 12));
+    assert_eq!(in_flight_and_cursor(&storage).1, 12);
+    assert_eq!(zones(&storage), [100, u32::MAX]);
+    let bound = publish(&storage, 11, 60);
+    assert_eq!(bound, 11, "the bind lands behind the cursor");
+    assert_eq!(zones(&storage), [60, u32::MAX]);
+    if fold == ZoneFold::Omitted {
+        let live = storage.live_pool().unwrap();
+        let mut access = live.lock().unwrap();
+        access.tables().deadline_zones[0] = 100;
+    }
+    let report = expire(&storage);
+    assert_eq!(removed(&report), None);
+    if fold == ZoneFold::Kept {
+        assert_eq!(zones(&storage), [60, u32::MAX]);
+    }
+    ticks(&storage, &[Some(60)]);
+    for _ in 0..4 {
+        if removed(&expire(&storage)) == Some(bound) {
+            drain(&storage);
+            return;
+        }
+    }
+    panic!("the resident bound behind the cursor was not the candidate");
+}
+
+#[test]
+fn a_bind_behind_the_cursor_lowers_the_least_its_zone_s_scan_publishes() {
+    zone_bind(ZoneFold::Kept);
+}
+
+#[test]
+#[should_panic(expected = "the resident bound behind the cursor was not the candidate")]
+fn negative_control_a_bind_that_leaves_its_zone_s_least_is_passed_over() {
+    zone_bind(ZoneFold::Omitted);
 }
