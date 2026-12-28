@@ -866,7 +866,10 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 None => trips_us,
             };
             let leaves = log_leaves(left, margin, sampled.seen, sampled.moving, tail_us);
-            let presses = leaves == 0 || owner.unit_share_span(commands, window) > leaves;
+            let unit_us = capture.policy.paced_unit_ns().div_ceil(1_000);
+            let paced_us = (commands / 2).saturating_mul(unit_us);
+            let needs = paced_us.max(owner.unit_share_span(commands, window));
+            let presses = leaves == 0 || needs > leaves;
             if presses {
                 capture.policy.press(nanos(now));
             }

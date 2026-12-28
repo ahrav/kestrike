@@ -529,8 +529,9 @@ fn spread(
                     read.left_us = left * 1_000_000 / rate(now).max(1);
                 }
                 let bytes = *runs * 2 * RUN_BYTES;
-                read.pressed =
-                    leaves == 0 || share.span_beside(bytes, (blocks * block, over)) > leaves;
+                let needs =
+                    (*runs * RUN_US.0).max(share.span_beside(bytes, (blocks * block, over)));
+                read.pressed = leaves == 0 || needs > leaves;
                 share.pace(now, (!read.pressed).then_some((bytes, leaves)));
             }
             let charge = match read.pressed {
