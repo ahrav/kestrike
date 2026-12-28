@@ -1670,7 +1670,7 @@
     (`sudo kill -TERM <pid>`; it reads only, as this step's effect states), wait until `sudo lsof {state_dir}`
     lists no process, then start the
     unit. The unit's own main process (`systemctl show -p MainPID kestrike-reconciler`): the service runs; start
-    nothing and return to step 1. A holder you cannot name, one that a service other than the unit owns, since a
+    nothing and return to step 1. A reconciler process that the `unit` column gives to this unit and that is not the unit's main process, as the process of an earlier run that outlived the unit's stop: the unit's restart policy reads its main process alone, so stop it the same way, and where `sudo lsof {state_dir}` still lists it 300 s behind the signal, the unit's `TimeoutStopSec`, keep the unit stopped and escalate to `{escalation_owner}` with the listing. A holder you cannot name, one that a service other than the unit owns, since a
     signal to its PID leaves that service's restart policy in force and the service starts it again, or one on
     another host: keep the unit stopped and escalate to `{escalation_owner}` with the listing.
   - 4 with ``the entry `<name>` could not be compared with the input files: <error>``: the check that holds the
