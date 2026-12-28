@@ -1406,9 +1406,8 @@ fn relaunch_through_past(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
 /// successor. Otherwise GETs each key the first tenure published from
 /// the successor through client 0, one at a time, and keeps the keys whose GET completed with their
 /// exact bytes and the keys whose GET ended `Missing` with no byte. `misread` judges each decided GET first, and a failure it
-/// reports ends the history through `misread_failed`. Each GET is issued once client 0's earlier requests have left
-/// the owner's table, since its share of two would refuse a third while two
-/// still drain. `look_ready` resumes a pending GET step when client 0 has an
+/// reports ends the history through `misread_failed`.
+/// `look_ready` resumes a pending GET step when client 0 has an
 /// outcome. Waiting longer than `BOUND_US` to issue the next GET, a refused
 /// GET, or a GET that ends other than `Complete` or `Missing` ends the run
 /// Unsuccessful under `LOOKED_UP`.
@@ -1462,13 +1461,12 @@ pub(super) fn look_up(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
         }
         return mark(world, ALL_SERVED);
     };
-    let census = world.scene.owner.peer_census(PeerId(0));
     let waited = *warm_state(world).waiting.get_or_insert(now);
     if now > waited + BOUND_US {
         return premised(world, false, LOOKED_UP);
     }
     world.history.wake = Some(waited + BOUND_US + 1);
-    if !world.active(0) || census.active + census.draining > 0 {
+    if !issuable(world) {
         return STAY;
     }
     let issued = world.scene.clients[0].get(key(n), 0, 1 << 20, now, super::super::WAIT_US);
@@ -1489,12 +1487,15 @@ pub(super) fn look_ready(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
     match warm.looking {
         (_, Some(id)) => world.scene.clients[0].outcome(id).is_some(),
         (at, None) => {
-            let census = world.scene.owner.peer_census(PeerId(0));
-            let drained = world.active(0) && census.active + census.draining == 0;
             let expired = warm.waiting.is_none_or(|waited| now > waited + BOUND_US);
-            at >= warm.published.len() || drained || expired
+            at >= warm.published.len() || issuable(world) || expired
         }
     }
+}
+
+fn issuable(world: &Mixed<'_, '_, '_>) -> bool {
+    let census = world.scene.owner.peer_census(PeerId(0));
+    world.active(0) && census.draining == 0 && census.active <= 1
 }
 
 /// The client's end of a link, as a link capture's `toward` names it.

@@ -2754,6 +2754,11 @@ fn released_or_late(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
     released || now > world.history.released_at + BOUND_US
 }
 
+fn left_or_late(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
+    let released = nic_held(world) == 0 && world.scene.control.outstanding() == 0;
+    released && drained(world, now) || now > world.history.released_at + BOUND_US
+}
+
 /// Every device-held DATA reference was reclaimed by its sender once its
 /// hold ended, and the device holds zero commands.
 fn released_in_domain(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
@@ -4355,7 +4360,7 @@ const H3_GET_READ_DRAINED: [Step; 8] = [
     step("old-get", active_get, old_get),
     step("old-read-held", read_held, mark_read_held),
     step("release", always, release_everything),
-    step("close", released_or_late, close_unsent),
+    step("close", left_or_late, close_unsent),
     step("close-retained", owner_polled, close_retained),
     step("returned", released_or_late, released_in_domain),
     JUDGE,
