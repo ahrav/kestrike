@@ -9267,8 +9267,8 @@ esac
     let launcher = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/tool.sh");
     let answers = std::format!(
         "case \"$1\" in\n  digest-prefixes) [[ -z ${{EARLY-}} ]] || cp -- \"$EARLY\" \"$LIVE\"; \
-         echo raw ;;\n  cleared) echo {digest} ;;\n  answer | named-output) exec bash {launcher:?} \
-         native-install \"$@\" ;;\nesac\n"
+         echo raw ;;\n  cleared) echo {digest} ;;\n  answer | named-output | target-line) exec \
+         bash {launcher:?} native-install \"$@\" ;;\nesac\n"
     );
     executable(&stub, "tool", &answers);
     let source = std::format!(
