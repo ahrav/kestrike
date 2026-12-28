@@ -6,10 +6,11 @@ use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 
 use super::*;
 use crate::failover::attachments::{ControlPlane, Unlisted};
-use crate::failover::fresh::resume::Hold;
+use crate::failover::fresh::resume::{Hold, Resuming};
 use crate::failover::records::Namespace;
 use crate::storage::store::{Item, Outcome, Store, Unavailable, Write};
 
+const BUMP: usize = 5;
 const CONNECT: usize = 6;
 const ACQUIRE: usize = 8;
 const CONFIRM: usize = 13;
@@ -23,6 +24,7 @@ pub(crate) struct Life {
     pub(crate) acts: Cell<usize>,
     heard: RefCell<Vec<Rc<dyn Any>>>,
     pub(crate) stands_at: Cell<Option<usize>>,
+    loses_the_reply_of: Cell<Option<usize>>,
     wakes: RefCell<Vec<(usize, Wake)>>,
     names: RefCell<Vec<String>>,
 }
@@ -143,7 +145,14 @@ impl Store for Seam<Shared> {
 
     fn write(&mut self, key: &Key, write: &Write) -> Outcome {
         let name = format!("write {}", name_of_key(key));
-        self.life.named(name, || self.inner.write(key, write))
+        let lost = self.life.loses_the_reply_of.get() == Some(self.life.acts.get());
+        self.life.named(name, || {
+            let outcome = self.inner.write(key, write);
+            match lost {
+                true => Outcome::Unknown,
+                false => outcome,
+            }
+        })
     }
 
     fn namespace(&self) -> Namespace {
@@ -379,10 +388,20 @@ struct Raced {
     ends: (End, End),
 }
 
-fn raced(locks: bool, pause: usize, wakes: [usize; 2], rests_at: usize) -> Raced {
-    let world = World::new(locks);
+#[derive(Clone, Copy)]
+struct Paused {
+    locks: bool,
+    bump_reply_lost: bool,
+    at: usize,
+}
+
+fn raced(paused: Paused, wakes: [usize; 2], rests_at: usize) -> Raced {
+    let world = World::new(paused.locks);
     let first = Process::of(&world, "first");
-    assert_eq!(first.wake(Some(pause)), End::Stands);
+    let lost = paused.bump_reply_lost.then_some(BUMP);
+    first.life.loses_the_reply_of.set(lost);
+    assert_eq!(first.wake(Some(paused.at)), End::Stands);
+    assert_eq!(first.life.at("write shard"), BUMP);
     let later = Process::of(&world, "later");
     let ended = Rc::new(RefCell::new(End::Stands));
     for (at, rests) in [(wakes[0], Some(rests_at)), (wakes[1], None)] {
@@ -406,8 +425,12 @@ fn raced(locks: bool, pause: usize, wakes: [usize; 2], rests_at: usize) -> Raced
     }
 }
 
-fn acts_of_a_later_start(pause: usize) -> usize {
-    let raced = raced(false, pause, [usize::MAX; 2], usize::MAX);
+fn acts_of_a_later_start(paused: Paused) -> usize {
+    let paused = Paused {
+        locks: false,
+        ..paused
+    };
+    let raced = raced(paused, [usize::MAX; 2], usize::MAX);
     raced.later.life.acts.get()
 }
 
@@ -423,6 +446,8 @@ fn name_of(end: &End) -> &'static str {
             (Check::Activation(Fault::Foreign(_)), None) => "foreign unit",
             (Check::HostId(Failed(None)), Some(_)) => "no device",
             (Check::Fence(_), None) => "fence lost",
+            (Check::Restart, None) => "over at attempt 1",
+            (Check::Bump(StoreError::Unknown), Some(_)) => "bump unknown",
             _ => "another refusal",
         },
         End::Held(Hold::Held) => "a holder appeared",
@@ -437,14 +462,19 @@ fn name_of(end: &End) -> &'static str {
 
 type Pairs = std::collections::BTreeSet<(&'static str, &'static str)>;
 
-fn every_race(locks: bool, pauses: std::ops::Range<usize>) -> Pairs {
+fn every_race(locks: bool, bump_reply_lost: bool, pauses: std::ops::Range<usize>) -> Pairs {
     let mut seen = Pairs::new();
-    for pause in pauses {
-        let acts = acts_of_a_later_start(pause);
+    for at in pauses {
+        let paused = Paused {
+            locks,
+            bump_reply_lost,
+            at,
+        };
+        let acts = acts_of_a_later_start(paused);
         for wakes in (0..=acts).flat_map(|one| (one..=acts).map(move |two| [one, two])) {
-            for rests_at in pause..=CONFIRM + 5 {
-                let ran = raced(locks, pause, wakes, rests_at);
-                let name = format!("{pause} {wakes:?} {rests_at}: {:?}", ran.ends);
+            for rests_at in at..=CONFIRM + 5 {
+                let ran = raced(paused, wakes, rests_at);
+                let name = format!("{at} {wakes:?} {rests_at}: {:?}", ran.ends);
                 let (first, later) = &ran.ends;
                 seen.insert((name_of(first), name_of(later)));
                 one_owner(&ran, &name);
@@ -491,7 +521,7 @@ fn one_owner(ran: &Raced, name: &str) {
 
 #[test]
 fn a_paused_first_start_that_wakes_at_any_act_of_the_resume_leaves_one_owner() {
-    let unlocked = every_race(false, CONNECT..ACQUIRE + 1);
+    let unlocked = every_race(false, false, CONNECT..ACQUIRE + 1);
     let expected = [
         ("first", "bump lost"),
         ("first", "a holder appeared"),
@@ -504,9 +534,22 @@ fn a_paused_first_start_that_wakes_at_any_act_of_the_resume_leaves_one_owner() {
         ("superseded", "resumed"),
     ];
     assert_eq!(unlocked, Pairs::from(expected));
-    let locked = every_race(true, CONNECT..CONNECT + 1);
+    let locked = every_race(true, false, CONNECT..CONNECT + 1);
     let expected = [("first", "locked out"), ("no device", "resumed")];
     assert_eq!(locked, Pairs::from(expected));
+}
+
+#[test]
+fn a_paused_first_start_whose_bump_landed_behind_a_lost_reply_leaves_the_shard_to_the_resume() {
+    let _switch = Resuming::set();
+    for locks in [false, true] {
+        let seen = every_race(locks, true, BUMP + 1..BUMP + 3);
+        let expected = [
+            ("bump unknown", "resumed"),
+            ("over at attempt 1", "resumed"),
+        ];
+        assert_eq!(seen, Pairs::from(expected), "one device lock: {locks}");
+    }
 }
 
 fn behind_the_confirm(locks: bool, stands_at: usize, wakes_behind: &str) -> (World, (End, End)) {
@@ -520,7 +563,7 @@ fn behind_the_confirm(locks: bool, stands_at: usize, wakes_behind: &str) -> (Wor
         "the Confirm committed and no page is fenced"
     );
     world.clear_reservation();
-    let undisturbed = Process::of(&world, "later");
+    let later = Process::of(&world, "later");
     let acts = match locks {
         true => 0,
         false => {
@@ -528,7 +571,6 @@ fn behind_the_confirm(locks: bool, stands_at: usize, wakes_behind: &str) -> (Wor
             twin.life.at(wakes_behind) + 1
         }
     };
-    let later = undisturbed;
     let ended = Rc::new(RefCell::new(End::Stands));
     let (woken, slot) = (first.clone(), Rc::clone(&ended));
     let wake: Wake = Box::new(move || *slot.borrow_mut() = woken.wake(None));
