@@ -148,6 +148,7 @@ pub(super) struct Capture {
     pub(super) measured: Option<(u64, u64)>,
     pub(super) paced: Option<(u64, u64)>,
     paid_from: Option<u64>,
+    ended: u64,
     /// The thread that ran the last encode.
     #[cfg(test)]
     pub(super) encoded_on: Option<String>,
@@ -402,6 +403,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             measured: None,
             paced: None,
             paid_from: None,
+            ended: 0,
             #[cfg(test)]
             encoded_on: None,
         });
@@ -673,7 +675,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         }
         let read = storage.with_suffix_counted(|log| {
             let at = (log.head(), log.paid());
-            (at, log.headroom(), log.payload_left(), log.exit_reach())
+            let reach = (log.exit_reach(), log.payload_reach());
+            (at, log.headroom(), log.payload_ahead(), reach)
         });
         let ((head, paid), room, bytes, reach) = match read {
             Ok(read) => read,
@@ -683,8 +686,14 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let Some((left, short)) = room else {
             return Ok(());
         };
-        let (from_us, from_head) = *capture.paced.get_or_insert((now, head));
-        let from_paid = *capture.paid_from.get_or_insert(paid);
+        let sample = (capture.paced.zip(capture.paid_from)).filter(|&(_, from)| paid >= from);
+        if sample.is_none() && capture.paced.is_some() {
+            let waited = now.saturating_sub(capture.ended);
+            capture.measured = (capture.measured)
+                .map(|(run_us, beside_us)| (run_us, beside_us.saturating_add(waited)));
+        }
+        let ((from_us, from_head), from_paid) = sample.unwrap_or(((now, head), paid));
+        (capture.paced, capture.paid_from) = (Some((from_us, from_head)), Some(from_paid));
         let (let_in, lead) = match capture.measured {
             Some((run_us, beside_us)) => {
                 let units = (storage.members() as u64)
@@ -705,19 +714,18 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             None if short > 0 => ((0, 0), short),
             None => ((0, 0), u64::MAX),
         };
-        if let_in.0 > reach || let_in.0 > left || let_in.1 > bytes {
-            return Ok(());
-        }
+        let margin = self.bounds.margin.saturating_add(lead);
+        let ahead = |left: u64, let_in: u64, reach: u64| {
+            (let_in <= reach && let_in <= left).then(|| left - let_in)
+        };
         let behind = (self.own_cut(owner)).map(|cut| head.saturating_add(left).saturating_sub(cut));
         let unpublished = self.read.is_some() && behind.is_none();
-        let owed = short > 0 || unpublished || behind.is_some_and(|behind| behind > reach);
+        let owed = short > 0 || unpublished || behind.is_some_and(|behind| behind > reach.0);
+        let by_blocks = owed && ahead(left, let_in.0, reach.0).is_some_and(|left| left <= margin);
+        let by_bytes = ahead(bytes, let_in.1, reach.1)
+            .is_some_and(|bytes| crate::storage::SuffixLog::left((u64::MAX, bytes)) <= margin);
         let spare = short > 0 || matches!(&self.possible, Set::Here(set) if set.spare_slot());
-        let ends = (
-            left.saturating_sub(let_in.0),
-            bytes.saturating_sub(let_in.1),
-        );
-        let left = crate::storage::SuffixLog::left(ends);
-        if owed && spare && left <= self.bounds.margin.saturating_add(lead) {
+        if spare && (by_blocks || by_bytes) {
             self.counts().publish_due = true;
         }
         Ok(())
@@ -1270,6 +1278,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             let written = proved.saturating_sub(from);
             let beside = now.saturating_sub(capture.began).saturating_sub(written);
             capture.measured = Some((written.div_ceil(runs.max(1)), beside));
+            capture.ended = now;
         }
         if std::mem::take(&mut capture.serving_due) && capture.publish_due {
             if cold && spent {

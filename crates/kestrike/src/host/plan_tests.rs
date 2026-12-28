@@ -3300,6 +3300,71 @@ fn a_tenure_whose_records_reach_their_bytes_publishes_and_takes_three_times_thos
     assert!(record.cut > 0, "the last publication's cut");
 }
 
+#[test]
+fn a_tenure_whose_pass_lets_in_more_record_bytes_than_the_margin_s_room_publishes_ahead_by_them() {
+    use crate::storage::SuffixRefusal;
+    const ROOM: u64 = 4_087_460 / 73;
+    const OFFERED: u64 = 32;
+    let config = Config {
+        endpoint: OWNER.endpoint,
+        keys_max: 4096,
+        ..configured()
+    };
+    let plan = planned(&config).expect("the sizing plans");
+    let walk = u64::from(plan.layout().entries) / 41;
+    assert!(
+        walk * OFFERED * 73 > 32 * 3_980 && walk * OFFERED * 73 < 4_087_460 / 4,
+        "premise: the {walk} turns of a pass's walk let in more record bytes than the room of the margin's \
+         32 blocks, and fewer than a quarter of the room"
+    );
+    let volume = Volume::fresh(&plan, config.volume_bytes);
+    let (mut taken, mut refused, mut other) = (0_u64, 0_u64, None);
+    let (mut rounds, mut open) = (0_u64, false);
+    let script = &mut |round: &mut Round<'_, '_>| {
+        rounds += 1;
+        if !open {
+            open = rounds % 50 == 0 && opened(&volume);
+            if !open && rounds == CEILING_ROUNDS + 1_000 {
+                round.stop.store(true, Ordering::Relaxed);
+            }
+            return;
+        }
+        for _ in 0..OFFERED {
+            match round.storage.probe_append(round.now * 1_000) {
+                Some(Ok(_)) => taken += 1,
+                Some(Err(SuffixRefusal::Capacity)) => refused += 1,
+                Some(Err(SuffixRefusal::Reserved | SuffixRefusal::Uncertified)) => {}
+                verdict => other = other.or(Some(verdict)),
+            }
+        }
+        if taken >= 2 * ROOM + ROOM / 8 || other.is_some() || refused > ROOM {
+            round.stop.store(true, Ordering::Relaxed);
+        }
+    };
+    let fresh = (Role::Fresh, &volume);
+    let slow_store = Stepping {
+        store_us: 10_000,
+        ..LAB
+    };
+    let serving = (1, Some(slow_store));
+    tenure_under(&plan, config.volume_bytes, fresh, serving, script);
+    assert_eq!(other, None, "{taken} REMOVEs taken");
+    let named = volume.shard().checkpoint;
+    let named = named.expect("the tenure names a checkpoint");
+    assert_eq!(
+        (named.slot, named.capture),
+        (2, 3),
+        "the open's publication and one ahead of each of the two bounds: no pass starts while the bytes below \
+         the cut of the one before it wait for their release; {refused} REMOVEs refused"
+    );
+    assert!(
+        refused * 2 < ROOM,
+        "{refused} of {taken} REMOVEs of 73 bytes were refused at the two bounds of {ROOM}, at {OFFERED} a \
+         round: the first pass leads by a pass over an empty log, and the second by what the first took and \
+         by its wait for the release"
+    );
+}
+
 struct LostPublish {
     inner: Shared,
     armed: Rc<Cell<bool>>,

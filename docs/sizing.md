@@ -252,13 +252,17 @@ make a roll due:
   most 42,577 publications above one cut. A checkpoint pass is due the room
   of 32 blocks ahead of that bound, at 3,960,100 bytes, and the settled
   publication of that pass gives the tenure the bytes below its cut again.
+  Where a second checkpoint slot is free and a pass lets in at most half the
+  room at the pace of the tenure's record bytes, the pass is due sooner, by
+  the bytes it lets in (`publish_ahead` in
+  `crates/kestrike/src/host/duties_capture.rs`).
   While that pass runs the tenure takes the bytes that were left and refuses
   each change past them, until the publication settles. At 95,000 fills a
   second, each with its eviction, the room of 32 blocks lasts 8
-  milliseconds: a pass over 4,096 keys settles inside it on a simulated
-  device and refused 1 change in 100, and the unit commands of a pass over
-  917,440 keys take 2.7 seconds there, so about 1 change in 12 is taken
-  while it runs.
+  milliseconds: by that margin alone a pass over 4,096 keys settles inside it
+  on a simulated device and refused 1 change in 100, and the unit commands of
+  a pass over 917,440 keys take 2.7 seconds there, so about 1 change in 12 is
+  taken while it runs.
   A tenure whose four checkpoint slots are spent starts no such pass: at the
   bound each PUT then ends failed, and each removal that needs a record is
   refused, and the tenure's roll is due.

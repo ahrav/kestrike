@@ -373,8 +373,7 @@ impl SuffixLog {
     }
 
     fn bytes_due(&self, margin: u64) -> bool {
-        let ahead = margin.saturating_mul(room() as u64);
-        u64::from(self.paid).saturating_add(ahead) >= payload_cap()
+        Self::left((u64::MAX, self.payload_left())) <= margin
     }
 
     /// Raises the reserved end to `end`, bounded by the capacity, after the store recorded it.
@@ -522,6 +521,15 @@ impl SuffixLog {
 
     pub fn payload_left(&self) -> u64 {
         payload_cap().saturating_sub(u64::from(self.paid))
+    }
+
+    pub fn payload_ahead(&self) -> u64 {
+        let above = self.paid.saturating_sub(self.below);
+        payload_cap().saturating_sub(u64::from(above))
+    }
+
+    pub fn payload_reach(&self) -> u64 {
+        payload_cap() / 2
     }
 
     /// The tenure's bound: `J` blocks from its start, at most `LSN_LIMIT + 1`.
