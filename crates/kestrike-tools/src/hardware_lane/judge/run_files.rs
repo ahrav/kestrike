@@ -120,7 +120,8 @@
 //! two hosts can be handed over. The reads therefore compare no directory and no log's identity.
 //! Where the own files of two receipts or more of a judgment leave no defect,
 //! [`Judgment::apart`] gives a reason for each of those receipts that fails one of five checks,
-//! and one such receipt alone has none. Each exit event it records
+//! and one such receipt alone is held to the second of them, the order of a case's own two
+//! events, and to no other. Each exit event it records
 //! must hold a host and a reading of the monotonic clock, which the lane's observer writes into
 //! every event: the events of two runs of the same course can differ in their clock readings
 //! alone, `monotonic_ns` and the diagnostic wall reading `wall_diagnostic`, and the check rests
@@ -139,7 +140,8 @@
 //! above, so a set under one directory is judged by those reads alone where each recorded exit
 //! event holds its host and its clock reading and reads no clock ahead of its case's start
 //! event, and that log holds one attempt and does not change
-//! between the reads; a receipt alone is always judged by them alone. An owner's
+//! between the reads; a receipt alone is judged by them and by the order of each case's two
+//! recorded events on one host's clock. An owner's
 //! receipt of one run and a client's of another, each whole beside its own run's log under one
 //! episode name, are not credited together: each log holds the other role's exit event of its own
 //! run, at another reading of the clock, and not the event the other receipt records. A rerun
@@ -381,7 +383,10 @@ impl Whole {
 impl Judgment {
     /// `apart` returns the reasons the receipts of this judgment whose own files left no defect are
     /// not receipts of one run, and none where they are, but for a whole run handed over as the
-    /// limits below state it. Fewer than two such receipts give no reason. Each of two or more
+    /// limits below state it. One such receipt alone has at most the second of the five reasons
+    /// below, by the two events its own case records, so that a receipt that keeps its start
+    /// event and is given the exit event of an earlier run is refused; a receipt that is given
+    /// both events of another run is not told. Each of two or more
     /// has at most one reason, the first of five:
     ///
     /// 1. A case of its own whose recorded exit event holds no text `host` or no `monotonic_ns`
@@ -444,9 +449,7 @@ impl Judgment {
     /// them, are not told apart.
     pub(super) fn apart(&self) -> Vec<Text> {
         let mut whole: Vec<&Whole> = self.whole.iter().collect();
-        if whole.len() < 2 {
-            return Vec::new();
-        }
+        let lone = whole.len() < 2;
         whole.sort_by(|one, other| one.role.cmp(&other.role));
         let recorded = || {
             whole.iter().flat_map(|other| {
@@ -455,7 +458,7 @@ impl Judgment {
             })
         };
         let reason = |held: &Whole| {
-            if let Some(case) = held.cases.iter().find(|case| !stamped(&case.end)) {
+            if let Some(case) = held.cases.iter().find(|case| !lone && !stamped(&case.end)) {
                 return Some(text!(
                     case.id,
                     " records an exit event with no host or no clock reading of its run"
@@ -466,6 +469,9 @@ impl Judgment {
                     case.id,
                     " records an exit event that reads its host's clock ahead of its start event"
                 ));
+            }
+            if lone {
+                return None;
             }
             let log = &held.log;
             let holds = |end: &Value| held.exits.iter().any(|event| equal(event, end));
