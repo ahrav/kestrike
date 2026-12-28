@@ -837,4 +837,93 @@ fn the_restart_span_of_an_open_journal_is_twice_the_checkpoint_over_the_share() 
     assert_eq!(restart_floor_s(600_000, (1 << 20, 1_000_000)), Some(115));
     assert_eq!(restart_floor_s(600_000, (0, 1_000_000)), None);
 }
+
+fn invalidate(key: u64) -> Request {
+    Request {
+        op: Op::Invalidate,
+        ..fill(key, 1)
+    }
+}
+
+#[test]
+fn an_invalidation_takes_its_key_s_fill_off_the_offer_list_and_the_key_misses() {
+    let scratch = Scratch::new();
+    let arena = shape().cell_arena(TestPlatform::heap(4096));
+    let mut sim = Sim::shaped(&arena, &shape());
+    zero(&mut sim, scratch.path(), &shape()).unwrap();
+    let control = watched(&mut sim);
+    let (tick, clocks) = clocks();
+    clocks.draw(1).unwrap();
+    let mut rig = Clocked::over(&mut sim, &clocks);
+    let storages = Storages::default();
+    let mut tenure = cold(&mut rig, scratch.path(), &storages);
+    let classes = shape().classes;
+    let layout = shape().admitted().unwrap();
+    let mut journal = journaled(&mut rig, &mut tenure, bounds(4, 8), &tick).unwrap();
+    let control = control.borrow().clone().expect("the rig attached a driver");
+    let mut held = Vec::new();
+
+    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &classes).unwrap();
+    ops.journal = Some(&mut journal);
+    let mut hold = || held_journal_writes(&control, &layout, &mut held);
+    let (absent, refused) = loaded(&mut ops, &mut hold);
+    assert_eq!(refused, Some(Outcome::Refused), "behind {absent} fills");
+    ops.again = true;
+    assert_eq!(ops.start(900, fill(absent, 1)), None);
+    let mut ended = Vec::new();
+    for _ in 0..64 {
+        hold();
+        ops.step(&mut ended);
+    }
+    assert_eq!(ended, [], "the load keeps the refused fill on offer");
+    assert_eq!(ops.start(901, invalidate(absent)), None);
+    held.iter().for_each(|&token| control.release(token));
+    let mut outcomes = std::collections::BTreeMap::new();
+    for _ in 0..TURNS {
+        ops.step(&mut ended);
+        outcomes.extend(ended.drain(..));
+        if outcomes.len() == 2 {
+            break;
+        }
+    }
+    let expected = [(900, Outcome::Error), (901, Outcome::Acked)];
+    assert_eq!(outcomes.into_iter().collect::<Vec<_>>(), expected);
+    idled(&mut ops, 64);
+    assert_eq!(sent(&mut ops, 902, get(absent), &mut || {}), Some(Outcome::Miss));
+    drop(ops);
+    stop(&mut rig, tenure).unwrap();
+}
+
+#[test]
+fn the_record_count_follows_the_log_s_for_a_removal_an_absent_key_and_a_repeat() {
+    let scratch = Scratch::new();
+    let arena = shape().cell_arena(TestPlatform::heap(4096));
+    let mut sim = Sim::shaped(&arena, &shape());
+    zero(&mut sim, scratch.path(), &shape()).unwrap();
+    let (tick, clocks) = clocks();
+    clocks.draw(1).unwrap();
+    let mut rig = Clocked::over(&mut sim, &clocks);
+    let storages = Storages::default();
+    let mut tenure = cold(&mut rig, scratch.path(), &storages);
+    let classes = shape().classes;
+    let storage = tenure.volume().storage();
+    let mut journal = journaled(&mut rig, &mut tenure, bounds(8, 8), &tick).unwrap();
+    let logged = || storage.with_suffix(|log| log.next_seq()).unwrap();
+
+    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &classes).unwrap();
+    ops.journal = Some(&mut journal);
+    assert_eq!(sent(&mut ops, 0, fill(0, 1), &mut || {}), Some(Outcome::Acked));
+    let acked = Some(Outcome::Acked);
+    let steps = [(invalidate(0), 1), (invalidate(0), 0), (invalidate(7), 0)];
+    let mut counted = 1;
+    for (id, (request, records)) in steps.into_iter().enumerate() {
+        let before = logged();
+        assert_eq!(sent(&mut ops, 1 + id as u64, request, &mut || {}), acked, "step {id}");
+        assert_eq!(logged() - before, records, "the log's records of step {id}");
+        counted += records;
+    }
+    drop(ops);
+    assert_eq!((journal.counts().records, logged()), (counted, counted));
+    stop(&mut rig, tenure).unwrap();
+}
 }
