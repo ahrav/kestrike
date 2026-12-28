@@ -6,7 +6,7 @@ use super::super::cell::ops::{Op, Outcome};
 use super::super::cell::phases::Busy;
 use super::super::cell::timed::{Sample, Turns};
 use super::owners::{Range, Void};
-use super::record::{Served, Stated, record};
+use super::record::{FILL_LEAD_US, LEAD_US, Served, Stated, lead_us, record};
 use super::window::Span;
 use super::window_tests::{SECOND, first, row, second, text};
 
@@ -216,6 +216,24 @@ fn a_record_refuses_owners_that_share_no_window_and_rows_it_cannot_read() {
         (owner, what),
         (1, format!("samples: line {line} is no row"))
     );
-    let none = Void::Ranges("a record holds one owner or more".to_owned());
+    let none = Void::Ranges("a drive takes one to 4 owners".to_owned());
     assert_eq!(record(&stated(), &[], LEADS), Err(none));
+}
+
+#[test]
+fn a_phase_whose_rows_hold_a_fill_leaves_out_fifteen_seconds() {
+    let tape = include_str!("../cell/fixtures/tape.jsonl");
+    let tape = super::super::cell::tape::Tape::parse(tape).unwrap();
+    assert_eq!((LEAD_US, FILL_LEAD_US), (5_000_000, 15_000_000));
+    assert_eq!(lead_us(tape.saturation()), LEAD_US);
+    assert_eq!(lead_us(tape.open()), LEAD_US);
+    assert_eq!(lead_us(tape.load()), FILL_LEAD_US);
+    let mixed: Vec<_> = tape
+        .open()
+        .iter()
+        .chain(&tape.load()[..1])
+        .copied()
+        .collect();
+    assert_eq!(lead_us(&mixed), FILL_LEAD_US);
+    assert_eq!(lead_us(&[]), LEAD_US);
 }

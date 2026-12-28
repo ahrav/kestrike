@@ -4,6 +4,7 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use super::super::cell::phases::{Peer, Ran, Step};
+use super::count::MOST;
 use crate::storage::CpuSet;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -14,6 +15,9 @@ pub(crate) struct Range {
 }
 
 pub(crate) fn apart(ranges: &[Range]) -> Result<(), String> {
+    if !(1..=MOST).contains(&ranges.len()) {
+        return Err(format!("a drive takes one to {MOST} owners"));
+    }
     let mut ends = Vec::with_capacity(ranges.len());
     for range in ranges {
         let end = range.base.checked_add(range.length);

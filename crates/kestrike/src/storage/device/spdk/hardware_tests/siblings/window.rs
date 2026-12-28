@@ -16,8 +16,8 @@ pub(crate) struct Span {
 /// The half-open interval `[begin_us, end_us)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Window {
-    pub(crate) begin_us: u64,
-    pub(crate) end_us: u64,
+    begin_us: u64,
+    end_us: u64,
 }
 
 impl Window {
@@ -35,6 +35,10 @@ impl Window {
 
     pub(crate) fn span_us(self) -> u64 {
         self.end_us - self.begin_us
+    }
+
+    pub(crate) fn bounds(self) -> (u64, u64) {
+        (self.begin_us, self.end_us)
     }
 }
 

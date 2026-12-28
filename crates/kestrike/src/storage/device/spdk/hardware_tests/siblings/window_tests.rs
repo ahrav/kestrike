@@ -114,11 +114,7 @@ fn negative_control_a_sum_over_each_owner_s_own_window_holds_rows_outside_the_sh
 fn each_owner_and_their_sum_read_the_same_six_seconds() {
     let owners = [first(), second()];
     let window = Window::shared(&[owners[0].0, owners[1].0], LEAD).unwrap();
-    let expected = Window {
-        begin_us: 5 * SECOND,
-        end_us: 11 * SECOND,
-    };
-    assert_eq!(window, expected);
+    assert_eq!(window.bounds(), (5 * SECOND, 11 * SECOND));
     let tally = |(span, rows): &(Span, Vec<Sample>)| {
         let text = text(&[("steady", *span, rows.clone())]);
         Tally::over(&text, window, LARGE).unwrap()
@@ -168,11 +164,8 @@ fn owners_that_share_no_reading_have_no_window() {
     assert_eq!(Window::shared(&[span(1, 5), span(5, 9)], 0), None);
     assert_eq!(Window::shared(&[span(1, 9)], 8), None);
     assert_eq!(Window::shared(&[span(u64::MAX - 1, u64::MAX)], 2), None);
-    let last = Window {
-        begin_us: 8,
-        end_us: 9,
-    };
-    assert_eq!(Window::shared(&[span(1, 9)], 7), Some(last));
+    let last = Window::shared(&[span(1, 9)], 7).map(Window::bounds);
+    assert_eq!(last, Some((8, 9)));
 }
 
 #[test]

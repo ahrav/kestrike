@@ -3,7 +3,9 @@
 
 use serde_json::{Value, json};
 
+use super::super::cell::ops::Op;
 use super::super::cell::phases::{Busy, Ran};
+use super::super::cell::timed::Row;
 use super::owners::{Range, Void, apart};
 use super::window::{Figures, Read, Span, Tally, Window};
 
@@ -11,6 +13,13 @@ pub(crate) const FORM: u64 = 1;
 pub(crate) const MEASURED: [&str; 2] = ["steady", "saturation"];
 pub(crate) const LEAD_US: u64 = 5_000_000;
 pub(crate) const FILL_LEAD_US: u64 = 15_000_000;
+
+pub(crate) fn lead_us(rows: &[Row]) -> u64 {
+    match rows.iter().any(|row| row.request.op == Op::Fill) {
+        true => FILL_LEAD_US,
+        false => LEAD_US,
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Stated {
@@ -119,10 +128,11 @@ fn phase(served: &[Served], name: &'static str, lead_us: u64, largest: u64) -> R
         busy(|busy| busy.owner_cpu_ns),
         busy(|busy| Some(busy.turns.busy_us)),
     );
+    let (begin_us, end_us) = window.bounds();
     Ok(json!({
         "phase": name,
         "lead_us": lead_us,
-        "window": { "begin_us": window.begin_us, "end_us": window.end_us },
+        "window": { "begin_us": begin_us, "end_us": end_us },
         "owners": owners,
         "sum": sum,
     }))
@@ -134,9 +144,6 @@ pub(crate) fn record(
     leads_us: [u64; 2],
 ) -> Result<Value, Void> {
     let ranges: Vec<Range> = served.iter().map(|part| part.range.clone()).collect();
-    if ranges.is_empty() {
-        return Err(Void::Ranges("a record holds one owner or more".to_owned()));
-    }
     apart(&ranges).map_err(Void::Ranges)?;
     let largest = stated.sizes.iter().copied().max().unwrap_or(0);
     let mut phases = Vec::with_capacity(MEASURED.len());

@@ -43,6 +43,12 @@ fn ranges_that_touch_are_refused_ahead_of_any_thread() {
     let empty = "the range b is empty or ends past u64::MAX";
     assert_eq!(touch(&[range("b", 4096, 0)]), empty);
     assert_eq!(touch(&[range("b", 2, u64::MAX)]), empty);
+    let five: Vec<Range> = (0..5)
+        .map(|at| range(&format!("r{at}"), at * 4096, 4096))
+        .collect();
+    assert_eq!(apart(&five[..4]), Ok(()));
+    assert_eq!(touch(&five), "a drive takes one to 4 owners");
+    assert_eq!(touch(&[]), "a drive takes one to 4 owners");
 }
 
 fn void(bench: &Bench, owner: usize, what: &str) -> Void {
