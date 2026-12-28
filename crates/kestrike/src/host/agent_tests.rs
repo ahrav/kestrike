@@ -4485,9 +4485,10 @@ fn a_silent_vote_takes_the_place_of_a_declared_vote_under_a_silent_suspicion() {
         assert_eq!(
             nominated_beside(&mut agent, answers, &beats, 200),
             Some(at),
-            "{name}: sixteen partitions of one host, eight places a request and eight votes a suspect. A declared \
-             vote confirms no silent suspicion, so the silent votes of the second request take the declared \
-             votes' places and the tick behind them nominates"
+            "{name}: sixteen partitions of one host, eight places a request and eight votes a suspect. The \
+             request of 30 asks hosts 20 to 27. A declared vote confirms no silent suspicion: where seven of \
+             the eight answer declared, the silent votes of the request of 40 take the declared votes' places \
+             and the tick of 50 nominates, and where all eight answer silent the tick of 40 nominates"
         );
     }
 }
