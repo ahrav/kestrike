@@ -1892,7 +1892,8 @@ name and the condition it refuses, as
 A shard's `layout` is the layout of the shard's volumes: the `units`,
 `slots`, `slot_units` and `entries` of its owner's plan, which
 `kestrike-inspect plan` prints on its line `layout` for the owner's
-`volume_bytes`, `keys_max` and `object_bytes`.
+`volume_bytes`, `keys_max` and `object_bytes`, under the owner's
+`engine_bytes` where its file states one.
 
 `host_roles_max` is the most roles one host holds, its owned shards and its
 standby entries together. Each role is a process with a dataplane network
