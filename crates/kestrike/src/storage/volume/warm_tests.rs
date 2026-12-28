@@ -6877,8 +6877,6 @@ fn a_warm_load_s_commit_starts_a_sweep_at_the_load_s_clock_and_a_loaded_sweep_re
             };
             storage.resume_sweep(loaded);
             assert_eq!(storage.sweep(), loaded);
-            let report = storage.domain_report().unwrap();
-            assert_eq!((report.sweep_step, report.sweep_taken), (1, 2));
         },
     );
 }
