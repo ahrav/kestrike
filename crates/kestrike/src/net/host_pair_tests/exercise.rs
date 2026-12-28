@@ -3,6 +3,7 @@
 //! default and run on the client host as the module's other client cases do, as root with the client's
 //! ENI bound by `kestrike-bind`; each drives the client through the module's helpers, which are generic
 //! over the transport, and the plain cases below run the same code over the module's simulated owner.
+//! The module also holds the exercise's two cases of the owner host, which its last section states.
 //!
 //! The owner is the lab owner's process under its supervisor, no case of this module. Its configuration
 //! names what the cases take from the module's constants: the endpoint of [`client_config`], the owner's
@@ -111,10 +112,16 @@
 //!
 //! Two further ignored cases run on the owner host, as root: the cases of the hardware lane's profiles
 //! `owner-supervised` and `owner-supervised-sigkill`. Each drives the lab build of the owner program by
-//! its words and binds the volume inside itself, so it is given no mappings file.
+//! its words and binds the volume inside itself, so it is given no mappings file. The volume is one whose
+//! data may be lost, and `scripts/bind-holders.sh` showed no process that holds it right ahead of the
+//! case's start. Each case runs on a host that carries no other measured owner, no client of another
+//! run, no other job and no process whose memory matters, and behind it that host is restored by a boot,
+//! as the profiles' texts state.
 //!
 //! - `KESTRIKE_OWNER_BINARY` is the path of the lab build of the owner program, which the workspace
-//!   lane's step `lab-owner` makes on the host.
+//!   lane's step `lab-owner` makes on the host. It names the program that issues the words. The process
+//!   that serves is the executable of the unit's `ExecStart`, which must be the same build; the case
+//!   does not compare the two.
 //! - `KESTRIKE_OWNER_CONFIG` is the owner's configuration, the file its supervisor's unit reads.
 //! - `KESTRIKE_OWNER_BIND` is the bind command: its program by an absolute path and its words, one space
 //!   between two.
@@ -124,15 +131,21 @@
 //!   another directory is not these cases'. No plain case holds the two readings: they are of the bound
 //!   host alone.
 //! - `KESTRIKE_OWNER_DEFAULT_BINARY`, for the first case alone, is a default build of the owner program.
-//! - `KESTRIKE_SERVE_SECONDS` is the time from the readiness line to the stop, 600 where unset.
+//! - `KESTRIKE_SERVE_SECONDS` is the time from the readiness line to the stop, 600 where unset. It is a
+//!   word of a run by hand: neither profile declares it, and the lane hands a case no `KESTRIKE_` word
+//!   that its profile does not declare, so a lane's run serves the 600 seconds. In the second case the
+//!   wait of `supervised-restart` can move the stop past that time.
 //!
-//! The first case runs the default build's `start`, which ends at status 2 with nothing printed and
-//! nothing bound (`observe: default-build status 2 ...`). It then runs the lab build's `start` with the
-//! bind command, prints that word's report of a bind at status 0 as `observe: bind status=0 line=...` and
-//! its readiness line, `owner supervised and serving`, serves its time, runs `stop`, and releases the
-//! binding with the bind program's `--release --state-dir`; once the mappings file is gone it prints
-//! `observe: release status 0 ...`. A refused bind and a release that left its record print no such
-//! line. The second case runs no default build; half its time behind its readiness line it runs `kill`
+//! The first case runs the default build's `start`, which ends at status 2 with nothing on standard
+//! output (`observe: default-build status 2 ...`). The build prints its refusal on standard error, which
+//! the case does not compare, and the probe hands it the bind program with none of its words, so the
+//! probe does not show that a default build binds nothing. The case then runs the lab build's `start`
+//! with the bind command, prints that word's report of a bind at status 0 as
+//! `observe: bind status=0 line=...` and its readiness line, `owner supervised and serving`, serves its
+//! time, runs `stop`, and releases the binding with the bind program's `--release --state-dir`; once the
+//! mappings file is gone it prints `observe: release status 0 ...`. A refused bind and a release that
+//! left its record print no such line. The second case runs no default build; half its time behind its
+//! readiness line it runs `kill`
 //! and `supervised-restart` and prints the kill's note and the restart's line as `observe:` lines, both
 //! behind its reading that each names the incarnation of the readiness line: witnesses of another
 //! child's kill are printed by no run.
@@ -145,6 +158,26 @@
 //! such a configuration the restart behind the kill cannot be admitted, and the case would leave a bound
 //! volume, a killed holder and a host that needs a boot. The first case stays open to such a
 //! configuration.
+//!
+//! Neither case can pass at this revision of the tree. An owner's stage takes the bound claim of its
+//! device ahead of the attach, and that claim is refused for every entry read from a mappings file until
+//! a bind records the mark of the instance it bound, so no child of the unit reaches `Serving`. `start`
+//! waits for a serving child only while its unit stays active and ends short where the unit reads
+//! `inactive` or `failed`, so a run by hand ends short with the volume bound. The cases give `start` and
+//! `supervised-restart` no bound of their own: the lane's deadline bounds a case, and a run by hand has
+//! none.
+//!
+//! Each case waits its serve time behind one reading of readiness and reads no service in between: an
+//! owner that ended behind its readiness line still gives a `stop` at status 0 and the case's last
+//! witness.
+//!
+//! A case that ends short restores nothing: it leaves the volume bound and, behind `start`, the unit
+//! started. Behind the first case `kestrike-owner stop --config` stops the unit and
+//! `kestrike-bind --release --state-dir` of the state directory restores the devices its mappings file
+//! records. Behind the second the host first awaits the deployment owner's containment: a failure behind
+//! the kill releases nothing. The lane's gate reads the deployment owner's abrupt-death evidence for a
+//! profile that runs, and a run by hand of the second case reads none, so whoever starts it holds that
+//! evidence first.
 
 use std::io::Write as _;
 
@@ -1704,9 +1737,6 @@ fn supervised(refusing: Option<&str>, kill: bool) {
     }
     let mappings = std::path::Path::new(&state).join(crate::bind::MAPPINGS_NAME);
     let absent = || matches!(mappings.symlink_metadata(), Err(error) if error.kind() == std::io::ErrorKind::NotFound);
-    // The stated directory is the bind's own where its mappings file is absent ahead of `start` and
-    // stands behind it; the file's absence behind the release is then a change that the case saw.
-    assert!(absent(), "a mappings file stands ahead of `start`");
     if let Some(refusing) = refusing {
         let refusing = word(refusing);
         let (status, out) = ran(&refusing, &["start", "--config", &config, "--", bind[0]]);
@@ -1715,9 +1745,11 @@ fn supervised(refusing: Option<&str>, kill: bool) {
             (Some(2), ""),
             "the default build refuses"
         );
-        assert!(absent(), "the default build bound nothing");
-        eprintln!("observe: default-build status 2 and nothing bound");
+        eprintln!("observe: default-build status 2 and nothing on standard output");
     }
+    // The stated directory is the bind's own where its mappings file is absent ahead of `start` and
+    // stands behind it; the file's absence behind the release is then a change that the case saw.
+    assert!(absent(), "a mappings file stands ahead of `start`");
     let start = [&["start", "--config", &config, "--"][..], &bind[..]].concat();
     let (status, out) = ran(&binary, &start);
     assert_eq!(status, Some(0), "start: {out}");
@@ -1759,7 +1791,7 @@ fn supervised(refusing: Option<&str>, kill: bool) {
 
 /// The owner side of the profile `owner-supervised` (the module's text states the inputs and the lines).
 #[test]
-#[ignore = "needs the owner host of a lab pair: root, the supervisor's unit installed, the owner's volume and ENI unbound, and the KESTRIKE_OWNER_* values of the module's text"]
+#[ignore = "needs the owner host of a lab pair: root, the supervisor's unit installed, the owner's volume and ENI unbound once scripts/bind-holders.sh showed no process holds the volume, and the KESTRIKE_OWNER_* values of the module's text"]
 fn the_supervised_owner_serves_its_time_and_releases_its_volume() {
     supervised(Some("KESTRIKE_OWNER_DEFAULT_BINARY"), false);
 }
@@ -1767,7 +1799,7 @@ fn the_supervised_owner_serves_its_time_and_releases_its_volume() {
 /// The owner side of the profile `owner-supervised-sigkill` (the module's text states the inputs and the
 /// lines).
 #[test]
-#[ignore = "needs the owner host of a lab pair: root, the supervisor's unit installed, the owner's volume and ENI unbound, the KESTRIKE_OWNER_* values of the module's text and the deployment owner's abrupt-death evidence"]
+#[ignore = "needs the owner host of a lab pair: root, the supervisor's unit installed, the owner's volume and ENI unbound once scripts/bind-holders.sh showed no process holds the volume, the KESTRIKE_OWNER_* values of the module's text and the deployment owner's abrupt-death evidence"]
 fn the_supervised_owner_restarts_behind_a_kill_and_releases_its_volume() {
     supervised(None, true);
 }
