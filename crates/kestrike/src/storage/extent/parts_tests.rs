@@ -2,14 +2,14 @@
 //!
 //! `Model` holds the taken extents and treats each maximal stretch of free units within a part as one run. Its fit for `n` units below 256 is the shortest run of `n` to 255 units at the lowest start, else the longest run of at least 256 units at the highest start; for 256 units or more it is that longest run when it holds `n` units.
 //!
-//! A payload of 32 GiB behind the fixture's prefix of three units takes eight parts. A share is 4 GiB, two periods of 2 GiB, so begin `b` stands `b` steps of 256 MiB less three units past share `b`: at `b * STRIDE - 3`. Part 0 holds 1,114,109 units, parts 1 to 6 hold 1,114,112 each and part 7 the remaining 589,827.
+//! A payload of 48 GiB behind the fixture's prefix of three units takes eight parts. A share is 6 GiB, three periods of 2 GiB, so the stride is one step of 256 MiB more, 1,638,400 units, and part `b` starts at `b * STRIDE - 3`. Part 0 holds 1,638,397 units, parts 1 to 6 hold 1,638,400 each and part 7 the remaining 1,114,115.
 
 use std::collections::BTreeMap;
 
 use super::super::budget::WorkBudget;
 use super::super::device::IO_UNIT;
 use super::super::seeded::SplitMix64;
-use super::parts::{PERIOD_UNITS, part_begin, part_count};
+use super::parts::{PERIOD_UNITS, part_around, part_begin, part_count};
 use super::{
     ExtentAllocator, ExtentLocator, ExtentRefusal, ExtentRoot, HeldPhase, HoldFloor, RunNode,
     empty_placeable, index_capacity, index_table_nodes, space_words,
@@ -18,9 +18,9 @@ use super::{
 const METADATA_UNITS: u64 = 3;
 const CHARGE: u64 = 59;
 const GIB: u64 = (1 << 30) / IO_UNIT as u64;
-const UNITS: u64 = 32 * GIB;
-/// Units from one part's begin to the next on the payload of 32 GiB: a share of 4 GiB and one step of 256 MiB.
-const STRIDE: u64 = 1_114_112;
+const UNITS: u64 = 48 * GIB;
+/// Units from one part's begin to the next on the payload of 48 GiB: a share of 6 GiB and one step of 256 MiB.
+const STRIDE: u64 = 1_638_400;
 /// The first unit of part 1.
 const EDGE: u64 = STRIDE - 3;
 
@@ -209,7 +209,7 @@ fn history(units: u64, asked: u64, slots: usize, sizes: &[u32], steps: usize, se
 fn histories_on_volumes_of_8_and_of_64_parts_place_where_the_model_places() {
     for seed in 1..=3 {
         history(UNITS, 64, 8192, &[2, 3, 4, 59], 6000, seed);
-        history(256 * GIB, 64, 8192, &[1, 7, 59, 600], 4000, seed);
+        history(384 * GIB, 64, 8192, &[1, 7, 59, 600], 4000, seed);
     }
 }
 
@@ -217,7 +217,7 @@ fn histories_on_volumes_of_8_and_of_64_parts_place_where_the_model_places() {
 fn histories_whose_index_drops_runs_keep_each_placement_in_one_part_and_the_placeable_count() {
     for seed in 1..=3 {
         history(UNITS, 64, 64, &[2, 3, 4, 59], 6000, seed);
-        history(256 * GIB, 64, 64, &[1, 7, 59, 600], 4000, seed);
+        history(384 * GIB, 64, 64, &[1, 7, 59, 600], 4000, seed);
     }
 }
 
@@ -237,9 +237,10 @@ fn new_placements_go_round_the_parts() {
     allocator.check(METADATA_UNITS);
 }
 
-/// 200 units are free across the edge between parts 0 and 1. The bitmap holds them as one run and the ledger
-/// counts 200 free units. The index holds a run of 100 units on each side, so the placeable count is two charges
-/// where one run of 200 units holds three, the longest run reads 100 units, and 150 units find no fit.
+/// 200 units are free across the edge between parts 0 and 1. The bitmap holds them as one run of 200 units and the
+/// ledger counts 200 free units. The index holds a run of 100 units on each side, so the placeable count is two
+/// charges where one run of 200 units holds three, the longest run of a part reads 100 units, and 150 units find
+/// no fit.
 #[test]
 fn free_units_on_both_sides_of_an_edge_stay_two_runs_and_no_unit_leaves_the_ledger() {
     let mut tables = Tables::new(UNITS, 4096);
@@ -250,7 +251,7 @@ fn free_units_on_both_sides_of_an_edge_stay_two_runs_and_no_unit_leaves_the_ledg
             allocator.free_set(),
             allocator.indexed_runs(),
             allocator.placeable(),
-            allocator.longest_free_run(),
+            (allocator.longest_free_run(), allocator.longest_part_run()),
             (allocator.ledger().free / IO_UNIT) as u64,
         )
     };
@@ -258,11 +259,12 @@ fn free_units_on_both_sides_of_an_edge_stay_two_runs_and_no_unit_leaves_the_ledg
         vec![(EDGE - 100, 200)],
         vec![(EDGE - 100, 100), (EDGE, 100)],
         2 * CHARGE,
-        100,
+        (200, 100),
         200,
     );
     assert_eq!(read(&allocator), two_runs);
     assert_eq!(reserve(&mut allocator, 150), None);
+    assert_eq!((read(&allocator), allocator.drops()), (two_runs.clone(), 0));
     assert_eq!(reserve(&mut allocator, 100), Some(EDGE - 100));
     assert_eq!(reserve(&mut allocator, 100), Some(EDGE));
     release(&mut allocator, EDGE, 100);
@@ -273,7 +275,7 @@ fn free_units_on_both_sides_of_an_edge_stay_two_runs_and_no_unit_leaves_the_ledg
 
 /// The held units are the first 20 of the payload and the first 20 of part 2, so the free units below part 2 cross
 /// one edge and those above it five. The restore keeps eight parts and cuts both stretches: part 0 keeps
-/// 1,114,089 free units, part 2 keeps 1,114,092, and parts 1, 3, 4, 5 and 6 are whole. Placements take the whole
+/// 1,638,377 free units, part 2 keeps 1,638,380, and parts 1, 3, 4, 5 and 6 are whole. Placements take the whole
 /// parts from the highest start down.
 #[test]
 fn a_restore_keeps_the_parts_and_cuts_the_free_runs_at_their_edges() {
@@ -290,7 +292,7 @@ fn a_restore_keeps_the_parts_and_cuts_the_free_runs_at_their_edges() {
         whole(4),
         whole(5),
         whole(6),
-        (7 * STRIDE - 3, 589_827),
+        (7 * STRIDE - 3, 1_114_115),
     ];
     assert_eq!(allocator.indexed_runs(), runs);
     let starts: Vec<_> = (0..5).map(|_| reserve(&mut allocator, 10)).collect();
@@ -298,9 +300,31 @@ fn a_restore_keeps_the_parts_and_cuts_the_free_runs_at_their_edges() {
     allocator.check(METADATA_UNITS);
 }
 
+/// An index of two entries restores four free runs: 300 units on each side of the edge between parts 0 and 1, and
+/// runs of 500 and 400 units in part 2. It keeps the two largest runs of the parts, 500 and 400 units, and counts
+/// the two of 300 as drops. Ranked as one run of 600 units across the edge, the stretch would take an entry ahead
+/// of the run of 400.
+#[test]
+fn a_restore_ranks_the_runs_of_the_parts_for_a_full_index() {
+    let mut tables = Tables::new(UNITS, 16);
+    tables.parted(64);
+    let (b, c) = (2 * STRIDE + 1000, 2 * STRIDE + 2000);
+    let held = [
+        (0, EDGE - 300),
+        (EDGE + 300, b),
+        (b + 500, c),
+        (c + 400, UNITS),
+    ];
+    let allocator = tables.restored(&held);
+    assert_eq!(allocator.indexed_runs(), vec![(b, 500), (c, 400)]);
+    assert_eq!(allocator.drops(), 2);
+    assert_eq!(allocator.placeable(), (5 + 5 + 8 + 6) * CHARGE);
+    allocator.check(METADATA_UNITS);
+}
+
 /// An extent placed before the volume took its parts can cross an edge. The return of 59 units around the edge
-/// frees 29 units below it and 30 above: the index takes the longer segment, the other counts one drop, and
-/// neither holds a charge. The return of the 30 units below them joins a run of 59 units that ends at the edge.
+/// frees 29 units below it and 30 above: the index takes both segments within the return's bound, and neither
+/// holds a charge. The return of the 30 units below them joins a run of 59 units that ends at the edge.
 #[test]
 fn the_return_of_an_extent_across_an_edge_frees_a_segment_on_each_side() {
     let mut tables = Tables::new(UNITS, 4096);
@@ -308,8 +332,8 @@ fn the_return_of_an_extent_across_an_edge_frees_a_segment_on_each_side() {
     let mut allocator = tables.restored(&[(0, UNITS)]);
     release(&mut allocator, EDGE - 29, 59);
     assert_eq!(allocator.free_set(), vec![(EDGE - 29, 59)]);
-    assert_eq!(allocator.indexed_runs(), vec![(EDGE, 30)]);
-    assert_eq!((allocator.drops(), allocator.placeable()), (1, 0));
+    assert_eq!(allocator.indexed_runs(), vec![(EDGE - 29, 29), (EDGE, 30)]);
+    assert_eq!((allocator.drops(), allocator.placeable()), (0, 0));
     release(&mut allocator, EDGE - 59, 30);
     assert_eq!(allocator.indexed_runs(), vec![(EDGE - 59, 59), (EDGE, 30)]);
     assert_eq!(allocator.placeable(), CHARGE);
@@ -317,29 +341,78 @@ fn the_return_of_an_extent_across_an_edge_frees_a_segment_on_each_side() {
     allocator.check(METADATA_UNITS);
 }
 
-/// A payload of 256 GiB holds 64 parts, each a run of more than 256 units. 64 keys fill more than one leaf of 16,
+/// A payload of 384 GiB holds 64 parts, each a run of more than 256 units. 64 keys fill more than one leaf of 16,
 /// so the tree of long runs has one inner level, and the lookup of the longest run descends it: two node reads. It
-/// finds part 62, the highest of the parts of 1,056,768 units, a share of 4 GiB and a step of 32 MiB. A volume of
+/// finds part 62, the highest of the parts of 1,581,056 units, a share of 6 GiB and a step of 32 MiB. A volume of
 /// one part reads the first leaf of that tree: one node.
 #[test]
 fn the_lookup_of_the_longest_of_64_runs_reads_two_index_nodes_and_the_best_fit_reads_one() {
-    let mut tables = Tables::new(256 * GIB, 4096);
+    let mut tables = Tables::new(384 * GIB, 4096);
     let mut allocator = tables.parted(64);
     allocator.work = 0;
     let found = allocator.index_part_fit(10).expect("a long run");
-    let longest = super::plan::run_key(62 * 1_056_768 - 3, 1_056_768);
+    let longest = super::plan::run_key(62 * 1_581_056 - 3, 1_581_056);
     assert_eq!((allocator.work, found.key), (2, longest));
-    let mut tables = Tables::new(256 * GIB, 4096);
+    let mut tables = Tables::new(384 * GIB, 4096);
     let mut allocator = tables.parted(1);
     allocator.work = 0;
     allocator.index_best_fit(10).expect("the volume's run");
     assert_eq!(allocator.work, 1);
 }
 
-/// A payload of 512 GiB that asks for eight parts has a share of 64 GiB, `2^24` units. Parts 0 to 6 hold a free
-/// run longer than the `2^24 - 1` units an index key's length field counts, so their seven keys hold one length,
-/// and part 7 holds the remaining 16,318,467 units. The seven runs take turns in address order, part 0 first, and
-/// the shorter part 7 waits.
+/// A payload of 560 GiB that asks for eight parts has a share of 70 GiB, so each part holds more than `2^24 - 1`
+/// units. The held units leave nine free runs of 300 units at the start of part 0 and the rest of the payload
+/// free: nine keys of 300 units and eight of `2^24 - 1` in the tree of long runs, which the restore splits into a
+/// leaf of the nine and a leaf of the eight. The turn's key lies above the nine, so its descent ends in the first
+/// leaf with no key at or above it, and the walk to the next leaf finds part 0's long run: two node reads down
+/// and two across, the lookup's bound of `3h + 1` at one inner level.
+#[test]
+fn the_turn_walks_to_the_next_leaf_where_the_descent_s_leaf_holds_only_shorter_runs() {
+    let units = 560 * GIB;
+    let mut tables = Tables::new(units, 4096);
+    tables.parted(8);
+    let held: Vec<(u64, u64)> = (0..9)
+        .map(|run| (run * 400 + 300, run * 400 + 400))
+        .collect();
+    let mut allocator = tables.restored(&held);
+    let short: Vec<(u64, u64)> = (0..9).map(|run| (run * 400, 300)).collect();
+    assert_eq!(allocator.indexed_runs()[..9], short[..]);
+    assert_eq!(allocator.indexed_runs().len(), 17);
+    allocator.work = 0;
+    let found = allocator.index_part_fit(10).expect("a long run");
+    assert_eq!(super::plan::key_run(found.key).0, 3600, "part 0's long run");
+    assert_eq!(allocator.work, 4);
+    assert_eq!(reserve(&mut allocator, 10), Some(3600));
+    allocator.check(METADATA_UNITS);
+}
+
+/// An index of one entry on a payload of eight parts drops every run but its largest. With the largest run taken
+/// whole the index is empty, and the longest run of a part reads the units that the bitmap's longest stretch
+/// holds in its first part, here the run of 40 units, where the bitmap's longest run is 40 as well. A placement
+/// of 40 units then finds that run behind the index miss.
+#[test]
+fn an_empty_index_reads_the_longest_run_of_a_part_from_the_bitmap() {
+    let mut tables = Tables::new(UNITS, 8);
+    tables.parted(64);
+    let mut allocator = tables.restored(&[(0, 100), (140, 1000), (1059, UNITS)]);
+    assert_eq!(allocator.indexed_runs(), vec![(1000, 59)]);
+    assert_eq!(allocator.drops(), 1);
+    assert_eq!(reserve(&mut allocator, 59), Some(1000));
+    assert!(allocator.indexed_runs().is_empty());
+    assert_eq!(allocator.longest_run_at(), Some((100, 40)));
+    assert_eq!(
+        (allocator.longest_free_run(), allocator.longest_part_run()),
+        (40, 40)
+    );
+    assert_eq!(reserve(&mut allocator, 40), Some(100));
+    assert_eq!(allocator.longest_run_at(), None);
+    allocator.check(METADATA_UNITS);
+}
+
+/// A payload of 512 GiB that asks for eight parts has a share of 64 GiB, `2^24` units, and a stride one step of
+/// 256 MiB longer. Parts 0 to 6 hold a free run longer than the `2^24 - 1` units an index key's length field
+/// counts, so their seven keys hold one length, and part 7 holds the remaining 16,318,467 units. The seven runs
+/// take turns in address order, part 0 first, and the shorter part 7 waits.
 #[test]
 fn runs_of_2_24_units_and_more_take_turns_in_address_order_ahead_of_a_shorter_run() {
     let stride = (1 << 24) + 65_536;
@@ -357,25 +430,98 @@ fn runs_of_2_24_units_and_more_take_turns_in_address_order_ahead_of_a_shorter_ru
     allocator.check(METADATA_UNITS);
 }
 
-/// A share of 32 GiB less one unit holds no two periods at eight parts, so the allocator refuses the count ahead
-/// of any change.
+/// The root, the space words and the index nodes of `tables`.
+fn snapshot(tables: &Tables) -> (ExtentRoot, Vec<u64>, Vec<RunNode>) {
+    (tables.root, tables.space.clone(), tables.nodes.clone())
+}
+
+/// Whether `place_in_parts(count)` on a fresh allocator of one part over `tables` panics, with the tables as they
+/// stood.
+fn refuses_parts(tables: &mut Tables, count: u64) -> bool {
+    tables.parted(1);
+    let before = snapshot(tables);
+    let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let (root, space, nodes) = (&mut tables.root, &mut tables.space, &mut tables.nodes);
+        ExtentAllocator::attach(root, space, nodes).place_in_parts(count);
+    }));
+    assert!(
+        snapshot(tables) == before,
+        "{count} parts left the tables changed"
+    );
+    refused.is_err()
+}
+
+/// A share of 48 GiB less one unit holds no three periods at eight parts, so the allocator refuses the count
+/// ahead of any change, and takes it on a payload of 48 GiB.
 #[test]
-#[should_panic(expected = "takes no 8 parts")]
-fn a_part_count_whose_share_holds_no_two_periods_is_refused() {
-    let mut tables = Tables::new(UNITS - 1, 4096);
-    let mut allocator = tables.parted(64);
-    allocator.place_in_parts(8);
+fn a_part_count_whose_share_holds_no_three_periods_is_refused() {
+    assert!(refuses_parts(&mut Tables::new(UNITS - 1, 4096), 8));
+    let mut tables = Tables::new(UNITS, 4096);
+    tables.parted(1).place_in_parts(8);
+    assert_eq!(tables.parted(64).part_of(0), (0, EDGE));
 }
 
-/// The step of the period nearest the phase of the payload's first unit, of `count` steps.
-fn turn(offset_units: u64, count: u64) -> u64 {
-    let step = PERIOD_UNITS / count;
-    (offset_units % PERIOD_UNITS + step / 2) / step
+/// Address order keeps one cursor over one part, so it refuses a volume that has its parts, and a volume in
+/// address order refuses parts.
+#[test]
+fn address_order_and_several_parts_refuse_each_other() {
+    let both = |parts_first: bool| {
+        std::panic::catch_unwind(|| {
+            let mut tables = Tables::new(UNITS, 4096);
+            let mut allocator = tables.parted(if parts_first { 64 } else { 1 });
+            allocator.place_in_order(1);
+            if !parts_first {
+                allocator.place_in_parts(8);
+            }
+        })
+    };
+    assert!(both(true).is_err(), "address order behind parts");
+    assert!(both(false).is_err(), "parts behind address order");
 }
 
-/// Asserts the rule of the begins for `count` parts of a payload: begin `b` is the lowest unit at or after `b`
-/// of `count` equal shares whose device address has the phase `turn + b` of `count` steps of 2 GiB, so the begins
-/// stand at `count` different steps, and each part is longer than one period.
+/// A count that is no power of two, or that passes 64, is refused as well, with the tables unchanged: its steps
+/// would not divide the period.
+#[test]
+fn a_part_count_that_is_no_power_of_two_from_8_to_64_is_refused() {
+    let mut tables = Tables::new(512 * GIB, 4096);
+    for count in [0, 12, 63, 128] {
+        assert!(refuses_parts(&mut tables, count), "{count} parts");
+    }
+}
+
+/// 120 units are free below the edge between parts 0 and 1 and two above it: one stretch of 122 units in the
+/// bitmap. A reservation of two extents of 59 units with a tail of three takes both extents from the run of 120
+/// and no tail, since two units stay in the part. With 121 free units below the edge the tail ends at the edge.
+#[test]
+fn a_run_reservation_and_its_tail_stay_inside_the_part_of_their_run() {
+    for (below, tail) in [(120, None), (121, Some(EDGE - 3))] {
+        let mut tables = Tables::new(UNITS, 4096);
+        tables.parted(64);
+        let mut allocator = tables.restored(&[(0, EDGE - below), (EDGE + 2, UNITS)]);
+        let limit = allocator.bound_for(121) + allocator.bound_for(3);
+        let mut budget = WorkBudget::new(limit);
+        let run = allocator
+            .reserve_run(59, 2, 0, Some((3, 0)), limit, &mut budget)
+            .expect("the run of the part holds two extents");
+        assert_eq!((run.first.start_unit(), run.taken), (EDGE - below, 2));
+        assert_eq!(run.tail.map(|tail| tail.start_unit()), tail);
+        assert_eq!(budget.counters().visits, allocator.visits());
+        let kept = below - 118 - if tail.is_some() { 3 } else { 0 };
+        let mut free = vec![(EDGE, 2)];
+        if kept > 0 {
+            free.insert(0, (EDGE - kept, kept));
+        }
+        assert_eq!(allocator.indexed_runs(), free);
+        assert_eq!(allocator.ledger().free / IO_UNIT, (kept + 2) as usize);
+        allocator.check(METADATA_UNITS);
+    }
+}
+
+/// Asserts the rule of the begins for `count` parts of a payload. Parts 1 and up start a stride apart, the stride
+/// is the least length at or above the share that is an odd number of steps past whole periods, the device
+/// address of each start is a whole number of steps, the `count` starts stand at `count` different steps, every
+/// part but the first and the last spans the stride, and the last part is longer than one period and no longer
+/// than the stride. Each part's range, read at its first and its last unit, is the part's own.
 fn assert_begins(payload_units: u64, offset_units: u64, count: u64) {
     assert_eq!(
         part_count(payload_units, 64),
@@ -385,64 +531,71 @@ fn assert_begins(payload_units: u64, offset_units: u64, count: u64) {
     let begins: Vec<u64> = (0..count)
         .map(|part| part_begin(payload_units, offset_units, count, part))
         .collect();
+    let (step, share) = (PERIOD_UNITS / count, payload_units / count);
+    let stride = begins[2] - begins[1];
+    assert!(share <= stride && stride - share < 2 * step, "{stride}");
+    assert_eq!(stride % PERIOD_UNITS % (2 * step), step, "{stride}");
     assert_eq!(begins[0], 0);
-    let (step, turn) = (PERIOD_UNITS / count, turn(offset_units, count));
-    let mut steps = vec![turn % count];
-    for (part, &begin) in (0..).zip(&begins).skip(1) {
-        let share = part * payload_units / count;
-        assert!(
-            share <= begin && begin - share < PERIOD_UNITS,
-            "part {part}"
-        );
+    assert_eq!(begins[1], stride - offset_units % step);
+    let mut steps = vec![offset_units % PERIOD_UNITS / step];
+    for pair in begins[1..].windows(2) {
+        assert_eq!(pair[1] - pair[0], stride);
+    }
+    for &begin in &begins[1..] {
         let phase = (offset_units + begin) % PERIOD_UNITS;
-        assert_eq!(phase, (turn + part) % count * step, "part {part}");
+        assert_eq!(phase % step, 0, "the part at {begin}");
         steps.push(phase / step);
     }
     steps.sort_unstable();
     assert_eq!(steps, (0..count).collect::<Vec<u64>>());
+    let last = payload_units - begins[count as usize - 1];
+    assert!(PERIOD_UNITS < last && last <= stride, "{last}");
     let ends = begins.iter().skip(1).chain([&payload_units]);
-    for (begin, end) in begins.iter().zip(ends) {
-        assert!(end - begin > PERIOD_UNITS, "the part {begin}..{end}");
+    for (&begin, &end) in begins.iter().zip(ends) {
+        for unit in [begin, begin + 1, end - 1] {
+            let around = part_around(payload_units, offset_units, count, unit);
+            assert_eq!(around, (begin, end), "unit {unit}");
+        }
     }
 }
 
-/// Three volume sizes: a payload of 256 GiB behind a prefix of 16 units, a drive of 59 GB behind a prefix of
+/// Three volume sizes: a payload of 384 GiB behind a prefix of 16 units, a drive of 59 GB behind a prefix of
 /// 300,000 units, whose first unit stands past the middle of a period, and a drive of 7.5 TB behind a prefix
-/// that ends one unit short of a period.
+/// that ends one unit short of a period. The count divides neither drive's units.
 #[test]
-fn each_part_begins_at_its_own_phase_of_2_gib_on_three_volume_sizes() {
-    assert_begins(256 * GIB, 16, 64);
+fn each_part_begins_at_its_own_step_of_2_gib_on_three_volume_sizes() {
+    assert_begins(384 * GIB, 16, 64);
     assert_begins(59_000_000_000 / IO_UNIT as u64 - 300_000, 300_000, 8);
     assert_begins(7_500_000_000_000 / IO_UNIT as u64, PERIOD_UNITS - 1, 64);
-    // Worked by hand for the first size: a share is 4 GiB, two whole periods, so the phase of share `b` is the
-    // prefix's 16 units, and begin `b` stands `b` steps of 32 MiB less 16 units past it.
+    // Worked by hand for the first size: a share is 6 GiB, three whole periods, so the stride is one step of
+    // 32 MiB more, and part `b` starts 16 units below `b` strides, where its device address is `b` strides.
     for part in 1..64 {
-        let begin = part * (4 * GIB + GIB / 32) - 16;
-        assert_eq!(part_begin(256 * GIB, 16, 64, part), begin);
+        let begin = part * (6 * GIB + GIB / 32) - 16;
+        assert_eq!(part_begin(384 * GIB, 16, 64, part), begin);
     }
 }
 
-/// A payload takes 64 parts from 256 GiB, 32 from 128 GiB, 16 from 64 GiB and 8 from 32 GiB, where a share holds
-/// two periods, and at most the count asked for. One unit under 32 GiB takes one part, as does a payload that
+/// A payload takes 64 parts from 384 GiB, 32 from 192 GiB, 16 from 96 GiB and 8 from 48 GiB, where a share holds
+/// three periods, and at most the count asked for. One unit under 48 GiB takes one part, as does a payload that
 /// asks for one.
 #[test]
-fn a_payload_takes_the_most_parts_whose_share_holds_two_periods_and_one_part_under_32_gib() {
+fn a_payload_takes_the_most_parts_whose_share_holds_three_periods_and_one_part_under_48_gib() {
     for (parts, asked) in [(64, 64), (32, 64), (16, 64), (8, 64), (8, 8), (16, 16)] {
-        assert_eq!(part_count(parts * 4 * GIB, asked), parts);
+        assert_eq!(part_count(parts * 6 * GIB, asked), parts);
     }
-    assert_eq!(part_count(256 * GIB - 1, 64), 32);
-    assert_eq!(part_count(256 * GIB, 16), 16);
-    assert_eq!(part_count(32 * GIB - 1, 64), 1);
+    assert_eq!(part_count(384 * GIB - 1, 64), 32);
+    assert_eq!(part_count(384 * GIB, 16), 16);
+    assert_eq!(part_count(48 * GIB - 1, 64), 1);
     assert_eq!(part_count(8192 * GIB, 1), 1);
 }
 
-/// One part of 8,388,608 units holds 142,179 charges of 59 units. Of the eight parts, the seven of 1,114,109 and
-/// 1,114,112 units hold 18,883 charges each and the last 9,997: one charge less. An empty volume's placeable
+/// One part of 12,582,912 units holds 213,269 charges of 59 units. Of the eight parts, the seven of 1,638,397 and
+/// 1,638,400 units hold 27,769 charges each and the last 18,883: three charges less. An empty volume's placeable
 /// count is the sum over its parts.
 #[test]
 fn an_empty_volume_s_placeable_units_sum_the_whole_charges_of_each_part() {
-    let eight = (7 * 18_883 + 9_997) * CHARGE;
-    assert_eq!(empty_placeable(UNITS, 3, CHARGE, 1), 142_179 * CHARGE);
+    let eight = (7 * 27_769 + 18_883) * CHARGE;
+    assert_eq!(empty_placeable(UNITS, 3, CHARGE, 1), 213_269 * CHARGE);
     assert_eq!(empty_placeable(UNITS, 3, CHARGE, 8), eight);
     let mut tables = Tables::new(UNITS, 4096);
     let allocator = tables.parted(64);
@@ -450,9 +603,9 @@ fn an_empty_volume_s_placeable_units_sum_the_whole_charges_of_each_part() {
     allocator.check(METADATA_UNITS);
 }
 
-/// With every other extent returned, a hold of the 20 units below the edge of part 1 leaves part 0 with 1,114,089
-/// free units, 18,882 charges, and the seven parts above it whole: 142,177 charges. One run across the edges
-/// above the hold would hold 123,296 charges and the count 142,178.
+/// With every other extent returned, a hold of the 20 units below the edge of part 1 leaves part 0 with 1,638,377
+/// free units, 27,769 charges, and the seven parts above it whole: 213,266 charges. One run across the edges
+/// above the hold would hold 185,500 charges and the count 213,269.
 #[test]
 fn a_hold_s_placeable_floor_counts_the_free_units_part_by_part() {
     let floor = |charges: u64| HoldFloor {
@@ -463,9 +616,15 @@ fn a_hold_s_placeable_floor_counts_the_free_units_part_by_part() {
     let mut tables = Tables::new(UNITS, 4096);
     tables.parted(64);
     let mut allocator = tables.restored(&[(0, UNITS)]);
-    let held = allocator.hold(locator, HeldPhase::Reserved, 0, floor(142_178));
+    let read = |allocator: &ExtentAllocator<'_>| {
+        let holds = allocator.holds().len();
+        (holds, allocator.ledger(), allocator.indexed_runs())
+    };
+    let before = read(&allocator);
+    let held = allocator.hold(locator, HeldPhase::Reserved, 0, floor(213_267));
     assert_eq!(held, Ok(false));
-    let held = allocator.hold(locator, HeldPhase::Reserved, 0, floor(142_177));
+    assert_eq!(read(&allocator), before, "a refused hold changes nothing");
+    let held = allocator.hold(locator, HeldPhase::Reserved, 0, floor(213_266));
     assert_eq!(held, Ok(true));
 }
 
@@ -478,7 +637,7 @@ struct Laps {
     evictions: u64,
 }
 
-/// Fills a payload of 32 GiB that asks for `asked` parts with records of 2, 3, 4 and 59 units drawn by `seed`, and
+/// Fills a payload of 48 GiB that asks for `asked` parts with records of 2, 3, 4 and 59 units drawn by `seed`, and
 /// goes on for `laps` times the payload's units behind the first eviction. Ahead of each fill the oldest records
 /// return, in the order of their placement, until 59 units are placeable, as a full volume evicts by its queue.
 fn laps(asked: u64, laps: u64, seed: u64) -> Laps {
@@ -512,7 +671,7 @@ fn laps(asked: u64, laps: u64, seed: u64) -> Laps {
     counts
 }
 
-/// One lap of four sizes over the eight parts of 32 GiB behind the first eviction, beside the same fills on one
+/// One lap of four sizes over the eight parts of 48 GiB behind the first eviction, beside the same fills on one
 /// part. In eight parts a fill finds the largest charge placeable at least as often, and the evictions stay
 /// within one in a hundred of one part's.
 #[test]

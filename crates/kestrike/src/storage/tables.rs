@@ -740,9 +740,14 @@ impl Tables<'_> {
         (self.extents().ledger().free / IO_UNIT) as u64
     }
 
-    #[inline(always)]
+    #[cfg(test)]
     pub(crate) fn longest_free_run(&mut self) -> u64 {
         self.extents().longest_free_run()
+    }
+
+    #[inline(always)]
+    pub(crate) fn longest_part_run(&mut self) -> u64 {
+        self.extents().longest_part_run()
     }
 
     /// Free units in whole charges of the largest admitted object's first extent, as [`ExtentAllocator::placeable`] counts them; at most [`free_units`](Self::free_units).

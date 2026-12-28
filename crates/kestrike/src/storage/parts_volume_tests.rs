@@ -1,6 +1,6 @@
 //! These tests cover a storage whose configuration asks for 64 payload parts.
 //!
-//! A payload of 32 GiB behind the fixture's prefix of 16 units takes eight parts: a share is 4 GiB, two periods of 2 GiB, and begin `b` stands `b` steps of 256 MiB less 16 units past share `b`. Parts 0 to 6 hold 1,114,096 and six times 1,114,112 units, and part 7 the remaining 589,840.
+//! A payload of 48 GiB behind the fixture's prefix of 16 units takes eight parts: a share is 6 GiB, three periods of 2 GiB, the stride is one step of 256 MiB more, and part `b` starts at `b` strides less 16 units. Parts 0 to 6 hold 1,638,384 and six times 1,638,400 units, and part 7 the remaining 1,114,128.
 
 use std::sync::atomic::Ordering;
 
@@ -20,9 +20,9 @@ use super::test_platform::TestPlatform;
 use super::word;
 use crate::index::{IndexConfig, Key};
 
-const UNITS: usize = 8_388_608;
-/// Units from one part's begin to the next: a share of 4 GiB and one step of 256 MiB.
-const STRIDE: u64 = 1_114_112;
+const UNITS: usize = 12_582_912;
+/// Units from one part's begin to the next: a share of 6 GiB and one step of 256 MiB.
+const STRIDE: u64 = 1_638_400;
 const SLOTS: usize = 1024;
 const BODY: usize = 239_000;
 const RESTORED_SESSION: u64 = (1 << 32) | 2;
@@ -218,18 +218,18 @@ fn new_records_go_round_the_parts_behind_a_load_and_behind_a_warm_load() {
     assert_eq!(taken.len(), 7, "seven records take seven parts: {parts:?}");
 }
 
-/// A payload of 32 GiB takes eight parts and one of 256 GiB takes 64. One unit under 32 GiB, and a configuration
+/// A payload of 48 GiB takes eight parts and one of 384 GiB takes 64. One unit under 48 GiB, and a configuration
 /// that asks for one part, give one part of the whole payload.
 #[test]
-fn the_configured_parts_reach_the_allocator_from_a_payload_of_32_gib() {
+fn the_configured_parts_reach_the_allocator_from_a_payload_of_48_gib() {
     let (units, last) = (UNITS as u64, UNITS as u64 - 1);
     assert_eq!(part_of(&storage(UNITS, 64), 0), (0, STRIDE - 16));
     assert_eq!(part_of(&storage(UNITS, 64), last), (7 * STRIDE - 16, units));
     assert_eq!(part_of(&storage(UNITS, 1), last), (0, units));
     assert_eq!(part_of(&storage(UNITS - 1, 64), 0), (0, last));
-    // A share of 4 GiB and one step of 32 MiB, less the prefix's 16 units.
+    // A share of 6 GiB and one step of 32 MiB, less the prefix's 16 units.
     let wide = part_of(&storage(8 * UNITS, 64), 0);
-    assert_eq!(wide, (0, 1_048_576 + 8192 - 16));
+    assert_eq!(wide, (0, 1_572_864 + 8192 - 16));
 }
 
 #[test]
@@ -260,14 +260,13 @@ fn validation_admits_one_part_or_a_power_of_two_from_8_to_64_and_one_part_on_a_v
     }
 }
 
-/// One part of 8,388,608 units holds 142,179 charges of 59 units. Of the eight parts, the first holds 18,882
-/// charges, the six of 1,114,112 units 18,883 each and the last 9,997: 177 charges less. The low mark's upper
-/// bound follows the parts.
+/// One part of 12,582,912 units holds 213,269 charges of 59 units. Of the eight parts, the first seven hold
+/// 27,769 charges each and the last 18,883: three charges less. The low mark's upper bound follows the parts.
 #[test]
 fn the_low_mark_s_ceiling_is_the_placeable_units_of_the_empty_parts() {
     let ceiling = |parts| config(UNITS, parts).validate().unwrap().placeable_ceiling();
-    let eight = (18_882 + 6 * 18_883 + 9_997) * 59;
-    assert_eq!((ceiling(1), ceiling(64)), (142_179 * 59, eight));
+    let eight = (7 * 27_769 + 18_883) * 59;
+    assert_eq!((ceiling(1), ceiling(64)), (213_269 * 59, eight));
     let marked = |parts, low_units| {
         let mut config = config(UNITS, parts);
         let marks = super::owner_fixture::floor_marks(&config, 2, 2 * 59 + 1);

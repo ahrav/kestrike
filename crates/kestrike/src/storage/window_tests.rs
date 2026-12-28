@@ -23,7 +23,7 @@ use super::reserve::ReserveError;
 use super::seeded::SplitMix64;
 use super::tables::release_extent;
 use super::test_platform::TestPlatform;
-use super::window::{PASS, REST_CALLS, ROUND, Stepped};
+use super::window::{PASS, REST_CALLS, ROUND, Stepped, rotor_span, span_around};
 use super::{Maintained, VolumeWatermarks};
 use crate::index::{IndexConfig, ShardIndex};
 
@@ -816,18 +816,18 @@ fn a_full_volume_of_four_sizes_keeps_a_run_for_each_of_four_open_fills() {
     four_sizes_fill_a_volume_twice_over(&full_volume(FULL_UNITS, FULL_KEYS), FULL_UNITS);
 }
 
-/// A payload of 32 GiB, the least that takes parts, holds eight: the first ends at unit 1,114,096, a share of
-/// 4 GiB and a step of 256 MiB less the prefix's 16 units. With five times the keys for five times the units, the
+/// A payload of 48 GiB, the least that takes parts, holds eight: the first ends at unit 1,638,384, a share of
+/// 6 GiB and a step of 256 MiB less the prefix's 16 units. With eight times the keys for 7.6 times the units, the
 /// fills refuse none, as on the volume of one part.
 #[test]
 fn a_full_volume_of_four_sizes_in_eight_parts_keeps_a_run_for_each_of_four_open_fills() {
-    let units = 8_388_608;
-    let storage = shaped_volume(units, 5 * FULL_KEYS, 0, 64);
+    let units = 12_582_912;
+    let storage = shaped_volume(units, 8 * FULL_KEYS, 0, 64);
     let pool = storage.live_pool().unwrap();
     let mut access = pool.lock().unwrap();
     let part = access.tables().extents().part_of(0);
     access.release();
-    assert_eq!(part, (0, 1_114_096), "premise: eight parts");
+    assert_eq!(part, (0, 1_638_384), "premise: eight parts");
     four_sizes_fill_a_volume_twice_over(&storage, units);
 }
 
@@ -1388,4 +1388,28 @@ fn a_victim_of_the_low_unit_mark_that_overshoots_it_stands_for_no_unit_of_the_ke
     drop(pinned);
     assert_eq!(evicted_by(&storage, 60), 0);
     assert_eq!(runs(&storage), (9, 5, 0), "units 10 to 14 are one run");
+}
+
+/// A kept run of 59 units beside ten free units that end at unit 2000. On a volume of one part of 4,000 units the
+/// span holds each position that takes one of the ten units, 1941 to 2049, 108 units. Where a part ends at unit
+/// 2000 the span ends there: the one position 1941 to 2000. Ten free units at a part's first unit 1000 give the
+/// one position from 1000, where one part gives 951 to 1059.
+#[test]
+fn a_window_s_span_holds_the_positions_beside_its_run_inside_the_run_s_part() {
+    assert_eq!(span_around(1990, 10, 59, (0, 4000)), (1941, 108));
+    assert_eq!(span_around(1990, 10, 59, (1000, 2000)), (1941, 59));
+    assert_eq!(span_around(1000, 10, 59, (0, 4000)), (951, 108));
+    assert_eq!(span_around(1000, 10, 59, (1000, 2000)), (1000, 59));
+    // A run longer than the kept run gives the one position at its start, in any part.
+    assert_eq!(span_around(1200, 300, 59, (1000, 2000)), (1200, 59));
+    // No free unit: the span is the position at the volume's first unit.
+    assert_eq!(span_around(0, 0, 59, (0, 4000)), (0, 59));
+}
+
+/// A rotor span of 59 units that ends at its part's end stays; one that would pass it begins at the next part.
+#[test]
+fn a_rotor_span_that_would_cross_its_part_s_end_begins_at_the_next_part() {
+    assert_eq!(rotor_span(1941, 59, 2000), 1941);
+    assert_eq!(rotor_span(1942, 59, 2000), 2000);
+    assert_eq!(rotor_span(1990, 59, 4000), 1990);
 }

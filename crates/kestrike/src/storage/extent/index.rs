@@ -382,7 +382,8 @@ impl ExtentAllocator<'_> {
             }
             return Some(key_run(node.0[node.len() - 1]));
         }
-        let tree = (1..TREES).rev().find(|&tree| heads.roots[tree] != NONE)?;
+        let word = (0..MASK_WORDS).rev().find(|&word| heads.mask[word] != 0)?;
+        let tree = word * 64 + 63 - heads.mask[word].leading_zeros() as usize;
         Some(key_run(self.nodes[heads.firsts[tree] as usize].0[0]))
     }
 
@@ -807,6 +808,18 @@ impl ExtentAllocator<'_> {
         }
         let position = self.index_position(key);
         self.index_attach(key, position);
+    }
+
+    /// The most visits [`offer`](Self::offer) counts for the run `start..start + len` on the index as it stands: the descent and the insertion into the run's tree at its height, and for a full index the minimum's first-leaf read and its removal.
+    pub(super) fn offer_cost(&self, start: u64, len: u64) -> usize {
+        let heads = &self.root.index;
+        let height = |tree: usize| usize::from(heads.heights[tree]);
+        let insert = 3 * height(tree_of(run_key(start, len))) + 4;
+        if !self.index_full() {
+            return insert;
+        }
+        let least = exact_at_or_above(&heads.mask, 1).unwrap_or(0);
+        1 + 3 * height(least) + insert
     }
 
     /// Indexes the nonempty free run `start..start + len` under the drop rule of a full index; the caller supplies the `position` the most recent descent found for `run_key(start, len)`, with the index unchanged since.

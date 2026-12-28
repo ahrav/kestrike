@@ -242,11 +242,11 @@ pub enum ConfigError {
         record_units: u64,
         payload_units: u64,
     },
-    /// `low_units` lies outside `reserve_units + Cmax ..= P - P mod c`, where
-    /// `Cmax` is the largest object's charged units, `P` the payload units
-    /// and `c` the units of the largest object's first extent. The upper
-    /// bound is the empty volume's placeable units, which on a payload of
-    /// several parts is the sum of `L - L mod c` over each part's units `L`.
+    /// `low_units` lies below `reserve_units + Cmax` or above the empty
+    /// volume's placeable units, the sum of `L - L mod c` over each part's
+    /// units `L`: `P - P mod c` on a payload of one part. `Cmax` is the
+    /// largest object's charged units, `P` the payload units and `c` the
+    /// units of the largest object's first extent.
     LowUnitsOutOfRange {
         low_units: u64,
     },

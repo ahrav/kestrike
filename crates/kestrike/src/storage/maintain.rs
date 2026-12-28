@@ -1346,7 +1346,7 @@ impl<P: Platform> Storage<P> {
             apart_units: domain.apart_units,
             apart_limit: marks.apart_units,
             read_limit: marks.read_units,
-            longest_run: tables.longest_free_run(),
+            longest_run: tables.longest_part_run(),
             kept_run: self.pool.telemetry().kept_run(),
         }
     }
