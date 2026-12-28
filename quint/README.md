@@ -4912,7 +4912,9 @@ case, and each mutant breaks its property first at the last step of its
 recipe, as in the tables above. `run-lateWriteOverATurnedRegion` states a
 return that no property of the model names: an entry that one takeover did not
 load is loaded by the next, behind a late landing of a displaced owner's block.
-`safety` holds over the run.
+`safety` holds over the run. The return needs the lost suffix to be the record's last: in
+two runs by hand the successor publishes behind that landing, once with a suffix of
+its own recorded behind the publish, and the next takeover does not load the entry.
 
 | Case | Outcome |
 |---|---|
