@@ -7,8 +7,7 @@
 //! slot 1 (a filling owner dropped while the gate is held). The park makes the retired pass hold back the
 //! park pass's decision, two parked probes, a slot bundle and a visit bound, so an allowance at or above
 //! `service_minimum` can still fall short at the retired member. The allowance is
-//! `SERVICE_CONTROLS + probes * RETIRED_PROBE + held back + room`, where `probes` is the number of
-//! summary and bitmap words the retired pass reads from slot 0 to the member, and `room` is what the pass
+//! `SERVICE_CONTROLS + probes * RETIRED_PROBE + held back + room`, where `room` is what the pass
 //! has left in front of the member.
 //!
 //! - `a_pass_one_step_short_of_bundle_and_work_bound_stops_in_front_of_the_member`: `room` is
@@ -16,7 +15,7 @@
 //!   they were, the slot retired, its extent's bytes not free, the retired cursor on the member, and
 //!   reports `budget_exhausted` with `covered` equal to the member's position. The park pass still decides
 //!   slot 1 from the steps held back. Two geometries: the member one summary word on (three probes, where
-//!   the short allowance is exactly `service_minimum`) and two summary words on (four probes). A member in
+//!   the short allowance is exactly `service_minimum`) and two summary words on. A member in
 //!   the cursor's own bitmap word cannot be underfunded by a call that passes the preflight.
 //! - `the_same_history_with_one_more_step_visits_and_returns_the_member`: the same steps with the member
 //!   funded. `room` is `SERVICE_PER_SLOT + extent_bound`; the pass visits the member, returns its extent
@@ -54,10 +53,9 @@ const NEAR: Geometry = Geometry {
     probes: 3,
 };
 
-/// The member two summary words on: summary words 0, 1 and 2, then the member's bitmap word.
 const FAR: Geometry = Geometry {
     member: 2 * GROUP_SLOTS + 5,
-    probes: 4,
+    probes: 3,
 };
 
 /// The first unit and the length in units of the extent `slot`'s record names.

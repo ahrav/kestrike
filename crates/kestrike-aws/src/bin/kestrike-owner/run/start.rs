@@ -674,7 +674,9 @@ impl Start<'_> {
         let shown = identity
             .as_ref()
             .map(|(instance, boot)| (instance.as_str(), boot.as_str()));
-        if let Err(ended) = quiet_boot(host, &lock, shown, None, ahead) {
+        let pool = dataplane.hugepage_dir;
+        let recorded = lock.mappings().ok().and_then(|record| record.marks.nvme);
+        if let Err(ended) = quiet_boot(host, &lock, shown, recorded, ahead, pool) {
             return (End::Marked, ended);
         }
         // The steps under the mark and the bring-up with its release, to the custody they left.
@@ -752,6 +754,22 @@ impl Start<'_> {
             let mut stage = Stage::new(host, lock, &mappings, plan.spdk(), limits);
             let mut budget = EngineBudget::new(plan.allowance());
             let ahead = NodePages::read(host);
+            let files = match listed.then(|| lock.held_start(pool)).transpose() {
+                Ok(files) => files.map(Arc::new),
+                Err(error) => {
+                    return short(format!(
+                        "the state directory's name under the hugepage pool {}: {error}",
+                        pool.display()
+                    ));
+                }
+            };
+            let page = u64::try_from(dataplane.arena.hugepage.bytes()).unwrap_or(u64::MAX);
+            if let Some(files) = files.as_deref()
+                && let Err(refused) = files.directory_of(page)
+            {
+                let _ = files.clear_behind(true);
+                return short(refused);
+            }
             let custody = left(|| {
                 keys.with_view(|keys| {
                     let parts = Parts {
@@ -781,6 +799,7 @@ impl Start<'_> {
                         &dataplane,
                         &mappings,
                         MarkKeeper::Caller(lock),
+                        files.clone(),
                         Arc::new(Parked),
                         &lines.err,
                         LinuxPlatform,
@@ -798,7 +817,20 @@ impl Start<'_> {
                 // controller no stop was proven for.
                 std::mem::forget(stage);
             }
-            custody
+            let released = matches!(custody, Custody::Released(_));
+            let cleared = files.as_deref().map(|files| files.clear_behind(released));
+            match (custody, cleared) {
+                (Custody::Released(((end, mut line), held)), Some(Err(error))) => {
+                    // CYCLE-ENDS-THE-RUN: the reset that status 9 asks for stands over a failed clean-up.
+                    let end = if end == End::Cycle { end } else { End::Failed };
+                    line.push_str(&format!(
+                        "; the start's files under {} stay: {error}",
+                        pool.display()
+                    ));
+                    Custody::Released(((end, line), held))
+                }
+                (custody, _) => custody,
+            }
         };
         match guarded(&mut lock, boot, listed, up) {
             Ok((Custody::Released(((end, mut line), held)), unlifted)) => {

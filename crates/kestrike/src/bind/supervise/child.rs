@@ -76,6 +76,7 @@ pub(super) struct Child {
     /// That newest status, where the volume's cell refused it when it came: a status the cell took is in
     /// the cell, and an earlier one is not kept behind a later one.
     pub(super) unpublished: Option<Box<Status>>,
+    pub(super) versioned: bool,
     /// The part of a line of standard output read so far.
     line: Lines,
 }
@@ -153,6 +154,7 @@ pub(super) fn launch(
             phase: None,
             withdrawal: None,
             unpublished: None,
+            versioned: false,
             line: Lines::default(),
         }),
         Err(error) => Launch::Partial { pid, error },
