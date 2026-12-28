@@ -272,3 +272,78 @@ fn a_block_read_twice_with_two_images_holds_and_a_block_misread_alike_revives_no
     }
     assert!(failures.is_empty(), "{failures:#?}");
 }
+
+type Reads = fn(u64, usize) -> Returned;
+
+fn always(lsn: u64, _: usize) -> Returned {
+    match lsn {
+        1 => Returned::Misread,
+        _ => Returned::Rest,
+    }
+}
+
+fn answered(seen: &Seen, n: u8) -> &'static str {
+    match seen.answers.iter().find(|(named, _)| *named == n) {
+        None => "-",
+        Some((_, Answer::Missing)) => "missing",
+        Some((_, Answer::Bytes(bytes))) if *bytes == content(n) => "first",
+        Some((_, Answer::Bytes(bytes))) if n == NAMED && *bytes == second() => "second",
+        Some((_, Answer::Bytes(_))) => "OTHER-BYTES",
+        Some((_, Answer::Other(_))) => "other-status",
+    }
+}
+
+fn shown(seen: &Seen) -> String {
+    let rest = (1..=COUNT)
+        .filter(|n| ![NAMED, BYSTANDER, LATER].contains(n))
+        .filter(|n| answered(seen, *n) == "first")
+        .count();
+    format!(
+        "{:?} live={} damage={} tails={} behind={} unread={} named={} later={} bystander={} others-first={rest}/3 reads={:?}",
+        seen.outcome,
+        seen.live,
+        seen.damage,
+        seen.tails,
+        seen.behind,
+        seen.unread,
+        answered(seen, NAMED),
+        answered(seen, LATER),
+        answered(seen, BYSTANDER),
+        seen.issues,
+    )
+}
+
+#[test]
+fn rows_of_a_block_misread_alike_under_a_whole_block_on_each_kind() {
+    use crate::bind::DeviceKind::{Ebs, Hdd, Nvme};
+    let three = History {
+        later: true,
+        certified: Some(1),
+        ..AT_REST
+    };
+    let misreads: [(&str, Reads); 2] = [("twice", twice_alone), ("always", always)];
+    for kind in [Ebs, Nvme, Hdd] {
+        for removal in [Removal::Invalidated, Removal::Replaced, Removal::Evicted] {
+            for (name, returned) in misreads {
+                for buffer in [0, TWO_UNITS] {
+                    let history = History {
+                        returned,
+                        buffer,
+                        kind: Some(kind),
+                        ..three
+                    };
+                    let seen = recovered_under(removal, Tail::Whole, history);
+                    assert!(
+                        seen.reserved && seen.holes == [None, None] && seen.fenced,
+                        "premise: the three blocks are whole on the media before and after the load: {seen:?}"
+                    );
+                    let next = seen.next.as_deref().map_or("none".to_string(), shown);
+                    println!(
+                        "ROWS-MISREAD | {kind:?} {removal:?} {name} buffer={buffer} | {} | next start: {next}",
+                        shown(&seen)
+                    );
+                }
+            }
+        }
+    }
+}

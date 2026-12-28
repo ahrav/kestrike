@@ -7906,6 +7906,87 @@ fn end_of(seen: &RemovalSeen) -> String {
 }
 
 #[test]
+fn rows_of_a_written_block_changed_under_whole_blocks_on_each_kind() {
+    use crate::bind::DeviceKind::{Ebs, Hdd, Nvme};
+    use std::collections::BTreeMap;
+    let roots: Vec<u64> = REMOVAL_ROOTS.into_iter().chain(0..100).collect();
+    let all = [
+        Removal::EvictedRefilled,
+        Removal::ReplacedRefilled,
+        Removal::Replaced,
+        Removal::Invalidated,
+    ];
+    let plain = [Removal::Replaced, Removal::Invalidated];
+    let mut forms: Vec<(String, u8, u8, bool, &[Removal])> = Vec::new();
+    for m in [0u8, 1, 2, 4, 7] {
+        forms.push((format!("behind m={m}"), m, 0, false, &all));
+    }
+    for a in [1u8, 2, 4] {
+        forms.push((format!("ahead a={a}"), 0, a, false, &all));
+    }
+    for m in [1u8, 2, 4, 7] {
+        forms.push((format!("early m={m}"), m, 0, true, &plain));
+    }
+    let mut table = BTreeMap::<String, BTreeMap<String, (u64, u64)>>::new();
+    let mut spans = BTreeMap::<String, (u64, u64)>::new();
+    let mut runs = 0u64;
+    for kind in [Ebs, Nvme, Hdd] {
+        for (form, m, a, early, removals) in &forms {
+            for (name, at_rest, lost) in [
+                ("flipped", AtRest::Damaged, false),
+                ("zeroed", AtRest::Damaged, true),
+                ("whole", AtRest::Intact, false),
+            ] {
+                for removal in removals.iter().copied() {
+                    let cell = format!("{kind:?} {form} {name} {removal:?}");
+                    for &root in &roots {
+                        ROWS_KIND.set(Some(kind));
+                        ROWS_LATER.set(*m);
+                        ROWS_AHEAD.set(*a);
+                        ROWS_EARLY.set(*early);
+                        ROWS_LOST.set(lost);
+                        ROWS_HEAD.set(0);
+                        let draw = RemovalDraw::of(root);
+                        let seen =
+                            std::panic::catch_unwind(|| damaged_removal(removal, at_rest, &draw));
+                        runs += 1;
+                        let end = match &seen {
+                            Err(_) => "UNWOUND".to_string(),
+                            Ok(seen) => end_of(seen),
+                        };
+                        let row = table
+                            .entry(cell.clone())
+                            .or_default()
+                            .entry(end)
+                            .or_insert((0, root));
+                        row.0 += 1;
+                        if let (Ok(seen), true) = (&seen, *m + *a > 0) {
+                            let span = ROWS_HEAD.get() - (seen.r - u64::from(*a));
+                            let held = spans.entry(cell.clone()).or_insert((span, span));
+                            *held = (held.0.min(span), held.1.max(span));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    ROWS_KIND.set(None);
+    ROWS_LATER.set(0);
+    ROWS_AHEAD.set(0);
+    ROWS_EARLY.set(false);
+    ROWS_LOST.set(false);
+    println!("ROWS runs {runs}");
+    for (cell, ends) in &table {
+        for (end, (count, root)) in ends {
+            let span = spans.get(cell).map_or(String::new(), |(least, most)| {
+                format!(" durable blocks from the changed one {least}-{most}")
+            });
+            println!("ROWS | {cell} | {count} | {end} | first root {root}{span}");
+        }
+    }
+}
+
+#[test]
 fn a_written_block_that_reads_as_fresh_media_under_a_whole_block_is_suffix_damage_on_every_kind() {
     use crate::bind::DeviceKind::{Ebs, Hdd, Nvme};
     let mut failed = Vec::new();

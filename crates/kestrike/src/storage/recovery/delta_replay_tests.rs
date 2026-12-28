@@ -3920,3 +3920,107 @@ fn a_later_suffix_of_the_same_session_replays_behind_a_tail_whose_blocks_behind_
     assert_eq!(load.report.behind, [(1, 1)]);
     assert!(load.installable());
 }
+
+#[test]
+fn rows_of_one_changed_block_under_written_blocks_by_run() {
+    let mut rng = SplitMix64::new(34);
+    let phantom = owner(63, &[(250, 1)]);
+    let (mut rows, mut split, mut off) = (0u64, 0u64, 0u64);
+    let (mut reach, mut reach_split, mut reach_damage) = (0u64, 0u64, 0u64);
+    let (mut beyond, mut beyond_damage) = (0u64, 0u64);
+    let mut most = 0u64;
+    let mut by_change = [[0u64; 2]; 3];
+    for n in 2..=70u64 {
+        let entries: Vec<CaptureEntry> = (0..n.min(60))
+            .map(|at| owner(at as usize, &[(at, 1)]))
+            .collect();
+        let records: Vec<(u64, Record)> = (0..n)
+            .map(|at| match entries.get(at as usize) {
+                Some(entry) => (at, Record::Insert(entry.clone())),
+                None => (at, remove(&phantom, Cause::Evict)),
+            })
+            .collect();
+        for h in 0..n {
+            let mut ends = vec![0, h];
+            if h > 1 {
+                ends.push(1 + rng.below(h - 1));
+            }
+            ends.sort_unstable();
+            ends.dedup();
+            for c in ends {
+                for (change, counted) in by_change.iter_mut().enumerate() {
+                    let mut medium = one_a_block(SESSION, &records);
+                    match change {
+                        0 => drop(medium.units.remove(&h)),
+                        1 => medium.damage(h),
+                        _ => {
+                            let other = Block {
+                                session: SESSION,
+                                ..block(h + (1 << 20))
+                            };
+                            let unit = packed_at(other, [(h, &records[h as usize].1)]);
+                            medium.units.insert(h, unit.into_iter().next().unwrap());
+                        }
+                    }
+                    let ancestry = [suffix(0, c, n)];
+                    let follow = n - 1 - h;
+                    let mut damaged = [false; 2];
+                    for (at, run) in [1, RUN].into_iter().enumerate() {
+                        let load = medium.replay_runs(run, &[], &ancestry, |_| true);
+                        let damage = !load.report.damage.is_empty();
+                        damaged[at] = damage;
+                        let behind: Vec<(u64, u64)> =
+                            (follow > 0).then_some((h, follow)).into_iter().collect();
+                        let tail = damage
+                            || (lsns(&load.report.tails) == [h] && load.report.behind == behind);
+                        let held = damage == (follow >= run)
+                            && load.installable() != damage
+                            && load.entries.len() as u64 == h.min(60)
+                            && tail;
+                        if !held {
+                            off += 1;
+                            if off <= 5 {
+                                println!(
+                                    "ROWS-ONE off the model: n {n} h {h} c {c} change {change} run {run}: damage {:?} tails {:?} behind {:?} entries {} installable {}",
+                                    load.report.damage,
+                                    load.report.tails,
+                                    load.report.behind,
+                                    load.entries.len(),
+                                    load.installable()
+                                );
+                            }
+                        }
+                    }
+                    rows += 1;
+                    let parts = damaged[0] && !damaged[1];
+                    split += u64::from(parts);
+                    counted[0] += 1;
+                    counted[1] += u64::from(parts);
+                    if n - c <= RUN {
+                        reach += 1;
+                        reach_split += u64::from(parts);
+                        reach_damage += u64::from(damaged[1]);
+                    } else {
+                        beyond += 1;
+                        beyond_damage += u64::from(damaged[1]);
+                    }
+                    if parts {
+                        most = most.max(follow + 1);
+                    }
+                }
+            }
+        }
+    }
+    println!("ROWS-ONE rows {rows} off-the-model {off}");
+    println!(
+        "ROWS-ONE damage under a run of 1 and the tail under 64: {split}; the most blocks from the changed one to the suffix's last: {most}"
+    );
+    println!("ROWS-ONE by change (unit zeroed, byte flipped, block of another LSN): {by_change:?}");
+    println!(
+        "ROWS-ONE histories with at most 64 blocks above the certified end: {reach}; of them damage under 1 and tail under 64: {reach_split}; damage under 64: {reach_damage}"
+    );
+    println!(
+        "ROWS-ONE histories with more than 64 blocks above the certified end: {beyond}; damage under 64: {beyond_damage}"
+    );
+    assert_eq!(off, 0);
+}
