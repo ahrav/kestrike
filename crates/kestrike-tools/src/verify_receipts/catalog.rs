@@ -6,6 +6,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -286,8 +287,12 @@ pub(super) fn checker_files(
     Ok(files)
 }
 
+/// The names a record of one lane may cite and the names the inventory or registry ignores.
+type Known = (HashSet<Text>, HashSet<Text>);
+
 /// `Catalog` judges records for one command. It reads each checker declaration, each runner's
-/// cases, each control's text and each place's manifest once, and its reader keeps the `fn` it
+/// cases, each control's text and each place's manifest once, builds the names a lane's records
+/// may cite once, and its reader keeps the `fn` it
 /// selects for each control's test, since the checkout's sources stay unchanged for the call.
 /// The Quint declaration is the one parse its command lends it, which the admission's check of
 /// the `blocked` mapping reads too.
@@ -310,6 +315,8 @@ pub(super) struct Catalog<'a> {
     package: Option<Option<Text>>,
     /// The crate whose library the commands of the lanes `miri`, `sweep` and `qemu` run.
     library: &'a str,
+    /// What [`Self::known_tests`] answers for a job and a module, built once.
+    known: HashMap<(Text, Option<Text>), Rc<Known>>,
     reader: Reader<'a>,
 }
 
@@ -341,6 +348,7 @@ impl<'a> Catalog<'a> {
             cases: HashMap::new(),
             package: None,
             library: LIBRARY_CRATE,
+            known: HashMap::new(),
             reader: Reader::new(top),
         }
     }
@@ -417,17 +425,31 @@ impl<'a> Catalog<'a> {
 
     /// `known_tests` returns two sets for `job` and `module`: the names a record may cite and the
     /// names the inventory or registry ignores. Miri lanes pair the selected tests with the `miri`
-    /// ignored set.
+    /// ignored set. The two sets of a job and a module are built once and kept for the call:
+    /// the inventory and each declaration they are read from stay unchanged for it, so every
+    /// record of one lane reads the same pair.
     ///
     /// # Errors
     ///
     /// `known_tests` propagates declaration read faults and returns `KeyError` when the declared
-    /// inventory lacks a member it reads.
+    /// inventory lacks a member it reads. It keeps no pair for a fault.
     pub(super) fn known_tests(
         &mut self,
         job: &Text,
         module: Option<&Text>,
-    ) -> Result<(HashSet<Text>, HashSet<Text>), Fault> {
+    ) -> Result<Rc<Known>, Fault> {
+        let key = (job.clone(), module.cloned());
+        if let Some(known) = self.known.get(&key) {
+            return Ok(Rc::clone(known));
+        }
+        let known = Rc::new(self.known_sets(job, module)?);
+        self.known.insert(key, Rc::clone(&known));
+        Ok(known)
+    }
+
+    /// The two sets of [`Self::known_tests`] for `job` and `module`, read from the inventory and
+    /// the declarations.
+    fn known_sets(&mut self, job: &Text, module: Option<&Text>) -> Result<Known, Fault> {
         let inventory = self.inventory;
         let none = HashSet::new;
         let word = job.to_str().unwrap_or_default();
@@ -1423,7 +1445,8 @@ impl Catalog<'_> {
                 refusals.push(refusal("nonexistent-test", named(), reason));
             }
         }
-        let (declared, ignored) = self.known_tests(job, module)?;
+        let known = self.known_tests(job, module)?;
+        let (declared, ignored) = (&known.0, &known.1);
         let builds = self.builds_of(word, job_of(word).and_then(|job| job.arch));
         let controls = super::values::items(member(record, "controls")?, "controls")?;
         let cited = super::values::items(member(record, "tests")?, "tests")?
