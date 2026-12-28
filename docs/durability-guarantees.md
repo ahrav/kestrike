@@ -6,7 +6,7 @@ and a published checkpoint keep across a crash, a host loss and a planned handof
 recorded removal, the losses with their recorded causes, the eligible membership, five recovery events and
 the limit of a tenure's captures. A row restates what its cited places say and decides nothing: it adds no
 promise that the places do not make.
-The cited places were read at commit `4147106ee474336df9e3ec0cfaf63f3b0399d77c`, for the device kind `ebs`.
+The cited places were read at commit `8277d549567995b98568400a372bc987f4bc0dd9`, for the device kind `ebs`.
 One change adds this record, `docs/storage-assumptions.md` and the section of decisions that names them, so a
 citation of one of the three resolves in the tree that holds the citing text. The words of
 `QuarantineUntilBarrier` of `crates/kestrike/src/storage/checkpoint.rs` on the start of the
