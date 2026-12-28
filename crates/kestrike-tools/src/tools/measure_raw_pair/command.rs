@@ -69,6 +69,8 @@ docs/agents/tools.md, section The measurement road.
 plan prints the figures of the workload file that the raw cases of the cache crate's test build run by, one
 line each: object_bytes, metadata_bytes, population_objects, volume_gib, concurrency, steady_s, saturation_s
 and raw_flush, each name and its values separated by single spaces.
+plan and lines refuse a workload file whose sizes.volume_gib is above 95 or whose rates.requests_per_second
+is above 13900, with exit 1.
 lines reads the raw samples file of the volume and of the wire, builds the tape of their seed again from the
 workload file, in memory and whole, about 30 bytes for each row of the tape, since the tape's digest is
 taken of all of it, and refuses a file unless: each of its lines is one value of the form, with its

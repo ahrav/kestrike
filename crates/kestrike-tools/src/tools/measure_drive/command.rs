@@ -55,7 +55,8 @@ saturation_s and workload_sha256, the SHA-256 of the workload file's bytes in 64
 hexadecimal digits. RUN is the run's id, 1 to 64 bytes of lower-case letters, digits and hyphens;
 the tool takes no value that begins with two hyphens, so a RUN it takes begins otherwise. plan
 refuses a workload file whose restart_span_s is above its steady_s, as measure-pair refuses a
-driver's file of such a workload.
+driver's file of such a workload. It refuses a workload file whose sizes.volume_gib is above 95
+or whose rates.requests_per_second is above 13,900 as well, which is exit 2.
 dry runs the driver on a stand-in client and creates the samples file of form 2 at the path of
 --samples, which must name no entry. The tape is the output of measure-tape tape for the plan's
 workload: dry refuses a tape whose header names another workload digest than the plan's last
