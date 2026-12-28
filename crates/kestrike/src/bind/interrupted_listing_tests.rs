@@ -51,6 +51,11 @@
 //! run and behind each run, stood still across it. The last case scripts
 //! that census read by read, as a file of the fixture's `proc` that hands
 //! each read the next of the case's texts.
+//!
+//! The proxy listing of a bind's neighbor read is one JSON array on one
+//! line, and the kernel flags no listing of proxy entries either. The
+//! case of that listing puts it through a [`SWAPPED`] stand-in, which
+//! prints another array in that line's place on its first run.
 
 use std::cell::{Cell, RefCell};
 use std::fs::{self, File};
@@ -65,6 +70,7 @@ use super::binder_tests::{ALLOWLISTED, PEERS, bind_eni, new_binder, observed};
 use super::eni::EniError;
 use super::eni_classes_tests::{COMPLETE6, DERIVED6, ROUTES6};
 use super::eni_tests::{rt6_stats, table_reads};
+use super::fake_neighbors::Entry;
 use super::fixture::{
     ENI, ENI_BDF, ENS6_LOCAL, FakeKernel, FakeMetadata, Fixture, LOOPBACK6_LOCAL, ROUTE_READ,
     one_answer, spawn_quiet,
@@ -116,6 +122,23 @@ const TORN: &str = "runs=0; [ -f \"$1\" ] && runs=$(wc -l < \"$1\"); echo run >>
      | second-fourth:1:[13] | not-second:0:* | not-second:1:[!1]* | twice:?:[01] | every:*) \
      grep -v -F -- \"$2\" ;; \
      *) cat ;; esac | moved \"$3\"";
+
+/// The stand-in for an `ip` whose listing of one line the kernel answered
+/// in several replies while the table changed, as `sh` runs it. It notes
+/// its run as [`TORN`] does and prints its input on its standard output,
+/// whole or, on its first run where its third argument is `first`, with
+/// its fourth argument in the place of each line that holds its second. A
+/// proxy listing is one JSON array on one line. The kernel resumes that
+/// listing within a bucket by a count of the entries it has passed, so an
+/// entry that leaves the bucket between two replies makes it pass over a
+/// later entry, which stood throughout: `ip` then prints an array that
+/// holds the entry that left and lacks the later one, and nothing on its
+/// standard error.
+const SWAPPED: &str = "runs=0; [ -f \"$1\" ] && runs=$(wc -l < \"$1\"); echo run >> \"$1\"; \
+     case \"$3:$runs\" in \
+     first:0) while IFS= read -r line; do case \"$line\" in \
+     *\"$2\"*) printf '%s\\n' \"$4\" ;; *) printf '%s\\n' \"$line\" ;; esac; done ;; \
+     *) cat ;; esac";
 
 /// A main-table route of another device whose preferred source is the
 /// fixture ENI's address, as the complete listing prints it: the kernel
@@ -257,7 +280,8 @@ struct StoodIn {
     ended: RefCell<Vec<(Read, Ended)>>,
 }
 
-/// A listing run of the binder that goes through a [`TORN`] stand-in which
+/// A listing run of the binder that goes through a [`TORN`] or a
+/// [`SWAPPED`] stand-in which
 /// the tool runner starts itself: once for a plain listing run, and once
 /// for each run of a settled one.
 struct Torn {
@@ -265,7 +289,11 @@ struct Torn {
     read: Read,
     /// The line a torn run leaves out.
     line: &'static str,
-    /// The torn runs of one start, as [`TORN`] names them.
+    /// The text a torn run prints in the place of each line it leaves
+    /// out, through the [`SWAPPED`] stand-in; none for the [`TORN`]
+    /// stand-in, whose torn runs print nothing in that place.
+    other: Option<&'static str>,
+    /// The torn runs of one start, as the stand-in names them.
     runs: &'static str,
     /// The directory that holds one file for each start, named by the
     /// start's place among the starts, with one line for each run.
@@ -283,9 +311,26 @@ impl Torn {
         Self {
             read,
             line,
+            other: None,
             runs,
             noted,
             starts: Cell::new(0),
+        }
+    }
+
+    /// The stand-in of `read` under `fixture`'s root, which prints `other`
+    /// in the place of each line that holds `line` on the runs `runs`
+    /// names.
+    fn swapping(
+        fixture: &Fixture,
+        read: Read,
+        line: &'static str,
+        other: &'static str,
+        runs: &'static str,
+    ) -> Self {
+        Self {
+            other: Some(other),
+            ..Self::of(fixture, read, line, runs)
         }
     }
 
@@ -304,7 +349,10 @@ impl Torn {
         let noted = noted
             .to_str()
             .expect("premise: the fixture's path is UTF-8");
-        let args = ["-c", TORN, "ip", noted, self.line, self.runs];
+        let args = match self.other {
+            None => vec!["-c", TORN, "ip", noted, self.line, self.runs],
+            Some(other) => vec!["-c", SWAPPED, "ip", noted, self.line, self.runs, other],
+        };
         match settled {
             true => RUNNER.start_settled_listing("sh", &args, census),
             false => RUNNER.start_listing("sh", &args, None),
@@ -1988,6 +2036,106 @@ fn a_bind_whose_ipv6_capture_runs_across_a_moved_route_census_counts_no_such_run
                 "for each row: (the torn runs, the answer, a driver write, a record, the ENI's \
                  driver, the stand-in's runs for each IPv6 listing run of a capture, the scripted \
                  census reads left untaken, how each such listing run ended)"
+            )
+        );
+    });
+}
+
+/// The proxy entry of the first of the bind's peers, which lies in the
+/// ENI's subnet and is its own next hop, on the ENI's device: the object
+/// the proxy listing prints for it inside its array.
+const PROXIED: &str = "{\"dst\":\"10.0.1.9\",\"dev\":\"ens6\",\"proxy\":null}";
+
+/// A proxy listing that holds the entry of another address alone, as
+/// `ip` prints it: one array on one line.
+const LEFT: &str = "[{\"dst\":\"10.0.1.77\",\"dev\":\"ens6\",\"proxy\":null}]";
+
+/// A bind refuses a peer whose next hop the host answers by proxy, and a
+/// proxy listing the kernel answered in several replies can lack an entry
+/// that stood throughout. The host holds a proxy entry of the first
+/// peer's next hop from the start, beside that hop's reachable entry.
+///
+/// In the first row the first run of the proxy listing prints the entry
+/// of another address, which then left, and lacks the hop's: what `ip`
+/// prints where that entry left the hop's bucket between two replies and
+/// the kernel passed over the hop's. Every later run prints the hop's
+/// entry alone. The read runs `ip` again, no two runs in a row agree and
+/// hold the line the first run printed, and the bind is refused with
+/// `"neighbors"` behind six runs, before any driver write and with no
+/// record: a proxy table that changes during a read refuses the bind. A
+/// bind that read the proxy listing once would find no proxy entry of the
+/// hop, take the hop's MAC from its reachable entry and succeed.
+///
+/// The second row is the control: every run prints the hop's entry, the
+/// read settles in two runs, and the bind is refused for the hop itself,
+/// with `Neighbor`, behind those two runs and one of the ordinary
+/// listing.
+#[test]
+fn a_bind_whose_proxy_listing_s_first_run_lacks_the_hop_s_entry_reads_again_and_is_refused() {
+    let id = "bind::interrupted_listing_tests::\
+              a_bind_whose_proxy_listing_s_first_run_lacks_the_hop_s_entry_reads_again_and_is_refused";
+    exact_child::run(id, ALONE, || {
+        let hop = format!("{:?}", BindError::Eni(EniError::Neighbor(PEERS[0])));
+        let rows = [
+            (
+                "first",
+                unverifiable("neighbors"),
+                vec![6],
+                vec![(Read::Neighbors, Ended::Unsettled)],
+            ),
+            (
+                "never",
+                Err(hop),
+                vec![2, 1],
+                vec![(Read::Neighbors, Ended::Listed); 2],
+            ),
+        ];
+        let mut ended = Vec::new();
+        let (mut shown, mut expected) = (Vec::new(), Vec::new());
+        for (runs, answer, ran, ends) in rows {
+            let (seen, taken) = bound_beside(Vec::new(), |fixture, _| {
+                fs::create_dir_all(fixture.root.join("proxy"))
+                    .expect("premise: the directory of the proxy entries is made");
+                let proxied = Entry::at("10.0.1.9").flag("proxy").line();
+                fs::write(fixture.root.join("proxy/ens6"), proxied)
+                    .expect("premise: the hop's proxy entry is written");
+                Some(Torn::swapping(
+                    fixture,
+                    Read::Neighbors,
+                    PROXIED,
+                    LEFT,
+                    runs,
+                ))
+            });
+            ended.extend(seen.ended.clone());
+            shown.push((
+                runs,
+                seen.answer,
+                seen.wrote,
+                seen.recorded,
+                seen.driver,
+                taken,
+                seen.ended,
+            ));
+            expected.push((
+                runs,
+                answer,
+                false,
+                false,
+                Some("ena".to_owned()),
+                ran,
+                ends,
+            ));
+        }
+        assert_eq!(
+            shown,
+            expected,
+            "{}",
+            failure(
+                &ended,
+                "for each row: (the runs that print the other entry, the answer, a driver write, a \
+                 record, the ENI's driver, the stand-in's runs for each neighbor listing run, how \
+                 each such listing run ended)"
             )
         );
     });
