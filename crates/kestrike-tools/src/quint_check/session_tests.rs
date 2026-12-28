@@ -276,10 +276,10 @@ fn a_setting_on_a_typecheck_or_replay_refuses() {
 }
 
 /// The session replay's test reads the checkout's model and reports the agreement of its traces alone. So a replay that
-/// carries a setting, a mutation or extra text, or that declares a violation, a depth or a lasso, gets no input text,
-/// with or without a model file to read, and no command, and the judge answers each of four logs for it with the same
-/// refusal, where the clean replay gets its facts from two of them. A setting is refused first, then a mutation or
-/// extra text, then a declared outcome.
+/// carries a setting, a mutation or extra text, that declares a violation, a depth or a lasso, or that names an
+/// invariant or a temporal property, gets no input text, with or without a model file to read, and no command, and the
+/// judge answers each of four logs for it with the same refusal, where the clean replay gets its facts from two of
+/// them. A setting is refused first, then a mutation or extra text, then a declared outcome, then a named property.
 #[test]
 fn an_altered_session_replay_is_refused_by_its_inputs_by_its_command_and_by_the_judge() {
     let clean = session_case("connect-replay");
@@ -384,7 +384,19 @@ fn an_altered_session_replay_is_refused_by_its_inputs_by_its_command_and_by_the_
     };
     let lasso = CaseFields {
         lasso: true,
+        ..clean.clone()
+    };
+    let invariant = CaseFields {
+        invariant: Some("safety".into()),
+        ..clean.clone()
+    };
+    let temporal = CaseFields {
+        temporal: Some("live".into()),
         ..clean
+    };
+    let violated_invariant = CaseFields {
+        invariant: invariant.invariant.clone(),
+        ..violation.clone()
     };
     let set_mutated = CaseFields {
         mutations: mutated.mutations.clone(),
@@ -403,6 +415,10 @@ fn an_altered_session_replay_is_refused_by_its_inputs_by_its_command_and_by_the_
         "connect-replay: the session replay's verdict is the agreement of its traces, which shows no violation, depth or lasso"
             .into(),
     );
+    let property = Refusal(
+        "connect-replay: the session replay's verdict is the agreement of its traces, which checks no invariant or temporal property"
+            .into(),
+    );
     for (row, altered, refused) in [
         ("a mutation", mutated, &edited),
         ("extra text", extended, &edited),
@@ -412,8 +428,11 @@ fn an_altered_session_replay_is_refused_by_its_inputs_by_its_command_and_by_the_
         ("a violation with a trace length", traced, &outcome),
         ("a depth", deep, &outcome),
         ("a lasso", lasso, &outcome),
+        ("an invariant", invariant, &property),
+        ("a temporal property", temporal, &property),
         ("a setting and a mutation", set_mutated, &setting),
         ("a mutation and a violation", mutated_violation, &edited),
+        ("a violation and an invariant", violated_invariant, &outcome),
     ] {
         let case = Case::try_from(altered).unwrap();
         let inputs = DISPATCH.inputs(&case, &source()).map(drop);

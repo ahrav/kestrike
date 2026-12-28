@@ -293,7 +293,7 @@ pub(in crate::quint_check) fn command_failure(
 /// under a named invariant records the script's argv, and a family whose argv drops the step
 /// records the script's refusal. The command rows declare `probes`, each once and in the given order. The script gave
 /// a stray replay the argv of a search; a family that binds traces gives it the Cargo argv of its replay's test, which
-/// the family's own cases hold to the test's name.
+/// the family's own cases hold to the test's name, and refuses a stray replay that names a property or a step.
 pub(in crate::quint_check) fn recorded_commands_give_the_scripts_argv_or_refuse(
     recorded: &Recorded,
     family: &str,
@@ -321,7 +321,15 @@ pub(in crate::quint_check) fn recorded_commands_give_the_scripts_argv_or_refuse(
                 .iter()
                 .find(|case| case.fields().command == Command::Replay);
             let own = DISPATCH.command(own.unwrap(), quint, evidence, Some(1), None);
-            assert_eq!(result, own, "{row:?}");
+            let named = (&declared.invariant, &declared.temporal, &declared.step);
+            let want = match named {
+                (None, None, None) => own,
+                _ => Err(Refusal(
+                    "stray: a replay of committed traces checks no invariant, temporal property or step"
+                        .into(),
+                )),
+            };
+            assert_eq!(result, want, "{row:?}");
             assert!(
                 matches!(row.get("result"), Some(Value::Array(_))),
                 "{row:?}"

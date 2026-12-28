@@ -313,7 +313,8 @@ impl Dispatch {
     ///
     /// `command` propagates the refusals of `family_checks` and of the family's `argv`, and refuses a `tlc` argv that
     /// drops the case's step or recipe. `command` refuses a replay that binds committed traces when the replay carries
-    /// a setting, a mutation, a recipe or extra text, or declares a violation, a depth or a lasso.
+    /// a setting, a mutation, a recipe or extra text, declares a violation, a depth or a lasso, or names an invariant,
+    /// a temporal property or a step.
     pub fn command(
         &self,
         case: &Case,

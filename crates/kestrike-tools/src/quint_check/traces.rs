@@ -199,7 +199,7 @@ impl Dispatch {
     /// [`DETECT_WITNESS_REPLAY`] requires committed traces unless the table registers `detect` as
     /// `Traces::Bound`. Other replays require committed traces when their family is `Traces::Pending`. A replay that
     /// binds committed traces gives the refusal of `unaltered` where it carries a setting, a mutation, a recipe or extra
-    /// text, or declares a violation, a depth or a lasso.
+    /// text, declares a violation, a depth or a lasso, or names an invariant, a temporal property or a step.
     pub fn replay_traces(&self, case: &Case) -> Result<Option<Declaration>, Refusal> {
         let f = case.fields();
         if f.command != Command::Replay {
@@ -239,10 +239,11 @@ impl Dispatch {
     }
 }
 
-/// Refuses a replay of committed traces that carries a setting, a mutation, a recipe or extra text, or that declares a
-/// violation, a depth or a lasso. Its test reads the checkout's model and the declared recipes and would apply none of
-/// the first four, and its verdict is the agreement of every trace, which shows none of the last three. A setting is
-/// refused first, with the sentence of `Dispatch::inputs`.
+/// Refuses a replay of committed traces that carries a setting, a mutation, a recipe or extra text, that declares a
+/// violation, a depth or a lasso, or that names an invariant, a temporal property or a step. Its test reads the
+/// checkout's model and the declared recipes and would apply none of the first four, and its verdict is the agreement
+/// of every trace, which shows none of the next three and checks no property or step. A setting is refused first, with
+/// the sentence of `Dispatch::inputs`.
 pub(super) fn unaltered(replay: &Case) -> Result<(), Refusal> {
     let f = replay.fields();
     if !f.settings.entries().is_empty() {
@@ -260,7 +261,19 @@ pub(super) fn unaltered(replay: &Case) -> Result<(), Refusal> {
             f.name
         )));
     }
+    if names_a_property(replay) || f.step.is_some() {
+        return Err(Refusal(format!(
+            "{}: a replay of committed traces checks no invariant, temporal property or step",
+            f.name
+        )));
+    }
     Ok(())
+}
+
+/// Holds where `case` names an invariant or a temporal property, an empty one included.
+pub(super) fn names_a_property(case: &Case) -> bool {
+    let f = case.fields();
+    f.invariant.is_some() || f.temporal.is_some()
 }
 
 /// Holds where `case` declares an outcome that an agreement of traces does not show: a violation, a depth or a lasso.
