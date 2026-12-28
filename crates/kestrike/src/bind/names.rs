@@ -1,6 +1,6 @@
 //! The host's names files of `ip`, judged in one closed form ahead of the
 //! first `ip` process of a bind that names a network interface and of a
-//! release whose record holds one ([`check`]).
+//! release that restores one ([`check`]).
 //!
 //! `ip` compares a word with every name of the word's names file before it
 //! reads the word as a number, and takes any text without white space as a

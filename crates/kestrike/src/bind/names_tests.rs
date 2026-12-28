@@ -8,8 +8,8 @@
 //! reads the word as a number. A host whose file gives another value the
 //! name `4` therefore writes that value for a recorded `proto 4`, and a host
 //! whose table names file gives a table the name `all` lists that one table
-//! for `table all`. A bind that names a network interface, and a release of
-//! a record that holds one, refuse such a host ahead of the first `ip`
+//! for `table all`. A bind that names a network interface, and a release
+//! that restores one, refuse such a host ahead of the first `ip`
 //! process and of any driver write.
 
 use std::fs;

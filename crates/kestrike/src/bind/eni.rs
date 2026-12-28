@@ -734,7 +734,7 @@ pub enum EniError {
     /// `DISCOVERY_LIMIT`.
     Limit(&'static str),
     /// The host's names files of `ip` are outside the closed form of `names.rs`, which a bind that names the
-    /// interface and a release of a record that holds it judge ahead of their first `ip` process.
+    /// interface and a release that restores it judge ahead of their first `ip` process.
     Names(NamesRefusal),
 }
 

@@ -2599,7 +2599,7 @@ impl<K: Kernel> Binder<K> {
     /// a readable directory or holds an unreadable, malformed or
     /// other-version file;
     /// `Wc` when the running kernel or VFIO modules differ from the recorded
-    /// manifest; for a record that holds an ENI, `Eni(Names)` when the
+    /// manifest; when restoring an ENI, `Eni(Names)` when the
     /// host's names files of `ip` are outside their closed form and
     /// `Mappings(Format("eni.routes"))` when a recorded route's word behind
     /// `tos` spells a number in another form than `ip` lists, each ahead of the
