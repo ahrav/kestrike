@@ -8,7 +8,6 @@ fn bound_at(log: &SuffixLog, limits: &SuffixLimits, now: Option<u64>, ahead: u64
     if last >= log.bound() {
         return Some(Cause::Region);
     }
-    // The room of record bytes is no capacity here: `cause` reads it as `Room`, which ends a run that publishes no pass.
     let blocks = log.headroom();
     if blocks.is_some_and(|(left, short)| left <= ahead && short > 0) {
         return Some(Cause::Capacity);
@@ -17,7 +16,7 @@ fn bound_at(log: &SuffixLog, limits: &SuffixLimits, now: Option<u64>, ahead: u64
         return Some(Cause::Certificate);
     }
     let backlog = log.backlog(|| now)?;
-    let open = u64::from(!log.empty_from(log.head()));
+    let open = log.blocks_from(log.head()).unwrap_or(0);
     let sealed = backlog.blocks.saturating_sub(open);
     let stalled = backlog.age_ns.is_none_or(|age| age > limits.oldest_ns);
     let queued = sealed.saturating_add(1).saturating_add(ahead) > backlog.limit;

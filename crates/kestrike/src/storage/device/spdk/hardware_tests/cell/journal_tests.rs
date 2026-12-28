@@ -799,20 +799,14 @@ fn a_journal_runs_under_the_bounds_and_the_pace_that_the_host_s_plan_holds_for_i
 }
 
 #[test]
-fn a_small_room_fills_ahead_of_a_large_region_and_a_small_region_ahead_of_the_room() {
-    let (acked, ended, (head, bound, start), region) = filled_to_the_end(50_000, 64);
-    assert_eq!(ended.as_deref(), Some("journal-full: room"));
-    assert_eq!((region, bound - start), (16_387, 16_387));
-    assert!(head + 8 < bound, "the head {head} stands below the region's end {bound}");
-    let record = crate::storage::recovery::delta::PART_HEADER as u64 + 72 + 8;
-    let room = crate::storage::suffix_payload_cap() / record;
-    assert_eq!((record, room, acked), (96, 42_577, 42_577), "the fills at the room");
-
-    let (acked, ended, (head, bound, start), region) = filled_to_the_end(64, 1);
-    assert_eq!(ended.as_deref(), Some("journal-full: region"));
-    assert_eq!((region, bound - start), (259, 259));
-    assert!(head + 1 >= bound, "the head {head} stands at the region's end {bound}");
-    assert!((200..=259).contains(&acked), "{acked} fills at the region");
+fn a_run_that_publishes_no_pass_ends_where_the_region_of_its_journal_ends() {
+    for (keys, concurrency, blocks) in [(50_000, 64, 16_387), (64, 1, 259)] {
+        let (acked, ended, (head, bound, start), region) = filled_to_the_end(keys, concurrency);
+        assert_eq!(ended.as_deref(), Some("journal-full: region"), "{keys} keys");
+        assert_eq!((region, bound - start), (blocks, blocks), "{keys} keys");
+        assert!(head + 1 >= bound, "the head {head} stands at the region's end {bound}");
+        assert!(acked + 59 >= blocks, "{acked} fills over {blocks} blocks");
+    }
 }
 
 #[test]
@@ -974,9 +968,9 @@ fn a_removal_is_acknowledged_behind_its_page_s_commit_and_a_cut_behind_it_finds_
     stop(&mut rig, tenure).unwrap();
 }
 
-/// Rejects a certificate step that returns where the log's stamp stands: a publication moves the floor and none of the ends the stamp holds, so that form runs no store step behind it and the log keeps its record bytes paid.
+/// Rejects a certificate step that returns where the log's stamp stands: a publication moves the floor and none of the ends the stamp holds, so that form runs no store step behind it and the log's capacity keeps the earlier floor.
 #[test]
-fn the_store_step_behind_a_publication_gives_the_record_bytes_back_with_no_block_sealed_since() {
+fn a_store_step_runs_behind_a_publication_with_no_block_sealed_since() {
     let shape = planned_shape(400);
     let scratch = Scratch::new();
     let arena = shape.cell_arena(TestPlatform::heap(4096));
@@ -1000,17 +994,17 @@ fn the_store_step_behind_a_publication_gives_the_record_bytes_back_with_no_block
     drop(ops);
     let (volume, _) = tenure.parts();
     journal.drained(&mut rig, volume, &mut || Ok(())).unwrap();
-    let paid = storage.with_suffix(|log| (log.paid(), log.head())).unwrap();
-    assert!(paid.0 > 0, "the fills' records paid no byte");
+    let head = storage.with_suffix(|log| log.head());
 
     let mut now = || Some(tick.get());
     let published = journal.stopped(&mut rig, volume, (&mut now, &mut || Ok(())));
     let members = KEYS as usize;
     assert_eq!(published, Ok(Some(Ended::Published { members })));
-    let behind = storage.with_suffix(|log| (log.paid(), log.head()));
-    assert_eq!(behind, Ok(paid), "premise: the pass sealed no block and freed no byte");
+    let behind = storage.with_suffix(|log| log.head());
+    assert_eq!(behind, head, "premise: the pass sealed no block");
+    let steps = journal.counts().steps;
     journal.certify(storage).unwrap();
-    assert_eq!(storage.with_suffix(|log| log.paid()), Ok(0));
+    assert_eq!(journal.counts().steps, steps + 1);
     stop(&mut rig, tenure).unwrap();
 }
 
