@@ -375,8 +375,8 @@ impl<P: Platform, D> Tenure<'_, P, D> {
         self.authority.warm()
     }
 
-    pub(crate) fn capturing(&mut self, captures: bool) {
-        self.authority.capturing(captures);
+    pub(crate) fn capturing(&mut self, until: Option<u64>) {
+        self.authority.capturing(until);
     }
 }
 

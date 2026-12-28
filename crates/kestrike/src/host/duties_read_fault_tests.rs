@@ -231,7 +231,7 @@ enum Gets {
     Plain,
     Settled,
     Cut(Option<u8>),
-    Refill(u8),
+    Refill(u8, Option<u8>),
     Owed(u64),
 }
 
@@ -501,13 +501,26 @@ fn live<'w>(
     let (mut early, mut asked): (Vec<_>, Asked) = (Vec::new(), None);
     let cut = Cell::new(None);
     let (mut refill, mut refilling, mut owed) = (None, None, 0_u64);
+    let probing: Cell<bool> = Cell::new(false);
     let mut mutations = Mutations::new(held);
     let (mut entries, mut warm, mut log_end) = (Vec::new(), None, None);
     let (mut turn, mut serial, mut closing) = (0_u64, 0_u64, None);
     let (ending, _) = stage.serve_until(
         |rounds, _, stop| {
             let active = rounds.client.borrow().state() == SessionState::Active;
-            if waits.get() || asked.is_some() {
+            if let (true, Gets::Refill(filled, Some(other))) = (probing.get(), plan.gets) {
+                if active && asked.is_none() {
+                    let n = [other, filled][early.len()];
+                    asked = Some((n, rounds.get(n), Vec::new()));
+                }
+                if let Some((n, id, bytes)) = asked.as_mut()
+                    && let Some(outcome) = rounds.fetched(*id, bytes)
+                {
+                    early.push((*n, got(outcome, bytes)));
+                    asked = None;
+                    probing.set(early.len() < 2);
+                }
+            } else if waits.get() || asked.is_some() {
                 if waits.get() && active && asked.is_none() {
                     let turn = early.len() % keys.len();
                     let n = match turn % 2 {
@@ -524,7 +537,7 @@ fn live<'w>(
                     }
                     asked = None;
                 }
-            } else if !checks_done.get() && !matches!(plan.gets, Gets::Cut(_) | Gets::Refill(_)) {
+            } else if !checks_done.get() && !matches!(plan.gets, Gets::Cut(_) | Gets::Refill(..)) {
                 if active && pending.is_none() && served.len() + odd.len() < keys.len() {
                     let n = keys[served.len() + odd.len()];
                     pending = Some((n, rounds.get(n), Vec::new()));
@@ -566,7 +579,7 @@ fn live<'w>(
                 ended.set(owed > turns);
             }
             let live = owner.readiness() == crate::storage::Readiness::Live;
-            if let Gets::Refill(n) = plan.gets
+            if let Gets::Refill(n, probed) = plan.gets
                 && !ended.get()
                 && live
                 && duties.open == Open::Opened
@@ -587,8 +600,10 @@ fn live<'w>(
                             Err(refusal) => Some(Err(format!("{refusal:?}"))),
                         };
                         ended.set(filled.as_ref().is_some_and(Result::is_err));
+                        probing.set(matches!(filled, Some(Ok(()))) && probed.is_some());
                         refill = filled.map(|filled| (filled, false));
                     }
+                    Some((Ok(()), false)) if probing.get() => {}
                     Some((Ok(()), false)) => {
                         let mut budget = WorkBudget::new(1 << 20);
                         let removal = owner.invalidate(&key, 4, &mut budget);

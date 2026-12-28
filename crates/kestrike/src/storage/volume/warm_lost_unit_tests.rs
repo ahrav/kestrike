@@ -69,7 +69,7 @@ fn attached_with(
     let record = manifest(named, 0, ancestry, authority.session.generation().get());
     let source = WarmSource::new(&record, layout, &authority.session, &fenced(&[]));
     authority.warm = source.map(Box::new);
-    authority.capturing(captures);
+    authority.capturing(captures.then_some(u64::MAX));
     let (mut volume, control) = super::super::super::super::volume_fixture::attach_under(
         &storage, &buffers, store, authority,
     )
@@ -464,7 +464,7 @@ fn a_failed_read_of_several_units_whose_units_each_read_alone_loads_the_whole_sl
 fn every_window_fails(
     media: (&Media, NamedCheckpoint, Layout),
     buffer_len: u32,
-    misread: Option<u64>,
+    mut alone: impl FnMut(u64) -> Option<Fault>,
 ) -> (Attached, Vec<u32>, usize) {
     let slot = slot_start(media.1, &media.2);
     let ended = attached(
@@ -473,7 +473,7 @@ fn every_window_fails(
         (buffer_len, true, &[]),
         |start, len| match len > UNIT as u32 {
             true => Some(UNREADABLE),
-            false => (Some(start) == misread).then_some(Fault::CorruptSuccess),
+            false => alone(start),
         },
         untouched,
     );
@@ -500,7 +500,7 @@ fn a_slot_whose_every_window_fails_reads_the_units_of_four_windows_alone_and_hol
         names.sort_unstable();
         names
     };
-    let (whole, windows, alone) = every_window_fails((&store, named, layout), 16_384, None);
+    let (whole, windows, alone) = every_window_fails((&store, named, layout), 16_384, |_| None);
     assert!(
         (2..=4).contains(&windows.len()),
         "premise: windows of four units: {windows:?}"
@@ -513,16 +513,35 @@ fn a_slot_whose_every_window_fails_reads_the_units_of_four_windows_alone_and_hol
     assert_eq!((alone, whole.warm.first_damage), (units, None));
     assert_eq!(names(&whole.warm), windows);
 
-    let misread = slot_start(named, &layout) + 6 * UNIT;
-    let (twice, ..) = every_window_fails((&store, named, layout), 16_384, Some(misread));
-    assert_eq!(
-        (twice.outcome, twice.resident, twice.warm.failed_units),
-        (MetadataOutcome::Unloadable(LoadRefusal::Unreadable), 0, 0),
-        "a confirming read of several units that fails holds the load"
-    );
-    assert!(twice.warm.unread_units > 1, "{:?}", twice.warm);
+    let damaged = slot_start(named, &layout) + 6 * UNIT;
+    for confirms in [true, false] {
+        let mut read = 0;
+        let (twice, _, alone) = every_window_fails((&store, named, layout), 16_384, |start| {
+            let own = start == damaged;
+            read += usize::from(own);
+            own.then_some(match confirms || read == 1 {
+                true => Fault::CorruptSuccess,
+                false => UNREADABLE,
+            })
+        });
+        assert_eq!(
+            (read, twice.replacing, twice.writes),
+            (2, false, 0),
+            "the unit that failed its check is read again by one command over it alone: {confirms}"
+        );
+        let ends = (twice.outcome, twice.resident, twice.warm.failed_units);
+        if confirms {
+            assert_eq!(ends, (MetadataOutcome::Open, WIDE - ROWS, 1));
+            assert_eq!((alone, twice.warm.unread_units), (units + 1, 0));
+        } else {
+            let held = MetadataOutcome::Unloadable(LoadRefusal::Unreadable);
+            assert_eq!(ends, (held, 0, 0), "a failed confirming command holds");
+            assert!(twice.warm.unread_units >= 1, "{:?}", twice.warm);
+            assert!(alone <= units + 1, "{:?}", twice.reads);
+        }
+    }
 
-    let (above, windows, alone) = every_window_fails((&store, named, layout), 8192, None);
+    let (above, windows, alone) = every_window_fails((&store, named, layout), 8192, |_| None);
     assert!(
         windows.len() > 4,
         "premise: windows of two units: {windows:?}"
@@ -657,45 +676,54 @@ fn misread_alone(at: u64, mut times: usize) -> impl FnMut(u64, u32) -> Option<Fa
 }
 
 #[test]
-fn a_lost_unit_beside_a_misread_one_in_one_read_window_holds_on_the_failed_confirming_read() {
+fn a_lost_unit_beside_a_damaged_one_in_one_read_window_costs_the_rows_of_both_and_beside_a_misread_one_holds()
+ {
     let (store, _, named, layout) = wide_checkpoint();
     let before = store.borrow().clone();
     let slot = slot_start(named, &layout);
-    let (lost, misread) = (slot + 5 * UNIT, slot + 6 * UNIT);
+    let (lost, checked) = (slot + 5 * UNIT, slot + 6 * UNIT);
     let retries = wide(|_| {}).metadata_retries as usize;
-    for times in [1, usize::MAX] {
-        let mut wrong = misread_alone(misread, times);
+    for (times, ends) in [
+        (usize::MAX, (MetadataOutcome::Open, WIDE - 2 * ROWS, true)),
+        (
+            1,
+            (
+                MetadataOutcome::Unloadable(LoadRefusal::Unreadable),
+                0,
+                false,
+            ),
+        ),
+    ] {
+        let mut wrong = misread_alone(checked, times);
         let plant =
             |start, len| covering(lost, UNREADABLE)(start, len).or_else(|| wrong(start, len));
         let media = (&store, named, layout);
         let ended = attached(wide(|_| {}), media, (16_384, true, &[]), plant, untouched);
-        let both = |&&(start, len): &&(u64, u32)| start <= lost && misread < start + u64::from(len);
-        let (_, len) = *ended
-            .reads
-            .iter()
-            .find(both)
-            .expect("premise: one read window holds both units");
+        let both = |&&(start, len): &&(u64, u32)| start <= lost && checked < start + u64::from(len);
+        let windows = ended.reads.iter().filter(both).count();
+        assert_eq!(windows, 1, "premise: one read window holds both units");
+        let own = |unit: u64| {
+            let alone = |read: &&(u64, u32)| **read == (unit, UNIT as u32);
+            ended.reads.iter().filter(alone).count()
+        };
         assert_eq!(
-            (ended.reads_of(lost), ended.reads_of(misread)),
-            (retries + 3, 3),
-            "the lost unit takes the window's two reads and its budget of reads alone, and the misread one the \
-             window's two reads and one alone"
+            (own(lost), own(checked)),
+            (retries + 1, 2),
+            "misread {times} times: the lost unit takes its budget of reads alone, and the confirming command covers \
+             the unit that failed its check"
         );
         assert_eq!(
-            (ended.outcome, ended.readiness, ended.resident),
-            (
-                MetadataOutcome::Unloadable(LoadRefusal::Unreadable),
-                State::Withheld,
-                0
-            ),
+            (ended.outcome, ended.resident, ended.replacing),
+            ends,
             "misread {times} times"
         );
-        assert_eq!((ended.writes, ended.replacing), (0, false));
+        assert_eq!(ended.writes, 0);
         let warm = ended.warm;
+        let damaged = u32::from(times > 1);
         assert_eq!(
             (warm.failed_units, warm.unread_units, warm.disputed_units),
-            (0, len / UNIT as u32, 0),
-            "each unit of the window that the confirming read covers is unread"
+            (damaged, 2 - damaged, 1 - damaged),
+            "misread {times} times"
         );
         assert_eq!(warm.second_reads, 1);
     }

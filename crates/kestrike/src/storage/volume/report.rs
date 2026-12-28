@@ -133,6 +133,7 @@ pub struct WarmReport {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct FailedReads {
+    pub any: bool,
     /// `first_units` names each distinct failed range by its first unit.
     pub first_units: [Option<u32>; SPLIT_WINDOWS],
 }
@@ -323,9 +324,10 @@ impl Recorder {
         self.report.suffix_overlong = load.suffix.overlong;
     }
 
-    pub(super) fn warm_read_alone(&mut self, first_units: &[u32]) {
-        let named = &mut self.report.warm.failed_reads.first_units;
-        for (name, unit) in named.iter_mut().zip(first_units) {
+    pub(super) fn warm_failed_reads(&mut self, failed: bool, alone: &[u32]) {
+        let failed_reads = &mut self.report.warm.failed_reads;
+        failed_reads.any |= failed;
+        for (name, unit) in failed_reads.first_units.iter_mut().zip(alone) {
             *name = Some(*unit);
         }
     }
@@ -338,7 +340,7 @@ impl Recorder {
         let report = &self.report;
         let caused = report.cause.is_some_and(LoadCause::droppable);
         let warm = &report.warm;
-        let read = warm.unread_units == 0 && warm.failed_reads.count() == 0;
+        let read = warm.unread_units == 0 && !warm.failed_reads.any;
         caused && read && report.suffix_missed == 0
     }
 

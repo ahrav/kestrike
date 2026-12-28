@@ -550,12 +550,16 @@ struct Progress {
     until_us: Option<u64>,
 }
 
+pub(super) fn progress_until(started_us: Option<u64>) -> Option<u64> {
+    started_us.map(|started| started.saturating_add(PROGRESS_US))
+}
+
 impl Progress {
     fn behind(started_us: Option<u64>) -> Self {
         Self {
             done: 0,
             due_us: started_us.map_or(0, |started| started.saturating_add(STATUS_US)),
-            until_us: started_us.map(|started| started.saturating_add(PROGRESS_US)),
+            until_us: progress_until(started_us),
         }
     }
 

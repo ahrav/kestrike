@@ -643,7 +643,7 @@ fn staged_on<D: crate::storage::Disk, C, R>(
     let clock_reads = Rc::new(Cell::new(0));
     let serving = Counted(serving, Rc::clone(&clock_reads));
     let (mut tenure, control) = recover(&arena, &lent, Box::new(serving));
-    tenure.capturing(CAPTURES.get());
+    tenure.capturing(CAPTURES.get().then_some(u64::MAX));
     let mut renewal = records.as_mut().map(crate::host::renewal::Renewal::new);
     let given = tenure.warm().map(crate::storage::WarmSource::named);
     let storage = make();

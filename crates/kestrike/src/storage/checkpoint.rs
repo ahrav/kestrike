@@ -65,11 +65,11 @@ use super::device::{BlockWrite, DeviceRange};
 use super::ledger::EngineBudget;
 use super::record::Crc32c;
 use super::recovery::LoadLimits;
+use super::recovery::checkpoint::{Alone, Counted, Members, encode_counted};
 pub use super::recovery::checkpoint::{
     Checkpoint, Chunk, Cut, Damage, Done, EncodeRefusal, Loaded, ROW_LEN, Reread, SlotDecode,
     SlotLoad, UNIT_LEN, UnitDamage, Units, Work, encode, key, rows, run, units,
 };
-use super::recovery::checkpoint::{Counted, Members, encode_counted};
 use super::recovery::delta::blocks as delta_blocks;
 pub use super::recovery::delta::removes_a_block;
 use super::recovery::delta_replay::{bytes as replay_bytes, region_end, replayed};
@@ -1790,8 +1790,9 @@ pub struct SlotReader {
     runs: Vec<(u64, u64)>,
     blocks: Vec<(DeviceRange, u64)>,
     budget: Option<u32>,
+    until: u64,
     splits: Vec<Split>,
-    lost: Vec<u32>,
+    failing: usize,
     split_windows: usize,
     read_alone: Vec<u32>,
 }
@@ -1800,6 +1801,14 @@ struct Split {
     first: u32,
     bytes: Vec<u8>,
     units: Vec<UnitRead>,
+    confirms: bool,
+}
+
+impl Split {
+    fn closed(&self) -> bool {
+        let open = |unit: &UnitRead| matches!(unit, UnitRead::Due(_) | UnitRead::Outstanding(_));
+        !self.units.iter().any(open)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1986,17 +1995,31 @@ impl SlotReader {
             runs,
             blocks: Vec::new(),
             budget: None,
+            until: 0,
             splits: Vec::new(),
-            lost: Vec::new(),
+            failing: 0,
             split_windows: 0,
             read_alone: Vec::new(),
         })
     }
 
-    pub(in crate::storage) fn reading_units(mut self, retries: u32) -> Self {
+    pub(in crate::storage) fn reading_units(mut self, retries: u32, until: u64) -> Self {
         let data_units = (self.end - self.start) / IO_UNIT as u64 - 1;
         self.budget = (data_units > 1).then(|| retries.saturating_add(1));
+        self.until = until;
         self
+    }
+
+    pub(in crate::storage) fn expire(&mut self, now: u64) {
+        if now <= self.until || self.budget.is_none() {
+            return;
+        }
+        self.hold();
+        for unit in self.splits.iter_mut().flat_map(|split| &mut split.units) {
+            if let UnitRead::Outstanding(failures) = unit {
+                *failures = (*failures).max(1);
+            }
+        }
     }
 
     pub(in crate::storage) fn read_alone(&self) -> &[u32] {
@@ -2099,13 +2122,38 @@ impl SlotReader {
         let mut bytes = self.decode.spare();
         bytes.reserve_exact(len);
         bytes.resize(len, 0);
-        let due = UnitRead::Due(u32::from(count == 1));
+        let due = match count {
+            1 => self.failed_alone(0),
+            _ => UnitRead::Due(0),
+        };
         self.splits.push(Split {
             first,
             bytes,
             units: vec![due; count as usize],
+            confirms: false,
         });
         self.settled(self.splits.len() - 1)
+    }
+
+    fn failed_alone(&mut self, failures: u32) -> UnitRead {
+        self.failing += usize::from(failures == 0);
+        let cap = LOST_UNITS.min(self.read_len as usize / IO_UNIT);
+        match self.budget {
+            Some(budget) if self.failing <= cap => match failures + 1 >= budget {
+                true => UnitRead::Lost,
+                false => UnitRead::Due(failures + 1),
+            },
+            _ => UnitRead::Unread,
+        }
+    }
+
+    fn hold(&mut self) {
+        self.budget = None;
+        for unit in self.splits.iter_mut().flat_map(|split| &mut split.units) {
+            if let UnitRead::Due(_) = unit {
+                *unit = UnitRead::Unread;
+            }
+        }
     }
 
     fn unit_ended(&mut self, at: usize, place: usize, ended: Ended) -> Taken {
@@ -2113,52 +2161,37 @@ impl SlotReader {
         let UnitRead::Outstanding(failures) = split.units[place] else {
             unreachable!("a terminal names a unit read that is outstanding")
         };
-        split.units[place] = match ended {
+        let read = match ended {
             Ended::Read(bytes) if failures == 0 && bytes.len() >= UNIT_LEN => {
                 split.bytes[place * UNIT_LEN..][..UNIT_LEN].copy_from_slice(&bytes[..UNIT_LEN]);
                 UnitRead::Read
             }
-            Ended::Read(_) | Ended::Failed => UnitRead::Unread,
-            Ended::Unreadable => UnitRead::Due(failures + 1),
+            Ended::Unreadable if !split.confirms => self.failed_alone(failures),
+            Ended::Read(_) | Ended::Failed | Ended::Unreadable => UnitRead::Unread,
         };
+        self.splits[at].units[place] = read;
         self.settled(at)
     }
 
     fn settled(&mut self, at: usize) -> Taken {
-        let cap = LOST_UNITS.min(self.read_len as usize / IO_UNIT);
-        let split = &mut self.splits[at];
-        for (unit, read) in (split.first..).zip(&mut split.units) {
-            let spent =
-                |budget: u32| matches!(read, UnitRead::Due(failures) if *failures >= budget);
-            if self.budget.is_some_and(spent) {
-                let lost = self.lost.len() < cap;
-                if lost {
-                    self.lost.push(unit);
-                }
-                *read = match lost {
-                    true => UnitRead::Lost,
-                    false => UnitRead::Unread,
-                };
-            }
-        }
+        let split = &self.splits[at];
         let holds = split.units.contains(&UnitRead::Unread)
             || (split.first == 0 && split.units[0] == UnitRead::Lost);
         if holds {
-            self.budget = None;
+            self.hold();
         }
-        if self.budget.is_none() {
-            let due = |unit: &&mut UnitRead| matches!(unit, UnitRead::Due(_));
-            (split.units.iter_mut().filter(due)).for_each(|unit| *unit = UnitRead::Unread);
+        match self.splits[at].closed() {
+            true => Taken::window(self.close(at)),
+            false => Taken::Split,
         }
-        let open = |unit: &UnitRead| matches!(unit, UnitRead::Due(_) | UnitRead::Outstanding(_));
-        if split.units.iter().any(open) {
-            return Taken::Split;
-        }
+    }
+
+    fn close(&mut self, at: usize) -> Option<Work> {
         let Split {
             first,
             bytes,
             units,
-            ..
+            confirms,
         } = self.splits.swap_remove(at);
         let of = |class: UnitRead| {
             let places = (first..)
@@ -2168,10 +2201,31 @@ impl SlotReader {
         };
         let range = (first, units.len() as u32);
         let classes = (of(UnitRead::Lost), of(UnitRead::Unread));
-        if classes.0.is_empty() && classes.1.is_empty() {
+        if !confirms && classes.0.is_empty() && classes.1.is_empty() {
             self.read_alone.push(first);
         }
-        Taken::window(self.decode.window_of(range, bytes, classes))
+        self.decode.window_of(range, bytes, classes)
+    }
+
+    fn confirm_alone(&mut self, first: u32, count: u32, alone: Alone) -> Option<DeviceRange> {
+        let due = match self.budget {
+            Some(_) => UnitRead::Due(0),
+            None => UnitRead::Unread,
+        };
+        let class = |unit: u32| match unit {
+            unit if alone.failed.contains(&unit) => due,
+            unit if alone.lost.contains(&unit) => UnitRead::Lost,
+            unit if alone.unread.contains(&unit) => UnitRead::Unread,
+            _ => UnitRead::Read,
+        };
+        let units = (first..first + count).map(class).collect();
+        self.splits.push(Split {
+            first,
+            bytes: alone.bytes,
+            units,
+            confirms: true,
+        });
+        self.unit_read()
     }
 
     fn reread(&mut self, held: usize) -> Option<DeviceRange> {
@@ -2190,6 +2244,9 @@ impl SlotReader {
         };
         match self.decode.take_reread(free)? {
             Reread::Units { first, count } => {
+                if let Some(alone) = self.decode.take_alone(first) {
+                    return self.confirm_alone(first, count, alone);
+                }
                 let at = self.start + u64::from(first) * unit;
                 let range =
                     DeviceRange::new(at, count * unit as u32).expect("a slot read is in range");
@@ -2248,7 +2305,7 @@ impl SlotReader {
         let bytes = match ended {
             Ended::Read(bytes) => {
                 if bytes.len() < count as usize * UNIT_LEN {
-                    self.budget = None;
+                    self.hold();
                 }
                 bytes
             }
@@ -2256,7 +2313,7 @@ impl SlotReader {
                 return self.split(first, count);
             }
             Ended::Failed | Ended::Unreadable => {
-                self.budget = None;
+                self.hold();
                 Vec::new()
             }
         };
@@ -2264,7 +2321,7 @@ impl SlotReader {
     }
 
     pub fn waits(&self) -> bool {
-        self.decode.waits()
+        self.decode.waits() || self.splits.iter().any(Split::closed)
     }
 
     pub(crate) fn stated_in(
@@ -2282,6 +2339,12 @@ impl SlotReader {
 
     #[must_use]
     pub fn resume(&mut self) -> Option<Work> {
+        while let Some(at) = self.splits.iter().position(Split::closed) {
+            let window = self.close(at);
+            if window.is_some() {
+                return window;
+            }
+        }
         self.decode.resume()
     }
 

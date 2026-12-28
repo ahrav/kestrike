@@ -563,7 +563,7 @@ fn read_slot(
         (READ_LEN, WINDOWS),
     )
     .unwrap()
-    .reading_units(2);
+    .reading_units(2, u64::MAX);
     let at = |unit: u32| slot_start(named.slot) + u64::from(unit) * UNIT_LEN as u64;
     while let Some(range) = reader.next_read() {
         let start = range.start() as usize;
@@ -757,24 +757,18 @@ fn torn_run(write: BlockWrite, landing: Option<u64>) -> Vec<u32> {
         let what = format!("{write:?} {landing:?}: unit {unit} of the torn run");
         let load = read_slot(write, &prefix, torn, entries.len(), Some(unit));
         let damage = load.damage.as_ref().expect("the unread unit");
-        assert!(damage.failed.is_empty(), "{what}");
-        match damaged.iter().any(|at| *at != unit) {
+        let others: Vec<u32> = (damaged.iter().copied()).filter(|&at| at != unit).collect();
+        let gone: Vec<u32> = others.iter().copied().chain([unit]).collect();
+        let kept = outside_units(&entries, &gone);
+        assert_eq!(damage.failed, others, "{what}");
+        match kept.is_empty() {
             true => {
-                let units: Vec<u32> = (0..RUN).collect();
-                assert_eq!(
-                    (&load.lost[..], &damage.unread),
-                    (&[][..], &units),
-                    "{what}"
-                );
-                assert!(!load.installable(), "{what}: the confirming read fails");
+                assert_eq!((&load.lost[..], &damage.unread[..]), (&[][..], &[unit][..]));
+                assert!(!load.installable(), "{what}: no whole entry is left");
             }
             false => {
                 assert_eq!((&load.lost[..], &damage.unread[..]), (&[unit][..], &[][..]));
-                assert_eq!(
-                    loaded(load.load()),
-                    outside_units(&entries, &[unit]),
-                    "{what}"
-                );
+                assert_eq!(loaded(load.load()), kept, "{what}");
             }
         }
     }

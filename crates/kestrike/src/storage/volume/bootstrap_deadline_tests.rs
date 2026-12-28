@@ -48,6 +48,7 @@ struct Submitted {
     token: CommandToken,
     reads: bool,
     start: u64,
+    len: u32,
 }
 
 fn submissions(control: &SimControl) -> Vec<Submitted> {
@@ -62,6 +63,7 @@ fn submissions(control: &SimControl) -> Vec<Submitted> {
                 token,
                 reads: operation == Operation::Read,
                 start: device.start(),
+                len: device.byte_len(),
             }),
             _ => None,
         })
@@ -418,7 +420,7 @@ fn fallback_drops(
         outcome: volume.metadata_outcome(),
         cause: warm.cause,
         unread_units: warm.unread_units,
-        failed_reads: warm.failed_reads.count(),
+        failed_read: warm.failed_reads.any,
         unread_blocks: warm.suffix_missed,
         authority: volume.authority_state(),
         identity: identity(record, volume.format_id()),
@@ -589,14 +591,16 @@ fn each_kind_of_bootstrap_command_held_past_the_bound_ends_the_open_held_and_dec
         (1, TICK),
         |storage, volume, control| {
             let source = volume.metadata.warm_source.as_mut();
-            (source.expect("premise: the warm source").0).capturing(true);
+            (source.expect("premise: the warm source").0).capturing(Some(u64::MAX));
             held_past(storage, volume, control, None, |_, before, submitted| {
-                let again = |earlier: &Submitted| earlier.start == submitted.start;
-                let alone = slot_read(submitted) && before.iter().any(again);
-                if slot_read(submitted) && !alone {
+                let one = IO_UNIT as u32;
+                let failed = before.iter().any(|earlier| {
+                    slot_read(*earlier) && earlier.len > one && earlier.start == submitted.start
+                });
+                if slot_read(submitted) && submitted.len > one {
                     control.fault(submitted.token, unreadable);
                 }
-                alone
+                slot_read(submitted) && submitted.len == one && failed
             })
         },
     );

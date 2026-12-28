@@ -406,7 +406,7 @@ fn the_report_carries_each_recorded_value_in_its_own_field() {
     load.disputed_units = 17;
     load.second_reads = 18;
     let mut recorder = Recorder::default();
-    recorder.warm_read_alone(&[64, 0]);
+    recorder.warm_failed_reads(true, &[64, 0]);
     recorder.warm_load(&load);
     recorder.warm_converted(11, 18);
     recorder.warm_installed(12);
@@ -438,6 +438,7 @@ fn the_report_carries_each_recorded_value_in_its_own_field() {
                 failed_units: 1,
                 unread_units: 2,
                 failed_reads: super::report::FailedReads {
+                    any: true,
                     first_units: [Some(64), Some(0), None, None],
                 },
                 first_damage: Some(first),
