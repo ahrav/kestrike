@@ -3,9 +3,9 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 87 |
+| Revision | 88 |
 | Status | DRAFT |
-| Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it, so the procedure ends without waiting for it to take one. |
+| Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it: the new host takes standby roles as shards need them and owns a shard only behind a takeover or a handoff. So the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md); a shard of single reach has none, and [step I1 of RB-blocker](RB-blocker.md#step-i1-read-the-owners-instance) takes it) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
 | Entry conditions | The host is reachable and serves. |
 | Global abort | A step would remove a host from the directory, reuse a host number or an instance, or retire the host while a shard record names it owner, or while its owner or standby processes still run. |
@@ -624,7 +624,7 @@ For the shard of each role, the named host:
    case unless it matches an exception above or the restart diagnostic with `entries.recovery.store` `refused`
    instead of `unknown`;
 6. has role room, counting the roles this list has already given it: fewer standby roles than
-   `standbys_per_host_max` (read from `{config}`; 6 when the file leaves the default), where a standby role is a
+   `standbys_per_host_max` (read from `{config}`; 10 when the file leaves the default), where a standby role is a
    census entry that names it, or a record that names it standby while the shard's census entry names another host
    and it holds a live attach of that shard's active volume (read the volume record as
    [RB-attach-slots](RB-attach-slots.md) step 1 does). A record that names it standby over an ended, detached,
