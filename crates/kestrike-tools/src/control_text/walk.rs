@@ -1,6 +1,6 @@
 //! A lookup follows every direct declaration, so one test id can reach the same file twice.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
@@ -476,9 +476,11 @@ struct Scanned {
 /// The declarations of each name in each scope text, read once: a text's masked code and inline
 /// modules on its first lookup, and a name's declarations in it on that name's first lookup by
 /// each [`Walk`]. The text, name, and walk determine the declarations, so callers can reuse one
-/// `Declared` across walks.
+/// `Declared` across walks. The texts are kept in their order: a lookup compares a text with
+/// kept ones as far as their first difference, where a hash would read the whole text at each
+/// level of each walk.
 #[derive(Default)]
-pub(crate) struct Declared(HashMap<String, Scanned>);
+pub(crate) struct Declared(BTreeMap<String, Scanned>);
 
 impl Declared {
     fn scanned(&mut self, body: &str) -> &mut Scanned {
