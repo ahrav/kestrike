@@ -105,6 +105,10 @@ fn an_unset_clock_word_names_the_shipped_provider_and_a_word_outside_the_two_is_
     }
     assert!(Clocks::under(Provider::Segment, Box::new(|| false)).shipped());
     assert!(!Clocks::under(Provider::Scripted, Box::new(|| false)).shipped());
+    let late = Clocks::under(Provider::Segment, Box::new(|| true));
+    let cut = late.draw(1).expect_err("the command's limit ends the draw");
+    assert_eq!(cut.what, "limit", "under hands the limit to the draw");
+    assert!(Clocks::under(Provider::Scripted, Box::new(|| true)).draw(1).is_ok());
 }
 
 #[test]
@@ -389,6 +393,78 @@ fn the_input_check_takes_the_product_s_shape_and_the_workload_s_count_where_no_r
     let refused = checked(&[]).err().expect("more in flight than the shape reads");
     let named = format!("read_ops {} is below rates.concurrency {above}", above - 1);
     assert!(refused.ends_with(&named), "{refused}");
+}
+
+#[test]
+fn the_fills_word_is_a_count_in_the_concurrency_s_range_that_the_plan_carries_beside_a_shape() {
+    use super::inputs_tests::{admitted, given};
+    use super::measure::{FILLS_RULE, FILLS_SHAPED, SEALED_FILLS, cell_checked, fills_named};
+    use super::measure_tests::on_low_cpus;
+    use super::shape::Record;
+    let worded = |word: Option<&'static str>| {
+        move |asked: &str| (asked == "KESTRIKE_CELL_FILLS_IN_FLIGHT").then_some(word?.into())
+    };
+    assert_eq!(fills_named(&worded(None)), Ok(None));
+    for (word, count) in [("1", 1), ("32", 32), ("1024", 1024), ("0032", 32)] {
+        assert_eq!(fills_named(&worded(Some(word))), Ok(Some(count)), "{word}");
+    }
+    for word in ["", "0", "1025", "+4", "4 ", "four", "-1", "4294967297"] {
+        let refused = format!("KESTRIKE_CELL_FILLS_IN_FLIGHT: {word}: {FILLS_RULE}");
+        assert_eq!(fills_named(&worded(Some(word))), Err(refused), "{word:?}");
+    }
+    let range = format!("1 to {}", super::inputs::CONCURRENCY_MAX);
+    assert!(FILLS_RULE.ends_with(&range), "{FILLS_RULE}");
+
+    let scratch = Scratch::new();
+    let whole = admitted(&scratch);
+    let path = whole.get("KESTRIKE_CELL_WORKLOAD").unwrap().clone();
+    let made = std::fs::read_to_string(&path).unwrap();
+    let checked = |changes: &[(&str, &str)]| {
+        let changed = given(&whole, changes);
+        on_low_cpus(|| cell_checked(&|name| changed.get(name).cloned().map(Into::into)))
+    };
+    let refusal = |changes: &[(&str, &str)]| checked(changes).err().expect("a refusal");
+    let tuning = ("CLASS", "characterization");
+    let named = |count: &str, rule: &str| format!("KESTRIKE_CELL_FILLS_IN_FLIGHT: {count}: {rule}");
+    let targets = scratch.path().join("targets.json");
+    std::fs::write(&targets, "{}").unwrap();
+    let targets = ("TARGETS", targets.to_str().unwrap());
+    let sealed = refusal(&[("CLASS", "candidate"), targets, ("FILLS_IN_FLIGHT", "6")]);
+    assert_eq!(sealed, named("6", SEALED_FILLS), "candidate");
+    for class in ["baseline", "noise"] {
+        let sealed = refusal(&[("CLASS", class), ("FILLS_IN_FLIGHT", "6")]);
+        assert_eq!(sealed, named("6", SEALED_FILLS), "{class}");
+    }
+    assert_eq!(
+        refusal(&[tuning, ("FILLS_IN_FLIGHT", "6")]),
+        named("6", FILLS_SHAPED),
+        "a kind the product selects no shape for, and no record"
+    );
+    assert_eq!(checked(&[tuning]).unwrap().plan.fills, None);
+
+    let kinded = made.replace("\"kind\":\"made\"", "\"kind\":\"ebs\"");
+    assert_ne!(kinded, made);
+    std::fs::write(&path, &kinded).unwrap();
+    let reads = Record::selected("ebs").unwrap().unwrap().values().read_ops;
+    let unset = checked(&[tuning]).unwrap();
+    assert_eq!((unset.plan.fills, unset.plan.storing()), (None, unset.plan.shape.clone()));
+    for count in [1, 6, reads + 24] {
+        let word = count.to_string();
+        let read = checked(&[tuning, ("FILLS_IN_FLIGHT", &word)]).unwrap();
+        assert_eq!(read.plan.fills, Some(count));
+        let slots = unset.plan.shape.concurrency;
+        assert_eq!(read.plan.shape.concurrency, slots, "the workload's own count stands");
+        assert_eq!(read.plan.shape.record, unset.plan.shape.record);
+        assert_eq!(read.plan.storing().concurrency, count.max(slots), "{count}");
+    }
+    let largest = unset.plan.shape.largest().unwrap();
+    let staged = super::ops::STAGED_LIMIT;
+    assert!(1023 * largest <= staged && 1024 * largest > staged, "{largest}");
+    let over = refusal(&[tuning, ("FILLS_IN_FLIGHT", "1024")]);
+    let rule = format!(
+        "a count whose fills of {largest} bytes stage at most the owner's bound of {staged} bytes together"
+    );
+    assert_eq!(over, named("1024", &rule));
 }
 
 #[test]

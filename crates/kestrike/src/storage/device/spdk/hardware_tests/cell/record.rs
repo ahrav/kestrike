@@ -131,6 +131,7 @@ pub(crate) struct Attached {
     pub(crate) notes: Vec<Note>,
     pub(crate) pool_bytes: Option<u64>,
     pub(crate) concurrency: Option<u32>,
+    pub(crate) fills_in_flight: Option<u32>,
 }
 
 pub(crate) const JOURNAL: &str = "closed";
@@ -147,6 +148,7 @@ impl Attached {
             notes: Vec::new(),
             pool_bytes: None,
             concurrency: None,
+            fills_in_flight: None,
         }
     }
 
@@ -387,6 +389,8 @@ fn ended_with(
     record["pool_bytes"] = json!(attached.pool_bytes);
     let slots = ran.map(|ran| ran.concurrency).or(attached.concurrency);
     record["concurrency"] = json!(slots);
+    let fills = ran.map(|ran| ran.fills).or(attached.fills_in_flight);
+    record["fills_in_flight"] = json!(fills);
     record["journal"] = json!(JOURNAL);
     let closed: Vec<&str> = ran.map_or(Vec::new(), |ran| {
         ran.busy.iter().map(|(phase, _)| *phase).collect()
