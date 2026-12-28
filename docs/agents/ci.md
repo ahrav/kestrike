@@ -2180,7 +2180,10 @@ when the step's test selection or the nightly pin changes.
   kernel, `ip`
   with JSON output, `unshare`, `mount`, `umount`, the dummy and veth link
   types, IPv6 with policy routing, and user, network and mount
-  namespaces; a guest without them fails the lane. A measured run over 360
+  namespaces; a guest without them fails the lane. Each namespace child
+  also mounts a tmpfs of its own at `/run`, where a replay's route-step
+  lock lies, so the guest's kernel takes a tmpfs mount inside a user
+  namespace. A measured run over 360
   seconds needs a separately reviewed
   harness-bound change. The lane step holds two 15-minute listings, the
   15-minute build, and the guest deadline plus one minute; the job adds the
