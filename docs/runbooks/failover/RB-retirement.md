@@ -1391,8 +1391,9 @@ one page together: step F1 reads every shard of the zone.
     the volume's listing omits its instance (`fence_ends` in `crates/kestrike/src/failover/zone_loop/plan.rs`, which
     the plan and the end's own check both ask). The shard's row then reads
     `Enrolling` with that host; detach nothing of it, since its enrollment, once it completes, ends this reading.
-    Where the owner's host reads lost or unknown the row reads `OwnerUnknown`, no step names that host, and the fence
-    ends its attach with the others, on a refusal of a fresh age while the owner's entry reads live and on the refusal
+    Where the owner's host reads lost or unknown, no step designates that host: the row reads `OwnerUnknown`,
+    `Enrolling` with the named standby where the volume's listing omits that standby's instance, or `NoCandidate` with
+    `MoveBound` at the shard's move bound. The fence then ends the host's attach with the others, on a refusal of a fresh age while the owner's entry reads live and on the refusal
     alone behind the owner's ended entry, so the named standby's takeover follows. The
     causes that follow are read under a nomination. One of these holds the end: the listing shows the host's instance
     and omits the standby's, which is also the reading where the standby's entry binds no instance and its directory
