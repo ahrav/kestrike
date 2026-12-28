@@ -17,7 +17,7 @@
 //!   A proven quiesce ends the device's access to host memory; writes outstanding at the stop have unknown device outcomes.
 //! - After every public call, `free_slots + pending + abandoned + retired = depth`, and with one table over one arena, `pending + abandoned` equals the pools' storage plus quarantined buffers and `abandoned` equals the quarantined buffers.
 //!   The reservation commands the report counts as `reservations` lie among `pending + abandoned`.
-//! - Data submit, cancel, close and report do O(1) work; reservation buffer selection, recycling and Report lookup do O(N_resv) work. Poll handles at most min(spare, depth) terminals and one bounded pick; quiesce adds at most one driver quiesce before proven stop. The stopped drain advances its cursor past each delivered record, visiting each record once across calls. Table bookkeeping allocates nothing after construction and never waits (NO-HIT-ALLOC).
+//! - Single-buffer read and write submissions, cancel, close and report take O(1) work. Reservation buffer selection, recycling and Report lookup take O(N_resv) work. Poll handles at most min(spare, depth) terminals and one bounded pick. Quiesce adds at most one driver quiesce before proven stop. The stopped drain advances its cursor past each delivered record, visiting each record once across calls. Table bookkeeping allocates only during construction and remains nonblocking (NO-HIT-ALLOC).
 //! - Publication, extent reuse and response sending rely on one type rule: [`ReadDone`] alone presents bytes as a read result, and it covers exactly the requested length of a successful read.
 //!   A failed or quiesced read returns a plain buffer with unspecified contents.
 //!
