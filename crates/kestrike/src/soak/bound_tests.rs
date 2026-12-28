@@ -5689,6 +5689,12 @@ fn the_shipped_steps_attach_twice_under_shares_of_the_run_s_claim_and_the_device
 /// that allows such a host. The run goes on past its check, behind one read, and ends at its storage's
 /// configuration, which refuses the row's volume. The row shows that the run went on past the check and no more:
 /// the stages behind the check have no stand-in.
+///
+/// In the fifth row the policy allows the posture, and the reading shows a road on which the kernel moves a huge
+/// page. The run ends at its check on the registration's own line for such a host, behind the same one read: the
+/// check holds FRAME-HELD to the seam's reading. A run that read the host itself for that rule would pass it on a
+/// host that shows no such road, and end at its storage's configuration. In the sixth row the policy forbids the
+/// posture over the same reading: the run ends on the posture's line, which names the road in the reading.
 #[test]
 fn the_bound_run_ends_ahead_of_its_storage_where_its_policy_admits_no_address_mode_for_the_host_s_posture()
  {
@@ -5699,7 +5705,7 @@ fn the_bound_run_ends_ahead_of_its_storage_where_its_policy_admits_no_address_mo
             use super::bound::{bound_run, store_prepared};
             use super::run_lines::RecordedHost;
             use super::store::tests::shard_record;
-            use crate::native::DmaObserved;
+            use crate::native::{DmaObserved, OpenRoad, OpenRoads};
             use crate::storage::device::{DeviceClaim, Live, recorded_attach};
             const BDF: &str = "0000:5d:12.1";
             let mut setup = recorded_attach(1, Live::Recorded, BDF);
@@ -5713,6 +5719,19 @@ fn the_bound_run_ends_ahead_of_its_storage_where_its_policy_admits_no_address_mo
             let unreadable = DmaObserved {
                 guest_iommu: None,
                 vfio_no_iommu: Some(false),
+                movable: None,
+            };
+            let physical = DmaObserved {
+                guest_iommu: Some(false),
+                vfio_no_iommu: Some(true),
+                movable: None,
+            };
+            let open = DmaObserved {
+                movable: Some(OpenRoads(
+                    OpenRoad::ContiguousMemory { bytes: 128 << 20 },
+                    None,
+                )),
+                ..physical
             };
             let quick = BoundConfig {
                 raw_bytes: 0,
@@ -5729,12 +5748,9 @@ fn the_bound_run_ends_ahead_of_its_storage_where_its_policy_admits_no_address_mo
                         allow_no_iommu: false,
                         ..quick
                     },
-                    DmaObserved {
-                        guest_iommu: Some(false),
-                        vfio_no_iommu: Some(true),
-                    },
+                    physical,
                     "DMA policy: DmaPolicy { allow_no_iommu: false } admits no address mode for \
-                     DmaObserved { guest_iommu: Some(false), vfio_no_iommu: Some(true) }",
+                     DmaObserved { guest_iommu: Some(false), vfio_no_iommu: Some(true), movable: None }",
                     1,
                 ),
                 (
@@ -5744,7 +5760,7 @@ fn the_bound_run_ends_ahead_of_its_storage_where_its_policy_admits_no_address_mo
                     },
                     unreadable,
                     "DMA policy: DmaPolicy { allow_no_iommu: true } admits no address mode for \
-                     DmaObserved { guest_iommu: None, vfio_no_iommu: Some(false) }",
+                     DmaObserved { guest_iommu: None, vfio_no_iommu: Some(false), movable: None }",
                     1,
                 ),
                 (
@@ -5761,11 +5777,32 @@ fn the_bound_run_ends_ahead_of_its_storage_where_its_policy_admits_no_address_mo
                         allow_no_iommu: true,
                         ..quick
                     },
-                    DmaObserved {
-                        guest_iommu: Some(false),
-                        vfio_no_iommu: Some(true),
-                    },
+                    physical,
                     "metadata units: past the volume",
+                    1,
+                ),
+                (
+                    BoundConfig {
+                        allow_no_iommu: true,
+                        ..quick
+                    },
+                    open,
+                    "registration: Frames: no IOMMU pins a huge page here, and the kernel may move one that a \
+                     device addresses: CmaTotal: 131072 kB: take numa_cma= off the kernel's command line, add \
+                     cma=0 there and boot the host",
+                    1,
+                ),
+                (
+                    BoundConfig {
+                        allow_no_iommu: false,
+                        ..quick
+                    },
+                    open,
+                    "DMA policy: DmaPolicy { allow_no_iommu: false } admits no address mode for \
+                     DmaObserved { guest_iommu: Some(false), vfio_no_iommu: Some(true), movable: Some(no IOMMU \
+                     pins a huge page here, and the kernel may move one that a device addresses: CmaTotal: \
+                     131072 kB: take numa_cma= off the kernel's command line, add cma=0 there and boot the \
+                     host) }",
                     1,
                 ),
             ];
@@ -5832,10 +5869,12 @@ fn the_starts_check_passes_a_posture_for_which_the_policy_admits_an_address_mode
     let iommu = DmaObserved {
         guest_iommu: Some(true),
         vfio_no_iommu: Some(false),
+        movable: None,
     };
     let physical = DmaObserved {
         guest_iommu: Some(false),
         vfio_no_iommu: Some(true),
+        movable: None,
     };
     for (shown, allow_no_iommu) in [(iommu, false), (iommu, true), (physical, true)] {
         let reads = Cell::new(0);
@@ -6897,4 +6936,24 @@ fn a_close_request_that_stands_ahead_of_an_attach_ends_the_run_by_the_signal_s_n
             drop(serving);
         },
     );
+}
+
+#[test]
+fn a_soak_run_under_no_iommu_is_refused_ahead_of_its_environment_where_the_kernel_may_move_a_page()
+{
+    use crate::native::{DmaObserved, OpenRoad, OpenRoads};
+    let area = OpenRoad::ContiguousMemory { bytes: 128 << 20 };
+    let open = DmaObserved {
+        guest_iommu: Some(false),
+        vfio_no_iommu: Some(true),
+        movable: Some(OpenRoads(area, Some(OpenRoad::SoftOffline))),
+    };
+    let line = "registration: Frames: no IOMMU pins a huge page here, and the kernel may move one that a device addresses: CmaTotal: 131072 kB: take numa_cma= off the kernel's command line, add cma=0 there and boot the host; and vm.enable_soft_offline = 1: set vm.enable_soft_offline=0";
+    assert_eq!(super::bound::frames_held(open, true), Err(line.to_owned()));
+    assert_eq!(super::bound::frames_held(open, false), Ok(()));
+    let held = DmaObserved {
+        movable: None,
+        ..open
+    };
+    assert_eq!(super::bound::frames_held(held, true), Ok(()));
 }

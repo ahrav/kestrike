@@ -350,23 +350,32 @@ pub(super) fn admit(config: &SoakConfig, bound: &BoundConfig) -> Result<(), Stri
     Ok(())
 }
 
-/// The check that holds a start's DMA policy to the host's posture, which each native start of the soak makes
-/// ahead of what it builds. `observed` reads the two host observations of the registration's rule: whether the
-/// kernel's IOMMU class lists a guest IOMMU unit, and whether VFIO runs in no-IOMMU mode. The check calls it once.
-/// Where the rule admits neither address mode for the two readings under `policy`, the registration would refuse
-/// whichever mode the environment chose, behind what the start builds and behind the environment's
-/// initialization, so the start ends at the check. A posture that passes can still be refused at the
-/// registration: the rule admits one address mode for it, and the environment chooses the effective one.
+/// The check that holds a start's DMA policy and FRAME-HELD to the host's posture, which each native start of the
+/// soak makes ahead of what it builds. `observed` reads the host's posture: whether the kernel's IOMMU class
+/// lists a guest IOMMU unit, whether VFIO runs in no-IOMMU mode, and, where the two show a host with no IOMMU,
+/// the roads on which its kernel may move a huge page. The check calls it once and holds both rules to that one
+/// reading.
+///
+/// FRAME-HELD is asked first ([`frames_held`]). The rule of the address modes behind it
+/// ([`DmaObserved::admitted`]) refuses a host that FRAME-HELD refuses as well, so the first call is what gives
+/// that refusal its own line, the registration's. Where the rule admits neither address mode for the reading
+/// under `policy`, the registration would refuse whichever mode the environment chose, behind what the start
+/// builds and behind the environment's initialization, so the start ends at the check. A posture that passes can
+/// still be refused at the registration: the rule admits one address mode for it, and the environment chooses
+/// the effective one.
 ///
 /// # Errors
 ///
-/// The line of a posture for which the rule admits no address mode under `policy`. It names the policy and both
-/// readings.
+/// - The registration's own line for a host whose kernel may move a huge page, `registration: Frames: ` and what
+///   stood, where `policy` allows a host with no IOMMU.
+/// - The line of a posture for which the rule admits no address mode under `policy`. It names the policy and the
+///   reading.
 pub(super) fn posture_admitted(
     observed: impl FnOnce() -> DmaObserved,
     policy: DmaPolicy,
 ) -> Result<(), String> {
     let observed = observed();
+    frames_held(observed, policy.allow_no_iommu)?;
     if observed.admitted(policy) {
         return Ok(());
     }
@@ -712,8 +721,10 @@ pub(super) fn storage_indexed<P: Platform>(
 /// The run holds its DMA policy, `bound.allow_no_iommu`, to the host's posture behind its configuration's
 /// admission and ahead of its storage. Where the registration's rule
 /// ([`DmaMode::select`](crate::native::DmaMode::select)) admits neither address mode for what the host shows
-/// under the policy, the run returns an error that names the policy and both readings. It has then built no
-/// storage and no arena, and the environment is not initialized with the volume's address.
+/// under the policy, the run returns an error that names the policy and the reading. The same check holds
+/// FRAME-HELD to that reading: under a policy that allows a host with no IOMMU, a host whose kernel may move a
+/// huge page gets the registration's own line for it, which starts `registration: Frames: `. A run that ends at
+/// the check has built no storage and no arena, and the environment is not initialized with the volume's address.
 ///
 /// A storage initialization failure reports any mapping its rollback
 /// retained. Once the storage initialized, an arena-creation or
@@ -824,8 +835,9 @@ pub(super) fn bound_run<W: Write>(
     let allowed = [pci_address(&nvme.bdf).ok_or("the volume's PCI address")?];
     let core = core_below(spdk_sys::RTE_MAX_LCORE)?;
     admit(&config, bound)?;
-    // The policy is held to the posture ahead of the storage, the arena and the environment: a run that ends here
-    // has built no storage and no arena, and the environment is not initialized with the volume's address.
+    // The policy and FRAME-HELD are held to the posture ahead of the storage, the arena and the environment: a run
+    // that ends here has built no storage and no arena, and the environment is not initialized with the volume's
+    // address.
     let policy = DmaPolicy {
         allow_no_iommu: bound.allow_no_iommu,
     };
@@ -885,6 +897,21 @@ pub(super) fn bound_run<W: Write>(
     )?;
     let finished = torn_down(watchdog, |watchdog| env.finish(watchdog), || release(arena));
     conclude(outcome, finished)
+}
+
+/// FRAME-HELD ahead of what a start builds and of the environment's start, which is given the volume's address.
+/// Each native start of the soak asks it through [`posture_admitted`], of that check's one reading of the
+/// posture. A host that `allow_no_iommu` does not admit passes here and is refused by the rule of the address
+/// modes behind this call in that function.
+///
+/// # Errors
+///
+/// The line of the registration's own refusal of a host whose kernel may move a huge page.
+pub(super) fn frames_held(observed: DmaObserved, allow_no_iommu: bool) -> Result<(), String> {
+    match observed.movable {
+        Some(roads) if allow_no_iommu => Err(format!("registration: Frames: {roads}")),
+        _ => Ok(()),
+    }
 }
 
 pub(super) struct Begun<W> {

@@ -19,7 +19,9 @@ use crate::failover::evidence::Pair;
 use crate::failover::identity::{Exhid, Key};
 use crate::native::registration_tests::UndoStep;
 use crate::native::watchdog_tests::{Scripted as Clocked, reserved_for};
-use crate::native::{DmaObserved, Environment, Reserved, Watchdog, registration_tests};
+use crate::native::{
+    DmaObserved, Environment, OpenRoad, OpenRoads, Reserved, Watchdog, registration_tests,
+};
 use crate::sim::fork::threads;
 use crate::storage::device::connect::{
     HELD, Inspected, Within, parking_watchdog, stop, teardown_watchdog,
@@ -4783,6 +4785,7 @@ fn the_mode_prints_its_inputs_in_force_on_standard_error_ahead_of_a_claim_that_r
                                     DmaObserved {
                                         guest_iommu: None,
                                         vfio_no_iommu: Some(false),
+                                        movable: None,
                                     }
                                 };
                                 super::acceptance::opened(
@@ -4840,6 +4843,11 @@ fn the_mode_prints_its_inputs_in_force_on_standard_error_ahead_of_a_claim_that_r
 /// that allows such a host. The mode goes on past its check, behind one read. It ends at its arena on a host that
 /// maps none, and at its environment, whose one start the case holds, on a host that maps one. The row shows
 /// that the mode went on past the check and no more: the stages behind the check have no stand-in.
+///
+/// In the fourth row the policy allows the posture, and the reading shows a road on which the kernel moves a huge
+/// page. The mode ends at its check on the registration's own line for such a host, behind the same one read:
+/// the check holds FRAME-HELD to the seam's reading. A mode that read the host itself for that rule would pass it
+/// on a host that shows no such road, and go on to its arena.
 #[test]
 fn the_mode_ends_ahead_of_its_arena_where_its_policy_admits_no_address_mode_for_the_host_s_posture()
 {
@@ -4859,16 +4867,18 @@ fn the_mode_ends_ahead_of_its_arena_where_its_policy_admits_no_address_mode_for_
             };
             let device = Named::of(&nvme).unwrap();
             let locks = setup.host().under_root(Path::new(DEVICE_LOCKS));
+            let physical = DmaObserved {
+                guest_iommu: Some(false),
+                vfio_no_iommu: Some(true),
+                movable: None,
+            };
             let rows = [
                 (
                     false,
-                    DmaObserved {
-                        guest_iommu: Some(false),
-                        vfio_no_iommu: Some(true),
-                    },
+                    physical,
                     Some(
                         "DMA policy: DmaPolicy { allow_no_iommu: false } admits no address mode for \
-                         DmaObserved { guest_iommu: Some(false), vfio_no_iommu: Some(true) }",
+                         DmaObserved { guest_iommu: Some(false), vfio_no_iommu: Some(true), movable: None }",
                     ),
                 ),
                 (
@@ -4876,19 +4886,28 @@ fn the_mode_ends_ahead_of_its_arena_where_its_policy_admits_no_address_mode_for_
                     DmaObserved {
                         guest_iommu: None,
                         vfio_no_iommu: Some(false),
+                        movable: None,
                     },
                     Some(
                         "DMA policy: DmaPolicy { allow_no_iommu: true } admits no address mode for \
-                         DmaObserved { guest_iommu: None, vfio_no_iommu: Some(false) }",
+                         DmaObserved { guest_iommu: None, vfio_no_iommu: Some(false), movable: None }",
                     ),
                 ),
+                (true, physical, None),
                 (
                     true,
                     DmaObserved {
-                        guest_iommu: Some(false),
-                        vfio_no_iommu: Some(true),
+                        movable: Some(OpenRoads(
+                            OpenRoad::ContiguousMemory { bytes: 128 << 20 },
+                            None,
+                        )),
+                        ..physical
                     },
-                    None,
+                    Some(
+                        "registration: Frames: no IOMMU pins a huge page here, and the kernel may move one that a \
+                         device addresses: CmaTotal: 131072 kB: take numa_cma= off the kernel's command line, add \
+                         cma=0 there and boot the host",
+                    ),
                 ),
             ];
             for (allow_no_iommu, shown, line) in rows {
