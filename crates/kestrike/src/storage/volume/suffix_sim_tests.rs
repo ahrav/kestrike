@@ -8552,3 +8552,81 @@ fn a_block_lost_in_a_completed_command_is_damage_under_a_later_command_and_the_t
          own command"
     );
 }
+
+/// On `hdd` a sealed block waits for the further blocks of its command. Three fills take the three slots of the
+/// pool, so the Headroom stage evicts one member, and the evicted slot stays in flight until the block of its
+/// REMOVE is durable. The stage's next call finds no free slot and one in flight and asks the journal, which sends
+/// the block with the clock standing; the slot then returns and a fourth fill publishes.
+#[test]
+fn a_headroom_stage_that_finds_no_free_slot_and_one_in_flight_asks_the_journal_for_the_block_on_hdd()
+ {
+    use super::super::super::evict_tests::generous;
+    let _kind = of_hdd();
+    let marks = super::super::config::VolumeWatermarks {
+        low_units: 4,
+        min_free_slots: 1,
+        retired_units: u64::MAX,
+        apart_units: u64::MAX,
+        read_units: 0,
+        spare_rights: 0,
+    };
+    let storage = super::sim_tests::storage_of_under(3, [3, 3], marks);
+    let buffers = run_arena();
+    let mut dev = tenure(&storage, &buffers, 16);
+    let sealed = |storage: &Storage<TestPlatform>| {
+        storage
+            .with_suffix(|log| log.seal())
+            .expect("the capture mutex");
+    };
+    for n in 1..=3 {
+        drop(publish(&storage, &mut dev, &key(n), &[n; 40]).unwrap());
+        sealed(&storage);
+        settle(&storage, &mut dev.volume, &dev.control);
+    }
+    serve(&storage);
+    let filled = log_ends(&storage);
+    assert_eq!(filled.0, filled.1, "premise: each fill's block is durable");
+    let domain = storage.domain_report().unwrap();
+    assert_eq!(
+        (domain.free_slots, domain.members),
+        (0, 3),
+        "premise: {domain:?}"
+    );
+
+    let _ = storage.maintain(&mut WorkBudget::new(1 << 20)).unwrap();
+    for _ in 0..4 {
+        let _ = storage.certify(&mut generous()).unwrap();
+        let _ = storage.service(&mut generous()).unwrap();
+    }
+    for _ in 0..8 {
+        tick(&mut dev.volume, &dev.control);
+    }
+    let domain = storage.domain_report().unwrap();
+    assert_eq!(
+        (domain.free_slots, domain.in_flight, domain.members),
+        (0, 1, 2),
+        "premise: the stage evicted one member, whose slot awaits its block: {domain:?}"
+    );
+    let waiting = log_ends(&storage);
+    assert_eq!(
+        waiting,
+        (filled.0 + 1, filled.1),
+        "premise: the REMOVE's block is sealed and waits for its command while the clock stands"
+    );
+
+    let _ = storage.maintain(&mut WorkBudget::new(1 << 20)).unwrap();
+    for _ in 0..8 {
+        tick(&mut dev.volume, &dev.control);
+    }
+    assert_eq!(
+        log_ends(&storage),
+        (waiting.0, waiting.0),
+        "the stage asked the journal, and the block went with the clock standing"
+    );
+    for _ in 0..4 {
+        let _ = storage.certify(&mut generous()).unwrap();
+        let _ = storage.service(&mut generous()).unwrap();
+    }
+    assert_eq!(storage.domain_report().unwrap().free_slots, 1);
+    drop(publish(&storage, &mut dev, &key(4), &[4; 40]).unwrap());
+}

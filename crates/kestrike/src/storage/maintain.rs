@@ -1180,6 +1180,7 @@ impl<P: Platform> Storage<P> {
                 && evicted.commit.is_none()
                 && !evicted.budget_exhausted;
             let members = domain.members;
+            let awaited = domain.free_slots == 0 && domain.in_flight > 0;
             // The hold applied any pending mark before the predicate, so its
             // count is tallied whether or not a victim was chosen.
             report.headroom.visited += evicted.visited;
@@ -1199,6 +1200,9 @@ impl<P: Platform> Storage<P> {
             if !short {
                 refused.store(0, Ordering::Relaxed);
                 report.headroom.done = true;
+                if awaited {
+                    self.ask_suffix();
+                }
                 return;
             }
             if evicted.beyond_allowance {
