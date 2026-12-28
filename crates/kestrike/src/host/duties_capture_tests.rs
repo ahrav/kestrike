@@ -6391,7 +6391,7 @@ fn staged_over_a_lost_unit<R>(body: impl for<'w> FnOnce(Stage<'w>) -> R) -> R {
     staged_losing_a_unit(crate::host::serve::tests::warm_volume_wide(), body)
 }
 
-fn staged_losing_a_unit<R>(
+pub(super) fn staged_losing_a_unit<R>(
     (store, media): (Shared, Media),
     body: impl for<'w> FnOnce(Stage<'w>) -> R,
 ) -> R {
@@ -6497,11 +6497,13 @@ fn a_confirm_ahead_of_a_reopened_log_ends_the_hold_of_a_lost_unit_where_the_lost
     use super::status_tests::{Refused, refusing};
     for (commit, settles) in [(true, (1, false)), (false, (0, true))] {
         let volume = refusing(crate::host::serve::tests::warm_volume_wide(), Refused::Cap);
+        let loaded = shard_record(&volume.0).checkpoint;
         staged_losing_a_unit(volume, |mut stage| {
             let store = Unanswered::over(&stage.store, Arm::Timeout { commit });
-            let armed = Rc::clone(&store.armed);
+            let (armed, shared) = (Rc::clone(&store.armed), stage.store.clone());
             let mut duties = capturing_on(&stage, store, MemLog::default());
-            let (mut closed, mut sent, mut lost, mut settled) = (false, false, false, None);
+            let (mut closed, mut lost, mut settled) = (false, false, None);
+            let (mut held, mut sent, mut adopted) = (None, None, None);
             let ended = Cell::new(false);
             let (served, _) = stage.serve_until(
                 |_, _, stop| {
@@ -6510,30 +6512,39 @@ fn a_confirm_ahead_of_a_reopened_log_ends_the_hold_of_a_lost_unit_where_the_lost
                     }
                 },
                 |owner, now| {
+                    held.get_or_insert(owner.replacing());
                     let confirming = duties.open == Open::Confirming;
                     let exit = duties.turn(owner, now);
                     closed |= duties.open_again;
                     let capture = duties.capture.as_ref().unwrap();
-                    if matches!(capture.pass, Pass::Proving { .. }) && !sent {
-                        sent = true;
+                    if let Pass::Proving { staged, .. } = &capture.pass
+                        && sent.is_none()
+                    {
+                        sent = Some(staged.named());
                         armed.set(true);
                     }
                     lost |= capture.refusal == Some(WriteRefused::Store(StoreError::Unknown));
                     if lost && confirming && duties.open != Open::Confirming && settled.is_none() {
-                        settled = Some((capture.published, owner.replacing()));
+                        let recorded = shard_record(&shared).checkpoint;
+                        settled = Some(((capture.published, owner.replacing()), recorded));
                     }
-                    ended.set(settled.is_some());
+                    if settled.is_some() && adopted.is_none() {
+                        adopted = duties.read.as_ref().map(|read| read.value().checkpoint);
+                    }
+                    ended.set(adopted.is_some());
                     exit
                 },
             );
             assert_eq!(served.exit, Exit::Stopped);
             assert!(
-                closed && lost,
-                "premise: the chain at its cap closed the log, and the Publish ended unknown"
+                closed && lost && held == Some(true) && sent.is_some() && sent != loaded,
+                "premise: the load holds for a lost unit, the chain at its cap closed the log, and the Publish of \
+                 another checkpoint ended unknown: {held:?}, {sent:?} over {loaded:?}"
             );
+            let named = if commit { sent } else { loaded };
             assert_eq!(
-                settled,
-                Some(settles),
+                (settled, adopted),
+                (Some((settles, named)), Some(named)),
                 "commit {commit}: the hold ends on the turn of the Confirm that reads the lost Publish's checkpoint named"
             );
         });

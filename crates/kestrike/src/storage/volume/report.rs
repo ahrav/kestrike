@@ -10,6 +10,7 @@ use super::super::os::Platform;
 use super::super::portable::ClockReason;
 use super::super::readiness::{State, Word};
 use super::super::recovery::LoadCause;
+use super::super::recovery::checkpoint::UnitDamage;
 use super::super::recovery::delta::BlockHole;
 use super::attach::Volume;
 
@@ -89,8 +90,7 @@ pub struct WarmReport {
     /// `unread_units` also counts a slot unit whose second read differs from its first (`Window::held`).
     pub unread_units: u32,
     pub failed_reads: FailedReads,
-    /// The first damage of the slot, which outranks the rest.
-    pub first_damage: Option<super::super::recovery::checkpoint::UnitDamage>,
+    pub first_damage: Option<UnitDamage>,
     /// Suffixes whose first hole is damage, and suffixes whose first hole ends their unflushed tail.
     pub suffix_damage: u32,
     pub suffix_tails: u32,
@@ -228,7 +228,7 @@ struct WarmRecord {
     failed_units: u32,
     unread_units: u32,
     failed_reads: FailedReads,
-    first_damage: Option<super::super::recovery::checkpoint::UnitDamage>,
+    first_damage: Option<UnitDamage>,
     suffix_damage: u32,
     suffix_tails: u32,
     suffix_closed: u32,
@@ -312,7 +312,9 @@ impl Recorder {
             let unread = || damage.unread.iter().chain(&load.lost).copied();
             warm.unread_units = unread().count() as u32;
             warm.first_unread_unit = unread().min();
-            warm.first_damage = Some(damage.first);
+            let lost = load.lost.iter().min();
+            warm.first_damage =
+                Some(lost.map_or(damage.first, |&unit| UnitDamage::Unread { unit }));
         }
         warm.suffix_damage = load.suffix.damage.len() as u32;
         let tails = load.suffix.tails.iter();

@@ -725,6 +725,11 @@ fn a_lost_unit_beside_a_damaged_one_in_one_read_window_costs_the_rows_of_both_an
             (damaged, 2 - damaged, 1 - damaged),
             "misread {times} times"
         );
+        assert_eq!(
+            warm.first_damage,
+            Some(UnitDamage::Unread { unit: 5 }),
+            "misread {times} times: the lost unit is the first damage"
+        );
         assert_eq!(warm.second_reads, 1);
     }
     assert_eq!(store.borrow()[..], before[..], "the media are unchanged");

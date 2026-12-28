@@ -350,6 +350,32 @@ fn a_schema_10_account_counts_in_four_bytes_and_reads_the_largest_value_as_unkno
 }
 
 #[test]
+fn an_unread_first_damage_beside_a_failed_unit_reads_at_schema_11_and_refuses_at_schemas_9_and_10()
+{
+    let entry = |failed_units, expired| {
+        let plain = kept(Some(5), Some(3), expired);
+        VolumeEntry {
+            retention: plain.retention.map(|account| Retention {
+                first_damage: Some(Damage::Unread),
+                failed_units,
+                unread_units: 1,
+                ..account
+            }),
+            ..plain
+        }
+    };
+    let (nine, later) = (entry(2, None), entry(2, Some(3)));
+    assert_eq!(
+        later.encode().and_then(|bytes| VolumeEntry::decode(&bytes)),
+        Ok(later)
+    );
+    assert_eq!(nine.encode_as::<ENTRY_9>(), Err(ReportError::Field));
+    assert_eq!(later.encode_as::<ENTRY_10>(), Err(ReportError::Field));
+    assert!(entry(0, None).encode_as::<ENTRY_9>().is_ok());
+    assert!(entry(0, Some(3)).encode_as::<ENTRY_10>().is_ok());
+}
+
+#[test]
 fn a_known_expired_count_above_a_known_omitted_count_refuses_at_the_encoder_and_the_decoder() {
     let most = u64::from(u32::MAX - 1);
     let consistent = kept(Some(5), Some(3), Some(3))

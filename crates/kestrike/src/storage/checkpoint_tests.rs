@@ -6440,16 +6440,24 @@ fn ended_out_of_order(
     retries: u32,
     second_window: End,
     ends: fn(u32, usize) -> End,
-) -> (SlotLoad, usize, usize) {
+    late: Option<usize>,
+) -> (SlotLoad, usize, Option<usize>) {
+    const UNTIL: u64 = 600;
     let (entries, layout, ck, encoded) = two_windows();
     let bytes = prefix(&layout, 0, &encoded);
     let mut order = SplitMix64::new(seed);
-    let mut reader = two_window_reader(&layout, ck, entries.len()).reading_units(retries, u64::MAX);
+    let mut reader = two_window_reader(&layout, ck, entries.len()).reading_units(retries, UNTIL);
+    let of_one = |read: &&DeviceRange| read.byte_len() as usize == IO_UNIT;
     let start = layout.prefix_unit(0, 0).unwrap() * IO_UNIT as u64;
     let mut read_before = std::collections::BTreeMap::<u32, usize>::new();
     let mut failing = std::collections::BTreeSet::new();
-    let (mut under_way, mut alone, mut behind) = (Vec::new(), 0, None);
+    let (mut under_way, mut alone, mut behind, mut both_split) = (Vec::new(), 0, None, 0);
     loop {
+        let passed = late.is_some_and(|turn| both_split > turn);
+        reader.expire(UNTIL + u64::from(passed));
+        if passed && behind.is_none() {
+            behind = Some(under_way.iter().filter(of_one).count());
+        }
         while let Some(range) = reader.next_read() {
             let one = range.byte_len() as usize == IO_UNIT;
             assert!(
@@ -6460,8 +6468,7 @@ fn ended_out_of_order(
             under_way.push(range);
         }
         if under_way.is_empty() {
-            let drained = behind.expect("premise: a unit is unread");
-            return (reader.load(), alone, drained);
+            return (reader.load(), alone, behind);
         }
         let range = under_way.swap_remove(order.below(under_way.len() as u64) as usize);
         let unit = ((range.start() - start) / IO_UNIT as u64) as u32;
@@ -6481,8 +6488,7 @@ fn ended_out_of_order(
             unread |= failing.len() > 4 || (end == End::Whole && earlier > 0);
         }
         if unread && behind.is_none() {
-            let one = |read: &&DeviceRange| read.byte_len() as usize == IO_UNIT;
-            behind = Some(under_way.iter().filter(one).count());
+            behind = Some(under_way.iter().filter(of_one).count());
         }
         let at = range.start() as usize;
         match end {
@@ -6490,7 +6496,37 @@ fn ended_out_of_order(
             End::Unreadable => reader.unread(range),
             End::Failed => reader.fail_read(range),
         }
+        both_split += usize::from(reader.splits.len() == 2);
     }
+}
+
+#[test]
+fn past_their_deadline_no_unit_of_either_split_window_is_read_alone_whatever_the_order_of_the_ends()
+{
+    let units = two_windows().2.units as usize;
+    let whole = |_, _| End::Whole;
+    let (mut passed, mut drained) = (0, 0);
+    for seed in 0..64 {
+        let late = Some(seed as usize % 8);
+        let (load, alone, under_way) = ended_out_of_order(seed, 4, End::Unreadable, whole, late);
+        let unread = (load.damage.as_ref()).map_or(0, |damage| damage.unread.len());
+        let Some(under_way) = under_way else {
+            assert!(load.installable(), "seed {seed}");
+            assert_eq!((alone, unread), (units, 0), "seed {seed}");
+            continue;
+        };
+        assert!(!load.installable(), "seed {seed}");
+        assert_eq!(
+            unread,
+            units - (alone - under_way),
+            "seed {seed}: each unit whose read alone had not ended is unread, in both windows"
+        );
+        (passed, drained) = (passed + 1, drained.max(under_way));
+    }
+    assert!(
+        passed > 32 && drained > 1,
+        "premise: the deadline passes over two split windows with reads under way: {passed}, {drained}"
+    );
 }
 
 #[test]
@@ -6534,7 +6570,9 @@ fn no_unit_is_read_alone_behind_the_first_unread_unit_whatever_the_order_of_the_
     for (row, second_window, ends) in rows {
         let mut drained = 0;
         for seed in 0..64 {
-            let (load, alone, under_way) = ended_out_of_order(seed, retries, second_window, ends);
+            let (load, alone, under_way) =
+                ended_out_of_order(seed, retries, second_window, ends, None);
+            let under_way = under_way.expect("premise: a unit is unread");
             assert!(alone <= bound, "{row}, seed {seed}: {alone} over {bound}");
             assert!(!load.installable(), "{row}, seed {seed}");
             let damage = load.damage.expect("the unread units");
