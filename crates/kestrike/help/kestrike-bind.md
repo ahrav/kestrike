@@ -1583,9 +1583,11 @@ clear. That look reads the serial of each controller of the host's
 controller listing under a whole `/sys` and answers `not-found` only
 behind all of them. Where a controller carries the recorded serial, the
 release refuses with `Mappings(Boot)` and keeps the record, and its
-cause line names that controller's address, or, where that controller
-fails a later check of the look, the look's end: the volume then stands on
-the host, and a bind with `--earlier-boot` binds it there. Where the
+cause line names that controller's address: the volume then stands on
+the host, and a bind with `--earlier-boot` binds it there. Where that
+controller fails a later check of the look, the cause line says that a
+controller carries the serial and names the look's end, and a bind
+refuses at that check as well. Where the
 look ends otherwise, as under a mount over the controller listing or
 beside a controller whose serial does not read, the release refuses the
 same way and its cause line names the look's end. A controller on
