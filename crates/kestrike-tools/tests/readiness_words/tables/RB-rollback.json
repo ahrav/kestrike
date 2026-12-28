@@ -1722,7 +1722,7 @@
            "shows the version, and no step for a damaged device follows from it"]},
   {"case": "a_committed_rollback_names_the_checkpoint_unit_versions_a_build_declares_and_the_floor_behind_it",
    "document": "docs/runbooks/failover/RB-wave.md",
-   "region": [{"after": "### The code at step 1\n"}, {"before": "\n### "}, {"after": "- **Action:** "}, {"before": "\n- **"}, {"flat": true}],
+   "region": [{"step": "1", "field": "Action"}],
    "in": ["An entry that reads those labels under a build below that floor says nothing of the device either way and shows that no clear committed: the record still names the checkpoint, and that artifact starts no more over the volume."],
    "out": ["is final for the warm set",
            "shows the version, and no step for a damaged device follows from it"]},
