@@ -318,9 +318,9 @@ fn a_refused_start_with_no_function_left_running_lifts_its_mark() {
     }
 }
 
-/// A start that keeps the boot's mark itself and that its DMA policy refuses on the host's posture reads no mark and lays none: it takes no record step, and its directory holds no mark behind it. With the port back in the IOMMU posture, the directory's next start in the same boot is admitted, and lifts its own mark behind its port's proven stop.
+/// A start that keeps the boot's mark itself and that its DMA policy refuses on the host's posture lays no mark: it takes no record step, and its directory holds no mark behind it. With the port back in the IOMMU posture, the directory's next start in the same boot is admitted, and lifts its own mark behind its port's proven stop. On a marked boot the mark refuses such a start ahead of its read of the posture, as it refuses a hosted start.
 ///
-/// The case rejects a start that lays its mark ahead of its read of the posture. No release lifts a mark behind that refusal, so the directory then holds this boot's mark and the next start is refused for it.
+/// The case rejects a start that lays its mark ahead of its read of the posture. No release lifts a mark behind that refusal, so the directory then holds this boot's mark and the next start is refused for it. It rejects a start that reads the posture ahead of the mark: on a marked boot that start is refused for its posture.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -349,4 +349,13 @@ fn a_start_that_the_posture_refuses_lays_no_mark_and_the_boot_s_next_start_is_ad
     ended.body.expect("no mark refuses the boot's next start");
     ended.release.expect("the release ran to its end");
     assert_eq!(state.mark(), None, "a proven stop lifts the mark");
+    // A mark of the running boot on the forbidden posture: the mark's refusal stands ahead of the posture's.
+    let state = State::new();
+    state.marked(BOOT);
+    let mut process = state.process();
+    process.stages.fake.physical();
+    let (ended, log) = process.served(None, None);
+    let line = refusal(&process, ended, &log);
+    assert!(line.contains(REBOOT), "{line}");
+    assert_eq!(process.stages.observations, 0, "no read of the posture");
 }

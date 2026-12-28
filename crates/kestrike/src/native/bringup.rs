@@ -139,7 +139,8 @@
 //! - The start's DMA policy is held to the host's posture ahead of the
 //!   arena. Behind the inventory's check, the caller's claim, the
 //!   reservation, the core's read and the arena configuration's
-//!   validation, and ahead of the boot's mark and of the arena's stage,
+//!   validation, a start that keeps the boot's mark reads it; behind that
+//!   read, and ahead of that mark's lay and of the arena's stage,
 //!   a start reads
 //!   two things ([`Stages::observed`]): whether the kernel's IOMMU class
 //!   lists a guest IOMMU unit, and whether VFIO runs in no-IOMMU mode. It
@@ -147,8 +148,8 @@
 //!   be admitted for them under its policy ([`DmaObserved::admitted`]).
 //!   Where none would, the start returns [`StartError::Dma`] with both
 //!   readings and its reservation given back, and reaches no stage:
-//!   nothing is mapped, a start that keeps the boot's mark reads none and
-//!   lays none, and the environment, whose probe maps, enables
+//!   nothing is mapped, a start that keeps the boot's mark lays none,
+//!   and the environment, whose probe maps, enables
 //!   and resets each device the inventory names, is given no address. The
 //!   read acquires nothing. Over the native binding it is a read of the
 //!   calling thread's mount table, by which no mount covers the kernel's
@@ -332,11 +333,11 @@ pub enum StartError<E> {
     /// The arena's configuration is invalid; nothing was mapped.
     Config(BufferConfigError),
     /// The start's DMA policy admits no address mode on the host's posture,
-    /// read ahead of the boot's mark and of the arena: for the two
+    /// read ahead of the lay of the boot's mark and of the arena: for the two
     /// observations this holds, the
     /// registration's rule refuses VA and PA alike, whichever the
     /// environment would choose. No stage ran: nothing was mapped, a start
-    /// that keeps the boot's mark read none and laid none, the
+    /// that keeps the boot's mark laid none, the
     /// environment was given no address, so no device was probed, and this
     /// start gave its reservation back.
     Dma(DmaObserved),
@@ -1571,17 +1572,21 @@ where
             return unstarted(StartError::Config(error));
         }
     };
-    // THE POLICY IS HELD TO THE POSTURE AHEAD OF THE PROBE: the environment's initialization maps, enables and resets each device the inventory names, and the registration behind it is the first stage that takes the start's policy. Where the registration's rule admits neither address mode for what the host shows now, that stage would refuse whichever mode the environment chose, so the start ends here, with nothing mapped and its reservation given back. The read stands ahead of the boot's mark: a start that the posture refuses reads no mark and lays none, since no release would lift a mark it laid.
+    // THE MARK IS READ AHEAD OF THE POSTURE AND LAID BEHIND IT: a mark of the running boot refuses the start whatever the host's posture, as it refuses a hosted start, whose mark stands ahead of this call. The lay stands behind the posture's check, since no release would lift a mark that a start laid ahead of that refusal. The caller holds the lock across both.
+    let boot = mappings.boot.as_str();
+    if let Some(lock) = mark
+        && let Err(refused) = lock.admit_boot(Some(boot))
+    {
+        reservation.give_back();
+        return unstarted(StartError::BootMark(refused.to_string()));
+    }
+    // THE POLICY IS HELD TO THE POSTURE AHEAD OF THE PROBE: the environment's initialization maps, enables and resets each device the inventory names, and the registration behind it is the first stage that takes the start's policy. Where the registration's rule admits neither address mode for what the host shows now, that stage would refuse whichever mode the environment chose, so the start ends here, with nothing mapped, no mark laid and its reservation given back.
     let observed = stages.observed();
     if !observed.admitted(config.dma) {
         reservation.give_back();
         return unstarted(StartError::Dma(observed));
     }
-    let boot = mappings.boot.as_str();
-    let laid = mark.map(|lock| {
-        lock.admit_boot(Some(boot))?;
-        lock.lay_boot_mark(boot).map(|laid| (lock, laid))
-    });
+    let laid = mark.map(|lock| lock.lay_boot_mark(boot).map(|laid| (lock, laid)));
     let laid = match laid.transpose() {
         Ok(laid) => laid,
         Err(refused) => {
