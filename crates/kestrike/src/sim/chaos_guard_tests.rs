@@ -1848,18 +1848,28 @@ fn a_function_is_named_behind_its_impl_type() {
     assert!(source[functions[0].offset..].starts_with("fn attempt"));
 }
 
-fn measure_table(scan: &str) -> String {
-    let prefix = "const MEASURE_TABLE: &str = \"";
-    assert_eq!(scan.matches(prefix).count(), 1);
-    let start = scan.find(prefix).expect("the scan's table") + prefix.len();
+/// The two tables that the scan of `tests/soak_cli.rs` admits in the manifest: the constant
+/// of the scan that states each, and the binary each names.
+const ADMITTED_TABLES: [(&str, &str); 2] = [
+    ("MEASURE_TABLE", "kestrike-measure"),
+    ("END_TO_END_TABLE", "kestrike-end-to-end"),
+];
+
+/// The text of the scan's constant `name`, with its escapes read.
+fn scan_table(scan: &str, name: &str) -> String {
+    let prefix = format!("const {name}: &str = \"");
+    assert_eq!(scan.matches(&prefix).count(), 1, "{name}");
+    let start = scan.find(&prefix).expect("the scan's table") + prefix.len();
     let literal = &scan[start..start + scan[start..].find("\";").expect("the table's end")];
     literal.replace("\\n", "\n").replace("\\\"", "\"")
 }
 
-fn measure_table_of(manifest: &str) -> String {
-    let head = "[[bin]]\nname = \"kestrike-measure\"\n";
-    assert_eq!(manifest.matches(head).count(), 1);
-    let at = manifest.find(head).expect("the measure binary's table");
+/// The whole table of the binary `name` in `manifest`: its `[[bin]]` header and each line up
+/// to the next header, less the blank lines and the comments that close it.
+fn table_of(manifest: &str, name: &str) -> String {
+    let head = format!("[[bin]]\nname = \"{name}\"\n");
+    assert_eq!(manifest.matches(&head).count(), 1, "{name}");
+    let at = manifest.find(&head).expect("the binary's table");
     let mut lines: Vec<&str> = manifest[at..].split_inclusive('\n').take(1).collect();
     let behind = manifest[at..].split_inclusive('\n').skip(1);
     lines.extend(behind.take_while(|line| !line.trim_start().starts_with('[')));
@@ -1870,10 +1880,20 @@ fn measure_table_of(manifest: &str) -> String {
     lines.concat()
 }
 
+/// Each of [`ADMITTED_TABLES`] as the scan's constant states it and as `manifest` holds it
+/// whole. The scan counts a constant's text in the manifest and takes it out, which a table
+/// with a key more behind that text passes; the two texts of a pair are equal only where the
+/// manifest's table ends where the constant does.
+fn admitted_tables(scan: &str, manifest: &str) -> [(String, String); 2] {
+    ADMITTED_TABLES
+        .map(|(constant, binary)| (scan_table(scan, constant), table_of(manifest, binary)))
+}
+
 #[test]
 fn the_measure_table_of_the_manifest_is_read_up_to_the_next_header() {
     let manifest =
         std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml")).unwrap();
+    let measure_table_of = |manifest: &str| table_of(manifest, "kestrike-measure");
     let table = measure_table_of(&manifest);
     assert!(
         table.starts_with("[[bin]]\n") && table.ends_with("test = false\n"),
@@ -1892,6 +1912,40 @@ fn the_measure_table_of_the_manifest_is_read_up_to_the_next_header() {
     }
     let ended = &manifest[..manifest.find(&table).expect("the table") + table.len()];
     assert_eq!(measure_table_of(ended), table);
+}
+
+/// Each table the scan admits is held whole, to the next header: the scan's two constants
+/// are the manifest's two tables, each as it is written out here. A manifest with a key more
+/// behind the lines of an admitted table, `test = false` behind the end-to-end program's
+/// `path`, or `harness = false` behind the measure binary's last line, still holds the
+/// constant's text once, so the scan's own count reads one and its take leaves a line that
+/// declares no binary; the whole table of that manifest is the constant's text with the key
+/// behind it, and it differs from the constant. A guard that held one of the two tables whole,
+/// or that looked for a constant's text as a part of the manifest, passes such a manifest.
+#[test]
+fn a_key_behind_the_lines_of_an_admitted_table_is_no_part_of_the_table_the_scan_admits() {
+    const MEASURE: &str = "[[bin]]\nname = \"kestrike-measure\"\npath = \"src/bin/kestrike-measure.rs\"\nrequired-features = [\"measure\"]\ntest = false\n";
+    const END_TO_END: &str = "[[bin]]\nname = \"kestrike-end-to-end\"\npath = \"benches/end_to_end/kestrike-end-to-end.rs\"\n";
+    let read = |file: &str| {
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(file)).unwrap()
+    };
+    let (scan, manifest) = (read("tests/soak_cli.rs"), read("Cargo.toml"));
+    let whole = |table: &str| (table.to_owned(), table.to_owned());
+    assert_eq!(
+        admitted_tables(&scan, &manifest),
+        [whole(MEASURE), whole(END_TO_END)]
+    );
+    for (at, table, key) in [
+        (0, MEASURE, "harness = false\n"),
+        (1, END_TO_END, "test = false\n"),
+    ] {
+        let longer = format!("{table}{key}");
+        let planted = manifest.replacen(table, &longer, 1);
+        assert_eq!(planted.matches(table).count(), 1, "{key}");
+        let mut expected = [whole(MEASURE), whole(END_TO_END)];
+        expected[at].1 = longer;
+        assert_eq!(admitted_tables(&scan, &planted), expected, "{key}");
+    }
 }
 
 const REPOSITORY: &str = "repository = \"https://github.com/ahrav/kestrike\"";
@@ -2114,7 +2168,12 @@ fn the_scans_search_for_the_mark() {
     assert_eq!(text, super::chaos::tests::REVERSED_MARK);
     let manifest =
         std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml")).unwrap();
-    assert_eq!(measure_table(&scan), measure_table_of(&manifest));
+    for (stated, held) in admitted_tables(&scan, &manifest) {
+        assert_eq!(
+            stated, held,
+            "a table the scan admits, and the manifest's whole table"
+        );
+    }
     assert!(searches_for_the_mark(&scan));
     let refusal = "            assert!(\n                memchr::memmem::find(&bytes, needle.as_bytes()).is_none(),\n";
     let control = "            assert!(\n                memchr::memmem::find(&bytes, control.as_bytes()).is_none(),\n";
