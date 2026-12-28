@@ -2,7 +2,7 @@
 //! absent, and what it reports of a write that failed.
 
 use std::cell::{Cell, RefCell};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
@@ -16,7 +16,9 @@ use super::{
 };
 use crate::bind::mappings_tests::sample;
 use crate::bind::record_step::{RecordStep, Scripted, scripted_run};
-use crate::bind::{DeviceKind, Host, Mappings, OwnerLock, PROCFS_USER, identity_reach};
+use crate::bind::{
+    DeviceKind, HeldDirectory, Host, Mappings, OwnerLock, PROCFS_USER, identity_reach,
+};
 use crate::entropy::EntropyError;
 use crate::exact_child::{self, ExactChild, Outcome};
 use crate::failover::admission::{AdmissionError, admit};
@@ -1845,6 +1847,73 @@ fn a_key_file_under_an_owner_s_name_in_another_state_directory_is_refused() {
     assert_ne!(without, Some(Unplaced::Elsewhere(Place::Keys)));
     fs::write(rig.state.path("bind.lock"), b"").unwrap();
     assert_eq!(with_keys(cased.join("principals.1")), without);
+}
+
+/// PLACES-BEFORE-LOCK: another configuration's lock file is looked up through a descriptor of its directory,
+/// so a state directory whose own path fits a path's limit is told whatever the lock's name adds to that
+/// path. Under a directory of 4,086 bytes the path of `report` fits, and the path of the lock's file, 4,096
+/// bytes, does not: a look by that path ends in `ENAMETOOLONG`. An admission that took that error for no
+/// lock file would admit a key file and a configuration at `report`, which that directory's supervisor
+/// replaces, and a path through a link at `open`, which its next open replaces. With no lock file in the
+/// directory each of the three is admitted, and with one a plain name there stays admitted. The file at
+/// `report` keeps its bytes and the link stands.
+#[test]
+fn a_lock_file_whose_path_passes_a_path_s_limit_still_tells_another_state_directory() {
+    let rig = Rig::new();
+    let host = Host::system();
+    let (path, config) = rig.configured("owner.conf", &rig.files.path("principals.1"), &[]);
+    let other = Scratch::new("provision-long-state");
+    let mut long = fs::canonicalize(other.path("")).unwrap();
+    while long.as_os_str().len() < 4_086 {
+        // Each directory costs its name and one separator, and none is left a separator alone.
+        let left = 4_086 - long.as_os_str().len();
+        let name = match left - 1 {
+            256 => 254,
+            name => name.min(255),
+        };
+        long.push("d".repeat(name));
+    }
+    (fs::DirBuilder::new().recursive(true).mode(0o700))
+        .create(&long)
+        .unwrap();
+    assert_eq!(long.as_os_str().len(), 4_086);
+    let (report, link, plain) = (long.join("report"), long.join("open"), long.join("k"));
+    fs::write(&report, b"another configuration's file").unwrap();
+    let files = rig.files.path("");
+    symlink(&files, &link).unwrap();
+    let through = link.join("k");
+    let keys_at = |keys: &Path| {
+        let config = Config {
+            keys: keys.to_path_buf(),
+            ..config.clone()
+        };
+        Provision::admitted(&path, &config, &host).err()
+    };
+    let configured_at = |at: &Path| Provision::admitted(at, &config, &host).err();
+    for keys in [&report, &through, &plain] {
+        assert_eq!(keys_at(keys), None, "no lock file: {}", keys.display());
+    }
+    assert_eq!(configured_at(&report), None, "no lock file");
+    // The lock's file is made through a descriptor of its directory, as an owner makes it: its path is one
+    // byte past a path's limit, and a look by that path says so.
+    let held = HeldDirectory::open(&long).unwrap();
+    let made = libc::O_CREAT | libc::O_EXCL | libc::O_WRONLY;
+    drop(held.entry(OsStr::new("bind.lock"), made, 0o600).unwrap());
+    let by_path = fs::symlink_metadata(long.join("bind.lock")).unwrap_err();
+    assert_eq!(by_path.raw_os_error(), Some(libc::ENAMETOOLONG));
+    assert_eq!(keys_at(&report), Some(Unplaced::Elsewhere(Place::Keys)));
+    assert_eq!(
+        configured_at(&report),
+        Some(Unplaced::Elsewhere(Place::Configuration))
+    );
+    assert_eq!(
+        keys_at(&through),
+        Some(Unplaced::Through(Place::Keys, link.clone()))
+    );
+    assert_eq!(keys_at(&plain), None, "a plain name beside the lock file");
+    let kept = fs::read(&report).unwrap();
+    assert_eq!(kept, b"another configuration's file");
+    assert_eq!(fs::read_link(&link).unwrap(), files, "the link stands");
 }
 
 /// PLACES-BEFORE-LOCK: a key path whose last component is a link is refused by the admission both commands

@@ -51,7 +51,9 @@
 //!   configuration's state directory is told by the owner lock's file at each admission, which is each
 //!   command of this configuration, and by nothing between two of them: a directory that becomes a state
 //!   directory behind an admission is seen at this configuration's next command, and a state directory in
-//!   which no lock file was made yet is not seen.
+//!   which no lock file was made yet is not seen. The lock's file is looked up through a descriptor of its
+//!   directory, so a path's limit hides none whose directory's own path fits it, and a look that fails
+//!   otherwise than by finding nothing refuses the place.
 //! - REMOVES-RECORDS-ALONE: before its first write, [`Provision::written`] runs the owners' staging sweep
 //!   ([`sweep`]) for the host key and the assignment, through the owner lock's descriptor of the state
 //!   directory. The sweep pins the entry at a staging name once. It unlinks the entry only while the name
@@ -327,6 +329,30 @@ fn identity(path: &Path) -> io::Result<Identity> {
     std::fs::metadata(path).map(|meta| (meta.dev(), meta.ino()))
 }
 
+/// The directory at `dir`, held, with the identity of the held directory, so a look through the descriptor
+/// reads the directory the identity names.
+fn held(dir: &Path) -> io::Result<(HeldDirectory, Identity)> {
+    let held = HeldDirectory::open(dir)?;
+    let meta = held.metadata()?;
+    Ok((held, (meta.dev(), meta.ino())))
+}
+
+/// Whether `dir` holds the owner lock's file, which tells a configuration's state directory: the entry under
+/// the lock's name, looked up through the held descriptor with no link followed. The look names no path, so
+/// a directory whose own path fits a path's limit is read whatever the lock's name adds to that path.
+///
+/// # Errors
+///
+/// The error of a look that failed otherwise than by finding nothing. Such a look says nothing of whether a
+/// lock's file stands, so each caller refuses its place on it.
+fn locked(dir: &HeldDirectory) -> io::Result<bool> {
+    match dir.link_metadata(OsStr::new(LOCK_NAME)) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 /// Whether `name` is one a file of the state directory may not stand under: a name that is not plain ASCII or
 /// ends in a period or a space, which a directory that folds names could read as an entry of the owner's, an
 /// entry of the owner's ([`entry`]), or a staging name of the record writer.
@@ -358,7 +384,8 @@ struct Places {
 ///
 /// # Errors
 ///
-/// The error of a look, of a link's read or of a directory's identity, and `InvalidInput` behind forty links.
+/// The error of a look, of a link's read, of a directory's open or identity or of the look for the owner
+/// lock's file ([`locked`]), and `InvalidInput` behind forty links.
 fn removed_entry(path: &Path, places: &Places) -> io::Result<Option<PathBuf>> {
     let parts = |path: &Path| -> Vec<OsString> {
         let parts = path.components().rev();
@@ -382,12 +409,11 @@ fn removed_entry(path: &Path, places: &Places) -> io::Result<Option<PathBuf>> {
         };
         // The root stands in no directory.
         if !at.as_os_str().is_empty() {
-            let within = identity(&at)?;
+            let (above, within) = held(&at)?;
             let staged = |(above, name): &(Identity, OsString)| {
                 within == *above && part.eq_ignore_ascii_case(name)
             };
-            if (reserved(&part)
-                && (within == places.state || at.join(LOCK_NAME).symlink_metadata().is_ok()))
+            if (reserved(&part) && (within == places.state || locked(&above)?))
                 || Some(within) == places.store
                 || places.staged.as_ref().is_some_and(staged)
             {
@@ -462,11 +488,14 @@ fn placed(
     if procs.iter().any(|mount| leaf.starts_with(mount)) {
         return Err(Unplaced::Above(place, leaf));
     }
-    let read = |dir: &Path| identity(dir).map_err(|_| Unplaced::Above(place, dir.to_path_buf()));
-    let own = read(&above)? == state;
+    let unread = |dir: &Path| Unplaced::Above(place, dir.to_path_buf());
+    let read = |dir: &Path| identity(dir).map_err(|_| unread(dir));
     // An owner and its supervisor write the owner's entries in its state directory, this configuration's or
-    // another one's, which the owner lock's file tells.
-    if own || std::fs::symlink_metadata(above.join(LOCK_NAME)).is_ok() {
+    // another one's, which the owner lock's file tells. The directory's identity and the look for that file
+    // are read through one descriptor, and a look that cannot tell refuses the place.
+    let (parent, within) = held(&above).map_err(|_| unread(&above))?;
+    let own = within == state;
+    if own || locked(&parent).map_err(|_| unread(&above))? {
         let spelled = name.as_bytes();
         let plain = spelled.is_ascii() && !spelled.ends_with(b".") && !spelled.ends_with(b" ");
         if !own && (!plain || entry(name)) {
@@ -493,7 +522,8 @@ fn placed(
         let Some(holds) = dir.parent().filter(|_| named) else {
             continue;
         };
-        if std::fs::symlink_metadata(holds.join(LOCK_NAME)).is_ok() && read(holds)? != state {
+        let (holder, within) = held(holds).map_err(|_| unread(holds))?;
+        if within != state && locked(&holder).map_err(|_| unread(holds))? {
             return Err(Unplaced::Elsewhere(place));
         }
     }
