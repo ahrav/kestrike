@@ -245,6 +245,7 @@ impl Host for StandIn {
             owners: owned,
             released_us: vec![("load", at)],
             refusal: None,
+            asks: 2,
         })
     }
 

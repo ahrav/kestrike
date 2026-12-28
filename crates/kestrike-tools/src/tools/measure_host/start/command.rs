@@ -7,6 +7,7 @@ use super::super::record::or_null;
 use super::super::share::members;
 use super::super::unit::listed;
 use super::gate::WORDS;
+use super::held::holder;
 use super::owners::{Asked, CPUS_BELOW, KIND, LOCAL, OWN, Owner, Ran};
 use crate::environ::{self, Environ};
 use crate::hardware_host::{Clocks, System};
@@ -36,6 +37,9 @@ cache name made from that serial; an st1 volume gets its volume ID as _VOLUME an
 DIR is a new directory, which the command makes.
 CPUS is a list as 0-3,8 of two processors or more below 128, on which the owner alone runs. The measuring
 thread takes the one it starts on, and the others hold its helpers.
+No owner starts while a drive is held: the command asks every 200 ms, for 180 seconds at the most, whether a
+process has a drive open or udev holds events back, and starts all owners once two asks in a row find none.
+udev opens a drive again behind a writer's close, and an owner refuses to bind a drive that anyone has open.
 An owner writes a phase's word when it is ready for the phase. The command writes the word back to all once
 every owner's stands, and load not before --load-at-us, microseconds of CLOCK_MONOTONIC. The words are load,
 steady, saturation, restart and refill, or the first three where KESTRIKE_CELL_ENDS reads saturation.
@@ -44,7 +48,7 @@ SIGHUP to this command: each owner then ends by itself at its next wait. The com
 host with no IOMMU a killed owner leaves its drive able to write to memory. An owner's own limit ends it, and
 the command waits at most that limit and 120 seconds more; it then ends, names the owner and leaves it running.
 DIR keeps each owner's state directory owner-N, its standard output owner-N.out and error owner-N.err, and
-start-record, one JSON object with each release's instant, each owner's exit or signal, and the refusal, which
+start-record, one JSON object with the count of asks, each release's instant, each owner's exit or signal, and the refusal, which
 ends with the first line of a failed owner's error.
 Exit 0: every owner exited 0 behind its last phase. Exit 1: another end; start-record holds the cause. Exit 2:
 a usage fault, too few pages, a variable or a clock that is not read, or an entry at DIR. Exit 3: start-record
@@ -187,6 +191,7 @@ fn record(asked: &Asked, ran: &Ran) -> String {
         ("load_at_us", asked.load_at_us.to_string()),
         ("hugepages", asked.pages.to_string()),
         ("owners", listed(owners)),
+        ("free_asks", ran.asks.to_string()),
         ("releases", listed(releases)),
         ("refusal", or_null(ran.refusal.as_deref().map(quoted))),
         ("exit", u8::from(ran.refusal.is_some()).to_string()),
@@ -196,7 +201,8 @@ fn record(asked: &Asked, ran: &Ran) -> String {
 
 pub(in super::super) fn kept(asked: &Asked) -> Result<Ran, String> {
     let now_us = || System.monotonic_ns().map(|now| now / 1_000);
-    let ran = asked.ran(&now_us);
+    let (proc, queue) = (Path::new("/proc"), Path::new("/run/udev/queue"));
+    let ran = asked.ran(&now_us, &|device| holder(proc, queue, device));
     let ran = ran.map_err(|error| format!("{:?}: {error}", asked.dir))?;
     published(&asked.dir.join(RECORD), &record(asked, &ran)).map(|()| ran)
 }
