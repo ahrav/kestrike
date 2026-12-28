@@ -10,7 +10,7 @@ use std::path::Path;
 use super::binding::without_eni;
 use super::inputs::{Inputs, Reader, Workload};
 use super::measure::handed_closed;
-use super::measure_tests::{WORKLOAD, cell_checked, on_low_cpus, variables};
+use super::measure_tests::{WORKLOAD, cell_checked, on_low_cpus, variables, with_shell};
 use super::owner_tests::Scratch;
 use super::phases::{Plan, five_phases};
 use super::phases_tests::{TAPE, held_on};
@@ -25,7 +25,7 @@ pub(crate) fn fifo(path: &Path) {
 }
 
 pub(crate) fn admitted(scratch: &Scratch) -> HashMap<String, String> {
-    let mut whole = variables(&scratch.path().join("state"));
+    let mut whole = with_shell(variables(&scratch.path().join("state")), scratch);
     let workload = scratch.path().join("workload.json");
     std::fs::write(&workload, WORKLOAD).unwrap();
     let workload = workload.to_str().unwrap().to_owned();
