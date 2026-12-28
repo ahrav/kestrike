@@ -3797,7 +3797,16 @@ struct Popular {
     through: bool,
 }
 
-fn popular_reads(cell: &Popular) -> (u64, u64) {
+/// Each PUT of [`popular_reads`] requests an object lifetime of one hour.
+const POPULAR_TTL_MS: u32 = 3_600_000;
+
+/// Across all counted tenures, at most one in `FIRST_READS_A_MISS` of the first `popular` GETs per tenure ends
+/// `Missing`.
+const FIRST_READS_A_MISS: u64 = 4;
+
+/// `popular_reads` returns `(GETs, Missing, (GETs, Missing))` for counted tenures. The inner pair counts each
+/// tenure's first `popular` GETs.
+fn popular_reads(cell: &Popular) -> (u64, u64, (u64, u64)) {
     use crate::failover::takeover::tests::designate;
     const TENURES: (usize, usize) = (6, 8);
     let config = Config {
@@ -3813,8 +3822,10 @@ fn popular_reads(cell: &Popular) -> (u64, u64) {
     let object = vec![0x5A_u8; 1024];
     let (mut clock, mut due, mut next, mut unread) = (0_u64, 0_u64, 0_u32, 1_u32 << 21);
     let mut owed = std::collections::VecDeque::new();
-    let (mut reads, mut missing) = (0_u64, 0_u64);
+    let (mut reads, mut missing, mut first) = (0_u64, 0_u64, (0_u64, 0_u64));
+    let object = (object.as_slice(), POPULAR_TTL_MS);
     for turn in 0..TENURES.0 + TENURES.1 {
+        let begun = next;
         let (mut rounds, mut open, mut refused) = (0_u64, false, 0_u32);
         let (mut fetch, mut upload, mut refill) = (None, None, None);
         let (mut getting, mut putting) = (None::<u32>, None::<u32>);
@@ -3833,7 +3844,7 @@ fn popular_reads(cell: &Popular) -> (u64, u64) {
             let reader = &mut round.clients[1];
             if let Some(index) = putting {
                 let key = (turning_key(index), 0);
-                match put(reader, &mut refill, key, &object, round.now).0 {
+                match put_for(reader, &mut refill, key, object, round.now).0 {
                     None => {}
                     Some(UploadOutcome::Published) => putting = None,
                     Some(_) => {
@@ -3845,10 +3856,12 @@ fn popular_reads(cell: &Popular) -> (u64, u64) {
                 if let Some((outcome, _)) = get(reader, &mut fetch, turning_key(index), round.now) {
                     getting = None;
                     let counted = u64::from(turn >= TENURES.0);
+                    let early = counted * u64::from(next - begun <= cell.popular);
                     match outcome {
-                        Fetched::Complete => reads += counted,
+                        Fetched::Complete => (reads, first.0) = (reads + counted, first.0 + early),
                         Fetched::Missing => {
                             (reads, missing) = (reads + counted, missing + counted);
+                            first = (first.0 + early, first.1 + early);
                             owed.push_back(index);
                         }
                         _ => {}
@@ -3871,7 +3884,7 @@ fn popular_reads(cell: &Popular) -> (u64, u64) {
                 rest -= 1;
             } else {
                 let key = (turning_key(unread), 0);
-                match put(&mut round.clients[0], &mut upload, key, &object, round.now).0 {
+                match put_for(&mut round.clients[0], &mut upload, key, object, round.now).0 {
                     None => {}
                     Some(UploadOutcome::Published) => {
                         (unread, refused, rest) = (unread + 1, 0, cell.gap);
@@ -3898,7 +3911,7 @@ fn popular_reads(cell: &Popular) -> (u64, u64) {
             }
         }
     }
-    (reads, missing)
+    (reads, missing, first)
 }
 
 #[test]
@@ -3910,10 +3923,19 @@ fn an_owner_whose_tenures_end_in_a_power_cut_keeps_four_reads_in_five_of_a_popul
         rolls: false,
         through: false,
     };
-    let (reads, missing) = popular_reads(&cell);
+    let (reads, missing, (first, lost)) = popular_reads(&cell);
     assert!(
         reads >= 5_000 && 5 * missing <= reads,
         "{missing} of {reads} reads ended Missing"
+    );
+    assert_eq!(
+        missing - lost,
+        0,
+        "reads of a key ended Missing behind a read of it in the same tenure"
+    );
+    assert!(
+        FIRST_READS_A_MISS * lost <= first,
+        "{lost} of {first} first reads of a key in its tenure ended Missing"
     );
 }
 
