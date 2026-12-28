@@ -327,6 +327,7 @@ impl<P: Platform> Storage<P> {
     }
 
     /// The terms of [`ValidatedConfig::structural_floor`] as this storage recorded them from its configuration, or `None` unless the storage is live.
+    /// `ceiling` is the placeable units of an empty payload of one part. Validation held `low_units` to [`ValidatedConfig::placeable_ceiling`], which is at most that value.
     pub(crate) fn floor_terms(&self) -> Option<super::config::FloorTerms> {
         let pool = self.live_pool()?;
         Some(super::config::FloorTerms {
@@ -334,7 +335,9 @@ impl<P: Platform> Storage<P> {
             record_units: pool.image.largest_units,
             ceiling: super::extent::empty_placeable(
                 pool.descriptor().geometry.payload_units(),
+                0,
                 pool.image.largest.units(0),
+                1,
             ),
             marks: pool.watermarks(),
         })

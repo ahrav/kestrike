@@ -1056,7 +1056,8 @@ impl TableImage {
     /// Writes every table of `control` to its initial state: every slot free
     /// and in the free-slot set, cursors at zero, and the extent allocator
     /// with one free run covering the volume, address-ordered when
-    /// [`places`](Self::places) is nonzero.
+    /// [`places`](Self::places) is nonzero, and with one free run a part
+    /// when [`ValidatedConfig::payload_parts`] gives several parts.
     ///
     /// # Safety
     ///
@@ -1111,6 +1112,10 @@ impl TableImage {
             let places = Self::places(config);
             if places != 0 {
                 extents.place_in_order(places);
+            }
+            let parts = config.payload_parts();
+            if parts > 1 {
+                extents.place_in_parts(parts);
             }
             self.records.init(control, |_| Record::free());
             self.tails.init(control, |_| 0);

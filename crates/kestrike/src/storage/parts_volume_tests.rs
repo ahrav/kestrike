@@ -1,0 +1,283 @@
+//! These tests cover a storage whose configuration asks for 64 payload parts.
+//!
+//! A payload of 32 GiB behind the fixture's prefix of 16 units takes eight parts: a share is 4 GiB, two periods of 2 GiB, and begin `b` stands `b` steps of 256 MiB less 16 units past share `b`. Parts 0 to 6 hold 1,114,096 and six times 1,114,112 units, and part 7 the remaining 589,840.
+
+use std::sync::atomic::Ordering;
+
+use super::AllocationId;
+use super::budget::WorkBudget;
+use super::config::{ConfigError, StorageConfig};
+use super::evict_tests::generous;
+use super::layout::{IO_UNIT, record_len};
+use super::owner::Storage;
+use super::owner_fixture::{held_units, largest_charge};
+use super::portable::PortableExpiry;
+use super::publish::{Pair, publish_restored};
+use super::publish_tests::{PAGE, TRIES, index_config, storage_config, storage_from};
+use super::reserve::Restored;
+use super::tables::SlotIndex;
+use super::test_platform::TestPlatform;
+use super::word;
+use crate::index::{IndexConfig, Key};
+
+const UNITS: usize = 8_388_608;
+/// Units from one part's begin to the next: a share of 4 GiB and one step of 256 MiB.
+const STRIDE: u64 = 1_114_112;
+const SLOTS: usize = 1024;
+const BODY: usize = 239_000;
+const RESTORED_SESSION: u64 = (1 << 32) | 2;
+const WRITER: u64 = (1 << 32) | 4;
+
+fn config(units: usize, parts: u32) -> StorageConfig {
+    let mut config = StorageConfig {
+        body_cap: BODY,
+        lease_limit: 4 * SLOTS,
+        engine_budget: 1 << 28,
+        ..storage_config(SLOTS)
+    };
+    config.volume = crate::storage::test_volume(units * IO_UNIT, SLOTS);
+    assert_eq!(largest_charge(&config), 59, "premise: the largest record");
+    config.volume.payload_parts = parts;
+    config
+}
+
+fn storage(units: usize, parts: u32) -> Storage<TestPlatform> {
+    let (limits, fills) = ([SLOTS], [2usize]);
+    let index = IndexConfig {
+        fills: &fills,
+        ..index_config(&limits, (1, 1), 1)
+    };
+    let storage = storage_from(&config(units, parts), &index, TestPlatform::heap(PAGE));
+    storage.platform.ticks(&[Some(1)]);
+    storage
+}
+
+fn key(n: u32) -> Key {
+    let mut key = [0; 32];
+    key[..4].copy_from_slice(&n.to_le_bytes());
+    key
+}
+
+fn part_of(storage: &Storage<TestPlatform>, unit: u64) -> (u64, u64) {
+    let pool = storage.live_pool().expect("a live storage");
+    let mut access = pool.lock().expect("the pool gate");
+    let part = access.tables().extents().part_of(unit);
+    access.release();
+    part
+}
+
+/// The first units of the fixture's eight parts.
+fn begins() -> Vec<u64> {
+    (0..8u64)
+        .map(|part| (part * STRIDE).saturating_sub(16))
+        .collect()
+}
+
+/// The free run of each part and the rule of the placement worked apart from the allocator: a record of 59 units
+/// takes the low units of the longest run, the highest start among equals.
+struct Rule {
+    runs: Vec<(u64, u64)>,
+}
+
+impl Rule {
+    fn new() -> Self {
+        let begins = begins();
+        let ends = begins.iter().skip(1).chain([&(UNITS as u64)]);
+        let runs = (begins.iter().zip(ends)).map(|(begin, end)| (end - begin, *begin));
+        Self {
+            runs: runs.collect(),
+        }
+    }
+
+    /// The part the next record takes.
+    fn next(&mut self) -> usize {
+        let longest = *self.runs.iter().max().expect("a part");
+        let part = (self.runs.iter()).position(|run| *run == longest).unwrap();
+        self.runs[part] = (longest.0 - 59, longest.1 + 59);
+        part
+    }
+}
+
+/// `fill` returns the published record's `AllocationId` and the zero-based part index of its first unit.
+fn fill(storage: &Storage<TestPlatform>, number: u32) -> (AllocationId, usize) {
+    let mut reservation = storage
+        .reserve(Some(4), Some(BODY), &mut generous())
+        .expect("premise: the reservation");
+    let (start, units) = held_units(storage, reservation.id());
+    assert_eq!(units, 59, "premise: the record's units");
+    reservation.mark_written();
+    let completed = reservation.complete(key(number), u64::MAX, &mut generous());
+    let Ok(completed) = completed else {
+        panic!("premise: the completion");
+    };
+    let id = completed
+        .publish(TRIES, &mut generous())
+        .expect("premise: the publication");
+    let part = begins().iter().rposition(|&begin| begin <= start);
+    (id, part.expect("unit 0 begins a part"))
+}
+
+/// A warm load of `members` of `from` into `into` by the load's own steps: the allocator restored with the members'
+/// extents held, each member installed in slot order through one lane, the fold of the load's last install tick,
+/// and the members' pairs published.
+fn warm_load(
+    from: &Storage<TestPlatform>,
+    members: &[(AllocationId, u32)],
+    into: &Storage<TestPlatform>,
+) {
+    let source = from.live_pool().expect("a live storage");
+    let mut restored = Vec::new();
+    let (mut held, mut units_held, mut payload_held) = (Vec::new(), 0, 0);
+    {
+        let mut access = source.lock().expect("the pool gate");
+        let tables = access.tables();
+        for &(id, number) in members {
+            let slot = id.slot_index();
+            let locator = tables.held_locator(slot);
+            let (start, units) = (locator.start_unit(), locator.len_units());
+            let tail = tables.tails[slot];
+            let payload = (source.image.record)
+                .payload_of(record_len(units, tail))
+                .expect("premise: a member's record length names its payload");
+            let word = source.records()[slot].ident.load(Ordering::Relaxed);
+            let route = into.route(&key(number)).expect("premise: an index");
+            held.push((start, start + u64::from(units)));
+            units_held += units as usize;
+            payload_held += payload as usize;
+            restored.push(Restored {
+                id: AllocationId::new(SlotIndex(slot), word::incarnation(word)),
+                session: RESTORED_SESSION,
+                version: 1,
+                key: key(number),
+                fingerprint: route.fingerprint(),
+                expiry: PortableExpiry {
+                    deadline_ns: 1 << 40,
+                    lifetime_ms: 1000,
+                },
+                expires_at_s: 1 << 30,
+                locator,
+                tail,
+            });
+        }
+        access.release();
+    }
+    held.sort_unstable();
+    restored.sort_unstable_by_key(|binding| binding.id.slot_index());
+    let live = into.live_pool().expect("a live storage");
+    let mut access = live.lock().expect("the pool gate");
+    let mut tables = access.tables();
+    assert!(
+        tables.restore_runs(held.iter().copied(), (units_held, payload_held)),
+        "premise: the members' extents restore"
+    );
+    let capture = live.capture_lock().expect("the capture lock");
+    let reserve = [restored.len() as u64];
+    let mut lane = tables
+        .lanes(live, &capture, SLOTS, &reserve)
+        .next()
+        .expect("one lane");
+    for binding in &restored {
+        lane.install(binding, WRITER).expect("premise: the install");
+    }
+    let folds = vec![lane.done()];
+    if tables.fold_lanes(live, &capture, folds, Some(WRITER)) {
+        live.publish_deadline_bound(tables.state.earliest_deadline);
+    }
+    drop(capture);
+    access.release();
+    let pairs: Vec<Pair> = restored
+        .iter()
+        .map(|binding| Pair {
+            fingerprint: binding.fingerprint,
+            tag: binding.id.record_tag(),
+        })
+        .collect();
+    publish_restored(into, &pairs, &mut WorkBudget::new(1 << 24)).expect("premise: the pairs");
+}
+
+/// The first three records take parts 6, 5 and 4, the longest runs at the highest starts. The stop leaves the
+/// units below part 4 free, one stretch of the bitmap across three edges, and the units of part 7 behind part 6's
+/// record. The warm load keeps the eight parts and cuts the stretch into the runs of parts 0 to 3, so the records
+/// behind it go on by the rule: parts 3, 2 and 1, then the seven long parts in turn.
+#[test]
+fn new_records_go_round_the_parts_behind_a_load_and_behind_a_warm_load() {
+    let (first, second) = (storage(UNITS, 64), storage(UNITS, 64));
+    let mut rule = Rule::new();
+    let filled: Vec<_> = (0..3).map(|number| fill(&first, number)).collect();
+    let parts: Vec<usize> = filled.iter().map(|&(_, part)| part).collect();
+    assert_eq!(parts, [6, 5, 4]);
+    assert_eq!(parts, (0..3).map(|_| rule.next()).collect::<Vec<_>>());
+    let members: Vec<_> = (filled.iter().zip(0..))
+        .map(|(&(id, _), number)| (id, number))
+        .collect();
+    warm_load(&first, &members, &second);
+    let parts: Vec<usize> = (3..24).map(|number| fill(&second, number).1).collect();
+    assert_eq!(parts[..4], [3, 2, 1, 0]);
+    assert_eq!(parts, (3..24).map(|_| rule.next()).collect::<Vec<_>>());
+    let taken: std::collections::BTreeSet<usize> = parts[7..14].iter().copied().collect();
+    assert_eq!(taken.len(), 7, "seven records take seven parts: {parts:?}");
+}
+
+/// A payload of 32 GiB takes eight parts and one of 256 GiB takes 64. One unit under 32 GiB, and a configuration
+/// that asks for one part, give one part of the whole payload.
+#[test]
+fn the_configured_parts_reach_the_allocator_from_a_payload_of_32_gib() {
+    let (units, last) = (UNITS as u64, UNITS as u64 - 1);
+    assert_eq!(part_of(&storage(UNITS, 64), 0), (0, STRIDE - 16));
+    assert_eq!(part_of(&storage(UNITS, 64), last), (7 * STRIDE - 16, units));
+    assert_eq!(part_of(&storage(UNITS, 1), last), (0, units));
+    assert_eq!(part_of(&storage(UNITS - 1, 64), 0), (0, last));
+    // A share of 4 GiB and one step of 32 MiB, less the prefix's 16 units.
+    let wide = part_of(&storage(8 * UNITS, 64), 0);
+    assert_eq!(wide, (0, 1_048_576 + 8192 - 16));
+}
+
+#[test]
+fn validation_admits_one_part_or_a_power_of_two_from_8_to_64_and_one_part_on_a_volume_that_joins() {
+    for (parts, write_join) in [
+        (0, 0),
+        (2, 0),
+        (4, 0),
+        (12, 0),
+        (65, 0),
+        (128, 0),
+        (8, 4096),
+    ] {
+        let mut config = config(UNITS, parts);
+        config.volume.write_join = write_join;
+        let refused = ConfigError::PayloadParts {
+            payload_parts: parts,
+        };
+        assert_eq!(config.validate().err(), Some(refused), "{parts} parts");
+    }
+    for (parts, write_join) in [(1, 0), (8, 0), (16, 0), (32, 0), (64, 0), (1, 262_144)] {
+        let mut config = config(UNITS, parts);
+        config.volume.write_join = write_join;
+        assert!(
+            config.validate().is_ok(),
+            "{parts} parts, join {write_join}"
+        );
+    }
+}
+
+/// One part of 8,388,608 units holds 142,179 charges of 59 units. Of the eight parts, the first holds 18,882
+/// charges, the six of 1,114,112 units 18,883 each and the last 9,997: 177 charges less. The low mark's upper
+/// bound follows the parts.
+#[test]
+fn the_low_mark_s_ceiling_is_the_placeable_units_of_the_empty_parts() {
+    let ceiling = |parts| config(UNITS, parts).validate().unwrap().placeable_ceiling();
+    let eight = (18_882 + 6 * 18_883 + 9_997) * 59;
+    assert_eq!((ceiling(1), ceiling(64)), (142_179 * 59, eight));
+    let marked = |parts, low_units| {
+        let mut config = config(UNITS, parts);
+        let marks = super::owner_fixture::floor_marks(&config, 2, 2 * 59 + 1);
+        config.volume.maintenance = Some(super::VolumeWatermarks { low_units, ..marks });
+        config.validate().map(|_| ())
+    };
+    assert_eq!(marked(64, eight), Ok(()));
+    assert_eq!(marked(1, eight + 1), Ok(()));
+    let refused = ConfigError::LowUnitsOutOfRange {
+        low_units: eight + 1,
+    };
+    assert_eq!(marked(64, eight + 1), Err(refused));
+}
