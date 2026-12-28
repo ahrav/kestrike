@@ -64,13 +64,13 @@ mod disk_contract;
 #[cfg(test)]
 mod disk_contract_control_tests;
 #[cfg(test)]
-mod dropped_posting_tests;
+test_module! { mod dropped_posting_tests; }
 #[cfg(test)]
 mod fault_tests;
 #[cfg(test)]
 mod fidelity_tests;
 #[cfg(test)]
-mod fit_tests;
+test_module! { mod fit_tests; }
 mod geometry;
 mod identify;
 #[cfg(test)]
@@ -80,27 +80,27 @@ mod identify_capture_tests;
 #[cfg(any(test, feature = "measure"))]
 pub(crate) mod identify_fixture;
 #[cfg(test)]
-mod identify_saved_pages_tests;
+test_module! { mod identify_saved_pages_tests; }
 #[cfg(test)]
 mod identify_tests;
 #[cfg(test)]
 pub(crate) mod loss_pairing;
 #[cfg(test)]
-mod nic_held_return_tests;
+test_module! { mod nic_held_return_tests; }
 #[cfg(test)]
 mod nic_tests;
 #[cfg(test)]
-mod nvme_status_table_tests;
+test_module! { mod nvme_status_table_tests; }
 #[cfg(test)]
-mod own_record_count_tests;
+test_module! { mod own_record_count_tests; }
 mod packet;
 #[cfg(test)]
 mod persistence_contract;
 #[cfg(test)]
-mod persistence_tests;
+test_module! { mod persistence_tests; }
 mod pool;
 #[cfg(test)]
-mod pool_census_tests;
+test_module! { mod pool_census_tests; }
 #[cfg(test)]
 mod pool_replay_tests;
 #[cfg(test)]
@@ -112,12 +112,12 @@ mod profile;
 mod profile_tests;
 mod reach;
 #[cfg(test)]
-mod refused_report_bytes_tests;
+test_module! { mod refused_report_bytes_tests; }
 #[cfg(test)]
-mod report_over_bound_tests;
+test_module! { mod report_over_bound_tests; }
 mod reservation;
 #[cfg(test)]
-mod reserved_completion_tests;
+test_module! { mod reserved_completion_tests; }
 mod shape;
 #[cfg(test)]
 mod shape_tests;
@@ -134,23 +134,23 @@ mod spdk;
 mod status;
 mod table;
 #[cfg(test)]
-mod table_admit_tests;
+test_module! { mod table_admit_tests; }
 #[cfg(test)]
 mod table_cancel_closed_tests;
 #[cfg(test)]
-mod table_capacity_tests;
+test_module! { mod table_capacity_tests; }
 #[cfg(test)]
 mod table_charge_tests;
 #[cfg(test)]
-mod table_custody_tests;
+test_module! { mod table_custody_tests; }
 #[cfg(test)]
-mod table_driver_refusal_tests;
+test_module! { mod table_driver_refusal_tests; }
 #[cfg(test)]
-mod table_stopped_drain_tests;
+test_module! { mod table_stopped_drain_tests; }
 #[cfg(test)]
 mod table_tests;
 #[cfg(test)]
-mod table_unaligned_tests;
+test_module! { mod table_unaligned_tests; }
 mod torn_write;
 #[cfg(test)]
 mod write_cache;

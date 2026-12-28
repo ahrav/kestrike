@@ -1939,8 +1939,8 @@ mod successor_control_tests;
 #[cfg(test)]
 pub(super) mod tally_saturation_tests;
 #[cfg(test)]
-mod view_pair_tests;
+test_module! { mod view_pair_tests; }
 #[cfg(test)]
-mod volume_mark_tests;
+test_module! { mod volume_mark_tests; }
 #[cfg(test)]
 mod volume_memo_tests;

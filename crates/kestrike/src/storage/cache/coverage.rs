@@ -72,7 +72,7 @@ mod crash_tests;
 #[cfg(test)]
 mod index_tests;
 #[cfg(test)]
-mod saturated_tests;
+test_module! { mod saturated_tests; }
 #[cfg(test)]
 mod tests;
 

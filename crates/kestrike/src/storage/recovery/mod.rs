@@ -81,7 +81,7 @@ pub use load_guard::{
 };
 mod block;
 #[cfg(test)]
-mod capture_membership_tests;
+test_module! { mod capture_membership_tests; }
 #[cfg(test)]
 pub(crate) mod capture_tests;
 #[cfg(test)]
@@ -103,7 +103,7 @@ mod confirm_rule_tests;
 #[cfg(test)]
 mod corruption_tests;
 #[cfg(test)]
-mod damaged_slot_tests;
+test_module! { mod damaged_slot_tests; }
 pub(crate) mod delta;
 pub(crate) mod delta_replay;
 #[cfg(test)]
@@ -112,9 +112,9 @@ pub(crate) mod delta_replay_tests;
 pub(crate) mod delta_tests;
 mod durable;
 #[cfg(test)]
-mod first_landing_tests;
+test_module! { mod first_landing_tests; }
 #[cfg(test)]
-mod guarded_load_cold_tests;
+test_module! { mod guarded_load_cold_tests; }
 pub(crate) mod io_share;
 #[cfg(test)]
 mod io_share_tests;
@@ -127,13 +127,13 @@ pub(crate) mod key_pair_tests;
 pub(crate) mod label_tests;
 mod layout;
 #[cfg(test)]
-mod layout_tests;
+test_module! { mod layout_tests; }
 #[cfg(test)]
 mod load_guard_tests;
 pub(crate) mod look;
 mod persisted;
 #[cfg(test)]
-mod persisted_tests;
+test_module! { mod persisted_tests; }
 mod root;
 #[cfg(test)]
 mod root_tests;
@@ -146,20 +146,20 @@ mod sector_kani;
 mod sector_tests;
 mod session;
 #[cfg(test)]
-mod session_move_tests;
+test_module! { mod session_move_tests; }
 #[cfg(test)]
 mod session_tests;
 #[cfg(test)]
 mod slot_counts_tests;
 #[cfg(test)]
-mod stale_root_tests;
+test_module! { mod stale_root_tests; }
 #[cfg(test)]
-mod stored_generation_tests;
+test_module! { mod stored_generation_tests; }
 pub(crate) mod suffix;
 #[cfg(test)]
-mod suffix_margin_tests;
+test_module! { mod suffix_margin_tests; }
 #[cfg(test)]
-mod suffix_refusal_tests;
+test_module! { mod suffix_refusal_tests; }
 #[cfg(test)]
 pub(crate) mod suffix_tests;
 #[cfg(test)]

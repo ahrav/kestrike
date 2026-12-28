@@ -23,17 +23,17 @@ mod allocator;
 #[cfg(test)]
 mod allocator_tests;
 #[cfg(test)]
-mod best_fit_tests;
+test_module! { mod best_fit_tests; }
 mod bitmap;
 #[cfg(test)]
 mod bitmap_tests;
 #[cfg(test)]
-mod chunk_split_tests;
+test_module! { mod chunk_split_tests; }
 #[cfg(test)]
 mod free_runs;
 mod index;
 #[cfg(test)]
-mod index_drop_tests;
+test_module! { mod index_drop_tests; }
 #[cfg(test)]
 mod index_tests;
 mod locator;
@@ -41,21 +41,21 @@ mod partition;
 #[cfg(test)]
 mod partition_tests;
 #[cfg(test)]
-mod placeable_join_tests;
+test_module! { mod placeable_join_tests; }
 mod plan;
 #[cfg(test)]
 mod replay_tests;
 #[cfg(test)]
-mod return_refusal_tests;
+test_module! { mod return_refusal_tests; }
 #[cfg(test)]
-mod saturated_key_tests;
+test_module! { mod saturated_key_tests; }
 mod summary;
 #[cfg(test)]
 mod summary_tests;
 #[cfg(test)]
-mod unfunded_reserve_tests;
+test_module! { mod unfunded_reserve_tests; }
 #[cfg(test)]
-mod work_limit_tests;
+test_module! { mod work_limit_tests; }
 
 pub(crate) use allocator::{
     ExtentAllocator, ExtentRefusal, ExtentRoot, HOLD_LIMIT, HoldFloor, empty_placeable,

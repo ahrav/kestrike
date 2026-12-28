@@ -10,10 +10,10 @@
 mod clock;
 mod clock_record;
 #[cfg(test)]
-mod clock_record_tests;
+test_module! { mod clock_record_tests; }
 mod clock_writer;
 #[cfg(test)]
-mod clock_writer_tests;
+test_module! { mod clock_writer_tests; }
 mod contract;
 #[cfg(test)]
 mod contract_provider_tests;
@@ -26,7 +26,7 @@ mod pair;
 pub(crate) mod plant;
 mod reason;
 #[cfg(test)]
-mod reason_tests;
+test_module! { mod reason_tests; }
 pub(crate) mod recovery;
 #[cfg(test)]
 mod recovery_tests;
