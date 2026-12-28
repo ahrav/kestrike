@@ -471,8 +471,8 @@ pub struct ShardPlan {
     /// the bound [`Closed::reserving`] names for that host, or [`Closed::EntryCap`] where a pending receipt's flip is
     /// owed the row its attach would take: the slot host's, or the lowest-numbered candidate's when no candidate's
     /// attach is open. [`Closed::EntryCap`] also stands on a `Protected` row whose owner's fence finds no row for its
-    /// mark, and on an `Enrolling` row whose first attach record is parked for that row. `None` otherwise, and for a
-    /// volume no census reservation accepts.
+    /// mark, and on an `Enrolling` row whose first attach record is parked for that row. `None` otherwise, for a
+    /// volume no census reservation accepts, and for one whose record names another shard.
     pub closed: Option<Closed>,
     /// What the shard's census slot reads of the in-flight units (UNITS).
     pub unit: Unit,

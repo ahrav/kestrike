@@ -754,15 +754,6 @@ fn select(
 /// joined alone. The victim is the first candidate that fits, else the first
 /// fitting member with a set visited bit. The pass keeps the members that
 /// [`newest_kept`] names.
-///
-/// Where the steps end ahead of a victim, `round` keeps the count of members
-/// left and the member the hand names, and the next step goes on from there
-/// while the hand still names that member and the room is no larger. Where
-/// the step priced, among the round's own members, a held or unpublished
-/// member that fits, the round ends and the next step starts another at the
-/// hand. The hand rests on the step's first refused candidate where the step
-/// began with one and took a victim or ended the round, else on the member
-/// the pass would visit next.
 #[inline(always)]
 fn select_within_allowance(
     tables: &mut Tables<'_>,
