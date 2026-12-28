@@ -561,16 +561,24 @@ fn a_mappings_digest_that_differs_at_the_case_s_end_is_the_defect() {
 /// refuses every null takes the credit of a run that released.
 ///
 /// The null passes only under the lane's word that its read behind the case found no entry at the
-/// path, `mappings_unread` of `absent`, which each row above holds. With the two events of the
+/// path, `mappings_unread` of `absent`. Each row of the events above holds that word, so its
+/// events alone decide it, and the credited entry with its `mappings_after` taken out is the
+/// defect: a rule that reads a missing member as a null credits it. One template gives a row its
+/// end digest, its events and its word, so the rows of the word differ from the credited row in
+/// the word alone. With the two events of the
 /// recorded digest and no such member, as a lane that wrote none left the entry, the null is the
 /// defect, and so it is under `refused`, under `failed`, and under a value that is not that text:
 /// another case of its letters, the word with a space behind it, `true`, null and a list of the
 /// word. A rule that takes the null on the events alone credits a read the lane's reader refused
 /// or could not make, and a rule that takes any member, or a truthy one, credits each other word.
 /// The word stands for a read that gave no digest, so beside the recorded digest as the end digest
-/// each word is the defect as well, `absent` among them.
+/// each word is the defect as well, `absent` among them. Another digest is the defect with the
+/// events and no word, and beside the word too, an entry no lane writes: a rule that asks no null
+/// of a release credits that row. Three rows hold neither an event nor a word: the base as it
+/// stands, the bare null and the bare missing member.
 ///
-/// Where the case names `KESTRIKE_MAPPINGS` as well, the null is the defect with the events too. The
+/// The null is a release's alone. A case that names `KESTRIKE_MAPPINGS` and no state directory has
+/// the defect with the null, the word and both events, and so has a case that names both. The
 /// manifest's check refuses a case of both names ahead of any judgment, so that row holds the rule's
 /// own reading and no state a checked manifest reaches.
 #[test]
@@ -590,16 +598,19 @@ fn a_case_of_the_release_state_directory_alone_may_end_with_no_mappings_file() {
         format!(r#"{{"name": "mappings-{name}", "detail": "{digest}", "case": "{case}"}}"#)
     };
     let unread = |word: &str| format!(r#", [["section", "cases", 0, "mappings_unread"], {word}]"#);
-    let ending = |after: &str, events: &[String]| {
+    let absent = Some(r#""absent""#);
+    // An ending's end digest and events, and the lane's word where the row holds one.
+    let ending = |after: &str, events: &[String], word: Option<&str>| {
         format!(
             r#", [["section", "cases", 0, "mappings_after"], {after}],
                 [["section", "cases", 0, "observed"], [{}]]{}"#,
             events.join(", "),
-            unread(r#""absent""#)
+            word.map(&unread).unwrap_or_default()
         )
     };
     let released = [event("selected", &read, A), event("released", &read, A)];
-    for after in [String::new(), ending("null", &released)] {
+    let credited = ending("null", &released, absent);
+    for after in [String::new(), credited.clone()] {
         assert_eq!(
             defects("pair", &alone_named(&after)),
             Vec::<String>::new(),
@@ -607,17 +618,20 @@ fn a_case_of_the_release_state_directory_alone_may_end_with_no_mappings_file() {
         );
     }
     let another = format!(r#""{other}""#);
+    let unended = r#", [["section", "cases", 0, "mappings_after"]]"#;
     for after in [
         ending(
             "null",
             &[event("selected", &read, A), event("released", &other, A)],
+            absent,
         ),
         ending(
             "null",
             &[event("selected", &other, A), event("released", &read, A)],
+            absent,
         ),
-        ending("null", &[]),
-        ending("null", &[event("selected", &read, A)]),
+        ending("null", &[], absent),
+        ending("null", &[event("selected", &read, A)], absent),
         ending(
             "null",
             &[
@@ -625,14 +639,18 @@ fn a_case_of_the_release_state_directory_alone_may_end_with_no_mappings_file() {
                 event("released", &read, A),
                 event("released", &read, A),
             ],
+            absent,
         ),
         ending(
             "null",
             &[event("selected", &read, B), event("released", &read, B)],
+            absent,
         ),
         r#", [["section", "cases", 0, "mappings_after"], null]"#.to_owned(),
-        ending(&another, &released),
-        r#", [["section", "cases", 0, "mappings_after"]]"#.to_owned(),
+        ending(&another, &released, absent),
+        ending(&another, &released, None),
+        unended.to_owned(),
+        format!("{credited}{unended}"),
     ] {
         assert_eq!(
             alone("pair", &alone_named(&after)),
@@ -640,29 +658,20 @@ fn a_case_of_the_release_state_directory_alone_may_end_with_no_mappings_file() {
             "{after}"
         );
     }
-    let unworded = format!(
-        r#", [["section", "cases", 0, "mappings_after"], null],
-            [["section", "cases", 0, "observed"], [{}]]"#,
-        released.join(", ")
-    );
     for word in [
-        "",
-        r#""refused""#,
-        r#""failed""#,
-        r#""Absent""#,
-        r#""absent ""#,
-        "true",
-        "null",
-        r#"["absent"]"#,
+        None,
+        Some(r#""refused""#),
+        Some(r#""failed""#),
+        Some(r#""Absent""#),
+        Some(r#""absent ""#),
+        Some("true"),
+        Some("null"),
+        Some(r#"["absent"]"#),
     ] {
-        let after = match word {
-            "" => unworded.clone(),
-            word => format!("{unworded}{}", unread(word)),
-        };
         assert_eq!(
-            alone("pair", &alone_named(&after)),
+            alone("pair", &alone_named(&ending("null", &released, word))),
             format!("{A} {ENDED}"),
-            "{word}"
+            "{word:?}"
         );
     }
     // The base's end digest is the recorded one, so each row holds that digest beside a word.
@@ -673,12 +682,15 @@ fn a_case_of_the_release_state_directory_alone_may_end_with_no_mappings_file() {
             "the recorded digest beside {word}"
         );
     }
+    let mappings_alone = named(r#""KESTRIKE_MAPPINGS""#, file, &credited);
     let both = named(
         r#""KESTRIKE_MAPPINGS", "KESTRIKE_RELEASE_STATE_DIR""#,
         &format!("{file}, {directory}"),
-        &ending("null", &released),
+        &credited,
     );
-    assert_eq!(alone("pair", &both), format!("{A} {ENDED}"));
+    for named in [mappings_alone, both] {
+        assert_eq!(alone("pair", &named), format!("{A} {ENDED}"), "{named}");
+    }
 }
 
 /// The file of the hardware release case, whose two `observe: ` lines the lane relays as the events
