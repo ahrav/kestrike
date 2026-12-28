@@ -261,6 +261,10 @@ fn a_rated_plan_takes_its_slots_shares_fill_records_rights_leases_marks_and_pool
     assert_eq!((shaped.gets, shaped.puts), (128, 32));
     assert_eq!((plan.depth(), plan.spdk().queue_depth), (192, 192));
     assert_eq!(plan.grant().operations, Some(16_000));
+    // A poll submits and takes a command for each of the 128 GETs, where the plan of no stated rate takes 8.
+    let tick = plan.tick();
+    assert_eq!((tick.submit_burst, tick.terminal_burst), (128, 128));
+    assert_eq!(planned(&configured()).map(|plan| plan.tick()), Ok(TICK));
     let volume = plan.storage.volume();
     assert_eq!(
         (volume.read_ops, volume.read_commands, volume.read_ahead),
@@ -1966,7 +1970,7 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
         clock: ScriptedClock::trusted(),
         depth: plan.depth(),
         grant: plan.grant(),
-        tick: TICK,
+        tick: plan.tick(),
     };
     let bootstrap = || {
         assert!(
@@ -4812,8 +4816,10 @@ fn rated(operations: u64) -> Config {
 /// half the Report deadline of 100 microseconds a volume of 640,000 operations a second ends 32 commands: a
 /// table of 32 with 22 reads, a GET for each, 11 a client. Each client sends 11 GETs while the device answers
 /// nothing. 300 rounds on, no GET has ended, so none was refused, and the device holds 22 read commands at
-/// once. A plan that kept 8 GETs beside the raised table would refuse 14 of them, and a shape that kept 8 read
-/// commands beside the raised plan would hold 8 at the device and be refused by the gate.
+/// once. Behind the hold each GET reads its object: one poll takes the terminals of all 22 reads. A plan that
+/// kept 8 GETs beside the raised table would refuse 14 of them, a shape that kept 8 read commands beside the
+/// raised plan would be refused by the gate, and a poll that took 8 terminals would end the GETs behind the
+/// eighth of each client `Closed`.
 #[test]
 fn two_clients_with_half_the_gets_of_a_rated_plan_each_are_refused_none_and_the_device_holds_as_many_reads()
  {
@@ -4868,11 +4874,10 @@ fn two_clients_with_half_the_gets_of_a_rated_plan_each_are_refused_none_and_the_
         Some((Vec::new(), 2 * EACH)),
         "while the device answers nothing no GET has ended, and each stands at the device"
     );
-    // The case reads no end behind the hold but the bytes of a complete one. The cases' Report deadline is one
-    // round, in which the owner's poll takes eight terminals, so a Report behind more than seven reads is late
-    // there under every table, and the reads it authorizes end `Closed`.
-    for (end, bytes) in gets.iter().flatten().flatten() {
-        assert!(*end != Fetched::Complete || *bytes == object, "{end:?}");
+    let read = (Fetched::Complete, object);
+    for (peer, gets) in gets.iter().enumerate() {
+        let complete = gets.iter().flatten().filter(|got| **got == read).count();
+        assert_eq!(complete, EACH, "client {peer}");
     }
 }
 
@@ -4881,8 +4886,10 @@ fn two_clients_with_half_the_gets_of_a_rated_plan_each_are_refused_none_and_the_
 /// reservation commands, of which the writes keep 45 / 4 = 11 and the reads take 34, a GET for each, 17 a
 /// client. Each of two clients sends 18 GETs while the device answers nothing. 300 rounds on, one GET of each
 /// has ended refused for its client's places, and the device holds 34 read commands. The volume has room for
-/// the 11 writes of its 11 PUTs. A start that kept the counts of 192 over that driver would end at the gate,
-/// for a table the driver does not hold, and one that lowered the table alone would refuse no GET.
+/// the 11 writes of its 11 PUTs. Behind the hold each of the 34 reads its object. A start that kept the counts
+/// of 192 over that driver would end at the gate, for a table the driver does not hold, one that lowered the
+/// table alone would refuse no GET, and one that kept the plan's bursts of 128 would be refused by the attach
+/// for a burst above its table.
 #[test]
 fn a_driver_that_keeps_48_of_192_commands_serves_with_the_counts_of_48_over_the_same_storage() {
     const EACH: usize = 18;
@@ -4946,6 +4953,12 @@ fn a_driver_that_keeps_48_of_192_commands_serves_with_the_counts_of_48_over_the_
         "17 GETs of each client stand at the device and the 18th is refused"
     );
     assert_eq!(room, Some(11), "the writes of 11 PUTs");
+    // Behind the hold the 17 read their object: the tick's bursts are lowered with the counts, to the 34 GETs.
+    let read = (Fetched::Complete, object);
+    for (peer, gets) in gets.iter().enumerate() {
+        let complete = gets.iter().flatten().filter(|got| **got == read).count();
+        assert_eq!(complete, EACH - 1, "client {peer}");
+    }
 }
 
 /// The bring-up holds the attached volume to the open writes of the shape its gate derived. The plan of a

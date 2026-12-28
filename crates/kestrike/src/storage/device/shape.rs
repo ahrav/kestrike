@@ -727,8 +727,9 @@ impl AttachShape {
             ..shape
         };
         // A PUT keeps its record until its writes end and writes the commands of one object, so the PUTs hold
-        // at most that many writes open, whatever slots the lending gives them. Each open write is a command
-        // the device ends ahead of a Report that arrives behind it, and this count bounds them.
+        // at most that many writes open, whatever slots the lending gives them. A Report waits behind stalled
+        // writes where many of them stand open: on one io2 volume at its host's limit each Report passed the
+        // volume's stalls with 46 writes open and waited through them with 93. This count stands under both.
         let open_writes =
             lent_to(&shape, writes, facts.read_share).min(puts.saturating_mul(commands));
         Ok(Shaped {

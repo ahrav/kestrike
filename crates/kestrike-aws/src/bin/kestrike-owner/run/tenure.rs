@@ -475,7 +475,7 @@ where
             clock: lab_clock(),
             depth: plan.depth(),
             grant: plan.grant(),
-            tick: plan::TICK,
+            tick: plan.tick(),
         },
         endpoint: Endpoint {
             config: owner,

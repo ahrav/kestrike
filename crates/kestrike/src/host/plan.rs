@@ -13,7 +13,8 @@
 //!   the plan's two byte grants, the two rates the configuration states and its clients. Every count of the
 //!   start is that one result's or follows from its GETs and PUTs: the storage's read shares, the command table
 //!   and the queue asked of the driver, the arena's read, write and maintenance buffers, the receive pool, the
-//!   endpoint's request slots, the clients' and a session's shares, the followers, the index's fill records,
+//!   endpoint's request slots, the clients' and a session's shares, the followers, the bursts of a storage
+//!   poll ([`Plan::tick`]), the index's fill records,
 //!   the storage's lease credits and object rights, and the two maintenance watermarks that count requests and
 //!   PUTs. With no rate stated the result is the kind's shape and counts of [`AttachShape::granted`], so such
 //!   a plan holds what it held before the rule. The layout's entries, slots and delta blocks follow the three
@@ -302,12 +303,36 @@ const _: () = assert!(ROLL_PASS_ENTRIES == 4_100_000);
 /// after the tenure opens. The least wait is 50 seconds; `CAPTURE_CEILING_NS` is 60 seconds.
 const ROLL_LEAST_US: u64 = 50_000_000;
 
-/// The work of one storage poll.
+/// The work of one storage poll of an owner with no stated rate: a submit and a terminal for each of its 8
+/// GETs. [`Plan::tick`] gives a plan's own.
 pub const TICK: TickConfig = TickConfig {
     submit_burst: 8,
     terminal_burst: 8,
     validate_bytes: 1 << 20,
 };
+
+/// The work of one storage poll under `shaped`: a submit and a terminal for each GET the shape holds, so one
+/// poll takes the terminals of every read that stands at the device, and no fewer than [`TICK`] holds. A GET
+/// holds a read command, so the bursts stand under the table's depth, as the attach asks.
+fn tick_of(shaped: &Shaped) -> TickConfig {
+    TickConfig {
+        submit_burst: shaped.gets.max(TICK.submit_burst),
+        terminal_burst: shaped.gets.max(TICK.terminal_burst),
+        ..TICK
+    }
+}
+
+/// `tick` with its two bursts held to those of `shaped` (LOWERED-FROM-THE-PLAN): the serving start calls it with
+/// the lower shape of a driver that keeps fewer commands than the plan asked, whose table the plan's bursts
+/// would pass.
+pub(super) fn lowered_tick(tick: TickConfig, shaped: &Shaped) -> TickConfig {
+    let lower = tick_of(shaped);
+    TickConfig {
+        submit_burst: tick.submit_burst.min(lower.submit_burst),
+        terminal_burst: tick.terminal_burst.min(lower.terminal_burst),
+        ..tick
+    }
+}
 /// The bytes a start's stages, its volume's attach and its endpoint may charge.
 pub const BUDGET: usize = 1 << 30;
 /// `budgets` returns the heap bytes the plan's budgets admit to one owner: the storage's engine memory limit,
@@ -1041,6 +1066,12 @@ impl Plan {
     /// The one result of the attach shape's rule that this plan's values are taken from.
     pub fn shaped(&self) -> Shaped {
         self.shaped
+    }
+
+    /// The work of one storage poll of this plan's owner: a submit and a terminal for each of its GETs, [`TICK`]
+    /// for a plan with no stated rate.
+    pub fn tick(&self) -> TickConfig {
+        tick_of(&self.shaped)
     }
 
     pub fn spdk(&self) -> SpdkConfig {

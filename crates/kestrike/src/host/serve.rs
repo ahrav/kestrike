@@ -15,8 +15,9 @@
 //!   driver in [`Custody::Driver`]. Behind the attach the bring-up holds the volume to the open writes of the
 //!   derived shape (`Volume::bound_open_writes`), ahead of the owner's start and so of the first fill.
 //! - LOWER-COUNTS: where the driver keeps fewer commands than the start asked, the gate returns the shape of
-//!   the driver's own queue. [`bring_up`] attaches with that shape's table depth and read share, and starts the
-//!   owner under the plan's configuration lowered to that shape's GETs and PUTs. The storage, the arena and the
+//!   the driver's own queue. [`bring_up`] attaches with that shape's table depth and read share, under a tick
+//!   whose bursts are held to that shape's, and starts the owner under the plan's configuration lowered to that
+//!   shape's GETs and PUTs. The storage, the arena and the
 //!   index stand as the start built them: each of their counts is at or above the lower one.
 //! - CUSTODY-RETURNS: a bring-up that ends short of `Live` returns the transport and the value that holds the
 //!   driver, in [`Custody`], so the caller can stop the driver.
@@ -983,17 +984,20 @@ where
     // under them where the driver keeps fewer commands than the start asked. The owner's configuration takes
     // the same lower counts in the place of the plan's.
     let counted = admitted.and_then(|shaped| match shaped {
-        None => Ok((None, Counts::of(storage, depth), config)),
+        None => Ok((None, Counts::of(storage, depth), (config, tick))),
         Some(shaped) => {
             let counts = Counts::under(storage, &shaped.shape)?;
-            let config = match shaped.shape.table_depth < depth {
-                true => super::plan::lowered(config, &shaped, keys.principals.len()),
-                false => config,
+            let lowered = match shaped.shape.table_depth < depth {
+                true => (
+                    super::plan::lowered(config, &shaped, keys.principals.len()),
+                    super::plan::lowered_tick(tick, &shaped),
+                ),
+                false => (config, tick),
             };
-            Ok((Some(shaped), counts, config))
+            Ok((Some(shaped), counts, lowered))
         }
     });
-    let (shaped, counts, config) = match counted {
+    let (shaped, counts, (config, tick)) = match counted {
         Ok(counted) => counted,
         Err(refused) => {
             let refused = fault(
