@@ -427,7 +427,7 @@ fn compare_rows(
 }
 
 pub(super) fn replay((name, json, steps): (&str, &str, usize)) -> Result<usize, String> {
-    let trace = parsed(json, "suffix", MODEL)?;
+    let trace = parsed(json, "suffix", first_module())?;
     if trace["states"].as_array().map(Vec::len) != steps.checked_add(1) {
         return Err("fixture length".into());
     }

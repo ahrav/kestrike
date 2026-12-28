@@ -417,12 +417,21 @@ impl DomainReport {
             || 2 * self.free_units.saturating_sub(self.escrow_units) < self.low_units
     }
 
+    /// True when `members * charge_units > 8 * used_units`: the mean member holds under an eighth of
+    /// `charge_units`.
+    fn members_small(&self) -> bool {
+        self.members as u64 * self.charge_units > 8 * self.used_units
+    }
+
     fn admit(&self) -> Admit {
-        match (self.short(), self.low_short() || self.slots_short()) {
-            (false, _) => Admit::Rest,
-            (true, true) => Admit::Policy,
-            (true, false) => Admit::Place(u32::try_from(self.kept_run).unwrap_or(u32::MAX)),
+        if !self.short() {
+            return Admit::Rest;
         }
+        let counted = self.low_short() && (self.policy_keeps_runs() || !self.members_small());
+        if self.longest_run >= self.kept_run || self.slots_short() || counted {
+            return Admit::Policy;
+        }
+        Admit::Place(u32::try_from(self.kept_run).unwrap_or(u32::MAX))
     }
 }
 
@@ -1129,7 +1138,12 @@ impl<P: Platform> Storage<P> {
                 } else if read.policy_keeps_runs() {
                     self.maintain.window().leave();
                 }
-                let admit = read.admit();
+                let admit = match read.admit() {
+                    Admit::Place(_) if read.low_short() && self.maintain.window().resting() => {
+                        Admit::Policy
+                    }
+                    admit => admit,
+                };
                 report.domain = Some(read);
                 admit
             };
@@ -1220,6 +1234,7 @@ impl<P: Platform> Storage<P> {
                 report.headroom.done = true;
                 report.beyond_allowance = true;
                 report.blocked_by_readers_or_io |= evicted.blocked_by_readers_or_io;
+                self.ask_suffix();
                 return;
             }
             if evicted.commit == Some(Commit::History) {
@@ -1321,6 +1336,9 @@ impl<P: Platform> Storage<P> {
             Stepped::Waiting | Stepped::Allowance | Stepped::Resting => false,
         };
         report.beyond_allowance |= stepped == Stepped::Allowance;
+        if stepped == Stepped::Allowance {
+            self.ask_suffix();
+        }
         report.blocked_by_readers_or_io |= stepped == Stepped::Resting;
         report.window_resting |= stepped == Stepped::Resting;
     }
@@ -1334,6 +1352,17 @@ impl<P: Platform> Storage<P> {
         let queue = self.pool.capture_lock_counted()?.suffix.backlog(|| None);
         Ok(queue
             .is_none_or(|queue| queue.blocks < queue.limit / SUFFIX_QUEUE_HALF_A_BATCH_LEAVES_FREE))
+    }
+
+    fn ask_suffix(&self) {
+        let due = self.pool.suffix_due.load(Ordering::Relaxed);
+        if due == 0 || due == u64::MAX {
+            return;
+        }
+        if let Ok(mut capture) = self.pool.capture_lock_counted() {
+            capture.suffix.ask();
+            self.pool.suffix_wake(&capture.suffix);
+        }
     }
 
     /// The domain's exact state under the caller's hold on the pool gate.
