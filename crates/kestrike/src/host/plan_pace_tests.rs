@@ -191,6 +191,12 @@ fn fills_at_the_pace_of_a_drive() {
     let hits_each = knob("PC_HITS", 0) as usize;
     let hits_over = knob("PC_HITS_OVER", 256).max(1) as usize;
     let (skew, mut draw) = (knob("PC_SKEW", 0), 0x9E37_79B9_7F4A_7C15_u64);
+    let refill_on = knob("PC_REFILL", 0) > 0;
+    let mut refill = std::collections::VecDeque::<u64>::new();
+    let mut reread = std::collections::VecDeque::<(usize, u64)>::new();
+    let mut tries = std::collections::HashMap::<u64, u32>::new();
+    let mut refilled_keys = std::collections::HashSet::<u64>::new();
+    let (mut refilled, mut tried) = (0_u64, [0_u64; 9]);
     let (after, after_every) = (
         knob("PC_AFTER", 0),
         knob("PC_AFTER_EVERY", 4).max(1) as usize,
@@ -309,9 +315,14 @@ fn fills_at_the_pace_of_a_drive() {
                     if started >= fills || at < slot.rest {
                         continue;
                     }
-                    (slot.key, slot.busy, slot.begun) = (started, true, at);
-                    slot.object = pace_bytes(started, size);
-                    started += 1;
+                    if let Some(key) = refill.pop_front() {
+                        (slot.key, slot.busy, slot.begun) = (key, true, at);
+                        refilled += 1;
+                    } else {
+                        (slot.key, slot.busy, slot.begun) = (started, true, at);
+                        started += 1;
+                    }
+                    slot.object = pace_bytes(slot.key, size);
                 }
                 idle = false;
                 let named = (pace_key(slot.key), 1);
@@ -339,6 +350,9 @@ fn fills_at_the_pace_of_a_drive() {
                     sec_pub += 1;
                     kept.push(slot.key);
                     kept_at.push(at);
+                    if tries.contains_key(&slot.key) {
+                        reread.push_back((kept.len() - 1, at + after));
+                    }
                     by_peer[peer.min(1)] += 1;
                     fill_spread.push((at - slot.begun) as u32);
                     now_published += 1;
@@ -372,12 +386,21 @@ fn fills_at_the_pace_of_a_drive() {
                             continue;
                         }
                         let index = if after > 0 {
-                            if after_next >= kept.len() || kept_at[after_next] + after > at {
-                                continue;
+                            while after_next < kept.len()
+                                && refilled_keys.contains(&kept[after_next])
+                            {
+                                after_next += 1;
                             }
-                            after_next += after_every;
-                            after_delay.push((at - kept_at[after_next - after_every]) as u32);
-                            after_next - after_every
+                            if reread.front().is_some_and(|(_, due)| *due <= at) {
+                                reread.pop_front().map_or(0, |(index, _)| index)
+                            } else {
+                                if after_next >= kept.len() || kept_at[after_next] + after > at {
+                                    continue;
+                                }
+                                after_next += after_every;
+                                after_delay.push((at - kept_at[after_next - after_every]) as u32);
+                                after_next - after_every
+                            }
                         } else if skew > 0 {
                             draw ^= draw << 13;
                             draw ^= draw >> 7;
@@ -421,12 +444,20 @@ fn fills_at_the_pace_of_a_drive() {
                             hit_done += 1;
                             sec_hit += 1;
                             hit_age[0][bin] += 1;
+                            if let Some(count) = tries.remove(&key) {
+                                tried[(count as usize).min(8)] += 1;
+                            }
                             hit_rounds.push((at - begun) as u32);
                         }
                         Fetched::Missing => {
                             hit_gone += 1;
                             sec_gone += 1;
                             hit_age[1][bin] += 1;
+                            if refill_on && after > 0 {
+                                *tries.entry(key).or_default() += 1;
+                                refilled_keys.insert(key);
+                                refill.push_back(key);
+                            }
                         }
                         other => *hit_other.entry(format!("{other:?}")).or_default() += 1,
                     }
@@ -707,6 +738,15 @@ fn fills_at_the_pace_of_a_drive() {
             spread(&hit_rounds)
         );
         println!("PHAGE done={:?} gone={:?}", hit_age[0], hit_age[1]);
+        if refill_on {
+            println!(
+                "PREFILL refilled={refilled} keys={} hit_behind_refills={tried:?} open={} most={} queued={}",
+                refilled_keys.len(),
+                tries.len(),
+                tries.values().max().copied().unwrap_or(0),
+                refill.len() + reread.len()
+            );
+        }
         if after > 0 {
             println!(
                 "PAFTER after={after} every={after_every} asked={} delay=[{}]",
