@@ -1628,6 +1628,7 @@ fn a_close_whose_patience_ends_inside_the_wait_for_a_following_read_asks_the_dri
     let storage = soak_storage(&SMALL_BODIES, TestPlatform::heap(4096));
     let arena = sim_arena();
     let (mut soak, control, _registry, _following) = held_following(&storage, &arena);
+    let held = arena.report(PoolKind::ReadResponse).free;
     set_clock(&storage, &[STANDS]);
     control.set_quiesce(QuiesceMode::Reset);
     soak.config.patience = PATIENCE;
@@ -1647,6 +1648,12 @@ fn a_close_whose_patience_ends_inside_the_wait_for_a_following_read_asks_the_dri
     ] {
         assert!(last.contains(field), "{field}: {last}");
     }
+    let pool = arena.report(PoolKind::ReadResponse);
+    assert_eq!(
+        (pool.free, pool.quarantined),
+        (held + 1, 0),
+        "behind the proven stop the following read's buffer is back in its pool"
+    );
 }
 
 #[test]
@@ -1658,6 +1665,7 @@ fn a_close_counts_the_stop_s_patience_from_the_end_of_its_wait_for_a_following_r
     let storage = soak_storage(&SMALL_BODIES, platform);
     let arena = sim_arena();
     let (mut soak, control, _registry, following) = held_following(&storage, &arena);
+    let held = arena.report(PoolKind::ReadResponse).free;
     let mut script = vec![Some(1); WAITING];
     script.push(Some(1 + 250_000_000));
     set_clock(&storage, &script);
@@ -1696,6 +1704,12 @@ fn a_close_counts_the_stop_s_patience_from_the_end_of_its_wait_for_a_following_r
         trace.last() - ended_at > patience,
         "the stop had its whole patience behind the wait: the close began at {at}, the close ahead of the wait's end at {ended_at} and its last reading is {}",
         trace.last()
+    );
+    let pool = arena.report(PoolKind::ReadResponse);
+    assert_eq!(
+        (pool.free, pool.quarantined),
+        (held, 0),
+        "the device can still write the following read's buffer, so the kept volume holds it out of its pool"
     );
     control.release(following);
 }
