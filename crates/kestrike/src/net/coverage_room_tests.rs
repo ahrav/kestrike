@@ -6,7 +6,9 @@ use crate::failover::records::ShardRecord;
 use crate::failover::report::alarm_tests::controls::{self, NEAR_CAP_BYTES, NEAR_CAP_ENTRIES};
 use crate::failover::report::alarm_tests::fired_on_entries;
 use crate::failover::report::{Gauge, Observed, VolumeEntry};
-use crate::storage::page_coverage::{Fencing, Interval, Progress, page_of};
+use crate::storage::page_coverage::{
+    Cover, Fencing, Interval, Progress, page_len, page_of, pages_of,
+};
 use crate::storage::store::Client;
 use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::{WorkBudget, store_tests};
@@ -34,8 +36,20 @@ pub(super) fn fenced(
     store: &Shared,
     record: &ShardRecord,
 ) -> Client<Shared, MemLog> {
+    fenced_under(scene, store, record, 1)
+}
+
+/// [`fenced`] with a fencing of `choices` pages a key.
+fn fenced_under(
+    scene: &mut Scene<'_, '_>,
+    store: &Shared,
+    record: &ShardRecord,
+    choices: u8,
+) -> Client<Shared, MemLog> {
     let mut client = store_tests::client(store);
-    let mut fencing = Fencing::new(record, scene.owner.tenure(), 4).unwrap();
+    let mut fencing = Fencing::new(record, scene.owner.tenure(), 4)
+        .unwrap()
+        .choosing(choices);
     for page in 0..record.pages.get() {
         let fence = fencing.fence(&mut client, page);
         assert_eq!(fence, Ok(Progress::Done), "page {page}");
@@ -182,5 +196,54 @@ fn a_stream_of_new_keys_fires_the_near_cap_row_ahead_of_each_saturated_page_and_
             1,
             "no second firing as three more pages saturate"
         );
+    });
+}
+
+/// Holds INVALIDATE(`key`, `[1, 1]`) with no write.
+fn held(scene: &mut Scene<'_, '_>, key: [u8; 32]) {
+    let mut budget = WorkBudget::new(1 << 12);
+    let held = (scene.owner).invalidate_interval(&key, versions(1, 1), 4, &mut budget);
+    assert!(matches!(held, Ok(Some(_))), "{key:?}");
+}
+
+/// Under two choices a page's commit answers the entries held for that page alone. `carried` stands on page 0
+/// and has page 1 as its second page, and `waits` is held for page 0 behind the start of the write that carries
+/// `carried`. Page 1 then saturates. An owner that asked whether a page of the carried key is saturated, where it
+/// asks whether the committed page is, would answer `waits` on the commit of page 0, which holds no entry of it.
+#[test]
+fn under_two_choices_a_page_s_commit_answers_no_entry_held_behind_its_write() {
+    let pages = NonZeroU16::new(4).unwrap();
+    let key = |first: u16, second: u16, n: u8| {
+        let mut key = [n; 32];
+        key[..8].copy_from_slice(&(u64::from(first) + 4 * u64::from(n)).to_le_bytes());
+        key[8..16].copy_from_slice(&(u64::from(second) + 4 * u64::from(n)).to_le_bytes());
+        assert_eq!(pages_of(&key, pages), [first, second]);
+        key
+    };
+    scene(&[], |mut scene| {
+        let now = viewed(&mut scene, active());
+        let (store, record) = seeded(&scene, pages, page_len(2) as u32);
+        let mut client = fenced_under(&mut scene, &store, &record, 2);
+        let (carried, waits) = (key(0, 1, 1), key(0, 0, 2));
+        held(&mut scene, carried);
+        let write = scene.owner.cover_begin(None, now).unwrap().unwrap();
+        assert_eq!(write.page(), 0);
+        held(&mut scene, waits);
+        for n in 3..=5 {
+            held(&mut scene, key(1, 1, n));
+        }
+        let saturating = scene.owner.cover_begin(Some(0), now).unwrap().unwrap();
+        assert_eq!(saturating.page(), 1);
+        let mut acknowledged = Vec::new();
+        let ended = (scene.owner).cover_end(saturating.run(&mut client), &mut acknowledged, now);
+        assert!(matches!(ended, Ok(Cover::Done)), "{ended:?}");
+        assert!(store_tests::page(&store, 1).saturated);
+        assert_eq!(acknowledged.len(), 3, "the three keys of page 1");
+
+        acknowledged.clear();
+        let ended = (scene.owner).cover_end(write.run(&mut client), &mut acknowledged, now);
+        assert!(matches!(ended, Ok(Cover::Done)), "{ended:?}");
+        assert_eq!(acknowledged, [(carried, versions(1, 1))]);
+        assert_eq!(scene.owner.held_invalidations(), 1);
     });
 }

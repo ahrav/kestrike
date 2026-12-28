@@ -40,7 +40,7 @@ use crate::index::Key;
 use crate::storage::CacheVersion;
 use crate::storage::checkpoint::{PossiblyNamed, StagedCheckpoint};
 use crate::storage::page_coverage::{
-    Cover, Entry as CoverageEntry, Fencing, Interval, PageReply, PageRequest, Withdraw, page_of,
+    Cover, Entry as CoverageEntry, Fencing, Interval, PageReply, PageRequest, Withdraw,
 };
 use crate::storage::store::{Client, Store, StoreError, WatermarkLog};
 use crate::storage::{
@@ -5342,8 +5342,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         }
         let fencing = (self.coverage.as_mut())
             .expect("the first guard returns Withdrawn while no fencing is installed");
-        let page = page_of(&entry.0, fencing.pages());
-        fencing.hold(entry);
+        let page = fencing.hold(entry);
         self.invalidations.push((entry, asker, page, pending));
         Ok(removal)
     }
@@ -5489,7 +5488,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let end = from + run.min(CARRIED);
         let start = self.page_entries.len();
         (self.page_entries).extend(self.invalidations[from..end].iter().map(|held| held.0));
-        match fencing.cover_begin(&self.page_entries[start..]) {
+        match fencing.cover_on(on, &self.page_entries[start..]) {
             Ok(Some(request)) => {
                 self.flights.push((on, end - from));
                 Ok(Some(request))
@@ -5547,8 +5546,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let start: usize = self.flights[..flight].iter().map(|&(_, len)| len).sum();
         let carried = start..start + self.flights[flight].1;
         // A saturated page blocks every key on it, so its commit covers every entry held on the page.
-        let saturated = (self.coverage.as_ref())
-            .is_some_and(|fencing| fencing.known_saturated(&self.page_entries[start].0));
+        let saturated =
+            (self.coverage.as_ref()).is_some_and(|fencing| fencing.page_known_saturated(page));
         #[cfg(test)]
         let saturated = saturated && {
             use super::owner_drain_tests::{Plant, planted};

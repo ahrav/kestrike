@@ -431,7 +431,7 @@ fn entry_codec_bytes() {
 
 /// `run_of` returns the maximal contiguous interval that contains `interval` and lies within the union of
 /// `interval` and `held`.
-fn run_of(interval: Interval, held: impl Iterator<Item = Interval> + Clone) -> Interval {
+pub(super) fn run_of(interval: Interval, held: impl Iterator<Item = Interval> + Clone) -> Interval {
     let covers = |version: u64| {
         held.clone()
             .any(|other| other.contains(CacheVersion(version)))
