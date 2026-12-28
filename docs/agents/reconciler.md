@@ -1544,7 +1544,8 @@ In the example the row reads `Replacing` on 994 documents in 1,000 at 1,000
 shards and on three in four at 4,096. `volume-lost` and `shard-blocked`
 keep one firing each through those changes. At the last generation a
 replacement can activate the decided row reads `ReplacementExhausted`, and
-`replacement-exhausted` keeps one firing as well, on both roads into that
+`replacement-exhausted` keeps one firing as well, on each of the three
+roads into that
 state (EXHAUSTED-CARRIED in
 `crates/kestrike/src/failover/report/status/build.rs`). On the road of a
 lost volume the status counts the
@@ -1564,22 +1565,40 @@ whose own judgement reads the volume lost, whose row reads `Protected` and
 on which the owner's fresh report holds a serving entry for the shard at
 the record's tenure, as for a shard of single reach whose owner serves
 again, ends that count, and a later loss of the same tenure fires the row
-again. On the second road no volume is lost: a shard of single reach at
-that generation reads `ReplacementExhausted` where the instance listing
-shows its tenure's bound instance terminated, and `volume-lost` does not
-fire beside the page. A tick whose instance listing fails or comes late
-judges no instance. Such a shard keeps its row through that tick, the
+again. On the second and the third road no volume is lost, and
+`volume-lost` does not fire beside the page: a shard of single reach at
+that generation reads `ReplacementExhausted` on the evidence of its
+tenure. On the second road the instance listing
+shows its tenure's bound instance terminated. On the third road the
+owner's host reads `Live` and its report holds the shard's entry parked
+and refused on a device that is not the recorded one: `entries.phase`
+parked, `entries.ended` `refused` and `entries.metadata` `other-device`
+or, under a committed label, `blank-device`
+([RB-route-recovery](../runbooks/failover/RB-route-recovery.md#an-owner-entry-that-reads-entriesmetadata-other-device-or-blank-device)).
+The volume and the instance read sound there, so a person who finds both
+sound reads that entry in the report of the owner's host. A tick judges
+the evidence where it reads each input the evidence rests on (`tick_judges`
+in `crates/kestrike/src/failover/loss.rs`). On the second road the input
+is an instance listing that is whole and in time. On the third road it is
+the verdict of the owner's host: `Live` and `Lost` judge it. A host
+that reads `Unknown` or `Conflict` leaves it unjudged, as behind a failed
+instance listing or a report that has not advanced inside the fresh
+window, and so does an instance listing that comes late. At `Attached` reach the evidence of both roads
+also rests on a volume listing that is whole and in time. A shard keeps
+its row through a tick that leaves an input unjudged, the
 state and the blocker, and with the row its count (`ZoneLoop::prove` in
 `crates/kestrike/src/failover/zone_loop/succession.rs`), so the path names
 the shard in that document as well. A shard of single reach whose volume
 counts lost beside that evidence is counted on the road of the lost
-volume: on a tick with no instance listing its row reads `Protected` or
+volume: on a tick that leaves the evidence unjudged its row reads
+`Protected` or
 `LossUnconfirmed` beside the kept count. A tick that leaves the
 shard's record unread prints its row `Unobserved` and keeps the shard for
 the tick behind it, on the road of a lost volume while LOST-CARRIED keeps
 the volume counted lost; a status of such a tick prints no `store` in
-`complete`, and the alarm row passes it by. On the second road the first
-tick that reads the record and a whole instance listing in time, and whose
+`complete`, and the alarm row passes it by. On the second and the third
+road the first
+tick that reads the record and judges the evidence, and whose
 row reads another state, ends the count, and a later reading of the state
 fires the row again.
 
