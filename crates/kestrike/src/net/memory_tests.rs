@@ -1325,7 +1325,7 @@ fn a_two_buffer_datagram_holds_and_releases_each_buffer_on_its_own() {
 #[test]
 fn the_in_memory_link_keeps_the_seam_contract() {
     let pool = super::packet::test_pool_with(4, 2, 4096).unwrap();
-    let room = pool.layout().data_room;
+    let room = pool.layout().data_room - FRAME_OVERHEAD;
     let long = vec![0x5A; room];
     let (mut near, mut far) = link(3, room + 16);
     let mut header = *b"head";

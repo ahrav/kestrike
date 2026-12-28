@@ -183,6 +183,8 @@ enum Terminal {
 pub(super) struct PutReply {
     pub(super) kind: Kind,
     pub(super) manifest: Manifest,
+    /// The fragment count the frame names: a READY's and an ACK's under the upload's first fragment, a RESULT's the manifest's, and zero otherwise.
+    pub(super) count: u32,
     pub(super) grant: u32,
     pub(super) status: u16,
     pub(super) index: u32,
@@ -3088,6 +3090,7 @@ fn frame<'c, 'a, C: Retained<'a>, F>(
                     ..header(Kind::Error, reply.request, reply.key)
                 },
                 Terminal::Put(put) => Header {
+                    count: put.count,
                     grant: put.grant,
                     status: put.status,
                     index: put.index,

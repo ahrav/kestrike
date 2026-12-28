@@ -1278,12 +1278,18 @@ fn every_constrained_field_of_every_put_kind_is_checked() {
     let ready = named("put ready");
     for (at, len, field) in [
         (96, 4, Field::Index),
-        (104, 8, Field::Offset),
         (120, 2, Field::Status),
         (124, 4, Field::Remaining),
     ] {
         fails(&set(&ready, at, len), Kind::PutReady, field);
     }
+    // PUT READY's offset equals 8,192 minus the first fragment's length. For 20,010 bytes, the final two fragments can carry at most 16,384 bytes, so the first must carry at least 3,626. Offset 4,566 meets that bound; 4,567 requires a fourth fragment; 8,192 makes the first fragment empty.
+    let short = |bytes: u64| ready.edited(|b| b[104..112].copy_from_slice(&bytes.to_be_bytes()));
+    for bytes in [1, 4566] {
+        assert!(parse(crc(), &short(bytes), false).is_ok(), "{bytes}");
+    }
+    fails(&short(4567), Kind::PutReady, Field::Count);
+    fails(&short(8192), Kind::PutReady, Field::Offset);
     let result = named("put result");
     for (at, len, field) in [
         (96, 4, Field::Index),
@@ -1374,7 +1380,13 @@ fn put_manifests_and_fragments_match_their_lengths() {
             kind,
             Field::Total,
         );
-        for count in [2u32, 4] {
+        // 20,010 bytes make three fragments under a first fragment of 8,192 bytes and four under one of a single byte. A PUT ACK may carry either count.
+        let counts = if kind == Kind::PutAck {
+            [2u32, 5]
+        } else {
+            [2, 4]
+        };
+        for count in counts {
             fails(
                 &raw.edited(|b| b[100..104].copy_from_slice(&count.to_be_bytes())),
                 kind,
@@ -1382,6 +1394,8 @@ fn put_manifests_and_fragments_match_their_lengths() {
             );
         }
     }
+    let four = named("put ack").edited(|b| b[100..104].copy_from_slice(&4u32.to_be_bytes()));
+    assert!(parse(crc(), &four, false).is_ok(), "a PUT ACK of four");
     let mut largest = Raw::put(14, u32::MAX, u32::MAX);
     largest.remaining = 1;
     assert!(
@@ -1852,4 +1866,45 @@ fn put_begin_version_and_invalidate_kind_vectors() {
         );
         assert_eq!(out, [0x5A; HEADER_LEN], "a refused encode writes nothing");
     }
+}
+
+/// A PUT DATA frame of an upload whose first fragment is 124 bytes shorter than 8,192 carries 124 in the two
+/// high bytes of its offset field and the fragment's payload offset in the six low ones. The 20,010 bytes of
+/// the frame's manifest make three fragments under that first fragment: 8,068, 8,192 and 3,750 bytes at
+/// offsets 0, 8,068 and 16,260. Each parses and is read back with its offset field whole. A frame that
+/// keeps the two high bytes and carries the offset or the length of the cut at 8,192 is refused naming the
+/// offset or the datagram length, one that counts four fragments naming the count, and one whose high bytes
+/// hold 8,192, which leaves the first fragment no byte, naming the offset. A parser that read the six low
+/// bytes alone would take the first frame with a body of 8,192 bytes.
+#[test]
+fn put_data_names_its_first_fragment_in_the_high_bytes_of_its_offset() {
+    let short = 124u64 << 48;
+    let cut = |index: u32, start: u64, len: usize| {
+        let mut raw = Raw::put_data(10, 20_000, index);
+        raw.offset = start | short;
+        raw.payload = vec![0xA5; len];
+        raw
+    };
+    for (index, start, len) in [(0, 0, 8068), (1, 8068, 8192), (2, 16_260, 3750)] {
+        let bytes = cut(index, start, len).bytes();
+        let header = parse(crc(), &bytes, false).expect("canonical").header();
+        assert_eq!(
+            (header.kind, header.index, header.count, header.offset),
+            (Kind::PutData, index, 3, start | short)
+        );
+        assert_eq!(header.datagram_len as usize, len);
+    }
+    fails(&cut(0, 0, 8192).bytes(), Kind::PutData, Field::DatagramLen);
+    fails(&cut(1, 8192, 8192).bytes(), Kind::PutData, Field::Offset);
+    fails(
+        &cut(2, 16_260, 3626).bytes(),
+        Kind::PutData,
+        Field::DatagramLen,
+    );
+    let mut four = cut(1, 8068, 8192);
+    four.count = 4;
+    fails(&four.bytes(), Kind::PutData, Field::Count);
+    let mut empty = cut(0, 0, 8068);
+    empty.offset = 8192 << 48;
+    fails(&empty.bytes(), Kind::PutData, Field::Offset);
 }

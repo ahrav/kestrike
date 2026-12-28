@@ -324,6 +324,8 @@ mod packet;
 #[cfg(test)]
 mod packet_data_cap_tests;
 #[cfg(test)]
+mod packet_hold_tests;
+#[cfg(test)]
 mod packet_tests;
 #[cfg(test)]
 mod pad_block_tests;
@@ -364,6 +366,8 @@ mod put_conflict_tests;
 mod put_expired_clock_tests;
 #[cfg(test)]
 mod put_fragment_length_tests;
+#[cfg(test)]
+mod put_lend_tests;
 #[cfg(test)]
 mod put_newest_member_tests;
 #[cfg(test)]

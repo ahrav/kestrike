@@ -99,12 +99,12 @@ use super::client_namespace::ClientRequests;
 use super::datagram::{Datagrams, HEADER_LEN, Outgoing, Payload, PeerId};
 use super::fetch::{FragmentLease, Outcome, Releases};
 use super::frame::{Header, encode_with_body_crc};
-use super::geometry::FRAGMENT_LEN;
+use super::geometry::{FRAGMENT_LEN, FragmentGeometry};
 use super::link::{Faults, LinkEnd, Net, network};
 use super::owner::{Bundle, Keys, Owner};
 use super::owner_tests::{
     OWNER, PRINCIPALS, TestOwner, client, client_config, drive, entries, key, payload,
-    pool as owner_pool, start,
+    pool as owner_pool, sourced_client, start,
 };
 use super::packet::{PacketPool, PacketPoolError};
 use super::requests::{RequestId, RequestTable};
@@ -126,8 +126,8 @@ use crate::storage::owner_fixture::{
     Device, SimControl, TestPlatform, arena_on, heap_storage_on, publish,
 };
 use crate::storage::{
-    BufferArena, BufferConfig, Crc32c, EngineBudget, HugepageSize, NodeMask, Platform, PoolKind,
-    PoolSpec,
+    BufferArena, BufferConfig, CacheVersion, Crc32c, EngineBudget, HugepageSize, NodeMask,
+    Platform, PoolKind, PoolSpec,
 };
 
 pub(super) const OWNER_PORT: u16 = 7000;
@@ -2069,7 +2069,7 @@ fn serve_bodies<'e>(dataplane: Dataplane<'_, 'e, TestPlatform>, seconds: u64) ->
             principals: &PRINCIPALS[..1],
             entries: &entries()[..1],
             epoch: 1,
-            put: &[],
+            put: &PRINCIPALS[..1],
         },
         burst,
         view,
@@ -2077,6 +2077,12 @@ fn serve_bodies<'e>(dataplane: Dataplane<'_, 'e, TestPlatform>, seconds: u64) ->
     )
     .map_err(|refused| refused.error)
     .unwrap();
+    let lends = owner.put_report().lends;
+    eprintln!(
+        "observe: put fragments {}",
+        if lends { "lent" } else { "copied" }
+    );
+    assert!(lends, "the receive pool holds 32 data packets for each PUT");
     let start = Instant::now();
     let mut serving = Serving::start(Duration::from_secs(seconds));
     while serving.keep() {
@@ -2097,6 +2103,7 @@ fn serve_bodies<'e>(dataplane: Dataplane<'_, 'e, TestPlatform>, seconds: u64) ->
     }
     let (served, report) = (owner.serve_report(), owner.report());
     eprintln!("owner report {report:?} serve report {served:?}");
+    eprintln!("put report {:?}", owner.put_report());
     assert!(
         signalled || served.completed >= (ROUNDS * BODIES.len()) as u64,
         "every GET completed"
@@ -2174,6 +2181,78 @@ fn fetch_round<'m, D: Datagrams<'m>>(
     fetched
 }
 
+/// Uploads each body under key `101 + n`, cut as the owner's READY names the first fragment, fetches it back
+/// and requires the object's bytes. Returns the first fragment's length of each upload.
+fn upload_round<'m, D: Datagrams<'m>>(
+    client: &mut Client<'m, D>,
+    turn: &mut impl FnMut(&mut Client<'m, D>) -> u64,
+) -> Vec<u32> {
+    let patience = u64::try_from(PATIENCE.as_micros()).unwrap();
+    let mut firsts = Vec::with_capacity(BODIES.len());
+    for (n, body) in BODIES.into_iter().enumerate() {
+        let (object, name) = (object(n), key(n as u8 + 101));
+        let total = object.len() as u64;
+        let begun = turn(client);
+        let id = client
+            .put(name, CacheVersion(0), begun, 30_000_000)
+            .unwrap();
+        let (mut supplied, mut named) = (0, None);
+        loop {
+            let now = turn(client);
+            assert!(now - begun < patience, "upload {n} finished");
+            if let Some(outcome) = client.put_outcome(id) {
+                assert_eq!(outcome, UploadOutcome::Published, "upload {n}");
+                break;
+            }
+            if client
+                .prepare(id, METADATA as u32, body as u32, 60_000)
+                .is_err()
+            {
+                continue;
+            }
+            let Some(first) = client.put_first(id) else {
+                continue;
+            };
+            named = Some(first);
+            while u64::from(supplied) < FragmentGeometry::cut_fragments(first, total) {
+                let range = FragmentGeometry::cut_fragment(first, supplied, total);
+                let bytes = &object[range.start as usize..range.end as usize];
+                if client.supply(id, supplied, bytes).is_err() {
+                    break;
+                }
+                supplied += 1;
+            }
+        }
+        while !client.retire(id) {
+            turn(client);
+        }
+        let begun = turn(client);
+        let get = client.get(name, 64, 1 << 20, begun, 30_000_000).unwrap();
+        let mut bytes = Vec::new();
+        loop {
+            let now = turn(client);
+            assert!(now - begun < patience, "upload {n} was fetched");
+            while let Some(fragment) = client.take(get) {
+                assert_eq!(fragment.offset(), bytes.len() as u64, "in order");
+                bytes.extend_from_slice(fragment.bytes());
+            }
+            if let Some(outcome) = client.outcome(get) {
+                assert_eq!(outcome, Outcome::Complete, "upload {n}");
+                break;
+            }
+        }
+        assert_eq!(bytes, object, "upload {n} is fetched exact");
+        while !client.retire(get) {
+            turn(client);
+        }
+        let first = named.expect("a published upload of a byte or more took its READY");
+        eprintln!(
+            "observe: upload {n} of {total} bytes first fragment {first} published and fetched exact"
+        );
+        firsts.push(first);
+    }
+    firsts
+}
 /// The lowercase hex of `bytes`.
 pub(super) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
@@ -2360,6 +2439,7 @@ fn fetch_rounds<'e>(
     let Dataplane {
         transport: burst,
         view,
+        arena,
         ..
     } = dataplane;
     let allowances = burst.port().allowances();
@@ -2369,7 +2449,7 @@ fn fetch_rounds<'e>(
         receive: view,
         releases: &releases,
         requests: RequestTable::new(4, 1, 4),
-        sources: Box::default(),
+        sources: crate::net::sources(arena, 4, &mut budget).unwrap(),
         routes: super::client_tests::routes(),
     };
     let keys = [entries()[0]];
@@ -2382,6 +2462,7 @@ fn fetch_rounds<'e>(
         client.poll(now_us(start));
     }
     let mut turn = poll_since(start);
+    upload_round(&mut client, &mut turn);
     let mut held = Vec::new();
     for round in 0..ROUNDS {
         if round == ROUNDS / 2
@@ -2457,6 +2538,45 @@ fn the_client_rounds_complete_against_an_in_memory_owner() {
         fetch_round(&mut client, round, &mut held, &mut turn);
     }
     check_held(&held);
+}
+
+/// The upload round of [`the_client_fetches`] over an in-memory owner whose receive pool holds 32 data packets
+/// for each PUT of its cap, so the owner's fills take the fragments as device references. Each object counts
+/// the 48 bytes of metadata with its body, and the record's header takes 108 bytes and 4 for each 8,192 bytes
+/// of the object begun and one more: 120 bytes for 8,240 and for 15,791 bytes, which leaves a first fragment
+/// of 8,072, and 232 for 241,059 bytes, which leaves 7,960. A client that cut at 8,192 would have each
+/// fragment dropped and publish nothing.
+#[test]
+fn the_client_uploads_complete_against_an_in_memory_owner_that_lends() {
+    let storage = heap_storage_on(3 << 20, 512 << 10);
+    let buffers = arena_on(TestPlatform::heap(4096), 8, 5);
+    let sourcing = arena_on(TestPlatform::heap(4096), 8, 5);
+    let receive = super::packet::test_pool(8 + 32 * OWNER.put.puts, 8).unwrap();
+    let client_pool = owner_pool();
+    let mut budget = EngineBudget::new(1 << 20);
+    let releases = Releases::new(4, &mut budget).unwrap();
+    let clean = [Faults::default(); 2];
+    let (_idle, idle_end, idle_net) = network(64, 8384, 1, clean);
+    let (client_end, owner_end, net) = network(64, 8384, 2, clean);
+    let ends = vec![idle_end, owner_end];
+    let (mut owner, control) = start(&storage, &buffers, &receive, &[], ends);
+    assert!(owner.put_report().lends);
+    let sources = crate::net::sources(&sourcing, 4, &mut budget).unwrap();
+    let mut client = sourced_client(
+        1,
+        &client_pool,
+        &releases,
+        client_end,
+        sources,
+        super::auth::os_entropy,
+    );
+    let nets = [idle_net, net];
+    let mut turn = simulated(&mut owner, &control, &nets);
+    client.session(0);
+    while client.state() != SessionState::Active {
+        assert!(turn(&mut client) < 1_000_000, "the session opened");
+    }
+    assert_eq!(upload_round(&mut client, &mut turn), [8072, 8072, 7960]);
 }
 
 /// In-place recovery on the device through the burst logic: a reset event
