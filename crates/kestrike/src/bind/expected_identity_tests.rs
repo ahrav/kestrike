@@ -53,6 +53,7 @@ pub(super) fn recorded_on_vfio(
             pci: resolved.pci,
         }),
         eni: None,
+        marks: crate::bind::Marks::default(),
     };
     let path = mappings_path(&fixture.state_dir());
     fs::DirBuilder::new()
