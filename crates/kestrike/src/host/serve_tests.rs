@@ -141,6 +141,78 @@ fn warm_volume_from_refuses_a_certified_end_past_the_suffix() {
     warm_volume_from(2, &[suffix_block as SuffixEncoder]);
 }
 
+/// A recorded suffix of exactly the region's `J` blocks lies within one lap, so the restart reads and judges every
+/// block of it, the block at the lap's last unit included. The second block is of the other encoding at the
+/// certified end, and the load ends `OtherEncoding`. The restart reads each unit of the named checkpoint once and
+/// each of the `J` blocks once. It reads a second time each of the `J / 2` blocks of the other encoding and the
+/// third block, whose passed checks class the first hole as damage.
+#[test]
+fn a_restart_over_a_suffix_of_exactly_the_region_s_blocks_reads_every_block_and_counts_its_reads() {
+    use crate::failover::records::FIRST_SLOT_UNIT;
+    use crate::storage::LoadRefusal;
+    use crate::storage::warm_sim::{layout, sealed_suffix_block};
+    let encoders = [suffix_block as SuffixEncoder, sealed_suffix_block];
+    let lap = region() as usize;
+    let blocks: Vec<SuffixEncoder> = (0..lap).map(|at| encoders[at % 2]).collect();
+    let (store, media, _) = warm_volume_from(0, &blocks);
+    let recorded = shard_now(&store);
+    let placed: Vec<_> = (recorded.ancestry.as_slice().iter())
+        .map(|suffix| (suffix.start, suffix.end))
+        .collect();
+    assert_eq!(
+        placed,
+        [(region(), 2 * region())],
+        "premise: the record's one suffix ends at its start plus the region's blocks"
+    );
+    let named = recorded.checkpoint.expect("premise: a named checkpoint");
+    assert_eq!(
+        named.units, 2,
+        "premise: the checkpoint of four entries is its counts unit and one data unit"
+    );
+    let (exit, target, outcome, control) = restart_observed(&store, &media);
+    assert_eq!(
+        outcome,
+        Some(MetadataOutcome::Unloadable(LoadRefusal::OtherEncoding)),
+        "the suffix of one whole lap is read and judged by its blocks"
+    );
+    assert_eq!(exit, Exit::Held { recovery: target });
+    assert_eq!(control.accepted(Operation::Write), 0);
+    let (reads, unit) = (accepted_reads(&control), IO_UNIT as u64);
+    assert!(
+        (reads.iter()).all(|&(start, len)| start % unit == 0 && len as usize == IO_UNIT),
+        "each read is of one unit: {reads:?}"
+    );
+    let count = |at: u64| {
+        reads
+            .iter()
+            .filter(|&&(start, _)| start == at * unit)
+            .count()
+    };
+    let slot = FIRST_SLOT_UNIT + u64::from(named.slot) * u64::from(layout().slot_units);
+    for at in FIRST_SLOT_UNIT..u64::from(block_unit(0)) {
+        let named = (slot..slot + u64::from(named.units)).contains(&at);
+        assert_eq!(
+            count(at),
+            usize::from(named),
+            "unit {at}: each unit of the named checkpoint is read once"
+        );
+    }
+    for (at, lsn) in (region()..2 * region()).enumerate() {
+        let again = at % 2 == 1 || at == 2;
+        assert_eq!(
+            count(u64::from(block_unit(lsn))),
+            1 + usize::from(again),
+            "block {at} of the suffix"
+        );
+    }
+    let above = |&&(start, _): &&(u64, u32)| start >= FIRST_SLOT_UNIT * unit;
+    assert_eq!(
+        reads.iter().filter(above).count(),
+        named.units as usize + lap + lap / 2 + 1,
+        "the slot's units, the lap's blocks and the second reads"
+    );
+}
+
 /// The fixture uses undamaged blocks and places both the recorded suffix's start and the record's cut at `start`.
 pub(crate) fn warm_volume_at(
     start: u64,
