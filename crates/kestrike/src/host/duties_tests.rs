@@ -933,13 +933,16 @@ fn a_stored_layout_of_five_delta_blocks_stops_the_open_before_any_write_and_one_
     }
 }
 
+/// The recorded suffix ends three blocks under the capacity, fewer than the least region, so the open asks a
+/// whole step from there and the store's chain rule refuses the reservation.
 #[test]
 fn a_reservation_the_chain_refuses_stops_the_open() {
-    staged_over(warm_volume_certified(0), |mut stage| {
-        let mut past = bounds();
-        past.step = delta_blocks(&stage.store);
+    use crate::host::serve::tests::warm_volume_holding;
+    let region = delta_blocks(&warm_volume_certified(0).0);
+    let (store, media, _) = warm_volume_holding((0, region - 3), false, |replace, _| vec![replace]);
+    staged_over((store, media), |mut stage| {
         let before = shard_commits(&stage.store);
-        let (mut duties, calls) = duties_with(&stage, MemLog::default(), volume_id(), past);
+        let (mut duties, calls) = duties_with(&stage, MemLog::default(), volume_id(), bounds());
         assert_eq!(
             serve_turns(&mut stage, 300, |owner, now| duties.turn(owner, now)),
             Exit::Stopped
