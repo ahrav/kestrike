@@ -141,6 +141,7 @@ pub(crate) mod draws;
 pub(crate) mod ended;
 pub(crate) mod faults;
 pub(crate) mod handoff;
+pub(crate) mod handoff_deadline;
 pub(crate) mod handoff_faults;
 pub(crate) mod held_attach;
 pub(crate) mod hosts;
@@ -174,6 +175,8 @@ mod ended_tests;
 mod exit_end_loss_tests;
 #[cfg(test)]
 mod fallback_tests;
+#[cfg(test)]
+mod handoff_deadline_tests;
 #[cfg(test)]
 mod handoff_tests;
 #[cfg(test)]
@@ -1402,6 +1405,9 @@ impl Config {
         }
     }
 
+    /// Each host receives [`LIMITED_SHARE_BYTES`] per share interval.
+    /// H3 takes over s0 and s1 and boots s3, so each of its three owners receives a third of that share.
+    /// Storage's attach refuses a part below an owner's largest recovery bulk charge plus the reserve (`AttachError::RecoveryLimits`).
     pub(crate) fn limited(root: u64) -> Self {
         let mut config = Self::host_loss(root);
         config.shape.share_bytes = LIMITED_SHARE_BYTES;
@@ -1923,7 +1929,12 @@ pub(crate) struct Evidence {
     /// the stranded scan, `Fleet::volume_record` or `Fleet::volume_read` are not logged.
     pub(crate) pair_reads: Vec<oracles::PairRead>,
     pub(crate) activations: Vec<Activation>,
-    pub(crate) looks: Vec<(crate::net::ownership::Shard, Tenure, u64)>,
+    pub(crate) looks: Vec<(
+        crate::net::ownership::Shard,
+        Tenure,
+        crate::failover::records::VolumeId,
+        u64,
+    )>,
     pub(crate) volumes: Volumes,
     /// Each committed census version's entry count, zone by zone, and the entries the zones' censuses list when the
     /// run ends.
@@ -2225,7 +2236,7 @@ impl Report {
         if self.config.scenario.repairs() {
             let volumes = &self.volumes;
             lines.push(format!(
-                "fleet: {id} volumes stalled {:?} lost {:?} retained {} latched {} released {} calls-at-release {:?} calls {} made {} created {:?} flipped {} cold {:?} fresh-refused {:?} crashed {:?} guarded {} replaced {:?} stranded {:?}",
+                "fleet: {id} volumes stalled {:?} lost {:?} retained {} latched {} released {} calls-at-release {:?} calls {} made {} created {:?} flipped {} cold {:?} fresh-refused {:?} crashed {:?} replaced {:?} stranded {:?}",
                 volumes.stalled,
                 volumes.lost,
                 volumes.retained,
@@ -2239,7 +2250,6 @@ impl Report {
                 volumes.cold,
                 volumes.fresh_refused,
                 volumes.crashed,
-                volumes.guarded,
                 self.evidence.replaced,
                 volumes.stranded,
             ));
@@ -2557,6 +2567,7 @@ fn refuse_armed_cases(entry: &str) {
     ended::refuse_armed(entry);
     owners::refuse_armed(entry);
     handoff_faults::refuse_armed(entry);
+    handoff_deadline::refuse_armed(entry);
     let seeded = volumes::SEEDED.get();
     assert!(
         seeded.is_none(),
@@ -2988,7 +2999,7 @@ struct Cell {
     recoveries: Vec<Recovered>,
     /// Each entry pairs a sweep's tenure with an eligible object that the sweep's exact count excludes.
     unserved: Vec<(Tenure, u8)>,
-    looks: Vec<(Tenure, u64)>,
+    looks: Vec<(Tenure, crate::failover::records::VolumeId, u64)>,
     /// Each tenure that attached, a load that did not open included.
     charges: Vec<Charge>,
     blockers: Vec<String>,
@@ -3001,6 +3012,8 @@ struct Cell {
     reports: usize,
     /// The tenures that closed with their serving duties' open at `Opened`.
     duty_opened: u32,
+    /// Whether the teardown of a tenure of this cell raised its suffix log's durable prefix.
+    sealed: bool,
     /// Each closed tenure whose serving duties ended at an exit, with that exit and the shard's records of the exit's
     /// turn and of the close ([`ExitRecords`]), read with no request, in close order.
     duty_exits: Vec<(Tenure, crate::host::Exit, ExitRecords)>,
@@ -3229,11 +3242,11 @@ impl Cell {
         if let Some((member, record)) = &third {
             successors.push((topology.members[*member].host, record.pair()));
         }
-        let mut volume = VolumeRecord {
+        let mut volume = crate::storage::warm_sim::stating(VolumeRecord {
             layout: layout(),
             shard: Some(placement.shard),
             ..lineage_on(placement.volume, (owner, own.pair()), &successors)
-        };
+        });
         // Each seeded attach binds its host's instance, as `Reconciler::record_standby` writes an entry
         // (BIND-AT-ATTACH).
         for event in &mut volume.events {
@@ -3309,6 +3322,7 @@ impl Cell {
             withdrawals: 0,
             reports: 0,
             duty_opened: 0,
+            sealed: false,
             duty_exits: Vec::new(),
             lines: Vec::new(),
             waited: std::collections::BTreeMap::new(),
@@ -3567,7 +3581,7 @@ impl Cell {
         let stored = store.current(&Key::Volume(active));
         let version = stored.map_or(0, |item| item.version.get());
         drop(store);
-        self.looks.push((tenure, version));
+        self.looks.push((tenure, active, version));
     }
 
     /// The shard's current record, read with no store request.
@@ -5301,6 +5315,7 @@ impl<'c> Fleet<'c> {
         }
         self.background_acks(live);
         self.background(live);
+        self.hand_again();
         if !self.hosts.is_empty() {
             self.crash_handed(live);
             self.end_transferred(live);
@@ -5418,8 +5433,19 @@ impl<'c> Fleet<'c> {
         if at == hosts::DUTY_CELL && self.faulted.is_some_and(|(of, ..)| of == tenure) {
             self.faulted_withdrawal = withdrawn(serving.owner.authority_report());
         }
+        let storage = serving.owner.storage();
+        let durable = || storage.with_suffix(|log| log.durable()).ok();
+        let before = durable();
+        let served = serving.owner.authority_report().state == State::Serving;
         let shut = serving.tear_down(TEARDOWN_ROUNDS) && !self.kept_owner;
+        let wrote = matches!((before, durable()), (Some(before), Some(after)) if after > before);
         let shard = self.cells[at].placement.shard.get();
+        assert!(
+            served || !wrote,
+            "shard {shard}: the teardown of {tenure:?} raised the journal's durable prefix under an authority \
+             that did not serve at the close"
+        );
+        self.cells[at].sealed |= wrote;
         self.torn.push((shard, tenure, shut));
         shut
     }
@@ -6082,6 +6108,9 @@ impl<'c> Fleet<'c> {
             crate::storage::LoadCause::Saved => crate::oracle::LoadCause::Saved,
             crate::storage::LoadCause::Limit => crate::oracle::LoadCause::Limit,
             crate::storage::LoadCause::Clock => crate::oracle::LoadCause::Clock,
+            crate::storage::LoadCause::Later => {
+                panic!("a drop committed behind a slot of a later version")
+            }
         };
         cell.world.record_drop(tenure, checkpoint, cause);
         cell.dropped = true;
@@ -6326,7 +6355,7 @@ impl<'c> Fleet<'c> {
             || self.config.planted(Plant::ListingWithheld);
         let plane =
             (!unlisted).then(|| crate::host::lane::Plane(Box::new(self.listings.plane(holder))));
-        let duties = crate::host::Duties::new(
+        let mut duties = crate::host::Duties::new(
             (
                 &crate::host::HostGate::qualified(),
                 crate::failover::reconcile::StandbyGate::qualified(),
@@ -6337,6 +6366,7 @@ impl<'c> Fleet<'c> {
             bounds,
             periods,
         );
+        duties.margin_only = true;
         if self.plain.contains(&at) {
             return duties;
         }
@@ -6705,7 +6735,8 @@ impl<'c> Fleet<'c> {
         let looks: Vec<_> = (self.cells.iter())
             .flat_map(|cell| {
                 let shard = cell.placement.shard;
-                (cell.looks.iter()).map(move |&(tenure, version)| (shard, tenure, version))
+                let looks = cell.looks.iter();
+                looks.map(move |&(tenure, volume, version)| (shard, tenure, volume, version))
             })
             .collect();
         let activations: Vec<_> = (self.activations.iter())
@@ -6720,7 +6751,8 @@ impl<'c> Fleet<'c> {
             .iter()
             .zip(&histories)
             .map(|(cell, (_, history))| {
-                match self.config.scenario.plans() && restored_a_suffix(history, &cell.recoveries) {
+                let suffixed = self.config.scenario.plans() || cell.sealed;
+                match suffixed && restored_a_suffix(history, &cell.recoveries) {
                     true => (Judged::Undecided, Vec::new()),
                     false => cell.judgment(),
                 }

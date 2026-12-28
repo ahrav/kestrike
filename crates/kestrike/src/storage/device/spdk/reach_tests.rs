@@ -500,7 +500,11 @@ fn the_statement_s_gate_value_opens_the_medium_for_the_driver_s_own_pair_alone()
         Err(RefusalReason::Unsupported)
     );
     assert_eq!(read(&mut disk, memory), Ok(()));
-    assert_eq!(device_commands(&calls()), 1);
+    assert_eq!(
+        device_commands(&calls()),
+        0,
+        "on nvme an accepted read waits for the next read or the next pick"
+    );
     let mut done = Vec::with_capacity(1);
     for _ in 0..16 {
         if !done.is_empty() {
@@ -508,6 +512,7 @@ fn the_statement_s_gate_value_opens_the_medium_for_the_driver_s_own_pair_alone()
         }
         disk.pick_completions(&mut CompletionSink::new(&mut done, 1));
     }
+    assert_eq!(device_commands(&calls()), 1);
     assert_eq!(done.len(), 1, "the read completes");
     finish(disk, registration);
     drop(buffer);

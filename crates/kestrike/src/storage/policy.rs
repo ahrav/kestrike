@@ -92,6 +92,9 @@
 //! no retain lands on zero. The claim then installs `i + 1` from the cleared
 //! word, so a reader of incarnation `i + 1` sees the bit clear or set by a
 //! retain on `i + 1`.
+//!
+//! During warm load, `Lane::install` writes the restored binding's incarnation and its entry's read mark into a
+//! free slot's word in one exchange.
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
@@ -193,6 +196,10 @@ pub(crate) struct Domain {
     /// pending marks.
     pub retired_units: u64,
     pub apart_units: u64,
+    pub swept: bool,
+    /// Objects bound since the Headroom stage last read the volume as
+    /// meeting its watermarks.
+    pub bound_since: u32,
 }
 
 impl Domain {
@@ -207,6 +214,8 @@ impl Domain {
         in_flight_units: 0,
         retired_units: 0,
         apart_units: 0,
+        swept: false,
+        bound_since: 0,
     };
 }
 
@@ -540,7 +549,16 @@ impl<S: PolicySlot> Queue<'_, S> {
     }
 
     pub(crate) fn set_hand(&mut self, hand: u32) {
-        self.domain.hand = hand;
+        (self.domain.hand, self.domain.swept) = (hand, true);
+    }
+
+    pub(crate) fn domain(&self) -> &Domain {
+        self.domain
+    }
+
+    pub(crate) fn return_to_tail(&mut self) -> u32 {
+        self.domain.hand = self.domain.tail;
+        self.domain.tail
     }
 
     /// The oldest member, or [`POLICY_NONE`].

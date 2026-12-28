@@ -306,15 +306,15 @@ fn answered(view: &ZoneView, action: &Action) -> bool {
     })
 }
 
-/// Whether the owner's report shows the transfer's request not taken: the owner's host reads live, the tick's read
-/// of its report answered, and the report holds an entry of the shard on `active` at the admitted tenure with no
-/// exit of the action in progress. The final entry of an incarnation that ended held ([`VolumeEntry::held_shape`])
+/// Whether the owner's report shows the transfer's request not taken: the owner's host reads live, `HostView::read`
+/// is true for it on this tick, and the report holds an entry of the shard on `active` at the admitted tenure with
+/// no exit of the action in progress. The final entry of an incarnation that ended held ([`VolumeEntry::held_shape`])
 /// is left out, whichever session its tenure names: its incarnation is held and serves nothing, so it shows
 /// nothing of an exit of the action. A report that holds no other entry of the shard there reads as a report that
 /// holds none.
 fn idle(view: &ZoneView, action: &Action, active: VolumeId) -> bool {
     let owner = (view.hosts.iter()).find(|host| host.entry.host == action.host);
-    let read = owner.filter(|host| host.verdict == HostEvidence::Live && host.answered);
+    let read = owner.filter(|host| host.verdict == HostEvidence::Live && host.read);
     let Some(report) = read.and_then(|host| host.report.as_deref()) else {
         return false;
     };

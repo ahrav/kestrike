@@ -753,10 +753,17 @@ pub(super) fn readmit(world: &mut World, host: Host) {
         requested: 0,
         settle: SETTLE_US,
     };
-    let released =
-        reconciler.release_attach(&gate, &tenure, &witness, &settled, window, &[], &[], || {
-            Err(crate::failover::attachments::Unlisted)
-        });
+    let released = reconciler.release_attach(
+        &gate,
+        &tenure,
+        tenure.standby,
+        &witness,
+        &settled,
+        window,
+        &[],
+        &[],
+        || Err(crate::failover::attachments::Unlisted),
+    );
     released.expect("the fenced entry is recorded gone");
     let unbound: Vec<Peer> = (held.live_hosts())
         .filter(|live| {
@@ -1879,6 +1886,7 @@ fn released(
         let refused = reconciler.release_attach(
             &gate,
             &tenure,
+            tenure.standby,
             &witness,
             &settled(&shown),
             window,
@@ -1909,6 +1917,7 @@ fn released(
                 let released = reconciler.release_attach(
                     &gate,
                     &tenure,
+                    tenure.standby,
                     &witness,
                     &early,
                     window,
@@ -1932,6 +1941,7 @@ fn released(
     let released = reconciler.release_attach(
         &gate,
         &tenure,
+        tenure.standby,
         &witness,
         &settled(&listed),
         window,

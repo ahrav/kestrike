@@ -17,6 +17,16 @@
 //!   file with no open for data, and opens a regular file for writing
 //!   alone through the pin, by the pin's `/proc/thread-self/fd` path, so
 //!   with procfs mounted at `/proc`.
+//!   An unprivileged owner needs the owner write bit for that open, so
+//!   `acquire` sets the directory owner's lock file to `0o600` before the
+//!   open when its mode lacks that bit. The change goes through the pin's
+//!   path when the pinned file has a link count of one and resides on the
+//!   directory's mount.
+//!   `acquire` sets the owner write bit before opening the file only when
+//!   the calling thread's effective user is the file's owner: setting the
+//!   bit before the open helps the file's owner alone. A caller whose
+//!   effective user differs from the file's owner opens the file with its
+//!   existing mode.
 //!   Where none stands, a caller that is the directory's owner makes the
 //!   file, with that mode and by a create that fails where an entry
 //!   stands by then; any other caller is refused with nothing made, so
@@ -48,6 +58,19 @@
 //!   a descriptor. That no other process has the lock file open is the
 //!   operator's to show, by the read of the lock file's descriptors in
 //!   `docs/runbooks/failover/RB-bind-volume.md`.
+//! - LOCK-NAME: the directory owner keeps `bind.lock` in place while a
+//!   process may hold the lock. `acquire` leaves `bind.lock` in place
+//!   whether it creates the entry or finds it. Holding the file's lock,
+//!   `acquire` checks whether `bind.lock` in the held directory still
+//!   names the locked file. If the name links another file or no file,
+//!   `acquire` unlocks the file after each mismatch and returns an error
+//!   carrying [`LockNameRefusal`] after `LOCK_TRIES` consecutive
+//!   mismatches. `acquire` then places a read lock on `DIRECTORY_BYTE`
+//!   of the held directory and returns an error carrying
+//!   [`DirectoryLockRefusal`] if another open of the directory holds a
+//!   conflicting lock on that byte. A holder retains its
+//!   `DIRECTORY_BYTE` read lock after removal, renaming, or replacement
+//!   of `bind.lock`.
 //!
 //! Each PCI address has one exclusive device lock, `<bdf>.lock`, named by the
 //! address's canonical sysfs name. Every holder of a
@@ -63,13 +86,14 @@
 //! descriptor table and binds the lookup to the checked directory when
 //! procfs is mounted at `/proc`. An entry that stands there is pinned and
 //! opened as the owner lock's is, for writing alone behind the pin's read
-//! of its type, and an absent one is made by a create that fails where an
-//! entry stands by then.
+//! of its type, with no change of its mode ahead of the open: the owner
+//! lock alone gives its file's owner the write bit there. An absent one is
+//! made by a create that fails where an entry stands by then.
 //! The kernel reports both user IDs in the caller's user namespace, and
 //! every user that namespace leaves unmapped reads as the kernel's overflow
 //! user ID, so `acquire` refuses an expected owner equal to that ID. The
 //! caller's user must differ from that ID, and the caller must be able to
-//! read `/proc/sys/kernel/overflowuid`. The
+//! read `/proc/sys/kernel/overflowuid`, which must reside on procfs. The
 //! lock directory's mount affects the directory owner reported to the
 //! caller: an ID-mapped mount can show another user's directory with the
 //! caller's owner.
@@ -158,8 +182,9 @@
 //!   for up to the tool runner's cleanup bound, a deadline that the
 //!   runner reads between its waits: behind it the bind leaves that
 //!   `ip` unreaped, the first run of a settled listing run of the system
-//!   kernel's `start_settled_listing`, a listing run that writes nothing
-//!   and holds no file of the lock
+//!   kernel's `start_settled_listing` or the address listing's plain
+//!   listing run of its `start_listing`, each a listing run that writes
+//!   nothing and holds no file of the lock
 //!   (`Drop for Running` in `tool.rs`).
 //!   It keeps it through the read of the loaded
 //!   modules and the three driver writes of the move, which the kernel
@@ -533,6 +558,18 @@ impl OwnerLock {
     ///   link on a `nosymfollow` mount.
     /// - `PermissionDenied` where the held directory's own descriptor reads a file system type that
     ///   `local_fs::local` refuses, or where that read fails, ahead of any `bind.lock` entry.
+    /// - If the metadata read on the opened directory fails, the caller receives that error.
+    /// - If opening `/proc/sys/kernel/overflowuid` fails, the returned error preserves the open error's kind.
+    ///   If the open succeeds and the read of the opened file's file system type fails with `NotFound`, the
+    ///   caller receives `Other`, and if the file resides on a file system other than procfs, the caller
+    ///   receives `InvalidData`. If the read of its text then fails with `NotFound`, the caller receives
+    ///   `Other`. If the file holds text other than decimal digits and one line feed, the caller receives
+    ///   `InvalidData`. Each of these errors carries [`OverflowUserRefusal`], and its message names the path.
+    /// - If the directory's owner is the kernel's overflow user ID, the caller receives `PermissionDenied`
+    ///   carrying [`OverflowUserRefusal`] before `acquire` opens the lock entry.
+    /// - When `bind.lock` is absent, `acquire` first reads `/proc/thread-self` and returns the read error if
+    ///   the read fails. If the caller differs from the directory's owner, `acquire` returns
+    ///   `PermissionDenied` before creating `bind.lock`.
     /// - For an entry that stands, the error of its pin, which follows no final link, then the error of the
     ///   pin's metadata read; then, read on the pin with no open for data, `ELOOP` for a symbolic link and
     ///   `PermissionDenied` for every other entry that is no regular file, a FIFO with or without a reader
@@ -541,6 +578,15 @@ impl OwnerLock {
     ///   each of its retries, and `InvalidData` that carries the held directory's `Misplaced::Unread` where
     ///   the opened file is another than the pin's or stands on another mount, or where a read of either's
     ///   identity fails, or of either's mount with another error than `Unsupported`.
+    ///   Before opening the pinned regular file for writing, if the file and directory have the same owner
+    ///   and the file's owner write bit is clear, `acquire` returns the error of the read of
+    ///   `/proc/thread-self`, whose owner is the calling thread's effective user. `acquire` sets the owner
+    ///   write bit before opening the file only when the calling thread's effective user is the file's owner.
+    ///   For that caller, `acquire` returns the `statx` error of the file's mount
+    ///   read or of the directory's, `Unsupported` if either `statx` result omits the mount ID or inode,
+    ///   `PermissionDenied` if the file's link count differs from one or the
+    ///   file and directory are on different mounts, or any error from changing the file's mode through the pin.
+    ///   A caller whose effective user differs from the file's owner opens the file with its existing mode.
     ///   Then the error of the entry's metadata read, then,
     ///   for an opened lock file, `PermissionDenied` that carries [`LockOwnerRefusal`] where its owner is
     ///   another user than the opened directory's, then the `statx` error of its mount's read or of the
@@ -579,7 +625,9 @@ impl OwnerLock {
             looked.is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
         };
         HeldDirectory::open(state_dir).is_ok_and(|directory| {
-            absent(&directory, LOCK_NAME) && absent(&directory, MAPPINGS_NAME)
+            directory.is_local()
+                && absent(&directory, LOCK_NAME)
+                && absent(&directory, MAPPINGS_NAME)
         })
     }
 
@@ -658,7 +706,7 @@ impl OwnerLock {
                     );
                     return Err(io::Error::new(io::ErrorKind::NotFound, unlocked));
                 }
-                pinned => standing(name, &pinned?)?,
+                pinned => Self::stood(&directory, &pinned?, owner)?,
             };
             // LOCK-FILE: the owner is read from the descriptor the lock is taken on, ahead of the lock.
             let found = file.metadata()?;
@@ -729,15 +777,16 @@ impl OwnerLock {
 
     /// LOCK-FILE: makes the lock file of `directory`, where the caller's pin found no entry, for a caller that
     /// is `owner`, the user the directory's lock file is held to. The create fails where an entry stands by
-    /// then, and the entry another acquisition made in between is pinned and opened as [`standing`] opens it.
+    /// then. [`stood`](Self::stood) applies the same [`owner_writable`](Self::owner_writable) step to the
+    /// initial pin and the pin obtained after `AlreadyExists`.
     ///
     /// # Errors
     ///
     /// The error of the read of `/proc/thread-self`, whose owner is the calling thread's effective user;
     /// `PermissionDenied`, with no file made, for a caller that is another user than `owner`; the create's
-    /// error; and, for an entry that stood at the create, the error of its pin and the errors of [`standing`].
+    /// error. On `AlreadyExists`, `made` propagates errors from pinning the entry or from [`stood`](Self::stood).
     fn made(directory: &HeldDirectory, owner: u32) -> io::Result<File> {
-        let caller = fs::metadata("/proc/thread-self")?.uid();
+        let caller = Self::caller()?;
         if caller != owner {
             let absent = format!(
                 "the directory of user {owner} holds no lock file {LOCK_NAME}, and user {caller} makes none there"
@@ -750,10 +799,22 @@ impl OwnerLock {
         super::replay_control::act_ahead_of("ownerLockMade");
         match directory.entry(name, create, LOCK_MODE) {
             Err(stands) if stands.kind() == io::ErrorKind::AlreadyExists => {
-                standing(name, &directory.entry(name, LOCK_PIN, 0)?)
+                Self::stood(directory, &directory.entry(name, LOCK_PIN, 0)?, owner)
             }
             made => made,
         }
+    }
+
+    /// The calling thread's effective user, which procfs reports as the owner of `/proc/thread-self`.
+    fn caller() -> io::Result<u32> {
+        Ok(fs::metadata("/proc/thread-self")?.uid())
+    }
+
+    /// LOCK-FILE: `stood` gives the initial pin and the pin obtained after `AlreadyExists` the same
+    /// [`owner_writable`](Self::owner_writable) step before the open.
+    fn stood(directory: &HeldDirectory, pinned: &File, owner: u32) -> io::Result<File> {
+        Self::owner_writable(directory, pinned, owner)?;
+        standing(OsStr::new(LOCK_NAME), pinned)
     }
 
     /// LOCK-FILE: holds a lock file to an inode of its own, from what the descriptor the caller opened reads:
@@ -776,6 +837,33 @@ impl OwnerLock {
             ));
         }
         Ok(())
+    }
+
+    /// LOCK-FILE: An unprivileged owner needs the owner write bit to open the lock file for writing.
+    /// `owner_writable` grants owner write access through the pin before the open. `owner_writable` uses the
+    /// pin's `/proc/thread-self/fd` path because `fchmod` rejects `O_PATH` descriptors. `owner_writable`
+    /// requires [`sole`](Self::sole) before the mode change.
+    ///
+    /// `owner_writable` changes the mode before the open only when the calling thread's effective user is the
+    /// file's owner. A non-owner who relies on the group or other write bit would lose that access to a mode
+    /// of `0o600`. That caller opens the file with the mode as it stood, and [`tightened`](Self::tightened)
+    /// sets the mode on the opened descriptor.
+    ///
+    /// # Errors
+    ///
+    /// `owner_writable` propagates errors from the pin's metadata read, [`caller`](Self::caller), the mount
+    /// read, [`sole`](Self::sole) and the mode change.
+    fn owner_writable(directory: &HeldDirectory, pinned: &File, owner: u32) -> io::Result<()> {
+        let found = pinned.metadata()?;
+        if !found.is_file() || found.uid() != owner || found.mode() & 0o200 != 0 {
+            return Ok(());
+        }
+        if Self::caller()? != found.uid() {
+            return Ok(());
+        }
+        Self::sole(found.nlink(), directory.shares_mount(pinned)?)?;
+        let through = format!("/proc/thread-self/fd/{}", pinned.as_raw_fd());
+        fs::set_permissions(through, fs::Permissions::from_mode(LOCK_MODE))
     }
 
     /// LOCK-FILE: sets the mode of `file`, a lock file of the expected owner that the caller opened and whose
@@ -1110,6 +1198,11 @@ impl DeviceLock {
     ///   `/proc` or the kernel predates Linux 3.17.
     /// - `InvalidInput` when `bdf` is not a canonical PCI address: `dddd:bb:dd.f` in lowercase hexadecimal with the
     ///   device below 32 and the function below 8.
+    /// - If opening `/proc/sys/kernel/overflowuid` fails, the returned error preserves the open error's kind.
+    ///   If the open succeeds and the read fails with `NotFound`, the caller receives `Other`. Both error
+    ///   messages name the path.
+    /// - `InvalidData` when the file opened at `/proc/sys/kernel/overflowuid` resides on a file system other than
+    ///   procfs.
     /// - `InvalidData` when `/proc/sys/kernel/overflowuid` holds text other than decimal digits and one line feed.
     /// - `PermissionDenied` when the expected owner is the kernel's overflow user ID. Every check above runs before
     ///   `dir` is touched.
@@ -1172,14 +1265,14 @@ impl DeviceLock {
 /// made with mode `0o600` by a create that fails where an entry stands by then. Each lock of the directory takes its
 /// lock on the file this returns, so each opens its entry in the checked directory.
 ///
-/// `name` is one path component that is neither `.` nor `..`, as both callers give it: a canonical PCI address with
-/// `.lock`, and [`ROUTE_STEP_LOCK`]. The function joins `name` behind the descriptor's path and judges none of it.
+/// Callers supply a single normal path component as `name`: a canonical PCI address with `.lock`,
+/// [`ROUTE_STEP_LOCK`], or the table's `budgets.lock`.
 ///
 /// # Errors
 ///
 /// Those [`DeviceLock::acquire`] lists from the read of `/proc/sys/kernel/overflowuid` to the errors of the entry's
 /// pin, open and create, in that order.
-fn lock_directory_entry(dir: &Path, name: &str, owner: u32) -> io::Result<File> {
+pub(super) fn lock_directory_entry(dir: &Path, name: &str, owner: u32) -> io::Result<File> {
     if owner == overflow_uid()? {
         return Err(OverflowUserRefusal::error(
             Path::new(OVERFLOW_UID),
@@ -1327,13 +1420,14 @@ impl std::fmt::Display for RouteStepRefusal {
 
 impl std::error::Error for RouteStepRefusal {}
 
-/// Reads the user ID that the kernel reports for every user the caller's user namespace leaves unmapped.
+/// Reads the user ID that the kernel reports for every user the caller's user namespace leaves unmapped. The
+/// file opened at `/proc/sys/kernel/overflowuid` must reside on procfs.
 pub(crate) fn overflow_uid() -> io::Result<u32> {
     #[cfg(test)]
     if let Some(path) = STAND_IN_OVERFLOW.with_borrow(Clone::clone) {
         return overflow_uid_at(&path);
     }
-    overflow_uid_at(Path::new(OVERFLOW_UID))
+    overflow_uid_held(Path::new(OVERFLOW_UID))
 }
 
 #[cfg(test)]
@@ -1344,7 +1438,24 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+#[cfg(test)]
 pub(super) fn overflow_uid_at(path: &Path) -> io::Result<u32> {
+    overflow_uid_read(path, None)
+}
+
+/// `overflow_uid_held` reads the overflow user ID from `path`. The opened file's `fstatfs` type must be procfs.
+///
+/// # Errors
+///
+/// `overflow_uid_held` reports both failures through [`OverflowUserRefusal`]. A filesystem type mismatch sets
+/// the cause to `OverflowUserCause::Unread(io::ErrorKind::InvalidData)`; an `fstatfs` error sets it to
+/// `OverflowUserCause::Unread(error.kind())`, where [`Opened::read`] returns `error`.
+pub(super) fn overflow_uid_held(path: &Path) -> io::Result<u32> {
+    overflow_uid_read(path, Some(libc::PROC_SUPER_MAGIC))
+}
+
+/// With `Some(kind)`, the opened file's `fstatfs` type must equal `kind`.
+fn overflow_uid_read(path: &Path, kind: Option<super::local_fs::Magic>) -> io::Result<u32> {
     let unread = |error: io::Error| {
         OverflowUserRefusal::error(
             path,
@@ -1361,6 +1472,16 @@ pub(super) fn overflow_uid_at(path: &Path) -> io::Result<u32> {
     };
     let bytes = HeldDirectory::regular_at(path, false)
         .and_then(|file| {
+            if let Some(kind) = kind {
+                let type_of = || super::local_fs::type_of(file.as_fd());
+                let found = Opened::Named(path.as_os_str()).read("fstatfs", type_of)?;
+                if found != kind {
+                    let other = format!(
+                        "its file system's type reads {found:#x}, and the kernel's file stands on type {kind:#x}"
+                    );
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, other));
+                }
+            }
             let read = || super::host::Host::bytes_within(file, OVERFLOW_BYTES);
             Opened::Named(path.as_os_str()).read("read", read)
         })
@@ -1393,7 +1514,10 @@ impl OverflowUserCause {
     }
 }
 
-/// The refusal an `io::Error` carries from a check of the kernel's overflow user ID. A failed overflow UID read preserves the underlying `io::ErrorKind`. Malformed overflow UID data yields `InvalidData`. A lock owner check yields `PermissionDenied` when the expected owner equals the overflow UID.
+/// The refusal an `io::Error` carries from a check of the kernel's overflow user ID. [`OwnerLock::acquire`],
+/// [`DeviceLock::acquire`] with every other lock of its directory, and each check of a state directory through
+/// `Trusted::read` return it. A failed read of the overflow user ID keeps its `io::ErrorKind`, a malformed text
+/// yields `InvalidData`, and an expected owner that equals the overflow user ID yields `PermissionDenied`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OverflowUserRefusal {
     path: PathBuf,
@@ -1401,7 +1525,8 @@ pub struct OverflowUserRefusal {
 }
 
 impl OverflowUserRefusal {
-    /// `of` returns the refusal carried by `error`, or `None` for other errors. `prepare_state_dir` preserves the refusal by propagating the `Trusted::read` error unchanged.
+    /// `of` returns the refusal carried by `error`, or `None` for other errors. The two `acquire` functions and
+    /// `prepare_state_dir` pass the carrying error on unchanged.
     pub fn of(error: &io::Error) -> Option<Self> {
         let carried = error.get_ref()?.downcast_ref::<Carried>()?;
         Some(carried.refusal.clone())

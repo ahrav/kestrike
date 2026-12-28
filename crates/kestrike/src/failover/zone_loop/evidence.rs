@@ -462,6 +462,7 @@ struct Seen {
     // The slot of the current boot: each higher sequence of it stamps an advance.
     current: Option<usize>,
     latest: Option<Arc<HostReport>>,
+    holds_last: bool,
     // `unhealthy` counts consecutive promoted reports with unhealthy status from the same boot, ending at `latest`.
     unhealthy: u32,
     held_us: Option<u64>,
@@ -514,6 +515,7 @@ impl ReportMemory {
                 boots: [None; BOOTS],
                 current: None,
                 latest: None,
+                holds_last: false,
                 unhealthy: 0,
                 held_us: None,
                 waits: Vec::new(),
@@ -546,6 +548,7 @@ impl ReportMemory {
         let host = report.writer.host;
         let boots = seen.boots;
         let promoted = Self::advance(seen, &report, admission, now_us);
+        seen.holds_last = promoted;
         // WAITS-SEEN: `advance` records a report by its slot of `boots`, also where it promotes no boot.
         if seen.boots == boots {
             return;
@@ -680,6 +683,13 @@ impl ReportMemory {
     /// [`ReportMemory::silence`] reads come from one accepted report.
     pub(crate) fn latest(&self, host: Host) -> Option<&Arc<HostReport>> {
         self.hosts.get(&host)?.latest.as_ref()
+    }
+
+    /// `holds_last` returns `true` when [`ReportMemory::latest`] of `host` is the last report the reader accepted
+    /// from it. It returns `false` after a report that the memory records and does not promote, until the next
+    /// promoted report, and for an untracked host.
+    pub(crate) fn holds_last(&self, host: Host) -> bool {
+        (self.hosts.get(&host)).is_some_and(|seen| seen.holds_last)
     }
 
     /// Marks `host`'s report read at `now_us` unanswered and clears the held report's [`ReportMemory::gap_us`]. The

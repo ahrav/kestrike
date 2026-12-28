@@ -48,7 +48,7 @@
 //! | Misaligned command | [`DeviceRangeError`](super::DeviceRangeError) and [`CommandTable`](super::CommandTable) refusals; the submit's panic on a length that is no multiple of the block | Honest |
 //! | Dead device | [`SimControl::set_gone`]; [`QuiesceMode::Reset`] | Honest |
 //! | Power cut | [`SimControl::cut`] | Honest; lying on a device that hides its cache or under the early setting |
-//! | Sticky read-only | none | Honest |
+//! | Sticky read-only | [`SimControl::set_read_only`] | Honest |
 //! | Driver unwind | [`Unwind`] | Honest |
 //! | Stop answers | [`QuiesceMode`] | Honest; [`QuiesceMode::FalseStopped`] lying |
 //! | Unproduced completion; replayed write | [`SimControl::try_inject`]; [`Attempt::land`] | Lying |
@@ -665,6 +665,8 @@ struct Core {
     unwind_skips: usize,
     halted: bool,
     gone: bool,
+    /// [`SimControl::set_read_only`] sets this flag for the rest of the device's life.
+    read_only: bool,
     /// [`Core::turn_gone`] publishes the device's `gone` transition through the word returned by [`Disk::loss_word`].
     loss: super::disk::LossLatch,
     latch: bool,
@@ -725,6 +727,26 @@ struct Core {
     statement_reads: usize,
     /// `admissions` counts every [`Disk::admit_medium`] call over the device's lifetime.
     admissions: usize,
+    /// The volume carries its configured attach rule and timing state across controllers.
+    attach: Option<Attach>,
+}
+
+/// [`SimControl::host_id_wait_us`] returns `None` for `attach == None`. With a rule, it returns `Some(u64::MAX)`
+/// if `doublings > first_us.leading_zeros()`; otherwise it evaluates `first_us << doublings` for the wait. With an
+/// attach rule, a [`QuiesceMode::Reset`] quiesce that drops more than `open_max` pending writes increments
+/// `doublings` up to `u32::MAX`. Once the device clock stands `lasts_us` past that quiesce, the wait is `first_us`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct AttachRule {
+    pub(crate) first_us: u64,
+    pub(crate) open_max: u32,
+    pub(crate) lasts_us: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Attach {
+    rule: AttachRule,
+    doublings: u32,
+    disabled_us: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1031,6 +1053,7 @@ pub(crate) fn sim_over(config: SimConfig, store: Media) -> (SimDisk, SimControl)
         unwind_skips: 0,
         halted: false,
         gone: false,
+        read_only: false,
         loss: super::disk::LossLatch::default(),
         latch: false,
         latch_pick: false,
@@ -1039,7 +1062,6 @@ pub(crate) fn sim_over(config: SimConfig, store: Media) -> (SimDisk, SimControl)
         at_loss_query: None,
         at_sample: None,
         drained: false,
-        // EBS's block size, so reads end at a record's last sector rather than its last unit.
         block_size: SECTOR as u32,
         quiesce: QuiesceMode::AllReturned,
         events: VecDeque::with_capacity(RING),
@@ -1072,6 +1094,7 @@ pub(crate) fn sim_over(config: SimConfig, store: Media) -> (SimDisk, SimControl)
         reach: Reach::Unstated,
         statement_reads: 0,
         admissions: 0,
+        attach: None,
         config,
     }));
     (SimDisk(Rc::clone(&core), None), SimControl(core))
@@ -1848,6 +1871,10 @@ impl Core {
         }
         let (token, len, op) = (command.token, command.device.byte_len(), command.op);
         let (delay, fault) = (command.delay.take(), command.fault.take());
+        let fault = match (self.read_only, op) {
+            (true, Operation::Write) => Some(Fault::Status(self.failure())),
+            _ => fault,
+        };
         if let Some(delay) = delay {
             let elapsed = self.now - delay.set;
             self.log(Event::Delayed { token, elapsed });
@@ -2206,6 +2233,18 @@ unsafe impl Disk for SimDisk {
                 QuiesceStatus::Stopped
             }
             QuiesceMode::Reset => {
+                let writes = core
+                    .pending
+                    .iter()
+                    .filter(|held| held.op == Operation::Write);
+                let open = writes.count();
+                let now = core.now;
+                if let Some(attach) = &mut core.attach
+                    && open > attach.rule.open_max as usize
+                {
+                    attach.doublings = attach.doublings.saturating_add(1);
+                    attach.disabled_us = now;
+                }
                 core.reset();
                 QuiesceStatus::Stopped
             }
@@ -2453,13 +2492,45 @@ impl SimControl {
     /// `reattach` drops every pending or posted command on the old controller. Pending commands may already have
     /// moved bytes. `reattach` flushes any write cache before returning a device under `config` over the same medium.
     pub(crate) fn reattach(&self, config: SimConfig) -> (SimDisk, SimControl) {
-        let store = {
+        let (store, attach, now) = {
             let mut core = self.0.borrow_mut();
             core.reset();
             core.quiesce = QuiesceMode::Reset;
-            Rc::clone(&core.store)
+            (Rc::clone(&core.store), core.attach, core.now)
         };
-        sim_over(config, store)
+        let (disk, control) = sim_over(config, store);
+        if attach.is_some() {
+            let mut core = control.0.borrow_mut();
+            core.attach = attach;
+            core.now = now;
+        }
+        (disk, control)
+    }
+
+    pub(crate) fn set_attach_rule(&self, rule: AttachRule) {
+        self.0.borrow_mut().attach = Some(Attach {
+            rule,
+            doublings: 0,
+            disabled_us: 0,
+        });
+    }
+
+    pub(crate) fn attach_anew(&self) {
+        if let Some(attach) = &mut self.0.borrow_mut().attach {
+            attach.doublings = 0;
+        }
+    }
+
+    pub(crate) fn host_id_wait_us(&self) -> Option<u64> {
+        let core = self.0.borrow();
+        let attach = core.attach?;
+        let first_us = attach.rule.first_us;
+        let ended = core.now.saturating_sub(attach.disabled_us) >= attach.rule.lasts_us;
+        Some(match (ended, attach.doublings > first_us.leading_zeros()) {
+            (true, _) => first_us,
+            (false, true) => u64::MAX,
+            (false, false) => first_us << attach.doublings,
+        })
     }
 
     /// Pending commands whose bytes already moved.
@@ -2903,6 +2974,11 @@ impl SimControl {
 
     pub(crate) fn gone(&self) -> bool {
         self.0.borrow().gone
+    }
+
+    /// `set_read_only` makes the device read-only for the rest of its life. Each write executed after the call transfers zero bytes and reports the device's failure status regardless of its assigned fault. Reads execute as on a writable device.
+    pub(crate) fn set_read_only(&self) {
+        self.0.borrow_mut().read_only = true;
     }
 
     /// The next submit the device accepts also marks it gone; its command stays outstanding.

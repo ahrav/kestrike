@@ -92,14 +92,18 @@ fn unbound(reason: Text) -> Refused {
 /// checker's `report.json` that differs from the derived report, `unbound-input` for a saved
 /// receipt that differs from the derived one by [`same_json`], and then those of
 /// `judges.credit` for the derived receipt. A catalog whose records cannot be read, and a
-/// receipt that cannot be derived or credited, is one `unbound-input` with the reason.
+/// receipt that cannot be derived or credited, is one `unbound-input` with the reason, unless
+/// the fault that ended the read, the derivation or the credit is one of
+/// [`Fault::found_no_room`].
 ///
 /// # Errors
 ///
 /// `recredit` returns a `Crash` fault with the sentence of [`receipt_object_gap`] for a
 /// `receipt` that fails it, before it chooses or calls a judge. It returns a fault where the
 /// status of the `shards` directory cannot be read or the inventory's `qualified` lanes are no
-/// object of objects.
+/// object of objects. It returns, unchanged, a fault of [`Fault::found_no_room`] that
+/// `judges.malformed_records`, the derivation or `judges.credit` ends with: a refused
+/// reservation says nothing of the lane's evidence, so it is no refusal of the lane.
 pub fn recredit(
     judges: &dyn LaneJudges,
     expected: &Expectation<'_>,
@@ -144,6 +148,7 @@ pub fn recredit(
     match judges.malformed_records() {
         Ok(malformed) if malformed.is_empty() => {}
         Ok(malformed) => return Ok(malformed),
+        Err(fault) if fault.found_no_room() => return Err(fault),
         Err(fault) => return Ok(vec![cannot(&fault)]),
     }
     let ci = receipt.get("ci").cloned().unwrap_or(Value::Null);
@@ -185,6 +190,7 @@ pub fn recredit(
     });
     let (derived, reported, judged) = match judged {
         Ok(judged) => judged,
+        Err(fault) if fault.found_no_room() => return Err(fault),
         Err(fault) => return Ok(vec![cannot(&fault)]),
     };
     let mut refusals = Vec::new();

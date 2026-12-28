@@ -85,7 +85,7 @@ fn each_rule_has_controls_that_end_completed_disproven_naming_it_and_its_text() 
             .collect::<BTreeSet<_>>(),
         rule_names()
     );
-    assert_eq!(all.len(), 27);
+    assert_eq!(all.len(), 28);
     for judging in Judging::both() {
         for control in &all {
             let plant = edits(control.edits.clone());

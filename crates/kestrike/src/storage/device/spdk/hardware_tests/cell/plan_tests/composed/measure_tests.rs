@@ -14,7 +14,7 @@ use super::cell::measure_tests::{
     clock, inputs, invocations, on_low_cpus, provenance, sh, shell_word, stand_in,
 };
 use super::cell::owner_tests::{Scratch, scripted};
-use super::cell::record::{Binding, Unjudged, cell_ended, identity};
+use super::cell::record::{Attached, Binding, Unjudged, cell_ended, identity};
 use super::cell::state;
 use super::cell::tools::sha256_of;
 use super::file::COMPOSED;
@@ -96,6 +96,24 @@ fn the_input_check_takes_a_composed_file_and_refuses_a_plain_file_a_step_gate_an
         refusal(&whole, &[("BYTES", "2147483648")]),
         "KESTRIKE_CELL_BYTES"
     );
+}
+
+#[test]
+fn the_input_check_refuses_a_stated_rate_by_both_names_ahead_of_the_state_directory() {
+    let scratch = Scratch::new();
+    let whole = composed_inputs(&scratch);
+    let rates = [
+        ("VOLUME_IOPS", "256000"),
+        ("VOLUME_BYTES_PER_SEC", "4194304000"),
+    ];
+    let named = "KESTRIKE_CELL_VOLUME_IOPS, KESTRIKE_CELL_VOLUME_BYTES_PER_SEC: the composed measure \
+                 takes no rate of its volume: its attach derives no shape from one";
+    assert_eq!(refusal(&whole, &rates), named);
+    let upward = scratch.path().join("state/../state");
+    let upward = ("STATE", upward.to_str().unwrap());
+    assert_eq!(refusal(&whole, &[upward]), "KESTRIKE_CELL_STATE");
+    assert_eq!(refusal(&whole, &[rates[0], rates[1], upward]), named);
+    assert!(!scratch.path().join("state").exists());
 }
 
 #[test]
@@ -400,7 +418,15 @@ fn a_reuse_that_cannot_retire_the_composed_file_hands_its_binding_back_and_ends_
     assert!(sealing.is_some() && copy.is_err());
     let judge = || -> Result<Vec<String>, Unjudged> { panic!("the judge started") };
     let run = (&inputs, "made-composed");
-    let end = cell_ended(run, Err(cut), released.clone(), judge, provenance());
+    let attached = Attached::scripted();
+    let end = cell_ended(
+        run,
+        Err(cut),
+        released.clone(),
+        judge,
+        provenance(),
+        attached,
+    );
     let sealed_in = sealing_inputs(&inputs, sealing.as_ref());
     assert_eq!(finished(&sealed_in, end, true, &mut Vec::new()), 1);
     let saved = state::read(state, "cell-record").unwrap().unwrap();
@@ -549,7 +575,15 @@ fn the_digest_line_is_written_for_a_run_whose_record_states_no_cut_and_for_no_ot
         };
         let judge = || Ok(Vec::new());
         let run = (&inputs, "made-composed");
-        let end = cell_ended(run, Ok(ran), Ok("read".to_owned()), judge, provenance);
+        let attached = Attached::scripted();
+        let end = cell_ended(
+            run,
+            Ok(ran),
+            Ok("read".to_owned()),
+            judge,
+            provenance,
+            attached,
+        );
         assert_eq!(end.record["cut"].as_str(), stated, "the record's cut");
         assert_eq!(completed(ran, generator), stated.is_none(), "{stated:?}");
         let mut text = unsealed.to_owned();
@@ -583,6 +617,8 @@ fn the_digest_line_is_written_for_a_run_whose_record_states_no_cut_and_for_no_ot
         ("closing(", 0),
         ("published(", 1),
         ("uncut", 2),
+        ("composed_busy_relayed(", 1),
+        (" busy_relayed(", 0),
     ] {
         assert_eq!(command.matches(word).count(), count, "{word}");
     }

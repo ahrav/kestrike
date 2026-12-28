@@ -121,8 +121,8 @@ pub enum ReadFailure {
     Other,
 }
 
-/// A [`Store`] implementation has at most `AT_ONCE` requests in flight for one [`Store::read_all`] or
-/// [`Store::write_all`] call.
+/// [`Store::at_once`] defaults to this limit on concurrent requests per [`Store::read_all`] or [`Store::write_all`]
+/// call.
 pub const AT_ONCE: usize = 16;
 
 /// What tells one store instance from each other store that exists beside it: the value [`Store::instance`]
@@ -171,6 +171,12 @@ pub trait Store {
         keys.iter().map(|key| self.read(key)).collect()
     }
 
+    fn read_all_cause(&mut self, keys: &[Key]) -> Vec<Result<Option<Item>, ReadFailure>> {
+        let read = self.read_all(keys).into_iter();
+        read.map(|item| item.map_err(|Unavailable| ReadFailure::Other))
+            .collect()
+    }
+
     fn write(&mut self, key: &Key, write: &Write) -> Outcome;
 
     /// Issues one write for each element, on distinct keys, and returns the outcomes in the elements' order. Each
@@ -185,6 +191,16 @@ pub trait Store {
 
     fn pause(&mut self, _us: u64) -> Option<u64> {
         None
+    }
+
+    /// [`Store::at_once`] returns the concurrency limit for each [`Store::read_all`] or [`Store::write_all`] call.
+    fn at_once(&self) -> usize {
+        AT_ONCE
+    }
+
+    /// [`Store::call_bytes`] returns the byte limit for each [`Store::read_all`] or [`Store::write_all`] call.
+    fn call_bytes(&self) -> usize {
+        usize::MAX
     }
 
     fn limit(&self, _key: &Key) -> usize {

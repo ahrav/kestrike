@@ -22,8 +22,7 @@
 //!
 //! Invariants:
 //!
-//! - ONE-ENCODING: an absent field has a clear presence bit and zero-filled bytes. [`decode`] accepts exactly the
-//!   encodings [`encode`] and [`encode_status`] write, so a decoded message re-encodes to the bytes it came from. A
+//! - ONE-ENCODING: an absent field has a clear presence bit and zero-filled bytes. A
 //!   short, long or wrong-version encoding, an unknown kind or label byte and a field outside its type each return
 //!   a typed [`LinkError`].
 //! - BOUNDED: every message has a fixed length or a length bounded by [`REQUEST_MAX`]. The inbox holds at most
@@ -49,21 +48,22 @@
 
 use std::collections::VecDeque;
 use std::num::NonZeroU64;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard, TryLockError};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 
 use super::agent::Agent;
 use super::exit::{Exit, Rerun};
 use crate::failover::detect::host::Revalidated;
 use crate::failover::records::{Host, VOLUME, VolumeId};
 use crate::failover::report::{
-    ENTRY_9, ENTRY_10, ENTRY_11, ENTRY_LEN, Ended, Phase, ReportError, VolumeEntry, tables,
+    ENTRY_9, ENTRY_10, ENTRY_11, ENTRY_12, ENTRY_LEN, Ended, Phase, ReportError, VolumeEntry,
+    tables,
 };
 use crate::failover::retire::Target;
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
 
-pub const VERSION: u16 = 12;
-const _: () = assert!(crate::failover::report::SCHEMA == 11 && ENTRY_LEN == 548 && VERSION == 12);
+pub const VERSION: u16 = 13;
+const _: () = assert!(crate::failover::report::SCHEMA == 12 && ENTRY_LEN == 573 && VERSION == 13);
 pub const REQUEST_MAX: usize = 128;
 pub const INBOX: usize = 8;
 
@@ -78,7 +78,7 @@ const PRESENT: u8 = TENURE | TARGET | REPORT_AGE | READ_AGE | ENTRY | SAMPLED;
 
 const TARGET_LEN: usize = 8 + 8 + 4;
 pub const STATUS_LEN: usize = status_len(VERSION);
-pub const READS: (u16, u16) = (10, 12);
+pub const READS: (u16, u16) = (10, 13);
 
 type EntryDecoder = fn(&mut In<'_>, bool) -> Result<Option<VolumeEntry>, LinkError>;
 
@@ -87,6 +87,7 @@ const fn status_form(version: u16) -> Option<(usize, u16, EntryDecoder, bool)> {
         10 => Some((ENTRY_9, 9, entry::<ENTRY_9>, false)),
         11 => Some((ENTRY_10, 10, entry::<ENTRY_10>, false)),
         12 => Some((ENTRY_11, 11, entry::<ENTRY_11>, true)),
+        13 => Some((ENTRY_12, 12, entry::<ENTRY_12>, true)),
         _ => None,
     }
 }
@@ -734,11 +735,15 @@ fn try_hold<T>(mutex: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
 /// incarnation and then its final status. Publishing to the first slot discards an earlier incarnation's pending
 /// final status from the second slot because the agent drops that final status if it arrives after the later
 /// status (INCARNATION-ORDER in [`agent`](super::agent)).
+#[derive(Debug, Default, Clone)]
+pub struct StatusCell(Arc<Slots>);
+
 #[derive(Debug, Default)]
-pub struct StatusCell {
+struct Slots {
     /// True while a slot holds an untaken status. Each side writes it while it holds `slots`.
     full: AtomicBool,
     slots: Mutex<[Option<Status>; 2]>,
+    other_version: AtomicU64,
 }
 
 impl StatusCell {
@@ -747,7 +752,7 @@ impl StatusCell {
     /// for one copy of a status.
     pub fn publish(&self, status: Status) -> bool {
         let last = Agent::follows(&status);
-        let Some(mut slots) = try_hold(&self.slots) else {
+        let Some(mut slots) = try_hold(&self.0.slots) else {
             return false;
         };
         let [first, second] = &mut *slots;
@@ -757,7 +762,7 @@ impl StatusCell {
             second.take_if(|waiting| waiting.incarnation < status.incarnation);
             *first = Some(status);
         }
-        self.full.store(true, Ordering::Relaxed);
+        self.0.full.store(true, Ordering::Relaxed);
         true
     }
 
@@ -765,7 +770,18 @@ impl StatusCell {
     /// publication, `false` shows that the agent's caller has taken that status; the agent receives it at the start of
     /// the turn it was taken for, before that turn seals a report.
     pub fn waiting(&self) -> bool {
-        self.full.load(Ordering::Relaxed)
+        self.0.full.load(Ordering::Relaxed)
+    }
+
+    /// Each call records one other-version status frame in the cell's count, which saturates at `u64::MAX`.
+    pub fn count_other_version(&self) {
+        let add = |count: u64| Some(count.saturating_add(1));
+        let _ = (self.0.other_version).try_update(Ordering::Relaxed, Ordering::Relaxed, add);
+    }
+
+    /// Each take returns the other-version frame count accumulated since the previous take.
+    pub fn take_other_version(&self) -> u64 {
+        self.0.other_version.swap(0, Ordering::Relaxed)
     }
 
     /// `take` returns one status written since the last take that left the cell empty, the first slot's ahead of
@@ -775,13 +791,13 @@ impl StatusCell {
     /// caller that takes once passes the final status at its next take, unless a successor's publication discards
     /// it first.
     pub fn take(&self) -> Option<Status> {
-        if !self.full.load(Ordering::Relaxed) {
+        if !self.0.full.load(Ordering::Relaxed) {
             return None;
         }
-        let mut slots = try_hold(&self.slots)?;
+        let mut slots = try_hold(&self.0.slots)?;
         let [status, last] = &mut *slots;
         let taken = status.take().or_else(|| last.take());
-        self.full.store(last.is_some(), Ordering::Relaxed);
+        self.0.full.store(last.is_some(), Ordering::Relaxed);
         taken
     }
 
@@ -796,7 +812,7 @@ impl StatusCell {
                 &self.0[usize::from(self.0[0].is_none())]
             }
         }
-        Held(self.slots.lock().unwrap())
+        Held(self.0.slots.lock().unwrap())
     }
 }
 
