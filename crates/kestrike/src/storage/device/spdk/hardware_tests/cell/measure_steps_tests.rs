@@ -8476,16 +8476,18 @@ fn a_claim_keeps_the_admitted_directory_open_and_seals_in_no_directory_made_behi
     drop(lock);
     let admitted = claim.dir();
     assert_eq!(admitted, identity_of(&path), "the admitted directory");
-    let open_on = |place: (u64, u64)| {
+    let linked = std::fs::canonicalize(&path).unwrap();
+    let removed = PathBuf::from(format!("{} (deleted)", linked.display()));
+    let open_on = |place: &Path| {
         let numbered = std::fs::read_dir("/proc/thread-self/fd").unwrap();
-        let of = |entry: io::Result<std::fs::DirEntry>| std::fs::metadata(entry.ok()?.path()).ok();
-        (numbered.filter_map(of)).any(|meta| (meta.dev(), meta.ino()) == place)
+        let of = |entry: io::Result<std::fs::DirEntry>| std::fs::read_link(entry.ok()?.path()).ok();
+        (numbered.filter_map(of)).any(|link| link == place)
     };
-    assert!(open_on(admitted), "a descriptor of the admitted directory");
+    assert!(open_on(&linked), "a descriptor of the admitted directory");
     std::fs::remove_file(path.join("bind.lock")).unwrap();
     std::fs::remove_dir(&path).unwrap();
     assert!(
-        open_on(admitted),
+        open_on(&removed),
         "the claim keeps the removed directory, so its numbers are in use"
     );
     super::owner_tests::private(&path);
@@ -8498,7 +8500,7 @@ fn a_claim_keeps_the_admitted_directory_open_and_seals_in_no_directory_made_behi
     let none: [&str; 0] = [];
     assert_eq!(entries(&path), none, "no lock file and no samples");
     drop(claim);
-    assert!(!open_on(admitted), "the descriptor ends with the claim");
+    assert!(!open_on(&removed), "the descriptor ends with the claim");
 }
 
 struct Bindless<'h> {

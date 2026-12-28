@@ -400,6 +400,12 @@ fn revision_passes_the_git_arguments_and_only_the_supplied_environment_with_repl
             .split(|&b| b == 0)
             .collect();
         actual.sort();
+        let here = std::env::current_dir().unwrap();
+        let ceiling = [
+            b"GIT_CEILING_DIRECTORIES=".as_slice(),
+            here.as_os_str().as_bytes(),
+        ]
+        .concat();
         assert_eq!(
             actual,
             [
@@ -411,6 +417,7 @@ fn revision_passes_the_git_arguments_and_only_the_supplied_environment_with_repl
                 b"GITHUB_JOB=barriers",
                 b"GITHUB_RUN_ATTEMPT=1",
                 b"GITHUB_RUN_ID=7",
+                &ceiling,
                 b"GIT_NO_REPLACE_OBJECTS=1",
                 b"PATH=bin",
                 b"RUSTFLAGS=flags"
@@ -489,6 +496,15 @@ fn revision_reads_the_commit_of_the_named_repository() {
         git_revision(&scratch.0, &env).unwrap(),
         Some(git(&["rev-parse", "HEAD"]))
     );
+}
+
+#[test]
+fn a_copy_below_another_repository_has_no_revision() {
+    let repository = Scratch::new("barrier-copy");
+    let copy = crate::kani::top::tests::copy_below_a_repository(&repository);
+    let env = crate::measurement_frame::tracked_tree::environ();
+    assert_eq!(git_revision(&copy, &env).unwrap(), None);
+    assert!(git_revision(&repository.0, &env).unwrap().is_some());
 }
 
 #[test]

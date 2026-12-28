@@ -14517,10 +14517,18 @@ pub(super) fn private_scratch() -> Scratch {
 type Base<'b> = (&'b str, &'b dyn Fn() -> Result<std::path::PathBuf, String>);
 
 fn private_scratch_from(candidate: Result<Scratch, String>) -> Scratch {
+    private_scratch_over(candidate, &|| {
+        home_base(std::env::var_os("HOME").map(std::path::PathBuf::from))
+    })
+}
+
+fn private_scratch_over(
+    candidate: Result<Scratch, String>,
+    home: &dyn Fn() -> Result<std::path::PathBuf, String>,
+) -> Scratch {
     let executable = std::env::current_exe().unwrap();
     let beside = || Ok(executable.parent().unwrap().to_owned());
-    let home = || home_base(std::env::var_os("HOME").map(std::path::PathBuf::from));
-    let later: [Base<'_>; 2] = [("beside executable", &beside), ("under home", &home)];
+    let later: [Base<'_>; 2] = [("beside executable", &beside), ("under home", home)];
     let selected = selected(candidate, &later);
     selected.unwrap_or_else(|why| panic!("no usable scratch directory: {why}"))
 }
@@ -15030,7 +15038,16 @@ fn home_base_takes_a_private_tmp_below_an_absolute_home_directory_and_refuses_ea
     let absolute = "HOME names no absolute directory";
     assert_eq!(home_base(None), Err(absolute.to_owned()));
     assert_eq!(home_base(Some("relative".into())), Err(absolute.to_owned()));
-    let scratch = private_scratch();
+    let scratch = private_scratch_over(made(Scratch::new), &|| {
+        let home = std::env::var_os("HOME").ok_or("HOME is unset")?;
+        let tmp = Path::new(&home).join(".tmp");
+        match tmp_made(&tmp) {
+            Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => {
+                Err(format!("{}: {error}", tmp.display()))
+            }
+            _ => Ok(tmp),
+        }
+    });
     let root = std::fs::canonicalize(scratch.path()).unwrap();
     let root = root.as_path();
     let moded = |path: &Path, mode: u32| {
@@ -21572,9 +21589,10 @@ fn an_unwinding_scope_s_write_waits_for_a_full_stream_no_longer_than_its_bound()
     let scratch = Scratch::new();
     let taking = scratch.path().join("taking");
     let sink = std::fs::File::create(&taking).unwrap();
+    sink.set_modified(std::time::UNIX_EPOCH).unwrap();
     let began = Instant::now();
     let whole = written_until(sink.as_raw_fd(), &lines, ROOMY);
-    assert_eq!(whole, 2, "a stream with room takes both lines");
+    assert_eq!(whole, 2, "a file last written long ago takes both lines");
     assert!(began.elapsed() < ROOMY / 2, "{:?}", began.elapsed());
     let text = format!("{}\n{}\n", lines[0], lines[1]);
     assert_eq!(std::fs::read_to_string(&taking).unwrap(), text);
@@ -21652,6 +21670,7 @@ fn an_unwinding_scope_s_write_takes_no_wait_for_room_that_another_writer_took_be
 fn an_unwinding_scope_s_write_to_a_terminal_takes_no_wait_for_room_another_writer_took_and_keeps_its_flags()
  {
     use super::said::{POLLED, written_until};
+    use std::io::Read;
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     use std::os::unix::fs::OpenOptionsExt;
     use std::time::{Duration, Instant};
@@ -21700,7 +21719,7 @@ fn an_unwinding_scope_s_write_to_a_terminal_takes_no_wait_for_room_another_write
         0,
         "premise: the stream waits for room"
     );
-    let lines = vec!["queued ahead of the span".to_owned(), "x".repeat(9_000)];
+    let lines = ["queued ahead of the span".to_owned(), "x".repeat(9_000)];
     let mut filling = std::fs::OpenOptions::new()
         .write(true)
         .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
@@ -21723,21 +21742,30 @@ fn an_unwinding_scope_s_write_to_a_terminal_takes_no_wait_for_room_another_write
         let _ = sent.send((taken, waited, polls.get()));
     });
     let ended = returned.recv_timeout(WAIT + Duration::from_secs(20));
-    if ended.is_err() {
+    let Ok((taken, waited, polls)) = ended else {
         drop(master);
-    }
+        writer.join().unwrap();
+        panic!("the write to a terminal with no room returns inside its bound");
+    };
     writer.join().unwrap();
-    let (taken, waited, polls) =
-        ended.expect("the write to a terminal with no room returns inside its bound");
     assert!(waited >= WAIT && polls > 0, "{waited:?}, {polls} polls");
-    assert_eq!(
-        taken, 0,
-        "no line went out behind the room another writer took"
-    );
     assert_eq!(
         flags(),
         stood,
         "the stream's own description keeps its flags"
+    );
+    drop(slave);
+    let mut held = Vec::new();
+    let read = std::fs::File::from(master).read_to_end(&mut held);
+    let read = read.map_err(|error| error.raw_os_error());
+    assert_eq!(read, Err(Some(libc::EIO)), "premise: read to its end");
+    held.retain(|byte| !matches!(byte, 0 | b'\r'));
+    let queued = lines.map(|line| format!("{line}\n"));
+    assert!(queued.concat().as_bytes().starts_with(&held), "{held:?}");
+    let begun = usize::from(!held.is_empty()) + usize::from(held.len() > queued[0].len());
+    assert_eq!(
+        taken, begun,
+        "the lines begun in the room that came back behind another writer's last refusal"
     );
 }
 

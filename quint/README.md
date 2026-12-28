@@ -12007,8 +12007,8 @@ read sent at tick 0, its next read due at tick 1.
 
 ### Cases
 
-[The overlap family](../crates/kestrike-tools/src/quint_check/overlap.rs) declares 80 cases, 19 of them in `W`, and the family's
-obligation record names each of them. Its controls are the thirteen mutant
+[The overlap family](../crates/kestrike-tools/src/quint_check/overlap.rs) declares 82 cases, 19 of them in `W`, and the family's
+obligation record names each of them. Its controls are the fifteen mutant
 cases that must violate an invariant, `overlap-U-lock`, `overlap-W-lock`, and
 the reaches `overlap-D-H3`, `overlap-D-H4`, `overlap-U-H3` and `overlap-U-H4`,
 which break `noH3` and `noH4` where no hold stands. Every other case is a test,
@@ -12045,19 +12045,20 @@ below its last genuine naming
 send plus `DELTA` (`endBounded`): an end rises only by a naming reply, to its
 send plus `DELTA`. A naming reply needs a send before N's commit (the `pre`
 guard of `answer`), and the two facts hold H1 and H2 unreached. The controls
-of `endBounded` run in `L` and `D`; the `end` cases of `U` and `W` check the same
-definition and rest on those two.
+of `endBounded` run in `L`, `D` and `U`; the `end` case of `W` checks the same
+definition and rests on those of `U`, since F takes the same steps in both.
 
 Three mutants weaken the renewal: `anyRecord` renews from a reply naming any
 record, `answerTime` from the tick at which F adopts the reply, which for a
 running F is the store's answer tick, and `lateEnd` ends a renewed
 window one tick late. `answerTime` reaches H1 in `L`,
-`D` and `U` and breaks `endBounded` in `L`; `anyRecord` reaches H2 in `D`
+`D` and `U` and breaks `endBounded` in `L` and `U`; `anyRecord` reaches H2 in `D`
 and `U` and breaks `endBounded` in `D`. In `L`
 `answerTime` renews an attached, serving F before its detach, so it reaches
 H1 there. `lateEnd` reaches H1
 in `L` and H2 in `D` only by a hit at the deadline tick itself, so those two
-cases hold the boundary of both oracles. A fourth mutant, `lapsed`, starts F
+cases hold the boundary of both oracles. It breaks `endBounded` in `U`, where
+that case alone fails a bound one tick too wide. A fourth mutant, `lapsed`, starts F
 serving with a lapsed window and its reads spent: N's acknowledgment finds a
 live, serving F that cannot admit, and H3 stays unreached in `D` (776 states)
 and `U` (380); those two cases fail an H3 oracle that takes a live, serving F

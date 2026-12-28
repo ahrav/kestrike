@@ -902,6 +902,7 @@ fn a_checker_lane_ends_at_a_linked_or_stepped_evidence_path_with_its_records_kep
         &["kani-compare", "a_harness"],
         &["tag-compare-x86-64"],
         &["tag-compare-aarch64"],
+        &["barriers"],
     ] {
         let name = words[0];
         let lane = Lane::new();

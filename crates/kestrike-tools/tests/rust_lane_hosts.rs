@@ -869,11 +869,11 @@ fn asan_lane(lane: &Lane, machine: &str, pinned: bool) -> Run {
 /// the refusal's evidence. The `x86_64` control differs from the pinned refusal in the machine
 /// alone.
 #[test]
-fn the_asan_step_refuses_a_host_other_than_x86_64_before_any_work() {
-    let message = "the ASan lane needs a native x86-64 host, not aarch64";
+fn the_asan_step_refuses_a_host_other_than_x86_64_and_aarch64_before_any_work() {
+    let message = "the ASan lane needs a native x86-64 or aarch64 host, not riscv64";
     for pinned in [false, true] {
         let lane = Lane::new();
-        let step = asan_lane(&lane, "aarch64", pinned);
+        let step = asan_lane(&lane, "riscv64", pinned);
         assert_eq!(step.code, Some(1), "pins {pinned}: {}", step.stderr);
         let failure = read_text(&lane.path("evidence/failure.txt"));
         assert_eq!(failure, format!("{message}\n"), "pins {pinned}");
