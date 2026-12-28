@@ -212,7 +212,7 @@ use crate::failover::serving::{Cause, Event, ReportTrigger, State};
 use crate::failover::withhold::W_US;
 use crate::net::{Datagrams, Owner};
 use crate::storage::checkpoint::{
-    PossiblyNamed, SuffixBounds, SuffixDue, WriteRefused, inherited, required_history,
+    PossiblyNamed, SuffixBounds, SuffixDue, WriteRefused, certain_end, inherited, required_history,
 };
 use crate::storage::page_coverage::{Cover, Entry as CoverageEntry, PageRequest, Withdraw};
 use crate::storage::store::{
@@ -1067,7 +1067,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             } => {
                 owner.lane_lost(lost);
                 let ended = write_withdrew(owner, &stepped, now);
+                let adopted = stepped.as_ref().ok().map(|read| *read.value());
                 self.stepped(possible, stepped, due);
+                lends(owner, adopted);
                 if lost.sample > 0 {
                     self.need_at = 0;
                 }
@@ -2007,7 +2009,12 @@ fn lends<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     adopted: Option<ShardRecord>,
 ) {
     if let Some(record) = adopted {
-        owner.lend_ahead(!inherited(&record, owner.tenure().get()));
+        let session = owner.tenure().get();
+        let ahead = !inherited(&record, session);
+        owner.lend_ahead(ahead);
+        if ahead {
+            owner.certify_to(certain_end(&record, session));
+        }
     }
 }
 

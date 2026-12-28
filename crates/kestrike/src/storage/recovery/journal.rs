@@ -45,6 +45,8 @@ pub(crate) struct JournalWords {
     pub(crate) applied: AtomicU64,
     /// Set once the open volume's metadata halts; service then counts no retired slot as awaiting.
     pub(crate) halted: AtomicBool,
+    pub(crate) freed: AtomicU64,
+    pub(crate) certain: AtomicU64,
     /// Set by the claim of the words' one publication ([`JournalWords::claim`]) and never cleared.
     claimed: AtomicBool,
     /// The block-write verdict word: `ATOMIC` and `SEALED` encode the `BlockWrite` variants, and readers read every other value, zero included, as `None`.

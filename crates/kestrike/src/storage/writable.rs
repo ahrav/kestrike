@@ -998,7 +998,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         if self.next_fragment(volume) != Some(len) {
             return Err((piece, ReceiveError::LengthExceeded));
         }
-        let ahead = *self.ahead.get_or_insert_with(|| volume.lends_ahead());
+        let ahead = *self.ahead.get_or_insert_with(|| volume.sends_ahead());
         let unit = IO_UNIT as u32;
         let (offset, span) = piece.span();
         let layout = self.extent.layout;

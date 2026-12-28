@@ -535,6 +535,12 @@ fn fill_then_publish_until(
                 !(owner.lends_ahead() && another),
                 "a volume lends ahead only under a shard record that names nothing of another tenure"
             );
+            let stored = crate::storage::checkpoint::certain_end(&record, owner.tenure().get());
+            assert!(
+                owner.certified_to() <= stored,
+                "the volume's certain end {} stands above the stored record's {stored}",
+                owner.certified_to()
+            );
             if was_encoding && !encoding(&duties) {
                 encoded_on.push(duties.capture.as_ref().unwrap().encoded_on.clone());
             }
