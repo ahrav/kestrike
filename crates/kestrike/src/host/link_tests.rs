@@ -75,6 +75,7 @@ fn full(phase: Phase, ended: Option<Ended>) -> Status {
         io: u64::MAX,
         completions: u64::MAX,
         pending: u64::MAX,
+        other_version_frames: u64::MAX,
         entry: Some(bare("vol-0b", RecordedRole::Owner)),
         sampled_us: Some(u64::MAX),
         ended,
@@ -112,7 +113,7 @@ fn encoded(message: &Message) -> Vec<u8> {
     let mut out = vec![0; STATUS_LEN];
     let len = match message {
         Message::Status(status) => encode_status(status, &mut out),
-        Message::Inbound(inbound) => encode(inbound, &mut out),
+        Message::Inbound(inbound) => encode(inbound, VERSION, &mut out),
     }
     .unwrap();
     out.truncate(len);
@@ -150,11 +151,11 @@ fn codec_rows() -> Result<(), String> {
             return Err(format!("one byte long of {message:?}"));
         }
         let mut version = bytes.clone();
-        version[..2].copy_from_slice(&(VERSION + 1).to_be_bytes());
+        version[..2].copy_from_slice(&(super::READS.1 + 1).to_be_bytes());
         if decode(&version) != Err(LinkError::Version) {
             return Err(format!("wrong version of {message:?}"));
         }
-        version[..2].copy_from_slice(&(VERSION - 1).to_be_bytes());
+        version[..2].copy_from_slice(&(super::READS.0 - 1).to_be_bytes());
         if decode(&version) != Err(LinkError::Version) {
             return Err(format!("the previous version of {message:?}"));
         }
@@ -208,7 +209,7 @@ fn unknown_labels_and_bytes_outside_their_encoding_refuse() {
     assert_eq!(with(&status, 2, 0), Err(LinkError::Kind));
     assert_eq!(with(&status, 3, 0), Err(LinkError::Field), "phase 0");
     assert_eq!(with(&status, 3, 9), Err(LinkError::Field), "phase 9");
-    assert_eq!(with(&status, 5, 9), Err(LinkError::Field), "exit 9");
+    assert_eq!(with(&status, 5, 11), Err(LinkError::Field), "exit 11");
     assert_eq!(with(&status, 4, 0xff), Err(LinkError::Field), "presence");
     let mut zero_shard = status.clone();
     zero_shard[6..10].fill(0);
@@ -226,7 +227,7 @@ fn unknown_labels_and_bytes_outside_their_encoding_refuse() {
         "absent tenure"
     );
     assert_eq!(
-        with(&idle, STATUS_LEN - 1, 1),
+        with(&idle, STATUS_LEN - 9, 1),
         Err(LinkError::Field),
         "absent entry"
     );
@@ -241,7 +242,7 @@ fn unknown_labels_and_bytes_outside_their_encoding_refuse() {
     odd[TENURE_AT + 8..TENURE_AT + 12].copy_from_slice(&3u32.to_be_bytes());
     assert_eq!(decode(&odd), Err(LinkError::Field), "odd epoch");
     let mut entry = status.clone();
-    entry[STATUS_LEN - 1] ^= 0xff;
+    entry[STATUS_LEN - 9] ^= 0xff;
     assert!(
         matches!(decode(&entry), Err(LinkError::Entry(_))),
         "{:?}",
@@ -298,7 +299,13 @@ fn each_phase_and_exit_label_takes_its_table_place() {
         ),
         (Exit::Retired, Ended::Retired),
         (Exit::Fault(String::new()), Ended::Fault),
+        (
+            Exit::Rerun(crate::host::Rerun::RoleChanged),
+            Ended::RoleChanged,
+        ),
+        (Exit::Rerun(crate::host::Rerun::Takeover), Ended::Takeover),
     ];
+    assert_eq!(exits.len(), super::ENDINGS.len());
     let idle = Status::idle(Shard::new(1).unwrap(), volume(), run(1), Phase::Serving);
     for (i, (exit, label)) in exits.iter().enumerate() {
         assert_eq!(Ended::from(exit), *label);
@@ -532,7 +539,11 @@ fn each_message_kind_writes_its_kind_byte_after_the_version() {
             (bytes[..2].to_vec(), bytes[2])
         })
         .collect();
-    assert!(kinds.iter().all(|(version, _)| version == &[0, 8]));
+    assert!(
+        kinds
+            .iter()
+            .all(|(version, _)| version == &VERSION.to_be_bytes())
+    );
     let mut seen: Vec<u8> = kinds.iter().map(|(_, kind)| *kind).collect();
     seen.sort_unstable();
     seen.dedup();
@@ -612,7 +623,7 @@ fn each_message_encodes_its_stored_bytes() {
         until_us: 0x4142_4344_4546_4748,
     }));
     let stored = [
-        &[0, 8, 2][..],
+        &[0, 12, 2][..],
         &[0x01, 0x02, 0x03, 0x04],
         &target_bytes,
         &[0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48],
@@ -626,7 +637,7 @@ fn each_message_encodes_its_stored_bytes() {
         read_at: Some(0x5152_5354_5556_5758),
     });
     let stored = [
-        &[0, 8, 3, 1][..],
+        &[0, 12, 3, 1][..],
         &[0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58],
     ]
     .concat();
@@ -645,6 +656,7 @@ fn each_message_encodes_its_stored_bytes() {
         io: 0xa1a2_a3a4_a5a6_a7a8,
         completions: 0xb1b2_b3b4_b5b6_b7b8,
         pending: 0xc1c2_c3c4_c5c6_c7c8,
+        other_version_frames: 0xf1f2_f3f4_f5f6_f7f8,
         sampled_us: Some(0xe1e2_e3e4_e5e6_e7e8),
         ended: Some(Ended::Rerun),
         ..Status::idle(
@@ -658,7 +670,7 @@ fn each_message_encodes_its_stored_bytes() {
         )
     }));
     let stored = [
-        &[0, 8, 1][..],
+        &[0, 12, 1][..],
         &[5, 0x2f, 2],
         &[0x01, 0x02, 0x03, 0x04],
         &[0x0a, 0x0b, 0x0c, 0x0d],
@@ -675,6 +687,7 @@ fn each_message_encodes_its_stored_bytes() {
         &[0xc1, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7, 0xc8],
         &[0xe1, 0xe2, 0xe3, 0xe4, 0xe5, 0xe6, 0xe7, 0xe8],
         &[0; crate::failover::report::ENTRY_LEN],
+        &[0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8],
     ]
     .concat();
     assert_eq!(stored.len(), STATUS_LEN);
@@ -710,4 +723,205 @@ fn a_retried_older_nomination_leaves_the_newer_witness_queued() {
     let mut drained = Vec::new();
     link.inbox.drain(|message| drained.push(message));
     assert_eq!(drained, [newer], "the witness with the later expiry stays");
+}
+
+#[test]
+fn a_version_11_status_decodes_the_end_labels_of_schema_10_and_refuses_an_ended_exit() {
+    use crate::failover::report::{
+        ENTRY_9, ENTRY_10, ENTRY_11, EndedExit, Exit, ExitOperation, ExitStatus, VolumeEntry,
+    };
+    let status = full(Phase::Serving, Some(Ended::Rerun));
+    let entry = status.entry.unwrap();
+    let sealed = encoded(&Message::Status(Box::new(status)));
+    assert_eq!(sealed[..2], 12_u16.to_be_bytes());
+    let head = sealed.len() - ENTRY_11 - 8;
+    let earlier = |version: u16, entry: &[u8]| {
+        let mut bytes = sealed[..head].to_vec();
+        bytes[..2].copy_from_slice(&version.to_be_bytes());
+        bytes.extend(entry);
+        bytes
+    };
+    let former = earlier(10, &entry.encode_as::<ENTRY_9>().unwrap());
+    let eleven = earlier(11, &entry.encode_as::<ENTRY_10>().unwrap());
+    let uncounted = Status {
+        other_version_frames: 0,
+        ..status
+    };
+    let same = Message::Status(Box::new(uncounted));
+    assert_eq!(decode(&former), Ok(same.clone()));
+    assert_eq!(decode(&eleven), Ok(same));
+    let ending = super::HEADER + 2;
+    for (code, label) in [(9, Ended::RoleChanged), (10, Ended::Takeover)] {
+        let labelled = Status {
+            ended: Some(label),
+            ..status
+        };
+        let bytes = encoded(&Message::Status(Box::new(labelled)));
+        assert_eq!(bytes[ending], code, "{label:?}");
+        assert_eq!(decode(&bytes), Ok(Message::Status(Box::new(labelled))));
+        let mut read = eleven.clone();
+        read[ending] = code;
+        let labelled = Status {
+            ended: Some(label),
+            ..uncounted
+        };
+        assert_eq!(decode(&read), Ok(Message::Status(Box::new(labelled))));
+        let mut refused = former.clone();
+        refused[ending] = code;
+        assert_eq!(decode(&refused), Err(LinkError::Field), "{label:?}");
+    }
+    for bytes in [&eleven, &sealed] {
+        let mut past = bytes.clone();
+        past[ending] = 11;
+        assert_eq!(decode(&past), Err(LinkError::Field));
+    }
+    let kept = VolumeEntry {
+        ended_exit: Some(EndedExit {
+            exit: Exit {
+                operation: ExitOperation::new([7; 16]).unwrap(),
+                status: ExitStatus::Exited,
+            },
+            tenure: entry.tenure.unwrap_or(status.tenure.unwrap()),
+            withdrawal: None,
+        }),
+        ..entry
+    };
+    let carrying = earlier(11, &kept.encode_as::<ENTRY_10>().unwrap());
+    assert_eq!(decode(&carrying), Err(LinkError::Field));
+    let mut carrying = sealed[..head].to_vec();
+    carrying.extend(kept.encode_as::<ENTRY_11>().unwrap());
+    carrying.extend(&sealed[sealed.len() - 8..]);
+    assert_eq!(decode(&carrying), Err(LinkError::Field));
+    assert_eq!(decode(&sealed), Ok(Message::Status(Box::new(status))));
+    let carried = Status {
+        entry: Some(kept),
+        ..status
+    };
+    let mut out = vec![0; STATUS_LEN];
+    assert_eq!(encode_status(&carried, &mut out), Err(LinkError::Field));
+    assert_eq!(out, vec![0; STATUS_LEN]);
+}
+
+#[test]
+fn an_inbound_message_is_written_under_each_version_the_link_reads_and_under_no_other() {
+    use super::{READS, version_of};
+    use crate::failover::report::{ENTRY_9, ENTRY_10, ENTRY_11};
+    let status = full(Phase::Standby, None);
+    let sealed = encoded(&Message::Status(Box::new(status)));
+    let head = sealed.len() - ENTRY_11 - 8;
+    let uncounted = Status {
+        other_version_frames: 0,
+        ..status
+    };
+    let mut earlier = sealed[..head].to_vec();
+    earlier[..2].copy_from_slice(&10_u16.to_be_bytes());
+    earlier.extend(status.entry.unwrap().encode_as::<ENTRY_9>().unwrap());
+    let mut eleven = sealed[..head].to_vec();
+    eleven[..2].copy_from_slice(&11_u16.to_be_bytes());
+    eleven.extend(status.entry.unwrap().encode_as::<ENTRY_10>().unwrap());
+    for bytes in [&earlier, &eleven] {
+        assert_eq!(decode(bytes), Ok(Message::Status(Box::new(uncounted))));
+    }
+    assert_eq!(
+        [&earlier, &eleven, &sealed].map(|bytes| version_of(bytes)),
+        [Ok(10), Ok(11), Ok(12)]
+    );
+    let witness = Revalidated {
+        shard: Shard::new(7).unwrap(),
+        target: target(3, 2, 4),
+        until_us: 0x0102_0304_0506_0708,
+    };
+    let request = Request::new(&[0xAB, 0xCD, 0xEF]).unwrap();
+    for version in [10_u16, 11, 12] {
+        let low = version.to_be_bytes()[1];
+        let mut nominate = vec![0, low, 2];
+        nominate.extend(7_u32.to_be_bytes());
+        nominate.extend(3_u64.to_be_bytes());
+        nominate.extend(2_u64.to_be_bytes());
+        nominate.extend(4_u32.to_be_bytes());
+        nominate.extend(0x0102_0304_0506_0708_u64.to_be_bytes());
+        let rows = [
+            (Inbound::Nominate(witness), nominate),
+            (
+                Inbound::Request(request),
+                vec![0, low, 4, 0, 3, 0xAB, 0xCD, 0xEF],
+            ),
+        ];
+        for (message, expected) in rows {
+            let mut out = [0; NOMINATE_LEN];
+            let len = encode(&message, version, &mut out).unwrap();
+            assert_eq!(out[..len], expected[..], "{message:?} at {version}");
+            assert_eq!(decode(&out[..len]), Ok(Message::Inbound(message)));
+        }
+    }
+    let mut out = [0; PEER_LEN];
+    let peer = Inbound::Peer { read_at: Some(9) };
+    for version in [READS.0 - 1, READS.1 + 1] {
+        assert_eq!(
+            encode(&peer, version, &mut out),
+            Err(LinkError::Version),
+            "{version}"
+        );
+        assert_eq!(out, [0; PEER_LEN], "{version}");
+        let mut unread = earlier.clone();
+        unread[..2].copy_from_slice(&version.to_be_bytes());
+        assert_eq!(version_of(&unread), Err(LinkError::Version), "{version}");
+    }
+    assert_eq!(version_of(&[0]), Err(LinkError::Length));
+}
+
+#[test]
+fn the_link_s_label_tables_and_status_length_change_only_with_its_version() {
+    let labels: Vec<String> = (super::PHASES.iter().map(|phase| format!("{phase:?}")))
+        .chain(super::ENDINGS.iter().map(|ended| format!("{ended:?}")))
+        .collect();
+    let pinned = "Starting Recovering Held Standby Serving Withdrawn Closing Parked \
+                  Stopped Rerun Held Deposed Retire Refused Retired Fault RoleChanged Takeover";
+    assert_eq!(
+        (VERSION, STATUS_LEN, labels.join(" ").as_str()),
+        (12, 3 + 3 + 4 + 4 + 8 + 22 + 12 + 20 + 7 * 8 + 548, pinned),
+        "a label table or the status length of the link changed: the link's version moves with it, and this pin \
+         moves with the version"
+    );
+}
+
+const FORMER_STATUS: &str = include_str!("../failover/fixtures/link-version-10-status.hex");
+
+#[test]
+fn the_version_10_writer_s_status_frame_decodes_to_the_status_that_writer_encoded() {
+    let stated = Status {
+        tenure: Some((
+            ShardGeneration::new(0x0102).unwrap(),
+            ActivatedEpoch::new(0x0304).unwrap(),
+        )),
+        target: Some(target(0x0506, 0x0708, 0x090a)),
+        report_age_us: Some(0x0b0c),
+        read_age_us: Some(0x0d0e),
+        io: 0x0f10,
+        completions: 0x1112,
+        pending: 0x1314,
+        entry: Some(crate::failover::report::VolumeEntry {
+            read_defects: Some(0x21),
+            served: Some(0x22),
+            ..bare("vol-0b", RecordedRole::Owner)
+        }),
+        sampled_us: Some(0x1516),
+        ended: Some(Ended::Rerun),
+        ..Status::idle(
+            Shard::new(0x1718).unwrap(),
+            volume(),
+            (0x191a, Incarnation::new(0x1b1c).unwrap()),
+            Phase::Serving,
+        )
+    };
+    let frame = crate::failover::report::tests::unhex(FORMER_STATUS.trim());
+    assert_eq!(frame[..3], [0, 10, 1]);
+    assert_eq!(super::version_of(&frame), Ok(10));
+    assert_eq!(decode(&frame), Ok(Message::Status(Box::new(stated))));
+    let again = encoded(&Message::Status(Box::new(stated)));
+    assert_eq!(again[..3], [0, 12, 1]);
+    assert_eq!(
+        again.len() - frame.len(),
+        crate::failover::report::ENTRY_11 - crate::failover::report::ENTRY_9 + 8
+    );
 }

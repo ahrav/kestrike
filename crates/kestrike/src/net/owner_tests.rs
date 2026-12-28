@@ -34,7 +34,7 @@ use super::serve::ServeConfig;
 use super::session::{Caps, RekeyError};
 use super::upload::UploadOutcome;
 use crate::oracle::Obligation::{Bytes, Isolation, Resources};
-use crate::sim::round::{Act, Actor, push_each, round};
+use crate::sim::round::{Act, Actor, afresh, push_each, round};
 
 pub(super) const ENDPOINT: u32 = 0x00E1_0001;
 pub(crate) const PRINCIPALS: [u32; 2] = [0x0C11, 0x0C12];
@@ -43,6 +43,8 @@ pub(super) const CAPS: Caps = Caps {
     slots: 4,
     window: 4,
 };
+
+const BATCH: u32 = 8;
 
 pub(crate) const OWNER: OwnerConfig = OwnerConfig {
     endpoint: ENDPOINT,
@@ -57,23 +59,26 @@ pub(crate) const OWNER: OwnerConfig = OwnerConfig {
         replies: 8,
         max_wait_us: 30_000_000,
     },
-    batch: 8,
+    batch: BATCH,
     lookup_retries: 3,
     lookup_work: 1024,
     request_slots: 4,
     peer_requests: 2,
     get_reserve: 1,
     peer_get_reserve: 1,
+    peer_put_reserve: 0,
     maintain_work: 1 << 12,
+    caller_maintains: false,
     put: PutConfig {
         puts: 2,
         peer_puts: 1,
         run_waiters: 2,
+        run_wait_us: 30_000_000,
         get_backlog: u32::MAX,
         commands: 8,
         command_bytes: 1 << 20,
         window: 4,
-        copy_bytes: 1 << 16,
+        copy_bytes: ((BATCH + 1) * super::geometry::FRAGMENT_LEN) as usize,
         publish_tries: 4,
         publish_work: 1 << 12,
     },
@@ -88,11 +93,24 @@ pub(crate) const OWNER: OwnerConfig = OwnerConfig {
 pub(super) const ONE_REPLY_RING: OwnerConfig = OwnerConfig {
     serve: ServeConfig {
         replies: 1,
+        max_wait_us: super::serve::READ_ANSWER_US,
         ..OWNER.serve
     },
     follow: FollowConfig::OFF,
     ..OWNER
 };
+
+pub(crate) fn composed_owner() -> OwnerConfig {
+    if crate::storage::warm_sim::never_maintained() {
+        OwnerConfig {
+            maintain_work: 0,
+            caller_maintains: true,
+            ..OWNER
+        }
+    } else {
+        OWNER
+    }
+}
 
 /// [`OWNER`] at the width of 32 PUTs in flight from one principal: a table of 40 request slots, all of them the peer's share, of which each GET reserve keeps 8 from PUTs, under session and serve slots of the table's width.
 pub(crate) const WIDE_OWNER: OwnerConfig = OwnerConfig {
@@ -102,6 +120,7 @@ pub(crate) const WIDE_OWNER: OwnerConfig = OwnerConfig {
     },
     serve: ServeConfig {
         slots: 40,
+        replies: 40,
         ..OWNER.serve
     },
     request_slots: 40,
@@ -162,6 +181,14 @@ pub(super) fn key(n: u8) -> [u8; 32] {
     key
 }
 
+/// `wide_key(n)` yields a distinct key for each `n` and equals `key(n as u8)` when `n < 256`.
+pub(super) fn wide_key(n: u16) -> [u8; 32] {
+    let [low, high] = n.to_le_bytes();
+    let mut key = key(low);
+    key[1] = high;
+    key
+}
+
 pub(crate) fn payload(len: usize, seed: u64) -> Vec<u8> {
     let mut rng = crate::storage::seeded::SplitMix64::new(seed);
     (0..len).map(|_| rng.next_u64() as u8).collect()
@@ -186,7 +213,24 @@ thread_local! {
         const { std::cell::RefCell::new(Vec::new()) };
     /// Makes the next [`Mux`] reclaim on this thread unwind.
     pub(crate) static RECLAIM_UNWINDS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Makes the next [`Mux`] reclaim on this thread read as one that recovered its device and left it open
+    /// ([`Datagrams::recovered`]), until the reclaim behind it.
+    pub(crate) static RECLAIM_RECOVERS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
+
+/// What a [`Mux`] send answered, as its log of calls holds it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Answered {
+    /// The count of datagrams the links took.
+    Took(usize),
+    /// [`DatagramError::RecoveryDue`], with no link offered a datagram.
+    Due,
+    /// A link's error.
+    Failed,
+}
+
+/// One `send` call of a [`Mux`] that logs its calls: the peer and the kind of the call's first datagram, the count of datagrams it offered, and the answer.
+pub(crate) type Call = (u16, Option<super::frame::Kind>, usize, Answered);
 
 /// While a swallow is pending, the next [`Mux`] receive that fills a slot
 /// drops the last lease, reports one fewer datagram, and spends the swallow.
@@ -197,7 +241,7 @@ enum Swallow {
     Spent,
 }
 
-/// The owner's transport over one simulated link per peer: the owner reaches peer `i` through link `i`, and each receive takes an equal share of the batch from every link, modelling a socket that interleaves its senders' datagrams; a later link's call error ends the batch with the count so far. It records the largest batch one `send` call carried, the calls that failed, the reclaim and receive calls, and the receives that followed a reclaim with no receive between.
+/// The owner's transport over one simulated link per peer: the owner reaches peer `i` through link `i`, and each receive takes an equal share of the batch from every link, modelling a socket that interleaves its senders' datagrams; a later link's call error ends the batch with the count so far. It records the largest batch one `send` call carried, the calls that failed, the reclaim and receive calls, and the receives that followed a reclaim with no receive between. A test can have it log each `send` call ([`Mux::calls`]) and answer as a transport whose recovery is due ([`Mux::due_behind`]).
 pub(crate) struct Mux<'a> {
     ends: Vec<LinkEnd<'a>>,
     strangers: Vec<LinkEnd<'a>>,
@@ -208,7 +252,13 @@ pub(crate) struct Mux<'a> {
     pub(super) receives: u64,
     pub(super) receives_after_reclaim: u64,
     pub(super) egress_reads: u64,
+    /// While `Some`, each `send` call in order, logged at its entry, a refused one too.
+    pub(super) calls: Option<Vec<Call>>,
+    /// While `Some`, the count of `send` calls the multiplexer still passes to its links. At zero it answers each call [`DatagramError::RecoveryDue`] with no link offered a datagram, as a transport does behind a post whose frame its device may hold, until its next reclaim.
+    pub(super) due_behind: Option<usize>,
     reclaimed: bool,
+    /// Whether the latest reclaim took [`RECLAIM_RECOVERS`].
+    recovered: bool,
     swallow: Swallow,
 }
 
@@ -224,7 +274,10 @@ impl<'a> Mux<'a> {
             receives: 0,
             receives_after_reclaim: 0,
             egress_reads: 0,
+            calls: None,
+            due_behind: None,
             reclaimed: false,
+            recovered: false,
             swallow: Swallow::Unset,
         }
     }
@@ -329,10 +382,16 @@ impl<'a> Datagrams<'a> for Mux<'a> {
         );
         self.reclaims += 1;
         self.reclaimed = true;
+        self.recovered = RECLAIM_RECOVERS.replace(false);
+        self.due_behind = None;
         self.ends
             .iter_mut()
             .chain(&mut self.strangers)
             .for_each(Datagrams::reclaim);
+    }
+
+    fn recovered(&self) -> bool {
+        self.recovered
     }
 
     fn egress_exceeded(&mut self) -> Option<u64> {
@@ -341,6 +400,36 @@ impl<'a> Datagrams<'a> for Mux<'a> {
     }
 
     fn send(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {
+        let due = self.due_behind == Some(0);
+        if let Some(passes) = &mut self.due_behind {
+            *passes = passes.saturating_sub(1);
+        }
+        let answer = if due {
+            Err(DatagramError::RecoveryDue)
+        } else {
+            self.pass(batch)
+        };
+        if let (Some(calls), Some(first)) = (&mut self.calls, batch.first()) {
+            let kind = first.header.get(super::frame::KIND_AT).copied();
+            let answered = match answer {
+                Ok(taken) => Answered::Took(taken),
+                Err(DatagramError::RecoveryDue) => Answered::Due,
+                Err(_) => Answered::Failed,
+            };
+            calls.push((
+                first.peer.0,
+                kind.and_then(super::frame::Kind::from_wire),
+                batch.len(),
+                answered,
+            ));
+        }
+        answer
+    }
+}
+
+impl<'a> Mux<'a> {
+    /// Offers `batch` to the links, one datagram a link call, and returns the prefix they took.
+    fn pass(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {
         self.largest_batch = self.largest_batch.max(batch.len());
         let mut sent = 0;
         for datagram in batch {
@@ -470,6 +559,29 @@ pub(crate) fn sourced_client<'m>(
     )
 }
 
+pub(crate) fn sourced_client_of<'m>(
+    peer: usize,
+    (slots, window): (u32, u32),
+    pool: &'m PacketPool<'m>,
+    releases: &'m Releases,
+    end: LinkEnd<'m>,
+    sources: Box<[super::upload::SourceSlot<'m>]>,
+    nonce: impl FnOnce(&mut [u8; 16]) -> Result<(), super::auth::EntropyError>,
+) -> Client<'m, LinkEnd<'m>> {
+    let base = client_config(peer);
+    let config = ClientConfig {
+        caps: Caps { slots, window },
+        fetch: FetchConfig {
+            window,
+            boxes: slots * window,
+            ..base.fetch
+        },
+        ..base
+    };
+    let routes = super::client_tests::routes();
+    configured_client(peer, config, pool, releases, end, sources, nonce, routes)
+}
+
 /// [`sourced_client`] of peer `peer` under `config` and `routes`, over a request table of as many slots as its session
 /// caps.
 #[allow(clippy::too_many_arguments)]
@@ -499,6 +611,36 @@ pub(crate) fn configured_client<'m>(
         1,
         &mut EngineBudget::new(1 << 24),
         nonce,
+    )
+    .unwrap()
+}
+
+pub(crate) fn keyed_client<'m>(
+    peer: usize,
+    key: &[u8; 32],
+    pool: &'m PacketPool<'m>,
+    releases: &'m Releases,
+    end: LinkEnd<'m>,
+) -> Client<'m, LinkEnd<'m>> {
+    let config = client_config(peer);
+    let memory = ClientMemory {
+        receive: pool,
+        releases,
+        requests: RequestTable::new(config.caps.slots, 1, config.caps.slots),
+        sources: Box::default(),
+        routes: super::client_tests::routes(),
+    };
+    let entry = [KeyEntry {
+        principal: PRINCIPALS[peer],
+        key,
+    }];
+    Client::initialize(
+        config,
+        memory,
+        end,
+        &entry,
+        1,
+        &mut EngineBudget::new(1 << 24),
     )
     .unwrap()
 }
@@ -1154,7 +1296,7 @@ fn a_withheld_return_stops_the_read_at_two_buffers_until_the_device_returns() {
     assert_eq!(read_custody(&buffers), 0);
 }
 
-/// Returns delayed and reordered past the final ACK, under loss, duplication and reordering: every GET delivers its exact bytes and one version, no retained buffer is freed or reacquired before its last reference returns, so no delivered datagram differs from its bytes at send, and no read holds more than two buffers, a chunk with several references among them counting once.
+/// Returns delayed and reordered past the final ACK, under loss, duplication and reordering: every GET delivers its exact bytes and one version, no retained buffer is freed or reacquired before its last reference returns, so no delivered datagram differs from its bytes at send, and no read holds more than two buffers, a chunk with several references among them counting once. Each schedule shows such returns: behind the client's outcome of a GET, which for a completed GET comes with the owner's COMPLETE behind that GET's final ACK, a sender's reclaim returns references until the request has drained, and it returns some of them while a reference delivered before them stays out.
 #[test]
 fn delayed_and_reordered_returns_keep_every_byte() {
     use super::link::TxRelease;
@@ -1181,7 +1323,7 @@ fn delayed_and_reordered_returns_keep_every_byte() {
             },
         ),
     ] {
-        let transfer = transfer_twice(seed, release, faults, &objects);
+        let transfer = transfer_twice(seed, Some(release), faults, &objects);
         assert_eq!(
             transfer.altered, 0,
             "seed {seed}: no delivered byte changed after send"
@@ -1201,10 +1343,18 @@ fn delayed_and_reordered_returns_keep_every_byte() {
             transfer.shared,
             "seed {seed}: several sends shared one source"
         );
+        assert!(
+            transfer.late > 0,
+            "seed {seed}: a reference returned past a final ACK"
+        );
+        assert!(
+            transfer.reordered > 0,
+            "seed {seed}: a reference returned past a final ACK ahead of one delivered before it"
+        );
     }
 }
 
-/// The negative control: the same schedules with the link returning each reference at send, ignoring the count, let storage reacquire and overwrite a buffer before a delayed copy of its datagram reaches the client, which the byte oracle sees.
+/// The negative control: the same schedules with the link returning each reference at send, ignoring the count, let storage reacquire and overwrite a buffer before a delayed copy of its datagram reaches the client, which the byte oracle sees. Each arm restarts the round ordinals, so under a generated schedule both arms take their orders from the same ordinals.
 #[test]
 fn premature_returns_fail_the_byte_oracle() {
     use super::link::TxRelease;
@@ -1215,16 +1365,20 @@ fn premature_returns_fail_the_byte_oracle() {
         duplicate: 30,
         ..Faults::default()
     };
-    let premature = transfer_twice(42, TxRelease::Premature, faults, &objects);
+    let premature = afresh(|| transfer_twice(42, None, faults, &objects));
     assert!(
         premature.altered > 0,
         "a reused buffer changed a datagram in flight"
     );
-    let counted = transfer_twice(42, TxRelease::AtDelivery, faults, &objects);
+    let counted = afresh(|| transfer_twice(42, Some(TxRelease::AtDelivery), faults, &objects));
     assert_eq!(
         (counted.altered, counted.done),
         (0, [true, true]),
         "the counted schedule keeps every byte"
+    );
+    assert_eq!(
+        premature.started, counted.started,
+        "both arms start at one round ordinal"
     );
 }
 
@@ -1242,22 +1396,35 @@ struct Transfer {
     shared: bool,
     /// Device returns that named no live reference, which a buffer freed while held would cause.
     mismatched: u64,
+    /// References a sender's reclaim returned between the client's outcome of a GET and that GET's drain, summed over the GETs. This fixture's client retains no piece, so each is one the owner sent. A completed GET's outcome comes with the owner's COMPLETE, which the owner sends behind that GET's final ACK, so each returned past that ACK.
+    late: u64,
+    /// Those of them that the reclaim returned while a reference the same end sent, delivered before them, stayed out.
+    reordered: u64,
+    /// The round ordinal the transfer's first round took, which with the schedule's root seeds a generated order.
+    started: u64,
 }
 
-/// Two GETs, one after the other, of `objects` over a link with `release` and `faults` in both directions, each GET waiting for the previous request to drain; checks at every turn that no read holds more than two buffers and, at the end, that every buffer returned to its free stack.
+/// Two GETs, one after the other, of `objects` over a link with `faults` in both directions and with `release`, or under the premature return where `release` is `None`, each GET waiting for the previous request to drain; checks behind each round of a transfer that no read holds more than two buffers and, behind each GET's drain, with no device reference returned by force, that every read-response buffer is free or retired.
 fn transfer_twice(
     seed: u64,
-    release: super::link::TxRelease,
+    release: Option<super::link::TxRelease>,
     faults: Faults,
     objects: &[Vec<u8>; 2],
 ) -> Transfer {
+    let started = crate::sim::round::rounds();
     let storage = storage(8);
     let buffers = arena(8);
     let receive = pool();
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
     let (client_end, owner_end, net) = network(64, 8384, seed, [faults; 2]);
-    net.borrow_mut().set_tx_release(release);
+    // The premature return takes the gate of `drive_gated`, and so does the at-delivery schedule it is compared with, so that the pair differs in the mode alone. Under a delayed schedule the link holds every reference, and the client polls every turn.
+    let gated = !matches!(release, Some(super::link::TxRelease::Delayed(_)));
+    match release {
+        Some(release) => net.borrow_mut().set_tx_release(release),
+        // SAFETY: the returned sources are the owner's read-response buffers, of `buffers`, which this function borrows past the link's last read, so their backing stays mapped. This fixture takes no mutable view of one, and the one writer of a returned source is the simulated disk, which copies initialized media bytes through a slice that ends inside the disk's own call, on this thread, so every write is ordered with the link's reads. The fixture calls neither `peek` nor `retain`, so the link reads a returned source only in the client's receive. `open` polls the client ahead of the first GET, when no retained piece was sent and no returned source is queued. From the first GET on, `drive_gated`, whose gate this arm sets, polls the client only while no read-response buffer is in a storage command's custody, so no command over a source is pending or unpicked at a read, and its two `done` callbacks poll nothing: one takes fragments already received and reads outcomes and counters, the other does nothing. The fixture's receives post from its two receive pools, which are arenas of their own.
+        None => unsafe { net.borrow_mut().set_tx_release_premature() },
+    }
     let published = [
         (key(1), 10, objects[0].as_slice()),
         (key(2), 0, objects[1].as_slice()),
@@ -1268,42 +1435,44 @@ fn transfer_twice(
     let mut turn = open(&mut client, &mut owner, &control, &nets, 0);
     let mut done = [false; 2];
     let mut shared = false;
+    let (mut late, mut reordered) = (0, 0);
     for (at, object) in objects.iter().enumerate() {
         let id = client
             .get(key(at as u8 + 1), 64, 1 << 20, turn * 100, 30_000_000)
             .unwrap();
         let mut bytes = Vec::new();
-        turn = drive(
-            &mut [&mut client],
+        turn = drive_gated(
+            &mut client,
             &mut owner,
             &control,
-            &nets,
+            (&nets[0], &buffers, gated),
             turn,
             60_000,
-            |clients| {
-                collect(clients[0], id, &mut bytes);
+            |client| {
+                collect(client, id, &mut bytes);
                 let custody = read_custody(&buffers);
                 assert!(
                     custody <= 2,
                     "seed {seed}: a read held more than two buffers"
                 );
                 shared |= nets[0].borrow().nic_held() > custody as usize;
-                clients[0].outcome(id).is_some()
+                client.outcome(id).is_some()
             },
         );
         collect(&mut client, id, &mut bytes);
         done[at] = client.outcome(id) == Some(Outcome::Complete) && bytes == *object;
         done[at] &= client.retire(id);
+        let acked = nets[0].borrow().returned();
         // The request keeps its share while it drains, so the next GET waits for the drain.
         for _ in 0..5_000 {
             if owner.census().active + owner.census().draining == 0 {
                 break;
             }
-            turn = drive(
-                &mut [&mut client],
+            turn = drive_gated(
+                &mut client,
                 &mut owner,
                 &control,
-                &nets,
+                (&nets[0], &buffers, gated),
                 turn,
                 1,
                 |_| false,
@@ -1314,14 +1483,16 @@ fn transfer_twice(
             0,
             "seed {seed}: GET {at} drained"
         );
+        let drained = nets[0].borrow().returned();
+        late += drained.0 - acked.0;
+        reordered += drained.1 - acked.1;
+        let report = buffers.report(crate::storage::PoolKind::ReadResponse);
+        assert_eq!(
+            report.free + report.retired,
+            report.count,
+            "seed {seed}: every buffer returned behind GET {at}"
+        );
     }
-    nets[0].borrow_mut().release_tx();
-    let report = buffers.report(crate::storage::PoolKind::ReadResponse);
-    assert_eq!(
-        report.free + report.retired,
-        report.count,
-        "seed {seed}: every buffer returned"
-    );
     let net = nets[0].borrow().report(0);
     Transfer {
         altered: net.altered,
@@ -1329,8 +1500,53 @@ fn transfer_twice(
         net,
         retries: owner.serve_report().retries,
         shared,
-        mismatched: report.mismatched,
+        mismatched: buffers
+            .report(crate::storage::PoolKind::ReadResponse)
+            .mismatched,
+        late,
+        reordered,
+        started,
     }
+}
+
+/// [`drive`] for [`transfer_twice`], with its one client and one link. Where `gated` is unset the round is the one [`drive`] turns. Where it is set, the round's client action polls only while no read-response buffer of `buffers` is in a storage command's custody, so under the premature return that poll's receive reads no returned source over which a command is pending or unpicked, as `Disk::submit_read` requires of every other reader. The check runs inside the client's action, since a generated order may run the disk or the owner first; the disk's tick and the owner's poll run every turn. `done` runs behind each round with no custody check: it must neither poll the client nor read a queued entry through the link.
+fn drive_gated<'m>(
+    client: &mut Client<'m, LinkEnd<'m>>,
+    owner: &mut TestOwner<'_, '_, '_>,
+    control: &SimControl,
+    (net, buffers, gated): (&Rc<RefCell<Net<'_>>>, &BufferArena<TestPlatform>, bool),
+    start: u64,
+    turns: u64,
+    mut done: impl FnMut(&mut Client<'m, LinkEnd<'m>>) -> bool,
+) -> u64 {
+    for turn in start..start + turns {
+        let now = turn * 100;
+        {
+            let mut advance = || net.borrow_mut().advance(turn);
+            let mut poll = || {
+                // An ungated round reads no pool.
+                let unowned = || {
+                    let custody = buffers.report(crate::storage::PoolKind::ReadResponse);
+                    custody.storage == 0 && custody.quarantined == 0
+                };
+                if !gated || unowned() {
+                    let _ = client.poll(now);
+                }
+            };
+            let mut tick = || control.tick(64);
+            let mut serve = || owner.poll(now);
+            round(&mut [
+                Act::new(Actor::Link(0), &mut advance),
+                Act::new(Actor::Client(0), &mut poll),
+                Act::new(Actor::Disk(0), &mut tick),
+                Act::new(Actor::Owner(0), &mut serve),
+            ]);
+        }
+        if done(client) {
+            return turn + 1;
+        }
+    }
+    start + turns
 }
 
 /// A logical end with device references out, its read held and its ERROR queued stops every send at once and keeps the request draining, its slot and share held, until all three end: each run ends a different condition last, so every pair of the ERROR's send, the read's drain and the device's return leaves it draining, and the third releases it. The run that ends the ERROR last checks the pending ERROR while the read drained and the device returned.
@@ -3552,6 +3768,11 @@ fn storage_outcomes_map_to_their_wire_statuses() {
             Status::DeviceError,
             false,
         ),
+        (
+            ReadRefusal::Submit(Refusal::Closed),
+            Status::OwnerUnavailable,
+            false,
+        ),
         (ReadRefusal::Layout, Status::IntegrityError, false),
         (ReadRefusal::Closed, Status::Closed, false),
         (ReadRefusal::Lost, Status::OwnerUnavailable, false),
@@ -3778,6 +3999,162 @@ fn the_hit_path_allocates_nothing_under_composed_rules() {
         Rule::new(Selector::Kind(Kind::Ack), Effect::Drop).window(2, 1),
     ];
     hit_path_allocates_nothing(Chain::new(rules, &[4], &MANIFEST).unwrap(), 2);
+}
+
+struct Counted {
+    readings: Rc<std::cell::Cell<u64>>,
+    stands: Rc<std::cell::Cell<u64>>,
+}
+
+impl crate::storage::ServingClock for Counted {
+    fn now_us(&self) -> Option<u64> {
+        let reading = self.readings.get() + 1;
+        self.readings.set(reading);
+        Some(if reading <= self.stands.get() {
+            0
+        } else {
+            u64::MAX
+        })
+    }
+}
+
+/// One owner turn of a hit: its serving-clock readings, the read commands it submitted and the datagrams it sent.
+type HitTurn = (u64, u64, u64);
+
+/// Serves a warm GET of a one-frame object and returns each owner turn from the GET's submission, with whether the GET completed.
+/// With `cut = Some(at)`, the run lasts 12 turns. At the start of turn `at` (zero-based), the clock allows one more reading of 0, then returns `u64::MAX` on every later reading.
+fn hit_turns(cut: Option<usize>) -> (Vec<HitTurn>, bool) {
+    let object = payload(1_000, 11);
+    let storage = storage(8);
+    let buffers = arena(8);
+    let receive = pool();
+    let client_pool = pool();
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let (client_end, owner_end, net) = network(64, 8384, 11, [Faults::default(); 2]);
+    let (mut owner, control) = start(
+        &storage,
+        &buffers,
+        &receive,
+        &[(key(1), 0, &object)],
+        vec![owner_end],
+    );
+    let mut client = client(0, &client_pool, &releases, client_end);
+    let nets = [net];
+    let turn = open(&mut client, &mut owner, &control, &nets, 0);
+    let warm = client
+        .get(key(1), 0, 1 << 20, turn * 100, 30_000_000)
+        .unwrap();
+    let mut turn = drive(
+        &mut [&mut client],
+        &mut owner,
+        &control,
+        &nets,
+        turn,
+        1_000,
+        |clients| {
+            while let Some(fragment) = clients[0].take(warm) {
+                drop(fragment);
+            }
+            clients[0].outcome(warm).is_some()
+        },
+    );
+    assert_eq!(client.outcome(warm), Some(Outcome::Complete));
+    assert!(client.retire(warm));
+    turn = drive(
+        &mut [&mut client],
+        &mut owner,
+        &control,
+        &nets,
+        turn,
+        20,
+        |_| false,
+    );
+    assert_eq!(owner.census().active + owner.census().draining, 0);
+    let readings = Rc::new(std::cell::Cell::new(0));
+    let stands = Rc::new(std::cell::Cell::new(u64::MAX));
+    owner.set_serving_clock(Box::new(Counted {
+        readings: Rc::clone(&readings),
+        stands: Rc::clone(&stands),
+    }));
+    let id = client
+        .get(key(1), 0, 1 << 20, turn * 100, 30_000_000)
+        .unwrap();
+    let mut turns = Vec::new();
+    for at in 0..12 {
+        if cut == Some(at) {
+            stands.set(readings.get() + 1);
+        }
+        let before = (
+            readings.get(),
+            owner.volume_report().reads_submitted,
+            owner.report().sent,
+        );
+        round(&mut [
+            Act::new(Actor::Link(0), &mut || nets[0].borrow_mut().advance(turn)),
+            Act::new(Actor::Client(0), &mut || {
+                let _ = client.poll(turn * 100);
+            }),
+            Act::new(Actor::Owner(0), &mut || owner.poll(turn * 100)),
+            Act::new(Actor::Disk(0), &mut || control.tick(64)),
+        ]);
+        turn += 1;
+        turns.push((
+            readings.get() - before.0,
+            owner.volume_report().reads_submitted - before.1,
+            owner.report().sent - before.2,
+        ));
+        while let Some(fragment) = client.take(id) {
+            drop(fragment);
+        }
+        let census = owner.census();
+        if cut.is_none() && client.outcome(id).is_some() && census.active + census.draining == 0 {
+            break;
+        }
+    }
+    (turns, client.outcome(id) == Some(Outcome::Complete))
+}
+
+#[test]
+fn a_lone_hit_of_one_frame_reads_the_serving_clock_for_each_deadline_pass_and_each_effect() {
+    let (turns, complete) = hit_turns(None);
+    assert!(complete, "premise: the GET completes: {turns:?}");
+    let commands: u64 = turns.iter().map(|turn| turn.1).sum();
+    let sending = turns.iter().filter(|turn| turn.2 > 0).count();
+    assert_eq!(
+        (turns.len(), commands, sending),
+        (4, 1, 2),
+        "premise: the hit takes four owner turns, one read command and two turns that send: {turns:?}"
+    );
+    assert_eq!(
+        turns.iter().map(|turn| turn.0).sum::<u64>(),
+        8,
+        "four deadline passes at the turns' heads, the read command's admission, the deadline pass ahead of its terminal and the two transport calls: {turns:?}"
+    );
+}
+
+#[test]
+fn a_window_that_ends_behind_a_turn_s_deadline_sample_lets_no_command_and_no_datagram_leave() {
+    let (whole, _) = hit_turns(None);
+    for cut in 0..whole.len() {
+        let (turns, complete) = hit_turns(Some(cut));
+        assert_eq!(
+            turns[..cut],
+            whole[..cut],
+            "cut {cut}, premise: the turns ahead of the cut are an uncut hit's"
+        );
+        assert_eq!(
+            turns[cut..]
+                .iter()
+                .fold((0, 0), |sum, turn| (sum.0 + turn.1, sum.1 + turn.2)),
+            (0, 0),
+            "cut {cut}: read commands submitted and datagrams sent from the turn whose sample alone stands: {turns:?}"
+        );
+        assert_eq!(
+            complete,
+            whole[cut..].iter().all(|turn| turn.2 == 0),
+            "cut {cut}: the GET completes where the uncut hit sent every datagram ahead of the cut"
+        );
+    }
 }
 
 fn hit_path_allocates_nothing(rules: super::rules::Chain, gets: usize) {
@@ -4246,7 +4623,7 @@ fn every_startup_refusal_leaves_the_budget_unchanged() {
             Some("ParkedAnswers { replies: 1, peer_followers: 3 }"),
         ),
         // Joins off under the first row's ring and peer cap: the start compares neither.
-        (1, joins(0, 2), None),
+        (1, joins(0, 2), Some("ReplyRing { replies: 1, floor: 2 }")),
     ];
     for (replies, follow, refusal) in rows {
         let config = OwnerConfig {
@@ -5588,6 +5965,10 @@ impl<'a> Datagrams<'a> for Panicking<'a> {
         self.0.reclaim();
     }
 
+    fn recovered(&self) -> bool {
+        self.0.recovered()
+    }
+
     fn send(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {
         assert!(!self.1.get(), "the transport unwinds");
         self.0.send(batch)
@@ -6127,6 +6508,7 @@ fn the_turn_runs_funded_maintenance_and_rests_when_the_storage_is_done() {
             } else {
                 0
             },
+            caller_maintains: !funded,
             ..OWNER
         };
         let mut owner = Owner::start(
@@ -7122,7 +7504,7 @@ fn objects_at_every_named_size_read_back_exact_and_one_byte_over_a_cap_is_refuse
 }
 
 /// A served object's DATA frames carry payload-only body crcs: each frame's
-/// crc, derived from the record's window crcs, equals the crc32c of the
+/// crc equals the crc32c of the
 /// object bytes at its fragment's offset, so the header context the record
 /// binds stays off the wire.
 #[test]
@@ -7186,6 +7568,64 @@ fn served_data_body_crcs_are_payload_only() {
     assert_eq!(bytes, object);
     // Every fragment's offset was seen on the wire, a resend's included once.
     assert_eq!(checked.len(), (metadata + body).div_ceil(EDGE_FRAGMENT));
+}
+
+/// For this GET, the owner stages body digests for fragments 1, 3, and 4. The sender computes the digest for fragment 2, which spans both read buffers.
+#[test]
+fn a_get_over_two_read_buffers_sends_each_fragment_in_one_buffer_with_its_digest() {
+    let (metadata, body) = (10, 3 * EDGE_FRAGMENT + 5);
+    let storage = storage(8);
+    let buffers = arena(8);
+    let receive = pool();
+    let client_pool = pool();
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let (client_end, owner_end, net) = network(64, 8384, 43, [Faults::default(); 2]);
+    let object = payload(metadata + body, 44);
+    let (mut owner, control) = start(
+        &storage,
+        &buffers,
+        &receive,
+        &[(key(1), metadata, &object)],
+        vec![owner_end],
+    );
+    let mut client = client(0, &client_pool, &releases, client_end);
+    let nets = [net];
+    let start_turn = open(&mut client, &mut owner, &control, &nets, 0);
+    let before = owner.volume_report().reads_submitted;
+    let id = client
+        .get(
+            key(1),
+            metadata as u32,
+            body as u32,
+            start_turn * 100,
+            30_000_000,
+        )
+        .unwrap();
+    let mut bytes = Vec::new();
+    drive(
+        &mut [&mut client],
+        &mut owner,
+        &control,
+        &nets,
+        start_turn,
+        20_000,
+        |clients| {
+            collect(clients[0], id, &mut bytes);
+            clients[0].outcome(id).is_some()
+        },
+    );
+    assert_eq!(client.outcome(id), Some(Outcome::Complete));
+    assert_eq!(bytes, object);
+    assert_eq!(
+        owner.volume_report().reads_submitted - before,
+        2,
+        "premise: the object lies in two read buffers"
+    );
+    assert_eq!(
+        owner.staged_digests(),
+        (0b1101, 0b0010),
+        "the second of the four fragments lies in both buffers"
+    );
 }
 
 /// What [`edge_get`] returns: the GET's outcome, the bytes of the fragments the client took in offset order, the `(metadata_len, body_len)` each fragment's manifest names, and the turn reached.
@@ -8096,6 +8536,71 @@ fn a_withheld_get_answers_missing_and_an_admitted_read_completes() {
     assert_eq!(bytes, object);
 }
 
+#[test]
+fn an_owner_given_one_peer_read_answers_missing_until_it_is_ten_seconds_old_and_then_serves() {
+    use crate::failover::serving::Event;
+    let object = payload(40_000, 63);
+    let storage = storage(8);
+    let buffers = arena(8);
+    let receive = pool();
+    let client_pool = pool();
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let (client_end, owner_end, net) = network(64, 8384, 63, [Faults::default(); 2]);
+    let (mut owner, control) = start(
+        &storage,
+        &buffers,
+        &receive,
+        &[(key(1), 0, &object)],
+        vec![owner_end],
+    );
+    let time = Rc::new(std::cell::Cell::new(0));
+    owner.set_serving_clock(Box::new(Clock(Rc::clone(&time))));
+    let mut client = client(0, &client_pool, &releases, client_end);
+    let nets = [net];
+    let mut turn = open(&mut client, &mut owner, &control, &nets, 0);
+    owner.authority_event(Event::Refresh { at: 0 }, turn * 100);
+    owner.authority_event(Event::ReadFailed { sent_at: 2_500_000 }, turn * 100);
+    time.set(4_200_000);
+    let peer = Event::Peer {
+        read_at: Some(4_000_000),
+    };
+    owner.authority_event(peer, turn * 100);
+    let mut answers = Vec::new();
+    for at in [
+        5_000_000,
+        5_000_001,
+        14_000_000,
+        14_000_001,
+        61_500_000,
+        3_600_000_000,
+    ] {
+        time.set(at);
+        let get = client
+            .get(key(1), 0, 1 << 20, turn * 100, 30_000_000)
+            .unwrap();
+        let mut bytes = Vec::new();
+        turn = drive(
+            &mut [&mut client],
+            &mut owner,
+            &control,
+            &nets,
+            turn,
+            50_000,
+            |clients| {
+                collect(clients[0], get, &mut bytes);
+                clients[0].outcome(get).is_some()
+            },
+        );
+        collect(&mut client, get, &mut bytes);
+        let withheld = owner.authority_report().withheld;
+        answers.push((client.outcome(get), bytes == object, withheld));
+        assert!(client.retire(get), "the GET at {at} us releases its slot");
+    }
+    let served = (Some(Outcome::Complete), true, false);
+    let missed = (Some(Outcome::Missing), false, true);
+    assert_eq!(answers, [served, missed, missed, served, served, served]);
+}
+
 /// When `withhold` is true, the owner starts withholding after the device holds the GET's read. After 180 ms of turns, the helper samples `(withheld, (owner PARKED answer total, client parked_answers))` before releasing the read.
 fn held_get_answers(withhold: bool) -> (bool, (u64, u64)) {
     use crate::failover::serving::Event;
@@ -8791,6 +9296,144 @@ fn a_silent_cancel_frees_its_wire_binding_and_keeps_custody_until_the_read_drain
         |_| false,
     );
     assert_eq!(owner.census().live(), 0);
+}
+
+/// When the client cancels two GETs before its next poll, each with a read command held at the device, the owner's draining count goes from 0 to 2 in one turn and the volume quarantines both held commands.
+#[test]
+fn two_requests_ended_in_one_turn_each_have_their_running_read_cancelled() {
+    let object = payload(900, 31);
+    let storage = storage(8);
+    let buffers = arena(8);
+    let receive = pool();
+    let client_pool = pool();
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let (client_end, owner_end, net) = network(64, 8384, 31, [Faults::default(); 2]);
+    let (mut owner, control) = start(
+        &storage,
+        &buffers,
+        &receive,
+        &[(key(1), 0, &object)],
+        vec![owner_end],
+    );
+    let mut client = client(0, &client_pool, &releases, client_end);
+    let nets = [net];
+    let turn = open(&mut client, &mut owner, &control, &nets, 0);
+    let first = client
+        .get(key(1), 0, 1 << 20, turn * 100, 30_000_000)
+        .unwrap();
+    let (first_token, turn) = hold_next_read(&mut client, &mut owner, &control, &nets[0], turn);
+    let second = client
+        .get(key(1), 0, 1 << 20, turn * 100, 30_000_000)
+        .unwrap();
+    let (second_token, mut turn) =
+        hold_next_read(&mut client, &mut owner, &control, &nets[0], turn);
+    assert_ne!(first_token, second_token);
+    assert_eq!(owner.volume_report().quarantines, 0);
+    client.cancel(first);
+    client.cancel(second);
+    let mut draining = vec![owner.census().draining];
+    for _ in 0..50 {
+        turn = drive(
+            &mut [&mut client],
+            &mut owner,
+            &control,
+            &nets,
+            turn,
+            1,
+            |_| false,
+        );
+        let now = owner.census().draining;
+        if draining.last() != Some(&now) {
+            draining.push(now);
+        }
+    }
+    assert_eq!(draining, [0, 2]);
+    for id in [first, second] {
+        assert_eq!(client.outcome(id), Some(Outcome::Failed(Status::Cancelled)));
+    }
+    assert_eq!(owner.volume_report().quarantines, 2);
+    control.release(first_token);
+    control.release(second_token);
+    drive(
+        &mut [&mut client],
+        &mut owner,
+        &control,
+        &nets,
+        turn,
+        50,
+        |_| false,
+    );
+    assert_eq!(owner.census().live(), 0);
+}
+
+#[test]
+fn a_pass_visits_the_reads_at_the_slots_its_events_name() {
+    let object = payload(900, 31);
+    let storage = crate::storage::owner_fixture::storage_reading_ahead(8);
+    let buffers = arena(12);
+    let receive = pool();
+    let client_pool = pool();
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let (client_end, owner_end, net) = network(64, 8384, 31, [Faults::default(); 2]);
+    let (mut owner, control) = start(
+        &storage,
+        &buffers,
+        &receive,
+        &[(key(1), 0, &object)],
+        vec![owner_end],
+    );
+    let mut client = client(0, &client_pool, &releases, client_end);
+    let nets = [net];
+    let mut turn = open(&mut client, &mut owner, &control, &nets, 0);
+    let mut gets = Vec::new();
+    for _ in 0..2 {
+        let id = client
+            .get(key(1), 0, 1 << 20, turn * 100, 30_000_000)
+            .unwrap();
+        let (token, next) = hold_next_read(&mut client, &mut owner, &control, &nets[0], turn);
+        gets.push((id, token));
+        turn = next;
+    }
+    assert_eq!(owner.pass_visits(), (0, 2));
+    client.cancel(gets[0].0);
+    let mut turn = drive(
+        &mut [&mut client],
+        &mut owner,
+        &control,
+        &nets,
+        turn,
+        20,
+        |_| false,
+    );
+    assert_eq!(owner.census().draining, 1);
+    assert_eq!(owner.pass_visits(), (1, 2));
+    control.release(gets[1].1);
+    for _ in 0..50 {
+        if owner.pass_visits().1 != 2 {
+            break;
+        }
+        turn = drive(
+            &mut [&mut client],
+            &mut owner,
+            &control,
+            &nets,
+            turn,
+            1,
+            |_| false,
+        );
+    }
+    assert_eq!(owner.pass_visits(), (1, 3));
+    control.release(gets[0].1);
+    drive(
+        &mut [&mut client],
+        &mut owner,
+        &control,
+        &nets,
+        turn,
+        200,
+        |clients| clients[0].outcome(gets[1].0).is_some(),
+    );
+    assert_eq!(client.outcome(gets[1].0), Some(Outcome::Complete));
 }
 
 /// Microseconds the owner lets a GET wait: 50 turns of 100 us.

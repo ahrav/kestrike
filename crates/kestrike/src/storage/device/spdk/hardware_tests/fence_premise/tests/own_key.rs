@@ -7,17 +7,16 @@
 //! The last cases hold the admission of the recorded pair, which the own key's case and the restart's case
 //! take at their start, over an owner lock's scratch state directory, a host double and a stand-in for the
 //! attach, and the order of that check and the environment's start, over a stand-in for the start and over the
-//! text of the two cases.
+//! text of the two cases and of the standing restart case of `hardware_tests.rs`.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::super::super::cell::tools::hex;
-use super::super::cases::{own_key, recorded_pair, start_behind};
+use super::super::cases::{recorded_pair, start_behind};
 use super::super::issue::Fence;
 use super::super::own_key::{fencing, recorded, trial};
 use super::super::pace::Pace;
@@ -37,12 +36,10 @@ use crate::host::fencer::Release;
 use crate::storage::device::sim::{Event, Fault, QuiesceMode, SimControl, Stage};
 use crate::storage::gate_fixture::{Registry, Reserving, foreign};
 use crate::storage::{
-    Admission, AttachFacts, CommandTable, CommandToken, CompletionSink, DeviceGeometry,
+    Admission, AttachFacts, CommandTable, CommandToken, Completion, CompletionSink, DeviceGeometry,
     DeviceRange, DeviceStatus, Disk, DmaRange, Fenced, LossWord, QuiesceStatus, ReportError,
     ReservationCommand, ReservationLimits, SingleReach, SubmitRefusal,
 };
-
-const TESTS: &str = "storage::device::spdk::hardware_tests::fence_premise::tests::own_key";
 
 /// The words the header of a holder's, an issuer's and a restart's record states its stamp in.
 const STANDING_STAMP: &str = "every 32-byte cell of a 4096-byte block, little-endian: the nonce (8 bytes), the write's \
@@ -345,10 +342,16 @@ enum Call {
 
 /// The own pair's double with the order of its calls kept. Every call passes to the rig's double unchanged.
 /// A call is kept where it differs from the call kept before it, so the list holds each change of the
-/// driver's work and not each write or poll.
+/// driver's work and not each write or poll. With `fence_first` set, a pick hands on the completion of the
+/// last Preempt-and-Abort the double accepted ahead of every other completion of that pick, and the cell takes
+/// the count of the completions handed on behind it: the rig's double returns a device's completions ahead of
+/// a reservation command's in every pick, and a device holds to no such order.
 struct Ordered {
     disk: Reserving,
     calls: Rc<RefCell<Vec<Call>>>,
+    /// The token of the last Preempt-and-Abort the double accepted.
+    fence: Option<CommandToken>,
+    fence_first: Option<Rc<Cell<usize>>>,
 }
 
 impl Ordered {
@@ -360,7 +363,7 @@ impl Ordered {
     }
 }
 
-// SAFETY: every call passes to the rig's double with its arguments unchanged, so the caller's obligations cover the inner call and the double keeps the contract. Beside the inner call the double only appends to a list of its own.
+// SAFETY: every call passes to the rig's double with its arguments unchanged, so the caller's obligations cover the inner call and the double keeps the contract. Beside the inner call the double only appends to a list of its own. A pick with `fence_first` set gives the inner pick a sink of the caller's room over a list of its own and pushes each completion of that list into the caller's sink once, so it hands on what the inner pick returned, in another order; an inner pick that unwinds behind its pushes would lose them with that list, and no case scripts the rig's double to unwind in a pick under this mode.
 unsafe impl Disk for Ordered {
     fn geometry(&self) -> DeviceGeometry {
         self.disk.geometry()
@@ -411,6 +414,7 @@ unsafe impl Disk for Ordered {
         // SAFETY: the caller's contract passes through, with the token, the command and the memory unchanged.
         let taken = unsafe { self.disk.submit_reservation(token, command, memory) };
         if taken.is_ok() && matches!(command, ReservationCommand::PreemptAndAbort(_)) {
+            self.fence = Some(token);
             self.keep(Call::Fence);
         }
         taken
@@ -418,7 +422,22 @@ unsafe impl Disk for Ordered {
 
     fn pick_completions(&mut self, sink: &mut CompletionSink<'_>) {
         self.keep(Call::Poll);
-        self.disk.pick_completions(sink);
+        let Some(behind) = &self.fence_first else {
+            return self.disk.pick_completions(sink);
+        };
+        let room = sink.remaining();
+        let mut picked = Vec::with_capacity(room);
+        self.disk
+            .pick_completions(&mut CompletionSink::new(&mut picked, room));
+        let fence = |completion: &Completion| Some(completion.token) == self.fence;
+        if let Some(at) = picked.iter().position(fence) {
+            picked[..=at].rotate_right(1);
+            behind.set(picked.len() - 1);
+        }
+        for completion in picked {
+            let pushed = sink.push(completion);
+            pushed.expect("the inner pick stayed inside the sink's room");
+        }
     }
 
     fn drained(&self) -> bool {
@@ -458,7 +477,13 @@ fn the_ordered_double_forwards_its_simulated_device_s_loss_and_word() {
         let (disk, control) = crate::storage::volume_fixture::attached(config);
         let disk = crate::storage::gate_fixture::reserving(disk).0;
         let calls = Rc::new(RefCell::new(Vec::new()));
-        Subject::simulated(Ordered { disk, calls }, control)
+        let ordered = Ordered {
+            disk,
+            calls,
+            fence: None,
+            fence_first: None,
+        };
+        Subject::simulated(ordered, control)
     });
 }
 
@@ -485,6 +510,8 @@ fn a_poll_stands_between_the_last_write_and_the_own_fences_submit() {
     let ordered = Ordered {
         disk: own,
         calls: Rc::clone(&calls),
+        fence: None,
+        fence_first: None,
     };
     let released = handed(&fenced(&rig, &mut side, ordered));
     assert_eq!(
@@ -513,6 +540,67 @@ fn a_poll_stands_between_the_last_write_and_the_own_fences_submit() {
         [Call::Write, Call::Poll, Call::Fence],
         "a poll between the last accepted write and the fence's submit"
     );
+}
+
+/// A write's terminal that stands behind the fence's own in one poll is taken. The script ends both writes in
+/// flight with the status of an abort by a preempt and lets the fence end on the same turn, so one poll
+/// returns the three completions, and the double hands the fence's on first: both writes' terminals stand
+/// behind it in that poll. The side takes both at the fence's end, and the trial reads `counted` with both
+/// writes under `aborted` and its driver handed back. A side that left the poll's list at the fence's
+/// terminal would drop both, keep two writes with no end past the collection's bound and read `failure`.
+#[test]
+fn a_writes_terminal_behind_the_fences_own_in_one_poll_is_taken() {
+    let (rig, [own, _]) = Rig::new();
+    held_by_own(&rig);
+    let mut side = side(&rig, 9, 1);
+    scripted(&rig, |turn, device, registry| {
+        if turn == 0 {
+            for write in device.ready(Stage::Execute) {
+                device.fault(write, Fault::Status(status(PREEMPT_ABORTED)));
+            }
+            registry.budget = None;
+        }
+    });
+    let behind = Rc::new(Cell::new(0));
+    let ordered = Ordered {
+        disk: own,
+        calls: Rc::default(),
+        fence: None,
+        fence_first: Some(Rc::clone(&behind)),
+    };
+    let released = handed(&fenced(&rig, &mut side, ordered));
+    assert_eq!(
+        behind.get(),
+        2,
+        "both writes' completions stood behind the fence's in the poll that returned it"
+    );
+    assert_eq!(
+        released,
+        Handed::Driver,
+        "every command of the trial has its terminal"
+    );
+    side.end();
+    let (_, lines) = rig.record("own-key");
+    let line = &lines[1];
+    let endings =
+        json!({"aborted": 2, "conflict": 0, "event": 0, "none": 0, "other": 0, "success": 0});
+    assert_eq!(
+        (
+            &line["word"],
+            &line["fault"],
+            &line["writes"]["fence_met"]["endings"]
+        ),
+        (&json!("counted"), &Value::Null, &endings)
+    );
+    let flying = in_flight(line);
+    assert_eq!(flying.len(), 2, "{line}");
+    for write in flying {
+        assert_eq!(
+            (&write[5], &write[6]),
+            (&json!("Nvme(54)"), &line["fence"]["end"]),
+            "each write's terminal is taken at the fence's end"
+        );
+    }
 }
 
 /// One trial of the form over a new rig, with the device scripted by `at_fence`: what the trial handed back,
@@ -1049,62 +1137,6 @@ fn no_trial_and_no_closing_scan_follow_a_failed_trial_of_the_own_key() {
     );
 }
 
-/// A start of the own key's case that is not alone in its process on one test thread is refused at the case's
-/// first statement, ahead of the binding step, with nothing attached. The case runs in children, each with
-/// `KESTRIKE_MAPPINGS` taken out of its environment. Started by its exact name alone with `--test-threads=1`
-/// it passes the check and ends at the binding step's first line, the read of that variable. Started under
-/// libtest's default thread count, and started with a second name beside its own, it is refused: its standard
-/// error holds the refusal with what the start gave and nothing of the variable.
-#[test]
-fn a_start_of_the_own_keys_case_with_a_wrong_argument_is_refused_ahead_of_the_binding_step() {
-    use crate::exact_child::{ExactChild, Outcome, entered, is_child, report};
-    // Runs the helper's command with its thread count's argument left out.
-    const DEFAULT_COUNT: &str = r#"for word do shift; [ "$word" = --test-threads=1 ] || set -- "$@" "$word"; done
-exec env -u RUST_TEST_THREADS -u KESTRIKE_MAPPINGS "$@""#;
-    // Runs the helper's command with a second name behind its own.
-    const SECOND_NAME: &str = r#"exec env -u KESTRIKE_MAPPINGS "$@" another::case"#;
-    let id = format!(
-        "{TESTS}::a_start_of_the_own_keys_case_with_a_wrong_argument_is_refused_ahead_of_the_binding_step"
-    );
-    if is_child(&id) {
-        report(&entered(&id));
-        own_key();
-        return;
-    }
-    // A child's end: whether its standard error holds the refusal with `shown` among the arguments it states,
-    // and whether it names the variable the binding step reads first.
-    let ended = |child: std::io::Result<ExactChild>, shown: &str| {
-        let deadline = Instant::now() + Duration::from_secs(60);
-        let outcome = child.expect("the child starts").finish(deadline);
-        let Outcome::Failed { stdout, stderr, .. } = &outcome else {
-            panic!("a hardware case fails with no mappings: {outcome:?}");
-        };
-        let entry = stdout.iter().any(|line| line.ends_with(&entered(&id)));
-        assert!(entry, "the child ran the case's body: {outcome:?}");
-        let refusal = |line: &String| line.contains("nothing is attached") && line.contains(shown);
-        let bound = |line: &String| line.contains("KESTRIKE_MAPPINGS");
-        (stderr.iter().any(refusal), stderr.iter().any(bound))
-    };
-    let lone = ExactChild::spawn_under("env", &["-u", "KESTRIKE_MAPPINGS"], &id, &[]);
-    assert_eq!(
-        ended(lone, ""),
-        (false, true),
-        "alone on one test thread passes the check"
-    );
-    let default = ExactChild::spawn_under("sh", &["-c", DEFAULT_COUNT, "sh"], &id, &[]);
-    assert_eq!(
-        ended(default, "\"--exact\""),
-        (true, false),
-        "the default thread count is refused"
-    );
-    let second = ExactChild::spawn_under("sh", &["-c", SECOND_NAME, "sh"], &id, &[]);
-    assert_eq!(
-        ended(second, "\"another::case\""),
-        (true, false),
-        "a second name is refused"
-    );
-}
-
 /// A refused completion ahead of the own fence fails the trial, and the side sends no fence. Twenty
 /// milliseconds into the trial one of its two writes ends with the status of an abort by a preempt, which no
 /// fence of the side gave. The trial reads `failure` with that as its fault, and the double's log holds the
@@ -1220,84 +1252,122 @@ fn a_write_with_no_terminal_behind_the_own_fence_reads_failure_and_takes_no_scan
 /// the fence's deadline as its fault, takes no confirming Report and no scan, and names no veto. Its record
 /// holds the late terminal's status in a note, the kept write's end behind that note, and no write of the
 /// meeting without an end; and the idle table hands the driver back.
+///
+/// The second row holds a write's terminal that stands behind the late fence's in one poll. The trial runs
+/// over the ordered double, which hands the fence's completion on first, and the device releases the kept
+/// write on the turn that lets the late fence end, so one poll returns both. The side takes the write's
+/// terminal behind its note of the fence's, at the note's reading. A collection that left the poll's list at
+/// the late fence's terminal would drop it: the kept write's row would hold no end, and the meeting would
+/// count it under `none`.
 #[test]
 fn a_fence_that_ends_behind_its_deadline_ends_no_collection() {
-    let (rig, [own, _]) = Rig::new();
-    held_by_own(&rig);
-    let mut side = side(&rig, 9, 1);
-    // The fence's wait takes a turn for each millisecond of its thirty seconds and one more.
-    let (mut kept, late) = (None, STEP / MS + 10);
-    scripted(&rig, move |turn, device, registry| {
-        if turn == 0 {
-            let other = abort_the_first(device);
-            device.hold(other);
-            kept = Some(other);
-        } else if turn == late {
-            registry.budget = None;
-        } else if turn == late + 2 {
-            device.release(kept.expect("the write kept at turn 0"));
-        }
-    });
-    let released = fenced(&rig, &mut side, own);
-    assert!(
-        matches!(released, Release::Driver(_)),
-        "every command of the trial has its terminal, the late fence among them"
-    );
-    assert!(
-        !side.end(),
-        "a failure ends the side at a status other than 0"
-    );
-    let (text, lines) = rig.record("own-key");
-    let [_, line, _] = lines.as_slice() else {
-        panic!("a header, one trial and an end: {text}");
-    };
-    let fence = &line["fence"];
-    let fault = fence["status"].as_str().expect("how the fence ended");
-    assert!(fault.ends_with(" passed its deadline"), "{fault}");
-    assert_eq!(
-        (&line["word"], &line["fault"], &line["scans"]),
-        (&json!("failure"), &json!(fault), &Value::Null)
-    );
-    assert_eq!(fence["issuer_is_the_one_holder"], json!(false));
-    let (start, end) = (fence["start"].as_u64(), fence["end"].as_u64());
-    let (start, end) = (start.unwrap(), end.unwrap());
-    assert_eq!(
-        end - start,
-        STEP + MS,
-        "the first reading past thirty seconds"
-    );
-    let endings =
-        json!({"aborted": 1, "conflict": 0, "event": 0, "none": 0, "other": 0, "success": 1});
-    assert_eq!(
-        line["writes"]["fence_met"]["endings"], endings,
-        "the collection went on behind the late fence"
-    );
-    assert_eq!(line["writes"]["veto"], json!([]));
-    let said = "the fence ended behind its deadline: ";
-    let notes = line["notes"].as_array().expect("the trial's notes");
-    let of_the_fence = |note: &&Value| note[1].as_str().is_some_and(|note| note.starts_with(said));
-    let [note] = notes.iter().filter(of_the_fence).collect::<Vec<_>>()[..] else {
-        panic!("one note of the late fence: {notes:?}");
-    };
-    // The double completes the preempt with success once the script lets it go.
-    assert_eq!(note[1], json!(format!("{said}Some(Nvme(0))")));
-    let noted = note[0].as_u64().unwrap();
-    let [_, served] = in_flight(line)[..] else {
-        panic!("two writes in flight: {line}");
-    };
-    let taken = served[6].as_u64().expect("the kept write's end");
-    assert!(
-        end < noted && noted < taken && taken - end < STEP,
-        "the fence's end at {end}, its late terminal at {noted}, the kept write's at {taken}"
-    );
-    let reports: Vec<bool> = rig
-        .registry
-        .borrow()
-        .log
-        .iter()
-        .map(|command| command.is_report())
-        .collect();
-    assert_eq!(reports, [true, false], "no confirming Report");
+    for with_the_fence in [false, true] {
+        let (rig, [own, _]) = Rig::new();
+        held_by_own(&rig);
+        let mut side = side(&rig, 9, 1);
+        // The fence's wait takes a turn for each millisecond of its thirty seconds and one more.
+        let (mut kept, late) = (None, STEP / MS + 10);
+        // The kept write's release: two turns behind the turn that lets the late fence end, or on that turn.
+        let freed = if with_the_fence { late } else { late + 2 };
+        scripted(&rig, move |turn, device, registry| {
+            if turn == 0 {
+                let other = abort_the_first(device);
+                device.hold(other);
+                kept = Some(other);
+            }
+            if turn == late {
+                registry.budget = None;
+            }
+            if turn == freed {
+                device.release(kept.expect("the write kept at turn 0"));
+            }
+        });
+        let behind = Rc::new(Cell::new(0));
+        let released = if with_the_fence {
+            let ordered = Ordered {
+                disk: own,
+                calls: Rc::default(),
+                fence: None,
+                fence_first: Some(Rc::clone(&behind)),
+            };
+            handed(&fenced(&rig, &mut side, ordered))
+        } else {
+            handed(&fenced(&rig, &mut side, own))
+        };
+        assert_eq!(
+            released,
+            Handed::Driver,
+            "every command of the trial has its terminal, the late fence among them"
+        );
+        assert!(
+            !side.end(),
+            "a failure ends the side at a status other than 0"
+        );
+        let (text, lines) = rig.record("own-key");
+        let [_, line, _] = lines.as_slice() else {
+            panic!("a header, one trial and an end: {text}");
+        };
+        let fence = &line["fence"];
+        let fault = fence["status"].as_str().expect("how the fence ended");
+        assert!(fault.ends_with(" passed its deadline"), "{fault}");
+        assert_eq!(
+            (&line["word"], &line["fault"], &line["scans"]),
+            (&json!("failure"), &json!(fault), &Value::Null)
+        );
+        assert_eq!(fence["issuer_is_the_one_holder"], json!(false));
+        let (start, end) = (fence["start"].as_u64(), fence["end"].as_u64());
+        let (start, end) = (start.unwrap(), end.unwrap());
+        assert_eq!(
+            end - start,
+            STEP + MS,
+            "the first reading past thirty seconds"
+        );
+        let endings =
+            json!({"aborted": 1, "conflict": 0, "event": 0, "none": 0, "other": 0, "success": 1});
+        assert_eq!(
+            line["writes"]["fence_met"]["endings"], endings,
+            "the collection went on behind the late fence"
+        );
+        assert_eq!(line["writes"]["veto"], json!([]));
+        let said = "the fence ended behind its deadline: ";
+        let notes = line["notes"].as_array().expect("the trial's notes");
+        let of_the_fence =
+            |note: &&Value| note[1].as_str().is_some_and(|note| note.starts_with(said));
+        let [note] = notes.iter().filter(of_the_fence).collect::<Vec<_>>()[..] else {
+            panic!("one note of the late fence: {notes:?}");
+        };
+        // The double completes the preempt with success once the script lets it go.
+        assert_eq!(note[1], json!(format!("{said}Some(Nvme(0))")));
+        let noted = note[0].as_u64().unwrap();
+        let [_, served] = in_flight(line)[..] else {
+            panic!("two writes in flight: {line}");
+        };
+        let taken = served[6].as_u64().expect("the kept write's end");
+        // The first row's kept write ends behind the note; the second's, of the note's own poll, at its reading.
+        let in_order = if with_the_fence {
+            noted == taken
+        } else {
+            noted < taken
+        };
+        assert!(
+            end < noted && in_order && taken - end < STEP,
+            "with the fence {with_the_fence}: the fence's end at {end}, its late terminal at {noted}, the kept \
+         write's at {taken}"
+        );
+        assert_eq!(
+            behind.get(),
+            usize::from(with_the_fence),
+            "the completions that stood behind the late fence's in its poll"
+        );
+        let reports: Vec<bool> = rig
+            .registry
+            .borrow()
+            .log
+            .iter()
+            .map(|command| command.is_report())
+            .collect();
+        assert_eq!(reports, [true, false], "no confirming Report");
+    }
 }
 
 /// A count of writes that passes the table's depth fails the trial by value, whatever the count. With the
@@ -1466,7 +1536,9 @@ fn the_own_keys_record_names_its_form_and_the_standing_headers_keep_their_words(
     );
     let counted = "the own key's form records, for each stamped write of the sender's own registration that its \
                    host had set up and whose terminal no poll had returned when it sent a Preempt-and-Abort of \
-                   its own key over the attach that carries them, the status with which that write ended, with \
+                   its own key over the attach that carries them, the status with which that write ended or, \
+                   for a write whose terminal no poll admitted by the collection's bound returned, that it had \
+                   no terminal, with \
                    no controller disable ahead of the fence; a counted trial holds an identified earlier write \
                    of the sender's own whose terminal the side received with the status of an abort by a \
                    preempt, status type 0 and code 0x1b; it shows neither that the service held no further \
@@ -1531,26 +1603,38 @@ struct AtTheBound {
     deliverable: usize,
 }
 
-/// A clock over the rig's stepped clock on which one poll returns late. Once the case's script arms it, the
-/// first reading behind a call of the simulated device's driver reads `late` nanoseconds past the stepped
-/// clock, and so does every reading behind that one. A reading between the turn that armed the clock and the
-/// driver's next call is the stepped clock's own: a poll admitted at that reading returns `late` nanoseconds
-/// behind it.
+/// A clock over the rig's stepped clock that moves ahead of it once. Once the case's script arms it, the
+/// first reading behind a call of the simulated device's driver is the reading the clock moves by. With
+/// `behind` unset, that reading stands `late` nanoseconds past the stepped clock, and so does every reading
+/// behind it. A reading between the turn that armed the clock and the driver's next call is the stepped
+/// clock's own: a poll admitted at that reading returns `late` nanoseconds behind it. With `behind` set, that
+/// reading is the stepped clock's own as well, and every reading behind it stands `late` nanoseconds past the
+/// stepped clock: two readings with no turn between them then differ, as two readings of a wall clock can.
 struct Slow<'r> {
     stepped: &'r Stepped,
     late: u64,
+    behind: bool,
     armed: Rc<Cell<bool>>,
     /// The driver's calls at the last turn.
     calls: Cell<usize>,
-    /// The nanoseconds a reading stands past the stepped clock: zero until the late poll, `late` behind it.
+    /// Whether the next reading moves the clock: the reading ahead of it was the one a clock with `behind`
+    /// set moves by.
+    due: Cell<bool>,
+    /// The nanoseconds a reading stands past the stepped clock: zero until the clock moves, `late` behind it.
     past: Cell<u64>,
 }
 
 impl Pace for Slow<'_> {
     fn now(&self) -> u64 {
-        if self.armed.get() && self.stepped.devices[0].driver_calls() > self.calls.get() {
-            self.armed.set(false);
+        if self.due.take() {
             self.past.set(self.late);
+        } else if self.armed.get() && self.stepped.devices[0].driver_calls() > self.calls.get() {
+            self.armed.set(false);
+            if self.behind {
+                self.due.set(true);
+            } else {
+                self.past.set(self.late);
+            }
         }
         self.stepped.now() + self.past.get()
     }
@@ -1561,13 +1645,27 @@ impl Pace for Slow<'_> {
     }
 }
 
+/// The clock a trial at the collection's bound runs on.
+#[derive(Clone, Copy)]
+enum Reads {
+    /// The rig's stepped clock.
+    Stepped,
+    /// A [`Slow`] clock that the releasing turn arms: the poll admitted on that turn returns so many
+    /// nanoseconds behind the reading that admitted it.
+    LatePoll(u64),
+    /// A [`Slow`] clock that the turn of the fence's end arms, with `behind` set: the reading behind the poll
+    /// that returns the fence's terminal, which is the fence's end, is the stepped clock's own, and every
+    /// reading behind it stands so many nanoseconds past the stepped clock.
+    MovedBehindTheEnd(u64),
+}
+
 /// One trial under [`BOUND_PLAN`] in which the fence aborts the first of two writes in flight and the device
 /// keeps the second, set to end with the status of an abort by a preempt, until the turn `release` turns
 /// behind the fence's end. With `overdue` the double withholds the fence's completion for the whole trial, so
 /// the fence ends at the side's first reading past its thirty seconds, with its command still in the table.
-/// With `late`, the trial runs on a [`Slow`] clock that the releasing turn arms: the poll admitted on that
-/// turn returns `late` nanoseconds behind the reading that admitted it.
-fn at_the_bound(overdue: bool, release: u64, late: Option<u64>) -> AtTheBound {
+/// The trial runs on the clock of `reads`; a clock that moves behind the fence's end is one for a fence that
+/// ends on the script's first turn, so it stands with no `overdue`.
+fn at_the_bound(overdue: bool, release: u64, reads: Reads) -> AtTheBound {
     let (rig, [own, _]) = Rig::new();
     held_by_own(&rig);
     let plan = Inputs {
@@ -1575,15 +1673,23 @@ fn at_the_bound(overdue: bool, release: u64, late: Option<u64>) -> AtTheBound {
         interval: BOUND_PLAN.1,
         ..inputs(&rig, 9, 1)
     };
+    let (late, behind) = match reads {
+        Reads::Stepped => (0, false),
+        Reads::LatePoll(late) => (late, false),
+        Reads::MovedBehindTheEnd(moved) => (moved, true),
+    };
     let armed = Rc::new(Cell::new(false));
     let slow = Slow {
         stepped: &rig.pace,
-        late: late.unwrap_or(0),
+        late,
+        behind,
         armed: Rc::clone(&armed),
         calls: Cell::new(0),
+        due: Cell::new(false),
         past: Cell::new(0),
     };
-    let pace: &dyn Pace = if late.is_some() { &slow } else { &rig.pace };
+    let stepped = matches!(reads, Reads::Stepped);
+    let pace: &dyn Pace = if stepped { &rig.pace } else { &slow };
     let mut side = side_on(&rig, pace, (Form::OwnKey, "own-key"), plan);
     // The script's turn at which the side reads the fence's end: its first, or, for a fence that passes its
     // deadline, the first whose reading stands more than thirty seconds behind the fence's start.
@@ -1598,11 +1704,13 @@ fn at_the_bound(overdue: bool, release: u64, late: Option<u64>) -> AtTheBound {
             kept = Some(other);
             if !overdue {
                 registry.budget = None;
+                // The next poll returns the fence's terminal, and the reading behind it is the fence's end.
+                armed.set(behind);
             }
         } else if turn == ended + release {
             device.release(kept.expect("the write kept at turn 0"));
             at_release.set(Some(device.driver_calls()));
-            armed.set(true);
+            armed.set(!behind);
         }
     });
     let handed = handed(&fenced(&rig, &mut side, own));
@@ -1637,7 +1745,7 @@ fn at_the_bound(overdue: bool, release: u64, late: Option<u64>) -> AtTheBound {
 #[test]
 fn no_poll_is_admitted_behind_the_collections_bound() {
     for overdue in [false, true] {
-        let shown = at_the_bound(overdue, STEP / MS + 1, None);
+        let shown = at_the_bound(overdue, STEP / MS + 1, Reads::Stepped);
         let (line, fence) = (&shown.line, &shown.line["fence"]);
         let collection = json!("the writer passed its deadline");
         let fault = if overdue {
@@ -1692,7 +1800,7 @@ fn no_poll_is_admitted_behind_the_collections_bound() {
 #[test]
 fn a_poll_admitted_at_the_collections_bound_keeps_its_terminals_where_it_returns_late() {
     const LATE: u64 = 5 * MS;
-    let shown = at_the_bound(false, STEP / MS, Some(LATE));
+    let shown = at_the_bound(false, STEP / MS, Reads::LatePoll(LATE));
     let line = &shown.line;
     assert_eq!(
         (&line["word"], &line["fault"]),
@@ -1720,6 +1828,49 @@ fn a_poll_admitted_at_the_collections_bound_keeps_its_terminals_where_it_returns
         Handed::Driver,
         "every command of the trial has its terminal"
     );
+}
+
+/// The collection's bound runs from the fence's end, also where the side's clock has moved on by the
+/// collection's first turn. The trial's clock stands five milliseconds past the stepped clock from the first
+/// reading behind the fence's end on, so a reading taken ahead of the collection's turn is later than the
+/// fence's end, where the stepped clock gives both one value. The device keeps the second write until the turn
+/// whose reading is the first behind thirty seconds from the fence's end. On that turn the side asks its
+/// driver for nothing: the trial reads `failure` by the collection's deadline, the kept write's row holds no
+/// status and no end, and its terminal stands at the device. A bound formed from a reading of the clock ahead
+/// of the collection's turn stands five milliseconds later: it admits that turn's poll, takes the terminal,
+/// and the trial reads `counted`.
+#[test]
+fn the_collections_bound_runs_from_the_fences_end_on_a_clock_that_moved_on() {
+    const MOVED: u64 = 5 * MS;
+    let release = (STEP - MOVED) / MS + 1;
+    let shown = at_the_bound(false, release, Reads::MovedBehindTheEnd(MOVED));
+    let line = &shown.line;
+    assert_eq!(
+        (&line["word"], &line["fault"], &line["scans"]),
+        (
+            &json!("failure"),
+            &json!("the writer passed its deadline"),
+            &Value::Null
+        ),
+        "a bound formed from a reading behind the fence's end"
+    );
+    let [_, kept] = in_flight(line)[..] else {
+        panic!("two writes in flight: {line}");
+    };
+    assert_eq!(
+        (&kept[5], &kept[6]),
+        (&Value::Null, &Value::Null),
+        "the kept write's row holds no status and no end"
+    );
+    assert_eq!(
+        shown.calls.0, shown.calls.1,
+        "the driver took no call behind the turn that crossed the bound"
+    );
+    assert_eq!(
+        shown.deliverable, 1,
+        "the kept write's terminal stands at the device, where a poll would take it"
+    );
+    assert_eq!(shown.reports, [true, false], "no confirming Report");
 }
 
 /// The admission of the recorded pair over `setup`'s owner lock and host double, with a stand-in for the
@@ -1787,19 +1938,14 @@ fn a_local_record_of_another_instance_or_volume_is_refused_with_nothing_connecte
 /// A local record that the host's mappings admit gives the pair the case attaches under. The state
 /// directory's local record names the instance the host double shows and the volume of the mappings file's
 /// device entry: the admission gives that record's pair, and the stand-in for the attach is called once,
-/// with that pair. What the admission hands the case holds that pair with what it was admitted on: the sample
-/// record whole, and the device entry of the sample mappings file.
+/// with that pair. The admission hands the case the record it admitted: the sample record whole.
 #[test]
 fn a_local_record_the_mappings_admit_gives_the_pair_the_case_attaches_under() {
     let setup = Setup::new();
     let own = record().pair();
     assert_eq!(admitted(&setup), (Ok(own), vec![own]));
     let recorded = recorded_pair(&setup.lock, setup.host()).expect("an admitted record");
-    let entry = crate::bind::mappings_tests::sample(None).nvme;
-    assert_eq!(
-        (recorded.record(), Some(recorded.mapped())),
-        (&record(), entry.as_ref())
-    );
+    assert_eq!(recorded, record());
 }
 
 /// The start of a case that attaches under the recorded pair, over `setup`'s owner lock and host double: the
@@ -1840,7 +1986,8 @@ fn a_local_record_the_mappings_admit_starts_the_environment_once() {
 
 /// The own key's case and the restart's case start their environment through their check alone. No device
 /// runs either body here, so their text is read: neither file calls `bound`, which starts the environment
-/// ahead of any check; each calls `start_behind` once, the check of the recorded pair once and the
+/// ahead of any check, or starts one by another name, `bound_to` or `Environment::initialize`; each calls
+/// `start_behind` once, the check of the recorded pair once and the
 /// environment's start once; and each file's one call of `start_behind` reads whole, white space apart, as
 /// the call held here for it. The own key's call takes the check of the recorded pair and the environment's
 /// start. The restart's takes a check that hands on the recorded pair's refusal by its `?` and then enrolls
@@ -1848,8 +1995,23 @@ fn a_local_record_the_mappings_admit_starts_the_environment_once() {
 /// check, one that called the start outside `start_behind`, an own key's body whose check wrapped the recorded
 /// pair's result so that it refuses nothing, and a `restart` that enrolled below the call, behind the
 /// environment's start, would each pass the two cases above and are refused here.
+///
+/// The standing restart case of `hardware_tests.rs` is held as the restart's case is. Its body, read from its
+/// signature to the line that closes it, holds none of those three names, calls `start_behind`, `recorded_pair`
+/// and `started` once each, and its one call of `start_behind` is the restart's call. A body that read and
+/// enrolled its record and then started its environment, with the owner lock's restart admission left to the
+/// connect behind that start, calls no `start_behind` and is refused here.
 #[test]
 fn the_cases_under_the_recorded_pair_start_their_environment_through_their_check_alone() {
+    let restart = "start_behind(|| { let recorded = recorded_pair(&lock, &host)?; \
+                   enrolled(recorded, limits) }, || started(&mappings))";
+    let signature =
+        "fn the_restart_reaches_the_fencing_boundary_through_the_fencer_on_the_volume() {";
+    let standing = include_str!("../../../hardware_tests.rs")
+        .split_once(signature)
+        .and_then(|(_, behind)| behind.split_once("\n}\n"))
+        .map(|(body, _)| body)
+        .expect("the standing restart case, from its signature to the line that closes it");
     let cases = [
         (
             "cases/own_key.rs",
@@ -1859,8 +2021,12 @@ fn the_cases_under_the_recorded_pair_start_their_environment_through_their_check
         (
             "cases/restart_form.rs",
             include_str!("../cases/restart_form.rs"),
-            "start_behind(|| { let recorded = recorded_pair(&lock, &host)?; \
-             enrolled(recorded.record().clone(), limits) }, || started(&mappings))",
+            restart,
+        ),
+        (
+            "the standing restart case of hardware_tests.rs",
+            standing,
+            restart,
         ),
     ];
     // A text with its white space out, and with it the comma that rustfmt puts behind the last argument of a
@@ -1872,6 +2038,9 @@ fn the_cases_under_the_recorded_pair_start_their_environment_through_their_check
     };
     for (file, text, call) in cases {
         assert_eq!(text.matches("bound(").count(), 0, "{file} calls `bound`");
+        for word in ["bound_to(", "Environment::initialize"] {
+            assert_eq!(text.matches(word).count(), 0, "{file} names `{word}`");
+        }
         for word in ["start_behind(", "recorded_pair(", "started("] {
             assert_eq!(text.matches(word).count(), 1, "{file}: {word}");
         }

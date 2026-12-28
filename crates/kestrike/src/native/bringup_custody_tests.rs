@@ -49,7 +49,7 @@ fn the_native_close_stage_ends_the_custody_where_the_driver_s_close_consumed_the
         ("a refused close", None, true),
     ];
     for (what, status, stands) in rows {
-        let register = Dir::new(LIVE, None);
+        let register = Dir::new(LIVE, Some(false));
         let open = |_: &Host, _: &str| Command::file_backed(&register.0);
         let mut stages = Native::default();
         let claimed = claim(&host, &recorded, open).expect("the function is claimed");
@@ -76,5 +76,27 @@ fn the_native_close_stage_ends_the_custody_where_the_driver_s_close_consumed_the
         assert_eq!(shown.is_ok(), stands, "{what}: the stop of the function");
         assert_eq!(command_at(&register.0), Some(left), "{what}: the register");
     }
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// The native stages say that they hold a claim from where their custody
+/// took one, and not ahead of it: the release reads this to tell a start
+/// whose caller claimed its network function, whose port's stop stage asks
+/// the claim's own stop and makes no stop of the allowed functions, from one
+/// that claimed nothing. The case rejects native stages that never say so,
+/// under which a hosted start's release would run the stop of the allowed
+/// functions under its claim, and ones that always do.
+#[test]
+fn the_native_stages_say_they_hold_a_claim_once_their_custody_took_one() {
+    let (host, root) = host();
+    let recorded = mappings(false);
+    bound(&host, &recorded.eni.as_ref().unwrap().eni.bdf, VFIO);
+    let register = Dir::new(LIVE, None);
+    let open = |_: &Host, _: &str| Command::file_backed(&register.0);
+    let mut stages = Native::default();
+    assert!(!Stages::<TestPlatform>::claims(&stages), "ahead of a claim");
+    let claimed = claim(&host, &recorded, open).expect("the function is claimed");
+    stages.custody.claim(claimed);
+    assert!(Stages::<TestPlatform>::claims(&stages), "behind the claim");
     let _ = std::fs::remove_dir_all(root);
 }

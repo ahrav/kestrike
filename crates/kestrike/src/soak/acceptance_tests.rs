@@ -22,7 +22,7 @@ use crate::native::watchdog_tests::{Scripted as Clocked, reserved_for};
 use crate::native::{Environment, Reserved, Watchdog, registration_tests};
 use crate::sim::fork::threads;
 use crate::storage::device::connect::{
-    HELD, Inspected, TEARDOWN, Within, parking_watchdog, stop, teardown_watchdog,
+    HELD, Inspected, Within, parking_watchdog, stop, teardown_watchdog,
 };
 use crate::storage::device::{
     Call, Live, Scripted, calls, isolated, on_detach, pause, recorded_attach, scripted_attached,
@@ -538,7 +538,7 @@ fn the_st1_step_prints_every_supply_accepted_with_the_volume_s_label_then_stops(
         "the_st1_step_prints_every_supply_accepted_with_the_volume_s_label_then_stops",
         || {
             const ST1_DEVICE: &str = "kind=hdd serial=vol0123456789abcdef0";
-            let (out, ran, _) = printing(3, Live::Recorded, "0000:5c:1c.6");
+            let (out, ran, at_flush) = printing(3, Live::Recorded, "0000:5c:1c.6");
             let reach = format!(
                 "Mechanism::SingleReach extended_host_id=false reservations=false share_fits=true shared_namespace=false {FACTS}"
             );
@@ -565,8 +565,7 @@ fn the_st1_step_prints_every_supply_accepted_with_the_volume_s_label_then_stops(
                 Some([0; 16]),
                 "the step connects with no host identifier"
             );
-            assert!(!ran.calls.contains(&Call::GetFeature), "{:?}", ran.calls);
-            assert!(ran.calls.contains(&Call::AllocQpair), "{:?}", ran.calls);
+            stopped_after_the_flush(&at_flush, &ran);
             assert!(!ran.commanded, "{:?}", ran.calls);
             assert_eq!(ran.maps, 0, "the registration is never mapped");
             assert_eq!(ran.state.0, ran.state.1, "no soak store and no receipt");
@@ -582,7 +581,7 @@ fn an_accepted_single_reach_step_prints_s3_single_reach_with_its_five_facts_then
     child(
         "an_accepted_single_reach_step_prints_s3_single_reach_with_its_five_facts_then_stops",
         || {
-            let (out, ran, _) = printing(1, Live::Recorded, "0000:5c:1b.4");
+            let (out, ran, at_flush) = printing(1, Live::Recorded, "0000:5c:1b.4");
             let reach = format!(
                 "Mechanism::SingleReach extended_host_id=false reservations=false share_fits=true shared_namespace=false {FACTS}"
             );
@@ -612,8 +611,7 @@ fn an_accepted_single_reach_step_prints_s3_single_reach_with_its_five_facts_then
                 Some([0; 16]),
                 "the step connects with no host identifier"
             );
-            assert!(!ran.calls.contains(&Call::GetFeature), "{:?}", ran.calls);
-            assert!(ran.calls.contains(&Call::AllocQpair), "{:?}", ran.calls);
+            stopped_after_the_flush(&at_flush, &ran);
             assert!(!ran.commanded, "{:?}", ran.calls);
             assert_eq!(ran.maps, 0, "the registration is never mapped");
             assert_eq!(ran.state.0, ran.state.1, "no soak store and no receipt");
@@ -3649,6 +3647,72 @@ fn the_owner_lock_refuses_a_tmpfs_state_directory_ahead_of_its_lock_entry() {
     std::fs::remove_dir_all(&base).unwrap();
 }
 
+type Replaced = (std::path::PathBuf, std::path::PathBuf);
+
+thread_local! {
+    static REPLACED: std::cell::RefCell<Option<Replaced>> = const { std::cell::RefCell::new(None) };
+    static WALKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The test's `OPENED` hook sets `WALKED`, marking the next `replaces_behind_the_rule` call as a walk read. At
+/// the first other type read of the state directory, `replaces_behind_the_rule` moves the directory aside and
+/// creates a mode `0o755` directory at the state path.
+fn replaces_behind_the_rule(
+    file: std::os::fd::BorrowedFd<'_>,
+) -> std::io::Result<crate::bind::local_fs::Magic> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let walked = WALKED.replace(false);
+    let own = std::fs::File::from(file.try_clone_to_owned()?).metadata()?;
+    let due = !walked
+        && REPLACED.with_borrow(|replaced| {
+            replaced.as_ref().is_some_and(|(state, _)| {
+                std::fs::metadata(state)
+                    .is_ok_and(|named| (named.dev(), named.ino()) == (own.dev(), own.ino()))
+            })
+        });
+    if due && let Some((state, aside)) = REPLACED.take() {
+        std::fs::rename(&state, &aside)?;
+        std::fs::create_dir(&state)?;
+        std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o755))?;
+    }
+    crate::bind::local_fs::type_of(file)
+}
+
+#[test]
+fn a_state_directory_replaced_behind_its_check_gets_no_lock_file_and_the_checked_one_takes_the_lock()
+ {
+    let base = owner_lock_scratch("replaced");
+    let state = state_dir(&base, 0o700);
+    let aside = base.join("aside");
+    REPLACED.set(Some((state.clone(), aside.clone())));
+    crate::bind::OPENED.set(Some(Box::new(|_: &Path| WALKED.set(true))));
+    let reader = crate::bind::fixture::StandInType::set(replaces_behind_the_rule);
+    let locked = super::bound::owner_lock(&state.join("mappings")).map(drop);
+    drop(reader);
+    crate::bind::OPENED.set(None);
+    let ran = REPLACED.take().is_none();
+    let found = (
+        locked,
+        state.join("bind.lock").exists(),
+        aside.join("bind.lock").exists(),
+    );
+    std::fs::remove_dir_all(&base).unwrap();
+    assert!(ran, "premise: the rule read its own descriptor's type");
+    assert_eq!(
+        found,
+        (
+            Err(
+                "owner lock: the state path names another directory than the one its lock holds"
+                    .to_owned()
+            ),
+            false,
+            true
+        ),
+        "(the owner lock, a lock file in the directory that took the checked one's place, a lock file in the \
+         checked directory)"
+    );
+}
+
 #[test]
 fn a_state_directory_whose_lookup_fails_is_refused_with_that_error_and_not_with_the_rule() {
     child(
@@ -3802,6 +3866,18 @@ fn through_a_proc_mount(base: &Path) {
         "{refused:?}"
     );
     assert!(!state.join("bind.lock").exists(), "a lock file");
+    let unread = Host {
+        proc: base.join("no-table"),
+        ..Host::system()
+    };
+    let refused = super::bound::owner_lock_on(&unread, &state.join("mappings")).map(|_| ());
+    let line = format!(
+        "state directory: the mount table: the mount table is unreadable: {}: {}",
+        unread.proc.join("thread-self/mountinfo").display(),
+        std::io::Error::from_raw_os_error(libc::ENOENT)
+    );
+    assert_eq!(refused, Err(line), "an absent mount table");
+    assert!(!state.join("bind.lock").exists(), "a lock file");
     std::fs::remove_dir_all(base).unwrap();
 }
 
@@ -3829,7 +3905,7 @@ fn a_state_directory_the_rule_refuses_holds_no_lock_file_afterwards() {
 fn a_refused_state_directory_below_an_ancestor_closed_to_reading_is_refused_by_the_rule() {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     if std::fs::metadata("/proc/self").unwrap().uid() == 0 {
-        eprintln!("not run: root reads a directory of mode 0o300");
+        crate::bind::fixture::not_run("root reads a directory of mode 0o300");
         return;
     }
     let base = owner_lock_scratch("unread-ancestor");
@@ -3842,6 +3918,14 @@ fn a_refused_state_directory_below_an_ancestor_closed_to_reading_is_refused_by_t
         .map(drop)
         .map_err(|error| error.kind());
     let refused = super::bound::owner_lock(&state.join("mappings")).map(|_| ());
+    crate::bind::CALLS.set(0);
+    let overflow = crate::bind::overflow_uid()
+        .map(drop)
+        .map_err(|error| error.kind());
+    let read = crate::bind::CALLS.replace(0);
+    let pinned = super::bound::unread(&state).map_err(|error| error.kind());
+    let opened = crate::bind::CALLS.replace(0);
+    let ancestors = std::fs::canonicalize(&state).map(|state| state.ancestors().count());
     mode(0o700);
     std::fs::remove_dir_all(&base).unwrap();
     assert_eq!(
@@ -3853,6 +3937,19 @@ fn a_refused_state_directory_below_an_ancestor_closed_to_reading_is_refused_by_t
         "(a listing of the ancestor, the refusal of a 0755 state directory below it): the refusal's pins of \
          the ancestors are `O_PATH` opens, which need no read permission; an open for reading of the \
          ancestor fails, and the refusal then names that error in the rule's place"
+    );
+    let beyond = opened
+        .checked_sub(read)
+        .and_then(|opens| usize::try_from(opens).ok());
+    assert_eq!(
+        (overflow, pinned, beyond),
+        (Ok(()), Ok(()), ancestors.ok()),
+        "(the overflow user ID's read, the refusal's read of the state directory's ancestors, the bind \
+         module's bounded opens of that read beyond the overflow read's, on this thread). The opens are one \
+         for each ancestor of the directory's canonical path by hand, the directory itself and the root \
+         among them. The counter holds that module's opens alone, so pins made through the standard \
+         library's options leave none. On a GNU target the refusal above shows no such pin, since the flag \
+         reaches the kernel there"
     );
 }
 
@@ -3896,6 +3993,49 @@ fn the_owner_lock_refuses_a_state_directory_whose_owner_reads_as_the_overflow_us
     for dir in [&state, &base] {
         std::fs::remove_dir(dir).unwrap();
     }
+}
+
+#[test]
+fn the_owner_lock_names_the_overflow_user_id_file_it_could_not_read_and_the_error() {
+    let base = owner_lock_scratch("no-overflow");
+    let state = state_dir(&base, 0o700);
+    let absent = base.join("overflowuid");
+    let locked = {
+        let _stand_in = crate::bind::fixture::StandInOverflow::reading(&absent);
+        super::bound::owner_lock(&state.join("mappings")).map(drop)
+    };
+    let listed = entries(&state);
+    std::fs::remove_dir_all(&base).unwrap();
+    let cause = std::io::Error::from_raw_os_error(libc::ENOENT);
+    assert_eq!(
+        locked,
+        Err(format!(
+            "state directory: {}: {}: {cause}",
+            state.display(),
+            absent.display()
+        )),
+        "the refusal names the file the overflow user ID is read from and the read's error"
+    );
+    assert_eq!(listed, ["mappings"], "the refused start made no lock file");
+}
+
+#[test]
+fn the_owner_lock_names_the_entry_whose_type_read_failed_and_the_error() {
+    let base = owner_lock_scratch("unread-type");
+    let state = state_dir(&base, 0o700);
+    let locked = {
+        let _typed = crate::bind::authority_tests::Typed::new(&state, Err(libc::EIO));
+        super::bound::owner_lock(&state.join("mappings")).map(drop)
+    };
+    let listed = entries(&state);
+    std::fs::remove_dir_all(&base).unwrap();
+    let cause = std::io::Error::from_raw_os_error(libc::EIO);
+    assert_eq!(
+        locked,
+        Err(format!("state directory: {state:?}: {cause}")),
+        "the refusal names the entry and the error of the walk's failed type read"
+    );
+    assert_eq!(listed, ["mappings"], "the refused start made no lock file");
 }
 
 #[test]
@@ -3996,6 +4136,7 @@ const LATE: &str = "standard output: the write did not end within 100ms";
 
 struct Lingering {
     write_for: Duration,
+    maker: std::thread::ThreadId,
     gate: std::sync::mpsc::Receiver<()>,
     closing: Arc<Mutex<Option<String>>>,
     closed: Arc<AtomicBool>,
@@ -4016,7 +4157,9 @@ impl Drop for Lingering {
     fn drop(&mut self) {
         let thread = std::thread::current();
         *self.closing.lock().unwrap() = Some(thread.name().unwrap_or("unnamed").to_owned());
-        let _ = self.gate.recv_timeout(Duration::from_secs(10));
+        if thread.id() != self.maker {
+            let _ = self.gate.recv();
+        }
         self.closed.store(true, Ordering::SeqCst);
     }
 }
@@ -4034,6 +4177,7 @@ pub(super) fn lingering(write_for: Duration) -> Lingered {
     let closed = Arc::new(AtomicBool::new(false));
     let writer = Lingering {
         write_for,
+        maker: std::thread::current().id(),
         gate,
         closing: Arc::clone(&closing),
         closed: Arc::clone(&closed),
@@ -4547,6 +4691,20 @@ fn the_step_s_claim_ends_the_step_refused_ahead_of_its_environment_where_another
                 DeviceLock::acquire(&locks, BDF).is_ok(),
                 "the refusal released the device lock"
             );
+            let unprinted = claimed(setup.host(), provenance, device, &mut Closed).err();
+            assert!(
+                matches!(unprinted, Some(Err(Unjudged::Undelivered(_)))),
+                "a refusal whose print fails ends the step undelivered: {unprinted:?}"
+            );
+            assert_eq!(
+                unprinted.map(|ended| exit_status(ended).0),
+                Some(3),
+                "the exit status of an undelivered record"
+            );
+            assert!(
+                DeviceLock::acquire(&locks, BDF).is_ok(),
+                "the refusal whose print failed released the device lock"
+            );
             stamp(nvme.pci.1);
             let mut out = Watched::default();
             let claim = claimed(setup.host(), provenance, device, &mut out);
@@ -4625,6 +4783,84 @@ fn the_mode_prints_its_inputs_in_force_on_standard_error_ahead_of_a_claim_that_r
             );
             std::fs::remove_dir_all(&dir).unwrap();
         },
+    );
+}
+
+#[test]
+fn a_startup_log_whose_reader_has_stopped_is_dropped_at_its_bound_and_the_startup_s_result_returns()
+{
+    use std::os::fd::AsFd;
+
+    use super::bound::started_within as started;
+    use super::output_tests::{FILL, drained, filled, pipe};
+    const BOUND: Duration = Duration::from_millis(100);
+    const SLACK: Duration = Duration::from_secs(5);
+    const LOG: &str = "EAL: a line of the startup\nEAL: its last line\n";
+    let (reader, writer, fill) = filled(0);
+    let (ended, heard) = std::sync::mpsc::channel();
+    let startup = std::thread::spawn(move || {
+        let starting = Instant::now();
+        let initialized = started(writer.as_fd(), BOUND, |log| {
+            log.push_str(LOG);
+            Ok::<_, String>("the startup's result")
+        });
+        let _ = ended.send((initialized, starting.elapsed()));
+    });
+    let Ok((initialized, took)) = heard.recv_timeout(SLACK) else {
+        // Closing the last read end wakes a writer blocked on the full pipe.
+        drop(reader);
+        let _ = startup.join();
+        panic!("the startup's log waited on its reader past {SLACK:?}, with a bound of {BOUND:?}");
+    };
+    startup.join().unwrap();
+    assert_eq!(initialized, Ok("the startup's result"));
+    assert!(
+        took >= BOUND,
+        "the log's write ended {took:?} into a bound of {BOUND:?}"
+    );
+    assert_eq!(
+        drained(reader),
+        vec![FILL; fill],
+        "no byte of the log lands behind its bound"
+    );
+    let (reader, writer) = pipe();
+    let failed = started(writer.as_fd(), SLACK, |log| {
+        log.push_str(LOG);
+        Err::<(), _>("the startup's error")
+    });
+    assert_eq!(failed, Err("the startup's error"));
+    let unended = started(writer.as_fd(), SLACK, |log| {
+        log.push_str("a log with no line feed");
+        Ok::<_, String>(())
+    });
+    let silent = started(writer.as_fd(), SLACK, |_| Ok::<_, String>(()));
+    assert_eq!((unended, silent), (Ok(()), Ok(())));
+    drop(writer);
+    assert_eq!(
+        String::from_utf8(drained(reader)).unwrap(),
+        format!("{LOG}a log with no line feed\n"),
+        "a live reader takes each log whole, and an empty log writes nothing"
+    );
+    let lines = format!("{}\n", "l".repeat(libc::PIPE_BUF - 1)).repeat(4);
+    let (reader, writer) = pipe();
+    super::output::AHEAD.set(Some(Box::new(|attempt| {
+        if attempt == super::output::Attempt::Part {
+            std::thread::sleep(BOUND / 2);
+        }
+        Ok(())
+    })));
+    let slowed = started(writer.as_fd(), BOUND, |log| {
+        log.push_str(&lines);
+        Ok::<_, String>("the startup's result")
+    });
+    assert_eq!(slowed, Ok("the startup's result"));
+    drop(writer);
+    let landed = drained(reader);
+    assert!(
+        landed.len() < lines.len() && lines.as_bytes().starts_with(&landed),
+        "{} of {} bytes landed: the log's lines share one bound, which two parts held for half of it each use up",
+        landed.len(),
+        lines.len()
     );
 }
 
@@ -4731,10 +4967,10 @@ fn a_writer_thread_that_cannot_start_returns_the_start_s_error_and_drops_the_wri
         "a_writer_thread_that_cannot_start_returns_the_start_s_error_and_drops_the_writer_on_the_calling_thread",
         || {
             let (release, gate) = std::sync::mpsc::channel();
-            drop(release);
             let closing = Arc::new(Mutex::new(None));
             let writer = Lingering {
                 write_for: Duration::ZERO,
+                maker: std::thread::current().id(),
                 gate,
                 closing: Arc::clone(&closing),
                 closed: Arc::default(),
@@ -4762,6 +4998,7 @@ fn a_writer_thread_that_cannot_start_returns_the_start_s_error_and_drops_the_wri
                 std::thread::current().name(),
                 "the thread that dropped the writer"
             );
+            drop(release);
         },
     );
 }
@@ -4838,6 +5075,31 @@ fn a_sigterm_guard_that_cannot_install_ends_the_mode_with_status_2_ahead_of_its_
 }
 
 #[test]
+fn a_disposition_of_sigxfsz_that_cannot_be_installed_is_the_selection_s_error_ahead_of_every_word()
+{
+    use super::acceptance::selected_behind;
+    for selector in [None, Some(std::ffi::OsStr::new("1"))] {
+        let mut ran = (false, false);
+        let unread = std::iter::from_fn(|| -> Option<std::ffi::OsString> {
+            panic!("the selection read a word behind the failed install")
+        });
+        let refused = selected_behind(
+            || Err(std::io::Error::from_raw_os_error(libc::EINVAL)),
+            unread,
+            selector,
+            || ran.0 = true,
+            |_| ran.1 = true,
+        );
+        assert_eq!(
+            refused.map_err(|error| error.raw_os_error()),
+            Err(Some(libc::EINVAL)),
+            "the selection under {selector:?}"
+        );
+        assert_eq!(ran, (false, false), "a mode ran behind the failed install");
+    }
+}
+
+#[test]
 fn each_run_starts_with_sigxfsz_ignored_by_the_process() {
     child(
         "each_run_starts_with_sigxfsz_ignored_by_the_process",
@@ -4878,5 +5140,165 @@ fn each_run_starts_with_sigxfsz_ignored_by_the_process() {
                 "the acceptance mode's start, with its selector"
             );
         },
+    );
+}
+
+#[test]
+fn the_clock_word_starts_neither_the_soak_nor_the_device_acceptance() {
+    let mut soak = false;
+    let mut acceptance = false;
+    let clock = selected(
+        std::iter::once(std::ffi::OsString::from("clock-reading")),
+        None,
+        || {
+            soak = true;
+            0
+        },
+        |_| {
+            acceptance = true;
+            0
+        },
+    )
+    .expect("SIGXFSZ");
+    assert!(!soak, "the word started the soak");
+    assert!(!acceptance, "the word started the device acceptance");
+    assert_eq!(clock, Selected::Clock);
+    let refused = selected(
+        [
+            std::ffi::OsString::from("clock-reading"),
+            std::ffi::OsString::from("again"),
+        ],
+        None,
+        || panic!("the soak started"),
+        |_| panic!("the acceptance started"),
+    )
+    .expect("SIGXFSZ");
+    assert_eq!(refused, Selected::Refused("again".to_owned()));
+}
+
+#[test]
+fn the_mode_blocks_sigxfsz_sigpipe_and_sigttou_on_its_owner_thread_ahead_of_its_owner_lock() {
+    child(
+        "the_mode_blocks_sigxfsz_sigpipe_and_sigttou_on_its_owner_thread_ahead_of_its_owner_lock",
+        || {
+            const SIGNALS: [libc::c_int; 3] = [libc::SIGXFSZ, libc::SIGPIPE, libc::SIGTTOU];
+            let setup = recorded_attach(0, Live::Recorded, "0000:5d:07.1");
+            let me = std::fs::read_link("/proc/thread-self").unwrap();
+            let me = me.file_name().expect("the thread-self link names its task");
+            let blocked = || SIGNALS.map(|signal| blocks(me, signal));
+            assert_eq!(
+                blocked(),
+                [Some(false); 3],
+                "the premise: the thread starts with the three signals open"
+            );
+            let refused = super::acceptance::device_acceptance(&setup.state.join("sibling"), OFF);
+            assert!(
+                refused
+                    .as_ref()
+                    .is_err_and(|error| text(error).starts_with("a mappings path")),
+                "the mode refused the path at its owner lock: {refused:?}"
+            );
+            assert_eq!(
+                blocked(),
+                [Some(true); 3],
+                "the mode's owner thread behind the refusal"
+            );
+        },
+    );
+}
+
+fn stalled_start(term: bool) {
+    use std::io::Read;
+    use std::os::fd::AsFd;
+
+    use super::output_tests::{drained, filled};
+    use crate::net::serving::Serving;
+    const SLACK: Duration = Duration::from_secs(10);
+    let setup = recorded_attach(0, Live::Recorded, "0000:5d:07.2");
+    let (mut reader, writer, fill) = filled(0);
+    let (returned, heard) = std::sync::mpsc::channel();
+    let reading = std::thread::spawn(move || {
+        let unwaited = heard.recv_timeout(SLACK).is_ok();
+        reader.read_exact(&mut vec![0; fill]).unwrap();
+        (unwaited, reader)
+    });
+    let starting = Instant::now();
+    let outcome = crate::exact_child::on_standard_error(writer.as_fd(), || {
+        ordered(
+            setup.host(),
+            OFF,
+            || Ok::<_, String>(&setup.lock),
+            |_, _, _, _| {
+                let started = super::acceptance::environment(|log| {
+                    let at_init = move || {
+                        // SAFETY: `raise` sends `SIGTERM` to the calling thread.
+                        assert!(!term || unsafe { libc::raise(libc::SIGTERM) } == 0);
+                    };
+                    // SAFETY: the child's sole thread uses SPDK's and DPDK's log.
+                    let started = unsafe { crate::native::held_start(log, at_init) };
+                    assert_eq!(
+                        Serving::requested(),
+                        term,
+                        "the mode's guard took the signal"
+                    );
+                    let _ = returned.send(());
+                    started
+                });
+                Err(started.unwrap_err().into())
+            },
+        )
+    });
+    let took = starting.elapsed();
+    drop(writer);
+    let (unwaited, reader) = reading.join().unwrap();
+    assert!(
+        unwaited,
+        "the start's native lines waited on standard error's reader past {SLACK:?}"
+    );
+    assert_eq!(
+        exit_status(outcome.unwrap()),
+        (
+            2,
+            Some("kestrike-soak: environment: Timers(-12)".to_owned())
+        )
+    );
+    assert!(
+        took < SMOKE.patience,
+        "the mode ended {took:?} into its bound"
+    );
+    let landed = String::from_utf8(drained(reader)).unwrap();
+    let lines: Vec<&str> = landed.lines().collect();
+    let [ahead, error, captured, behind] = lines[..] else {
+        panic!("the reader that reads again gets the start's four lines: {landed}");
+    };
+    assert_eq!(
+        (ahead, captured, behind),
+        (
+            "EAL: ahead of the init",
+            "probe report",
+            "EAL: behind the init"
+        )
+    );
+    assert!(
+        error.ends_with("start.c:   7:start: *ERROR*: the init failed"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_failed_start_s_native_lines_wait_on_no_reader_of_standard_error_and_reach_the_reader_that_reads_again()
+ {
+    child(
+        "a_failed_start_s_native_lines_wait_on_no_reader_of_standard_error_and_reach_the_reader_that_reads_again",
+        || stalled_start(false),
+    );
+}
+
+#[test]
+fn a_sigterm_during_a_failed_start_whose_standard_error_takes_no_byte_ends_the_mode_with_status_2()
+{
+    child(
+        "a_sigterm_during_a_failed_start_whose_standard_error_takes_no_byte_ends_the_mode_with_status_2",
+        || stalled_start(true),
     );
 }

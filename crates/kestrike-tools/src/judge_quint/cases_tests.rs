@@ -698,6 +698,13 @@ fn a_run_of_another_exit_than_zero_ends_by_its_exit_and_its_recorded_failure() {
 
 /// A run that was interrupted or that failed is held to the judged revision wherever its runner
 /// wrote its results, ahead of its exit's refusal. A run that left no results states no revision.
+/// Each of the three exits of an interrupted run, 124, 130 and 143, is held so, and an interrupted
+/// run whose results name a failure ends as incomplete and as no mismatch. A runner whose write to
+/// one of its streams failed exits with the code of that failure, 120 by the runner's own text, and
+/// where the write was a case's progress line its results name that case as the failure: such a run
+/// is a tool failure with or without results, and a judgment that reads the named case of every
+/// failed exit as a case the runner refused by its outcome ends it as a mismatch. Each row also
+/// holds the judgment to its reads: `results.json` is read where it stands.
 #[test]
 fn an_interrupted_or_a_failed_run_is_held_to_the_judged_revision_where_its_results_stand() {
     let judged = "f".repeat(40);
@@ -722,6 +729,161 @@ fn an_interrupted_or_a_failed_run_is_held_to_the_judged_revision_where_its_resul
             let ended = set.worded(found.expect_err("the exit is refused"));
             assert!(ended.contains("exit"), "{ended}");
             assert_eq!(read, "argv exit");
+        }
+    }
+    let refused = r#"{"case": "made-a", "reason": "its outcome"}"#;
+    let unwritten =
+        r#"{"case": "made-a", "reason": "made-a: standard output: Broken pipe (os error 32)"}"#;
+    let stream = "refused: the runner exited 120: a write to one of its streams failed, which is no \
+                  outcome of a case";
+    let mixed =
+        format!("refused: runner revision '{EARLIER}' differs from receipt revision '{judged}'");
+    let interrupted = |exit: &str| format!("interrupted: the run was interrupted (exit {exit})");
+    // What the row shows, the runner's exit, the results where they stand (whether they state
+    // the judged revision, and their failure), and the refusal the judgment ends in.
+    type Stopped<'a> = (&'a str, &'a str, Option<(bool, &'a str)>, String);
+    let rows: [Stopped<'_>; 8] = [
+        (
+            "an interrupted run whose results name a failure, at the judged revision",
+            "124",
+            Some((true, refused)),
+            interrupted("124"),
+        ),
+        (
+            "an interrupted run whose results name a failure, at another revision",
+            "124",
+            Some((false, refused)),
+            mixed.clone(),
+        ),
+        (
+            "a run that an interrupt stopped, with results of the judged revision",
+            "130",
+            Some((true, "null")),
+            interrupted("130"),
+        ),
+        (
+            "a run that an interrupt stopped, with results of another revision",
+            "130",
+            Some((false, "null")),
+            mixed.clone(),
+        ),
+        (
+            "a run that a termination stopped, with results of the judged revision",
+            "143",
+            Some((true, "null")),
+            interrupted("143"),
+        ),
+        (
+            "a run that a termination stopped, with results of another revision",
+            "143",
+            Some((false, "null")),
+            mixed.clone(),
+        ),
+        (
+            "a runner whose write of a case's progress line failed, with that case as its failure",
+            "120",
+            Some((true, unwritten)),
+            stream.to_owned(),
+        ),
+        (
+            "a runner whose write to a stream failed ahead of its results",
+            "120",
+            None,
+            stream.to_owned(),
+        ),
+    ];
+    for (shows, exit, results, wanted) in rows {
+        let mut set = alone();
+        set.write("quint.exit", format!("{exit}\n"));
+        match results {
+            Some((stated, failure)) => {
+                set.results(&["failure"], failure);
+                if !stated {
+                    set.results(&["revision"], &earlier);
+                }
+            }
+            None => set.remove("results.json"),
+        }
+        let (found, read) = set.judged();
+        assert_eq!(set.worded(found.expect_err(shows)), wanted, "{shows}");
+        let reads = match results {
+            Some(_) => "argv exit results",
+            None => "argv exit",
+        };
+        assert_eq!(read, reads, "{shows}");
+    }
+}
+
+/// A shard that failed or was interrupted is held to the join's run and attempt and, under a host
+/// run, to the window of its start wherever its runner wrote `results.json`, ahead of the use of
+/// the failure those results name. Each of three shards holds results that the judgment refuses
+/// behind an exit of 0: results of another attempt of the GitHub run, results of another host run,
+/// and a host shard's start a second ahead of its window. With the runner's exit 1 and a named
+/// failure, and with the exit 124, the shard ends in the refusal of the exit 0. The control is the
+/// GitHub shard whose results are the join's own run's: it ends as the mismatch of the named case
+/// and as the incomplete refusal. A judgment that compares the results of a failed or an
+/// interrupted shard with the judged revision alone ends each of the three shards as the control
+/// ends.
+#[test]
+fn a_failed_or_an_interrupted_shard_is_held_to_the_join_s_run_and_start_by_its_results() {
+    type Edit<'e> = (&'e [&'e str], &'e str);
+    let refused = r#"{"case": "made-a", "reason": "its outcome"}"#;
+    let run = "refused: Quint shard 1's results record another run or attempt";
+    let started = format!(
+        "refused: Quint shard 1's runner started at 2026-12-04T11:18:06+00:00, outside the 410 \
+         minutes behind the second its run's name {HOST} states and the 5-minute clock slack"
+    );
+    let attempt: Edit = (&["ci", "GITHUB_RUN_ATTEMPT"], r#""2""#);
+    let host: Edit = (
+        &["host"],
+        r#"{"QUINT_HOST_RUN": "host-20261204T112307Z-00000000"}"#,
+    );
+    let early: Edit = (&["date"], r#""2026-12-04T11:18:06+00:00""#);
+    // What the row shows, the join's run, and where the shard's results are another run's or
+    // start ahead of the window, the change of them with the refusal behind an exit of 0.
+    type Shard<'e> = (&'e str, Variables, Option<(Edit<'e>, &'e str)>);
+    let rows: [Shard<'_>; 4] = [
+        (
+            "a GitHub shard's results of the join's own run",
+            GITHUB,
+            None,
+        ),
+        (
+            "results of another attempt of the GitHub run",
+            GITHUB,
+            Some((attempt, run)),
+        ),
+        ("results of another host run", HOSTED, Some((host, run))),
+        (
+            "a start a second ahead of the window",
+            HOSTED,
+            Some((early, &started)),
+        ),
+    ];
+    for (shows, variables, other) in rows {
+        if let Some(((path, value), wanted)) = other {
+            let ended = unjudged(shard(variables), |set| set.results(path, value));
+            assert_eq!(ended, wanted, "{shows}, exit 0");
+        }
+        for (exit, failure) in [("1", refused), ("124", "null")] {
+            let label = format!("{shows}, exit {exit}");
+            let mut set = shard(variables);
+            set.write("quint.exit", format!("{exit}\n"));
+            set.results(&["failure"], failure);
+            if let Some(((path, value), _)) = other {
+                set.results(path, value);
+            }
+            let (found, read) = set.judged();
+            let found = set.worded(found.expect_err(&label));
+            let wanted = match (other, exit) {
+                (Some((_, wanted)), _) => wanted,
+                (None, "1") => {
+                    "mismatch: the runner exited 1: it refused made-a by its outcome: its outcome"
+                }
+                (None, _) => "interrupted: the run was interrupted (exit 124)",
+            };
+            assert_eq!(found, wanted, "{label}");
+            assert_eq!(read, "argv exit results", "{label}");
         }
     }
 }
@@ -832,7 +994,7 @@ fn the_first_breach_of_a_results_record_ends_its_judgment() {
     let host = format!(r#"{{"QUINT_HOST_RUN": "{HOST}"}}"#);
     assert_eq!(results(shard(GITHUB), &[(&["host"], &host)]), run);
     let started = format!(
-        "refused: Quint shard 1's runner started at 2026-12-05T11:23:07+00:00, outside the 360 minutes \
+        "refused: Quint shard 1's runner started at 2026-12-05T11:23:07+00:00, outside the 410 minutes \
          behind the second its run's name {HOST} states and the 5-minute clock slack"
     );
     assert_eq!(results(shard(HOSTED), &[late, failure]), started);

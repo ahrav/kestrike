@@ -1188,7 +1188,7 @@ fn the_exercises_variables_are_refused_by_name() {
         let name = format!("KESTRIKE_CELL_{name}");
         let mut vars = all.clone();
         vars.remove(&name);
-        assert_eq!(read(&vars), Err(name));
+        assert_eq!(read(&vars), Err(format!("{name} is not set")));
     }
     let with = |extra: &[(&str, &str)]| {
         let mut vars = all.clone();
@@ -1198,15 +1198,26 @@ fn the_exercises_variables_are_refused_by_name() {
         read(&vars)
     };
     assert_eq!(with(&[("KEYS", "64")]).unwrap().keys, 64);
+    let number = "a whole number of digits alone, at most 18446744073709551615";
     assert_eq!(
         with(&[("KEYS", "0x40")]),
-        Err("KESTRIKE_CELL_KEYS".to_owned())
+        Err(format!("KESTRIKE_CELL_KEYS: 0x40: {number}"))
     );
     assert_eq!(with(&[("EVENT", "cut")]).unwrap().event, Event::Cut);
-    assert_eq!(
-        with(&[("EVENT", "power")]),
-        Err("KESTRIKE_CELL_EVENT".to_owned())
-    );
+    let events = "replace, return, successor or cut, or unset";
+    for word in ["power", "", "Cut"] {
+        assert_eq!(
+            with(&[("EVENT", word)]),
+            Err(format!("KESTRIKE_CELL_EVENT: {word}: {events}"))
+        );
+    }
+    assert_eq!(with(&[("ARM", "control")]).unwrap().arm, Arm::Control);
+    for word in ["both", "", "Event"] {
+        assert_eq!(
+            with(&[("ARM", word)]),
+            Err(format!("KESTRIKE_CELL_ARM: {word}: event or control"))
+        );
+    }
     for optional in ["KEYS", "EVENT", "PEER_OPEN", "PEER_LEDGER"] {
         use std::os::unix::ffi::OsStringExt;
         let name = format!("KESTRIKE_CELL_{optional}");
@@ -1214,37 +1225,59 @@ fn the_exercises_variables_are_refused_by_name() {
             true => Some(std::ffi::OsString::from_vec(vec![0xff])),
             false => all.get(asked).map(Into::into),
         });
-        assert_eq!(undecodable, Err(name.clone()), "a value of no UTF-8");
+        let lossy = format!("{name}: \u{fffd}: a value in UTF-8");
+        assert_eq!(undecodable, Err(lossy), "a value of no UTF-8");
     }
     let peer = [
         ("PEER_OPEN", "/var/lib/peer/open"),
         ("PEER_LEDGER", "/var/lib/peer/ledger"),
     ];
-    assert_eq!(with(&peer), Err("KESTRIKE_CELL_PEER_OPEN".to_owned()));
+    let unset = |name: &str, record: &str| {
+        Err(format!(
+            "KESTRIKE_CELL_{name} is not set: the event successor takes the peer's {record}"
+        ))
+    };
+    let stray = |name: &str, path: &str, record: &str| {
+        Err(format!(
+            "KESTRIKE_CELL_{name}: {path}: the peer's {record} beside the event successor alone"
+        ))
+    };
+    assert_eq!(
+        with(&peer),
+        stray("PEER_OPEN", "/var/lib/peer/open", "open record")
+    );
     assert_eq!(
         with(&[("EVENT", "successor")]),
-        Err("KESTRIKE_CELL_PEER_OPEN".to_owned())
+        unset("PEER_OPEN", "open record")
     );
     let both = [peer[0], peer[1], ("EVENT", "successor")];
     assert!(with(&both).unwrap().peer.is_some());
     assert_eq!(
         with(&[peer[1], ("EVENT", "successor")]),
-        Err("KESTRIKE_CELL_PEER_OPEN".to_owned())
+        unset("PEER_OPEN", "open record")
     );
     assert_eq!(
         with(&[peer[0], ("EVENT", "successor")]),
-        Err("KESTRIKE_CELL_PEER_LEDGER".to_owned())
+        unset("PEER_LEDGER", "ledger")
     );
     assert_eq!(
         with(&[peer[1]]),
-        Err("KESTRIKE_CELL_PEER_LEDGER".to_owned())
+        stray("PEER_LEDGER", "/var/lib/peer/ledger", "ledger")
     );
-    let deep = format!("/{}", "s".repeat(100));
-    assert_eq!(
-        with(&[("STATE", deep.as_str())]),
-        Err("KESTRIKE_CELL_STATE".to_owned()),
-        "a socket path past the address's room"
-    );
+    // `/`, the state's name, `/` and the 10 bytes of `owner.sock`: a name of 95 bytes gives a socket path of 107.
+    let roomy = format!("/{}", "s".repeat(95));
+    assert!(with(&[("STATE", roomy.as_str())]).is_ok(), "107 bytes");
+    for (name, socket) in [(96, 108), (100, 112)] {
+        let deep = format!("/{}", "s".repeat(name));
+        let rule = format!(
+            "a directory whose owner.sock path fits a Unix socket address: that path is {socket} bytes, and an address takes at most 107 bytes with no NUL byte"
+        );
+        assert_eq!(
+            with(&[("STATE", deep.as_str())]),
+            Err(format!("KESTRIKE_CELL_STATE: {deep}: {rule}")),
+            "a socket path past the address's room"
+        );
+    }
 }
 
 #[test]
@@ -1262,7 +1295,12 @@ fn the_workload_file_gives_the_pattern_and_the_owners_shape() {
         peer: None,
         boundary: None,
     };
-    assert_eq!(exercise.loaded(), Err("KESTRIKE_CELL_BYTES".to_owned()));
+    let size = |bytes: u64| {
+        Err(format!(
+            "KESTRIKE_CELL_BYTES: {bytes}: the workload's volume size, 1073741824 bytes"
+        ))
+    };
+    assert_eq!(exercise.loaded(), size(67108864));
     exercise.base.bytes = 1 << 30;
     let (pattern, shape) = exercise.loaded().unwrap();
     assert_eq!(pattern, self::pattern());
@@ -1282,7 +1320,11 @@ fn the_workload_file_gives_the_pattern_and_the_owners_shape() {
             .starts_with("KESTRIKE_CELL_KEYS")
     );
     exercise.workload = scratch.path().join("absent.json");
-    assert_eq!(exercise.loaded(), Err("KESTRIKE_CELL_WORKLOAD".to_owned()));
+    let absent = format!(
+        "KESTRIKE_CELL_WORKLOAD: {}: a regular file of at most 1048576 bytes: the read gave NotFound",
+        exercise.workload.display()
+    );
+    assert_eq!(exercise.loaded(), Err(absent));
 }
 
 /// `kinded` takes the kind word, the pattern and the shape from the bytes it is given: a second text gives its own word
@@ -1332,7 +1374,8 @@ fn the_kind_word_comes_with_the_pattern_and_shape_of_the_same_bytes() {
     let sized = exercise
         .kinded(text.as_bytes(), None)
         .map(|(word, _, _)| word);
-    assert_eq!(sized, Err("KESTRIKE_CELL_BYTES".to_owned()));
+    let size = "KESTRIKE_CELL_BYTES: 1: the workload's volume size, 1073741824 bytes";
+    assert_eq!(sized, Err(size.to_owned()));
 }
 
 /// `kinded` plans the shape using the supplied CPU pair. In the `UNPAIRED` control, the fixture calls `sched_getaffinity`, and the filter terminates the child with `SIGSYS`.
@@ -1527,15 +1570,15 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "the control arm of a check of a return or of a successor finds its accepted open under such a session",
         "below 160 on a bound volume",
         "or standard output refuses RESULT or CLOCK",
-        "A record that stop reads and refuses ends stop with 1 behind the unit's end and the release, a refused release included: stop reads the names of the start, open, end, tenure, took and ready records, each tenure record, the open record of each ready record, and the last start's start, open and end records",
+        "A record that stop reads and refuses ends stop with 1 behind the unit's end and the release, a refused release included: stop reads the names of the start, open, end, tenure, took, ready and endings records, each tenure record, the open record of each ready record, and the last start's start, open and end records",
         "start refuses a state directory that does not exist with exit 2 and creates none",
         "2 if a unit of the cycle is still active or the state directory's lifecycle lock is held",
-        "start exits 1 too where the units' listing, the start record, the bind, the custody check, the launch or the wait for the open record fails, where an identity record that start wrote stays behind a failed sync of the state directory, where the entry at the identity's name is unread behind start's link, and where the claim's mark cell-identity.tmp held start's line under a second link (an earlier claim that ended unresolved or stopped before the mark's removal), stood as no regular file or unread, or had an unproven removal behind a claimed verdict or by the admission; a refusal of the identity record comes first, exit 2. Where the state directory's sync for a standing identity record of start's line fails, the state directory is refused, exit 2, and so it is for a mark under a second link that holds another line and for an identity's name that holds another entry than the one start linked, behind that link or behind a failed sync. While cell-identity.tmp holds start's line under a second link, each later start of that run, cycle, size and device that reaches the mark exits 1 the same way, until the operator on the rig at rest removes the entry of the mark's device and inode number at cell-identity or at cell-identity.<pid>.aside and then the mark. A cell-identity of another device or inode number stays, and where a mappings record of this boot stands the operator removes the mark alone: a start that finds a bound volume and no identity record exits 2.",
+        "start exits 1 too where the units' listing, the start record, the bind, the custody check, the launch or the wait for the open record fails, where an identity record that start wrote stays behind a failed sync of the state directory, where the entry at the identity's name is unread behind start's link, and where the claim's mark cell-identity.tmp held start's line under a second link (an earlier claim that ended unresolved or stopped before the mark's removal), stood as no regular file or unread, or had an unproven removal behind a claimed verdict or by the admission; a refusal of the identity record comes first, exit 2. Where the state directory's sync for a standing identity record of start's line fails, the state directory is refused, exit 2, and so it is for a mark under a second link that holds another line and for an identity's name that holds another entry than the one start linked, behind that link or behind a failed sync. While cell-identity.tmp holds start's line under a second link, each later start of that run, cycle, size and device that reaches the mark exits 1 the same way, until the operator on the rig at rest removes the entry of the mark's device and inode number at cell-identity or at cell-identity.<pid>.aside and then the mark. A sync of the state directory goes between the two removals: without it a loss of power can bring the entry back with no mark beside it. A cell-identity of another device or inode number stays, and where a mappings record of this boot stands the operator removes the mark alone: a start that finds a bound volume and no identity record exits 2.",
         "its path spelled as its components, with no parent step, no final link",
         "/var/run as spelled and as resolved",
         "An input file (the workload, the manifest, the peer's two files, the boundary record) whose path lies in the state directory or passes through an entry of it is refused with exit 2 by each command that reads it",
         "Behind a failed launch or wait, start releases the device only where its unit never started or is shown ended; else it releases nothing, names the unit and exits 1, and stop ends the unit and releases",
-        "fill and check exit 2 where a record of the cycle that they read is refused: an open, end, tenure, took or ready record above the last start; the last start's start, open, tenure or ready record, an open record of the last start with no tenure record, and a warm or cold open with no ready record; and, where the last open names no owner file, a record of an earlier start",
+        "fill and check exit 2 where a record of the cycle that they read is refused: an open, end, tenure, took, ready or endings record above the last start; the last start's start, open, tenure or ready record, an open record of the last start with no tenure record, and a warm or cold open with no ready record; and, where the last open names no owner file, a record of an earlier start",
         "check exits 2 too behind a warm or cold open with no pattern record, which it reads ahead of the end record",
         "start exits 1 where the test executable's path is unreadable or not UTF-8.",
         "start's wait for the open record fails where the owner's confirmed ready record holds another digest than the SHA-256 of the workload file as start read it; start then prints no OPEN line and exits 1.",
@@ -1987,19 +2030,19 @@ fn a_clean_stop_is_read_from_the_owner_file_note_or_the_last_tenures_end_record(
         assert!(standing.is_ok(), "{kind}: {standing:?}");
         let aside = dir.join(format!("cell-{kind}.2.4242.aside"));
         std::fs::write(&aside, "").unwrap();
-        assert_eq!(
-            listed(),
-            standing,
-            "a regular file at a {kind} record's removal name"
-        );
+        let file = listed();
         std::fs::remove_file(&aside).unwrap();
         std::fs::create_dir(&aside).unwrap();
-        assert_eq!(
-            listed(),
-            Err(std::io::ErrorKind::InvalidData),
-            "a directory at a {kind} record's removal name"
-        );
+        let directory = listed();
         std::fs::remove_dir(&aside).unwrap();
+        std::os::unix::fs::symlink(record_name(kind, 9), &aside).unwrap();
+        let link = listed();
+        std::fs::remove_file(&aside).unwrap();
+        assert_eq!(
+            [file, directory, link],
+            std::array::from_fn(|_| standing.clone()),
+            "a regular file, a directory and a link at a {kind} record's removal name"
+        );
         for rest in [
             "2.4294967296.aside",
             "2.aside",
@@ -2566,10 +2609,17 @@ fn a_workload_past_one_mebibyte_or_of_no_regular_file_is_refused() {
     assert!(exercise.loaded().is_ok());
     exercise.workload = scratch.path().join("long.json");
     std::fs::write(&exercise.workload, padded((1 << 20) + 1)).unwrap();
-    assert_eq!(exercise.loaded(), Err("KESTRIKE_CELL_WORKLOAD".to_owned()));
+    let unread = |workload: &Path| {
+        let rule = "a regular file of at most 1048576 bytes: the read gave InvalidData";
+        Err(format!(
+            "KESTRIKE_CELL_WORKLOAD: {}: {rule}",
+            workload.display()
+        ))
+    };
+    assert_eq!(exercise.loaded(), unread(&exercise.workload));
     exercise.workload = scratch.path().join("fifo");
     super::inputs_tests::fifo(&exercise.workload);
-    assert_eq!(exercise.loaded(), Err("KESTRIKE_CELL_WORKLOAD".to_owned()));
+    assert_eq!(exercise.loaded(), unread(&exercise.workload));
 }
 
 /// With a start ordinal of `u64::MAX`, `clean` skips the refused open at 5 and uses the clean end at 2.
@@ -2645,6 +2695,58 @@ fn a_start_with_no_tenure_record_keeps_the_clean_stop_and_one_with_a_tenure_reco
     }
     cycle.publish("tenure", 2, &tenure_record(&cycle.base, 2));
     assert!(!clean(cycle.dir(), 3, &first, &cycle.base).unwrap());
+}
+
+/// A gated owner writes the endings record of its start behind that start's tenure record, and no other
+/// command writes it, so an entry at its name counts by the name, empty or ending in a cut line. Beside its
+/// start record and no tenure record `clean` refuses the entry by name, as it refuses an entry of each of the
+/// cell's four owned kinds there. Where the entry alone names its start, `clean` visits that start and
+/// refuses the missing start record. With no endings entry the start is passed and the clean stop ahead of it
+/// is read.
+#[test]
+fn clean_counts_an_earlier_start_s_endings_entry_and_refuses_it_with_no_tenure_record() {
+    let (cycle, arena) = (Cycle::new(), arena());
+    let mut rig = rig(&arena);
+    let first = cycle.filled(&mut rig, End::Clean);
+    let (dir, base) = (cycle.dir(), &cycle.base);
+    let start = start_record(base, 2, BOOT, (cycle.clock.get(), None, None), true);
+    let read = || clean(dir, 3, &first, base);
+    assert_eq!(read(), Ok(true), "no entry names the start 2");
+    cycle.publish("start", 2, &start);
+    assert_eq!(read(), Ok(true), "the start 2 left no owner record");
+    let untenured = |kind: &str| {
+        let name = record_name(kind, 2);
+        Err(format!("{name} stands with no tenure record of its start"))
+    };
+    for kind in ["open", "ready", "took", "end"] {
+        let entry = dir.join(record_name(kind, 2));
+        std::fs::write(&entry, b"{}\n").unwrap();
+        assert_eq!(read(), untenured(kind));
+        std::fs::remove_file(entry).unwrap();
+    }
+    let entry = dir.join(record_name("endings", 2));
+    let (empty, cut) = (&b""[..], &b"{\"form\":1,\"run\":\"made"[..]);
+    let counted = [empty, cut].map(|held| {
+        std::fs::write(&entry, held).unwrap();
+        let beside = read();
+        std::fs::remove_file(dir.join(record_name("start", 2))).unwrap();
+        let alone = read();
+        cycle.publish("start", 2, &start);
+        (beside, alone)
+    });
+    let refused = || {
+        (
+            untenured("endings"),
+            Err("no start record stands".to_owned()),
+        )
+    };
+    assert_eq!(
+        counted,
+        [refused(), refused()],
+        "the entry beside its start record and alone, empty and ending in a cut line"
+    );
+    std::fs::remove_file(entry).unwrap();
+    assert_eq!(read(), Ok(true), "the endings entry gone");
 }
 
 #[test]
@@ -3206,6 +3308,29 @@ fn a_local_without_keep_hits_keeps_no_bytes_of_a_hit_and_allocates_nothing_for_t
     let kept = ops.verified.take().unwrap();
     assert_eq!(kept.bytes, pattern.content(key, kept.version));
     assert!(allocated >= length, "{allocated} bytes with the slot kept");
+    ops.keep_hits = false;
+
+    assert!(
+        ops.versions.is_none(),
+        "Local::new keeps no version of a hit"
+    );
+    ops.versions = Some(Vec::new());
+    let (outcome, _) = read(&mut ops, key, 1);
+    assert_eq!(outcome, Outcome::Hit);
+    let reported = ops.versions.replace(Vec::new());
+    assert_eq!(
+        reported,
+        Some(vec![(1, kept.version)]),
+        "the hit's id and version"
+    );
+    let gone = (0..KEYS).find(|&key| pattern.fate(key) == Fate::Invalidated);
+    let (outcome, _) = read(&mut ops, gone.unwrap(), pattern.class(gone.unwrap()));
+    assert_eq!(outcome, Outcome::Miss, "an invalidated key");
+    assert_eq!(
+        ops.versions,
+        Some(Vec::new()),
+        "a get that is no hit hands no version"
+    );
     drop(ops);
     clean_stop(&mut rig, tenure, &mut || Ok(())).unwrap();
 }
@@ -3275,6 +3400,37 @@ fn a_fill_under_a_held_ledger_sends_no_request_and_the_holders_row_stands() {
         .map(|line| (line.op, line.key, line.version))
         .collect();
     assert_eq!(rows, [(Op::Fill, 0, 1)]);
+}
+
+#[test]
+fn a_fill_that_the_owner_refuses_names_the_status_the_owner_states() {
+    struct Refusing(Option<&'static str>);
+    impl Call for Refusing {
+        fn call(&mut self, _: Request) -> Result<Reply, String> {
+            Ok(Reply {
+                session: COUNTED,
+                replied: Replied::Refused,
+            })
+        }
+
+        fn refused_as(&self) -> Option<&str> {
+            self.0
+        }
+    }
+    let rows = [
+        (
+            Some("ObjectPressure"),
+            "the owner answered Refused as ObjectPressure to Act",
+        ),
+        (None, "the owner answered Refused to Act"),
+    ];
+    for (status, named) in rows {
+        let cycle = Cycle::new();
+        let (dir, header) = (cycle.dir(), header(&cycle.base));
+        let refused = fill(&mut Refusing(status), dir, (&header, COUNTED), &pattern()).unwrap_err();
+        assert!(refused.starts_with(named), "{refused}");
+        assert!(cycle.ledger().0.lines.is_empty(), "{status:?}");
+    }
 }
 
 #[test]
@@ -3611,26 +3767,39 @@ fn each_optional_exercise_variable_is_read_once() {
     let all: HashMap<String, String> = (pairs.iter())
         .map(|(name, value)| (format!("KESTRIKE_CELL_{name}"), (*value).to_owned()))
         .collect();
+    let number = "a whole number of digits alone, at most 18446744073709551615";
+    let absolute = "an absolute path";
     let changing = [
-        ("KESTRIKE_CELL_KEYS", "6x", "64"),
-        ("KESTRIKE_CELL_PEER_OPEN", "relative", "/peer/open"),
-        ("KESTRIKE_CELL_PEER_LEDGER", "relative", "/peer/ledger"),
+        ("KESTRIKE_CELL_KEYS", "6x", "64", number),
+        (
+            "KESTRIKE_CELL_PEER_OPEN",
+            "relative",
+            "/peer/open",
+            absolute,
+        ),
+        (
+            "KESTRIKE_CELL_PEER_LEDGER",
+            "relative",
+            "/peer/ledger",
+            absolute,
+        ),
     ];
-    for (refused, ..) in changing {
+    for (refused, value, _, rule) in changing {
         let asked = std::cell::RefCell::new(HashMap::<String, u32>::new());
         let var = |name: &str| {
             let mut asked = asked.borrow_mut();
             let count = asked.entry(name.to_owned()).or_insert(0);
             *count += 1;
             match changing.iter().find(|(changed, ..)| *changed == name) {
-                Some((changed, first, later)) => {
+                Some((changed, first, later, _)) => {
                     let valid = *changed != refused || *count > 1;
                     Some(if valid { *later } else { *first }.into())
                 }
                 None => all.get(name).map(Into::into),
             }
         };
-        assert_eq!(Exercise::read(&var), Err(refused.to_owned()));
+        let worded = format!("{refused}: {value}: {rule}");
+        assert_eq!(Exercise::read(&var), Err(worded));
     }
 }
 
@@ -4206,10 +4375,12 @@ fn the_owner_s_limit_leaves_an_eighth_at_or_above_its_rig_s_patience_for_a_close
     };
     let least = patience.as_secs() * 16;
     assert_eq!(patience.subsec_nanos(), 0, "{patience:?}");
-    assert_eq!(
-        stoppable::<Bound<'_, '_>>(least - 1),
-        Err("KESTRIKE_CELL_LIMIT_S".to_owned())
+    let refused = format!(
+        "KESTRIKE_CELL_LIMIT_S: {}: an eighth of the limit holds twice the rig's patience, Wall({}s)",
+        least - 1,
+        patience.as_secs()
     );
+    assert_eq!(stoppable::<Bound<'_, '_>>(least - 1), Err(refused));
     assert_eq!(stoppable::<Bound<'_, '_>>(least), Ok(()));
     assert_eq!(stoppable::<Bound<'_, '_>>(u64::MAX), Ok(()));
     assert!(USAGE.contains(&format!("below {least} on a bound volume")));

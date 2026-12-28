@@ -9,6 +9,7 @@ use crate::storage::store_tests::record;
 /// other gauge unavailable.
 pub(crate) fn report_of(writer: Host, attachments: Gauge, recovery: Gauge) -> HostReport {
     HostReport {
+        schema: crate::failover::report::SCHEMA,
         writer: WriterId {
             host: writer,
             boot: [0x4b; 16],

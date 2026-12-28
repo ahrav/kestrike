@@ -80,6 +80,7 @@
 //!   The pair-identity rule compares consecutive records. Once a write drops a pair, a later write may add its
 //!   EXHID and key again under the same fence; [`VolumeRecord::enroll`] admits that key only on the attach it
 //!   derives from (KEY-PER-ATTACH).
+//!   For `E = 0`, [`SuccessorRule::Checkpoint`] requires the first checkpoint's session to belong to generation `g`.
 //!   [`Record::succeeds`] refuses any other successor.
 //! - KEY-PER-ATTACH: the reservation key of the attach entry numbered `n` is epoch 1 and incarnation `n + 1`
 //!   ([`attachment_key`]). The volume assigns each event a unique sequence number, so distinct attach entries derive
@@ -91,7 +92,9 @@
 //!   record whose reach is not [`Reach::Shared`] names no spare and no standby, and a replacement keeps the record's
 //!   reach, label and binding ([`SuccessorRule::Tenure`]).
 //! - CREATE-WITHIN-WRITES: [`ShardRecord::creatable`] holds for a record whose format is at most
-//!   [`SHARD_CREATE_MAX`], the highest shard version a create introduces into a store. The shard write range
+//!   [`SHARD_CREATE_MAX`], the highest shard version a create introduces into a store: at every generation for a
+//!   [`Reach::Shared`] record, and at generation 1 alone for a record of [`Reach::Instance`] or
+//!   [`Reach::Attached`]. The shard write range
 //!   that `FormatSet::current` declares ends at `SHARD_CREATE_MAX.max(SHARD_SUCCESSOR_MAX)`.
 //!   A successor write preserves format 4 on a stored single-reach record. The store client's
 //!   create refuses every other record before any request: [`CodecError::Version`] for one that has an encoding,
@@ -182,6 +185,16 @@ pub enum CodecError {
     Field,
     /// The value's digest does not match its body.
     Checksum,
+    /// [`ShardRecord::loadable`] rejects a shard record when its page coverage capacity (`entries`) exceeds
+    /// `ceiling`.
+    Coverage {
+        entries: u64,
+        ceiling: u64,
+    },
+    PageCap {
+        cap: u64,
+        limit: u64,
+    },
 }
 
 /// The successor rule a value broke: an immutable field it changed, a field it changed that only the flip, the `E`
@@ -834,7 +847,7 @@ pub struct CoveragePage {
 pub(crate) const SHARD_VERSION: u16 = 2;
 pub(crate) const STANDBY_VERSION: u16 = 3;
 pub(crate) const SINGLE_REACH_VERSION: u16 = 4;
-pub(crate) const SHARD_CREATE_MAX: u16 = STANDBY_VERSION;
+pub(crate) const SHARD_CREATE_MAX: u16 = SINGLE_REACH_VERSION;
 pub(crate) const SHARD_SUCCESSOR_MAX: u16 = WIDE_SINGLE_REACH_VERSION;
 /// The version of a [`SHARD_LEN`]-byte record whose cut or a suffix end lies past [`NARROW_END`].
 pub(crate) const WIDE_SHARD_VERSION: u16 = 5;
@@ -1310,8 +1323,20 @@ impl ShardRecord {
         (version, len)
     }
 
+    /// Whether a create may introduce the record (CREATE-WITHIN-WRITES): its format is at most
+    /// [`SHARD_CREATE_MAX`], and a single-reach record has generation 1.
     pub(crate) fn creatable(&self) -> bool {
-        self.format().0 <= SHARD_CREATE_MAX
+        let first = !self.single_reach() || self.generation.get() == 1;
+        self.format().0 <= SHARD_CREATE_MAX && first
+    }
+
+    pub(crate) fn loadable(&self) -> Result<(), CodecError> {
+        let entries = crate::storage::page_coverage::capacity(self);
+        let ceiling = crate::host::plan::coverage_ceiling();
+        match entries > ceiling {
+            true => Err(CodecError::Coverage { entries, ceiling }),
+            false => Ok(()),
+        }
     }
 
     pub(crate) fn storable(&self) -> bool {
@@ -1351,12 +1376,14 @@ impl ShardRecord {
         )
     }
 
+    pub(crate) fn bounds_session(&self, session: u64) -> bool {
+        crate::storage::Session::is_activated(session)
+            && session >> 32 == self.generation.get()
+            && session <= self.current_session()
+    }
+
     pub(crate) fn names_own_session(&self) -> bool {
-        self.checkpoint.is_none_or(|named| {
-            crate::storage::Session::is_activated(named.session)
-                && named.session >> 32 == self.generation.get()
-                && named.session <= self.current_session()
-        })
+        (self.checkpoint).is_none_or(|named| self.bounds_session(named.session))
     }
 }
 
@@ -2121,7 +2148,7 @@ impl VolumeRecord {
     /// `attaching`. Shedding such an entry leaves the bare mark as the host's latest event, which `latest_entry` then
     /// reads as a detach, closing the host on this volume to new attaches. The attaching host's own entry reads false:
     /// the same write appends that host's attach behind its mark, and the attach is its latest event.
-    fn shed_closes(&self, at: usize, attaching: Option<Host>) -> bool {
+    pub(crate) fn shed_closes(&self, at: usize, attaching: Option<Host>) -> bool {
         let gone = &self.events[at];
         let seq = |found: Option<(u32, &AttachmentEvent)>| found.map(|(seq, _)| seq);
         let entry = seq(self.latest_entry(gone.host));
@@ -5235,6 +5262,11 @@ mod tests {
     fn fenced_beside_passes_a_gone_or_marked_latest_entry_of_every_other_host_and_names_the_first_that_fails()
      {
         use EventKind::{Attach, Detach, Ended, Force, Gone};
+        let fence = crate::failover::takeover::FENCE;
+        assert_eq!(
+            fence, 2,
+            "the table holds the answers of takeover fence 2: write the answers of the version this build keeps"
+        );
         let (own, other, third) = (host(11), host(12), host(13));
         let event = |seq: u32, kind: EventKind, host: Host, instance| AttachmentEvent {
             seq,
@@ -5257,7 +5289,7 @@ mod tests {
         };
         let paired = [recorded(12, 0xE2, 1)];
         let unmarked = Err(Unmarked::Host(other));
-        let cases: [(&str, Vec<AttachmentEvent>, &[RecordedPair], _); 19] = [
+        let cases: [(&str, Vec<AttachmentEvent>, &[RecordedPair], _); 20] = [
             (
                 "a gone entry",
                 vec![event(1, Gone, other, bound)],
@@ -5267,6 +5299,16 @@ mod tests {
             (
                 "an ended entry and its mark, the pair kept",
                 vec![event(1, Ended, other, bound), event(2, Detach, other, None)],
+                &paired,
+                Ok(()),
+            ),
+            (
+                "an ended entry, a third host's gone entry, then the mark",
+                vec![
+                    event(1, Ended, other, bound),
+                    event(2, Gone, third, Some(instance(23))),
+                    event(3, Detach, other, None),
+                ],
                 &paired,
                 Ok(()),
             ),
@@ -5388,7 +5430,23 @@ mod tests {
                 Ok(&held),
                 "{what}"
             );
-            assert_eq!(held.fenced_beside(own), expected, "{what}");
+            assert_eq!(
+                held.fenced_beside(own),
+                expected,
+                "{what}: the fence's rule changed under `takeover::FENCE` {fence}: raise `FENCE` in \
+                 `failover/takeover.rs` where a takeover requires a further mark, and write the new answer"
+            );
+            let pinned = [
+                "an ended entry and its mark, the pair kept",
+                "an ended entry, a third host's gone entry, then the mark",
+            ];
+            let mark = pinned.contains(&what).then_some((1, instance(22)));
+            assert_eq!(
+                held.deposed(other),
+                mark,
+                "{what}: the owner's mark changed under `takeover::FENCE` {fence}: raise `FENCE` in \
+                 `failover/takeover.rs` where a takeover requires a further mark, and write the new answer"
+            );
             assert_eq!(
                 held.fenced_beside(other),
                 Err(Unmarked::Host(own)),

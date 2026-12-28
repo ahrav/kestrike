@@ -12,15 +12,15 @@ use super::cell::device::{Bound, Spdk};
 use super::cell::inputs::Inputs;
 use super::cell::measure::{
     Admitted, Claim, Concluded, Device, Kind, MARK_PAUSE, Standing, Tenures, Untenured,
-    admitted_alone, approved, begun, bind, clock_us, collides, concluded, device, ebs,
-    finished_held, generator, guarded, hugepaged, inside, kind_gate, load_of, mark_written, parted,
-    published_pinned, queued, regular, release, runnable, sealing_inputs, settled, shed,
-    shown_attribute, stopped_in, tenures, timely, unwound,
+    admitted_alone, approved, begun, bind, clock_us, collides, concluded, device_of, ebs,
+    finished_held, free_pages_of, generator, guarded, hugepaged, inside, kind_gate, load_of,
+    mark_written, parted, published_pinned, queued, regular, release, runnable, sealing_inputs,
+    settled, shed, stopped_in, tenures, timely, unwound,
 };
 use super::cell::owner::{Cpus, Cut, RETIRING, cpus, startable};
 use super::cell::phases::{self, Plan, Stretch};
 use super::cell::record::{
-    Binding, LOAD_SOURCE, Provenance, RECORD, SAMPLES, busy_relayed, cell_ended,
+    Attached, Binding, LOAD_SOURCE, Provenance, RECORD, SAMPLES, busy_relayed, cell_ended,
 };
 use super::cell::said::{entered, said};
 use super::cell::shape::{Arena, Record, VARIABLE};
@@ -38,7 +38,9 @@ use crate::storage::warm_cycle;
 pub(super) const USAGE: &str = "\
 composed measure: a workload file that ends with a composition member, against a bound EBS volume in five phases.
 The command runs the phases, the bind, the release and the judge of the cell's measure command over a full
-volume. It reads the variables of the cell's measure command as that command's usage text states them, and it
+volume. It reads the variables of the cell's measure command as that command's usage text states them, less
+KESTRIKE_CELL_COMPARE, KESTRIKE_CELL_ENDS and KESTRIKE_CELL_CLOCK, which it ignores: it compares whole, runs
+five phases, attaches the cases' clock and keeps the harness's bounds where KESTRIKE_CELL_SHAPE is unset. It
 refuses a set KESTRIKE_CELL_STEP. Run the ignored case as root in the host's PID namespace:
   <test executable> --ignored --exact storage::device::spdk::hardware_tests::cell::plan_tests::composed::measure::measure --nocapture
 A run that enters a row starts a release test executable built with KESTRIKE_MEASURE_INSTALL_RUN=shipped, as
@@ -93,6 +95,10 @@ counts as lookup with that error. A fill or a replace that ends in error behind 
 as refused with the cause revoked; a failed write of such a fill reads the same. An invalidation counts as
 accepted where its start stays in flight or is acknowledged. One whose start ends in error counts as not
 accepted, whatever the storage did with it, so a fill that it revoked reads as an error.
+A get that completes as a hit at an older version than its key's last acknowledged write ends mismatched: it
+is a mismatched row of the samples and counts under get and mismatched, and it is a hit of no measure. The
+last write is the key's last acknowledged fill or replace, read at the get's start and again at its end, and
+the lower version of the two readings is the one the hit is held to.
 An invalidation's absence lookup is taken at its preparation, ahead of its row's start reading: the row's
 span from its start leaves the lookup out, and its span from its intended time holds it. The row of a refused
 start includes the second ask.
@@ -166,10 +172,7 @@ fn composed_at(state: &Path, path: &Path) -> bool {
 }
 
 fn free_pages(count: &Path) -> Option<u64> {
-    let count = shown_attribute(Path::new("/sys"), count)?;
-    let canonical = count == "0" || !count.starts_with('0');
-    let digits = !count.is_empty() && count.bytes().all(|byte| byte.is_ascii_digit());
-    (canonical && digits).then(|| count.parse().ok()).flatten()
+    free_pages_of(Path::new("/sys"), count)
 }
 
 pub(super) fn checked(var: Var<'_>) -> Result<Checked, String> {
@@ -278,13 +281,14 @@ impl<'a> Bench<'a> for Bound<'a, '_> {
         stretch: Stretch,
     ) -> Result<(), Cut> {
         self.stopped()?;
+        let (lock, authorities) = self.sessions.lent();
         let mut rig = Spdk {
-            lock: &*self.sessions.lock,
+            lock,
             host: Host::system(),
             env: self.env,
             arena: self.arena,
             registration: None,
-            authorities: std::mem::take(&mut self.sessions.drawn),
+            authorities,
             pair: crate::storage::gate_fixture::own(),
             records: None,
             failed: None,
@@ -294,6 +298,7 @@ impl<'a> Bench<'a> for Bound<'a, '_> {
             cycle: self.cycle,
             bytes: self.bytes,
             depth: self.depth,
+            budget: self.budget,
             unstopped: false,
             io: None,
             started: std::mem::take(&mut self.started),
@@ -425,8 +430,10 @@ pub(super) fn published(held: &Path, text: &str) -> Result<Pinned, String> {
         Ok(false) => Err(format!(
             "{COMPOSED} was not published: an entry stands at its name"
         )),
-        Err(error) => {
-            let _ = state::remove_own(held, COMPOSED);
+        Err(state::Unlodged { linked, error }) => {
+            if linked {
+                let _ = state::remove_own(held, COMPOSED);
+            }
             Err(unpublished(error))
         }
     }
@@ -524,7 +531,12 @@ fn measured(var: Var<'_>, kind: Kind<'_>) -> i32 {
         return usage(&reason);
     }
     let (cycle, Admitted { device, lock, left }) = match admitted_alone(&inputs.base(), 0, |lock| {
-        device(&inputs.base(), &*binder, lock)
+        device_of(
+            &inputs.base(),
+            inputs.admitted_serial.as_deref(),
+            &*binder,
+            lock,
+        )
     }) {
         Ok(admitted) => admitted,
         Err(reason) => return usage(&reason),
@@ -577,7 +589,7 @@ fn measured(var: Var<'_>, kind: Kind<'_>) -> i32 {
         unproven: false,
     };
     let Concluded {
-        ran,
+        mut ran,
         released,
         teardown,
         unstopped,
@@ -641,7 +653,7 @@ fn measured(var: Var<'_>, kind: Kind<'_>) -> i32 {
     };
     drop(cycle);
     (provenance.teardown, provenance.unstopped) = (teardown, unstopped);
-    let text = ran.as_ref().ok().map(|ran| ran.samples.text());
+    let text = ran.as_mut().ok().map(|ran| ran.samples.taken_text());
     let (sealing, copy) = published_pinned(&inputs.state, &claim, &mut custody, text);
     provenance.samples_sha256 = copy.as_ref().ok().map(|copy| copy.sha256().to_owned());
     let lines = match (sealing.as_ref(), third.take(), &copy) {
@@ -678,6 +690,7 @@ fn measured(var: Var<'_>, kind: Kind<'_>) -> i32 {
         released,
         judge,
         provenance,
+        Attached::scripted(),
     );
     let locked = sealing.is_some();
     drop((copy, lines));

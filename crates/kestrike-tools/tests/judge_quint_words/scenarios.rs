@@ -458,7 +458,7 @@ pub(super) fn cases() -> Vec<Scenario> {
     );
     // A trace holds at most one state more than the case's `BOUND`, or its own count of states
     // where the case has no such constant.
-    let bound = reach.constants.split_once("\"BOUND\": \"");
+    let bound = reach.stated.split_once("\"BOUND\": \"");
     let limit = bound.map_or(4, |(_, rest)| {
         let digits = rest.split('"').next().unwrap_or_default();
         digits.parse::<usize>().expect("a bound counts") + 1
@@ -784,7 +784,7 @@ pub(super) fn shards() -> Vec<Scenario> {
             "a_host_shard_started_outside_its_window_is_a_tool_failure",
             2,
             format!(
-                "Quint shard 0's runner started at 2026-12-05T11:24:07+00:00, outside the 360 \
+                "Quint shard 0's runner started at 2026-12-05T11:24:07+00:00, outside the 410 \
                  minutes behind the second its run's name {HOST_NAME} states and the 5-minute \
                  clock slack"
             ),

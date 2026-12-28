@@ -468,6 +468,93 @@ fn a_sweep_that_accepted_no_root_is_recorded_with_its_cause_and_no_group_is_kill
 }
 
 #[test]
+fn the_copy_of_a_refused_sweep_is_redacted_whole_and_holds_no_part_of_a_split_value() {
+    if !alone("the_copy_of_a_refused_sweep_is_redacted_whole_and_holds_no_part_of_a_split_value") {
+        return;
+    }
+    let copied = |act: &str| {
+        let bench = Bench::new("");
+        bench.set("exit.sweep", "2");
+        bench.set("act.sweep", act);
+        bench.set("exit.sweep-status", "1");
+        let (complete, _) = bench.swept();
+        assert!(complete, "the record of exit 2 is the evidence");
+        bench.file("out/sweep-refusal.txt")
+    };
+    let filler = "y".repeat(1990);
+    let at_the_cut = format!("/usr/bin/printf 'held by /mnt/campaigns/secret %s\\n' {filler} >&2");
+    assert_eq!(
+        copied(&at_the_cut),
+        format!("y <path> {filler}\n"),
+        "2,021 code points with a path across the start of the last 2,000"
+    );
+
+    let (rest, line) = ("k".repeat(150), format!("/mnt/{}", "a".repeat(94)));
+    let at_the_read = format!(
+        "/usr/bin/printf 'refused at /mnt/campaigns/{rest}-secret\\n' >&2\n\
+         i=0; while [ $i -lt 79 ]; do echo '{line}' >&2; i=$((i+1)); done"
+    );
+    assert_eq!(
+        copied(&at_the_read),
+        "<path>\n".repeat(79),
+        "8,084 bytes, so the read of the last 8,000 starts inside the first line's path"
+    );
+    let whole = format!("i=0; while [ $i -lt 80 ]; do echo '{line}' >&2; i=$((i+1)); done");
+    assert_eq!(
+        copied(&whole),
+        "<path>\n".repeat(80),
+        "8,000 bytes, which the read holds whole"
+    );
+
+    let numbered = r#"/usr/bin/printf 'role arn:aws:sts::%s%s%s:assumed-role of {"uid": 1000}\n' 1234 5678 9012 >&2"#;
+    assert_eq!(
+        copied(numbered),
+        "role arn:aws:sts::<account>:assumed-role of {\"uid\": <user>}\n",
+        "an account number and a user's number under a quoted key"
+    );
+
+    let one_line = "/usr/bin/head -c 9000 /dev/zero | /usr/bin/tr '\\0' k >&2; echo >&2";
+    assert_eq!(
+        copied(one_line),
+        "unreadable: the last 8000 bytes hold no whole line",
+        "one line of 9,000 bytes and its line feed"
+    );
+}
+
+#[test]
+fn the_status_refusal_of_a_record_is_redacted_whole_and_cut_last() {
+    if !alone("the_status_refusal_of_a_record_is_redacted_whole_and_cut_last") {
+        return;
+    }
+    let refused = |act: &str| {
+        let bench = Bench::new("");
+        bench.set("exit.sweep", "2");
+        bench.set("exit.sweep-status", "1");
+        bench.set("act.sweep-status", act);
+        let (_, swept) = bench.swept();
+        swept.status_refusal.map(|refusal| refusal.to_string())
+    };
+    let filler = "y".repeat(1990);
+    let at_the_cut = format!("/usr/bin/printf 'held by /mnt/campaigns/secret %s\\n' {filler} >&2");
+    assert_eq!(
+        refused(&at_the_cut),
+        Some(format!("y <path> {filler}\n")),
+        "2,021 code points with a path across the start of the last 2,000"
+    );
+    let numbered = r#"/usr/bin/printf 'role arn:aws:sts::%s%s%s:assumed-role of {"uid": 1000}\n' 1234 5678 9012 >&2"#;
+    assert_eq!(
+        refused(numbered).as_deref(),
+        Some("role arn:aws:sts::<account>:assumed-role of {\"uid\": <user>}\n"),
+        "an account number and a user's number under a quoted key"
+    );
+    assert_eq!(
+        refused("echo 'no such root' >&2").as_deref(),
+        Some("no such root\n"),
+        "a refusal with no host value stands as the command wrote it"
+    );
+}
+
+#[test]
 fn each_later_rule_a_sweep_of_exit_0_breaks_leaves_the_run_incomplete() {
     if !alone("each_later_rule_a_sweep_of_exit_0_breaks_leaves_the_run_incomplete") {
         return;

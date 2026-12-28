@@ -132,8 +132,7 @@ fn hit(storage: &Storage<TestPlatform>, n: u8) {
     drop(lookup(&mut reader, &key(n), RETRIES).unwrap());
 }
 
-/// Sieve models retention-aware SIEVE within one domain with three
-/// switchable faults.
+/// Sieve models retention-aware SIEVE in one domain with switchable faults.
 #[derive(Clone)]
 struct Sieve {
     list: Vec<usize>,
@@ -145,6 +144,8 @@ struct Sieve {
     clear_retained: bool,
     /// Fault: a join that ends without reading credits the key's object.
     credit_failed: bool,
+    /// Fault: the hand may evict the newest member (`list[0]`) even when `pass > 1`.
+    take_newest: bool,
     /// Visits, visited-bit clears and visits to retained members during the
     /// last `evict` call.
     counts: (usize, usize, usize),
@@ -159,6 +160,7 @@ impl Sieve {
             reset_hand: false,
             clear_retained: false,
             credit_failed: false,
+            take_newest: false,
             counts: (0, 0, 0),
         }
     }
@@ -225,6 +227,8 @@ impl Sieve {
             } else if self.visited.remove(&at) {
                 self.counts.1 += 1;
                 cleared = true;
+            } else if at == self.list[0] && pass > 1 && !self.take_newest {
+                // When `pass > 1`, eviction skips the newest member on this visit.
             } else {
                 self.hand = self.head_side(at);
                 self.list.retain(|&s| s != at);
@@ -518,7 +522,7 @@ fn victim_sequences_match_the_sieve_oracle() {
                 Evict,
                 Evict,
             ],
-            slots(&[2, 4, 1, 3]),
+            slots(&[2, 1, 3, 4]),
         ),
         (
             "all visited",
@@ -559,6 +563,7 @@ fn victim_sequences_match_the_sieve_oracle() {
                 Publish(2),
                 Publish(3),
                 Publish(4),
+                Publish(5),
                 Hit(1),
                 Evict,
                 Invalidate(3),
@@ -597,7 +602,7 @@ fn victim_sequences_match_the_sieve_oracle() {
                 Evict,
                 Evict,
             ],
-            slots(&[2, 3, 1]),
+            slots(&[2, 1, 3]),
         ),
         (
             "bind at the head between calls",
@@ -610,13 +615,89 @@ fn victim_sequences_match_the_sieve_oracle() {
                 Evict,
                 Evict,
             ],
-            slots(&[2, 1, 3]),
+            slots(&[1, 2, 3]),
         ),
     ];
     for (name, ops, expected) in cases {
         let [engine, _, _, _] = replay(&ops);
         assert_eq!(engine, expected, "{name}");
     }
+}
+
+#[test]
+fn the_hand_passes_the_newest_member_while_another_member_is_linked() {
+    let storage = ready(8);
+    let slots: Vec<usize> = (1..=3).map(|n| publish(&storage, n)).collect();
+    hit(&storage, 1);
+    assert_eq!(victim(&evict(&storage)), Some(slots[1]));
+    assert_eq!(
+        domain(&storage).1,
+        slots[2] as u32,
+        "premise: the hand names the newest member"
+    );
+    let report = evict(&storage);
+    assert_eq!(
+        (victim(&report), report.visited, report.cleared),
+        (Some(slots[0]), 2, 0),
+        "at the hand: the step visits the newest member, keeps it and takes the oldest"
+    );
+    assert_eq!(
+        victim(&evict(&storage)),
+        Some(slots[2]),
+        "the one member linked is the victim"
+    );
+
+    let storage = ready(8);
+    let slots: Vec<usize> = (1..=2).map(|n| publish(&storage, n)).collect();
+    hit(&storage, 1);
+    let report = evict(&storage);
+    assert_eq!(
+        (victim(&report), report.visited, report.cleared),
+        (Some(slots[0]), 3, 1),
+        "behind one cleared bit: the step clears the oldest member's bit, keeps the newest and takes the \
+         oldest on its second pass"
+    );
+
+    let storage = ready(8);
+    let slots: Vec<usize> = (1..=3).map(|n| publish(&storage, n)).collect();
+    hit(&storage, 1);
+    hit(&storage, 2);
+    let report = evict(&storage);
+    assert_eq!(
+        (victim(&report), report.visited, report.cleared),
+        (Some(slots[0]), 4, 2),
+        "inside a walk: the first pass clears two bits and keeps the newest, and the second takes the \
+         oldest"
+    );
+}
+
+#[test]
+fn a_pass_that_keeps_the_newest_member_and_retains_every_other_member_ends_blocked() {
+    let storage = ready(8);
+    let mut reader = storage.register().unwrap();
+    let slots: Vec<usize> = (1..=3).map(|n| publish(&storage, n)).collect();
+    let mut leases: Vec<_> = [1, 2]
+        .map(|n| lookup(&mut reader, &key(n), RETRIES).unwrap())
+        .into();
+    let report = evict(&storage);
+    assert_eq!(
+        (report.commit, report.visited, report.held, report.cleared),
+        (None, 3, 2, 0),
+        "one pass of three visits, two of them to leased members: {report:?}"
+    );
+    assert!(
+        report.blocked_by_readers_or_io && !report.budget_exhausted,
+        "{report:?}"
+    );
+    drop(leases.pop());
+    let report = evict(&storage);
+    assert_eq!(
+        (victim(&report), report.visited, report.held, report.cleared),
+        (Some(slots[1]), 5, 2, 1),
+        "the first pass clears the released member's bit and keeps the newest, and the second pass \
+         takes the released member: {report:?}"
+    );
+    drop(leases);
 }
 
 /// Differential replay: generated histories over publication, hits,
@@ -667,22 +748,43 @@ fn joined_reads_train_sieve_only_on_success() {
     for (name, ops, unread) in [
         (
             "a failed join",
-            vec![Publish(1), Publish(2), JoinFailed(1), Evict],
+            vec![Publish(1), Publish(2), Publish(3), JoinFailed(1), Evict],
             true,
         ),
         (
             "an expired join",
-            vec![Publish(2), JoinExpired(1), Publish(3), Evict, Evict],
+            vec![
+                Publish(2),
+                JoinExpired(1),
+                Publish(3),
+                Publish(4),
+                Evict,
+                Evict,
+            ],
             true,
         ),
         (
             "a detached join",
-            vec![Publish(2), JoinDetached(1), Publish(3), Evict, Evict],
+            vec![
+                Publish(2),
+                JoinDetached(1),
+                Publish(3),
+                Publish(4),
+                Evict,
+                Evict,
+            ],
             true,
         ),
         (
             "a read join",
-            vec![Publish(2), JoinRead(1), Publish(3), Evict, Evict],
+            vec![
+                Publish(2),
+                JoinRead(1),
+                Publish(3),
+                Publish(4),
+                Evict,
+                Evict,
+            ],
             false,
         ),
     ] {
@@ -692,8 +794,22 @@ fn joined_reads_train_sieve_only_on_success() {
     }
     // The read join's hit keeps its version past the hand: the same history
     // with the follower detached unread evicts it second instead.
-    let read = victim_keys(&[Publish(2), JoinRead(1), Publish(3), Evict, Evict]);
-    let unread = victim_keys(&[Publish(2), JoinDetached(1), Publish(3), Evict, Evict]);
+    let read = victim_keys(&[
+        Publish(2),
+        JoinRead(1),
+        Publish(3),
+        Publish(4),
+        Evict,
+        Evict,
+    ]);
+    let unread = victim_keys(&[
+        Publish(2),
+        JoinDetached(1),
+        Publish(3),
+        Publish(4),
+        Evict,
+        Evict,
+    ]);
     assert_eq!(read, [Some(2), Some(3)], "the read version is kept");
     assert_eq!(unread, [Some(2), Some(1)], "the unread version goes second");
     // A failed join changes nothing: its key's object stays first in line.
@@ -762,6 +878,7 @@ fn controls_without_hand_repair_or_with_retained_clearing_disagree() {
         Publish(2),
         Publish(3),
         Publish(4),
+        Publish(5),
         Hit(1),
         Evict,
         Invalidate(3),
@@ -773,6 +890,7 @@ fn controls_without_hand_repair_or_with_retained_clearing_disagree() {
         Publish(1),
         Publish(2),
         Publish(3),
+        Publish(4),
         Hold(1),
         Evict,
         Hit(3),
@@ -781,6 +899,57 @@ fn controls_without_hand_repair_or_with_retained_clearing_disagree() {
     ];
     let [engine, _, clearing, _] = replay(&retained);
     assert_ne!(engine, clearing, "a history retained clearing must change");
+}
+
+#[test]
+fn control_an_oracle_that_takes_the_newest_member_disagrees_with_the_engine() {
+    let storage = ready(8);
+    let slots: Vec<usize> = (1..=2).map(|n| publish(&storage, n)).collect();
+    hit(&storage, 1);
+    let mut keeping = Sieve::new();
+    let mut taking = Sieve {
+        take_newest: true,
+        ..Sieve::new()
+    };
+    for sieve in [&mut keeping, &mut taking] {
+        sieve.insert(slots[0]);
+        sieve.insert(slots[1]);
+        sieve.hit(slots[0]);
+    }
+    let engine = victim(&evict(&storage));
+    let unleased = BTreeSet::new();
+    assert_eq!(
+        (engine, keeping.evict(&unleased)),
+        (Some(slots[0]), Some(slots[0])),
+        "the engine and the oracle clear the read member's bit, keep the newest member and take the \
+         read one"
+    );
+    assert_eq!(
+        taking.evict(&unleased),
+        Some(slots[1]),
+        "the oracle with the fault takes the newest member, so the comparison with the oracle decides \
+         this history"
+    );
+}
+
+#[test]
+#[should_panic(expected = "the engine's victim equals the oracle's after Evict")]
+fn negative_control_an_oracle_that_takes_the_newest_member_fails_the_comparison() {
+    let storage = ready(8);
+    let slots: Vec<usize> = (1..=2).map(|n| publish(&storage, n)).collect();
+    hit(&storage, 1);
+    let mut taking = Sieve {
+        take_newest: true,
+        ..Sieve::new()
+    };
+    taking.insert(slots[0]);
+    taking.insert(slots[1]);
+    taking.hit(slots[0]);
+    assert_eq!(
+        victim(&evict(&storage)),
+        taking.evict(&BTreeSet::new()),
+        "the engine's victim equals the oracle's after Evict"
+    );
 }
 
 /// All leased: one pass, every visit retained, no removal, the blocked flag
@@ -921,9 +1090,12 @@ fn an_allowance_ending_inside_a_run_stops_the_walk_at_its_last_funded_visit() {
     for leased in [false, true] {
         let storage = ready(8);
         let mut reader = storage.register().unwrap();
-        let slots: Vec<usize> = (1..=6).map(|n| publish(&storage, n)).collect();
-        // Without `leased` every member is hit; with it the five oldest keep
-        // a lease each and the newest is never looked up.
+        let slots: Vec<usize> = (1..=6 + u8::from(leased))
+            .map(|n| publish(&storage, n))
+            .collect();
+        // When `leased` is false, the test looks up all six members. When
+        // `leased` is true, the test looks up only the five oldest of seven
+        // members and retains their leases.
         let hits = if leased { 1..=5 } else { 1..=6 };
         let leases: Vec<_> = hits
             .map(|n| {
@@ -1118,13 +1290,14 @@ fn a_replacing_key_is_refused_with_the_attempt_intact() {
     let storage = ready(8);
     let slot = publish(&storage, 1);
     let other = publish(&storage, 2);
+    let newest = publish(&storage, 3);
     let attempt = super::attempt_tests::begin(&storage, &key(1)).unwrap();
     let report = evict(&storage);
     assert_eq!(report.commit, Some(Commit::Replacing));
     let records = super::attempt_tests::records(&storage);
     assert!(records.contains(&super::attempt_tests::live(attempt.serial())));
     hit(&storage, 1);
-    assert_eq!(domain(&storage).0, [other, slot]);
+    assert_eq!(domain(&storage).0, [newest, other, slot]);
     assert_eq!(victim(&evict(&storage)), Some(other));
     attempt.abort();
     super::attempt_tests::service(&storage);
@@ -1392,12 +1565,13 @@ fn a_held_shard_gate_leaves_the_candidate_linked() {
     let storage = ready(8);
     let first = publish(&storage, 1);
     let second = publish(&storage, 2);
+    let third = publish(&storage, 3);
     let guard = super::attempt_tests::gate(&storage).try_lock().unwrap();
     let report = evict(&storage);
     drop(guard);
     assert_eq!(report.commit, Some(Commit::Contended));
     let (members, hand, _, _) = domain(&storage);
-    assert_eq!(members, [second, first]);
+    assert_eq!(members, [third, second, first]);
     assert_eq!(hand, second as u32);
     // Revisited next lap: the hand's member first, then the refused one.
     assert_eq!(victim(&evict(&storage)), Some(second));
@@ -2073,4 +2247,52 @@ fn a_failed_write_mark_on_a_resident_word_poisons_the_selection_at_each_reading(
             );
         }
     }
+}
+
+thread_local! {
+    static HELD: std::cell::RefCell<Option<super::tables::PoolAccess<'static>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[test]
+fn a_mark_the_commit_parked_applies_at_the_call_s_end_once_the_gate_is_free() {
+    use super::evict::OBSERVE_COMMIT;
+
+    let storage: &'static Storage<TestPlatform> = Box::leak(Box::new(ready(8)));
+    let victim_slot = publish(storage, 1);
+    let other = publish(storage, 2);
+    STORAGE.with(|cell| cell.set(Some(storage)));
+    INTERPOSE_BEFORE_COMMIT.with(|hook| {
+        hook.set(Some(|| {
+            let storage = STORAGE.with(std::cell::Cell::get).unwrap();
+            HELD.with(|held| *held.borrow_mut() = storage.live_pool().unwrap().lock());
+        }))
+    });
+    OBSERVE_COMMIT.with(|cell| {
+        cell.set(Some(|_, commit| {
+            if commit.is_some() {
+                HELD.with(|held| drop(held.borrow_mut().take()));
+            }
+        }))
+    });
+    probe::arm();
+    let report = evict(storage);
+    let counts = probe::counts();
+    probe::disarm();
+    OBSERVE_COMMIT.with(|cell| cell.set(None));
+    let hooked = INTERPOSE_BEFORE_COMMIT
+        .with(std::cell::Cell::take)
+        .is_none();
+    assert!(hooked, "the commit ran behind the hook's hold");
+    assert_eq!(victim(&report), Some(victim_slot));
+    assert_eq!(
+        (report.mark_pending, report.stale_marks),
+        (false, 0),
+        "the call's end applied the mark"
+    );
+    assert_eq!((counts.gate_taken, counts.gate_busy), (2, 0));
+    assert_eq!(node(storage, victim_slot).state, DETACHED | EVICTED);
+    let (members, _, _, in_flight) = domain(storage);
+    assert_eq!((members, in_flight), (vec![other], 1));
+    assert_eq!(victim(&evict(storage)), Some(other));
 }

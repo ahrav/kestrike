@@ -243,7 +243,7 @@
 //!   `release_evicted` clears the evicted bit only when it is set. The linked bit is the single authority,
 //!   so each incarnation unlinks once and a stale park, which changes no bit
 //!   of the word, never unlinks the current occupant; a free slot is never
-//!   linked. A registered hit, scalar or batch element,
+//!   linked. A registered hit
 //!   records SIEVE's visited bit in the retain's exchange that takes its
 //!   right, and a refusal before the retain records nothing. No correctness
 //!   check reads the bit. The `policy` module states why a reused slot never
@@ -283,18 +283,14 @@
 //!   validity. The `expire` module states the rules.
 //! - [`Storage::maintain`] runs the persistent cycle Fills, Certify,
 //!   Reclaim, Expiry, Headroom (fill service, one certification call, slot
-//!   service, one expiry step and one headroom decision), each under a
-//!   persistent cursor that advances after its unit, behind a root gate
+//!   service, one expiry step and one or more headroom steps; the last three
+//!   do nothing while an attach is unfinished, and no headroom step runs
+//!   behind an expiry step of the same call that removed a resident), each
+//!   under a persistent cursor that advances after its unit, behind a root gate
 //!   distinct from the grace maintenance and close gates; busy inner gates
 //!   are counted and skipped. It reports the bytes of the full extents
 //!   Reclaim returned and the storage I/O the call debited, which is zero. It refuses below a minimum derived
-//!   from the configuration, does nothing at zero budget, and evicts only
-//!   while the domain has members and the volume's placeable units (each
-//!   free run's whole charges of the largest object's first extent) less
-//!   the escrow, clamped at zero, plus in-flight units, fall short of
-//!   `low_units`, or its free plus in-flight slots fall short of
-//!   `min_free_slots`; a domain whose remaining members are all held stops
-//!   without a victim. After close it delegates to the close service
+//!   from the configuration and does nothing at zero budget. After close it delegates to the close service
 //!   without taking its root gate. Watermarks are validated configuration
 //!   with no defaults; a storage without them refuses maintenance while
 //!   admission is open. The `maintain` module states the rules.
@@ -363,13 +359,6 @@
 //!   and the displaced object retires as a replaced incumbent. Invalidation
 //!   removes every visible object with the key's fingerprint, whichever key
 //!   it was published under, so it may remove another key's object as well.
-//! - A batch ([`Registration::lookup_batch`]) is the scalar lookup applied in
-//!   input order to `n <= BatchMax` keys and `n` empty caller-owned slots:
-//!   one pin, one set of attempts, one right and one witness per element,
-//!   with earlier leases kept across later refusals, and one structural
-//!   refusal before any element when the width, the lengths, an occupied
-//!   slot, the prepaid overhead or the cutoff forbids the call. The scalar
-//!   scratch is reused across elements.
 //! - An index pair is one 8-byte word: the key's 16-bit tag, a slot and the
 //!   low 16 bits of its incarnation. It names an [`AllocationId`] only when
 //!   the slot lies below the slot count and its current incarnation carries
@@ -612,6 +601,8 @@ mod anchor_certificate_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod anchor_grace_ledger_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+pub(crate) mod area_listing;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod arena_owner_refusal_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod attempt;
@@ -625,18 +616,6 @@ mod attempt_tests;
     not(loom)
 ))]
 mod barrier_tests;
-#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-mod batch;
-#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod batch_elements_tests;
-#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod batch_lookahead_tests;
-#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod batch_prepayment_tests;
-#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod batch_spent_budget_tests;
-#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod batch_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod begin_fill_gate_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -750,6 +729,8 @@ mod coverage_advance_refusal_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod coverage_hull_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod coverage_replay_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod fill_close_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod final_return_tests;
@@ -757,6 +738,8 @@ mod final_return_tests;
 mod finalize;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod first_pass_refusal_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+pub(crate) mod foreign_images;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod foreign_return_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -795,6 +778,8 @@ mod insert_summary_tests;
 mod invalidate_full_key_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod invalidate_refusal_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod invalidate_sparing_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod join;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -869,6 +854,8 @@ mod node_list_descriptor_tests;
 mod omitted_read_custody_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod oracle_custody_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod ordered_volume_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod os;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -909,6 +896,8 @@ mod pool_index_drops_tests;
 pub mod portable;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod prefetch;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod prefix_replay_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod prefix_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -973,6 +962,8 @@ mod register;
 mod register_close_pin_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod register_replay_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod rekey_index_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod release;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -1054,6 +1045,8 @@ mod stale_return_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod strength_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod suffix_replay_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod superseded_session_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod tables;
@@ -1095,6 +1088,10 @@ mod waiting_flag_refusal_tests;
 mod walk_link_tests;
 #[cfg(all(test, not(loom), target_os = "linux", target_pointer_width = "64"))]
 mod weak_memory_tests;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod window;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod window_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod witness_tests;
 mod word;
@@ -1146,8 +1143,6 @@ pub use attempt::{
     FillServiceReport,
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-pub use batch::{BatchError, BatchSlot};
-#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use builder::{Builder, PromiseError};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use cache::{Cache, CacheError};
@@ -1188,7 +1183,7 @@ pub use device::{
 pub use device::{
     AtomicsRefusal, AttachFacts, AttachedIdentity, Boundary, DeriveRefusal, IDENTIFY_LEN,
     IdentifyFacts, IdentifyMalformed, IdentifyRaw, IdentifyRecord, IdentifySnapshot,
-    NamespaceAtomics, NvmeVersion, PersistenceProfile, ProfileKind, ProfileRefusal,
+    NamespaceAtomics, NvmeVersion, PersistenceProfile, ProfileKind, ProfileRefusal, QueueGrant,
     TornWriteFields, TransferLimits, UnitSource, VolatileWriteCache, completion_is_durable,
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -1245,6 +1240,8 @@ pub(crate) use os::serialize_after_sample;
 pub(crate) use os::serialize_before_sample;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use os::{HugepageSize, LinuxPlatform, OsCode, Platform};
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use owner::READER_CAPTURE;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use owner::{PlacementReport, PoolReport, Storage};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -1282,16 +1279,19 @@ pub(crate) use recovery::SEALED_BLOCK_VERSION as RECOVERY_SEALED_VERSION;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::capture_tests::{
     ORACLES as CAPTURE_ORACLES, Standing as CaptureStanding, Stood as CaptureStood,
-    finish as finish_test_capture, mutate as capture_mutate,
+    finish as finish_test_capture, mutate as capture_mutate, pass_removed as capture_pass_removed,
     pass_standing as capture_pass_standing, recorded as capture_recorded,
 };
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::capture_trace::{CaptureOracle, CaptureTrace, TraceEvent};
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use recovery::checkpoint::READ_FORM as CHECKPOINT_READ_FORM;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::checkpoint::SlotLoad;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::checkpoint::{
-    CHUNKS_REFUSED as RECOVERY_CHUNKS_REFUSED, KEEP_SUPERSEDED as RECOVERY_KEEP_SUPERSEDED,
+    CHUNKS_REFUSED as RECOVERY_CHUNKS_REFUSED, COUNTED as RECOVERY_COUNTED,
+    KEEP_SUPERSEDED as RECOVERY_KEEP_SUPERSEDED, OWN_PAIR as RECOVERY_OWN_PAIR,
     PANIC as RECOVERY_PANIC, PER_WINDOW as RECOVERY_PER_WINDOW,
     REPLAY_PANIC as RECOVERY_REPLAY_PANIC, ROOM_REFUSED as RECOVERY_ROOM_REFUSED,
     SEAL_REFUSED as RECOVERY_SEAL_REFUSED, SKIP_UNCLASSIFIED as RECOVERY_SKIP_UNCLASSIFIED,
@@ -1299,8 +1299,13 @@ pub(crate) use recovery::checkpoint::{
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::checkpoint::{
-    LEAST_READ_FORM as CHECKPOINT_LEAST_READ_FORM, READ_FORM as CHECKPOINT_READ_FORM,
-    WRITTEN_FORM as CHECKPOINT_WRITTEN_FORM,
+    KEPT_VERSION as CHECKPOINT_KEPT_VERSION, KEYED_VERSION as CHECKPOINT_KEYED_VERSION,
+    LEAST_READ_FORM as CHECKPOINT_LEAST_READ_FORM, WRITTEN_FORM as CHECKPOINT_WRITTEN_FORM,
+    WRITTEN_VERSION as CHECKPOINT_WRITTEN_VERSION,
+};
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use recovery::delta::{
+    PAYLOAD_BLOCKS as SUFFIX_PAYLOAD_BLOCKS, payload_cap as suffix_payload_cap, room as delta_room,
 };
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::delta_replay::{PLANT as DELTA_REPLAY_PLANT, Plant as DeltaReplayPlant};
@@ -1311,6 +1316,10 @@ pub(crate) use recovery::io_share::IGNORE as IGNORE_SHARE;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::io_share::NO_RESERVE as NO_RESERVE_SHARE;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use recovery::look::first as first_look;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub use recovery::look::{HeldBack, Unwritten};
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::suffix::SuffixBacklog;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::suffix::SuffixRefusal;
@@ -1320,11 +1329,11 @@ pub(crate) use recovery::unwritten_tests::armed as unwritten_armed;
 pub use recovery::{
     AreaRefusal, CaptureConfig, CaptureEntry, CaptureError, CapturePolicy, CaptureStarted,
     EvictCause, FormatId, GuardedLoad, HostShare, LoadCause, LoadEvent, LoadLimits, LoadRefusal,
-    MetadataOutcome, Session, SessionRefusal, SideMark, Slot, TileRefusal, Unvisited, guarded_load,
-    load_guard,
+    MetadataOutcome, Session, SessionRefusal, SideList, SideMark, Slot, TileRefusal, Unvisited,
+    guarded_load, load_guard,
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-pub(crate) use recovery::{LSN_LIMIT, LSN_READ_LIMIT, Labeled};
+pub(crate) use recovery::{LSN_LIMIT, LSN_READ_LIMIT, Labeled, StoreLabel};
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::{
     next_session, restart_sessions, session_at, session_on, upcoming_session,
@@ -1347,24 +1356,26 @@ pub(crate) use shards::ShardImage;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use shards::ShardReport;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use slot::expired;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use tables::{SlotIndex, SlotState, TableInventory};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::Coded;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use volume::Counted;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::ENCODE_PANIC;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use volume::WarmSource;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::checkpoint::{Encode, Encoded, Leftovers, Panicked, UnitDone, UnitRefused};
-#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-pub(crate) use volume::contain;
 #[cfg(all(test, not(loom), target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::helpers_run_on_one_thread;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use volume::{
     AttachError, Basis, ChainMember, ChainShort, ControlRefusal, CpuSet, Fenced, GateRefusal,
     GateStep, GeometryRefusal, Grant, KeyReadError, LoadedEnds, MAX_CPUS, MAX_READ_AHEAD,
-    NextStart, OpenReason, PhaseReport, PlanMember, PlanShort, RECOVERY_PHASES,
+    MemberCount, NextStart, OpenReason, PhaseReport, PlanMember, PlanShort, RECOVERY_PHASES,
     RECOVERY_TRANSITIONS, ReadEvent, ReadOp, ReadRefusal, ReadRefused, ReadStatus, RecordShort,
     RecoveryLimits, RecoveryPhase, RecoveryReport, StartRefusal, TickConfig, TickReport,
     Transition, ValidatedChunk, VerifiedReadInfo, Volume, VolumeConfig, VolumeGeometry,
@@ -1373,7 +1384,9 @@ pub use volume::{
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::{Bomb, Bound, Dropped, INLINE_RECOVERY, PARK_RECOVERY};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-pub(crate) use volume::{JoinedRefusal, KeyRead};
+pub(crate) use volume::{ChunkFold, contain};
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use volume::{Holder, JoinedRefusal, KeyRead};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::{ReadShape, ReadSpan};
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -1396,6 +1409,8 @@ pub(crate) use volume::lapse_plant;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::next_start_tests as next_start_fixture;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use volume::place_lower_root;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::reclaim_plant;
 #[cfg(all(
     any(test, feature = "measure"),
@@ -1412,7 +1427,7 @@ pub(crate) use volume::write_guard;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use volume::{
     AuthorityRefusal, AuthorityReport, BootClock, HoldState, PolledRefusal, PolledReport,
-    RegistrantJudgment, ServingAuthority, ServingClock,
+    RegistrantJudgment, ReportCounts, ServingAuthority, ServingClock,
 };
 #[cfg(all(
     any(test, feature = "measure"),

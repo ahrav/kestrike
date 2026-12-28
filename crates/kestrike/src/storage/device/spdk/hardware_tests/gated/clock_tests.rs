@@ -107,13 +107,27 @@ fn the_shipped_provider_s_arguments_and_contract_are_the_soak_s() {
     let bracket = assigned(soak, "const CLOCK_BRACKET_NS: u64 = ");
     assert_eq!((attempts, bracket), (u64::from(READ_ATTEMPTS), BRACKET_NS));
     let open = "SegmentV2::open_waiting(\n        Path::new(DEFAULT_SEGMENT),\n        Path::new(DEFAULT_MARKER),\n        \
-                CLOCK.scale,\n        CLOCK_READ_ATTEMPTS,\n        CLOCK_BRACKET_NS,\n        clock_wait,\n        Serving::requested,\n        CLOCK.max_uncertainty_ns,\n    )";
+                CLOCK.scale,\n        CLOCK_READ_ATTEMPTS,\n        CLOCK_BRACKET_NS,\n        wait,\n        Serving::requested,\n        CLOCK.max_uncertainty_ns,\n    )";
     assert_eq!(soak.matches("SegmentV2::open_waiting(").count(), 1);
     assert!(soak.contains(open), "the soak's open");
+    assert!(
+        soak.contains("match owner_clock(clock_wait) {"),
+        "the soak's start reads through that open"
+    );
+    let cell = include_str!("../cell/binding.rs");
+    let opens = "SegmentV2::open_waiting(\n        segment,\n        marker,\n        CLOCK.scale,\n        \
+                 CLOCK_READ_ATTEMPTS,\n        CLOCK_BRACKET_NS,\n        crate::storage::portable::START_WAIT,\n        \
+                 stopped,\n        CLOCK.max_uncertainty_ns,\n    )";
+    assert_eq!(cell.matches("SegmentV2::open_waiting(").count(), 1);
+    assert!(cell.contains(opens), "the cell's open");
     let own = include_str!("clock.rs");
-    let opens = "SegmentV2::open_waiting(";
-    assert_eq!(own.matches("SegmentV2::open_waiting(").count(), 1);
-    assert!(own.contains(opens), "this module's open");
+    let through = "super::super::cell::binding::segment_at(segment, marker, &|| false)?";
+    assert_eq!(own.matches("SegmentV2::open_waiting(").count(), 0);
+    assert_eq!(
+        own.matches(through).count(),
+        1,
+        "this module opens through it"
+    );
     let paths = "opened_at(Path::new(DEFAULT_SEGMENT), Path::new(DEFAULT_MARKER))";
     assert_eq!(
         own.matches("opened_at(").count(),
@@ -1025,6 +1039,7 @@ fn the_owner_command_exits_2_ahead_of_its_custody_for_an_unknown_word_and_for_an
         "storage::device::spdk::hardware_tests::gated::clock_tests::the_owner_command_exits_2_ahead_of_its_custody_for_an_unknown_word_and_for_another_clock_s_directory",
         std::time::Duration::from_secs(120),
         || {
+            custody::refuse_hugepages();
             let caller = (own_euid(), (0, &host));
             let ran = |cycle: &Cycle| {
                 let log = custody::Log::default();

@@ -113,6 +113,11 @@ impl Role {
     /// past the spacing. After a refresh it reads `clock` again and checks
     /// the credentials against that reading.
     ///
+    /// A refresh whose wait is zero under `deadline` fails as `TimedOut`
+    /// and leaves the last refresh's deadline and start in place: the
+    /// deadline check compares against that deadline and the spacing
+    /// check measures from that start.
+    ///
     /// # Errors
     ///
     /// `keys` returns the refresh's error kind, `InvalidData` for a fetched
@@ -140,9 +145,15 @@ impl Role {
         });
         let attempted = left.is_some() && (self.attempted == Some(deadline) || spaced);
         if left.is_none_or(|left| left < REFRESH_MARGIN) && !attempted {
-            self.attempted = Some(deadline);
-            self.begun = Some(now);
-            let refreshed = self.refresh(deadline, left.is_some());
+            let start = Instant::now();
+            let wait = refresh_wait(deadline.saturating_duration_since(start), left.is_some());
+            let refreshed = if wait.is_zero() {
+                Err(io::ErrorKind::TimedOut)
+            } else {
+                self.attempted = Some(deadline);
+                self.begun = Some(now);
+                self.refresh(start + wait)
+            };
             now = clock.now();
             match refreshed.and_then(|held| {
                 if held.remaining(now).is_zero() {
@@ -187,13 +198,7 @@ impl Role {
         }
     }
 
-    fn refresh(&mut self, deadline: Instant, held: bool) -> Refreshed {
-        let start = Instant::now();
-        let wait = refresh_wait(deadline.saturating_duration_since(start), held);
-        if wait.is_zero() {
-            return Err(io::ErrorKind::TimedOut);
-        }
-        let cutoff = start + wait;
+    fn refresh(&mut self, cutoff: Instant) -> Refreshed {
         if let Some(running) = self.running.take() {
             match collect(&running, cutoff) {
                 None => {

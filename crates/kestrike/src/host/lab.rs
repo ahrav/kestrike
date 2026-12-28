@@ -90,10 +90,7 @@
 //! answers: a change of provider, and a volume whose history is not known, start on a wiped volume and an
 //! emptied store.
 //!
-//! Each run's record states two limits of the soak's file store:
-//!
-//! - A slot whose writeback failed can be read back from the page cache as durable by a later descriptor.
-//! - A create whose directory sync failed is followed by exact writes that sync the record's file alone.
+//! Before each cycle, the operator wipes the volume's entire metadata prefix.
 //!
 //! A store request that ended unknown ends the lab cycle, and the next cycle starts with a reset.
 //!

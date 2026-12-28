@@ -62,10 +62,10 @@ use super::binder_tests::{
     ALLOWLISTED, PEERS, bind_eni, neighbors_untouched, new_binder, observed, untouched,
 };
 use super::eni::{Eni, EniError, NetState};
-use super::fake_links;
+use super::fake_links::{self, Address};
 use super::fixture::{
-    BDF, ENI, ENI_BDF, ENS6_ADDRESS, FakeKernel, FakeMetadata, Fixture, ROUTE_READ, VOLUME,
-    output_quiet, status_quiet, temp_base, tmpfs_or_temp_dir,
+    BDF, ENI, ENI_BDF, FakeKernel, FakeMetadata, Fixture, ROUTE_READ, VOLUME, output_quiet,
+    status_quiet, temp_base, tmpfs_or_temp_dir,
 };
 use super::host::{Fed, Host, Kernel, Started, SysfsKernel};
 use super::kind::DeviceRequest;
@@ -125,13 +125,31 @@ pub(super) struct Attribute {
     pub(super) name: &'static str,
     pub(super) outputs: &'static [(&'static str, &'static str)],
     pub(super) inet6: Option<&'static str>,
+    pub(super) device: Option<fn() -> String>,
     pub(super) detail: &'static str,
 }
 
-const SHOW_ADDR: &str = "ip -4 -o addr show dev ens6";
+impl Attribute {
+    pub(super) fn planted(&self) -> Vec<(String, String)> {
+        let texts = (self.outputs.iter())
+            .map(|(command, output)| ((*command).to_owned(), (*output).to_owned()));
+        let device = (self.device).map(|device| (fake_links::address_listing("ens6"), device()));
+        texts.chain(device).collect()
+    }
+}
+
+fn leased() -> Address {
+    Address::inet("10.0.1.5", 24, "ens6")
+        .metric(1003)
+        .broadcast("10.0.1.255")
+}
+
+fn listed(link: &fake_links::Link, address: Address) -> String {
+    fake_links::addressed(link, &[address])
+}
+
 const SHOW_ROUTE: &str = "ip -4 -o route show table all dev ens6";
 const SHOW_RULE: &str = "ip -4 -o rule show";
-const SHOW_LINK: &str = "ip -6 -o link show dev ens6";
 const SHOW_ROUTE6: &str = "ip -6 -o route show table all dev ens6";
 const SHOW_RULE6: &str = "ip -6 -o rule show";
 const MAIN_ROUTE: &str = "10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003\n";
@@ -142,47 +160,46 @@ pub(super) const LINK_LOCAL: &str = "fe800000000000000000000000000005 03 40 20 8
 pub(super) const ATTRIBUTES: [Attribute; 13] = [
     Attribute {
         name: "scope",
-        outputs: &[(
-            SHOW_ADDR,
-            "3: ens6    inet 10.0.1.5/24 metric 1003 brd 10.0.1.255 scope link ens6\n",
-        )],
+        outputs: &[],
         inet6: None,
+        device: Some(|| listed(&fake_links::ens6(), leased().scope("253"))),
         detail: "scope",
     },
     Attribute {
         name: "label",
-        outputs: &[(
-            SHOW_ADDR,
-            "3: ens6    inet 10.0.1.5/24 metric 1003 brd 10.0.1.255 scope global ens6:x\n",
-        )],
+        outputs: &[],
         inet6: None,
+        device: Some(|| listed(&fake_links::ens6(), leased().label("ens6:x"))),
         detail: "label",
     },
     Attribute {
         name: "peer",
-        outputs: &[(
-            SHOW_ADDR,
-            "3: ens6    inet 10.0.1.5 peer 10.0.1.6/32 scope global ens6\n",
-        )],
+        outputs: &[],
         inet6: None,
+        device: Some(|| {
+            let peered = Address::inet("10.0.1.5", 32, "ens6").peer("10.0.1.6");
+            listed(&fake_links::ens6(), peered)
+        }),
         detail: "peer",
     },
     Attribute {
         name: "deprecated",
-        outputs: &[(
-            SHOW_ADDR,
-            "3: ens6    inet 10.0.1.5/24 metric 1003 brd 10.0.1.255 scope global deprecated dynamic ens6\\       valid_lft 3000sec preferred_lft 0sec\n",
-        )],
+        outputs: &[],
         inet6: None,
+        device: Some(|| {
+            let deprecated = leased()
+                .flag("deprecated")
+                .flag("dynamic")
+                .lifetimes(3000, 0);
+            listed(&fake_links::ens6(), deprecated)
+        }),
         detail: "deprecated",
     },
     Attribute {
         name: "unrecognized-word",
-        outputs: &[(
-            SHOW_ADDR,
-            "3: ens6    inet 10.0.1.5/24 metric 1003 brd 10.0.1.255 scope global tentative ens6\n",
-        )],
+        outputs: &[],
         inet6: None,
+        device: Some(|| listed(&fake_links::ens6(), leased().flag("tentative"))),
         detail: "addresses",
     },
     Attribute {
@@ -192,6 +209,7 @@ pub(super) const ATTRIBUTES: [Attribute; 13] = [
             "10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003\n10.8.0.0/16 via 10.0.1.1 table 7\n",
         )],
         inet6: None,
+        device: None,
         detail: "routes",
     },
     Attribute {
@@ -201,6 +219,7 @@ pub(super) const ATTRIBUTES: [Attribute; 13] = [
             "10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003\nlocal 10.0.1.9 table local proto kernel scope host src 10.0.1.5\n",
         )],
         inet6: None,
+        device: None,
         detail: "routes",
     },
     Attribute {
@@ -210,6 +229,7 @@ pub(super) const ATTRIBUTES: [Attribute; 13] = [
             "0:\tfrom all lookup local\n32765:\tfrom 10.0.1.5 lookup 7\n32766:\tfrom all lookup main\n",
         )],
         inet6: None,
+        device: None,
         detail: "rules",
     },
     Attribute {
@@ -219,27 +239,29 @@ pub(super) const ATTRIBUTES: [Attribute; 13] = [
             "0:\tfrom all lookup local\n32765:\tfrom all iif ens6 lookup 7\n32766:\tfrom all lookup main\n",
         )],
         inet6: None,
+        device: None,
         detail: "rules",
     },
     Attribute {
         name: "rule-altname",
-        outputs: &[
-            (
-                SHOW_LINK,
-                "3: ens6: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 9001 qdisc mq state UP mode DEFAULT group default qlen 1000\\    link/ether 0a:11:22:33:44:55 brd ff:ff:ff:ff:ff:ff\\    altname enp0s6\n",
-            ),
-            (
-                SHOW_RULE,
-                "0:\tfrom all lookup local\n32765:\tfrom all oif enp0s6 lookup 7\n32766:\tfrom all lookup main\n",
-            ),
-        ],
+        outputs: &[(
+            SHOW_RULE,
+            "0:\tfrom all lookup local\n32765:\tfrom all oif enp0s6 lookup 7\n32766:\tfrom all lookup main\n",
+        )],
         inet6: None,
+        device: Some(|| {
+            listed(
+                &fake_links::ens6().altname("enp0s6"),
+                fake_links::ens6_address(),
+            )
+        }),
         detail: "rules",
     },
     Attribute {
         name: "ipv6-beyond-link-local",
         outputs: &[],
         inet6: Some("fec00000000000000000000000000005 03 40 40 80     ens6\n"),
+        device: None,
         detail: "ipv6",
     },
     Attribute {
@@ -249,6 +271,7 @@ pub(super) const ATTRIBUTES: [Attribute; 13] = [
             "fe80::/64 proto kernel metric 256 pref medium\n2001:db8::/64 table 7 metric 1024 pref medium\n",
         )],
         inet6: None,
+        device: None,
         detail: "routes",
     },
     Attribute {
@@ -258,6 +281,7 @@ pub(super) const ATTRIBUTES: [Attribute; 13] = [
             "0:\tfrom all lookup local\n32765:\tfrom all iif ens6 lookup 7\n32766:\tfrom all lookup main\n",
         )],
         inet6: None,
+        device: None,
         detail: "rules",
     },
 ];
@@ -595,12 +619,12 @@ fn refused_with(attribute: &Attribute, result: &Result<Mappings, BindError>) -> 
 fn refused_at_first_capture(attribute: &'static Attribute) {
     let fixture = scripted_fixture();
     let binder = new_binder(&fixture);
-    for (command, output) in attribute.outputs {
+    for (command, output) in attribute.planted() {
         binder
             .kernel
             .outputs
             .borrow_mut()
-            .insert((*command).into(), Some((*output).into()));
+            .insert(command, Some(output));
     }
     let line = attribute.inet6.unwrap_or_default();
     fixture.file(
@@ -625,11 +649,11 @@ fn refused_at_first_capture(attribute: &'static Attribute) {
 fn refused_between_captures(attribute: &'static Attribute) {
     let fixture = scripted_fixture();
     let binder = new_binder(&fixture);
-    for (command, output) in attribute.outputs {
-        let first = binder.kernel.outputs.borrow().get(*command).cloned();
+    for (command, output) in attribute.planted() {
+        let first = binder.kernel.outputs.borrow().get(&command).cloned();
         binder.kernel.queued.borrow_mut().insert(
-            (*command).into(),
-            [first.unwrap_or(Some(String::new())), Some((*output).into())].into(),
+            command,
+            [first.unwrap_or(Some(String::new())), Some(output)].into(),
         );
     }
     let table = fixture.root.join("proc/thread-self/net/if_inet6");
@@ -682,9 +706,16 @@ fn supported_bind_and_release() {
     let binder = new_binder(&fixture);
     let mut outputs = binder.kernel.outputs.borrow_mut();
     outputs.insert(
-        SHOW_ADDR.into(),
-        Some(format!(
-            "{ENS6_ADDRESS}3: ens6    inet 10.0.1.6/24 brd 10.0.1.255 scope global secondary noprefixroute ens6\\       valid_lft forever preferred_lft forever\n"
+        fake_links::address_listing("ens6"),
+        Some(fake_links::addressed(
+            &fake_links::ens6(),
+            &[
+                fake_links::ens6_address(),
+                Address::inet("10.0.1.6", 24, "ens6")
+                    .broadcast("10.0.1.255")
+                    .flag("secondary")
+                    .flag("noprefixroute"),
+            ],
         )),
     );
     outputs.insert(
@@ -758,12 +789,12 @@ fn release_restores_what_the_record_holds() {
         .unwrap();
     for name in ["label", "other-table", "rule-address", "ipv6-other-table"] {
         let attribute = ATTRIBUTES.iter().find(|a| a.name == name).unwrap();
-        for (command, output) in attribute.outputs {
+        for (command, output) in attribute.planted() {
             binder
                 .kernel
                 .outputs
                 .borrow_mut()
-                .insert((*command).into(), Some((*output).into()));
+                .insert(command, Some(output));
         }
     }
     fixture.file(
@@ -1235,11 +1266,7 @@ fn snapshot(eni: &str, before: bool) -> Vec<String> {
         ("route4", &["-j", "-4", "route", "show", "table", "all"]),
         ("route6", &["-j", "-6", "route", "show", "table", "all"]),
     ] {
-        let output = run("ip", args);
-        let Ok(Value::Array(items)) = serde_json::from_str(&output) else {
-            panic!("ip {args:?} prints a JSON array: {output}");
-        };
-        for item in items {
+        for item in dumped(args) {
             entries.push(format!("{kind} {}", normalize(item, eni, before)));
         }
     }
@@ -1359,13 +1386,19 @@ fn holders(routes: &[Value], destination: &str, metric: u64) -> Vec<(String, Opt
         .collect()
 }
 
+/// The entries one `ip -j` dump prints, where `args` holds every word
+/// behind `ip`, `-j` among them.
+fn dumped(args: &[&str]) -> Vec<Value> {
+    let output = run("ip", args);
+    let Ok(Value::Array(entries)) = serde_json::from_str(&output) else {
+        panic!("ip {args:?} prints a JSON array: {output}");
+    };
+    entries
+}
+
 /// The namespace's main-table IPv4 routes, as one `ip -j` dump prints them.
 fn main_routes() -> Vec<Value> {
-    let output = run("ip", &["-j", "-4", "route", "show", "table", "main"]);
-    let Ok(Value::Array(routes)) = serde_json::from_str(&output) else {
-        panic!("ip prints a JSON array: {output}");
-    };
-    routes
+    dumped(&["-j", "-4", "route", "show", "table", "main"])
 }
 
 /// What `ip` prints on standard error for `command`, which must fail.
@@ -1617,7 +1650,9 @@ fn a_namespace_round_trips_onto_a_renamed_device() {
 
 /// A kernel whose next `ip -batch -` applies only its first `keep`
 /// commands and then fails, as `ip` stops at a failed command; every other
-/// call goes to the system kernel.
+/// call goes to the system kernel, but for a run that holds a file, which
+/// the trait's body refuses: no `Partial` reaches one, because its replay
+/// fails at the cut.
 struct Partial {
     real: SysfsKernel,
     keep: Cell<Option<usize>>,
@@ -1690,6 +1725,17 @@ impl Kernel for Partial {
         stdout: Option<usize>,
     ) -> io::Result<Box<dyn Started + 'k>> {
         self.real.start_listing(program, args, stdout)
+    }
+
+    /// A settled listing run is the real kernel's settled listing run,
+    /// which runs `ip` again until two runs in a row agree and hold each
+    /// line of the runs before them.
+    fn start_settled_listing<'k>(
+        &'k self,
+        program: &str,
+        args: &[&str],
+    ) -> io::Result<Box<dyn Started + 'k>> {
+        self.real.start_settled_listing(program, args)
     }
 
     fn solicit(&self, netdev: &str, hop: Ipv4Addr) -> io::Result<()> {
@@ -1816,12 +1862,17 @@ fn a_namespace_custom_label_refuses_the_capture() {
 /// Each unrepresented attribute set in the real kernel refuses the capture
 /// with the detail that names it, IPv6 routes and rules and rules naming
 /// the device's altname included, and removing it admits the device again.
+/// Ahead of them, while the namespace holds no IPv6 address, an IPv6 route
+/// that the kernel lists and no listing's `table` word shows refuses with
+/// `tables`, and its removal admits the device
+/// ([`an_ipv6_route_refuses_in_a_namespace_with_no_ipv6_address`]).
 #[test]
 #[ignore = "needs the disposable QEMU guest namespace campaign with ip, unshare, mount and umount"]
 fn a_namespace_refuses_each_unrepresented_attribute() {
     in_namespace(
         "bind::network_tests::a_namespace_refuses_each_unrepresented_attribute",
         |namespace| {
+            an_ipv6_route_refuses_in_a_namespace_with_no_ipv6_address(namespace);
             ip(&format!(
                 "link add d0 address {MAC} type dummy
                  link property add dev d0 altname eniA
@@ -2050,6 +2101,172 @@ fn a_namespace_refuses_each_unrepresented_attribute() {
             }
         },
     );
+}
+
+/// The IPv6 routes of every table of the child's namespace, as one `ip -j`
+/// dump prints them: a route outside the main table holds a `table` member.
+fn routes6() -> Vec<Value> {
+    dumped(&["-j", "-6", "route", "show", "table", "all"])
+}
+
+/// The lines of the kernel's own listing of the routes of every IPv6 table
+/// of the calling thread's namespace that are none of the entries the
+/// kernel keeps at a table's root. A root's entry is read here in every
+/// word but its reference count: the destination `::/0`, no source, no
+/// gateway, the metric `ffffffff`, a use count of zero, the flags of a
+/// reject route with no next hop and the loopback device.
+///
+/// # Panics
+///
+/// `listed_routes6` panics where the listing cannot be read or holds no
+/// root's entry.
+fn listed_routes6() -> Vec<String> {
+    let listing = fs::read_to_string("/proc/thread-self/net/ipv6_route").unwrap();
+    let zero = "0".repeat(32);
+    let root = |line: &&str| {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        let [
+            destination,
+            "00",
+            source,
+            "00",
+            gateway,
+            metric,
+            _,
+            used,
+            flags,
+            "lo",
+        ] = fields[..]
+        else {
+            return false;
+        };
+        [destination, source, gateway] == [zero.as_str(); 3]
+            && [metric, used, flags] == ["ffffffff", "00000000", "00200200"]
+    };
+    assert!(
+        listing.lines().any(|line| root(&line)),
+        "premise: the kernel lists the entry at a table's root: {listing:?}"
+    );
+    (listing.lines().filter(|line| !root(line)))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The capture's answers in a namespace that holds no IPv6 address, on a
+/// real kernel: the namespace's loopback is down and the ENI's address
+/// generation is off. The capture judges the IPv6 listings of such a
+/// namespace by the kernel's own listing of its IPv6 routes, and each step
+/// holds, beside the capture's answer, what that listing and an
+/// independent `ip -j` dump print. The steps start in a namespace with no
+/// device but its loopback and leave it so.
+///
+/// With the ENI down the namespace holds no IPv6 route: the kernel lists
+/// the entries at its tables' roots alone, and the capture returns the
+/// record. An `unreachable` route then stands in the main table, on the
+/// loopback device by the kernel's own choice and with the flags of a
+/// root's entry, so no route of the namespace lists a table while the
+/// kernel lists a route: the capture refuses with `tables`, where a
+/// capture that asked nothing of such listings would return the record.
+/// With the ENI up the kernel holds its `multicast ff00::/8` in the local
+/// table and the namespace still no address: that route lists its table,
+/// so the capture returns a record with the `unreachable` route standing.
+/// A route the ENI gains in the main table then refuses with `routes`, and
+/// with that route gone, the ENI down and the `unreachable` route removed,
+/// the capture returns the first record again.
+fn an_ipv6_route_refuses_in_a_namespace_with_no_ipv6_address(namespace: &Namespace) {
+    let addresses = || fs::read_to_string("/proc/thread-self/net/if_inet6").unwrap();
+    // Whether an `ip -j` dump holds a route to `dst` on `dev` that lists `table`.
+    let dumped_as = |dumped: &[Value], dst: &str, dev: &str, table: Option<&str>| {
+        dumped.iter().any(|route| {
+            ["dst", "dev", "table"].map(|key| route.get(key).and_then(Value::as_str))
+                == [Some(dst), Some(dev), table]
+        })
+    };
+    // Whether the kernel's listing holds a route to `route`, its destination and prefix length in
+    // the listing's words, that ends in `end`.
+    let listed_as = |listed: &[String], route: &str, end: &str| {
+        (listed.iter()).any(|line| line.starts_with(route) && line.ends_with(end))
+    };
+    ip(&format!(
+        "link add d0 address {MAC} type dummy
+         link set d0 addrgenmode none
+         addr add 10.0.1.5/24 dev d0"
+    ));
+    assert_eq!(
+        (addresses(), routes6(), listed_routes6()),
+        (String::new(), Vec::new(), Vec::new()),
+        "premise: the namespace holds no IPv6 address and no IPv6 route"
+    );
+    let first = namespace.capture("d0");
+    assert!(
+        first.is_ok(),
+        "beside the entries at the tables' roots alone: {first:?}"
+    );
+    ip("-6 route add unreachable 2001:db8:9::/64");
+    let (dumped, listed) = (routes6(), listed_routes6());
+    assert!(
+        addresses().is_empty()
+            && dumped.len() == 1
+            && dumped_as(&dumped, "2001:db8:9::/64", "lo", None),
+        "premise: the namespace holds no IPv6 address, and its one IPv6 route lists no table: \
+         {dumped:?}"
+    );
+    assert!(
+        listed.len() == 1
+            && listed_as(
+                &listed,
+                "20010db8000900000000000000000000 40 ",
+                " 00200200       lo"
+            ),
+        "premise: the kernel lists that route alone beside its tables' roots, on the loopback \
+         device with the flags of a root's entry: {listed:?}"
+    );
+    assert_eq!(
+        namespace.capture("d0"),
+        Err(EniError::Unverifiable("tables")),
+        "beside a main-table route the kernel lists as {listed:?} and ip as {dumped:?}"
+    );
+    ip("link set d0 up");
+    let (dumped, listed) = (routes6(), listed_routes6());
+    assert!(
+        addresses().is_empty()
+            && dumped_as(&dumped, "ff00::/8", "d0", Some("local"))
+            && dumped_as(&dumped, "2001:db8:9::/64", "lo", None),
+        "premise: the ENI, up with no IPv6 address, holds the kernel's multicast entry in the \
+         local table beside the unreachable route: {dumped:?}"
+    );
+    assert!(
+        listed_as(&listed, "ff000000000000000000000000000000 08 ", " d0"),
+        "premise: the kernel lists the ENI's multicast entry: {listed:?}"
+    );
+    let up = namespace.capture("d0");
+    assert!(
+        up.as_ref().is_ok_and(|net| net.up),
+        "beside a route that lists its table: {up:?}"
+    );
+    ip("-6 route add 2001:db8:1::/64 dev d0");
+    let (dumped, listed) = (routes6(), listed_routes6());
+    assert!(
+        dumped_as(&dumped, "2001:db8:1::/64", "d0", None)
+            && listed_as(&listed, "20010db8000100000000000000000000 40 ", " d0"),
+        "premise: the ENI gained a main-table route, which ip dumps as {dumped:?} and the kernel \
+         lists as {listed:?}"
+    );
+    assert_eq!(
+        namespace.capture("d0"),
+        Err(EniError::Unverifiable("routes")),
+        "a main-table route the ENI gained, beside listings of every table"
+    );
+    ip("-6 route del 2001:db8:1::/64 dev d0
+        link set d0 down
+        -6 route del unreachable 2001:db8:9::/64");
+    assert_eq!(
+        (addresses(), routes6(), listed_routes6()),
+        (String::new(), Vec::new(), Vec::new()),
+        "premise: the namespace holds no IPv6 address and no IPv6 route again"
+    );
+    assert_eq!(namespace.capture("d0"), first);
+    ip("link del d0");
 }
 
 /// Runs every namespace case of the inventory, each in its own child.

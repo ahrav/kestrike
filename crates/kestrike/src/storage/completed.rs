@@ -36,7 +36,7 @@
 //! intended cause (E0599 missing method) for a reader, and
 //! `cargo +nightly test --doc` verifies them.
 
-use super::allocation::{AllocationId, Owned, abandon};
+use super::allocation::{AllocationId, Departure, Owned, abandon};
 use super::budget::BudgetExhausted;
 use super::extent::ExtentLocator;
 use super::gate::GateError;
@@ -153,7 +153,7 @@ impl<P: Platform> Completed<'_, P> {
         let Some(pool) = self.storage.live_pool() else {
             return true;
         };
-        abandon(pool, self.id, Owned::Resident, 0, false, None).1
+        abandon(pool, self.id, Owned::Resident, 0, Departure::Unmapped, None).1
     }
 }
 

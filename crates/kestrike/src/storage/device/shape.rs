@@ -17,6 +17,7 @@ use super::arena::BufferArena;
 use super::config::PoolKind;
 use super::disk::Disk;
 use super::geometry::DeviceGeometry;
+use super::identify::AttachFacts;
 use super::table::{TableError, check_geometry};
 use crate::bind::DeviceKind;
 
@@ -104,6 +105,12 @@ impl AttachShape {
         table_depth: 16,
         metadata_commands: 1,
         write_join: 0,
+    };
+
+    /// `HDD` limits each joined write command to one buffer (256 KiB).
+    pub const HDD: Self = Self {
+        write_join: EXTENT_CHARGE_LIMIT as u32,
+        ..Self::EBS
     };
 
     /// # Errors
@@ -224,10 +231,25 @@ impl AttachShape {
         }
     }
 
+    pub(crate) const fn queue_pairs(kind: DeviceKind) -> u32 {
+        match kind {
+            DeviceKind::Nvme => 2,
+            DeviceKind::Ebs | DeviceKind::Hdd => 1,
+        }
+    }
+
+    pub(crate) const fn queue_entries(kind: DeviceKind) -> Option<u32> {
+        match kind {
+            DeviceKind::Nvme => Some(1024),
+            DeviceKind::Ebs | DeviceKind::Hdd => None,
+        }
+    }
+
     pub(crate) const fn expected(kind: DeviceKind, chunk: u32) -> Self {
-        match Self::select(Self::expected_grant(kind), chunk) {
-            Ok(shape) => shape,
-            Err(_) => Self::EBS,
+        match (kind, Self::select(Self::expected_grant(kind), chunk)) {
+            (DeviceKind::Hdd, Ok(_)) => Self::HDD,
+            (_, Ok(shape)) => shape,
+            (_, Err(_)) => Self::EBS,
         }
     }
 
@@ -275,18 +297,28 @@ impl AttachShape {
     /// # Errors
     ///
     /// `admit_serving` returns [`ShapeRefusal::Kind`] when the driver's attach facts report `DeviceKind::Nvme`
-    /// or `DeviceKind::Hdd` and `serving_selected(kind)` is `false`, before shape validation.
+    /// or `DeviceKind::Hdd` and `serving_selected(kind)` is `false`, before shape validation. For every other driver it
+    /// returns the refusals of [`admit_granted`](Self::admit_granted).
     pub fn admit_serving<P: Platform, D: Disk>(
         storage: &Storage<P>,
         arena: &BufferArena<P>,
         disk: &D,
         depth: u16,
     ) -> Result<Self, ShapeRefusal> {
-        match disk.attach_facts().map(|facts| facts.kind) {
+        Self::admit_kind(disk.attach_facts())?;
+        Self::admit_granted(storage, arena, disk, depth)
+    }
+
+    /// # Errors
+    ///
+    /// `admit_kind` returns [`ShapeRefusal::Kind`] when `facts` report `DeviceKind::Nvme` or `DeviceKind::Hdd`
+    /// and `serving_selected(kind)` is `false`.
+    pub(crate) fn admit_kind(facts: Option<&AttachFacts>) -> Result<(), ShapeRefusal> {
+        match facts.map(|facts| facts.kind) {
             Some(kind @ (DeviceKind::Nvme | DeviceKind::Hdd)) if !serving_selected(kind) => {
                 Err(ShapeRefusal::Kind(kind))
             }
-            _ => Self::admit_granted(storage, arena, disk, depth),
+            Some(DeviceKind::Ebs | DeviceKind::Nvme | DeviceKind::Hdd) | None => Ok(()),
         }
     }
 }
@@ -298,6 +330,23 @@ mod tests {
     use crate::bind::{DeviceKind, identities};
 
     const CHUNK: u32 = 8192;
+
+    #[test]
+    fn the_row_of_nvme_asks_two_queue_pairs_of_1024_entries_and_every_other_row_one_of_the_layer_s()
+    {
+        let rows = [
+            (DeviceKind::Nvme, 2, Some(1024)),
+            (DeviceKind::Ebs, 1, None),
+            (DeviceKind::Hdd, 1, None),
+        ];
+        for (kind, pairs, entries) in rows {
+            let row = (
+                AttachShape::queue_pairs(kind),
+                AttachShape::queue_entries(kind),
+            );
+            assert_eq!(row, (pairs, entries), "{kind}");
+        }
+    }
 
     #[test]
     fn each_kind_s_expected_grant_is_the_largest_command_of_the_identify_fixture_of_each_of_its_rows()
@@ -314,7 +363,8 @@ mod tests {
     }
 
     #[test]
-    fn nvme_expects_the_24_command_shape_of_131_072_byte_buffers_and_ebs_and_hdd_the_ebs_shape() {
+    fn nvme_expects_the_24_command_shape_of_131_072_byte_buffers_ebs_the_ebs_shape_and_hdd_that_shape_with_a_join_of_262_144()
+     {
         let nvme = AttachShape {
             read_ops: 8,
             read_commands: 16,
@@ -325,13 +375,20 @@ mod tests {
             write_join: 0,
         };
         assert_eq!(AttachShape::expected(DeviceKind::Nvme, CHUNK), nvme);
-        for kind in [DeviceKind::Ebs, DeviceKind::Hdd] {
-            assert_eq!(
-                AttachShape::expected(kind, CHUNK),
-                AttachShape::EBS,
-                "{kind}"
-            );
-        }
+        let of_262_144 = |write_join| AttachShape {
+            read_ops: 8,
+            read_commands: 8,
+            read_ahead: 0,
+            buffer_bytes: 262_144,
+            table_depth: 16,
+            metadata_commands: 1,
+            write_join,
+        };
+        assert_eq!(AttachShape::expected(DeviceKind::Ebs, CHUNK), of_262_144(0));
+        assert_eq!(
+            AttachShape::expected(DeviceKind::Hdd, CHUNK),
+            of_262_144(262_144)
+        );
     }
 
     #[test]

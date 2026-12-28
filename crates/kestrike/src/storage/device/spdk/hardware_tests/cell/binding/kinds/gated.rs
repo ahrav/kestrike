@@ -7,24 +7,30 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::super::super::super::gated::authority::{based, prepare_command as lay};
+use super::super::super::super::gated::authority::{based, prepare_single_command as lay};
 use super::super::super::super::gated::commands::{
     Cased, Cast, crash_alone, owner_of, start_with, usage, worded,
 };
 use super::super::super::super::gated::crash::{self, Signals, kill_by, released_into};
-use super::super::super::super::gated::instants::{line, recorded};
+use super::super::super::super::gated::instants::{Given, line, recorded};
+use super::super::super::super::gated::owner::RESTART_PLAYED;
+use super::super::super::super::gated::root::{Node, Nodes, Step, stepped_by};
+use super::super::super::super::gated::zone::{Disks, Seams, looped_by};
 use super::super::super::commands::{self, Owner, Var, own_euid};
 use super::super::super::device::no_iommu_allowed;
-use super::super::super::exercise::{identity_serial, record_name};
+use super::super::super::exercise::{
+    end_status, held, identity_serial, last_start, opening, record_name,
+};
 use super::super::super::inputs::{Base, Reader};
-use super::super::super::measure::{Steps, clock_us, tagged};
-use super::super::super::owner::FORM;
+use super::super::super::measure::{Reads, Steps, clock_us, tagged};
+use super::super::super::owner::{FORM, Opened};
 use super::super::super::state;
 use super::super::super::tools::{Printed, children_awaited, limits_as_errors};
 use super::super::super::units::{Live, Stopped, Systemd, Units, prefix, shown_words};
 use super::super::{Binder, Host};
 use super::{KIND, Local, SERIAL, Stated, VOLUME, labelled, owned, stopping};
-use crate::bind::{DeviceKind, SerialRule};
+use crate::bind::{DeviceKind, SerialRule, identity_reach};
+use crate::failover::records::Reach;
 
 pub(super) const OWNER_CASE: &str =
     "storage::device::spdk::hardware_tests::cell::binding::kinds::gated_owner";
@@ -169,6 +175,7 @@ pub(super) enum Unkilled {
     Unsignalled(String),
     Unended(String),
     Other(String, String),
+    Collected(String, String),
 }
 
 impl Process {
@@ -216,7 +223,9 @@ impl Process {
 pub(super) struct Noted {
     pub(super) lines: Vec<u8>,
     pub(super) unsignalled: bool,
+    pub(super) signalled: bool,
     pub(super) other: bool,
+    pub(super) collected: bool,
 }
 
 pub(super) struct ByRecord<'n, U> {
@@ -296,16 +305,54 @@ impl<U: Mained> ByRecord<'_, U> {
             "signal": "SIGKILL",
             "wait_status": status,
         });
-        match status.filter(|status| !by_kill(*status)) {
-            Some(status) => Err(Unkilled::Other(
-                line.to_string(),
-                format!(
-                    "the process {} ended with the wait status {status}, by another cause than this \
-                     kill's signal",
-                    process.pid
-                ),
-            )),
-            None => Ok(line.to_string()),
+        counted(process.pid, status, line.to_string())
+    }
+}
+
+pub(super) fn counted(pid: u32, status: Option<i32>, line: String) -> Result<String, Unkilled> {
+    match status {
+        Some(status) if by_kill(status) => Ok(line),
+        Some(status) => Err(Unkilled::Other(
+            line,
+            format!(
+                "the process {pid} ended with the wait status {status}, by another cause than this \
+                 kill's signal"
+            ),
+        )),
+        None => Err(Unkilled::Collected(
+            line,
+            format!(
+                "the process {pid} ended and its wait status was collected ahead of the read: no \
+                 status shows that this kill's signal ended it"
+            ),
+        )),
+    }
+}
+
+impl Noted {
+    pub(super) fn took(&mut self, killed: Result<String, Unkilled>) -> Result<(), String> {
+        let mut lined = |line: &str| {
+            tagged(&mut self.lines, "PROCESS", line)
+                .map_err(|error| format!("the PROCESS line: {:?}", error.kind()))
+        };
+        self.signalled |= !matches!(killed, Err(Unkilled::Unsignalled(_)));
+        match killed {
+            Ok(line) => lined(&line),
+            Err(Unkilled::Unsignalled(why)) => {
+                self.unsignalled = true;
+                Err(why)
+            }
+            Err(Unkilled::Unended(why)) => Err(why),
+            Err(Unkilled::Other(line, why)) => {
+                self.other = true;
+                lined(&line)?;
+                Err(why)
+            }
+            Err(Unkilled::Collected(line, why)) => {
+                self.collected = true;
+                lined(&line)?;
+                Err(why)
+            }
         }
     }
 }
@@ -313,35 +360,27 @@ impl<U: Mained> ByRecord<'_, U> {
 impl<U: Units + Mained> Signals for ByRecord<'_, U> {
     fn kill(&mut self, unit: &str, limit_us: u64) -> Result<(), String> {
         let killed = self.killed(unit, limit_us);
-        let mut noted = self.noted.borrow_mut();
-        match killed {
-            Ok(line) => tagged(&mut noted.lines, "PROCESS", &line)
-                .map_err(|error| format!("the PROCESS line: {:?}", error.kind())),
-            Err(Unkilled::Unsignalled(why)) => {
-                noted.unsignalled = true;
-                Err(why)
-            }
-            Err(Unkilled::Unended(why)) => Err(why),
-            Err(Unkilled::Other(line, why)) => {
-                noted.other = true;
-                tagged(&mut noted.lines, "PROCESS", &line)
-                    .map_err(|error| format!("the PROCESS line: {:?}", error.kind()))?;
-                Err(why)
-            }
-        }
+        self.noted.borrow_mut().took(killed)
     }
 }
 
 pub(super) struct Lined<'n, W>(pub(super) &'n RefCell<Noted>, pub(super) W);
 
+impl<W: Write> Lined<'_, W> {
+    fn noted(&mut self) -> io::Result<()> {
+        let noted = std::mem::take(&mut self.0.borrow_mut().lines);
+        self.1.write_all(&noted)
+    }
+}
+
 impl<W: Write> Write for Lined<'_, W> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        let noted = std::mem::take(&mut self.0.borrow_mut().lines);
-        self.1.write_all(&noted)?;
+        self.noted()?;
         self.1.write(bytes)
     }
 
     fn flush(&mut self) -> io::Result<()> {
+        self.noted()?;
         self.1.flush()
     }
 }
@@ -350,8 +389,14 @@ pub(super) fn prepare_command(var: Var<'_>) -> i32 {
     prepare_by(var, &Host::system(), lay)
 }
 
-pub(super) fn prepare_by(var: Var<'_>, host: &Host, lay: impl Fn(Var<'_>) -> i32) -> i32 {
-    let stated = match Stated::read(var, host) {
+pub(super) fn kind_stated(var: Var<'_>) -> Result<(), String> {
+    let unstated = |name: String| format!("{name}: nvme or hdd, stated at each step of the cycle");
+    let kind = Reader(var).set(KIND).map_err(unstated)?;
+    kind.map(drop).ok_or_else(|| unstated(Reader::name(KIND)))
+}
+
+pub(super) fn prepare_by(var: Var<'_>, host: &Host, lay: impl Fn(Var<'_>, Reach) -> i32) -> i32 {
+    let stated = match kind_stated(var).and_then(|()| Stated::read(var, host)) {
         Ok(stated) => stated,
         Err(why) => return usage(&why),
     };
@@ -362,10 +407,11 @@ pub(super) fn prepare_by(var: Var<'_>, host: &Host, lay: impl Fn(Var<'_>) -> i32
         ));
     }
     let volume = Reader::name(VOLUME);
-    lay(&|name| match name == volume {
+    let stated_volume = |name: &str| match name == volume {
         true => Some(stated.volume.clone().into()),
         false => var(name),
-    })
+    };
+    lay(&stated_volume, identity_reach(stated.kind, stated.pci))
 }
 
 pub(super) fn recording(var: Var<'_>, owner: &dyn Owner, boot: Option<&str>) -> Result<(), String> {
@@ -393,11 +439,19 @@ pub(super) fn owner_command(var: Var<'_>) -> i32 {
 }
 
 pub(super) fn start_command(var: Var<'_>) -> i32 {
-    start_with(var, &|var, binder, word, crash| {
-        crash_alone(var)?;
-        let word = word.ok_or("the workload's kind word")?;
-        worded(var, Cased(Local::worded(var, binder, word)?, crash))
-    })
+    start_with(var, &started)
+}
+
+pub(super) fn started(
+    var: Var<'_>,
+    binder: Binder,
+    word: Option<&str>,
+    crash: Given,
+) -> Result<Box<dyn Owner>, String> {
+    kind_stated(var)?;
+    crash_alone(var)?;
+    let word = word.ok_or("the workload's kind word")?;
+    worded(var, Cased(Local::worded(var, binder, word)?, crash))
 }
 
 pub(super) fn kill_command(var: Var<'_>) -> i32 {
@@ -451,17 +505,24 @@ pub(super) fn kill_command(var: Var<'_>) -> i32 {
         &mut out,
     );
     let noted = noted.into_inner();
-    match (noted.unsignalled, noted.other) {
-        (true, _) => 2,
-        (false, true) => OTHER_CAUSE,
-        (false, false) => exit,
+    exit_of(&noted, exit)
+}
+
+pub(super) fn exit_of(noted: &Noted, exit: i32) -> i32 {
+    match (
+        noted.unsignalled && !noted.signalled,
+        noted.other,
+        noted.collected,
+    ) {
+        (true, _, _) => 2,
+        (false, true, _) => OTHER_CAUSE,
+        (false, false, true) => UNREAD_STATUS,
+        (false, false, false) => exit,
     }
 }
 
 pub(super) fn held_to_cycle(var: Var<'_>, base: &Base, binder: Binder) -> Result<(), String> {
-    let unstated = |name: String| format!("{name}: nvme or hdd, the kind this cycle's start bound");
-    let kind = Reader(var).set(KIND).map_err(unstated)?;
-    kind.ok_or_else(|| unstated(Reader::name(KIND)))?;
+    kind_stated(var)?;
     let local = Local::of(var, binder)?;
     if identity_serial(local.state_dir(), base)? != local.stated.serial {
         return Err(
@@ -469,9 +530,22 @@ pub(super) fn held_to_cycle(var: Var<'_>, base: &Base, binder: Binder) -> Result
         );
     }
     let recorded = local.recorded()?;
-    recorded.map(drop).ok_or_else(|| {
-        "the state directory holds no mappings record, which this cycle's start writes".to_owned()
-    })
+    match recorded {
+        Some(_) => Ok(()),
+        None => handed_back(local.state_dir(), base),
+    }?;
+    restart_by_cache(local.state_dir(), base)
+}
+
+fn handed_back(dir: &Path, base: &Base) -> Result<(), String> {
+    let last =
+        last_start(dir).map_err(|error| format!("the state directory: {:?}", error.kind()))?;
+    let refused =
+        opening(dir, last, base)?.is_some_and(|(opening, _)| opening.open == Opened::Refused);
+    if refused || end_status(dir, last, base)?.is_some() {
+        return Ok(());
+    }
+    Err("the state directory holds no mappings record, which this cycle's start writes".to_owned())
 }
 
 fn held_first(var: Var<'_>, command: fn(Var<'_>) -> i32) -> i32 {
@@ -498,7 +572,80 @@ pub(super) fn check_command(var: Var<'_>) -> i32 {
     held_first(var, crash::check_command)
 }
 
+fn on_disk(var: Var<'_>, act: impl FnOnce(Var<'_>, &Disks<'_>) -> i32) -> i32 {
+    let host = Host::system();
+    let stated = match kind_stated(var).and_then(|()| Stated::read(var, &host)) {
+        Ok(stated) => stated,
+        Err(why) => return usage(&why),
+    };
+    let volume = Reader::name(VOLUME);
+    let normal = |name: &str| match name == volume {
+        true => Some(stated.volume.clone().into()),
+        false => var(name),
+    };
+    let located = |volume: &str, serial: &str| {
+        let words = [(VOLUME, volume), (SERIAL, serial)].map(|(n, word)| (Reader::name(n), word));
+        let other = |name: &str| match words.iter().find(|(own, _)| own == name) {
+            Some((_, word)) => var(name).map(|_| (*word).into()),
+            None => var(name),
+        };
+        let binder = Binder::new(Host::system(), Path::new("/").to_path_buf());
+        Local::of(&other, binder)?.resolved(serial)
+    };
+    let disks = Disks {
+        reach: identity_reach(stated.kind, stated.pci),
+        serial: stated.serial.clone(),
+        located: &located,
+    };
+    act(&normal, &disks)
+}
+
+fn ticks_us(clock: libc::clockid_t) -> Option<u64> {
+    crate::storage::os::clock_ticks(clock).map(|ticks| ticks / 1_000)
+}
+
+pub(super) fn loop_command(var: Var<'_>) -> i32 {
+    on_disk(var, |var, disks| {
+        let host = Host::system();
+        let nodes = Nodes::system(&host);
+        let seams = Seams {
+            identity: host.instance_and_boot(),
+            root: &|node, serial, limit| nodes.root(node, serial, limit),
+            clock: &|| ticks_us(libc::CLOCK_BOOTTIME),
+            wall: &|| ticks_us(libc::CLOCK_REALTIME),
+            wait: &|us| std::thread::sleep(Duration::from_micros(us)),
+        };
+        let units = |base: &Base| Systemd::new(base.limit_s);
+        let caller = (0, (own_euid(), &host));
+        looped_by(var, caller, units, disks, &seams, &mut Printed)
+    })
+}
+
+fn root_command(step: Step, var: Var<'_>) -> i32 {
+    on_disk(var, |var, disks| {
+        let host = Host::system();
+        let nodes = Nodes::system(&host);
+        let node = Node {
+            identity: host.instance_and_boot(),
+            nodes: &nodes,
+        };
+        let units = |base: &Base| Systemd::new(base.limit_s);
+        let caller = (0, (own_euid(), &host));
+        stepped_by(step, var, caller, units, (disks, &node), &mut Printed)
+    })
+}
+
+pub(super) fn blank_command(var: Var<'_>) -> i32 {
+    root_command(Step::Blank, var)
+}
+
+pub(super) fn return_command(var: Var<'_>) -> i32 {
+    root_command(Step::Return, var)
+}
+
 pub(super) const OTHER_CAUSE: i32 = 3;
+
+pub(super) const UNREAD_STATUS: i32 = 4;
 
 pub(super) fn run(case: &str, command: fn(Var<'_>) -> i32) -> ! {
     super::super::super::said::entered();
@@ -515,4 +662,22 @@ pub(super) fn run(case: &str, command: fn(Var<'_>) -> i32) -> ! {
         super::super::super::said::written(&NOTE.replace("<case>", case));
     }
     std::process::exit(status)
+}
+
+pub(super) fn restart_by_cache(dir: &Path, base: &Base) -> Result<(), String> {
+    let last =
+        last_start(dir).map_err(|error| format!("the state directory: {:?}", error.kind()))?;
+    let Some(start) = held(dir, "gated", last, base)? else {
+        return Ok(());
+    };
+    let name = record_name("gated", last);
+    let played = start["played"].as_array();
+    let played = played.ok_or_else(|| format!("{name} states no list of its plays"))?;
+    match played.iter().any(|play| play == RESTART_PLAYED) {
+        true => Err(format!(
+            "{name} states {RESTART_PLAYED} among its plays: the rig's own bind gave the restart its driver, \
+             and a restart of these cases attaches through the cache"
+        )),
+        false => Ok(()),
+    }
 }

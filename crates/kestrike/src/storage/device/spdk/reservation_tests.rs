@@ -2893,7 +2893,7 @@ fn a_foreign_report_collected_before_its_deadline_withdraws_after_it() {
 }
 
 #[test]
-fn a_clean_report_collected_before_its_deadline_closes_the_window_after_it() {
+fn a_clean_report_collected_before_its_deadline_and_judged_past_it_renews_nothing() {
     use crate::failover::serving::State;
     let arena = arena_with_len(16384);
     let mut storage = crate::storage::owner_fixture::hardware_storage_on(512 << 10, 3 * 16384, 64);
@@ -2908,18 +2908,21 @@ fn a_clean_report_collected_before_its_deadline_closes_the_window_after_it() {
     volume.poll_storage(0, &mut out);
     JUMP.set(None);
     assert_eq!(time.get(), 25);
-    assert_eq!(volume.authority_report().state, State::Serving);
+    let report = volume.authority_report();
+    assert_eq!(
+        (report.state, report.refusal, report.report_age_us),
+        (State::Serving, None, Some(25)),
+        "the Report submitted at 10 and judged at 25, past its deadline of 10, renews nothing: the Report age \
+         counts from the window's start at 0, the state stands and the report names no refusal"
+    );
     assert!(
         volume
             .admit_authority(
                 crate::failover::serving::Operation::Read,
                 volume.serving_token()
             )
-            .is_err()
-    );
-    assert_eq!(
-        volume.authority_report().refusal,
-        Some(crate::storage::AuthorityRefusal::ReportTimeout)
+            .is_ok(),
+        "the read gate admits inside the window [0, 100)"
     );
     volume.close();
 }
@@ -3036,6 +3039,9 @@ fn timed_out_report_late_success_establishes_nothing_and_late_conflict_withdraws
         SCRIPT.with_borrow_mut(|s| {
             s.poll.push_back((0, false));
             s.status.push_back(status);
+            if status == 0 {
+                s.status.push_back(0x6 << 1);
+            }
         });
         time.set(21);
         volume.poll_storage(0, &mut out);
@@ -3053,7 +3059,9 @@ fn timed_out_report_late_success_establishes_nothing_and_late_conflict_withdraws
         );
         assert_eq!(
             volume.authority_report().report_age_us,
-            if status == 0 { Some(21) } else { None }
+            if status == 0 { Some(21) } else { None },
+            "{status:#x}: the Report asked at the timeout failed, so only the late success could have moved the \
+             window's start from 0"
         );
         if status != 0 {
             assert_eq!(
@@ -3413,6 +3421,7 @@ fn host_id_confirmed_before_reservation_command() {
         let mut registration = registration_tests::ready(&env, &arena);
         let config = SpdkConfig {
             queue_depth: 8,
+            queue_pairs: 1,
             timeout_io_us: 1_000_000,
             timeout_admin_us: case.timeout_us,
         };

@@ -16,12 +16,12 @@ use super::commands_tests::{
     remote, unhooked,
 };
 use super::instants::{
-    ASK_PERIOD_US, ASKED, Armed, Flight, Given, Instant, LISTED, MAX_PACE_MS, Record, Reuse, Turn,
-    Watch, ask, earlier, turned, watching,
+    ASK_PERIOD_US, ASKED, Armed, BETWEEN, Flight, Given, Instant, LISTED, MAX_PACE_MS, Record,
+    Reuse, Turn, Watch, ask, earlier, turned, watching,
 };
 use super::ops::{Counts, Link, PLANT, Plant};
 use super::owner::Tenured;
-use super::owner_tests::{Doubled, Run, rig, shape, tenured_by};
+use super::owner_tests::{Doubled, Paced, Run, rig, shape, tenured_by};
 use crate::bind::authority_tests::{Setup, owner_setup};
 use crate::storage::checkpoint::LostTries;
 use crate::storage::device::sim::Stage;
@@ -156,6 +156,19 @@ struct Parked {
     lengths: RefCell<Vec<u64>>,
     published: Cell<u32>,
     decided: Cell<u32>,
+}
+
+impl Parked {
+    /// The byte ranges of the held writes in the payload, which follows the delta region. The owner's turns
+    /// submit journal and checkpoint writes, so one of them may be held beside a fill's payload write.
+    fn payloads(&self) -> Vec<[u64; 2]> {
+        let payload = delta_region(&acts()).end;
+        let (writes, lengths) = (self.writes.borrow(), self.lengths.borrow());
+        let held = writes.iter().zip(lengths.iter());
+        held.filter(|(unit, _)| **unit >= payload)
+            .map(|(unit, length)| [unit * 4096, unit * 4096 + length])
+            .collect()
+    }
 }
 
 /// How the publications of the owner's record fail, each with an error that carries no conflict of names.
@@ -347,6 +360,7 @@ fn first_armed<T: Send>(
                 Some(instant) if instant.held() => 200_000,
                 _ => 10_000_000,
             },
+            serving_clock: &Paced::open,
             ..Run::of(1)
         };
         let tenured = tenured_by(rig, doubled, setup, run);
@@ -430,11 +444,10 @@ fn each_held_instant_parks_the_owner_behind_a_record_of_its_outstanding_write() 
                 assert_eq!(record.ranges.len(), 1, "the fill's one extent: {record:?}");
                 let [start, end] = record.ranges[0];
                 assert!(start < end && (end - start).is_multiple_of(4096));
-                let writes = parked.writes.borrow();
-                let held = |unit: &u64| (start / 4096..end / 4096).contains(unit);
+                let writes = parked.payloads();
                 assert!(
-                    writes.len() == 1 && writes.iter().all(held),
-                    "the device holds one write unexecuted, inside the recorded range: {writes:?}"
+                    writes.len() == 1 && start <= writes[0][0] && writes[0][1] <= end,
+                    "the device holds one payload write unexecuted, inside the recorded range: {writes:?}"
                 );
             }
             _ => {
@@ -472,11 +485,7 @@ fn a_hold_at_a_fill_of_one_transfer_records_the_device_range_of_the_pending_writ
         (key, key),
         "the hold arms at the small key's first fill"
     );
-    let (writes, lengths) = (parked.writes.borrow(), parked.lengths.borrow());
-    let pending = writes.iter().zip(lengths.iter());
-    let pending: Vec<_> = pending
-        .map(|(unit, length)| [unit * 4096, unit * 4096 + length])
-        .collect();
+    let pending = parked.payloads();
     assert_eq!(
         pending.len(),
         1,
@@ -516,11 +525,7 @@ fn a_hold_parks_the_owner_behind_a_publication_that_failed_ahead_of_its_rename_o
             filled.unwrap().is_err(),
             "{behind}: the act in flight at the hold has no reply"
         );
-        assert_eq!(
-            parked.writes.borrow().len(),
-            1,
-            "{behind}: the write stays held"
-        );
+        assert_eq!(parked.payloads().len(), 1, "{behind}: the write stays held");
         let seen = parked.record.borrow().clone();
         let left = Record::read(&setup.state, &based(&setup.state), 1).unwrap();
         assert_eq!(seen, left, "{behind}: no publication follows the park");
@@ -675,6 +680,61 @@ fn an_open_record_that_leaves_its_name_between_the_listing_and_its_read_refuses_
         found(),
         Ok(Some(1)),
         "with the record gone ahead of the listing, the lookup names the start whose open stands"
+    );
+}
+
+/// The owner of a start below the asked one publishes its accepted open and then, at the first fill it ends, its
+/// endings entry, both between the lookup's two listings of the state directory: a `start` reads the lookup
+/// under no lock that holds such an owner off. No record left the directory, so the lookup refuses no entry and
+/// answers that start, as a lookup behind both publications does.
+#[test]
+fn an_open_and_an_endings_entry_that_a_start_below_publishes_between_the_lookup_s_two_listings_answer_it_with_that_start()
+ {
+    use super::super::cell::state;
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, Run::of(1));
+    assert_eq!(tenured.open, Opened::Cold, "{tenured:?}");
+    let (dir, base) = (setup.state.clone(), based(&setup.state));
+    // The accepted open of a start 2: the first start's record under the second ordinal.
+    let first = state::read(&dir, "cell-open.1").unwrap();
+    let first = first.expect("the open record of start 1");
+    let mut open: serde_json::Value = serde_json::from_str(first.trim_end()).unwrap();
+    open["ordinal"] = 2.into();
+    let accepted = format!("{open}\n");
+    let found = || earlier(&dir, &base, 3).map(|found| found.map(|(before, _)| before));
+    assert_eq!(
+        found(),
+        Ok(Some(1)),
+        "ahead of the owner of start 2, start 1 answers"
+    );
+    let between = Rc::new(Cell::new(0));
+    let (counted, held) = (Rc::clone(&between), dir.clone());
+    let publishing = move |reader: &str| {
+        assert_eq!(reader, "earlier");
+        counted.set(counted.get() + 1);
+        state::publish(&held, "cell-open.2", accepted.as_bytes()).unwrap();
+        // The lookup reads the entry's name alone, so the entry holds no line.
+        std::fs::write(held.join("cell-endings.2"), b"").unwrap();
+    };
+    BETWEEN.with(|hook| *hook.borrow_mut() = Some(Box::new(publishing)));
+    let answered = found();
+    BETWEEN.with(|hook| hook.borrow_mut().take());
+    assert_eq!(
+        between.get(),
+        1,
+        "the hook runs once, between the two listings"
+    );
+    assert_eq!(
+        answered,
+        Ok(Some(2)),
+        "an open and an endings entry that came between the listings are no lost record"
+    );
+    assert_eq!(
+        found(),
+        Ok(Some(2)),
+        "a lookup behind both publications answers the same start"
     );
 }
 

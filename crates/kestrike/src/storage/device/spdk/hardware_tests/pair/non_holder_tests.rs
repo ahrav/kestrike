@@ -6,6 +6,8 @@
 //! run's bound claim holds the function to. The driver stands on the counting seam over the scripted layer, so a
 //! case reads both what the seam counted and what reached the layer below it.
 
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::time::Duration;
 
@@ -13,13 +15,14 @@ use spdk_sys as sys;
 
 use super::super::super::attach_tests::CONFIG;
 use super::super::super::checks::IdentityPart;
-use super::super::super::connect_tests::{bound, reservation_calls};
+use super::super::super::connect_tests::{bound, bound_as, reservation_calls};
 use super::super::super::disk::{BoundClaim, SpdkAttachError, attached};
-use super::super::super::disk_tests::{Call, SCRIPT, Scripted, calls};
+use super::super::super::disk_tests::{Call, SCRIPT, Script, Scripted, calls};
 use super::super::super::native::Native;
 use super::super::super::withheld::{Pending, StopCause};
 use super::super::{PATIENCE, held_to_entry, locked_as_read, masks, recorded};
 use super::found::Found;
+use super::holder_tests::slow_stop_poll;
 use super::inputs::{End, Form, Run};
 use super::non_holder::{REGISTRATION, ahead, dma, register, withheld};
 use super::seam::{self, Counts, Seam};
@@ -27,7 +30,7 @@ use super::seam_tests::ignored;
 use super::station::{Station, limits, scripted};
 use crate::bind::authority_tests::{Placement, Setup};
 use crate::bind::fixture::data_opened;
-use crate::bind::{INSTANCE_MARK, InstanceMark, NvmeBinding};
+use crate::bind::{DeviceKind, INSTANCE_MARK, InstanceMark, NvmeBinding};
 use crate::failover::admission::AdmissionError;
 use crate::failover::restart::LocalSource;
 use crate::native::{Environment, registration_tests};
@@ -914,11 +917,151 @@ fn a_record_of_no_reservation_device_leaves_the_function_unopened() {
 fn mappings_read_ahead_of_the_lock_are_held_to_the_ones_the_lock_reads() {
     let rig = rig("0000:d1:1f.0", left_enabled);
     let locked = rig.setup.lock.mappings().unwrap();
-    assert_eq!(locked_as_read(&rig.setup.lock, &locked), Ok(()));
+    assert_eq!(locked_as_read(&rig.setup.lock, &locked, None), Ok(()));
     let mut other = locked.clone();
     other.nvme.as_mut().unwrap().bdf = "0000:d1:00.0".to_owned();
     assert_eq!(
-        locked_as_read(&rig.setup.lock, &other),
+        locked_as_read(&rig.setup.lock, &other, None),
+        Err(
+            "the mappings KESTRIKE_MAPPINGS names are not the ones the owner lock holds: the variable names the \
+             state directory's own mappings file, and nothing changes it between the two reads"
+                .to_owned()
+        )
+    );
+}
+
+/// The volume of the binder's sample record, which each rig's locked mappings hold.
+const VOLUME: &str = "vol-0123456789abcdef0";
+
+/// The reason a case that was handed a volume ends with, where its locked mappings do not record that volume on
+/// a row whose serial is the volume ID.
+const UNRECORDED: &str = "the mappings the owner lock holds do not record the volume KESTRIKE_FIS_EXPECTED_VOLUME \
+                          names on a kind and PCI pair whose serial is the volume ID: a fault case runs on the \
+                          volume its start handed it and on no other device";
+
+/// The identity row of an `ebs` volume on the EBS controller, whose serial is the volume ID.
+const EBS: (DeviceKind, (u16, u16)) = (DeviceKind::Ebs, (0x1d0f, 0x8061));
+
+/// The identity row of an `hdd` volume on the EBS controller, whose serial is the volume ID.
+const HDD: (DeviceKind, (u16, u16)) = (DeviceKind::Hdd, (0x1d0f, 0x8061));
+
+/// The identity row of a local NVMe device, whose serial the operator states.
+const LOCAL: (DeviceKind, (u16, u16)) = (DeviceKind::Nvme, (0x1d0f, 0xcd01));
+
+/// The identity row of a local `hdd` device, whose serial the operator states.
+const LOCAL_HDD: (DeviceKind, (u16, u16)) = (DeviceKind::Hdd, (0x1d0f, 0xcd02));
+
+/// A handed volume passes only where the mappings the owner lock holds record it on a row whose serial is the
+/// volume ID. Over the `ebs` record on the EBS controller the record's own volume passes; another volume, an
+/// empty value, and the record's volume with a byte behind it that is no UTF-8, are refused with the reason of
+/// their own. The `hdd` record on the same controller stands on a volume-ID row as well and passes its own
+/// volume, which a check that admits the kind `ebs` alone refuses. Mappings that record an ENI and no NVMe
+/// entry are refused the sample volume with the same reason. A check that takes an empty handed value as no
+/// expectation passes the empty row, and a check that passes where no NVMe entry stands passes the last.
+#[test]
+fn a_handed_volume_passes_only_where_the_locked_mappings_record_it_on_a_volume_id_row() {
+    let rig = rig("0000:d3:00.0", left_enabled);
+    let read = rig.setup.lock.mappings().unwrap();
+    let entry = read.nvme.as_ref().unwrap();
+    assert_eq!(
+        (entry.volume.as_str(), (entry.kind, entry.pci)),
+        (VOLUME, EBS),
+        "premise: the rig's record is the sample volume on the EBS controller"
+    );
+    let undecodable = [VOLUME.as_bytes(), &[0xff]].concat();
+    let rows: [(&OsStr, Result<(), String>); 4] = [
+        (
+            OsStr::new("vol-0fedcba9876543210"),
+            Err(UNRECORDED.to_owned()),
+        ),
+        (OsStr::new(VOLUME), Ok(())),
+        (OsStr::new(""), Err(UNRECORDED.to_owned())),
+        (OsStr::from_bytes(&undecodable), Err(UNRECORDED.to_owned())),
+    ];
+    for (handed, answer) in rows {
+        assert_eq!(
+            locked_as_read(&rig.setup.lock, &read, Some(handed)),
+            answer,
+            "{handed:?}"
+        );
+    }
+    let volume = bound_as("0000:d3:05.0", Some(false), Some(HDD));
+    let read = volume.lock.mappings().unwrap();
+    let entry = read.nvme.as_ref().unwrap();
+    assert_eq!(
+        (entry.volume.as_str(), (entry.kind, entry.pci)),
+        (VOLUME, HDD),
+        "premise: the `hdd` record is the sample volume on the EBS controller"
+    );
+    assert_eq!(
+        locked_as_read(&volume.lock, &read, Some(OsStr::new(VOLUME))),
+        Ok(()),
+        "{HDD:?}"
+    );
+    let bare = bound_as("0000:d3:07.0", Some(false), None);
+    let mut mappings = bare.lock.mappings().unwrap();
+    mappings.nvme = None;
+    mappings.eni = Some(crate::bind::mappings_tests::eni(1));
+    mappings.write(&bare.state.join("mappings")).unwrap();
+    let read = bare.lock.mappings().unwrap();
+    assert!(
+        read.nvme.is_none() && read.eni.is_some(),
+        "premise: the lock reads an ENI and no NVMe entry"
+    );
+    assert_eq!(
+        locked_as_read(&bare.lock, &read, Some(OsStr::new(VOLUME))),
+        Err(UNRECORDED.to_owned()),
+        "mappings with no NVMe entry"
+    );
+}
+
+/// A record that carries the handed volume as its name on a row whose serial the operator states is refused
+/// with the same reason, so the volume alone does not pass it: a local NVMe device's record and a local `hdd`
+/// device's record alike. A check that refuses the kind `nvme` alone passes the second.
+#[test]
+fn a_handed_volume_recorded_on_a_stated_serial_row_is_refused() {
+    for (bdf, row) in [("0000:d3:01.0", LOCAL), ("0000:d3:06.0", LOCAL_HDD)] {
+        let setup = bound_as(bdf, Some(false), Some(row));
+        let read = setup.lock.mappings().unwrap();
+        let entry = read.nvme.as_ref().unwrap();
+        assert_eq!(
+            (entry.volume.as_str(), (entry.kind, entry.pci)),
+            (VOLUME, row),
+            "premise: the local device's record names the handed volume"
+        );
+        assert_eq!(
+            locked_as_read(&setup.lock, &read, Some(OsStr::new(VOLUME))),
+            Err(UNRECORDED.to_owned()),
+            "{row:?}"
+        );
+    }
+}
+
+/// A case that is handed no volume holds its two reads equal and nothing more: it passes over the `ebs` record
+/// and over a local device's record alike.
+#[test]
+fn a_case_handed_no_volume_passes_over_a_volume_and_over_a_local_device() {
+    let rig = rig("0000:d3:02.0", left_enabled);
+    let local = bound_as("0000:d3:03.0", Some(false), Some(LOCAL));
+    for (lock, row) in [(&rig.setup.lock, EBS), (&local.lock, LOCAL)] {
+        let read = lock.mappings().unwrap();
+        let entry = read.nvme.as_ref().unwrap();
+        assert_eq!((entry.kind, entry.pci), row, "premise: the record's row");
+        assert_eq!(locked_as_read(lock, &read, None), Ok(()), "{row:?}");
+    }
+}
+
+/// Mappings that differ across the lock are refused with their own reason whatever volume was handed: here the
+/// locked record's volume is handed, and the read ahead of the lock names another volume.
+#[test]
+fn mappings_that_differ_across_the_lock_are_refused_ahead_of_the_handed_volume() {
+    let rig = rig("0000:d3:04.0", left_enabled);
+    let locked = rig.setup.lock.mappings().unwrap();
+    assert_eq!(locked.nvme.as_ref().unwrap().volume, VOLUME);
+    let mut other = locked.clone();
+    other.nvme.as_mut().unwrap().volume = "vol-0fedcba9876543210".to_owned();
+    assert_eq!(
+        locked_as_read(&rig.setup.lock, &other, Some(OsStr::new(VOLUME))),
         Err(
             "the mappings KESTRIKE_MAPPINGS names are not the ones the owner lock holds: the variable names the \
              state directory's own mappings file, and nothing changes it between the two reads"
@@ -939,37 +1082,58 @@ fn a_kill_run_registers_only_under_an_iommu() {
     assert!(dma(Run::Register).allow_no_iommu);
 }
 
-type Attaching = fn(&Rig, &mut super::station::Console<'_>);
+type Attaching = fn(&Rig, Station<'_, '_, '_>, &mut super::station::Console<'_>);
 
 fn kept(
     bdf: &'static str,
+    (timeout_admin_us, script): (u64, fn(&mut Script)),
     run: Attaching,
-) -> Result<(String, bool), std::sync::mpsc::RecvTimeoutError> {
+) -> Result<(String, bool), String> {
+    use std::sync::mpsc::RecvTimeoutError;
     let (holding, held) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
+    let ran = std::thread::spawn(move || {
         let rig = rig(bdf, left_enabled);
-        SCRIPT.with_borrow_mut(|script| {
-            script.namespace_data = None;
-            script.registers.extend([masks(); 4096]);
-        });
+        SCRIPT.with_borrow_mut(script);
         crate::storage::device::connect::HELD.set(Some(Box::new(move |why: &str| {
             let detached = calls().contains(&Call::Detach);
             holding.send((why.to_owned(), detached)).unwrap();
         })));
-        scripted(|_| {}, |console| run(&rig, console));
+        let config = super::super::super::disk::SpdkConfig {
+            timeout_admin_us,
+            ..CONFIG
+        };
+        let station = Station {
+            config,
+            ..rig.station()
+        };
+        scripted(|_| {}, |console| run(&rig, station, console));
     });
-    held.recv_timeout(Duration::from_secs(30))
+    let parked = held.recv_timeout(Duration::from_secs(30));
+    parked.map_err(|error| match error {
+        RecvTimeoutError::Timeout => "the run neither parked nor ended".to_owned(),
+        RecvTimeoutError::Disconnected => match ran.join() {
+            Ok(()) => "the run returned".to_owned(),
+            Err(panic) => *panic.downcast::<String>().expect("a formatted panic"),
+        },
+    })
 }
 
-fn brief(rig: &Rig) -> Station<'_, '_, '_> {
-    let config = super::super::super::disk::SpdkConfig {
-        timeout_admin_us: 1,
-        ..CONFIG
-    };
-    Station {
-        config,
-        ..rig.station()
-    }
+fn stopping(rig: &Rig, station: Station<'_, '_, '_>, console: &mut super::station::Console<'_>) {
+    let mut park = || panic!("a stop run does not wait");
+    let run = (Form::Pending, End::Stop);
+    let (found, claim) = (rig.found(), rig.claim());
+    drop(withheld::<Scripted>(
+        station, &found, claim, run, PATIENCE, console, &mut park,
+    ));
+}
+
+fn registering(rig: &Rig, station: Station<'_, '_, '_>, console: &mut super::station::Console<'_>) {
+    drop(register::<Scripted>(
+        station,
+        &rig.found(),
+        &Placement,
+        console,
+    ));
 }
 
 #[test]
@@ -977,38 +1141,173 @@ fn a_withheld_run_and_a_registration_whose_attach_keeps_its_controller_park_with
     crate::storage::device::isolated(
         "storage::device::spdk::hardware_tests::pair::non_holder_tests::a_withheld_run_and_a_registration_whose_attach_keeps_its_controller_park_with_its_custody",
         || {
-            let notice = format!(
-                "attach: {}\nkestrike: the refused attach kept the controller attached with its stop unproven",
-                SpdkAttachError::Capture
-            );
-            let rows: [(&'static str, Attaching); 2] = [
-                ("0000:d1:1f.1", |rig, console| {
-                    let mut park = || panic!("a stop run does not wait");
-                    let run = (Form::Pending, End::Stop);
-                    let (found, claim) = (rig.found(), rig.claim());
-                    drop(withheld::<Scripted>(
-                        brief(rig),
-                        &found,
-                        claim,
-                        run,
-                        PATIENCE,
-                        console,
-                        &mut park,
-                    ));
-                }),
-                ("0000:d1:1f.2", |rig, console| {
-                    drop(register::<Scripted>(
-                        brief(rig),
-                        &rig.found(),
-                        &Placement,
-                        console,
-                    ));
-                }),
+            let capture = SpdkAttachError::Capture;
+            let unproven: (u64, fn(&mut Script)) = (1, |script| {
+                script.namespace_data = None;
+                script.registers.extend([masks(); 4096]);
+            });
+            let admin = 30 * CONFIG.timeout_admin_us;
+            let undetached: (u64, fn(&mut Script)) = (admin, |script| {
+                script.namespace_data = None;
+                script.detach.push_back(-libc::ENOMEM);
+            });
+            let released: (u64, fn(&mut Script)) = (admin, |script| script.namespace_data = None);
+            let scripts = [
+                (unproven, Some(("with its stop unproven", false))),
+                (undetached, Some(("behind a refused detach", true))),
+                (released, None),
             ];
-            for (bdf, run) in rows {
-                assert_eq!(kept(bdf, run), Ok((notice.clone(), false)), "{bdf}");
-                assert!(attached().contains(bdf), "{bdf}");
+            let runs: [(Attaching, &str, [&str; 3]); 2] = [
+                (
+                    stopping,
+                    "the withheld attach",
+                    ["0000:d1:1f.1", "0000:d1:1e.1", "0000:d1:1e.3"],
+                ),
+                (
+                    registering,
+                    "the registration's attach",
+                    ["0000:d1:1f.2", "0000:d1:1e.2", "0000:d1:1e.4"],
+                ),
+            ];
+            for (run, attach, bdfs) in runs {
+                for ((script, keeps), bdf) in scripts.into_iter().zip(bdfs) {
+                    let expected = match keeps {
+                        Some((how, detached)) => Ok((
+                            format!(
+                                "attach: {capture}\nkestrike: the refused attach kept the controller attached {how}"
+                            ),
+                            detached,
+                        )),
+                        None => Err(format!("{attach} refused: {capture}")),
+                    };
+                    assert_eq!(kept(bdf, script, run), expected, "{bdf}");
+                    assert_eq!(attached().contains(bdf), keeps.is_some(), "{bdf}");
+                }
             }
         },
     );
+}
+
+#[test]
+fn a_step_that_fails_behind_the_registration_s_attach_ends_its_driver_through_the_proven_stop() {
+    crate::storage::device::isolated(
+        "storage::device::spdk::hardware_tests::pair::non_holder_tests::a_step_that_fails_behind_the_registration_s_attach_ends_its_driver_through_the_proven_stop",
+        || {
+            const BDF: &str = "0000:d1:1e.5";
+            let unverified: Attaching = |rig, station, console| {
+                let registration = registration_tests::mistranslated(&rig.env, &rig.arena);
+                let station = Station {
+                    registration,
+                    ..station
+                };
+                registering(rig, station, console);
+            };
+            let Err(unwound) = kept(BDF, (CONFIG.timeout_admin_us, |_| {}), unverified) else {
+                panic!("the run parked behind a stop that the script proves");
+            };
+            assert!(
+                !attached().contains(BDF),
+                "the stop detached the controller"
+            );
+            assert!(
+                unwound.starts_with("the registration's driver did not turn ready: Verify(")
+                    && unwound.ends_with("; its stop: Ok(())"),
+                "{unwound}"
+            );
+        },
+    );
+}
+
+#[test]
+fn a_registration_whose_table_stays_unquiesced_parks_with_its_custody() {
+    crate::storage::device::isolated(
+        "storage::device::spdk::hardware_tests::pair::non_holder_tests::a_registration_whose_table_stays_unquiesced_parks_with_its_custody",
+        || {
+            const BDF: &str = "0000:d1:1e.6";
+            let stalled: (u64, fn(&mut Script)) = (CONFIG.timeout_admin_us, |script| {
+                script.finished.extend([0; 4096]);
+                script.registers.extend([masks(); 4096]);
+            });
+            let notice = "the registration's table stayed unquiesced: Draining { outstanding: 1 }";
+            assert_eq!(
+                kept(BDF, stalled, registering),
+                Ok((notice.to_owned(), false))
+            );
+            assert!(attached().contains(BDF));
+        },
+    );
+}
+
+#[test]
+fn a_registration_whose_stop_stays_unproven_behind_a_quiesced_table_parks_with_its_custody() {
+    crate::storage::device::isolated(
+        "storage::device::spdk::hardware_tests::pair::non_holder_tests::a_registration_whose_stop_stays_unproven_behind_a_quiesced_table_parks_with_its_custody",
+        || {
+            const BDF: &str = "0000:d2:0c.0";
+            let slow: (u64, fn(&mut Script)) = (CONFIG.timeout_admin_us, |script| {
+                script.polling = Some(Box::new(slow_stop_poll));
+                script.registers.extend([masks(); 4096]);
+            });
+            let notice = "the controller's stop stayed unproven";
+            assert_eq!(kept(BDF, slow, registering), Ok((notice.to_owned(), false)));
+            assert!(attached().contains(BDF));
+        },
+    );
+}
+
+#[test]
+fn a_step_that_fails_behind_the_withheld_attach_fails_the_run_behind_its_stop_and_its_detach() {
+    let bdf = "0000:d2:0a.0";
+    let rig = rig(bdf, left_enabled);
+    let station = Station {
+        registration: registration_tests::mistranslated(&rig.env, &rig.arena),
+        ..rig.station()
+    };
+    let (lines, ended) = scripted(
+        |_| {},
+        |console| {
+            let mut park = || panic!("a run whose step failed waits for no kill");
+            let run = (Form::Driver, End::Kill);
+            let (found, claim) = (rig.found(), rig.claim());
+            withheld::<Scripted>(station, &found, claim, run, PATIENCE, console, &mut park)
+        },
+    );
+    let Ok(Err(why)) = ended else {
+        panic!("a failed verification fails the verdict behind a proven stop: {lines:?}");
+    };
+    assert!(
+        why.starts_with("the registration did not map and verify: "),
+        "{why}"
+    );
+    let said = |opening: &str| {
+        lines
+            .iter()
+            .filter(|line| line.starts_with(opening))
+            .count()
+    };
+    assert_eq!(
+        [
+            "non-holder checked:",
+            "non-holder driver:",
+            "non-holder waiting:"
+        ]
+        .map(said),
+        [0; 3],
+        "{lines:?}"
+    );
+    let tail: Vec<&str> = lines[lines.len() - 4..]
+        .iter()
+        .map(String::as_str)
+        .collect();
+    assert!(
+        tail[0].starts_with("non-holder stop: at-ms ") && tail[0].contains(" proven 1 "),
+        "{tail:?}"
+    );
+    assert!(
+        tail[1].starts_with("non-holder detached: at-ms "),
+        "{tail:?}"
+    );
+    assert_eq!(tail[3], format!("non-holder verdict: failed: {why}"));
+    assert!(calls().contains(&Call::Detach) && !attached().contains(bdf));
+    assert!(!reached(), "no barred call reached the scripted layer");
 }

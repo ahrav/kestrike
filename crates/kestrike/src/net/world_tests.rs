@@ -48,7 +48,9 @@ use crate::sim::recovery::{Record as RecoveryRecord, Recovery};
 use crate::sim::trace::Event;
 use crate::sim::turn::{Defect, End, Hook, Limits, Report, World, run_hooked};
 use crate::storage::device::sim::Stage;
-use crate::storage::owner_fixture::{Commit, TestPlatform, last_sample, samples_taken, set_clock};
+use crate::storage::owner_fixture::{
+    Commit, TestPlatform, ask_sweep, last_sample, samples_taken, set_clock,
+};
 use crate::storage::{
     AllocationId, Decision, ExtentLease, Registration, RetireOutcome, SlotIndex, Storage,
     WorkBudget, WritableFill,
@@ -237,18 +239,18 @@ fn misread(
     let (obligation, rule) = match outcome {
         Outcome::Complete if !registry.knows(key) || !bound => (
             Obligation::History,
-            "a hit of a version no linearized fill published",
+            rule!("a hit of a version no linearized fill published"),
         ),
         Outcome::Complete if !registry.serves(key, bytes) => (
             Obligation::Bytes,
-            "a complete read returned bytes other than the label's content",
+            rule!("a complete read returned bytes other than the label's content"),
         ),
         Outcome::Incomplete(_) if !registry.starts(key, bytes) => (
             Obligation::Contain,
-            "a failed read exposed bytes outside the verified prefix",
+            rule!("a failed read exposed bytes outside the verified prefix"),
         ),
         Outcome::Missing | Outcome::Pressure(_) | Outcome::Failed(_) if !bytes.is_empty() => {
-            (Obligation::Contain, "a refused read exposed bytes")
+            (Obligation::Contain, rule!("a refused read exposed bytes"))
         }
         _ => return None,
     };
@@ -1419,6 +1421,7 @@ impl<'s, 'm> Mixed<'_, 's, 'm> {
     /// resident, whether it found no clock sample, and the slots it
     /// visited; `None` when the step was refused.
     fn expire_once(&self) -> Option<(bool, bool, usize)> {
+        ask_sweep(self.storage());
         let report = self.storage().expire_step(&mut budget()).ok()?;
         Some((
             removed(report.commit),
@@ -1442,7 +1445,7 @@ impl<'s, 'm> Mixed<'_, 's, 'm> {
         }) {
             self.first.record(Failure::Violation(
                 crate::oracle::Obligation::History,
-                "an upload collected as published without its result",
+                rule!("an upload collected as published without its result"),
             ));
         }
     }
@@ -1912,6 +1915,10 @@ impl<'s, 'm> Mixed<'_, 's, 'm> {
         {
             self.scene.owner.transport_mut().swallow_next();
         }
+        let due = matches!(self.local, Local::Published { expires_us } if now >= expires_us);
+        if self.plan.fragmenting && due {
+            ask_sweep(self.storage());
+        }
         let (before, report, due, outcome) = poll_owner(&mut self.scene, now);
         self.swallowed |= uncounted && self.scene.owner.transport().swallowed();
         self.owner_polls += 1;
@@ -2282,6 +2289,7 @@ impl<'s, 'm> Mixed<'_, 's, 'm> {
                 }
             }
             ActionKind::Expire => {
+                ask_sweep(storage);
                 let gone = storage
                     .expire_step(&mut budget())
                     .is_ok_and(|report| removed(report.commit));
@@ -2413,7 +2421,7 @@ impl<'s, 'm> Mixed<'_, 's, 'm> {
             if !self.episodes[at].healed() {
                 self.first.record(Failure::Violation(
                     crate::oracle::Obligation::Progress,
-                    "a healed request settled without its update",
+                    rule!("a healed request settled without its update"),
                 ));
             }
         }
@@ -2431,7 +2439,7 @@ impl<'s, 'm> Mixed<'_, 's, 'm> {
         {
             self.first.record(Failure::Violation(
                 crate::oracle::Obligation::Progress,
-                "a healed request stalled past its bound",
+                rule!("a healed request stalled past its bound"),
             ));
         }
     }
@@ -3246,6 +3254,7 @@ fn mixed_run(
         } else {
             OWNER.maintain_work
         },
+        caller_maintains: plan.manual_maintenance,
         batch: plan.owner_batch(),
         put: super::put::PutConfig {
             commands: plan.put_commands.unwrap_or(OWNER.put.commands),
@@ -4587,7 +4596,7 @@ fn a_declared_production_outcome_passes_and_an_undeclared_one_fails() {
 
 static CHANGED: Failure = Failure::Violation(
     crate::oracle::Obligation::Bytes,
-    "a bound slot's record fails its header or chunk checks",
+    rule!("a bound slot's record fails its header or chunk checks"),
 );
 
 /// A resident record changed on the device before the run is caught at the
@@ -4706,7 +4715,7 @@ fn a_decided_get_is_judged_by_the_bytes_it_handed_out() {
         assert_eq!(judged(STRANGER, outcome, &[]), None);
         assert_eq!(
             judged(1, outcome, &content[..1]),
-            violation(Obligation::Contain, "a refused read exposed bytes")
+            violation(Obligation::Contain, rule!("a refused read exposed bytes"))
         );
     }
     for bytes in [&changed[..], &content[..999], &[]] {
@@ -4714,7 +4723,7 @@ fn a_decided_get_is_judged_by_the_bytes_it_handed_out() {
             judged(1, Outcome::Complete, bytes),
             violation(
                 Obligation::Bytes,
-                "a complete read returned bytes other than the label's content"
+                rule!("a complete read returned bytes other than the label's content")
             )
         );
     }
@@ -4723,7 +4732,7 @@ fn a_decided_get_is_judged_by_the_bytes_it_handed_out() {
             judged(STRANGER, Outcome::Complete, bytes),
             violation(
                 Obligation::History,
-                "a hit of a version no linearized fill published"
+                rule!("a hit of a version no linearized fill published")
             )
         );
     }
@@ -4734,7 +4743,7 @@ fn a_decided_get_is_judged_by_the_bytes_it_handed_out() {
             misread(&registry, &key(1), false, Outcome::Complete, bytes),
             violation(
                 Obligation::History,
-                "a hit of a version no linearized fill published"
+                rule!("a hit of a version no linearized fill published")
             )
         );
     }
@@ -4753,7 +4762,7 @@ fn a_decided_get_is_judged_by_the_bytes_it_handed_out() {
             judged(name, Outcome::Incomplete(failed), &changed),
             violation(
                 Obligation::Contain,
-                "a failed read exposed bytes outside the verified prefix"
+                rule!("a failed read exposed bytes outside the verified prefix")
             )
         );
     }
@@ -4806,7 +4815,7 @@ fn a_leaked_unit_fails_the_free_runs_in_the_turn_that_leaked() {
             first,
             Some(Failure::Violation(
                 crate::oracle::Obligation::Resources,
-                super::observe::FREE_RUNS
+                rule!(super::observe::FREE_RUNS)
             )),
             "root {root}"
         );
@@ -4892,7 +4901,7 @@ fn a_lease_the_peers_multiplexer_swallows_fails_the_datagram_accounts() {
             first,
             Some(Failure::Violation(
                 crate::oracle::Obligation::Contain,
-                super::observe::UNACCOUNTED
+                rule!(super::observe::UNACCOUNTED)
             )),
             "root {root}"
         );
@@ -4946,7 +4955,7 @@ fn a_swallowed_lease_fails_the_datagram_accounts_at_a_stopped_boundary() {
             first,
             Some(Failure::Violation(
                 crate::oracle::Obligation::Contain,
-                super::observe::UNACCOUNTED
+                rule!(super::observe::UNACCOUNTED)
             )),
             "root {root}"
         );
@@ -4986,7 +4995,7 @@ fn the_final_judgment_fails_a_lease_swallowed_on_the_last_turn() {
             first,
             Some(Failure::Violation(
                 crate::oracle::Obligation::Contain,
-                super::observe::UNACCOUNTED
+                rule!(super::observe::UNACCOUNTED)
             )),
             "root {root}"
         );

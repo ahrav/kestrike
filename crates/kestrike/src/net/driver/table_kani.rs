@@ -1,14 +1,14 @@
 //! The Kani harness checks each ticket returned by [`Table`](super::table::Table) against the caller-held model's lent entry and generation.
 //!
-//! The harness samples `DEADLINE_US - 1` and `DEADLINE_US` to check behavior immediately before and at the request deadline.
+//! The harness samples `DEADLINE_US - 1` and `DEADLINE_US` to check behavior immediately before and at the request deadline. Each request of it is a get with a buffer of no byte under caps of zero, so its deadline alone decides whether it is valid: the model expects a ticket at the earlier time and the refusal `Invalid` at the later one from those two constants, and calls no predicate of `Limits`.
 //!
-//! `any_call_on_a_fresh_table_keeps_the_bound_and_each_ticket_to_its_own_request` runs one symbolic call on a two-entry table, then takes each request a ticket still names. On a fresh table nine of the thirteen calls reach the table: `lend`, `submit`, `next`, `close`, `stop`, `take`, `cancel`, `admitted` and `retired`. No caller holds a lent buffer or a taken terminal there and the polling side holds no request, so `unlend`, a `put` through a lend, `release` and `publish` have no path in it.
+//! `any_call_on_a_fresh_table_keeps_the_bound_and_each_ticket_to_its_own_request` runs one symbolic call on a two-entry table, then takes each request a ticket still names. The call is one of ten, and on a fresh table nine of them reach the table: `lend`, `submit`, `next`, `close`, `stop`, `take`, `cancel`, `admitted` and `retired`. The polling side holds no request there, so `publish` has no path in it.
 //!
 //! Each proof covers one symbolic call from its own starting state.
 //!
-//! `a_polling_call_for_a_driven_request_keeps_the_bound_and_its_ticket_to_its_own_request` starts from a request the polling side holds and runs one symbolic call of `next`, `admitted`, `retired` or `publish`; `publish` reaches the table for the driven entry alone. `a_stale_ticket_of_a_reused_entry_reads_gone` runs the table's own calls to a reused entry, and `a_planted_take_that_ignores_the_generation_reads_another_request_s_terminal` runs the same calls on [`Table::forgetting_generations`], where its cover shows the stale ticket's take returning the second request's terminal. `a_planted_take_behind_a_driven_request_s_retirement_reads_the_next_request_s_terminal` runs the planted table of one entry through the polling side's calls to the same cover.
+//! `a_polling_call_for_a_driven_request_keeps_the_bound_and_its_ticket_to_its_own_request` starts from a request the polling side holds and runs one symbolic call of `next`, `admitted`, `retired` or `publish`; `publish` reaches the table for the driven entry alone. The model counts the starts and holds each start to the next number of that count, from 1. A report carries its entry's generation and any dispatch number, and the model expects it to apply under the number of the entry's last start alone: a publication under another number comes back whole and then goes under its start's own. `a_stale_ticket_of_a_reused_entry_reads_gone` runs the table's own calls to a reused entry, and `a_planted_take_that_ignores_the_generation_reads_another_request_s_terminal` runs the same calls on [`Table::forgetting_generations`], where its cover shows the stale ticket's take returning the second request's terminal. `a_planted_take_behind_a_driven_request_s_retirement_reads_the_next_request_s_terminal` runs the planted table of one entry through the polling side's calls to the same cover.
 //!
-//! Bounds: two entries, any initial generation, buffers of no byte, gets alone. Two symbolic calls in sequence and a symbolic call behind any other prefix exceed 12 GiB in the solver; `net::driver::table_sequences_tests` walks every sequence of six calls over a closed argument set. Neither piece holds two or more symbolic calls in sequence, or a symbolic call from a state other than the fresh and the driven one. No path of the two one-call proofs has a `Busy` refusal, a late result, `unlend`, `release` or a put through a lend: the walk alone holds those.
+//! Bounds: two entries, any initial generation, buffers of no byte, gets alone. Two symbolic calls in sequence and a symbolic call behind any other prefix exceed 12 GiB in the solver; `net::driver::table_sequences_tests` walks every sequence of six calls over a closed argument set. Neither piece holds two or more symbolic calls in sequence, or a symbolic call from a state other than the fresh and the driven one. The harness calls none of `Table::unlend`, `Table::release` and `Table::unstarted`, and `Table::put` only as the table's own submit runs it, on the loan that submit made: no caller holds a lent buffer or a taken terminal ahead of a proof's one call, and no start of a proof goes back. No path of the two one-call proofs has a `Busy` refusal or a late result either. The walk alone holds those six: an unlend, a put through a caller's loan, a release, a start that goes back, a `Busy` refusal and a late result. Beside those, no path of the two one-call proofs reaches a cancel of a live request, a turn's notice of a cancel, a turn that finds a queued request at its deadline, a retirement that applies or a stop that ends a request, so the model's writes behind those five are checked by neither proof; the walk holds them as well. A proof starts one request at most, so the model's count holds the first start's number alone: that a later start bears a higher one is the walk's.
 
 #[cfg(kani)]
 mod verification {
@@ -60,6 +60,8 @@ mod verification {
         ticketed: bool,
         retired: bool,
         issued: Option<u64>,
+        /// The number of the entry's last start by the model's count of the starts; zero while no turn started a request of the entry.
+        dispatch: u64,
         lent: Option<Lent>,
         live: Option<Live>,
         done: Option<Done>,
@@ -75,6 +77,7 @@ mod verification {
                 ticketed: false,
                 retired: false,
                 issued: None,
+                dispatch: 0,
                 lent: None,
                 live: None,
                 done: None,
@@ -115,6 +118,8 @@ mod verification {
         table: Table,
         entries: [Holders; ENTRIES],
         closed: bool,
+        /// The starts the table handed out, by the model's own count: each start bears the next number, from 1.
+        dispatched: u64,
         busy: u64,
         late_results: u64,
         read_published: bool,
@@ -130,16 +135,9 @@ mod verification {
         }
     }
 
-    fn admits(now_us: u64) -> bool {
-        let submit = Submit {
-            key: KEY,
-            request: Request::Get,
-            intended_us: 0,
-            attempted_us: now_us,
-            deadline_us: DEADLINE_US,
-            buffer: Box::default(),
-        };
-        LIMITS.admits(&submit, now_us)
+    /// Whether a request of the harness is valid at `now_us`. Each is a get whose buffer of no byte holds both caps of [`LIMITS`], which are zero, so its deadline alone decides: a deadline not after the call's time is refused.
+    fn valid(now_us: u64) -> bool {
+        DEADLINE_US > now_us
     }
 
     impl Model {
@@ -149,6 +147,7 @@ mod verification {
                 table: Table::starting_at(ENTRIES as u32, LIMITS, generation),
                 entries: std::array::from_fn(|_| Holders::new(generation)),
                 closed: false,
+                dispatched: 0,
                 busy: 0,
                 late_results: 0,
                 read_published: false,
@@ -220,36 +219,13 @@ mod verification {
             }
         }
 
-        fn unlend(&mut self, at: u32) {
-            let entry = held(self.entries.get_mut(at as usize));
-            let lent = held(entry.lent.take());
-            self.table.unlend(lent);
-            entry.settle();
-        }
-
-        fn put(&mut self, at: u32, marker: u64, now_us: u64) {
-            let entry = held(self.entries.get_mut(at as usize));
-            let lent = held(entry.lent.take());
-            let valid = admits(now_us);
-            let result = self
-                .table
-                .put(lent, KEY, Request::Get, marker, DEADLINE_US, now_us);
-            if self.closed {
-                self.refused(result);
-                self.entries[at as usize].settle();
-            } else {
-                self.issued(at as usize, result, valid, marker);
-            }
-        }
-
         fn submit(&mut self, marker: u64, now_us: u64) {
             let next = self.table.next_free();
-            let valid = admits(now_us);
             let result = self
                 .table
                 .submit(KEY, Request::Get, marker, DEADLINE_US, now_us);
             match next {
-                Some(at) if !self.closed => self.issued(at as usize, result, valid, marker),
+                Some(at) if !self.closed => self.issued(at as usize, result, valid(now_us), marker),
                 _ => self.refused(result),
             }
         }
@@ -299,13 +275,6 @@ mod verification {
             self.entries[at].done = Some(done);
         }
 
-        fn release(&mut self, at: u32) {
-            let entry = held(self.entries.get_mut(at as usize));
-            let done = held(entry.done.take());
-            self.table.release(done);
-            entry.settle();
-        }
-
         fn cancel(&mut self, ticket: Ticket) {
             let named = self.named(ticket);
             let cancelled = self.table.cancel(ticket);
@@ -346,7 +315,7 @@ mod verification {
             );
             let (at, started) = match work {
                 Work::Start { started, submit } => {
-                    (started.entry as usize, Some((started.generation, submit)))
+                    (started.entry as usize, Some((started, submit)))
                 }
                 Work::Expired { entry } => (entry as usize, None),
                 Work::Cancel { started } => (started.entry as usize, None),
@@ -360,9 +329,9 @@ mod verification {
                 "a queued request starts at or after its deadline, or expires before it"
             );
             live.stage = match &started {
-                Some((generation, submit)) => {
+                Some((started, submit)) => {
                     assert!(
-                        *generation == live.generation,
+                        started.generation == live.generation,
                         "a start's key names another generation than its request's ticket"
                     );
                     assert!(
@@ -376,15 +345,24 @@ mod verification {
                     end_us: now_us,
                 },
             };
+            if let Some((started, _)) = &started {
+                self.dispatched += 1;
+                assert!(
+                    started.dispatch == self.dispatched,
+                    "a start bears another number than the next one of the table's starts"
+                );
+                entry.dispatch = self.dispatched;
+            }
             entry.started = started.map(|(_, submit)| submit);
         }
 
-        /// The key a polling call for entry `at` carries: the entry's present generation, which is its request's while the polling side owes anything for it.
+        /// The key a polling call for entry `at` carries: the entry's present generation, which is its request's while the polling side owes anything for it, and any dispatch number, the one of the entry's last start among them.
         fn key(&self, at: u32) -> Started {
             let held = self.entries.get(at as usize);
             Started {
                 entry: at,
                 generation: held.map_or(0, |entry| entry.generation),
+                dispatch: kani::any(),
             }
         }
 
@@ -403,7 +381,27 @@ mod verification {
             };
             let end_us = now_us + 1;
             let terminal = Terminal::of(submit, outcome, now_us);
-            let readable = self.table.publish(key, terminal, end_us);
+            let own = Started {
+                dispatch: entry.dispatch,
+                ..key
+            };
+            // A publication under another number than its start's comes back whole, with nothing changed, and then goes under the start's own.
+            let readable = match self.table.publish(key, terminal, end_us) {
+                Err(terminal) => {
+                    assert!(
+                        key != own,
+                        "the table refuses a publication under its start's own key"
+                    );
+                    self.table.publish(own, terminal, end_us)
+                }
+                taken => {
+                    assert!(
+                        key == own,
+                        "the table takes a publication under another number than its start's"
+                    );
+                    taken
+                }
+            };
             entry.unretired = true;
             let driven = entry.live.as_mut().filter(|live| live.stage.driven());
             assert!(
@@ -420,12 +418,26 @@ mod verification {
             }
         }
 
+        /// An admission under a key of entry `at`. The table takes it exactly while the entry owes its terminal, which is while the polling side holds a start of it whose terminal it has not published, and under that start's number alone.
+        fn admitted(&mut self, at: u32, now_us: u64) {
+            let key = self.key(at);
+            let applied = self.table.admitted(key, now_us);
+            let owing = (self.entries.get(at as usize))
+                .is_some_and(|entry| entry.started.is_some() && entry.dispatch == key.dispatch);
+            assert!(
+                applied == owing,
+                "an admission applies exactly under the number of a start the polling side holds unpublished"
+            );
+        }
+
         fn retired(&mut self, at: u32) {
-            let applied = self.table.retired(self.key(at));
-            let owing = (self.entries.get_mut(at as usize)).filter(|entry| entry.unretired);
+            let key = self.key(at);
+            let applied = self.table.retired(key);
+            let owing = (self.entries.get_mut(at as usize))
+                .filter(|entry| entry.unretired && entry.dispatch == key.dispatch);
             assert!(
                 applied == owing.is_some(),
-                "a retirement applies exactly for an entry whose published request is unretired"
+                "a retirement applies exactly under the number of a published start that is unretired"
             );
             if let Some(entry) = owing {
                 entry.unretired = false;
@@ -497,27 +509,24 @@ mod verification {
                 }
                 4 => self.stop(now_us),
                 kind => match kani::any::<u8>() {
-                    0 => self.call_at(kind, 0, marker, now_us),
-                    1 => self.call_at(kind, 1, marker, now_us),
-                    2 => self.call_at(kind, ENTRIES as u32, marker, now_us),
-                    _ => self.call_at(kind, u32::MAX, marker, now_us),
+                    0 => self.call_at(kind, 0, now_us),
+                    1 => self.call_at(kind, 1, now_us),
+                    2 => self.call_at(kind, ENTRIES as u32, now_us),
+                    _ => self.call_at(kind, u32::MAX, now_us),
                 },
             }
         }
 
-        fn call_at(&mut self, kind: u8, at: u32, marker: u64, now_us: u64) {
+        fn call_at(&mut self, kind: u8, at: u32, now_us: u64) {
             let ticket = Ticket {
                 entry: at,
                 generation: kani::any(),
             };
             match kind {
-                5 => self.unlend(at),
-                6 => self.put(at, marker, now_us),
-                7 => self.release(at),
-                8 => self.take(ticket, now_us),
-                9 => self.cancel(ticket),
-                10 => self.table.admitted(self.key(at), now_us),
-                11 => self.retired(at),
+                5 => self.take(ticket, now_us),
+                6 => self.cancel(ticket),
+                7 => self.admitted(at, now_us),
+                8 => self.retired(at),
                 _ => self.publish(at, now_us),
             }
         }
@@ -530,9 +539,9 @@ mod verification {
         fn polling_call(&mut self) {
             match kani::any::<u8>() {
                 0 => self.call(2, 0),
-                1 => self.call(10, 0),
-                2 => self.call(11, 0),
-                _ => self.call(12, 0),
+                1 => self.call(7, 0),
+                2 => self.call(8, 0),
+                _ => self.call(9, 0),
             }
             self.close_out();
         }
@@ -663,7 +672,9 @@ mod verification {
         if table.publish(started, ending, EARLY_US) != Ok(false) {
             return;
         }
-        table.retired(started);
+        if !table.retired(started) {
+            return;
+        }
         let later = STALE_MARKER + 1;
         let Ok(reuse) = table.submit(KEY, Request::Get, later, DEADLINE_US, EARLY_US) else {
             return;

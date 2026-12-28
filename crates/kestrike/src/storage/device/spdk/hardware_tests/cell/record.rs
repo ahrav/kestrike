@@ -2,10 +2,11 @@
 
 use serde_json::{Value, json};
 
+use super::clocked::Note;
 use super::inputs::{Base, Inputs};
 use super::ops::{Drained, Written};
 use super::owner::{Cpus, Cut, FORM};
-use super::phases::{Busy, PHASES, Ran};
+use super::phases::{Busy, End, PHASES, Ran};
 
 pub(crate) const IDENTITY: &str = "cell-identity";
 pub(crate) const SAMPLES: &str = "cell-samples";
@@ -121,6 +122,38 @@ pub(crate) struct Provenance {
 /// `Ok` contains the post-release kernel read's label; `Err` contains the reason for failure.
 pub(crate) type Released = Result<String, String>;
 
+pub(crate) struct Attached {
+    pub(crate) compare: &'static str,
+    pub(crate) end: End,
+    pub(crate) clock: &'static str,
+    pub(crate) clock_cause: Option<String>,
+    pub(crate) shape_selected: Option<bool>,
+    pub(crate) notes: Vec<Note>,
+}
+
+pub(crate) const JOURNAL: &str = "closed";
+
+impl Attached {
+    #[cfg(test)]
+    pub(crate) fn scripted() -> Self {
+        Self {
+            compare: super::ops::Compare::Whole.word(),
+            end: End::Refill,
+            clock: "scripted",
+            clock_cause: None,
+            shape_selected: None,
+            notes: Vec::new(),
+        }
+    }
+
+    fn listed(&self) -> &'static [&'static str] {
+        match self.end {
+            End::Refill => &PHASES,
+            End::Saturation => &PHASES[..3],
+        }
+    }
+}
+
 /// A judge error with `late: true` sets `limit_reached` even when `provenance.limit_reached` is false.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Unjudged {
@@ -172,8 +205,51 @@ pub(crate) fn ended(
     judge: impl FnOnce() -> Result<Vec<String>, Unjudged>,
     provenance: Provenance,
 ) -> Ended {
+    let sets = super::binding::patch_sets();
+    ended_on(sets, (inputs, kind), ran, released, judge, provenance)
+}
+
+/// Tests supply the native library's patch sets as `sets = (install_patches, commit_patches)`.
+#[cfg(test)]
+pub(crate) fn ended_on(
+    sets: (Option<&str>, &str),
+    (inputs, kind): (&Inputs, &str),
+    ran: Result<&Ran, String>,
+    released: Released,
+    judge: impl FnOnce() -> Result<Vec<String>, Unjudged>,
+    provenance: Provenance,
+) -> Ended {
     let rows = |ran: &Ran| ran.opens.iter().map(|open| open.json()).collect();
-    ended_with((inputs, kind), ran, released, judge, provenance, rows)
+    ended_with(
+        (inputs, kind),
+        ran,
+        released,
+        judge,
+        (provenance, Attached::scripted()),
+        rows,
+        sets,
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn ended_attached(
+    sets: (Option<&str>, &str),
+    (inputs, kind): (&Inputs, &str),
+    ran: &Ran,
+    released: Released,
+    (provenance, attached): (Provenance, Attached),
+) -> Ended {
+    let unjudged = || Ok::<_, Unjudged>(Vec::new());
+    let run = (inputs, kind);
+    ended_with(
+        run,
+        Ok(ran),
+        released,
+        unjudged,
+        (provenance, attached),
+        Ran::rows,
+        sets,
+    )
 }
 
 pub(crate) fn cell_ended(
@@ -182,17 +258,29 @@ pub(crate) fn cell_ended(
     released: Released,
     judge: impl FnOnce() -> Result<Vec<String>, Unjudged>,
     provenance: Provenance,
+    attached: Attached,
 ) -> Ended {
-    ended_with((inputs, kind), ran, released, judge, provenance, Ran::rows)
+    let sets = super::binding::patch_sets();
+    ended_with(
+        (inputs, kind),
+        ran,
+        released,
+        judge,
+        (provenance, attached),
+        Ran::rows,
+        sets,
+    )
 }
 
+/// The record's `install_patches` is JSON `null` for an install patch set of `None`.
 fn ended_with(
     (inputs, kind): (&Inputs, &str),
     ran: Result<&Ran, String>,
     released: Released,
     judge: impl FnOnce() -> Result<Vec<String>, Unjudged>,
-    provenance: Provenance,
+    (provenance, attached): (Provenance, Attached),
     rows: impl Fn(&Ran) -> Vec<Value>,
+    (install_patches, commit_patches): (Option<&str>, &str),
 ) -> Ended {
     let ungenerated = |ran: &Ran| ran.samples.whole() && !probe_form(&provenance.generator);
     let cut = match &ran {
@@ -220,15 +308,19 @@ fn ended_with(
         _ => Vec::new(),
     };
     let exit = i32::from(!matches!(verdict, Some(Ok(_))));
-    let opens: Vec<Value> = ran.map_or(Vec::new(), rows);
-    let drained: serde_json::Map<String, Value> = (PHASES.iter())
+    let mut opens: Vec<Value> = ran.map_or(Vec::new(), rows);
+    for (open, note) in opens.iter_mut().zip(&attached.notes) {
+        open["clock_wait_us"] = json!(note.wait_us);
+        open["label"] = json!(note.label);
+    }
+    let drained: serde_json::Map<String, Value> = (attached.listed().iter())
         .map(|&phase| {
             let counts = ran.map_or(Drained::default(), |ran| ran.drained_in(phase));
             let counts = json!({"hit": counts.hit, "other": counts.other});
             (phase.to_owned(), counts)
         })
         .collect();
-    let written: serde_json::Map<String, Value> = (PHASES.iter())
+    let written: serde_json::Map<String, Value> = (attached.listed().iter())
         .map(|&phase| {
             let counts = ran.map_or(Written::default(), |ran| ran.written_in(phase));
             let counts = json!({"commands": counts.commands, "members": counts.members});
@@ -248,6 +340,8 @@ fn ended_with(
         "executable_sha256": provenance.executable_sha256,
         "tools_sha256": provenance.tools_sha256,
         "rustc": env!("KESTRIKE_RUSTC_VERSION"),
+        "install_patches": install_patches,
+        "commit_patches": commit_patches,
         "load_source": LOAD_SOURCE,
         "load_start": provenance.load_start,
         "load_end": provenance.load_end,
@@ -281,6 +375,16 @@ fn ended_with(
         "coverage": "harness",
         "exit": exit,
     });
+    let mut record = record;
+    record["clock"] = json!(attached.clock);
+    record["clock_cause"] = json!(attached.clock_cause);
+    record["shape_selected"] = json!(attached.shape_selected);
+    record["compare"] = json!(attached.compare);
+    record["journal"] = json!(JOURNAL);
+    let closed: Vec<&str> = ran.map_or(Vec::new(), |ran| {
+        ran.busy.iter().map(|(phase, _)| *phase).collect()
+    });
+    record["phases"] = json!(closed);
     Ended {
         exit,
         measures,

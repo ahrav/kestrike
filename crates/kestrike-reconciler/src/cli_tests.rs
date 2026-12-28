@@ -9,12 +9,21 @@ const CATALOG: &str = include_str!("../../kestrike/src/failover/report/alarms.js
 const CPU_CHECK: &str = include_str!("../../spdk-sys/native/cpu.c");
 
 fn setting<'a>(unit: &'a str, name: &str) -> Result<&'a str, String> {
+    let mut service = false;
     let mut values = unit
         .lines()
+        .filter(|line| {
+            if line.starts_with('[') {
+                service = *line == "[Service]";
+            }
+            service
+        })
         .filter_map(|line| line.split_once('='))
-        .filter(|(key, _)| *key == name)
+        .filter(|(key, _)| key.trim() == name)
         .map(|(_, value)| value);
-    let value = values.next().ok_or(format!("the unit holds no {name}"))?;
+    let value = values
+        .next()
+        .ok_or(format!("the unit's [Service] section holds no {name}"))?;
     match values.next() {
         None => Ok(value),
         Some(_) => Err(format!("the unit holds {name} twice")),
@@ -51,6 +60,18 @@ fn absent_window_us(catalog: &str) -> Result<u64, String> {
 
 fn restarts_later_than_the_window(unit: &str, catalog: &str) -> Result<bool, String> {
     Ok(restart_delay_us(unit)? > absent_window_us(catalog)?)
+}
+
+#[test]
+fn the_unit_joins_both_streams_in_one_journal_stream() {
+    let streams = |unit: &str| {
+        ["StandardOutput", "StandardError"].map(|name| setting(unit, name).map(str::to_owned))
+    };
+    let joined = [Ok("journal".to_owned()), Ok("inherit".to_owned())];
+    assert_eq!(streams(UNIT), joined);
+    for line in ["\nStandardOutput=journal\n", "\nStandardError=inherit\n"] {
+        assert_ne!(streams(&UNIT.replace(line, "\n")), joined, "{line:?}");
+    }
 }
 
 #[test]
@@ -109,6 +130,22 @@ fn the_unit_restarts_every_exit_but_the_four_that_wait_for_an_operator() {
     assert_eq!(refused, ["126"], "the CPU check's one status");
     let waiting = [Ok(EXIT_CONFIG), Ok(EXIT_WITHDRAWN), Ok(EXIT_STATE), Ok(126)];
     assert_eq!(kept, waiting);
+}
+
+#[test]
+fn the_unit_bounds_a_core_at_one_byte() {
+    assert_eq!(setting(UNIT, "LimitCORE"), Ok("1"));
+    let line = "\nLimitCORE=1\n";
+    assert_eq!(UNIT.matches(line).count(), 1);
+    for section in ["[Unit]\n", "[Install]\n"] {
+        assert_eq!(UNIT.matches(section).count(), 1, "{section}");
+        let moved = (UNIT.replace(line, "\n")).replace(section, &format!("{section}LimitCORE=1\n"));
+        assert_eq!(
+            setting(&moved, "LimitCORE"),
+            Err("the unit's [Service] section holds no LimitCORE".to_owned()),
+            "{section}"
+        );
+    }
 }
 
 #[test]
@@ -211,4 +248,42 @@ fn check_and_install_take_their_optional_words_in_any_order_and_each_at_most_onc
         assert!(install(refused).is_err(), "{refused:?}");
     }
     assert!(install(&short).is_ok());
+}
+
+#[test]
+fn an_argument_that_holds_a_control_character_is_refused_and_not_printed() {
+    let forged = "/etc/kestrike\ntick=1 zone=1 /config.json";
+    let digest = "ab".repeat(32);
+    let lines = [
+        vec!["run", "--config", forged],
+        vec!["init", "--config", "/etc/kestrike\u{1b}[2K/config.json"],
+        vec!["check", "--config", "/etc/c.json", "--candidate", forged],
+        vec![
+            "check",
+            "--config",
+            "/etc/c.json",
+            "--candidate",
+            "/etc/d.json",
+            "--prior",
+            forged,
+        ],
+        vec![
+            "install",
+            "--config",
+            "/etc/c.json",
+            "--candidate",
+            "/etc/d.json",
+            "--sha256",
+            digest.as_str(),
+            "--lock",
+            forged,
+            "--directory",
+            "/etc/directory.json",
+        ],
+    ];
+    for line in lines {
+        let args: Vec<String> = line.iter().map(|word| (*word).to_owned()).collect();
+        let refused = parse(&args).expect_err("the command line is refused");
+        assert_eq!(refused, "an argument holds a control character", "{line:?}");
+    }
 }

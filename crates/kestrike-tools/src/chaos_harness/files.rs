@@ -404,26 +404,50 @@ pub fn replace_file(path: &Path, text: &str) -> Result<(), Fault> {
 /// `text_of` returns the last 2,000 code points of the last [`TAIL_BYTES`] bytes of a capture file,
 /// each invalid UTF-8 sequence read as U+FFFD, or `unreadable: <cause>`.
 pub fn text_of(path: &Path) -> Text {
-    let tail = |mut file: File| -> io::Result<Vec<u8>> {
+    match tail(path) {
+        Ok((bytes, _)) => Text::from(ended(&String::from_utf8_lossy(&bytes))),
+        Err(unreadable) => unreadable,
+    }
+}
+
+pub fn whole_lines_of(path: &Path) -> Text {
+    let (bytes, whole_file) = match tail(path) {
+        Ok(read) => read,
+        Err(unreadable) => return unreadable,
+    };
+    let decoded = String::from_utf8_lossy(&bytes);
+    let behind_first_line = decoded.split_once('\n').map_or("", |(_, behind)| behind);
+    match (whole_file, behind_first_line) {
+        (true, _) => Text::from(&*decoded),
+        (false, "") => {
+            let bound = TAIL_BYTES.to_string();
+            text!("unreadable: the last ", bound, " bytes hold no whole line")
+        }
+        (false, lines) => Text::from(lines),
+    }
+}
+
+pub fn ended(text: &str) -> String {
+    let skipped = text.chars().count().saturating_sub(2000);
+    text.chars().skip(skipped).collect()
+}
+
+/// `tail` returns the last [`TAIL_BYTES`] bytes of a capture file and whether they are the whole
+/// file, or `unreadable: <cause>`.
+fn tail(path: &Path) -> Result<(Vec<u8>, bool), Text> {
+    let tail = |mut file: File| -> io::Result<(Vec<u8>, bool)> {
         let size = file.metadata()?.len();
         file.seek(SeekFrom::Start(size.saturating_sub(TAIL_BYTES)))?;
         let mut bytes = Vec::new();
         file.take(TAIL_BYTES).read_to_end(&mut bytes)?;
-        Ok(bytes)
+        Ok((bytes, size <= TAIL_BYTES))
     };
     let bytes = match open_regular(None, path) {
-        Ok(None) => return Text::from("unreadable: no capture file"),
+        Ok(None) => return Err(Text::from("unreadable: no capture file")),
         Ok(Some(file)) => tail(file).map_err(|error| os_words(&error, None)),
         Err(fault) => Err(fault.words()),
     };
-    match bytes {
-        Ok(bytes) => {
-            let decoded = String::from_utf8_lossy(&bytes);
-            let skipped = decoded.chars().count().saturating_sub(2000);
-            Text::from(decoded.chars().skip(skipped).collect::<String>())
-        }
-        Err(cause) => text!("unreadable: ", cause),
-    }
+    bytes.map_err(|cause| text!("unreadable: ", cause))
 }
 
 #[cfg(test)]

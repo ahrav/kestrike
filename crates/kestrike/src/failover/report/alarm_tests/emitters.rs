@@ -29,8 +29,8 @@ use crate::failover::report::status::{Builder, Memory, ZonePart};
 use crate::failover::report::tests::authority;
 use crate::failover::report::{
     Backlog, Detector, Enumeration, ExitOperation, ExitStatus, ExitTracker, Pressure, Recovery,
-    RecoveryKind, RecoveryRefusal, RecoveryStatus, RecoveryTimes, Registrants, Retention,
-    StoreOutcomes, Watermark, Withdrawal, producer_missing,
+    RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryRefusal, RecoveryStatus, RecoveryTimes,
+    Registrants, Retention, StoreOutcomes, Watermark, Withdrawal, producer_missing,
 };
 use crate::failover::restart::tests::{self as restart_tests, Card, sample, shard_record};
 use crate::failover::restart::{Check, Refused};
@@ -90,6 +90,29 @@ fn lost_replies(writes: u64) -> (Alarm, Tally) {
         assert!(writer.bump(&read).is_err());
     }
     (writer.alarm(), writer.outcomes())
+}
+
+fn unsent_writes(writes: u64) -> Tally {
+    let store = seeded();
+    let mut writer = client(&store);
+    let key = Key::Shard(shard());
+    for _ in 0..writes {
+        let read = writer.read::<ShardRecord>(key).unwrap();
+        store.schedule(Arm::Unsent);
+        assert!(writer.bump(&read).is_err());
+    }
+    writer.outcomes()
+}
+
+fn failed_reads(reads: u64) -> Tally {
+    let store = seeded();
+    let mut reader = client(&store);
+    let key = Key::Shard(shard());
+    for _ in 0..reads {
+        store.schedule(Arm::Unavailable);
+        assert!(reader.read::<ShardRecord>(key).is_err());
+    }
+    reader.outcomes()
 }
 
 /// `store-regression` and `store-instance-change`: a record the store double returns below the client's mark, and
@@ -156,7 +179,10 @@ fn a_force_detach_gives_the_retirement_request() {
 /// preempts it after the own bump, and the standby takes the reservation back before Report #2, which refuses the
 /// arm inside its hold. It refuses `Unheld` when its preempt leaves nobody
 /// registered, the bump with the store's condition refusal when another client bumps the record during Report #1,
-/// and `SuffixOnly` over a record that names a certified suffix and no checkpoint.
+/// and `SuffixOnly` over a record that names a certified suffix and no checkpoint. `record-uncompletable`: it
+/// refuses `Named` over a record whose checkpoint lies at the layout's slot count, which gives the row's recovery
+/// part, and a page cap below the encoded empty page with the check `coverage` and the next step `hold`, the
+/// row's other label.
 #[test]
 fn the_restart_refusals_give_the_hold_rows() {
     let completed = {
@@ -354,6 +380,22 @@ fn the_restart_refusals_give_the_hold_rows() {
     let suffix = refusal(suffix_only, restart_tests::volume_record(), &|_, _| {});
     assert_eq!(suffix.check, Check::SuffixOnly);
     assert_eq!(twin(part(&suffix), completed), controls::suffix_only());
+    let outside = restart_tests::named_at_the_slot_count();
+    let named = refusal(outside, restart_tests::volume_record(), &|_, _| {});
+    assert_eq!(named.check, Check::Named);
+    // The park publishes the refusal's part with no age, where every other refusal's entry is dated.
+    let parked = Recovery {
+        age_us: None,
+        ..part(&named)
+    };
+    assert_eq!(twin(parked, completed), controls::record_uncompletable());
+    let narrow = ShardRecord {
+        page_cap: restart_tests::below_the_empty_page(),
+        ..shard_record(4)
+    };
+    let capped = part(&refusal(narrow, restart_tests::volume_record(), &|_, _| {}));
+    let (coverage, hold) = (RecoveryCheck::Coverage, RecoveryNext::Hold);
+    assert_eq!((capped.check, capped.next), (Some(coverage), Some(hold)));
 }
 
 /// `hold-recorded-holder` through the lineage arm's own hold: a handoff target whose Report #1 shows the predecessor's
@@ -591,6 +633,7 @@ fn the_recorded_ancestry_gives_the_chain_row() {
 fn the_exit_tracker_gives_the_restarting_row() {
     use crate::failover::report::{Restart, VolumeEntry};
     use crate::failover::retire::Stale;
+    use crate::host::agent::tests::sealed_behind;
     let record = |generation: u64| ShardRecord {
         generation: crate::net::ownership::ShardGeneration::new(generation).unwrap(),
         ..crate::storage::store_tests::record()
@@ -621,17 +664,16 @@ fn the_exit_tracker_gives_the_restarting_row() {
             ExitStatus::Restarting(Restart::Refused(stale)),
             "{label}"
         );
-        assert_eq!(super::signal_on_entry(row, entry(&refused)), label);
-        assert_eq!(
-            super::fired_on_entries(row, &[entry(&refused)]),
-            1,
-            "{label}"
-        );
+        let sealed = sealed_behind(entry(&refused));
+        assert_eq!(super::signal_on_entry(row, sealed[1]), label);
+        assert_eq!(super::fired_on_entries(row, &sealed), 1, "{label}");
     }
     let mut exited = received();
     exited.observe(&withdrawn, Some(&record(4)));
     assert_eq!(status(&exited), controls::exit_restarting().clean);
-    assert_eq!(super::fired_on_entries(row, &[entry(&exited)]), 0);
+    let sealed = sealed_behind(entry(&exited));
+    assert_eq!(super::signal_on_entry(row, sealed[1]), "exited");
+    assert_eq!(super::fired_on_entries(row, &sealed), 0);
 }
 
 /// `exit-stuck`: an exit request whose authority withdrew, with the shard record still naming the tenure it was
@@ -686,6 +728,36 @@ fn lost_write_replies_give_the_unknown_rate() {
             panic!("a report row")
         };
         assert_eq!(entries[0].store.unknown, unknown(writes), "fault {fault}");
+    }
+}
+
+#[test]
+fn unsent_writes_and_failed_reads_give_the_refused_and_unavailable_rates() {
+    let catalog = super::catalog();
+    let refused = |writes| StoreOutcomes::from(unsent_writes(writes)).refused;
+    let unavailable = |reads| StoreOutcomes::from(failed_reads(reads)).unavailable;
+    for (id, name) in [
+        ("store-refused-rate", "store_refused_rate"),
+        ("store-unavailable-rate", "store_unavailable_rate"),
+    ] {
+        let row = super::row(&catalog, id);
+        let count = row["condition"]["at_least"].as_u64().unwrap();
+        for (fault, requests) in [(true, count), (false, count - 1)] {
+            let name = if fault {
+                name.to_owned()
+            } else {
+                format!("{name}.clean")
+            };
+            let history = controls::history(&row, &name);
+            let controls::Step::Report { entries, .. } = history.last().unwrap() else {
+                panic!("a report row")
+            };
+            let (held, given) = match id {
+                "store-refused-rate" => (entries[0].store.refused, refused(requests)),
+                _ => (entries[0].store.unavailable, unavailable(requests)),
+            };
+            assert_eq!(held, given, "{id}, fault {fault}");
+        }
     }
 }
 
@@ -795,6 +867,7 @@ mod survey {
             cap: 64,
             cap_below: None,
             inflight: Some(0),
+            holders: Some(Vec::new()),
             holds: Holds::default(),
             verdicts: Some(VerdictCounts::default()),
             complete: Completeness {
@@ -820,11 +893,13 @@ mod survey {
             shard: Shard::new(1).unwrap(),
             state,
             blocker,
+            limit: None,
             target: None,
             closed: None,
             exposure_us: Some(1),
             overdue,
             unserved: None,
+            moved: None,
         }
     }
 
@@ -833,19 +908,24 @@ mod survey {
             entry: crate::failover::zone_loop::tests::directory::entry(number, 0),
             verdict,
             answered: true,
+            read: true,
             report: report.map(std::sync::Arc::new),
             advanced_us: None,
             preceded_us: None,
+            unhealthy: 0,
             down: verdict == HostEvidence::Lost,
             held_us: 0,
             gap_us: None,
             over_us: 0,
+            stated: None,
+            last_stated: None,
         }
     }
 
     /// Shard 1's records owned by host 11 with `change` applied, on the restart fixture's volume.
     pub(super) fn records(change: impl FnOnce(&mut ShardRecords)) -> ShardRecords {
         let mut records = ShardRecords {
+            receipt_version: None,
             record: ShardRecord {
                 shard: Shard::new(1).unwrap(),
                 owner: host(11),
@@ -858,9 +938,11 @@ mod survey {
             spare: None,
             receipt: None,
             replacement: None,
+            page_zero: None,
             entries: Vec::new(),
             held: false,
             unsent: false,
+            unformatted: false,
             judgement: VolumeJudgement {
                 health: Some(Health::Available),
                 others: 0,
@@ -887,9 +969,63 @@ mod survey {
             held,
             released: false,
             fence: None,
+            cause: crate::failover::loss::Cause::Loss,
             judged: None,
         }
     }
+}
+
+#[test]
+fn need_fresh_fires_on_three_statuses_of_the_zone_s_count_whichever_shard_holds_the_need() {
+    use crate::failover::report::status::need_at;
+    use crate::failover::standbys::Need;
+    use crate::failover::zone_loop::evidence::HostEvidence;
+    use crate::failover::zone_loop::status::{ShardState, ShardStatus};
+    use crate::net::ownership::Shard;
+    let part = |needing: &[u32]| {
+        let shards = [1, 2].map(|number| {
+            let shard = Shard::new(number).unwrap();
+            let (state, owner) = match needing.contains(&number) {
+                true => (ShardState::NoCandidate, 11),
+                false => (ShardState::Protected, 12),
+            };
+            let row = ShardStatus {
+                shard,
+                ..survey::row(state, None, false)
+            };
+            let records = survey::records(|records| {
+                records.record.shard = shard;
+                records.record.owner = crate::failover::sim::host(owner);
+            });
+            (row, Some(records))
+        });
+        let mut memory = Memory::default();
+        Tick {
+            status: survey::zone(Some(0)),
+            hosts: vec![
+                (survey::view(11, HostEvidence::Lost, None), false),
+                (survey::view(12, HostEvidence::Live, None), false),
+            ],
+            shards: shards.to_vec(),
+            store: (
+                crate::storage::store::Alarm::Clear,
+                crate::storage::store::Tally::default(),
+            ),
+            memory: &mut memory,
+            now_us: 5,
+        }
+        .part()
+    };
+    let counted = |parts: &[ZonePart]| -> Vec<u32> {
+        let fresh = need_at(Need::Fresh);
+        parts.iter().map(|part| part.needs[fresh]).collect()
+    };
+    let alone = [part(&[1]), part(&[1]), part(&[])];
+    assert_eq!(counted(&alone), [1, 1, 0]);
+    assert_eq!(super::fired_on_parts("need-fresh", &alone), 0);
+    let beside = [part(&[1]), part(&[1]), part(&[2])];
+    assert_eq!(counted(&beside), [1, 1, 1]);
+    assert_eq!(super::fired_on_parts("need-fresh", &beside), 1);
 }
 
 /// The status rows: each control's injected survey row, record, host view or store outcome, through the status
@@ -1214,6 +1350,13 @@ fn the_status_builder_gives_the_status_rows() {
             refusals(None, Refused::Schema)
         ),
         controls::report_schema()
+    );
+    assert_eq!(
+        twin(
+            refusals(Some(ReportError::Flag), Refused::Flag),
+            refusals(None, Refused::Flag)
+        ),
+        controls::report_label()
     );
     let stale = |serving| {
         let mut entry = super::controls::owner();
@@ -1566,10 +1709,23 @@ fn the_status_builder_gives_the_owner_ended_and_held_fresh_rows() {
 /// so a gate halted past its progress bound reads `halted` and a verifying gate the clean value.
 #[test]
 fn the_status_builder_gives_the_wave_halted_row() {
-    use crate::failover::rollout::{Reason, State};
+    use crate::failover::rollout::{GateReading, Reason, State};
     let gate = |state, reason| {
         let mut status = survey::zone(Some(0));
-        status.gate = Some((state, reason));
+        status.gate = Some(GateReading {
+            state,
+            reason,
+            hold_alarm: false,
+            unreleased: 0,
+            transfers: 0,
+            moves: 0,
+            rebuilt: true,
+            halt: None,
+            abandoned: Vec::new(),
+            abandoned_omitted: 0,
+            abandoned_rows: 0,
+            release: None,
+        });
         let bounds = crate::failover::bounds::Bounds::new(8, 2, 100, 10, 20, 5).unwrap();
         let tally = crate::storage::store::Tally::default();
         let clock = crate::failover::report::status::Clock {
@@ -1592,6 +1748,46 @@ fn the_status_builder_gives_the_wave_halted_row() {
     let halted = gate(State::Halted, Some(Reason::ProgressUnverified));
     let verifying = gate(State::Verifying, None);
     assert_eq!(twin(halted, verifying), controls::wave_halted());
+}
+
+#[test]
+fn the_status_builder_gives_the_wave_held_row() {
+    use crate::failover::rollout::{GateReading, Reason, State};
+    let alarm = |hold_alarm| {
+        let mut status = survey::zone(Some(0));
+        status.gate = Some(GateReading {
+            state: State::Held,
+            reason: Some(Reason::Authorization),
+            hold_alarm,
+            unreleased: 0,
+            transfers: 0,
+            moves: 0,
+            rebuilt: true,
+            halt: None,
+            abandoned: Vec::new(),
+            abandoned_omitted: 0,
+            abandoned_rows: 0,
+            release: None,
+        });
+        let bounds = crate::failover::bounds::Bounds::new(8, 2, 100, 10, 20, 5).unwrap();
+        let tally = crate::storage::store::Tally::default();
+        let clock = crate::failover::report::status::Clock {
+            now_us: 5,
+            fresh_us: FRESH_US,
+            stuck_us: STUCK_US,
+        };
+        let mut memory = Memory::default();
+        let builder = Builder::new(
+            (crate::failover::standbys::Zone(1), &status),
+            std::iter::empty(),
+            &mut memory,
+            &bounds,
+            (crate::storage::store::Alarm::Clear, &tally),
+            clock,
+        );
+        builder.finish().gate_hold_alarm
+    };
+    assert_eq!(twin(alarm(true), alarm(false)), controls::wave_held());
 }
 
 /// `owner-ended-fault` and `metadata-unsupported`: the labels the report derives give each row's control pair. An
@@ -1638,5 +1834,50 @@ fn an_incarnation_s_exit_and_the_attach_s_outcome_give_the_owner_state_rows() {
     assert_eq!(
         twin(metadata(&refused), metadata(&MetadataOutcome::Open)),
         controls::metadata_unsupported()
+    );
+}
+
+#[test]
+fn the_recovery_report_gives_the_two_disputed_rows() {
+    use crate::storage::checkpoint::UnitDamage;
+    let mut report = RecoveryReport {
+        held_units: 48,
+        ..RecoveryReport::default()
+    };
+    report.warm.installed = 12;
+    let mut unit = report;
+    unit.warm.unread_units = 1;
+    unit.warm.first_damage = Some(UnitDamage::Unread { unit: 3 });
+    let failed = Retention::of(&unit);
+    unit.warm.disputed_units = 1;
+    assert_eq!(
+        twin(Some(Retention::of(&unit)), Some(failed)),
+        controls::unit_disputed()
+    );
+    let mut block = report;
+    block.warm.suffix_unread = 1;
+    let failed = Retention::of(&block);
+    block.warm.disputed_blocks = 1;
+    assert_eq!(
+        twin(Some(Retention::of(&block)), Some(failed)),
+        controls::block_disputed()
+    );
+}
+
+#[test]
+fn the_owner_s_drops_under_version_give_the_frames_row() {
+    use crate::net::{DropReason, OwnerReport};
+    let counted = |lone: u64, packed: u64| {
+        let mut report = OwnerReport::default();
+        report.dropped_by[DropReason::Version as usize] = lone;
+        report.packed_dropped_by[DropReason::Version as usize] = packed;
+        report.other_version_frames()
+    };
+    assert_eq!(
+        twin(
+            [counted(2, 1), counted(2, 2)],
+            [counted(2, 1), counted(2, 1)]
+        ),
+        controls::frames_other_version()
     );
 }

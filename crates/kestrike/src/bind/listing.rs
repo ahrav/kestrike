@@ -4,8 +4,10 @@
 //! One check refuses every text outside the form ahead of any reading:
 //! [`admitted`] for the tool's version and [`arrays`] for a listing's
 //! output. A text the check refuses is read for nothing. A bind reads the
-//! version's line alone and fails closed on it; a release reads that line
-//! and its first listing, and fails its `network` step on either with the
+//! version's line, its capture's address listing and each listing of the
+//! ENI's neighbor entries, and fails closed on each; a release reads that line
+//! and each of its two link listings, and fails its `network` step on any
+//! of them with the
 //! record kept. The form is narrower than JSON: it is what the JSON writer
 //! of iproute2 prints from 6.1.0 to 6.10.0, without `-pretty`, for a
 //! listing the binder decides from.
@@ -13,9 +15,15 @@
 //! | Text | Taken | Refused |
 //! |---|---|---|
 //! | The line of `ip -V` | `ip utility, iproute2-X.Y.Z` and a newline, alone or with `, libbpf A.B.C` ahead of the newline, each of the six a decimal number with no sign and no leading zero, at or above [`FLOOR`] as three numbers | every other text; a lower version |
-//! | A listing's output | one array for each command the process was fed, each closed by one newline; arrays, objects, strings, numbers in JSON's form, `true`, `false` and `null`, with no space between them, nested [`DEPTH`] deep at most | a raw control byte in a string; an escape other than the seven the tool prints (`\"`, `\\`, `\b`, `\f`, `\n`, `\r`, `\t`); a member name twice in one object; a number with a leading zero or a plus sign, and a word that is no number, as a bare hexadecimal word; text behind an array's close; deeper nesting; another count of arrays |
+//! | A listing's output | one array for each command the process was fed, each closed by one newline; arrays, objects, strings, numbers in JSON's form, `true`, `false` and `null`, with no space between them, nested [`DEPTH`] deep at most | a raw control byte in a string; an escape other than the seven the tool prints (`\"`, `\\`, `\b`, `\f`, `\n`, `\r`, `\t`); a member name twice in one object; a number with a leading zero or a leading plus sign, and a word that is no number, as a bare hexadecimal word; text behind an array's close; deeper nesting; another count of arrays |
 //! | A link object | `ifindex` an unsigned whole number that fits 32 bits, `ifname` a string, `altnames` absent or an array of strings; every other member unread | one of the three of another type, or `ifindex` or `ifname` absent; an `ifindex` with a sign, a fraction or an exponent; an element that is no object; two objects with one `ifindex` |
 //! | The link object at a release's interface index | as every link object, and `link_type` and `address`, each a string | one of the two absent or of another type |
+//! | The object of an address listing | one object in the array, a link object whose `ifname` is the device the listing was asked for, with `addr_info` an array | another count of objects; another `ifname`; `addr_info` absent or of another type |
+//! | An address of `addr_info` | an object whose `family` is `inet6`, unread; an object whose `family` is `inet`, with `label` the device's name, `local` an IPv4 address outside 127.0.0.0/8, `prefixlen` an unsigned whole number of 32 at the most and `scope`; and of the others `metric` an unsigned whole number that fits 32 bits, `broadcast` an IPv4 address, `noprefixroute`, `secondary` and `dynamic` each `true`, and `valid_life_time` and `preferred_life_time` each a number | an element that is no object; another `family` or none; another `label` or none; `address`, a peer's; `deprecated`; every member this row does not name, as `anycast`, `protocol` and `tentative`; a named member of another type; `local` or `prefixlen` absent |
+//! | The `scope` of an address under `-N` | the string `0`, the number of the global scope | every other value; `scope` absent |
+//! | An entry of a neighbor listing | `dst` an IPv4 address in a string; `lladdr` absent or a string; `state` absent or an array of strings; `protocol` absent or a string; `dev` absent or a string; `proxy` read by its presence, whatever it holds; every other member unread | an element that is no object; `dst` absent, of another type or no IPv4 address; `lladdr`, `state`, `protocol` or `dev` of another type |
+//! | The listing of one device's ordinary entries | each entry in its row, its `dev` absent, as the tool prints none in a listing asked by a device, or the name the listing was asked by | a `dev` of another name; a `dst` that an earlier entry of the array holds, with the same members or others |
+//! | The listing of every device's proxy entries | each entry in its row and with `proxy`, its `dev` absent for an entry of no device, which the kernel holds for every device, and else the name of its device | an entry without `proxy`; a `dst` that an earlier entry of the array holds for the same device, or for none where the entry has none |
 //!
 //! A number the binder reads is an unsigned whole number. A member it does
 //! not read may hold any number of JSON's form: the tool prints a bridge's
@@ -41,16 +49,32 @@
 //! its `tdc` object and inside that an object for each of `tdcv`, `tdco`
 //! and `tdcf`. A release on a host with such a device fails its `network`
 //! step at the first listing, with the record kept, while the device
-//! stands.
+//! stands. An address listing holds its device's object as a link
+//! listing prints it, with `addr_info` beside the other members: the
+//! array of addresses stands third and an address fourth, under the
+//! bound. A neighbor listing nests three deep: the array of entries, an
+//! entry and its `state` array.
 //!
-//! One more text the tool prints for a valid host stands outside the form,
-//! and a release on a host that holds it fails its `network` step at the
-//! first listing while it stands: a control byte in a string of a device,
+//! One more text the tool prints for a valid host stands outside the form: a
+//! control byte in a string of a device,
 //! as its name or its alias, other than the five the tool escapes, which
-//! the tool prints raw.
+//! the tool prints raw. While it stands, a release on that host fails its
+//! `network` step at the first link listing, and a capture of a device
+//! that holds it refuses.
+//!
+//! An address listing is asked of one device, by name, with no family
+//! word: under `-4` the tool leaves a device with no IPv4 address out of
+//! the listing, and the array would hold no object to read `addr_info`
+//! from. The object then holds the device's IPv6 addresses beside the
+//! IPv4 ones; the capture reads those from the kernel's own table, so an
+//! `inet6` object is passed over. In one `ip` process an address listing
+//! behind a link listing prints no `addr_info`: the member is required, so
+//! such a listing is refused and not read as a device with no address.
 
 use std::fmt;
+use std::fmt::Write as _;
 use std::io;
+use std::net::Ipv4Addr;
 
 use super::canonical_number;
 use super::eni::parse_mac;
@@ -76,7 +100,7 @@ pub(crate) enum Refusal {
     Below(Version),
     /// The listing's output leaves the closed form at byte `at`.
     Form { at: usize, what: &'static str },
-    /// An element of a link listing is no object.
+    /// An element of a listing's array is no object.
     Element,
     /// A link object lacks this member or holds it in another type.
     Member(&'static str),
@@ -87,6 +111,16 @@ pub(crate) enum Refusal {
     /// The device at the interface index `by` holds the word `if<index>`
     /// as its name or among its alternative names.
     Held { index: u32, by: u32 },
+    /// An address listing holds another count of objects than one, or its
+    /// object under another name than the device it was asked for.
+    Device,
+    /// An address of `addr_info` stands outside its row of the form; the
+    /// word is the detail a capture refuses it under.
+    Address(&'static str),
+    /// An entry of a neighbor listing stands outside its row of the form:
+    /// the word is the member that does, and `element` for an entry that
+    /// is no object.
+    Neighbor(&'static str),
 }
 
 impl fmt::Display for Refusal {
@@ -106,7 +140,7 @@ impl fmt::Display for Refusal {
             Self::Form { at, what } => {
                 write!(f, "the listing holds {what} at byte {at}")
             }
-            Self::Element => f.write_str("an element of the link listing is no object"),
+            Self::Element => f.write_str("an element of the listing's array is no object"),
             Self::Member(name) => write!(
                 f,
                 "a link of the listing lacks `{name}` or holds it in another type"
@@ -127,6 +161,18 @@ impl fmt::Display for Refusal {
                 f,
                 "the link at the interface index {by} holds the word if{index}"
             ),
+            Self::Device => f.write_str(
+                "the address listing holds another count of devices than one, or a device of \
+                 another name than the one asked for",
+            ),
+            Self::Address(word) => write!(
+                f,
+                "an address of the listing stands outside its row: `{word}`"
+            ),
+            Self::Neighbor(member) => write!(
+                f,
+                "an entry of the neighbor listing stands outside its row: `{member}`"
+            ),
         }
     }
 }
@@ -146,7 +192,10 @@ impl From<Refusal> for io::Error {
             | Refusal::Below(_)
             | Refusal::Form { .. }
             | Refusal::Element
-            | Refusal::Member(_) => io::ErrorKind::InvalidData,
+            | Refusal::Member(_)
+            | Refusal::Device
+            | Refusal::Address(_)
+            | Refusal::Neighbor(_) => io::ErrorKind::InvalidData,
         };
         io::Error::new(kind, refusal)
     }
@@ -435,7 +484,28 @@ fn string<'v>(members: &'v [(String, Value)], name: &'static str) -> Result<&'v 
     }
 }
 
-/// One device of a link listing: the members the binder decides from.
+/// The strings of the array member `name` of an object's `members`, and
+/// `None` for an object that holds no such member.
+///
+/// # Errors
+///
+/// `Err` where the member is no array or holds an element that is no
+/// string.
+fn strings<'v>(members: &'v [(String, Value)], name: &str) -> Result<Option<Vec<&'v str>>, ()> {
+    let elements = match member(members, name) {
+        None => return Ok(None),
+        Some(Value::Array(elements)) => elements,
+        Some(_) => return Err(()),
+    };
+    let strings = elements.iter().map(|element| match element {
+        Value::String(text) => Ok(text.as_str()),
+        _ => Err(()),
+    });
+    strings.collect::<Result<_, _>>().map(Some)
+}
+
+/// One device of a link listing or of an address listing: the members the
+/// binder decides from.
 #[derive(Debug)]
 pub(crate) struct Link<'v> {
     pub(crate) index: u32,
@@ -446,7 +516,8 @@ pub(crate) struct Link<'v> {
 }
 
 impl<'v> Link<'v> {
-    /// The device `object` describes, an element of a link listing.
+    /// The device `object` describes, an element of a link listing or of
+    /// an address listing.
     fn read(object: &'v Value) -> Result<Self, Refusal> {
         let Value::Object(members) = object else {
             return Err(Refusal::Element);
@@ -455,20 +526,11 @@ impl<'v> Link<'v> {
             Some(Value::Number(index)) => u32::try_from(*index).ok(),
             _ => None,
         };
-        let altnames = match member(members, "altnames") {
-            None => Vec::new(),
-            Some(Value::Array(names)) => (names.iter())
-                .map(|name| match name {
-                    Value::String(name) => Ok(name.as_str()),
-                    _ => Err(Refusal::Member("altnames")),
-                })
-                .collect::<Result<_, _>>()?,
-            Some(_) => return Err(Refusal::Member("altnames")),
-        };
+        let altnames = strings(members, "altnames").map_err(|()| Refusal::Member("altnames"))?;
         Ok(Self {
             index: index.ok_or(Refusal::Member("ifindex"))?,
             name: string(members, "ifname")?,
-            altnames,
+            altnames: altnames.unwrap_or_default(),
             members,
         })
     }
@@ -535,4 +597,240 @@ pub(crate) fn device_at<'l, 'v>(
     (links.iter())
         .find(|link| link.index == index)
         .ok_or(Refusal::Absent(index))
+}
+
+/// The name of `own`, a device of `links`, where it tells a route of the
+/// device from another's. `ip` names a route's device by the device's
+/// name, so the name tells nothing where another device of the listing
+/// carries it as well, as a listing across a rename can show: `None` then.
+pub(crate) fn sole_name<'v>(links: &[Link<'v>], own: &Link<'v>) -> Option<&'v str> {
+    let mut others = links.iter().filter(|link| link.index != own.index);
+    (!others.any(|link| link.name == own.name)).then_some(own.name)
+}
+
+/// What a capture takes from a device's address listing.
+pub(crate) struct Addressed {
+    /// The device's alternative names.
+    pub(crate) altnames: Vec<String>,
+    /// Each IPv4 address of the device as a capture records it, in listed
+    /// order: `<local>/<prefixlen>`, then ` brd <broadcast>`,
+    /// ` metric <metric>` and ` noprefixroute` where the address has them.
+    pub(crate) addresses: Vec<String>,
+}
+
+/// The device `device` of `listing`, the array
+/// `ip -json -details -N addr show dev <device>` printed: its alternative
+/// names and its IPv4 addresses.
+///
+/// # Errors
+///
+/// [`Refusal::Device`] where the array holds another count of objects than
+/// one or the object is of another name; [`Refusal::Element`] and
+/// [`Refusal::Member`] for an object outside the link row, and
+/// `Member("addr_info")` where that member is absent or no array;
+/// [`Refusal::Address`] for an address outside its row.
+pub(crate) fn addressed(listing: &[Value], device: &str) -> Result<Addressed, Refusal> {
+    let [object] = listing else {
+        return Err(Refusal::Device);
+    };
+    let link = Link::read(object)?;
+    if link.name != device {
+        return Err(Refusal::Device);
+    }
+    let Some(Value::Array(listed)) = member(link.members, "addr_info") else {
+        return Err(Refusal::Member("addr_info"));
+    };
+    let mut addresses = Vec::new();
+    for object in listed {
+        addresses.extend(address(object, device)?);
+    }
+    let altnames = (link.altnames.iter())
+        .map(|name| (*name).to_owned())
+        .collect();
+    Ok(Addressed {
+        altnames,
+        addresses,
+    })
+}
+
+/// The address `object` describes, an element of `addr_info` in the
+/// listing of `device`, as a capture records it; `None` for an address of
+/// the family `inet6`.
+///
+/// # Errors
+///
+/// [`Refusal::Address`], judged in this order: the family (`addresses`);
+/// the label, which must be the device's name (`label`); the local
+/// address, which must be an IPv4 address (`addresses`) outside
+/// 127.0.0.0/8 (`scope`); each other member in listed order, where a scope
+/// other than `0` (`scope`), a peer's `address` (`peer`), `deprecated`
+/// (`deprecated`) and every member outside the row or of another type
+/// (`addresses`) refuse at their place; then a missing scope (`scope`) and
+/// a missing prefix length (`addresses`).
+fn address(object: &Value, device: &str) -> Result<Option<String>, Refusal> {
+    const OUTSIDE: Refusal = Refusal::Address("addresses");
+    let Value::Object(members) = object else {
+        return Err(OUTSIDE);
+    };
+    match member(members, "family") {
+        Some(Value::String(family)) if family == "inet" => {}
+        Some(Value::String(family)) if family == "inet6" => return Ok(None),
+        _ => return Err(OUTSIDE),
+    }
+    if !matches!(member(members, "label"), Some(Value::String(label)) if label == device) {
+        return Err(Refusal::Address("label"));
+    }
+    let Some(Value::String(local)) = member(members, "local") else {
+        return Err(OUTSIDE);
+    };
+    let local: Ipv4Addr = local.parse().map_err(|_| OUTSIDE)?;
+    if local.is_loopback() {
+        return Err(Refusal::Address("scope"));
+    }
+    let (mut prefix, mut metric, mut broadcast) = (None, None, None);
+    let (mut global, mut no_prefix_route) = (false, false);
+    for (name, value) in members {
+        match (name.as_str(), value) {
+            ("family" | "label" | "local", _) => {}
+            ("prefixlen", Value::Number(length)) if *length <= 32 => prefix = Some(*length),
+            ("metric", Value::Number(value)) => {
+                metric = Some(u32::try_from(*value).map_err(|_| OUTSIDE)?);
+            }
+            ("broadcast", Value::String(address)) => {
+                broadcast = Some(address.parse::<Ipv4Addr>().map_err(|_| OUTSIDE)?);
+            }
+            ("scope", Value::String(scope)) if scope == "0" => global = true,
+            ("scope", _) => return Err(Refusal::Address("scope")),
+            ("noprefixroute", Value::Bool(true)) => no_prefix_route = true,
+            ("secondary" | "dynamic", Value::Bool(true)) => {}
+            ("valid_life_time" | "preferred_life_time", Value::Number(_) | Value::OtherNumber) => {}
+            ("address", _) => return Err(Refusal::Address("peer")),
+            ("deprecated", _) => return Err(Refusal::Address("deprecated")),
+            _ => return Err(OUTSIDE),
+        }
+    }
+    if !global {
+        return Err(Refusal::Address("scope"));
+    }
+    let Some(prefix) = prefix else {
+        return Err(OUTSIDE);
+    };
+    let mut address = format!("{local}/{prefix}");
+    if let Some(broadcast) = broadcast {
+        let _ = write!(address, " brd {broadcast}");
+    }
+    if let Some(metric) = metric {
+        let _ = write!(address, " metric {metric}");
+    }
+    if no_prefix_route {
+        address += " noprefixroute";
+    }
+    Ok(Some(address))
+}
+
+/// One entry of a neighbor listing: the members the binder decides from.
+#[derive(Debug)]
+pub(crate) struct Neighbor<'v> {
+    /// The entry's address, the member `dst`.
+    pub(crate) address: Ipv4Addr,
+    /// The name of the entry's device, the member `dev`, which the tool
+    /// prints in a listing asked by no device for an entry that has one.
+    pub(crate) device: Option<&'v str>,
+    /// The entry's hardware address as the tool prints it, the member
+    /// `lladdr`, where the entry holds one.
+    pub(crate) link_address: Option<&'v str>,
+    /// The words of the member `state`, one for each state the tool names
+    /// of the entry, and `None` for an entry with no such member: the tool
+    /// prints none for an entry in the kernel's state zero.
+    pub(crate) states: Option<Vec<&'v str>>,
+    /// Whether the entry holds the member `proxy`, whatever it holds.
+    pub(crate) proxy: bool,
+}
+
+impl<'v> Neighbor<'v> {
+    /// The entry `object` describes, an element of a neighbor listing.
+    fn read(object: &'v Value) -> Result<Self, Refusal> {
+        let Value::Object(members) = object else {
+            return Err(Refusal::Neighbor("element"));
+        };
+        // The string member `name`, where the entry holds it.
+        let text = |name: &'static str| match member(members, name) {
+            None => Ok(None),
+            Some(Value::String(text)) => Ok(Some(text.as_str())),
+            Some(_) => Err(Refusal::Neighbor(name)),
+        };
+        let address = text("dst")?.and_then(|address| address.parse().ok());
+        let device = text("dev")?;
+        text("protocol")?;
+        Ok(Self {
+            address: address.ok_or(Refusal::Neighbor("dst"))?,
+            device,
+            link_address: text("lladdr")?,
+            states: strings(members, "state").map_err(|()| Refusal::Neighbor("state"))?,
+            proxy: member(members, "proxy").is_some(),
+        })
+    }
+}
+
+/// The entries of `listing`, each in its row.
+fn rows(listing: &[Value]) -> Result<Vec<Neighbor<'_>>, Refusal> {
+    listing.iter().map(Neighbor::read).collect()
+}
+
+/// Whether two of `keys` are equal. The kernel holds one entry for an
+/// address of a device, so a pair in one array shows a dump that changed
+/// while the tool read it, and no order of its entries is the table's.
+fn twice<K: Ord>(mut keys: Vec<K>) -> bool {
+    keys.sort_unstable();
+    keys.windows(2).any(|pair| pair[0] == pair[1])
+}
+
+/// The entries of `listing`, the array `ip -4 -json -N` printed for a
+/// `neigh show` asked by the device name `device`, in listed order.
+///
+/// # Errors
+///
+/// [`Refusal::Neighbor`] for an entry outside its row of the form, for one
+/// that names another device than `device`, and for an address that two
+/// entries of the array hold.
+pub(crate) fn neighbors<'v>(
+    listing: &'v [Value],
+    device: &str,
+) -> Result<Vec<Neighbor<'v>>, Refusal> {
+    let entries = rows(listing)?;
+    // The tool prints an entry's device only in a listing asked by no device, so an entry that
+    // names another device stands in another listing than the one asked for.
+    let foreign = |entry: &Neighbor<'_>| entry.device.is_some_and(|named| named != device);
+    if entries.iter().any(foreign) {
+        return Err(Refusal::Neighbor("dev"));
+    }
+    match twice(entries.iter().map(|entry| entry.address).collect()) {
+        true => Err(Refusal::Neighbor("dst")),
+        false => Ok(entries),
+    }
+}
+
+/// The entries of `listing`, the array `ip -4 -json -N` printed for a
+/// `neigh show proxy` asked by no device: every proxy entry of the
+/// network namespace, in listed order. An entry of no device, which the
+/// kernel answers for on every device, holds no
+/// [`device`](Neighbor::device). The tool prints the member `proxy` on
+/// each entry of that listing, so an entry without it shows an output
+/// that is not the listing asked for.
+///
+/// # Errors
+///
+/// [`Refusal::Neighbor`] for an entry outside its row of the form, for one
+/// without the member `proxy`, and for an address that two entries of one
+/// device, or two of none, hold.
+pub(crate) fn proxies(listing: &[Value]) -> Result<Vec<Neighbor<'_>>, Refusal> {
+    let entries = rows(listing)?;
+    if !entries.iter().all(|entry| entry.proxy) {
+        return Err(Refusal::Neighbor("proxy"));
+    }
+    let keys = entries.iter().map(|entry| (entry.address, entry.device));
+    match twice(keys.collect()) {
+        true => Err(Refusal::Neighbor("dst")),
+        false => Ok(entries),
+    }
 }

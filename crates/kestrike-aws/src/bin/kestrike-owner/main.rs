@@ -35,10 +35,11 @@
 //! first acquisition.
 //! The last two words are the module `supervise`. `supervise` is the owner's supervisor, the command of the
 //! unit `kestrike-owner@.service`: a parent process that starts each incarnation of one volume's owner as its
-//! child `run`, reads each end through the child's process descriptor and starts the next behind it, after a
-//! backoff, until it is asked to stop or a child ends with a status that waits for an operator. It opens no
-//! device. `status` reads the supervisor's record, prints its newest start and its newest end, and opens no
-//! device.
+//! child `run`, takes that child's statuses from a status pipe and publishes them to the volume's status
+//! cell, reads each end through the child's process descriptor and starts the next behind it, after a
+//! backoff or, behind a planned end of a run of 50 s or longer, with no wait, until it is asked to stop or a child ends with a status that waits for an operator. It opens no
+//! device. `status` reads the supervisor's record, prints its newest start with that start's latest phase,
+//! its newest end and the lines that start's child left in it, and opens no device.
 
 use std::io::Write;
 use std::process::ExitCode;
@@ -77,8 +78,8 @@ const LAB: &str = "kestrike-owner: lab build: this binary was compiled under the
 /// and of all five words (`ignore_write_signals`). `init` writes its provisioning files while it holds the
 /// owner lock. `init` and `reset` write their lines behind the lock's release, and so does `run` its last
 /// line, but for a run whose release was held, which keeps the lock to its end. Under the lock `run` writes
-/// the lines its incarnation hands to its two handoffs, whose drain threads write them, the one line of a
-/// process it keeps, and the native environment its own log. `supervise` appends its record's lines and
+/// the lines its incarnation and its port hand to its two handoffs, whose drain threads write them, the one
+/// line of a process it keeps, and the native environment its own log. `supervise` appends its record's lines and
 /// replaces the open file while a child of its own runs. Each such write can meet a
 /// file at its size limit, a pipe whose reader closed, or a terminal that
 /// stops a background writer. With the three ignored, a write at the limit or to the closed pipe fails as a

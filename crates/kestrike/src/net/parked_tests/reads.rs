@@ -3,13 +3,13 @@
 use crate::net::adapters::{FRAGMENT, upload};
 use crate::net::client::ClientConfig;
 use crate::net::datagram::PeerId;
-use crate::net::fetch::{Decider, Outcome};
+use crate::net::fetch::{Decider, FetchConfig, FetchLadderError, Outcome};
 use crate::net::frame::Status;
 use crate::net::link::Faults;
 use crate::net::owner::{OwnerConfig, OwnerError};
 use crate::net::owner_tests::{OWNER, PRINCIPALS, client_config, key, payload};
 use crate::net::parked::{PLANT, Plant};
-use crate::net::put_tests::{Scene, scene, scene_built};
+use crate::net::put_tests::{SOURCES, Scene, scene, scene_built, scene_with_client};
 use crate::net::requests::RequestId;
 use crate::net::serve::ServeConfig;
 use crate::net::session::Caps;
@@ -454,6 +454,10 @@ fn ring_owner(gets: u32, replies: u32) -> OwnerConfig {
         },
         request_slots: 2 * gets,
         peer_requests: gets,
+        put: crate::net::put::PutConfig {
+            peer_puts: 0,
+            ..OWNER.put
+        },
         follow: crate::net::parked::FollowConfig::OFF,
         ..OWNER
     }
@@ -642,7 +646,7 @@ fn start_refuses_a_ring_narrower_than_one_peers_waiting_reads_need() {
     );
     assert_eq!(
         narrow.unwrap_err().to_string(),
-        "serve.replies is 1, below 2: a peer's reply ring holds one PARKED answer for each GET the peer can hold parked behind fills and one for each 4 further GETs it can have waiting on reads at once, counted over the least of peer_requests, caps.slots and the read-backed count",
+        "serve.replies is 1, below 2: a peer's reply ring holds one reply for each PUT the peer can hold (put.peer_puts), one PARKED answer for each GET the peer can hold parked behind fills and one for each 4 further GETs it can have waiting on reads at once, the GETs counted over the least of the read-backed count and of peer_requests and caps.slots less those PUTs",
         "the refusal's message names both counts and the rule"
     );
     assert_eq!(
@@ -674,6 +678,7 @@ fn start_counts_a_peers_reads_as_the_least_of_its_share_the_slot_cap_and_the_rea
         peer_requests: share,
         put: crate::net::put::PutConfig {
             puts,
+            peer_puts: 0,
             window: 1,
             ..OWNER.put
         },
@@ -711,6 +716,58 @@ fn start_counts_a_peers_reads_as_the_least_of_its_share_the_slot_cap_and_the_rea
             Ok(())
         ),
         "five GETs of one peer by each count need a ring of two entries"
+    );
+}
+
+#[test]
+fn start_counts_a_peers_puts_into_the_ring_beside_the_reads_they_leave() {
+    let owner = |peer_puts: u32, replies: u32| OwnerConfig {
+        caps: Caps {
+            slots: 5,
+            ..OWNER.caps
+        },
+        serve: ServeConfig {
+            slots: 5,
+            replies,
+            ..OWNER.serve
+        },
+        request_slots: 10,
+        peer_requests: 5,
+        put: crate::net::put::PutConfig {
+            puts: 6,
+            peer_puts,
+            window: 1,
+            ..OWNER.put
+        },
+        follow: crate::net::parked::FollowConfig::OFF,
+        ..OWNER
+    };
+    let started = |peer_puts, replies| {
+        let storage = crate::storage::owner_fixture::storage_for_puts(4, 6);
+        started_over(owner(peer_puts, replies), &storage, (4, 8))
+    };
+    assert_eq!(
+        (started(2, 2), started(2, 3)),
+        (
+            Err(OwnerError::ReplyRing {
+                replies: 2,
+                floor: 3
+            }),
+            Ok(())
+        ),
+        "two PUTs of one peer and the three GETs its five places leave, which wait on reads at once, need a \
+         ring of three entries: one for each PUT and one for the reads"
+    );
+    assert_eq!(
+        (started(3, 3), started(3, 4)),
+        (
+            Err(OwnerError::ReplyRing {
+                replies: 3,
+                floor: 4
+            }),
+            Ok(())
+        ),
+        "three PUTs of one peer and the two GETs beside them need a ring of four entries"
     );
 }
 
@@ -826,8 +883,8 @@ fn parked_and_reading_gets_of_one_peer_outlive_their_ladders_over_the_narrowest_
     let complete = vec![Some(Outcome::Complete); 4];
     assert_eq!(
         (ring, runs),
-        (3, [(4, complete.clone()), (4, complete)]),
-        "a peer that can park two GETs and hold two more on reads needs a ring of three; over it two parked and two reading GETs admitted in one turn all stand undecided one and a half ladders in, in either slot order, and complete once the fill publishes and the disk resumes"
+        (4, [(4, complete.clone()), (4, complete)]),
+        "a peer that can hold one PUT, park two GETs beside it and hold one more on a read needs a ring of four; over it two parked and two reading GETs admitted in one turn all stand undecided one and a half ladders in, in either slot order, and complete once the fill publishes and the disk resumes"
     );
 }
 
@@ -1136,4 +1193,72 @@ fn a_lost_get_cancel_costs_the_writer_one_refused_put() {
             "one PUT meets the bound slot, and each later one publishes on another slot"
         );
     });
+}
+
+/// `READ_TURNS` gives the interval between device read completions in turns.
+const READ_TURNS: [u64; 5] = [5, 200, 800, 1_500, 4_000];
+
+/// `(retry_us, attempts, least, completes)`: `least` gives the minimum attempt count `check_ladder` should report on refusal. `completes[i]` gives the expected result for each of four GETs at `READ_TURNS[i]`: `true` means the GET completes with the published bytes.
+const LADDERS: [(u64, u32, Option<u32>, [bool; 5]); 6] = [
+    (1_000, 3, Some(15), [true, false, false, false, false]),
+    (3_000, 3, Some(7), [true, true, false, false, false]),
+    (3_000, 5, Some(7), [true, true, true, false, false]),
+    (3_000, 6, Some(7), [true, true, true, false, false]),
+    (3_000, 7, None, [true; 5]),
+    (3_000, 30, None, [true; 5]),
+];
+
+/// For rows in `LADDERS`, `check_ladder` admits exactly those whose four GETs return the published bytes at every `READ_TURNS` interval. At a `false` interval each GET ends `Failed(OwnerUnavailable)` or `Incomplete(OwnerUnavailable)`.
+#[test]
+fn a_refused_ladder_ends_on_a_healthy_owner_and_an_admitted_one_outlasts_each_read() {
+    let base = client_config(0);
+    for (retry_us, attempts, least, completes) in LADDERS {
+        let fetch = FetchConfig {
+            retry_us,
+            attempts,
+            ..base.fetch
+        };
+        let verdict = least.map_or(Ok(()), |least| {
+            Err(FetchLadderError::Attempts {
+                found: attempts,
+                retry_us,
+                least,
+            })
+        });
+        assert_eq!(fetch.check_ladder(), verdict);
+        assert_eq!(least.is_none(), completes == [true; 5]);
+        let client = ClientConfig { fetch, ..base };
+        for (period, complete) in READ_TURNS.into_iter().zip(completes) {
+            scene_with_client(OWNER, client, SOURCES, &PRINCIPALS, |mut scene| {
+                let object = publish(&mut scene);
+                drive(&mut scene, 40);
+                drained(&mut scene);
+                for get in 0..4 {
+                    let disk = Disk::slow(&scene, period);
+                    let ran = reads(&mut scene, (0, NAME, 1), disk, Then::Resumes(0), WAIT_US);
+                    let unavailable = Status::OwnerUnavailable;
+                    let completed = match ran.outcomes[0] {
+                        Some(Outcome::Complete) => {
+                            assert!(ran.bytes[0] == object, "GET {get} read other bytes");
+                            true
+                        }
+                        Some(Outcome::Failed(status) | Outcome::Incomplete(status)) => {
+                            assert_eq!(status, unavailable);
+                            false
+                        }
+                        end => panic!("GET {get} ended {end:?}"),
+                    };
+                    assert_eq!(
+                        completed, complete,
+                        "GET {get} of {attempts} resends at {retry_us} us, read every {period} turns: {:?}",
+                        ran.outcomes[0]
+                    );
+                    for command in scene.control.held() {
+                        scene.control.release(command.token);
+                    }
+                    drained(&mut scene);
+                }
+            });
+        }
+    }
 }

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-planned-transfer-names-the-standby-and-activates-no-session-awaited-flip",
+  "kind": "contract-change",
+  "changed": "A planned transfer refuses while the shard record names the spare that the pending receipt records as created, and over a volume with a recorded modification. It had passed both: the first names an owner whose instance a loss attempt detaches, and the second an owner whose every restart asks for the volume's retirement.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "planned-transfer-names-the-standby-and-activates-no-session",
+    "reason": "The invariant states the change in the clauses on host::lane::admits_transfer and host::lane::transferable. The case a_planned_transfer_and_a_loss_attempt_commit_in_one_order_whichever_writes_first runs the transfer at six places of the attempt's step and in both orders with the naming; a_transfer_over_a_volume_with_a_recorded_modification_writes_nothing runs each modification state beside none."
+  }
+}
