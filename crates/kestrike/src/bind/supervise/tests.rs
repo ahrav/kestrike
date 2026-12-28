@@ -40,6 +40,7 @@ use super::super::descriptor;
 use super::super::fixture::{make_fifo, temp_base};
 use super::super::mappings::STAGING_SUFFIX;
 use super::super::tool_tests::refuse;
+use super::super::walk::leader_start_tick;
 use super::child::{Child, Launch, launch};
 use super::record::{Record, label_form};
 use super::shell::{DRAIN, LEFT, PLANT, Plant, reading};
@@ -2878,7 +2879,12 @@ fn a_planned_rerun_is_written_behind_a_serving_tenure_s_planned_withdrawal_alone
 /// that signalled the recorded process ID, with no comparison of the tick and the command line, would end
 /// the child under the first two, a kill that fell back to the child ahead of a start it cannot read
 /// would end it under the fifth, where the record's newest child is another process, and a kill that
-/// took the newest child with no end, in the place of the newest child, would end it under the last. The kill over the
+/// took the newest child with no end, in the place of the newest child, would end it under the last. The
+/// first child has started a process that sleeps, a child of its shell and no child of the case's
+/// process. A kill over a record that names that process by its ID, its start tick and its command line
+/// ends it, which a descriptor opened ahead of the kill shows: a kill that could hold a child of its
+/// caller alone would refuse it, as it would refuse every kill on a host, where the supervisor's child is
+/// no child of the command that kills. The kill over the
 /// supervisor's own state directory then ends the first
 /// child: the shell reads that end as signal 9 and starts the second child, which runs to the stop, so
 /// the signal reached neither the supervising process, which is the case's own, nor the next child. The
@@ -2899,7 +2905,7 @@ fn the_exercise_s_kill_ends_the_recorded_child_alone_and_its_note_names_that_chi
                 "{unread}"
             );
             let sent = Mutex::new(None);
-            let (ended, said) = supervised(&stage, &["serve"], |stage| {
+            let (ended, said) = supervised(&stage, &["t,k,b,i", "serve"], |stage| {
                 let began = until("the first start", || stage.starts().first().cloned());
                 let line = until("the first start's line", || {
                     stage.record().into_iter().next()
@@ -2945,6 +2951,27 @@ fn the_exercise_s_kill_ends_the_recorded_child_alone_and_its_note_names_that_chi
                 let ready = [(Some(process.as_raw_fd()), libc::POLLIN)];
                 let [gone] = descriptor::poll(ready, Duration::ZERO).unwrap();
                 assert!(!gone, "the refused kills left the first child running");
+                // The keeper is a child of the first child's shell and no child of this process.
+                let keeper = until("the keeping process", || {
+                    let keeper = stage.text("keeper").trim().parse::<u32>().ok()?;
+                    let words = fs::read(format!("/proc/{keeper}/cmdline")).ok()?;
+                    (words == b"sleep\x0090\x00").then_some(keeper)
+                });
+                let kept = kept_threads::descriptor::of_process(keeper).unwrap();
+                let started = leader_start_tick(Path::new("/proc"), keeper).expect("its tick");
+                let (head, _) = line.split_once(" pid=").expect("the line's process ID");
+                let record = format!("{head} pid={keeper} started={started} command=sleep 90\n");
+                fs::write(other.join(RECORD_NAME), record).unwrap();
+                let (killed, noted) =
+                    super::kill(&other).expect("the kill of no child of the caller");
+                noted.expect("the kill file's write");
+                assert_eq!(killed.pid, keeper);
+                until("the keeper's end", || {
+                    let ready = [(Some(kept.as_raw_fd()), libc::POLLIN)];
+                    let [gone] = descriptor::poll(ready, Duration::ZERO).unwrap();
+                    gone.then_some(())
+                });
+                fs::remove_file(other.join(KILL_NAME)).unwrap();
                 let (killed, noted) = super::kill(&stage.state).expect("the recorded child's kill");
                 noted.expect("the kill file's write");
                 *sent.lock().unwrap() = Some(killed);
