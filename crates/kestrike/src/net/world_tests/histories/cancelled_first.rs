@@ -57,7 +57,7 @@
 
 use super::super::super::rules::{Effect, Rule, Selector};
 use super::super::{LINK_TURN_US, WAIT_US};
-use super::incidents::i9_refresh_ended;
+use super::incidents::refresh_ended;
 use super::pressured_gets::{READS_ARMED, arm_reads, set_rules};
 use super::refused::{Slot, quiet};
 use super::*;
@@ -306,7 +306,7 @@ fn row_unnamed(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
 }
 
 const BEHIND_STEPS: [Step; 7] = [
-    step("hold-reads", i9_refresh_ended, arm_reads),
+    step("hold-reads", refresh_ended, arm_reads),
     step("get", always, issue_delayed),
     step("cancel", carried_or_late, cancel),
     step("order", both_landed_or_late, order_behind),
@@ -318,7 +318,7 @@ const BEHIND_STEPS: [Step; 7] = [
 /// The sibling's steps. The release stands ahead of the step `row`, so the request the CANCEL ended
 /// drained before its slot is read.
 const AHEAD_STEPS: [Step; 7] = [
-    step("hold-reads", i9_refresh_ended, arm_reads),
+    step("hold-reads", refresh_ended, arm_reads),
     step("get", always, issue_prompt),
     step("cancel", carried_or_late, cancel),
     step("order", both_landed_or_late, order_ahead),
