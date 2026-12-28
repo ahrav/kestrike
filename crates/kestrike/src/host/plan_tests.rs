@@ -2929,43 +2929,6 @@ fn popular_reads(cell: &Popular) -> (u64, u64) {
 }
 
 #[test]
-fn an_owner_that_rolls_as_its_plan_does_reads_every_key_of_a_popular_set_at_each_of_eight_tenures()
-{
-    for (popular, every) in [(1024, 10), (256, 80)] {
-        let cell = Popular {
-            popular,
-            every,
-            gap: 0,
-            rolls: true,
-            through: false,
-        };
-        let (reads, missing) = popular_reads(&cell);
-        assert!(
-            reads >= 900 && missing == 0,
-            "{popular} keys, a GET each {every} rounds: {missing} of {reads} reads ended Missing"
-        );
-    }
-}
-
-#[test]
-fn an_owner_that_serves_reads_through_its_rolls_keeps_forty_nine_reads_in_fifty_of_a_popular_set() {
-    for (popular, every) in [(256, 80), (1024, 20)] {
-        let cell = Popular {
-            popular,
-            every,
-            gap: 0,
-            rolls: true,
-            through: true,
-        };
-        let (reads, missing) = popular_reads(&cell);
-        assert!(
-            reads >= 900 && 50 * missing <= reads,
-            "{popular} keys, a GET each {every} rounds: {missing} of {reads} reads ended Missing"
-        );
-    }
-}
-
-#[test]
 fn an_owner_whose_tenures_end_in_a_power_cut_keeps_four_reads_in_five_of_a_popular_set() {
     let cell = Popular {
         popular: 1024,

@@ -610,7 +610,10 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 capture.start_at = 0;
                 capture.looked = None;
                 let mut cut = std::mem::take(&mut capture.spare);
-                cut.hand_at(started.hand);
+                let marked = crate::storage::CHECKPOINT_MARKED_VERSION;
+                if crate::storage::CHECKPOINT_WRITTEN_VERSION >= marked {
+                    cut.hand_at(started.hand);
+                }
                 self.roll_pass(started.counter);
                 Ok(Pass::Walking {
                     counter: started.counter,
