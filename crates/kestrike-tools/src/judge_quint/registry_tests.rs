@@ -580,7 +580,7 @@ fn each_cited_control_s_violation_is_the_outcome_of_its_case_and_of_its_registry
 
 /// The controls that name a case of `added_cases.json` or of a family that
 /// `tests/quint_starts/born_in_rust.json` lists, each with its record and its violation.
-const CITED: [(&str, &str, &str); 102] = [
+const CITED: [(&str, &str, &str); 121] = [
     (
         "a-final-status-never-replaces-a-successors",
         "starting-mutant-hand-over-after-start",
@@ -954,22 +954,37 @@ const CITED: [(&str, &str, &str); 102] = [
     (
         "payload-ahead-of-its-body-s-check-model",
         "payload-control-first-page-ahead-of-the-bodies-check",
-        "violation FirstPageBehindBodyTag",
+        "violation FirstPageInOrder",
+    ),
+    (
+        "payload-ahead-of-its-body-s-check-model",
+        "payload-control-first-page-ahead-of-the-last-piece",
+        "violation FirstPageInOrder",
     ),
     (
         "payload-ahead-of-its-body-s-check-model",
         "payload-control-checksum-taken-from-the-frame",
-        "violation FirstPageBehindBodyTag",
+        "violation FirstPageInOrder",
+    ),
+    (
+        "payload-ahead-of-its-body-s-check-model",
+        "payload-control-header-s-word-uncompared",
+        "violation ListedIsProven",
     ),
     (
         "payload-ahead-of-its-body-s-check-model",
         "payload-control-packet-back-at-the-body-s-check",
-        "violation HitReturnsItsOwnBytes",
+        "violation PacketWaitsForBothHands",
     ),
     (
         "payload-ahead-of-its-body-s-check-model",
         "payload-control-packet-back-at-the-terminal-alone",
-        "violation AckBehindBodyTag",
+        "violation PacketWaitsForBothHands",
+    ),
+    (
+        "payload-ahead-of-its-body-s-check-model",
+        "payload-control-packet-back-at-a-cancel",
+        "violation PacketWaitsForBothHands",
     ),
     (
         "payload-ahead-of-its-body-s-check-model",
@@ -1003,17 +1018,37 @@ const CITED: [(&str, &str, &str); 102] = [
     ),
     (
         "payload-ahead-of-its-body-s-check-model",
+        "payload-control-submit-asks-no-authority",
+        "violation AuthorityAtSubmit",
+    ),
+    (
+        "payload-ahead-of-its-body-s-check-model",
+        "payload-control-repeat-of-a-submit-asks-no-authority",
+        "violation AuthorityAtSubmit",
+    ),
+    (
+        "payload-ahead-of-its-body-s-check-model",
+        "payload-control-first-page-asks-no-authority",
+        "violation AuthorityAtSubmit",
+    ),
+    (
+        "payload-ahead-of-its-body-s-check-model",
+        "payload-control-listing-asks-no-authority",
+        "violation AuthorityAtListing",
+    ),
+    (
+        "payload-ahead-of-its-body-s-check-model",
         "payload-control-second-read-asks-no-session",
         "violation MovedSessionEndsUpload",
     ),
     (
         "payload-ahead-of-its-body-s-check-model",
-        "payload-control-second-read-asks-no-ownership",
+        "payload-control-second-read-asks-no-revocation",
         "violation MovedSessionEndsUpload",
     ),
     (
         "payload-ahead-of-its-body-s-check-model",
-        "payload-control-second-read-asks-no-upload",
+        "payload-control-second-read-asks-no-ownership",
         "violation MovedSessionEndsUpload",
     ),
     (
@@ -1025,6 +1060,11 @@ const CITED: [(&str, &str, &str); 102] = [
         "payload-ahead-of-its-body-s-check-model",
         "payload-control-start-ahead-of-the-ended-owner-s-writes",
         "violation PlaceWaitsForTerminals",
+    ),
+    (
+        "payload-ahead-of-its-body-s-check-model",
+        "payload-control-listed-ahead-of-a-terminal",
+        "violation EntryHoldsCheckedBytes",
     ),
     (
         "payload-ahead-of-its-body-s-check-model",
@@ -1044,7 +1084,32 @@ const CITED: [(&str, &str, &str); 102] = [
     (
         "payload-ahead-of-its-body-s-check-model",
         "payload-control-piece-ahead-over-an-uncertified-eviction",
+        "violation UncheckedOverNoNamed",
+    ),
+    (
+        "payload-ahead-of-its-body-s-check-model",
+        "payload-control-uncertified-eviction-s-object-served",
         "violation HitReturnsItsOwnBytes",
+    ),
+    (
+        "payload-ahead-of-its-body-s-check-model",
+        "payload-control-end-raised-by-an-unanswered-write",
+        "violation UncheckedOverNoNamed",
+    ),
+    (
+        "payload-ahead-of-its-body-s-check-model",
+        "payload-control-damage-below-the-end-read-as-the-tail",
+        "violation HitReturnsItsOwnBytes",
+    ),
+    (
+        "payload-ahead-of-its-body-s-check-model",
+        "payload-control-debt-cleared-by-a-failed-fill",
+        "violation UncheckedOverNoNamed",
+    ),
+    (
+        "payload-ahead-of-its-body-s-check-model",
+        "payload-control-REPLACE-s-old-half-uncertified",
+        "violation UncheckedOverNoNamed",
     ),
     (
         "payload-ahead-of-its-body-s-check-model",
@@ -1058,8 +1123,13 @@ const CITED: [(&str, &str, &str); 102] = [
     ),
     (
         "payload-ahead-of-its-body-s-check-model",
+        "payload-control-empty-index-taken-for-a-cleared-record",
+        "violation UncheckedOverNoNamed",
+    ),
+    (
+        "payload-ahead-of-its-body-s-check-model",
         "payload-control-reach-ended-by-the-first-Publish-alone",
-        "violation HitReturnsItsOwnBytes",
+        "violation UncheckedOverNoNamed",
     ),
     (
         "payload-ahead-of-its-body-s-check-model",
@@ -1069,22 +1139,47 @@ const CITED: [(&str, &str, &str); 102] = [
     (
         "payload-ahead-of-its-body-s-check-model",
         "payload-control-start-finds-records-by-a-scan",
+        "violation EntryIsNamed",
+    ),
+    (
+        "payload-ahead-of-its-body-s-check-model",
+        "payload-control-start-serves-a-made-first-page-by-a-scan",
         "violation HitReturnsItsOwnBytes",
     ),
     (
         "payload-ahead-of-its-body-s-check-model",
         "payload-control-beside-published-by-the-terminals-alone",
-        "violation HitReturnsItsOwnBytes",
+        "violation ListedIsProven",
     ),
     (
         "payload-ahead-of-its-body-s-check-model",
-        "payload-control-beside-header-s-word-uncompared",
-        "violation EntryHoldsCheckedBytes",
+        "payload-control-beside-altered-body-served-by-the-terminals-alone",
+        "violation HitReturnsItsOwnBytes",
     ),
     (
         "payload-ahead-of-its-body-s-check-model",
         "payload-control-beside-Publish-names-a-written-record",
-        "violation HitReturnsItsOwnBytes",
+        "violation ListedIsProven",
+    ),
+    (
+        "payload-ahead-of-its-body-s-check-model",
+        "payload-control-beside-word-uncompared-behind-its-check",
+        "violation ListedIsProven",
+    ),
+    (
+        "payload-ahead-of-its-body-s-check-model",
+        "payload-control-beside-page-rides-in-a-fill-that-fell-back",
+        "violation FirstPageInOrder",
+    ),
+    (
+        "payload-ahead-of-its-body-s-check-model",
+        "payload-control-beside-page-ahead-of-the-last-piece",
+        "violation FirstPageInOrder",
+    ),
+    (
+        "payload-ahead-of-its-body-s-check-model",
+        "payload-control-beside-page-in-a-command-of-its-own",
+        "violation FirstPageInOrder",
     ),
     (
         "payload-ahead-of-its-body-s-check-model",
