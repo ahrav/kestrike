@@ -289,7 +289,7 @@ pub(crate) const UNSTARTED: u32 = 0;
 
 pub(crate) type HoldBarred = BTreeMap<Shard, (Request, u32)>;
 
-pub(crate) type LastBars = BTreeMap<Shard, (Version, Vec<String>, u64, u64, u64)>;
+pub(crate) type LastBars = BTreeMap<Shard, (Version, Vec<String>, u64, u64, (u64, u64))>;
 
 /// Each shard with a volume one of its flips displaced, until that volume's retirement settles. A later flip of the
 /// shard adds its own pair and keeps the earlier ones.
@@ -2215,7 +2215,15 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     ) -> Option<Verdict> {
         let read_us = budget.reading();
         let left = self.bar_left(tick, (shard, volume), read_us);
-        match self.reconciler.hold_barrier(gate, shard, volume, left) {
+        let mut barred = self.reconciler.hold_barrier(gate, shard, volume, left);
+        let mut read_us = read_us;
+        if left.is_some() && barred == Ok(left) {
+            read_us = budget.reading();
+            if self.bar_left(tick, (shard, volume), read_us) != left {
+                barred = self.reconciler.hold_barrier(gate, shard, volume, None);
+            }
+        }
+        match barred {
             Ok(Some(version)) => self.bar_kept(tick, (shard, volume), version, read_us),
             Ok(None) => {}
             Err(error) => return Some(self.failed(error)),
@@ -2238,13 +2246,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         (shard, volume): (Shard, VolumeId),
         read_us: Option<u64>,
     ) -> Option<Version> {
-        let (version, ids, at, at_us, written_us) = self.last_bars.get(&shard)?;
+        let (version, ids, at, at_us, (wrote_us, written_us)) = self.last_bars.get(&shard)?;
         let config = self.bounds.config();
         let settle_us = config.detach_settle_us;
         let recent = tick.surveyed_us.saturating_sub(*at_us) < settle_us;
         let unbroken = recent && at.saturating_add(1) >= self.ticks;
         let span_us = settle_us.saturating_sub(config.tick_us.saturating_mul(3));
-        let standing = read_us?.saturating_sub(*written_us) < span_us;
+        let standing = tick.surveyed_us.saturating_sub(*wrote_us) < span_us
+            && read_us?.saturating_sub(*written_us) < span_us;
         (unbroken && standing && *ids == listed_on(tick, volume)).then_some(*version)
     }
 
@@ -2258,7 +2267,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         self.listing_barred(tick, shard, volume);
         let written = (self.last_bars.get(&shard))
             .filter(|kept| kept.0 == version)
-            .map_or(read_us.unwrap_or(tick.surveyed_us), |kept| kept.4);
+            .map_or(
+                (tick.surveyed_us, read_us.unwrap_or(tick.surveyed_us)),
+                |kept| kept.4,
+            );
         let kept = (
             version,
             listed_on(tick, volume),
