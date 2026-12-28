@@ -55,6 +55,7 @@ mod purges;
 mod questions;
 mod session_limits;
 mod sessions;
+mod slow_owner;
 mod waits;
 
 pub(crate) use linked_owners::{LinkedOwners, OwnersSide, linked_owners};
