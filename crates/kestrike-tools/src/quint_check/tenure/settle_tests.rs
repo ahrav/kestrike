@@ -19,13 +19,20 @@ fn source() -> PathBuf {
 }
 
 #[test]
-fn the_added_rows_place_the_settlement_s_cases_last_in_the_family() {
+fn the_added_rows_place_the_settlement_s_cases_directly_ahead_of_the_handoff_replay() {
     let built = settle_cases().unwrap();
     let names: Vec<&str> = built.iter().map(|c| c.fields().name.as_str()).collect();
     assert_eq!(names, CASES.map(|row| row.0));
     let family = super::cases::family_cases().unwrap();
-    assert_eq!(family[family.len() - built.len()..], built);
+    let (last, ahead) = family.split_last().unwrap();
+    assert_eq!(last.fields().name, "tenure-handoff-replay");
+    assert_eq!(ahead[ahead.len() - built.len()..], built);
     let rows: Vec<_> = ADDED.iter().filter(|row| row.family == "tenure").collect();
+    let (last, rows) = rows.split_last().unwrap();
+    assert_eq!(
+        (last.name.as_str(), last.after.as_str()),
+        ("tenure-handoff-replay", names[3])
+    );
     let rows = &rows[rows.len() - names.len()..];
     let added: Vec<&str> = rows.iter().map(|row| row.name.as_str()).collect();
     assert_eq!(added, names);

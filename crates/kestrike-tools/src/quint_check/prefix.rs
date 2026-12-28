@@ -183,11 +183,24 @@ const CE_E4: &[&str] = &[
     "capture(1)",
     "recover",
 ];
+const UNKNOWN_LANDS: &[&str] = &[
+    "capture(1)",
+    "unresolvedId(1)",
+    "applyId(1)",
+    "recover",
+    "read",
+    "confirm",
+    "applyId(2)",
+    "succeedId(2)",
+    "capture(1)",
+    "applyId(3)",
+    "succeedId(3)",
+];
 /// The steps of `CE_E4` through its third published capture, with which the recipe of the two shrink mutants starts.
 const THREE_PUBLISHED: usize = 9;
 /// Each committed replay trace's name with its recipe: the recipe of each registered run that the unchanged model
 /// takes. `cxA2field` and `confirmField` run two of them under the `FIELD` mutation.
-pub(crate) const REPLAY_TRACES: [(&str, &[&str]); 7] = [
+pub(crate) const REPLAY_TRACES: [(&str, &[&str]); 8] = [
     ("slotsExhausted", SLOTS_EXHAUSTED),
     ("entriesAboveCap", ENTRIES_ABOVE_CAP),
     ("cxA2", CXA2),
@@ -195,6 +208,7 @@ pub(crate) const REPLAY_TRACES: [(&str, &[&str]); 7] = [
     ("confirmExact", CONFIRM_EXACT),
     ("ceWarm", CE_WARM),
     ("ceE4", CE_E4),
+    ("unknownLands", UNKNOWN_LANDS),
 ];
 const RUNS: &[(&str, &[&str], &str)] = &[
     (
@@ -345,6 +359,12 @@ fn cases_with(reused: &[String]) -> Result<Vec<Case>, Refusal> {
         steps(CE_E4),
         STALE_SAFETY,
         "(recovered == \"warm\" and written.size() == 3 and quar == Set(0, 1))",
+    )?);
+    cases.push(run(
+        "prefix-run-unknownLands",
+        steps(UNKNOWN_LANDS),
+        STALE_SAFETY,
+        "(recovered == \"warm\" and named == 0 and namedId == 3 and quar == Set(1))",
     )?);
     cases.extend(shrink(reused)?);
     for &(name, property, mutations) in MUTANTS {

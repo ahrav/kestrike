@@ -14,6 +14,7 @@ use crate::storage::store_tests::record;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Plant {
     TransferBeforeCertify,
+    PendingReadsSettled,
     WaitOnBlockers,
     /// The confirm of an unopened tenure requires a suffix of the own session in the record where its rule requires
     /// none.
@@ -136,7 +137,7 @@ fn sealed(request: PlannedRequest) -> AuthenticatedRequest {
     decode(&encode(&request, &key), request.owner, &key).unwrap()
 }
 
-fn request(kind: Kind, deadline_us: u32, tenure: &Session) -> AuthenticatedRequest {
+pub(crate) fn request(kind: Kind, deadline_us: u32, tenure: &Session) -> AuthenticatedRequest {
     let own = tenure.target();
     sealed(PlannedRequest {
         kind,

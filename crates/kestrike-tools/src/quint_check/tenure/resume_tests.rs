@@ -69,7 +69,7 @@ fn the_added_rows_place_the_resume_s_cases_in_their_built_order_behind_the_repla
     let names: Vec<&str> = built.iter().map(|c| c.fields().name.as_str()).collect();
     assert_eq!(names, CASES.map(|row| row.0));
     let family = super::cases::family_cases().unwrap();
-    let behind = mark_cases().unwrap().len() + settle_cases().unwrap().len();
+    let behind = mark_cases().unwrap().len() + settle_cases().unwrap().len() + 1;
     let own = family.len() - behind;
     assert_eq!(family[own - built.len()..own], built);
     let rows: Vec<_> = ADDED.iter().filter(|row| row.family == "tenure").collect();

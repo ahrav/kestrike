@@ -1,3 +1,4 @@
+use super::family::HANDOFF_REPLAY;
 use super::reclaim_cases::bounded;
 use super::*;
 use crate::json::Integer;
@@ -198,6 +199,11 @@ pub(super) fn family_cases() -> Result<Vec<Case>, Refusal> {
     cases.extend(resume_cases(&*RESUME_RUNS, &RESUME_CONTROLS)?);
     cases.extend(mark_cases()?);
     cases.extend(settle_cases()?);
+    cases.push(Case::try_from(CaseFields {
+        command: Command::Replay,
+        family: "tenure".into(),
+        ..CaseFields::new(HANDOFF_REPLAY)
+    })?);
     Ok(cases)
 }
 
