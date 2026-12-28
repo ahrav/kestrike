@@ -1111,11 +1111,11 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let flat = BUDGET as u64;
     let allowed = |keys: u64| sized(64 * GIB, keys, 1024).allowance as u64;
     let most = most_keys(64 * GIB, 1024);
-    assert_eq!([allowed(4_096), allowed(100_000)], [flat; 2]);
+    assert_eq!([allowed(4_096), allowed(99_000)], [flat; 2]);
     let (million, full) = (allowed(1_000_000), allowed(most));
     let sentence = format!(
         "On a volume of 64 GiB with objects of 1,024 bytes the allowance is {} bytes at 4,096 keys and at \
-         100,000, {} at 1,000,000 and {} at {}, the most keys the absent `engine_bytes` admits there.",
+         99,000, {} at 1,000,000 and {} at {}, the most keys the absent `engine_bytes` admits there.",
         grouped(flat),
         grouped(million),
         grouped(full),
