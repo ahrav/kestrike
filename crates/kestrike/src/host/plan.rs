@@ -358,7 +358,7 @@ pub const fn coverage_ceiling() -> u64 {
 /// The intervals of one key a coverage page keeps.
 pub const INTERVALS: usize = 4;
 /// These bounds apply to delta regions of at least [`SUFFIX_REGION`] blocks. A mapped device's kind determines
-/// `flush_ns`; otherwise the plan uses `SUFFIX.limits.flush_ns`.
+/// `flush_ns`.
 pub const SUFFIX: SuffixBounds = SuffixBounds {
     limits: SuffixLimits {
         flush_ns: 1,

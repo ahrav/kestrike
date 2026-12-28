@@ -1970,6 +1970,33 @@ fn two_seeded_handoff_cycles_hold_every_acknowledged_mutation_across_both_hosts(
     assert_eq!(lines, PINNED, "{lines:#?}");
 }
 
+#[test]
+fn twelve_planned_restarts_and_twelve_transfers_at_a_flush_interval_of_two_milliseconds_hold_every_acknowledged_mutation()
+ {
+    use super::step_tests::{CYCLE_FLUSH_NS, CYCLE_RESTING};
+    CYCLE_RESTING.with(|resting| resting.set(0));
+    let lines = with_cell(&CYCLE_FLUSH_NS, Some(2_000_000), || {
+        crate::host::serve::tests::inline(|| handoff_cycles(1..=12, 3))
+    })
+    .unwrap_or_else(|failure| panic!("{failure}"));
+    let summary = lines.last().expect("the summary line");
+    let count = |word: &str| -> u64 {
+        let (_, behind) = summary
+            .split_once(word)
+            .expect("the summary names the count");
+        let digits: String = behind.chars().take_while(char::is_ascii_digit).collect();
+        digits.parse().expect("a count")
+    };
+    let (transfers, restarts) = (count("transfers "), count("restarts "));
+    assert!(transfers >= 12 && restarts >= 12, "{summary}");
+    let resting = u64::from(CYCLE_RESTING.with(Cell::get));
+    assert_eq!(
+        resting,
+        transfers + restarts,
+        "premise: each request finds a record of the tenure's mutations in a block that is not durable: {summary}"
+    );
+}
+
 const PINNED: [&str; 3] = [
     "handoff: seed 1 cycles 3: every tenure after a planned exit held every acknowledged mutation; transfers 2; \
      restarts 1; fills 17; removals 17; checks 48; identity ba0828197cb13728",

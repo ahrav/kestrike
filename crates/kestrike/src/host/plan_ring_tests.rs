@@ -488,13 +488,13 @@ enum End {
     /// The tenure stops in the round in which its client reads `Published` for the third version of a key. The
     /// log's flush interval is the nanoseconds the variant carries.
     Replace(u64),
-    /// `Unanswered` follows `Replace` with a 250-microsecond flush interval. Device commands remain pending from
-    /// the stop round onward. The variant carries the teardown's patience in microseconds.
-    Unanswered(u64),
+    /// `Unanswered` follows `Replace`. Device commands remain pending from the stop round onward. The variant
+    /// carries the teardown's patience in microseconds and the log's flush interval in nanoseconds.
+    Unanswered(u64, u64),
     /// With a 215-millisecond flush interval, the script raises the attempts of the stored shard record on the
     /// first `Published` outcome that brings `sent` above `2 * KEYS`.
     Deposed,
-    Evicted,
+    Evicted(u64),
     Busy,
     /// The power is cut behind an acknowledged INVALIDATE that the tenure took while a pass was in flight, where
     /// the store's record names the cut of the pass before.
@@ -562,15 +562,15 @@ fn restarted(end: End) -> Restarted {
         end,
         End::Put(_)
             | End::Replace(_)
-            | End::Unanswered(_)
+            | End::Unanswered(..)
             | End::Deposed
-            | End::Evicted
+            | End::Evicted(_)
             | End::Busy
     );
     let flush_ns = match end {
         End::Put(flush_ns) | End::Replace(flush_ns) => Some(flush_ns),
-        End::Unanswered(_) => Some(250_000),
-        End::Deposed | End::Evicted | End::Busy => Some(215_000_000),
+        End::Unanswered(_, flush_ns) | End::Evicted(flush_ns) => Some(flush_ns),
+        End::Deposed | End::Busy => Some(215_000_000),
         _ => None,
     };
     if let Some(flush_ns) = flush_ns {
@@ -583,7 +583,7 @@ fn restarted(end: End) -> Restarted {
             ..super::SUFFIX_SMALL
         });
     }
-    if let End::Unanswered(patience_us) = end {
+    if let End::Unanswered(patience_us, _) = end {
         super::PATIENCE.set(Some(patience_us));
     }
     let (mut pending, mut after, mut ends) = (false, 0_u64, [None; 2]);
@@ -611,7 +611,7 @@ fn restarted(end: End) -> Restarted {
         if cut.is_some() || rested {
             return;
         }
-        if end == End::Evicted && round.storage.maintain_totals().evicted > 0 {
+        if matches!(end, End::Evicted(_)) && round.storage.maintain_totals().evicted > 0 {
             evicted = round.storage.maintain_totals().evicted;
             let rests = round.storage.with_suffix(|log| !log.idle());
             (rested, pending) = (true, rests == Ok(true));
@@ -672,7 +672,7 @@ fn restarted(end: End) -> Restarted {
         }
         let (n, version) = match end {
             End::Put(_) if sent >= 2 * KEYS => (KEYS, 1),
-            End::Evicted if sent >= 2 * KEYS => (sent - KEYS, 1),
+            End::Evicted(_) if sent >= 2 * KEYS => (sent - KEYS, 1),
             _ => (sent % KEYS, 1 + sent / KEYS),
         };
         if removed.contains(&n) {
@@ -698,7 +698,7 @@ fn restarted(end: End) -> Restarted {
                     rested = true;
                     round.stop.store(true, Ordering::Relaxed);
                 }
-                if acknowledged && sent > 2 * KEYS && end != End::Evicted {
+                if acknowledged && sent > 2 * KEYS && !matches!(end, End::Evicted(_)) {
                     (rested, pending) = (true, rests == Ok(true));
                     let read = round.storage.with_suffix(|log| (log.head(), log.durable()));
                     ends[0] = read.ok();
@@ -711,7 +711,7 @@ fn restarted(end: End) -> Restarted {
                                 }
                             });
                         }
-                        End::Unanswered(_) => {
+                        End::Unanswered(..) => {
                             round.pace.set(u64::MAX);
                             round.stop.store(true, Ordering::Relaxed);
                         }
@@ -755,7 +755,7 @@ fn restarted(end: End) -> Restarted {
     let device = (DeviceKind::Nvme, nvme_facts(config.volume_bytes));
     let restart = (Role::Restart, &left);
     let second = match end {
-        End::Deposed | End::Unanswered(_) => first.clone(),
+        End::Deposed | End::Unanswered(..) => first.clone(),
         _ => single_reach_served(device, &plan, bytes, restart, serving, script),
     };
     Restarted {
@@ -827,7 +827,7 @@ fn a_stop_behind_a_put_whose_record_rests_in_the_open_block_leaves_that_version_
 
 #[test]
 fn a_put_acknowledged_in_the_turn_of_a_stop_is_served_by_the_next_start_at_each_flush_interval() {
-    for flush_ns in [1, 250_000, 70_000_000, 215_000_000] {
+    for flush_ns in [1, 250_000, 2_000_000, 70_000_000, 215_000_000] {
         for end in [End::Put(flush_ns), End::Replace(flush_ns)] {
             let left = restarted(end);
             assert_eq!(
@@ -858,16 +858,19 @@ fn a_put_acknowledged_in_the_turn_of_a_stop_is_served_by_the_next_start_at_each_
 
 #[test]
 fn a_stop_beside_a_block_write_that_never_answers_ends_at_its_patience_with_the_owner_kept() {
-    let left = restarted(End::Unanswered(40_000));
-    assert_eq!(left.exits.0, Exit::Stopped, "{left:?}");
-    assert!(left.pending, "premise: {left:?}");
-    assert_eq!(
-        (left.after, left.kept),
-        (402, true),
-        "a patience of 40 ms is 400 rounds of 100 microseconds: the teardown's first clock read, 200 rounds of \
-         the seal and the read that passes its half, then 199 polls of the drain and the read that passes \
-         what is left; the device holds the block's write, so the owner comes back with it: {left:?}"
-    );
+    for flush_ns in [250_000, 2_000_000] {
+        let left = restarted(End::Unanswered(40_000, flush_ns));
+        assert_eq!(left.exits.0, Exit::Stopped, "{flush_ns}: {left:?}");
+        assert!(left.pending, "premise: {flush_ns}: {left:?}");
+        assert_eq!(
+            (left.after, left.kept),
+            (402, true),
+            "{flush_ns}: a patience of 40 ms is 400 rounds of 100 microseconds: the teardown's first clock read, \
+             200 rounds of the seal and the read that passes its half, then 199 polls of the drain and the read \
+             that passes what is left; the device holds the block's write, so the owner comes back with it: \
+             {left:?}"
+        );
+    }
 }
 
 #[test]
@@ -895,7 +898,12 @@ fn a_stop_whose_seal_finds_the_capture_mutex_held_tries_again_and_keeps_the_put(
 
 #[test]
 fn a_stop_in_the_round_of_an_eviction_leaves_the_evicted_key_out_at_the_next_start() {
-    let left = restarted(End::Evicted);
+    for flush_ns in [2_000_000, 215_000_000] {
+        the_evicted_key_stays_out(restarted(End::Evicted(flush_ns)));
+    }
+}
+
+fn the_evicted_key_stays_out(left: Restarted) {
     assert_eq!(
         (left.rolls, &left.exits),
         (0, &(Exit::Stopped, Exit::Stopped)),

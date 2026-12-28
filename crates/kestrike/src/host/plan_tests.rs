@@ -2052,6 +2052,27 @@ const SMALL: Stepping = Stepping {
     ..LAB
 };
 
+thread_local! {
+    /// When `A_BLOCK_A_CHANGE` is set and `stepping.bounds` is `None`, the suffix flush threshold is 1 ns.
+    static A_BLOCK_A_CHANGE: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Dropping any `BlockAChange` clears [`A_BLOCK_A_CHANGE`], even if another guard remains live on the same thread.
+struct BlockAChange;
+
+impl BlockAChange {
+    fn held() -> Self {
+        A_BLOCK_A_CHANGE.set(true);
+        Self
+    }
+}
+
+impl Drop for BlockAChange {
+    fn drop(&mut self) {
+        A_BLOCK_A_CHANGE.set(false);
+    }
+}
+
 /// Each delayed read or write leaves the `store` mutex available to other callers during `hold`.
 struct Slow {
     store: Arc<Mutex<SimStore>>,
@@ -2536,6 +2557,16 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
             );
             let gates = (&gate, StandbyGate::qualified());
             let bounds = stepping.bounds.unwrap_or(bounds);
+            let bounds = match stepping.bounds.is_none() && A_BLOCK_A_CHANGE.get() {
+                true => SuffixBounds {
+                    limits: crate::storage::checkpoint::SuffixLimits {
+                        flush_ns: 1,
+                        ..bounds.limits
+                    },
+                    ..bounds
+                },
+                false => bounds,
+            };
             let mut duties = Duties::new(gates, lane, records, plane, bounds, periods);
             (duties.period_only, duties.margin_only) = (stepping.period_only, stepping.margin_only);
             if stepping.store_us > 0 && !stepping.threaded {
@@ -3647,7 +3678,11 @@ fn at_its_journals_bound(keys_max: u64, by_margin: bool) {
     };
     // A PUT is granted while the log has room for a record of the widest body, five blocks, so the last five of
     // the tenure's 16,387 blocks take no PUT.
-    assert_eq!(published, 16_382);
+    assert_eq!(
+        published,
+        3 * 16_382,
+        "three PUTs share each block that gathers for the two milliseconds of the plan"
+    );
     // The two PUTs the bound refused waited for that room and ended with no grant: the wrong form takes each whole
     // and refuses its publication.
     let puts = PUTS.take().expect("the tenure's owner reported its PUTs");
@@ -3713,7 +3748,7 @@ fn at_its_journals_bound(keys_max: u64, by_margin: bool) {
     let last = |key: u64| {
         (
             Fetched::Complete,
-            object(key, if key < 6 { 2_047 } else { 2_046 }),
+            object(key, if key < 2 { 6_143 } else { 6_142 }),
         )
     };
     assert_eq!(served, (0..KEYS).map(last).collect::<Vec<_>>());
@@ -4389,13 +4424,13 @@ fn fills_a_tenure(pause: u32, tenures: usize) -> Vec<u32> {
 }
 
 #[test]
-fn a_full_owner_publishes_a_fill_for_each_journal_block_at_a_pause_of_five_and_of_six_rounds() {
+fn a_full_owner_publishes_two_fills_for_each_journal_block_at_a_pause_of_five_and_of_six_rounds() {
     for pause in [5, 6] {
         assert_eq!(
             fills_a_tenure(pause, 2),
-            [16_382; 2],
+            [2 * 16_382; 2],
             "a pause of {pause} rounds between a publication and the next PUT: the owner is full inside the \
-             first tenure, each later fill's REMOVE and INSERT share one of the 16,387 blocks, and the last \
+             first tenure, the REMOVE and the INSERT of two later fills share one of the 16,387 blocks, and the last \
              five blocks take no PUT"
         );
     }
@@ -4596,6 +4631,7 @@ fn two_clients_puts_below_the_journals_bound_are_each_published_at_the_lab_s_vie
 #[test]
 fn duties_that_step_at_the_period_alone_hold_two_clients_puts_for_the_step_and_fail_none_behind_its_bytes()
  {
+    let _pace = BlockAChange::held();
     let stepping = Stepping {
         period_only: true,
         ..LAB
@@ -4784,6 +4820,7 @@ fn one_client_s_puts_below_the_journals_bound_are_each_published_at_a_view_perio
 #[test]
 fn duties_that_step_at_the_period_alone_refuse_a_client_s_puts_past_a_step_of_blocks_a_view_period()
 {
+    let _pace = BlockAChange::held();
     let stepping = Stepping {
         view_us: 500_000,
         period_only: true,
@@ -5018,18 +5055,17 @@ fn blocks_and_commits(stepping: Stepping) -> (u64, u64) {
 }
 
 #[test]
-fn one_client_s_puts_commit_the_shard_record_at_most_once_in_twenty_four_blocks() {
+fn one_client_s_puts_commit_the_shard_record_at_most_once_in_eighteen_blocks() {
     let (blocks, commits) = blocks_and_commits(LAB);
     assert!(blocks >= 800, "{blocks} blocks");
     assert!(
-        commits * 24 <= blocks,
-        "{commits} commits in {blocks} blocks"
+        commits * 18 <= blocks,
+        "{commits} commits in {blocks} blocks: a view period of 50 ms holds 25 blocks of two milliseconds"
     );
 }
 
 #[test]
-fn duties_that_step_at_the_period_alone_commit_the_shard_record_at_most_once_in_twenty_four_blocks()
-{
+fn duties_that_step_at_the_period_alone_commit_the_shard_record_at_most_once_in_twenty_blocks() {
     let stepping = Stepping {
         period_only: true,
         ..LAB
@@ -5037,8 +5073,8 @@ fn duties_that_step_at_the_period_alone_commit_the_shard_record_at_most_once_in_
     let (blocks, commits) = blocks_and_commits(stepping);
     assert!(blocks >= 800, "{blocks} blocks");
     assert!(
-        commits * 24 <= blocks,
-        "{commits} commits in {blocks} blocks"
+        commits * 20 <= blocks,
+        "{commits} commits in {blocks} blocks: a view period of 50 ms holds 25 blocks of two milliseconds"
     );
 }
 
@@ -5187,6 +5223,7 @@ fn an_open_load_of_fifty_changes_a_second_is_acknowledged_through_three_tenures_
 
 #[test]
 fn two_clients_half_a_put_apart_publish_each_put_ahead_of_the_journals_bound() {
+    let _pace = BlockAChange::held();
     const KEYS: u64 = 8;
     let (config, plan) = lab();
     assert_eq!(delta_blocks(&plan.layout()), 4099);
@@ -6955,7 +6992,7 @@ fn two_clients_that_put_back_to_back_on_a_full_cache_find_a_slot_while_evictions
 }
 
 fn filling_and_evicted_slots(plan: &Plan) -> usize {
-    2 * plan.owner.put.puts as usize
+    3 * plan.owner.put.puts as usize
 }
 
 #[test]
@@ -7530,7 +7567,8 @@ fn a_restart_restores_a_chain_of_29_chosen_keys_from_its_checkpoint_and_its_suff
         assert_eq!(published, vec![UploadOutcome::Published; 29], "{at}");
         let (cut, head) = cut.expect("the power was cut behind the PUTs");
         let units = cut.shard().checkpoint.map(|named| named.units);
-        let split = (Some(1 + u32::from(early > 0)), (29 - early) as u64);
+        let blocks = ((29 - early) as u64).div_ceil(3);
+        let split = (Some(1 + u32::from(early > 0)), blocks);
         assert_eq!((units, head), split, "premise: {at}");
 
         let mut reads = Requests {
@@ -8246,6 +8284,7 @@ mod outside_used_media;
 
 #[test]
 fn an_owner_from_the_plan_whose_pass_outlasts_the_cap_rolls_twice_over_one_pass() {
+    let _pace = BlockAChange::held();
     use crate::failover::planned::ExitKind;
     use crate::failover::report::Resume;
     use crate::failover::takeover::tests::designate;
@@ -9270,6 +9309,7 @@ fn a_volume_at_its_most_keys_plans_with_its_lists_by_place_outside_the_engine_bu
 
 #[test]
 fn nine_in_ten_fills_of_five_units_taken_from_the_kept_run_are_found_behind_the_run_s_repair() {
+    let _pace = BlockAChange::held();
     let mut bodies = vec![LARGEST; 13];
     bodies.extend([16_384; 100]);
     let (pool, each, refusals, found) = fills_behind_the_pool(&bodies);

@@ -698,6 +698,10 @@ struct World {
     routes: Arc<ShardRoutes>,
     events: Vec<Event>,
     objects: Vec<Object>,
+    /// Each fill a tenure published while its suffix log's admission was open: the tenure, the object and the LSN
+    /// of the block that holds the last byte of the fill's record (`SuffixLog::last_block` read behind the
+    /// publication), in publication order.
+    journaled: Vec<(Tenure, u8, u64)>,
     fresh: Option<LocalRecord>,
     /// `World::host` uses the first matching `generated` record in preference to the host's fixture record.
     generated: Vec<(Host, LocalRecord)>,
@@ -1034,6 +1038,7 @@ impl World {
             routes,
             events,
             objects,
+            journaled: Vec::new(),
             fresh: None,
             generated: Vec::new(),
             served: 0,
@@ -1695,24 +1700,63 @@ impl World {
     /// Returns `false`, and joins nothing, for a fill the tenure no longer holds resident, which has a removal
     /// record after it.
     fn join_fill(&mut self, serving: &Serving<'_>, n: u8) -> bool {
+        let unit = Self::fill_unit(serving, n);
+        if let Some(unit) = unit {
+            self.join_unit(n, unit, CUT);
+        }
+        unit.is_some()
+    }
+
+    fn fill_unit(serving: &Serving<'_>, n: u8) -> Option<u32> {
         let fingerprint = (serving.storage.fingerprint_of(&object_key(n)))
             .expect("premise: the fill's key routes")
             .2;
         let resident = serving.resident();
-        let Some(&(_, unit)) = resident.iter().find(|(of, _)| *of == fingerprint) else {
-            return false;
-        };
-        let unit = unit as u32;
+        let slot = resident.iter().find(|(of, _)| *of == fingerprint);
+        slot.map(|&(_, unit)| unit as u32)
+    }
+
+    fn join_unit(&mut self, n: u8, unit: u32, cut: CutId) {
         let object = self.objects.iter_mut().find(|object| object.n == n);
         object.expect("premise: the published fill").units = Some((unit, unit));
         self.events.push(Event::Captured {
             n,
             label: first(n),
             units: (unit, unit),
-            cut: CUT,
+            cut,
             version: 0,
         });
-        true
+    }
+
+    /// Each fill that `serving`'s tenure published through its suffix log and holds resident
+    /// ([`World::journaled`]), with the LSN of its record's last block and its payload unit.
+    fn journaled_fills(&self, serving: &Serving<'_>) -> Vec<(u8, u64, u32)> {
+        let own = (self.journaled.iter()).filter(|(tenure, ..)| *tenure == serving.tenure);
+        own.filter_map(|&(_, n, lsn)| Some((n, lsn, Self::fill_unit(serving, n)?)))
+            .collect()
+    }
+
+    /// Joins each fill of `fills` ([`World::journaled_fills`]) whose record lies below `durable`, the durable
+    /// prefix of the publishing tenure's suffix log, to the retained set of the cut whose checkpoint the shard
+    /// record names: loading that checkpoint replays the fill's block.
+    fn join_durable(&mut self, fills: &[(u8, u64, u32)], durable: u64) {
+        let named = self.checkpoint_named();
+        let recorded = named.and_then(|named| self.cuts.iter().find(|(of, _)| *of == named));
+        let Some(&(_, cut)) = recorded else {
+            return;
+        };
+        let of_cut = |event: &Event| matches!(event, Event::Cut { cut: of } | Event::Restore { cut: of, .. } if *of == cut);
+        let from = self.events.iter().rposition(of_cut).unwrap_or(0);
+        let damaged = |event: &Event| matches!(event, Event::Damaged { .. } | Event::VolumeLost);
+        if self.events[from..].iter().any(damaged) {
+            return;
+        }
+        for &(n, _, unit) in fills.iter().filter(|(_, lsn, _)| *lsn < durable) {
+            let held = |event: &Event| matches!(event, Event::Captured { n: of, cut: under, .. } if (*of, *under) == (n, cut));
+            if !self.events.iter().any(held) {
+                self.join_unit(n, unit, cut);
+            }
+        }
     }
 
     /// The history of the objects of `group`, or of every object when `group` is `None`, beside the rows that name
@@ -3437,6 +3481,10 @@ impl<'w> Serving<'w> {
             return false;
         }
         let tenure = Some(self.tenure);
+        let journal = (self.storage).with_suffix(|log| log.is_open().then(|| log.last_block()));
+        if let Ok(Some(lsn)) = journal {
+            world.journaled.push((self.tenure, n, lsn));
+        }
         world.events.push(Event::Publish { n, label, tenure });
         world.members.borrow_mut().set(self.tenure, n, true);
         world.objects.push(Object {

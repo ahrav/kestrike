@@ -694,9 +694,21 @@ completion that the device posted with success, on a shard of every reach:
   (`flush_due` in `crates/kestrike/src/storage/recovery/suffix.rs`,
   `suffix_flush_ns` in `crates/kestrike/src/storage/device/shape.rs`), so
   the changes that arrive behind a journal write share the next block. On
-  an EBS volume and a rotating disk that age is one nanosecond: the block
-  is sealed at the poll behind its first record, so behind the log's
-  opening one client's changes, a round trip apart, take a block each. On
+  an EBS volume that age is two milliseconds: the records that arrive
+  within two milliseconds of a block's first record share it, a later
+  record leaves the block's time as it stands, and a removed object's
+  units return that much later. A block that is full is sealed at once,
+  and a pass's cut, a planned exit, a roll, a handoff and the drain of a
+  teardown seal the open block with no wait. While no block fills, an
+  owner on an EBS volume writes 500 blocks a second at the most, so the
+  16,387 blocks of 4,096 keys or more last about 33 s. Behind a
+  crash the changes acknowledged inside the last two milliseconds and up
+  to two journal writes can be gone, and more where the blocks fill faster
+  than the volume writes them; the durability record states what a
+  lost replacement serves. On a rotating disk the age is one nanosecond:
+  the block is sealed at the poll behind its first record, so behind the
+  log's opening one client's changes, a round trip apart, take a block
+  each. On
   an NVMe device the age is 250 microseconds: the records that arrive
   within 250 microseconds of a block's first record share it, and a
   removed object's units return that much later. The roll is due 128 blocks
@@ -744,8 +756,9 @@ completion that the device posted with success, on a shard of every reach:
   percent. Where the device answers a block's write in 500 microseconds the
   ages of one nanosecond and of 250 microseconds each wrote 1,998 to 2,001
   blocks a second at each pace: the records gather behind
-  the write in flight, so the EBS volume and the rotating disk keep their
-  age.
+  the write in flight, so the rotating disk keeps its age. On an EBS
+  volume the age of two milliseconds holds the log to 500 blocks a second
+  where such a write holds it to 2,000.
   With blocks sealed at one nanosecond, one client that holds 64 changes in
   flight and a store that takes 10 milliseconds a call, the bounds of 64
   blocks failed 56 PUTs in 100 behind their bytes and the bounds of 256

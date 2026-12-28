@@ -1018,6 +1018,21 @@ fn the_flush_interval_seals_the_open_block() {
 }
 
 #[test]
+fn a_later_record_leaves_the_open_block_s_flush_time_at_its_first_record() {
+    const { assert!(LIMITS.flush_ns >= 2) };
+    let mut log = open(0, 10, 10);
+    log.append(5, &insert(0, 0)).unwrap();
+    log.append(5 + LIMITS.flush_ns - 1, &insert(1, 8)).unwrap();
+    log.flush_due(5 + LIMITS.flush_ns);
+    assert_eq!(
+        (take(&mut log).map(|(lsn, _)| lsn), log.queued()),
+        (Some(0), (1, 0)),
+        "the block is sealed one interval behind its first record, with the record appended a nanosecond \
+         ahead of that in it and no record left open"
+    );
+}
+
+#[test]
 fn the_flush_interval_seals_the_open_block_only_once_every_sealed_block_is_durable() {
     let mut log = open(0, 10, 10);
     let due = 5 + LIMITS.flush_ns;
