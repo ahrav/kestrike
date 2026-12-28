@@ -96,7 +96,7 @@ pub struct ServeConfig {
     /// frames in the step can draw: refusals, replays, PUT replies and one queued PARKED answer for each parked
     /// request, of which one peer may hold `FollowConfig::peer_followers`, and for each request that waits on its read. Of that relation start checks two parts: with
     /// joins on it refuses `replies` below `FollowConfig::peer_followers`, a ring that the answers of that many parked
-    /// requests alone overfill, and with joins on or off it refuses `replies` below the floor of `OwnerError::ReplyRing`: one entry for each PUT a peer can hold, one for each GET it can hold parked and, where `max_wait_us` is above `READ_ANSWER_US`, one for each `READ_ROUNDS` further GETs it can have waiting on reads. The caller must account for the other answers of waiting reads, a PUT's further replies, refusals, replays, and entries still queued when a receive step starts.
+    /// requests alone overfill, and with joins on or off it refuses `replies` below the floor of `OwnerError::ReplyRing`: one entry for each PUT a peer can hold and, of the GETs that fit in the places those PUTs leave and in the read-backed count, one for each it can hold parked and, where `max_wait_us` is above `READ_ANSWER_US`, one for each `READ_ROUNDS` of the others, rounded up. The caller must account for the other answers of waiting reads, a PUT's further replies, refusals, replays, and entries still queued when a receive step starts.
     pub replies: u32,
     /// The longest a request may run, in microseconds, whatever duration its GET names.
     pub max_wait_us: u64,
