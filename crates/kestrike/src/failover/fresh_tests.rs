@@ -99,10 +99,8 @@ pub(crate) fn store_naming(
 }
 
 pub(crate) fn lose_first_bump(store: &Shared, bump: Arm) {
-    let committed = matches!(bump, Arm::Timeout { commit: true });
-    let silent = if committed { 0 } else { SETTLE_ROUNDS };
     store.schedule(bump);
-    (0..silent).for_each(|_| store.schedule(Arm::Unavailable));
+    (0..SETTLE_ROUNDS).for_each(|_| store.schedule(Arm::Unavailable));
 }
 
 fn spare_id() -> VolumeId {
@@ -2267,7 +2265,7 @@ fn fresh_reservation_loss_before_the_boundary_refuses_and_retires() {
 }
 
 #[test]
-fn fresh_unknown_bump_retires_the_spare_in_both_arms() {
+fn a_first_bump_still_unknown_behind_its_settlement_retires_the_spare_in_both_arms() {
     for commit in [false, true] {
         let store = store(shard_record(0), volume_record());
         (0..3).for_each(|_| store.schedule(Arm::Pass));

@@ -2413,7 +2413,7 @@ fn a_sequence_that_refuses_before_its_start_runs_no_connect() {
 
 /// `NoEpochReuse`, CAS-BEFORE-DEVICE: a write whose outcome is unknown licenses nothing, whether or not it committed.
 #[test]
-fn a_write_of_unknown_outcome_is_followed_by_no_connect_and_no_fencing_command() {
+fn a_write_that_stays_unknown_is_followed_by_no_connect_and_no_fencing_command() {
     use crate::failover::fresh::tests::{self as fresh_tests, records as fresh_records};
     use crate::failover::fresh::{Check as FreshCheck, Refusals};
     use crate::storage::store::StoreError;

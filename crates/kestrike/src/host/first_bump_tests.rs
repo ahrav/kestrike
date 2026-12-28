@@ -97,8 +97,8 @@ fn a_first_start_whose_bump_never_committed_behind_a_lost_reply_opens_and_serves
     assert_eq!(served, whole());
     assert_eq!(
         asked,
-        UNDISTURBED + 2,
-        "the settling read and the bump sent anew stand beside the requests of an undisturbed start"
+        UNDISTURBED + 3,
+        "the two settling reads and the bump sent anew stand beside the requests of an undisturbed start"
     );
     let record = fresh_tests::shard_now(&volume.store);
     assert_eq!(
@@ -204,7 +204,7 @@ fn a_first_bump_that_committed_behind_a_lost_reply_keeps_its_refusal_as_a_paused
             true,
             Err(Local::Retained),
             Vec::new(),
-            AHEAD_OF_THE_BUMP as u64 + 2
+            AHEAD_OF_THE_BUMP as u64 + 3
         )
     );
 }

@@ -1944,7 +1944,10 @@ bump of its own. That attempt activates only on its own acknowledged commit.
 `timeout` stands for the other ends: a read that shows another record, a store
 silent past the code's bound, and the end of the process.
 
-The restart schedule alone steps `settle`, which needs a record at `E = 0`. Its
+The restart schedule alone steps `settle`: the searches of the other schedules
+run close to their time limit without it. So no search holds a settling start
+beside a second host's first acquisition at the next generation, beside a
+foreign attachment, or ahead of a standby's takeover. The restart schedule's
 six searches report 8,631,770 distinct states with the step, where they
 reported 6,327,461. Every other schedule keeps its counts.
 

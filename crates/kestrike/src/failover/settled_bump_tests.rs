@@ -1,31 +1,35 @@
 //! When a fresh start loses the reply to its first bump, it reads the shard record from the store and sends the bump
 //! again where the record still holds the start's tenure at `E = 0`.
-//!
-//! An undisturbed start sends its bump as request 4, behind two record reads and the enrollment write. After a lost
-//! reply, request 5 is the settling read and request 6 the second bump.
 
 use std::cell::{Cell, RefCell};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::rc::Rc;
 
+use super::attachments::{ControlPlane, InstanceId, Unlisted};
 use super::fresh::tests::{
-    Card, Log, Records, fresh_of, holder, plane, records, shard_now, shard_record, store,
-    volume_record,
+    Card, Log, Records, fresh_of, holder, holding, plane, plane_of, records, shard_now,
+    shard_record, store, volume_record,
 };
 use super::fresh::{Check, Refusals, Refused, SETTLE_ROUNDS, SETTLE_SPAN_US, SETTLE_WAIT_US};
+use super::poll::Holder;
 use super::reconcile::{Reconciler, StandbyGate};
-use super::records::{Namespace, Record, ShardRecord};
+use super::record::{Binding, LocalRecord};
+use super::records::{
+    EventKind, Namespace, Record, ShardRecord, VolumeId, VolumeRecord, VolumeState, attachment_key,
+};
 use super::restart::{self, LocalSource};
 use super::retire::Target;
+use super::sim::{FOREIGN, Plane};
 use crate::storage::store::sim::{Arm, MemLog, Shared};
 use crate::storage::store::{
     Client, Item, Key, Outcome, Refusal, Store, StoreError, Unavailable, Write,
 };
-use crate::storage::store_tests::{client, shard};
+use crate::storage::store_tests::{SPARE, client, shard};
 
 const BUMP: usize = 4;
-const SETTLING_READ: usize = 5;
-const SECOND_BUMP: usize = 6;
+const VOLUME_REREAD: usize = 5;
+const SETTLING_READ: usize = 6;
+const SECOND_BUMP: usize = 7;
 const COMMANDS: [&str; 7] = [
     "host", "register", "acquire", "report", "look", "write", "read",
 ];
@@ -127,10 +131,38 @@ impl Host {
         }
     }
 
+    fn of_the_spare() -> Self {
+        let binding = Binding {
+            instance: spare_holder().instance.as_str().to_owned(),
+            volume: spare_holder().volume.as_str().to_owned(),
+            attachment: "vol-0b-attach".to_owned(),
+        };
+        let record = LocalRecord::fresh(binding, attachment_key(0).unwrap(), || Some([0xB7; 16]));
+        let record = record.unwrap();
+        let log = Log::default();
+        let mut card = Card::new(&log);
+        card.own = Some(record.pair());
+        Self {
+            local: holding(&log, record),
+            card,
+            log,
+        }
+    }
+
     fn start<S: Store>(&mut self, store: S, log: MemLog) -> End {
+        self.start_as(&holder(), store, log, &mut plane())
+    }
+
+    fn start_as<S: Store>(
+        &mut self,
+        holder: &Holder,
+        store: S,
+        log: MemLog,
+        plane: &mut impl ControlPlane,
+    ) -> End {
         let mut client = Client::open(store, log).unwrap();
-        let (plane, refusals) = (&mut plane(), &mut Refusals::default());
-        fresh_of(shard(), holder())
+        let refusals = &mut Refusals::default();
+        fresh_of(shard(), *holder)
             .run(
                 &mut client,
                 plane,
@@ -144,6 +176,37 @@ impl Host {
     fn commands(&self) -> Vec<&'static str> {
         let log = self.log.borrow();
         log.iter().copied().filter(|&at| at != "record").collect()
+    }
+}
+
+fn spare_holder() -> Holder {
+    Holder {
+        volume: shard_record(0).spare.unwrap().0,
+        host: super::records::Host::new(SPARE).unwrap(),
+        instance: InstanceId::new("i-0bbbbbbbbbbbbbbb0").unwrap(),
+    }
+}
+
+struct Later {
+    first: Option<Plane>,
+    then: Plane,
+}
+
+impl Later {
+    fn new(then: Plane) -> Self {
+        Self {
+            first: Some(plane()),
+            then,
+        }
+    }
+}
+
+impl ControlPlane for Later {
+    fn attachments(&mut self, volume: &VolumeId) -> Result<Vec<String>, Unlisted> {
+        match self.first.take() {
+            Some(mut first) => first.attachments(volume),
+            None => self.then.attachments(volume),
+        }
     }
 }
 
@@ -176,7 +239,7 @@ fn a_lost_first_bump_is_sent_again_over_the_version_that_the_settling_read_retur
     let (end, undisturbed) = requests_of(&[]);
     assert_eq!(end, Ok(1));
     for lost in [LOST, Arm::Throttled { commit: false }, Arm::Unavailable] {
-        assert_eq!(requests_of(&[lost]), (Ok(1), undisturbed + 2), "{lost:?}");
+        assert_eq!(requests_of(&[lost]), (Ok(1), undisturbed + 3), "{lost:?}");
         let store = awaiting(&[lost]);
         let mut host = Host::new();
         assert_eq!(host.start(store.clone(), MemLog::default()), Ok(1));
@@ -189,7 +252,7 @@ fn a_lost_first_bump_is_sent_again_over_the_version_that_the_settling_read_retur
 #[test]
 fn a_late_copy_of_the_first_bump_wins_ahead_of_the_second_and_fails_its_condition_behind_it() {
     let (_, last) = requests_of(&[LOST]);
-    for at in SETTLING_READ..=last {
+    for at in VOLUME_REREAD..=last {
         let store = awaiting(&[Arm::Hold]);
         let (late, landed) = (store.clone(), Rc::new(RefCell::new(Vec::new())));
         let outcomes = Rc::clone(&landed);
@@ -233,7 +296,7 @@ fn a_late_copy_of_the_first_bump_fails_its_condition_behind_each_device_command(
 #[test]
 fn a_flip_to_another_host_ahead_of_the_settlement_leaves_the_start_with_no_session_and_no_command()
 {
-    for at in [SETTLING_READ, SECOND_BUMP] {
+    for at in [VOLUME_REREAD, SETTLING_READ, SECOND_BUMP] {
         let store = awaiting(&[LOST]);
         let racing = store.clone();
         let flip = move || {
@@ -253,7 +316,7 @@ fn a_flip_to_another_host_ahead_of_the_settlement_leaves_the_start_with_no_sessi
 
 #[test]
 fn a_paused_incarnation_of_the_host_that_wins_the_first_attempt_keeps_it() {
-    for at in [SETTLING_READ, SECOND_BUMP] {
+    for at in [VOLUME_REREAD, SETTLING_READ, SECOND_BUMP] {
         let store = awaiting(&[LOST]);
         let (shared, twin) = (store.clone(), Rc::new(RefCell::new(None)));
         let served = Rc::clone(&twin);
@@ -273,7 +336,7 @@ fn a_paused_incarnation_of_the_host_that_wins_the_first_attempt_keeps_it() {
 #[test]
 fn a_start_that_ends_inside_the_settlement_leaves_no_marker_and_no_second_first_attempt() {
     for late in [false, true] {
-        for at in [SETTLING_READ, SECOND_BUMP, SECOND_BUMP + 1] {
+        for at in [VOLUME_REREAD, SETTLING_READ, SECOND_BUMP, SECOND_BUMP + 1] {
             let name = format!("the process ends ahead of request {at}, late copy {late}");
             let store = awaiting(&[Arm::Hold]);
             let mut host = Host::new();
@@ -320,14 +383,14 @@ fn a_second_bump_with_no_acknowledged_commit_goes_back_to_the_read() {
         Arm::Unavailable,
         Arm::Unsent,
     ] {
-        let arms = [LOST, Arm::Pass, second];
-        assert_eq!(requests_of(&arms), (Ok(1), undisturbed + 4), "{second:?}");
+        let arms = [LOST, Arm::Pass, Arm::Pass, second];
+        assert_eq!(requests_of(&arms), (Ok(1), undisturbed + 6), "{second:?}");
     }
     for second in [
         Arm::Timeout { commit: true },
         Arm::Throttled { commit: true },
     ] {
-        let store = awaiting(&[LOST, Arm::Pass, second]);
+        let store = awaiting(&[LOST, Arm::Pass, Arm::Pass, second]);
         let mut host = Host::new();
         let end = host.start(store.clone(), MemLog::default());
         assert_eq!((end, host.commands()), (unknown(), vec![]), "{second:?}");
@@ -338,7 +401,7 @@ fn a_second_bump_with_no_acknowledged_commit_goes_back_to_the_read() {
 
 #[test]
 fn a_record_that_another_writer_moved_at_the_first_tenure_takes_the_second_bump_at_its_version() {
-    for at in [SETTLING_READ, SECOND_BUMP] {
+    for at in [VOLUME_REREAD, SETTLING_READ, SECOND_BUMP] {
         let store = awaiting(&[Arm::Hold]);
         let other = store.clone();
         let moves = move || {
@@ -400,9 +463,9 @@ fn a_slow_store_ends_the_settlement_at_its_span() {
         .iter()
         .map(|at| at - lost_at)
         .collect();
-    let every_three_seconds: Vec<u64> = (0..10).map(|round| round * 3_000_000).collect();
+    let every_three_seconds: Vec<u64> = (0..7).map(|round| round * 3_000_000).collect();
     assert_eq!(settling, every_three_seconds);
-    assert_eq!((SETTLE_WAIT_US, SETTLE_SPAN_US), (2_000_000, 30_000_000));
+    assert_eq!((SETTLE_WAIT_US, SETTLE_SPAN_US), (2_000_000, 20_000_000));
 }
 
 #[test]
@@ -433,6 +496,126 @@ fn a_settling_read_that_withdraws_the_client_leaves_the_refusal_of_the_unknown_b
     let mut host = Host::new();
     let end = host.start(stepped, log);
     assert_eq!((end, host.commands()), (unknown(), vec![]));
-    assert_eq!((asked.get(), now_us.get()), (SETTLING_READ, 5), "no pause");
+    assert_eq!((asked.get(), now_us.get()), (SETTLING_READ, 6), "no pause");
     assert!(host.local.refused);
+}
+
+#[test]
+fn a_host_attached_behind_the_start_s_listing_ends_the_settlement_ahead_of_a_second_bump() {
+    let mut joined = plane();
+    let listed = joined.listed.get_mut(&holder().volume).unwrap();
+    listed.push(FOREIGN.to_owned());
+    let store = awaiting(&[LOST]);
+    let mut host = Host::new();
+    let mut listing = Later::new(joined);
+    let end = host.start_as(&holder(), store.clone(), MemLog::default(), &mut listing);
+    assert_eq!((end, host.commands()), (unknown(), vec![]));
+    assert_eq!((bumps(&store), shard_now(&store)), (0, shard_record(0)));
+    assert!(host.local.refused, "the refusal is retained");
+}
+
+#[test]
+fn a_volume_record_that_moved_behind_the_enrollment_ends_the_settlement_ahead_of_a_second_bump() {
+    type Edit = fn(&mut VolumeRecord);
+    let rows: [(&str, Edit); 4] = [
+        ("retired", |held| held.state = VolumeState::Retired),
+        ("another shard's", |held| {
+            held.shard = Some(crate::net::ownership::Shard::new(shard().get() + 1).unwrap());
+        }),
+        ("attached to a second host", |held| {
+            let era = held.events.last().unwrap().era;
+            held.push(EventKind::Attach, spare_holder().host, era)
+                .unwrap();
+        }),
+        ("with no enrolled pair", |held| held.pairs.clear()),
+    ];
+    for (name, edit) in rows {
+        let store = awaiting(&[LOST]);
+        let other = store.clone();
+        let moves = move || {
+            let key = Key::Volume(holder().volume);
+            let item = other.0.borrow().current(&key).cloned().unwrap();
+            let mut held = VolumeRecord::decode(&item.value).unwrap();
+            edit(&mut held);
+            let write = Write::Exact {
+                expect: item.version,
+                value: held.encode(),
+            };
+            let written = Store::write(&mut other.clone(), &key, &write);
+            assert!(matches!(written, Outcome::Committed(_)), "{written:?}");
+        };
+        let mut host = Host::new();
+        let moved = Stepped::over(&store, VOLUME_REREAD, moves);
+        let end = host.start(moved, MemLog::default());
+        assert_eq!((end, host.commands()), (unknown(), vec![]), "{name}");
+        assert_eq!(shard_now(&store), shard_record(0), "{name}");
+        assert!(host.local.refused, "{name}: the refusal is retained");
+    }
+}
+
+#[test]
+fn a_listing_that_fails_inside_the_settlement_is_asked_again_in_the_next_round() {
+    let store = awaiting(&[LOST]);
+    let mut host = Host::new();
+    let mut listing = Later::new(Plane { down: 1, ..plane() });
+    let end = host.start_as(&holder(), store.clone(), MemLog::default(), &mut listing);
+    assert_eq!((end, host.commands()), (Ok(1), COMMANDS.to_vec()));
+    assert_eq!((bumps(&store), shard_now(&store)), (1, shard_record(1)));
+}
+
+#[test]
+fn a_round_whose_reads_outlast_the_span_sends_no_bump() {
+    let store = awaiting(&[&[LOST][..], &[Arm::Unavailable; 4]].concat());
+    let mut stepped = Stepped::over(&store, 0, || ());
+    stepped.call_us = Some(2_500_000);
+    let asked = Rc::clone(&stepped.asked);
+    let mut host = Host::new();
+    let end = host.start(stepped, MemLog::default());
+    assert_eq!((end, host.commands()), (unknown(), vec![]));
+    assert_eq!(
+        asked.get(),
+        BUMP + 6,
+        "the fifth round opens 18 s behind the lost reply and its two reads end at 23 s"
+    );
+    assert_eq!(shard_now(&store), shard_record(0));
+}
+
+#[test]
+fn a_second_host_that_reached_its_boundary_behind_a_flip_keeps_the_shard_from_both_late_bumps() {
+    for at in [VOLUME_REREAD, SETTLING_READ, SECOND_BUMP] {
+        let store = awaiting(&[Arm::Hold]);
+        let shared = store.clone();
+        let seen = Rc::new(RefCell::new(None));
+        let ran = Rc::clone(&seen);
+        let flips = move || {
+            let read = Target::of(&shard_now(&shared));
+            let mut reconciler = Reconciler::new(client(&shared));
+            reconciler
+                .flip(&StandbyGate::qualified(), shard(), read)
+                .unwrap();
+            let mut second = Host::of_the_spare();
+            let mut listed = plane_of(&spare_holder());
+            let end = second.start_as(
+                &spare_holder(),
+                shared.clone(),
+                MemLog::default(),
+                &mut listed,
+            );
+            let owned = shard_now(&shared);
+            *ran.borrow_mut() = Some((end, second.commands(), owned, shared.release()));
+        };
+        let mut host = Host::new();
+        let end = host.start(Stepped::over(&store, at, flips), MemLog::default());
+        let (second, commands, owned, late) = seen.take().expect("the second host ran");
+        assert_eq!((second, commands), (Ok(1), COMMANDS.to_vec()), "{at}");
+        assert_eq!(
+            (owned.owner, owned.active, owned.attempts),
+            (spare_holder().host, spare_holder().volume, 1),
+            "{at}"
+        );
+        assert_eq!(late, [Outcome::NotCommitted(Refusal::Condition)], "{at}");
+        assert_eq!((end, host.commands()), (unknown(), vec![]), "{at}");
+        assert_eq!(shard_now(&store), owned, "{at}: the second host's tenure");
+        assert_eq!(bumps(&store), 1, "{at}: the second host's bump alone");
+    }
 }

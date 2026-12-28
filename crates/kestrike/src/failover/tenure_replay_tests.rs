@@ -1092,7 +1092,7 @@ impl Replay {
         let silent = lost && attempt.kind == Kind::Fresh && self.stored()?.attempts == 0;
         let attempt = self.attempts.get_mut(&id).ok_or("no such attempt")?;
         let op = attempt.op.as_mut().ok_or("the sequence ended")?;
-        while silent && op.read_of(&Key::Shard(shard())).is_ok() {
+        while silent && matches!(op.pending(), Message::Read(_)) {
             op.answer(Reply::Read(Err(Unavailable)))?;
         }
         self.settle(id)
@@ -1107,6 +1107,11 @@ impl Replay {
         let mut op = attempt.op.take().ok_or("the sequence ended")?;
         op.write_of(&key)?;
         op.answer(Reply::Write(Outcome::Unknown))?;
+        let Message::Read(volume @ Key::Volume(_)) = op.pending() else {
+            return Err("the settlement opens with no volume read".into());
+        };
+        let held = self.store.clone().read(volume);
+        op.answer(Reply::Read(held))?;
         op.read_of(&key)?;
         op.answer(Reply::Read(read))?;
         let fb = std::mem::replace(&mut attempt.fb, channel().1);

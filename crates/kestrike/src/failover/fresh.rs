@@ -84,7 +84,7 @@ use crate::failover::records::{
     VolumeRecord,
 };
 pub use crate::failover::restart::FENCE_ROUNDS;
-use crate::failover::restart::{Failed, Local, bump_target, exhausted, parse};
+use crate::failover::restart::{Failed, Local, bump_target, enrolled, exhausted, parse};
 use crate::failover::retire::{Retirement, Role, Target, Trigger};
 use crate::failover::single_reach::other_instance;
 use crate::net::ownership::Shard;
@@ -99,7 +99,7 @@ use crate::storage::{
 use crate::failover::admission::AdmissionError;
 
 /// First-bump settlement reads the shard record at most `SETTLE_ROUNDS` times.
-pub const SETTLE_ROUNDS: usize = 16;
+pub const SETTLE_ROUNDS: usize = 10;
 
 /// The pause, in microseconds, ahead of each settling read after the first.
 pub const SETTLE_WAIT_US: u64 = 2_000_000;
@@ -107,7 +107,7 @@ pub const SETTLE_WAIT_US: u64 = 2_000_000;
 /// First-bump settlement starts a later round only while less than `SETTLE_SPAN_US` microseconds have passed since it
 /// began. The time limit applies to a round only when both the initial and that round's [`Client::pause`] calls return
 /// timestamps.
-pub const SETTLE_SPAN_US: u64 = 30_000_000;
+pub const SETTLE_SPAN_US: u64 = 20_000_000;
 
 /// Device completions preserve their raw failure status. `Ok` acknowledges the step's completion; Report
 /// supplies the complete extended report used to establish the fencing boundary.
@@ -508,25 +508,24 @@ impl Fresh {
                 });
             }
         };
-        self.acquire_recorded(client, local, device, &shard, &record, &enrolled)
+        let bumped = self.bump_first(client, plane, local, &shard, &record)?;
+        self.acquire_recorded(client, local, device, bumped, &record, &enrolled)
     }
 
-    fn acquire_recorded<S: Store, L: WatermarkLog>(
+    fn bump_first<S: Store, L: WatermarkLog>(
         &self,
         client: &mut Client<S, L>,
+        plane: &mut impl ControlPlane,
         local: &mut impl LocalRecords,
-        device: &mut impl Device,
         shard: &Read<ShardRecord>,
         record: &LocalRecord,
-        enrolled: &Read<VolumeRecord>,
-    ) -> Result<Activated, Refused> {
+    ) -> Result<Bumped, Refused> {
         let read = Target::of(shard.value());
-        let own = record.pair();
         let sent = match client.bump(shard) {
-            Err(StoreError::Unknown) => self.settle(client, shard),
+            Err(StoreError::Unknown) => self.settle(client, plane, shard, record.pair()),
             sent => sent,
         };
-        let bumped = sent.map_err(|error| {
+        sent.map_err(|error| {
             let unknown = matches!(error, StoreError::Unknown);
             let refused = Refused {
                 flip: (!uncommitted(&error)).then(|| bump_target(&error, read)),
@@ -536,18 +535,27 @@ impl Fresh {
                 true => retained(local, record, refused),
                 false => refused,
             }
-        })?;
-        let own_target = Target {
-            attempts: read.attempts + 1,
-            ..read
-        };
+        })
+    }
+
+    fn acquire_recorded<S: Store, L: WatermarkLog>(
+        &self,
+        client: &mut Client<S, L>,
+        local: &mut impl LocalRecords,
+        device: &mut impl Device,
+        bumped: Bumped,
+        record: &LocalRecord,
+        enrolled: &Read<VolumeRecord>,
+    ) -> Result<Activated, Refused> {
+        let own = record.pair();
+        let committed = bumped.committed().clone();
+        let session =
+            Session::activate(bumped).expect("the record checks refused an exhausted generation");
+        let own_target = session.target();
         let refuse = |check| Refused {
             check,
             flip: Some(own_target),
         };
-        let committed = bumped.committed().clone();
-        let session =
-            Session::activate(bumped).expect("the record checks refused an exhausted generation");
         device
             .set_host_id(own.exhid)
             .map_err(|failed| refuse(Check::HostId(failed)))?;
@@ -567,27 +575,34 @@ impl Fresh {
         ))
     }
 
-    /// Settles a first bump of unknown outcome, which was sent over `first`. Each round reads the shard record from the
-    /// store and, where the record still holds `first`'s tenure, sends a bump over the version it read.
     fn settle<S: Store, L: WatermarkLog>(
         &self,
         client: &mut Client<S, L>,
+        plane: &mut impl ControlPlane,
         first: &Read<ShardRecord>,
+        own: Pair,
     ) -> Result<Bumped, StoreError> {
         let started = client.pause(0);
+        let spent = |now: Option<u64>| {
+            let waited = now.zip(started);
+            waited.is_some_and(|(now, from)| now.saturating_sub(from) >= SETTLE_SPAN_US)
+        };
         for round in 0..SETTLE_ROUNDS {
-            if round > 0 {
-                let waited = client.pause(SETTLE_WAIT_US).zip(started);
-                if waited.is_some_and(|(now, from)| now.saturating_sub(from) >= SETTLE_SPAN_US) {
-                    break;
-                }
+            if round > 0 && spent(client.pause(SETTLE_WAIT_US)) {
+                break;
             }
-            let read = match client.read::<ShardRecord>(Key::Shard(self.shard)) {
+            let (read, volume) = match self.records(client, plane) {
                 Ok(read) => read,
                 Err(_) if client.withdrawn() => break,
-                Err(_) => continue,
+                Err(Refused {
+                    check: Check::Records(_) | Check::Unobserved,
+                    ..
+                }) => continue,
+                Err(_) => break,
             };
-            if read.value().succeeds(first.value()).is_err() {
+            let stands = read.value().succeeds(first.value()).is_ok()
+                && enrolled(&self.holder, volume.value(), own).is_ok();
+            if !stands || spent(client.pause(0)) {
                 break;
             }
             match client.bump(&read) {

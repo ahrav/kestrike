@@ -129,7 +129,7 @@ fn read_target() -> Target {
 /// The request is recovering, so it is admitted at the
 /// read target and at `E + 1`, whichever record the bump left, and at no later `E`.
 #[test]
-fn an_unknown_bump_retains_the_persisted_records_refusal_before_run_returns() {
+fn a_first_bump_still_unknown_behind_its_settlement_retains_the_persisted_records_refusal() {
     for commit in [false, true] {
         let outcome = run(Arm::Timeout { commit }, false);
         assert_eq!(
@@ -197,7 +197,7 @@ fn an_unknown_bump_retains_the_persisted_records_refusal_before_run_returns() {
 /// the refusal is `Check::Retention` over the bump refusal with the same flip, counted in the bump's phase.
 /// Its request is not recovering, so it is admitted at the exact read target and refused at `E + 1`.
 #[test]
-fn a_failed_retention_after_an_unknown_bump_is_reported_over_the_bump_refusal() {
+fn a_failed_retention_behind_a_first_bump_still_unknown_is_reported_over_the_bump_refusal() {
     for commit in [false, true] {
         let outcome = run(Arm::Timeout { commit }, true);
         let refused = outcome
