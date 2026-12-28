@@ -14,8 +14,11 @@
 //!   the identity is the agreement of the three, the process ID, the start tick and the command line: a
 //!   process that took the ID behind the recorded child's end, in the same tick and under the same
 //!   command line, would pass it, and so would one of another boot, since the record holds no mark of
-//!   its boot. A process that ends between the comparison and the signal takes the signal as an ended
-//!   process does, or the kernel answers that none is there.
+//!   its boot. The comparison holds for a program that keeps the command line it was launched with: a
+//!   child started through an interpreter line, or one that rewrites its arguments, shows another
+//!   command line than its `start` line holds, so it is never held, never signalled and never read as
+//!   one that runs. A process that ends between the comparison and the signal takes the signal as an
+//!   ended process does, or the kernel answers that none is there.
 //! - ONE-SIGNAL: a call sends one `SIGKILL`, to that one process. The supervisor, the other processes of
 //!   its unit and a process group are sent nothing. The supervisor's shell sends no `SIGKILL`
 //!   (DESCRIPTOR-ONLY of `shell`); this module is no part of the shell.
