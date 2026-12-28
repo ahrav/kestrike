@@ -9,6 +9,11 @@ fn the_named_extents_are_the_last_four_units_of_the_owner_s_bytes() {
         extents(67_108_864),
         Some([67_092_480, 67_096_576, 67_100_672, 67_104_768])
     );
+    // The bytes hold the four units from 16,384 on, where the first begins at 0.
+    assert_eq!(extents(16_384), Some([0, 4_096, 8_192, 12_288]));
+    for bytes in [0, 12_288, 16_383] {
+        assert_eq!(extents(bytes), None, "{bytes}");
+    }
 }
 
 /// A block is one word of 32 bytes, 128 times: the tag in eight bytes, then the session, the extent and the

@@ -1,19 +1,22 @@
 use std::cell::Cell;
+use std::os::unix::fs::MetadataExt;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
-use super::super::super::cell::commands::own_euid;
-use super::super::super::cell::exercise::record_name;
+use super::super::super::cell::commands::{own_euid, refusal};
+use super::super::super::cell::exercise::{open_record, record_name, start_record, tenure_record};
 use super::super::super::cell::measure::Stopped;
 use super::super::super::cell::state;
+use super::super::commands_tests::FIRST_BOOT;
 use super::super::crash::Timing;
 use super::super::crash_tests::{Cycle, fill, tagged, tenure_over, untouched};
-use super::super::instants::{Flight, Journal, Record, line, recorded};
+use super::super::instants::{Flight, Given, Journal, Record, line, recorded};
 use super::super::owner_tests::{Doubled, shape};
 use super::commands::pending;
 use super::disk_tests::{OWN, roomy};
-use super::form::Form;
+use super::form::{Form, lodged};
 use super::records::{ASK, Ask, Ended, Pending};
+use crate::bind::record_step::{RecordStep, Scripted, scripted_run};
 use crate::storage::owner_fixture::TestPlatform;
 
 /// The state directory of a cycle whose first tenure filled the pattern and stopped clean, with the last answer its
@@ -210,8 +213,81 @@ fn pending_takes_the_answer_of_a_running_stream_to_its_own_ask_and_no_other() {
     standing.of.ask = u64::MAX - 1;
     state::publish(dir, "cell-pending.1", line(&standing).as_bytes()).unwrap();
     assert_eq!((run(&Some).0, number()), (0, Some(u64::MAX)));
+    // The refused command publishes no ask at all: the entry that stands is the file of the one before it.
+    let before = std::fs::File::open(dir.join(record_name(ASK, 1))).unwrap();
     let (exit, out, _) = run(&Some);
     assert_eq!((exit, out.as_str(), number()), (1, "", Some(u64::MAX)));
+    let after = std::fs::metadata(dir.join(record_name(ASK, 1))).unwrap();
+    assert_eq!(after.ino(), before.metadata().unwrap().ino());
+}
+
+/// A command takes the form of the last start alone, also behind an earlier start of its own word whose open was
+/// refused: it exits 2 ahead of both asks. A command that took the form of the cycle's first start would ask the last
+/// one's disk under a word that its tenure was not given.
+#[test]
+fn pending_takes_the_word_of_the_accepted_start_behind_a_refused_one_of_another_form() {
+    let cycle = Cycle::new();
+    let (dir, base) = (cycle.dir(), cycle.base());
+    let lays = |kind: &str, text: &str| {
+        state::publish(dir, &record_name(kind, 1), text.as_bytes()).unwrap();
+    };
+    lays(
+        "start",
+        &start_record(base, 1, FIRST_BOOT, (1_000_000, None, None), true),
+    );
+    lodged(base, 1, Some(Form::Own)).unwrap();
+    lays("tenure", &tenure_record(base, 1));
+    lays("open", &open_record(base, 1, &refusal("arena")));
+    let foreign = Given {
+        takeover: Some(Form::Foreign),
+        ..OWN
+    };
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, mut doubled) = (roomy(&arena), Doubled::new());
+    let commands = |_: &AtomicBool| fill(&cycle.exercise, &foreign);
+    let rigs = (&mut rig, &mut doubled);
+    let (tenured, filled, _) = tenure_over(&cycle, rigs, (2, &foreign), untouched(), commands);
+    assert_eq!(filled, (0, String::new()), "{tenured:?}");
+    let stood = || ["ask", ASK].map(|kind| state::read(dir, &record_name(kind, 2)).unwrap());
+    let before = stood();
+    let run = |form| {
+        let (now, mut out) = (Cell::new(1), Vec::new());
+        let mut pause = |pause: Duration| now.set(now.get() + pause.as_micros() as u64);
+        let timing: Timing<'_> = (&mut || Some(now.get()), &mut pause);
+        let by = (own_euid(), form);
+        let exit = pending(&cycle.exercise, by, shape().bytes, timing, &mut out);
+        (exit, out.len())
+    };
+    assert_eq!(run(Form::Own), (2, 0));
+    assert_eq!(stood(), before);
+    // The accepted start's own word passes the form's check and asks, with no owner here to answer.
+    assert_eq!(run(Form::Foreign), (1, 0));
+    assert_ne!(stood(), before);
+}
+
+/// The record of a running stream can be visible behind a rename that no sync made durable. The command syncs the state
+/// directory behind its read of the record: it prints the line where that sync is done, and ends with 1 and no line
+/// where it fails. A command that took the visible record for the answer would print the line in the second run.
+#[test]
+fn pending_prints_no_line_ahead_of_its_own_sync_of_the_state_directory() {
+    let (cycle, idle) = idle();
+    let mut answer = idle;
+    let mut run = |outcomes: &[(RecordStep, Scripted)]| {
+        let given = [answer.clone()];
+        let ran = || answering(&cycle, &given, Some);
+        let ((exit, out, _), reached) = scripted_run(outcomes, |_| {}, ran);
+        let last = Record::read(cycle.dir(), cycle.base(), 1).unwrap();
+        answer.ask = last.unwrap().ask;
+        let syncs = |(step, _): &&(RecordStep, _)| *step == RecordStep::DirectorySync;
+        (exit, out, reached.iter().filter(syncs).count())
+    };
+    let (exit, out, syncs) = run(&[]);
+    assert_eq!(exit, 0, "{out}");
+    // The two asks, the two records that answer them, and the command's own.
+    assert_eq!(syncs, 5);
+    let mut outcomes = vec![(RecordStep::DirectorySync, Scripted::Pass); 4];
+    outcomes.push((RecordStep::DirectorySync, Scripted::Errno(libc::EIO)));
+    assert_eq!(run(&outcomes), (1, String::new(), 5));
 }
 
 /// A workload in the state directory is refused with 2 ahead of each ask, whatever its bytes: the disk's record takes

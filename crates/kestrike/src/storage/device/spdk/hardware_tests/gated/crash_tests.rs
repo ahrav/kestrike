@@ -243,7 +243,6 @@ pub(super) fn tenure_over<T: Send>(
             ends: takeover::shortened(shape(), given.takeover).unwrap().bytes,
             clock: clock_us,
             patience_us: 0,
-            unconfirmed: Rc::default(),
         });
         let by = By(&cycle.setup, run);
         let (tenured, _) = takeover::tenured(rig, inside, Arming::Plain, by, armed);

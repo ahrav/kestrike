@@ -8,12 +8,14 @@ use std::mem::ManuallyDrop;
 use std::rc::Rc;
 
 use super::super::super::cell::cap::Capped;
+use super::super::super::cell::commands::told;
 use super::super::super::cell::measure::Stopped;
 use super::super::super::cell::owner::{CellRig, Refused};
 use super::super::hold::{self, Arming, Tenure, recapped};
 use super::super::owner::{Admitting, Attacher, Inside, Restarting, Stored, Tenured};
 use super::block::extents;
-use super::disk::{Armed, Kept, Recorder};
+use super::desk::{Armed, Shared, turning};
+use super::disk::{Kept, Recorder};
 use super::form::EXTENTS;
 use crate::bind::FreshRecords;
 use crate::failover::evidence::Pair;
@@ -22,10 +24,13 @@ use crate::host::incarnation::Single;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{BufferArena, DeviceGeometry, Disk, ReservationLimits};
 
+/// The cause of a tenure's end whose disk could not confirm a record.
+const UNCONFIRMED: &str = "takeover-record";
+
 struct TakeoverAdapter<'a, W> {
     inner: W,
     arena: &'a BufferArena<TestPlatform>,
-    armed: Option<Armed>,
+    desk: Shared,
     ends: u64,
     kept: Kept<'a>,
 }
@@ -109,13 +114,12 @@ impl<'a, R: CellRig<'a>, W: Inside<'a, R>> Inside<'a, R> for TakeoverAdapter<'a,
         self.inner.unproven(rig)
     }
 
-    /// A tenure wraps the one driver it serves, which takes what armed the tenure.
+    /// A tenure wraps the one driver it serves, whose disk takes the tenure's desk.
     fn wrap(&mut self, capped: R::Disk, pair: Pair) -> Capped<Self::Inner> {
         let capped = self.inner.wrap(capped, pair);
         let bytes = capped.geometry().capacity;
-        let armed = self.armed.take().expect("one driver a tenure");
-        let kept = Rc::clone(&self.kept);
-        let recorder = Recorder::new(capped, armed, self.arena, kept);
+        let (desk, kept) = (Rc::clone(&self.desk), Rc::clone(&self.kept));
+        let recorder = Recorder::new(capped, desk, self.arena, kept);
         recapped(recorder, bytes)
     }
 
@@ -134,9 +138,11 @@ impl<'a, R: CellRig<'a>, W: Inside<'a, R>> Inside<'a, R> for TakeoverAdapter<'a,
 
 /// `tenured` is [`hold::tenured`] for a start that was given a takeover's form or none. With no `armed` it is that
 /// call and nothing else. With one the tenure runs over the recording disk, inside the writes record's wrapper
-/// where one runs, and a buffer that a command of the disk still held at the hand-back returns to its pool here,
-/// behind a stop the rig proved. A tenure whose disk could not confirm a record ends with the cause `takeover-record`,
-/// so its owner publishes no clean end.
+/// where one runs, and the owner's turns serve the disk's desk. What a driver that was never handed back left there is
+/// published behind the tenure. A buffer that a command of the disk still held at the hand-back returns to its pool
+/// here, behind a stop the rig proved. A tenure whose disk could not confirm a record ends with the cause
+/// `takeover-record`, so its owner publishes no clean end. One that ended with another cause keeps that cause, which
+/// denies a clean end by itself, and the owner tells of the record.
 pub(crate) fn tenured<'a, R, W, T>(
     rig: &mut R,
     inside: W,
@@ -152,19 +158,26 @@ where
     let Some(armed) = armed else {
         return hold::tenured(rig, inside, arming, tenure);
     };
-    let (kept, unconfirmed) = (Kept::default(), Rc::clone(&armed.unconfirmed));
+    let (kept, ends) = (Kept::default(), armed.ends);
+    let desk = Shared::from(armed);
     let recording = TakeoverAdapter {
         inner: inside,
         arena: rig.arena(),
-        ends: armed.ends,
-        armed: Some(armed),
+        desk: Rc::clone(&desk),
+        ends,
         kept: Rc::clone(&kept),
     };
+    let turning = turning(&desk);
     let (mut tenured, latched) = hold::tenured(rig, recording, arming, tenure);
-    if unconfirmed.get() {
-        tenured
-            .ended
-            .get_or_insert_with(|| "takeover-record".to_owned());
+    drop(turning);
+    desk.borrow_mut().publish();
+    if desk.borrow().unconfirmed {
+        match &tenured.ended {
+            None => tenured.ended = Some(UNCONFIRMED.to_owned()),
+            Some(cause) => told(format_args!(
+                "{UNCONFIRMED}: the tenure ended with \"{cause}\", and its disk could not confirm a record"
+            )),
+        }
     }
     if let Stopped::Clean | Stopped::Unfinished(_) = tenured.stopped {
         for buffer in kept.borrow_mut().drain(..) {

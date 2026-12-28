@@ -1,7 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
 use std::panic::AssertUnwindSafe;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
@@ -20,15 +20,18 @@ use super::super::crash::Timing;
 use super::super::crash_tests::{Cycle, Device, fill, tagged, tenure_over, untouched};
 use super::super::hold::Arming;
 use super::super::instants::{DEFAULT_PACE_MS, DEFAULT_ROUNDS, Given, line};
+use super::super::instants_tests::captured_undeferred;
 use super::super::owner_tests::{Doubled, Run, rig, shape};
 use super::super::reading_tests::By;
 use super::block::{Block, Tag};
 use super::commands::pending;
-use super::disk::{Armed, Kept, Recorder};
+use super::desk::{Armed, Shared};
+use super::disk::{Kept, Recorder};
 use super::form::{EXTENTS, Form, UNIT};
 use super::form_tests::accepted;
 use super::records::{ASK, Act, Ask, Of};
 use crate::bind::authority_tests::{Setup, owner_setup};
+use crate::bind::record_step::{RecordStep, Scripted, scripted_run};
 use crate::failover::bounds::Bounds;
 use crate::failover::evidence::{Pair, Registrant, Report, ReservationType};
 use crate::failover::identity::Exhid;
@@ -63,14 +66,18 @@ pub(super) struct Bare {
     pub(super) medium: BTreeMap<u64, Vec<u8>>,
     takes: Option<usize>,
     unwinds: bool,
-    /// The next pick unwinds behind its pushes.
-    pick_unwinds: bool,
+    /// The next pick unwinds behind its pushes, where it finds no completion in `late`.
+    pub(super) pick_unwinds: bool,
+    /// The completions that come to the driver behind its next pick.
+    late: Vec<Completion>,
     /// The bytes of the device above the cap that a case puts on it.
     spare: u64,
     /// The driver keeps what it took to itself: no pick reports it drained.
     unrung: bool,
     drained: bool,
     stops: bool,
+    /// A request for the stop fails.
+    stop_fails: bool,
 }
 
 #[derive(Clone, Default)]
@@ -187,6 +194,11 @@ unsafe impl Disk for Handle {
             bare.ready.pop_front();
         }
         bare.drained = !bare.unrung;
+        let late = std::mem::take(&mut bare.late);
+        if !late.is_empty() {
+            bare.ready.extend(late);
+            return;
+        }
         let unwinds = std::mem::take(&mut bare.pick_unwinds);
         drop(bare);
         assert!(!unwinds, "the pick unwinds behind its pushes");
@@ -197,8 +209,10 @@ unsafe impl Disk for Handle {
     }
 
     fn quiesce(&mut self) -> QuiesceStatus {
-        match self.0.borrow().stops {
+        let bare = self.0.borrow();
+        match bare.stops {
             true => QuiesceStatus::Stopped,
+            false if bare.stop_fails => QuiesceStatus::Failed(None),
             false => QuiesceStatus::Pending,
         }
     }
@@ -208,14 +222,14 @@ thread_local! {
     pub(super) static STEPPED_US: Cell<u64> = const { Cell::new(0) };
 }
 
-/// A clock that each reading moves by the disk's period, so each pick looks for an ask and no case waits.
+/// A clock that each reading moves by the disk's period, so each turn looks for an ask and no case waits.
 pub(super) fn stepped() -> Option<u64> {
     STEPPED_US.set(STEPPED_US.get() + 10_000);
     Some(STEPPED_US.get())
 }
 
-/// What arms a disk of the start 1, whose accepted open record stands under [`SESSION`].
-pub(super) fn armed(setup: &Setup, patience_us: u64) -> Armed {
+/// What arms a tenure of the start 1, whose accepted open record stands under [`SESSION`].
+fn arms(setup: &Setup, patience_us: u64) -> Armed {
     let base = based(&setup.state);
     state::publish(&setup.state, "cell-open.1", accepted(&base).as_bytes()).unwrap();
     Armed {
@@ -225,8 +239,12 @@ pub(super) fn armed(setup: &Setup, patience_us: u64) -> Armed {
         ends: FIRST,
         clock: stepped,
         patience_us,
-        unconfirmed: Rc::default(),
     }
+}
+
+/// The desk of a disk that [`arms`] arms.
+pub(super) fn armed(setup: &Setup, patience_us: u64) -> Shared {
+    arms(setup, patience_us).into()
 }
 
 pub(super) fn asks(state: &Path, number: u64, act: Act) {
@@ -249,6 +267,15 @@ fn asks_as(state: &Path, number: u64, session: u64, act: Act) {
 pub(super) fn picked(disk: &mut impl Disk, room: usize) -> Vec<Completion> {
     let mut out = Vec::with_capacity(room);
     disk.pick_completions(&mut CompletionSink::new(&mut out, room));
+    out
+}
+
+/// `turned` is a pick of the cache between two turns of the owner: it returns what the pick gave. The pick takes the
+/// ask that the first turn found, and the second turn publishes what the pick left.
+pub(super) fn turned<D: Disk>(disk: &mut Recorder<'_, D>, room: usize) -> Vec<Completion> {
+    disk.desk.borrow_mut().turned();
+    let out = picked(disk, room);
+    disk.desk.borrow_mut().turned();
     out
 }
 
@@ -288,7 +315,7 @@ fn each_command_and_terminal_of_the_cache_passes_as_through_the_bare_driver_besi
         let mut disk = Recorder::new(inner.clone(), armed(&setup, 0), &arena, Kept::default());
         asks(&setup.state, 1, Act::Pending);
         passed(&mut disk);
-        assert_eq!(picked(&mut disk, room), []);
+        assert_eq!(turned(&mut disk, room), []);
         assert_eq!(inner.own(0).len(), EXTENTS);
         let buffer = arena.acquire(PoolKind::Maintenance).unwrap();
         let memory = buffer.range(4096).unwrap();
@@ -332,7 +359,7 @@ fn each_command_and_terminal_of_the_cache_passes_as_through_the_bare_driver_besi
             }
             loop {
                 let expected = picked(&mut through, room);
-                assert_eq!(picked(&mut plain, room), expected, "a sink of {room}");
+                assert_eq!(turned(&mut plain, room), expected, "a sink of {room}");
                 if expected.is_empty() {
                     break;
                 }
@@ -362,12 +389,12 @@ fn the_stream_keeps_one_write_out_for_each_named_extent_until_a_terminal_deposes
     let inner = Handle::default();
     let mut disk = Recorder::new(inner.clone(), armed(&setup, 0), &arena, Kept::default());
     asks(&setup.state, 1, Act::Pending);
-    picked(&mut disk, 8);
+    turned(&mut disk, 8);
     assert_eq!(inner.own(0), [], "no write ahead of the gate pass");
     passed(&mut disk);
     for (takes, out) in [(0, 0), (3, 3)] {
         inner.0.borrow_mut().takes = Some(takes);
-        picked(&mut disk, 8);
+        turned(&mut disk, 8);
         assert_eq!(
             (inner.own(0).len(), standing(&setup)),
             (out, None),
@@ -375,7 +402,7 @@ fn the_stream_keeps_one_write_out_for_each_named_extent_until_a_terminal_deposes
         );
     }
     inner.0.borrow_mut().takes = None;
-    picked(&mut disk, 8);
+    turned(&mut disk, 8);
     let tokens = inner.own(0);
     let placed: Vec<(u64, u32)> = (inner.0.borrow().taken.iter())
         .map(|(_, _, start, len, _)| (*start, *len))
@@ -401,7 +428,7 @@ fn the_stream_keeps_one_write_out_for_each_named_extent_until_a_terminal_deposes
     let failed = DeviceStatus::Nvme(0x80 << 1);
     inner.ends(tokens[2], LANDED);
     inner.ends(tokens[1], failed);
-    picked(&mut disk, 8);
+    turned(&mut disk, 8);
     assert_eq!(
         inner.own(EXTENTS),
         [tokens[1], tokens[2]],
@@ -409,35 +436,44 @@ fn the_stream_keeps_one_write_out_for_each_named_extent_until_a_terminal_deposes
     );
     assert_eq!(written(EXTENTS), [block(1, 5), block(2, 6)]);
     inner.ends(tokens[0], CONFLICT);
-    picked(&mut disk, 8);
+    turned(&mut disk, 8);
     assert_eq!(
         inner.own(EXTENTS + 2),
         [],
         "no write behind a deposing status"
     );
+    // The stream's end is on record while the last three writes drain: a record that still read as running would
+    // answer a command for a stream that is written no further.
+    let ended = |conflicts: u64| {
+        json!({
+            "submitted": 6,
+            "terminals": [
+                {"status": {"nvme": 0}, "count": 1},
+                {"status": {"nvme": 256}, "count": 1},
+                {"status": {"nvme": 262}, "count": conflicts},
+            ],
+            "outstanding": 4 - conflicts,
+        })
+    };
+    record["ended"] = ended(1);
+    assert_eq!(standing(&setup), Some(record.clone()));
+    inner.ends(tokens[1], CONFLICT);
+    turned(&mut disk, 8);
     assert_eq!(
         standing(&setup),
         Some(record.clone()),
-        "three writes are still out"
+        "once at the end, and once more behind the last terminal"
     );
-    for token in &tokens[1..] {
+    for token in &tokens[2..] {
         inner.ends(*token, CONFLICT);
     }
-    picked(&mut disk, 8);
-    record["ended"] = json!({
-        "submitted": 6,
-        "terminals": [
-            {"status": {"nvme": 0}, "count": 1},
-            {"status": {"nvme": 256}, "count": 1},
-            {"status": {"nvme": 262}, "count": 4},
-        ],
-        "outstanding": 0,
-    });
+    turned(&mut disk, 8);
+    record["ended"] = ended(4);
     assert_eq!(standing(&setup), Some(record.clone()));
     assert_eq!(inner.own(EXTENTS + 2), []);
     // A further ask behind the deposition begins no stream and leaves the record of the one that ended.
     asks(&setup.state, 2, Act::Pending);
-    picked(&mut disk, 8);
+    turned(&mut disk, 8);
     assert_eq!(inner.own(EXTENTS + 2), []);
     assert_eq!(standing(&setup), Some(record));
 }
@@ -471,9 +507,11 @@ fn ended_preempt() -> ReservationCommand {
     ReservationCommand::PreemptEnded(preempt.unwrap())
 }
 
-/// A status that deposes the owner ends the stream whichever command it is on, in the pick that brings it: a
-/// terminal of the cache's beside a free extent, and one of the disk's while an ask waits. The terminal of the
-/// cache's Preempt of an ended key is no verdict. The driver's loss ends the stream as a deposition does.
+/// A status that deposes the owner ends the stream in the pick that brings it, also on a command of the cache: here on
+/// one that ends beside a write of the disk, whose extent then takes no refill, and an ask that comes behind it begins
+/// no other stream. The terminal of the cache's Preempt of an ended key is no verdict. The driver's loss ends the
+/// stream as a deposition does. A deposing terminal of the disk's own write stands in
+/// [`the_stream_keeps_one_write_out_for_each_named_extent_until_a_terminal_deposes`].
 #[test]
 fn no_write_of_the_stream_follows_a_status_that_deposes_or_the_driver_s_loss() {
     let begun = |arena| {
@@ -482,7 +520,7 @@ fn no_write_of_the_stream_follows_a_status_that_deposes_or_the_driver_s_loss() {
         let mut disk = Recorder::new(inner.clone(), armed(&setup, 0), arena, Kept::default());
         asks(&setup.state, 1, Act::Pending);
         passed(&mut disk);
-        picked(&mut disk, 8);
+        turned(&mut disk, 8);
         assert_eq!(inner.own(0).len(), EXTENTS);
         (setup, inner, disk)
     };
@@ -495,7 +533,7 @@ fn no_write_of_the_stream_follows_a_status_that_deposes_or_the_driver_s_loss() {
         token: cache,
         status: CONFLICT,
     };
-    assert_eq!(picked(&mut disk, 8), [conflict]);
+    assert_eq!(turned(&mut disk, 8), [conflict]);
     assert_eq!(
         inner.own(EXTENTS),
         [],
@@ -506,7 +544,7 @@ fn no_write_of_the_stream_follows_a_status_that_deposes_or_the_driver_s_loss() {
         inner.ends(*token, LANDED);
     }
     for _ in 0..3 {
-        picked(&mut disk, 8);
+        turned(&mut disk, 8);
     }
     assert_eq!(inner.own(EXTENTS), []);
     let record = standing(&setup).unwrap();
@@ -523,7 +561,7 @@ fn no_write_of_the_stream_follows_a_status_that_deposes_or_the_driver_s_loss() {
         .unwrap();
     inner.ends(inner.own(0)[0], LANDED);
     inner.ends(cache, CONFLICT);
-    picked(&mut disk, 8);
+    turned(&mut disk, 8);
     assert_eq!(inner.own(EXTENTS + 1).len(), 1, "the ended key's preempt");
 
     let setup = owner_setup();
@@ -532,7 +570,7 @@ fn no_write_of_the_stream_follows_a_status_that_deposes_or_the_driver_s_loss() {
     let mut disk = Recorder::new(device, armed(&setup, 0), &arena, Kept::default());
     asks(&setup.state, 1, Act::Pending);
     passed(&mut disk);
-    picked(&mut disk, 8);
+    turned(&mut disk, 8);
     let written = || control.accepted(Operation::Write);
     assert_eq!(
         (written(), standing(&setup).unwrap()["ask"].clone()),
@@ -540,7 +578,7 @@ fn no_write_of_the_stream_follows_a_status_that_deposes_or_the_driver_s_loss() {
     );
     control.set_gone();
     asks(&setup.state, 2, Act::Pending);
-    picked(&mut disk, 8);
+    turned(&mut disk, 8);
     assert_eq!(
         (written(), standing(&setup).unwrap()["ask"].clone()),
         (4, json!(1))
@@ -548,47 +586,86 @@ fn no_write_of_the_stream_follows_a_status_that_deposes_or_the_driver_s_loss() {
     drop(disk.returned());
 }
 
+/// The first request for the driver's stop ends the stream, whatever the driver answers it: an ask that comes behind
+/// gets no answer of a running stream while the four writes are out, and no extent is written again as its write ends.
+/// A disk that waited for a proven stop would go on behind a request that stays unproven.
+#[test]
+fn the_first_request_for_the_driver_s_stop_ends_the_stream_whatever_its_answer() {
+    for answer in [
+        QuiesceStatus::Pending,
+        QuiesceStatus::Failed(None),
+        QuiesceStatus::Stopped,
+    ] {
+        let setup = owner_setup();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let inner = Handle::default();
+        let mut disk = Recorder::new(inner.clone(), armed(&setup, 0), &arena, Kept::default());
+        asks(&setup.state, 1, Act::Pending);
+        passed(&mut disk);
+        turned(&mut disk, 8);
+        inner.0.borrow_mut().stops = answer == QuiesceStatus::Stopped;
+        inner.0.borrow_mut().stop_fails = answer == QuiesceStatus::Failed(None);
+        assert_eq!(disk.quiesce(), answer);
+        asks(&setup.state, 2, Act::Pending);
+        turned(&mut disk, 8);
+        inner.ends(inner.own(0)[0], LANDED);
+        turned(&mut disk, 8);
+        assert_eq!(inner.own(EXTENTS), [], "{answer:?}");
+        let asked = standing(&setup).unwrap()["ask"].clone();
+        assert_eq!(asked, json!(1), "{answer:?}");
+    }
+}
+
 /// [`stepped`]'s clock where a case moves it itself.
 fn still() -> Option<u64> {
     Some(STEPPED_US.get())
 }
 
-/// The disk reads the directory at most once in its period of 10 ms, and an ask that finds fewer than four free
-/// buffers stands for a later look and takes none of them. A disk that took what is free would write three extents
-/// for a stream that the record says covers four.
+/// The owner's turn reads the directory at most once in the disk's period of 10 ms, and an ask that finds fewer than
+/// four free buffers stands for a later look and takes none of them. A disk that took what is free would write three
+/// extents for a stream that the record says covers four. A pick alone takes no ask from the directory and leaves no
+/// record there, whatever the clock reads: one that did would hold the cache's completions up on the directory.
 #[test]
 fn an_ask_stands_until_a_look_s_time_has_come_and_four_buffers_are_free() {
     let setup = owner_setup();
     let arena = shape().arena(TestPlatform::heap(4096));
     let whole = free(&arena);
     let inner = Handle::default();
-    let armed = Armed {
-        clock: still,
-        ..armed(&setup, 0)
-    };
+    let desk = armed(&setup, 0);
+    desk.borrow_mut().armed.clock = still;
     STEPPED_US.set(10_000);
-    let mut disk = Recorder::new(inner.clone(), armed, &arena, Kept::default());
+    let mut disk = Recorder::new(inner.clone(), Rc::clone(&desk), &arena, Kept::default());
     passed(&mut disk);
+    asks(&setup.state, 1, Act::Pending);
+    for _ in 0..2 {
+        picked(&mut disk, 8);
+        assert_eq!(inner.own(0), [], "a pick looks for no ask");
+    }
     let mut taken: Vec<_> = (3..whole)
         .map(|_| arena.acquire(PoolKind::ReceiveWrite).unwrap())
         .collect();
-    asks(&setup.state, 1, Act::Pending);
-    picked(&mut disk, 8);
+    turned(&mut disk, 8);
     assert_eq!((inner.own(0).len(), free(&arena)), (0, 3));
     taken.pop();
     STEPPED_US.set(19_999);
-    picked(&mut disk, 8);
+    turned(&mut disk, 8);
     assert_eq!(inner.own(0), [], "inside the period");
     STEPPED_US.set(20_000);
-    picked(&mut disk, 8);
+    turned(&mut disk, 8);
     assert_eq!((inner.own(0).len(), free(&arena)), (EXTENTS, 0));
     asks(&setup.state, 2, Act::Pending);
     let asked = || standing(&setup).unwrap()["ask"].clone();
-    for (now, ask) in [(29_999, 1), (30_000, 2)] {
-        STEPPED_US.set(now);
+    STEPPED_US.set(29_999);
+    turned(&mut disk, 8);
+    assert_eq!(asked(), json!(1), "inside the period");
+    STEPPED_US.set(30_000);
+    desk.borrow_mut().turned();
+    for _ in 0..2 {
         picked(&mut disk, 8);
-        assert_eq!(asked(), json!(ask), "{now}");
+        assert_eq!(asked(), json!(1), "a pick publishes no record");
     }
+    desk.borrow_mut().turned();
+    assert_eq!(asked(), json!(2));
 }
 
 /// The record answers an ask only while the driver holds a write that it took for each extent, behind a pick that
@@ -605,20 +682,20 @@ fn an_ask_is_answered_only_while_four_offered_writes_are_out() {
         inner.0.borrow_mut().unrung = true;
         asks(&setup.state, 1, Act::Pending);
         passed(&mut disk);
-        picked(&mut disk, 8);
+        turned(&mut disk, 8);
         assert_eq!((inner.own(0).len(), asked(&setup)), (EXTENTS, None));
         inner.0.borrow_mut().unrung = false;
-        picked(&mut disk, 8);
+        turned(&mut disk, 8);
         assert_eq!(asked(&setup), Some(json!(1)));
         for token in &inner.own(0)[..refused] {
             inner.ends(*token, LANDED);
         }
         inner.0.borrow_mut().takes = Some(0);
         asks(&setup.state, 2, Act::Pending);
-        picked(&mut disk, 8);
+        turned(&mut disk, 8);
         assert_eq!(asked(&setup), Some(json!(1)), "{refused} refused");
         inner.0.borrow_mut().takes = None;
-        picked(&mut disk, 8);
+        turned(&mut disk, 8);
         assert_eq!(asked(&setup), Some(json!(2)), "{refused} refused");
     }
 }
@@ -636,21 +713,21 @@ fn an_ask_of_another_session_than_the_accepted_open_s_is_taken_by_no_look() {
     std::fs::remove_file(&open).unwrap();
     passed(&mut disk);
     asks(&setup.state, 1, Act::Pending);
-    picked(&mut disk, 8);
+    turned(&mut disk, 8);
     assert_eq!(inner.own(0), [], "no accepted open stands");
     std::fs::write(&open, line).unwrap();
     asks_as(&setup.state, 1, SESSION + 1, Act::Pending);
-    picked(&mut disk, 8);
+    turned(&mut disk, 8);
     assert_eq!(inner.own(0), [], "another session's ask");
     asks(&setup.state, 1, Act::Pending);
-    picked(&mut disk, 8);
+    turned(&mut disk, 8);
     let record = standing(&setup);
     assert_eq!(record.as_ref().unwrap()["session"], json!(SESSION));
     asks_as(&setup.state, 2, SESSION + 1, Act::Pending);
     for token in inner.own(0) {
         inner.ends(token, LANDED);
     }
-    picked(&mut disk, 8);
+    turned(&mut disk, 8);
     assert_eq!(
         standing(&setup),
         record,
@@ -690,7 +767,7 @@ fn a_command_of_another_caller_under_a_token_of_the_disk_reaches_no_driver() {
         if streams {
             asks(&setup.state, 1, Act::Pending);
             passed(&mut disk);
-            picked(&mut disk, 8);
+            turned(&mut disk, 8);
             assert_eq!(inner.own(0), private.map(CommandToken::from_raw));
         }
         let taken = inner.0.borrow().taken.len();
@@ -702,7 +779,7 @@ fn a_command_of_another_caller_under_a_token_of_the_disk_reaches_no_driver() {
     for raw in [u64::MAX, u64::MAX - 1, u64::MAX - (5 << 16)] {
         assert_eq!(each(&mut disk, raw), [Ok(()); 3], "{raw:x}");
         inner.ends(CommandToken::from_raw(raw), LANDED);
-        assert_eq!(picked(&mut disk, 8).len(), 1, "{raw:x}");
+        assert_eq!(turned(&mut disk, 8).len(), 1, "{raw:x}");
     }
     inner.0.borrow_mut().stops = true;
     assert_eq!(disk.quiesce(), QuiesceStatus::Stopped);
@@ -712,42 +789,206 @@ fn a_command_of_another_caller_under_a_token_of_the_disk_reaches_no_driver() {
     );
 }
 
+/// The words of the unwind that [`Bare`]'s pick raises, where `call` unwinds with them.
+fn unwound<T>(call: impl FnOnce() -> T) -> Option<&'static str> {
+    let caught = std::panic::catch_unwind(AssertUnwindSafe(call)).err()?;
+    caught.downcast_ref::<&str>().copied()
+}
+
+/// A disk whose stream has a write of each extent out, and an ask that `shown` says is answered.
+struct Streaming<'a> {
+    setup: Setup,
+    inner: Handle,
+    kept: Kept<'a>,
+    whole: u32,
+    disk: Recorder<'a, Handle>,
+}
+
+impl<'a> Streaming<'a> {
+    fn over(arena: &'a BufferArena<TestPlatform>, shown: bool) -> Self {
+        let (setup, inner, kept) = (owner_setup(), Handle::default(), Kept::default());
+        let whole = free(arena);
+        let desk = armed(&setup, 20_000);
+        let mut disk = Recorder::new(inner.clone(), desk, arena, Rc::clone(&kept));
+        asks(&setup.state, 1, Act::Pending);
+        passed(&mut disk);
+        inner.0.borrow_mut().unrung = !shown;
+        turned(&mut disk, 8);
+        inner.0.borrow_mut().unrung = false;
+        assert_eq!(standing(&setup).is_some(), shown);
+        Self {
+            setup,
+            inner,
+            kept,
+            whole,
+            disk,
+        }
+    }
+}
+
+/// The stream's closing record counts `landed` terminals and each other write as outstanding, and the buffers of
+/// those others are out of their pool, with the adapter.
+fn left(
+    setup: &Setup,
+    kept: &Kept<'_>,
+    (arena, whole): (&BufferArena<TestPlatform>, u32),
+    landed: u32,
+) {
+    let out = 4 - landed;
+    let ended = json!({
+        "submitted": 4, "terminals": [{"status": {"nvme": 0}, "count": landed}], "outstanding": out,
+    });
+    assert_eq!(standing(setup).unwrap()["ended"], ended);
+    assert_eq!(
+        (kept.borrow().len() as u32, free(arena)),
+        (out, whole - out)
+    );
+}
+
+const UNWOUND: Option<&str> = Some("the pick unwinds behind its pushes");
+
+/// Two terminals of the cache with one of the disk's own between them.
+fn three(own: CommandToken) -> [Completion; 3] {
+    let landed = |token| Completion {
+        token,
+        status: LANDED,
+    };
+    let cache = |at: u64| landed(CommandToken::from_raw(at << 16));
+    [cache(1), landed(own), cache(2)]
+}
+
 /// A pick of the driver that unwinds behind its pushes leaves in the caller's sink what the bare driver leaves there,
-/// less the disk's own terminals, at the unwind itself: a proven stop behind it takes nothing back. The disk submits
-/// nothing on the way out. What waits in the disk for a sink with room keeps it from reading drained.
+/// less the disk's own terminals, at the unwind itself: a proven stop behind it takes nothing back. The disk's stream
+/// ends there with its record and its buffers, so a later ask begins none under a token that a write still carries.
 #[test]
 fn a_pick_that_unwinds_hands_on_what_the_driver_pushed_ahead_of_the_unwind() {
-    let setup = owner_setup();
     let arena = shape().arena(TestPlatform::heap(4096));
-    let inner = Handle::default();
-    let mut disk = Recorder::new(inner.clone(), armed(&setup, 0), &arena, Kept::default());
-    asks(&setup.state, 1, Act::Pending);
-    passed(&mut disk);
-    picked(&mut disk, 8);
-    let cache = [1, 2].map(|at: u64| Completion {
-        token: CommandToken::from_raw(at << 16),
-        status: LANDED,
-    });
-    inner.ends(cache[0].token, LANDED);
-    inner.ends(inner.own(0)[0], LANDED);
-    inner.ends(cache[1].token, LANDED);
+    let Streaming {
+        setup,
+        inner,
+        kept,
+        whole,
+        mut disk,
+        ..
+    } = Streaming::over(&arena, true);
+    let [first, own, second] = three(inner.own(0)[0]);
+    inner.0.borrow_mut().ready.extend([first, own, second]);
     inner.0.borrow_mut().pick_unwinds = true;
     let mut out = Vec::with_capacity(8);
     let pick = || disk.pick_completions(&mut CompletionSink::new(&mut out, 8));
-    let unwound = std::panic::catch_unwind(AssertUnwindSafe(pick)).unwrap_err();
-    let said = unwound.downcast_ref::<&str>().copied();
-    assert_eq!(said, Some("the pick unwinds behind its pushes"));
-    assert_eq!(out, cache);
-    assert_eq!(inner.own(EXTENTS), [], "no turn behind the unwind");
-    assert_eq!(picked(&mut disk, 8), [], "handed on once");
-    // The look for the ask's answer takes what a full sink left with the driver.
+    assert_eq!(unwound(pick), UNWOUND);
+    assert_eq!(out, [first, second]);
     asks(&setup.state, 2, Act::Pending);
-    for completion in cache {
-        inner.ends(completion.token, LANDED);
+    for _ in 0..2 {
+        assert_eq!(turned(&mut disk, 8), [], "handed on once");
     }
-    assert_eq!(picked(&mut disk, 1), cache[..1]);
+    assert_eq!(inner.own(EXTENTS), [], "no write behind the unwind");
+    left(&setup, &kept, (&arena, whole), 1);
+}
+
+/// The pick that the disk makes for an ask's answer behind the cache's own hands on what the driver pushed ahead of its
+/// unwind as well, and the disk's terminal in it is counted. A disk that left them where the cache's next pick finds
+/// them would lose them at a proven stop, behind which no pick comes.
+#[test]
+fn a_pick_for_an_answer_that_unwinds_hands_on_what_the_driver_pushed_ahead_of_the_unwind() {
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let Streaming {
+        setup,
+        inner,
+        kept,
+        whole,
+        mut disk,
+        ..
+    } = Streaming::over(&arena, false);
+    let [first, own, second] = three(inner.own(0)[0]);
+    inner.0.borrow_mut().late.extend([first, own, second]);
+    inner.0.borrow_mut().pick_unwinds = true;
+    let mut out = Vec::with_capacity(8);
+    let pick = || disk.pick_completions(&mut CompletionSink::new(&mut out, 8));
+    assert_eq!(unwound(pick), UNWOUND);
+    assert_eq!(out, [first, second]);
+    inner.0.borrow_mut().stops = true;
+    assert_eq!(disk.quiesce(), QuiesceStatus::Stopped);
+    drop(disk.returned());
+    left(&setup, &kept, (&arena, whole), 1);
+}
+
+/// A pick of the driver that unwinds at the hand-back ends the wait there: the terminals it pushed are counted, the
+/// closing record stands, and the buffer of each write with none is with the adapter by the time the unwind leaves.
+#[test]
+fn a_pick_that_unwinds_at_the_hand_back_leaves_the_closing_record_and_the_kept_buffers() {
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let Streaming {
+        setup,
+        inner,
+        kept,
+        whole,
+        disk,
+        ..
+    } = Streaming::over(&arena, true);
+    let pushed = three(inner.own(0)[0]);
+    inner.0.borrow_mut().ready.extend(pushed);
+    inner.0.borrow_mut().pick_unwinds = true;
+    assert_eq!(unwound(|| disk.returned()), UNWOUND);
+    left(&setup, &kept, (&arena, whole), 1);
+}
+
+thread_local! {
+    /// The state directory that [`seeing`] reads, and the end that the record stated at each of its readings.
+    static SEEN: RefCell<(PathBuf, Vec<Value>)> = RefCell::default();
+}
+
+/// [`stepped`], which first notes the end that the stream's record states.
+fn seeing() -> Option<u64> {
+    SEEN.with_borrow_mut(|(dir, seen)| {
+        let record = state::read(dir, "cell-pending.1").unwrap().unwrap();
+        let record: Value = serde_json::from_str(&record).unwrap();
+        seen.push(record["ended"].clone());
+    });
+    stepped()
+}
+
+/// The hand-back has the stream's end on record ahead of its wait for the last terminals, and the count behind that
+/// wait. A disk that stated the end behind the wait alone would leave a record of a running stream for its length.
+#[test]
+fn the_stream_s_end_is_on_record_through_the_hand_back_s_wait() {
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let Streaming {
+        setup, inner, disk, ..
+    } = Streaming::over(&arena, true);
+    SEEN.set((setup.state.clone(), Vec::new()));
+    disk.desk.borrow_mut().armed.clock = seeing;
+    for token in inner.own(0) {
+        inner.ends(token, LANDED);
+    }
+    drop(disk.returned());
+    let (_, seen) = SEEN.take();
+    let begun = json!({"submitted": 4, "terminals": [], "outstanding": 4});
+    assert!(seen.len() > 1, "{seen:?}");
+    assert_eq!(seen, vec![begun; seen.len()]);
+    let ended = json!({
+        "submitted": 4, "terminals": [{"status": {"nvme": 0}, "count": 4}], "outstanding": 0,
+    });
+    assert_eq!(standing(&setup).unwrap()["ended"], ended);
+}
+
+/// The pick for an ask's answer takes what a full sink left with the driver, and what waits in the disk for a sink with
+/// room keeps it from reading drained.
+#[test]
+fn a_completion_that_waits_in_the_disk_for_room_keeps_it_from_reading_drained() {
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let Streaming {
+        setup,
+        inner,
+        mut disk,
+        ..
+    } = Streaming::over(&arena, true);
+    let [first, _, second] = three(inner.own(0)[0]);
+    asks(&setup.state, 2, Act::Pending);
+    inner.0.borrow_mut().ready.extend([first, second]);
+    assert_eq!(turned(&mut disk, 1), [first]);
     assert!(inner.drained() && !disk.drained());
-    assert_eq!(picked(&mut disk, 1), cache[1..]);
+    assert_eq!(turned(&mut disk, 1), [second]);
     assert!(disk.drained());
 }
 
@@ -764,7 +1005,7 @@ fn the_disk_writes_below_the_rig_s_cap_on_a_larger_device() {
     let mut disk = Recorder::new(capped, armed(&setup, 0), &arena, Kept::default());
     asks(&setup.state, 1, Act::Pending);
     passed(&mut disk);
-    picked(&mut disk, 8);
+    turned(&mut disk, 8);
     let starts = inner
         .0
         .borrow()
@@ -786,6 +1027,28 @@ fn the_disk_writes_below_the_rig_s_cap_on_a_larger_device() {
         "the unit at the bound"
     );
     assert_eq!(inner.0.borrow().taken.len(), EXTENTS);
+}
+
+/// Under a cap of three units no four named extents lie, so an ask begins no stream, takes no buffer and has no
+/// answer. A disk that counted its extents down from the cap alone would write to a start below the device's first
+/// byte, wrapped to one far past the cap.
+#[test]
+fn a_cap_with_no_room_for_four_extents_takes_no_write_of_the_disk() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let whole = free(&arena);
+    let inner = Handle::default();
+    let capped = Capped::new(inner.clone(), 12_288);
+    let capped = capped.unwrap_or_else(|_| panic!("a cap below the device's end"));
+    let mut disk = Recorder::new(capped, armed(&setup, 0), &arena, Kept::default());
+    asks(&setup.state, 1, Act::Pending);
+    passed(&mut disk);
+    for _ in 0..2 {
+        turned(&mut disk, 8);
+    }
+    drop(disk.returned());
+    assert_eq!((inner.own(0), free(&arena)), (Vec::new(), whole));
+    assert_eq!(standing(&setup), None);
 }
 
 /// `Handle` keeps the trait's defaults: `lost` answers false and `loss_word` answers `None`.
@@ -820,7 +1083,7 @@ fn the_recording_disk_forwards_the_gate_pass_and_the_other_calls_that_have_a_def
     passed(&mut disk);
     assert_eq!(control.admissions(), 1);
     assert!(disk.attach_facts().is_some());
-    picked(&mut disk, 1);
+    turned(&mut disk, 1);
     assert!(disk.drained(), "an idle device behind an empty pick");
 }
 
@@ -837,12 +1100,12 @@ fn an_extent_whose_submit_unwound_takes_no_command_until_its_write_ends() {
     asks(&setup.state, 1, Act::Pending);
     passed(&mut disk);
     inner.0.borrow_mut().unwinds = true;
-    let unwound = std::panic::catch_unwind(AssertUnwindSafe(|| picked(&mut disk, 8)));
+    let unwound = std::panic::catch_unwind(AssertUnwindSafe(|| turned(&mut disk, 8)));
     assert!(unwound.is_err());
     let first = inner.own(0);
-    picked(&mut disk, 8);
+    turned(&mut disk, 8);
     asks(&setup.state, 2, Act::Pending);
-    picked(&mut disk, 8);
+    turned(&mut disk, 8);
     let out = inner.own(0);
     assert_eq!(
         (first.len(), out.len()),
@@ -852,7 +1115,7 @@ fn an_extent_whose_submit_unwound_takes_no_command_until_its_write_ends() {
     assert_eq!(out.iter().filter(|token| **token == first[0]).count(), 1);
     assert_eq!(free(&arena), whole - 4);
     inner.ends(first[0], LANDED);
-    picked(&mut disk, 8);
+    turned(&mut disk, 8);
     assert_eq!(
         inner.own(EXTENTS),
         first,
@@ -876,7 +1139,7 @@ fn an_extent_whose_submit_unwound_takes_no_command_until_its_write_ends() {
     // A replacement whose submit unwinds behind the record leaves a stream that the hand-back still closes.
     inner.ends(first[0], LANDED);
     inner.0.borrow_mut().unwinds = true;
-    let unwound = std::panic::catch_unwind(AssertUnwindSafe(|| picked(&mut disk, 8)));
+    let unwound = std::panic::catch_unwind(AssertUnwindSafe(|| turned(&mut disk, 8)));
     assert!(unwound.is_err());
     drop(disk.returned());
     let ended = json!({
@@ -909,7 +1172,7 @@ fn a_hand_back_counts_the_terminals_it_waits_for_and_keeps_the_buffer_of_each_wr
         );
         asks(&setup.state, 1, Act::Pending);
         passed(&mut disk);
-        picked(&mut disk, 8);
+        turned(&mut disk, 8);
         assert_eq!(free(&arena), whole - 4, "one buffer an extent");
         let (tokens, ended_first) = (inner.own(0), [1, 0, 3, 2]);
         for extent in &ended_first[..comes] {
@@ -1083,8 +1346,36 @@ fn the_buffer_of_an_unended_write_stays_out_of_its_pool_behind_an_unproven_stop(
     assert_eq!(u64::from(whole - free(&arena)), outstanding);
 }
 
-/// A disk that cannot confirm a record says so in its tenure's end, so the owner publishes no clean one. The record
-/// that its last publication would have replaced stands with no end.
+/// A record is visible behind its rename also where the sync of its directory then fails. The disk publishes nothing
+/// behind that failure, so the record of a running stream stands past the hand-back and the tenure's end tells of it.
+/// A disk that took the visible record for a confirmed one would replace it at the hand-back.
+#[test]
+fn a_record_whose_directory_sync_failed_is_the_disk_s_last() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let inner = Handle::default();
+    let desk = armed(&setup, 0);
+    let mut disk = Recorder::new(inner, Rc::clone(&desk), &arena, Kept::default());
+    asks(&setup.state, 1, Act::Pending);
+    passed(&mut disk);
+    desk.borrow_mut().turned();
+    picked(&mut disk, 8);
+    let failing = [(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))];
+    scripted_run(&failing, |_| {}, || desk.borrow_mut().turned());
+    let record = standing(&setup).unwrap();
+    assert_eq!(
+        (&record["ask"], &record["ended"]),
+        (&json!(1), &Value::Null)
+    );
+    drop(disk.returned());
+    assert_eq!(standing(&setup), Some(record));
+    assert!(desk.borrow().unconfirmed);
+}
+
+/// A disk that cannot confirm a record says so in its tenure's end, so the owner publishes no clean one. The disk
+/// publishes nothing behind the failure: where its first record failed, the name stays empty once the entry that
+/// stood there is gone, and a disk that went on would leave its closing record there. The entry that failed the
+/// closing record stays.
 #[test]
 fn a_tenure_whose_disk_confirms_no_record_ends_with_that_cause() {
     for first in [true, false] {
@@ -1100,6 +1391,7 @@ fn a_tenure_whose_disk_confirms_no_record_ends_with_that_cause() {
                 let (open, _) = opening(dir, 1, &exercise.base).unwrap().unwrap();
                 asks_as(dir, 1, open.session.unwrap(), Act::Pending);
                 std::thread::sleep(Duration::from_millis(200));
+                std::fs::remove_dir(&record).unwrap();
                 return 1;
             }
             let (exit, out) = ran(exercise);
@@ -1115,8 +1407,78 @@ fn a_tenure_whose_disk_confirms_no_record_ends_with_that_cause() {
             (&Stopped::Clean, Some("takeover-record")),
             "{first}: {tenured:?}"
         );
-        assert!(record.is_dir(), "{first}: the entry stays");
+        assert_eq!(record.exists(), !first, "{first}");
     }
+}
+
+/// A stop of the driver that the rig cuts short ends the tenure as unfinished, with the driver gone: no write of the
+/// disk is left to the device's queue by then, and every buffer is back in its pool. A rig that dropped its driver
+/// with the disk's writes pending could still read a buffer that the pool lent again.
+#[test]
+fn a_stop_that_ends_unfinished_leaves_the_device_no_write_of_the_disk() {
+    let cycle = Cycle::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let whole = free(&arena);
+    let (mut rig, mut doubled) = (roomy(&arena), Doubled::new());
+    rig.stop_refuses = true;
+    let copy = Rc::new(RefCell::new(None::<SimControl>));
+    let copied = Rc::clone(&copy);
+    let device: Device = Box::new(move |control| *copied.borrow_mut() = Some(control.clone()));
+    let commands = |_: &AtomicBool| {
+        assert_eq!(fill(&cycle.exercise, &OWN), (0, String::new()));
+        ran(&cycle.exercise)
+    };
+    let rigs = (&mut rig, &mut doubled);
+    let (tenured, (exit, out), _) = tenure_over(&cycle, rigs, (1, &OWN), device, commands);
+    assert_eq!(exit, 0, "{out}");
+    let unfinished = Stopped::Unfinished("stop-driver".to_owned());
+    assert_eq!(tenured.stopped, unfinished, "{tenured:?}");
+    let ended = standing(&cycle.setup).unwrap()["ended"].clone();
+    assert!(ended["outstanding"].as_u64() > Some(0), "{ended}");
+    let copy = copy.take().expect("the device's control");
+    assert_eq!((copy.held().len(), free(&arena)), (0, whole));
+}
+
+/// A tenure that ended with another cause keeps it beside a record that its disk could not confirm, and the owner tells
+/// of the record: an owner that told nothing would leave the lost counts to be missed. The device is lost under the
+/// stream, and the closing record finds a directory at its name.
+#[test]
+fn a_tenure_that_ended_with_another_cause_keeps_it_and_tells_of_the_unconfirmed_record() {
+    // The child writes the cell's lines to its own descriptors, so its standard error holds what was told.
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::gated::takeover::disk_tests::a_tenure_that_ended_with_another_cause_keeps_it_and_tells_of_the_unconfirmed_record",
+        Duration::from_secs(120),
+        || {
+            let cycle = Cycle::new();
+            let arena = shape().arena(TestPlatform::heap(4096));
+            let (mut rig, mut doubled) = (roomy(&arena), Doubled::new());
+            let gone = &*Box::leak(Box::new(AtomicBool::new(false)));
+            let device: Device = Box::new(|control| {
+                if gone.load(Ordering::Acquire) {
+                    control.set_gone();
+                }
+            });
+            let record = cycle.dir().join("cell-pending.1");
+            let commands = |_: &AtomicBool| {
+                assert_eq!(fill(&cycle.exercise, &OWN), (0, String::new()));
+                let (exit, out) = ran(&cycle.exercise);
+                assert_eq!(exit, 0, "{out}");
+                std::fs::remove_file(&record).unwrap();
+                std::fs::create_dir(&record).unwrap();
+                gone.store(true, Ordering::Release);
+                std::thread::sleep(Duration::from_millis(500));
+            };
+            let rigs = (&mut rig, &mut doubled);
+            let (tenured, told) =
+                captured_undeferred(|| tenure_over(&cycle, rigs, (1, &OWN), device, commands).0);
+            let cause = tenured.unwrap().ended.unwrap();
+            assert!(!cause.contains("takeover-record"), "{cause}");
+            let line = format!(
+                "cell: takeover-record: the tenure ended with \"{cause}\", and its disk could not confirm a record\n"
+            );
+            assert!(told.contains(&line), "{told:?}");
+        },
+    );
 }
 
 #[test]
@@ -1160,7 +1522,7 @@ fn an_armed_start_is_refused_over_a_driver_with_no_room_for_the_disk_s_writes() 
         let registry = Rc::clone(&doubled.registry);
         let armed = Armed {
             ends,
-            ..armed(&setup, 0)
+            ..arms(&setup, 0)
         };
         std::fs::remove_file(setup.state.join("cell-open.1")).unwrap();
         let by = By(&setup, Run::of(1));

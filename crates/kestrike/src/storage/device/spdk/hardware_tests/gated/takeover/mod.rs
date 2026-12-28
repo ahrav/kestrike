@@ -19,8 +19,9 @@
 //!   carry tokens that no command table issues. An armed driver starts with a queue slot for each of its own
 //!   commands beside the cache's table, and an armed arena holds a buffer for each beside the cache's fills. The driver
 //!   of a kind that one host alone reaches gets no such slots: a start and an owner of that kind refuse the word.
-//! - BEHIND-OPEN: the disk writes a record only for a command that asks, and a command asks only behind the
-//!   start's accepted open record. So a record of the disk stands beside that open record.
+//! - BEHIND-OPEN: the disk writes a record only for an ask that it takes, and it takes one only where the owner's look
+//!   reads the start's accepted open record beside the ask, with the ask's session. A command asks only behind that
+//!   record as well. So a record of the disk stands beside that open record.
 
 mod adapter;
 
@@ -30,6 +31,8 @@ mod block_tests;
 mod checks_tests;
 mod commands;
 mod commands_tests;
+
+mod desk;
 
 mod disk;
 mod disk_tests;
@@ -41,5 +44,5 @@ mod records;
 
 pub(super) use adapter::tenured;
 pub(super) use commands::{overwrite_command, pending_command, readback_command};
-pub(super) use disk::{Armed, PATIENCE_US};
+pub(super) use desk::{Armed, PATIENCE_US, turned};
 pub(super) use form::{EXTENTS, Form, TAKEOVER, lodged, next, same, shortened};
