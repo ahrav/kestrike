@@ -6716,7 +6716,7 @@ fn helper_and_constant_reads_resolve_where_rust_places_them() {
 /// trait's own, and two conditional block functions of one name fail the
 /// scan at their call.
 #[test]
-fn carried_round_inputs_fail_closed_or_read_as_rust_does() {
+fn block_declarations_and_shadowed_helpers_fail_closed_or_read_as_rust_does() {
     let helper = "fn send(rule: &'static str) { Failure::Violation(0, rule); }";
     for (path, source, ending) in [
         (

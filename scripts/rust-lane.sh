@@ -1056,7 +1056,9 @@ runner_variable() {
 # stands in that file. The checkout's other files stay the suite's to write, the scripts this lane runs after it and
 # the tools' binary and sources among them. A process of the domain mounts nothing, which `unheld_case` answers for the cases of MOUNT_CASE. A held
 # process makes no entry directly in a directory above EVIDENCE, the home directory among them where the checkout is
-# below it, and the bind, SPDK connect and soak tests make their state below `~/.tmp` on first use, so the lane
+# below it, and the bind, SPDK connect and soak tests make their state below `~/.tmp` on first use. The measurement
+# cell's tests use `~/.tmp` for scratch when both the temporary directory and the executable's directory fail to
+# yield a usable scratch root. The lane therefore
 # makes that directory first, private as `prepare_state_dir` makes a parent. The tools' launcher builds below `target`
 # at the checkout's top, where the lane runs, so the lane makes that directory before the suite. Where the kernel
 # refuses, or the probe has not answered in 30 seconds, HELD is empty, the reason goes to standard error, and the test
