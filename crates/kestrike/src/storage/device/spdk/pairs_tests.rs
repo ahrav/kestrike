@@ -42,6 +42,15 @@ fn submit(
     token: u64,
     pages: &mut [u8],
 ) -> Result<(), RefusalReason> {
+    submit_at(disk, kind, (token, 0), pages)
+}
+
+fn submit_at(
+    disk: &mut SpdkDisk<'_, Scripted>,
+    kind: Kind,
+    (token, unit): (u64, u64),
+    pages: &mut [u8],
+) -> Result<(), RefusalReason> {
     let at = usize::try_from(token).unwrap() * PAGE;
     let page = &mut pages[at..at + PAGE];
     let len = if kind == Kind::Register {
@@ -53,7 +62,7 @@ fn submit(
     let memory = DmaRange::new(NonNull::from(page).cast(), at, len);
     let (token, device) = (
         CommandToken::from_raw(token),
-        DeviceRange::new(0, PAGE as u32).unwrap(),
+        DeviceRange::new(unit * PAGE as u64, PAGE as u32).unwrap(),
     );
     unsafe {
         match kind {
@@ -127,6 +136,42 @@ fn a_read_goes_to_the_pair_with_the_fewest_commands_out_and_a_write_or_a_registe
             Ok(()),
             "{why}"
         );
+    }
+    let expected: Vec<usize> = order.iter().map(|(_, pair, _)| *pair).collect();
+    assert_eq!(placed(), expected, "{order:?}");
+}
+
+#[test]
+fn a_read_beside_a_pair_s_last_read_stays_on_that_pair_while_it_has_room() {
+    let mut pages = vec![0u8; 12 * PAGE];
+    let mut disk = driver("scripted:pairs-pieces", limits_of(8, 12, 2), 2, &mut pages);
+    let order = [
+        (0, 0, "both pairs hold none: the lower index"),
+        (9, 1, "beside no pair's last read: 1 and none"),
+        (
+            8,
+            1,
+            "it ends where the second pair's last read began: 1 and 1",
+        ),
+        (
+            7,
+            1,
+            "it ends where the second pair's last read began: 1 and 2",
+        ),
+        (1, 0, "it begins where the first pair's last read ended"),
+        (20, 0, "beside no pair's last read: 2 and 3"),
+        (
+            21,
+            0,
+            "it begins where the first pair's last read ended: 3 and 3",
+        ),
+        (22, 0, "the same: 4 and 3"),
+        (23, 0, "the same, the sixth command of the first pair"),
+        (24, 1, "the same, with the first pair full at its 6"),
+    ];
+    for (token, (unit, _, why)) in order.iter().enumerate() {
+        let read = submit_at(&mut disk, Kind::Read, (token as u64, *unit), &mut pages);
+        assert_eq!(read, Ok(()), "{why}");
     }
     let expected: Vec<usize> = order.iter().map(|(_, pair, _)| *pair).collect();
     assert_eq!(placed(), expected, "{order:?}");

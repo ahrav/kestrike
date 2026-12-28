@@ -2746,7 +2746,7 @@ impl<N: Native> SpdkDisk<'_, N> {
         let limits = self.limits;
         let taken = match write {
             true => self.staging().accept(token.raw()),
-            false => self.staging().accept_read(token.raw()),
+            false => (self.staging()).accept_read(token.raw(), (device.start(), device.end())),
         };
         let index = taken.ok_or(refusal(RefusalReason::QueueFull, None))?;
         let placed = self.staging().placed(index);
