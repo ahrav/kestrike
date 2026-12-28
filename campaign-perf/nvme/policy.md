@@ -79,7 +79,10 @@ check includes from the driver (`campaign-perf/bench/src/inputs.rs`,
   record states, and the samples' first line to the run, the kind, the seed and the
   workload that they launched. Each ends at 128 where one of these does not hold. Each
   also holds the record's `executable_sha256` to the SHA-256 of the program that stands
-  published at `target/campaign-perf/measure`: the published program wrote the record.
+  published at `target/campaign-perf/measure`: the record states the digest of the
+  published program, so a record that a program of another build wrote with its own digest
+  ends at 128. The writer of a record states that digest itself, so the compare does not
+  show which program wrote the record.
   That compare shows nothing of the tree that the program was built from, so a driver that
   is started with no new build behind a change of the surface prints a figure of the
   earlier build. The driver alone reads
@@ -89,8 +92,11 @@ check includes from the driver (`campaign-perf/bench/src/inputs.rs`,
 - **The generator's bound (working).** The record states `generator.share_ppm`, the time of
   the harness's own compare over the saturation's span, in parts per million. The driver
   computes it from the generator's members, and at 250,000 or more, with no such
-  record, with a `pattern_us` of 0, or with fewer `compared_bytes` than 128 for each hit
-  of the saturation, it prints no figure and names the generator. The share is of the span and not of
+  record, with a `pattern_us` of 0, with another `pattern_bytes` than 67,108,864, with
+  another `hit_bytes` than the bytes of the saturation's hits in the samples file, or with
+  fewer `compared_bytes` than the compare of the run reads at the least, 128 for each hit
+  of the saturation under `edges` and the bytes of those hits under `whole`,
+  it prints no figure and names the generator. The share is of the span and not of
   `busy_ns`, so the compare's part of a hit's number is larger by the thread's idle part.
   No bound qualifies the load: the harness's preparation is taken out of its number. The
   fifteen runs of the plants' series read 15,645 to 16,380 under `edges`, and earlier runs

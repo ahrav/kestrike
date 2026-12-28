@@ -122,10 +122,17 @@ and it prints `busy_ns`, `cpu_ns` and the hits of the saturation with it.
 - The driver prints no figure and names the generator where the run's `cell-record` gives a
   `generator.share_ppm` of 250,000 or more, or none: the harness's own compare then takes
   too much of the saturation. It prints none either for a generator whose `pattern_us` is
-  0 or whose `compared_bytes` hold fewer than 128 for each hit of the saturation. The
+  0, whose `pattern_bytes` are another count than 67,108,864, whose `hit_bytes` are another
+  count than the bytes of the saturation's hits in the samples file, or whose
+  `compared_bytes` are fewer than the compare of the run reads at the least: the bytes of
+  the saturation's hits under `whole`, which this unit runs, and 128 for each hit under
+  `edges`. The
   check and the driver each hold the record's `executable_sha256` to the SHA-256 of the
   program that stands published at `target/campaign-perf/measure`, and end at 128 for
-  another. The compare shows that the published program wrote the record. It shows nothing
+  another. The compare shows that the record states the digest of the published program,
+  so it ends a record that a program of another build wrote with its own digest. The
+  writer of a record states that digest itself, so the compare does not show which program
+  wrote the record. It shows nothing
   of the tree that the program was built from: a driver that is started with no new build
   behind a change of the surface prints a figure of the earlier build. No run of this unit on its cell has stated that share for
   the present compare. The enrollment reads it, and a share at the bound is a finding for
