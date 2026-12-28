@@ -1041,6 +1041,9 @@ enum Due {
     Passes,
     /// The capture of A fails: the successor lost a retained entry.
     Lost,
+    /// The last row of A of this kind fails: it shows that T1 held A, which
+    /// only the live-only member explains.
+    LiveOnly(ActionKind),
 }
 
 /// Asserts that `check` decides `history` as `due` says: by the obligation,
@@ -1048,6 +1051,7 @@ enum Due {
 #[track_caller]
 fn judges(case: &str, history: &History, due: Due) {
     let lost = "a retained entry outside every damage set was lost on host loss";
+    let live_only = "a recovery restored a live-only entry";
     let last = |kind: ActionKind| {
         let named = (history.rows().iter())
             .rfind(|row| row.kind == kind && row.acquired_key() == Some(K) && row.label == Some(A));
@@ -1056,6 +1060,7 @@ fn judges(case: &str, history: &History, due: Due) {
     let expected = match due {
         Due::Passes => None,
         Due::Lost => Some((Obligation::Restart, lost, last(ActionKind::Captured))),
+        Due::LiveOnly(kind) => Some((Obligation::Restart, live_only, last(kind))),
     };
     let failed = match check(history) {
         Verdict::Pass(_) => None,
@@ -1118,9 +1123,10 @@ fn a_retry_that_no_legal_order_lands_is_no_origin_of_a_captured_entry() {
         successor(&mut s);
         s.finish()
     };
-    judges("behind a hit, omitted", &behind_a_hit(OMITS), Due::Lost);
+    let restored_live_only = Due::LiveOnly(ActionKind::Restore);
+    judges("behind a hit, omitted", &behind_a_hit(OMITS), Due::Passes);
     let restored = behind_a_hit(RESTORES);
-    judges("behind a hit, restored", &restored, Due::Passes);
+    judges("behind a hit, restored", &restored, restored_live_only);
 
     let sampled = |missed: KeyId, seconds: u64, successor: Rows| {
         let mut s = Script::new();
@@ -1139,8 +1145,8 @@ fn a_retry_that_no_legal_order_lands_is_no_origin_of_a_captured_entry() {
     };
     for missed in [K, J] {
         for (seconds, successor, due) in [
-            (1, OMITS, Due::Lost),
-            (1, RESTORES, Due::Passes),
+            (1, OMITS, Due::Passes),
+            (1, RESTORES, restored_live_only),
             (5, OMITS, Due::Lost),
             (5, RESTORES, Due::Passes),
         ] {
@@ -1187,7 +1193,8 @@ fn a_publication_taken_out_in_every_legal_order_is_no_origin_of_a_restore_or_a_h
         s.restore(K, A, CUT);
         s.finish()
     };
-    judges("a proved landing", &beside_b(true), Due::Passes);
+    let restored_live_only = Due::LiveOnly(ActionKind::Restore);
+    judges("a proved landing", &beside_b(true), restored_live_only);
     judges("no proof of the landing", &beside_b(false), Due::Passes);
 
     let t1: [(&str, Rows, Due); 4] = [
@@ -1197,7 +1204,7 @@ fn a_publication_taken_out_in_every_legal_order_is_no_origin_of_a_restore_or_a_h
                 invalidate_version(s, 2, ACK);
                 s.restore(K, A, CUT);
             },
-            Due::Passes,
+            restored_live_only,
         ),
         (
             "covered behind the restore",
@@ -1213,7 +1220,7 @@ fn a_publication_taken_out_in_every_legal_order_is_no_origin_of_a_restore_or_a_h
                 invalidate_version(s, 2, ACK);
                 hit_at(s, 1);
             },
-            Due::Passes,
+            Due::LiveOnly(ActionKind::Lookup),
         ),
         (
             "covered behind the hit",
@@ -1248,7 +1255,12 @@ fn a_publication_taken_out_in_every_legal_order_is_no_origin_of_a_restore_or_a_h
         s.restore(K, A, CUT);
         s.finish()
     };
-    judges("filled ahead of the cover", &overlapped(true), Due::Passes);
+    let filled_ahead = overlapped(true);
+    judges(
+        "filled ahead of the cover",
+        &filled_ahead,
+        restored_live_only,
+    );
     judges("filled inside the cover", &overlapped(false), Due::Passes);
 }
 
@@ -1264,7 +1276,7 @@ fn a_hit_behind_an_invalidation_keeps_the_publication_it_would_cover() {
         hit(s, K, A);
     };
     let read = witnessed_beside(&[2], then_read, OMITS);
-    judges("a hit behind it", &read, Due::Passes);
+    judges("a hit behind it", &read, Due::Lost);
     let unread = witnessed_beside(&[2], invalidated, OMITS);
     judges("no hit", &unread, Due::Passes);
 }
@@ -1329,56 +1341,42 @@ fn a_publication_that_cannot_supply_a_hit_does_not_explain_it() {
         s.publish(K, B, BODY);
         hit(s, K, B);
     }
+    let read = Due::LiveOnly(ActionKind::Lookup);
     let hits: [(&str, Rows, Rows, Due); 13] = [
-        ("past its deadline", OMITS, |s| dated(s, 5), Due::Passes),
+        ("past its deadline", OMITS, |s| dated(s, 5), read),
         ("ahead of its deadline", OMITS, |s| dated(s, 4), Due::Passes),
-        (
-            "sampled behind the hit",
-            OMITS,
-            |s| overlapped(s, 2),
-            Due::Passes,
-        ),
+        ("sampled behind the hit", OMITS, |s| overlapped(s, 2), read),
         (
             "sampled with the hit",
             OMITS,
             |s| overlapped(s, 1),
             Due::Passes,
         ),
-        (
-            "covered ahead of the hit",
-            OMITS,
-            |s| covered(s, 3),
-            Due::Passes,
-        ),
+        ("covered ahead of the hit", OMITS, |s| covered(s, 3), read),
         (
             "beside a cover of version four",
             OMITS,
             |s| covered(s, 4),
             Due::Passes,
         ),
-        (
-            "a hit in T0",
-            |s| hit_at(s, 1),
-            |s| dated(s, 1),
-            Due::Passes,
-        ),
+        ("a hit in T0", |s| hit_at(s, 1), |s| dated(s, 1), read),
         (
             "an eviction in T0",
             |s| s.evict(K, A),
             |s| dated(s, 1),
-            Due::Passes,
+            read,
         ),
         (
             "an expiry in T0",
             |s| s.expire(K, A, 5),
             |s| dated(s, 1),
-            Due::Passes,
+            read,
         ),
         (
             "a visibility end in T0",
             |s| s.ended(K, A, VisibilityCause::Eviction),
             |s| dated(s, 1),
-            Due::Passes,
+            read,
         ),
         ("a hit of B in T0", of_b, |s| dated(s, 1), Due::Passes),
         ("no use in T0", OMITS, |s| dated(s, 1), Due::Passes),
@@ -1420,7 +1418,7 @@ fn a_removal_in_the_activated_tenure_shows_a_held_live_only_entry() {
                 restore_c(s);
                 s.evict(K, A);
             },
-            Due::Passes,
+            Due::LiveOnly(ActionKind::Evict),
         ),
         (
             "ended by eviction behind the first restore",
@@ -1428,7 +1426,7 @@ fn a_removal_in_the_activated_tenure_shows_a_held_live_only_entry() {
                 restore_c(s);
                 s.ended(K, A, Eviction);
             },
-            Due::Passes,
+            Due::LiveOnly(ActionKind::VisibilityEnded),
         ),
         (
             "expired ahead of the first restore",
@@ -1436,7 +1434,7 @@ fn a_removal_in_the_activated_tenure_shows_a_held_live_only_entry() {
                 s.expire(K, A, 5);
                 restore_c(s);
             },
-            Due::Passes,
+            Due::LiveOnly(ActionKind::Expire),
         ),
         (
             "expired behind the first restore",
@@ -1444,7 +1442,7 @@ fn a_removal_in_the_activated_tenure_shows_a_held_live_only_entry() {
                 restore_c(s);
                 s.expire(K, A, 5);
             },
-            Due::Passes,
+            Due::LiveOnly(ActionKind::Expire),
         ),
         (
             "ended by expiry behind the first restore",
@@ -1452,7 +1450,7 @@ fn a_removal_in_the_activated_tenure_shows_a_held_live_only_entry() {
                 restore_c(s);
                 s.ended(K, A, Expiry);
             },
-            Due::Passes,
+            Due::LiveOnly(ActionKind::VisibilityEnded),
         ),
         (
             "evicted behind a publication of T1",
@@ -1476,7 +1474,7 @@ fn a_removal_in_the_activated_tenure_shows_a_held_live_only_entry() {
                 behind(s, Some(9));
                 s.expire(K, A, 5);
             },
-            Due::Passes,
+            Due::LiveOnly(ActionKind::Expire),
         ),
     ];
     for (case, successor, due) in removals {
@@ -1485,7 +1483,41 @@ fn a_removal_in_the_activated_tenure_shows_a_held_live_only_entry() {
     let evicted = witnessed_beside(&[], OMITS, |s| s.evict(K, A));
     judges("evicted with no restore", &evicted, Due::Passes);
     let expired = witnessed_beside(&[], OMITS, |s| s.expire(K, A, 5));
-    judges("expired with no restore", &expired, Due::Passes);
+    let due = Due::LiveOnly(ActionKind::Expire);
+    judges("expired with no restore", &expired, due);
+}
+
+/// A key search that stops at its bound decides no origin. The entry is
+/// then neither lost nor live-only, no use of it fails, and the search's
+/// reason is what the retention judgment leaves. A restore beside witnessed
+/// publications alone asks no search and fails.
+#[test]
+fn a_search_that_stops_at_its_bound_leaves_the_entry_undecided() {
+    use super::retention::judge_retention;
+    use super::tenure::ActivationLog;
+    use super::verdict::Activations;
+    let reason = Inconclusive::SearchBound { limit: 0 };
+    let judged = |history: &History| {
+        let rows: Vec<_> = history.rows().iter().collect();
+        let log = ActivationLog::of(&rows).expect("the activations");
+        let mut stopped =
+            |_, _: &[&super::row::Row], _: super::candidates::ConstraintsOf<'_>, _| Err(reason);
+        judge_retention(&rows, &log, &mut Activations::default(), &mut stopped)
+            .map_err(|failed| failed.rule.text())
+    };
+    let omitted = witnessed_beside(&[2], OMITS, OMITS);
+    let restored = witnessed_beside(&[2], OMITS, RESTORES);
+    let read = live_only_beside_c(OMITS, |s| {
+        restore_c(s);
+        attempt(s, 3, None);
+        hit_at(s, 1);
+    });
+    for (case, history) in [("omitted", omitted), ("restored", restored), ("read", read)] {
+        assert_eq!(judged(&history), Ok(Some(reason)), "{case}");
+    }
+    let unsearched = witnessed_beside(&[], OMITS, RESTORES);
+    let live_only = "a recovery restored a live-only entry";
+    assert_eq!(judged(&unsearched), Err(live_only));
 }
 
 /// A cut record is no capture. A cold start after a cut record alone
@@ -2138,7 +2170,9 @@ fn an_exclusion_read_without_a_dropped_clock_sample_is_unknown() {
         let members = preserved(&history).map(|accounts| accounts[0].members);
         (members, captured)
     };
-    assert_eq!(judged(true).0, Ok(0));
+    let (exclusion, captured) = judged(true);
+    let unknown = Inconclusive::UnknownExclusion { op: captured };
+    assert_eq!(exclusion, Err(Verdict::Inconclusive(unknown)));
     assert_eq!(judged(false).0, Ok(0));
 }
 

@@ -23,7 +23,10 @@
 //! An entry that leaves the set only through a cancelled or timed-out
 //! publication, replacement or invalidation, which may or may not have
 //! landed, makes the judgment inconclusive, since the history records no
-//! evidence that the entry left. A cancelled or timed-out publication or
+//! evidence that the entry left. So does an entry that is live-only once
+//! every such row is taken out, and not in the whole history: the clock
+//! sample of a row taken out can be what rules out the entry's witnessed
+//! publication. A cancelled or timed-out publication or
 //! replacement of a captured entry's own label is a known effect: the
 //! capture shows that a publication of that label landed, and the
 //! publication's version decides which interval invalidations cover the
@@ -127,7 +130,8 @@ pub(crate) struct Preserved {
 /// The verdict of `check` when it is not a pass; then a `Restart` violation
 /// naming the first member of a retained set that was neither served nor
 /// excused, in any activation; then `UnknownExclusion` naming the first
-/// captured entry that only an unknown outcome removes from a retained set.
+/// captured entry whose exclusion from a retained set rests on an unknown
+/// outcome; then the reason of a key search that stopped without an answer.
 pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
     let verdict = check(history);
     if !matches!(verdict, Verdict::Pass(_)) {
@@ -144,10 +148,12 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
     let log = ActivationLog::of(&rows).map_err(Verdict::Inconclusive)?;
     let mut judged = Vec::new();
     let mut unknown = None;
+    let bound = std::cell::Cell::new(None);
     for activation in log.activations().iter().filter(|a| a.cut.is_some()) {
-        let retained = retained_set(&rows, &log, activation);
-        if let Some(entry) = excluded_by_unknown(&rows, &log, activation, &retained) {
-            unknown = unknown.or(Some(entry.op));
+        let retained = retained_set(&rows, &log, activation, &bound);
+        if let Some(entry) = excluded_by_unknown(&rows, &log, activation, &retained, &bound) {
+            let op = entry.op;
+            unknown = unknown.or(Some(Inconclusive::UnknownExclusion { op }));
         }
         let mut account = Preserved {
             tenure: activation.tenure,
@@ -177,8 +183,8 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
         }
         judged.push(account);
     }
-    match unknown {
-        Some(op) => Err(Verdict::Inconclusive(Inconclusive::UnknownExclusion { op })),
+    match unknown.or(bound.get()) {
+        Some(reason) => Err(Verdict::Inconclusive(reason)),
         None => Ok(judged),
     }
 }
