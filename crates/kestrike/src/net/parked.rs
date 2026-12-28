@@ -100,8 +100,9 @@
 //!   parked while it stands can find the ring full. Start leaves that
 //!   unchecked. Of the wider relation, the room for the other replies
 //!   beside those answers, it checks a part: the floor adds to those
-//!   answers one reply for each PUT the peer may hold and answers of
-//!   its GETs that wait on reads, and nothing for a refusal or a
+//!   answers one reply for each PUT the peer may hold and a part of the
+//!   answers of its GETs that wait on reads (`ServeConfig::replies`
+//!   states the count), and nothing for a refusal or a
 //!   replay. A peer's parked
 //!   GETs whose first GET frames the reader handed to its transport in one
 //!   turn resend in one turn. While the
@@ -234,8 +235,8 @@ pub struct FollowConfig {
     /// such a ring. The refusal holds also where another bound, the
     /// owner's `followers` or the peer's request share, keeps a peer's
     /// parked GETs below this cap. Of those other replies start checks the
-    /// room for one reply of each PUT the peer may hold and for answers of
-    /// its waiting reads, by
+    /// room for one reply of each PUT the peer may hold and for a part of
+    /// the answers of its waiting reads, by
     /// `OwnerError::ReplyRing`; it checks neither the entries that emptied
     /// answers keep until the ring's head passes them nor the ring's drain.
     pub peer_followers: u32,
