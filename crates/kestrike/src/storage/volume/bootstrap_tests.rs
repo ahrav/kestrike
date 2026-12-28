@@ -2321,3 +2321,42 @@ fn attach_refuses_an_arena_whose_maintenance_buffer_a_dropped_volume_still_holds
     let held = generations(&store)[1].expect("the dropped volume's first RESET write landed on B");
     assert!(storage_and_open(&arena_maintaining(1, 4096), &store) > held);
 }
+
+#[test]
+fn a_cold_start_lists_its_slots_by_place_at_the_reset_s_second_root() {
+    let storage = plain(2);
+    let arena = arena();
+    let store = media(MEDIA);
+    let (disk, control) = over(&store);
+    let mut volume = attach(&storage, &arena, disk);
+    let live = storage.live_pool().unwrap();
+    assert_eq!(
+        live.place.cursor(),
+        0,
+        "premise: no slot is listed ahead of the start"
+    );
+    open(&mut volume, &control);
+    assert!(
+        live.place.built(),
+        "the start lists every slot ahead of the first request"
+    );
+    assert_eq!(live.place.listed(), vec![], "the volume holds no object");
+}
+
+#[test]
+fn a_cold_start_whose_allocation_of_the_lists_is_refused_opens_and_leaves_the_slots_unlisted() {
+    let storage = plain(2);
+    let arena = arena();
+    let store = media(MEDIA);
+    let (disk, control) = over(&store);
+    super::super::place::REFUSED.with(|refused| refused.set(true));
+    let mut volume = attach(&storage, &arena, disk);
+    open(&mut volume, &control);
+    super::super::place::REFUSED.with(|refused| refused.set(false));
+    let live = storage.live_pool().unwrap();
+    assert_eq!(
+        (live.place.built(), live.place.cursor()),
+        (false, 0),
+        "the first window pass allocates and lists"
+    );
+}

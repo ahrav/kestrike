@@ -20,7 +20,7 @@
 //! - An observed change of the serving authority's state or token retires every peer's buffered work, and one reply outlasts one such change: on the step from `Recovering` to `Serving` under one token, equal in every field, a waiting CHALLENGE that names its peer's pending handshake's epoch, nonces and caps stays in the peer's reply slot with its echo, and the waiting count equals the occupied slots behind the step. The reply round treats it as any waiting reply. It sends it only at a visit that a control credit pays for, behind its admission under that serving token. A spent control budget, a closed window, and a send of which the transport takes no frame, one whose recovery is due among them, each leave it in its slot for a later poll. A send that the transport ends with any other error counts as a failed send and frees the slot unsent, and an admitted visit that finds the device lost drops it unsent. Under a closed window the round visits no slot, so the reply stays there unsent, behind a lost device too, until a retirement frees it or an admitted visit reaches it.
 //! - A turn runs in order: the transport's device returns, closed or not; the PUT core's per-turn command and copy budgets; receive, authenticate and control; GET then PUT deadlines; cancels of ended requests' reads; the wake and detach pass over parked GETs; device-returned chunks; read grants; one storage tick; its verified events; PUT progress, then the flush of the payload runs that wait, then PUT ACKs; replies, then a data round across requests that stages each visited request's frames in a bounded burst, and behind that send the offer of each kept INVALIDATED to its asker's reply ring, or the volume's close once the owner closed; drains; the egress control step when due; a released PUT or a PUT admitted as a run waiter under the cap ending the maintenance rest and a lost volume seen by the PUT core closing admission; then maintenance. Taking the returns first lets this turn's ACKs, reap, drains and grants see every return this turn's reclaim collected. A turn whose reclaim recovered the transport's device and left it open ([`Datagrams::recovered`]) ends behind the returns where the turn before it did not end so: it begins no turn of the PUT core, receives, ticks and sends nothing, and the next turn runs at a time read behind the recovery's pause. Where the turn before it did end so, the turn goes on through every stage at its `now_us`, read before its own recovery's pause, so of any two turns in a row at least one runs the stages.
 //! - A frame the owner offers to a transport whose recovery is due is not consumed. Such a transport answers each send with [`DatagramError::RecoveryDue`], as the burst logic does behind a post whose frame its device may hold: it took no frame, posted none and takes none until the recovery ran, which a later turn's device returns run. The owner reads the answer as a send of which the transport took no frame and counts no failed send for it: a control reply stays in its slot, an ownership reply returns to its queue, and the data round ends there with its frames from that one on staged and none of them settled. The refusal spends no send sequence: the frames of a data round's first call and a bound ownership reply give the sequences they took back to their sessions, while a CHALLENGE, a READY and an unbound HOLDER carry the sequence they echo and take none. The owner keeps such a frame while it is still eligible and offers it again at a later poll behind the recovery, under that poll's own checks, which is no promise that it leaves: the turn whose device returns ran the recovery and left the transport open ends behind them and sends nothing, so a frame that waited leaves in a later poll at the earliest, and a spent budget, a closed serving window, a full ring, a deadline, a device loss, a retirement or an ended session can each stand before the offer. The frame of the uncertain post itself is the transport's, counted sent, and its peer's retry covers it where the device did not send it.
-//! - A turn's send round stays within `batch` whatever the transport takes: the ownership reply and the bootstrap replies share the control credits, at most half of `batch`, one datagram a call, in an order of precedence that alternates from one send round to the next, and the data round stages at most what they left of `batch`. A control reply of whose send the transport takes no frame and reports no error does not end the batch: it stays whole where it waited, in its queue or its slot, and its visit is charged as a sent reply's, so it can spend a credit another peer's reply then waits a turn for. One that the transport refuses as recovery due ends the batch there, since nothing leaves ahead of the recovery. A serving window that refuses the bootstrap round at the sample its precheck reads ends the turn's bootstrap replies and its data; the turn's ownership reply is still visited where the owner does not serve, so a reply bound to no tenure answers there. A bootstrap reply's own denied admission, or that of an ownership reply bound to the tenure, ends the batch there with no further visit, and the next bootstrap round resumes at the reply it denied. A data round the window denies, at its grant or ahead of a transport call, settles the frames through the last datagram a failed call was charged to, which the round's failure rule consumes, and no frame behind it, so each reply behind it stays in its ring.
+//! - A turn's send round stays within `batch` whatever the transport takes: the ownership reply and the bootstrap replies share the control credits, at most half of `batch`, one datagram a call, in an order of precedence that alternates from one send round to the next, and the data round stages at most what they left of `batch`. A control reply of whose send the transport takes no frame and reports no error does not end the batch: it stays whole where it waited, in its queue or its slot, and its visit is charged as a sent reply's, so it can spend a credit another peer's reply then waits a turn for. One that the transport refuses as recovery due ends the batch there, since nothing leaves ahead of the recovery, and the next round of its class starts at that reply. After a turn in which a control reply takes a send and the transport accepts zero frames of the data round's offer, the next turn's data round leads with the whole batch. A serving window that refuses the bootstrap round at the sample its precheck reads ends the turn's bootstrap replies and its data; the turn's ownership reply is still visited where the owner does not serve, so a reply bound to no tenure answers there. A bootstrap reply's own denied admission, or that of an ownership reply bound to the tenure, ends the batch there with no further visit, and the next bootstrap round resumes at the reply it denied. A data round the window denies, at its grant or ahead of a transport call, settles the frames through the last datagram a failed call was charged to, which the round's failure rule consumes, and no frame behind it, so each reply behind it stays in its ring.
 //! - Local fills, publishes and invalidations reach the volume and storage only through the owner's forwarding methods, and [`shutdown`](Owner::shutdown) releases the volume only after the owner closed, every request was released and the volume quiesced.
 //! - `NoAckBeforeAuthoritative`: [`Owner::cover_end`], which [`Owner::cover_pending`] runs, queues an INVALIDATE's INVALIDATED only once it applies the acknowledged success of a page write that carried the INVALIDATE's entry or committed the entry's page saturated. An INVALIDATED the owner keeps for a full reply ring is one that call offered, or one [`Owner::hold_invalidation`] offered for a repeat.
 //! - COMMITTED-REPEAT: [`Owner::hold_invalidation`] treats an unmatched wire INVALIDATE as a repeat when [`Fencing::acknowledged_blocks`] confirms that the tenure's acknowledged page value blocks the entry.
@@ -598,6 +598,8 @@ pub struct Owner<'s, 'a, 'm, P: Platform, D: Disk, T> {
     ownership_waiting: u32,
     ownership_cursor: u16,
     ownership_leads: bool,
+    /// `send_batch` sets `data_waits` when a control reply takes a send and the transport accepts zero frames of the data round's offer. The next turn's data round then leads with the whole batch.
+    data_waits: bool,
     transport: T,
     receive: &'m PacketPool<'a>,
     /// Receive slots for one batch, empty between turns.
@@ -1790,6 +1792,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             ownership_waiting: 0,
             ownership_cursor: 0,
             ownership_leads: false,
+            data_waits: false,
             transport,
             receive,
             scratch: std::iter::repeat_with(|| None).take(batch).collect(),
@@ -2176,6 +2179,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     #[cfg(test)]
     pub(crate) fn check_marked_waiters(&self) -> Result<(), String> {
         self.put.check_marked_waiters(&self.requests)
+    }
+
+    #[cfg(test)]
+    pub(super) fn put_window_rests(&mut self, resting: bool) {
+        self.put.window_rests(resting);
     }
 
     #[cfg(test)]
@@ -3107,6 +3115,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                         u64::from(report.clock_unavailable);
                     self.report.maintenance_contended += report.contended as u64;
                     self.report.last_certify_stall = report.certify_stall;
+                    if report.headroom.ran {
+                        self.put.window_rests(report.window_resting);
+                    }
                     if !report.more_work {
                         self.maintain_rest_until_us = Some(now_us.saturating_add(MAINTAIN_REST_US));
                     }
@@ -4622,7 +4633,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             );
             sent.record(report);
             if sent == Sent::Due {
-                // The reply waits for the next poll.
+                // The refused reply stays in its slot, and the next bootstrap round starts at it.
+                *reply_cursor = at as u16;
                 return ReplyRound::Due;
             }
             // A reply of which the transport took no frame stays in its slot for a later poll. Its visit is charged as a sent reply's, so the round goes on and the turn's sends stay within the batch whatever the transport takes.
@@ -4760,19 +4772,33 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         if matches!(sent, Sent::Blocked | Sent::Due) {
             self.queue_ownership(at, pending);
         }
-        if sent == Sent::Due { Due } else { Spent(1) }
+        if sent == Sent::Due {
+            // The queue's next search starts at the refused reply.
+            self.ownership_cursor = at as u16;
+            Due
+        } else {
+            Spent(1)
+        }
     }
     fn send_batch(&mut self, now_us: u64) {
+        // A data-only turn gets the whole batch. Control precedence alternates across turns that schedule control replies.
+        let data_leads = std::mem::take(&mut self.data_waits);
+        let sent = self.report.sent;
         // Ownership and bootstrap replies share the control half of the batch; alternating precedence gives each class first access every other turn.
-        self.ownership_leads = !self.ownership_leads;
+        self.ownership_leads ^= !data_leads;
         let mut control = 0;
-        if self.ownership_leads {
+        if self.ownership_leads && !data_leads {
             control = match self.send_ownership(now_us) {
                 OwnershipSend::Spent(spent) => spent,
                 OwnershipSend::Denied | OwnershipSend::Due => return,
             };
         }
-        let (mut budget, left) = match self.send_replies(control) {
+        let round = if data_leads {
+            ReplyRound::Left(self.config.batch as usize, 0)
+        } else {
+            self.send_replies(control)
+        };
+        let (mut budget, left) = match round {
             ReplyRound::Left(budget, left) => (budget, left),
             ReplyRound::Refused => {
                 let admitted = self
@@ -4792,6 +4818,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 OwnershipSend::Denied | OwnershipSend::Due => return,
             }
         }
+        let control_took = self.report.sent != sent;
         let mut sender = Sender {
             volume: &self.volume,
             token: self.volume.serving_token(),
@@ -4807,8 +4834,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         };
         #[cfg(test)]
         let staged = &mut self.staged_digests;
-        self.serve
+        let mut offered = false;
+        let taken = self
+            .serve
             .poll(&mut self.requests, now_us, budget, |frames| {
+                offered = true;
                 #[cfg(test)]
                 let frames = &mut frames.inspect(|frame| {
                     let index = frame.header.offset / u64::from(super::geometry::FRAGMENT_LEN);
@@ -4821,6 +4851,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 });
                 sender.send(frames)
             });
+        self.data_waits = control_took && offered && taken == 0;
         // A session a frame's sequence spent is gone; nothing it carried can complete, so its peer's requests retire with it.
         for at in 0..self.exhausted.len() {
             self.retire_spent(self.exhausted[at], now_us);
@@ -5016,6 +5047,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
 
     pub(crate) fn covered(&self) -> bool {
         (self.coverage.as_ref()).is_some_and(|fencing| fencing.coverage().is_some())
+    }
+
+    pub(crate) fn start_bytes(&self) -> Option<usize> {
+        let peers = u16::try_from(self.ownership.len()).ok()?;
+        Self::charges(&self.config, &self.volume, peers)?.total()
     }
 
     pub(crate) fn admit_reserving(
@@ -5319,7 +5355,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         (self.hold_invalidation(asker, (header.key, interval), tries, &mut budget)).is_ok()
     }
 
-    /// `cover_pending` runs [`Owner::cover_begin`] and [`Owner::cover_end`] synchronously for each held page while borrowing the owner. It appends entries covered by acknowledged page writes to `acknowledged`, queues INVALIDATED for each covered wire INVALIDATE, or keeps it where the asker's reply ring is full and the asker's session is active, and retains for the next call the unresolved entries and, behind an unsaturated commit, each held entry beyond the [`CARRIED`] entries of its page's write. Before any store call, it retains all held entries and returns when `mutation_open` succeeds and authority is `PreBoundary` or `Recovering`; it discards all held entries when `mutation_open` fails or authority is `Withdrawn` or `Closed`. An observed newer fence or store regression withdraws the owner's serving authority at `now_us` before return. A page write still in flight from [`Owner::cover_begin`] is abandoned first: its entries stay held for this call's writes, and its reply, should one reach [`Owner::cover_end`], acknowledges nothing.
+    /// `cover_pending` runs [`Owner::cover_begin`] and [`Owner::cover_end`] synchronously for each held page while borrowing the owner. It appends entries covered by acknowledged page writes to `acknowledged`, queues INVALIDATED for each covered wire INVALIDATE whose asker's session is active, or keeps it where that asker's reply ring is full, and retains for the next call the unresolved entries and, behind an unsaturated commit, each held entry beyond the [`CARRIED`] entries of its page's write. Before any store call, it retains all held entries and returns when `mutation_open` succeeds and authority is `PreBoundary` or `Recovering`; it discards all held entries when `mutation_open` fails or authority is `Withdrawn` or `Closed`. An observed newer fence or store regression withdraws the owner's serving authority at `now_us` before return. A page write still in flight from [`Owner::cover_begin`] is abandoned first: its entries stay held for this call's writes, and its reply, should one reach [`Owner::cover_end`], acknowledges nothing.
     ///
     /// # Errors
     ///
@@ -5525,16 +5561,16 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 acknowledged.push(entry);
             }
             if let Some(asker) = asker {
-                let taken = serve.queue_invalidated(asker, entry);
+                // The send round discards INVALIDATED replies for stale epochs, so the epoch check preserves ring capacity for the peer's active session. Each refusal moves one pair from held to kept; each acceptance or stale epoch reduces their combined length by one.
+                let live =
+                    (sessions.active(asker.peer)).is_some_and(|live| live.epoch == asker.epoch);
+                let taken = !live || serve.queue_invalidated(asker, entry);
                 #[cfg(test)]
                 let taken = taken || {
                     use super::owner_drain_tests::{Plant, planted};
                     planted(Plant::RefusedAnswerDropped)
                 };
-                // The pair leaves the held list as its answer enters the kept one, so the two together do not grow here. The send round discards the INVALIDATED of a session that is no longer its peer's active one, so a kept answer of a session that ended while its pair was held would hold a place for an answer that is never sent: the owner keeps none.
-                let live =
-                    (sessions.active(asker.peer)).is_some_and(|live| live.epoch == asker.epoch);
-                if !taken && live {
+                if !taken {
                     kept.push((asker, entry));
                 }
             }

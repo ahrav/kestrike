@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 195 |
+| Revision | 196 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) on a shard of shared reach is retired to the spare through [RB-retirement](RB-retirement.md) exit B, unless [step M1](#step-m1-recognise-the-refusal) holds its request, which is then escalated; every other refusal is escalated, with the volume retained and unchanged. For a single-reach open that ends parked `other-device` or `blank-device`, or held `format-mismatch`, the operator retains both root slots (on an atomic area the whole root area, the device's first 32,768 bytes) and the shard record and escalates to `{escalation_owner}` with the owner entry and the shard record item, and for `format-mismatch` also with the device's persistence unit where read and the last serving build's `build.digest`. The record's label prints in the `label:` line of `kestrike-record 'shard#<shard>'` ([reading a store record](README.md#reading-a-store-record)), by its state and its format ID in hexadecimal; reading a root's format ID from the device waits for its command (`TBD - BLOCKS EXECUTION`), as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a single-reach shard whose owner's host does not answer, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a parked owner over a single-reach device whose entry reads `entries.metadata` `other-device` or `blank-device` ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). No alarm row reads the label; at `E > 0` a held or parked owner entry at the record's tenure on a fresh owner report classes its shard blocked where the shard's state fixes no class and the loop does not read the owner lost (step 1's Action states the order), so `shard-blocked` can ticket it through step 1. One such entry is the exception: the entry of a restart held on a bump that was not sent ([A restart held on a store error](#a-restart-held-on-a-store-error)) gives its shard no class, so the shard reads `silent` unless its state, a lost owner or a successor's entry fixes another class, and `hold-store` is its page. |
@@ -1394,12 +1394,37 @@ passes at a narrow moment, and that start's load can take its one reading at a w
 every ask refused on a sound clock, since a reader's first reading stands ahead of the daemon's next write.
 In this tree the soak's start alone opens its reader through `SegmentV2::open_waiting` (module `soak::bound`).
 
-At this revision nothing but the crate's cases implements `Composes`: no binary of the tree builds an owner
-with a composition, so no deployed owner runs this check, and how a deployment hands its next configuration
-to a running owner is `TBD - BLOCKS EXECUTION`. The owner that the start plan builds (`Plan::serving`, module
-`host::plan`) holds a roll cap and no composition, so its roll at the bound runs with no check over a record
-that names a standby, and it starts no roll over a record that names none (`roll_starts`, module
-`host::duties`).
+The owner that the start plan builds composes its own next start (`Plan::serving` and `Next`, module
+`host::plan`): the plan of the configuration that its process loaded, again, on the same host, volume and
+state directory, over one reading of its host's clock for each ask and the budget its own incarnation was
+handed, with the serving owner's bytes, which the duties state ahead of each ask (`Composes::owner_charged`,
+module `host::duties`). So its roll at the bound runs this check over a record that names a standby and over
+one that names none, and over a record that names none the roll starts 50 s or more behind the tenure's open
+(`roll_starts`, module `host::duties`). The lab owner program hands its duties that composition over the lab
+clock, whose every reading is the same trusted interval, so its clock verdict turns only where the host's
+tick sample fails. Over a record that names no standby the program also has the configuration file that the
+next start loads read again ahead of the restart, and judged as that start judges it: the loader, then the
+plan (`judged`, module `host::plan`). A thread on the recovery CPUs reads the file (`Reader::run`). The duties
+ask for the judgment on the owner's thread with no wait (`Composes::filed`, module `host::duties`) and ask
+again every 100 ms until it arrives, and the judgment that let a restart begin stands at that restart's
+withdrawal. A file that the loader or the plan refuses holds the restart at the stage `configuration`, and
+the program's line for that stage holds the start's own words for the file. The roll asks again one view
+period later, behind a new read. A file that loads and plans lets the restart go on, also where it differs
+from the file the process loaded. The judgment compares the file with no volume, so a change of three keys
+passes it and can be refused behind the exit: another `keys_max` plans another layout, which the start refuses
+against the volume record (`Plan::vet`), and a lower `object_bytes` or a smaller `volume_bytes` can make the
+warm load meet a stored object that it refuses, where the start holds or the cold fallback drops the
+checkpoint and the cache. The judgment covers the file alone. The
+executable at the unit's path is not judged: the next start runs what stands there. The key file, the
+admission of the file's places, the endpoint's caps and a file written between the read and the start are
+that start's as well. A start that refuses one of them ends with status 2, its supervisor ends with it, and
+the unit does not start again: with no standby named the shard then stays down until a person corrects the
+file and starts the unit. So write that file only with the restart that takes it. Over a record that names a
+standby the file is not read ahead of the exit. The program's supervisor starts the next incarnation by its
+rule for a planned end (`POLICY`, module `bind::supervise`), and that start loads the configuration file
+anew. Every stage but `configuration` is asked of the plan the process loaded, and how a deployment hands a
+changed configuration to a running owner is `TBD - BLOCKS EXECUTION`. Outside the plan's owner, nothing but
+the crate's cases implements `Composes`.
 
 The check judges by the serving build's rules. Its verdict equals the next start's own where both run one
 build; across a build change, a rule that differs between the two builds is judged by the serving one.
@@ -1542,8 +1567,11 @@ the stage unread, the acts are these, in this order:
   with the owner's entry (`entries.roll_due`, `entries.roll_active`, `entries.tenure` and
   `entries.checkpoint`) and the shard's row, and say that the bound roll is held on the next start's
   composition, with the probe's four lines and its exit status.
-- How a corrected line reaches the running owner process is `TBD - BLOCKS EXECUTION`: `Composes` reads no
-  configuration file, and nothing but the crate's cases implements it.
+- A refusal of the plan's owner at the stage `configuration` ends by itself once the file at the owner's
+  configuration path loads and plans: each ask reads the file again. For every other stage, how a corrected
+  line reaches the running owner process is `TBD - BLOCKS EXECUTION`: the composition of the plan's owner
+  holds the plan its process loaded, so a corrected line is read by that owner's next start and by no check
+  ahead of the exit.
 
 Behind the abandon of a retry that halted `resumed-twice` while the probe read the clock failing, or with no
 cause shown, the release stands and the wave does
@@ -1576,6 +1604,7 @@ Where the stage is read, it says which line to put back:
 | `ready` | The shard record states shared reach, and the next driver reports no reservation limits or other limits than the next start's reserving fencer takes. That fencer's ready step refuses such a driver ahead of its first reservation command (`Fencer::ready`, module `host::fencer`), and the check asks the same predicate (`ReservationLimits::reported_by`). The refusal names the driver's limits and the fencer's. Or the shard record states `Instance` or `Attached` reach, and the next driver reports reservation limits: the single-reach restart takes a driver whose statement is single reach alone and refuses this one at its statement (`SingleReachCheck::Statement`, module `failover::single_reach`). The refusal names the driver's limits. | For a record of shared reach: put the reservation limits of the next driver and of the next start's inputs to one value. For a record of single reach: put the next start's device back to the one the record's reach names, whose driver reports no reservation limits. |
 | `capture` | The next start's storage carries a sequence arena (`block_roots` above 0). An incarnation over such a storage ends ahead of its `Starting` status with the fault `capture SequenceArena`, with or without a capture policy (`unserved`, module `host::incarnation`), and the check asks the same rule (`CaptureRefusal::of_arena`, module `host::duties`). | Put `block_roots` back to 0, as [RB-activation](RB-activation.md) step 3 holds every host. |
 | `register` | The next composition's reader limit is 0, and the owner's start registers one reader behind its attach. | Put the reader limit back to at least 1. |
+| `configuration` | The record names no standby, and the plan's owner holds no judgment that admits the configuration file its next start loads. Either the loader or the plan refused the file, and the owner program's line holds that start's words for it; the program prints a line for each change of the stage or of those words, so a second fault in the file has a line of its own. Or the reader gave no judgment, and the line says so: its thread ended, or was not placed on the recovery CPUs. A read of the file that has not answered leaves no refusal and no line: the duties ask again every 100 ms, and until the judgment arrives a due roll (`entries.roll_due` true, `entries.roll_active` false) that prints no line for any stage can be such a read. | For a refused file: correct the file at the owner's configuration path. The next ask, one view period later, reads it again, and the roll starts by itself once the file loads and plans. The serving build's loader refuses a key that only the installed executable knows, and it refuses that file at every ask: take the key's line out, let the roll pass, then add it for the start behind that one. For a reader that gave no judgment: no line of the configuration repairs it, and the tenure serves at its bound until a standby is named or its process ends; escalate to `{escalation_owner}` with the owner's line. For a due roll with no line: this runbook holds no act for an unanswered read, and the tenure serves at its bound while it lasts; escalate to `{escalation_owner}` with the owner's entry. |
 
 The `record` stage counts members. A next composition whose largest record holds at least the units of the
 serving storage's passes with no count, since the serving caps admitted every member. Below that, the owner walks
@@ -1614,7 +1643,11 @@ driver's own attach to the device
 with the queue depth the device grants it, over a record of single reach that driver's statement of its
 connected pair and the reach it maps (the check asks only that it reports no reservation limits; a driver
 that states neither reach or maps another is refused behind the withdrawal, `SingleReachCheck::Statement`
-and `Mapped`), the owner's other start checks and its configuration, the
+and `Mapped`), the owner's other start checks and its configuration (for the owner program's start: the
+host's available memory against the plan's budgets and the entry in the host's table of owner budgets, both
+of which the exit gives up, the owner lock, the mark of the boot, the mappings held to the host's instance
+and boot, and the assignment's admission; each is asked behind the exit, where a refusal leaves the shard
+with no owner until a start passes), the
 incarnation's other rules on its serving inputs (the suffix bounds, a request intake with no composition, and
 the capture policy's side list, budget and index; `unserved`, module `host::incarnation`), the serving
 periods against the bounds, the fence and the acquisition, and the warm load of the stored bytes. The clock
