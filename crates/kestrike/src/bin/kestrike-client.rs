@@ -197,16 +197,16 @@
 //! --hugepage-dir <dir>            the hugepage mount of the environment
 //! --engine-bytes <bytes>          the bytes the start may charge: first the
 //!                                 entries of the start's table, each its buffer,
-//!                                 its record and its waiter, which
-//!                                 the configuration's checks debit ahead of
-//!                                 every stage, so a budget short of them is a
-//!                                 word those checks refuse; then the arena's
+//!                                 its record and its waiter; then the arena's
 //!                                 page-rounded hugepage backing and its pool
 //!                                 records, then the heap state the transport
 //!                                 retains, then the program's own client, whose
 //!                                 charge grows with the count of read-response
-//!                                 buffers; a stage whose charge passes it
-//!                                 refuses the start
+//!                                 buffers; the configuration's checks hold the
+//!                                 whole against it ahead of every stage, so a
+//!                                 budget short of any part is a word those
+//!                                 checks refuse, with the bytes needed and the
+//!                                 first part past it
 //! --recovery-ms <n>               the deadline of an in-place recovery of the port,
 //!                                 1000 to 86400000
 //! --teardown-ms <n>               the deadline of the release's watched steps,
@@ -539,8 +539,7 @@
 //! `unstarted`; beside the bring-up's stages a start names `Thread`,
 //! `Memory` and `Driver`, the stages of its client's runtime around
 //! them: the polling thread the system refused, the client's memory
-//! and the client's driver, which a budget that holds the bring-up's
-//! stages and not the client fails at; and `Service` for a served start
+//! and the client's driver; and `Service` for a served start
 //! that came up and whose service of the request words then failed), `held` (the release stage that held, or `none`), `page`
 //! (the `--page` size, `2048kB` or `1048576kB`), `backing` (the pages of
 //! that size the `--pool` words back the arena with, or `none` where the

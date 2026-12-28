@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 52 |
+| Revision | 53 |
 | Status | DRAFT |
 | Outcome | A shard that needs only a standby keeps serving without one, in a named state. For a fresh need the loop counts the owner as lost; the need does not show whether the shard is served. The census admits each once the cap is raised or an entry is released by its recorded rule; no entry is evicted. A shard whose candidates fail another of the planner's checks then reads that blocker, which the full census had masked, and the procedure the Verification row names for that blocker takes it from there. A shard whose enrollment names no blocker shows its host-side blocker where it has one, which the full census had masked as well, and the procedure step 3's Deviation opens for that blocker takes it from there. A shard whose owner reads lost and that the raise leaves `Protected` with `QuorumUnreachable` goes by the procedure step 3's Deviation opens for that blocker. |
 | Applies to / excludes | A zone whose standby census lists `population_cap` shards; a cap below the zone's shard count, configured or left there by a shard that an edit added behind the unit's start; and a census that is full under a cap at or above the directory's shard count, where `cap_below` reads null because entries of shards the directory does not list hold places (step 3). Excludes a shard with a slot that cannot attach ([RB-attach-slots](RB-attach-slots.md)). |
@@ -80,9 +80,17 @@
   the loop reads silent share half of the window, rounded up (`Zone::admit` in `failover/zone_loop/plan.rs`):
   a wave of K such shards needs `attach_starts_per_window` of at least 2K-1, and the row of a shard that waits
   behind that half alone, with the window short of `attach_starts_per_window` starts, prints `limit` as
-  `null`. An operator changes either field
-  in `{config}`, and the service takes the file at its next start. The limits are members of `status.json` and
-  of the status line alone: `status.sealed` holds neither, and the alarm rows read neither.
+  `null`. A start for a shard that no host serves waits behind a full window as every other start that opens a
+  new attach does: the plan's order, fresh first, ranks the new starts of one tick, and a window that earlier
+  ticks filled stops a fresh start too (`Bar::Window` in `Zone::admit`). The first enrollment of a zone is a
+  wave of all its shards, since each starts with no standby, and a host that is lost while that wave fills the window
+  meets a full one. In 1,692 runs of the owners' fleet, each with one lost host among twelve hosts in six partitions
+  of two and 24 shards, under a start window of 100 detector windows that admits 16 starts, the fresh host of
+  such a shard was named at most 105 detector windows behind the loss, against 43 where the window admits 64
+  starts. Until that enrollment has ended, hold `attach_starts_per_window` to the zone's count of shards with room for
+  the shards that one lost host starts again. The runs read 16 and 64 starts for 24 shards and no count between
+  the two. An operator changes either field in `{config}`, and the service takes the file at its next start. The limits are members
+  of `status.json` and of the status line alone: `status.sealed` holds neither, and the alarm rows read neither.
 
 ### Step 1: Read the census
 

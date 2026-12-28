@@ -89,7 +89,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use kestrike::bind::supervise::frames;
-use kestrike::bind::{FreshRecords, Metadata};
+use kestrike::bind::{FreshRecords, Metadata, NvmeBinding};
 use kestrike::failover::admission::AdmissionError;
 use kestrike::failover::attachments::InstanceId;
 use kestrike::failover::fresh::Refusals;
@@ -149,6 +149,7 @@ pub(crate) struct Parts<'p, 'l, S: Store, L: WatermarkLog> {
     /// The reader rereads the configuration from `path`.
     pub(crate) path: &'p Path,
     pub(crate) plan: &'p Plan,
+    pub(crate) mapped: NvmeBinding,
     pub(crate) owner: OwnerConfig,
     pub(crate) keys: Keys<'p>,
     pub(crate) run: Run,
@@ -380,6 +381,7 @@ where
         config,
         path,
         plan,
+        mapped,
         owner,
         keys,
         run,
@@ -460,7 +462,7 @@ where
     let reads = std::thread::Builder::new().spawn(move || {
         let placed = cpus.apply_current();
         reader.run(|| match &placed {
-            Ok(()) => plan::judged(&file, cpus, None),
+            Ok(()) => plan::judged(&file, cpus, Some(&mapped)),
             Err(error) => Err(format!(
                 "the reader of the configuration is not placed on the recovery CPUs: {error}"
             )),
@@ -501,7 +503,8 @@ where
             storage,
             clock: lab_clock(),
             depth: plan.depth(),
-            tick: plan::TICK,
+            grant: plan.grant(),
+            tick: plan.tick(),
         },
         endpoint: Endpoint {
             config: owner,

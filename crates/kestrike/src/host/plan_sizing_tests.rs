@@ -62,7 +62,7 @@ fn a_sizing_s_figures_are_those_worked_by_hand_and_the_charge_of_its_initialized
     assert_eq!(storage.init_peak(), keys_bind.engine_charge);
 
     let units_bind = sized(GIB, 8192, 253_888);
-    assert_eq!(units_bind.rest, 3875);
+    assert_eq!(units_bind.rest, 3853);
 }
 
 #[test]
@@ -280,20 +280,57 @@ fn the_sizing_page_states_the_plan_s_figures() {
          larger volume.",
     );
     let column = objects.iter().position(|object| *object == 20_000).unwrap() + 1;
+    let (share, most) = (
+        super::super::SLOT_SHARE as u64,
+        super::super::FREE_SLOTS_MOST as u64,
+    );
+    let spared = u64::from(super::super::SPARE);
+    let floor = |keys: u64| spared.max(((keys + spared) / share).min(most));
+    let slots_leave = |keys: u64| keys + spared - floor(keys);
     let binding = |units: bool| {
         let rows = volumes
             .iter()
-            .filter(move |(_, counts)| (counts[column] < counts[0]) == units);
+            .filter(move |(_, counts)| (counts[column] < slots_leave(counts[0])) == units);
         rows.map(|(volume, _)| volume / GIB).collect::<Vec<_>>()
     };
     assert_eq!(
         (binding(true), binding(false)),
         (vec![4, 16, 20], vec![64, 256, 1024])
     );
-    page.states(
+    let fewer = most - spared;
+    assert!((volumes.iter()).all(|(_, counts)| slots_leave(counts[0]) == counts[0] - fewer));
+    page.states(&format!(
         "In the column of 20,000 bytes the units bind on 4 GiB, on 16 GiB and on 20 GiB. From 64 GiB \
-         on the count is `keys_max`",
-    );
+         on the count is `keys_max` less {fewer}"
+    ));
+    page.states(&format!(
+        "On a full cache the floor's slots stay free: those {spared}, or one slot in {} of the entries where \
+         that is more, up to {}, so an owner of {} entries or more rests at most `keys_max` less {fewer} \
+         objects.",
+        grouped(share),
+        grouped(most),
+        grouped(share * most)
+    ));
+    let allowance = |volume: u64| {
+        let plan = planned(&configured(volume, 1024, EXTENT_PAYLOAD - 64, ENGINE_BYTES).unwrap());
+        let marks = plan.storage.volume().maintenance.expect("watermarks");
+        let largest = plan.storage.largest_geometry().total_units();
+        (marks.retired_units - 1, largest)
+    };
+    let ((small, charge), (full, _)) = (allowance(32 << 20), allowance(1024 * GIB));
+    assert_eq!((small % charge, full % charge), (0, 0));
+    page.states(&format!(
+        "The allowance is the units of {} objects of the largest size and one unit, or one payload unit in \
+         {} where that is more, up to the units of {} such objects and one unit: two journal blocks hold the \
+         REMOVE records of {} objects. Where the largest object is {} bytes the allowance reaches that \
+         value from {} payload units on.",
+        small / charge,
+        super::super::ALLOWANCE_SHARE,
+        full / charge,
+        2 * super::super::removes_a_block(),
+        grouped(EXTENT_PAYLOAD - 64),
+        grouped(super::super::ALLOWANCE_SHARE * (full + 1))
+    ));
 
     let example = sized(64 * GIB, most_keys(64 * GIB, 20_000), 20_000);
     page.states(&format!(
@@ -323,6 +360,18 @@ fn the_sizing_page_states_the_plan_s_figures() {
     page.states(&format!(
         "{} bytes an entry for the warm attach",
         super::super::WARM_AN_ENTRY
+    ));
+    let listed = planned(&configured(128 * GIB, 20_000_000, 1024, 4 * GIB).unwrap());
+    let (an_entry, a_region, region) = (8_u64, 4_u64, 256_u64);
+    let regions = listed.storage.geometry().payload_units().div_ceil(region);
+    let lists = an_entry * u64::from(listed.layout().entries) + a_region * regions;
+    let place = listed.place_bytes() as u64;
+    assert!(
+        (lists..=lists + 64).contains(&place),
+        "{place} bytes of lists for {lists} bytes of links and heads"
+    );
+    page.states(&format!(
+        "The lists take {an_entry} bytes an entry and {a_region} bytes for each {region} payload units"
     ));
     page.states(&format!(
         "{} bytes an entry for its copy of the cut, {} bytes for each unit of the checkpoint slot",
@@ -465,6 +514,18 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "bound a role's charges at {} bytes together",
         grouped((example.engine_budget + 2 * BUDGET) as u64)
     ));
+    let top = sized(GIB, 1_834_944, 1024);
+    page.states(&format!(
+        "at {} keys of {} bytes on 1 GiB the start's allowance is {} bytes and the three budgets hold {} bytes",
+        grouped(1_834_944),
+        grouped(1024),
+        grouped(top.allowance as u64),
+        grouped(top.budgets)
+    ));
+    assert_eq!(
+        top.budgets,
+        (top.engine_budget + top.allowance + top.headroom) as u64
+    );
     page.states(&format!(
         "an arena of {} bytes, {} pages of 2 MiB at a `registrant_max` of {registrants}",
         grouped(backing),
@@ -477,6 +538,128 @@ fn the_sizing_page_states_the_plan_s_figures() {
     page.states(&format!(
         "`HOST_ROLES_MAX` gives it as {HOST_ROLES_MAX}, and `standbys_per_host_max` bounds the standby \
          entries at {STANDBYS_PER_HOST_MAX} by default"
+    ));
+
+    // The same owner of two clients over a volume that states its two rates: an io2 volume of 16,000
+    // operations a second, whose bytes a second are those operations of 262,144 bytes.
+    let rated = Config {
+        clients: (2..4).map(client).collect(),
+        volume_iops: Some(16_000),
+        volume_bytes_per_sec: Some(16_000 * 262_144),
+        ..configured(GIB, 1024, 253_888, ENGINE_BYTES).unwrap()
+    };
+    let (rates, deadline) = (
+        (
+            rated.volume_iops.unwrap(),
+            rated.volume_bytes_per_sec.unwrap(),
+        ),
+        rated.limits.report_timeout(),
+    );
+    let raised = Plan::of(&rated, CpuSet::empty(), None).expect("the stated rates plan");
+    let shaped = raised.shaped();
+    let shape = shaped.shape;
+    page.states(&format!(
+        "For an io2 volume of {} operations and {} bytes a second, under a `report_deadline_us` of {}, the \
+         plan asks its driver for a table of {} commands: {} for reads, {} for writes, {} for the metadata \
+         command and {} for the reservation commands.",
+        grouped(rates.0),
+        grouped(rates.1),
+        grouped(deadline),
+        shape.table_depth,
+        shape.read_commands,
+        shaped.write_commands,
+        shape.metadata_commands,
+        rated.limits.commands()
+    ));
+    let caps = &raised.owner;
+    page.states(&format!(
+        "It holds {} gets and {} puts, {} request slots, and gives each of two clients a share of {} and a \
+         session {} slots.",
+        shaped.gets, shaped.puts, caps.request_slots, caps.peer_requests, caps.caps.slots
+    ));
+    page.states(&format!(
+        "At most {} writes stand open at the device at once, one for each put.",
+        shaped.open_writes
+    ));
+    // The client host page states what such a session takes of a client: its slots, and its gets among them.
+    let client_page = document("../../docs/client-host.md");
+    let session = format!(
+        "{} for an io2 volume on a driver that keeps {} commands, {} of them a client's gets.",
+        caps.caps.slots,
+        shape.table_depth,
+        caps.peer_requests - caps.peer_put_reserve
+    );
+    assert!(
+        flat(&client_page).contains(&session),
+        "the client host page states: {session}"
+    );
+    let pools = raised
+        .dataplane()
+        .arena
+        .validate()
+        .expect("the rated arena validates");
+    let backed = pools.backing_len() as u64;
+    assert_eq!(backed % huge, 0);
+    let count = |kind| pools.pool(kind).count;
+    page.states(&format!(
+        "Its arena holds {} read buffers and {} write buffers of {} bytes, {} maintenance buffers and {} \
+         receive buffers: {} bytes, {} pages of 2 MiB.",
+        count(crate::storage::PoolKind::ReadResponse),
+        count(crate::storage::PoolKind::ReceiveWrite),
+        grouped(u64::from(shape.buffer_bytes)),
+        count(crate::storage::PoolKind::Maintenance),
+        grouped(u64::from(count(crate::storage::PoolKind::PacketReceive))),
+        grouped(backed),
+        backed / huge
+    ));
+    // A driver that keeps 48 of the commands asked: the rule's result under its own queue, as the serving gate
+    // derives it.
+    let small = crate::storage::DriverGrant {
+        queue: 48,
+        transfer: shape.buffer_bytes,
+        report: Some(crate::storage::ReportShare::of(rated.limits)),
+    };
+    let kept =
+        crate::storage::AttachShape::derive(Some(DeviceKind::Ebs), &small, 8192, &raised.grant());
+    let kept = kept.expect("a driver of 48 commands");
+    assert_eq!(
+        (kept.read_buffers, kept.write_buffers),
+        (shaped.read_buffers, shaped.write_buffers),
+        "the same arena"
+    );
+    page.states(&format!(
+        "Where the driver keeps {} of them, the same owner attaches once and serves over the same arena with \
+         a table of {}: {} reads and {} writes, {} gets and {} puts.",
+        small.queue,
+        kept.shape.table_depth,
+        kept.shape.read_commands,
+        kept.write_commands,
+        kept.gets,
+        kept.puts
+    ));
+    let slower = Config {
+        volume_iops: Some(3_000),
+        volume_bytes_per_sec: Some(125 << 20),
+        ..rated.clone()
+    };
+    let bound = Plan::of(&slower, CpuSet::empty(), None).expect("a gp3 volume plans");
+    page.states(&format!(
+        "A volume of {} operations and {} bytes a second ends {} commands of {} bytes in half that deadline, \
+         and its table is {}.",
+        grouped(slower.volume_iops.unwrap()),
+        grouped(slower.volume_bytes_per_sec.unwrap()),
+        bound.depth(),
+        grouped(u64::from(bound.shaped().shape.buffer_bytes)),
+        bound.depth()
+    ));
+    let unstated = configured(GIB, 1024, 253_888, ENGINE_BYTES).unwrap();
+    let today = Plan::of(&unstated, CpuSet::empty(), None).expect("no rate plans");
+    page.states(&format!(
+        "With neither key the plan is the one this page states above: a table of {} commands, {} gets and \
+         {} puts.",
+        today.depth(),
+        today.shaped().gets,
+        today.shaped().puts
     ));
 
     let crowd = |clients: u8| Config {
@@ -536,32 +719,32 @@ fn the_sizing_page_states_the_plan_s_figures() {
          fills in flight meet none.",
         records[0], put.puts
     ));
-    // The owner scans up to `PASS` slot records per maintenance turn.
+    page.states(&format!(
+        "A put whose object finds no free run of units waits for one, at most {} ms, and keeps its place \
+         through the wait. The plan gives each put a waiting place, {} on `ebs` and `hdd`",
+        put.run_wait_us / 1_000,
+        put.run_waiters
+    ));
+    // The window reads up to `PASS` slots per maintenance turn.
     const PASS: u64 = crate::storage::WINDOW_PASS as u64;
     assert_eq!(put.run_waiters, put.puts);
     let widest = sized(4 * GIB, most_keys(4 * GIB, 4096), 4096);
     let slots = u64::from(widest.layout.entries);
-    let turns = u64::from(put.puts) * slots.div_ceil(PASS);
     page.states(&format!(
         "A put that finds no free run for its object waits for one, {} ms at the most, and each of the owner's \
-         {} puts may wait at once. A client's waiting puts hold places of that client's own share, so they \
+         puts, {} on `ebs` and `hdd`, may wait at once. A client's waiting puts hold places of that client's own share, so they \
          refuse no put of another client. Once the first put that waits has waited {} ms, no put behind it \
          takes a free run until it has its run or ends, so a put behind it can end at its own {} ms; while \
-         the owner's pass rests, having found no run to make, the puts behind it take free runs again. Where the \
-         pool's window makes the run, it does so in one pass over the slot \
-         records, {} a turn: {} turns over the {} slots of a plan with the most keys. The runs of {} puts that \
-         wait at once take {} turns, so from a turn of {} microseconds on the last of them gets no run inside \
-         its {} ms and ends `StoragePressure`.",
+         the owner finds no object to evict for the run, the puts behind it take free runs again. Where the pool's \
+         window makes the run, it reads the slots that start in one stretch of the volume, at most {} a turn, \
+         whatever the count of the slots: a plan with the most keys has {}. A put that has no run inside its {} ms \
+         ends `StoragePressure`.",
         put.run_wait_us / 1_000,
         put.puts,
         put.run_wait_us / 2_000,
         put.run_wait_us / 1_000,
         grouped(PASS),
-        slots.div_ceil(PASS),
         grouped(slots),
-        put.puts,
-        grouped(turns),
-        put.run_wait_us / turns + 1,
         put.run_wait_us / 1_000
     ));
     let on = |kind| {
@@ -589,15 +772,124 @@ fn the_sizing_page_states_the_plan_s_figures() {
         .maintenance
         .map(|marks| marks.low_units);
     assert_eq!((ebs.0, ebs.1, Some(ebs.2)), ((4, 2), (16, 16, 16), shared));
-    assert_eq!((nvme.0, nvme.1, nvme.2), (ebs.0, ebs.1, ebs.2));
+    assert_eq!((nvme.0, nvme.1, nvme.2), ((23, 11), (16, 16, 32), 4_349));
     assert_eq!((hdd.0, hdd.1, hdd.2), (ebs.0, ebs.1, ebs.2));
     page.states(&format!(
-        "The counts are those of an owner on each device kind, `ebs`, `nvme` and `hdd`, which holds {} puts \
-         in all.",
+        "The counts are those of an owner on the device kinds `ebs` and `hdd`, which holds {} puts in all.",
         hdd.0.0
     ));
+    let entry = crate::host::recover_reach_tests::mapped(DeviceKind::Nvme);
+    let two = Config {
+        clients: (2..4).map(client).collect(),
+        ..configured(GIB, 1024, 253_888, ENGINE_BYTES).unwrap()
+    };
+    let local = Plan::of(&two, CpuSet::empty(), Some(&entry)).expect("two clients plan on nvme");
+    let shaped = local.shaped();
+    let shape = shaped.shape;
     page.states(&format!(
-        "The caps are the same on each device kind. On a disk of the kind `hdd` that stands on the \
+        "The plan asks the driver for {} queue pairs and a table of {} commands: {} for reads, {} for writes \
+         and {} for the metadata command.",
+        local.spdk().queue_pairs,
+        shape.table_depth,
+        shape.read_commands,
+        shaped.write_commands,
+        shape.metadata_commands
+    ));
+    let caps = &local.owner;
+    page.states(&format!(
+        "It holds {} gets and {} puts, {} request slots, and gives each of two clients a share of {} and a \
+         session {} slots, {} of them for a client's puts.",
+        shaped.gets,
+        shaped.puts,
+        caps.request_slots,
+        caps.peer_requests,
+        caps.caps.slots,
+        caps.put.peer_puts
+    ));
+    page.states(&format!(
+        "At most {} writes stand open at the device at once: the {} write slots and the metadata slot.",
+        shaped.open_writes, shaped.write_commands
+    ));
+    let pools = local
+        .dataplane()
+        .arena
+        .validate()
+        .expect("the arena of the nvme plan validates");
+    let backed = pools.backing_len() as u64;
+    assert_eq!(backed % huge, 0);
+    let count = |kind| pools.pool(kind).count;
+    page.states(&format!(
+        "Its arena holds {} read buffers and {} write buffers of {} bytes, {} maintenance buffers and {} \
+         receive buffers: {} bytes, {} pages of 2 MiB.",
+        count(crate::storage::PoolKind::ReadResponse),
+        count(crate::storage::PoolKind::ReceiveWrite),
+        grouped(u64::from(shape.buffer_bytes)),
+        count(crate::storage::PoolKind::Maintenance),
+        grouped(u64::from(count(crate::storage::PoolKind::PacketReceive))),
+        grouped(backed),
+        backed / huge
+    ));
+    page.states(&format!(
+        "On `nvme` the owner takes {} datagrams in a poll and sends as many.",
+        caps.batch
+    ));
+    page.states(&format!(
+        "Each of the {} puts has a waiting place for a free run of units, as each of the {} puts has on \
+         `ebs` and `hdd`.",
+        caps.put.run_waiters, put.run_waiters
+    ));
+    assert_eq!(
+        shaped.maintain, 1,
+        "a turn's maintenance call is funded with the storage's least work, as on the other kinds"
+    );
+    page.states(&format!(
+        "Its low-unit mark is {} units where the mark of an owner of {} puts is {}",
+        grouped(nvme.2),
+        ebs.0.0,
+        grouped(ebs.2)
+    ));
+    let lowered = |queue: u32| {
+        let driver = crate::storage::DriverGrant {
+            queue,
+            transfer: shape.buffer_bytes,
+            report: None,
+        };
+        crate::storage::AttachShape::derive(Some(DeviceKind::Nvme), &driver, 8192, &local.grant())
+    };
+    let (half, least) = (
+        lowered(48).expect("a driver of 48 commands"),
+        lowered(24).expect("a driver of 24 commands"),
+    );
+    for kept in [&half, &least] {
+        assert_eq!(
+            (kept.read_buffers, kept.write_buffers),
+            (shaped.read_buffers, shaped.write_buffers),
+            "the same arena"
+        );
+    }
+    page.states(&format!(
+        "Where the driver keeps {} commands, the same owner attaches once and serves over the same arena \
+         with a table of {}: {} reads and {} writes, {} gets and {} puts. Where it keeps {}, the table is \
+         {}: {} reads and {} writes, {} gets and {} puts.",
+        half.shape.table_depth,
+        half.shape.table_depth,
+        half.shape.read_commands,
+        half.write_commands,
+        half.gets,
+        half.puts,
+        least.shape.table_depth,
+        least.shape.table_depth,
+        least.shape.read_commands,
+        least.write_commands,
+        least.gets,
+        least.puts
+    ));
+    assert!(
+        lowered(23).is_err(),
+        "a driver under the 24 commands of the kind's least shape"
+    );
+    page.states(&format!(
+        "The caps are the same on `ebs` and `hdd`. On a disk of the kind `hdd` that stands on the \
          instance's own controller, whose reads and writes \
          share one queue, the storage holds a fill's write back while a get's read command stands at the \
          device: one held write goes for each {} such commands that end, and every held write goes once {} \
@@ -1106,10 +1398,12 @@ fn the_sizing_page_states_the_plan_s_figures() {
     );
     let spare = u64::from(example.layout.entries) - most_keys(64 * GIB, 20_000);
     page.states(&format!(
-        "The layout's `entries` are `keys_max` and {spare} more: on a full cache those slots stay free"
+        "The layout's `entries` are `keys_max` and {spare} more. On a full cache the floor's slots stay free"
     ));
     assert_eq!(spare, 64);
-    page.states("so more of them rest, up to `keys_max`. Each count is the rule's upper bound");
+    page.states(
+        "so more of them rest, up to the slots the floor leaves. Each count is the rule's upper bound",
+    );
 
     let (wanted, owners) = (200_000_000_u64, 200_000_000_u64.div_ceil(example.rest));
     page.states(&format!(
@@ -1178,10 +1472,14 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let pool = arena.pool(crate::storage::PoolKind::Maintenance);
     let nvme = crate::storage::AttachShape::expected_grant(crate::bind::DeviceKind::Nvme);
     let (long, short, unit) = (u64::from(pool.buffer_len), u64::from(nvme), IO_UNIT as u64);
-    let share = plan.storage.volume().recovery.io;
+    let recovery = plan.storage.volume().recovery;
+    let share = recovery.io;
+    // The pool holds a buffer for each of the 16 reads a warm load keeps outstanding at the most, and the plan
+    // funds two windows of them, 24 output bytes for each input byte.
+    let funded = recovery.output_bytes / 24 / pool.buffer_len as usize;
     assert_eq!(
-        (pool.count, share.interval, share.owners),
-        (2, 1_000_000, 1)
+        (pool.count, funded, share.interval, share.owners),
+        (16, 2, 1_000_000, 1)
     );
     page.states(&format!(
         "in commands of the attach shape's length, {} bytes on an EBS volume and a rotating disk and {} \

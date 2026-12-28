@@ -564,6 +564,8 @@ mod ledger;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod lookup_deadline_oracle_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod place;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod place_claim;
 #[cfg(all(test, loom))]
 mod publication_model;
@@ -1189,7 +1191,9 @@ pub use device::{
     TornWriteFields, TransferLimits, UnitSource, VolatileWriteCache, completion_is_durable,
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-pub use device::{AttachShape, ShapeMember, ShapeRefusal};
+pub use device::{
+    AttachShape, DriverGrant, HostGrant, PUTS_MAX, ReportShare, ShapeMember, ShapeRefusal, Shaped,
+};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use device::{
     EbsStatistics, EndedPreempt, EndedRefusal, HolderRefusal, HostIdFailure, IdentityPart,
@@ -1317,6 +1321,8 @@ pub(crate) use recovery::io_share::BYPASSED as BYPASSED_SHARE;
 pub(crate) use recovery::io_share::IGNORE as IGNORE_SHARE;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::io_share::NO_RESERVE as NO_RESERVE_SHARE;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use recovery::label_tests::Reset as RootPlant;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::look::first as first_look;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -1365,6 +1371,8 @@ pub use tables::{SlotIndex, SlotState, TableInventory};
 pub(crate) use volume::Coded;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::Counted;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use volume::Counts;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::ENCODE_PANIC;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]

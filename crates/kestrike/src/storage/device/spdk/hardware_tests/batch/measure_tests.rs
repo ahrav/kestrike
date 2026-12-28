@@ -409,6 +409,8 @@ fn the_cell_s_bench_behind_an_unproven_stop_refuses_every_stretch_and_draw() {
         cycle: 4,
         bytes: batch.shape.bytes,
         depth: batch.shape.values().table_depth,
+        tick: batch.shape.tick(),
+        bounded: false,
         budget: ENGINE_BUDGET,
         unstopped: true,
         io: None,

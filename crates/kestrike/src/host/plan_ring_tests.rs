@@ -92,6 +92,8 @@ fn turned_under(keys: u64, changes: u64, stepping: Stepping) -> Turned {
 /// each publication raises it to its cut and `J`, so pass `k` cuts at `k * (J - LEAD)` and the record names
 /// capture `k + 1`, behind the open's.
 const LEAD: u64 = 32 + 1;
+/// The 1,027- and 4,099-block cases use a 128-block margin plus the one block admitted during a pass.
+const WIDE_LEAD: u64 = 128 + 1;
 
 #[test]
 fn a_tenure_of_single_reach_takes_200_changes_a_second_through_eight_regions_of_64_keys() {
@@ -121,7 +123,7 @@ fn a_tenure_of_single_reach_takes_200_changes_a_second_through_three_regions_of_
     );
     assert_eq!(
         (left.cut, left.capture),
-        (3 * (1_027 - LEAD), 4),
+        (3 * (1_027 - WIDE_LEAD), 4),
         "{left:?}"
     );
 }
@@ -135,7 +137,7 @@ fn a_tenure_of_single_reach_takes_200_changes_a_second_past_one_region_of_1_024_
         (4_099 + 2_000, &None, 0, &Exit::Stopped),
         "{left:?}"
     );
-    assert_eq!((left.cut, left.capture), (4_099 - LEAD, 2), "{left:?}");
+    assert_eq!((left.cut, left.capture), (4_099 - WIDE_LEAD, 2), "{left:?}");
 }
 
 /// A store that answers in 10 ms leaves 100 rounds between a Publish's answer and the step that raises the

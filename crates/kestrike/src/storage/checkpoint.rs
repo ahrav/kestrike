@@ -71,6 +71,7 @@ pub use super::recovery::checkpoint::{
 };
 use super::recovery::checkpoint::{Counted, Members, encode_counted};
 use super::recovery::delta::blocks as delta_blocks;
+pub use super::recovery::delta::removes_a_block;
 use super::recovery::delta_replay::{bytes as replay_bytes, region_end, replayed};
 pub use super::recovery::suffix::SuffixLimits;
 use super::recovery::suffix::widest_span;

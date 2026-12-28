@@ -23,6 +23,8 @@ type Stopped<'s> = &'s dyn Fn() -> bool;
 type Opener = Box<dyn Fn(Stopped<'_>) -> Result<Box<dyn PhysicalClock>, String>>;
 type Ticks = Box<dyn Fn() -> Option<u64>>;
 type Late = Box<dyn Fn() -> bool>;
+/// The bounds a run's owner ran under, then the product's own for the attached device.
+type Compared = (serde_json::Value, serde_json::Value);
 
 fn monotonic_ns() -> Option<u64> {
     crate::storage::os::clock_ticks(libc::CLOCK_MONOTONIC)
@@ -63,6 +65,7 @@ pub(crate) struct Clocks {
     notes: RefCell<Vec<Note>>,
     said: RefCell<Option<Result<(), String>>>,
     selected: Cell<Option<bool>>,
+    compared: RefCell<Option<Compared>>,
 }
 
 impl Clocks {
@@ -84,6 +87,7 @@ impl Clocks {
             notes: RefCell::new(Vec::new()),
             said: RefCell::new(None),
             selected: Cell::new(None),
+            compared: RefCell::new(None),
         }
     }
 
@@ -123,7 +127,10 @@ impl Clocks {
             let wait_us = waited.ok_or_else(|| Cut::new("clock"))? / 1_000;
             readers.push_back((clock, wait_us));
         }
-        Ok(())
+        match (self.late)() {
+            true => Err(Cut::new("limit")),
+            false => Ok(()),
+        }
     }
 
     pub(crate) fn noted(&self, label: Option<&'static str>) {
@@ -131,11 +138,14 @@ impl Clocks {
         self.notes.borrow_mut().push(Note { wait_us, label });
     }
 
-    pub(crate) fn read<D: Disk>(&self, volume: &RigVolume<'_, '_, D>) {
+    pub(crate) fn read<D: Disk>(&self, volume: &RigVolume<'_, '_, D>, closed: bool) {
         if !self.shipped() {
             return;
         }
         let read = binding::clock_said(&volume.report().clock);
+        if read.is_ok() && !closed {
+            return;
+        }
         let mut said = self.said.borrow_mut();
         *said = match said.take() {
             Some(Err(first)) => Some(Err(first)),
@@ -169,6 +179,11 @@ impl Clocks {
 
     pub(crate) fn selected(&self) -> Option<bool> {
         self.selected.get()
+    }
+
+    /// The objects of the run's last attach, or of the first attach whose two objects differ.
+    pub(crate) fn compared(&self) -> Option<Compared> {
+        self.compared.borrow().clone()
     }
 
     pub(crate) fn notes(&self) -> Vec<Note> {
@@ -279,6 +294,11 @@ impl<'a, R: CellRig<'a>> CellRig<'a> for Clocked<'_, '_, R> {
             }
         };
         let depth = self.rig.planner().table_depth;
+        let mut compared = self.clocks.compared.borrow_mut();
+        if (compared.as_ref()).is_none_or(|(ran, product)| ran == product) {
+            *compared = binding::compared(&mut volume, self.rig.arena());
+        }
+        drop(compared);
         let attached = Dry::attached(&mut volume);
         let admitted = binding::shape_admitted(storage, self.rig.arena(), &attached, depth);
         let earlier = self.clocks.selected.get().unwrap_or(true);

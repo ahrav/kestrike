@@ -234,7 +234,7 @@ pub enum SuccessorRule {
     /// the current one. At most one suffix is appended: it is of the current session, ends above the new cut and
     /// starts at or after the end of every prior suffix, or at or after the prior cut when the prior record holds no
     /// suffix, with a session above every prior suffix or, after a cut that drops every prior suffix, the last one's
-    /// session.
+    /// session. A successor that names no checkpoint keeps the ancestry it found or holds no suffix.
     Ancestry,
     /// The write drops or changes a recorded pair while the fence stays unchanged and the prior record marks the
     /// pair's entry as live, pins an ended entry with a pair outside the prior record, or, under an unchanged fence,
@@ -1524,6 +1524,9 @@ impl Record for ShardRecord {
         let renamed = prior.checkpoint.is_some()
             && self.checkpoint != prior.checkpoint
             && !self.names_own_session();
+        let unnamed = self.checkpoint.is_none()
+            && self.ancestry != prior.ancestry
+            && !self.ancestry.as_slice().is_empty();
         first_change(&[
             (self.shard != prior.shard, SuccessorRule::Identity),
             (self.pages != prior.pages, SuccessorRule::Pages),
@@ -1535,9 +1538,10 @@ impl Record for ShardRecord {
                 SuccessorRule::Checkpoint,
             ),
             (
-                !self
-                    .ancestry
-                    .extends(&prior.ancestry, self.cut, prior.cut, current),
+                unnamed
+                    || !self
+                        .ancestry
+                        .extends(&prior.ancestry, self.cut, prior.cut, current),
                 SuccessorRule::Ancestry,
             ),
         ])
@@ -3867,6 +3871,30 @@ mod tests {
             ..shard
         };
         assert_eq!(first.succeeds(&empty), Ok(()), "a first checkpoint");
+        // Adding the first suffix or extending the last suffix requires a named checkpoint.
+        let unnamed = ShardRecord {
+            ancestry: chain(&[suffix(10, 0, 3, 3)]),
+            ..empty
+        };
+        let lengthened = ShardRecord {
+            ancestry: chain(&[suffix(10, 0, 3, 5)]),
+            ..empty
+        };
+        assert_eq!(
+            unnamed.succeeds(&empty),
+            Err(SuccessorRule::Ancestry),
+            "a first suffix over a record that names no checkpoint"
+        );
+        assert_eq!(
+            lengthened.succeeds(&unnamed),
+            Err(SuccessorRule::Ancestry),
+            "a longer suffix over a record that names no checkpoint"
+        );
+        assert_eq!(
+            unnamed.succeeds(&unnamed),
+            Ok(()),
+            "an unchanged chain over a record that names no checkpoint"
+        );
         let whole = ShardRecord {
             ancestry: chain(&[suffix(10, 100, LSN_LIMIT + 1, LSN_LIMIT + 1)]),
             ..shard
