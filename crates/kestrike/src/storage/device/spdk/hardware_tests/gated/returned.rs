@@ -391,10 +391,6 @@ unsafe impl<D: Disk> Disk for Barred<D> {
         self.disk.attach_facts()
     }
 
-    fn writes_apart(&self) -> bool {
-        self.disk.writes_apart()
-    }
-
     fn write_lane(&mut self, lane: Option<(u32, u64)>) {
         self.disk.write_lane(lane);
     }

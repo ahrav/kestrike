@@ -3504,22 +3504,13 @@ fn a_lent_fill_s_header_that_waited_for_a_command_goes_as_its_list_at_the_next_e
     retire_all(&storage, &[k]);
 }
 
-fn apart<'s, 'a>(
-    storage: &'s Storage<TestPlatform>,
-    buffers: &'a super::device::BufferArena<TestPlatform>,
-) -> Device<'s, 'a> {
-    let dev = Device::new(storage, buffers);
-    dev.control.set_apart(true);
-    dev
-}
-
 const TILED: [(usize, usize); 3] = [(16_384, 16_384), (32_768, 8_192), (0, 16_384)];
 
 #[test]
 fn a_record_longer_than_one_command_tiles_its_extent_once_and_sends_its_first_segment_last() {
     let storage = wide(2, 8);
     let buffers = arena_with(8, 4);
-    let mut dev = apart(&storage, &buffers);
+    let mut dev = Device::new(&storage, &buffers);
     let crc = Crc32c::detect();
     let rows: [(usize, &[(usize, usize)]); 4] = [
         (16_000, &[(0, 16_384)]),
@@ -3544,8 +3535,7 @@ fn a_record_longer_than_one_command_tiles_its_extent_once_and_sends_its_first_se
             let locator = locator_of(&storage, &fill);
             let extent_len = locator.len_units() as usize * IO_UNIT;
             place(&storage, &dev.control, locator, &vec![0xEE; extent_len]);
-            let (tokens, sent_apart) =
-                (write_tokens(&dev.control).len(), dev.control.apart_writes());
+            let tokens = write_tokens(&dev.control).len();
             let mut lent = Vec::new();
             if road == 2 {
                 let fragments = cut(len, fill.lends(&dev.volume).unwrap());
@@ -3588,11 +3578,6 @@ fn a_record_longer_than_one_command_tiles_its_extent_once_and_sends_its_first_se
                 landed(&storage, &dev.control, locator, &submitted),
                 spans,
                 "len {len}, lent {lend}: each command's place and length, in the order of the submits"
-            );
-            assert_eq!(
-                dev.control.apart_writes() - sent_apart,
-                0,
-                "len {len}, lent {lend}: a driver's queue apart takes no command of a fill"
             );
             settle(&mut dev.volume, &dev.control);
             assert_eq!(

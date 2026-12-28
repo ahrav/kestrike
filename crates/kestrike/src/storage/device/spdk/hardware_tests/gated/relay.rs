@@ -71,18 +71,6 @@ unsafe impl<D: Disk> Disk for Sampled<D> {
         submitted
     }
 
-    unsafe fn submit_write_apart(
-        &mut self,
-        token: CommandToken,
-        device: DeviceRange,
-        memory: DmaRange,
-    ) -> Result<(), SubmitRefusal> {
-        // SAFETY: The caller must satisfy the inner driver's `submit_write_apart` preconditions for the unchanged `token`, `device`, and `memory`.
-        let submitted = unsafe { self.disk.submit_write_apart(token, device, memory) };
-        self.sample();
-        submitted
-    }
-
     unsafe fn submit_write_list(
         &mut self,
         token: CommandToken,
@@ -160,10 +148,6 @@ unsafe impl<D: Disk> Disk for Sampled<D> {
         self.disk.attach_facts()
     }
 
-    fn writes_apart(&self) -> bool {
-        self.disk.writes_apart()
-    }
-
     fn write_lane(&mut self, lane: Option<(u32, u64)>) {
         self.disk.write_lane(lane);
     }
@@ -229,16 +213,6 @@ unsafe impl<D: Disk> Disk for Relayed<D> {
     ) -> Result<(), SubmitRefusal> {
         // SAFETY: The caller must satisfy the capped driver's `submit_write` preconditions for the unchanged `token`, `device`, and `memory`.
         unsafe { self.disk.submit_write(token, device, memory) }
-    }
-
-    unsafe fn submit_write_apart(
-        &mut self,
-        token: CommandToken,
-        device: DeviceRange,
-        memory: DmaRange,
-    ) -> Result<(), SubmitRefusal> {
-        // SAFETY: The caller must satisfy the capped driver's `submit_write_apart` preconditions for the unchanged `token`, `device`, and `memory`.
-        unsafe { self.disk.submit_write_apart(token, device, memory) }
     }
 
     unsafe fn submit_write_list(
@@ -311,10 +285,6 @@ unsafe impl<D: Disk> Disk for Relayed<D> {
 
     fn attach_facts(&self) -> Option<&AttachFacts> {
         self.disk.attach_facts()
-    }
-
-    fn writes_apart(&self) -> bool {
-        self.disk.writes_apart()
     }
 
     fn write_lane(&mut self, lane: Option<(u32, u64)>) {
