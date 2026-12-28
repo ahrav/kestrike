@@ -11,6 +11,7 @@ use super::cell::clocked::{Clocks, Provider};
 use super::cell::commands::{Var, crosses, own_euid, within};
 use super::cell::device::{Bound, Spdk};
 use super::cell::inputs::{Inputs, Reader};
+use super::cell::journal::Word;
 use super::cell::measure::{
     Admitted, Claim, Concluded, Device, MARK_PAUSE, SEALED_FIVE, SEALED_WHOLE, Standing, Tenures,
     Untenured, admitted_alone, approved, begun, bind, clock_held, clock_us, collides, concluded,
@@ -826,6 +827,9 @@ fn measured(var: Var<'_>) -> i32 {
         notes: clocks.notes(),
         pool_bytes,
         concurrency: Some(concurrency),
+        serving: None,
+        fills_in_flight: Some(concurrency),
+        journal: Word::Closed,
     };
     let mut ended = cell_ended(
         (&inputs, kind_word),
