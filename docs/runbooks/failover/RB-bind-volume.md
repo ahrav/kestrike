@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 117 |
+| Revision | 118 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host on which the volume's controller reports the PCI pair `1d0f:8061`, a hardware lane's host included. Under kind `ebs` the tool binds a controller of the EBS model on that pair and on no other, and refuses one on another pair with `identity: kind-pci`, whose item in step 3's Deviation gives the stop: a virtualized instance showed `1d0f:8061`, and one bare-metal instance showed `1d0f:0065` on its data volume and `1d0f:0061` on its root volume. The entry conditions read that pair ahead of the stop of every service that opens the volume's namespace. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). A bind of an instance's NVMe disk, kind `nvme`, takes both options and has a section of its own, [The bind of an instance's NVMe disk](#the-bind-of-an-instances-nvme-disk), apart from step 3. Excludes a bind of kind `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals and the section on an ENI that the image's network service configures, and a release, whose procedure this runbook does not hold. The release of a host's build change across a mappings format step is item 6 of [RB-wave](RB-wave.md) step 9, made under the conditions of step 3's Rollback. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its command alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. Step U1 applies ahead of an upgrade of the binaries and holds no bind. The section The bind at boot serves a bind of each kind that the unit `crates/kestrike/kestrike-bind.service` makes again behind a reboot, by `kestrike-bind --earlier-boot`: it states the unit's install, its read-back, its ends and its removal, and it sends a line of a bind of kind `ebs` to step 3's Deviation; for a unit of kind `nvme` or `hdd` that ends `failed` it gives the escalation and no read or act of steps 1 to 3. |
@@ -919,13 +919,15 @@ What the read does not see:
   behind `kestrike-bind`; an inspector that prints another revision is of another build, and this read is made
   with the bind's; `unrecorded` in both lines shows nothing of either build),
   `kestrike-inspect bind-record --state-dir {bind_state_dir} --volume "$id" --address "$bdf"`, with `--eni` and the
-  command's `--eni` value where it gave one, exits 0 and prints four lines and no other: a `record:` line, a
-  `boot now:` line, and for step 1's address a `driver:` line that ends in `/vfio-pci` and an `override:` line. For
-  a bind that took the ENI it prints six: behind those four, the `driver:` line of the ENI's address, which ends in
-  `/vfio-pci` as well, and its `override:` line. The word prints a device's lines only for a record that the tool's
+  command's `--eni` value where it gave one, exits 0 and prints five lines and no other: a `record:` line, a
+  `boot now:` line, and for step 1's address a `driver:` line that ends in `/vfio-pci`, an `override:` line and a
+  `function:` line that reads `the one that the bind moved`. For
+  a bind that took the ENI it prints eight: behind those five, the `driver:` line of the ENI's address, which ends in
+  `/vfio-pci` as well, its `override:` line and its `function:` line, which reads the same. The word prints a device's lines only for a record that the tool's
   reader took, of this instance and this boot, that names the volume and the address given, and the ENI's lines only
-  for a record that names the ENI given. So the lines show a record the reader takes and each device on `vfio-pci`
-  at the moment of its read; they show nothing of who wrote the record or of a later moment. The word exits 0 behind
+  for a record that names the ENI given. So the lines show a record the reader takes, each device on `vfio-pci`
+  at the moment of its read and, by its `function:` line, at each address the function whose mark the bind
+  recorded; they show nothing of who wrote the record or of a later moment. The word exits 0 behind
   a record it refuses as well: the lines judge, and the exit status alone judges nothing.
 - **Timeout:** `{bind_wait}`, on the operator's clock, from the start of this step's command to its return; a new
   run of this step starts it again. Wait for the tool's `bound` line or a refusal's first line. The tool
@@ -1322,7 +1324,14 @@ What the read does not see:
     record names the ENI that `--eni` gave, and prints `record: names ENI` with `no read of its device` otherwise,
     for a bind that takes no ENI as well, and `record: names no ENI` with that ending where `--eni` was given and
     the record names none: say so in the escalation as well. The ENI's two lines are reads at the address the record
-    names for it, and show the function that stands there at the read. Each line is a read of its own moment, and
+    names for it, and show the function that stands there at the read. Behind a device's two lines the word
+    prints that device's `function:` line, which holds the mark that the record states for the device, the inode
+    number of its function's directory as the bind read it, to the one the host shows at the address:
+    `the one that the bind moved` where the two are equal, `another one than the bind moved` where they differ,
+    as behind a detach and an attach inside the boot that gave the address to another function,
+    `unread: the host shows no mark` where the word read none, as at an empty address or under a mount, and
+    `unstated: the record states no mark` for a record of format 4. The word compares the marks only behind
+    its check of the record's instance and boot, since a mark holds within its boot alone. Each line is a read of its own moment, and
     the tool can write between two of them: a `driver` line that holds `unread:` and ends in
     `No such file or directory` shows no driver link at its read, the device on no driver or no device at that
     address; one that ends in `/vfio-pci` or in the original driver shows the device there at its read, and an
@@ -1707,8 +1716,18 @@ What the read does not see:
        where it is made, has returned;
        where that cannot be kept, make
        no release and escalate. Exit 0 with the Expected invariant's
-       four lines, or six with `--eni`, each `driver:` line ending in `/vfio-pci`: the record's bind is in place; go on as
-       behind a bind that met its Expected invariant. Exit 0 with three lines, the last
+       five lines, or eight with `--eni`, each `driver:` line ending in `/vfio-pci` and each `function:` line
+       reading `the one that the bind moved`: the record's bind is in place; go on as
+       behind a bind that met its Expected invariant. Exit 0 with five lines, or eight with `--eni`, where a
+       `function:` line reads `another one than the bind moved`, whatever the `driver:` line of that address
+       holds: the bind does not stand, since the function that it moved left that
+       address and another stands there. Under item 3's two prerequisites and its hold, run item 3's command:
+       the release writes nothing at that address, prints for it the skip's line, which ends
+       `and whose address another PCI function holds, and removed the record`, and exits 0; then begin this
+       step again at step 1. Any other end of that release: make no further release, start no bind in that
+       directory, and escalate. A `function:` line that reads `unstated: the record states no mark` is the
+       line of a record of format 4: the read does not show whose function stands at the address, and the
+       `driver:` lines alone decide, as above. Exit 0 with three lines, the last
        `record: of another boot: no read of a device`: where the `nvme.volume=` of the `record:` line is
        `{volume_id}` in its `vol-` form, its `eni.id=` is this bind's ENI, or `none` for a bind that takes
        none, and the volume is attached to `{bind_host}`, bind over the record, as the sentences behind
@@ -1761,13 +1780,24 @@ What the read does not see:
     `bound` line of that bind, the `bdf` of its `nvme` binding, and make the read with `{volume_id}` and that
     address; where that line holds no address, escalate to `{escalation_owner}` with the refusal. The record
     is no source of the address the read holds it to. Make no release and start no bind in that
-    directory on this refusal, whatever the read prints, but for the two releases below, of a record of another
+    directory on this refusal, whatever the read prints, but for the releases below: the one of a record whose
+    `function:` line reads `another one than the bind moved`, and the two of a record of another
     boot. Where the read exits 0 and prints the Expected invariant's
-    lines and no other, four for a command without `--eni` and six for one with it, each `driver:` line ending in
-    `/vfio-pci`, the bind stands: the record is one the tool's reader takes, of this boot of this instance, it names
-    the volume, the address and the ENI that this command asked for, and each device it names is on `vfio-pci`.
+    lines and no other, five for a command without `--eni` and eight for one with it, each `driver:` line ending in
+    `/vfio-pci` and each `function:` line reading `the one that the bind moved`, the bind stands: the record is one the tool's reader takes, of this boot of this instance, it names
+    the volume, the address and the ENI that this command asked for, each device it names is on `vfio-pci`, and
+    the function at each address is the one whose mark the bind recorded.
     Keep the refusal and the read's output in this step's Evidence beside the bind's kept output, and go on as
     behind a bind that met its Expected invariant.
+    Where the read exits 0 and a `function:` line reads `another one than the bind moved`, whatever the
+    `driver:` line of that address holds, the
+    bind does not stand: the function that the bind moved left its address, as a volume that was detached
+    inside the boot does, and another function stands there, which another owner's bind or another program
+    can have moved to `vfio-pci`. The release of this record passes over that address by the rule that the
+    Rollback states for a record of format 5: it takes no device lock there, asks no other owner's record
+    about it, writes nothing at it, restores each other recorded device and removes the record. Behind its
+    skip's line and exit 0 this step begins again at step 1, with no name or address of its earlier run.
+    A `function:` line that reads `unread:` shows no mark at its read and is no answer of this list: escalate.
     Where the read exits 0 and prints three lines and no other, its `record:` line with the record's fields,
     `boot now:` and `record: of another boot: no read of a device`, the record is one the tool's reader takes, of
     this instance and of another boot than the running one, as a reboot leaves it in a state directory that it
