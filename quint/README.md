@@ -1717,10 +1717,9 @@ shard record then names the host owner at `E > 0` with nobody holding, and
 every restart's Report #1 refuses `refusedUnheld`. `Fresh::resume`
 (`failover/fresh_resume.rs`) completes such an acquisition, and the model
 takes the same path through the restart's processes. `host::recover` calls
-`Fresh::resume` only while the test build's switch in
-`failover/fresh_resume.rs` is set. A build that runs on a host holds that switch at the constant
-`false` and parks on the `Unheld` refusal. The model's cases change no
-switch.
+`Fresh::resume` behind every restart of shared reach that refuses `Unheld`, and
+parks on that refusal where a term of the resume's admission refuses on what it
+read.
 
 `restartReport1` refuses a restart whose own attach entry ended (`refused`)
 ahead of every other branch. On a live entry it gives a Report with nobody
@@ -1948,8 +1947,7 @@ generation, volume and owner at `E = 0`, attempt `p` ends `refused`, its
 request stays outstanding, and the start goes on as the next attempt under a
 bump of its own. That attempt activates only on its own acknowledged commit.
 Where the record names attempt 1 of that tenure, `p` ends `refused` with no
-activation, and the host's restart follows. The code takes that end only with
-the resume's switch set.
+activation, and the host's restart follows.
 `timeout` stands for the other ends: a read that shows another record, a store
 silent past the code's bound, and the end of the process.
 

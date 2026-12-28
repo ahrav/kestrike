@@ -828,16 +828,11 @@ fn a_restart_after_a_retained_refusal_retires_the_spare_and_after_a_failed_reten
         if after_fb {
             card.fail = Some("write");
         } else {
-            for arm in [
-                Arm::Pass,
-                Arm::Pass,
-                Arm::Pass,
-                Arm::Timeout { commit: true },
-            ] {
-                store.schedule(arm);
-            }
+            (0..3).for_each(|_| store.schedule(Arm::Pass));
+            lose_first_bump(&store, Arm::Hold);
         }
         let refused = run(&store, &mut plane(), &mut local, &mut card).unwrap_err();
+        store.release();
         assert_eq!(local.refused, !retain_fails);
         if retain_fails {
             let Check::Retention { original, error } = &refused.check else {
@@ -887,6 +882,28 @@ fn a_restart_after_a_retained_refusal_retires_the_spare_and_after_a_failed_reten
                 .value()
                 .state,
             VolumeState::Retired
+        );
+    }
+}
+
+#[test]
+fn a_restart_behind_a_first_bump_that_landed_at_once_finds_no_retention_and_nobody_holding() {
+    for retain_fails in [false, true] {
+        let store = store(shard_record(0), volume_record());
+        let log = Log::default();
+        let mut local = records(&log);
+        local.retain_fails = retain_fails;
+        let mut card = Card::new(&log);
+        (0..3).for_each(|_| store.schedule(Arm::Pass));
+        store.schedule(Arm::Timeout { commit: true });
+        let refused = run(&store, &mut plane(), &mut local, &mut card).unwrap_err();
+        assert_eq!((refused.check, refused.flip), (Check::Restart, None));
+        assert!(!local.refused);
+        assert_eq!(shard_now(&store), shard_record(1));
+        let restarted = restart_run(&store, &local, &mut card).unwrap_err();
+        assert_eq!(
+            (restarted.check, restarted.flip),
+            (restart::Check::Unheld, None)
         );
     }
 }
@@ -1550,7 +1567,20 @@ fn cases() -> Vec<Case> {
                 Arm::Timeout { commit: true },
             ],
             ..case(
-                "a bump of unknown outcome",
+                "a bump that landed behind its lost reply",
+                Check::Restart,
+                Flip::None,
+                1,
+            )
+        },
+        Case {
+            arms: [Arm::Pass; 3]
+                .into_iter()
+                .chain([Arm::Timeout { commit: false }])
+                .chain([Arm::Unavailable; SETTLE_ROUNDS])
+                .collect(),
+            ..case(
+                "a bump of unknown outcome behind which the store gives no answer",
                 Check::Bump(StoreError::Unknown),
                 Flip::Read,
                 1,
