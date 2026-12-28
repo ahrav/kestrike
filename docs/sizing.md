@@ -262,11 +262,14 @@ them ends `Failed`, each with status 7, whatever the other kind holds. A get
 that ended keeps its place until the owner's port has returned the buffers
 its bytes left in, so a client whose gets end faster than those buffers
 return meets that pressure with fewer gets in flight than its places. The
-caps are the same on each device kind. On a device of the kind `hdd`,
+caps are the same on each device kind. On a disk of the kind `hdd` that
+stands on the instance's own controller,
 whose reads and writes share one queue, the storage holds a fill's write
 back while a get's read command stands at the device: one held write goes
 for each 8 such commands that end, and every held write goes once 1,000 ms
-have passed since the first was held. A put keeps its place and its READY
+have passed since the first was held. An `hdd` volume of the EBS
+controller, as an `st1` volume is, holds no write back: a fill's write goes
+beside a standing read. On the disk a put keeps its place and its READY
 through that wait and ends by its own deadline. The count and the time start
 again behind each write that the count lets go, and held puts go in the
 order of their BEGINs, so where reads end at about 8 a second the last of
