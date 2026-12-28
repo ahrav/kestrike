@@ -38,7 +38,7 @@ impl Sizing {
         let unkeyed = |refusal: String| Refused { keys: &[], refusal };
         let config =
             configured(volume_bytes, keys_max, object_bytes, engine_bytes).map_err(unkeyed)?;
-        let plan = Plan::starting(&config, CpuSet::empty(), None)?;
+        let plan = Plan::of(&config, CpuSet::empty(), None)?;
         let charges = StorageCharges::of(&plan.storage, Some(&plan.index));
         let engine_charge = charges.ok().and_then(|charges| charges.total());
         let Some((engine_charge, rest)) = engine_charge.zip(rest(&plan.storage)) else {
@@ -115,7 +115,7 @@ pub(crate) fn unrated(mapped: &crate::bind::NvmeBinding) -> Result<Plan, Refused
     let unkeyed = |refusal: String| Refused { keys: &[], refusal };
     let engine_bytes = crate::host::config::ENGINE_BYTES;
     let config = configured(1 << 30, 1024, 253_888, engine_bytes).map_err(unkeyed)?;
-    Plan::starting(&config, CpuSet::empty(), Some(mapped))
+    Plan::of(&config, CpuSet::empty(), Some(mapped))
 }
 
 #[cfg(test)]

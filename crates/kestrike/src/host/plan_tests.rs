@@ -672,7 +672,7 @@ fn the_plan_of_each_kind_holds_the_rule_s_result_under_the_kind_s_one_grant_memb
 }
 
 #[test]
-fn a_start_with_no_rate_holds_the_ebs_shape_of_16_commands_and_one_that_states_a_rate_is_refused_by_both_keys()
+fn a_start_with_no_rate_holds_the_ebs_shape_of_16_commands_and_one_with_both_rates_the_table_of_192()
  {
     use crate::storage::Shaped;
     let shape = AttachShape {
@@ -696,7 +696,7 @@ fn a_start_with_no_rate_holds_the_ebs_shape_of_16_commands_and_one_that_states_a
     };
     let ebs = mapped(DeviceKind::Ebs);
     for entry in [None, Some(&ebs)] {
-        let plan = Plan::starting(&configured(), cpus(), entry);
+        let plan = Plan::of(&configured(), cpus(), entry);
         let plan = plan.unwrap_or_else(|refused| panic!("{entry:?}: {refused}"));
         assert_eq!(
             plan.shaped(),
@@ -711,47 +711,50 @@ fn a_start_with_no_rate_holds_the_ebs_shape_of_16_commands_and_one_that_states_a
             "{entry:?}"
         );
     }
-    let words = "no owner starts from a stated rate of its volume: the table a rate derives waits for the stop \
-                 that ends an owner's open writes ahead of the disable, and for its runs on a device; take both \
-                 keys out of the configuration, and the owner starts with the shape of its kind";
-    let refusal = Refused {
-        keys: &["volume_iops", "volume_bytes_per_sec"],
-        refusal: words.to_owned(),
-    };
-    let entries = [DeviceKind::Ebs, DeviceKind::Nvme, DeviceKind::Hdd].map(mapped);
-    for (operations, bytes) in [
-        (Some(16_000), Some(4_194_304_000)),
-        (Some(16_000), None),
-        (None, Some(4_194_304_000)),
-    ] {
-        let config = Config {
-            volume_iops: operations,
-            volume_bytes_per_sec: bytes,
-            ..configured()
-        };
-        let unmapped = Plan::starting(&config, cpus(), None).err();
-        assert_eq!(unmapped, Some(refusal.clone()), "{operations:?} {bytes:?}");
-        for entry in &entries {
-            let refused = Plan::starting(&config, cpus(), Some(entry)).err();
-            assert_eq!(
-                refused,
-                Some(refusal.clone()),
-                "{:?} {operations:?} {bytes:?}",
-                entry.kind
-            );
-        }
-    }
+    // 16,000 operations and 4,194,304,000 bytes a second end 800 commands of 262,144 bytes in half the Report
+    // deadline of 100 ms, so the queue of 192 bounds the table. 189 slots stand beside the metadata command and
+    // the two reservation commands; the 256 read buffers back 128 gets, the writes keep 61, and a put takes
+    // one of the 96 write buffers up to 32.
     let rated = Config {
         volume_iops: Some(16_000),
         volume_bytes_per_sec: Some(4_194_304_000),
         ..configured()
     };
-    let ruled = Plan::of(&rated, cpus(), None).map(|plan| plan.depth());
-    assert_eq!(
-        ruled,
-        Ok(192),
-        "the rule plans the rate that the start refuses"
-    );
+    for entry in [None, Some(&ebs)] {
+        let plan = Plan::of(&rated, cpus(), entry);
+        let plan = plan.unwrap_or_else(|refused| panic!("{entry:?}: {refused}"));
+        let shaped = plan.shaped();
+        assert_eq!(
+            (
+                shaped.shape.table_depth,
+                shaped.shape.read_commands,
+                shaped.write_commands
+            ),
+            (192, 128, 61),
+            "{entry:?}"
+        );
+        assert_eq!(
+            (shaped.gets, shaped.puts, shaped.open_writes),
+            (128, 32, 32),
+            "{entry:?}"
+        );
+        let tick = plan.tick();
+        assert_eq!(
+            (tick.submit_burst, tick.terminal_burst),
+            (192, 192),
+            "{entry:?}"
+        );
+    }
+    // The row of hdd follows no grant, and a local nvme drive sends no Report for a rate to bound.
+    for kind in [DeviceKind::Nvme, DeviceKind::Hdd] {
+        let entry = mapped(kind);
+        let [stated, unstated] = [&rated, &configured()].map(|config| {
+            let plan = Plan::of(config, cpus(), Some(&entry));
+            let plan = plan.unwrap_or_else(|refused| panic!("{kind:?}: {refused}"));
+            (plan.shaped(), plan.tick())
+        });
+        assert_eq!(stated, unstated, "{kind:?}");
+    }
 }
 
 #[test]

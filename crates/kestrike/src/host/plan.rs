@@ -261,10 +261,6 @@ const OPEN_WRITES: Option<u32> = None;
 /// The keys a shape's refusal names: the two rates stated of the volume, and the Report deadline the bound on
 /// the command table is computed under.
 const RATE: [&str; 3] = ["volume_iops", "volume_bytes_per_sec", "report_deadline_us"];
-const STATED: [&str; 2] = [RATE[0], RATE[1]];
-const RATE_WAITS: &str = "no owner starts from a stated rate of its volume: the table a rate derives waits for the \
-                          stop that ends an owner's open writes ahead of the disable, and for its runs on a device; \
-                          take both keys out of the configuration, and the owner starts with the shape of its kind";
 /// Fragments of a PUT's window, and of a session's.
 const WINDOW: u32 = 16;
 const RESERVE_UNITS: u64 = 1;
@@ -845,17 +841,6 @@ pub struct Plan {
 }
 
 impl Plan {
-    pub fn starting(
-        config: &Config,
-        recovery: CpuSet,
-        mapped: Option<&NvmeBinding>,
-    ) -> Result<Self, Refused> {
-        if config.volume_iops.is_some() || config.volume_bytes_per_sec.is_some() {
-            return Err(refused(&STATED)(RATE_WAITS.to_owned()));
-        }
-        Self::of(config, recovery, mapped)
-    }
-
     /// The plan of `config`, whose recovery helpers run on `recovery`.
     ///
     /// `mapped` is the entry the attach connects; `None` plans a shared volume.

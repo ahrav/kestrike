@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-attach-shape-follows-the-kind-held-to-the-grant-an-ebs-owner-starts-from-its-stated-rates",
+  "kind": "contract-change",
+  "changed": "The invariant of attach-shape-follows-the-kind-held-to-the-grant changes in one clause and keeps each other one. Before, an owner's start (Plan::starting) refused a configuration that stated either rate of its volume, by both keys and on every kind, and the rule's result under a stated rate stood in Plan::of and its cases alone. Now Plan::starting is gone, and the owner program and kestrike-inspect plan call Plan::of: a configuration that states both rates of an ebs volume starts with the rule's result under them, a table of 192 commands with 128 read commands, 61 write slots, 128 GETs, 32 PUTs and 32 open writes for 16,000 operations and 4,194,304,000 bytes a second on a driver that keeps 192 commands; one that states neither takes the kind's shape member for member, as before; a rate whose bound stands under the kind's table is refused by the rate's keys with both numbers, as Plan::of refused it before; and on hdd and on a local nvme drive the two keys move no member of the plan. The two grounds of the earlier refusal stand: a served owner's stop takes the terminals of its open commands ahead of the controller's disable (the record a-served-owners-stop-takes-the-terminals-of-its-open-commands-ahead-of-the-disable), and the campaign's device runs of the rated table and of that stop are recorded with the change. The case host::plan::tests::a_start_with_no_rate_holds_the_ebs_shape_of_16_commands_and_one_with_both_rates_the_table_of_192 replaces the case that held the refusal.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "attach-shape-follows-the-kind-held-to-the-grant"
+  }
+}
