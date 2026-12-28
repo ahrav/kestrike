@@ -176,9 +176,12 @@ impl Journal {
         self.published(rig, volume, true, (now, admit))
     }
 
+    pub(crate) fn moved(&self, storage: &Storage<TestPlatform>) -> bool {
+        self.stamp != Some(storage.suffix_stamp())
+    }
+
     pub(crate) fn certify(&mut self, storage: &Storage<TestPlatform>) -> Result<(), Cut> {
-        let stamp = storage.suffix_stamp();
-        if self.stamp == Some(stamp) {
+        if !self.moved(storage) {
             return Ok(());
         }
         let Store {

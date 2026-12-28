@@ -879,4 +879,56 @@ fn a_step_s_answer_hands_the_volume_its_certified_end_and_a_fill_behind_removals
     assert_eq!(volume.report().lends_checked, 0);
     stop(&mut rig, tenure).unwrap();
 }
+
+fn steps<'a, R: crate::storage::warm_cycle::Rig<'a>>(ops: &Local<'_, '_, 'a, R>) -> u64 {
+    let journal = ops.journal.as_deref().expect("the journal");
+    journal.counts().steps
+}
+
+#[test]
+fn a_turn_reads_the_clock_twice_around_a_step_of_the_store_and_a_turn_with_no_step_reads_none() {
+    let scratch = Scratch::new();
+    let arena = shape().cell_arena(TestPlatform::heap(4096));
+    let mut sim = Sim::shaped(&arena, &shape());
+    zero(&mut sim, scratch.path(), &shape()).unwrap();
+    let (tick, clocks) = clocks();
+    clocks.draw(1).unwrap();
+    let mut rig = Clocked::over(&mut sim, &clocks);
+    let storages = Storages::default();
+    let mut tenure = cold(&mut rig, scratch.path(), &storages);
+    let classes = shape().classes;
+    let mut journal = journaled(&mut rig, &mut tenure, bounds(8, 8), &tick).unwrap();
+    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &classes).unwrap();
+    ops.journal = Some(&mut journal);
+    let read = || super::ops::READINGS.with(Cell::get);
+    idled(&mut ops, 64);
+
+    let (mut turns, mut stepping) = (0_u64, 0_u64);
+    let (from, stepped) = (read(), steps(&ops));
+    for key in 0..KEYS {
+        let mut ended = Vec::new();
+        assert_eq!(ops.start(key, fill(key, 1)), None);
+        while ended.is_empty() {
+            let (ahead, steps_ahead) = (read(), steps(&ops));
+            ops.step(&mut ended);
+            let (readings, taken) = (read() - ahead, steps(&ops) - steps_ahead);
+            assert_eq!(readings, 2 * taken, "turn {turns} of fill {key}");
+            assert!(taken <= 1, "turn {turns} of fill {key}");
+            (turns, stepping) = (turns + 1, stepping + taken);
+            assert!(turns < 4096, "fill {key} ends");
+        }
+        assert_eq!(ended, [(key, Outcome::Acked)]);
+    }
+    assert!(stepping > 0, "the fills moved the suffix");
+    assert!(stepping < turns, "a turn with no step stands among them");
+    assert_eq!(steps(&ops) - stepped, stepping);
+    assert_eq!(read() - from, 2 * stepping);
+
+    idled(&mut ops, 64);
+    let (quiet, stood) = (read(), steps(&ops));
+    idled(&mut ops, 64);
+    assert_eq!((read(), steps(&ops)), (quiet, stood));
+    drop(ops);
+    stop(&mut rig, tenure).unwrap();
+}
 }

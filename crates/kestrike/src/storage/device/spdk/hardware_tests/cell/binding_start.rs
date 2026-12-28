@@ -2404,6 +2404,10 @@ impl Journal {
         match *self {}
     }
 
+    pub(crate) fn moved(&self, _storage: &Storage<TestPlatform>) -> bool {
+        match *self {}
+    }
+
     pub(crate) fn certify(
         &mut self,
         _storage: &Storage<TestPlatform>,

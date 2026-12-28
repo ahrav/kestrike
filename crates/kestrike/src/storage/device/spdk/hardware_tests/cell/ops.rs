@@ -660,7 +660,14 @@ pub(crate) struct Compared {
     pub(crate) ns: Option<u64>,
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static READINGS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 fn clock_ns() -> Option<u64> {
+    #[cfg(test)]
+    READINGS.with(|readings| readings.set(readings.get() + 1));
     crate::storage::os::clock_ticks(libc::CLOCK_MONOTONIC)
 }
 
@@ -1377,7 +1384,9 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
         self.reclaim();
         let _ = self.storage.certify(&mut budget());
         let _ = self.storage.service(&mut budget());
-        if let Some(journal) = self.journal.as_deref_mut() {
+        if let Some(journal) = self.journal.as_deref_mut()
+            && journal.moved(self.storage)
+        {
             let began = clock_ns();
             let stepped = journal.certify(self.storage);
             journal.lends(self.volume);

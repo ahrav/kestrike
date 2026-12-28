@@ -624,8 +624,12 @@ impl Arrival {
         }
         let state = &mut *self.state.borrow_mut();
         state.counts.turns += 1;
-        state.counts.out_turns += u64::from(buffers.cpu.is_some() && buffers.checks.out() > 0);
-        while let Some((place, checksum)) = buffers.checks.take() {
+        let out = buffers.checks.out();
+        state.counts.out_turns += u64::from(buffers.cpu.is_some() && out > 0);
+        for _ in 0..out {
+            let Some((place, checksum)) = buffers.checks.take() else {
+                break;
+            };
             match buffers.cpu {
                 Some(_) => state.counts.by_checker += 1,
                 None => state.counts.by_owner += 1,
