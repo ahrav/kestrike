@@ -1,6 +1,6 @@
-use super::case::{Case, mutation, owned, pairs, violation};
+use super::case::{Case, mutation, owned, pairs, violation, with};
 
-pub(super) const TARGET: &str = "Reopen.tla";
+pub(super) const TARGET: &str = "Recovery.tla";
 
 const COLD: &[(&str, &str)] = &[
     ("ColdOnly", "TRUE"),
@@ -61,8 +61,8 @@ const COLD_ACTIONS: &[&str] = &[
 
 fn case(name: &str, settings: &[(&str, &str)], coverage: &[&str]) -> Case {
     Case {
-        settings: pairs(settings),
-        ..Case::new(name, "Reopen.cfg", "ReopenMC", TARGET, coverage)
+        settings: with(&pairs(&[("ReopenMode", "TRUE")]), settings),
+        ..Case::new(name, "Recovery.cfg", "RecoveryMC", TARGET, coverage)
     }
 }
 

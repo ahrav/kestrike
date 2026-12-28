@@ -112,6 +112,8 @@ impl Case {
     }
 }
 
+/// Whether the runner and the judge credit `case` only behind TLC's back-to-state line
+/// ([`super::ends_in_lasso`]): a temporal violation of the loss fence or the reopen model.
 pub fn needs_lasso(case: &Case) -> bool {
     matches!(case.target.as_str(), loss_fence::TARGET | reopen::TARGET)
         && case.expected.starts_with("Error: Temporal property ")

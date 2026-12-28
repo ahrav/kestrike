@@ -261,6 +261,8 @@ fn a_counterexample_steps_through_the_mutation_and_ends_as_declared() {
     refused_rows(&rows);
 }
 
+/// A temporal violation of the loss fence or the reopen model credits only from a log whose trace closes with
+/// TLC's back-to-state line, naming a state of that trace.
 #[test]
 fn loss_fence_and_reopen_temporal_outcomes_credit_only_from_a_lasso() {
     let edit = |name: &'static str, to: &'static str| {

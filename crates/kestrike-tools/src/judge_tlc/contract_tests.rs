@@ -566,9 +566,8 @@ fn the_models_lists_equal_each_models_safety_conjuncts() {
         (
             changed(|declared| inner(declared, "models").insert("LifecycleMC.tla", texts(&[]))),
             "the registry's models name ['Device.tla', 'Identity.tla', 'Lifecycle.tla', \
-             'LifecycleMC.tla', 'LossFence.tla', 'Recovery.tla', 'Reopen.tla'], the models that define \
-             Safety are ['Device.tla', 'Identity.tla', 'Lifecycle.tla', 'LossFence.tla', \
-             'Recovery.tla', 'Reopen.tla']",
+             'LifecycleMC.tla', 'LossFence.tla', 'Recovery.tla'], the models that define Safety are \
+             ['Device.tla', 'Identity.tla', 'Lifecycle.tla', 'LossFence.tla', 'Recovery.tla']",
         ),
     ] {
         assert_eq!(Planted::registry(declared).refused(), sentence);
@@ -844,9 +843,8 @@ fn the_uncontrolled_lists_hold_each_models_unkilled_conjuncts() {
                 inner(declared, "uncontrolled").insert("LifecycleMC.tla", texts(&[]))
             }),
             "the registry's uncontrolled lists name ['Device.tla', 'Identity.tla', 'Lifecycle.tla', \
-             'LifecycleMC.tla', 'LossFence.tla', 'Recovery.tla', 'Reopen.tla'], the models that define \
-             Safety are ['Device.tla', 'Identity.tla', 'Lifecycle.tla', 'LossFence.tla', \
-             'Recovery.tla', 'Reopen.tla']",
+             'LifecycleMC.tla', 'LossFence.tla', 'Recovery.tla'], the models that define Safety are \
+             ['Device.tla', 'Identity.tla', 'Lifecycle.tla', 'LossFence.tla', 'Recovery.tla']",
         ),
         (
             changed(|declared| {

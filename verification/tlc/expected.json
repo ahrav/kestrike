@@ -10,10 +10,9 @@
     "Identity.tla": ["ExactBinding", "OneBindingPerHandle", "OneAdmission", "Capacity", "PutCaps", "ResultHasAdmission", "NoExpiredReplay", "NoCrossedReplay", "ExactRelease", "PublishedNeedsResult", "OrphanConservation"],
     "Lifecycle.tla": ["PublishedComplete", "PublishedNeedsResult", "PublishedClientBytes", "FailedMeansUnpublished", "SupplyAfterReady", "SourceCustody", "NoDataAfterEnd", "WriteCustody", "SuccessorIsolated", "HeaderLast", "OneDone", "ChunksVerified", "ReadHeld"],
     "LossFence.tla": ["FlipUnreachable", "BinderOrFlip", "FlipBehindDetaches", "DetachUnheld", "FlipOfAttempt", "FlipOnLive"],
-    "Recovery.tla": ["XBeforeV", "AckAfterX", "AdmissionNeedsEvidence", "RecoveredNeedsReplay", "AdmitAuthorized", "ServeFresh", "ReuseTwoProofs", "GenerationNeverReissued", "LateWorkKeepsIdentity", "UnknownIneligible", "ExcludedStayOut", "LiveAckIsNotExclusion", "LiveBindingFresh", "ExhaustionIsTyped", "ProtectedUntilObserved", "ReplayHonored"],
-    "Reopen.tla": ["NamedBehindRelease", "ClearWithinJournal", "ResetAfterSurvey", "OrderedReset"]
+    "Recovery.tla": ["XBeforeV", "AckAfterX", "AdmissionNeedsEvidence", "RecoveredNeedsReplay", "AdmitAuthorized", "ServeFresh", "ReuseTwoProofs", "GenerationNeverReissued", "LateWorkKeepsIdentity", "UnknownIneligible", "ExcludedStayOut", "LiveAckIsNotExclusion", "LiveBindingFresh", "ExhaustionIsTyped", "ProtectedUntilObserved", "ReplayHonored", "NamedBehindRelease", "ClearWithinJournal", "ResetAfterSurvey", "OrderedReset"]
   },
-  "uncontrolled": {"Device.tla": [], "Identity.tla": [], "Lifecycle.tla": ["SupplyAfterReady", "HeaderLast"], "LossFence.tla": [], "Recovery.tla": [], "Reopen.tla": []},
+  "uncontrolled": {"Device.tla": [], "Identity.tla": [], "Lifecycle.tla": ["SupplyAfterReady", "HeaderLast"], "LossFence.tla": [], "Recovery.tla": []},
   "type_kills": ["untyped-read-version"],
   "cases": {
     "ColdNoCleanVerify": {"outcome": "Error: Invariant NoCleanVerify is violated.", "invariants": ["TypeOK", "Safety", "NoCleanVerify"]},
