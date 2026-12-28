@@ -990,8 +990,7 @@ impl KeptLog {
     /// Puts `line`, which ends with its line feed, at the end of the log
     /// that stands in the slot, where the port's stage notes a line behind
     /// the environment's fill. A slot that holds none, as behind a take,
-    /// holds the line alone from here on, so the line goes to the next
-    /// taker and no noted line is lost.
+    /// holds the line alone until the next take or fill.
     pub(crate) fn note(&self, line: &str) {
         self.slot().get_or_insert_with(String::new).push_str(line);
     }
@@ -1041,10 +1040,11 @@ impl Native {
 
     /// Puts `line` where this start puts the environment's native log: at
     /// the end of the kept log where the start keeps one, with nothing
-    /// written, and through `write` where it keeps none. A start that keeps
-    /// the log writes it by its own rule, behind its release or through its
-    /// supervisor ahead of a park, so a line written here would stand
-    /// outside that rule and ahead of the log it belongs behind.
+    /// written, and through `write` where it keeps none. Of the starts that
+    /// keep the log, the program writes it by its own rule, and a linked
+    /// `start` and the C interface's start write no log that holds a noted
+    /// line, so a line written here would stand outside the start's rule
+    /// for its log.
     pub(crate) fn note(&mut self, line: &str, write: impl FnOnce(&str)) {
         match self.log.as_ref() {
             Some(kept) => kept.note(line),

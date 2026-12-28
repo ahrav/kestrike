@@ -4263,11 +4263,16 @@ fn the_stages_charge_the_caller_s_budget_to_its_limit() {
 /// A line the native stages note goes where their start puts the
 /// environment's native log. Stages that keep that log, as a hosted start's
 /// do, put the line at the end of the kept log and write nothing, and the
-/// start takes the line with the log. Stages that keep none hand the line to
-/// the write and keep nothing. Stages that wrote the line under a kept log
-/// would put it ahead of the log it stands behind and outside the rule by
-/// which their start writes that log; ones that kept it and wrote nothing
-/// where no log is kept, or dropped it, would lose the line.
+/// start takes the line with the log. The line stands in the slot itself,
+/// behind the environment's log: a sharer of the slot that takes it once,
+/// as a supervisor does ahead of a park, has the log first and the line
+/// behind it, and the stages then have none. Stages that keep none hand the
+/// line to the write and keep nothing. Stages that wrote the line under a
+/// kept log would put it ahead of the log it stands behind and outside the
+/// rule by which their start writes that log; ones that kept it and wrote
+/// nothing where no log is kept, or dropped it, would lose the line; and
+/// ones that kept noted lines beside the slot, for their own take alone,
+/// would hand the slot's sharer the log without them.
 #[test]
 fn the_native_stages_note_a_line_in_the_kept_log_or_write_it_where_none_is_kept() {
     let taken = |stages: &mut Native| Stages::<TestPlatform>::native_log(stages);
@@ -4278,6 +4283,17 @@ fn the_native_stages_note_a_line_in_the_kept_log_or_write_it_where_none_is_kept(
     keeping.note("second\n", |line| written.push(line.to_owned()));
     assert_eq!(written, [""; 0], "a write under a kept log");
     assert_eq!(taken(&mut keeping).as_deref(), Some("first\nsecond\n"));
+
+    let mut shared = Native::keeping_log();
+    shared.kept_log().keep("probe".to_owned());
+    shared.note("noted\n", |line| written.push(line.to_owned()));
+    assert_eq!(
+        shared.kept_log().take().as_deref(),
+        Some("probe\nnoted\n"),
+        "the slot's sharer takes the log without the noted line"
+    );
+    assert_eq!(written, [""; 0], "a write under a kept log");
+    assert_eq!(taken(&mut shared), None, "a log that goes out twice");
 
     let mut plain = Native::default();
     plain.note("first\n", |line| written.push(line.to_owned()));
