@@ -200,7 +200,9 @@ fn full_asked(
 fn full_journaled(kind: &'static str, facts: fn(u64) -> Option<AttachFacts>) -> (Plan, Ran) {
     use super::cell::shape::Record;
     use crate::storage::portable::scripted::ScriptedClock;
-    let (retired_units, concurrency) = (531, 8);
+    // The plan of the kind admits no more fills at once than its PUTs.
+    let puts = super::cell::binding::puts(kind).unwrap();
+    let (retired_units, concurrency) = (531, puts.min(8));
     let population = ruled(retired_units, concurrency) * 3 / 4;
     let text = full_workload(population, retired_units, concurrency);
     let (mut composed, mut plan) = full_plan(population, retired_units, concurrency);
