@@ -3,13 +3,13 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 77 |
+| Revision | 78 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
 | Entry conditions | One of the entry points below. |
 | Global abort | A step would run `init` on a state directory that ran before, edit the configuration or the directory file outside step 3's approved repair and step F2's approved key correction, change the owner or mode of the status key file or of `{state_dir}` outside step 3's approved repair, print, copy or edit that file's content, remove, replace or edit the entry `{state_dir}/watermark`, or send a mutating provider call by hand. |
-| Required access | `{state_dir}` and control of the unit `kestrike-reconciler` on `{reconciler_host}`; for the journal, which every branch of step 3 reads, membership of a group that reads the system journal on that host (`systemd-journal`, or `adm` where the host grants it), under which each `journalctl` command of the steps runs as printed and reads every unit's journal; `{ec2_read_role}`; `{report_viewer}`; for step 2's own read of the volume listing, a sudo rule on `{reconciler_host}` that allows exactly `/usr/local/bin/kestrike-reconciler verdict --config {config}` as `{reconciler_user}`, which the read role's one sudo rule does not, and, to route a run of it that exits 2 and to read whether `{config}` changed after the unit's start, the right to read the owner, group, mode and change time of `{config}` and the owner, group, mode, type and size of `{directory_file}` and of the files that `directory` and `status_key` of `{config}` name, with no read of the content of any of those three; for step 3's check of a kept copy of the configuration file behind an exit 2, a second sudo rule on `{reconciler_host}` that allows exactly `/usr/local/bin/kestrike-reconciler verdict --config {config}.kept` as `{reconciler_user}`, with the right to read `{config}` and that copy; for step 2's comparison of the listing counts with `pages` and for the paths that `directory` and `status_key` name, the right to read `{config}`, which holds no key, where a run loaded it: a `{config}` that a run refused is read by `stat` alone, since what stands at that path is then not known to be a configuration; for each repair and each start of step 3, write access to `{hold_file}`, the unit's lock and the record of its holds; for a repair in step 3, write access to `{config}`, or to `{directory_file}` under `{directory_lock}`, or the right to read and set the owner and mode of the status key file (the file `status_key` of `{config}` names), with no read of its content, or the right to read and set the owner and mode of `{state_dir}`, or the right to list the names of the file `{state_dir}/watermark` on its mount and to remove one other than the entry `{state_dir}/watermark`, inside `{state_dir}` or outside it; `{directory_file}`, the zone's directory lock `{directory_lock}` and `{key_custodian}` for steps F1 and F2; for the running-file record that step 3 takes behind a start, the access that the status reader entry of [RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares) states for that record. Step 3's check of the store table requires `{store_read_role}` for each run of step R1 whose rollback left the unit under another run's hold and for which no later checked start of that unit on that host is recorded. The record reads ahead of a removal from the list `disks` (step 3) require it as well. The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. On a host with no such install the read stops, as that section states. |
+| Required access | `{state_dir}` and control of the unit `kestrike-reconciler` on `{reconciler_host}`; for the journal, which every branch of step 3 reads, membership of a group that reads the system journal on that host (`systemd-journal`, or `adm` where the host grants it), under which each `journalctl` command of the steps runs as printed and reads every unit's journal; `{ec2_read_role}`; `{report_viewer}`; for step 2's own read of the volume listing, a sudo rule on `{reconciler_host}` that allows exactly `/usr/local/bin/kestrike-reconciler verdict --config {config}` as `{reconciler_user}`, which the read role's one sudo rule does not, and, to route a run of it that exits 2 and to read whether `{config}` changed after the unit's start, the right to read the owner, group, mode and change time of `{config}` and the owner, group, mode, type and size of `{directory_file}` and of the files that `directory` and `status_key` of `{config}` name, with no read of the content of any of those three; for step 3's check of a kept copy of the configuration file behind an exit 2, a second sudo rule on `{reconciler_host}` that allows exactly `/usr/local/bin/kestrike-reconciler verdict --config {config}.kept` as `{reconciler_user}`, with the right to read `{config}` and that copy; for step 2's comparison of the listing counts with `pages` and for the paths that `directory` and `status_key` name, the right to read `{config}`, which holds no key, where a run loaded it: a `{config}` that a run refused is read by `stat` alone, since what stands at that path is then not known to be a configuration; for each repair and each start of step 3, write access to `{hold_file}`, the unit's lock and the record of its holds; for a repair in step 3, write access to `{config}`, or to `{directory_file}` under `{directory_lock}`, or the right to read and set the owner and mode of the status key file (the file `status_key` of `{config}` names), with no read of its content, or the right to read and set the owner and mode of `{state_dir}`, or the right to list the names of the file `{state_dir}/watermark` on its mount and to remove one other than the entry `{state_dir}/watermark`, inside `{state_dir}` or outside it; `{directory_file}`, the zone's directory lock `{directory_lock}` and `{key_custodian}` for steps F1 and F2; for the running-file record that step 3 takes behind a start, the access that the status reader entry of [RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares) states for that record. Step 3's check of the store table requires `{store_read_role}` for each run of step R1 whose rollback left the unit under another run's hold and for which no later checked start of that unit on that host is recorded. The record reads ahead of a removal from the list `disks` (step 3) require it as well. `{host_change_record}`, with the right to read it, for each condition of steps 2 and 3 that rules out a mount, by the reading that [Parameters](README.md#parameters) states. The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. On a host with no such install the read stops, as that section states. |
 | Decision authority | `{oncall}`; `{oncall}` and `{approver}` for a repair of the configuration, of the directory file or of the owner and mode of the status key file or of the state directory in step 3, and for the removal of a second name of the watermark file there; `{oncall}` requests and `{approver}`, a different person, approves step F2. |
 | Highest effect and overlays | REVERSIBLE (a restart of the reconciler service, while the service only reads, as on this tree; step 3 states the limit); REVERSIBLE, TWO-PERSON-REQUIRED (a repair of the configuration, of the directory file or of the owner and mode of the status key file or of the state directory in step 3, or the removal of a second name of the watermark file there); step F2 REVERSIBLE, TWO-PERSON-REQUIRED (a key change) |
 | Execution ownership | `{oncall}` executes; `{approver}` observes step F2. |
@@ -588,7 +588,7 @@
   so each is read behind the entry it holds. Such a change moves with every entry made or removed in its
   directory, so this rule stops on an unrelated change there as well. Neither reading shows a mount made over a component, or taken
   off one, since the
-  start: where the host's change record does not rule one out, or a reading fails, `{config}` is not shown
+  start: where `{host_change_record}` does not rule one out, or a reading fails, `{config}` is not shown
   unchanged, and each place that takes a value of `{config}` by this comparison takes its stop. Take the start
   once ahead of the document read before the run, once behind that document and ahead of the run, and once
   behind the last document this comparison uses,
@@ -737,7 +737,7 @@
   `{config}` to have changed after the
   run as well where a component is a symbolic link, the name included, where one of those directories'
   changes reads at or above that reading less 1, where one of these readings fails, where a change is one that a
-  file server stamped and so no reading of the host's clock, and where the host's change record does
+  file server stamped and so no reading of the host's clock, and where `{host_change_record}` does
   not rule out a mount made over a component, or taken off one, since that reading. A file that its group
   or others could read was open to them: the report that step 3's case of a readable key file owes goes to
   `{escalation_security}` and `{key_custodian}`, with the owner and mode as found. The `stat` shows the file
@@ -1057,8 +1057,8 @@
     (`ProtectHome=yes` and `PrivateTmp=yes` in `kestrike-reconciler.service`). They count only where neither
     path passes one of those five directories, where one reply of
     `systemctl show -p RootDirectory -p RootImage -p MountImages -p ExtensionImages -p ExtensionDirectories -p BindPaths -p BindReadOnlyPaths -p TemporaryFileSystem -p InaccessiblePaths kestrike-reconciler`
-    prints each of the nine with no value, so that the unit puts no other tree at a path, and where the host's
-    change record rules out a mount made over a component, or taken off one, since the start. Record the file's
+    prints each of the nine with no value, so that the unit puts no other tree at a path, and where
+    `{host_change_record}` rules out a mount made over a component, or taken off one, since the start. Record the file's
     device and inode with the readings (`sudo stat -c '%d:%i' -- <file>`) and read the pair again immediately
     ahead of the repair, which acts only on the same pair. Where a
     reading fails or shows anything else, or a step of the wall clock behind the start is not ruled out, the
@@ -1559,8 +1559,12 @@
     the disk under `{state_dir}` where it named an error of the disk or no line stands;
     start once only when the original table is unchanged,
     `{state_dir}/watermark` is the file the service last wrote (no restore, snapshot or rename touched it since the
-    service started), and you have established, from the host's change record, that no mount covered the entry
-    since the service started. A readable file does not show this. Where the third condition stays open: keep the
+    service started), and you have established, from `{host_change_record}`, that no mount was made over the
+    entry or taken off it since the service started: the record covers the whole time from the service's start
+    to this reading, and no entry of that time names a mount made over, or taken off, `{state_dir}/watermark`,
+    `{state_dir}` or a directory above it, each by its resolved path where a component is a symbolic link.
+    A readable file does not show this. Where the third condition stays open, as on a host whose site keeps
+    no such record: keep the
     unit stopped and escalate to `{escalation_owner}` with the journal's line and the reading. A lost or replaced
     file, or a cause you cannot confirm:
     keep the unit stopped and follow [RB-store-degraded](RB-store-degraded.md#step-w1-restore-the-watermark-file).
@@ -1569,8 +1573,8 @@
     bytes under that name too, so it refuses the file
     ([the reconciler guide](../../agents/reconciler.md#state-directory)). An exit 3 with `Log` whose file reads a
     link count above 1 arrives here too, and its start keeps the `Log` branch's three conditions: the original table
-    is unchanged, no restore, snapshot or rename touched the file since the service started, and the host's
-    change record shows that no mount covered the entry since the service started. The refused file
+    is unchanged, no restore, snapshot or rename touched the file since the service started, and
+    `{host_change_record}` shows, by that branch's reading, that no mount was made over the entry or taken off it since the service started. The refused file
     decodes and holds every raise the service recorded, so it is the watermark to keep: restore nothing, run no
     `init`, and leave the entry `{state_dir}/watermark` itself as it is. Read the count
     (`sudo stat -c %h {state_dir}/watermark`) and the file's mount point
@@ -1607,6 +1611,18 @@
     A line that names a kept staging entry and holds that text as its cause arrives here as well, ahead of any
     move of the staging entry. The line shows neither a cover nor its absence. Restore nothing and run no `init`;
     keep the unit stopped and escalate to `{escalation_owner}` with the journal's line.
+  - 4 with `the mount of the file /proc/thread-self/fd/<n>/. or of its directory could not be read`: the open
+    of `{state_dir}` itself was refused, ahead of the directory's lock, of the staging sweep and of every read of
+    an entry. The service opened the directory, then opened the path of that descriptor in its own thread's
+    descriptor table, `/proc/thread-self/fd/<n>/.`, and compared the two. The line ends with
+    `the path reached another directory than the held one` where the path led elsewhere, as under a mount over
+    `/proc/thread-self/fd` in the unit's mount namespace, and with the failure's own error where the path's open
+    or the comparison failed. The line opens with `state directory <path>:`, the configured directory, and
+    `<n>` is a descriptor number of the service's process: look it up in no shell. The line shows no fault of
+    `{state_dir}` or of an entry in it. A line of this form that ends with `Too many open files (os error 24)`
+    is this branch's and takes no start: read the unit's descriptor limit by the `Log` branch's command and
+    add the reply to the escalation. Restore nothing and run no `init`; keep the unit stopped and escalate to
+    `{escalation_owner}` with the journal's line.
   - 4 with
     `the file watermark.tmp stands on another mount (mount ID <m>) than its directory (mount ID <n>)` or
     `the kernel reports no mount ID for the file watermark.tmp or for its directory` as the cause of a kept
@@ -1698,8 +1714,8 @@
     `{state_dir}` is read, moved or removed here: keep the unit stopped and escalate to `{escalation_owner}`
     with the line.
   - 4 with `Too many open files (os error 24)`, behind the path alone, behind the name of a status file, as
-    `status.json:`, or at the end of another cause than a kept staging entry's, whose branch stands
-    above: an open of the run met the unit's descriptor limit, at the start's opens in `{state_dir}` or at a tick's publish, and the line shows no damage of the directory. Read
+    `status.json:`, or at the end of another cause than a kept staging entry's or the descriptor path's
+    (`/proc/thread-self/fd/<n>/.`), whose branches stand above: an open of the run met the unit's descriptor limit, at the start's opens in `{state_dir}` or at a tick's publish, and the line shows no damage of the directory. Read
     the limit by the `Log` branch's command,
     `systemctl show -p LimitNOFILESoft -p LimitNOFILE kestrike-reconciler`, and the lines of the ended run
     ahead of the exit, as the branch below for any other exit status reads a run's own lines, by its
