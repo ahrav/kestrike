@@ -10939,3 +10939,39 @@ fn a_wrap_above_the_unit_test_of_a_tree_is_a_problem() {
     let kept = vec!["net::probe::".to_owned()];
     assert_eq!(net_library_of(&files), (vec![behind], kept));
 }
+
+/// A test that names a root macro itself goes to that root's target, whatever the `unit_test!` in scope
+/// says, so below a wrap no target keeps it.
+#[test]
+fn a_test_handed_to_a_root_macro_by_name_is_a_problem() {
+    let root = format!("{NET_ROOT}#[cfg(test)]\ntest_module! {{ mod probe; }}\n");
+    let problem = format!("{}probe.rs{}", super::NET, super::DIRECT);
+    let rows = [
+        ("crate::library_unit_test! { fn direct() {} }\n", true),
+        ("use crate::library_unit_test as kept;\n", true),
+        (
+            "// crate::library_unit_test!\n#[test]\nfn ordinary() {}\n",
+            false,
+        ),
+    ];
+    for (probe, refused) in rows {
+        let files = [
+            ("mod.rs", WRAPPER),
+            ("net/mod.rs", &*root),
+            ("net/probe.rs", probe),
+        ];
+        let expected = Vec::from_iter(refused.then(|| problem.clone()));
+        assert_eq!(net_library_of(&files), (expected, vec![]), "{probe}");
+    }
+}
+
+/// The crate's roots define the root macros by name, and no file beside them names one so.
+#[test]
+fn a_root_macro_named_outside_the_four_trees_is_a_problem() {
+    let scratch = Top::new();
+    assert_eq!(rule(&scratch, super::outside_keepers), [""; 0]);
+    let beside = with_net(&scratch).with_file_name("beside.rs");
+    fs::write(&beside, "crate::net_unit_test! { fn direct() {} }\n").expect("the file is written");
+    let problem = format!("crates/kestrike/src/beside.rs{}", super::DIRECT);
+    assert_eq!(rule(&scratch, super::outside_keepers), [problem]);
+}

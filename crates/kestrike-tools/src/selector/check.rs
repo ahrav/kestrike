@@ -4329,6 +4329,21 @@ fn net_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
 
 const LINKED: &str = " is a symbolic link, an entry whose target this check leaves unread";
 const OTHER_NAME: &str = " holds the words of a unit_test! definition under a name that does not end in .rs, a file this check leaves unread";
+const DIRECT: &str = " names a root macro other than through $crate, and a root macro hands a test to its own target, not to the one of the unit_test! in scope";
+
+/// `names_root` is true where an identifier of `text` ends in `_unit_test`, as the name of each root macro
+/// does, with no `$crate::` ahead of it. A `unit_test!` definition names its root macro behind `$crate::`,
+/// and [`unit_tests`] reads that form; another macro's body that holds it is read by neither.
+fn names_root(path: &Path, text: &str) -> bool {
+    text.contains("_unit_test")
+        && tokens_of(path, text).is_ok_and(|tokens| {
+            tokens.entries().iter().any(|entry| {
+                matches!(entry.kind(), Token::Ident { .. })
+                    && word(text, entry).ends_with("_unit_test")
+                    && !text[..entry.range().start].ends_with("$crate::")
+            })
+        })
+}
 
 struct Census {
     own: Vec<(String, Vec<UnitTest>)>,
@@ -4384,6 +4399,9 @@ fn own_unit_tests(
             let file = path.strip_prefix(directory).unwrap_or(&path);
             let file = file.to_string_lossy().into_owned();
             if rust_file(&path) {
+                if read(&path).is_ok_and(|text| names_root(&path, &text)) {
+                    unread.push((file.clone(), DIRECT));
+                }
                 if path != directory.join("mod.rs") && mounted(&file)? {
                     let items = unit_tests(&path, &rust_source(&path)?)?;
                     if !items.is_empty() {
@@ -4557,11 +4575,15 @@ fn outside_keepers(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     files.sort();
     let mut problems = Vec::new();
     for path in files {
+        let shown = path.strip_prefix(loaded.top).unwrap_or(&path);
+        let root = "\n::core::include!(\"mod.rs\");\n";
+        if read(&path).is_ok_and(|text| !text.contains(root) && names_root(&path, &text)) {
+            problems.push(text!(shown.display().to_string(), DIRECT));
+        }
         if !may_keep(&path) {
             continue;
         }
         if !unit_tests(&path, &rust_source(&path)?)?.is_empty() {
-            let shown = path.strip_prefix(loaded.top).unwrap_or(&path);
             problems.push(text!(shown.display().to_string(), OUTSIDE));
         }
     }

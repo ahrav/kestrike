@@ -871,7 +871,7 @@ A plain declaration stays lawful. Wrap one only where all of this holds:
 - The module compiles under `cfg(test)` alone, and no target that drops it
   uses an item of it or of a module below it, a method it adds to a type
   among them.
-- Neither it nor a module below it defines a `unit_test!`.
+- Neither it nor a module below it defines a `unit_test!` or names a root macro.
 - The declaration has no doc comment and one attribute, `#[cfg(test)]` or
   `#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]`, which
   the call keeps. One without an attribute, in a test-only file, gains
