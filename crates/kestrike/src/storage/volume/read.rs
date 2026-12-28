@@ -24,6 +24,7 @@ use super::super::record::{
     Crc32c, ExpectedHeader, HeaderMismatch, RecordIdentity, RecordLayout, RunningCrc, ZeroRuns,
     window_crc,
 };
+use super::hit_checks::{HitChecks, Lent, Settled};
 
 /// Identifies the reader for a read. Read records encode an absent holder as `u16::MAX`; [`Holder::new`] decodes that sentinel as `None`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -371,6 +372,8 @@ pub(super) struct ReadRecord<'a> {
     pub(super) holder: u16,
     /// The object's extent sequence, for an object of several extents; `start_unit`, `end` and the expected header's position and units describe its current extent.
     pub(super) sequence: Option<Sequence>,
+    /// `lent` retains the read's bytes while the checking thread still holds a job over them after `end`.
+    pub(super) lent: Option<Lent<ReadDone<'a>>>,
 }
 
 /// An object of several extents a read moves through in order. The read's right keeps the sequence's block and its extents fixed.
@@ -548,7 +551,38 @@ pub(super) enum Place {
 impl ReadRecord<'_> {
     /// Whether the table holds a command of this operation: the current command's or a command ahead's mapped token, or a submit whose driver call unwound.
     pub(super) fn outstanding(&self) -> bool {
-        self.token.is_some() || self.unmapped || self.ahead.tokens().next().is_some()
+        self.token.is_some()
+            || self.unmapped
+            || self.ahead.tokens().next().is_some()
+            || self.lent.is_some()
+    }
+
+    pub(super) fn end(&mut self, status: ReadStatus) {
+        let Self { stage, lent, .. } = self;
+        if let Stage::Verifying(verifying) = std::mem::replace(stage, Stage::Ending(status))
+            && verifying.done.is_out()
+        {
+            *lent = Some(verifying.done);
+        }
+    }
+
+    pub(super) fn settle(&mut self, hits: Option<&mut HitChecks>) -> bool {
+        let Some(hits) = hits else {
+            return false;
+        };
+        if self
+            .lent
+            .as_ref()
+            .is_some_and(|lent| !matches!(lent.settle(hits), Settled::Out))
+        {
+            self.lent = None;
+        }
+        let Self { stage, lent, .. } = self;
+        let verifying = match stage {
+            Stage::Verifying(verifying) => matches!(verifying.done.settle(hits), Settled::Out),
+            _ => false,
+        };
+        verifying || lent.is_some()
     }
 
     pub(super) fn newest(&self) -> &Command {
@@ -670,6 +704,7 @@ impl ReadRecord<'_> {
     pub(super) fn place(&self, closed: bool) -> Place {
         match self.stage {
             Stage::Verifying(_) | Stage::Ending(_) => Place::Ready,
+            Stage::Ended if self.lent.is_some() => Place::Ready,
             Stage::Next if self.unmapped => Place::Outside,
             Stage::Next if closed => Place::Ready,
             Stage::Next if self.granted => Place::Waiting,
@@ -710,7 +745,7 @@ pub(super) struct ChunkTables<'t> {
 }
 
 pub(super) struct Verifying<'a> {
-    pub(super) done: ReadDone<'a>,
+    pub(super) done: Lent<ReadDone<'a>>,
     /// Next chunk to verify; while the header is unverified, the header is the item in progress.
     pub(super) cursor: u32,
     /// Bytes of the item in progress already folded into `running`.
@@ -856,7 +891,7 @@ impl<'a> Verifying<'a> {
         let offset = expected.position.offset;
         let chunk = ValidatedChunk {
             range: bytes,
-            buffer: self.done.into_buffer(),
+            buffer: self.done.into_held().into_buffer(),
             window_len: layout.chunk_len(),
         };
         let verified = &tables.crcs[first as usize..upto as usize];

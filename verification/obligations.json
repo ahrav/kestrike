@@ -14754,6 +14754,36 @@
       "reference": "oracle/preservation.rs preserved over retention::retained_set, the retained set judge_retention requires restored; the miss stays legal in oracle::check, so safe misses pass the contract and fail this judgment"
     },
     {
+      "id": "hit-chunk-ring-returns-sums-behind-their-count-and-holds-a-job-s-bytes-until-it-is-back",
+      "property": "a-hit-s-arrived-bytes-stay-in-place-while-the-checking-thread-reads-them",
+      "transition": "the volume's owner hands the chunks of a read's arrived bytes to the ring of hit chunks (Lent::hand over HitChecks), one taker thread folds one chunk a call (HitTaker::step) and stores the chunk's sum and then the job's count, and the owner takes the sums back (Lent::settle), ends the read early, gives the bytes to their next writer, or hands the same place over again; the taker's drop ends the ring",
+      "invariant": "in the model, over the schedules of one owner and one taker within four preemptions: the owner reads a job's sums only behind the count that names the job's last chunk, and each sum is the fold of the job's own bytes; no write of a buffer races a read of it by the taker, where the buffer is written once its hold has seen the job back or the taker's drop, and where a hold that is dropped with its job out keeps its bytes from that writer; a place takes its next job only once the job before is settled, and the count the taker left for the earlier job does not read as the later job's; a taker that ends with a job out leaves the job to the owner, which reads Ended and then uses the bytes alone, and the ended ring takes no further job. LIMITS: one read slot, jobs of one or two chunks of one byte, one taker; the buffer is a model cell that the fold reads where production reads the read-response buffer through a raw pointer, and its return to the pool is a write of that cell; the volume's records, the read's stages and the device are not in the model, and the cases of storage::volume::hit_checks_tests cover them on the simulated device",
+      "job": "loom",
+      "module": "hit_checks_model",
+      "tests": [
+        "storage::volume::hit_checks_model::a_job_s_sums_come_back_behind_its_last_count_and_its_place_then_takes_the_next_job",
+        "storage::volume::hit_checks_model::a_hold_keeps_its_bytes_until_the_job_is_back_and_then_lends_them_again",
+        "storage::volume::hit_checks_model::a_hold_dropped_with_its_job_out_keeps_its_bytes_from_their_next_writer",
+        "storage::volume::hit_checks_model::a_place_takes_its_second_job_once_the_first_is_back",
+        "storage::volume::hit_checks_model::a_taker_that_ends_with_a_job_out_leaves_the_job_and_its_bytes_to_the_owner"
+      ],
+      "controls": [
+        {
+          "test": "storage::volume::hit_checks_model::negative_control_a_count_stored_ahead_of_its_sum_lets_the_owner_read_the_sum_early",
+          "violation": "a sum was read ahead of its write"
+        },
+        {
+          "test": "storage::volume::hit_checks_model::negative_control_a_hold_that_gives_its_bytes_back_with_the_job_out_lets_a_write_race_the_taker",
+          "violation": "Causality violation"
+        },
+        {
+          "test": "storage::volume::hit_checks_model::negative_control_a_place_given_a_second_job_with_the_first_out_mixes_their_sums",
+          "violation": "a place held two jobs"
+        }
+      ],
+      "reference": "the model's buffer cells, whose reads and writes loom orders, and the bytes the model put into each buffer, from which each expected sum is read by hand: the first byte and the second byte of the buffer the job named"
+    },
+    {
       "id": "host-agent-renews-the-silence-clock-for-eight-unserved-starts-and-exempts-a-parked-or-closing-row-while-fresh",
       "property": "host-health-unserved-starts-and-fresh-exemption; HostHealth; HOST-HEALTH",
       "transition": "host::agent::Agent::turn over an agent whose sync names this host the owner of a shard with its standby on another host: the Starting statuses of ten starts 10 s apart under the exit labels Refused and Rerun in turn, behind a Serving status; a second start 90 s behind the first and a third behind it; one incarnation that publishes a Recovering status with no tenure every 30 s for 600 s; two incarnations that each publish for 120 s and a third start; three starts that each follow the last by one restart grace; a second Starting status of one start; statuses of phase Recovering, Standby, Withdrawn and Serving of a ninth start, and eight more starts behind the Serving one; a Parked and a Closing row published once, published each second for 200 s, published every 3.7 s, read under a grace of 1 s, and published each second behind a ninth start; twelve and fourteen starts that the supervisor's core (host::supervise::Core) gives under the working backoff of 1 s doubling to 8 s, each ending at once or 8 s behind its start, with a second agent whose first sync falls at the ninth of them; a replayed status, a sync the detector refuses and a record whose attempt count rose, each behind nine starts; a record that names another active volume and then the first one again; nine waits of a standby and the sync that then names this host owner; a Parked or a Closing row behind which the core takes a stop request, no core runs, or each later start of the core ends with no status, with a new agent that takes the row at its first sync; a status that names another shard on the role's volume, ahead of the role's own start and behind it; a Serving status of a volume the record no longer names active and a Serving status that names no tenure; a sync that names this host standby behind nine starts, the wait's statuses and the sync that names this host owner again; a first status and a standing incarnation on a replacement volume whose number is at or below the old volume's last; two shards of one host; nine starts whose first status reads Recovering, Closing or Parked; a park behind nine starts that publishes every 3.7 s, read at each heartbeat time of a detector window of 1 s, 2 s and 3 s; a Serving status of a ninth start that a Withdrawn status replaces in the status cell, with the agent's take ahead of the replacement and behind it, and the supervisor's core over both publications; a role this host gains while it holds a sent nomination of the tenure one attempt below the record's, one it gains with no nomination or with a nomination of another tenure, and one that leaves and returns; and the reports the agent seals over a first and a second unserved start, that start's later reports and its progress, a served tenure, a first start behind a held end, and a role this host does not own",
