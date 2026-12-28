@@ -5817,14 +5817,18 @@ fn failed_under(budget: usize) -> (String, Vec<String>) {
 /// The words' budget holds the program's own client behind the stages:
 /// the release board, the polling side's storage, the source slots, the
 /// routes and the driver with its engine client charge it too, and the
-/// whole is held at load. A budget of exactly what the entries and the
-/// bring-up's stages charge is refused as the configuration's, with no
-/// stage called: the limit holds those bytes, and the release board, the
-/// first charge of the runtime's `Memory` stage, is the first part past
-/// it. The budget one byte below the least that comes up is refused the
-/// same way, naming the upload core, the last charge of the runtime's
-/// `Driver` stage. The bytes between the two budgets, the client's whole
-/// charge, stay below 64 KiB for the cases' eight source buffers.
+/// whole is held at load. The whole is measured: the budget's own count
+/// where a start of the words' configuration returns under the words' own
+/// roomy budget, which each constructor debits. The public sum of that
+/// configuration equals it, the program started with it as its engine
+/// budget comes up, and the budget one byte below it is refused as the
+/// configuration's, naming the upload core, the last charge of the
+/// runtime's `Driver` stage. A budget of exactly what the entries and the
+/// bring-up's stages charge is refused the same way, with no stage called:
+/// the limit holds those bytes, and the release board, the first charge of
+/// the runtime's `Memory` stage, is the first part past it. The bytes
+/// between the two budgets, the client's whole charge, stay below 64 KiB
+/// for the cases' eight source buffers.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -5836,27 +5840,21 @@ fn a_budget_that_holds_the_stages_and_not_the_client_s_memory_is_refused_at_load
     let (_, roomy) = start_with("serve", &state, ROUTED, &[]);
     let hosted = roomy.hosted(&credential());
     let sum = hosted.engine_bytes_needed();
+    // The whole, measured apart from the sum: what the words' configuration has charged its budget where its start returns, under the words' own budget and over the scripted stages the program's starts run over.
+    let quiet = |_: &bringup_tests::Script| -> Box<dyn FnMut(u64)> { Box::new(|_| {}) };
+    let latch = bringup_tests::process_latch();
+    let measured = bringup_tests::hosted_start(hosted.clone(), latch, quiet);
+    let measured = measured.expect("the words' configuration starts under its own budget");
+    let whole = measured.charged();
+    measured.stop();
+    assert_eq!(sum, Ok(whole), "the public sum is what the start charges");
     let (_, charged) = (hosted.validate())
         .expect("the fixture's words pass")
         .table();
     let stages = charged.budget.used() + bringup_tests::charges(1).iter().sum::<usize>();
     let _ = std::fs::remove_dir_all(&state);
-    // The least budget whose start comes up, which every larger budget does too.
-    let (mut low, mut high) = (stages, 1_usize << 24);
-    while low < high {
-        let mid = low + (high - low) / 2;
-        if failed_under(mid).0 == "none" {
-            high = mid;
-        } else {
-            low = mid + 1;
-        }
-    }
-    let whole = low;
-    assert_eq!(
-        sum,
-        Ok(whole),
-        "the public sum is the least budget that comes up"
-    );
+    let (failed, said) = failed_under(whole);
+    assert_eq!(failed, "none", "a budget of {whole}: {said:?}");
     let (failed, said) = failed_under(stages);
     assert_eq!(failed, "unstarted", "a budget of {stages}");
     let refusal = format!("EngineBudgetExceeded {{ limit: {stages}, used: {stages}, ");
