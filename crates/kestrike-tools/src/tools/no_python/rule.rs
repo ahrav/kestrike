@@ -2502,7 +2502,7 @@ pub fn listed(source: &str, spare: &mut usize) -> Option<Result<Vec<(String, Str
 
 #[cfg(test)]
 mod tests {
-    use super::{Finding, Spent, bounded, forms};
+    use super::{Finding, Spent, bounded, forms, shells};
     use crate::heap::limited;
 
     /// `forms` gives, for a shell text in a file whose name ends in `.rs`, the lines that the
@@ -2546,9 +2546,12 @@ mod tests {
     /// room holds the charges of the 128 findings of a line and none for the shell finding: a
     /// charge is the size of a finding, 32 bytes for the allocator's record of each of its two
     /// buffers, and the bytes it copies. A path longer than the limit ends an entry whose name
-    /// is a Python file's, and one whose first line names an interpreter, the same way, with
-    /// no charge. A reading that extends the list by the shell finding, or copies such a path,
-    /// with no reservation ends the test executable at the refused request.
+    /// is a Python file's, one whose name is a shell file's, and one whose first line names an
+    /// interpreter, the same way, with no charge, and a shell file's path as long as the limit
+    /// is its finding. The range check asks `shells` alone for a shell finding, and a limit of
+    /// one byte less than a finding refuses the finding's place there, with no charge. A reading
+    /// that extends the list by the shell finding, or copies such a path, with no reservation
+    /// ends the test executable at the refused request.
     #[test]
     fn a_refused_place_of_a_shell_finding_and_a_refused_copy_of_a_path_are_a_spent_room() {
         let limit = 128 * size_of::<Finding>();
@@ -2577,30 +2580,12 @@ mod tests {
             read(&long[..limit + 1], Some(script)),
             (Err(Spent::Room), 0)
         );
-    }
-
-    /// The copy of the path of a shell finding stands behind a reservation that can fail, ahead
-    /// of the finding's charge. The path ends in `.sh` and is 3 bytes longer than the limit,
-    /// which is the bytes of the four places that a list's first request asks for, so the copy
-    /// is the one request that the limit refuses. The entry ends with the cause of a spent
-    /// room, and the room holds what it held. With no limit the same path is the shell finding,
-    /// and the room holds its charge: the size of a finding, 32 bytes for the allocator's
-    /// record of each of two buffers, and the bytes of the path. A reading that copies the path
-    /// by an allocation that aborts ends the test executable at the refused request, and one
-    /// that charges the finding ahead of the copy leaves the room short of the charge.
-    #[test]
-    fn a_refused_copy_of_a_shell_finding_s_path_is_a_spent_room_with_no_charge() {
-        let limit = 4 * size_of::<Finding>();
-        let path = [vec![b'a'; limit], b".sh".to_vec()].concat();
+        let long = [vec![b'a'; limit], b".sh".to_vec()].concat();
+        assert_eq!(read(&long, None), (Err(Spent::Room), 0));
+        assert_eq!(read(&long[3..], None), (Ok(1), (record + limit) as u64));
         let mut room = u64::MAX;
-        let refused = limited(limit, || bounded(&path, None, &mut room));
+        let refused = limited(size_of::<Finding>() - 1, || shells(path, b"", &mut room));
         assert_eq!((refused, room), (Err(Spent::Room), u64::MAX));
-        let granted = bounded(&path, None, &mut room);
-        let charge = (size_of::<Finding>() + 2 * 32 + path.len()) as u64;
-        assert_eq!(
-            (granted, u64::MAX - room),
-            (Ok(vec![Finding::Shell(path)]), charge)
-        );
     }
 
     /// The copy of a finding's line stands behind a reservation that can fail, and a line
