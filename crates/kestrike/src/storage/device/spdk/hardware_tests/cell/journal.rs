@@ -72,6 +72,10 @@ impl Refusals {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Counts {
     pub(crate) records: u64,
+    /// The bytes of the fills that the journal's tenure staged, the refused ones among them.
+    pub(crate) staged_bytes: u64,
+    /// The bytes of the fills that were acknowledged.
+    pub(crate) acked_bytes: u64,
     pub(crate) passes: u64,
     pub(crate) publications: u64,
     pub(crate) quarantined: u64,
@@ -145,6 +149,8 @@ impl Reading {
         serde_json::json!({
             "blocks": blocks.map(|(now, then)| now.saturating_sub(then)),
             "records": now.records.saturating_sub(then.records),
+            "fill_bytes_staged": now.staged_bytes.saturating_sub(then.staged_bytes),
+            "fill_bytes_acknowledged": now.acked_bytes.saturating_sub(then.acked_bytes),
             "publications": now.publications.saturating_sub(then.publications),
             "passes": now.passes.saturating_sub(then.passes),
             "quarantined": now.quarantined.saturating_sub(then.quarantined),

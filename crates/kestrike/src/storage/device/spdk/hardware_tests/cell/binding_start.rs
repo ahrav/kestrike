@@ -2343,7 +2343,11 @@ impl Journal {
         match *self {}
     }
 
-    pub(crate) fn acked(&mut self, _records: u64) {
+    pub(crate) fn acked(&mut self, _records: u64, _bytes: u64) {
+        match *self {}
+    }
+
+    pub(crate) fn staged(&mut self, _bytes: u64) {
         match *self {}
     }
 

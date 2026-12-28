@@ -215,8 +215,13 @@ impl Journal {
         self.counts
     }
 
-    pub(crate) fn acked(&mut self, records: u64) {
+    pub(crate) fn acked(&mut self, records: u64, bytes: u64) {
         self.counts.records = self.counts.records.saturating_add(records);
+        self.counts.acked_bytes = self.counts.acked_bytes.saturating_add(bytes);
+    }
+
+    pub(crate) fn staged(&mut self, bytes: u64) {
+        self.counts.staged_bytes = self.counts.staged_bytes.saturating_add(bytes);
     }
 
     pub(crate) fn record(&self) -> &ShardRecord {

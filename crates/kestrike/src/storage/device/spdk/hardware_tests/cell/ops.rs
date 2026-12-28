@@ -532,6 +532,8 @@ pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     pub(crate) again: bool,
     offered: Vec<(u64, Request)>,
     ended: Option<String>,
+    /// The bytes of the fills in `settling`, which an acknowledgment over an open journal counts.
+    settling_bytes: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -599,6 +601,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             again: false,
             offered: Vec::new(),
             ended: None,
+            settling_bytes: 0,
         })
     }
 
@@ -736,6 +739,9 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         match reserved {
             Ok(fill) => {
                 self.staged += content.len();
+                if let Some(journal) = self.journal.as_deref_mut() {
+                    journal.staged(content.len() as u64);
+                }
                 self.fills.push(Filling {
                     id,
                     request,
@@ -829,7 +835,8 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                 body,
                 ..
             } = self.fills.remove(at);
-            self.staged -= body.len();
+            let bytes = body.len();
+            self.staged -= bytes;
             drop(body);
             self.departed = true;
             if matches!(stage, Stage::Failed) {
@@ -841,6 +848,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                 Ok(lease) => {
                     drop(lease);
                     self.settling.push(id);
+                    self.settling_bytes = self.settling_bytes.saturating_add(bytes as u64);
                     super::holds::published(id);
                 }
                 Err(FillPublishError::History) => {
@@ -1118,7 +1126,7 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
             Some(journal) => {
                 let outcome = recorded(live, journaled, metadata);
                 if outcome == Outcome::Acked {
-                    journal.acked(self.settling.len() as u64);
+                    journal.acked(self.settling.len() as u64, self.settling_bytes);
                 }
                 Some(outcome)
             }
@@ -1127,6 +1135,7 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
         if let Some(outcome) = outcome {
             debug_assert!(self.settling.is_empty() || self.marks.retired());
             ended.extend(self.settling.drain(..).map(|id| (id, outcome)));
+            self.settling_bytes = 0;
         }
     }
 }

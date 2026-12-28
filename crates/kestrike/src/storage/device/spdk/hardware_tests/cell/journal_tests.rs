@@ -425,7 +425,12 @@ fn held_journal_writes_refuse_fills_by_the_queue_and_the_load_takes_them_later()
         ..refusals
     };
     assert_eq!(others, Refusals::default());
-    assert_eq!(journal.counts().records, acked + 1);
+    let counts = journal.counts();
+    assert_eq!(counts.records, acked + 1);
+    let object = classes[0].staged() as u64;
+    assert_eq!(counts.acked_bytes, counts.records * object);
+    let refused = refusals.queue + refusals.unread;
+    assert_eq!(counts.staged_bytes, (counts.records + refused) * object);
     stop(&mut rig, tenure).unwrap();
 }
 
