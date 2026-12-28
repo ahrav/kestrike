@@ -1068,3 +1068,66 @@ fn native_hugepage_node_shortage_fails_at_populate() {
     assert_eq!(failure.retained, None);
     assert_eq!(log.ranges(Op::Unmap).len(), 1);
 }
+
+#[test]
+fn an_arena_over_a_held_start_maps_the_file_named_arena_and_refuses_another_page_size() {
+    let scratch = crate::bind::ScratchStart::new("arena-held");
+    let start = || scratch.lock.held_start(scratch.pool()).unwrap();
+    let validated = config(node_mask(&[0])).validate().unwrap();
+    let entries = |held: &crate::bind::HeldMemory| {
+        let stands = held.stands().unwrap();
+        (stands.files, stands.bytes)
+    };
+
+    let early = start().paged(TWO_MIB as u64);
+    let (platform, log) = heap();
+    let envelope = BufferArena::initialize_held(&validated, &early, platform, &mut budget(0));
+    assert!(envelope.is_err() && log.calls(Op::MapHuge(HugepageSize::TwoMiB)).is_empty());
+    assert!(
+        early.made().is_none(),
+        "a refusal ahead of the mapping makes no directory"
+    );
+
+    let unpaged = start();
+    let (platform, log) = heap();
+    let failure = BufferArena::initialize_held(&validated, &unpaged, platform, &mut budget(CHARGE))
+        .unwrap_err();
+    let unsized_page = ArenaFailure {
+        error: InitError::Os {
+            phase: InitPhase::Map,
+            region: Region::Buffers,
+            code: OsCode(libc::EINVAL),
+        },
+        retained: None,
+    };
+    assert_eq!(
+        failure, unsized_page,
+        "a directory that states no hugepage size"
+    );
+    assert!(log.calls(Op::MapHuge(HugepageSize::TwoMiB)).is_empty());
+    assert_eq!(entries(unpaged.made().unwrap()), (0, 0));
+
+    let paged = start().paged(TWO_MIB as u64);
+    let (platform, log) = heap();
+    let mut charged = budget(CHARGE);
+    let arena = BufferArena::initialize_held(&validated, &paged, platform, &mut charged).unwrap();
+    let held = paged.made().unwrap();
+    assert_ne!(held.path(), unpaged.made().unwrap().path());
+    assert_eq!(log.calls(Op::MapHuge(HugepageSize::TwoMiB)).len(), 1);
+    assert_eq!(entries(held), (1, BACKING as u64));
+    assert!(held.path().join(super::arena::ARENA).is_file());
+    assert_eq!(arena.release().unwrap(), Released::Complete);
+    assert_eq!(
+        entries(held),
+        (1, BACKING as u64),
+        "the file stands behind the unmap"
+    );
+
+    let (platform, _) = heap();
+    let taken = BufferArena::initialize_held(&validated, &paged, platform, &mut budget(CHARGE));
+    let code = OsCode(libc::EEXIST);
+    assert!(
+        matches!(taken, Err(ArenaFailure { error: InitError::Os { code: found, .. }, .. }) if found == code)
+    );
+    assert!(!super::arena::ARENA.contains(crate::bind::SWEPT));
+}

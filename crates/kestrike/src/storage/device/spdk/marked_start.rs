@@ -47,8 +47,9 @@ pub fn quiet_boot(
     shown: Option<(&str, &str)>,
     mark: Option<InstanceMark>,
     ahead: &Ahead,
+    pool: &Path,
 ) -> Result<(), String> {
-    under_mark(host, lock, shown, mark, ahead, |entry, lift| {
+    under_mark(host, lock, shown, mark, ahead, pool, |entry, lift| {
         let controller = OnHost {
             host,
             kernel: &SysfsKernel,
@@ -65,6 +66,7 @@ pub(crate) fn under_mark(
     shown: Option<(&str, &str)>,
     mark: Option<InstanceMark>,
     ahead: &Ahead,
+    pool: &Path,
     prove: impl FnOnce(&NvmeBinding, Lift<'_>) -> Result<(), Refusal>,
 ) -> Result<(), String> {
     let Some((instance, boot)) = shown else {
@@ -85,10 +87,20 @@ pub(crate) fn under_mark(
             )),
         };
     };
+    let stands = match lock.held_standing(pool) {
+        Ok(standing) if standing.held.is_empty() => String::new(),
+        Ok(standing) => {
+            format!("; {standing} and stay while the pool stays mounted and the files are left")
+        }
+        Err(error) => format!(
+            "; what stands of this owner's memory under {} did not read: {error}",
+            pool.display()
+        ),
+    };
     let refused = |why: &dyn Display| {
         format!(
             "{BOOT_MARK_NAME} holds this boot's id: a process may have taken this state directory's device in \
-             this boot, and no proof of a quiet controller lifts the mark: {why}; {REBOOT}"
+             this boot, and no proof of a quiet controller lifts the mark: {why}{stands}; {REBOOT}"
         )
     };
     let Some(recorded) = mark else {
