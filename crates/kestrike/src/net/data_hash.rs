@@ -308,6 +308,7 @@ mod pmull {
             register: &mut u32,
             bytes: &[u8],
         ) {
+            // SAFETY: The caller guarantees CPU support for `crc`.
             unsafe { absorb_and_fold(self, absorbed, register, bytes) }
         }
 
@@ -1239,6 +1240,7 @@ mod pmull {
             crc = fold_and_crc(&powers.entries, &mut absorbed.sum, crc, first, head);
         }
         if count >= STEP {
+            // SAFETY: `steps` contains at least one whole step and covers all `count / STEP` steps that `steps_eor3_crc` reads.
             crc = unsafe {
                 steps_eor3_crc(
                     &powers.entries,
