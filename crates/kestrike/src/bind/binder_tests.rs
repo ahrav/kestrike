@@ -1428,7 +1428,6 @@ fn a_failed_network_step_keeps_the_record_for_a_retry() {
     );
 }
 
-/// Release waits through settling intervals for the ENI's device to return under its MAC before restoring its network state.
 #[test]
 fn a_release_over_a_record_of_format_5_restores_each_recorded_device_and_removes_the_record() {
     let fixture = Fixture::new(4096);
@@ -1451,6 +1450,7 @@ fn a_release_over_a_record_of_format_5_restores_each_recorded_device_and_removes
     assert!(!record.exists());
 }
 
+/// Release waits through settling intervals for the ENI's device to return under its MAC before restoring its network state.
 #[test]
 fn release_waits_for_the_eni_device_to_return() {
     let fixture = Fixture::new(4096);
