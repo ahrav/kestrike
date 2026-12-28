@@ -370,6 +370,8 @@ pub struct Serve<C> {
     empty_due: bool,
     error_due: Option<Status>,
     progress_us: u64,
+    /// `wait_us` holds the origin of the request's retry: the time of its last progress, or of the later send that started its present wait on a receipt.
+    wait_us: u64,
     /// `answered_us` holds the time of the last PARKED answer the serve core queued for the request's present wait on its read, and zero outside such a wait.
     answered_us: u64,
     attempts: u32,
@@ -501,6 +503,7 @@ impl<C> Serve<C> {
             empty_due: false,
             error_due: None,
             progress_us: now_us,
+            wait_us: now_us,
             answered_us: 0,
             attempts: 0,
             ended: false,
@@ -535,9 +538,9 @@ impl<C> Serve<C> {
         self.read_complete && self.manifest.is_some_and(|manifest| manifest.count() == 0)
     }
 
-    /// The request's next retry time from its last progress: `retry_us` doubled once for each retry since then, up to [`RETRY_DOUBLINGS`](super::RETRY_DOUBLINGS) times.
+    /// The next retry falls at `wait_us` plus `retry_us` doubled once per attempt, up to [`RETRY_DOUBLINGS`](super::RETRY_DOUBLINGS) doublings.
     fn retry_from_progress(&self, retry_us: u64) -> u64 {
-        self.progress_us
+        self.wait_us
             .saturating_add(retry_wait(retry_us, self.attempts))
     }
 }
@@ -1588,6 +1591,7 @@ impl ServeCore {
     ) {
         if let Some(serve) = requests.serve_mut(id) {
             serve.progress_us = now_us;
+            serve.wait_us = now_us;
             let (peer, epoch) = (serve.peer, serve.epoch);
             let (request, key) = (serve.request, serve.fingerprint.key);
             self.clear_parked(peer, epoch, request, &key);
@@ -1753,6 +1757,7 @@ impl ServeCore {
                 self.end_read_wait(serve, now_us);
                 if serve.awaits_empty() {
                     serve.empty_due = true;
+                    serve.wait_us = now_us;
                     if std::mem::take(&mut serve.disarmed) {
                         let retry_at = serve.retry_from_progress(self.config.retry_us);
                         self.arm(id, retry_at);
@@ -1874,7 +1879,7 @@ impl ServeCore {
         }
         let progressed = header.index > serve.base || header.grant > serve.granted;
         // Progress at a time earlier than the last, or after retries that lengthened the wait, moves the retry earlier, possibly before the current due time, so the due time is lowered to it.
-        let earlier = progressed && (now_us < serve.progress_us || serve.attempts > 0);
+        let earlier = progressed && (now_us < serve.wait_us || serve.attempts > 0);
         if serve.holes != 0 {
             serve.holes = shift_holes(serve.holes, header.index - serve.base);
         }
@@ -1886,6 +1891,7 @@ impl ServeCore {
         serve.resend = serve.resend.max(serve.base);
         if progressed {
             serve.progress_us = now_us;
+            serve.wait_us = now_us;
             serve.attempts = 0;
         }
         let guard = HOLE_GUARD_US << serve.hole_rounds;
@@ -1946,6 +1952,7 @@ impl ServeCore {
         self.clear_parked(serve.peer, serve.epoch, serve.request, &key);
         if serve.answered_us >= serve.progress_us {
             serve.progress_us = now_us;
+            serve.wait_us = now_us;
         }
         serve.answered_us = 0;
     }
@@ -2216,6 +2223,7 @@ impl ServeCore {
                 let first = serve.attempts == 0;
                 serve.attempts += 1;
                 serve.progress_us = now_us;
+                serve.wait_us = now_us;
                 serve.empty_due |= serve.awaits_empty();
                 serve.resend = if first {
                     serve.next.saturating_sub(1).max(serve.base)
@@ -2800,12 +2808,14 @@ impl ServeCore {
                 if hole {
                     serve.holes &= !(1 << (index - serve.base));
                 } else if index == serve.next {
-                    // A first send after every earlier fragment was acknowledged starts a wait on its receipt, which arms a disarmed retry.
-                    let arms = serve.disarmed && serve.base == serve.next;
+                    // When all earlier fragments have acknowledgments, the next send starts the receipt wait and sets the origin for retry timing.
+                    let starts = serve.base == serve.next;
                     serve.next += 1;
                     serve.resend = serve.next;
-                    if arms {
-                        serve.disarmed = false;
+                    if starts {
+                        serve.wait_us = now_us;
+                    }
+                    if starts && std::mem::take(&mut serve.disarmed) {
                         let retry_at = serve.retry_from_progress(self.config.retry_us);
                         self.arm(id, retry_at);
                     }

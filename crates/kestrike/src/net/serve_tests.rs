@@ -4266,13 +4266,13 @@ fn retries_fire_at_their_due_time_across_idle_ticks() {
         "the grant admits nothing new"
     );
     assert_eq!(core.report().retries, 1);
-    // The grant raised at 5,100 lets fragment 1 go out at 5,200; its retry counts from the 5,100 progress.
+    // The grant raised at 5,100 lets fragment 1 go out at 5,200; its retry counts from that send.
     core.ack(session(1), &ack(&request, &manifest, 1, 2), 5_100);
     assert_eq!(kinds(&poll(&mut core, 5_200)), [(Kind::Data, 1)]);
-    core.tick(6_099);
-    assert!(poll(&mut core, 6_099).is_empty());
-    core.tick(6_100);
-    assert_eq!(kinds(&poll(&mut core, 6_100)), [(Kind::Data, 1)]);
+    core.tick(6_199);
+    assert!(poll(&mut core, 6_199).is_empty());
+    core.tick(6_200);
+    assert_eq!(kinds(&poll(&mut core, 6_200)), [(Kind::Data, 1)]);
     assert_eq!(core.report().retries, 2);
 }
 
@@ -4395,7 +4395,7 @@ fn a_ready_check_and_a_spend_match_a_take() {
 }
 
 #[test]
-fn a_wait_started_after_an_idle_interval_retries_from_its_last_progress() {
+fn a_wait_started_after_an_idle_interval_retries_from_the_send_that_started_it() {
     for idle_tick in [false, true] {
         let mut core = core();
         let request = get(2, 0, 8);
@@ -4429,21 +4429,30 @@ fn a_wait_started_after_an_idle_interval_retries_from_its_last_progress() {
             [(Kind::Data, 1), (Kind::Data, 2)]
         );
         core.check_indexes();
-        core.tick(3_000);
+        for early in [3_000, 3_999] {
+            core.tick(early);
+            core.check_indexes();
+            assert_eq!(
+                (core.report().retries, poll(&mut core, early).len()),
+                (0, 0),
+                "idle tick {idle_tick}: the wait counts from the send at 3,000, not from the ACK at 100"
+            );
+        }
+        core.tick(4_000);
         core.check_indexes();
         assert_eq!(core.report().retries, 1, "idle tick {idle_tick}");
         assert_eq!(
-            kinds(&poll(&mut core, 3_000)),
+            kinds(&poll(&mut core, 4_000)),
             [(Kind::Data, 2)],
             "the first retry resends the last sent fragment alone"
         );
-        core.tick(4_999);
+        core.tick(5_999);
         assert_eq!(
             core.report().retries,
             1,
             "the next retry without progress waits twice the interval"
         );
-        core.tick(5_000);
+        core.tick(6_000);
         assert_eq!(core.report().retries, 2);
         core.check_indexes();
     }
@@ -5388,4 +5397,108 @@ fn a_get_that_waited_is_ended_by_its_wire_slot_s_next_get_with_its_queued_error(
     assert!(poll(&mut core, 12).is_empty());
     let report = core.report();
     assert_eq!((report.waited, report.woken, report.superseded), (1, 1, 2));
+}
+
+fn sends_of_a_hit_whose_read_ends_at(idle_tick: bool, body_len: u32) -> (Vec<usize>, Vec<u64>) {
+    let mut core = core();
+    let request = get(0, 1, 1);
+    let id = started(&mut core, &request, 1);
+    if idle_tick {
+        core.tick(1_000);
+        core.check_indexes();
+    }
+    let manifest = Manifest {
+        allocation: 7,
+        metadata_len: 0,
+        body_len,
+    };
+    if body_len == 0 {
+        core.read_done(id, ReadEnd::Complete(manifest), 1_600);
+    } else {
+        let bytes = body_len as usize;
+        assert!(core.chunk(
+            id,
+            manifest,
+            0..u64::from(body_len),
+            payload(bytes).into(),
+            &[],
+            1_600
+        ));
+    }
+    let mut sent = Vec::new();
+    let mut retries = Vec::new();
+    for now_us in [1_600, 1_700, 2_599, 2_600, 2_700, 4_599, 4_600] {
+        core.tick(now_us);
+        core.check_indexes();
+        let frames = poll(&mut core, now_us);
+        assert!(frames.iter().all(|frame| frame.header.kind == Kind::Data));
+        sent.push(frames.len());
+        retries.push(core.report().retries);
+    }
+    (sent, retries)
+}
+
+#[test]
+fn a_hit_whose_read_ends_behind_the_retry_time_leaves_once_until_one_interval_behind_its_send() {
+    for idle_tick in [false, true] {
+        for body_len in [100, 0] {
+            let (sent, retries) = sends_of_a_hit_whose_read_ends_at(idle_tick, body_len);
+            assert_eq!(
+                (sent[..3].to_vec(), retries[2]),
+                (vec![1, 0, 0], 0),
+                "idle tick {idle_tick}, {body_len} bytes: the read ends 1,600 us behind the GET, past the retry time of 1,000 us, and the frame leaves once: one frame at 1,600, none at 1,700 and none at 2,599"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_lost_frame_behind_a_late_read_is_sent_again_one_interval_behind_its_send_once() {
+    for idle_tick in [false, true] {
+        for body_len in [100, 0] {
+            let (sent, retries) = sends_of_a_hit_whose_read_ends_at(idle_tick, body_len);
+            assert_eq!(
+                (sent[3..].to_vec(), retries[3..].to_vec()),
+                (vec![1, 0, 0, 1], vec![1, 1, 1, 2]),
+                "idle tick {idle_tick}, {body_len} bytes: no ACK arrives, so the frame sent at 1,600 goes again at 2,600 and once, and next at 4,600, twice the interval behind that"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_client_that_never_acknowledges_a_prompt_hit_ends_at_the_ladder_s_last_tick() {
+    let mut core = core();
+    let request = get(0, 1, 1);
+    let id = started(&mut core, &request, 1);
+    let manifest = Manifest {
+        allocation: 7,
+        metadata_len: 0,
+        body_len: 100,
+    };
+    assert!(core.chunk(id, manifest, 0..100, payload(100).into(), &[], 0));
+    let mut seen = Vec::new();
+    for now_us in [0, 999, 1_000, 2_999, 3_000, 6_999, 7_000, 14_999, 15_000] {
+        core.tick(now_us);
+        let kinds = kinds_and_statuses(&poll(&mut core, now_us));
+        seen.push((now_us, kinds, core.is_ended(id)));
+    }
+    let data = vec![(Kind::Data, 0)];
+    let timed_out = vec![(Kind::Error, Status::TimedOut as u16)];
+    assert_eq!(
+        seen,
+        [
+            (0, data.clone(), false),
+            (999, vec![], false),
+            (1_000, data.clone(), false),
+            (2_999, vec![], false),
+            (3_000, data.clone(), false),
+            (6_999, vec![], false),
+            (7_000, data, false),
+            (14_999, vec![], false),
+            (15_000, timed_out, true),
+        ],
+        "a retry time of 1,000 us and three attempts: the frame at 0, again at 1,000, 3,000 and 7,000, and the end at 15,000"
+    );
+    assert_eq!(core.report().retries, 3);
 }
