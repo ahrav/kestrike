@@ -5,7 +5,8 @@ use std::panic::{AssertUnwindSafe, catch_unwind, panic_any};
 use std::rc::Rc;
 
 use super::binder::{
-    BindError, BindRequest, Binder, EarlierBoot, EarlierRecord, EniRequest, VFIO, mappings_path,
+    BindError, BindRequest, Binder, EarlierBoot, EarlierRecord, EniRequest, OtherRecord, VFIO,
+    mappings_path,
 };
 use super::binder_tests::{
     ALLOWLISTED, LATER_BOOT, PEERS, kernel_logs, new_binder, observed, put_back, rebooted, request,
@@ -97,6 +98,11 @@ fn earlier(
     request: &BindRequest<'_>,
 ) -> Result<(String, Mappings), BindError> {
     binder.bind_earlier(request).0
+}
+
+fn named(boot: &str) -> OtherRecord {
+    let boot = boot.to_owned();
+    OtherRecord::Named { boot }
 }
 
 fn volume<'r>(device: DeviceRequest<'r>, wc: &'r WcManifest) -> BindRequest<'r> {
@@ -390,8 +396,8 @@ fn a_bind_over_an_earlier_record_refuses_a_controller_that_another_owner_s_recor
     let writes = binder.kernel.writes.borrow().len();
     let refused = earlier(&binder, &beside);
     assert!(
-        matches!(&refused, Err(BindError::OtherOwner { bdf, state_dir })
-            if bdf == BDF && *state_dir == other),
+        matches!(&refused, Err(BindError::OtherOwner { bdf, state_dir, record })
+            if bdf == BDF && *state_dir == other && *record == named(BOOT)),
         "{refused:?}"
     );
     assert_eq!(
