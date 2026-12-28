@@ -831,7 +831,7 @@ fn a_patient_sleep_takes_its_length_on_the_system_s_clock_while_a_child_alone_ho
 }
 
 /// `copied` counts a lock that the listing states under the process's ID and that no descriptor's
-/// `fdinfo` holds. The texts are in the forms this host's kernel writes; the expected answers are
+/// `fdinfo` holds. The texts are in the forms Linux 6.12 writes; the expected answers are
 /// read off them by hand. A lock each descriptor accounts for, a waiter's line, a lock of another
 /// process and a part of an ID give no copy; a descriptor on the file without the lock, a
 /// descriptor's lock that another process took, and the second of two locks on one file do.
@@ -849,18 +849,23 @@ fn a_lock_is_copied_where_the_listing_states_it_and_no_descriptor_holds_it() {
         format!("{plain}lock:\t1: FLOCK  ADVISORY  WRITE {process} {file} 0 EOF\n")
     };
     let (first, second) = (holds("4242", "103:01:77"), holds("4242", "103:01:88"));
-    let rows: [(&str, &[String], &str, bool); 11] = [
-        (listing, &[first.clone(), second.clone()], "4242", false),
-        (listing, &[first.clone()], "4242", true),
-        (listing, &[plain.to_owned(), second.clone()], "4242", true),
+    let rows: [(&str, &[&str], &str, bool); 11] = [
+        (listing, &[&first, &second], "4242", false),
+        (listing, &[&first], "4242", true),
+        (listing, &[plain, &second], "4242", true),
         (listing, &[], "4242", true),
-        (listing, &[holds("9999", "103:01:77"), second], "4242", true),
+        (
+            listing,
+            &[&holds("9999", "103:01:77"), &second],
+            "4242",
+            true,
+        ),
         (listing, &[], "5151", true),
-        (listing, &[holds("5151", "103:01:99")], "5151", false),
+        (listing, &[&holds("5151", "103:01:99")], "5151", false),
         (listing, &[], "424", false),
         (waiter, &[], "4242", false),
-        (twice, &[first.clone()], "4242", true),
-        (twice, &[first.clone(), first], "4242", false),
+        (twice, &[&first], "4242", true),
+        (twice, &[&first, &first], "4242", false),
     ];
     for (row, (listing, descriptors, process, expected)) in rows.into_iter().enumerate() {
         assert_eq!(copied(listing, descriptors, process), expected, "row {row}");

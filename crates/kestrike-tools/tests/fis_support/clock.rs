@@ -293,6 +293,7 @@ fn a_copy_holds_a_lock() -> bool {
         .flatten()
         .filter_map(|descriptor| fs::read_to_string(descriptor.path()).ok())
         .collect();
+    let descriptors: Vec<&str> = descriptors.iter().map(String::as_str).collect();
     copied(&listing, &descriptors, &process)
 }
 
@@ -303,7 +304,7 @@ fn a_copy_holds_a_lock() -> bool {
 /// and a descriptor's `fdinfo` holds a `lock:` line for each lock of its description. Each such
 /// line answers for one listed lock of its file, so of two locks on one file with one held here
 /// the other counts.
-pub(crate) fn copied(listing: &str, descriptors: &[String], process: &str) -> bool {
+pub(crate) fn copied(listing: &str, descriptors: &[&str], process: &str) -> bool {
     let mut taken: Vec<&str> = taken(listing, process).collect();
     let held = descriptors
         .iter()
