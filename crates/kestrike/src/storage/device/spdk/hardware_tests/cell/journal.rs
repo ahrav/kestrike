@@ -72,17 +72,13 @@ impl Refusals {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Counts {
     pub(crate) records: u64,
-    /// The bytes of the fills that the journal's tenure staged, the refused ones among them.
     pub(crate) staged_bytes: u64,
-    /// The bytes of the fills that were acknowledged.
     pub(crate) acked_bytes: u64,
     pub(crate) passes: u64,
     pub(crate) publications: u64,
     pub(crate) quarantined: u64,
     pub(crate) steps: u64,
-    /// The time of the store steps on the owner's thread, in nanoseconds of `CLOCK_MONOTONIC`.
     pub(crate) step_ns: u64,
-    /// Whether a reading of the clock around a store step failed, which leaves `step_ns` unknown.
     pub(crate) step_unread: bool,
     pub(crate) refusals: Refusals,
 }
@@ -141,11 +137,9 @@ pub(crate) struct Journaled {
     pub(crate) phases: Vec<(&'static str, Reading)>,
 }
 
-/// The name of the reading taken behind an opening, ahead of the tenure's first phase.
 pub(crate) const OPENED: &str = "open";
 
 impl Reading {
-    /// The counts of this reading less those of `last`, as the record's members of one phase.
     pub(crate) fn since(&self, last: &Self) -> serde_json::Value {
         let (now, then) = (self.counts, last.counts);
         let blocks = self.blocks.zip(last.blocks.or(Some(0)));
@@ -172,7 +166,6 @@ impl Reading {
     }
 }
 
-/// The least restart span, in seconds, of a run with an open journal: twice the bytes of a checkpoint of `objects` objects over a recovery share of `bytes` bytes each `interval_us` microseconds. `None` for a share of no bytes.
 pub(crate) fn restart_floor_s(objects: u64, (bytes, interval_us): (u64, u64)) -> Option<u64> {
     let units = objects.div_ceil(crate::failover::records::UNIT_ENTRIES);
     let checkpoint = u128::from(units) * crate::storage::IO_UNIT as u128;
