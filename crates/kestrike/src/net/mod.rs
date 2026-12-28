@@ -371,6 +371,8 @@ mod put_fragment_length_tests;
 #[cfg(test)]
 mod put_lend_tests;
 #[cfg(test)]
+mod put_turn_tests;
+#[cfg(test)]
 mod put_newest_member_tests;
 #[cfg(test)]
 mod put_permission_rekey_tests;

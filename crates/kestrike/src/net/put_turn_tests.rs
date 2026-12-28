@@ -1,0 +1,241 @@
+//! These tests check the owner's turn order for fills.
+
+use super::frame::{Header, Kind};
+use super::owner::{OwnerConfig, Step, TURN_STEPS};
+use super::owner_tests::{OWNER, PRINCIPALS, payload};
+use super::put::PutConfig;
+use super::put_tests::{Scene, lending_storage, prepare, request, scene_roomy, scene_roomy_over};
+use super::serve::ServeConfig;
+
+const PEER: usize = 1;
+const OTHER: usize = 0;
+
+#[derive(Clone, Copy)]
+struct Upload {
+    peer: usize,
+    at: u64,
+    serial: u64,
+    name: u8,
+    first: usize,
+}
+
+fn ready(
+    scene: &mut Scene<'_, '_>,
+    peer: usize,
+    at: u64,
+    name: u8,
+    object: &[u8],
+) -> (Upload, u32) {
+    let serial = scene.begin(peer, at, name);
+    let len = object.len() as u32;
+    let header = scene.frame(
+        peer,
+        Kind::PutPrepare,
+        at,
+        name,
+        prepare(serial, len, 60_000),
+    );
+    let ready = scene.one(peer, &header);
+    assert_eq!(ready.kind, Kind::PutReady, "{ready:?}");
+    let first = 8192 - ready.offset as usize;
+    let upload = Upload {
+        peer,
+        at,
+        serial,
+        name,
+        first,
+    };
+    (upload, ready.count)
+}
+
+fn piece(
+    scene: &mut Scene<'_, '_>,
+    upload: Upload,
+    object: &[u8],
+    index: u32,
+) -> (Header, Vec<u8>) {
+    let (total, first) = (object.len(), upload.first);
+    let (start, len) = match index as usize {
+        0 => (0, first.min(total)),
+        later => {
+            let start = first + (later - 1) * 8192;
+            (start, 8192.min(total - start))
+        }
+    };
+    let count = match total.checked_sub(first) {
+        Some(rest) if rest > 0 => 1 + rest.div_ceil(8192),
+        _ => 1,
+    };
+    let header = scene.frame(
+        upload.peer,
+        Kind::PutData,
+        upload.at,
+        upload.name,
+        |header| {
+            header.allocation = upload.serial;
+            header.metadata_len = 0;
+            header.body_len = total as u32;
+            header.total = total as u64;
+            header.count = count as u32;
+            header.index = index;
+            header.offset = start as u64 | (8192 - first as u64) << 48;
+            header.datagram_len = len as u32;
+        },
+    );
+    (header, object[start..start + len].to_vec())
+}
+
+fn upload_held(scene: &mut Scene<'_, '_>, upload: Upload, object: &[u8], count: u32) {
+    for index in 0..count {
+        let (header, body) = piece(scene, upload, object, index);
+        scene.inject_edited(upload.peer, &header, &body, |_| {});
+        scene.polls(2);
+    }
+}
+
+fn writes_out(scene: &Scene<'_, '_>) -> u64 {
+    let report = scene.owner.volume_report();
+    report.writes_submitted - report.writes_done
+}
+
+fn results(replies: &[Header]) -> usize {
+    let published = replies.iter().filter(|reply| reply.kind == Kind::PutResult);
+    published.count()
+}
+
+fn record() {
+    TURN_STEPS.with(|steps| *steps.borrow_mut() = Some(Vec::new()));
+}
+
+fn recorded() -> Vec<Step> {
+    TURN_STEPS.with(|steps| steps.borrow_mut().take().unwrap_or_default())
+}
+
+#[test]
+fn a_fill_whose_last_write_ended_publishes_ahead_of_the_receive_step_and_the_hits_check() {
+    scene_roomy(OWNER, &PRINCIPALS, |mut scene| {
+        let object = payload(45_000, 4201);
+        let (upload, count) = ready(&mut scene, PEER, request(1, 1), 5, &object);
+        upload_held(&mut scene, upload, &object, count);
+        assert!(
+            writes_out(&scene) > 0,
+            "the fill's writes stay at the device"
+        );
+        assert_eq!(scene.owner.put_report().published, 0);
+        assert_eq!(results(&scene.replies(PEER)), 0);
+        record();
+        scene.turns(1);
+        let steps = recorded();
+        assert_eq!(
+            steps,
+            [
+                Step::Turn,
+                Step::Published,
+                Step::Received,
+                Step::Hits,
+                Step::Progress
+            ],
+            "the turn that polls the last terminal publishes first"
+        );
+        assert_eq!(scene.owner.put_report().published, 1);
+        assert_eq!(results(&scene.replies(PEER)), 1);
+        scene.turns(4);
+        assert_eq!(scene.fetch(5), object);
+    });
+}
+
+const THREE: OwnerConfig = OwnerConfig {
+    request_slots: 6,
+    peer_requests: 3,
+    serve: ServeConfig {
+        slots: 6,
+        ..OWNER.serve
+    },
+    put: PutConfig {
+        puts: 4,
+        peer_puts: 2,
+        ..OWNER.put
+    },
+    ..OWNER
+};
+
+#[test]
+fn two_fills_that_end_in_one_poll_take_a_look_for_offers_between_their_publishes() {
+    scene_roomy_over(lending_storage(6, 4, 6), THREE, &PRINCIPALS, |mut scene| {
+        let (first, second, third) = (
+            payload(12_000, 4202),
+            payload(12_000, 4203),
+            payload(12_000, 4204),
+        );
+        let (late, _) = ready(&mut scene, PEER, request(2, 1), 7, &third);
+        let (one, count) = ready(&mut scene, PEER, request(1, 1), 5, &first);
+        let (two, _) = ready(&mut scene, OTHER, request(1, 1), 6, &second);
+        upload_held(&mut scene, one, &first, count);
+        upload_held(&mut scene, two, &second, count);
+        assert_eq!(writes_out(&scene), 2, "one write of each fill stays out");
+        scene.replies(PEER);
+        scene.replies(OTHER);
+        let get = scene.get(OTHER, request(2, 1), 9);
+        scene.inject(OTHER, &get);
+        let (header, body) = piece(&mut scene, late, &third, 0);
+        scene.inject_edited(PEER, &header, &body, |_| {});
+        let before = scene.owner.serve_report().requests;
+        record();
+        scene.turns(1);
+        let steps = recorded();
+        assert_eq!(
+            steps,
+            [
+                Step::Turn,
+                Step::Published,
+                Step::Looked,
+                Step::Offered,
+                Step::Published,
+                Step::Received,
+                Step::Hits,
+                Step::Progress
+            ],
+            "the look between the two publishes takes the offer and leaves the GET to the receive step"
+        );
+        assert_eq!(scene.owner.put_report().published, 2);
+        assert_eq!(
+            scene.owner.serve_report().requests - before,
+            1,
+            "the receive step takes the GET the look left"
+        );
+        let (header, body) = piece(&mut scene, late, &third, 1);
+        scene.inject_edited(PEER, &header, &body, |_| {});
+        scene.turns(6);
+        assert_eq!(scene.owner.put_report().published, 3);
+        assert!(scene.visible(7), "the offer the look took publishes");
+    });
+}
+
+#[test]
+fn both_answers_of_lends_ahead_publish_the_same_object_with_the_same_writes() {
+    let mut ends = Vec::new();
+    for ahead in [false, true] {
+        scene_roomy(OWNER, &PRINCIPALS, |mut scene| {
+            scene.owner.lend_ahead(ahead);
+            let object = payload(45_000, 4205);
+            let (upload, count) = ready(&mut scene, PEER, request(1, 1), 5, &object);
+            let before = scene.owner.volume_report().writes_submitted;
+            let mut published = 0;
+            for index in 0..count {
+                let (header, body) = piece(&mut scene, upload, &object, index);
+                scene.inject_edited(PEER, &header, &body, |_| {});
+                scene.turns(4);
+                published += results(&scene.replies(PEER));
+            }
+            scene.turns(10);
+            published += results(&scene.replies(PEER));
+            let writes = scene.owner.volume_report().writes_submitted - before;
+            let put = scene.owner.put_report();
+            let stored = scene.fetch(5);
+            assert_eq!(stored, object, "lends ahead: {ahead}");
+            ends.push((published, put.published, put.failed_other, writes, stored));
+        });
+    }
+    assert_eq!(ends[0].0, 1, "the held road publishes once");
+    assert_eq!(ends[0], ends[1], "both roads end alike");
+}

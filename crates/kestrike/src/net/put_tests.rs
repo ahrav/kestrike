@@ -208,8 +208,17 @@ thread_local! {
 
 /// The owner's receive pool holds `8 + 32 * config.put.puts` packets.
 pub(super) fn scene_roomy(config: OwnerConfig, put: &[u32], body: impl FnOnce(Scene<'_, '_>)) {
+    scene_roomy_over(storage(8), config, put, body);
+}
+
+pub(super) fn scene_roomy_over(
+    storage: Storage<TestPlatform>,
+    config: OwnerConfig,
+    put: &[u32],
+    body: impl FnOnce(Scene<'_, '_>),
+) {
     ROOMY.set(true);
-    scene_with(config, put, |scene| {
+    scene_over(storage, config, put, |scene| {
         ROOMY.set(false);
         body(scene);
     });
@@ -2711,12 +2720,12 @@ fn the_progress_scan_visits_only_waiting_puts() {
         scene.turns(2);
         let kinds: Vec<_> = scene.replies(1).iter().map(|reply| reply.kind).collect();
         assert_eq!(kinds, [Kind::PutResult]);
-        // The visits across the two turns depend on whether a turn's device
-        // tick precedes its owner poll; the listed order publishes in one
-        // visit.
         let visits = take_progress_visits();
         if crate::sim::round::legacy() {
-            assert_eq!(visits, 1, "the publishing turn's one visit");
+            assert_eq!(
+                visits, 0,
+                "the ends pass publishes without a progress visit"
+            );
         }
         scene.polls(3);
         assert_eq!(take_progress_visits(), 0, "nothing waits after the publish");
@@ -5104,7 +5113,7 @@ impl<'o> Feeding<'o> {
     }
 }
 
-fn lending_storage(read_ops: u32, puts: u32, fills: usize) -> Storage<TestPlatform> {
+pub(super) fn lending_storage(read_ops: u32, puts: u32, fills: usize) -> Storage<TestPlatform> {
     crate::storage::owner_fixture::sequence_storage_for_puts(
         33 * FRAGMENT_LEN as usize,
         crate::storage::owner_fixture::Shape {

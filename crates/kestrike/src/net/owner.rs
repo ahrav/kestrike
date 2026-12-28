@@ -559,6 +559,29 @@ thread_local! {
     pub(super) static TRIPLED_DATA: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Planted: a request is released while the device command of its read still holds its response buffers.
     pub(super) static RELEASE_UNDRAINED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(super) static TURN_STEPS: std::cell::RefCell<Option<Vec<Step>>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Step {
+    Turn,
+    Published,
+    Looked,
+    Received,
+    Offered,
+    Verdicts,
+    Hits,
+    Progress,
+}
+
+#[cfg(test)]
+fn step(step: Step) {
+    TURN_STEPS.with(|steps| {
+        if let Some(steps) = steps.borrow_mut().as_mut() {
+            steps.push(step);
+        }
+    });
 }
 
 /// A read bound to the namespace table handle that started it.
@@ -603,6 +626,8 @@ pub struct Owner<'s, 'a, 'm, P: Platform, D: Disk, T> {
     /// Receive slots for one batch, empty between turns.
     scratch: Box<[Option<PacketLease<'m>>]>,
     meta: Box<[Received]>,
+    deferred: usize,
+    offered: [Option<RequestId>; DATA_GROUP],
     /// The keys of the receive window being handled; its length is [`window_width`]'s capacity, zero when `min(batch, BatchMax)` is below two or `lookup_work` is below `AHEAD`.
     window: Box<[Key]>,
     /// The tag the window computed for each of its frames under its peer's key, at the frame's window position.
@@ -1795,6 +1820,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             receive,
             scratch: std::iter::repeat_with(|| None).take(batch).collect(),
             meta: vec![Received::default(); batch].into_boxed_slice(),
+            deferred: 0,
+            offered: [None; DATA_GROUP],
             window: vec![[0; 32]; window].into_boxed_slice(),
             tags: vec![[0; TAG_LEN]; window].into_boxed_slice(),
             preparation: Preparation::new(storage),
@@ -2400,12 +2427,19 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.put.begin_turn();
         self.volume.poll_terminals(now_us, &self.events);
         self.observe_authority(now_us);
+        #[cfg(test)]
+        step(Step::Turn);
+        self.publish_ended(now_us);
         if self.admission != Admission::Closed {
             #[cfg(test)]
             {
                 self.turn_stages.0 += 1;
+                step(Step::Received);
             }
             self.receive_batch(now_us);
+        } else if self.deferred != 0 {
+            self.scratch.iter_mut().for_each(|slot| *slot = None);
+            self.deferred = 0;
         }
         self.serve.tick(&mut self.requests, now_us);
         self.put.tick(&mut self.requests, &mut self.serve, now_us);
@@ -2451,10 +2485,14 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 endpoint: config.endpoint,
                 session,
             };
+            #[cfg(test)]
+            step(Step::Hits);
             volume.poll_storage_folding(now_us, events, &mut lent);
         }
         self.observe_authority(now_us);
         self.deliver(now_us);
+        #[cfg(test)]
+        step(Step::Progress);
         self.put.progress(
             &mut self.requests,
             &mut self.serve,
@@ -3122,21 +3160,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     }
 
     fn receive_batch(&mut self, now_us: u64) {
-        let received = self
-            .transport
-            .receive(self.receive, &mut self.scratch, &mut self.meta);
-        let got = match received {
-            Ok(got) => got,
-            // A transport that returns `Closed` from a receive carries no datagram again (`DatagramError::Closed`): the burst logic leaves a down or lost link as it is. The tenure's exit reads the flag. A reported failure took nothing on this call and says nothing of the next one, and so for `RecoveryDue`, which only a send returns.
-            Err(DatagramError::Closed) => {
-                self.transport_closed = true;
-                0
-            }
-            Err(DatagramError::Failed { .. } | DatagramError::RecoveryDue) => 0,
-        };
-        self.report.received += got as u64;
-        let end = got.min(self.scratch.len());
-        self.drop_as(DropReason::Vacant, (got - end) as u64);
+        let end = self.receive_behind_deferred();
+        self.deferred = 0;
         if end == 0 {
             return;
         }
@@ -3481,6 +3506,129 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         for outcome in outcomes.into_iter().flatten() {
             self.tally(outcome);
         }
+        for at in 0..DATA_GROUP {
+            let Some(table) = self.offered[at].take() else {
+                continue;
+            };
+            if self.offered[at..].contains(&Some(table)) {
+                continue;
+            }
+            #[cfg(test)]
+            step(Step::Offered);
+            self.put.offer(
+                &mut self.requests,
+                &mut self.serve,
+                &mut self.volume,
+                self.receive,
+                table,
+                now_us,
+            );
+        }
+    }
+
+    fn receive_behind_deferred(&mut self) -> usize {
+        let mut kept = 0;
+        for at in 0..self.deferred {
+            if let Some(lease) = self.scratch[at].take() {
+                self.scratch[kept] = Some(lease);
+                self.meta[kept] = self.meta[at];
+                kept += 1;
+            }
+        }
+        let received = self.transport.receive(
+            self.receive,
+            &mut self.scratch[kept..],
+            &mut self.meta[kept..],
+        );
+        let got = match received {
+            Ok(got) => got,
+            // `DatagramError::Closed` marks the end of receiving. The tenure checks `transport_closed` on exit. `Failed` applies only to the current receive; only sends return `RecoveryDue`.
+            Err(DatagramError::Closed) => {
+                self.transport_closed = true;
+                0
+            }
+            Err(DatagramError::Failed { .. } | DatagramError::RecoveryDue) => 0,
+        };
+        self.report.received += got as u64;
+        let room = self.scratch.len() - kept;
+        self.drop_as(DropReason::Vacant, (got - got.min(room)) as u64);
+        kept + got.min(room)
+    }
+
+    fn look(&mut self, now_us: u64) {
+        let kept = self.deferred.min(self.scratch.len());
+        let end = self.receive_behind_deferred();
+        let kept = (0..kept).filter(|at| self.scratch[*at].is_some()).count();
+        self.deferred = end;
+        let mut group: [Option<(PacketLease<'m>, Received)>; DATA_GROUP] = [None, None, None, None];
+        let mut count = 0;
+        for at in kept..end {
+            let meta = self.meta[at];
+            let offer = self.scratch[at].as_ref().is_some_and(|lease| {
+                is_put_data(lease.bytes()) && !self.ages_deferred(at, lease.bytes(), meta)
+            });
+            if !offer {
+                continue;
+            }
+            let Some(lease) = self.scratch[at].take() else {
+                continue;
+            };
+            group[count] = Some((lease, meta));
+            count += 1;
+            if count == DATA_GROUP {
+                self.take_group(&mut group, now_us);
+                count = 0;
+            }
+        }
+        if count > 0 {
+            self.take_group(&mut group, now_us);
+        }
+    }
+
+    fn ages_deferred(&self, at: usize, bytes: &[u8], meta: Received) -> bool {
+        let Some(later) = meta.peer.and(raw_sequence(bytes)) else {
+            return false;
+        };
+        (0..at).any(|before| {
+            self.meta[before].peer == meta.peer
+                && self.scratch[before]
+                    .as_ref()
+                    .and_then(|pending| raw_sequence(pending.bytes()))
+                    .is_some_and(|earlier| self.sessions.ages_out(earlier, later))
+        })
+    }
+
+    fn publish_ended(&mut self, now_us: u64) {
+        if !self.put.ends_pending(&self.volume) {
+            return;
+        }
+        self.put.tick(&mut self.requests, &mut self.serve, now_us);
+        let (mut from, mut looks, mut published) = (0, 0, false);
+        while let Some((rank, table)) = self.put.next_ended(&mut self.requests, &self.volume, from)
+        {
+            if published && looks < LOOKS && self.admission != Admission::Closed {
+                looks += 1;
+                #[cfg(test)]
+                step(Step::Looked);
+                self.look(now_us);
+            }
+            #[cfg(test)]
+            let live = self.put.report().published;
+            self.put.publish_ended(
+                &mut self.requests,
+                &mut self.serve,
+                &mut self.volume,
+                self.coverage.as_ref(),
+                table,
+                now_us,
+            );
+            #[cfg(test)]
+            if self.put.report().published != live {
+                step(Step::Published);
+            }
+            published = true;
+            from = rank + 1;
+        }
     }
 
     /// Counts one examined datagram: handled, or dropped under its reason.
@@ -3608,8 +3756,17 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let mut outcomes = [None; DATA_GROUP];
         for (at, entry) in group.into_iter().enumerate() {
             if let (Some((lease, _)), Some(checked)) = (entry, checked[at]) {
-                outcomes[at] =
-                    Some(checked.and_then(|admitted| self.take_data(admitted, lease, now_us)));
+                let taken = checked.and_then(|admitted| {
+                    self.take_data(admitted, lease, now_us).map(|()| admitted)
+                });
+                self.offered[at] = taken.ok().and_then(|(session, header)| {
+                    let id = RequestId::from_wire(header.request);
+                    match self.requests.route(session.peer, id, Operation::Put) {
+                        Route::Same { active, .. } => active,
+                        _ => None,
+                    }
+                });
+                outcomes[at] = Some(taken.map(|_| ()));
             }
         }
         outcomes
@@ -6184,6 +6341,8 @@ impl<P: Platform, D: Disk, T> std::fmt::Debug for Refused<'_, '_, P, D, T> {
 
 /// PUT DATA datagrams authenticated in one pass, the width of the SHA-256 kernel's chain group.
 const DATA_GROUP: usize = 4;
+
+const LOOKS: u32 = 3;
 
 #[inline]
 fn is_put_data(bytes: &[u8]) -> bool {

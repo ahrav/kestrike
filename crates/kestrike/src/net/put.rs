@@ -215,6 +215,7 @@ pub struct Put<'s, 'a, P: Platform> {
     lane: u16,
     base: u32,
     consumed: u32,
+    counted: u32,
     held: u32,
     offset: usize,
     granted: u32,
@@ -481,6 +482,36 @@ thread_local! {
     pub(super) static RESEND_DIGESTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+fn ended<'s, 'a, P: Platform, D: Disk>(
+    put: &Put<'s, 'a, P>,
+    volume: &Volume<'s, 'a, P, D>,
+) -> bool {
+    let Some(Stage::Ready(fill)) = &put.stage else {
+        return false;
+    };
+    put.consumed == put.count()
+        && (!put.lends() || put.counted == put.consumed)
+        && fill.is_ready(volume)
+}
+
+fn count_lent<P: Platform>(put: &mut Put<'_, '_, P>, lane: &Lane<'_>) -> bool {
+    let total = put.fingerprint.manifest().total();
+    let Some(Stage::Ready(fill)) = &mut put.stage else {
+        return true;
+    };
+    while put.counted < put.consumed.min(put.base) {
+        let Some(kept) = lane.kept.get(put.counted as usize).and_then(Option::as_ref) else {
+            return false;
+        };
+        let place = FragmentGeometry::cut_fragment(put.first, put.counted, total).start;
+        if !fill.verified(place, raw_body_crc(kept.bytes())) {
+            return false;
+        }
+        put.counted += 1;
+    }
+    true
+}
+
 fn debit_comparison(
     copy: &mut WorkBudget,
     spent: &mut (u64, usize),
@@ -625,6 +656,8 @@ pub(super) struct PutCore<'m> {
     /// One bit per table slot, set while the slot's PUT owes an ACK this turn: a DATA frame taken or matched against a consumed fragment, a consume pass that moved, or a duplicate PREPARE of a ready PUT whose base is above zero. The turn's end sends one ACK per marked PUT with its final receipt base, mask and grant.
     acks: Box<[u64]>,
     acks_pending: u32,
+    ends_seen: u64,
+    counted_whole: bool,
     /// Validated fragments in validation order.
     #[cfg(test)]
     validated: Vec<Validation>,
@@ -787,6 +820,8 @@ impl<'m> PutCore<'m> {
             lost: false,
             acks: vec![0; words].into_boxed_slice(),
             acks_pending: 0,
+            ends_seen: 0,
+            counted_whole: false,
             #[cfg(test)]
             validated: Vec::new(),
             #[cfg(test)]
@@ -1429,6 +1464,7 @@ impl<'m> PutCore<'m> {
             lane,
             base: 0,
             consumed: 0,
+            counted: 0,
             held: 0,
             offset: 0,
             granted: 0,
@@ -2422,6 +2458,7 @@ impl<'m> PutCore<'m> {
         let written = self.report.write_commands;
         let kept = volume.counters().writes_kept_back;
         let offered = piece.len();
+        let lent_piece = matches!(piece, Piece::Lent(..));
         let result = self.funded(commands, |call| match piece {
             Piece::Copied(bytes, Some(checksum)) => {
                 fill.receive_verified(volume, bytes, checksum, call)
@@ -2439,12 +2476,13 @@ impl<'m> PutCore<'m> {
         );
         self.report.order_waits += kept;
         self.report.receive_waits += u64::from(waits && kept == 0);
-        let refused = result.is_ok() && fill.submit_refused();
+        let submit_refused = result.is_ok() && fill.submit_refused();
+        let refused = submit_refused && !(lent_piece && !volume.lends_ahead());
         let starved = !refused
             && self.report.write_commands == written
             && result.as_ref().is_ok_and(|&taken| taken < offered);
         self.report.write_commands = self.report.write_commands.saturating_sub(kept);
-        put.staged = refused
+        put.staged = submit_refused
             || (put.staged
                 && matches!(
                     result,
@@ -2544,6 +2582,7 @@ impl<'m> PutCore<'m> {
                             let peer = put.peer;
                             self.receive_wait(requests, volume, peer, refusal);
                         }
+                        Err(ReceiveError::Owed) => {}
                         Err(error) => {
                             let status = self.receive_status(error);
                             return self.fail(requests, serve, table, status, now_us);
@@ -2588,6 +2627,9 @@ impl<'m> PutCore<'m> {
                     moved = true;
                     if lends {
                         self.lanes[lane].kept[index as usize] = Some(held);
+                        if !count_lent(put, &self.lanes[lane]) {
+                            return self.refute(requests, serve, table, now_us);
+                        }
                     } else {
                         self.lanes[lane].ring[at] = Some(held);
                     }
@@ -2617,6 +2659,10 @@ impl<'m> PutCore<'m> {
                     self.lanes[lane].ring[at] = Some(held);
                     break;
                 }
+                Err(ReceiveError::Owed) => {
+                    self.lanes[lane].ring[at] = Some(held);
+                    break;
+                }
                 Err(error) => {
                     self.lanes[lane].ring[at] = Some(held);
                     let status = self.receive_status(error);
@@ -2626,6 +2672,128 @@ impl<'m> PutCore<'m> {
         }
         if moved {
             self.owe_ack(table.slot());
+        }
+    }
+
+    fn refute<C, P: Platform>(
+        &mut self,
+        requests: &mut Requests<C, Put<'_, '_, P>>,
+        serve: &mut ServeCore,
+        table: RequestId,
+        now_us: u64,
+    ) {
+        if let Some(put) = requests.put_mut(table)
+            && let Some(Stage::Ready(fill)) = &mut put.stage
+        {
+            fill.refuted();
+        }
+        self.report.failed_receive += 1;
+        self.fail(requests, serve, table, Status::IntegrityError, now_us);
+    }
+
+    pub(super) fn offer<'s, 'a, C, P: Platform, D: Disk>(
+        &mut self,
+        requests: &mut Requests<C, Put<'s, 'a, P>>,
+        serve: &mut ServeCore,
+        volume: &mut Volume<'s, 'a, P, D>,
+        receive: &PacketPool<'a>,
+        table: RequestId,
+        now_us: u64,
+    ) {
+        let Some(put) = requests.put_mut(table) else {
+            return;
+        };
+        if !put.lends() || !matches!(put.stage, Some(Stage::Ready(_))) {
+            return;
+        }
+        self.observe(put, volume);
+        self.consume(requests, serve, volume, receive, table, now_us);
+        self.idle(requests, table);
+    }
+
+    /// For a lending upload, `count` ends the upload with `IntegrityError` if `count_lent` returns `false`. It calls [`offer`](Self::offer) only when `counted` changes and reaches `consumed`.
+    pub(super) fn count<'s, 'a, C, P: Platform, D: Disk>(
+        &mut self,
+        requests: &mut Requests<C, Put<'s, 'a, P>>,
+        serve: &mut ServeCore,
+        volume: &mut Volume<'s, 'a, P, D>,
+        receive: &PacketPool<'a>,
+        table: RequestId,
+        now_us: u64,
+    ) {
+        let Some(put) = requests.put_mut(table) else {
+            return;
+        };
+        if !put.lends() {
+            return;
+        }
+        let before = put.counted;
+        if !count_lent(put, &self.lanes[usize::from(put.lane)]) {
+            return self.refute(requests, serve, table, now_us);
+        }
+        if put.counted != before && put.counted == put.consumed {
+            self.counted_whole |= put.counted == put.count();
+            self.offer(requests, serve, volume, receive, table, now_us);
+        }
+    }
+
+    /// Calls with a waiting PUT consume both progress signals and return `true` if either is set: [`Volume::write_ends`] differs from `ends_seen`, or [`count`](Self::count) counted a final fragment. Calls with `pending == 0` return `false` and preserve both signals.
+    #[inline]
+    pub(super) fn ends_pending<P: Platform, D: Disk>(
+        &mut self,
+        volume: &Volume<'_, '_, P, D>,
+    ) -> bool {
+        if self.pending == 0 {
+            return false;
+        }
+        let ends = volume.write_ends();
+        let moved = ends != self.ends_seen || self.counted_whole;
+        self.ends_seen = ends;
+        self.counted_whole = false;
+        moved
+    }
+
+    /// The `from` cursor uses admission ranks; `ranked` maps each waiting rank to its request slot.
+    #[inline(never)]
+    pub(super) fn next_ended<'s, 'a, C, P: Platform, D: Disk>(
+        &mut self,
+        requests: &mut Requests<C, Put<'s, 'a, P>>,
+        volume: &Volume<'s, 'a, P, D>,
+        mut from: u32,
+    ) -> Option<(u32, RequestId)> {
+        let held = (self.next_rank as usize).div_ceil(u64::BITS as usize);
+        while let Some(rank) = next_set(&self.ranked_waiting[..held], from) {
+            from = rank + 1;
+            let slot = self.ranked[rank as usize];
+            let Some((table, put)) = requests.live_put(slot) else {
+                continue;
+            };
+            #[cfg(test)]
+            if matches!(put.stage, Some(Stage::Ready(_))) && put.consumed == put.count() {
+                FILL_READS.with(|total| total.set(total.get() + 1));
+            }
+            if ended(put, volume) {
+                return Some((rank, table));
+            }
+        }
+        None
+    }
+
+    pub(super) fn publish_ended<'s, 'a, C, P: Platform, D: Disk>(
+        &mut self,
+        requests: &mut Requests<C, Put<'s, 'a, P>>,
+        serve: &mut ServeCore,
+        volume: &mut Volume<'s, 'a, P, D>,
+        coverage: Option<&Fencing>,
+        table: RequestId,
+        now_us: u64,
+    ) {
+        let Some(put) = requests.put_mut(table) else {
+            return;
+        };
+        if ended(put, volume) {
+            self.observe(put, volume);
+            self.publish(requests, serve, volume, table, coverage, now_us);
         }
     }
 
