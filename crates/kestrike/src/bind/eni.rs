@@ -823,18 +823,23 @@ fn in_subnet(cidr: (Ipv4Addr, u8), ip: Ipv4Addr) -> bool {
     u32::from(ip) & mask == u32::from(cidr.0)
 }
 
+/// Whether `ip` names one station. It is not the unspecified address or a loopback one, which name no host on
+/// the network, nor a multicast one or the limited broadcast address `255.255.255.255`, which name a group of
+/// them. The ENI resolver and the mappings reader hold the ENI's own address to this function, beside its
+/// subnet's membership, and a bind request holds each of its peers to it.
+pub fn one_station(ip: Ipv4Addr) -> bool {
+    !(ip.is_unspecified() || ip.is_loopback() || ip.is_multicast() || ip.is_broadcast())
+}
+
 /// Whether `ip` is an address the dedicated ENI can hold in subnet `cidr`: one inside the subnet that names
-/// one station. It is not the unspecified address or a loopback one, which name no host on the network, nor a
-/// multicast one or the limited broadcast address `255.255.255.255`, which name a group of them.
+/// one station ([`one_station`]).
 /// The ENI resolver and the mappings reader both hold the ENI's address to this function. It does not refuse
 /// an address for being its subnet's network or broadcast address: the limited broadcast address is refused
 /// as itself and not as a subnet's last address. It compares `ip` with no address the
 /// ENI's device carries. `cidr` is a subnet [`parse_cidr`] admits, whose prefix keeps the subnet test's shift
 /// below 32: both callers pass that function's result.
 pub(super) fn valid_eni_ipv4(cidr: (Ipv4Addr, u8), ip: Ipv4Addr) -> bool {
-    let one_station =
-        !(ip.is_unspecified() || ip.is_loopback() || ip.is_multicast() || ip.is_broadcast());
-    in_subnet(cidr, ip) && one_station
+    in_subnet(cidr, ip) && one_station(ip)
 }
 
 /// The address `ip` is reached through from subnet `cidr`: itself inside the subnet, the subnet's router outside it.
@@ -2900,6 +2905,7 @@ struct Reach {
     /// Each host route of a device-less type in the local table with no type
     /// of service at scope `link` or nearer.
     local_rejects: Vec<Near>,
+    typed: Vec<(u32, u32, u32, bool)>,
     /// Each prefix length of `near`, once, longest first.
     lengths: Vec<u32>,
     /// The device's addresses that an earlier listed address derives a
@@ -2966,6 +2972,7 @@ impl Reach {
             near: Vec::new(),
             broadcasts: Vec::new(),
             local_rejects: Vec::new(),
+            typed: Vec::new(),
             lengths: Vec::new(),
             shadowed: Vec::new(),
             rules: Vec::new(),
@@ -3072,6 +3079,18 @@ impl Reach {
         // The device-less routes of each table but local and main, under the table's listed word.
         let mut tables: Vec<(&str, Near)> = Vec::new();
         for host in host_routes {
+            let typed = host.kind.is_some_and(|kind| !DEVICE_LESS.contains(&kind));
+            let local_table = matches!(host.table, Some("local" | "255"));
+            let counts = match typed {
+                true => host.encap || local_table,
+                false => local_table && !host.encap && host.tos.is_none(),
+            };
+            let metric = host.metric.map_or(Some(0), |metric| metric.parse().ok());
+            if let (true, Some((network, length))) = (counts, network(host.destination))
+                && let Some(metric) = metric.or(typed.then_some(0))
+            {
+                reach.typed.push((length, network, metric, typed));
+            }
             // A scope under a name the host gave counts as the nearest. A route with an `encap` block
             // lists the block's `tos` and counts whatever it lists.
             let scope = host
@@ -3181,8 +3200,12 @@ impl Reach {
         }
         if route.onlink {
             let held = |gateway: u32| {
+                let listed = (self.typed.iter())
+                    .filter(|(length, network, ..)| holds((*network, *length), gateway))
+                    .min_by_key(|(length, _, metric, _)| (std::cmp::Reverse(*length), *metric));
                 self.locals.binary_search(&gateway).is_ok()
                     || self.broadcasts.binary_search(&gateway).is_ok()
+                    || listed.is_some_and(|(.., typed)| *typed)
             };
             return (gateway.parse::<Ipv4Addr>()).is_ok_and(|gateway| !held(gateway.into()));
         }
