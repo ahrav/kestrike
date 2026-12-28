@@ -4839,6 +4839,9 @@ bash scripts/tool.sh measure-raw sweep --road both --kind nvme --drive /dev/nvme
 - The command runs as root, as `kestrike-bind` does. The host meets that program's requirements, which
   `kestrike-bind --help` states, and holds free 2 MiB pages: 512 MiB and the buffers of the largest
   rung, which are its queues times its depth times its request size.
+- Keep the host quiet. `kestrike-bind` waits for a moment in which no process starts, and where it finds
+  none it ends with `identity: unverifiable`. The command then exits 1, since that is no answer on the
+  drive. A refusal of the drive itself reads `none` for this road, and the kernel's plateau stands.
 - Read `ceilings`. Each entry holds a load and size, `road`, the `ceiling` of that road, and under
   `roads` the plateau and the p99 of each. `ceiling` is null where the roads give none.
 - `drives[].spdk` holds the state directory of the bind. `stands` reads `bound` where the drive did

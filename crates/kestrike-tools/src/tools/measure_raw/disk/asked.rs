@@ -293,6 +293,8 @@ fio is not killed on this road, since a killed process on a host with no IOMMU l
 to write to memory that it no longer owns. At the run's own bound, at --limit-s and at a signal fio
 gets one SIGINT and 60 s. If it still runs, the command leaves the drives bound, records the process
 as overstayed_fio and exits 1: reboot the host ahead of the next bind. A bind or a release has 600 s.
+A bind that ends with no answer on the drive ends the command with exit 1 and no ceiling for the
+load. kestrike-bind gives none on a host that keeps starting processes: end those and start again.
 SPDK's driver gives a queue 256 entries, or the drive's count where that is fewer, and keeps a
 quarter free; more requests wait in fio. A drive takes as many queues as the kernel holds for it.
 The record holds both counts, and queue_ids names the queues of each rung. Each run asks for free

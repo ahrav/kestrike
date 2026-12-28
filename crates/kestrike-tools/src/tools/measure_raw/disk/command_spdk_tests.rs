@@ -283,6 +283,31 @@ fn a_drive_that_the_binder_refuses_reads_none_and_the_kernel_s_plateau_stands() 
 }
 
 #[test]
+fn a_binder_with_no_answer_ends_the_sweep_and_leaves_no_ceiling() {
+    for (said, status) in [
+        ("identity: unverifiable what=rings-moving", 1),
+        ("Lock(Kind(WouldBlock))", 75),
+    ] {
+        let cell = seated("measure-raw-no-answer");
+        let busy = format!("echo 'kestrike-bind: {said}' >&2; exit {status}\n");
+        cell.write("binder-behavior", &busy);
+        let line = format!("{} --condition fresh {COMMON}", cell.drive(0));
+        let refusal = ran(&cell, Word::Sweep, "both", &line).expect_err(said);
+        let expected = format!(
+            "kestrike-bind gives no answer on the drive: exit status: {status}: \
+             kestrike-bind: {said}"
+        );
+        assert_eq!(refusal, expected);
+        let record = cell.record();
+        assert_eq!(*of(&record, "drives.0.spdk.refused"), Value::Null);
+        assert_eq!(*of(&record, "drives.0.spdk.stands"), text("kernel"));
+        assert_eq!(*of(&record, "climbs.0.bound"), text("drive"));
+        assert_eq!(*of(&record, "ceilings.0.ceiling"), Value::Null);
+        assert_eq!(state_dirs(&cell), 0);
+    }
+}
+
+#[test]
 fn a_drive_that_does_not_come_back_is_recorded_as_bound() {
     let cell = seated("measure-raw-lost");
     cell.write("binder-behavior", "lost=1\n");
@@ -339,10 +364,10 @@ fn short_memory_ends_a_climb_as_unsettled_with_both_counts() {
 
 const DEAF: &str = "trap 'echo INT >> \"$dir/signals\"' INT\n\
                     trap 'echo other >> \"$dir/signals\"' TERM HUP QUIT\n\
-                    while :; do sleep 0.02; done\n";
+                    sleep 20 & for turn in 1 2 3; do wait; done\n";
 const OBEYING: &str = "trap 'echo INT >> \"$dir/signals\"; exit 128' INT\n\
                        trap 'echo other >> \"$dir/signals\"' TERM HUP QUIT\n\
-                       while :; do sleep 0.02; done\n";
+                       sleep 20 & for turn in 1 2 3; do wait; done\n";
 
 struct Deaf(i32);
 

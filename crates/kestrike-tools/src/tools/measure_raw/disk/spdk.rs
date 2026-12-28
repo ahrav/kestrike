@@ -187,7 +187,7 @@ impl Seat {
         })
     }
 
-    fn bind(&self, asked: &Spdk) -> Result<(), String> {
+    fn bind(&self, asked: &Spdk) -> Result<(), (bool, String)> {
         let mut command = Command::new(&asked.bind);
         command.arg("--wc-manifest").arg(&asked.manifest);
         command.args(["--volume", &self.volume, "--kind", &asked.kind]);
@@ -203,22 +203,29 @@ impl Seat {
     fn release(&self, asked: &Spdk) -> Result<(), String> {
         let mut command = Command::new(&asked.bind);
         command.args(["--release", "--volume", &self.volume]);
-        self.answered(command)
+        self.answered(command).map_err(|(_, reason)| reason)
     }
 
-    fn answered(&self, mut command: Command) -> Result<(), String> {
+    /// The error flag classifies the failure: `true` means `answered` treats it as a drive refusal.
+    fn answered(&self, mut command: Command) -> Result<(), (bool, String)> {
         command.arg("--state-dir").arg(&self.state.0);
-        let mut binder = Started::new(command, &self.state.0, "kestrike-bind")?;
-        match exited_within(&mut binder.child, BINDER_WITHIN, None) {
-            Ok(Some(status)) if status.success() => Ok(()),
-            Ok(Some(status)) => Err(format!("{status}: {}", binder.said())),
-            Ok(None) => Err(format!(
+        let started = Started::new(command, &self.state.0, "kestrike-bind");
+        let mut binder = started.map_err(|reason| (false, reason))?;
+        let reason = match exited_within(&mut binder.child, BINDER_WITHIN, None) {
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(status)) => {
+                let said = binder.said();
+                let refuses = status.code() == Some(1) && !said.contains("identity: unverifiable");
+                return Err((refuses, format!("{status}: {said}")));
+            }
+            Ok(None) => format!(
                 "kestrike-bind runs on as process {} behind {} s",
                 binder.child.id(),
                 BINDER_WITHIN.as_secs()
-            )),
-            Err(error) => Err(format!("the exit of kestrike-bind is not read: {error}")),
-        }
+            ),
+            Err(error) => format!("the exit of kestrike-bind is not read: {error}"),
+        };
+        Err((false, reason))
     }
 
     fn text(&self) -> String {
@@ -320,13 +327,22 @@ impl<'c> Seats<'c> {
             }
             drives[at].let_go();
             self.seats[at].bound = true;
-            if let Err(reason) = self.seats[at].bind(self.asked) {
-                self.seats[at].refused = Some(reason.clone());
-                return Err(match self.release(drives) {
-                    Ok(_) => Stop::Refused(reason),
-                    Err(left) => Stop::Failed(format!("{reason}; {left}")),
-                });
-            }
+            let Err((refuses, reason)) = self.seats[at].bind(self.asked) else {
+                continue;
+            };
+            let stop = match refuses {
+                true => {
+                    self.seats[at].refused = Some(reason.clone());
+                    Stop::Refused(reason)
+                }
+                false => Stop::Failed(format!(
+                    "kestrike-bind gives no answer on the drive: {reason}"
+                )),
+            };
+            return Err(match self.release(drives) {
+                Ok(_) => stop,
+                Err(left) => Stop::Failed(format!("{}; {left}", String::from(stop))),
+            });
         }
         Ok(())
     }
