@@ -122,7 +122,8 @@ fn two_gets_behind_a_get_whose_cancel_the_link_lost_are_complete_within_ten_mill
 }
 
 #[test]
-fn a_late_start_of_a_cancelled_get_draws_its_cancel_and_the_next_get_of_the_wire_slot_completes() {
+fn a_late_fragment_of_a_cancelled_get_draws_its_cancel_and_the_next_get_of_the_wire_slot_completes()
+{
     let object = payload(200_000, 0xB0B);
     let name = key(1);
     scene_with(
@@ -131,10 +132,10 @@ fn a_late_start_of_a_cancelled_get_draws_its_cancel_and_the_next_get_of_the_wire
         &[(name, 40, &object[..])],
         |mut scene| {
             scene.open(1);
-            let start = Selector::All(vec![Selector::Kind(Kind::Start), Selector::Toward(0)]);
+            let late = Selector::All(vec![Selector::Kind(Kind::Data), Selector::Toward(0)]);
             install(
                 &scene,
-                vec![Rule::new(start, Effect::Delay(12)).window(0, 1)],
+                vec![Rule::new(late, Effect::Delay(12)).window(0, 1)],
             );
             let cancelled = scene.submit(name, Request::Get, &[], WAIT_US);
             for _ in 0..2 {
@@ -163,7 +164,7 @@ fn a_late_start_of_a_cancelled_get_draws_its_cancel_and_the_next_get_of_the_wire
             assert_eq!(
                 sent(&scene, Kind::Cancel),
                 2,
-                "the late START drew one CANCEL"
+                "the late DATA frame drew one CANCEL"
             );
             assert_eq!(
                 owner.serve_report().completed,
@@ -478,7 +479,7 @@ fn a_caller_that_hedges_its_gets_completes_ninety_nine_in_a_hundred_at_one_datag
             (plain.asked, 0),
             "seed {seed}: every unhedged get completes: {plain:?}"
         );
-        let hedged = gets_over_a_lossy_link(seed, 1, Some(4), HEDGE_ROUNDS);
+        let hedged = gets_over_a_lossy_link(seed, 1, Some(3), HEDGE_ROUNDS);
         assert!(
             hedged.cancelled * 4 >= hedged.asked,
             "seed {seed}: a quarter of the gets cancel a loser: {hedged:?}"

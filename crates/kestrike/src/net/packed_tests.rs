@@ -924,7 +924,7 @@ fn a_refused_frame_is_dropped_alone_under_its_own_reason() {
             let replies = scene.sent(0);
             let mut started: Vec<u64> = replies
                 .iter()
-                .filter(|sent| sent.kind == Kind::Start)
+                .filter(|sent| sent.kind == Kind::Data)
                 .map(|sent| sent.request)
                 .collect();
             started.sort_unstable();

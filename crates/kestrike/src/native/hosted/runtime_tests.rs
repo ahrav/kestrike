@@ -2987,9 +2987,7 @@ fn an_admitted_stopped_put_does_not_witness_a_payload_send() {
 
 /// The fragments of the object a stopped get's history asks for, and the owner's replies to that get by kind and index.
 const FRAGMENTS: u32 = 3;
-const START: (Kind, u32) = (Kind::Start, 0);
 const DATA: [(Kind, u32); FRAGMENTS as usize] = [(Kind::Data, 0), (Kind::Data, 1), (Kind::Data, 2)];
-const COMPLETE: (Kind, u32) = (Kind::Complete, FRAGMENTS);
 
 /// One history of a get the stop finds pending: the replies its cut withholds, the replies that must have crossed and been withheld for the cut to count as made, and the received fragments the engine then holds.
 struct History {
@@ -3067,23 +3065,6 @@ fn stopped_get(history: &History, plant: Option<Plant>) {
     );
 }
 
-/// A get whose object was copied whole, stopped with its COMPLETE withheld: the driver copied all three fragments and returned their leases, so the receive view holds no data lease at the last finished turn. The ticket reads `Stopped` with no object, and nothing is left behind the body's return.
-#[cfg_attr(
-    miri,
-    ignore = "the packet layout comes from a native size computation"
-)]
-#[test]
-fn a_stopped_get_whose_object_was_copied_whole_holds_no_data_lease_and_leaves_none_behind_the_body_s_return()
- {
-    let history = History {
-        withholds: |kind, _| kind == Kind::Complete,
-        crossed: &[START, DATA[0], DATA[1], DATA[2]],
-        withheld: &[COMPLETE],
-        held: 0,
-    };
-    stopped_get(&history, None);
-}
-
 /// A get stopped in a middle gap: the second fragment is withheld, so the third waits out of order in the engine, and the receive view holds one data lease at the last finished turn. The driver's drop returns it: nothing is left behind the body's return.
 #[cfg_attr(
     miri,
@@ -3093,26 +3074,26 @@ fn a_stopped_get_whose_object_was_copied_whole_holds_no_data_lease_and_leaves_no
 fn a_stopped_get_in_a_middle_gap_holds_one_data_lease_and_leaves_none_behind_the_body_s_return() {
     let history = History {
         withholds: |kind, index| kind == Kind::Data && index == 1,
-        crossed: &[START, DATA[0], DATA[2]],
+        crossed: &[DATA[0], DATA[2]],
         withheld: &[DATA[1]],
         held: 1,
     };
     stopped_get(&history, None);
 }
 
-/// A get stopped with its DATA ahead of its START: the START is withheld, so the engine holds all three fragments unbound, and the receive view holds three data leases at the last finished turn. The driver's drop returns them: nothing is left behind the body's return.
+/// Withholding DATA[0] keeps DATA[1] and DATA[2] buffered in the engine. The receive view holds their two leases at the last completed turn; dropping the driver returns both before the body returns.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
-fn a_stopped_get_with_data_ahead_of_its_start_holds_three_data_leases_and_leaves_none_behind_the_body_s_return()
+fn a_stopped_get_behind_a_gap_at_its_first_fragment_holds_two_data_leases_and_leaves_none_behind_the_body_s_return()
  {
     let history = History {
-        withholds: |kind, _| kind == Kind::Start,
-        crossed: &DATA,
-        withheld: &[START],
-        held: 3,
+        withholds: |kind, index| kind == Kind::Data && index == 0,
+        crossed: &[DATA[1], DATA[2]],
+        withheld: &[DATA[0]],
+        held: 2,
     };
     stopped_get(&history, None);
 }
@@ -3128,7 +3109,7 @@ fn a_stopped_get_that_received_nothing_holds_no_data_lease_and_leaves_none_behin
     let history = History {
         withholds: |_, _| true,
         crossed: &[],
-        withheld: &[START, DATA[0], DATA[1], DATA[2]],
+        withheld: &DATA,
         held: 0,
     };
     stopped_get(&history, None);
@@ -3144,7 +3125,7 @@ fn a_stopped_get_that_received_nothing_holds_no_data_lease_and_leaves_none_behin
 fn negative_control_a_body_that_keeps_its_driver_leaves_a_data_lease_behind_its_return() {
     let history = History {
         withholds: |kind, index| kind == Kind::Data && index == 1,
-        crossed: &[START, DATA[0], DATA[2]],
+        crossed: &[DATA[0], DATA[2]],
         withheld: &[DATA[1]],
         held: 1,
     };
@@ -3987,7 +3968,7 @@ fn a_put_answered_in_the_turn_that_recovers_the_port_reads_published_through_its
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
 }
 
-/// AN ANSWER COMES AHEAD OF THE PORT'S RECOVERY, for a get: the client takes a get's COMPLETE in the turn whose reclaim then holds the polling thread for two seconds, and the get's caller, whose wait is one second, reads `Complete` with the object's bytes inside that second, published ahead of the pause. No result is counted late.
+/// AN ANSWER COMES AHEAD OF THE PORT'S RECOVERY, for a get: the get's caller, whose wait is one second, reads `Complete` with the object's bytes inside that second, published ahead of the pause. No result is counted late.
 ///
 /// The case rejects a turn whose poll runs the port's recovery ahead of the turn's publication: the caller then reads the table's `Expired` at its deadline, and the hit that the turn publishes behind the pause is dropped and counted late. It rejects a reclaim that holds the table's lock when the caller's wait takes it as well, as the put's case does.
 #[cfg_attr(
@@ -4002,7 +3983,7 @@ fn a_get_answered_in_the_turn_that_recovers_the_port_reads_its_hit_through_its_w
     let stored = put(&handle, KEY, 1, b"answered", 0);
     assert_eq!(stored.outcome(), Outcome::Published);
     drop(stored);
-    let told = gate.recovers(Kind::Complete, &handle);
+    let told = gate.recovers(Kind::Data, &handle);
     let deadline_us = handle.now_us() + WAIT_US;
     let submitted = handle.get(KEY, 0, deadline_us);
     let submitted = submitted.expect("the table takes the get");

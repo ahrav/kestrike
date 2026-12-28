@@ -544,7 +544,7 @@ fn superseded_tenure(
                 turn_now.set(turn);
                 let mut asked = asked.borrow_mut();
                 if let Some((n, id, bytes, sent)) = asked.as_mut()
-                    && let Some(outcome) = rounds.fetched(*id, bytes)
+                    && let Some(outcome) = rounds.fetched_late(*id, bytes)
                 {
                     let (got, partial) = match outcome {
                         Fetched::Complete if PLANTED.get() == Some(Planted::Incomplete) => (

@@ -87,6 +87,8 @@ pub(crate) struct Rounds<'w> {
     pub(crate) clock_reads: Rc<Cell<u32>>,
     /// Microseconds added to every round's time, so a test can move the clock past the round bound.
     pub(crate) skip: Cell<u64>,
+    /// `late` pairs each request ID whose `Fetched::Complete` [`Rounds::fetched_late`] defers with the round of first observation.
+    late: RefCell<Vec<(RequestId, u64)>>,
 }
 
 /// The `u64` argument is the round number.
@@ -246,6 +248,29 @@ impl Rounds<'_> {
         let outcome = client.outcome(id)?;
         let _ = client.retire(id);
         Some(outcome)
+    }
+
+    /// During the round when [`Rounds::fetched_late`] first observes `Fetched::Complete` for `id`, each poll for `id`
+    /// collects the bytes and returns `None`; the first poll in a later round retires the request and returns the
+    /// outcome. For all other outcomes, `fetched_late` matches [`Rounds::fetched`].
+    pub(crate) fn fetched_late(&self, id: RequestId, bytes: &mut Vec<u8>) -> Option<Fetched> {
+        let round = self.turn.get();
+        {
+            let mut client = self.client.borrow_mut();
+            collect(&mut client, id, bytes);
+            if client.outcome(id)? == Fetched::Complete {
+                let mut late = self.late.borrow_mut();
+                match late.iter().position(|(held, _)| *held == id) {
+                    None => {
+                        late.push((id, round));
+                        return None;
+                    }
+                    Some(at) if late[at].1 == round => return None,
+                    Some(at) => _ = late.swap_remove(at),
+                }
+            }
+        }
+        self.fetched(id, bytes)
     }
 }
 
@@ -679,6 +704,7 @@ fn staged_on<D: crate::storage::Disk, C, R>(
         dropped: Dropped::default(),
         clock_reads,
         skip: Cell::new(0),
+        late: RefCell::default(),
     };
     let endpoint = endpoint_on(&wire, &receive, owner_end);
     let mut budget = EngineBudget::new(1 << 26);

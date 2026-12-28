@@ -6459,7 +6459,7 @@ fn reused_while_draining(scene: &mut Scene<'_, '_>, held: &[CommandToken], label
         .collect();
     assert_eq!(
         answers.first().map(|frame| frame.kind),
-        Some(Kind::Start),
+        Some(Kind::Data),
         "{label}: the GET on the ended upload's wire slot is admitted: {answers:?}"
     );
     assert_eq!(
