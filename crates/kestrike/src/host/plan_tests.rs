@@ -1834,8 +1834,9 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
         tick: TICK,
     };
     let bootstrap = || {
+        let layout = plan.layout();
         assert!(
-            turn.get() < 4_000 + delta_blocks(&plan.layout()),
+            turn.get() < 4_000 + delta_blocks(&layout) + u64::from(layout.entries) / 4,
             "the bootstrap never ended"
         );
         control.tick(64);

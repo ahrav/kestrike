@@ -371,7 +371,7 @@ fn a_lost_unit_whose_reads_together_pass_the_restart_grace_keeps_its_host_health
     let second = layout().prefix_unit(named.slot, 2);
     let unit = second.expect("the slot's second data unit") * IO_UNIT as u64;
     let alone = Cell::new(true);
-    let mut paced = pace(5);
+    let mut paced = pace(10);
     let unreadable = |turn: u64, control: &SimControl| {
         for event in &control.capture().events {
             if let Captured::Submitted {
@@ -389,7 +389,11 @@ fn a_lost_unit_whose_reads_together_pass_the_restart_grace_keeps_its_host_health
         paced(turn, control);
     };
     let volume = (store, media, true);
-    let risen = risen_over(volume, PLAIN, (None, true), unreadable, None);
+    let half = Turns {
+        step: STEP_US / 2,
+        ..PLAIN
+    };
+    let risen = risen_over(volume, half, (None, true), unreadable, None);
     assert!(risen.live, "{:?}", risen.exit);
     let returned = |turn: &Turn| turn.reads - turn.unreadable;
     let (mut longest, mut from) = ((0, 0), &risen.turns[0]);
