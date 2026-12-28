@@ -751,7 +751,8 @@ impl<'t> ExtentAllocator<'t> {
         let n = u64::from(units);
         // A run chosen by the records out can cost more visits than the leaf's first choice, so the choice stands only
         // where the limit funds every run of the leaf.
-        self.by_count = self.root.parts > 1 && limit >= self.bound_for(n * u64::from(count));
+        let asked = n * u64::from(count) + tail.map_or(0, |(m, _)| u64::from(m));
+        self.by_count = self.root.parts > 1 && limit >= self.bound_for(asked);
         // The tail's fit, read before the search because a long fit's
         // descent records the path the removal reads.
         let tail_key = tail

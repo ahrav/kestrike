@@ -637,6 +637,7 @@ fn a_limit_below_the_span_s_bound_keeps_the_leaf_s_own_order() {
         let placed = allocator.reserve(59, 0, limit, &mut budget);
         assert_eq!(placed.map(|locator| locator.start_unit()), Ok(start));
         assert!(allocator.visits() <= limit, "{} visits", allocator.visits());
+        assert_eq!(budget.counters().visits, allocator.visits());
         allocator.check(METADATA_UNITS);
     }
 }
