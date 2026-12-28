@@ -301,6 +301,25 @@ fn a_route_of_the_device_is_one_of_the_kernel_s_entries_member_for_member() {
         let changed = in_object(&listing, entry, from, to);
         assert_eq!(scripted(1, &changed), ROUTES, "the destination {to}");
     }
+    // The local-table entry that the capture refuses for its flags is listed in the class of the
+    // device's routes outside the main table, where the kernel's own entry is passed over.
+    for (from, to) in [
+        (",\"flags\":[]", ""),
+        ("\"flags\":[]", "\"flags\":[\"dead\",\"dead\"]"),
+    ] {
+        let (fixture, kernel) = host6();
+        kernel.routes6.replace(own6());
+        let changed = Some(in_object(&listing, &entries[1], from, to));
+        (kernel.outputs.borrow_mut()).insert(READ6[1].to_owned(), changed);
+        let (state, listings) = fixture.host.net_state_listed(&kernel, None, "ens6", None);
+        let listed = listings.classes().tables.listed;
+        let entry = format!("type 2 dst {ADDRESS} dev ens6 table 255 protocol 2 scope 0 metric 0");
+        assert_eq!(state, ROUTES, "{to}");
+        assert!(
+            listed.len() == 1 && listed[0].starts_with(&entry),
+            "the class lists the refused entry alone: {listed:?}"
+        );
+    }
     let (fixture, kernel) = host6();
     kernel.routes6.replace(vec![
         Route::link_local("ens6").flag("dead").flag("linkdown"),
