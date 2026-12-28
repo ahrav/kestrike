@@ -3101,6 +3101,10 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
     /// the submission doorbell for entries written since the last ring.
     /// [`quiesce`](Disk::quiesce) and [`service`](Disk::service) handle the
     /// admin queue.
+    #[expect(
+        clippy::unused_unit,
+        reason = "the shared body takes the unit as this pick's answer"
+    )]
     fn pick_completions(&mut self, sink: &mut CompletionSink<'_>) {
         pick_through!(self, sink, process_completions, (), |rc| ())
     }
