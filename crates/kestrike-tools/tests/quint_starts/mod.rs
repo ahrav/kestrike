@@ -145,7 +145,7 @@ fn the_tool_gives_the_script_s_exit_streams_and_files_on_every_claims_row() {
 }
 
 /// `NAMED` maps families to explicit command-level replay filenames in `tests/`. The window family's replay is
-/// the row `the-window-family-runs-a-case` in `tests/quint_check_command.rs`.
+/// the row `the-window-family-runs-a-case` in `tests/quint_check_command_recorded.json`.
 const NAMED: [(&str, &str); 7] = [
     ("creation", "quint_last_cli.rs"),
     ("detect", "quint_detect_route_cli.rs"),
