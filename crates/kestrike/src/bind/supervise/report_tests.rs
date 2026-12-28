@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use super::super::OwnerLock;
+use super::super::authority_tests::names_in;
 use super::super::fixture::temp_base;
 use super::super::held_directory::HeldDirectory;
 use super::super::mappings::STAGING_SUFFIX;
@@ -25,16 +26,6 @@ fn state(tag: &str) -> (PathBuf, HeldDirectory) {
     let dir = crate::scratch::own_dir(&temp_base(), tag, 0o700);
     let held = HeldDirectory::open(&dir).expect("the directory's descriptor");
     (dir, held)
-}
-
-/// The names of the entries of `dir`, in name order.
-fn names(dir: &Path) -> Vec<String> {
-    let mut names: Vec<String> = fs::read_dir(dir)
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .collect();
-    names.sort();
-    names
 }
 
 /// The bytes and the permission bits of the file `report` of `dir`, the name a reader outside the
@@ -64,7 +55,7 @@ fn each_install_leaves_the_report_file_holding_one_seal_alone_at_mode_0600() {
     fs::write(&staging, b"an install that was cut short").unwrap();
     install(&held, &short).unwrap();
     assert_eq!(report(&dir), (short.clone(), 0o600));
-    assert_eq!(names(&dir), [REPORT_NAME]);
+    assert_eq!(names_in(&dir), [REPORT_NAME]);
     fs::write(
         dir.join(REPORT_NAME),
         b"bytes of another writer, longer than a short seal",
@@ -88,7 +79,7 @@ fn each_install_leaves_the_report_file_holding_one_seal_alone_at_mode_0600() {
     install(&held, &short).unwrap();
     assert_eq!(report(&dir), (short.clone(), 0o600));
     assert_eq!(fs::read(&target).unwrap(), b"the link's target");
-    assert_eq!(names(&dir), ["elsewhere", REPORT_NAME]);
+    assert_eq!(names_in(&dir), ["elsewhere", REPORT_NAME]);
     fs::remove_file(&target).unwrap();
     fs::write(&staging, b"an install that was cut short").unwrap();
     drop(OwnerLock::acquire(&dir).expect("the owner lock of the directory"));
@@ -155,7 +146,7 @@ fn a_reader_finds_one_seal_whole_at_each_read_while_the_report_file_is_replaced(
         changes.load(Ordering::Acquire)
     );
     assert_eq!(report(&dir), (seals[installs % 2].clone(), 0o600));
-    assert_eq!(names(&dir), [REPORT_NAME]);
+    assert_eq!(names_in(&dir), [REPORT_NAME]);
     fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -181,7 +172,7 @@ fn a_failed_install_leaves_the_earlier_report_whole_and_no_staging_entry() {
             let refused = install(&held, &later).expect_err("a seal longer than the limit");
             assert_eq!(refused.raw_os_error(), Some(libc::EFBIG), "{refused}");
             assert_eq!(report(&dir), (earlier, 0o600));
-            assert_eq!(names(&dir), [REPORT_NAME]);
+            assert_eq!(names_in(&dir), [REPORT_NAME]);
             file_size_limit(None);
             install(&held, &later).unwrap();
             assert_eq!(report(&dir), (later.clone(), 0o600));
@@ -189,7 +180,7 @@ fn a_failed_install_leaves_the_earlier_report_whole_and_no_staging_entry() {
             unsafe { libc::umask(0o277) };
             install(&held, &later).unwrap();
             assert_eq!(report(&dir), (later, 0o600));
-            assert_eq!(names(&dir), [REPORT_NAME]);
+            assert_eq!(names_in(&dir), [REPORT_NAME]);
             fs::remove_dir_all(&dir).unwrap();
         },
     );

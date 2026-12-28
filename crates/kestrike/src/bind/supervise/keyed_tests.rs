@@ -10,10 +10,11 @@ use std::path::Path;
 
 use super::super::OwnerLock;
 use super::super::authority::{ASSIGNMENT_READS, KEY_READS};
-use super::super::authority_tests::private;
+use super::super::authority_tests::{names_in, private};
 use super::super::held_directory::HeldDirectory;
 use super::super::mappings_tests;
 use super::Stopped;
+use super::agent::Sealer;
 use super::keyed::{KEPT, Refused, read};
 use super::report::REPORT_NAME;
 use super::shell::{PLANT, Plant};
@@ -21,6 +22,7 @@ use super::tests::{CHILD_DEADLINE, Stage, fixture_pair, instance, supervised_wit
 use crate::exact_child;
 use crate::failover::assignment::{Assignment, AuthenticatedAssignment};
 use crate::failover::assignment_tests::{HOST_KEY, sample};
+use crate::host::time_namespace::Source;
 
 /// A key the stage's assignment was not signed under.
 const OTHER_KEY: [u8; 32] = [0x24; 32];
@@ -49,12 +51,8 @@ fn changed_tag() -> Vec<u8> {
 
 /// The names of the entries of `state` but the owner lock's file, in name order.
 fn entries(state: &Path) -> Vec<String> {
-    let mut names: Vec<String> = fs::read_dir(state)
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .filter(|name| name != "bind.lock")
-        .collect();
-    names.sort();
+    let mut names = names_in(state);
+    names.retain(|name| name != "bind.lock");
     names
 }
 
@@ -129,10 +127,11 @@ type Fault<'a> = &'a dyn Fn(&Path) -> Option<OwnerLock>;
 /// another holder has, an absent and a short host key, an absent assignment, another key than the one the
 /// assignment was signed under, a changed byte of the assignment's tag, a signed assignment of another
 /// instance than the supervision names, a signed assignment of another volume than the mappings record
-/// binds, an assignment and a mappings record that agree on another volume than the supervision names, an
+/// binds, an assignment and a mappings record that agree on another volume than the supervision names, a
+/// mappings record that alone binds another volume than the assignment and the supervision name, an
 /// absent mappings record, a mappings record that binds a network interface and no volume, and a directory
 /// its group and others can read.
-fn faults() -> [(&'static str, Fault<'static>, Refused, &'static str); 12] {
+fn faults() -> [(&'static str, Fault<'static>, Refused, &'static str); 13] {
     [
         (
             "a lock another holder has",
@@ -219,6 +218,18 @@ fn faults() -> [(&'static str, Fault<'static>, Refused, &'static str); 12] {
                     ..sample()
                 };
                 replaced(state, "assignment", &elsewhere.sign(&HOST_KEY).unwrap());
+                let mut bound = mappings_tests::sample(None);
+                let nvme = bound.nvme.as_mut().expect("the sample's volume");
+                nvme.volume = OTHER_VOLUME.into();
+                bound.write(&state.join("mappings")).unwrap();
+                None
+            },
+            Refused::Volume,
+            "volume",
+        ),
+        (
+            "a mappings record of another volume than the assignment's",
+            &|state| {
                 let mut bound = mappings_tests::sample(None);
                 let nvme = bound.nvme.as_mut().expect("the sample's volume");
                 nvme.volume = OTHER_VOLUME.into();
@@ -406,14 +417,21 @@ fn control_a_shell_that_builds_its_agent_ahead_of_the_verification_fails_no_repo
 
 /// The history of a restart under the owner lock: the first child takes the owner lock at its start and
 /// exits, and the second takes it at its start and serves until the stop. Returns what the shell said, the
-/// count of the reads of the assignment file the supervision made, and that count as it stood when the
-/// shell asked for its first start's words, which is ahead of that start's launch.
-fn restarted_under_the_lock(stage: &Stage) -> (String, usize, Option<usize>) {
-    let reads = ASSIGNMENT_READS.get();
+/// counts of the reads of the host key's file and of the assignment file the supervision made, and those
+/// counts as they stood when the shell asked for its first start's words, which is ahead of that start's
+/// launch.
+fn restarted_under_the_lock(stage: &Stage) -> (String, [usize; 2], Option<[usize; 2]>) {
+    let before = [KEY_READS.get(), ASSIGNMENT_READS.get()];
+    let reads = || {
+        [
+            KEY_READS.get() - before[0],
+            ASSIGNMENT_READS.get() - before[1],
+        ]
+    };
     let at_first = Cell::new(None);
     let ahead = |starts: usize| {
         if starts == 0 {
-            at_first.set(Some(ASSIGNMENT_READS.get() - reads));
+            at_first.set(Some(reads()));
         }
     };
     let acts = ["lock:exit-1", "lock:serve"];
@@ -421,7 +439,7 @@ fn restarted_under_the_lock(stage: &Stage) -> (String, usize, Option<usize>) {
         until("the second start", || stage.starts().get(1).cloned());
     });
     assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
-    (said, ASSIGNMENT_READS.get() - reads, at_first.get())
+    (said, reads(), at_first.get())
 }
 
 /// The judge of GUARD-ENDS-AHEAD over a supervision: each child the stage started held the owner lock at its
@@ -441,10 +459,10 @@ fn each_child_took_the_owner_lock(stage: &Stage) -> Result<(), String> {
 }
 
 /// A child that takes the owner lock at its start succeeds, at the first start and at the restart, and the
-/// restart repeats nothing of the read: the supervision has read the assignment file once when it asks for
-/// its first start's words, and once at its end, and says nothing, its agent built. A shell that read
-/// behind its first launch would count none at that start, and one that read again at each start would
-/// count two.
+/// restart repeats nothing of the read: the supervision has read the host key's file and the assignment
+/// file once each when it asks for its first start's words, and once each at its end, and says nothing, its
+/// agent built. A shell that read behind its first launch would count none at that start, and one that
+/// read either file again at a start would count two of it.
 #[test]
 fn a_child_takes_the_owner_lock_at_each_start_and_a_restart_repeats_no_read() {
     exact_child::run(
@@ -456,7 +474,7 @@ fn a_child_takes_the_owner_lock_at_each_start_and_a_restart_repeats_no_read() {
             assert_eq!(said, "");
             assert_eq!(stage.starts().len(), 2);
             assert_eq!(each_child_took_the_owner_lock(&stage), Ok(()));
-            assert_eq!((at_first, reads), (Some(1), 1));
+            assert_eq!((at_first, reads), (Some([1, 1]), [1, 1]));
         },
     );
 }
@@ -481,4 +499,24 @@ fn control_a_shell_that_keeps_the_guard_across_a_start_fails_each_child_took_the
             );
         },
     );
+}
+
+/// The agent's construction refuses a process outside the initial time namespace as the class `time
+/// namespace`, behind a read that passed, and the three classes a construction refuses as read as their
+/// words. A construction that named another class for that refusal, or a class under another word, would
+/// have the shell say a line that names the wrong cause.
+#[test]
+fn the_agent_s_construction_refuses_a_foreign_time_namespace_as_its_class() {
+    let (key, assignment) = fixture_pair();
+    let foreign = Source::reading(4_026_531_835);
+    let refused = Sealer::new(&key, &assignment, &foreign).err();
+    assert_eq!(refused, Some(Refused::TimeNamespace));
+    let words = [
+        (Refused::TimeNamespace, "time namespace"),
+        (Refused::Watch, "watch"),
+        (Refused::Nonce, "nonce"),
+    ];
+    for (class, word) in words {
+        assert_eq!(class.to_string(), word);
+    }
 }

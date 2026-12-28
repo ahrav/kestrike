@@ -7372,7 +7372,8 @@ impl Drop for Aside {
     }
 }
 
-fn names_in(directory: &Path) -> Vec<String> {
+/// The names of the entries of `directory`, in name order.
+pub(crate) fn names_in(directory: &Path) -> Vec<String> {
     let mut names: Vec<String> = fs::read_dir(directory)
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
