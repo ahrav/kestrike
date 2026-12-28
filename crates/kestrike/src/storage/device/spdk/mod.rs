@@ -23,7 +23,7 @@
 //!   pick with a full sink returns before any native call. Otherwise it
 //!   delivers at most the sink's room, polls SPDK with a nonzero limit no
 //!   larger than that room, and delivers only terminals a healthy poll
-//!   observed. A pick polls only the I/O qpair. Every
+//!   observed. Every
 //!   `PICKS_PER_REMOVAL_READ`th pick calls `read_removal_flag`. A service call on a running
 //!   driver submits the EBS statistics log-page command once a
 //!   [`StatisticsHandle`] asked for it, and polls the admin queue once per
@@ -46,7 +46,7 @@
 //!   nowhere else until its stop: the Host Identifier command refuses it.
 //! - Quiesce refuses new work, starts the controller disable, and returns
 //!   `Stopped` only after valid register reads show CC.EN = 0 and
-//!   CSTS.RDY = 0; only then does it free the qpair and discard every staged
+//!   CSTS.RDY = 0; only then does it discard every staged
 //!   terminal. The driver keeps the raw CC and CSTS words of the latest
 //!   disable read, so the proving read is the stop's certificate. A
 //!   `Stopped` quiesce publishes `DeviceGone` for the statistics command and
