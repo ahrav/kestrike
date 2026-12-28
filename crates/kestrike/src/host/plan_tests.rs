@@ -1360,6 +1360,8 @@ struct Round<'r, 'm> {
     reads: usize,
     /// `threaded` is true when the tenure's lane runs its jobs on the lane thread.
     threaded: bool,
+    mid: bool,
+    peer: usize,
 }
 
 /// The rounds a tenure of the cases may run: two time ceilings of the plan's capture policy and the rounds of
@@ -1674,7 +1676,11 @@ fn tenure_over<S: Store, L: WatermarkLog>(
 }
 
 fn initialized(plan: &Plan, role: Role) -> (Storage<TestPlatform>, BufferArena<TestPlatform>) {
-    let platform = TestPlatform::heap(4096);
+    let platform = if crate::probe::linux_platform() {
+        TestPlatform::linux()
+    } else {
+        TestPlatform::heap(4096)
+    };
     // The storage's clock reads one sample until the serve loop sets it to each round's time.
     platform.ticks(&[Some(1)]);
     let storage = plan.storage(platform);
@@ -1750,17 +1756,39 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
     let entries = entries();
     let slots = SLOTS.get();
     let window = WINDOW.get();
-    let board = slots.unwrap_or(4);
-    let packets = 32.max(8 + board * window.unwrap_or(4));
+    let board = slots.unwrap_or(crate::probe::session_slots_or(4));
+    let boxes = crate::probe::session_slots_or(4) * crate::probe::fetch_window_or(4);
+    let client_kept = crate::probe::client_batch_or(8) + crate::probe::client_ring() as u32;
+    let packets = 32
+        .max(8 + board * window.unwrap_or(4))
+        .max(8 + crate::probe::boxes_or(boxes).max(boxes) + client_kept);
     let client_wires: Vec<Wire> = (0..peers).map(|_| Wire::holding(packets)).collect();
-    let client_pools: Vec<_> = client_wires.iter().map(Wire::pool).collect();
+    let client_pools: Vec<_> = client_wires
+        .iter()
+        .map(|wire| wire.pool_reserving(client_kept))
+        .collect();
     let releases = |_| Releases::new(board, &mut EngineBudget::new(1 << 20)).unwrap();
     let releases: Vec<Releases> = (0..peers).map(releases).collect();
-    let sourcing: Vec<_> = (0..peers).map(|_| arena_with(8, 4)).collect();
+    let sourcing: Vec<_> = (0..peers)
+        .map(|_| arena_with(crate::probe::sources_or(4).max(8), 4))
+        .collect();
     let (mut owner_ends, mut nets, mut clients) = (Vec::new(), Vec::new(), Vec::new());
     for peer in 0..peers {
-        let (client_end, owner_end, net) = network(64, 8384, 21, [Faults::default(); 2]);
-        let sources = crate::net::sources(&sourcing[peer], 4, &mut EngineBudget::new(1 << 20));
+        let (mut client_end, owner_end, net) = network(
+            crate::probe::link_capacity_or(64),
+            8384,
+            21,
+            [Faults::default(); 2],
+        );
+        if crate::probe::client_ring() > 0 {
+            client_end.set_ring(crate::probe::client_ring());
+        }
+        net.borrow_mut().set_peer(peer);
+        let sources = crate::net::sources(
+            &sourcing[peer],
+            crate::probe::sources_or(4),
+            &mut EngineBudget::new(1 << 20),
+        );
         let nonce = move |nonce: &mut [u8; 16]| {
             nonce[0] = 2 + peer as u8;
             Ok(())
@@ -1794,8 +1822,21 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
         priced.used()
     });
     let mut budget = EngineBudget::new(plan.allowance()).stating(side);
+    let model_base = Cell::new(None::<(u64, u64)>);
+    let last_now = Cell::new(0_u64);
     let round = || {
-        let now = (turn.get() + 1) * ROUND_US;
+        let now = match model_base.get() {
+            Some((us, from)) => (us + (crate::probe::vclock() - from) / 1_000).max(last_now.get()),
+            None if crate::probe::model() => {
+                model_base.set(Some((last_now.get(), crate::probe::vclock())));
+                last_now.get()
+            }
+            None => match crate::probe::slow_clock() {
+                0 => last_now.get() + ROUND_US,
+                slow => last_now.get() + u64::from(turn.get().is_multiple_of(slow)),
+            },
+        };
+        last_now.set(now);
         turn.set(turn.get() + 1);
         time.set(now);
         now
@@ -1804,11 +1845,15 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
         storage,
         clock: ScriptedClock::trusted(),
         depth: plan.depth(),
-        tick: TICK,
+        tick: crate::storage::TickConfig {
+            submit_burst: crate::probe::burst_or(TICK.submit_burst),
+            terminal_burst: crate::probe::burst_or(TICK.terminal_burst),
+            validate_bytes: crate::probe::validate_or(TICK.validate_bytes),
+        },
     };
     let bootstrap = || {
         assert!(
-            turn.get() < 4_000 + delta_blocks(&plan.layout()),
+            turn.get() < 400_000 + delta_blocks(&plan.layout()),
             "the bootstrap never ended"
         );
         control.tick(64);
@@ -1893,6 +1938,7 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
         let mut free_at = 0_u64;
         let mut started = None::<Instant>;
         let pace = Cell::new(1_u64);
+        let mut waiting = Vec::new();
         let served = inline(|| {
             serve(
                 &gate,
@@ -1910,9 +1956,76 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
                             None => {}
                         }
                     }
+                    crate::probe::turn_enter();
                     let now = round();
-                    assert!(turn.get() < live + ROUNDS, "the tenure never ended");
+                    assert!(turn.get() < live + ROUNDS * 4096, "the tenure never ended");
                     set_clock(storage, &[Some(now * 1_000)]);
+                    let timed = crate::probe::model() && crate::probe::client_timed();
+                    macro_rules! client_work {
+                        ($peer:expr, $start:expr) => {{
+                            let peer: usize = $peer;
+                            crate::probe::client_begin(peer, $start);
+                            let first = clients[peer].poll(now);
+                            let report = client_pools[peer].report();
+                            crate::probe::client_peak(peer, u64::from(report.data));
+                            crate::probe::client_peak(
+                                2 + peer,
+                                u64::from(clients[peer].reserved()),
+                            );
+                            crate::probe::client_peak(
+                                4 + peer,
+                                u64::from(client_pools[peer].not_free()),
+                            );
+                            script(&mut Round {
+                                now,
+                                clients: &mut clients,
+                                nets: &nets,
+                                storage,
+                                control: &control,
+                                pace: &pace,
+                                stop: &stop,
+                                installed,
+                                write_room,
+                                reads,
+                                threaded: held.is_some(),
+                                mid: true,
+                                peer,
+                            });
+                            let second = clients[peer].poll(now);
+                            crate::probe::client_end(
+                                peer,
+                                first.received + second.received,
+                                first.sent + second.sent,
+                            );
+                        }};
+                    }
+                    if crate::probe::model() && crate::probe::fine_client() {
+                        let at = crate::probe::vclock();
+                        #[allow(clippy::needless_range_loop)]
+                        for peer in 0..clients.len() {
+                            loop {
+                                let next = nets[peer].borrow().next_due_toward(0);
+                                let Some(due) = next.filter(|&due| due < at) else {
+                                    break;
+                                };
+                                let start = if timed {
+                                    due.max(crate::probe::client_busy(peer))
+                                } else {
+                                    due
+                                };
+                                if start >= at {
+                                    break;
+                                }
+                                if timed {
+                                    crate::probe::client_waited(start - due);
+                                    nets[peer].borrow_mut().advance_client(start);
+                                } else {
+                                    nets[peer].borrow_mut().advance(due);
+                                }
+                                client_work!(peer, start);
+                            }
+                        }
+                    }
                     script(&mut Round {
                         now,
                         clients: &mut clients,
@@ -1925,19 +2038,63 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
                         write_room,
                         reads,
                         threaded: held.is_some(),
+                        mid: false,
+                        peer: usize::MAX,
                     });
-                    for net in &nets {
-                        net.borrow_mut().advance(turn.get());
+                    let modelled = crate::probe::model();
+                    let quiet = crate::probe::rig_idle();
+                    let spin = crate::probe::take_spin();
+                    if spin > 0 {
+                        let _ = crate::probe::spin(spin);
                     }
-                    for client in &mut clients {
-                        client.poll(now);
+                    for net in nets.iter().filter(|_| !quiet) {
+                        net.borrow_mut().advance(if modelled {
+                            crate::probe::vclock()
+                        } else {
+                            turn.get()
+                        });
                     }
-                    if turn.get().is_multiple_of(pace.get()) {
+                    if modelled && crate::probe::prompt_app() {
+                        let at = crate::probe::vclock();
+                        #[allow(clippy::needless_range_loop)]
+                        for peer in 0..clients.len() {
+                            if timed {
+                                if crate::probe::client_busy(peer) > at {
+                                    continue;
+                                }
+                                nets[peer].borrow_mut().advance_client(at);
+                            }
+                            client_work!(peer, at);
+                        }
+                    } else {
+                        for client in clients.iter_mut().filter(|_| !quiet) {
+                            client.poll(now);
+                        }
+                    }
+                    if modelled {
+                        let at = crate::probe::vclock();
+                        for token in control.ready(crate::storage::device::sim::Stage::Post) {
+                            match waiting.iter().position(|(held, _)| *held == token) {
+                                Some(found) => {
+                                    if at >= waiting[found].1 {
+                                        waiting.swap_remove(found);
+                                        control.post(token);
+                                    }
+                                }
+                                None => {
+                                    let from = crate::probe::take_submit().unwrap_or(at);
+                                    waiting.push((token, from + crate::probe::device_lag()));
+                                }
+                            }
+                        }
+                    } else if !quiet && turn.get().is_multiple_of(pace.get()) {
                         control.tick(64);
                     }
+                    crate::probe::turn_leave();
                     now
                 },
                 |owner, now| {
+                    let _duties_scope = crate::probe::scope(crate::probe::DUTIES);
                     let duties = duties.as_mut()?;
                     if store_us == 0 {
                         let exit = duties.turn(owner, now);
@@ -2083,7 +2240,11 @@ fn single_reach_tenure_on(
         seed: 7,
         capacity: bytes,
         queue_depth: plan.spdk().queue_depth,
-        max_transfer: AttachShape::expected_grant(kind),
+        max_transfer: if crate::probe::old_shape() {
+            262_144
+        } else {
+            AttachShape::expected_grant(kind)
+        },
         form: StatusForm::Kernel,
         mode: Mode::Direct,
         script: SCRIPT,
@@ -2113,7 +2274,7 @@ fn single_reach_tenure_on(
         plan,
         &storage,
         acquired,
-        (2, None),
+        (2, crate::probe::with_duties().then_some(LAB)),
         script,
         |_, _, storage| {
             let client = StoreClient::open(volume.store.clone(), MemLog::default());
@@ -4553,7 +4714,11 @@ fn an_nvme_start_over_a_full_journal_holds_a_coverage_of_3_670_015_entries_in_it
         seed: 7,
         capacity: bytes,
         queue_depth: 24,
-        max_transfer: 131_072,
+        max_transfer: if crate::probe::old_shape() {
+            262_144
+        } else {
+            131_072
+        },
         form: StatusForm::Kernel,
         mode: Mode::Direct,
         script: SCRIPT,
@@ -6989,3 +7154,6 @@ fn a_large_hit_that_loses_one_receipt_ack_ends_within_a_millisecond_of_a_hit_tha
         "a hit of {clean} rounds: (the round of the lost ACK, the hit's rounds) {lossy:?}"
     );
 }
+
+#[path = "hit_beside_tests.rs"]
+mod hit_beside;

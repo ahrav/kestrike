@@ -137,12 +137,17 @@ pub(super) fn client_config(peer: usize) -> ClientConfig {
     ClientConfig {
         endpoint: ENDPOINT,
         principal: PRINCIPALS[peer],
-        caps: CAPS,
+        caps: Caps {
+            window: crate::probe::session_window_or(CAPS.window),
+            slots: crate::probe::session_slots_or(CAPS.slots),
+        },
         fetch: FetchConfig {
-            retry_us: 3_000,
-            attempts: 30,
-            window: 4,
-            boxes: 16,
+            retry_us: crate::probe::client_retry_or(3_000),
+            attempts: crate::probe::client_attempts_or(30),
+            window: crate::probe::fetch_window_or(4),
+            boxes: crate::probe::boxes_or(
+                crate::probe::session_slots_or(4) * crate::probe::fetch_window_or(4),
+            ),
         },
         upload: super::upload::UploadConfig {
             retry_us: 3_000,
@@ -150,7 +155,7 @@ pub(super) fn client_config(peer: usize) -> ClientConfig {
         },
         bootstrap_retry_us: 5_000,
         bootstrap_attempts: 4,
-        batch: 8,
+        batch: crate::probe::client_batch_or(8),
     }
 }
 
@@ -673,6 +678,7 @@ pub(crate) fn collect<'m>(
     id: RequestId,
     bytes: &mut Vec<u8>,
 ) {
+    let _p = crate::probe::scope(crate::probe::CL_COPY);
     while let Some(fragment) = client.take(id) {
         assert_eq!(fragment.offset(), bytes.len() as u64, "in order");
         bytes.extend_from_slice(fragment.bytes());

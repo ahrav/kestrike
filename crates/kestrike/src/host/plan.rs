@@ -247,6 +247,10 @@ const PEER_PUTS: u32 = 2;
 const SESSION_GETS: u32 = 4;
 /// The owner uses this total as its `request_slots` limit.
 const REQUESTS: u32 = GETS + PUTS;
+/// The GET slots, which `HB_REQUESTS` widens, with the PUT records on top.
+fn requests() -> u32 {
+    crate::probe::requests_or(GETS) + (REQUESTS - GETS)
+}
 const RESERVE_UNITS: u64 = 1;
 const WARM_AN_ENTRY: usize = 136;
 const CUT_AN_ENTRY: usize = 88;
@@ -538,42 +542,42 @@ fn arena_of<'p>(storage: &ValidatedConfig, pools: &'p [PoolSpec]) -> BufferConfi
 
 fn owner(endpoint: u32, clients: usize) -> OwnerConfig {
     let peer_gets = if clients <= 1 { GETS } else { GETS / 2 };
-    let batch = 16;
+    let batch = crate::probe::batch_or(16);
     OwnerConfig {
         endpoint,
         caps: Caps {
-            slots: SESSION_GETS + PEER_PUTS,
-            window: 16,
+            slots: crate::probe::session_slots_or(SESSION_GETS) + PEER_PUTS,
+            window: crate::probe::session_window_or(16),
         },
         serve: ServeConfig {
-            retry_us: 2_000,
+            retry_us: crate::probe::owner_retry_or(2_000),
             attempts: 50,
             linger_us: 50_000,
             rate_per_sec: 10_000_000,
             burst: 64,
-            slots: SESSION_GETS + PEER_PUTS,
-            replies: 12,
+            slots: crate::probe::session_slots_or(SESSION_GETS) + PEER_PUTS,
+            replies: crate::probe::replies_or(12),
             max_wait_us: 30_000_000,
         },
         batch,
         lookup_retries: 3,
         lookup_work: 1024,
-        request_slots: REQUESTS,
-        peer_requests: peer_gets + PEER_PUTS,
+        request_slots: requests(),
+        peer_requests: crate::probe::session_slots_or(peer_gets) + PEER_PUTS,
         get_reserve: 1,
         peer_get_reserve: 1,
         peer_put_reserve: PEER_PUTS,
         maintain_work: 0,
         caller_maintains: false,
         put: PutConfig {
-            puts: PUTS,
-            peer_puts: PEER_PUTS,
+            puts: crate::probe::puts_or(PUTS),
+            peer_puts: crate::probe::peer_puts_or(PEER_PUTS),
             run_waiters: 2,
             get_backlog: u32::MAX,
             commands: 8,
             command_bytes: 1 << 20,
-            window: 16,
-            copy_bytes: (batch * FRAGMENT_LEN) as usize,
+            window: crate::probe::put_window_or(16),
+            copy_bytes: crate::probe::put_copy_or((batch * FRAGMENT_LEN) as usize),
             publish_tries: 4,
             publish_work: 1 << 12,
         },
@@ -611,7 +615,7 @@ fn watermarked(
     let retired = (u64::from(puts).checked_mul(2))
         .and_then(|victims| victims.checked_mul(largest))
         .and_then(|units| units.checked_add(1));
-    let apart = (u64::from(REQUESTS) + 1).checked_mul(largest);
+    let apart = (u64::from(requests()) + 1).checked_mul(largest);
     let free = config.volume.slot_count.checked_sub(keys);
     let (Some(retired_units), Some(apart_units), Some(min_free_slots)) = (retired, apart, free)
     else {
@@ -747,7 +751,11 @@ impl Plan {
         mapped: Option<&NvmeBinding>,
     ) -> Result<Self, Refused> {
         let shape = mapped.map_or(AttachShape::EBS, |entry| {
-            AttachShape::expected(entry.kind, CHUNK)
+            if crate::probe::old_shape() {
+                AttachShape::EBS
+            } else {
+                AttachShape::expected(entry.kind, CHUNK).widened()
+            }
         });
         let reach = mapped.map_or(Reach::Shared, |entry| identity_reach(entry.kind, entry.pci));
         let queue_pairs = mapped.map_or(1, |entry| AttachShape::queue_pairs(entry.kind));
@@ -817,8 +825,8 @@ impl Plan {
             engine_budget,
             body_cap: body,
             metadata_cap: Some(METADATA_CAP),
-            lease_limit: 2 * REQUESTS as usize + 16,
-            object_rights: (REQUESTS as usize + 1).max(8),
+            lease_limit: 2 * requests() as usize + 16,
+            object_rights: (requests() as usize + 1).max(8),
             reader_limit: 2,
             volume,
         };
@@ -1165,7 +1173,11 @@ fn pools(commands: u32, report: u32, buffer_bytes: u32) -> Vec<PoolSpec> {
     };
     let report = (report.max(4096)).next_power_of_two();
     vec![
-        pool(PoolKind::ReadResponse, 64, buffer_bytes),
+        pool(
+            PoolKind::ReadResponse,
+            crate::probe::read_buffers_or(64),
+            buffer_bytes,
+        ),
         pool(PoolKind::ReceiveWrite, 8, buffer_bytes),
         pool(
             PoolKind::Maintenance,

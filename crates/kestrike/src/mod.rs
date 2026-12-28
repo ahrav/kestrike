@@ -166,5 +166,7 @@ pub mod index;
 
 pub mod instrument;
 
+pub mod probe;
+
 #[cfg(test)]
 mod isa_witness;
