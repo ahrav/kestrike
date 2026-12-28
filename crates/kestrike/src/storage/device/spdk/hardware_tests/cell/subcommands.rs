@@ -17,6 +17,7 @@ pub(crate) enum Subcommand {
     Fill,
     Check,
     KindsMeasure,
+    KindsComposed,
     KindsOwner,
     KindsStart,
     KindsStop,
@@ -25,7 +26,7 @@ pub(crate) enum Subcommand {
 const CELL: &str = "storage::device::spdk::hardware_tests::cell";
 
 impl Subcommand {
-    pub(crate) const ALL: [Self; 11] = [
+    pub(crate) const ALL: [Self; 12] = [
         Self::Measure,
         Self::Merge,
         Self::Owner,
@@ -34,6 +35,7 @@ impl Subcommand {
         Self::Fill,
         Self::Check,
         Self::KindsMeasure,
+        Self::KindsComposed,
         Self::KindsOwner,
         Self::KindsStart,
         Self::KindsStop,
@@ -49,6 +51,7 @@ impl Subcommand {
             Self::Fill => "fill",
             Self::Check => "check",
             Self::KindsMeasure => "kinds-measure",
+            Self::KindsComposed => "kinds-composed",
             Self::KindsOwner => "kinds-owner",
             Self::KindsStart => "kinds-start",
             Self::KindsStop => "kinds-stop",
@@ -65,6 +68,7 @@ impl Subcommand {
             Self::Fill => ("commands", "fill"),
             Self::Check => ("commands", "check"),
             Self::KindsMeasure => ("binding::kinds", "measure"),
+            Self::KindsComposed => ("plan_tests::composed::measure", "measure"),
             Self::KindsOwner => ("binding::kinds", "owner"),
             Self::KindsStart => ("binding::kinds", "start"),
             Self::KindsStop => ("binding::kinds", "stop"),
@@ -90,6 +94,7 @@ impl Subcommand {
             Self::Fill => commands::run(commands::fill_command),
             Self::Check => commands::run(commands::check_command),
             Self::KindsMeasure => binding::kinds_subcommand(Kinds::Measure),
+            Self::KindsComposed => binding::kinds_subcommand(Kinds::Composed),
             Self::KindsOwner => binding::kinds_subcommand(Kinds::Owner),
             Self::KindsStart => binding::kinds_subcommand(Kinds::Start),
             Self::KindsStop => binding::kinds_subcommand(Kinds::Stop),
@@ -106,6 +111,7 @@ pub(crate) const LISTED: i32 = 2;
 )]
 pub(crate) enum Kinds {
     Measure,
+    Composed,
     Owner,
     Start,
     Stop,

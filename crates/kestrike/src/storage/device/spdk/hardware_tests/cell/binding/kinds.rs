@@ -1157,6 +1157,10 @@ fn run(case: &str, command: fn(Var<'_>) -> i32) -> ! {
 pub(crate) fn kinds_subcommand(kinds: Kinds) -> ! {
     match kinds {
         Kinds::Measure => measured(),
+        #[cfg(not(test))]
+        Kinds::Composed => composed(),
+        #[cfg(test)]
+        Kinds::Composed => unreachable!("the test build runs the composed measure as its own case"),
         Kinds::Owner => run("owner", owner_command),
         Kinds::Start => run("start", start_command),
         Kinds::Stop => run("stop", stop_command),
@@ -1167,6 +1171,16 @@ pub(crate) fn kinds_subcommand(kinds: Kinds) -> ! {
 #[ignore = "needs a cell: root, a disposable local NVMe disk, directly attached HDD or st1 volume that is bound or bindable, a state directory of this cell alone, the KESTRIKE_CELL_* variables of the usage text and KESTRIKE_CELL_VOLUME, with KESTRIKE_CELL_SERIAL for nvme and for a directly attached HDD, which also states KESTRIKE_CELL_KIND=hdd"]
 fn measure() {
     measured();
+}
+
+/// The composed measure behind the binder of this entry's kinds.
+#[cfg(not(test))]
+fn composed() -> ! {
+    super::super::said::entered();
+    let var = |name: &str| std::env::var_os(name);
+    let _labelled = labelled(&var);
+    let status = super::super::composed::entry(&var, &|binder| measuring(&var, binder));
+    std::process::exit(noted(status, "composed"));
 }
 
 fn measured() -> ! {

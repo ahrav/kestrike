@@ -292,7 +292,6 @@ pub(crate) fn joins(join: u32) -> bool {
     true
 }
 
-#[cfg(test)]
 pub(crate) fn watermarks(
     low_units: u64,
     min_free_slots: usize,

@@ -37,7 +37,13 @@ pub(super) fn watermarked(
 ) -> Result<Watermarked, String> {
     let (_, planned, index) = shape.plan(warm)?;
     let refused = |error: ConfigError| format!("storage config: {error:?}");
-    let marks = |low_units| watermarks(low_units, MIN_FREE_SLOTS, retired_units);
+    // Under `O9F_SPARE_KEYS` the free-slot mark is the product's: the slots that the keys do not take (`host/plan.rs`, `watermarked`).
+    let spare = std::env::var("O9F_SPARE_KEYS")
+        .ok()
+        .or_else(|| Some("50000".to_owned()));
+    let spare = spare.and_then(|text| text.parse::<usize>().ok());
+    let min_free_slots = spare.map_or(MIN_FREE_SLOTS, |spare| spare + MIN_FREE_SLOTS);
+    let marks = |low_units| watermarks(low_units, min_free_slots, retired_units);
     let mut config = restated(&planned);
     let ceiling = planned.placeable_ceiling();
     config.volume.maintenance = Some(marks(ceiling));
