@@ -80,6 +80,11 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         !self.scratch.is_empty()
     }
 
+    /// Bit `slot % 64` in word `slot / 64` marks a read waiting for its next command.
+    pub(crate) fn waiting_reads(&self) -> &[u64] {
+        self.waiting.words()
+    }
+
     /// Applies deadlines and certified terminals before network receives while
     /// output has two spare slots; loss halts metadata before terminals apply.
     /// Ahead of the terminals it marks the waiting reads as a tick does, so a read admitted or granted between this call and the turn's tick waits behind every read that waited while the read share was full.

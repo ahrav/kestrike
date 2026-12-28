@@ -660,10 +660,9 @@ pub struct Owner<'s, 'a, 'm, P: Platform, D: Disk, T> {
     pass_visits: (u64, u64),
     /// The read-response pool's count of last-reference returns at the last reap.
     reaped_at: u64,
-    /// Records events since the last grant pass that can create command demand for a read: a read's initial demand, an ACK, a chunk's delivery, a reap, or a refused or merged grant.
     regrant: bool,
-    /// A bound read that is neither done nor exhausted and wants a command has its bit of `wanting` set, which `grant` asserts in a test build unless a turn unwound.
     wanting: Box<[u64]>,
+    kept_reads: Box<[u64]>,
     /// Set for the length of a turn, so a turn that unwound leaves it set.
     armed: bool,
     /// Whether the last turn ended behind a recovery of its transport's device ([`Datagrams::recovered`]), ahead of its stages. Each turn writes it once, behind its reclaim: set where that turn ends so, clear in every other turn. A turn ends so only where it reads the flag clear, so no two turns in a row do.
@@ -1806,6 +1805,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             reaped_at,
             regrant: true,
             wanting: vec![0; (slots as usize).div_ceil(64)].into_boxed_slice(),
+            kept_reads: vec![0; (shape.read_ops as usize).div_ceil(64)].into_boxed_slice(),
             armed: false,
             ended_behind_recovery: false,
             poisoned: false,
@@ -1861,6 +1861,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                     .checked_mul(size_of::<u64>())?,
             )?
             .checked_add((shape.read_ops as usize).checked_mul(size_of::<Option<u16>>())?)?
+            .checked_add(
+                (shape.read_ops as usize)
+                    .div_ceil(64)
+                    .checked_mul(size_of::<u64>())?,
+            )?
             .checked_add(events(shape).checked_mul(size_of::<ReadEvent<'a>>())?)?
             .checked_add(Parked::<'s, P>::bytes(config.follow, slots, peers))?
             .checked_add(Self::window_bytes(window))?
@@ -4221,15 +4226,29 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     }
 
     /// Grants each read bound at a set bit of `wanting` the commands its request asks for, up to `1 + read_ahead`; a read answered `Exhausted` takes no further grants.
-    /// The core counts only the grants the volume adds; a merged grant leaves the request's count unchanged, so `regrant` schedules a retry for the demand it left open.
-    /// Grant passes run after read starts, ACKs, chunk deliveries or dropped chunks, and retry refused or merged grants.
     fn grant(&mut self) {
+        for (at, (kept, waiting)) in (self.kept_reads.iter_mut())
+            .zip(self.volume.waiting_reads())
+            .enumerate()
+        {
+            let mut left = *kept & !*waiting;
+            *kept &= *waiting;
+            while left != 0 {
+                let op = at * 64 + left.trailing_zeros() as usize;
+                left &= left - 1;
+                if let Some(slot) = self.by_op[op] {
+                    set_slot(&mut self.wanting, slot);
+                    self.regrant = true;
+                }
+            }
+        }
         #[cfg(test)]
         if !self.poisoned {
             for (slot, read) in self.bound.iter().enumerate() {
                 let wants = read.is_some_and(|read| {
                     !read.done
                         && !read.exhausted
+                        && !slot_set(&self.kept_reads, read.op.slot)
                         && self.serve.wants_grant(&self.requests, read.request)
                 });
                 assert!(
@@ -4244,6 +4263,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let Self {
             bound,
             wanting,
+            kept_reads,
             requests,
             serve,
             volume,
@@ -4272,6 +4292,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                                 break;
                             }
                         }
+                    }
+                    if open && slot_set(volume.waiting_reads(), read.op.slot) {
+                        kept_reads[read.op.slot as usize / 64] |= 1 << (read.op.slot % 64);
+                        open = false;
                     }
                 }
                 if open {
@@ -6251,6 +6275,11 @@ fn declined(accepted: bool) -> Result<(), DropReason> {
 #[inline]
 fn set_slot(words: &mut [u64], slot: u16) {
     words[usize::from(slot) / 64] |= 1 << (slot % 64);
+}
+
+#[inline]
+fn slot_set(words: &[u64], slot: u32) -> bool {
+    (words.get(slot as usize / 64)).is_some_and(|word| (word >> (slot % 64)) & 1 == 1)
 }
 
 /// The live request bound to read `op`.
