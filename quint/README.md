@@ -3710,8 +3710,10 @@ earlier tenure has ended, by the step of that start's road. At a same-host
 restart the step is the disable of the controller in the connect, ahead of
 the preempt. At a takeover of a lost host it is the detach and two complete
 listings ahead of the takeover's write, with END-foreign beside them. At a
-planned transfer, and behind another host's recorded holder that is still
-attached, it is the preempt of that host's key, END-foreign alone. The
+planned transfer it is the outgoing owner's wait for the posted success of
+each of its payload and checkpoint writes, with END-foreign behind it.
+Behind another host's recorded holder that is still attached it is the
+preempt of that host's key, END-foreign alone. The
 section on END in `docs/storage-assumptions.md` names the premise of each
 road. The model's `fence` stands for all of them. The nine blocked
 preservation runs keep their reason: no provider contract gives END, and the

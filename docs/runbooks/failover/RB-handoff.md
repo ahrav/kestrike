@@ -15,7 +15,7 @@
 | Execution ownership | `{oncall}` executes. Step C1 is held by the operator of each client host of the shard, a person no parameter of the operator file names: `TBD - BLOCKS EXECUTION`. |
 | Verification | For a confirmed non-enqueue at step 2: the enqueue result (readback: `TBD - BLOCKS EXECUTION`) is recorded as `Closed` or `Full` against the request's id, with no decision to record. For a handoff refused by the gate at step 2: the decision and its reason are recorded beside a read of the shard record issued after the refusal, which names the owner at step 1's `(g, E)` or another tenure that no write of this procedure made, and for `receipts` the escalation is acknowledged. For a moved shard: the shard record names the target owner at `E + 2` or above and the target's entry reads `serving` at the record's tenure; the former owner's exit reads `exited`, or the former owner keeps reporting `withdrawn` or `waiting` and that status is recorded, or its reports stopped and the missing exit is recorded: the record and the target's entry verify the service, whatever the former owner reports. The gate verifies that handoff's action only once a report of the former owner showed the exit `withdrawn`, `waiting` or `exited` under the action's id in an entry for its shard whose `entries.withdrawal` read `planned` when the gate read the report as fresh, one tick of the gate read the record at exactly `E + 2` with the target's entry at that tenure reporting `entries.recovery.kind` `lineage` and `entries.recovery.outcome` `completed`, beside `entries.ended` `role-changed` where the target's report is of schema 10 or of a later one (step 4, condition 6), and a new standby is enrolled, with the shard row `Protected`, the target's entry counts a served read and `{wave_window_us}` has passed since the admission (step 4 lists every condition); until then the action keeps its slot, and an action whose gate holds neither reading is released by an approved `Abandon` alone, whose target proof reads `TBD - BLOCKS EXECUTION` while the former owner's host is live ([RB-wave](RB-wave.md) step 7). The gate checks that the entry with the matching exit gives `planned` as its withdrawal cause, not that the former owner submitted its transfer write or that the write moved the record, so the release alone certifies neither a recovery expectation on the handoff nor an exact membership. For a shard that resumed in place: the shard record still names the original owner at its `(g, E)`, that owner's entry reads `serving`, and the handoff's action is released by an approved `Abandon`; a retry that verifies has moved the shard, and the first branch then applies. For a shard whose owner restarted once on its own tenure, after a refused transfer write or an unknown one that left the record at its tenure (step 3): the shard record names the original owner at its generation and at a higher attempt counter, that owner's entry reads `serving`, and the handoff's action is released by an approved `Abandon`. For a drained host: no shard record names it owner, and no record names it standby where step 5's check 5 named another host or none; a drain in which it gained such a role is recorded as open, with the gained role and the acknowledged escalation. |
 | Escalation | `{escalation_owner}` |
-| Entry points | A planned action: a host to drain, a shard to move. The deploy rows `exit-restarting` and `exit-stuck` read this procedure's outcomes; `handoff-due` reads a bound of the owner's tenure and not this procedure: an owner whose duties hold a capture policy and a roll cap starts the bound roll itself once its local checks hold (ROLL-START in `host/duties_roll.rs`), and an owner whose duties hold no capture policy or no roll cap starts none ([RB-route-deploy](RB-route-deploy.md)). |
+| Entry points | A planned action: a host to drain, a shard to move. The deploy rows `exit-restarting` and `exit-stuck` read this procedure's outcomes; `handoff-due` reads a flag of the owner's tenure and no outcome of this procedure, though a transfer that meets a device write with no posted success raises it (What the code does): an owner whose duties hold a capture policy and a roll cap starts the bound roll itself once its local checks hold (ROLL-START in `host/duties_roll.rs`), and an owner whose duties hold no capture policy or no roll cap starts none ([RB-route-deploy](RB-route-deploy.md)). |
 | Evidence | The records before and after, the exit statuses, in `{evidence_store}`. |
 
 ## What the code does
@@ -31,6 +31,25 @@
   cannot hold the owner's set resumes `target`, and one whose target's pair states none goes on with no comparison
   (`Planned::refusal`); a refused Publish or certify and a failed cut
   check resume `cut`. A resume consumes no attempt.
+- A transfer withdraws only once the device has posted a success for every payload write and every checkpoint-unit
+  write of the owner's tenure (`Planned::wrote_out` in `failover/planned/machine.rs`). That such a write lands no
+  later is an assumption on a shared `io2` volume and no guarantee of the device. The stop of mutations gives up
+  each payload write the owner has yet to submit (`Owner::drain` in `net/owner.rs`), and the owner reads the writes
+  in the turn of the withdrawal. The request's deadline bounds the wait: with a write still open there the exit
+  reads `resumed-deadline` and the owner serves on. Where the owner's authority ended ahead of the deadline, nothing
+  reopens and no `resumed-deadline` is reported (`Owner::resume`): the exit reads `withdrawn`, and `waiting` once
+  the owner reads the record at its own tenure.
+- A write that ended with an error status, or with an end the driver made up at an abort, a timeout, a reset or a
+  queue's end, ends planned transfers for the rest of that tenure. Each request whose target passes its checks then
+  reads `resumed-cut`, ahead of the first drain stage where the write ended before it, and in the drain where the
+  owner first reads the end there.
+  The owner serves on and sets `entries.roll_due`, and its own roll then restarts it in place (ROLL-START in
+  `host/duties_roll.rs`). The next tenure starts with no such write and takes a transfer. A tenure that cannot roll
+  serves on, and no transfer of it succeeds: one with no roll cap, or one whose roll is held, as the `handoff-due`
+  row of [RB-route-deploy](RB-route-deploy.md) lists. A tenure with no capture policy sets no flag here.
+- A same-host restart and a roll wait for no such write. The owner's own drain proves the stop of its device ahead
+  of the next start (`teardown` in `host/serve.rs`). A restart behind a killed process has no such drain and rests on
+  the next connect, which disables the controller.
 - The withdrawal and the transfer write are one turn. The transfer write is an exact-version compare-and-swap that
   names the standby owner at `E + 1`, clears the standby and keeps the generation, the volume and the spare; it
   takes no replacement parameter and records no standby (`flip::transferred`, `Client::transfer`). From
@@ -567,6 +586,16 @@
   `planned` only for a requested same-host restart or a roll (`Planned::withdrawn` in
   `failover/planned/machine.rs`). The entry's `entries.exit.operation` then names another request than step 2's: a
   same-host restart, which the deploy gate sends for a wave's action.
+  `resumed-cut` can mean that a device write of the owner's tenure ended without a posted success (What the code
+  does). The label does not tell it, twice in a row either: a refused Publish, a refused certify and a failed cut
+  check read the same. An `entries.roll_due` that reads true from the resume on fits such a write and does not prove
+  it, since a bound of the tenure sets the flag as well. The owner's own roll then moves the record to `(g, E + 1)`
+  under the same owner, one view period behind the resume at the earliest, and the gate's retry reads `moved`; a
+  retry that reaches the owner ahead of that restart reads `resumed-cut` again. End this handoff, as the passage on a
+  second resume below states, and start again at step 1 at the new tenure. Where the owner's tenure stands and
+  `entries.roll_active` stays false, read what holds the roll in the `handoff-due` row of
+  [RB-route-deploy](RB-route-deploy.md). This runbook holds no step that restarts one owner outside a wave:
+  `TBD - BLOCKS EXECUTION`.
   `resumed-*`: read the reason. `resumed-target` reads that the target's recorded limits cannot hold
   the owner's set: the owner compared them ahead of the stop of fills or at an acknowledgment ahead of the
   withdrawal, consumed no attempt and serves on. The gate's one retry toward the same target resumes again and halts

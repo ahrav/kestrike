@@ -395,6 +395,7 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) open_writes: u32,
     /// Write commands whose end lowered their set's outstanding count: one for each applied terminal, and one for each submit whose driver call unwound, at the proven stop that fails it. A submit the driver refuses leaves its set's count as the call found it and adds nothing here. A set's outstanding count falls only where this rises, so while it stands every set's count is at or above the value last read.
     pub(super) write_ends: u64,
+    pub(super) write_strayed: bool,
     /// A flush sets `refusal_saved` when it saves a refusal; [`take_refusal_saved`](Self::take_refusal_saved) clears the flag.
     pub(super) refusal_saved: bool,
     /// The ready set contains read slots whose operations have tick work.
@@ -707,6 +708,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             write_held: 0,
             open_writes: u32::MAX,
             write_ends: 0,
+            write_strayed: false,
             refusal_saved: false,
             ready: SlotSet::new(read_ops),
             waiting: WaitingSet::new(read_ops),

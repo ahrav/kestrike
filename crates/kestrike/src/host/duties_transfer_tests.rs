@@ -21,6 +21,9 @@ mod finding_tests;
 #[path = "duties_restart_admission_tests.rs"]
 mod admission_tests;
 
+#[path = "duties_transfer_writes_tests.rs"]
+mod writes_tests;
+
 /// A driver defect a control plants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Plant {
@@ -88,6 +91,8 @@ thread_local! {
     static SHARD_DOWN: Cell<bool> = const { Cell::new(false) };
     /// Whether the harness publishes one fresh FILL in the tenure after a resume, before it stops the tenure.
     static FILL_AFTER_RESUME: Cell<bool> = const { Cell::new(false) };
+    static SERVES_ON: Cell<bool> = const { Cell::new(false) };
+    static READS_LESS: Cell<u32> = const { Cell::new(0) };
     /// On its first served round, each harness tenure queues the reading held here once on its volume clock.
     static CLOCK_READS: Cell<Option<crate::storage::portable::Reading>> = const { Cell::new(None) };
     /// When `LARGE_FILL` holds `(due, body)`, each harness tenure starts a FILL of [`LARGE`] with `body` body bytes
@@ -629,7 +634,11 @@ fn requested_with(
     crate::host::serve::loop_tests::staged_over_on(
         volume,
         registry.clone(),
-        || crate::storage::warm_sim::storage(1),
+        || {
+            crate::storage::warm_sim::storage_changed(|config| {
+                config.volume.read_commands -= READS_LESS.get();
+            })
+        },
         |mut stage| {
             let answering = Answering {
                 inner: stage.store.clone(),
@@ -701,7 +710,7 @@ fn requested_with(
                     if super::roll_tests::resumed_reason().is_some() {
                         resumed_for.set(resumed_for.get() + 1);
                         let fills = FILL_AFTER_RESUME.with(Cell::get) && filled.get().is_none();
-                        if resumed_for.get() > 8 && !fills {
+                        if resumed_for.get() > 8 && !fills && !SERVES_ON.get() {
                             stop.store(true, std::sync::atomic::Ordering::Release);
                         }
                     }
@@ -1971,11 +1980,11 @@ fn two_seeded_handoff_cycles_hold_every_acknowledged_mutation_across_both_hosts(
 }
 
 const PINNED: [&str; 3] = [
-    "handoff: seed 1 cycles 3: every tenure after a planned exit held every acknowledged mutation; transfers 2; \
-     restarts 1; fills 17; removals 17; checks 48; identity ba0828197cb13728",
-    "handoff: seed 2 cycles 3: every tenure after a planned exit held every acknowledged mutation; transfers 2; \
-     restarts 1; fills 17; removals 16; checks 48; identity 18d6abeadd88cb80",
-    "handoff: 2 seeds of 3 planned exits; transfers 4; restarts 2; fills 34; removals 33; checks 96",
+    "handoff: seed 1 cycles 3: every tenure after a planned exit held every acknowledged mutation; transfers 1; \
+     restarts 2; fills 16; removals 17; checks 48; identity 6117993a38a92ec9",
+    "handoff: seed 2 cycles 3: every tenure after a planned exit held every acknowledged mutation; transfers 3; \
+     restarts 0; fills 17; removals 16; checks 48; identity 7f3fa65d57143620",
+    "handoff: 2 seeds of 3 planned exits; transfers 4; restarts 2; fills 33; removals 33; checks 96",
 ];
 
 /// Control for the cycles' serve comparison. Before cycle 2 of seed 2 the earlier tenures have invalidated the warm

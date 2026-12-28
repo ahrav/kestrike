@@ -35,6 +35,8 @@ use super::super::owner::Storage;
 use super::super::record::Crc32c;
 use super::super::word;
 use super::attach::{Owner, Volume, map_token};
+use super::metadata::{Command, Target};
+use crate::failover::planned::Writes;
 
 pub(super) const HOLD_WRITES: u32 = 2;
 
@@ -424,6 +426,24 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// Write commands that ended since attach, by an applied terminal or by the proven stop failing a submit whose driver call unwound. [`write_outstanding`](Self::write_outstanding) of a set falls only when this rises, so a caller that read every set it follows at one value of this count, and reads a set again after each submit it makes on it, holds exact counts for as long as the value stands.
     pub(crate) fn write_ends(&self) -> u64 {
         self.write_ends
+    }
+
+    pub(crate) fn tenure_writes(&self) -> Writes {
+        let writes = |command: &Command<'_>| match command.target {
+            Target::Root | Target::Clear | Target::UnitWrite { .. } => true,
+            Target::Delta(_)
+            | Target::Probe { .. }
+            | Target::Survey
+            | Target::Slot
+            | Target::UnitRead { .. } => false,
+        };
+        if self.write_strayed || self.journal_words.strayed() {
+            Writes::Strayed
+        } else if self.write_held > 0 || self.metadata.commands.iter().flatten().any(writes) {
+            Writes::Open
+        } else {
+            Writes::Ended
+        }
     }
 
     /// Bytes one write command carries at most: `min(receive-write buffer length, max_transfer)`.
@@ -1095,6 +1115,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
     }
 
+    pub(crate) fn refuse_open_runs(&mut self) {
+        while let Some(index) = self.open_runs.pop_front() {
+            self.refuse_members(index, Refusal::Closed);
+            self.end_run(index, Ending::Refused);
+        }
+    }
+
     /// Applies a joined command's terminal to every member of run `index`, and counts the command done when every member completed its units and failed otherwise.
     /// A `Written` terminal completes units only on a device the driver reads live behind the deadline sample: on a lost device every member ends as a device failure, whatever its token reads.
     /// The run stands charged as a submit whose driver call unwound while the driver answers, so a loss query that unwinds leaves the run for the proven stop to end.
@@ -1107,6 +1134,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             lost
         };
         let ending = if lost { Ending::Failed } else { ending };
+        self.write_strayed |= ending != Ending::Written;
         if self.end_run(index, ending) {
             self.report.writes_done += 1;
         } else {
@@ -1248,6 +1276,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// completes after its incarnation ended fails the set.
     pub(super) fn apply_write(&mut self, slot: u32, ending: Ending, span: ExtentLocator) {
         let segment = (span.start_unit(), span.len_units());
+        self.write_strayed |= ending != Ending::Written;
         let Some(written) = self.end_member(slot, None, ending, segment) else {
             return;
         };
@@ -1266,6 +1295,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return;
         }
         self.unwound_writes = 0;
+        self.write_strayed = true;
         for index in 0..self.runs.len() as u32 {
             if self.runs[index as usize].state == RunState::Submitting {
                 self.end_run(index, Ending::Failed);
