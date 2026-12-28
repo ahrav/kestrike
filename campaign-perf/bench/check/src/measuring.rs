@@ -284,7 +284,14 @@ fn recounted(launched: &Launched, state: &Path) -> Result<Saturation, String> {
     let named = |fault: String| format!("{}: {fault}", samples.display());
     let file = custody::regular(&samples).map_err(named)?;
     let mut reader = BufReader::new(sha256::Digested::new(file));
-    let counted = samples::saturation(&mut reader).map_err(|fault| named(fault.to_string()))?;
+    let launch = (
+        &*launched.run,
+        launched.kind.word(),
+        launched.seed,
+        &*launched.workload_sha256,
+    );
+    let counted =
+        samples::saturation(&mut reader, launch).map_err(|fault| named(fault.to_string()))?;
     match reader.into_inner().hex() == record.samples_sha256().map_err(stated)? {
         true => Ok(counted),
         false => Err(named("other bytes than the record states".to_owned())),
