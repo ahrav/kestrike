@@ -32,8 +32,11 @@
 //!
 //! The entry's `summary`, `executed`, `witness_counts`, `missing_witnesses` and `closed` are read
 //! from the case's two transcripts. A transcript that the host module's reader does not return
-//! fails the role by its path, and the entry then holds none of the five: an unread stream is not
-//! recorded as one that printed nothing.
+//! fails the role, and the entry then holds none of the five: an unread stream is not recorded
+//! as one that printed nothing. The failure's sentence names the transcript's path and is the
+//! role's first failure only where no earlier failure stands. In either case the entry shows
+//! it: one that holds `end` and no `summary` is of a case whose transcript the lane did not
+//! read.
 //!
 //! The abrupt-death evidence is opened only at the path the environment holds under the name of
 //! the profile's `evidence`. With that variable unset the case is unrun, as where the path names
@@ -492,8 +495,10 @@ impl Execution<'_> {
     }
 
     /// `after_case` records the case's exit and its exit event, then what its two transcripts
-    /// print. A transcript that the host module's reader does not return fails the role by its
-    /// path, ahead of every verdict, and the entry then holds no member read from a transcript.
+    /// print. A transcript that the host module's reader does not return fails the role ahead of
+    /// every verdict, by a sentence with its path that is the role's first failure where no
+    /// earlier one stands, and the entry then holds none of `summary`, `executed`,
+    /// `witness_counts`, `missing_witnesses` and `closed`.
     #[expect(clippy::too_many_arguments)]
     fn after_case(
         &mut self,

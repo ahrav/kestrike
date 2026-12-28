@@ -975,8 +975,8 @@ fn closing() -> Object {
 /// other, puts a directory in the place of the first stream's transcript and exits 0. The lane's
 /// read of that transcript behind the case gives no text, for the superuser as well, and the case
 /// fails by a sentence that names the transcript. Its entry holds its exit and its exit event and
-/// none of the five members the lane reads from the transcripts. A lane that takes the unread
-/// stream as an empty one records `closed` as null and fails nothing here.
+/// none of `summary`, `executed`, `witness_counts`, `missing_witnesses` and `closed`. A lane that
+/// takes the unread stream as an empty one records `closed` as null and fails nothing here.
 #[test]
 fn a_transcript_the_lane_cannot_read_fails_the_case_and_its_entry_holds_no_member_read_from_one() {
     for (stream, printed, other) in [("stdout", "out", "err"), ("stderr", "err", "out")] {
@@ -1025,9 +1025,10 @@ fn a_transcript_the_lane_cannot_read_fails_the_case_and_its_entry_holds_no_membe
 /// `after_case` with a directory in the place of standard error's transcript: for a role with a
 /// `kill` whose entry holds no `killed`, and for an entry with a `stop` and no exit status. The
 /// role's failure is the transcript's sentence, and the entry keeps what it held, gains its
-/// `exit` and its `end`, and holds none of the five members. A lane that gives the kill's or the
-/// stop's verdict first fails the first row's role by `was not killed at its declared point`
-/// and the second's by `stopped by deadline`.
+/// `exit` and its `end`, and holds no `summary`, `executed`, `witness_counts`,
+/// `missing_witnesses` or `closed`. A lane that gives the kill's or the stop's verdict first
+/// fails the first row's role by `was not killed at its declared point` and the second's by
+/// `stopped by deadline`.
 #[test]
 fn an_unread_transcript_fails_the_role_ahead_of_the_kill_s_and_the_stop_s_verdicts() {
     let killing = r#"{"ready":"READY","kill":0}"#;
