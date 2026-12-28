@@ -397,6 +397,7 @@ fn the_report_carries_each_recorded_value_in_its_own_field() {
         cause: BlockHole::Closed,
     };
     load.suffix.tails = [vec![hole; 4], vec![closed; 18]].concat();
+    load.suffix.behind = vec![(0, 12), (1, 7)];
     load.suffix.dropped = vec![identity; 5];
     load.suffix.unread = vec![0; 6];
     (load.suffix.missed, load.suffix.overlong) = (7, 8);
@@ -440,6 +441,7 @@ fn the_report_carries_each_recorded_value_in_its_own_field() {
                 suffix_damage: 3,
                 suffix_tails: 4,
                 suffix_closed: 18,
+                suffix_behind: 19,
                 suffix_dropped: 5,
                 suffix_unread: 6,
                 suffix_missed: 7,

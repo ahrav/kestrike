@@ -1753,7 +1753,7 @@ impl super::super::cell::units::Units for Listing {
 #[test]
 fn replace_exits_2_for_its_words_a_busy_cycle_or_an_unread_device_and_1_for_a_cell_not_at_rest() {
     use super::super::cell::binding::{Host, OwnerLock};
-    use super::super::cell::commands::{lifecycle, own_euid};
+    use super::super::cell::commands::own_euid;
     use super::super::cell::inputs::Reader;
     use super::super::cell::units::Live;
     use super::authority::{ATTACHMENT, INSTANCE, VOLUME};
@@ -1849,14 +1849,14 @@ fn replace_exits_2_for_its_words_a_busy_cycle_or_an_unread_device_and_1_for_a_ce
         (1, 0),
         "the units do not list"
     );
-    let held = lifecycle(&cycle.state).unwrap();
+    let held = super::super::io2::tenure_tests::lifecycle_once_free(&cycle.state).unwrap();
     assert_eq!(
         run(&cycle, idle(), true, true),
         (2, 0),
         "the lifecycle lock is held"
     );
     drop(held);
-    let held = OwnerLock::acquire(&cycle.state).unwrap();
+    let held = super::super::io2::tenure_tests::acquired_once_free(&cycle.state).unwrap();
     assert_eq!(
         run(&cycle, idle(), false, true),
         (1, 0),

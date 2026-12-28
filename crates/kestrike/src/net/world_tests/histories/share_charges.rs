@@ -3,7 +3,8 @@
 //! The rule this file judges is LEFT_SHARE below, under `Obligation::Resources`.
 //!
 //! - `sc1-get-past-a-held-share`: the GET client issues two GETs of key 1 while the owner's device
-//!   reads are held, which fills its share at the owner (`OwnerConfig::peer_requests`, 2 in the scene), and
+//!   reads are held, which fills its share at the owner (`OwnerConfig::peer_requests`, 4 under `FOUR_SLOTS`:
+//!   two draining records and the two live GETs), and
 //!   then a third GET past the share. Once the third GET was decided, or the device holds a third read, or
 //!   the bound since its issue passed, the `effect` step reads `Owner::peer_census` of that peer and fails
 //!   with LEFT_SHARE when active + draining exceeds the share or falls below the count of reads the
@@ -12,11 +13,13 @@
 //!   unsuccessful under that premise's name: the share was full at the owner before the third GET, the
 //!   client issued the third GET, and the device still holds the peer's reads at the judgment. The first
 //!   reads no census, which is the value the judgment compares: the share was full when the peer's client
-//!   holds both of its GETs undecided and the device holds a pending read for each, two reads of the
-//!   two GETs the owner admitted. The history then releases the reads and waits until every GET of the
-//!   peer was decided.
+//!   holds both of its GETs undecided and the device holds a pending read for each record the owner
+//!   charges. The step `saturate` reads none either: it waits for the device's hold of each cancelled GET's
+//!   read and for the owner's wire binding of that GET to clear, so an owner that reports a draining record
+//!   short still reaches the judgment, with every read held. The history then releases the reads and waits
+//!   until every GET of the peer was decided.
 //! - `sc1-get-share-held-full`: the same steps without the fault. It issues no GET past
-//!   the share, so the same judgment finds the peer charged its two held GETs.
+//!   the share, so the same judgment finds the peer charged its two draining records and its two held GETs.
 //!
 //! The judgment takes the charge it compares as an argument, and a control hands it the charge a defect
 //! would leave: `sc1-get-past-share-judged-admitted` one request above the share, as an owner that
@@ -50,12 +53,7 @@ const SATURATING: PeerId = PeerId(1);
 
 /// The peer's share of request slots at the owner.
 fn share(world: &Mixed<'_, '_, '_>) -> u64 {
-    u64::from(
-        world
-            .plan
-            .share
-            .unwrap_or(super::super::OWNER.peer_requests),
-    )
+    u64::from(world.plan.peer_share())
 }
 
 /// The requests the owner charges to the saturating peer's share: its live ones and its draining ones.
@@ -135,13 +133,13 @@ fn past_share_seen(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
         .ids
         .last()
         .is_some_and(|&id| world.scene.clients[1].outcome(id).is_some());
-    decided || world.history.held.len() > 2 || now > world.history.since + BOUND_US
+    decided || held_reads(world) > share(world) || now > world.history.since + BOUND_US
 }
 
 /// Judges `charged`, the saturating peer's charge read while the device holds its reads: at most its
 /// share, and at least `live`, the reads the device holds for the peer's admitted GETs.
 fn judge_share(world: &mut Mixed<'_, '_, '_>, charged: u64, live: u64) -> u64 {
-    let held = world.scene.control.outstanding() >= 2;
+    let held = world.scene.control.outstanding() as u64 >= share(world);
     if premised(world, held, DEVICE_HELD) == 0 {
         return 0;
     }
@@ -283,68 +281,68 @@ const BEFORE_SETUP: &[&str] = &[
 ];
 
 pub(super) const SHARE_CHARGES: [History; 7] = [
-    history(
+    four_slots(history(
         "sc1-get-past-a-held-share",
         &A_GET_PAST_THE_FULL_SHARE,
         WITNESSES,
         JUDGED,
         Expect::Pass,
-    ),
-    history(
+    )),
+    four_slots(history(
         "sc1-get-share-held-full",
         &THE_FULL_SHARE_ALONE,
         SIBLING_WITNESSES,
         JUDGED,
         Expect::Pass,
-    ),
+    )),
     control(
-        history(
+        four_slots(history(
             "sc1-get-past-share-judged-admitted",
             &PAST_JUDGED_ADMITTED,
             WITNESSES,
             JUDGED,
             Expect::Violation(Obligation::Resources, LEFT_SHARE),
-        ),
+        )),
         &[SHARE_FULL, PAST, DEVICE_HELD],
     ),
     control(
-        history(
+        four_slots(history(
             "sc1-get-past-share-judged-admitted-uncharged",
             &PAST_JUDGED_ADMITTED_UNCHARGED,
             WITNESSES,
             JUDGED,
             Expect::Violation(Obligation::Resources, LEFT_SHARE),
-        ),
+        )),
         &[SHARE_FULL, PAST, DEVICE_HELD],
     ),
     control(
-        history(
+        four_slots(history(
             "sc1-get-share-judged-uncharged",
             &ALONE_JUDGED_UNCHARGED,
             SIBLING_WITNESSES,
             JUDGED,
             Expect::Violation(Obligation::Resources, LEFT_SHARE),
-        ),
+        )),
         &[SHARE_FULL, DEVICE_HELD],
     ),
     control(
-        history(
+        four_slots(history(
             "sc1-get-share-held-get-ended",
             &ALONE_WITH_A_GET_ENDED,
             SIBLING_WITNESSES,
             JUDGED,
             Expect::Unsuccessful(SHARE_FULL),
-        ),
+        )),
         BEFORE_SETUP,
     ),
     control(
-        history(
+        four_slots(history(
             "sc1-get-share-held-read-ended",
             &ALONE_WITH_A_READ_ENDED,
             SIBLING_WITNESSES,
             JUDGED,
             Expect::Unsuccessful(SHARE_FULL),
-        ),
+        )),
         BEFORE_SETUP,
     ),
 ];

@@ -41,6 +41,7 @@ use super::super::ledger::EngineBudget;
 use super::super::os::Platform;
 use super::super::record::Crc32c;
 use super::super::recovery::checkpoint::{UNIT_LEN, Units};
+use super::super::recovery::io_share::RESERVE;
 use super::super::recovery::{CaptureEntry, IoClass};
 use super::attach::Volume;
 pub(crate) use super::helpers::Panicked;
@@ -167,6 +168,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// suffix block while the share is short.
     pub(crate) fn unit_share_holds(&mut self, units: u32) -> bool {
         let bytes = u64::from(units) * UNIT_LEN as u64;
+        let bytes = super::metadata::priced(self.metadata.unit_price, bytes);
         let holds = (self.recovery_io).holds(self.recovery.now(), bytes, IoClass::Bulk);
         if !holds {
             self.metadata.turn = Turn::Journal;
@@ -174,8 +176,15 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         holds
     }
 
-    pub(crate) fn unit_share_span(&self, units: u64) -> u64 {
-        (self.recovery_io).span(units.saturating_mul(UNIT_LEN as u64))
+    pub(crate) fn price_units(&mut self, price: Option<(u64, u64)>) {
+        self.metadata.unit_price = price;
+    }
+
+    /// `unit_share_span` returns the ticks the recovery I/O share needs to admit `units` checkpoint units while the
+    /// suffix log charges `blocks` blocks per `over` ticks.
+    pub(crate) fn unit_share_span(&self, units: u64, (blocks, over): (u64, u64)) -> u64 {
+        let suffix = blocks.saturating_mul(RESERVE);
+        (self.recovery_io).span_beside(units.saturating_mul(UNIT_LEN as u64), (suffix, over))
     }
 
     pub(crate) fn release_unit_turn(&mut self) {
@@ -439,6 +448,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     pub(super) fn fail_unmapped_unit(&mut self) {
         self.metadata.turn = Turn::Journal;
         let unwound = std::mem::take(&mut self.metadata.unit_unwound);
+        if unwound {
+            self.journal_words.stray();
+        }
         let ends = unwound
             || self.metadata.commands[JOURNAL]
                 .as_ref()
@@ -466,6 +478,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// whether each unit's bytes match its staged bytes.
     pub(crate) fn take_unit_for(&mut self, staged: &mut StagedCheckpoint) -> Option<UnitDone> {
         let done = self.metadata.unit.take()?;
+        staged.returned();
         if let UnitDone::Read { slot, unit, count } = done {
             let read = &self.metadata.copies.unit_bytes[..count as usize * UNIT_LEN];
             let (units, _) = read.as_chunks::<UNIT_LEN>();
@@ -531,6 +544,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
         let mut capture = found.settle();
         let log = &mut capture.suffix;
+        if self.journal_words.strayed() {
+            log.strayed();
+        }
         let mut failures = self.metadata.delta_retry.1;
         if let Some((lsn, written)) = self.metadata.delta.take() {
             if written {
