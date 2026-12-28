@@ -101,6 +101,8 @@
 //!   behind a refused open; `check:1` and `check:2` stand ahead of these as they do of the crash's.
 //!   Nor is it one where the judged start was given an instant behind no interrupted start, or where a recovery
 //!   behind the first damage carries a miss. One of a recovery ahead of it fails that rule's verdict, ahead of these.
+//!   Behind a kill, where the judged start's own reuse record names a miss, a verdict that would hold is no result
+//!   and a failure stays.
 
 macro_rules! unit_test {
     ($($test:tt)*) => { $crate::command_unit_test! { $($test)* } };
@@ -2660,7 +2662,9 @@ fn binding(interrupted: &[Interrupted], opens: &[(u64, u64)]) -> Vec<(u64, u64)>
 /// of those below the one on a carried miss alone, which reads the verdict that [`Behind::ruled`] leaves, ahead of every
 /// reason to withhold a result: its report holds of the crash's members `no_result` and `missed_carried` beside the
 /// member `damage`. It is no result where a recovery behind the first damage carries a miss, as [`unserved`] states,
-/// and where the judged start was given an instant and stands behind no interrupted start.
+/// and where the judged start was given an instant and stands behind no interrupted start. Where [`Behind::killed`]
+/// gives a killed session and the judged start's own reuse record names a miss, a verdict that holds behind all of
+/// these is no result, and a failure stays as it reads.
 ///
 /// It returns `None` where the cycle's last start stands behind no interruption (no earlier accepted open, or
 /// one whose tenure ended in a clean stop), was given no instant, and the listing of the cycle's reuse records
@@ -2815,6 +2819,24 @@ fn judged(
             report["missed_carried"] = carried.into();
         }
         let withheld = withheld.filter(|_| carried == 0);
+        // The damage behind the kill can have caused a miss that the judged start's own `reuse` recorded, and no rule
+        // judges it: it gives no result in the place of a verdict that holds, and leaves each failure.
+        let own = |damage| {
+            let reused = Reused::read(exercise, last)?;
+            let missed = reused.is_some_and(|reused| !reused.missed.is_empty());
+            Ok(missed.then(|| {
+                format!(
+                    "{}: the reuse of start {last} recorded a miss behind {}, which can have caused it, so no \
+                     check judges it",
+                    record_name("reuse", last),
+                    record_name("damage", damage)
+                )
+            }))
+        };
+        let damage = held.damaged;
+        let damage = damage.filter(|_| killed.is_some() && result["ok"] == true);
+        let own = || damage.and_then(|damage| own(damage).unwrap_or_else(Some));
+        let withheld = withheld.or_else(own);
         report["no_result"] = withheld.clone().into();
         let verdict = withheld.map_or(Ok(result), Err);
         report["result"] = verdict.clone().unwrap_or_default();

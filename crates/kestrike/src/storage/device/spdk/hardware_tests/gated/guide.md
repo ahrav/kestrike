@@ -1529,7 +1529,9 @@ instant `prefix-uncertified`: `fill` sends the pattern and one round of refills,
 them is acknowledged and the journal's persisted prefix lies above its certified end. `damage` alone is given
 `journal-blocks-uncertified`. It zeroes every journal block from the certified end that the store holds for the
 killed session through the head of the owner's record, and no account is written. `gated::crash::check` then reads
-each key's rows against that end. No `reuse` runs in such a cycle.
+each key's rows against that end. No `reuse` runs in such a cycle. Where one ran at the judged start and its record
+names a miss, `check` gives no result in the place of a verdict that would hold, since the damage can have caused
+that miss, and a failure stays as it reads.
 
 ## The crash exercise's cases
 

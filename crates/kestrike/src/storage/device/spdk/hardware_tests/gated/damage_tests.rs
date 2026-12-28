@@ -24,7 +24,7 @@ use super::super::cell::state;
 use super::super::cell::units::{Live, Units};
 use super::commands::{counted, watched};
 use super::commands_tests::Lingering;
-use super::crash::{Interrupted, Reused, checking, filled};
+use super::crash::{Interrupted, Reused, checking, filled, reusing};
 use super::crash_tests::{
     Cycle, SESSION, armed, check, driven, fill, held_record, rows_of, tagged, tenure,
 };
@@ -1599,6 +1599,101 @@ fn a_check_behind_the_zeroed_tail_passes_a_miss_and_an_error_of_a_named_key_and_
         unjudged(named);
     });
     assert_eq!(second.open, Opened::Warm);
+}
+
+/// `reused_ahead` runs the start next behind the zeroed tail: a `reuse`, and then `judged`. The connection of that
+/// `reuse` answers the reads of `lost` with a miss, and those of each key with a row above the end with an error, which
+/// ends the pass. It returns the keys that the reuse record names as missed, beside what `judged` returns.
+fn reused_ahead<T: Send>(
+    cut: &mut Cut,
+    lost: &[u64],
+    judged: impl FnOnce(&Exercise) -> T + Send,
+) -> (Vec<u64>, T) {
+    let volume = cut.laid.volume(&marker(MARKER));
+    assert_eq!(cut.damage(&volume).0, 0);
+    cut.laid.land(&volume);
+    let exercise = cut.laid.cycle.exercise.clone();
+    let above = Vec::from_iter(cut.above.clone());
+    let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+        let call = Answering {
+            call: commands::remote(exercise, acts, opening)?,
+            keys: above,
+            replied: Replied::Error,
+        };
+        Ok(Answering {
+            call,
+            keys: lost.to_vec(),
+            replied: Replied::Miss,
+        })
+    };
+    let (second, judged) = cut.laid.start((2, &cut.given), |_| {
+        let reused = reusing(&exercise, own_euid(), connect, &mut clock_us);
+        assert_eq!(reused, 1, "the error ends the pass");
+        judged(&exercise)
+    });
+    assert_eq!(second.open, Opened::Warm);
+    let tally = Reused::read(&exercise, 2).unwrap();
+    (tally.expect("the reuse record").missed, judged)
+}
+
+/// The owner serves the `check` a key that the killed session owed and that the judged start's own `reuse` missed. The
+/// damage can have caused that miss, so the cycle is no result in the place of a credit. A changed byte still fails it.
+#[test]
+fn a_miss_that_the_judged_start_s_own_reuse_recorded_behind_the_zeroed_tail_gives_no_result() {
+    let mut cut = Cut::new();
+    let owed = *cut.laid.filled().difference(&cut.above).next().unwrap();
+    let (missed, (changed, judged)) = reused_ahead(&mut cut, &[owed], |exercise| {
+        let changed = check_hitting(exercise, owed, vec![0]);
+        (changed, check(exercise))
+    });
+    assert_eq!(missed, [owed]);
+    ruled(changed, (false, "warm"), "check:1");
+    assert_eq!(judged, none());
+    let why = cut.laid.cycle.report(2)["no_result"].clone();
+    let stated = |record| why.as_str().is_some_and(|why| why.contains(record));
+    assert!(stated("cell-reuse.2") && stated("cell-damage.1"), "{why}");
+}
+
+/// A recorded miss of the judged start's own `reuse` takes no failure away: where the check's own read misses the owed
+/// key as well, the cycle fails.
+#[test]
+fn an_owed_key_that_the_check_misses_as_its_start_s_own_reuse_did_fails_behind_the_zeroed_tail() {
+    let mut cut = Cut::new();
+    let owed = *cut.laid.filled().difference(&cut.above).next().unwrap();
+    let (missed, judged) = reused_ahead(&mut cut, &[owed], |exercise| {
+        check_answering(exercise, &[owed], Replied::Miss)
+    });
+    assert_eq!(missed, [owed]);
+    ruled(judged, (false, "warm"), "check:missed-fill");
+}
+
+/// Behind damage at rest a `reuse` of the judged start misses the keys that the damage lost. The damage record names
+/// them, so the cycle keeps its verdict.
+#[test]
+fn a_miss_that_the_judged_start_s_own_reuse_recorded_behind_damage_at_rest_leaves_the_verdict() {
+    let mut laid = Laid::wide();
+    let given = given(Kind::UnitChunk);
+    let exercise = laid.cycle.exercise.clone();
+    assert_eq!(laid.start((1, &given), |_| fill(&exercise, &given)).1.0, 0);
+    assert_eq!(laid.start((2, &given), |_| ()).0.open, Opened::Warm);
+    laid.damaged(Kind::UnitChunk);
+    let (third, (reused, judged)) = laid.start((3, &given), |_| {
+        let reused = super::crash_tests::reuse_missing(&exercise, None);
+        (reused, check(&exercise))
+    });
+    assert_eq!((third.open, reused), (Opened::Warm, 0));
+    let missed = Reused::read(&exercise, 3).unwrap().unwrap().missed;
+    assert!(!missed.is_empty(), "premise: the damage costs a key");
+    ruled(judged, (true, "warm"), "opened warm");
+}
+
+/// The judged start's own reuse record withholds nothing by standing there: one that names no miss leaves the verdict.
+#[test]
+fn a_reuse_of_the_judged_start_that_misses_nothing_behind_the_zeroed_tail_leaves_the_verdict() {
+    let mut cut = Cut::new();
+    let (missed, judged) = reused_ahead(&mut cut, &[], check);
+    assert!(missed.is_empty(), "{missed:?}");
+    ruled(judged, (true, "warm"), "opened warm");
 }
 
 /// What a cycle's records state of one damage behind start 1, with a stated end of 2, as a rule's case makes them:
