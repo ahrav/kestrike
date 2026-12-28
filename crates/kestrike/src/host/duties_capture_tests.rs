@@ -6345,6 +6345,13 @@ fn the_duty_submits_each_of_its_four_opens_unrefused_under_the_attached_pair() {
 
 /// The round observer requests NVMe Unrecovered Read Error for each submitted read whose byte range includes the start of the named slot's second data unit.
 fn staged_over_a_lost_unit<R>(body: impl for<'w> FnOnce(Stage<'w>) -> R) -> R {
+    staged_losing_a_unit(crate::host::serve::tests::warm_volume_wide(), body)
+}
+
+fn staged_losing_a_unit<R>(
+    (store, media): (Shared, Media),
+    body: impl for<'w> FnOnce(Stage<'w>) -> R,
+) -> R {
     use crate::host::serve::loop_tests::{CAPTURES, ROUND_START};
     use crate::storage::Operation;
     use crate::storage::device::DeviceStatus;
@@ -6356,7 +6363,6 @@ fn staged_over_a_lost_unit<R>(body: impl for<'w> FnOnce(Stage<'w>) -> R) -> R {
             ROUND_START.with(|observer| observer.replace(None));
         }
     }
-    let (store, media) = crate::host::serve::tests::warm_volume_wide();
     let named = shard_record(&store).checkpoint.expect("a named checkpoint");
     let second = layout().prefix_unit(named.slot, 2);
     let unit = second.expect("the slot's second data unit") * IO_UNIT as u64;
@@ -6438,6 +6444,114 @@ fn a_confirm_that_adopts_a_publish_of_unknown_outcome_ends_the_hold_of_a_lost_un
                     "the one Publish ended unknown and landed, a Confirm read its checkpoint named, and the hold ended"
                 );
             }
+        });
+    }
+}
+
+#[test]
+fn a_confirm_ahead_of_a_reopened_log_ends_the_hold_of_a_lost_unit_where_the_lost_publish_committed()
+{
+    use super::status_tests::{Refused, refusing};
+    for (commit, settles) in [(true, (1, false)), (false, (0, true))] {
+        let volume = refusing(crate::host::serve::tests::warm_volume_wide(), Refused::Cap);
+        staged_losing_a_unit(volume, |mut stage| {
+            let store = Unanswered::over(&stage.store, Arm::Timeout { commit });
+            let armed = Rc::clone(&store.armed);
+            let mut duties = capturing_on(&stage, store, MemLog::default());
+            let (mut closed, mut sent, mut lost, mut settled) = (false, false, false, None);
+            let ended = Cell::new(false);
+            let (served, _) = stage.serve_until(
+                |_, _, stop| {
+                    if ended.get() {
+                        stop.store(true, Ordering::Release);
+                    }
+                },
+                |owner, now| {
+                    let confirming = duties.open == Open::Confirming;
+                    let exit = duties.turn(owner, now);
+                    closed |= duties.open_again;
+                    let capture = duties.capture.as_ref().unwrap();
+                    if matches!(capture.pass, Pass::Proving { .. }) && !sent {
+                        sent = true;
+                        armed.set(true);
+                    }
+                    lost |= capture.refusal == Some(WriteRefused::Store(StoreError::Unknown));
+                    if lost && confirming && duties.open != Open::Confirming && settled.is_none() {
+                        settled = Some((capture.published, owner.replacing()));
+                    }
+                    ended.set(settled.is_some());
+                    exit
+                },
+            );
+            assert_eq!(served.exit, Exit::Stopped);
+            assert!(
+                closed && lost,
+                "premise: the chain at its cap closed the log, and the Publish ended unknown"
+            );
+            assert_eq!(
+                settled,
+                Some(settles),
+                "commit {commit}: the hold ends on the turn of the Confirm that reads the lost Publish's checkpoint named"
+            );
+        });
+    }
+}
+
+#[test]
+fn a_capture_refused_for_its_entry_bound_or_for_memory_while_the_replacement_is_owed_is_tried_again_and_ends_no_tenure()
+ {
+    for bound in [true, false] {
+        staged_over_a_lost_unit(|mut stage| {
+            let admitted = match bound {
+                true => policy_sized(1_000_000, (1, 1 << 12), 1 << 12),
+                false => policy(),
+            };
+            let mut duties = capture_duties_under(&stage, admitted);
+            if !bound {
+                duties.capture.as_mut().unwrap().budget = EngineBudget::new(0);
+            }
+            let (mut refusals, mut published) = (Vec::new(), None);
+            let ended = Cell::new(false);
+            let (served, _) = stage.serve_until(
+                |_, _, stop| {
+                    if ended.get() {
+                        stop.store(true, Ordering::Release);
+                    }
+                },
+                |owner, now| {
+                    let exit = duties.turn(owner, now);
+                    let capture = duties.capture.as_mut().unwrap();
+                    let refused = match bound {
+                        true => capture.refused,
+                        false => capture.abandoned,
+                    };
+                    if refused > refusals.len() as u64 {
+                        refusals.push((now, owner.replacing()));
+                    }
+                    if refusals.len() == 2 && matches!(capture.pass, Pass::Idle) {
+                        (capture.policy, capture.budget) = (policy(), EngineBudget::unlimited());
+                    }
+                    if capture.published == 1 && published.is_none() {
+                        published = Some(owner.replacing());
+                    }
+                    ended.set(published.is_some());
+                    exit
+                },
+            );
+            assert_eq!(served.exit, Exit::Stopped, "entry bound {bound}");
+            assert!(
+                refusals.iter().all(|(_, replacing)| *replacing),
+                "entry bound {bound}: the hold stands through each refusal: {refusals:?}"
+            );
+            assert!(
+                refusals.len() == 2 && refusals[1].0 >= refusals[0].0 + VIEW_US,
+                "entry bound {bound}: the next try waits one view period: {refusals:?}"
+            );
+            assert_eq!(
+                published,
+                Some(false),
+                "entry bound {bound}: the pass that is admitted publishes and ends the hold"
+            );
         });
     }
 }

@@ -1651,7 +1651,10 @@ pub(super) enum Refused {
 /// for [`Refused::Region`], one later tenure's reservation that ends at the region's bound over the cut. The later
 /// tenures wrote no block.
 pub(super) fn refusing_volume(refused: Refused) -> (Shared, Media) {
-    let (store, media) = warm_volume_certified(0);
+    refusing(warm_volume_certified(0), refused)
+}
+
+pub(super) fn refusing((store, media): (Shared, Media), refused: Refused) -> (Shared, Media) {
     let record = shard_record(&store);
     let first = record.ancestry.as_slice()[0];
     let ends: Vec<u64> = match refused {

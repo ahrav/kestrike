@@ -1036,7 +1036,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 } else {
                     self.returned(possible);
                     let confirmed = confirmed.map(|read| (read, false));
-                    self.settle((confirmed, false), Open::Opening, now);
+                    if self.settle((confirmed, false), Open::Opening, now) {
+                        owner.replaced();
+                    }
                 }
                 if ended {
                     return Some(Exit::Rerun(Rerun::Withdrawn));
@@ -1562,23 +1564,27 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// unanswered: the open runs again from the next view as after every such error, and its next Open sends the
     /// certification writes the record still lacks and nothing else, since an opening under the decision places no
     /// log and requests no reservation.
+    ///
+    /// `settle` returns whether `written` names the checkpoint of a Publish whose reply was lost.
     fn settle(
         &mut self,
         (written, spent): (Result<(Read<ShardRecord>, bool), WriteRefused>, bool),
         next: Open,
         now: u64,
-    ) {
+    ) -> bool {
         self.writing = false;
         self.spent |= spent;
         if !matches!(self.open, Open::Confirming | Open::Opening) {
-            return;
+            return false;
         }
+        let submitted = match (&written, &self.unsettled) {
+            (Ok((read, _)), Some(unsettled)) => unsettled.submitted(read.value().checkpoint),
+            _ => false,
+        };
         match written {
             Ok((read, opened)) => {
                 self.target = Some(Target::of(read.value()));
                 let named = read.value().checkpoint.is_some();
-                let submitted = (self.unsettled.as_ref())
-                    .is_some_and(|unsettled| unsettled.submitted(read.value().checkpoint));
                 if submitted {
                     self.fulfilled();
                 }
@@ -1628,6 +1634,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             ) => self.open = Open::Stopped,
             Err(_) => self.reopen(Open::Viewing),
         }
+        submitted
     }
 
     /// Whether a refused suffix reservation settles the open with the log closed: duties with a capture policy, whose
