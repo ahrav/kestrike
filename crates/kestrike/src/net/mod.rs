@@ -365,6 +365,8 @@ mod put_expired_clock_tests;
 #[cfg(test)]
 mod put_fragment_length_tests;
 #[cfg(test)]
+mod put_newest_member_tests;
+#[cfg(test)]
 mod put_permission_rekey_tests;
 #[cfg(test)]
 mod put_receipt_base_tests;

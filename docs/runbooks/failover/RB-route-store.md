@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 20 |
+| Revision | 21 |
 | Status | DRAFT |
 | Outcome | The operator has recorded what the reads establish, opened the procedures called for by step G2, recorded an ended condition or the table's observation where applicable, and made the required escalations. Where step G1 left the label unread, the operator escalated instead of opening a procedure in step G2; where the store restore was opened first and step G1 holds the `log` procedure, the wait or the reason for withholding it is recorded. |
 | Applies to / excludes | Every alarm row whose `route` is `store` and whose `runbook` is this guide. `hold-store` names `RB-hold-store` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)); `store-unknown-rate`, `store-refused-rate`, `store-unavailable-rate`, `store-unknown-rate-reconciler` and `mutation-backlog-full` name [RB-store-degraded](RB-store-degraded.md). |
@@ -116,10 +116,13 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   `coverage-saturated`.
   One read is no end, whichever way the label was
   taken: `store-regression` on an entry that read `log` and reads `clear` on a later report, or that a later
-  report no longer holds. The client that withdrew ended with its incarnation, as the section of
+  report no longer holds, or that a later report holds as a held restart's diagnostic entry (`entries.phase`
+  held, `entries.ended` `held`), whose `entries.watermark` reads `unavailable`. The client that withdrew ended
+  with its incarnation, as the section of
   RB-store-degraded's step L1 states: where the log reloads, the next incarnation's client starts admitted over
-  the watermark log as it stands (`Client::open` in `storage/store/client.rs`), and an ended process that
-  nothing reran leaves the report with no entry. Either read shows no repair of the log: open
+  the watermark log as it stands (`Client::open` in `storage/store/client.rs`), an ended process that
+  nothing reran leaves the report with no entry, and a rerun that ended held leaves its diagnostic entry, which
+  reads no watermark at any check. Each of these reads shows no repair of the log: open
   [RB-store-degraded](RB-store-degraded.md#step-l1-read-the-withdrawal) step L1, whose Deviation records it and
   escalates.
   For a `store-regression` alarm whose firing names all three values, a later entry that reads `unavailable` is

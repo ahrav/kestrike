@@ -267,6 +267,42 @@ fn rows() -> Vec<Row> {
             "10.0.0.13",
         ),
         row(
+            "a repeated engine_bytes",
+            and("engine_bytes=536870912\nengine_bytes=536870913"),
+            ConfigError::Repeated(field("engine_bytes")),
+            "536870913",
+        ),
+        row(
+            "an engine_bytes that is no number",
+            and("engine_bytes=x7"),
+            ConfigError::Value(field("engine_bytes")),
+            "x7",
+        ),
+        row(
+            "an engine_bytes above 64 bits",
+            and("engine_bytes=18446744073709551616"),
+            ConfigError::Value(field("engine_bytes")),
+            "18446744073709551616",
+        ),
+        row(
+            "an engine_bytes with no value",
+            and("engine_bytes="),
+            ConfigError::Value(field("engine_bytes")),
+            "",
+        ),
+        row(
+            "an attachment outside its type and an engine_bytes that is no number",
+            format!("{}engine_bytes=x7\n", with("attachment", "attach-1")),
+            ConfigError::Value(field("attachment")),
+            "x7",
+        ),
+        row(
+            "numbers the bounds refuse and an engine_bytes that is no number",
+            format!("{}engine_bytes=x7\n", with("retry_max", "0")),
+            ConfigError::Value(field("engine_bytes")),
+            "x7",
+        ),
+        row(
             "a foreign format",
             with("format", "2"),
             ConfigError::Format,
@@ -516,10 +552,21 @@ fn a_valid_file_loads_into_the_values_the_constructors_accepted() {
         volume_bytes: 1 << 30,
         keys_max: 1024,
         object_bytes: 1 << 20,
+        engine_bytes: 1 << 28,
         attachment: InstanceId::new("i-0123456789abcdef0").unwrap(),
     };
-    assert_eq!(Config::load(&path), Ok(expected));
+    assert_eq!(Config::load(&path), Ok(expected.clone()));
     assert!(limits.agrees_with(&bounds));
+    // The parser accepts `engine_bytes` after the format line and preserves the values of all other fields.
+    let keyed = Config {
+        engine_bytes: 536_870_912,
+        ..expected
+    };
+    assert_eq!(parse(&and("engine_bytes=536870912")), Ok(keyed.clone()));
+    let early = VALID.replacen('\n', "\nengine_bytes=536870912\n", 1);
+    assert_eq!(parse(&early), Ok(keyed));
+    let widest = parse(&and("engine_bytes=18446744073709551615")).unwrap();
+    assert_eq!(widest.engine_bytes, u64::MAX);
     // The clients are read by number, whatever the order of their lines and of their principals, and an empty
     // grant names nobody.
     let reordered = edited(&without("client.0"), "put", Some(""));

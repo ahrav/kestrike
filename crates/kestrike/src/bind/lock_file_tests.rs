@@ -14,7 +14,7 @@
 //! - LOCK-FILE: with the lock in hand `acquire` reads the lock file's mode back and refuses, giving the lock
 //!   back, a file on which a group or other permission bit still stands.
 //! - A second `OwnerLock::acquire` of a directory whose lock is held ends with an error of the bare kind
-//!   `WouldBlock`, which `BindError::Lock` displays as `Lock(Kind(WouldBlock))`.
+//!   `WouldBlock`, whose `BindError::Lock` display opens with the code `Lock(Kind(WouldBlock))`.
 //!
 //! Each case reads what `acquire` did into values, removes its scratch directory, and asserts afterwards. Each is
 //! a live member of the fixtures' count for as long as it runs, so no case of this process spawns a child
@@ -282,7 +282,7 @@ fn a_lock_file_of_another_owner_is_refused_with_its_own_error() {
 }
 
 /// While one acquisition holds a state directory's lock, a second is refused, and `BindError::Lock` over that
-/// refusal displays as `Lock(Kind(WouldBlock))`. `kestrike-bind` prints a refused bind or release as
+/// refusal displays as `Lock(Kind(WouldBlock)): operation would block`. `kestrike-bind` prints a refused bind or release as
 /// `kestrike-bind: ` and that display, so this is the text an operator matches for a held lock. The lock is
 /// free once its holder lets go.
 #[test]
@@ -296,7 +296,10 @@ fn a_second_acquisition_of_a_held_lock_displays_as_the_bare_kind_would_block() {
     let _ = fs::remove_dir_all(&dir);
     held.expect("the premise: the first acquisition holds the lock");
     let refused = second.expect_err("a held lock refuses a second acquisition");
-    assert_eq!(refused.to_string(), "Lock(Kind(WouldBlock))");
+    assert_eq!(
+        refused.to_string(),
+        "Lock(Kind(WouldBlock)): operation would block"
+    );
     free.expect("the lock is free once its holder let go");
 }
 
