@@ -2131,6 +2131,7 @@ const QUIET_LABELS: &[(&str, &str, &[&str])] = &[
             "restarting-transfer-refused",
             "restarting-transfer-unknown",
             "overtaken",
+            "resumed-target",
         ],
     ),
     (
@@ -2148,6 +2149,7 @@ const QUIET_LABELS: &[(&str, &str, &[&str])] = &[
             "resumed-store",
             "restarting-planned",
             "overtaken",
+            "resumed-target",
         ],
     ),
     (

@@ -741,6 +741,8 @@ pub enum Resume {
     /// A failed store request, a record that names another shard or tenure, or an attempt counter without room for
     /// the exit's bumps.
     Store,
+    /// The schema 12 report exit table assigns position 16 to `resumed-target`.
+    Target,
 }
 
 /// What the owner did with an exit request: received it, stops admission in stages, withdrew, waits for a successor
@@ -1382,6 +1384,7 @@ const EXITS: &[ExitStatus] = &[
     ExitStatus::Restarting(Restart::TransferRefused),
     ExitStatus::Restarting(Restart::TransferUnknown),
     ExitStatus::Overtaken,
+    ExitStatus::Resumed(Resume::Target),
 ];
 /// The position of `status` in [`EXITS`]. The match names every status with no wildcard arm, so a new status, a
 /// nested one included, compiles only once it has a position, and the assertion below holds each listed status at
@@ -1404,6 +1407,7 @@ const fn exit_at(status: ExitStatus) -> usize {
         ExitStatus::Restarting(Restart::TransferRefused) => 13,
         ExitStatus::Restarting(Restart::TransferUnknown) => 14,
         ExitStatus::Overtaken => 15,
+        ExitStatus::Resumed(Resume::Target) => 16,
     }
 }
 
@@ -1490,7 +1494,7 @@ impl Tables {
             refusals: first(REFUSALS, schema, [11, 11, 11, 11]),
             enumerations: first(ENUMERATIONS, schema, [6, 6, 6, 6]),
             watermarks: first(WATERMARKS, schema, [6, 6, 6, 6]),
-            exits: first(EXITS, schema, [15, 16, 16, 16]),
+            exits: first(EXITS, schema, [15, 16, 16, 17]),
             registrants: first(REGISTRANTS, schema, [10, 10, 10, 10]),
             holds: first(HOLDS, schema, [4, 4, 4, 4]),
             readiness: first(READINESS, schema, [7, 7, 7, 7]),

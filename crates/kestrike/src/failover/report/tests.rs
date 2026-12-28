@@ -560,6 +560,7 @@ pub(crate) fn exit_label(status: ExitStatus) -> &'static str {
         ExitStatus::Restarting(Restart::TransferRefused) => "restarting-transfer-refused",
         ExitStatus::Restarting(Restart::TransferUnknown) => "restarting-transfer-unknown",
         ExitStatus::Overtaken => "overtaken",
+        ExitStatus::Resumed(Resume::Target) => "resumed-target",
     }
 }
 
@@ -4221,7 +4222,7 @@ fn largest(at: usize) -> VolumeEntry {
         ended_exit: Some(EndedExit {
             exit: Exit {
                 operation: operation(0xFF),
-                status: *EXITS.last().unwrap(),
+                status: ExitStatus::Overtaken,
             },
             tenure: (
                 ShardGeneration::new(u32::MAX.into()).unwrap(),
@@ -6871,7 +6872,7 @@ fn answers() -> (String, [usize; 3]) {
 const ANSWERS: (u16, u16, &str) = (
     12,
     13,
-    "c0d5a725ea577cbcf78b378267f042a42a7b918d55521eb67edf76d937ffbab8",
+    "a3e99da48b6f24047d12e1389074c53afe07b508290a8d45f8c1b21f0e9b0af0",
 );
 
 #[test]
@@ -6944,7 +6945,7 @@ pub(crate) fn tables_digest(contract: &Value) -> String {
 
 const TABLES: (u16, &str) = (
     12,
-    "bb3bec8839ea7b5638beb2da7a363f210301af381ad7eeecc6abd6590ca3e1c0",
+    "92878f4e33a33669635f178094233a17ae21a574c67342c7d26034b24da104a0",
 );
 
 #[test]
@@ -6985,7 +6986,7 @@ const HELD: [(&str, [(usize, &str); 4]); 25] = [
     ("refusal", [(11, "36d022f18f545005"), (11, "36d022f18f545005"), (11, "36d022f18f545005"), (11, "36d022f18f545005")]),
     ("enumeration", [(6, "e1ac4d42da2db424"), (6, "e1ac4d42da2db424"), (6, "e1ac4d42da2db424"), (6, "e1ac4d42da2db424")]),
     ("watermark", [(6, "5bd4230cc81dc9d8"), (6, "5bd4230cc81dc9d8"), (6, "5bd4230cc81dc9d8"), (6, "5bd4230cc81dc9d8")]),
-    ("exit", [(15, "f9499377ca779dfa"), (16, "e46a93d4c76480c3"), (16, "e46a93d4c76480c3"), (16, "e46a93d4c76480c3")]),
+    ("exit", [(15, "f9499377ca779dfa"), (16, "e46a93d4c76480c3"), (16, "e46a93d4c76480c3"), (17, "5a6056551e9ba34a")]),
     ("registrants", [(10, "00b99ff598c29f7c"), (10, "00b99ff598c29f7c"), (10, "00b99ff598c29f7c"), (10, "00b99ff598c29f7c")]),
     ("hold", [(4, "4f8b5e15b0fcc25d"), (4, "4f8b5e15b0fcc25d"), (4, "4f8b5e15b0fcc25d"), (4, "4f8b5e15b0fcc25d")]),
     ("readiness", [(7, "408a706c7a762317"), (7, "408a706c7a762317"), (7, "408a706c7a762317"), (7, "408a706c7a762317")]),
