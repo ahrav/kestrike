@@ -1252,10 +1252,11 @@ fn a_look_under_a_busy_gate_bounds_two_full_extents_and_the_read_waits_for_the_g
     assert!(seen.bytes == payload, "exact bytes");
 }
 
-/// The record names an unallocated two-extent block, and three reads hold all three commands in the read share.
+/// The record names a two-extent block in one of two states: unallocated or owned by another allocation. Three reads hold all three commands in the read share.
 #[test]
 fn a_stale_block_passes_the_admission_and_ends_the_waiting_read_at_its_first_command() {
-    for look in [true, false] {
+    for (look, owned) in [(true, false), (false, false), (true, true), (false, true)] {
+        let case = format!("look: {look}, owned by another allocation: {owned}");
         let _sessions = restart_sessions();
         let storage = sequence_storage_with_metadata(METADATA);
         let buffers = arena_with(8, 4);
@@ -1270,10 +1271,15 @@ fn a_stale_block_passes_the_admission_and_ends_the_waiting_read_at_its_first_com
                 _ => None,
             })
             .expect("the sequence's slot");
-        let stale = Held::Sequence {
-            block: Block(block.0 + 64),
-            count: 2,
+        let block = if owned {
+            let mut access = pool.lock().unwrap();
+            let mut tables = access.tables();
+            let other = tables.owner((slot + 1) % pool.records().len());
+            tables.blocks().allocate(other, 2, &mut budget()).unwrap()
+        } else {
+            Block(block.0 + 64)
         };
+        let stale = Held::Sequence { block, count: 2 };
         pool.records()[slot].set_locator(stale.locator());
         let mut reader = storage.register().expect("a registration");
         let before = device.volume.report();
@@ -1284,15 +1290,15 @@ fn a_stale_block_passes_the_admission_and_ends_the_waiting_read_at_its_first_com
                 .expect("a read of the share");
         }
         let (asked, read) = asked_by_key(&storage, &mut device, (look, true));
-        assert_eq!(asked, [2 * EXTENT_PAYLOAD], "look: {look}");
-        assert!(read.is_ok(), "look: {look}: {:?}", read.err());
+        assert_eq!(asked, [2 * EXTENT_PAYLOAD], "{case}");
+        assert!(read.is_ok(), "{case}: {:?}", read.err());
         let report = device.volume.report();
         assert_eq!(
             (report.reads_submitted, report.reads_waited),
             (before.reads_submitted + 3, before.reads_waited + 1),
-            "look: {look}: the read waits for a command of the share"
+            "{case}: the read waits for a command of the share"
         );
-        assert!(pool.try_lock_quiet().is_ok(), "look: {look}");
+        assert!(pool.try_lock_quiet().is_ok(), "{case}");
         let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut out = Vec::with_capacity(16);
             for _ in 0..64 {
@@ -1303,10 +1309,40 @@ fn a_stale_block_passes_the_admission_and_ends_the_waiting_read_at_its_first_com
         let message = message.downcast_ref::<String>().expect("a message");
         assert!(
             message.starts_with(super::tables::SEQUENCE_REFUSED),
-            "look: {look}: {message}"
+            "{case}: {message}"
         );
         assert_eq!(pool.try_lock_quiet().err(), Some(GateError::Poisoned));
     }
+}
+
+#[test]
+fn a_last_locator_with_no_units_and_a_tail_bounds_its_extent_whole() {
+    let _sessions = restart_sessions();
+    let storage = sequence_storage();
+    let buffers = arena_with(8, 4);
+    let mut device = Device::new(&storage, &buffers);
+    publish_sequence(&storage, &mut device, &KEY, 2, 0, None);
+    let pool = storage.live_pool().unwrap();
+    {
+        let mut access = pool.lock().unwrap();
+        let mut tables = access.tables();
+        let (slot, block) = (0..pool.records().len())
+            .find_map(|slot| match Held::decode(tables.held_locator(slot)) {
+                Some(Held::Sequence { block, .. }) => Some((slot, block)),
+                _ => None,
+            })
+            .expect("the sequence's slot");
+        let owner = tables.owner(slot);
+        let mut blocks = tables.blocks();
+        let mut prefix = blocks.open(block, owner, 2).unwrap();
+        let (index, last) = prefix.pop().expect("the last locator");
+        assert_eq!((index, last.record_end()), (1, 512));
+        let no_units = super::extent::ExtentLocator::from_bits(1 << 37);
+        assert_eq!(no_units.len_units(), 0);
+        prefix.push(no_units).unwrap();
+    }
+    let (asked, _) = asked_by_key(&storage, &mut device, (true, false));
+    assert_eq!(asked, [2 * EXTENT_PAYLOAD]);
 }
 
 /// A first header whose checksum-valid lengths name fewer extents than

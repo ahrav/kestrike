@@ -320,8 +320,17 @@ const AT: u64 = Shaper::CONTROL_US;
 
 /// At [`Shaper::FLOOR`], the 2 ms wire budget is 1,000,000 bytes.
 fn floor_core() -> Core<Chunk> {
-    let table = RequestTable::<Request<Chunk>>::new(16, 2, 8);
-    let mut core = Core::new(CONFIG, table, 2, 128, 0, 4, &mut EngineBudget::new(1 << 20)).unwrap();
+    floor_core_of(8)
+}
+
+fn floor_core_of(slots: u32) -> Core<Chunk> {
+    let config = ServeConfig {
+        slots,
+        replies: slots,
+        ..CONFIG
+    };
+    let table = RequestTable::<Request<Chunk>>::new(2 * slots, 2, slots);
+    let mut core = Core::new(config, table, 2, 128, 0, 4, &mut EngineBudget::new(1 << 26)).unwrap();
     core.control(0, Some(0));
     core.control(AT, Some(1));
     assert_eq!(core.report().shaped_bytes_per_s, Shaper::FLOOR);
@@ -347,6 +356,10 @@ fn asked_within(
     };
     let admitted = Admitted {
         peer: PeerId(peer),
+        caps: Caps {
+            slots: 256,
+            window: 4,
+        },
         ..session(4)
     };
     let GetOutcome::Read { id, .. } = core.get(admitted, &header, AT) else {
@@ -428,9 +441,9 @@ fn a_small_get_with_a_long_deadline_is_admitted_behind_large_ones_that_fill_a_sh
     let large = 59 * u64::from(FRAGMENT_LEN);
     assert!(asked(&mut core, (0, 0), (large, 2)).2);
     assert!(asked(&mut core, (0, 1), (large, 2)).2);
-    let small = u64::from(FRAGMENT_LEN);
+    let small = 2 * u64::from(FRAGMENT_LEN);
     let (_, refused, fits) = asked(&mut core, (0, 2), (small, 2));
-    assert!(!fits, "one fragment's 8,426 bytes do not fit 2 ms");
+    assert!(!fits, "two fragments' 16,852 bytes do not fit 2 ms");
     let again = core.get(session(4), &refused, AT);
     assert!(
         !matches!(again, GetOutcome::Read { .. }),
@@ -438,7 +451,7 @@ fn a_small_get_with_a_long_deadline_is_admitted_behind_large_ones_that_fill_a_sh
     );
     assert!(
         asked(&mut core, (0, 3), (small, 100)).2,
-        "the same fragment fits 100 ms"
+        "the same two fragments fit 100 ms"
     );
     let report = core.report();
     assert_eq!(
@@ -470,6 +483,165 @@ fn a_read_is_judged_by_its_get_s_caps_where_they_lie_below_its_bound() {
         asked(&mut core, (0, 3), (28 * fragment, 1)).2,
         "28 fragments' 235,928 bytes fit them"
     );
+    core.check_indexes();
+}
+
+fn sent(core: &mut Core<Chunk>, now_us: u64) -> Vec<(u16, Kind, u32)> {
+    let mut frames = Vec::new();
+    core.poll(now_us, 128, |out| {
+        frames.extend(out.map(|frame| (frame.peer.0, frame.header.kind, frame.header.index)));
+        frames.len()
+    });
+    frames
+}
+
+#[test]
+fn a_get_of_one_fragment_is_admitted_and_sent_ahead_of_longer_reads_that_pass_its_deadline() {
+    let mut core = floor_core_of(256);
+    let longer: Vec<RequestId> = (0..GETS as u16)
+        .map(|slot| {
+            let (id, _, fits) = asked(&mut core, (0, slot), (OBJECT as u64, 100));
+            assert!(fits, "128 reads' 33,434,368 bytes leave in 66.9 ms");
+            id
+        })
+        .collect();
+    let (small, _, fits) = asked(&mut core, (1, 0), (1_000, 50));
+    assert!(
+        fits,
+        "1,234 bytes behind one frame of 8,426 are 9,660; the whole sum's 33,435,602 pass the 25,000,000 of 50 ms"
+    );
+    let object = Manifest {
+        allocation: 7,
+        metadata_len: 0,
+        body_len: OBJECT as u32,
+    };
+    for id in &longer[..4] {
+        core.read_started(*id);
+        let bytes = serve_bytes(OBJECT).into();
+        assert!(core.chunk(*id, object, 0..OBJECT as u64, bytes, &[], AT));
+    }
+    let first = sent(&mut core, AT);
+    assert_eq!(
+        (
+            first.len(),
+            first.iter().filter(|frame| frame.0 == 0).count()
+        ),
+        (19, 19),
+        "four STARTs and 15 granted fragments are 127,326 of the bucket's 131,072 bytes"
+    );
+    let manifest = Manifest {
+        allocation: 7,
+        metadata_len: 0,
+        body_len: 1_000,
+    };
+    core.read_started(small);
+    let bytes = serve_bytes(1_000).into();
+    assert!(core.chunk(small, manifest, 0..1_000, bytes, &[], AT));
+    core.read_done(small, ReadEnd::Complete(manifest), AT);
+    assert_eq!(
+        sent(&mut core, AT),
+        [(1, Kind::Start, 0), (1, Kind::Data, 0)],
+        "the short read's frames leave in the poll its read ends, ahead of the 16th fragment"
+    );
+    core.check_indexes();
+}
+
+#[test]
+fn short_gets_are_refused_once_their_own_frames_pass_their_deadline() {
+    let mut core = floor_core_of(256);
+    let fragment = u64::from(FRAGMENT_LEN);
+    let asks: Vec<(RequestId, Header, bool)> = (0..200)
+        .map(|slot| asked(&mut core, (0, slot), (fragment, 1)))
+        .collect();
+    assert!(
+        asks[..59].iter().all(|ask| ask.2),
+        "59 frames of 8,426 bytes are 497,134 of the 500,000 that 1 ms carries"
+    );
+    assert!(
+        asks[59..].iter().all(|ask| !ask.2),
+        "a 60th frame makes 505,560"
+    );
+    assert_eq!(core.report().refused_deadline, 141);
+    let cancel = Header {
+        kind: Kind::Cancel,
+        status: Status::Cancelled as u16,
+        ..asks[0].1
+    };
+    core.cancel(session(4), &cancel, AT);
+    assert!(
+        asked(&mut core, (1, 0), (fragment, 1)).2,
+        "the cancelled read's frame left the short sum"
+    );
+    assert!(!asked(&mut core, (1, 1), (fragment, 1)).2);
+    core.check_indexes();
+}
+
+#[test]
+fn a_longer_get_is_asked_against_every_unsent_byte_and_a_short_one_against_the_short_ones() {
+    let mut core = floor_core_of(64);
+    let fragment = u64::from(FRAGMENT_LEN);
+    for slot in 0..50 {
+        assert!(
+            asked(&mut core, (0, slot), (fragment, 2)).2,
+            "50 frames are 421,300 of the 1,000,000 bytes that 2 ms carry"
+        );
+    }
+    assert!(
+        !asked(&mut core, (1, 0), (69 * fragment, 2)).2,
+        "69 fragments' 581,394 bytes pass the 578,700 the short reads left"
+    );
+    assert!(
+        asked(&mut core, (1, 1), (68 * fragment, 2)).2,
+        "68 fragments' 572,968 bytes fit them and leave 5,732"
+    );
+    assert!(
+        asked(&mut core, (1, 2), (fragment, 2)).2,
+        "a 51st short read stands behind 421,300 bytes and one longer frame: 438,152 with its own"
+    );
+    assert!(
+        !asked(&mut core, (1, 3), (2 * fragment, 2)).2,
+        "two fragments' 16,852 bytes pass what the whole sum left"
+    );
+    assert_eq!(core.report().refused_deadline, 2);
+    core.check_indexes();
+}
+
+#[test]
+fn a_bound_of_two_fragments_whose_manifest_counts_one_enters_the_short_sum_at_its_bind() {
+    let mut core = floor_core_of(64);
+    let fragment = u64::from(FRAGMENT_LEN);
+    assert!(
+        asked(&mut core, (1, 0), (57 * fragment, 1)).2,
+        "57 fragments are 480,282 of the 500,000 bytes that 1 ms carries"
+    );
+    let (two, _, fits) = asked(&mut core, (1, 1), (2 * fragment, 1));
+    assert!(fits, "16,852 more make 497,134");
+    let one = Manifest {
+        allocation: 7,
+        metadata_len: 0,
+        body_len: FRAGMENT_LEN,
+    };
+    core.read_started(two);
+    let bytes = serve_bytes(FRAGMENT_LEN as usize).into();
+    assert!(core.chunk(two, one, 0..fragment, bytes, &[], AT));
+    core.check_indexes();
+    let fits: Vec<bool> = (0..58)
+        .map(|slot| asked(&mut core, (0, slot), (fragment, 1)).2)
+        .collect();
+    assert!(
+        fits[..57].iter().all(|fits| *fits),
+        "the 57th stands behind the bound read's frame, 56 short frames and one longer frame: 497,134 with its own"
+    );
+    assert!(!fits[57], "the 58th would make 505,560");
+    let (short, _, fits) = asked(&mut core, (1, 2), (1_000, 100));
+    assert!(fits);
+    let two = Manifest {
+        body_len: 2 * FRAGMENT_LEN,
+        ..one
+    };
+    core.read_started(short);
+    let bytes = serve_bytes(2 * FRAGMENT_LEN as usize).into();
+    assert!(core.chunk(short, two, 0..2 * fragment, bytes, &[], AT));
     core.check_indexes();
 }
 
