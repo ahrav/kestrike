@@ -1556,7 +1556,7 @@ through its group, at which the kernel clears bus mastering; it reads the comman
 decoding set and bus mastering clear; it reads the controller's capabilities, configuration and status; where
 the enable bit reads set it waits for ready, writes the bit clear and reads the status until ready reads
 clear; it reads the configuration and the status again as a proven disable, unchanged, and then the command
-register with bus mastering still clear; and it closes every descriptor of the function. That proof alone
+register with bus mastering still clear, and behind it the function's Transactions Pending clear; and it closes every descriptor of the function. That proof alone
 removes the mark, by its bytes: no word of this guide, no variable and no option does. Each of the two waits
 is at most 1000 reads 10 ms apart, and fewer where the controller's own timeout is shorter.
 

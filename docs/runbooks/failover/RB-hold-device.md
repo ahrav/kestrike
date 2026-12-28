@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 71 |
+| Revision | 72 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Also an owner's start that the mark of the boot refuses, which ends with status 10 ([a start that the mark of the boot refuses](#a-start-that-the-mark-of-the-boot-refuses)). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -680,7 +680,11 @@ memory, so an owner that was killed leaves a mark that holds the running boot's 
 makes the proof of a quiet
 controller (`storage/device/spdk/marked_start.rs`): under the bound claim of the recorded device entry it
 disables the volume's controller while the controller cannot write memory, reads it back as stopped and
-removes the mark. A start whose proof is refused ends with status 10 and one line on standard error. The line
+removes the mark. A start whose proof removed the mark ends there, with status 10 and the line
+`kestrike-owner: run: cell-unstopped held this boot's id, and the proof of a quiet controller lifted it: this start took its memory ahead of the proof and ends here; the next start goes on`:
+the start initializes its storage ahead of the owner lock and of the proof, so the next start is the first
+that takes all its memory behind the certificate. A start whose proof is refused ends with status 10 and one
+line on standard error. The line
 opens `kestrike-owner: run: cell-unstopped holds this boot's id`, names what refused behind the words
 `no proof of a quiet controller lifts the mark:`, and ends `reboot the host before the next start`.
 The supervisor starts the next owner behind its backoff, which is capped at 8 s
@@ -695,6 +699,13 @@ mappings record a network function is therefore refused ahead of the bound claim
 `the mappings record a network function, and no proof shows it quiet`, and no owner's dataplane starts
 without one (`DataplaneError::NoEni`). So for every owner the reboot stays the one way past a mark of the
 running boot, and the proof lifts no owner's mark until a proof of the network function stands beside it.
+
+The mark names a boot and no device. While a mark holds the running boot's id, release no device of that
+state directory and bind none: neither act of the binder reads the mark, and a proof behind a new bind
+would show the new volume's controller quiet and nothing of the controller the mark was laid for. Remove no
+entry `cell-unstopped` by hand inside that boot either, at its name or at a name `cell-unstopped.<pid>.aside`:
+the removal skips every check of the proof, and the next start then sets bus mastering for a function that
+can still write the memory of an ended process.
 
 On this tree the owner binary is a lab build ([RB-activation](RB-activation.md)). Its start gives the proof no
 mark of the instance the entry's bind bound, since the mappings file's format holds none, so the proof refuses
@@ -714,12 +725,15 @@ nothing serves it until a start passes.
 - **Action:** read the last line that each refused run wrote to standard error, in the journal of the owner's
   unit, and the newest end of the supervisor's record, which the owner binary's word `status` prints. The
   access of both reads on the owner's host: `TBD - BLOCKS EXECUTION`. Read the shard record's reach and its
-  standby. Take the line by its form:
+  standby. Remove no entry `cell-unstopped` by hand inside the boot whose id it holds, at its name or at an
+  aside name, as this section's opening states. Take the line by its form:
 
   | The line | What it asks |
   | --- | --- |
   | `cell-unstopped holds this boot's id: ... no proof of a quiet controller lifts the mark: <what refused>; reboot the host before the next start` | A reboot of the owner's host. `<what refused>` is the entry with no instance mark, the mappings, a network function that the mappings record, the bound claim, or a step of the proof by its number and name. |
   | `cell-unstopped holds no boot's id; reboot the host before the next start and remove the file` | A reboot of the owner's host, and behind it the removal of the entry `cell-unstopped` from the state directory. |
+  | `cell-unstopped held this boot's id, and the proof of a quiet controller lifted it: ...; the next start goes on` | Nothing. The proof passed and removed the mark, and the supervisor's next start meets none. Record the run. |
+  | One of the lines above with `cell-unstopped.<pid>.aside` in the place of `cell-unstopped` | What that line asks. The entry is a mark that a removal set aside (`bind/boot_mark.rs`). No proof lifts a mark at that name, so one that holds this boot's id asks for the reboot. |
   | `cell-unstopped stands and the host's boot id cannot be read; reboot the host before the next start`, or the same line with `is malformed` | A reboot of the owner's host. |
   | `cell-unstopped: <step>: <error>` | No reboot by this line alone: a read or a removal of the mark failed. Escalate with the line. |
 
@@ -730,12 +744,13 @@ nothing serves it until a start passes.
   command and its approver: `TBD - BLOCKS EXECUTION`, since no owner ruling names either, and the reboot takes
   every owner of that host down for its length.
 - **Expected invariant:** every refused run leaves the mark with its bytes and takes no memory of the
-  dataplane.
+  dataplane. A run whose proof removed the mark leaves none and takes no memory of the dataplane either.
   The first start under another boot id reads the mark as stale, removes it and goes on.
 - **Timeout:** none for the read. A shard of single reach serves nothing while the starts are refused.
-- **Deviation:** a later run of the same boot passes and the owner serves: a start's proof lifted the mark;
-  record the run and stop. The line names step 6 or step 7 of the proof on each start: the controller does not
-  read as stopped; ask for the reboot and name the step. The runs end with another status than 10: this
+- **Deviation:** a run ends with status 10 and the line of a lifted mark, and the run behind it goes on to
+  its bring-up: a start's proof lifted the mark; record both runs and stop. The line names step 6 or step 7
+  of the proof on each start: the controller does not read as stopped, or the function keeps a request
+  pending; ask for the reboot and name the step. The runs end with another status than 10: this
   section does not apply; read the status in the owner binary's usage text.
 - **Retry or reconcile:** the supervisor repeats the start; the operator repeats the read behind the reboot.
 - **Rollback or roll-forward:** none.

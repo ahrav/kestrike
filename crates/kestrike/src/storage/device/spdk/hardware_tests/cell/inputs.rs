@@ -399,7 +399,7 @@ counts above, opens the function by its config file, refuses a function that has
 opens the function's device file through its group, at which the kernel clears bus mastering, reads the
 command register and the controller's capabilities, configuration and status, and where the enable bit reads
 set waits for ready, writes the bit clear and reads the status until ready reads clear; it reads the
-configuration and the status again as a proven disable with bus mastering still clear, and closes every
+configuration and the status again as a proven disable with bus mastering still clear and no request of the function pending, and closes every
 descriptor. Each of its two
 waits is at most 1000 reads 10 ms apart, and fewer where the controller's own timeout is shorter. That proof
 alone removes the mark, by its bytes, and the environment starts behind it: no variable, option or word

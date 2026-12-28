@@ -6,6 +6,8 @@
 //! - UNDER-THE-BOUND-CLAIM: [`under_mark`] validates the host instance and boot in the mappings, then acquires the recorded entry's [`BoundClaim`] before the first controller call. The claim locks the controller's address until [`under_mark`] returns.
 //! - CONTROLLER-ALONE: the proof covers the volume's controller alone. When the mappings record a network function, [`under_mark`] returns its refusal before it acquires the [`BoundClaim`] and leaves the mark in place.
 //! - MARK-KEPT: a refusal before the removal leaves the mark's entry unchanged. Its line ends with [`REBOOT`].
+//! - ENDS-BEHIND-THE-LIFT: after the proof removes the mark, [`under_mark`] returns `Err` with the lift's line. The caller ends the start with that line, and the next start finds no mark.
+//! - ENTRY-AT-THE-CALL: the mark identifies the boot. [`under_mark`] checks the `nvme` entry mapped at call time. If a release and a bind map another volume during the same boot, that volume's proof can clear the mark.
 //! - STANDING-READS: a boot-mark lookup miss returns `Ok(())` immediately. Mapping reads and controller calls require a mark matching the running boot's id.
 
 use std::fmt::Display;
@@ -25,7 +27,7 @@ pub(crate) type Lift<'l> = Box<dyn FnOnce(Certificate) -> io::Result<()> + 'l>;
 ///
 /// # Errors
 ///
-/// `quiet_boot` returns a refusal line ending with [`REBOOT`]. The line identifies the missing instance mark, mapping error, bound-claim failure, or failed proof step. Failures before mark removal preserve the entry; a removal failure may leave it changed.
+/// A refusal before mark removal preserves the entry and produces a line ending in [`REBOOT`]. When the proof removes the mark, `quiet_boot` returns `Err` with the line that reports the lift and ends the start.
 pub fn quiet_boot(
     host: &Host,
     lock: &OwnerLock,
@@ -42,7 +44,7 @@ pub fn quiet_boot(
     })
 }
 
-/// When the mark matches the boot in `shown`, [`under_mark`] calls `prove` under the recorded entry's bound claim. It passes the entry and a callback that consumes the proof certificate to remove the mark.
+/// When the mark matches the boot in `shown`, [`under_mark`] holds the recorded entry's bound claim while `prove` runs. A refusal or a successful lift ends the matching start with `Err`.
 pub(crate) fn under_mark(
     host: &Host,
     lock: &OwnerLock,
@@ -87,7 +89,11 @@ pub(crate) fn under_mark(
         lock.lift_proven_boot_mark(standing, boot, proof)
             .map_err(io::Error::other)
     });
-    prove(entry, lift).map_err(|refusal| refused(&refusal))
+    prove(entry, lift).map_err(|refusal| refused(&refusal))?;
+    Err(format!(
+        "{BOOT_MARK_NAME} held this boot's id, and the proof of a quiet controller lifted it: this start took \
+         its memory ahead of the proof and ends here; the next start goes on"
+    ))
 }
 
 #[cfg(test)]

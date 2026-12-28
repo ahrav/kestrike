@@ -1,15 +1,16 @@
-//! - LIFTED-BY-THE-PROOF: the start walks the proof's whole order, removes the mark at the proof's last step, passes its admission and attaches in the same boot. The proof ends before the first native call.
+//! - LIFTED-BY-THE-PROOF: a start under a mark of the running boot completes the proof, removes the mark at the proof's last step and ends with the lift's line before any native call. A second `DeviceLock::acquire` of the controller's address returns `WouldBlock` before `admitted` and again before `lift(proof)`. The next start passes its admission and attaches in the same boot.
 //! - MARK-KEPT: a refusal before the first controller call or at an intermediate proof step preserves the mark's inode and bytes. Admission then refuses the start.
 //! - STANDING-READS: the admission judges a mark of another boot, a malformed mark and a missing mark, and the controller's log stays empty.
 //! - REMOVES-ITS-FILE: a proven lift removes the file the start read. A replacing file and changed bytes stay.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::fs;
+use std::io;
 use std::os::unix::fs::MetadataExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::super::disk_tests::{Call, calls};
-use super::super::quiet::tests::{DISABLED, Double, LEFT, ORDER, Scene};
+use super::super::quiet::tests::{CALLS, DISABLED, Double, LEFT, ORDER, Scene};
 use super::super::quiet::{Certificate, admitted};
 use super::super::withheld::Handed;
 use super::super::withheld_tests::{MARK, Rig, released, rig, stamp_mark};
@@ -19,6 +20,8 @@ use crate::native::{Unopened, registration_tests};
 
 const NAME: &str = "cell-unstopped";
 const EARLIER: &str = "f0e1d2c3-b4a5-4968-8776-5a4b3c2d1e0f";
+const LIFTED: &str = "cell-unstopped held this boot's id, and the proof of a quiet controller lifted it: this start \
+                      took its memory ahead of the proof and ends here; the next start goes on";
 
 fn line(why: &str) -> String {
     format!(
@@ -70,10 +73,12 @@ impl Place {
 
 #[derive(Debug, PartialEq, Eq)]
 struct Read {
-    /// The line of a start that ended marked: the proof's refusal, or the admission's.
+    /// The line of a start that ended marked: the proof's refusal, the lift's line, or the admission's.
     marked: Option<String>,
     /// The count of native calls when the proof removed the mark.
     native_at_lift: Option<usize>,
+    /// Each entry records whether a second `DeviceLock::acquire` for `entry.bdf` returned `WouldBlock`: first before `admitted`, then before `lift(proof)` if the proof reaches it.
+    address_locked: Vec<bool>,
 }
 
 fn read(
@@ -84,10 +89,19 @@ fn read(
 ) -> Read {
     let (lock, host) = (&place.rig.setup.lock, place.rig.setup.host());
     let at_lift = Cell::new(None);
-    let proved = under_mark(host, lock, shown, mark, |_, lift| {
+    let address_locked = RefCell::new(Vec::new());
+    let proved = under_mark(host, lock, shown, mark, |entry, lift| {
+        let second_holder = || {
+            let locks = host.under_root(Path::new(DEVICE_LOCKS));
+            let second = DeviceLock::acquire(&locks, &entry.bdf).map(drop);
+            let refused = second.map_err(|error| error.kind()) == Err(io::ErrorKind::WouldBlock);
+            address_locked.borrow_mut().push(refused);
+        };
+        second_holder();
         let pause = |interval| double.paused(interval);
         admitted(double, pause, |proof| {
             at_lift.set(Some(calls().len()));
+            second_holder();
             lift(proof)
         })
     });
@@ -97,16 +111,18 @@ fn read(
     Read {
         marked: admission.err(),
         native_at_lift: at_lift.get(),
+        address_locked: address_locked.into_inner(),
     }
 }
 
 const ADMITTED: Read = Read {
     marked: None,
     native_at_lift: None,
+    address_locked: Vec::new(),
 };
 
 #[test]
-fn a_start_under_a_mark_of_the_running_boot_lifts_it_behind_the_proof_and_attaches_in_the_same_boot()
+fn a_start_under_a_mark_of_the_running_boot_lifts_it_behind_the_proof_and_ends_and_the_next_start_attaches()
  {
     let place = Place::new("0000:c9:01.0");
     let lock = &place.rig.setup.lock;
@@ -114,12 +130,20 @@ fn a_start_under_a_mark_of_the_running_boot_lifts_it_behind_the_proof_and_attach
     let double = Double::over(Scene::killed());
 
     let first = read(&place, &double, place.shown(), Place::bound());
-    let proven = Read {
-        marked: None,
+    let lifted = Read {
+        marked: Some(LIFTED.to_owned()),
         native_at_lift: Some(0),
+        address_locked: vec![true, true],
     };
-    assert_eq!(first, proven, "the proof ends before the first native call");
-    assert_eq!(double.log(), ORDER[..16], "the proof's calls, in its order");
+    assert_eq!(
+        first, lifted,
+        "the start that lifted the mark ends there, with no native call made"
+    );
+    assert_eq!(
+        double.log(),
+        ORDER[..CALLS],
+        "the proof's calls, in its order"
+    );
     assert_eq!(double.writes(), [DISABLED], "one write: the disable");
     assert_eq!(
         place.standing(),
@@ -127,17 +151,16 @@ fn a_start_under_a_mark_of_the_running_boot_lifts_it_behind_the_proof_and_attach
         "the proof's last step removed the mark"
     );
 
-    let laid = lock.lay_boot_mark(&place.boot).unwrap();
-    let mut registration = registration_tests::registered(&place.rig.env, &place.rig.arena);
-    let pending = place.rig.checked(&mut registration);
-    assert!(calls().contains(&Call::Connect), "the start attached");
-    released(Handed::Pending(pending), registration);
-    lock.lift_boot_mark(laid).unwrap();
-
     let again = Double::over(Scene::killed());
     let second = read(&place, &again, place.shown(), Place::bound());
     assert_eq!(second, ADMITTED, "the next start meets no mark");
     assert_eq!(again.log(), [""; 0], "and calls no controller");
+    let laid = lock.lay_boot_mark(&place.boot).unwrap();
+    let mut registration = registration_tests::registered(&place.rig.env, &place.rig.arena);
+    let pending = place.rig.checked(&mut registration);
+    assert!(calls().contains(&Call::Connect), "the next start attached");
+    released(Handed::Pending(pending), registration);
+    lock.lift_boot_mark(laid).unwrap();
     assert_eq!(place.standing(), None);
 }
 
@@ -210,11 +233,7 @@ fn a_refusal_ahead_of_the_proof_calls_no_controller_and_keeps_the_mark() {
 
     let held = Place::new("0000:c9:05.0");
     held.killed();
-    let locks = held
-        .rig
-        .setup
-        .host()
-        .under_root(std::path::Path::new(DEVICE_LOCKS));
+    let locks = held.rig.setup.host().under_root(Path::new(DEVICE_LOCKS));
     let address = DeviceLock::acquire(&locks, "0000:c9:05.0").unwrap();
     assert_eq!(
         refused(&held, Scene::killed(), held.shown(), Place::bound()).0,
@@ -300,6 +319,7 @@ fn a_mark_of_another_standing_reaches_the_admission_with_the_controller_uncalled
     let marked = |line: &str| Read {
         marked: Some(line.to_owned()),
         native_at_lift: None,
+        address_locked: Vec::new(),
     };
 
     assert_eq!(
