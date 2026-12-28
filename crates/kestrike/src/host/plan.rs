@@ -335,12 +335,7 @@ fn tick_of(shaped: &Shaped, today: AttachShape) -> TickConfig {
 /// calls it with the lower shape of a driver that keeps fewer commands than the plan asked, whose table the
 /// plan's bursts would pass.
 pub(crate) fn lowered_tick(tick: TickConfig, shaped: &Shaped) -> TickConfig {
-    let depth = u32::from(shaped.shape.table_depth);
-    TickConfig {
-        submit_burst: tick.submit_burst.min(depth),
-        terminal_burst: tick.terminal_burst.min(depth),
-        ..tick
-    }
+    tick.held_to(shaped.shape.table_depth)
 }
 const BUDGET: usize = 1 << 30;
 const COVERAGE_SHARE: usize = 5;

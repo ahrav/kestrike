@@ -171,6 +171,17 @@ pub struct TickConfig {
     pub validate_bytes: usize,
 }
 
+impl TickConfig {
+    pub(crate) fn held_to(self, depth: u16) -> Self {
+        let depth = u32::from(depth);
+        Self {
+            submit_burst: self.submit_burst.min(depth),
+            terminal_burst: self.terminal_burst.min(depth),
+            ..self
+        }
+    }
+}
+
 /// Why attach refused. The driver comes back unchanged, the caller's budget is unchanged, and no table exists.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AttachError {
