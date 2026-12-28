@@ -154,6 +154,10 @@ pub(crate) enum Refusal {
     /// object, and `dev` as well for a device's name that no link of the
     /// same process's link listing carries, or more than one.
     Route(&'static str),
+    /// A route of a route listing holds no member `table`, as each route
+    /// of a listing of one table does. It is judged ahead of the route's
+    /// other members.
+    NoTable,
     /// A rule of a rule listing stands outside its row of the form: the
     /// word is the member that does, and `element` for a rule that is no
     /// object.
@@ -214,6 +218,7 @@ impl fmt::Display for Refusal {
                 f,
                 "a route of the listing stands outside its row: `{member}`"
             ),
+            Self::NoTable => f.write_str("a route of the listing holds no member `table`"),
             Self::Rule(member) => write!(
                 f,
                 "a rule of the listing stands outside its row: `{member}`"
@@ -242,6 +247,7 @@ impl From<Refusal> for io::Error {
             | Refusal::Address(_)
             | Refusal::Neighbor(_)
             | Refusal::Route(_)
+            | Refusal::NoTable
             | Refusal::Rule(_) => io::ErrorKind::InvalidData,
         };
         io::Error::new(kind, refusal)
@@ -933,6 +939,11 @@ impl<'v> Route<'v> {
         let Value::Object(members) = object else {
             return Err(Refusal::Route("element"));
         };
+        // A listing of one table prints `table` on none of its routes, and the absent member is
+        // what shows such a listing, whatever else the route holds: it is judged first.
+        if member(members, "table").is_none() {
+            return Err(Refusal::NoTable);
+        }
         let string = |members: &'v [(String, Value)], name: &'static str| {
             text(members, name).map_err(|()| Refusal::Route(name))
         };
@@ -1022,9 +1033,12 @@ impl<'v> Route<'v> {
 ///
 /// # Errors
 ///
-/// [`Refusal::Route`] with the member's word for a route outside its row
-/// of the form, `table` for a route without that member among them, and
-/// with `dev` for a device's name that no link or more than one carries.
+/// [`Refusal::NoTable`] for a route without its member `table`, which is
+/// judged ahead of that route's other members; [`Refusal::Route`] with
+/// the member's word for a route outside its row of the form, a `table`
+/// that is no number in a string among them, and with `dev` for a
+/// device's name that no link or more than one carries. The first route
+/// in listed order that is refused gives the answer.
 pub(crate) fn routes<'v>(
     listing: &'v [Value],
     links: &[Link<'_>],

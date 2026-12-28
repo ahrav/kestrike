@@ -319,9 +319,12 @@ fn a_route_of_the_device_is_one_of_the_kernel_s_entries_member_for_member() {
 /// by the tool's and the host's names, a string `encap`, the form of
 /// iproute2 6.2.0, in a route and in a next hop, a next hop that is no
 /// object or names no device, and an element that is no object refuse
-/// with `routes`. A route without its `table` member, as a listing of one
-/// table prints each, and a `table` that is no number in a string refuse
-/// with `tables`, beside routes of another table as well.
+/// with `routes`, and so does a `table` that is no number in a string. A
+/// route without its `table` member, as a listing of one table prints
+/// each, refuses with `tables`, beside routes of another table as well
+/// and whatever else it holds: here one such route holds a string
+/// `encap` too. A reader that judged a route's members in their order
+/// answers `routes` for that one.
 #[test]
 fn a_route_outside_its_row_refuses_the_capture() {
     let members = "\"type\":\"1\",\"dst\":\"2001:db8:9::/64\",\"table\":\"254\",\"protocol\":\"3\",\
@@ -364,9 +367,14 @@ fn a_route_outside_its_row_refuses_the_capture() {
             ROUTES,
         ),
         ("\"table\":\"254\",", "", TABLES),
-        ("\"table\":\"254\"", "\"table\":254", TABLES),
-        ("\"table\":\"254\"", "\"table\":\"main\"", TABLES),
-        ("\"table\":\"254\"", "\"table\":\"0254\"", TABLES),
+        (
+            "\"table\":\"254\",",
+            "\"encap\":\"seg6local\",\"action\":\"End.DX6\",",
+            TABLES,
+        ),
+        ("\"table\":\"254\"", "\"table\":254", ROUTES),
+        ("\"table\":\"254\"", "\"table\":\"main\"", ROUTES),
+        ("\"table\":\"254\"", "\"table\":\"0254\"", ROUTES),
     ];
     let own = fake_routes::json(&own6());
     let behind = |routes: &str| own.replace("}]\n", &format!("}},{routes}]\n"));

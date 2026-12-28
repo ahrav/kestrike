@@ -2228,10 +2228,11 @@ fn spaced(line: &str) -> bool {
 ///
 /// `"ip"` for an output outside the form, for a link outside its row and
 /// for a link listing that holds no link at the device's index;
-/// `"tables"` for a route whose `table` member is absent, as a listing of
-/// one table prints each, or is no number in a string; `"routes"` for any
-/// other route outside its row, a string `encap` and a device's name that
-/// no link or two links carry among them, for a multipath route with a
+/// `"tables"` for a route without its `table` member, as a listing of
+/// one table prints each, which is judged ahead of that route's other
+/// members; `"routes"` for any other route outside its row, a `table`
+/// that is no number in a string, a string `encap` and a device's name
+/// that no link or two links carry among them, for a multipath route with a
 /// next hop on the device, for a route that names no device and for a
 /// route of the device that is none of the kernel's own entries; and
 /// `"rules"` for a rule outside its row and for one that names the device
@@ -2251,7 +2252,7 @@ fn ipv6_state(
     let own =
         (links.iter().find(|link| link.index == index)).ok_or(EniError::Unverifiable("ip"))?;
     let routes = listing::routes(&routes, &links).map_err(|refusal| match refusal {
-        listing::Refusal::Route("table") => EniError::Unverifiable("tables"),
+        listing::Refusal::NoTable => EniError::Unverifiable("tables"),
         _ => EniError::Unverifiable("routes"),
     })?;
     let rules = listing::rules(&rules).map_err(|_| EniError::Unverifiable("rules"))?;
