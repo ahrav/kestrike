@@ -781,13 +781,16 @@ mod init {
 
     #[test]
     fn an_init_over_a_kept_staged_watermark_exits_4_naming_it_and_both_files_stay() {
+        use std::os::unix::fs::PermissionsExt;
         let scratch = Scratch::new("init-staged");
         let config = scratch.config(|_| {});
         let first = command("init", &config);
         assert_eq!(first.status.code(), Some(0), "{}", stderr(&first));
         let state = scratch.path().join("state");
         let recorded = fs::read(state.join("watermark")).unwrap();
-        fs::write(state.join("watermark.tmp"), b"a cut watermark").unwrap();
+        let staged = state.join("watermark.tmp");
+        fs::write(&staged, b"a cut watermark").unwrap();
+        fs::set_permissions(&staged, fs::Permissions::from_mode(0o600)).unwrap();
         let second = command("init", &config);
         assert_eq!(second.status.code(), Some(4), "{}", stderr(&second));
         let named = format!(
@@ -2696,6 +2699,44 @@ mod install {
         assert_eq!(exit_code(&mut child), Some(0));
         assert_eq!(log().matches(": admitted: ").count(), 1, "{}", log());
     }
+
+    #[test]
+    fn a_shard_added_under_the_default_cap_is_named_with_the_cap_that_stays() {
+        let scratch = Scratch::new("install-cap");
+        let mut child = spawn(&scratch, "directory");
+        await_line(&scratch, 0, |_| true);
+        let site = Site {
+            config: scratch.path().join("config.json"),
+            configured: scratch.path().join("directory.json"),
+            lock: scratch.write("lock", ""),
+            scratch,
+        };
+        let edited = text(&|directory| {
+            directory["version"] = json!(2);
+            let mut added = directory["shards"][1].clone();
+            added["shard"] = json!(3);
+            directory["shards"].as_array_mut().unwrap().push(added);
+        });
+        let next = site.scratch.write(NEW, &edited);
+        let digest = sha256sum(&next);
+        let installed = site.install(&next, &digest);
+        assert_eq!(installed.status.code(), Some(0), "{}", stderr(&installed));
+        let admitted = format!(
+            "directory file {}: admitted: version 1 -> 2; shard 3 added, units 64, slots 3, slot_units 3, entries \
+             64; 2 of at most 4096 hosts listed\n",
+            site.configured.display()
+        );
+        let log = || fs::read_to_string(site.scratch.path().join("stderr")).unwrap();
+        let until = Instant::now() + Duration::from_secs(60);
+        while !log().contains(&admitted) {
+            assert!(Instant::now() < until && child.running(), "{}", log());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        child.signal(libc::SIGTERM);
+        assert_eq!(exit_code(&mut child), Some(0));
+        let named = "the directory lists 3 shards and the census cap stays 2";
+        assert_eq!(log().matches(named).count(), 1, "{}", log());
+    }
 }
 
 /// `run` through the binary, and over the fakes in the child process.
@@ -3077,9 +3118,9 @@ mod runs {
     /// the first shard's key, the fault and the count of both shards' sends; and under zone listings that fail it
     /// holds what each listing names. The expected keys and counts are the reads of a zone of two shards: one
     /// census read, then one record read per shard. When the first send returns `ReadFailure::Lost`, the client
-    /// retries the census or record read once while the tick's `Resends` permits. Tick `n`
-    /// starts at the shard of index `(n - 1) % 2` (READ-ROTATION), so the first failed shard read alternates
-    /// between the two shards.
+    /// retries the census or record read once while the tick's `Resends` permits. A tick whose shard reads
+    /// fail leaves both shards unread, so the next tick starts at the other shard (READ-ROTATION), and the first
+    /// failed shard read alternates between the two shards.
     ///
     /// The last document's rows that read `Unavailable` name the fault where every failed store read of the tick
     /// returned one, and read `Unavailable` alone where the two shards' reads returned two faults; failed

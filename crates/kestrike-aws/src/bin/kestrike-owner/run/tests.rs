@@ -89,11 +89,13 @@ const USAGE: &str = concat!(
     "the two streams, and the line ahead of it the end\n",
     "  9  a store request ended unknown or failed as unavailable, or the cycle's end is not proven, as ",
     "behind any panic the process contained; the next start follows a reset\n",
-    "  10  the mark of the boot in the state directory refused the start, with no memory of the dataplane ",
-    "taken and no device touched: a mark of this boot stands that no proven stop lifted, at its name or ",
-    "where a removal set it aside, or the mark cannot be read, told stale or removed, or the directory ",
-    "cannot be listed for it; the run's line says which refusal it is, and names the reboot where one is ",
-    "asked\n",
+    "  10  the mark of the boot in the state directory ended the start, with no memory of the dataplane ",
+    "taken: a mark of this boot stands that no proven stop lifted, at its name or where a removal set ",
+    "it aside, or the mark cannot be read, told stale or removed, or the directory cannot be listed ",
+    "for it, or this start's proof of a quiet controller lifted the mark; the run's line says which ",
+    "end it is, and names the reboot where one is asked; a proof that the line names by a step has ",
+    "read the volume's controller, and from step 6 on, as behind a lift, it can have written the ",
+    "controller's disable\n",
     "  11  the serving tenure ended as planned: a roll at its bound, a restart request, or a transfer that ",
     "left the records naming the tenure; the next incarnation resolves its role from the records\n",
     "  behind a start or a stop that leaves a device unproven the process does not end: it keeps its ",
@@ -921,7 +923,7 @@ fn a_run_whose_mappings_record_no_binding_or_another_than_its_plan_s_ends_with_s
 }
 
 /// MARK-BEFORE-MEMORY through a whole run. A mark of the running boot ends the run with status 10 and the
-/// admission's line: the mark stands, no other entry changes, and the owner lock is free behind the run. So
+/// `quiet_boot` refusal line. The run preserves the mark and all other entries and leaves the owner lock available. So
 /// does every mark where the host's boot does not read, and so does a mark of the running boot that stands at
 /// a process's aside name alone, where a removal set it aside, in a line that names that entry. A mark of
 /// another boot is removed, and the run goes
@@ -948,7 +950,8 @@ fn a_run_reads_the_mark_of_the_boot_under_the_owner_lock_ahead_of_the_bring_up()
     std::fs::write(&mark, BOOT).expect("a mark of the running boot");
     let before = snapshot([&files, &state]);
     let current = "kestrike-owner: run: cell-unstopped holds this boot's id: a process may have taken this \
-                   state directory's device in this boot, and no stop of it was proven; reboot the host \
+                   state directory's device in this boot, and no proof of a quiet controller lifts the mark: \
+                   the mapped device entry carries no mark of the instance its bind bound; reboot the host \
                    before the next start\n";
     assert_eq!(run(&config, Some(BOOT)), (10, current.to_owned()));
     let unread = "kestrike-owner: run: cell-unstopped stands and the host's boot id cannot be read; reboot \
