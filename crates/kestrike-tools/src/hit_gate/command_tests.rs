@@ -837,6 +837,85 @@ const CASES_OF_THE_ADDED_INPUT: [&str; 3] = [
     "storage::device::spdk::hardware_tests::a_stop_under_an_injected_fault_with_a_read_outstanding_is_proven_or_holds_custody",
 ];
 
+/// The platform row whose envelope the committed manifest declares where the recorded manifest
+/// holds every field of it `null`, by its name. The recorded rows replay over the recorded
+/// manifest, and the two rows over the committed manifest in place read no envelope, so none of
+/// them reads a declared value. The change that writes a value of the envelope also writes the
+/// committed file's SHA-256 into the `stdout` that [`ADDED_SINCE_THE_RECORDING`] names.
+const ROW_DECLARED_SINCE_THE_RECORDING: &str = "x86_64-nitro-ebs";
+
+/// The profile that the committed manifest reads `pending` on
+/// [`ROW_DECLARED_SINCE_THE_RECORDING`] where the recorded manifest reads it `runs`. No recorded
+/// row runs the profile or lists its disposition.
+const PENDING_SINCE_THE_RECORDING: &str = "prerequisites";
+
+/// `manifest` with its one line that starts with `opening` replaced by `cut` of that line.
+///
+/// # Panics
+///
+/// Where no line of `manifest` starts with `opening`, or more than one does.
+fn with_line(manifest: &str, opening: &str, cut: impl FnOnce(&str) -> String) -> String {
+    let lines: Vec<&str> = manifest.split_inclusive('\n').collect();
+    let opened: Vec<usize> = (0..lines.len())
+        .filter(|&at| lines[at].starts_with(opening))
+        .collect();
+    assert_eq!(
+        opened.len(),
+        1,
+        "the manifest holds one line that starts with {opening}"
+    );
+    let cut = cut(lines[opened[0]]);
+    let ahead = lines[..opened[0]].iter().copied();
+    let behind = lines[opened[0] + 1..].iter().copied();
+    ahead.chain([cut.as_str()]).chain(behind).collect()
+}
+
+/// `manifest` with every field of the envelope of the platform row `row` written as `null`: the
+/// row's line up to its envelope, the envelope's keys in their order, and the line's end. The
+/// comparison with the recorded manifest then holds the row's other members and the envelope's
+/// keys.
+///
+/// # Panics
+///
+/// Where `manifest` holds no line of such a row, or two, or the line does not end with the row's
+/// envelope, a JSON object, ahead of a further row.
+fn without_envelope_values(manifest: &str, row: &str) -> String {
+    with_line(manifest, &format!("    \"{row}\": {{"), |line| {
+        let (ahead, envelope) = line
+            .split_once(", \"envelope\": ")
+            .unwrap_or_else(|| panic!("the platform row {row} holds an envelope"));
+        let envelope = envelope.strip_suffix("},\n").unwrap_or_else(|| {
+            panic!("the envelope of {row} ends the row's line, ahead of a further row")
+        });
+        let envelope = json::parse_unique(envelope).expect("the row's envelope is JSON");
+        let fields: Vec<String> = members(&envelope)
+            .iter()
+            .map(|(field, _)| format!("\"{field}\": null"))
+            .collect();
+        format!("{ahead}, \"envelope\": {{{}}}}},\n", fields.join(", "))
+    })
+}
+
+/// `manifest` with the disposition `pending` of the profile `profile` on the platform row `row`
+/// written as `runs`, on the line that opens the profile, where that row's disposition stands
+/// first.
+///
+/// # Panics
+///
+/// Where `manifest` holds no line that opens such a profile with that row first, or two, or the
+/// row's disposition there is not `pending`.
+fn with_pending_as_runs(manifest: &str, profile: &str, row: &str) -> String {
+    let opening = format!("    \"{profile}\": {{\"platforms\": {{\"{row}\": ");
+    with_line(manifest, &opening, |line| {
+        let pending = format!("{opening}\"pending\", ");
+        assert!(
+            line.starts_with(&pending),
+            "the profile {profile} reads pending on the row {row}"
+        );
+        line.replacen(&pending, &format!("{opening}\"runs\", "), 1)
+    })
+}
+
 /// `manifest` with [`INPUT_ADDED_SINCE_THE_RECORDING`] taken out of the line of the case `id`,
 /// where it stands once: as the member that follows `KESTRIKE_FIS_DEADLINE_SECONDS` and ends a
 /// list, which the comparison with the recorded manifest then holds to the case's `inputs`.
@@ -905,14 +984,23 @@ fn the_committed_manifest_checks_and_judges_no_pass() {
     let recorded = ADDED_SINCE_THE_RECORDING
         .iter()
         .fold(recorded, |text, id| without_profile(&text, id));
+    let recorded = without_envelope_values(&recorded, ROW_DECLARED_SINCE_THE_RECORDING);
+    let recorded = with_pending_as_runs(
+        &recorded,
+        PENDING_SINCE_THE_RECORDING,
+        ROW_DECLARED_SINCE_THE_RECORDING,
+    );
     assert!(
         recorded == input("manifest"),
         "the committed manifest, with exactly the profiles of ADDED_SINCE_THE_RECORDING and the input \
-         KESTRIKE_FIS_EXPECTED_VOLUME of the cases of CASES_OF_THE_ADDED_INPUT taken out, is the \
-         recorded one; where it changes otherwise, the rows are recorded again in a checkout of \
+         KESTRIKE_FIS_EXPECTED_VOLUME of the cases of CASES_OF_THE_ADDED_INPUT taken out, with every \
+         envelope field of the row of ROW_DECLARED_SINCE_THE_RECORDING written as null and with the \
+         profile of PENDING_SINCE_THE_RECORDING read runs on that row, is the recorded one; where \
+         it changes otherwise, the rows are recorded again in a checkout of \
          commit 03158855b88a152aed10f333d5d8ad9be557997f, the last to hold the whole \
          scripts/hit-gate.py, with the changed manifest committed on top. The recorded rows replay \
-         none of the listed profiles and none of the listed cases"
+         none of the listed profiles and none of the listed cases, and read no value of that \
+         envelope and not that disposition"
     );
     let manifest = json::parse_unique(&committed).expect("the committed manifest is JSON");
     // The lines taken out end at a line's spelling, so the profiles' names are held as well: a
