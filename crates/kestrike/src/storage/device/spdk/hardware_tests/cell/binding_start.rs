@@ -2214,6 +2214,10 @@ pub(crate) fn arrival_turn(_kind: &str) -> Option<(u32, usize)> {
     None
 }
 
+pub(crate) fn body_checks(_kind: &str) -> Option<(u32, bool)> {
+    None
+}
+
 pub(crate) fn selected(_kind: &str) -> Option<serde_json::Value> {
     None
 }

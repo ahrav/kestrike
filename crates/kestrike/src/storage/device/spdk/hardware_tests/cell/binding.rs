@@ -2245,6 +2245,11 @@ pub(crate) fn arrival_turn(kind: &str) -> Option<(u32, usize)> {
     Some((u32::try_from(batch).ok()?, copy_bytes))
 }
 
+pub(crate) fn body_checks(kind: &str) -> Option<(u32, bool)> {
+    let plan = plan_of(DeviceKind::parse(kind)?);
+    Some((plan.body_checks(), plan.body_check_shortfall().is_some()))
+}
+
 pub(crate) fn selected(kind: &str) -> Option<serde_json::Value> {
     DeviceKind::parse(kind).map(|kind| members_of(&shape_of(kind)))
 }

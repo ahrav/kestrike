@@ -43,6 +43,9 @@ const COMMAND: u32 = 131_072;
 const WIDE: Turn = Turn {
     fragments: 32,
     copy_bytes: 33 * FRAGMENT,
+    jobs: 64,
+    threaded: false,
+    edged: [true, true],
 };
 
 fn shape(classes: &[Class], buffer_bytes: u32) -> Shape {
@@ -202,11 +205,11 @@ macro_rules! over {
             $classes,
             $turn,
             $us,
-            (BUFFER_BYTES, false),
+            (BUFFER_BYTES, false, None),
             |$ops, $pool, _control| $body
         )
     };
-    ($classes:expr, $turn:expr, $us:expr, ($buffer:expr, $unlisted:expr), |$ops:ident, $pool:ident, $control:ident| $body:block) => {{
+    ($classes:expr, $turn:expr, $us:expr, ($buffer:expr, $unlisted:expr, $recovery:expr), |$ops:ident, $pool:ident, $control:ident| $body:block) => {{
         let scratch = Scratch::new();
         let shape = shape($classes, $buffer);
         let arena = shape.arena(TestPlatform::heap(4096));
@@ -219,7 +222,7 @@ macro_rules! over {
         let $pool = pool($classes, $turn, $us);
         let mut $ops = Local::new(&mut rig, &mut tenure, SEED, &shape.classes).unwrap();
         $ops.pool = Some(&$pool);
-        $ops.lay(&arena).unwrap();
+        $ops.lay(&arena, $recovery).unwrap();
         let out = $body;
         drop($ops);
         stop(&mut rig, tenure).unwrap();
@@ -248,7 +251,7 @@ fn a_body_of_241011_bytes_stands_ready_as_30_fragments_and_each_sealed_size_read
         &classes,
         WIDE,
         0,
-        (COMMAND, false),
+        (COMMAND, false, None),
         |ops, pool, _control| {
             ops.keep_hits = true;
             let expected = [
@@ -384,7 +387,7 @@ fn a_first_fragment_s_buffer_takes_no_later_fill_s_header_ahead_of_its_command_s
         &classes,
         WIDE,
         0,
-        (BUFFER_BYTES, false),
+        (BUFFER_BYTES, false, None),
         |ops, pool, control| {
             ops.keep_hits = true;
             let len = classes[0].staged();
@@ -437,7 +440,7 @@ fn a_drive_that_takes_no_list_counts_each_body_as_copied_and_one_that_takes_them
             &classes,
             WIDE,
             0,
-            (COMMAND, unlisted),
+            (COMMAND, unlisted, None),
             |ops, pool, _control| {
                 ops.keep_hits = true;
                 for (key, class) in [(1, 0), (2, 1), (3, 1)] {
@@ -496,10 +499,9 @@ fn a_byte_turned_ahead_of_its_check_ends_the_fill_mismatched_and_its_key_stays_a
             !traced.calls.iter().any(passed),
             "no fill passes its checks"
         );
-        // Each fill folds fragments 0 to 17.
         let counts = arrival(&pool).counts();
         let counted = (counts.bodies, counts.fragments, counts.mismatched);
-        assert_eq!(counted, (0, 36, 2));
+        assert_eq!(counted, (0, 60, 2));
     });
 }
 
@@ -573,9 +575,14 @@ fn a_fill_whose_checks_take_two_turns_holds_both_in_its_latency_and_starts_ahead
     let held = (&bodies["buffer_bytes"], &bodies["arena_bytes"]);
     let buffers = RUN.div_ceil(FRAGMENT) + 2 + 2 * 512;
     assert_eq!(held, (&16_384.into(), &(buffers * 16_384).into()));
+    let checked = (&bodies["check"], &bodies["checker_cpu"], &bodies["edged"]);
+    let whole_work = "tag and crc32c".into();
+    let edged = serde_json::json!([true, true]);
+    assert_eq!(checked, (&whole_work, &serde_json::Value::Null, &edged));
     let load = serde_json::json!({
         "bodies": 1, "checked": 2, "mismatched": 0, "ahead": 0, "checks_us": 600, "checks_us_max": 600,
-        "lists": 1, "copied": 0, "unlisted": 0,
+        "lists": 1, "copied": 0, "unlisted": 0, "by_checker": 0, "by_owner": 2, "waited": 0,
+        "first_lent": 1, "first_copied": 0, "last_lent": 1, "last_copied": 0,
     });
     assert_eq!(fragments, serde_json::json!({"load": load}));
 }
@@ -630,24 +637,25 @@ fn with_no_pace_the_record_states_no_beginning_where_a_first_check_ran_below_its
     let arena = shape(&classes, BUFFER_BYTES).arena(TestPlatform::heap(4096));
     let pool = pool(&classes, WIDE, 0);
     let arrival = arrival(&pool);
-    let buffers = arrival.lay(&pool, &arena).unwrap();
-    let mut through = Vec::new();
-    assert!(arrival.offer(&pool, 0, (1, 1, 0)));
+    let mut buffers = arrival.lay(&pool, &arena, None).unwrap();
+    assert!(arrival.offer(&pool, 0, (1, 1, 0)).is_some());
     assert_eq!(arrival.begins(0, 500), 500);
     arrival.turn(499);
-    arrival.check(&buffers, &mut through);
-    assert_eq!(through.len(), 1);
-    assert!(arrival.offer(&pool, 1, (2, 1, 0)));
+    arrival.receive(&mut buffers);
+    arrival.verdicts(&mut buffers);
+    assert_eq!(arrival.counts().bodies, 1);
+    assert!(arrival.offer(&pool, 1, (2, 1, 0)).is_some());
     assert_eq!(arrival.begins(1, 500), 500);
     arrival.turn(500);
-    arrival.check(&buffers, &mut through);
-    assert_eq!((through.len(), arrival.counts().ahead), (2, 1));
+    arrival.receive(&mut buffers);
+    arrival.verdicts(&mut buffers);
+    let counts = arrival.counts();
+    assert_eq!((counts.bodies, counts.ahead), (2, 1));
     arrival.closed("load");
     let (bodies, fragments) = arrival.record();
     assert_eq!(bodies["begins"], serde_json::Value::Null);
     assert_eq!(fragments["load"]["ahead"], 1);
 }
-
 fn var<'v>(set: &'v [(&'v str, &'v str)]) -> impl Fn(&str) -> Option<std::ffi::OsString> + 'v {
     |name| {
         let stated = (set.iter()).find(|(short, _)| name == format!("KESTRIKE_CELL_{short}"));
@@ -692,17 +700,21 @@ fn the_word_and_the_pace_are_read_by_their_whole_text_and_fragments_stands_besid
     }
     let planned = Some((32, 33 * FRAGMENT));
     let asked = |set: &[(&str, &str)], word, edges, turn| {
-        super::arrival::asked(&var(set), word, edges, turn)
+        super::arrival::asked(&var(set), word, edges, (turn, Some((64, false))))
     };
     assert_eq!(asked(&[], Word::Whole, true, planned), Ok(None));
     assert_eq!(asked(&[], Word::Whole, false, None), Ok(None));
+    let owner_s = Turn {
+        edged: super::arrival::EDGED,
+        ..WIDE
+    };
     assert_eq!(
         asked(&[], Word::Fragments, true, planned),
-        Ok(Some((WIDE, 0)))
+        Ok(Some((owner_s, 0)))
     );
     let stated = [("ARRIVAL_US", "10")];
     let paced = asked(&stated, Word::Fragments, true, planned);
-    assert_eq!(paced, Ok(Some((WIDE, 10))));
+    assert_eq!(paced, Ok(Some((owner_s, 10))));
     let whole = asked(&stated, Word::Whole, true, planned).unwrap_err();
     assert!(
         whole.starts_with("KESTRIKE_CELL_ARRIVAL_US: 10: "),
@@ -779,23 +791,20 @@ fn under_a_pace_a_fill_whose_start_no_call_stated_is_paced_from_the_next_turn_s_
     let arena = shape(&classes, BUFFER_BYTES).arena(TestPlatform::heap(4096));
     let pool = pool(&classes, WIDE, 1_600);
     let arrival = arrival(&pool);
-    let buffers = arrival.lay(&pool, &arena).unwrap();
-    let mut through = Vec::new();
-    assert!(arrival.offer(&pool, 0, (1, 1, 0)));
-    assert!(arrival.offer(&pool, 1, (2, 1, 0)));
-    // Two fragments 800 us apart from the turn that reads 1,000: they land at 1,800 and 2,600.
-    arrival.turn(1_000);
-    arrival.check(&buffers, &mut through);
-    arrival.turn(1_799);
-    arrival.check(&buffers, &mut through);
-    assert_eq!((through.len(), arrival.counts().fragments), (0, 0));
-    arrival.turn(1_800);
-    arrival.check(&buffers, &mut through);
-    assert_eq!((through.len(), arrival.counts().fragments), (0, 2));
-    arrival.turn(2_600);
-    arrival.check(&buffers, &mut through);
-    let passed: Vec<u64> = through.iter().map(|checked| checked.id).collect();
-    assert_eq!((passed, arrival.unchecked()), (vec![0, 1], 0));
+    let mut buffers = arrival.lay(&pool, &arena, None).unwrap();
+    assert!(arrival.offer(&pool, 0, (1, 1, 0)).is_some());
+    assert!(arrival.offer(&pool, 1, (2, 1, 0)).is_some());
+    let mut turn = |at_us: u64| {
+        arrival.turn(at_us);
+        arrival.receive(&mut buffers);
+        arrival.verdicts(&mut buffers);
+        let counts = arrival.counts();
+        (counts.bodies, counts.fragments)
+    };
+    assert_eq!(turn(1_000), (0, 0));
+    assert_eq!(turn(1_799), (0, 0));
+    assert_eq!(turn(1_800), (0, 2));
+    assert_eq!(turn(2_600), (2, 4));
 }
 
 #[test]
@@ -816,7 +825,7 @@ fn a_later_phase_takes_the_arena_s_buffers_again_and_finds_the_fragments_as_they
     {
         let mut ops = Local::new(&mut rig, &mut tenure, SEED, &shape.classes).unwrap();
         ops.pool = Some(&pool);
-        ops.lay(&arena).unwrap();
+        ops.lay(&arena, None).unwrap();
         let rows = [row(Op::Fill, 1, 0)];
         let load = outcomes(drive(&mut ops, &classes, &rows, (1_000, 1)));
         assert_eq!(load, [Outcome::Acked]);
@@ -827,7 +836,7 @@ fn a_later_phase_takes_the_arena_s_buffers_again_and_finds_the_fragments_as_they
     arrival(&pool).closed("load");
     let mut ops = Local::new(&mut rig, &mut tenure, SEED, &shape.classes).unwrap();
     ops.pool = Some(&pool);
-    ops.lay(&arena).unwrap();
+    ops.lay(&arena, None).unwrap();
     ops.keep_hits = true;
     let rows = [row(Op::Fill, 2, 0), row(Op::Fill, 3, 0)];
     let steady = outcomes(drive(&mut ops, &classes, &rows, (5_000, 1)));
@@ -849,4 +858,232 @@ fn a_later_phase_takes_the_arena_s_buffers_again_and_finds_the_fragments_as_they
     let lists = (&fragments["load"]["lists"], &fragments["steady"]["lists"]);
     assert_eq!(lists, (&2.into(), &2.into()));
     stop(&mut rig, tenure).unwrap();
+}
+
+#[test]
+fn under_the_owner_s_plain_holds_the_storage_copies_a_first_and_a_short_last_fragment() {
+    let classes = [SEALED[1], SEALED[2]];
+    let plain = Turn {
+        edged: [false, false],
+        ..WIDE
+    };
+    over!(
+        &classes,
+        plain,
+        0,
+        (COMMAND, false, None),
+        |ops, pool, _control| {
+            ops.keep_hits = true;
+            for (key, class, lists) in [(1, 0, 0), (2, 1, 2)] {
+                let before = arrival(&pool).counts().lists;
+                let rows = [row(Op::Fill, key, class), row(Op::Get, key, class)];
+                let samples = drive(&mut ops, &classes, &rows, (1_000, 1));
+                let outcomes: Vec<Outcome> = samples.iter().map(|sample| sample.outcome).collect();
+                assert_eq!(outcomes, [Outcome::Acked, Outcome::Hit], "key {key}");
+                assert_eq!(arrival(&pool).counts().lists - before, lists, "key {key}");
+                let read = ops.verified.take().expect("the get's bytes");
+                let len = classes[class].staged();
+                assert!(read.bytes == object(&pool, key, len), "key {key}");
+            }
+            let counts = arrival(&pool).counts();
+            assert_eq!(counts.edges, [[0, 2], [0, 2]]);
+            assert_eq!((counts.copied, counts.unlisted), (0, 1));
+        }
+    );
+}
+
+fn permitted() -> crate::storage::CpuSet {
+    crate::storage::CpuSet::current().expect("the thread's affinity reads")
+}
+
+#[test]
+fn a_planned_checker_takes_each_fragment_on_its_own_thread_and_processor() {
+    let classes = [SEALED[2]];
+    let threaded = Turn {
+        threaded: true,
+        ..WIDE
+    };
+    let recovery = Some(permitted());
+    let last = permitted().cpus().last().expect("a permitted processor");
+    if permitted().cpus().count() < 2 {
+        return;
+    }
+    let _alone = THREADED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    over!(
+        &classes,
+        threaded,
+        0,
+        (COMMAND, false, recovery),
+        |ops, pool, _control| {
+            ops.keep_hits = true;
+            assert_eq!(ops.lent().cpu(), Some(last));
+            let rows = [row(Op::Fill, 1, 0), row(Op::Get, 1, 0)];
+            let samples = drive(&mut ops, &classes, &rows, (1_000, 1));
+            let outcomes: Vec<Outcome> = samples.iter().map(|sample| sample.outcome).collect();
+            assert_eq!(outcomes, [Outcome::Acked, Outcome::Hit]);
+            let read = ops.verified.take().expect("the get's bytes");
+            assert!(read.bytes == object(&pool, 1, classes[0].staged()));
+            let counts = arrival(&pool).counts();
+            assert_eq!(
+                (counts.fragments, counts.by_checker, counts.by_owner),
+                (30, 30, 0)
+            );
+            assert_eq!(ops.lent().out(), 0);
+            arrival(&pool).closed("load");
+            let (bodies, _) = arrival(&pool).record();
+            assert_eq!(bodies["checker_cpu"], last);
+        }
+    );
+}
+
+#[test]
+fn a_fill_whose_verdicts_are_held_stays_unpublished_though_its_sent_commands_have_ended() {
+    let classes = [SEALED[2]];
+    over!(
+        &classes,
+        WIDE,
+        0,
+        (COMMAND, false, None),
+        |ops, pool, _control| {
+            ops.keep_hits = true;
+            let fill = Request {
+                op: Op::Fill,
+                key: 1,
+                version: 1,
+                class: 0,
+            };
+            ops.lent().withheld = true;
+            ops.prepare(fill);
+            assert_eq!(ops.start(0, fill), None);
+            assert_eq!(turns(&mut ops, 1_000, 64), []);
+            let sent = (ops.written().commands, ops.report().writes_done);
+            assert_eq!(sent, (1, 1), "the later segment went ahead and ended");
+            assert_eq!(
+                (ops.lent().out(), arrival(&pool).counts().fragments),
+                (30, 0)
+            );
+            let miss = drive(&mut ops, &classes, &[row(Op::Get, 1, 0)], (5_000, 1));
+            assert_eq!(miss[0].outcome, Outcome::Miss);
+            ops.lent().withheld = false;
+            let ended = turns(&mut ops, 6_000, 64);
+            assert_eq!(ended, [(0, Outcome::Acked)]);
+            assert_eq!(ops.written().commands, 2);
+            let hit = drive(&mut ops, &classes, &[row(Op::Get, 1, 0)], (9_000, 1));
+            assert_eq!(hit[0].outcome, Outcome::Hit);
+            let read = ops.verified.take().expect("the get's bytes");
+            assert!(read.bytes == object(&pool, 1, classes[0].staged()));
+            assert_eq!(arrival(&pool).counts().waited, 0);
+        }
+    );
+}
+
+#[test]
+fn a_fill_that_ends_early_leaves_its_jobs_with_the_checker_and_their_late_verdicts_end_nothing() {
+    let classes = [SEALED[2]];
+    let narrow = Turn { jobs: 4, ..WIDE };
+    over!(
+        &classes,
+        narrow,
+        0,
+        (COMMAND, false, None),
+        |ops, pool, _control| {
+            let len = classes[0].staged();
+            let slice = pool.slice(1, 1, len).unwrap();
+            let (buffer, offset) = arrival(&pool).place(0, &slice, 10);
+            ops.lent().flip(buffer, offset + 3);
+            let laid = arrival(&pool).fragments(ops.lent(), 0, &slice);
+            let fill = Request {
+                op: Op::Fill,
+                key: 1,
+                version: 1,
+                class: 0,
+            };
+            ops.lent().withheld = true;
+            ops.prepare(fill);
+            assert_eq!(ops.start(0, fill), None);
+            let ended = turns(&mut ops, 1_000, 8);
+            assert_eq!(ended, [(0, Outcome::Mismatched)]);
+            let counts = arrival(&pool).counts();
+            assert_eq!(
+                (ops.lent().out(), counts.by_owner, counts.mismatched),
+                (4, 26, 1)
+            );
+            assert!(arrival(&pool).fragments(ops.lent(), 0, &slice) == laid);
+            ops.lent().withheld = false;
+            assert_eq!(turns(&mut ops, 2_000, 8), []);
+            let counts = arrival(&pool).counts();
+            assert_eq!(
+                (ops.lent().out(), counts.fragments, counts.bodies),
+                (0, 26, 0)
+            );
+            let miss = drive(&mut ops, &classes, &[row(Op::Get, 1, 0)], (5_000, 1));
+            assert_eq!(miss[0].outcome, Outcome::Miss);
+        }
+    );
+}
+
+static THREADED: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn checkers() -> usize {
+    let tasks = std::fs::read_dir("/proc/self/task").expect("the process lists its threads");
+    let named = |task: std::io::Result<std::fs::DirEntry>| {
+        let name = std::fs::read_to_string(task.ok()?.path().join("comm")).ok()?;
+        (name.trim_end() == "body-check").then_some(())
+    };
+    tasks.filter_map(named).count()
+}
+
+#[test]
+fn a_phase_s_end_joins_the_checker_ahead_of_the_return_of_its_buffers() {
+    let classes = [SEALED[2]];
+    if permitted().cpus().count() < 2 {
+        return;
+    }
+    let threaded = Turn {
+        threaded: true,
+        ..WIDE
+    };
+    let _alone = THREADED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let scratch = Scratch::new();
+    let shape = shape(&classes, COMMAND);
+    let arena = shape.arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape.bytes);
+    let storages = Storages::default();
+    let (record, tenure) = open(&mut rig, scratch.path(), &shape, &storages, &mut || Ok(()));
+    let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+    let pool = pool(&classes, threaded, 0);
+    let free = || arena.report(crate::storage::PoolKind::PacketReceive).free;
+    let (whole, idle) = (free(), checkers());
+    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &shape.classes).unwrap();
+    ops.pool = Some(&pool);
+    ops.lay(&arena, Some(permitted())).unwrap();
+    assert_eq!((free(), checkers()), (0, idle + 1));
+    ops.lent().withheld = true;
+    let fill = Request {
+        op: Op::Fill,
+        key: 1,
+        version: 1,
+        class: 0,
+    };
+    ops.prepare(fill);
+    assert_eq!(ops.start(0, fill), None);
+    assert_eq!(turns(&mut ops, 1_000, 4), []);
+    assert_eq!(ops.lent().out(), 30);
+    drop(ops);
+    let ended = (0..1_000).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        checkers() == idle
+    });
+    assert!(ended, "the checker's thread ended with its phase");
+    assert_eq!(
+        free(),
+        whole - 16,
+        "the drive holds the sent command's 16 chunks"
+    );
+    stop(&mut rig, tenure).unwrap();
+    assert_eq!(free(), whole);
 }

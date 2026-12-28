@@ -3,18 +3,24 @@
 use std::cell::RefCell;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
+use std::ptr::NonNull;
 
 use serde_json::{Value, json};
 
 use super::inputs::Reader;
 use super::ops::{BLOCK, Class, Pool, STEP, Slice};
 use super::owner::CHUNK_LEN;
-use crate::net::FRAGMENT_LEN;
+use crate::net::body_check::{Checkers, Held, Job};
+use crate::net::{
+    Direction, FRAGMENT_LEN, HEADER_LEN, HEADER_TAG_LEN, Header, KeyEntry, KeyRing, Kind, PeerId,
+    encode, seal,
+};
 use crate::storage::record::header_bytes;
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_cycle::RigVolume;
 use crate::storage::{
-    Buffer, BufferArena, Crc32c, Disk, IO_UNIT, PoolKind, ReceiveError, WorkBudget, WritableFill,
+    Buffer, BufferArena, CpuSet, Crc32c, Disk, EngineBudget, IO_UNIT, PoolKind, ReceiveError,
+    WorkBudget, WritableFill,
 };
 
 pub(crate) const FRAGMENT: usize = FRAGMENT_LEN as usize;
@@ -22,6 +28,15 @@ pub(crate) const AT: usize = IO_UNIT;
 const ENTRY: usize = size_of::<u32>();
 pub(crate) const PLACES: usize = 1024;
 pub(crate) const LIES: &str = "the volume's arena, pool packet-receive";
+pub(crate) const TAGGED: &str = "tag and crc32c";
+pub(crate) const EDGED: [bool; 2] = [false, false];
+const BODY_AT: usize = HEADER_LEN + HEADER_TAG_LEN;
+const RUN: usize = 32;
+const PEER: PeerId = PeerId(0);
+const PRINCIPAL: u32 = 1;
+const EPOCH: u32 = 1;
+const ENDPOINT: u32 = 1;
+const KEY: [u8; 32] = [0x6b; 32];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Word {
@@ -89,7 +104,7 @@ pub(crate) fn asked(
     var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
     word: Word,
     edges: bool,
-    turn: Option<(u32, usize)>,
+    (turn, checks): (Option<(u32, usize)>, Option<(u32, bool)>),
 ) -> Result<Option<(Turn, u64)>, String> {
     let pace = paced(var)?;
     let refused = |rule| Reader::refused(Word::VARIABLE, word.word(), rule);
@@ -99,9 +114,13 @@ pub(crate) fn asked(
         (Word::Fragments, ..) if !edges => Err(refused(POOLED)),
         (Word::Fragments, _, None) => Err(refused(PLANNED)),
         (Word::Fragments, pace, Some((fragments, copy_bytes))) => {
+            let (jobs, threaded) = checks.unwrap_or((fragments, false));
             let turn = Turn {
                 fragments,
                 copy_bytes,
+                jobs,
+                threaded,
+                edged: EDGED,
             };
             Ok(Some((turn, pace.unwrap_or(0))))
         }
@@ -119,6 +138,9 @@ pub(crate) fn packets(classes: &[Class], run: usize) -> Option<u32> {
 pub(crate) struct Turn {
     pub(crate) fragments: u32,
     pub(crate) copy_bytes: usize,
+    pub(crate) jobs: u32,
+    pub(crate) threaded: bool,
+    pub(crate) edged: [bool; 2],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -172,8 +194,32 @@ impl Parts {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Place {
+    slot: u32,
+    at: u32,
+    seq: u64,
+}
+
+struct Lies {
+    at: NonNull<u8>,
+    len: usize,
+}
+
+// SAFETY: Each `Lies` range must lie within a buffer in `Buffers::held`. `Buffers` must drop `checks` before dropping any backing handle.
+unsafe impl Held for Lies {
+    fn bytes(&self) -> &[u8] {
+        // SAFETY: The range must lie within a buffer whose handle outlives the `Lies` instance.
+        unsafe { std::slice::from_raw_parts(self.at.as_ptr(), self.len) }
+    }
+}
+
 pub(crate) struct Buffers<'a> {
+    checks: Checkers<Lies, Place>,
+    cpu: Option<usize>,
     held: Vec<Buffer<'a>>,
+    #[cfg(test)]
+    pub(crate) withheld: bool,
 }
 
 impl Buffers<'_> {
@@ -186,52 +232,131 @@ impl Buffers<'_> {
         let entry = self.bytes(buffer, AT - ENTRY, ENTRY)?;
         Some(u32::from_le_bytes(entry.try_into().ok()?))
     }
+
+    fn lies(
+        &self,
+        buffer: usize,
+        at: usize,
+        len: usize,
+        place: Place,
+    ) -> Option<(Lies, Job<Place>)> {
+        let from = AT - BODY_AT;
+        let bytes = self.bytes(buffer, from, (at + len).checked_sub(from)?)?;
+        let lies = Lies {
+            at: NonNull::from(bytes).cast(),
+            len: bytes.len(),
+        };
+        let body = at - from..at - from + len;
+        let job = Job::new(place, PEER, EPOCH, ENDPOINT, &lies, 0..HEADER_LEN, body)?;
+        Some((lies, job))
+    }
+
+    fn push(&mut self, (buffer, at, len): (usize, usize, usize), place: Place) -> Pushed {
+        let Some((lies, job)) = self.lies(buffer, at, len, place) else {
+            return Pushed::Unread;
+        };
+        match self.checks.push(lies, job) {
+            Ok(()) => Pushed::Out,
+            Err(refused) => match self.checks.check_here(&refused) {
+                Some(verdict) => Pushed::Here(verdict.passed.then_some(verdict.checksum)),
+                None => Pushed::Unread,
+            },
+        }
+    }
 }
 
-fn put(buffer: &mut Buffer<'_>, at: usize, bytes: &[u8], crc: Crc32c) {
-    let to = buffer.bytes_mut();
-    to[at..at + bytes.len()].copy_from_slice(bytes);
-    to[AT - ENTRY..AT].copy_from_slice(&crc.checksum(bytes).to_le_bytes());
+enum Pushed {
+    Out,
+    Here(Option<u32>),
+    Unread,
 }
-/// An offered fill whose fragments await their checks. `sums` holds the checksum a turn folded for each checked fragment, in fragment order. `seq` orders fills by their offers, and `start_us` is the instant the fill's sample starts at, once `begins` stated it.
+
+fn ring() -> Result<KeyRing, String> {
+    let entry = KeyEntry {
+        principal: PRINCIPAL,
+        key: &KEY,
+    };
+    let ring = KeyRing::load(
+        &[PRINCIPAL],
+        &[entry],
+        EPOCH,
+        &mut EngineBudget::new(1 << 20),
+    );
+    ring.map_err(|error| format!("arrival: the checker's key: {error:?}"))
+}
+
+fn sealed(ring: &KeyRing, crc: Crc32c, body: &[u8]) -> Option<[u8; HEADER_LEN]> {
+    let header = Header {
+        kind: Kind::PutData,
+        principal: PRINCIPAL,
+        key_epoch: EPOCH,
+        owner_nonce: [0x6f; 16],
+        client_nonce: [0x63; 16],
+        request: 1,
+        sequence: 1,
+        allocation: 1,
+        total: body.len() as u64,
+        metadata_len: 0,
+        body_len: u32::try_from(body.len()).ok()?,
+        index: 0,
+        count: 1,
+        offset: 0,
+        datagram_len: u32::try_from(body.len()).ok()?,
+        grant: 0,
+        status: 0,
+        remaining_ms: 0,
+        key: [0; 32],
+        epoch: 1,
+        tag: [0; 16],
+    };
+    let mut encoded = [0u8; HEADER_LEN];
+    encode(crc, &header, [body, &[]], &mut encoded).ok()?;
+    let unsealed = encoded;
+    let mut digest = [0; 16];
+    let travels = (ENDPOINT, Direction::ClientToOwner);
+    let input = ring.mac_input(PEER, &unsealed, [body, &[]], travels, &mut digest)?;
+    seal(&mut encoded, ring.tag(PEER, &input)?);
+    Some(encoded)
+}
+
+fn put(buffer: &mut Buffer<'_>, at: usize, bytes: &[u8], (crc, ring): (Crc32c, &KeyRing)) -> bool {
+    let Some(frame) = sealed(ring, crc, bytes) else {
+        return false;
+    };
+    let to = buffer.bytes_mut();
+    to[AT - BODY_AT..AT].fill(0);
+    to[AT - BODY_AT..][..HEADER_LEN].copy_from_slice(&frame);
+    to[at..at + bytes.len()].copy_from_slice(bytes);
+    let end = at + bytes.len();
+    to[end..end.next_multiple_of(IO_UNIT)].fill(0);
+    to[AT - ENTRY..AT].copy_from_slice(&crc.checksum(bytes).to_le_bytes());
+    true
+}
+
 struct Inbound {
     id: u64,
     object: (u64, u64, usize),
     slice: Slice,
-    sums: Vec<u32>,
     seq: u64,
     start_us: Option<u64>,
-}
-
-pub(crate) struct Fragments {
-    object: (u64, u64, usize),
-    slice: Slice,
-    sums: Vec<u32>,
+    passed: Vec<bool>,
+    judged: usize,
+    wrong: bool,
     taken: usize,
     counted: usize,
     offset: usize,
     lists: u64,
     refused: bool,
     unlent: bool,
+    edges: [Option<bool>; 2],
 }
 
-impl Fragments {
-    /// The object's key, version and class.
-    pub(crate) fn object(&self) -> (u64, u64, usize) {
-        self.object
-    }
-
-    pub(crate) fn slice(&self) -> Slice {
-        self.slice
-    }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Lent {
+    Pending,
+    Failed,
+    Wrong,
 }
-
-/// A fill that is through its checks: with its fragments where the last of them passed, and with none where a fragment differed from its laid checksum.
-pub(crate) struct Checked {
-    pub(crate) id: u64,
-    pub(crate) fragments: Option<Fragments>,
-}
-
 /// `ahead` counts the fills whose first check ran at a reading below their start. `wait_us` sums, and `wait_max_us` is the longest of, the times from a fill's start to the turn that checked its last fragment.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Counts {
@@ -244,10 +369,15 @@ pub(crate) struct Counts {
     pub(crate) lists: u64,
     pub(crate) copied: u64,
     pub(crate) unlisted: u64,
+    pub(crate) by_checker: u64,
+    pub(crate) by_owner: u64,
+    pub(crate) waited: u64,
+    pub(crate) edges: [[u64; 2]; 2],
 }
 
 struct State {
     laid: Option<usize>,
+    checker: Option<usize>,
     inbound: Vec<Option<Inbound>>,
     free: Vec<usize>,
     /// Each scheduled fill's next fragment: its landing in nanoseconds, the fill's `seq` and its place in `inbound`.
@@ -343,6 +473,7 @@ impl Arrival {
             stride,
             state: RefCell::new(State {
                 laid: None,
+                checker: None,
                 inbound: Vec::new(),
                 free: Vec::new(),
                 due: BinaryHeap::new(),
@@ -379,7 +510,10 @@ impl Arrival {
         &self,
         pool: &Pool,
         arena: &'a BufferArena<TestPlatform>,
+        recovery: Option<CpuSet>,
     ) -> Result<Buffers<'a>, String> {
+        let spare = recovery.filter(|_| self.turn.threaded);
+        let cpu = spare.and_then(|cpus| cpus.cpus().skip(1).last());
         let spec = arena.config().pool(PoolKind::PacketReceive);
         let wanted = self.buffers();
         if (spec.count as usize, spec.buffer_len as usize) != (wanted, self.stride) {
@@ -407,26 +541,42 @@ impl Arrival {
         let base = held[0].bytes().as_ptr() as usize;
         let state = &mut *self.state.borrow_mut();
         let lies = state.laid == Some(base) && held[0].bytes()[AT..].starts_with(whole(0));
+        let ring = ring()?;
         if !lies {
+            let keyed = (self.crc, &ring);
+            let mut sealed = true;
             for (at, buffer) in held.iter_mut().enumerate().take(self.chunks) {
-                put(buffer, AT, whole(at), self.crc);
+                sealed &= put(buffer, AT, whole(at), keyed);
             }
             let lasts = self.classes.len() * self.places;
             for (class, parts) in self.classes.iter().enumerate() {
                 for place in 0..self.places {
                     let first = self.chunks + class * self.places + place;
                     let from = &whole(place)[..parts.first];
-                    put(&mut held[first], AT + parts.front, from, self.crc);
+                    sealed &= put(&mut held[first], AT + parts.front, from, keyed);
                     let from = &whole(place)[FRAGMENT - parts.tail..];
-                    put(&mut held[first + lasts], AT, from, self.crc);
+                    sealed &= from.is_empty() || put(&mut held[first + lasts], AT, from, keyed);
                 }
+            }
+            if !sealed {
+                return Err("arrival: a fragment's frame takes no tag".to_owned());
             }
             state.laid = Some(base);
         }
-        Ok(Buffers { held })
+        state.checker = cpu;
+        let cpus = cpu.as_slice();
+        let checks = Checkers::start(self.turn.jobs.max(1), cpus, &ring);
+        let checks = checks.map_err(|error| format!("arrival: the body checker: {error}"))?;
+        Ok(Buffers {
+            checks,
+            cpu,
+            held,
+            #[cfg(test)]
+            withheld: false,
+        })
     }
     /// Offers fill `id` of `object`, its key, version and class, with no part in the storage. With no pace its fragments are ready from this call; under a pace they land behind `begins`. Returns `false` for a body the arena holds no buffers for.
-    pub(crate) fn offer(&self, pool: &Pool, id: u64, object: (u64, u64, usize)) -> bool {
+    pub(crate) fn offer(&self, pool: &Pool, id: u64, object: (u64, u64, usize)) -> Option<usize> {
         let state = &mut *self.state.borrow_mut();
         let (key, version, class) = object;
         let body = self.classes.get(class).and_then(|parts| {
@@ -435,17 +585,24 @@ impl Arrival {
             let held = slice.start().is_multiple_of(FRAGMENT) && last < self.chunks;
             held.then_some((slice, parts.count))
         });
-        let Some((slice, count)) = body else {
-            return false;
-        };
+        let (slice, count) = body?;
         state.seq += 1;
         let inbound = Some(Inbound {
             id,
             object,
             slice,
-            sums: Vec::with_capacity(count),
             seq: state.seq,
             start_us: None,
+            passed: Vec::with_capacity(count),
+            judged: 0,
+            wrong: false,
+            taken: 0,
+            counted: 0,
+            offset: 0,
+            lists: 0,
+            refused: false,
+            unlent: false,
+            edges: [None; 2],
         });
         let slot = match state.free.pop() {
             Some(slot) => {
@@ -461,7 +618,7 @@ impl Arrival {
         if self.gap_ns == 0 {
             state.due.push(Reverse((0, state.seq, slot)));
         }
-        true
+        Some(slot)
     }
 
     /// Under a pace, schedules the landings of the fill at `slot` behind an offer at `at_us` and returns the microsecond its last fragment lands in.
@@ -500,6 +657,7 @@ impl Arrival {
     pub(crate) fn turn(&self, at_us: u64) {
         let state = &mut *self.state.borrow_mut();
         state.now_us = at_us;
+        state.copy_left = self.turn.copy_bytes;
         for at in 0..state.pending.len() {
             if self.gap_ns > 0 {
                 self.paced(state, state.pending[at], at_us);
@@ -508,16 +666,8 @@ impl Arrival {
         state.pending.clear();
     }
 
-    /// The fills offered and not yet through their checks.
-    pub(crate) fn unchecked(&self) -> usize {
-        let state = self.state.borrow();
-        state.inbound.len() - state.free.len()
-    }
-
-    /// A turn's checks: the turn's copy bytes are whole again, and the fragments that landed by the turn's reading are checked in the order of their landings, a fill's ahead of a later offer's at one landing, at most `Turn::fragments` of them. A check folds the fragment's crc32c where it lies and compares it with the laid one. `through` takes each fill whose last fragment passed, with its fragments, and each fill whose fragment differed, with none.
-    pub(crate) fn check(&self, buffers: &Buffers<'_>, through: &mut Vec<Checked>) {
+    pub(crate) fn receive(&self, buffers: &mut Buffers<'_>) {
         let state = &mut *self.state.borrow_mut();
-        state.copy_left = self.turn.copy_bytes;
         let now_ns = state.now_us.saturating_mul(1000);
         for _ in 0..self.turn.fragments {
             let Some(&Reverse((due_ns, seq, slot))) = state.due.peek() else {
@@ -530,60 +680,93 @@ impl Arrival {
             let Some(inbound) = state.inbound[slot].as_mut() else {
                 continue;
             };
-            let (id, at, class) = (inbound.id, inbound.sums.len(), inbound.object.2);
+            let (at, class) = (inbound.passed.len(), inbound.object.2);
             let parts = &self.classes[class];
             let (buffer, offset) = self.buffer(class, &inbound.slice, at);
-            let bytes = buffers.bytes(buffer, offset, parts.len_at(at));
-            let folded = bytes.map(|bytes| self.crc.checksum(bytes));
-            let stated = buffers.stated(buffer);
-            state.counts.fragments += 1;
+            let place = Place {
+                slot: slot as u32,
+                at: at as u32,
+                seq,
+            };
+            inbound.passed.push(false);
             let started = inbound.start_us.unwrap_or(state.now_us);
             state.counts.ahead += u64::from(at == 0 && state.now_us < started);
-            let same = folded.is_some() && folded == stated;
-            if let Some(folded) = folded.filter(|_| same) {
-                inbound.sums.push(folded);
-                if at + 1 < parts.count {
-                    let next_ns = due_ns.saturating_add(self.gap_ns);
-                    state.due.push(Reverse((next_ns, seq, slot)));
-                    continue;
+            if at + 1 < parts.count {
+                let next_ns = due_ns.saturating_add(self.gap_ns);
+                state.due.push(Reverse((next_ns, seq, slot)));
+            }
+            match buffers.push((buffer, offset, parts.len_at(at)), place) {
+                Pushed::Out => {}
+                Pushed::Here(checksum) => {
+                    state.counts.by_owner += 1;
+                    self.judge(state, buffers, place, checksum);
                 }
-            } else {
+                Pushed::Unread => self.judge(state, buffers, place, None),
+            }
+        }
+    }
+
+    pub(crate) fn verdicts(&self, buffers: &mut Buffers<'_>) {
+        #[cfg(test)]
+        if buffers.withheld {
+            return;
+        }
+        let state = &mut *self.state.borrow_mut();
+        while let Some(verdict) = buffers.checks.take() {
+            match buffers.cpu {
+                Some(_) => state.counts.by_checker += 1,
+                None => state.counts.by_owner += 1,
+            }
+            let checksum = verdict.passed.then_some(verdict.checksum);
+            self.judge(state, buffers, verdict.place, checksum);
+        }
+    }
+
+    fn judge(&self, state: &mut State, buffers: &Buffers<'_>, place: Place, checksum: Option<u32>) {
+        let (slot, at) = (place.slot as usize, place.at as usize);
+        let named = state.inbound.get_mut(slot).and_then(Option::as_mut);
+        let Some(inbound) = named.filter(|inbound| inbound.seq == place.seq) else {
+            return;
+        };
+        let class = inbound.object.2;
+        let (buffer, _) = self.buffer(class, &inbound.slice, at);
+        let same = checksum.is_some() && checksum == buffers.stated(buffer);
+        state.counts.fragments += 1;
+        inbound.judged += 1;
+        match same {
+            true => inbound.passed[at] = true,
+            false => {
+                inbound.wrong = true;
                 state.counts.mismatched += 1;
             }
-            let Some(inbound) = state.inbound[slot].take() else {
-                continue;
-            };
-            state.free.push(slot);
-            let fragments = same.then(|| {
-                let wait_us = state.now_us.saturating_sub(started);
-                let counts = &mut state.counts;
-                counts.bodies += 1;
-                counts.wait_us = counts.wait_us.saturating_add(wait_us);
-                counts.wait_max_us = counts.wait_max_us.max(wait_us);
-                Fragments {
-                    object: inbound.object,
-                    slice: inbound.slice,
-                    sums: inbound.sums,
-                    taken: 0,
-                    counted: 0,
-                    offset: 0,
-                    lists: 0,
-                    refused: false,
-                    unlent: false,
-                }
-            });
-            through.push(Checked { id, fragments });
+        }
+        if inbound.judged == self.classes[class].count && !inbound.wrong {
+            let started = inbound.start_us.unwrap_or(state.now_us);
+            let wait_us = state.now_us.saturating_sub(started);
+            let counts = &mut state.counts;
+            counts.bodies += 1;
+            counts.wait_us = counts.wait_us.saturating_add(wait_us);
+            counts.wait_max_us = counts.wait_max_us.max(wait_us);
         }
     }
 
     pub(crate) fn lend<'s, 'a, D: Disk>(
         &self,
+        slot: usize,
         buffers: &Buffers<'a>,
-        fragments: &mut Fragments,
         fill: &mut WritableFill<'s, 'a, TestPlatform>,
         volume: &mut RigVolume<'s, 'a, D>,
-    ) -> bool {
-        let parts = self.classes[fragments.object.2];
+    ) -> Lent {
+        let state = &mut *self.state.borrow_mut();
+        let copy_left = &mut state.copy_left;
+        let Some(inbound) = state.inbound.get_mut(slot).and_then(Option::as_mut) else {
+            return Lent::Failed;
+        };
+        if inbound.wrong {
+            fill.refuted();
+            return Lent::Wrong;
+        }
+        let parts = self.classes[inbound.object.2];
         let mut io = WorkBudget::with_io(0, usize::MAX, usize::MAX);
         let before = (
             volume.counters().write_lists,
@@ -591,18 +774,30 @@ impl Arrival {
         );
         let failed = match fill.lends(volume) {
             Some(first) if first == parts.first => {
-                self.lent(buffers, &parts, fragments, fill, volume, &mut io)
+                let lent = self.lent(copy_left, buffers, &parts, inbound, fill, volume, &mut io);
+                let edges = &mut state.counts.edges;
+                for (edge, lent) in edges.iter_mut().zip(std::mem::take(&mut inbound.edges)) {
+                    match lent {
+                        Some(true) => edge[0] += 1,
+                        Some(false) => edge[1] += 1,
+                        None => {}
+                    }
+                }
+                lent
             }
             Some(_) => true,
             None => {
-                fragments.unlent = true;
-                self.copied(buffers, &parts, fragments, fill, volume, &mut io)
+                inbound.unlent = true;
+                self.copied(copy_left, buffers, &parts, inbound, fill, volume, &mut io)
             }
         };
         let counters = volume.counters();
-        fragments.lists += counters.write_lists - before.0;
-        fragments.refused |= counters.write_lists_copied > before.1;
-        failed
+        inbound.lists += counters.write_lists - before.0;
+        inbound.refused |= counters.write_lists_copied > before.1;
+        match failed {
+            true => Lent::Failed,
+            false => Lent::Pending,
+        }
     }
 
     fn stands(refusal: &ReceiveError) -> bool {
@@ -615,31 +810,46 @@ impl Arrival {
 
     fn lent<'s, 'a, D: Disk>(
         &self,
+        copy_left: &mut usize,
         buffers: &Buffers<'a>,
         parts: &Parts,
-        fragments: &mut Fragments,
+        inbound: &mut Inbound,
         fill: &mut WritableFill<'s, 'a, TestPlatform>,
         volume: &mut RigVolume<'s, 'a, D>,
         io: &mut WorkBudget,
     ) -> bool {
-        if fragments.taken < parts.count {
-            let (class, slice, sums) = (fragments.object.2, fragments.slice, &fragments.sums);
-            let mut at = fragments.taken;
+        let (class, slice) = (inbound.object.2, inbound.slice);
+        let ends = [0, parts.count - 1].map(|at| self.buffer(class, &slice, at).0);
+        let held = |at: usize| buffers.held.get(ends[at]).is_some_and(Buffer::device_held);
+        while inbound.taken < inbound.passed.len() {
+            let from = inbound.taken;
+            let to = match from {
+                0 => 1,
+                from => inbound.passed.len().min(from + RUN),
+            };
+            if from == 0 && !self.turn.edged[0] && *copy_left < parts.first {
+                break;
+            }
+            let before = [held(0), held(1)];
+            let mut at = from;
             let mut pieces = std::iter::from_fn(|| {
-                if at >= parts.count {
+                if at >= to {
                     return None;
                 }
                 let (buffer, offset) = self.buffer(class, &slice, at);
                 let range = offset..offset + parts.len_at(at);
                 let source = buffers.held.get(buffer)?.source(range)?;
-                let hold = match at {
-                    // SAFETY: Every borrow of this buffer's bytes must end before the edged hold begins or start after it ends.
-                    0 => unsafe { source.hold_edged(parts.front as u32) },
-                    // SAFETY: Every borrow of this buffer's bytes must end before the edged hold begins or start after it ends.
-                    at if parts.last_apart(at) => unsafe { source.hold_edged(0) },
-                    _ => source.hold(),
+                let edged = match at {
+                    0 => self.turn.edged[0].then_some(parts.front as u32),
+                    at if parts.last_apart(at) => self.turn.edged[1].then_some(0),
+                    _ => None,
                 };
-                let piece = (hold.ok()?, sums[at]);
+                let hold = match edged {
+                    // SAFETY: Every borrow of this buffer's bytes must end before the edged hold begins or start after it ends.
+                    Some(front) => unsafe { source.hold_edged(front) },
+                    None => source.hold(),
+                };
+                let piece = (hold.ok()?, buffers.stated(buffer)?);
                 at += 1;
                 Some(piece)
             });
@@ -647,19 +857,38 @@ impl Arrival {
                 Ok(taken) => (taken, None),
                 Err((taken, _, refusal)) => (taken, Some(refusal)),
             };
-            fragments.taken += taken;
-            if refusal.is_some_and(|refusal| !Self::stands(&refusal)) {
-                return true;
+            inbound.taken += taken;
+            if from == 0 && taken == 1 {
+                inbound.edges[0] = Some(!before[0] && held(0));
+                if !self.turn.edged[0] {
+                    *copy_left -= parts.first;
+                }
+            }
+            if from > 0 && taken > 0 && inbound.taken == parts.count {
+                inbound.edges[1] = Some(!before[1] && held(1));
+            }
+            match refusal {
+                Some(refusal) if !Self::stands(&refusal) => return true,
+                Some(_) => break,
+                None if taken < to - from => break,
+                None => {}
             }
         }
-        while fragments.counted < fragments.taken {
-            let at = fragments.counted;
-            if !fill.verified(parts.place(at), fragments.sums[at]) {
+        while inbound.counted < inbound.taken && inbound.passed[inbound.counted] {
+            let (buffer, _) = self.buffer(class, &slice, inbound.counted);
+            let stated = buffers.stated(buffer);
+            let counted =
+                stated.is_some_and(|sum| fill.verified(parts.place(inbound.counted), sum));
+            if !counted {
                 return true;
             }
-            fragments.counted += 1;
+            inbound.counted += 1;
         }
-        if fragments.counted < parts.count {
+        if inbound.counted < parts.count {
+            return false;
+        }
+        let staged = fill.progress(volume);
+        if staged.failed || staged.submitted_units == staged.len_units {
             return false;
         }
         let retried = fill.receive(volume, &[], io);
@@ -668,42 +897,46 @@ impl Arrival {
 
     fn copied<'s, 'a, D: Disk>(
         &self,
+        copy_left: &mut usize,
         buffers: &Buffers<'a>,
         parts: &Parts,
-        fragments: &mut Fragments,
+        inbound: &mut Inbound,
         fill: &mut WritableFill<'s, 'a, TestPlatform>,
         volume: &mut RigVolume<'s, 'a, D>,
         io: &mut WorkBudget,
     ) -> bool {
-        let state = &mut *self.state.borrow_mut();
         let failed = |taken: &Result<usize, ReceiveError>| {
             taken.as_ref().is_err_and(|refusal| !Self::stands(refusal))
         };
-        if fragments.taken == parts.count {
+        if inbound.taken == parts.count {
             return failed(&fill.receive(volume, &[], io));
         }
-        while fragments.taken < parts.count {
-            let (at, done) = (fragments.taken, fragments.offset);
+        while inbound.taken < inbound.passed.len() && inbound.passed[inbound.taken] {
+            let (at, done) = (inbound.taken, inbound.offset);
             let len = parts.len_at(at);
-            let room = state.copy_left.min(len - done);
+            let room = (*copy_left).min(len - done);
             if room == 0 {
                 break;
             }
-            let (buffer, offset) = self.buffer(fragments.object.2, &fragments.slice, at);
-            let Some(bytes) = buffers.bytes(buffer, offset + done, room) else {
+            let (buffer, offset) = self.buffer(inbound.object.2, &inbound.slice, at);
+            let read = (
+                buffers.bytes(buffer, offset + done, room),
+                buffers.stated(buffer),
+            );
+            let (Some(bytes), Some(stated)) = read else {
                 return true;
             };
             let taken = match done == 0 && room == len {
-                true => fill.receive_verified(volume, bytes, fragments.sums[at], io),
+                true => fill.receive_verified(volume, bytes, stated, io),
                 false => fill.receive(volume, bytes, io),
             };
             let Ok(taken) = taken else {
                 return failed(&taken);
             };
-            state.copy_left -= taken;
-            fragments.offset += taken;
-            if fragments.offset == len {
-                (fragments.taken, fragments.offset) = (at + 1, 0);
+            *copy_left -= taken;
+            inbound.offset += taken;
+            if inbound.offset == len {
+                (inbound.taken, inbound.offset) = (at + 1, 0);
             }
             if taken < room {
                 break;
@@ -712,14 +945,30 @@ impl Arrival {
         false
     }
 
-    pub(crate) fn ended(&self, fragments: &Fragments) {
-        let counts = &mut self.state.borrow_mut().counts;
-        counts.lists += fragments.lists;
-        let copied = fragments.refused || fragments.unlent;
+    pub(crate) fn dropped(&self, slot: usize) {
+        let state = &mut *self.state.borrow_mut();
+        if state.inbound.get_mut(slot).and_then(Option::take).is_some() {
+            state.free.push(slot);
+        }
+    }
+
+    pub(crate) fn ended(&self, slot: usize) {
+        let state = &mut *self.state.borrow_mut();
+        let Some(inbound) = state.inbound.get_mut(slot).and_then(Option::take) else {
+            return;
+        };
+        state.free.push(slot);
+        let counts = &mut state.counts;
+        counts.lists += inbound.lists;
+        let copied = inbound.refused || inbound.unlent;
         counts.copied += u64::from(copied);
-        counts.unlisted += u64::from(!copied && fragments.lists == 0);
+        counts.unlisted += u64::from(!copied && inbound.lists == 0);
     }
     /// Ends `phase`: its counts are kept under its name, and every fill still short of its checks is dropped.
+    pub(crate) fn waited(&self, fills: u64) {
+        self.state.borrow_mut().counts.waited += fills;
+    }
+
     pub(crate) fn closed(&self, phase: &'static str) {
         let state = &mut *self.state.borrow_mut();
         let counts = std::mem::take(&mut state.counts);
@@ -749,6 +998,9 @@ impl Arrival {
             "arena_bytes": self.buffers() * self.stride,
             "lies": LIES,
             "fragment_at": AT,
+            "check": TAGGED,
+            "edged": self.turn.edged,
+            "checker_cpu": state.checker,
             "turn_fragments": self.turn.fragments,
             "turn_copy_bytes": self.turn.copy_bytes,
         });
@@ -763,6 +1015,13 @@ impl Arrival {
                 "lists": counts.lists,
                 "copied": counts.copied,
                 "unlisted": counts.unlisted,
+                "by_checker": counts.by_checker,
+                "by_owner": counts.by_owner,
+                "waited": counts.waited,
+                "first_lent": counts.edges[0][0],
+                "first_copied": counts.edges[0][1],
+                "last_lent": counts.edges[1][0],
+                "last_copied": counts.edges[1][1],
             });
             (phase.to_owned(), counts)
         };
@@ -808,5 +1067,13 @@ impl Buffers<'_> {
 
     pub(crate) fn device_held(&self, buffer: usize) -> bool {
         self.held[buffer].device_held()
+    }
+
+    pub(crate) fn out(&self) -> u32 {
+        self.checks.out()
+    }
+
+    pub(crate) fn cpu(&self) -> Option<usize> {
+        self.cpu
     }
 }

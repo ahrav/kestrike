@@ -1,6 +1,6 @@
 //! The three operations of the owner seam (fill, invalidate, read) and their implementation over an open volume.
 
-use super::arrival::{Arrival, Buffers, Checked, Fragments};
+use super::arrival::{Arrival, Buffers, Lent};
 use super::binding::Journal;
 use super::journal::Refused;
 use super::owner::{Marks, Tenure};
@@ -527,21 +527,23 @@ struct Filling<'s, 'a> {
     fill: WritableFill<'s, 'a, TestPlatform>,
     body: Body,
     taken: usize,
-    arrived: Option<Fragments>,
+    arrived: Option<usize>,
 }
 
 enum Stage {
     Pending,
     Failed,
     Ready,
+    Wrong,
 }
+
+const LOOKS: u32 = 3;
 
 impl<'s, 'a> Filling<'s, 'a> {
     fn stage<D: crate::storage::Disk>(
         &mut self,
         volume: &mut RigVolume<'s, 'a, D>,
         pool: Option<&Pool>,
-        lent: Option<&Buffers<'a>>,
     ) -> Stage {
         let progress = self.fill.progress(volume);
         if progress.failed {
@@ -549,21 +551,6 @@ impl<'s, 'a> Filling<'s, 'a> {
         }
         if progress.is_ready() {
             return Stage::Ready;
-        }
-        if let Some((_, arrival)) = pool.and_then(Pool::arriving) {
-            if progress.submitted_units < progress.len_units {
-                let failed = match (self.arrived.as_mut(), lent) {
-                    (Some(arrived), Some(lent)) => {
-                        arrival.lend(lent, arrived, &mut self.fill, volume)
-                    }
-                    _ => true,
-                };
-                if failed {
-                    return Stage::Failed;
-                }
-                super::holds::staged(self.id, || self.fill.progress(volume));
-            }
-            return Stage::Pending;
         }
         if progress.submitted_units < progress.len_units {
             let mut io = WorkBudget::with_io(0, usize::MAX, usize::MAX);
@@ -663,8 +650,8 @@ pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     ended: Option<String>,
     /// The bytes of the fills in `settling`, which an acknowledgment over an open journal counts.
     settling_bytes: u64,
-    through: Vec<Checked>,
     lent: Option<Buffers<'a>>,
+    waited: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -734,16 +721,25 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             offered: Vec::new(),
             ended: None,
             settling_bytes: 0,
-            through: Vec::new(),
             lent: None,
+            waited: 0,
         })
     }
 
-    pub(crate) fn lay(&mut self, arena: &'a BufferArena<TestPlatform>) -> Result<(), String> {
+    pub(crate) fn lay(
+        &mut self,
+        arena: &'a BufferArena<TestPlatform>,
+        recovery: Option<crate::storage::CpuSet>,
+    ) -> Result<(), String> {
         if let Some((pool, arrival)) = self.pool.and_then(Pool::arriving) {
-            self.lent = Some(arrival.lay(pool, arena)?);
+            self.lent = Some(arrival.lay(pool, arena, recovery)?);
+            self.waited = self.volume.counters().lends_checked;
         }
         Ok(())
+    }
+
+    pub(crate) fn waited(&self) -> u64 {
+        (self.volume.counters().lends_checked).saturating_sub(self.waited)
     }
 
     fn reclaim(&mut self) {
@@ -789,9 +785,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
     }
 
     pub(crate) fn in_flight(&self) -> usize {
-        let arriving = self.pool.and_then(Pool::arriving);
-        let unchecked = arriving.map_or(0, |(_, arrival)| arrival.unchecked());
-        self.fills.len() + self.reads.len() + self.draining.len() + self.settling.len() + unchecked
+        self.fills.len() + self.reads.len() + self.draining.len() + self.settling.len()
     }
 
     pub(crate) fn drained(&self) -> Drained {
@@ -968,12 +962,12 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         }
     }
 
-    /// A fill under a pool with an arrival is offered here: its fragments stand ready and the storage has no part in it until `checked` passed the last of them. A body the arena does not hold ends in error, and one past the staged bound is refused.
     fn ready(
         &mut self,
         id: u64,
         request: Request,
         (pool, arrival): (&Pool, &Arrival),
+        content: (Class, Body),
     ) -> Option<Outcome> {
         let Request {
             key,
@@ -981,104 +975,141 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             class,
             ..
         } = request;
-        let staged = self.classes.get(class).map_or(0, Class::staged);
-        if self.staged.saturating_add(staged) > self.staged_limit {
+        if self.lent.is_none() {
+            return Some(Outcome::Error);
+        }
+        if self.staged.saturating_add(content.0.staged()) > self.staged_limit {
             return Some(Outcome::Refused);
         }
-        match self.lent.is_some() && arrival.offer(pool, id, (key, version, class)) {
-            true => None,
-            false => Some(Outcome::Error),
+        let Some(slot) = arrival.offer(pool, id, (key, version, class)) else {
+            return Some(Outcome::Error);
+        };
+        let begun = self.fill(id, request, content);
+        match (begun, self.fills.last_mut()) {
+            (None, Some(filling)) => filling.arrived = Some(slot),
+            _ => arrival.dropped(slot),
+        }
+        begun
+    }
+
+    fn receive(&mut self) {
+        if let (Some((_, arrival)), Some(lent)) =
+            (self.pool.and_then(Pool::arriving), self.lent.as_mut())
+        {
+            arrival.receive(lent);
         }
     }
 
-    /// The turn's checks of the fragments that are ready. A fill whose last fragment passed begins in the storage with those fragments, and one whose fragment differs from its laid checksum ends `Mismatched` with no part in the storage.
-    fn checked(&mut self, ended: &mut Vec<(u64, Outcome)>) {
+    fn publish_ended(&mut self, ended: &mut Vec<(u64, Outcome)>) {
+        let (mut at, mut looks, mut published) = (0, 0, false);
+        while at < self.fills.len() {
+            let fill = &self.fills[at].fill;
+            let stage = match fill.progress(self.volume).failed {
+                true => Stage::Failed,
+                false if fill.is_ready(self.volume) => Stage::Ready,
+                false => {
+                    at += 1;
+                    continue;
+                }
+            };
+            if published && looks < LOOKS {
+                looks += 1;
+                self.receive();
+            }
+            self.finish(at, stage, ended);
+            published = true;
+        }
+    }
+
+    fn progress(&mut self, ended: &mut Vec<(u64, Outcome)>) {
         let Some((_, arrival)) = self.pool.and_then(Pool::arriving) else {
             return;
         };
-        let Some(lent) = self.lent.as_ref() else {
-            return;
-        };
-        let mut through = std::mem::take(&mut self.through);
-        arrival.check(lent, &mut through);
-        for Checked { id, fragments } in through.drain(..) {
-            let Some(fragments) = fragments else {
-                ended.push((id, Outcome::Mismatched));
-                continue;
-            };
-            let (key, version, class) = fragments.object();
-            let request = Request {
-                op: Op::Fill,
-                key,
-                version,
-                class,
-            };
-            let Some(&staged) = self.classes.get(class) else {
-                ended.push((id, Outcome::Error));
-                continue;
-            };
-            let body = Body::Pooled(fragments.slice());
-            match self.fill(id, request, (staged, body)) {
-                Some(outcome) => ended.push((id, outcome)),
-                None => {
-                    if let Some(filling) = self.fills.last_mut() {
-                        filling.arrived = Some(fragments);
-                    }
+        let mut at = 0;
+        while at < self.fills.len() {
+            let filling = &mut self.fills[at];
+            let lent = match (filling.arrived, self.lent.as_ref()) {
+                (Some(slot), Some(lent)) => {
+                    arrival.lend(slot, lent, &mut filling.fill, self.volume)
                 }
+                _ => Lent::Failed,
+            };
+            match lent {
+                Lent::Pending => {
+                    super::holds::staged(filling.id, || filling.fill.progress(self.volume));
+                    at += 1;
+                }
+                Lent::Failed => self.finish(at, Stage::Failed, ended),
+                Lent::Wrong => self.finish(at, Stage::Wrong, ended),
             }
         }
-        self.through = through;
     }
 
-    /// `advance` gives the order of a turn's three acts on a fill: the checks of its fragments, the hand-over of its bytes to the storage, and its end. It stages pending fills in start order so older fills submit writes first. `Vec::remove` preserves that order among the remaining fills.
+    fn arrive(&mut self, ended: &mut Vec<(u64, Outcome)>) {
+        self.publish_ended(ended);
+        self.receive();
+        if let (Some((_, arrival)), Some(lent)) =
+            (self.pool.and_then(Pool::arriving), self.lent.as_mut())
+        {
+            arrival.verdicts(lent);
+        }
+        self.progress(ended);
+        self.publish_ended(ended);
+    }
+
+    fn finish(&mut self, at: usize, stage: Stage, ended: &mut Vec<(u64, Outcome)>) {
+        let Filling {
+            id,
+            request,
+            fill,
+            body,
+            arrived,
+            ..
+        } = self.fills.remove(at);
+        let bytes = body.len();
+        self.staged -= bytes;
+        drop(body);
+        self.departed = true;
+        if let (Some((_, arrival)), Some(slot)) = (self.pool.and_then(Pool::arriving), arrived) {
+            match stage {
+                Stage::Ready => arrival.ended(slot),
+                _ => arrival.dropped(slot),
+            }
+        }
+        match stage {
+            Stage::Ready => {}
+            Stage::Wrong => return ended.push((id, Outcome::Mismatched)),
+            Stage::Pending | Stage::Failed => return ended.push((id, Outcome::Error)),
+        }
+        super::holds::ready(id);
+        match fill.publish(self.volume, u64::MAX, TRIES, &mut budget()) {
+            Ok(lease) => {
+                drop(lease);
+                self.settling.push(id);
+                self.settling_bytes = self.settling_bytes.saturating_add(bytes as u64);
+                super::holds::published(id);
+            }
+            Err(FillPublishError::History) => {
+                if let Some(outcome) = self.declined(Some((id, request))) {
+                    ended.push((id, outcome));
+                }
+            }
+            Err(
+                FillPublishError::IndexFull
+                | FillPublishError::Contended
+                | FillPublishError::BudgetExhausted,
+            ) => ended.push((id, Outcome::Refused)),
+            Err(_) => ended.push((id, Outcome::Error)),
+        }
+    }
+
     fn advance(&mut self, ended: &mut Vec<(u64, Outcome)>) {
-        self.checked(ended);
         let (mut at, pool) = (0, self.pool);
         while at < self.fills.len() {
-            let stage = self.fills[at].stage(self.volume, pool, self.lent.as_ref());
-            if matches!(stage, Stage::Pending) {
-                at += 1;
-                continue;
-            }
-            if let (Some((_, arrival)), Some(arrived)) =
-                (pool.and_then(Pool::arriving), &self.fills[at].arrived)
-            {
-                arrival.ended(arrived);
-            }
-            let Filling {
-                id,
-                request,
-                fill,
-                body,
-                ..
-            } = self.fills.remove(at);
-            let bytes = body.len();
-            self.staged -= bytes;
-            drop(body);
-            self.departed = true;
-            if matches!(stage, Stage::Failed) {
-                ended.push((id, Outcome::Error));
-                continue;
-            }
-            super::holds::ready(id);
-            match fill.publish(self.volume, u64::MAX, TRIES, &mut budget()) {
-                Ok(lease) => {
-                    drop(lease);
-                    self.settling.push(id);
-                    self.settling_bytes = self.settling_bytes.saturating_add(bytes as u64);
-                    super::holds::published(id);
-                }
-                Err(FillPublishError::History) => {
-                    if let Some(outcome) = self.declined(Some((id, request))) {
-                        ended.push((id, outcome));
-                    }
-                }
-                Err(
-                    FillPublishError::IndexFull
-                    | FillPublishError::Contended
-                    | FillPublishError::BudgetExhausted,
-                ) => ended.push((id, Outcome::Refused)),
-                Err(_) => ended.push((id, Outcome::Error)),
+            let stage = self.fills[at].stage(self.volume, pool);
+            match stage {
+                Stage::Pending => at += 1,
+                stage => self.finish(at, stage, ended),
             }
         }
     }
@@ -1291,7 +1322,7 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
             (Op::Get, _) => self.get(id, request.key, class),
             (Op::Fill, None) => Some(Outcome::Refused),
             (Op::Fill, Some(body)) => match self.pool.and_then(Pool::arriving) {
-                Some((pool, arrival)) => self.ready(id, request, (pool, arrival)),
+                Some(arriving) => self.ready(id, request, arriving, (class, body)),
                 None => self.fill(id, request, (class, body)),
             },
             (Op::Invalidate, _) => self.invalidate(id, request.key),
@@ -1333,9 +1364,16 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
     }
 
     fn settle(&mut self, ended: &mut Vec<(u64, Outcome)>) {
+        let arriving = self.pool.and_then(Pool::arriving).is_some();
+        if arriving {
+            self.arrive(ended);
+        }
         self.deliver(ended);
         self.offer(ended);
-        self.advance(ended);
+        match arriving {
+            true => self.progress(ended),
+            false => self.advance(ended),
+        }
         self.reclaim();
         let _ = self.storage.certify(&mut budget());
         let _ = self.storage.service(&mut budget());
