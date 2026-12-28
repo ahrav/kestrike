@@ -4881,6 +4881,8 @@ each owner's drive, state directory, gate and share of node 0's free 2 MiB pages
 
 - Run it as root, as the measure asks, with a DIR whose ancestors root alone can write.
 - Give each owner processors of its own. The command refuses two owners that share one, or a drive.
+- The command starts no owner while a process has a drive open or udev holds events back, and it asks for 180 seconds
+  at the most. udev opens a drive again behind a writer's close, which would else end an owner at its bind.
 - `--load-at-us` holds the first phase until an instant of `CLOCK_MONOTONIC`, so the binds and the zeroing stand
   inside a rest that both sides of a pair take. An owner that is ready later delays the release for all.
 - The command signals no owner, at a fault and at its own limit alike: on a host with no IOMMU a killed owner leaves

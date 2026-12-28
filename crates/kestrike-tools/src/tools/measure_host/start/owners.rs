@@ -29,6 +29,9 @@ pub(super) const LOCAL: [&str; 2] = ["KESTRIKE_CELL_VOLUME", "KESTRIKE_CELL_SERI
 pub(super) const KIND: &str = "KESTRIKE_CELL_KIND";
 const VOLUME_DIGITS: usize = 17;
 const SAID_MAX_BYTES: u64 = 1024;
+const ASK_AGAIN: Duration = Duration::from_millis(200);
+const FREE_WITHIN_US: u64 = 180_000_000;
+const FREE_ASKS: u32 = 2;
 
 pub(super) struct Owner {
     pub(super) device: String,
@@ -59,6 +62,7 @@ pub(super) struct Ran {
     pub(super) owners: Vec<Ended>,
     pub(super) released_us: Vec<(&'static str, u64)>,
     pub(super) refusal: Option<String>,
+    pub(super) asks: u32,
 }
 
 struct Started {
@@ -139,7 +143,43 @@ fn output(dir: &Path, name: String) -> io::Result<File> {
     options.open(dir.join(name))
 }
 
+pub(super) type Ask<'a> = &'a dyn Fn(&str) -> io::Result<Option<String>>;
+
 impl Asked {
+    fn freed(&self, now_us: &dyn Fn() -> io::Result<u64>, held: Ask<'_>) -> (u32, Option<String>) {
+        let (mut asks, mut free) = (0, 0);
+        let end_us = now_us().map(|now| now.saturating_add(FREE_WITHIN_US));
+        loop {
+            asks += 1;
+            let holders = self.owners.iter().map(|owner| match held(&owner.device) {
+                Ok(holder) => {
+                    holder.map(|by| format!("the drive {} is held by {by}", owner.serial))
+                }
+                Err(error) => Some(format!("who holds {} is not read: {error}", owner.serial)),
+            });
+            let holder = holders.flatten().next();
+            free = if holder.is_none() { free + 1 } else { 0 };
+            if free == FREE_ASKS {
+                return (asks, None);
+            }
+            if let Some(signal) = INTERRUPT.recorded() {
+                return (asks, Some(format!("signal {signal} arrived")));
+            }
+            let late = match (&end_us, now_us()) {
+                (Ok(end), Ok(now)) => now >= *end,
+                _ => true,
+            };
+            if late {
+                let why = holder.unwrap_or("no time is left to ask again".to_owned());
+                return (
+                    asks,
+                    Some(format!("{why}, at each of {asks} asks to the last")),
+                );
+            }
+            std::thread::sleep(ASK_AGAIN);
+        }
+    }
+
     fn state(&self, at: usize) -> PathBuf {
         self.dir.join(format!("owner-{at}"))
     }
@@ -188,13 +228,27 @@ impl Asked {
         })
     }
 
-    pub(super) fn ran(&self, now_us: &dyn Fn() -> io::Result<u64>) -> io::Result<Ran> {
+    pub(super) fn ran(
+        &self,
+        now_us: &dyn Fn() -> io::Result<u64>,
+        held: Ask<'_>,
+    ) -> io::Result<Ran> {
         DirBuilder::new().mode(0o700).create(&self.dir)?;
+        let (asks, still) = self.freed(now_us, held);
         let end_us = now_us()?.saturating_add(self.limit_us);
         let (said, hears) = mpsc::channel();
         let mut gate = Gate::new(self.owners.len(), self.words, self.load_at_us);
         let mut started = Vec::new();
-        for at in 0..self.owners.len() {
+        let starts = if still.is_some() {
+            0
+        } else {
+            self.owners.len()
+        };
+        if let Some(why) = still {
+            gate.close(why);
+            (0..self.owners.len()).for_each(|at| gate.heard(at, Heard::End));
+        }
+        for at in 0..starts {
             match self.started(at, &said) {
                 Ok(owner) => started.push(owner),
                 Err(error) => {
@@ -285,6 +339,7 @@ impl Asked {
             owners,
             released_us,
             refusal,
+            asks,
         })
     }
 }
