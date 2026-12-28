@@ -152,7 +152,9 @@ fn changes_twenty_microseconds_apart_share_a_block_by_fourteen_on_nvme_and_by_tw
 const PACE_ROUNDS: u64 = 1_800;
 const A_ROUND: u64 = 18;
 
-fn paced_under_a_store_of_five_milliseconds(bounds: SuffixBounds) -> (u64, u64) {
+/// The records taken and refused of `a_round` appends a round over [`PACE_ROUNDS`] rounds, under `bounds` and a
+/// store that ends a step ten milliseconds behind its submit.
+fn paced_under_a_store_of_five_milliseconds(bounds: SuffixBounds, a_round: u64) -> (u64, u64) {
     let config = Config {
         endpoint: OWNER.endpoint,
         ..configured()
@@ -181,7 +183,7 @@ fn paced_under_a_store_of_five_milliseconds(bounds: SuffixBounds) -> (u64, u64) 
             round.stop.store(true, Ordering::Relaxed);
             return;
         }
-        for _ in 0..A_ROUND {
+        for _ in 0..a_round {
             match round.storage.probe_append(round.now * 1_000) {
                 Some(Ok(_)) => taken += 1,
                 Some(Err(SuffixRefusal::Reserved | SuffixRefusal::Uncertified)) => refused += 1,
@@ -207,7 +209,10 @@ fn under_a_store_of_five_milliseconds_an_nvme_plan_s_bounds_refuse_no_record_of_
     let config = configured();
     let nvme = bounds_of(&config, Some(DeviceKind::Nvme));
     let offered = PACE_ROUNDS * A_ROUND;
-    assert_eq!(paced_under_a_store_of_five_milliseconds(nvme), (offered, 0));
+    assert_eq!(
+        paced_under_a_store_of_five_milliseconds(nvme, A_ROUND),
+        (offered, 0)
+    );
     let shared = SuffixBounds {
         limits: SuffixLimits {
             flush_ns: nvme.limits.flush_ns,
@@ -215,10 +220,34 @@ fn under_a_store_of_five_milliseconds_an_nvme_plan_s_bounds_refuse_no_record_of_
         },
         ..SUFFIX
     };
-    let (taken, refused) = paced_under_a_store_of_five_milliseconds(shared);
+    let (taken, refused) = paced_under_a_store_of_five_milliseconds(shared, A_ROUND);
     assert_eq!(taken + refused, offered);
     assert!(
         refused > 0,
         "premise: at this pace the shared volume's bounds refuse records"
+    );
+}
+
+/// A step ends ten milliseconds behind its submit, and a block short of room is sealed a millisecond behind its
+/// first record, so a step outlasts some eleven such blocks where the margin holds 32.
+#[test]
+fn under_a_store_of_five_milliseconds_a_gather_age_of_one_millisecond_takes_each_record_of_one_a_round_where_the_shared_volume_s_bounds_refuse_some()
+ {
+    let (taken, refused) = paced_under_a_store_of_five_milliseconds(SUFFIX, 1);
+    assert_eq!(taken + refused, PACE_ROUNDS);
+    assert!(
+        refused > 0,
+        "premise: at a record a round the shared volume's bounds refuse records"
+    );
+    let gathering = SuffixBounds {
+        limits: SuffixLimits {
+            gather_ns: 1_000_000,
+            ..SUFFIX.limits
+        },
+        ..SUFFIX
+    };
+    assert_eq!(
+        paced_under_a_store_of_five_milliseconds(gathering, 1),
+        (PACE_ROUNDS, 0)
     );
 }

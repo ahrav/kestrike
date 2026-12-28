@@ -555,6 +555,7 @@ fn opened(uncertified: u64) -> Start {
         flush_ns: u64::MAX - 1,
         queue_blocks: usize::MAX,
         oldest_ns: u64::MAX,
+        gather_ns: 0,
         uncertified,
     };
     let suffix = Suffix {

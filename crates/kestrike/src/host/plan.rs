@@ -359,6 +359,7 @@ pub const SUFFIX: SuffixBounds = SuffixBounds {
         flush_ns: 1,
         queue_blocks: 8,
         oldest_ns: 1 << 40,
+        gather_ns: 0,
         uncertified: 64,
     },
     step: 64,

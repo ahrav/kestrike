@@ -481,6 +481,7 @@ fn a_sealed_suffix_block(arrival: Arrival, admitted: Admitted) {
         flush_ns: 0,
         queue_blocks: 8,
         oldest_ns: 1 << 40,
+        gather_ns: 0,
         uncertified: 16,
     };
     let shard = super::super::store_tests::shard();

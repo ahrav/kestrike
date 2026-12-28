@@ -1464,6 +1464,7 @@ fn an_act_is_owed_once_every_block_below_its_journal_end_is_written() {
         flush_ns: 1,
         queue_blocks: 8,
         oldest_ns: 1 << 40,
+        gather_ns: 0,
         uncertified: 64,
     };
     let layout = Layout {
@@ -1931,6 +1932,7 @@ fn opened(log: &mut crate::storage::recovery::suffix::SuffixLog) -> bool {
         flush_ns: 1,
         queue_blocks: 8,
         oldest_ns: 1 << 40,
+        gather_ns: 0,
         uncertified: 64,
     };
     let layout = Layout {

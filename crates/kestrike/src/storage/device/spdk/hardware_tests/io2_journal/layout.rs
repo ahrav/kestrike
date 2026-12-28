@@ -106,6 +106,7 @@ impl Planned {
                 flush_ns: FLUSH_NS,
                 queue_blocks: QUEUE_BLOCKS,
                 oldest_ns: STALL_NS,
+                gather_ns: 0,
                 uncertified: journal,
             },
             step: journal,

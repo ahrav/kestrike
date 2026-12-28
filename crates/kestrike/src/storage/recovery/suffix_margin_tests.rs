@@ -2,7 +2,7 @@ use super::delta::{Packer, Record};
 use super::delta_tests::{SESSION, shard, wide};
 use super::durable::position;
 use super::suffix::{SuffixLimits, SuffixLog, SuffixRefusal, widest_span};
-use super::suffix_tests::widest;
+use super::suffix_tests::{take, widest};
 use crate::failover::records::{FIRST_SLOT_UNIT, Layout, Suffix};
 use crate::storage::checkpoint::{BoundsRefusal, SuffixBounds};
 use crate::storage::device::BlockWrite;
@@ -12,6 +12,7 @@ const LIMITS: SuffixLimits = SuffixLimits {
     flush_ns: 100_000_000,
     queue_blocks: 64,
     oldest_ns: 1_000_000_000,
+    gather_ns: 0,
     uncertified: 1 << 40,
 };
 
@@ -59,7 +60,15 @@ impl Bound {
     }
 }
 
-fn opened(write: BlockWrite, (start, blocks, end): (u64, u64, u64)) -> SuffixLog {
+fn opened(write: BlockWrite, ends: (u64, u64, u64)) -> SuffixLog {
+    opened_under(LIMITS, write, ends)
+}
+
+fn opened_under(
+    limits: SuffixLimits,
+    write: BlockWrite,
+    (start, blocks, end): (u64, u64, u64),
+) -> SuffixLog {
     let layout = Layout {
         units: FIRST_SLOT_UNIT + blocks,
         slots: 0,
@@ -75,7 +84,7 @@ fn opened(write: BlockWrite, (start, blocks, end): (u64, u64, u64)) -> SuffixLog
     let mut log = SuffixLog::default();
     log.seals(write);
     let crc = (Crc32c::detect(), shard());
-    assert!(log.open(crc, (LIMITS, &layout), suffix, FLOOR));
+    assert!(log.open(crc, (limits, &layout), suffix, FLOOR));
     assert_eq!(log.block_write(), write);
     log
 }
@@ -157,6 +166,10 @@ fn bounds_are_admitted_from_a_margin_of_five_blocks_and_a_step_of_six() {
         },
         SuffixLimits {
             oldest_ns: LIMITS.flush_ns,
+            ..LIMITS
+        },
+        SuffixLimits {
+            gather_ns: LIMITS.oldest_ns,
             ..LIMITS
         },
     ];
@@ -339,6 +352,91 @@ fn at_a_margin_of_the_widest_span_each_refusal_for_a_bound_finds_its_signal_up()
                 due && bound.refusals().contains(&first),
                 "{write:?} {bound:?}: the fill's first refusal {first:?}, its signal {due}"
             );
+        }
+    }
+}
+
+/// Limits under which eight blocks may stand above the certified end, so an open block has too little room from
+/// four blocks down.
+const GATHERING: SuffixLimits = SuffixLimits {
+    flush_ns: 10,
+    queue_blocks: 8,
+    oldest_ns: 1_000_000,
+    gather_ns: 1_000,
+    uncertified: 8,
+};
+
+fn narrow(at: u64) -> Record {
+    Record::Insert(wide(0, 8 * at, 1))
+}
+
+/// The open block of `log` stays open one nanosecond under `age` and is sealed at `age`, behind its record's append
+/// at `now`; the block is then written.
+fn sealed_at(log: &mut SuffixLog, now: u64, age: u64, case: &str) {
+    let head = log.head();
+    assert_eq!(log.append(now, &narrow(head)), Ok(position(head, 0)));
+    assert_eq!(log.due(), Some(now + age), "{case}: head {head}");
+    log.flush_due(now + age - 1);
+    assert_eq!(take(log), None, "{case}: head {head} under its age");
+    log.flush_due(now + age);
+    let lsn = take(log).map(|(lsn, _)| lsn);
+    assert_eq!(lsn, Some(head), "{case}: head {head} at its age");
+    log.written(head);
+    assert_eq!((log.head(), log.durable()), (head + 1, head + 1));
+}
+
+#[test]
+fn an_open_block_with_half_the_uncertified_blocks_of_room_or_fewer_is_sealed_at_the_gather_age() {
+    // The log admits appends below LSN 11, eight blocks from its start at LSN 3: the blocks from LSN 7 on have
+    // four blocks of room or fewer.
+    for (gather_ns, short) in [(1_000, 1_000), (0, 10), (9, 10), (10, 10), (11, 11)] {
+        let limits = SuffixLimits {
+            gather_ns,
+            ..GATHERING
+        };
+        for write in FORMS {
+            let case = format!("gather {gather_ns} {write:?}");
+            let mut log = opened_under(limits, write, (3, 40, 11));
+            let mut now = 0;
+            for age in [10, 10, 10, 10, short, short, short, short] {
+                sealed_at(&mut log, now, age, &case);
+                now += 10_000;
+            }
+            let past = log.append(now, &narrow(11));
+            assert_eq!(past, Err(SuffixRefusal::Reserved), "{case}");
+        }
+    }
+}
+
+#[test]
+fn a_block_held_for_its_room_is_due_at_the_flush_age_once_the_reserved_and_the_certified_end_both_give_it_room()
+ {
+    for write in FORMS {
+        for certified_first in [true, false] {
+            let case = format!("{write:?}, the certified end first: {certified_first}");
+            let mut log = opened_under(GATHERING, write, (3, 40, 11));
+            let mut now = 0;
+            for _ in 3..7 {
+                sealed_at(&mut log, now, 10, &case);
+                now += 10_000;
+            }
+            assert_eq!(log.append(now, &narrow(7)), Ok(position(7, 0)));
+            assert_eq!(log.due(), Some(now + 1_000), "{case}");
+            // One end alone leaves the block four blocks under the other.
+            match certified_first {
+                true => log.certified(7),
+                false => log.extend(15),
+            }
+            assert_eq!(log.due(), Some(now + 1_000), "{case}");
+            log.flush_due(now + 999);
+            assert_eq!(take(&mut log), None, "{case}");
+            match certified_first {
+                true => log.extend(15),
+                false => log.certified(7),
+            }
+            assert_eq!(log.due(), Some(now + 10), "{case}");
+            log.flush_due(now + 999);
+            assert_eq!(take(&mut log).map(|(lsn, _)| lsn), Some(7), "{case}");
         }
     }
 }

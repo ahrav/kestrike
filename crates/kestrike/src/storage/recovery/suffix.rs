@@ -42,6 +42,16 @@
 //! - HOLD-UNTIL-DURABLE, the caller's obligation: an append returns the position of its record's last block, and the
 //!   caller holds a retired slot until [`reusable`](super::reusable) admits that position against
 //!   [`durable`](SuffixLog::durable). A refused removal removes nothing, so its entry stays live.
+//! - GATHER: an open block that stands within half of `uncertified` blocks of the end the log admits appends
+//!   below, the lower of the reserved end and the certified end plus `uncertified`, is sealed by age once its
+//!   oldest record reaches the greater of `flush_ns` and `gather_ns`, so the records that arrive while a store step
+//!   is awaited share the blocks that are left. A block that fills is sealed where it fills, and a cut seals the
+//!   open block where it is taken, at any room. The room of an open block only grows: the head passes a block
+//!   when the block is sealed, and the two ends only rise. Each rise is made through `Storage::with_suffix`,
+//!   whose wake reads [`due`](SuffixLog::due) again, so a block held for its room is due at its flush age once the
+//!   room is back. This is the dispatch rule of a freight consolidation by quantity and time, a load held for a
+//!   full vehicle or a latest hour (Higginson and Bookbinder, *Policy Recommendations for a Shipment-Consolidation
+//!   Program*, Journal of Business Logistics, 1994), with the later hour kept for the vehicles a shortage leaves.
 
 use std::collections::VecDeque;
 
@@ -73,12 +83,15 @@ use crate::failover::records::{Layout, Suffix};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SuffixLimits {
     /// With the sealed queue empty, `flush_due` seals the open block when its oldest record reaches or exceeds
-    /// `flush_ns` nanoseconds of age.
+    /// `flush_ns` nanoseconds of age, or the age GATHER gives a block short of room.
     pub flush_ns: u64,
     /// Most blocks not yet durable, the open block included.
     pub queue_blocks: usize,
-    /// An append is refused while a block older than this is not durable; above `flush_ns`.
+    /// An append is refused while a block older than this is not durable; above `flush_ns` and `gather_ns`.
     pub oldest_ns: u64,
+    /// The age at which `flush_due` seals an open block short of room (GATHER), where it is above `flush_ns`; at or
+    /// below `flush_ns`, zero included, every open block is sealed at `flush_ns`.
+    pub gather_ns: u64,
     /// Most blocks above the certified end: an append whose last block would lie at or past the certified end plus
     /// this is refused, so the acknowledged records a replay could count as an unflushed tail stay bounded.
     pub uncertified: u64,
@@ -86,7 +99,19 @@ pub struct SuffixLimits {
 
 impl SuffixLimits {
     pub fn bounded(&self) -> bool {
-        self.queue_blocks > 0 && self.uncertified > 0 && self.oldest_ns > self.flush_ns
+        self.queue_blocks > 0
+            && self.uncertified > 0
+            && self.oldest_ns > self.flush_ns.max(self.gather_ns)
+    }
+
+    /// The age at which an open block with `room` blocks from the head to the end the log admits appends below is
+    /// sealed (GATHER): `flush_ns` with more than half of `uncertified` blocks of room, and the greater of `flush_ns`
+    /// and `gather_ns` with that many or fewer.
+    fn seal_ns(&self, room: u64) -> u64 {
+        match room <= self.uncertified / 2 {
+            true => self.flush_ns.max(self.gather_ns),
+            false => self.flush_ns,
+        }
     }
 }
 
@@ -170,9 +195,9 @@ pub struct SuffixLog {
     /// by [`hold`](Self::hold), and cleared by [`require`](Self::require) and an open, whose requirement outlasts
     /// the pass.
     held: bool,
-    /// The region's `J`, its first prefix unit, `9 + K·S`, and the flush interval, kept after a close so sealed
-    /// blocks keep draining at the same pace.
-    region: (u64, u64, u64),
+    /// The region's `J` and the flush interval, kept after a close so sealed blocks keep draining at the same
+    /// pace.
+    region: (u64, u64),
     /// The block identity's crc and shard, kept after a close so the sealed blocks still encode.
     identity: Option<(Crc32c, Shard)>,
     /// The layout the log opened over, whose delta region maps each block to its prefix unit; kept after a close,
@@ -247,7 +272,7 @@ impl SuffixLog {
             self.open = Some((limits, j));
             (self.required, self.held) = (true, false);
             self.session = suffix.session;
-            self.region = (j, layout.units - j, limits.flush_ns);
+            self.region = (j, limits.flush_ns);
             self.identity = Some((crc, shard));
             self.layout = Some(*layout);
         }
@@ -469,21 +494,23 @@ impl SuffixLog {
         self.outstanding.is_none() && !self.sealed.is_empty()
     }
 
-    /// The prefix unit that holds LSN `lsn`: `9 + K·S + lsn mod J`; `None` for a log that never opened.
+    /// The prefix unit that holds LSN `lsn`: `9 + K·S + lsn mod J`, where the region's first unit `9 + K·S` stands
+    /// `J` under the units of the layout the log keeps; `None` for a log that never opened.
     pub fn unit(&self, lsn: u64) -> Option<u64> {
-        let (j, first, _) = self.region;
-        (j > 0).then(|| first + lsn % j)
+        let (j, _) = self.region;
+        let layout = self.layout.filter(|_| j > 0)?;
+        Some(layout.units - j + lsn % j)
     }
 
     /// When the delta writer must next look at the log: now for a sealed block waiting for its write, the open
-    /// block's flush time once it holds records, and `None` while the log holds no record or only the outstanding
+    /// block's seal time once it holds records, and `None` while the log holds no record or only the outstanding
     /// write, whose terminal wakes the writer.
     pub fn due(&self) -> Option<u64> {
         if self.pending() {
             return Some(0);
         }
         self.opened
-            .map(|opened| opened.saturating_add(self.flush_ns()))
+            .map(|opened| opened.saturating_add(self.seal_ns()))
     }
 
     /// A checkpoint is due when advancing the floor could relieve either bound. The capacity bound applies when the
@@ -504,7 +531,7 @@ impl SuffixLog {
 
     /// The flush interval, `0` for a log that never opened; a close keeps it.
     pub fn flush_ns(&self) -> u64 {
-        self.region.2
+        self.region.1
     }
 
     #[cfg(test)]
@@ -707,15 +734,26 @@ impl SuffixLog {
         self.collect(self.opened.unwrap_or_default());
     }
 
-    /// Seals the open block when its oldest record has waited the flush interval and no sealed block awaits
-    /// durability.
+    /// Seals the open block when its oldest record has waited its seal age and no sealed block awaits durability.
     pub fn flush_due(&mut self, now: u64) {
-        if let (Some((limits, _)), Some(opened)) = (self.open, self.opened)
+        if let Some(opened) = self.opened
+            && self.open.is_some()
             && self.sealed.is_empty()
-            && now.saturating_sub(opened) >= limits.flush_ns
+            && now.saturating_sub(opened) >= self.seal_ns()
         {
             self.seal();
         }
+    }
+
+    /// The age at which the open block is sealed: the limits' age for the blocks from the head to the lower of the
+    /// reserved end and the certified end plus `uncertified` (GATHER), and the flush interval for a log whose
+    /// admission is closed.
+    fn seal_ns(&self) -> u64 {
+        let Some((limits, _)) = self.open else {
+            return self.flush_ns();
+        };
+        let admitted = self.certified.saturating_add(limits.uncertified);
+        limits.seal_ns(self.reserved.min(admitted).saturating_sub(self.head))
     }
 
     /// The blocks awaiting durability, the open block counted once it holds a record, and the open block's bytes.

@@ -2990,6 +2990,7 @@ fn open_suffix(log: &mut super::suffix::SuffixLog) {
         flush_ns: 1,
         queue_blocks: 8,
         oldest_ns: 2,
+        gather_ns: 0,
         uncertified: 1 << 20,
     };
     let suffix = crate::failover::records::Suffix {

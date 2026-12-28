@@ -70,6 +70,7 @@ pub(in crate::storage::volume) const SUFFIX_LIMITS: SuffixLimits = SuffixLimits 
     flush_ns: 0,
     queue_blocks: 8,
     oldest_ns: 1 << 40,
+    gather_ns: 0,
     uncertified: 16,
 };
 
@@ -1085,6 +1086,7 @@ pub(crate) fn append_suffix_to(
         flush_ns: 1,
         queue_blocks: 8,
         oldest_ns: 1 << 40,
+        gather_ns: 0,
         uncertified: 1 << 40,
     };
     let mut log = SuffixLog::default();

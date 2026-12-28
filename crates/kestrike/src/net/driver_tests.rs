@@ -4789,6 +4789,7 @@ fn open_log(scene: &Scene<'_, '_>) {
         flush_ns: 1 << 40,
         queue_blocks: 8,
         oldest_ns: 1 << 41,
+        gather_ns: 0,
         uncertified: 16,
     };
     let layout = crate::failover::sim::layout();

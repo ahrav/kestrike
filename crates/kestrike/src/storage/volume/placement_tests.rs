@@ -1343,6 +1343,7 @@ fn checkpoint_units_wait_for_the_recovery_io_share_and_still_verify() {
         flush_ns: 1,
         queue_blocks: 4,
         oldest_ns: 1 << 40,
+        gather_ns: 0,
         uncertified: 1 << 40,
     };
     let recorded = crate::failover::records::Suffix {
@@ -1504,6 +1505,7 @@ fn suffix_blocks_keep_their_reserve_while_checkpoint_units_take_the_bulk_room() 
             flush_ns: 10,
             queue_blocks: 4,
             oldest_ns: 30,
+            gather_ns: 0,
             uncertified: 1 << 40,
         };
         let recorded = crate::failover::records::Suffix {

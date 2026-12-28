@@ -857,6 +857,7 @@ fn an_open_suffix_log_gives_the_entry_its_backlog() {
             flush_ns: 0,
             queue_blocks: 8,
             oldest_ns: 1 << 40,
+            gather_ns: 0,
             uncertified: 16,
         };
         let own = Suffix {

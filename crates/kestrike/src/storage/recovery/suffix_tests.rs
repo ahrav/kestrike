@@ -30,6 +30,7 @@ const LIMITS: SuffixLimits = SuffixLimits {
     flush_ns: 100_000_000,
     queue_blocks: 4,
     oldest_ns: 1_000_000_000,
+    gather_ns: 0,
     uncertified: 1 << 40,
 };
 
@@ -72,7 +73,8 @@ pub(super) fn opened(
     let valid = blocks > 0
         && limits.queue_blocks > 0
         && limits.uncertified > 0
-        && limits.oldest_ns > limits.flush_ns;
+        && limits.oldest_ns > limits.flush_ns
+        && limits.oldest_ns > limits.gather_ns;
     assert_eq!(opened, valid, "open reports whether admission opened");
     log
 }
@@ -198,6 +200,13 @@ fn limits_with_no_queue_or_region_or_a_stall_bound_within_the_flush_interval_lea
         (
             SuffixLimits {
                 oldest_ns: LIMITS.flush_ns,
+                ..LIMITS
+            },
+            10,
+        ),
+        (
+            SuffixLimits {
+                gather_ns: LIMITS.oldest_ns,
                 ..LIMITS
             },
             10,
@@ -2152,6 +2161,7 @@ fn a_tenure_s_parts_end_at_the_room_of_1_027_blocks_and_a_record_past_it_is_refu
         flush_ns: 1,
         queue_blocks: 8,
         oldest_ns: 1 << 40,
+        gather_ns: 0,
         uncertified: 1 << 40,
     };
     let cap = 1_027 * 3_980_u64;
@@ -2249,6 +2259,7 @@ fn a_settled_floor_releases_the_bytes_below_each_cut_it_reaches_and_no_others() 
         flush_ns: 1,
         queue_blocks: 8,
         oldest_ns: 1 << 40,
+        gather_ns: 0,
         uncertified: 1 << 40,
     };
     assert_eq!((room(), super::delta::payload_cap()), (3_980, 4_087_460));

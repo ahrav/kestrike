@@ -193,6 +193,7 @@ pub(crate) fn bounds() -> SuffixBounds {
             flush_ns: 1,
             queue_blocks: 8,
             oldest_ns: 1 << 40,
+            gather_ns: 0,
             uncertified: 16,
         },
         step: 6,

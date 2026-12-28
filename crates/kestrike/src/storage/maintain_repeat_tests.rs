@@ -732,6 +732,7 @@ fn a_batch_behind_a_large_shortage_leaves_half_the_suffix_queue_to_finished_fill
         flush_ns: 0,
         queue_blocks: QUEUE,
         oldest_ns: 1 << 40,
+        gather_ns: 0,
         uncertified: 16,
     };
     let own = Suffix {
