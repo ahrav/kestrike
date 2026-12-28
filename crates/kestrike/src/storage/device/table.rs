@@ -864,6 +864,10 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         }
     }
 
+    pub fn writes_apart(&self) -> bool {
+        self.disk.writes_apart()
+    }
+
     pub fn geometry(&self) -> ValidDeviceGeometry {
         self.geometry
     }
@@ -916,7 +920,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         buffer: Buffer<'a>,
         device: DeviceRange,
     ) -> Result<CommandToken, Rejected<'a>> {
-        self.submit_command(Operation::Read, buffer, device, None)
+        self.submit_command(Operation::Read, buffer, device, None, false)
     }
 
     /// Submits a write of the start of `buffer` to `device`.
@@ -930,7 +934,16 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         buffer: Buffer<'a>,
         device: DeviceRange,
     ) -> Result<CommandToken, Rejected<'a>> {
-        self.submit_command(Operation::Write, buffer, device, None)
+        self.submit_command(Operation::Write, buffer, device, None, false)
+    }
+
+    #[inline]
+    pub fn submit_write_apart(
+        &mut self,
+        buffer: Buffer<'a>,
+        device: DeviceRange,
+    ) -> Result<CommandToken, Rejected<'a>> {
+        self.submit_command(Operation::Write, buffer, device, None, true)
     }
 
     pub fn submit_write_list(
@@ -1150,6 +1163,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
             buffer,
             DeviceRange::new(0, 4096).expect("one aligned block"),
             Some(command),
+            false,
         ) {
             Ok(token) => {
                 self.reservation_tick = Some(ordinal);
@@ -1322,6 +1336,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         buffer: Buffer<'a>,
         device: DeviceRange,
         reservation_command: Option<ReservationCommand>,
+        apart: bool,
     ) -> Result<CommandToken, Rejected<'a>> {
         let reservation = reservation_command.is_some();
         let len = if let Some(command) = reservation_command {
@@ -1414,6 +1429,9 @@ impl<'a, D: Disk> CommandTable<'a, D> {
                 Some(command) => self.disk.submit_reservation(token, command, memory),
                 None => match op {
                     Operation::Read => self.disk.submit_read(token, device, memory),
+                    Operation::Write if apart => {
+                        self.disk.submit_write_apart(token, device, memory)
+                    }
                     Operation::Write => self.disk.submit_write(token, device, memory),
                 },
             }

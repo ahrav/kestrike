@@ -390,6 +390,10 @@ unsafe impl<D: Disk> Disk for Barred<D> {
     fn attach_facts(&self) -> Option<&AttachFacts> {
         self.disk.attach_facts()
     }
+
+    fn writes_apart(&self) -> bool {
+        self.disk.writes_apart()
+    }
 }
 
 /// `alone` returns the Report's sole registrant if it holds a type-2 reservation under a host identifier other

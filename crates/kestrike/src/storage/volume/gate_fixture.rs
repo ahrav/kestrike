@@ -912,6 +912,21 @@ unsafe impl Disk for Reserving {
         accepted
     }
 
+    unsafe fn submit_write_apart(
+        &mut self,
+        token: CommandToken,
+        device: DeviceRange,
+        memory: DmaRange,
+    ) -> Result<(), SubmitRefusal> {
+        self.medium_submitted()?;
+        // SAFETY: The caller satisfies `inner.submit_write_apart`'s preconditions because the wrapper forwards `token`, `device`, and `memory` unchanged.
+        let accepted = unsafe { self.inner.submit_write_apart(token, device, memory) };
+        if accepted.is_ok() {
+            self.mark_unrung(token);
+        }
+        accepted
+    }
+
     unsafe fn submit_write_list(
         &mut self,
         token: CommandToken,
@@ -1089,6 +1104,10 @@ unsafe impl Disk for Reserving {
 
     fn attach_facts(&self) -> Option<&AttachFacts> {
         self.inner.attach_facts()
+    }
+
+    fn writes_apart(&self) -> bool {
+        self.inner.writes_apart()
     }
 }
 

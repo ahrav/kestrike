@@ -84,6 +84,17 @@ unsafe impl<D: Disk> Disk for Capped<D> {
         unsafe { self.disk.submit_write(token, device, memory) }
     }
 
+    unsafe fn submit_write_apart(
+        &mut self,
+        token: CommandToken,
+        device: DeviceRange,
+        memory: DmaRange,
+    ) -> Result<(), SubmitRefusal> {
+        self.admit(device)?;
+        // SAFETY: For an admitted `device`, the caller must satisfy the inner driver's `submit_write_apart` preconditions for the unchanged `token`, `device`, and `memory`.
+        unsafe { self.disk.submit_write_apart(token, device, memory) }
+    }
+
     unsafe fn submit_write_list(
         &mut self,
         token: CommandToken,
@@ -135,5 +146,9 @@ unsafe impl<D: Disk> Disk for Capped<D> {
 
     fn attach_facts(&self) -> Option<&AttachFacts> {
         self.disk.attach_facts()
+    }
+
+    fn writes_apart(&self) -> bool {
+        self.disk.writes_apart()
     }
 }

@@ -2629,6 +2629,10 @@ unsafe impl<D: Disk> Disk for HoldAt<D> {
     fn attach_facts(&self) -> Option<&AttachFacts> {
         self.disk.attach_facts()
     }
+
+    fn writes_apart(&self) -> bool {
+        self.disk.writes_apart()
+    }
 }
 
 /// The gated owner's second adapter. It hands the cache the driver of its inner adapter with [`HoldAt`] inside the

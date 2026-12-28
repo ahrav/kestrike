@@ -407,6 +407,34 @@ fn a_write_leaves_the_first_pair_only_once_it_is_full_and_the_depth_is_both_pair
 }
 
 #[test]
+fn a_write_sent_apart_takes_the_last_pair_while_it_has_room_and_a_write_s_place_once_it_is_full() {
+    let apart = |disk: &mut SpdkDisk<'_, Scripted>, token: u64, pages: &mut [u8]| {
+        let at = usize::try_from(token).unwrap() * PAGE;
+        let page = &mut pages[at..at + PAGE];
+        let memory = DmaRange::new(NonNull::from(page).cast(), at, PAGE as u32);
+        let device = DeviceRange::new(0, PAGE as u32).unwrap();
+        unsafe { disk.submit_write_apart(CommandToken::from_raw(token), device, memory) }
+            .map_err(|refusal| refusal.reason)
+    };
+    let mut pages = vec![0u8; 13 * PAGE];
+    let mut disk = driver("scripted:pairs-apart", limits_of(8, 100, 2), 2, &mut pages);
+    assert!(disk.writes_apart(), "two pairs: a queue apart");
+    assert_eq!(submit(&mut disk, Kind::Write, 0, &mut pages), Ok(()));
+    for token in 1..8 {
+        assert_eq!(apart(&mut disk, token, &mut pages), Ok(()));
+    }
+    assert_eq!(
+        placed(),
+        [0, 1, 1, 1, 1, 1, 1, 0],
+        "six writes sent apart fill the last pair of 6 commands, and the seventh takes a write's place"
+    );
+    let mut disk = driver("scripted:pairs-one", limits_of(8, 100, 1), 1, &mut pages);
+    assert!(!disk.writes_apart(), "one pair: no queue apart");
+    assert_eq!(apart(&mut disk, 0, &mut pages), Ok(()));
+    assert_eq!(placed(), [0]);
+}
+
+#[test]
 fn a_pick_polls_each_pair_that_has_a_command_out_from_a_start_that_turns_and_no_other_pair() {
     let mut pages = vec![0u8; 4 * PAGE];
     let mut disk = driver("scripted:pairs-polled", limits_of(8, 10, 2), 2, &mut pages);

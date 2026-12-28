@@ -298,6 +298,23 @@ pub unsafe trait Disk {
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal>;
 
+    /// # Safety
+    ///
+    /// As for [`submit_write`](Self::submit_write).
+    ///
+    /// # Errors
+    ///
+    /// As for [`submit_write`](Self::submit_write).
+    unsafe fn submit_write_apart(
+        &mut self,
+        token: CommandToken,
+        device: DeviceRange,
+        memory: DmaRange,
+    ) -> Result<(), SubmitRefusal> {
+        // SAFETY: The caller satisfies `submit_write`'s preconditions for the unchanged `token`, `device`, and `memory`.
+        unsafe { self.submit_write(token, device, memory) }
+    }
+
     /// The driver submits `pieces` in order as one nonblocking write to `device`. The default implementation refuses the command with `RefusalReason::Unsupported`.
     ///
     /// # Safety
@@ -409,6 +426,11 @@ pub unsafe trait Disk {
     /// An implementation reads only data it owns and stays callable after a stop: `CommandTable::attach_facts` calls it in every admission state, a proven stop included.
     fn attach_facts(&self) -> Option<&AttachFacts> {
         None
+    }
+
+    /// Returns `true` when [`submit_write_apart`](Self::submit_write_apart) and [`submit_write`](Self::submit_write) use separate queues.
+    fn writes_apart(&self) -> bool {
+        false
     }
 }
 

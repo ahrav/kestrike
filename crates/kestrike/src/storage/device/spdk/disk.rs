@@ -503,6 +503,13 @@ impl Drop for Custody<'_> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Data {
+    Read,
+    Write,
+    WriteApart,
+}
+
 fn refusal(reason: RefusalReason, code: Option<i32>) -> SubmitRefusal {
     SubmitRefusal { reason, code }
 }
@@ -2664,7 +2671,7 @@ impl<N: Native> SpdkDisk<'_, N> {
         // SAFETY: no reference to the buffer's bytes forms until its terminal is picked below. `buffer` stays out of
         // its pool on every exit between the submit and that terminal: the `Lost` and `Timeout` returns and an
         // unwind out of the submit or out of a pick.
-        if let Err(refused) = unsafe { self.submit(false, CANARY, device, memory, true) } {
+        if let Err(refused) = unsafe { self.submit(Data::Read, CANARY, device, memory, true) } {
             drop(ManuallyDrop::into_inner(buffer));
             return Err(CanaryError::Refused(refused));
         }
@@ -2703,7 +2710,7 @@ impl<N: Native> SpdkDisk<'_, N> {
     #[inline(always)]
     unsafe fn submit(
         &mut self,
-        write: bool,
+        data: Data,
         token: CommandToken,
         device: DeviceRange,
         memory: DmaRange,
@@ -2732,7 +2739,7 @@ impl<N: Native> SpdkDisk<'_, N> {
             }
         }
         // SAFETY: The caller keeps `memory` exclusive to the device until the terminal or a proven stop. The checks above validate the transfer limits and, when `canary` is false, containment within the registered range.
-        unsafe { self.issue(write, token, device, memory) }
+        unsafe { self.issue(data, token, device, memory) }
     }
 
     #[cold]
@@ -2751,15 +2758,17 @@ impl<N: Native> SpdkDisk<'_, N> {
     #[inline(always)]
     unsafe fn issue(
         &mut self,
-        write: bool,
+        data: Data,
         token: CommandToken,
         device: DeviceRange,
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal> {
         let limits = self.limits;
-        let taken = match write {
-            true => self.staging().accept(token.raw()),
-            false => (self.staging()).accept_read(token.raw(), (device.start(), device.end())),
+        let write = data != Data::Read;
+        let taken = match data {
+            Data::Write => self.staging().accept(token.raw()),
+            Data::WriteApart => self.staging().accept_apart(token.raw()),
+            Data::Read => (self.staging()).accept_read(token.raw(), (device.start(), device.end())),
         };
         let index = taken.ok_or(refusal(RefusalReason::QueueFull, None))?;
         let placed = self.staging().placed(index);
@@ -3101,7 +3110,7 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal> {
         // SAFETY: the caller's contract.
-        unsafe { self.submit(false, token, device, memory, false) }
+        unsafe { self.submit(Data::Read, token, device, memory, false) }
     }
 
     unsafe fn submit_write(
@@ -3111,7 +3120,17 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal> {
         // SAFETY: the caller's contract.
-        unsafe { self.submit(true, token, device, memory, false) }
+        unsafe { self.submit(Data::Write, token, device, memory, false) }
+    }
+
+    unsafe fn submit_write_apart(
+        &mut self,
+        token: CommandToken,
+        device: DeviceRange,
+        memory: DmaRange,
+    ) -> Result<(), SubmitRefusal> {
+        // SAFETY: The caller keeps `memory` exclusive to the device until the command reaches a terminal state or the caller has proof that the device stopped.
+        unsafe { self.submit(Data::WriteApart, token, device, memory, false) }
     }
 
     unsafe fn submit_write_list(
@@ -3260,6 +3279,10 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
 
     fn attach_facts(&self) -> Option<&AttachFacts> {
         Some(&self.facts)
+    }
+
+    fn writes_apart(&self) -> bool {
+        self.pairs.len() > 1
     }
 
     /// Starts the controller disable on the first call, reporting `Failed`

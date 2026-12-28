@@ -317,7 +317,6 @@ struct Staging<'a> {
     set: WriteSet,
     /// The extent the staged segments belong to.
     locator: ExtentLocator,
-    /// Segment 0: the header's bytes and the first payload bytes, submitted last.
     first: First<'a>,
     /// The later segment being filled, or full and waiting for its submit.
     current: Option<Buffer<'a>>,
@@ -934,24 +933,31 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         let unit = IO_UNIT as u32;
         let (offset, span) = piece.span();
         let whole = offset.is_multiple_of(unit) && span.is_multiple_of(unit);
+        if self.received == 0 && Cut::of(&self.extent.layout, volume).page > 0 {
+            let free = [volume.acquire_write_buffer(), volume.acquire_write_buffer()];
+            let free = free.iter().filter(|buffer| buffer.is_ok()).count();
+            if free < 1 + usize::from(self.staging.is_none()) {
+                return Err((piece, ReceiveError::PoolExhausted));
+            }
+        }
         if self.received == 0 || !whole || volume.joins_writes() {
             return self.copy_lent(volume, piece, checksum, budget);
         }
         if let Err(refusal) = self.receive_piece(volume, &[], None, budget) {
             return Err((piece, refusal));
         }
-        let segment = volume.segment_len() as u64;
         let extent = self.extent;
         let layout = &extent.layout;
+        let cut = Cut::of(layout, volume);
         let at = layout.header_bytes() as u64 + self.received - extent.offset;
         let Some(staging) = self.staging.as_mut() else {
             unreachable!("the first fragment staged the fill")
         };
         let mut index = staging.index;
-        if at == segment_end(layout, segment, index) {
+        if at == cut.end(layout, index) {
             index += 1;
         }
-        let within = (at - index * segment) as u32;
+        let within = (at - cut.start(index)) as u32;
         let kind = usize::from(index > 0);
         let (set, run) = (staging.set, staging.lent[kind]);
         if run.len > 0 && run.at + run.len != within {
@@ -985,7 +991,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         run.len += span;
         self.received += len as u64;
         let received = self.received - extent.offset;
-        if at + len as u64 == segment_end(layout, segment, index)
+        if at + len as u64 == cut.end(layout, index)
             && flush(
                 staging,
                 &mut self.reservation,
@@ -1100,14 +1106,13 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
                 volume.crc(),
             ));
         }
-        let segment = volume.segment_len() as u64;
         // A later segment submits once full, so a staged buffer is retried only when its segment ended at `at`; the first segment submits once the extent's payload is complete.
         {
             let (extent, staging) = (self.extent, self.staging.as_mut().expect("staged above"));
             let received = self.received - extent.offset;
             let at = extent.layout.header_bytes() as u64 + received;
             if (staging.current.is_some()
-                && at == segment_end(&extent.layout, segment, staging.index))
+                && at == Cut::of(&extent.layout, volume).end(&extent.layout, staging.index))
                 || received == extent.layout.payload_len()
             {
                 flush(
@@ -1140,13 +1145,14 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
             }
             let (extent, staging) = (self.extent, self.staging.as_mut().expect("staged above"));
             let layout = &extent.layout;
+            let cut = Cut::of(layout, volume);
             let received = self.received - extent.offset;
             let at = layout.header_bytes() as u64 + received;
             let mut index = staging.index;
-            let mut end = segment_end(layout, segment, index);
+            let mut end = cut.end(layout, index);
             if at == end {
                 index += 1;
-                end = segment_end(layout, segment, index);
+                end = cut.end(layout, index);
             }
             if index > 0 && staging.current.is_none() {
                 match volume.acquire_write_buffer() {
@@ -1157,7 +1163,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
             }
             staging.index = index;
             let count = ((end - at) as usize).min(input.len() - taken);
-            let offset = (at - index * segment) as usize;
+            let offset = (at - cut.start(index)) as usize;
             match &mut unfolded {
                 None => fold(
                     staging,
@@ -1288,8 +1294,46 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
     }
 }
 
-fn segment_end(layout: &RecordLayout, segment: u64, index: u64) -> u64 {
-    ((index + 1) * segment).min(layout.record_len())
+#[derive(Clone, Copy)]
+struct Cut {
+    segment: u64,
+    page: u64,
+}
+
+impl Cut {
+    fn of<P: Platform, D: Disk>(layout: &RecordLayout, volume: &Volume<'_, '_, P, D>) -> Self {
+        let segment = volume.segment_len() as u64;
+        let page = (layout.header_bytes() as u64).next_multiple_of(IO_UNIT as u64);
+        let apart = volume.writes_apart()
+            && !volume.joins_writes()
+            && layout.record_len() > segment
+            && page < segment;
+        Cut {
+            segment,
+            page: if apart { page } else { 0 },
+        }
+    }
+
+    fn start(&self, index: u64) -> u64 {
+        match (self.page, index) {
+            (0, _) => index * self.segment,
+            (_, 0) => 0,
+            (page, 1) => page,
+            (_, _) => (index - 1) * self.segment,
+        }
+    }
+
+    fn bound(&self, index: u64) -> u64 {
+        match (self.page, index) {
+            (0, _) => (index + 1) * self.segment,
+            (page, 0) => page,
+            (_, _) => index * self.segment,
+        }
+    }
+
+    fn end(&self, layout: &RecordLayout, index: u64) -> u64 {
+        self.bound(index).min(layout.record_len())
+    }
 }
 
 /// Submits segment `index` from `buffer` as its write command, after zeroing the buffer from the record's last byte to the extent's end when the segment is the last one; once the submit is accepted the reservation counts as written.
@@ -1303,8 +1347,9 @@ fn submit_segment<'s, 'a, P: Platform, D: Disk>(
     budget: &mut WorkBudget,
 ) -> Result<(), (Buffer<'a>, ReceiveError)> {
     let unit = IO_UNIT as u64;
-    let start = index * volume.segment_len() as u64;
-    let end = (start + volume.segment_len() as u64).min(u64::from(locator.len_units()) * unit);
+    let cut = Cut::of(layout, volume);
+    let start = cut.start(index);
+    let end = cut.bound(index).min(u64::from(locator.len_units()) * unit);
     if let Err(short) = budget.debit_command(WorkKind::Update, 0, (end - start) as usize) {
         return Err((buffer, ReceiveError::Budget(short)));
     }
@@ -1314,6 +1359,8 @@ fn submit_segment<'s, 'a, P: Platform, D: Disk>(
     let offset = (start / unit) as u32;
     let submitted = if layout.payload_len() == 0 {
         volume.write_empty_record(set, buffer)
+    } else if cut.page > 0 && index == 0 {
+        volume.write_page(set, buffer, ((end - start) / unit) as u32)
     } else if lent.len == 0 {
         volume.write_at(set, buffer, offset)
     } else {
@@ -1481,10 +1528,10 @@ fn flush<'s, 'a, P: Platform, D: Disk>(
     budget: &mut WorkBudget,
 ) -> Result<(), ReceiveError> {
     let layout = &extent.layout;
-    let segment = volume.segment_len() as u64;
+    let cut = Cut::of(layout, volume);
     let at = layout.header_bytes() as u64 + received;
     let complete = received == layout.payload_len();
-    if at == segment_end(layout, segment, staging.index)
+    if at == cut.end(layout, staging.index)
         && let Some(current) = staging.current.take()
         && let Err((current, refusal)) = submit_segment(
             (staging.set, staging.locator),

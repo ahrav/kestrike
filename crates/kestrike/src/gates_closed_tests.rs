@@ -5778,13 +5778,22 @@ fn the_lab_door_and_the_withheld_attach_name_no_canary_and_the_test_attach_stays
         }
     }
     let untested = without(&files[DISK], excludes_non_test);
-    let submits: Vec<&[&str]> = (untested.windows(14))
+    let submits: Vec<&[&str]> = (untested.windows(16))
         .filter(|window| window[..4] == ["self", ".", "submit", "("])
         .collect();
-    assert_eq!(submits.len(), 2, "the read's and the write's submit");
+    let kinds: Vec<&[&str]> = submits.iter().map(|submit| &submit[4..7]).collect();
+    assert_eq!(
+        kinds,
+        [
+            ["Data", "::", "Read"],
+            ["Data", "::", "Write"],
+            ["Data", "::", "WriteApart"]
+        ],
+        "the read's submit, the write's and the one of a write sent apart"
+    );
     for submit in submits {
         assert_eq!(
-            submit[5..],
+            submit[7..],
             [
                 ",", "token", ",", "device", ",", "memory", ",", "false", ")"
             ],
