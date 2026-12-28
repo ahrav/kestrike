@@ -10,8 +10,8 @@ use std::sync::LazyLock;
 use sha2::{Digest, Sha256};
 
 use super::{
-    CLUSTER, CLUSTER_SHARED, COMPLETE_MISREAD, HISTORY_SHARED, ORACLE, PREFIX_MISREAD, WORLD,
-    cataloged, listing, resolve, scoped, texts,
+    CLUSTER, CLUSTER_SHARED, HISTORY_SHARED, ORACLE, WORLD, cataloged, listing, resolve, scoped,
+    texts,
 };
 use crate::oracle::guard_tests::{decoded, literal_tokens, sources};
 
@@ -22,8 +22,8 @@ type Texts = BTreeSet<String>;
 #[derive(Default)]
 struct Source {
     path: String,
-    /// The arguments of `rule!`: `Ok` holds a literal's value, and `Err` the
-    /// last name of a constant's path.
+    /// For `rule!` calls in function bodies before the `tests` cutoff, `Ok` holds the decoded literal and `Err`
+    /// holds the concatenated path tokens.
     raised: Vec<Result<String, String>>,
     constants: BTreeMap<String, Texts>,
     literals: Texts,
@@ -45,11 +45,30 @@ fn read(path: String, text: &str) -> Source {
         path,
         ..Source::default()
     };
+    let mut depth = 0_usize;
+    let (mut declared, mut body) = (None, None);
     for (at, token) in tokens.iter().enumerate() {
-        match (*token, &tokens[at + 1..]) {
-            ("RuleText", ["::", maker @ ("listed" | "unlisted"), ..]) => {
-                source.unchecked.push((*maker).to_owned());
+        match *token {
+            "{" if body.is_none() && declared == Some(depth) => {
+                body = declared.take();
+                depth += 1;
             }
+            "(" | "[" | "{" => depth += 1,
+            ")" | "]" | "}" => {
+                depth = depth.saturating_sub(1);
+                if body == Some(depth) && *token == "}" {
+                    body = None;
+                }
+            }
+            ";" if declared == Some(depth) => declared = None,
+            "fn" if body.is_none() && tokens.get(at + 1).is_some_and(|name| *name != "(") => {
+                declared = Some(depth);
+            }
+            _ => {}
+        }
+        match (*token, &tokens[at + 1..]) {
+            ("RuleText", ["::", "listed", ..]) => source.unchecked.push("listed".to_owned()),
+            ("::", ["unlisted", ..]) => source.unchecked.push("unlisted".to_owned()),
             ("cataloged", ["(", text, after, ..])
                 if decoded(text).is_some()
                     || text.starts_with(char::is_uppercase)
@@ -58,11 +77,12 @@ fn read(path: String, text: &str) -> Source {
                 source.unchecked.push((*text).to_owned());
             }
             _ if at >= tests => continue,
-            ("rule", ["!", "(", argument @ ..]) => {
+            ("rule", ["!", "(", argument @ ..]) if body.is_some() => {
                 let end = argument.iter().position(|token| *token == ")").unwrap();
-                let last = argument[..end].iter().rfind(|token| **token != ",");
-                let last = *last.expect("`rule!` takes an argument");
-                source.raised.push(decoded(last).ok_or(last.to_owned()));
+                let path = &argument[..end];
+                let path = path.strip_suffix(&[","]).unwrap_or(path);
+                let last = *path.last().expect("`rule!` takes an argument");
+                source.raised.push(decoded(last).ok_or(path.concat()));
             }
             ("const", [name, ":", "&", rest @ ..]) => {
                 let value = rest.iter().take(4).position(|token| *token == "=");
@@ -106,42 +126,62 @@ fn writes(prefix: &str, text: &str) -> bool {
 
 fn in_a_history(text: &str) -> bool {
     let histories = "net/world_tests/histories";
-    let raises = |name: &str| {
-        let name = Err(name.to_owned());
-        let mut sources = SOURCES.iter();
-        sources.any(|source| source.path.starts_with(histories) && source.raised.contains(&name))
-    };
+    let mut sources = SOURCES.iter();
     writes(histories, text)
-        || text == COMPLETE_MISREAD && raises("COMPLETE_MISREAD")
-        || text == PREFIX_MISREAD && raises("PREFIX_MISREAD")
+        || sources.any(|source| {
+            let raises = |argument| credited(&SOURCES, source, argument) == text;
+            source.path.starts_with(histories) && source.raised.iter().any(raises)
+        })
 }
 
-/// A `rule!` in a table row of these two sources names a rule; a rule counts as raised where a check raises it.
-const TABLES: [&str; 2] = ["net/world_tests/replay.rs", "net/world_tests/schedule.rs"];
+/// Returns the one text that a `rule!` argument of `source` names. The final path segment names the constant.
+/// If the immediately preceding segment is a module name other than `self`, `super`, or `crate`, `credited`
+/// searches files ending in `<module>.rs` or `<module>/mod.rs`.
+///
+/// # Panics
+///
+/// Panics unless the selected constants hold exactly one text.
+fn credited(sources: &[Source], source: &Source, argument: &Result<String, String>) -> String {
+    let path = match argument {
+        Ok(text) => return text.clone(),
+        Err(path) => path,
+    };
+    let mut names = path.rsplit("::");
+    let name = names.next().unwrap_or_default();
+    let module = names
+        .next()
+        .filter(|name| !["self", "super", "crate"].contains(name));
+    let file = |other: &&Source| {
+        let stem = other.path.strip_suffix(".rs").unwrap_or(&other.path);
+        stem.strip_suffix("/mod").unwrap_or(stem).rsplit('/').next() == module
+    };
+    let own = source.constants.get(name).filter(|_| module.is_none());
+    let found: Texts = match own {
+        Some(own) => own.clone(),
+        None => {
+            let others = sources
+                .iter()
+                .filter(|other| module.is_none() || file(other));
+            let named = others.filter_map(|other| other.constants.get(name));
+            named.flatten().cloned().collect()
+        }
+    };
+    let mut found = found.into_iter();
+    match (found.next(), found.count()) {
+        (Some(text), 0) => text,
+        (first, more) => panic!(
+            "{}: `rule!` reads {path}, which names {} literals",
+            source.path,
+            usize::from(first.is_some()) + more
+        ),
+    }
+}
 
 fn raised(sources: &[Source]) -> Texts {
     let mut raised = Texts::new();
-    let checks = |source: &&Source| !TABLES.contains(&source.path.as_str());
-    for source in sources.iter().filter(checks) {
+    for source in sources {
         for argument in &source.raised {
-            let name = match argument {
-                Ok(text) => {
-                    raised.insert(text.clone());
-                    continue;
-                }
-                Err(name) => name,
-            };
-            let all = sources.iter().filter_map(|other| other.constants.get(name));
-            let found: Texts = match source.constants.get(name) {
-                Some(own) => own.clone(),
-                None => all.flatten().cloned().collect(),
-            };
-            assert!(
-                !found.is_empty(),
-                "{}: `rule!` reads {name}, which holds no literal",
-                source.path
-            );
-            raised.extend(found);
+            raised.insert(credited(sources, source, argument));
         }
     }
     raised
@@ -156,28 +196,97 @@ fn every_cataloged_rule_is_raised() {
     assert!(unraised(&"a rule no check raises"));
     let distinct: BTreeSet<&str> = texts().collect();
     assert_eq!(distinct.len(), texts().count(), "a text is cataloged twice");
-    for table in TABLES {
-        let stands = |source: &Source| source.path == table && !source.raised.is_empty();
-        assert!(SOURCES.iter().any(stands), "{table}");
-    }
 }
 
 #[test]
 fn a_rule_in_a_table_row_alone_is_not_raised() {
-    let row = |path: &str| {
-        read(
-            path.to_owned(),
-            "const ROWS: [RuleText; 1] = [rule!(\"a row\")];",
-        )
-    };
-    for table in TABLES {
-        assert_eq!(raised(&[row(table)]), Texts::new(), "{table}");
+    let row = "const ROWS: [RuleText; 1] = [rule!(\"a row\")];";
+    let held = "impl Held { const ROW: RuleText = rule!(\"a row\"); fn row(&self); }";
+    let check =
+        "const fn check() -> Failure { Failure::Violation(Obligation::History, rule!(\"a row\")) }";
+    let named = "fn check(rows: &'static [fn() -> bool; 1]) -> RuleText { const ROW: RuleText = rule!(\"a row\"); ROW }";
+    for path in [
+        "net/world_tests/replay/check.rs",
+        "net/world_tests/replay.rs",
+    ] {
+        for table in [row, held] {
+            let read = read(path.to_owned(), table);
+            assert_eq!(raised(&[read]), Texts::new(), "{path}: {table}");
+        }
+        for check in [check, named] {
+            let read = read(path.to_owned(), &format!("{row} {check} {row}"));
+            assert_eq!(
+                raised(&[read]),
+                Texts::from(["a row".to_owned()]),
+                "{path}: {check}"
+            );
+        }
     }
-    let check = row("net/world_tests/replay/check.rs");
-    assert_eq!(
-        raised(&[row(TABLES[0]), check]),
-        Texts::from(["a row".to_owned()])
-    );
+}
+
+#[test]
+fn a_name_that_two_sources_define_credits_the_one_its_path_selects() {
+    let defined = |path: &str, text: &str| {
+        let constant = format!("pub(crate) const RULE: &str = \"{text}\";");
+        read(path.to_owned(), &constant)
+    };
+    let credit = |user: &str| {
+        let user = read("net/check.rs".to_owned(), user);
+        let sources = [
+            defined("net/one.rs", "one"),
+            defined("net/two/mod.rs", "two"),
+            user,
+        ];
+        std::panic::catch_unwind(|| raised(&sources)).map_err(|refusal| {
+            let said: &String = refusal.downcast_ref().expect("a formatted refusal");
+            said.clone()
+        })
+    };
+    let text = |text: &str| Ok(Texts::from([text.to_owned()]));
+    let refused = |path: &str, count: usize| {
+        Err(format!(
+            "net/check.rs: `rule!` reads {path}, which names {count} literals"
+        ))
+    };
+    let local = "const RULE: &str = \"local\";";
+    for (user, credited) in [
+        ("fn check() { rule!(RULE); }".to_owned(), refused("RULE", 2)),
+        (
+            "fn check() { rule!(super::RULE); }".to_owned(),
+            refused("super::RULE", 2),
+        ),
+        ("fn check() { rule!(one::RULE); }".to_owned(), text("one")),
+        (
+            "fn check() { rule!(crate::net::two::RULE,); }".to_owned(),
+            text("two"),
+        ),
+        (
+            "fn check() { rule!(three::RULE); }".to_owned(),
+            refused("three::RULE", 0),
+        ),
+        (
+            "fn check() { rule!(ABSENT); }".to_owned(),
+            refused("ABSENT", 0),
+        ),
+        (
+            format!("{local} fn check() {{ rule!(RULE); }}"),
+            text("local"),
+        ),
+        (
+            format!("{local} fn check() {{ rule!(self::RULE); }}"),
+            text("local"),
+        ),
+        (
+            format!("{local} fn check() {{ rule!(two::RULE); }}"),
+            text("two"),
+        ),
+        (
+            format!("{local} const RULE: &str = \"other\"; fn check() {{ rule!(RULE); }}"),
+            refused("RULE", 2),
+        ),
+    ] {
+        assert_eq!(credit(&user), credited, "{user}");
+    }
 }
 
 #[test]
@@ -235,6 +344,10 @@ fn a_maker_behind_a_source_s_tests_is_read_and_a_rule_there_is_not_raised() {
         let literals: Vec<&str> = source.literals.iter().map(String::as_str).collect();
         assert_eq!(literals, ["early", "late"], "{tests}");
     }
+    let renamed = "use crate::oracle::RuleText as Text; type Alias = RuleText; \
+                   fn check() { Text::unlisted(\"a\"); <Alias>::unlisted(\"b\"); }";
+    let source = read("check.rs".to_owned(), renamed);
+    assert_eq!(source.unchecked, ["unlisted", "unlisted"]);
 }
 
 #[test]
