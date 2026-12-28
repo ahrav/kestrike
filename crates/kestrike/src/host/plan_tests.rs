@@ -4703,24 +4703,36 @@ fn an_nvme_start_over_a_full_journal_holds_a_coverage_of_3_670_015_entries_in_it
     assert_eq!(more, warm, "the warm plan with one entry more");
 }
 
-/// A fresh tenure of `clients` clients over six keys of the plan's owner. The first client publishes four
-/// objects. Each client then keeps `places` GETs of those objects in flight for 400 rounds, and the tenure
-/// stops once each GET sent has ended. Returns each client's ends and the most GETs it held in flight at the
-/// end of a round.
-fn gets_in_flight(clients: u8, places: usize) -> (Vec<Vec<Fetched>>, Vec<usize>) {
+/// A GET's end beside the bytes its client took of it.
+type Read = (Fetched, usize);
+
+/// The sizing of the GET cases and the length of their objects: six keys of 1,024 bytes.
+fn small() -> (Config, usize) {
+    (six_keys(), 1024)
+}
+
+/// A fresh tenure of `clients` clients over `sized`'s six keys of the plan's owner. The first client publishes
+/// four objects of `len` bytes. Each client then keeps `places` GETs of those objects in flight for 400
+/// rounds, and the tenure stops once each GET sent has ended. Returns each client's ends, each beside the
+/// bytes its client took, and the most GETs the client held in flight at the end of a round.
+fn gets_in_flight(
+    clients: u8,
+    places: usize,
+    (sized, len): (Config, usize),
+) -> (Vec<Vec<Read>>, Vec<usize>) {
     let peers = usize::from(clients);
     let crowd = crowd(clients);
     let config = Config {
         clients: crowd.clients,
         put: crowd.put,
-        ..six_keys()
+        ..sized
     };
     let plan = planned(&config).expect("the configuration plans");
     let volume = Volume::fresh(&plan, config.volume_bytes);
-    let object = vec![0x5A_u8; 1024];
+    let object = vec![0x5A_u8; len];
     let (mut upload, mut published, mut rounds) = (None, 0_u8, 0_u32);
-    let mut flights: Vec<Vec<RequestId>> = vec![Vec::new(); peers];
-    let mut ends: Vec<Vec<Fetched>> = vec![Vec::new(); peers];
+    let mut flights: Vec<Vec<(RequestId, usize)>> = vec![Vec::new(); peers];
+    let mut ends: Vec<Vec<Read>> = vec![Vec::new(); peers];
     let (mut sent, mut peaks) = (0_u8, vec![0_usize; peers]);
     let script = &mut |round: &mut Round<'_, '_>| {
         if published < 4 {
@@ -4734,11 +4746,13 @@ fn gets_in_flight(clients: u8, places: usize) -> (Vec<Vec<Fetched>>, Vec<usize>)
         let sending = rounds <= 400;
         for (peer, client) in round.clients.iter_mut().enumerate() {
             let flights = &mut flights[peer];
-            flights.retain(|&id| {
-                while client.take(id).is_some() {}
-                let outcome = client.outcome(id);
-                ends[peer].extend(outcome);
-                outcome.is_none() || !client.retire(id)
+            flights.retain_mut(|(id, taken)| {
+                while let Some(fragment) = client.take(*id) {
+                    *taken += fragment.bytes().len();
+                }
+                let outcome = client.outcome(*id);
+                ends[peer].extend(outcome.map(|outcome| (outcome, *taken)));
+                outcome.is_none() || !client.retire(*id)
             });
             while sending && flights.len() < places {
                 let key = object_key(sent % 4 + 1);
@@ -4746,7 +4760,7 @@ fn gets_in_flight(clients: u8, places: usize) -> (Vec<Vec<Fetched>>, Vec<usize>)
                     break;
                 };
                 sent = sent.wrapping_add(1);
-                flights.push(id);
+                flights.push((id, 0));
             }
             peaks[peer] = peaks[peer].max(flights.len());
         }
@@ -4762,11 +4776,11 @@ fn gets_in_flight(clients: u8, places: usize) -> (Vec<Vec<Fetched>>, Vec<usize>)
 
 #[test]
 fn two_clients_with_four_gets_in_flight_each_are_refused_none() {
-    let (ends, peaks) = gets_in_flight(2, 4);
+    let (ends, peaks) = gets_in_flight(2, 4, small());
     assert_eq!(peaks, [4, 4]);
     for ends in &ends {
         assert!(ends.len() > 100, "{}", ends.len());
-        assert_eq!(*ends, vec![Fetched::Complete; ends.len()]);
+        assert_eq!(*ends, vec![(Fetched::Complete, 1024); ends.len()]);
     }
 }
 
@@ -4777,20 +4791,51 @@ fn two_clients_with_four_gets_in_flight_each_are_refused_none() {
 /// ends fewer GETs for the one behind.
 #[test]
 fn three_and_four_clients_with_two_gets_in_flight_each_are_refused_none() {
-    let (pair, _) = gets_in_flight(2, 4);
+    let (pair, _) = gets_in_flight(2, 4, small());
     let a_place = pair[0].len() / 4;
     for clients in [3, 4] {
-        let (ends, peaks) = gets_in_flight(clients, 2);
+        let (ends, peaks) = gets_in_flight(clients, 2, small());
         assert_eq!(peaks, vec![2; usize::from(clients)], "{clients} clients");
         for ends in &ends {
             assert_eq!(ends.len(), 2 * a_place, "{clients} clients");
             assert_eq!(
                 *ends,
-                vec![Fetched::Complete; ends.len()],
+                vec![(Fetched::Complete, 1024); ends.len()],
                 "{clients} clients"
             );
         }
     }
+}
+
+/// Each of four clients of six slots and a window of sixteen keeps two GETs of the largest object in flight,
+/// and each GET ends complete with every byte of the object. The four clients end, in all, within a tenth of
+/// the GETs that two such clients end with four in flight each. An owner whose data round served one session
+/// a poll ends a fraction of them, and a session that ended a GET ahead of its last window ends it short.
+#[test]
+fn four_clients_with_two_gets_of_the_largest_object_in_flight_each_take_every_byte() {
+    const LEN: usize = 253_888;
+    SLOTS.set(Some(6));
+    WINDOW.set(Some(16));
+    let largest = || {
+        let sized = Config {
+            volume_bytes: 1 << 26,
+            object_bytes: LEN as u64,
+            ..six_keys()
+        };
+        (sized, LEN)
+    };
+    let total = |ends: &[Vec<Read>]| ends.iter().map(Vec::len).sum::<usize>();
+    let (pair, _) = gets_in_flight(2, 4, largest());
+    let (ends, peaks) = gets_in_flight(4, 2, largest());
+    assert_eq!(peaks, [2; 4]);
+    for ends in pair.iter().chain(&ends) {
+        assert_eq!(*ends, vec![(Fetched::Complete, LEN); ends.len()]);
+    }
+    let (four, two) = (total(&ends), total(&pair));
+    assert!(
+        two >= 100 && 10 * four >= 9 * two,
+        "{four} GETs of four clients, {two} of two"
+    );
 }
 
 /// A session of one of four clients holds three requests, and the owner holds two GET places for it: of three
@@ -4799,13 +4844,14 @@ fn three_and_four_clients_with_two_gets_in_flight_each_are_refused_none() {
 /// of three refuses none.
 #[test]
 fn a_get_past_the_two_places_of_one_of_four_clients_ends_in_request_pressure() {
-    let (within, _) = gets_in_flight(4, 2);
-    let (ends, peaks) = gets_in_flight(4, 3);
+    let (within, _) = gets_in_flight(4, 2, small());
+    let (ends, peaks) = gets_in_flight(4, 3, small());
     assert_eq!(peaks, [3; 4]);
-    let pressure = Fetched::Pressure(Status::RequestPressure);
+    let pressure = (Fetched::Pressure(Status::RequestPressure), 0);
     for (ends, within) in ends.iter().zip(&within) {
         let refused = ends.iter().filter(|end| **end == pressure).count();
-        let complete = ends.iter().filter(|end| **end == Fetched::Complete).count();
+        let complete = ends.iter().filter(|end| **end == (Fetched::Complete, 1024));
+        let complete = complete.count();
         assert_eq!(refused + complete, ends.len(), "{ends:?}");
         assert_eq!(complete, within.len(), "{refused} refused");
         assert!(refused > 0, "{complete} complete");
