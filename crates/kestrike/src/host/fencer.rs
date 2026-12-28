@@ -66,7 +66,7 @@ use crate::host::HostGate;
 use crate::storage::SpdkAttachError;
 use crate::storage::activation::{RECORD_LEN, UNIT};
 pub use crate::storage::device::connect::Connected;
-use crate::storage::device::connect::{ConnectError, FreshAdmission, SingleConnected};
+use crate::storage::device::connect::{ConnectError, FreshAdmission, SingleConnected, Unready};
 use crate::storage::device::{Mechanism, Supply, mechanism, serves_kind};
 use crate::storage::{
     BufferArena, Classification, CommandTable, CommandToken, Crc32c, DeviceRange, Disk,
@@ -178,7 +178,9 @@ enum State<'a, D: Disk, C> {
     /// reads as `Ok`, so `ready` refuses.
     Refused(SpdkAttachError),
     /// The connect attached the driver and a readiness step failed; `ready` refuses and `release` returns the driver.
-    Unready(D),
+    /// Where that step was an install that refused with an attach error, the fencer keeps the error for
+    /// [`Fencer::refused_attach`].
+    Unready(D, Option<SpdkAttachError>),
     Connected {
         disk: D,
         pair: Pair,
@@ -328,23 +330,27 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
     pub(super) fn holds_device(&self) -> bool {
         match &self.state {
             State::Unconnected(_) | State::Refused(_) => false,
-            State::Unready(_)
+            State::Unready(..)
             | State::Connected { .. }
             | State::Ready { .. }
             | State::Stated { .. } => true,
         }
     }
 
-    /// The attach error the connect closure returned, `None` before the connect and after a connect that attached.
+    /// The attach error the connect closure returned, or the one its install on an attached driver refused with
+    /// ([`Unready::Install`]); `None` before the connect and after a connect that gave neither.
     /// A sequence whose check names the refusal keeps that check as its cause: the restart's and the takeover's
     /// `Check::Driver` for a driver condition, and the single-reach check that wraps the error. Every other step
     /// that refuses behind the failed connect names no cause of its own (`Check::Ready`, and the fresh path's
-    /// `Check::HostId` for any attach error), and this error is that refusal's cause. A connect that attached and
-    /// then failed a readiness step keeps no reason: the refusal carries its sequence's `Check::Ready`, the fresh
-    /// path's `Check::HostId`, or a single-reach sequence's `SingleReachCheck::Ready`, and nothing more.
+    /// `Check::HostId` for any attach error), and this error is that refusal's cause: a Host Identifier command
+    /// that did not end in the driver's admin timeout reads `SpdkAttachError::HostIdUnconfirmed failure=Timeout`
+    /// there. A connect that attached and then failed another readiness step keeps no reason: the refusal carries
+    /// its sequence's `Check::Ready`, the fresh path's `Check::HostId`, or a single-reach sequence's
+    /// `SingleReachCheck::Ready`, and nothing more.
     pub(super) fn refused_attach(&self) -> Option<&SpdkAttachError> {
         match &self.state {
             State::Refused(error) => Some(error),
+            State::Unready(_, install) => install.as_ref(),
             _ => None,
         }
     }
@@ -371,9 +377,9 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
     pub fn release(self) -> Release<'a, D> {
         match self.state {
             State::Unconnected(_) | State::Refused(_) => Release::Unconnected,
-            State::Unready(disk) | State::Connected { disk, .. } | State::Stated { disk, .. } => {
-                Release::Driver(disk)
-            }
+            State::Unready(disk, _)
+            | State::Connected { disk, .. }
+            | State::Stated { disk, .. } => Release::Driver(disk),
             State::Ready { table, .. } => {
                 #[cfg(test)]
                 let table = kept(table, self.ordinal);
@@ -406,7 +412,7 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
         let connect = match &mut self.state {
             State::Refused(error) => return Err(refused(error)),
             State::Unconnected(connect) => connect.take(),
-            State::Unready(_)
+            State::Unready(..)
             | State::Connected { .. }
             | State::Ready { .. }
             | State::Stated { .. } => None,
@@ -418,8 +424,13 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
         let kept = admitted.or_else(|| self.built.clone().map(Kept::Built));
         match connect.connect(kept) {
             Ok((disk, pair)) => self.state = State::Connected { disk, pair },
-            Err(ConnectError::Controller(disk) | ConnectError::Unready(disk, _)) => {
-                self.state = State::Unready(*disk);
+            Err(ConnectError::Controller(disk)) => self.state = State::Unready(*disk, None),
+            Err(ConnectError::Unready(disk, unready)) => {
+                let install = match unready {
+                    Unready::Install(error) => Some(error),
+                    Unready::Map(_) | Unready::Verify(_) | Unready::Reservations(_) => None,
+                };
+                self.state = State::Unready(*disk, install);
             }
             Err(ConnectError::Attach(error)) => {
                 let start = refused(&error);

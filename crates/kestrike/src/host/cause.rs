@@ -14,9 +14,12 @@
 //!   the connect returned, and the volume attach's error. Two kinds of refusal carry no value of their own. A
 //!   bring-up's other setup refusals (the facade's issue, its registration, the owner's start and the coverage's
 //!   install) reach the result as the text of their [`Exit::Fault`], which [`Cause::Exit`] holds; and a connect
-//!   that attached and then failed a readiness step leaves only its sequence's `Check::Ready`, the fresh path's
-//!   `Check::HostId`, or `SingleReachCheck::Ready` inside [`Cause::Open`] for a record of single reach. The ends
-//!   an incarnation adds around these steps are listed where it states this rule (`incarnation`'s CAUSE-KEPT).
+//!   that attached and then failed a readiness step other than an install's attach error leaves only its
+//!   sequence's `Check::Ready`, the fresh path's `Check::HostId`, or `SingleReachCheck::Ready` inside
+//!   [`Cause::Open`] for a record of single reach. An install that refused with an attach error is a cause as the
+//!   connect's own attach error is: a Host Identifier command that did not end in the driver's admin timeout
+//!   reads `SpdkAttachError::HostIdUnconfirmed failure=Timeout`. The ends an incarnation adds around these steps
+//!   are listed where it states this rule (`incarnation`'s CAUSE-KEPT).
 
 use std::fmt;
 

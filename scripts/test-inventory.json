@@ -4053,6 +4053,7 @@
             "host::cause::tests::a_refused_volume_attach_is_the_bring_up_s_cause_beside_its_fault",
             "host::cause::tests::a_restart_its_sequence_refuses_ends_with_the_restart_s_check_as_its_cause",
             "host::cause::tests::an_attach_error_is_the_cause_of_the_fresh_acquisition_whose_host_id_step_it_fails",
+            "host::cause::tests::an_install_s_attach_error_is_the_cause_of_the_restart_whose_ready_step_it_fails",
             "host::cause::tests::an_attach_error_that_names_no_driver_condition_is_the_cause_of_the_restart_it_holds",
             "host::cause::tests::an_end_with_no_refusal_carries_no_cause_over_a_fencer_that_kept_an_attach_error",
             "host::cause::tests::control_the_debug_form_of_a_cause_fails_the_code_rule",
