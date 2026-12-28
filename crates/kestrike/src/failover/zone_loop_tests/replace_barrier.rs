@@ -4343,13 +4343,57 @@ fn a_second_loop_with_no_fence_writes_the_barrier(behind: Behind) {
 #[test]
 fn a_standing_barrier_is_written_again_inside_a_settle_time_and_refuses_a_flip_listed_clean_between_two_surveys()
  {
-    use super::super::actuate::{After, Faults, Hook};
+    assert_eq!(
+        standing_barrier(Span::Ticks),
+        (vec![SETTLE_US - 3 * TICK_US], false),
+        "the second loop lists the same entries on each tick and writes one barrier more, inside the settle time \
+         of its first, so the flip at the first version writes nothing"
+    );
+}
+
+#[test]
+fn a_barrier_s_span_is_judged_by_the_clock_at_the_decision_and_an_overrun_or_unread_clock_reuses_no_barrier()
+ {
+    for (what, later) in [("overrun", Some(331 * S)), ("unread", None)] {
+        assert_eq!(
+            standing_barrier(Span::Late(later)),
+            (vec![SETTLE_US - 4 * TICK_US], false),
+            "{what}: the survey lists the entries inside the span and the step decides behind it, so the loop \
+             writes the barrier and the flip at the first version writes nothing"
+        );
+    }
+}
+
+#[test]
+fn a_loop_whose_surveys_lie_more_than_three_ticks_apart_leaves_the_flip_between_them_to_commit() {
+    assert_eq!(
+        standing_barrier(Span::Gap),
+        (Vec::new(), true),
+        "the stated limit: the barrier stands inside its span on each survey, the next survey falls behind the \
+         second clean listing, and the flip commits at the first version"
+    );
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Span {
+    /// The second loop surveys on each tick.
+    Ticks,
+    /// The second loop's last survey ahead of the second clean listing lies four ticks ahead of the span's end.
+    Gap,
+    /// The second loop's step at four ticks ahead of the settle time reads this on its clock behind its entry.
+    Late(Option<u64>),
+}
+
+/// The times, behind the first barrier, of each later barrier that the second loop wrote, and whether the peer's
+/// flip over two clean listings a settle time apart committed at the first barrier's version.
+fn standing_barrier(span: Span) -> (Vec<u64>, bool) {
+    use super::super::actuate::{After, Faults, Hook, Stalled};
     let (mut cell, lost) = lost_zone();
     let quiet = Faults::default();
     let (hook, after) = (Hook::default(), After::default());
     let mut second = Cell::open(&cell.fixture, &quiet, &hook, &after, &cell.bounds);
     let gate = StandbyGate::qualified();
-    let mut second_turn = |cell: &mut Cell| {
+    let mut second_turn = |cell: &mut Cell, later: Option<Option<u64>>| {
         let spare = cell.shard(1).spare.map(|(spare, _)| spare);
         let world = &mut cell.fixture.world;
         let stood = spare.and_then(|spare| {
@@ -4362,7 +4406,8 @@ fn a_standing_barrier_is_written_again_inside_a_settle_time_and_refuses_a_flip_l
         let directory = Ok(cell.fixture.directory());
         let theirs = second.survey(directory, &mut cell.fixture.world, cell.now_us);
         let world = &mut cell.fixture.world;
-        second.actuate(&gate, &theirs, cell.now_us, world).unwrap();
+        let clock = Stalled::new(cell.now_us, later.unwrap_or(Some(cell.now_us)));
+        second.actuate(&gate, &theirs, clock, world).unwrap();
         if let Some((spare, condition)) = stood {
             world.volume(spare, condition);
         }
@@ -4373,14 +4418,14 @@ fn a_standing_barrier_is_written_again_inside_a_settle_time_and_refuses_a_flip_l
         if kept.is_some() {
             break;
         }
-        second_turn(&mut cell);
+        second_turn(&mut cell, None);
         turn(&mut cell);
     }
     kept.expect("the first loop keeps a first listing");
     let owner = instance(lost.owner.get());
     cell.fixture.world.attach(lost.active, owner);
     let (barred_at, before) = (cell.now_us, shard_commits(&cell));
-    second_turn(&mut cell);
+    second_turn(&mut cell, None);
     assert_eq!(
         shard_commits(&cell),
         before + 1,
@@ -4396,25 +4441,30 @@ fn a_standing_barrier_is_written_again_inside_a_settle_time_and_refuses_a_flip_l
     let listed = cell.now_us;
     cell.fixture.world.attach(lost.active, owner);
     cell.now_us += TICK_US;
+    let last = match span {
+        Span::Ticks => listed + SETTLE_US,
+        Span::Gap | Span::Late(_) => listed + SETTLE_US - 3 * TICK_US,
+    };
     let mut written = Vec::new();
-    while cell.now_us < listed + SETTLE_US {
+    while cell.now_us < last {
         let commits = shard_commits(&cell);
-        second_turn(&mut cell);
+        let at = cell.now_us - barred_at;
+        let later = match span {
+            Span::Late(later) if at == SETTLE_US - 4 * TICK_US => {
+                Some(later.map(|us| barred_at + us))
+            }
+            _ => None,
+        };
+        second_turn(&mut cell, later);
         if shard_commits(&cell) > commits {
-            written.push(cell.now_us - barred_at);
+            written.push(at);
         }
         cell.now_us += TICK_US;
     }
-    assert_eq!(
-        written,
-        [SETTLE_US - 3 * TICK_US],
-        "the second loop lists the same entries on each tick and writes one barrier more, inside the settle time \
-         of its first"
-    );
+    cell.now_us = listed + SETTLE_US + TICK_US / 2;
     cell.fixture.world.detach(lost.active, owner);
     let commits = shard_commits(&cell);
     let listings = witness.emptied([listed, cell.now_us]);
-    assert!(cell.now_us >= listed + SETTLE_US);
     let timing = Settle {
         requested: 0,
         settle: SETTLE_US,
@@ -4424,17 +4474,18 @@ fn a_standing_barrier_is_written_again_inside_a_settle_time_and_refuses_a_flip_l
         listings: &listings,
         timing,
     };
-    assert_eq!(
-        peer.flip_to(&gate, fence),
-        Err(ReconcileError::Conflict),
-        "a flip whose two clean listings lie a settle time apart, around the time the instance stood listed"
-    );
-    assert_eq!(
-        shard_commits(&cell),
-        commits,
-        "the refused flip writes nothing"
-    );
-    assert!(!flipped(&cell, &lost));
+    let flip = peer.flip_to(&gate, fence);
+    let committed = matches!(flip, Ok(Flip::Flipped(_)));
+    if !committed {
+        assert_eq!(flip, Err(ReconcileError::Conflict));
+        assert_eq!(
+            shard_commits(&cell),
+            commits,
+            "the refused flip writes nothing"
+        );
+        assert!(!flipped(&cell, &lost));
+    }
+    (written, committed)
 }
 
 #[test]

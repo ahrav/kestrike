@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 34 |
+| Revision | 35 |
 | Status | DRAFT |
 | Outcome | The operator knows what the ownership alarm means and has opened the procedure its row of the decision table names, or has recorded an observation with no action. |
 | Applies to / excludes | Every alarm row whose `route` is `ownership` and whose `runbook` is this guide. The rows `retirement-requested`, `retirement-parked-fresh`, `fence-foreign`, `fence-overdue`, `shard-unserved`, `unknown-recovery-write`, `registrant-ended` and `quorum-unreachable` name their procedures directly ([RB-retirement](RB-retirement.md), the first four, the fence rows through its section [a fence stopped with no flip committed](RB-retirement.md#a-fence-stopped-with-no-flip-committed); [RB-shard-unserved](RB-shard-unserved.md), [RB-unknown-write](RB-unknown-write.md), [RB-attach-slots](RB-attach-slots.md), [RB-blocker](RB-blocker.md#a-lost-owner-whose-standby-cannot-gather-a-quorum)). |
@@ -287,7 +287,9 @@ that `fresh-refused` and `retirement-parked-fresh` read, as [RB-activation](RB-a
     holds nothing. [RB-correlated-hold](RB-correlated-hold.md) diagnoses the zone's volumes, and its step 4
     releases the receipt by its request, this `cause:` line and its `attempt:` line; the active volume of such a
     shard can read
-    available throughout.
+    available throughout. Where the `cause:` line names another owner than the shard record, the exit is over and
+    the hold stands for the loss of the shard's active volume: step 4's Target proof there states that state, its
+    proof of the lost volume and its release by the receipt's own `cause:` and `attempt:` lines.
   - The same cause with `phase: open` and `attempt:` above `create_attempts_max` (default 3): the loop retired
     each volume it created under the receipt and sends no further create. Decode coverage page 0 as step U2
     does. A `fence:` whose quotient is the receipt's `generation:` with remainder 0 is this replacement's page
