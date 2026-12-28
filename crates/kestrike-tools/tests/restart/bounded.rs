@@ -192,7 +192,7 @@ fn a_killed_child_that_ends_inside_the_reading_past_the_limit_is_reaped() {
             let ended = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT;
             waitid(WaitId::Pid(child), ended).expect("the child's end is waited for");
         }
-        first + limit
+        first + limit + Duration::from_nanos(1)
     };
     let reaped = held.reaped_within(limit, &now).expect("the wait returns");
     assert_eq!(
@@ -200,6 +200,33 @@ fn a_killed_child_that_ends_inside_the_reading_past_the_limit_is_reaped() {
         Some(libc::SIGKILL),
         "the child ended inside the reading past the limit"
     );
+    assert_eq!(readings.get(), 3);
+}
+
+/// A child that still runs at the reading at the limit is given up: the wait answers `Ok(None)`
+/// behind the poll that follows that reading. A reading one nanosecond short of the limit keeps
+/// the wait going, and the clock panics at a fourth reading. The case rejects a wait that never
+/// gives up and one that gives up short of the limit.
+#[test]
+fn a_child_that_runs_at_the_reading_at_the_limit_is_given_up() {
+    waitable().unwrap();
+    let mut command = Command::new("/usr/bin/sleep");
+    command.arg("600");
+    let (mut held, _streams) = Held::start(&mut command, &watch);
+    let (first, limit) = (Instant::now(), Duration::from_secs(1));
+    let readings = std::cell::Cell::new(0);
+    let now = || match readings.replace(readings.get() + 1) {
+        0 => first,
+        1 => first + limit - Duration::from_nanos(1),
+        2 => first + limit,
+        _ => panic!("the wait read its clock behind the reading at the limit"),
+    };
+    let given_up = held.reaped_within(limit, &now);
+    // A wait that gave up leaves `done` set, and the drop of such a `Held` sends no signal.
+    // Clearing it hands the child back to the drop, which kills and reaps it.
+    held.done = false;
+    drop(held);
+    assert!(matches!(given_up, Ok(None)), "{given_up:?}");
     assert_eq!(readings.get(), 3);
 }
 
