@@ -68,11 +68,9 @@
 //!
 //! One macro's calls declare modules that the rule reads. [`WRAPPER`] hands `mod name;` to the
 //! `unit_test!` in scope at its call, so some test targets compile the module and the others drop it.
-//! The rule rests on the definition and never on the name: where the crate's sources hold one
-//! definition, in the crate's `mod.rs` and in the form [`wrapper_definitions`] holds, a call that
-//! [`wrapper_call`] reads as an item is the declaration it holds and has the standing of that
-//! declaration written plain there: each form of its attribute is test-only. In every other tree the definition and the calls are macros whose tokens hold
-//! `mod`, save that beside a second definition of other tokens in another file the module read still takes a call.
+//! In trees where [`Survey::wraps`] is true, the classification and the model source lookup treat each
+//! call that [`wrapper_call`] reads as an item as its enclosed declaration. In other trees the call is
+//! opaque.
 //!
 //! Repository paths are texts relative to the checkout's top. A path joins with `/`, drops empty and
 //! `.` components and keeps `..`, and a root of exactly two slashes stays. The confinement check
@@ -127,7 +125,9 @@ use super::sites::{
     opener,
 };
 use crate::classes::{SPACE, WORD, bounded_iter, compiled, is_word};
-use crate::genmc::{INCLUDED, WALK_DEPTH, check_names, is_file, no_nul, under_target, walk};
+use crate::genmc::{
+    INCLUDED, WALK_DEPTH, check_names, is_file, no_nul, read_decoded, under_target, walk,
+};
 use crate::json::{Text, Value};
 use crate::paths::{
     Outside, confined, joined, name, normalize, parent, parts, plain, pure, reached, resolve,
@@ -370,6 +370,10 @@ static DECLARED: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 pub(super) static INCLUDE: LazyLock<Regex> = LazyLock::new(|| compiled("include"));
+
+/// The words by which a text loads a file through `include!`, or gives that macro another name.
+static LOADS: LazyLock<Regex> =
+    LazyLock::new(|| compiled(&format!("include{SPACE}*!|include{SPACE}+as{SPACE}")));
 
 /// The name of the macro whose last argument is a kernel's message.
 const CHECK: &str = "check";
@@ -1178,6 +1182,8 @@ enum Reading {
 
 #[derive(Default)]
 struct Modules {
+    /// Whether the module file holds a call that [`declaration_in`] reads.
+    called: bool,
     loads: Loads,
     inline: BTreeMap<String, bool>,
     undecided: BTreeSet<String>,
@@ -1187,9 +1193,17 @@ struct Modules {
     recorded: BTreeMap<String, String>,
     bare: BTreeSet<String>,
     kin: BTreeMap<String, Vec<Spelling>>,
-    /// The count of the definitions of [`WRAPPER`] that the reading holds, and `None` where a reading of
-    /// the whole source meets a name of [`Declarations::strays`]. [`Reading::Live`] looks for none.
-    defined: Option<usize>,
+}
+
+/// How [`modules`] interprets the calls that [`declaration_in`] reads.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Calls {
+    /// Each call is its enclosed declaration.
+    Declared,
+    /// [`modules`] treats each call as opaque.
+    Stopped,
+    /// [`modules`] treats each call as opaque and refuses it.
+    Refused,
 }
 
 /// Whether the scope rule reads the names of `declaration` and of the inline modules around it:
@@ -1246,7 +1260,7 @@ fn modules(
     child: &str,
     source: &str,
     reading: Reading,
-    wraps: bool,
+    calls: Calls,
 ) -> Result<Modules, SourceRefusal> {
     let live = reading == Reading::Live;
     let lookup = reading == Reading::Lookup;
@@ -1256,15 +1270,18 @@ fn modules(
     } else {
         (Cow::Borrowed(source), code(source))
     };
-    let read =
-        declarations(source, live.then_some(&*text), wraps).map_err(SourceRefusal::Tokens)?;
+    let mut read = declarations(source, live.then_some(&*text), calls != Calls::Refused)
+        .map_err(SourceRefusal::Tokens)?;
+    if calls == Calls::Stopped {
+        read.items.retain(|declaration| !declaration.wrapped);
+    }
     if live {
         let tokens = kept_tokens(source).map_err(SourceRefusal::Tokens)?;
         lexed_alike(source, &tokens).map_err(|line| SourceRefusal::Apart { line })?;
     }
     let mut found = Modules {
+        called: !read.calls.is_empty(),
         moved: read.inner.contains(&None),
-        defined: read.strays.is_empty().then_some(read.definitions.len()),
         ..Modules::default()
     };
     for (line, tokens, marked) in &read.macros {
@@ -1417,7 +1434,7 @@ fn refused(module: &str, refusal: &SourceRefusal) -> Loads {
 #[cfg(test)]
 fn loads(root: &Path, module: &str, child: &str, source: &str, live: bool) -> Loads {
     let reading = if live { Reading::Live } else { Reading::Full };
-    modules(root, module, child, source, reading, true)
+    modules(root, module, child, source, reading, Calls::Declared)
         .map_or_else(|refusal| refused(module, &refusal), |found| found.loads)
 }
 
@@ -1481,10 +1498,9 @@ fn wrapped(
 /// without one of the errors below yields `None`. The walk also returns `None` where [`placed`]
 /// returns `Ok(None)`, or where a module name the walk examines contains `/`.
 ///
-/// A call of [`WRAPPER`] counts as the declaration it holds and as no opaque invocation where `mod.rs`
-/// holds the macro's one definition, in each file of the walk ahead of the first, `mod.rs` included, that holds
-/// a name of [`Declarations::strays`]. Such a name off the walk, or in a file entered with no module of the path
-/// left, is [`Scope::stop`]'s to report. A name that one scope declares both plain and in such a call yields `None`.
+/// A call of [`WRAPPER`] that [`declaration_in`] reads counts as the declaration it holds where
+/// [`Survey::wraps`] is true for the checkout, and as an opaque invocation everywhere else. A name that one
+/// scope declares both plain and in such a call yields `None`.
 ///
 /// # Errors
 ///
@@ -1496,18 +1512,44 @@ pub fn module_file(
     root: &Path,
     read: Reader<'_>,
 ) -> Result<Option<(String, String)>, Unread> {
+    module_file_under(test, root, read, None)
+}
+
+/// [`module_file`] with `wraps` as the value of [`Scope::wraps`] for the same checkout and reader. With
+/// `None`, the walk surveys `root` itself.
+///
+/// # Errors
+///
+/// The errors of [`module_file`].
+pub(super) fn module_file_under(
+    test: &str,
+    root: &Path,
+    read: Reader<'_>,
+    mut wraps: Option<bool>,
+) -> Result<Option<(String, String)>, Unread> {
+    let walked = RefCell::new(BTreeMap::<String, String>::new());
     let text_at = |path: &str| {
         let Some(placed) = placed(root, path).map_err(Unread::Outside)? else {
             return Ok(None);
         };
         match confined_text(root, &placed, read) {
-            Ok(text) => Ok(Some(text)),
+            Ok(text) => {
+                walked.borrow_mut().insert(placed, text.clone());
+                Ok(Some(text))
+            }
             Err(error) => match SourceRefusal::of(&error) {
                 Some(refusal) => Err(no_rust(path, refusal)),
                 None => Outside::from_error(error)
                     .map_or(Ok(None), |outside| Err(Unread::Outside(outside))),
             },
         }
+    };
+    let survey = || {
+        let read = |path: &str| {
+            let walked = walked.borrow().get(path).cloned();
+            walked.map_or_else(|| read_decoded(root, path), Ok)
+        };
+        surveyed(root, root, &read, workers()).is_ok_and(|survey| survey.wraps)
     };
     let mut names: Vec<&str> = test.split("::").collect();
     names.pop();
@@ -1516,7 +1558,6 @@ pub fn module_file(
     let mut path = under(&home, "mod.rs");
     let mut by_path = false;
     let mut at_root = true;
-    let mut wraps = true;
     loop {
         let Some(text) = text_at(&path)? else {
             return Ok(None);
@@ -1525,14 +1566,13 @@ pub fn module_file(
             let held = !at_root || wrapped(text_at, None)?;
             return Ok(held.then_some((path, text)));
         }
-        let read = |wraps: bool| {
-            modules(root, &path, &home, &text, Reading::Lookup, wraps)
+        let read = |calls: Calls| {
+            modules(root, &path, &home, &text, Reading::Lookup, calls)
                 .map_err(|refusal| no_rust(&path, &refusal))
         };
-        let mut declared = read(wraps)?;
-        if wraps && declared.defined != Some(usize::from(at_root)) {
-            wraps = false;
-            declared = read(wraps)?;
+        let mut declared = read(Calls::Declared)?;
+        if declared.called && !*wraps.get_or_insert_with(survey) {
+            declared = read(Calls::Refused)?;
         }
         let mut pathed = declared.moved && !by_path;
         let mut prefix: Vec<&str> = Vec::new();
@@ -2219,6 +2259,36 @@ struct Survey {
     /// Whether a source other than the crate's `mod.rs` holds a definition of [`WRAPPER`] in the
     /// form [`wrapper_definitions`] holds.
     shadowed: bool,
+    /// Whether the crate's sources hold the one definition of [`WRAPPER`], in `mod.rs`, with its name
+    /// nowhere but at that definition and its calls, and leave no source unread that could define it
+    /// again.
+    wraps: bool,
+}
+
+/// `may_define` is false for a text of `module` that can bring in no second definition of [`WRAPPER`], though
+/// the survey judges none of its tokens: one with no such name, with no [`LOADS`], and with no path attribute
+/// but those that name a `.rs` file under [`CRATE`] by a literal with no escape.
+fn may_define(module: &Path, text: &str) -> bool {
+    let directory = module.strip_prefix(CRATE).ok().and_then(Path::parent);
+    let depth = directory.map_or(0, |directory| directory.components().count());
+    let below = |target: &str| {
+        let mut parts = target.split('/').filter(|part| !matches!(*part, "" | "."));
+        let deep = parts.try_fold(depth, |depth, part| match part {
+            ".." => depth.checked_sub(1),
+            _ => Some(depth + 1),
+        });
+        deep.is_some() && !target.starts_with('/') && !target.contains('\\')
+    };
+    let judged = |(_, end): (usize, usize)| {
+        let literal = text[end..].trim_start_matches(['=', ' ']).strip_prefix('"');
+        let target = literal.and_then(|literal| literal.split_once('"'));
+        target.is_some_and(|(target, _)| named_rs(Path::new(target)) && below(target))
+    };
+    text.contains(WRAPPER) || LOADS.is_match(text) || !path_attributes(text).into_iter().all(judged)
+}
+
+fn workers() -> usize {
+    thread::available_parallelism().map_or(1, NonZero::get)
 }
 
 /// `surveyed` lists the crate's source directory under `tree` once with [`seen`] and reads each
@@ -2274,8 +2344,11 @@ fn surveyed(tree: &Path, root: &Path, read: Reader<'_>, workers: usize) -> io::R
     stops.extend(hidden.into_iter().map(|path| (path, 0, HIDDEN)));
     let mut survey = Survey::default();
     let (mut sources, mut pending) = (Vec::new(), Vec::new());
+    // `open` records a source that can define [`WRAPPER`] again outside the survey's count.
+    let mut open = !stops.is_empty();
     for (path, link) in found {
         if link {
+            open = true;
             stops.push((path.clone(), 0, LINK));
         }
         if !named_rs(&path) {
@@ -2285,6 +2358,7 @@ fn surveyed(tree: &Path, root: &Path, read: Reader<'_>, workers: usize) -> io::R
             .is_err_and(|error| error.kind() == io::ErrorKind::PermissionDenied);
         if refused {
             let above = path.parent().unwrap_or(&path).to_owned();
+            open = true;
             stops.push((above, 0, UNSEARCHED));
             continue;
         }
@@ -2301,6 +2375,7 @@ fn surveyed(tree: &Path, root: &Path, read: Reader<'_>, workers: usize) -> io::R
             Ok(text) => text,
             Err(error) if Outside::of(&error).is_some() => return Err(error),
             Err(_) => {
+                open |= fs::read_to_string(&path).map_or(true, |text| may_define(relative, &text));
                 stops.push((path, 0, UNREAD));
                 continue;
             }
@@ -2309,6 +2384,7 @@ fn surveyed(tree: &Path, root: &Path, read: Reader<'_>, workers: usize) -> io::R
             survey.holders.push(text_of(relative)?);
         }
         if let Some(line) = lone_return(&text) {
+            open |= may_define(relative, &text);
             stops.push((path, line, RETURN));
             continue;
         }
@@ -2317,6 +2393,12 @@ fn surveyed(tree: &Path, root: &Path, read: Reader<'_>, workers: usize) -> io::R
         sources.push(path);
     }
     let results = judged(&pending, workers);
+    let texts = sources.iter().zip(&pending).zip(&results);
+    open |= texts.into_iter().any(|((path, (_, text)), held)| {
+        let refused = matches!(held.stop, Some((_, REFUSED)));
+        let module = path.strip_prefix(tree).unwrap_or(path);
+        held.open || held.renamed.is_some() || refused && may_define(module, text)
+    });
     let read: BTreeMap<&Path, &Held> = sources
         .iter()
         .map(PathBuf::as_path)
@@ -2328,7 +2410,7 @@ fn surveyed(tree: &Path, root: &Path, read: Reader<'_>, workers: usize) -> io::R
         .flat_map(|(path, held)| std::iter::repeat_n(path, held.definitions))
         .collect();
     let own = directory.join("mod.rs");
-    let wraps = defining == [&own];
+    let counted = defining == [&own];
     survey.shadowed = defining.iter().any(|path| **path != own);
     for (path, held) in sources.iter().zip(&results) {
         let relative = path.strip_prefix(tree).unwrap_or(path).to_string_lossy();
@@ -2339,9 +2421,11 @@ fn surveyed(tree: &Path, root: &Path, read: Reader<'_>, workers: usize) -> io::R
             joined(&parent(module), stem(module))
         };
         let mut first = held.stop;
-        if !wraps {
+        if !counted {
             let made = held.wrapping.map(|line| (line, MADE));
             first = first.into_iter().chain(made).min();
+        } else if let Some(line) = held.renamed {
+            first = first.into_iter().chain([(line, INCLUDES)]).min();
         }
         for (line, nested, target) in &held.paths {
             let base = if nested.is_empty() {
@@ -2349,12 +2433,19 @@ fn surveyed(tree: &Path, root: &Path, read: Reader<'_>, workers: usize) -> io::R
             } else {
                 joined(&child, nested)
             };
+            let away = |place: &Option<String>| {
+                let inside = |place: &String| place.starts_with(&format!("{CRATE}/"));
+                !place.as_ref().is_none_or(inside)
+            };
             let placed = aimed(root, module, *line, &base, target).and_then(|found| {
+                open |= !name(target).ends_with(".rs") || away(&found);
                 if nested.is_empty() {
                     return Ok(found);
                 }
                 let beside = joined(&parent(module), nested);
-                aimed(root, module, *line, &beside, target).map(|_| found)
+                let beside = aimed(root, module, *line, &beside, target)?;
+                open |= away(&beside);
+                Ok(found)
             });
             let construct = match placed {
                 Err(refused) => {
@@ -2363,7 +2454,7 @@ fn surveyed(tree: &Path, root: &Path, read: Reader<'_>, workers: usize) -> io::R
                 }
                 Ok(_) if !nested.is_empty() => NESTED,
                 Ok(_) if !name(target).ends_with(".rs") => SUFFIX,
-                Ok(Some(place)) if !place.starts_with(&format!("{CRATE}/")) => AWAY,
+                Ok(place) if away(&place) => AWAY,
                 Ok(_) => continue,
             };
             first = first.into_iter().chain([(*line, construct)]).min();
@@ -2383,6 +2474,7 @@ fn surveyed(tree: &Path, root: &Path, read: Reader<'_>, workers: usize) -> io::R
                 }
                 read.get(file.as_path()).copied()
             });
+            open |= named.is_none();
             if named.is_none_or(|named| named.declares) {
                 first = first.into_iter().chain([(*line, INCLUDES)]).min();
             }
@@ -2394,6 +2486,7 @@ fn surveyed(tree: &Path, root: &Path, read: Reader<'_>, workers: usize) -> io::R
         }
         stops.extend(first.map(|(line, construct)| (path.clone(), line, construct)));
     }
+    survey.wraps = counted && !open && survey.outside.is_none();
     survey.stop = stops.into_iter().min().map(|(path, line, construct)| {
         let place = path.strip_prefix(tree).unwrap_or(&path).display();
         let line = if line == 0 {
@@ -2489,6 +2582,11 @@ struct Held {
     wrapping: Option<usize>,
     /// The count of those definitions.
     definitions: usize,
+    /// Whether the tokens leave a second definition of [`WRAPPER`] open. Where the token reader rejects the
+    /// text, [`may_define`] tells it.
+    open: bool,
+    /// The line of the first `include as`. It is a stop beside the one held definition alone.
+    renamed: Option<usize>,
     /// Each judged path attribute, one that [`pairs`] with a declaration the scope rule reads and
     /// holds no escape: its line, the inline modules around its declaration joined by `/`, and its
     /// target as written.
@@ -2514,6 +2612,8 @@ fn held(text: &str) -> Held {
                 stop: Some((refusal.line(), REFUSED)),
                 wrapping: None,
                 definitions: 0,
+                open: false,
+                renamed: None,
                 paths: Vec::new(),
                 includes: Vec::new(),
                 declares: true,
@@ -2555,6 +2655,8 @@ fn held(text: &str) -> Held {
         stop: None,
         wrapping: read.calls.iter().chain(defined).min().copied(),
         definitions: read.definitions.len(),
+        open: !read.strays.is_empty(),
+        renamed: None,
         paths,
         includes: Vec::new(),
         declares: false,
@@ -2596,9 +2698,19 @@ fn held(text: &str) -> Held {
                 found.declares = true;
                 found.loads.get_or_insert(entry.line());
                 if !judged.contains(&start) {
+                    let targets = held_paths(text, &tokens, entry, at + step);
+                    let read = |path: &PathAttribute| {
+                        let target = Path::new(&path.target);
+                        path.cooked && named_rs(target) && plain(target).is_ok()
+                    };
+                    found.open |= targets.is_empty() || !targets.iter().all(read);
                     stops.push((entry.line(), UNJUDGED));
                 }
             }
+        } else if ident(text, entry) == Some("include")
+            && beside(1).is_some_and(|next| text[next.range()] == *"as")
+        {
+            found.renamed.get_or_insert(entry.line());
         } else if ident(text, entry) == Some("include")
             && banged()
             && beside(2).is_some_and(|next| bracket(next).is_some())
@@ -2682,6 +2794,7 @@ pub struct Scope {
     refusals: Vec<Refusal>,
     unread: BTreeSet<String>,
     stop: Option<String>,
+    wraps: bool,
 }
 
 impl Scope {
@@ -2713,6 +2826,11 @@ impl Scope {
     pub fn stop(&self) -> Option<&str> {
         self.stop.as_deref()
     }
+
+    /// The value of [`Survey::wraps`]: where it is false a call of [`WRAPPER`] declares nothing.
+    pub(super) fn wraps(&self) -> bool {
+        self.wraps
+    }
 }
 
 /// The state of one classification: the texts read, the readings made and the standings found.
@@ -2736,18 +2854,10 @@ struct Classifier<'r> {
     /// `partial` counts the searches that read the empty standing of a file in `open`.
     partial: usize,
     /// What [`Classifier::bind`] found.
-    wraps: bool,
+    calls: Calls,
 }
 
 impl Classifier<'_> {
-    /// Sets `wraps`: whether each module read takes a call of [`WRAPPER`] for the declaration it
-    /// holds, since the crate's `mod.rs` holds one definition of the macro and `shadowed`, the
-    /// value of [`Survey::shadowed`], is false. A `mod.rs` whose tokens the reader refuses is refused by itself and ends every
-    /// exclusion, so the calls draw no refusal of their own beside it.
-    ///
-    /// # Errors
-    ///
-    /// The error of [`Classifier::source`].
     fn bind(&mut self, shadowed: bool) -> io::Result<()> {
         let own = self.roots[0].clone();
         let once = match self.source(&own)? {
@@ -2757,7 +2867,11 @@ impl Classifier<'_> {
             Source::Text(..) => true,
             Source::Absent | Source::Failed(_) => false,
         };
-        self.wraps = once && !shadowed;
+        self.calls = match once && !shadowed {
+            _ if self.scope.wraps => Calls::Declared,
+            true => Calls::Stopped,
+            false => Calls::Refused,
+        };
         Ok(())
     }
 
@@ -2808,7 +2922,7 @@ impl Classifier<'_> {
             let reading = if live { Reading::Live } else { Reading::Full };
             let read = match lone {
                 Some(refusal) => Err(refusal.clone()),
-                None => modules(self.root, module, child, text, reading, self.wraps),
+                None => modules(self.root, module, child, text, reading, self.calls),
             };
             let found = match read {
                 Ok(found) => found.loads,
@@ -3169,14 +3283,14 @@ pub fn scope_files(
         open: BTreeSet::new(),
         read_open: false,
         partial: 0,
-        wraps: false,
+        calls: Calls::Refused,
     };
-    let workers = thread::available_parallelism().map_or(1, NonZero::get);
-    let survey = surveyed(tree, root, &confining, workers)?;
+    let survey = surveyed(tree, root, &confining, workers())?;
     if let Some(outside) = survey.outside {
         return Err(outside.into_error());
     }
     classifier.scope.stop = survey.stop;
+    classifier.scope.wraps = survey.wraps;
     for holder in survey.holders {
         if let Source::Text(text, _) = classifier.source(&holder)? {
             for name in declared_names(&text) {

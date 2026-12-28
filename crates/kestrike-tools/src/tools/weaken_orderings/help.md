@@ -411,12 +411,10 @@ where its own tokens hold no
 `mod` at any depth and its path, written out in full, is
 `::core::compile_error`, the one path of the lookup's list. An admitted
 call of `test_module!`, in the form the scope rule below states, is
-cleared too and is the declaration it holds, where `mod.rs` holds the
-macro's one definition. From the first file of the walk on, `mod.rs`
-included, that holds the name elsewhere than at the head of that
-definition and of such calls, each such call is opaque. The lookup takes
-back no clearance in an earlier file, looks for no name in a file that it
-enters with no module of the path left, and holds a call in `lib.rs` for
+cleared too and is the declaration it holds, where the crate's sources
+give the scope rule's verdict below on that macro's one definition. In
+every other tree each such call is opaque, in every file of the walk. The
+lookup looks for no call in `lib.rs`, and holds one there for
 opaque. A module that
 one scope declares both plain and in such a call has no model source. Every other
 item invocation is opaque, `thread_local!`, `include!` and a macro of
@@ -599,9 +597,17 @@ ahead of `mod`: the rule reads it as that declaration written plain at
 its place. The rule holds the definition and the call's `cfg` by the
 joined text of their tokens, which passes over a doc comment on the
 definition, and the call by its bytes, which holds the layout and
-parses no visibility. Beside a second definition with other tokens the
-survey stops on the name, and the module read takes each call for its
-declaration, or refuses it where `mod.rs` holds that definition. Inside inline `mod` blocks a bare declaration and a path
+parses no visibility. The survey gives one verdict for the survey itself,
+for a module file and for the lookup: a call declares its file only where
+that definition counts, the macro's name stands nowhere but there and at
+the head of its calls, and no source is left unread that could define it
+again, as a link, a directory that does not list, another name for
+`include!`, a file that a path attribute or an `include!` loads from
+another place or under another suffix, or a file that cannot be read or gives no tokens and that holds
+the name or loads such a file.
+Without the verdict no call declares a file. While `mod.rs` holds the one
+form, and no other file holds a definition in it, such a call draws no
+refusal of its own there: the stop's line names the construct. Inside inline `mod` blocks a bare declaration and a path
 attribute both load from
 the declaring directory extended by the blocks' names. Such a
 declaration can stand in a module file of any directory above the

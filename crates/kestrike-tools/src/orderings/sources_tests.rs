@@ -10725,7 +10725,7 @@ fn the_help_gives_each_bound_of_the_classification_its_constant() {
 }
 
 /// The definition of the wrapping macro that the scope rule holds, in the text of the crate's `mod.rs`.
-const WRAPPER: &str = "#[cfg(test)]\nmacro_rules! test_module {\n    ($visibility:vis mod $name:ident;) => {\n        unit_test! { #[cfg(any())] fn dropped() {} $visibility mod $name; }\n    };\n}\n";
+pub(crate) const WRAPPER: &str = "#[cfg(test)]\nmacro_rules! test_module {\n    ($visibility:vis mod $name:ident;) => {\n        unit_test! { #[cfg(any())] fn dropped() {} $visibility mod $name; }\n    };\n}\n";
 
 type Wrapping = (Vec<String>, Vec<String>, Vec<String>, Option<String>);
 
@@ -10750,6 +10750,7 @@ fn wrapping(defined: &str, module: &str, probe: &str) -> Wrapping {
 }
 
 const HELD: &str = "crates/kestrike/src/sub/held.rs";
+const MODEL_BESIDE: &str = "crates/kestrike/src/sub/model.rs";
 
 /// A wrapped declaration has the standing of the same declaration written plain: the file is excluded
 /// where a test-only item alone loads it, and another mount of it in production still wins. The inner
@@ -10918,5 +10919,146 @@ fn a_loom_model_source_is_found_beside_a_wrapped_declaration() {
         let read = reader(vec![(TREE, text(tree.clone())), (STORAGE, text(storage))]);
         let expected = stands.then(|| (MODEL.to_owned(), committed(MODEL)));
         assert_eq!(module_file(FILL_MODEL, &read), expected, "row {at}");
+    }
+}
+
+/// `#[macro_use]` brings macros from `sub/shadow.rs` into scope before the `test_module!` call.
+#[test]
+fn a_wrap_is_its_declaration_where_the_one_verdict_holds_and_opaque_elsewhere() {
+    const CALL: &str = "#[cfg(test)]\ntest_module! { mod held; }\n";
+    const OTHER: &str = "macro_rules! test_module { ($($all:tt)*) => {}; }\n";
+    let sub = format!("#[macro_use]\nmod shadow;\nmod model;\n{CALL}");
+    let lone = "// a\rb\n";
+    let no_rust = "fn f() {\u{a0}}\n";
+    let named = |ahead: &str| format!("{ahead}{OTHER}");
+    let path = |target: &str| format!("#[macro_use]\n#[path = \"{target}\"]\nmod loaded;\n");
+    let nested = |target: &str| format!("mod inner {{\n{}}}\n", path(target));
+    let foreign = "mod caf\u{e9} {}\n".to_owned();
+    let import = "use crate::other as test_module;\n".to_owned();
+    let included = "include!(\"loaded.inc\");\n".to_owned();
+    let made = |path: &str| {
+        format!("macro_rules! load {{ ($path:literal) => {{ #[path = {path}] mod loaded; }}; }}\n")
+    };
+    let rows = [
+        (OTHER.replace("test_module", "other"), None, true),
+        (lone.to_owned(), Some((":1", super::RETURN)), true),
+        (no_rust.to_owned(), Some((":1", super::REFUSED)), true),
+        (nested("loaded.rs"), Some((":3", super::NESTED)), true),
+        (foreign, Some((":1", super::FOREIGN)), true),
+        (made("\"loaded.rs\""), Some((":1", super::MADE)), true),
+        (String::new(), Some(("", super::UNREAD)), true),
+        (OTHER.to_owned(), Some((":1", super::NAMED)), false),
+        (import, Some((":1", super::NAMED)), false),
+        (
+            "use core::include as load;\n".to_owned(),
+            Some((":1", super::INCLUDES)),
+            false,
+        ),
+        (named(lone), Some((":1", super::RETURN)), false),
+        (named(no_rust), Some((":1", super::REFUSED)), false),
+        (path("loaded.inc"), Some(("", super::UNREAD)), false),
+        (path("loaded.inc"), Some((":2", super::SUFFIX)), false),
+        (path("../../loaded.rs"), Some((":2", super::AWAY)), false),
+        (nested("loaded.inc"), Some((":3", super::NESTED)), false),
+        (
+            nested("../../../loaded.rs"),
+            Some((":3", super::NESTED)),
+            false,
+        ),
+        (included, Some((":1", super::INCLUDES)), false),
+        (made("$path"), Some((":1", super::MADE)), false),
+        (made("\"loaded.inc\""), Some((":1", super::MADE)), false),
+        (OTHER.to_owned(), Some(("", super::UNREAD)), false),
+        (String::new(), Some(("", super::LINK)), false),
+    ];
+    for (shadow, stop, holds) in rows {
+        let (_scratch, root, crate_dir) = scratch_crate("sources-verdict");
+        let files = [
+            ("mod.rs", &*format!("{WRAPPER}mod sub;\n")),
+            ("sub/mod.rs", &*sub),
+            ("sub/held.rs", ""),
+            ("sub/model.rs", ""),
+            ("sub/shadow.rs", &*shadow),
+            ("sub/loaded.inc", OTHER),
+            ("sub/inner/held.rs", ""),
+            ("sub/shadow/inner/loaded.inc", OTHER),
+            ("../loaded.rs", OTHER),
+        ];
+        written(&crate_dir, &files);
+        let place = format!("{}/sub/shadow.rs", super::CRATE);
+        let construct = stop.map(|(_, construct)| construct);
+        if construct == Some(super::LINK) {
+            fs::remove_file(root.join(&place)).expect("the source is removed");
+            symlink("../../loaded.rs", root.join(&place)).expect("the link is made");
+        }
+        let read = |path: &str| match construct {
+            Some(super::UNREAD) if path == place => Err(io::Error::other("the read fails")),
+            _ => read_decoded(&root, path),
+        };
+        let row = format!("{construct:?}: {shadow}");
+        for (test, file) in [("sub::held::t", HELD), ("sub::model::t", MODEL_BESIDE)] {
+            let found = super::module_file(test, &root, &read).expect(&row);
+            assert_eq!(
+                found,
+                holds.then(|| (file.to_owned(), String::new())),
+                "{row}"
+            );
+        }
+        let (production, excluded, refusals, stopped) = stopped_through(&root, HELD, &read);
+        let line = stop.map(|(line, construct)| line_of_stop(&format!("{place}{line}"), construct));
+        assert_eq!(stopped, line, "{row}");
+        let listed = |lists: bool| Vec::from_iter(lists.then(|| HELD.to_owned()));
+        assert_eq!(production, listed(holds && stop.is_some()), "{row}");
+        assert_eq!(excluded, listed(stop.is_none()), "{row}");
+        let undeclared =
+            format!("the kernel package includes {HELD} and no module file declares it");
+        assert_eq!(refusals.len(), usize::from(!holds), "{row}: {refusals:?}");
+        assert!(
+            refusals
+                .iter()
+                .all(|message| message.starts_with(&undeclared))
+        );
+    }
+}
+
+/// A source that gives the survey no tokens can still load a second definition, so its text is read for the
+/// loads that its tokens would show. One that loads a `.rs` file below the crate's sources leaves the wrap its
+/// file.
+#[test]
+fn a_source_that_gives_no_tokens_leaves_a_wrap_no_file_where_it_can_load_another_definition() {
+    let loads = [
+        ("#[path = \"loaded.inc\"]\nmod loaded;\n", false),
+        ("#[path = \"../../loaded.rs\"]\nmod loaded;\n", false),
+        (
+            "#[cfg_attr(test, path = \"loaded.inc\")]\nmod loaded;\n",
+            false,
+        ),
+        (
+            "#[path = concat!(\"loaded\", \".inc\")]\nmod loaded;\n",
+            false,
+        ),
+        ("include!(\"loaded.inc\");\n", false),
+        ("use core::include as load;\n", false),
+        (
+            "// What the paths include.\n#[path = \"../sub/loaded.rs\"]\nmod loaded;\n",
+            true,
+        ),
+    ];
+    let root_text = format!("{WRAPPER}mod sub;\n");
+    let sub = "mod shadow;\n#[cfg(test)]\ntest_module! { mod held; }\n";
+    for head in ["// a\rb\n", "fn f() {\u{a0}}\n", ""] {
+        for (load, holds) in loads {
+            let (_scratch, root, crate_dir) = scratch_crate("sources-no-tokens");
+            let files = [
+                ("mod.rs", &*root_text),
+                ("sub/mod.rs", sub),
+                ("sub/held.rs", ""),
+                ("sub/shadow.rs", &*format!("{head}{load}")),
+            ];
+            written(&crate_dir, &files);
+            let read = |path: &str| read_decoded(&root, path);
+            let found = super::module_file("sub::held::t", &root, &read).expect(load);
+            assert_eq!(found.is_some(), holds, "{head:?}: {load}");
+        }
     }
 }
