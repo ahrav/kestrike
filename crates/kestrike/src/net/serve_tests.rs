@@ -83,7 +83,26 @@ impl<C: Retaining> Core<C> {
             .read_refused(&mut self.requests, id, status, now_us);
     }
 
+    /// An accepted chunk with `range.end == manifest.total()` ends the read with `ReadEnd::Complete(manifest)`.
     pub(super) fn chunk(
+        &mut self,
+        id: RequestId,
+        manifest: Manifest,
+        range: std::ops::Range<u64>,
+        chunk: C,
+        window_crcs: &[u32],
+        now_us: u64,
+    ) -> bool {
+        let last = range.end == manifest.total();
+        let taken = self.chunk_open(id, manifest, range, chunk, window_crcs, now_us);
+        if taken && last {
+            self.read_done(id, ReadEnd::Complete(manifest), now_us);
+        }
+        taken
+    }
+
+    /// Even when `range.end == manifest.total()`, the caller controls when to end the read.
+    pub(super) fn chunk_open(
         &mut self,
         id: RequestId,
         manifest: Manifest,
@@ -412,27 +431,18 @@ fn framed(sent: &[Sent]) -> Vec<Framed> {
 
 /// The frames a full bucket admits from [`shaped_core`]`(fragments)`, then the frame the shaper refuses and the bytes left in the bucket: the round visits the peers in turn, each visit stages the request's START then its fragments, up to [`DATA_BURST`] frames, and the first frame whose wire bytes exceed the bucket ends the round.
 fn shaped_order(fragments: u32) -> (Vec<Framed>, Framed, u64) {
-    let (mut sent, mut next, mut bucket) = (Vec::new(), [None::<u32>; 2], Shaper::BURST);
+    let (mut sent, mut next, mut bucket) = (Vec::new(), [0u32; 2], Shaper::BURST);
     loop {
         for (peer, next) in next.iter_mut().enumerate() {
             let mut burst = 0;
-            while burst < DATA_BURST {
-                let frame = match *next {
-                    None => (PeerId(peer as u16), Kind::Start, 0),
-                    Some(index) if index < fragments => (PeerId(peer as u16), Kind::Data, index),
-                    Some(_) => break,
-                };
-                let bytes = if frame.1 == Kind::Start {
-                    wire(0)
-                } else {
-                    wire(8192)
-                };
-                if bytes > bucket {
+            while burst < DATA_BURST && *next < fragments {
+                let frame = (PeerId(peer as u16), Kind::Data, *next);
+                if wire(8192) > bucket {
                     return (sent, frame, bucket);
                 }
-                bucket -= bytes;
+                bucket -= wire(8192);
                 sent.push(frame);
-                *next = Some(next.map_or(0, |index| index + 1));
+                *next += 1;
                 burst += 1;
             }
         }
@@ -449,13 +459,9 @@ fn a_throttled_request_is_first_once_bytes_refill() {
     assert_eq!(
         framed(&first),
         expected,
-        "each request's START and the fragments that fit, in bursts"
+        "the fragments that fit, in bursts"
     );
-    assert_eq!(
-        expected.len(),
-        2 + 15,
-        "two STARTs and fifteen fragments fit"
-    );
+    assert_eq!(expected.len(), 15, "fifteen fragments fit");
     let refill_us = (wire(8192) - left).div_ceil(Shaper::FLOOR / 1_000_000);
     assert!(
         poll(&mut core, at + refill_us - 1).is_empty(),
@@ -540,8 +546,8 @@ fn a_burst_the_shaper_splits_across_polls_still_yields() {
     assert_eq!(framed(&poll(&mut core, at)), expected);
     assert_eq!(
         refused,
-        (PeerId(0), Kind::Data, DATA_BURST as u32),
-        "the full bucket ends peer 0's second burst after one fragment"
+        (PeerId(1), Kind::Data, DATA_BURST as u32 - 1),
+        "the full bucket ends peer 1's first burst one fragment short"
     );
     let per_us = Shaper::FLOOR / 1_000_000;
     let mut now = at + (wire(8192) - left).div_ceil(per_us);
@@ -551,11 +557,10 @@ fn a_burst_the_shaper_splits_across_polls_still_yields() {
         now += wire(8192).div_ceil(per_us);
     }
     let burst = DATA_BURST as u32;
-    let mut order: Vec<Framed> = (burst..2 * burst - 1)
-        .map(|index| (PeerId(0), Kind::Data, index))
-        .collect();
-    order.extend((burst - 1..2 * burst - 1).map(|index| (PeerId(1), Kind::Data, index)));
-    order.push((PeerId(0), Kind::Data, 2 * burst - 1));
+    let mut order: Vec<Framed> = vec![(PeerId(1), Kind::Data, burst - 1)];
+    order.extend((burst..2 * burst).map(|index| (PeerId(0), Kind::Data, index)));
+    order.extend((burst..2 * burst).map(|index| (PeerId(1), Kind::Data, index)));
+    order.push((PeerId(0), Kind::Data, 2 * burst));
     assert_eq!(
         sent[..order.len()],
         order[..],
@@ -586,11 +591,11 @@ fn replies_take_shaper_bytes() {
     let at = Shaper::CONTROL_US;
     assert_eq!(
         poll(&mut core, at).len(),
-        2 + 14,
+        14,
         "every fragment fits the burst"
     );
     let per_us = Shaper::FLOOR / 1_000_000;
-    let mut bucket = Shaper::BURST - 2 * wire(0) - 14 * wire(8192);
+    let mut bucket = Shaper::BURST - 14 * wire(8192);
     let mut throttled = 0;
     for step in 1..=8 {
         refuse(&mut core, 8, at + step);
@@ -612,8 +617,8 @@ fn replies_claiming_every_refill_leave_a_waiting_fragment_its_bytes() {
     let mut core = shaped_core(16);
     let at = Shaper::CONTROL_US;
     let first = poll(&mut core, at);
-    let fits = ((Shaper::BURST - 2 * wire(0)) / wire(8192)) as usize;
-    assert_eq!(first.len(), 2 + fits, "the burst leaves a fragment waiting");
+    let fits = (Shaper::BURST / wire(8192)) as usize;
+    assert_eq!(first.len(), fits, "the burst leaves a fragment waiting");
     let per_us = Shaper::FLOOR / 1_000_000;
     // Each microsecond refills fewer bytes than the three replies queued per peer, so unreserved replies would claim every refill.
     assert!(3 * 2 * wire(0) > per_us);
@@ -678,7 +683,7 @@ fn ready_requests_send_within_two_polls_beside_a_batch_two_reply_flood() {
     core.read_done(a, ReadEnd::Complete(manifest), 0);
     assert_eq!(
         kinds(&poll(&mut core, 0)),
-        [(Kind::Start, 0), (Kind::Data, 0)]
+        [(Kind::Data, 0), (Kind::Data, 1)]
     );
     let GetOutcome::Read { id: b, .. } = core.get(served, &get(2, 0, 8), 0) else {
         panic!("a new request");
@@ -706,7 +711,7 @@ fn ready_requests_send_within_two_polls_beside_a_batch_two_reply_flood() {
                     error_at = Some(step);
                 }
                 Kind::Data => {
-                    assert_eq!(frame.header.index as usize, data_at.len() + 1);
+                    assert_eq!(frame.header.index as usize, data_at.len() + 2);
                     data_at.push(step);
                 }
                 kind => panic!("unexpected {kind:?} from peer 1"),
@@ -722,12 +727,12 @@ fn ready_requests_send_within_two_polls_beside_a_batch_two_reply_flood() {
             "B's ERROR unsent by poll {step}"
         );
         assert!(
-            data_at.len() == 7 || eligible > step || within(eligible),
+            data_at.len() == 6 || eligible > step || within(eligible),
             "fragment {} eligible at poll {eligible} unsent by poll {step}",
-            data_at.len() + 1
+            data_at.len() + 2
         );
     }
-    assert_eq!(data_at.len(), 7, "every granted fragment went out");
+    assert_eq!(data_at.len(), 6, "every granted fragment went out");
     // The witness: peer 1's eight frames go out two to a requests-first poll, so peer 0's replies alone fill the other 36 polls, and the flood overran peer 0's ring.
     assert_eq!(flooded, 36, "polls that sent only peer 0's replies");
     assert!(core.report().dropped_replies > 0);
@@ -754,7 +759,7 @@ fn a_scripted_read_sends_its_fragments_and_ends_at_the_final_ack() {
         !core.wants_grant(id),
         "two buffers counting the outstanding command"
     );
-    assert!(core.chunk(id, manifest, 12_000..20_000, data[12_000..].into(), &[], 0));
+    assert!(core.chunk_open(id, manifest, 12_000..20_000, data[12_000..].into(), &[], 0));
     let mut sent = poll(&mut core, 0);
     assert_eq!(
         kinds(&sent),
@@ -853,7 +858,7 @@ fn handed_over_frames_carry_their_headers_and_repeat_unchanged_when_left() {
         .collect();
     assert_eq!(
         offered_kinds,
-        [Kind::Error, Kind::Start, Kind::Data, Kind::Data, Kind::Data]
+        [Kind::Error, Kind::Data, Kind::Data, Kind::Data]
     );
     let (peer, error, bytes, _) = &offered[0];
     assert_eq!(
@@ -900,16 +905,8 @@ fn handed_over_frames_carry_their_headers_and_repeat_unchanged_when_left() {
         "the frames the transport left repeat byte for byte"
     );
     core.ack(session(8), &ack(&request, &manifest, 3, 8), 0);
-    let complete = poll(&mut core, 0);
-    assert_eq!(kinds(&complete), [(Kind::Complete, 3)]);
-    assert_eq!(
-        (
-            complete[0].header.request,
-            complete[0].header.key,
-            complete[0].header.total
-        ),
-        (request.request, request.key, manifest.total())
-    );
+    assert!(poll(&mut core, 0).is_empty());
+    assert!(core.is_ended(id), "the final ACK ends the request");
 }
 
 /// A chunk stays retained until the cumulative base passes its last fragment; an ACK that names another manifest, an unsent fragment, a lower base, a lower grant or a grant past the window changes nothing.
@@ -925,10 +922,7 @@ fn chunks_release_only_behind_the_receipt_base_and_bad_acks_change_nothing() {
     };
     core.chunk(id, manifest, 0..16_384, payload(16_384).into(), &[], 0);
     let sent = poll(&mut core, 0);
-    assert_eq!(
-        kinds(&sent),
-        [(Kind::Start, 0), (Kind::Data, 0), (Kind::Data, 1)]
-    );
+    assert_eq!(kinds(&sent), [(Kind::Data, 0), (Kind::Data, 1)]);
     let stale = core.report().stale_acks;
     core.ack(session(2), &ack(&request, &manifest, 3, 2), 0);
     core.ack(session(2), &ack(&request, &manifest, 1, 9), 0);
@@ -965,10 +959,7 @@ fn a_window_of_one_sends_one_new_fragment_per_grant() {
     };
     core.chunk(id, manifest, 0..3 * 8192, payload(3 * 8192).into(), &[], 0);
     core.read_done(id, ReadEnd::Complete(manifest), 0);
-    assert_eq!(
-        kinds(&poll(&mut core, 0)),
-        [(Kind::Start, 0), (Kind::Data, 0)]
-    );
+    assert_eq!(kinds(&poll(&mut core, 0)), [(Kind::Data, 0)]);
     for index in 1..3 {
         assert!(
             poll(&mut core, 0).is_empty(),
@@ -978,7 +969,8 @@ fn a_window_of_one_sends_one_new_fragment_per_grant() {
         assert_eq!(kinds(&poll(&mut core, 0)), [(Kind::Data, index)]);
     }
     core.ack(session(1), &ack(&request, &manifest, 3, 4), 0);
-    assert_eq!(kinds(&poll(&mut core, 0)), [(Kind::Complete, 3)]);
+    assert!(poll(&mut core, 0).is_empty());
+    assert!(core.is_ended(id), "the final ACK ends the request");
 }
 
 /// A window of 4096 admits every fragment of a large transfer at once.
@@ -1004,7 +996,7 @@ fn a_window_of_4096_sends_every_fragment_without_waiting() {
     core.poll(0, 100, |frames| {
         frames.map(|out| sent.push(out.header.kind)).count()
     });
-    assert_eq!(sent.len(), 41);
+    assert_eq!(sent.len(), 40);
 }
 
 /// A lost START and lost DATA are resent from the base after the retry interval; a lost COMPLETE is recovered when the client's repeated final ACK replays the cached COMPLETE; exhausting the attempts ends the request with one ERROR.
@@ -1020,17 +1012,13 @@ fn lost_frames_recover_by_retries_and_exhaustion_ends_once() {
     };
     core.chunk(id, manifest, 0..2 * 8192, payload(2 * 8192).into(), &[], 0);
     core.read_done(id, ReadEnd::Complete(manifest), 0);
-    assert_eq!(
-        poll(&mut core, 0).len(),
-        3,
-        "START and both fragments, all lost"
-    );
+    assert_eq!(poll(&mut core, 0).len(), 2, "both fragments, all lost");
     core.tick(500);
     assert!(poll(&mut core, 500).is_empty(), "before the retry interval");
     core.tick(1_000);
     assert_eq!(
         kinds(&poll(&mut core, 1_000)),
-        [(Kind::Start, 0), (Kind::Data, 0), (Kind::Data, 1)]
+        [(Kind::Data, 0), (Kind::Data, 1)]
     );
     core.ack(session(4), &ack(&request, &manifest, 1, 5), 1_100);
     core.tick(2_100);
@@ -1040,10 +1028,12 @@ fn lost_frames_recover_by_retries_and_exhaustion_ends_once() {
         "the retry restarts at the base"
     );
     core.ack(session(4), &ack(&request, &manifest, 2, 6), 2_200);
-    assert_eq!(kinds(&poll(&mut core, 2_200)), [(Kind::Complete, 2)]);
-    // The COMPLETE was lost: the client's repeated final ACK replays it.
+    assert!(poll(&mut core, 2_200).is_empty());
+    assert!(core.is_ended(id), "the final ACK ends the request");
+    let replays = core.report().replays;
     core.ack(session(4), &ack(&request, &manifest, 2, 6), 2_300);
-    assert_eq!(kinds(&poll(&mut core, 2_300)), [(Kind::Complete, 2)]);
+    assert!(poll(&mut core, 2_300).is_empty());
+    assert_eq!(core.report().replays, replays + 1);
     assert_eq!(core.report().completed, 1);
     // A second request whose client never answers.
     let silent = get(6, 0, 4);
@@ -1084,7 +1074,7 @@ fn a_receipt_mask_resends_only_the_holes_once_per_guard_interval() {
     };
     core.chunk(id, manifest, 0..6 * 8192, payload(6 * 8192).into(), &[], 0);
     core.read_done(id, ReadEnd::Complete(manifest), 0);
-    assert_eq!(poll(&mut core, 0).len(), 7, "START and six fragments");
+    assert_eq!(poll(&mut core, 0).len(), 6, "six fragments");
     // Fragments 2, 3 and 5 held: holes at 0, 1 and 4.
     let mut gap = ack(&request, &manifest, 0, 8);
     gap.offset = 0b10110;
@@ -1135,10 +1125,8 @@ fn a_receipt_mask_resends_only_the_holes_once_per_guard_interval() {
         &ack(&request, &manifest, 6, 14),
         3 * HOLE_GUARD_US + 1_100,
     );
-    assert_eq!(
-        kinds(&poll(&mut core, 3 * HOLE_GUARD_US + 1_100)),
-        [(Kind::Complete, 6)]
-    );
+    assert!(poll(&mut core, 3 * HOLE_GUARD_US + 1_100).is_empty());
+    assert!(core.is_ended(id), "the final ACK ends the request");
     assert_eq!(core.report().hole_resends, 4);
     core.check_indexes();
 }
@@ -1156,7 +1144,7 @@ fn the_hole_guard_doubles_while_the_base_stands_and_restarts_when_it_advances() 
     };
     core.chunk(id, manifest, 0..6 * 8192, payload(6 * 8192).into(), &[], 0);
     core.read_done(id, ReadEnd::Complete(manifest), 0);
-    assert_eq!(poll(&mut core, 0).len(), 7, "START and six fragments");
+    assert_eq!(poll(&mut core, 0).len(), 6, "six fragments");
     // Fragment 1 held: a hole at 0.
     let mut gap = ack(&request, &manifest, 0, 8);
     gap.offset = 0b1;
@@ -1214,7 +1202,7 @@ fn an_unsent_hole_frame_counts_no_resend() {
     };
     core.chunk(id, manifest, 0..6 * 8192, payload(6 * 8192).into(), &[], 0);
     core.read_done(id, ReadEnd::Complete(manifest), 0);
-    assert_eq!(poll(&mut core, 0).len(), 7, "START and six fragments");
+    assert_eq!(poll(&mut core, 0).len(), 6, "six fragments");
     let mut gap = ack(&request, &manifest, 0, 8);
     gap.offset = 0b10110;
     core.ack(session(8), &gap, HOLE_GUARD_US);
@@ -1260,10 +1248,7 @@ fn duplicates_and_cached_terminals_follow_their_horizon() {
         ),
         GetOutcome::Duplicate
     );
-    assert_eq!(
-        kinds(&poll(&mut core, 0)),
-        [(Kind::Start, 0), (Kind::Data, 0)]
-    );
+    assert_eq!(kinds(&poll(&mut core, 0)), [(Kind::Data, 0)]);
     core.tick(1_000);
     let ended = poll(&mut core, 1_000);
     assert_eq!(
@@ -2223,7 +2208,7 @@ fn episode(device_reads: [bool; 2], base: u32) -> (Place, [(u32, Place); 3]) {
             .map(|out| sent.push((out.header.kind, out.header.index)))
             .count()
     });
-    assert_eq!(sent, [(Kind::Start, 0), (Kind::Data, 0), (Kind::Data, 1)]);
+    assert_eq!(sent, [(Kind::Data, 0), (Kind::Data, 1)]);
     assert_eq!(
         place(&core),
         (2, [2, 2], false),
@@ -2311,7 +2296,7 @@ fn a_reap_scans_holders_across_words() {
     let manifest = Manifest {
         allocation: 7,
         metadata_len: 0,
-        body_len: 8192,
+        body_len: 2 * 8192,
     };
     let mut held = Vec::new();
     for wire in 0..SLOTS as u16 {
@@ -2526,9 +2511,9 @@ fn a_reply_only_poll_leaves_the_next_poll_replies_first() {
     assert_eq!(
         first,
         [Kind::Error],
-        "the reply stages ahead of the request's START"
+        "the reply stages ahead of the request's first fragment"
     );
-    assert_eq!(kinds(&poll(&mut core, 2))[0], (Kind::Start, 0));
+    assert_eq!(kinds(&poll(&mut core, 2))[0], (Kind::Data, 0));
     core.check_indexes();
 }
 
@@ -2751,24 +2736,21 @@ fn the_data_round_serves_sparse_live_slots_in_cyclic_order() {
         sent
     };
     assert_eq!(
-        round(6),
+        round(5),
         [
-            (3, Kind::Start, 0),
             (3, Kind::Data, 0),
             (3, Kind::Data, 1),
             (3, Kind::Data, 2),
-            (64, Kind::Start, 0),
             (64, Kind::Data, 0),
+            (64, Kind::Data, 1),
         ]
     );
     assert_eq!(
-        round(6),
+        round(5),
         [
-            (66, Kind::Start, 0),
             (66, Kind::Data, 0),
             (66, Kind::Data, 1),
             (66, Kind::Data, 2),
-            (64, Kind::Data, 1),
             (64, Kind::Data, 2),
         ]
     );
@@ -3026,18 +3008,18 @@ fn a_refused_send_charges_nothing_and_is_resent() {
     let manifest = Manifest {
         allocation: 7,
         metadata_len: 0,
-        body_len: 100,
+        body_len: 8192 + 100,
     };
-    core.chunk(id, manifest, 0..100, payload(100).into(), &[], 0);
+    core.chunk(id, manifest, 0..8292, payload(8292).into(), &[], 0);
     assert_eq!(core.poll(0, 8, |_| 0), 0);
     assert_eq!(
         kinds(&poll(&mut core, 0)),
-        [(Kind::Start, 0)],
+        [(Kind::Data, 0)],
         "the token was still there"
     );
     assert_eq!(core.poll(0, 8, |_| 0), 0);
     assert!(poll(&mut core, 0).is_empty(), "no token until the refill");
-    assert_eq!(kinds(&poll(&mut core, 1_000_000)), [(Kind::Data, 0)]);
+    assert_eq!(kinds(&poll(&mut core, 1_000_000)), [(Kind::Data, 1)]);
 }
 
 /// A refused first DATA send, retransmission, COMPLETE and ERROR each keep their pending state, spend no pacing token and advance no first-send index: with one token per millisecond, the poll right after each refusal sends the same frame, and a request whose ERROR the transport refused stays draining until the ERROR goes out.
@@ -3065,8 +3047,6 @@ fn refused_data_retransmit_and_terminal_frames_charge_nothing_and_are_resent() {
         body_len: 100,
     };
     core.chunk(id, manifest, 0..100, payload(100).into(), &[], 0);
-    assert_eq!(kinds(&poll(&mut core, 0)), [(Kind::Start, 0)]);
-    core.ack(session(2), &ack(&request, &manifest, 0, 2), 500);
     assert_eq!(
         core.poll(1_000, 8, |_| 0),
         0,
@@ -3077,7 +3057,7 @@ fn refused_data_retransmit_and_terminal_frames_charge_nothing_and_are_resent() {
         [(Kind::Data, 0)],
         "the same first send, on the same token"
     );
-    core.tick(1_600);
+    core.tick(2_000);
     assert_eq!(core.report().retries, 1);
     assert_eq!(
         core.poll(2_000, 8, |_| 0),
@@ -3089,15 +3069,8 @@ fn refused_data_retransmit_and_terminal_frames_charge_nothing_and_are_resent() {
         [(Kind::Data, 0)],
         "the same retransmission, on the same token"
     );
-    core.read_done(id, ReadEnd::Complete(manifest), 2_100);
     core.ack(session(2), &ack(&request, &manifest, 1, 2), 2_200);
-    assert_eq!(core.poll(3_000, 8, |_| 0), 0, "the COMPLETE is refused");
-    assert_eq!(
-        core.report().completed,
-        0,
-        "a refused COMPLETE ends nothing"
-    );
-    assert_eq!(kinds(&poll(&mut core, 3_000)), [(Kind::Complete, 1)]);
+    assert!(poll(&mut core, 3_000).is_empty());
     assert_eq!(core.report().completed, 1);
     let failing = get(2, 0, 2);
     let failed = started(&mut core, &failing, 2);
@@ -3171,7 +3144,6 @@ fn a_partly_taken_batch_keeps_its_rest_for_the_next_poll() {
         offered,
         [
             (PeerId(1), Kind::Error, 0),
-            (PeerId(0), Kind::Start, 0),
             (PeerId(0), Kind::Data, 0),
             (PeerId(0), Kind::Data, 1),
             (PeerId(0), Kind::Data, 2),
@@ -3179,17 +3151,12 @@ fn a_partly_taken_batch_keeps_its_rest_for_the_next_poll() {
     );
     assert_eq!(
         kinds(&poll(&mut core, 0)),
-        [(Kind::Data, 0), (Kind::Data, 1), (Kind::Data, 2)],
-        "the three fragments the transport left, with the tokens they took back"
+        [(Kind::Data, 1), (Kind::Data, 2)],
+        "the two fragments the transport left, with the tokens they took back"
     );
-    core.ack(session(8), &ack(&request, &manifest, 3, 8), 0);
-    assert_eq!(core.poll(0, 8, |_| 0), 0);
-    assert!(
-        !core.is_ended(id),
-        "a COMPLETE the transport left ends nothing"
-    );
+    assert!(!core.is_ended(id));
     assert_eq!(core.report().completed, 0);
-    assert_eq!(kinds(&poll(&mut core, 0)), [(Kind::Complete, 3)]);
+    core.ack(session(8), &ack(&request, &manifest, 3, 8), 0);
     assert!(core.is_ended(id));
     assert_eq!(core.report().completed, 1);
     assert!(poll(&mut core, 0).is_empty());
@@ -3267,10 +3234,10 @@ fn a_delivered_chunk_caches_the_digests_of_its_whole_fragments() {
                 Some(&mut digest),
             ));
         }
+        core.read_done(id, ReadEnd::Complete(manifest), 0);
         let sent = frames(&mut core);
-        assert_eq!(sent.len(), 4, "START and three fragments");
-        assert_eq!((sent[0].0, sent[0].2), (Kind::Start, None));
-        for (kind, index, digest, bytes) in &sent[1..] {
+        assert_eq!(sent.len(), 3, "three fragments");
+        for (kind, index, digest, bytes) in &sent {
             assert_eq!(*kind, Kind::Data);
             let expected = Some(stand_in_digest(bytes));
             assert_eq!(bytes.len(), 8192);
@@ -3319,17 +3286,17 @@ fn a_partly_taken_data_round_resumes_at_the_first_frame_it_left() {
     };
     assert_eq!(
         offer(&mut core, 3, 1, frame),
-        [(1, Kind::Start, 0), (1, Kind::Data, 0), (1, Kind::Data, 1)]
+        [(1, Kind::Data, 0), (1, Kind::Data, 1), (1, Kind::Data, 2)]
     );
     assert_eq!(
         offer(&mut core, 3, 1, frame),
-        [(1, Kind::Data, 0), (1, Kind::Data, 1), (1, Kind::Data, 2)],
+        [(1, Kind::Data, 1), (1, Kind::Data, 2), (2, Kind::Data, 0)],
         "the fragments the transport left go first"
     );
     assert_eq!(
         offer(&mut core, 3, 1, frame),
-        [(1, Kind::Data, 1), (1, Kind::Data, 2), (2, Kind::Start, 0)],
-        "the burst runs to the request's last granted fragment before the next request's START"
+        [(1, Kind::Data, 2), (2, Kind::Data, 0), (2, Kind::Data, 1)],
+        "the burst runs to the request's last fragment before the next request's first"
     );
 }
 
@@ -3372,11 +3339,11 @@ fn a_burst_the_transport_takes_one_frame_at_a_time_still_yields() {
     let taken: Vec<_> = (0..2 * DATA_BURST + 1)
         .map(|_| offer(&mut core, 8, 1, frame)[0])
         .collect();
-    let mut expected = vec![(1, Kind::Start, 0)];
-    expected.extend((0..DATA_BURST as u32 - 1).map(|index| (1, Kind::Data, index)));
-    expected.push((2, Kind::Start, 0));
-    expected.extend((0..DATA_BURST as u32 - 1).map(|index| (2, Kind::Data, index)));
-    expected.push((1, Kind::Data, DATA_BURST as u32 - 1));
+    let mut expected: Vec<_> = (0..DATA_BURST as u32)
+        .map(|index| (1, Kind::Data, index))
+        .collect();
+    expected.extend((0..DATA_BURST as u32).map(|index| (2, Kind::Data, index)));
+    expected.push((1, Kind::Data, DATA_BURST as u32));
     assert_eq!(
         taken, expected,
         "each request's burst ends after DATA_BURST taken frames"
@@ -3606,12 +3573,12 @@ fn an_empty_object_and_a_late_read_end_complete_in_order() {
         metadata_len: 0,
         body_len: 100,
     };
-    core.chunk(id, manifest, 0..100, payload(100).into(), &[], 0);
-    poll(&mut core, 0);
-    core.ack(session(2), &ack(&later, &manifest, 1, 3), 0);
+    core.chunk_open(id, manifest, 0..100, payload(100).into(), &[], 0);
     assert!(poll(&mut core, 0).is_empty(), "the read has not ended");
     core.read_done(id, ReadEnd::Complete(manifest), 0);
-    assert_eq!(kinds(&poll(&mut core, 0)), [(Kind::Complete, 1)]);
+    assert_eq!(kinds(&poll(&mut core, 0)), [(Kind::Data, 0)]);
+    core.ack(session(2), &ack(&later, &manifest, 1, 3), 0);
+    assert!(core.is_ended(id), "the final ACK ends the request");
 }
 
 /// A copy of a core keeps its count of live GET records, so a twin history the copy runs is admitted against the same count. With one GET live the copy reads a count of one and passes the index check, which holds the count to the table's GET records.
@@ -3754,20 +3721,15 @@ fn backed_off(backoff: &[u64], start_acked: bool) -> (Core<Chunk>, Header) {
     );
     assert_eq!(
         kinds(&poll(&mut core, 0)),
-        [
-            (Kind::Start, 0),
-            (Kind::Data, 0),
-            (Kind::Data, 1),
-            (Kind::Data, 2)
-        ],
-        "the first poll sends START and every fragment"
+        [(Kind::Data, 0), (Kind::Data, 1), (Kind::Data, 2)],
+        "the first poll sends every fragment"
     );
     if start_acked {
         core.ack(session(4), &ack(&request, &BACKOFF_MANIFEST, 0, 4), 0);
         assert_eq!(
             kinds(&poll(&mut core, 0)),
             [],
-            "the START receipt releases nothing"
+            "a receipt of base 0 releases nothing"
         );
     }
     for (retry, &at) in backoff.iter().enumerate() {
@@ -4082,12 +4044,7 @@ fn a_cancel_under_another_key_leaves_the_request_running() {
         sent.iter()
             .map(|frame| (frame.header.kind, frame.header.key[0]))
             .collect::<Vec<_>>(),
-        [
-            (Kind::Error, 5),
-            (Kind::Start, 9),
-            (Kind::Data, 9),
-            (Kind::Data, 9)
-        ],
+        [(Kind::Error, 5), (Kind::Data, 9), (Kind::Data, 9)],
         "the conflicting GET's refusal survives a CANCEL under a third key"
     );
     assert_eq!(
@@ -4179,20 +4136,15 @@ fn retries_fire_at_their_due_time_across_idle_ticks() {
     core.chunk(id, manifest, 0..2 * 8192, payload(2 * 8192).into(), &[], 0);
     assert_eq!(
         kinds(&poll(&mut core, 0)),
-        [(Kind::Start, 0), (Kind::Data, 0)],
+        [(Kind::Data, 0)],
         "a window of one"
     );
-    // The START receipt at 500 makes progress; fragment 0 is still unacknowledged.
-    core.ack(session(1), &ack(&request, &manifest, 0, 1), 500);
-    core.tick(1_400);
-    assert!(
-        poll(&mut core, 1_400).is_empty(),
-        "the retry is due at 1,500"
-    );
-    core.tick(1_499);
-    assert!(poll(&mut core, 1_499).is_empty());
-    core.tick(1_500);
-    assert_eq!(kinds(&poll(&mut core, 1_500)), [(Kind::Data, 0)]);
+    core.tick(900);
+    assert!(poll(&mut core, 900).is_empty(), "the retry is due at 1,000");
+    core.tick(999);
+    assert!(poll(&mut core, 999).is_empty());
+    core.tick(1_000);
+    assert_eq!(kinds(&poll(&mut core, 1_000)), [(Kind::Data, 0)]);
     assert_eq!(core.report().retries, 1);
     // Everything sent is acknowledged at 1,600, so no retry is pending.
     core.ack(session(1), &ack(&request, &manifest, 1, 1), 1_600);
@@ -4226,15 +4178,15 @@ fn a_frame_gained_after_an_empty_poll_is_sent_next() {
     };
     core.chunk(id, manifest, 0..2 * 8192, payload(2 * 8192).into(), &[], 0);
     core.read_done(id, ReadEnd::Complete(manifest), 0);
-    assert_eq!(
-        kinds(&poll(&mut core, 0)),
-        [(Kind::Start, 0), (Kind::Data, 0)]
-    );
+    assert_eq!(kinds(&poll(&mut core, 0)), [(Kind::Data, 0)]);
     assert!(poll(&mut core, 0).is_empty(), "the window of one is spent");
     core.ack(session(1), &ack(&request, &manifest, 1, 2), 0);
     assert_eq!(kinds(&poll(&mut core, 0)), [(Kind::Data, 1)]);
     core.ack(session(1), &ack(&request, &manifest, 2, 2), 0);
-    assert_eq!(kinds(&poll(&mut core, 0)), [(Kind::Complete, 2)]);
+    assert!(
+        poll(&mut core, 0).is_empty(),
+        "the final ACK ends the request with no frame"
+    );
     assert_eq!(core.release_drained(|_| true), 1);
     assert!(poll(&mut core, 0).is_empty());
     // The next request takes the vacated table slot and sends from it.
@@ -4249,10 +4201,7 @@ fn a_frame_gained_after_an_empty_poll_is_sent_next() {
         &[],
         0,
     );
-    assert_eq!(
-        kinds(&poll(&mut core, 0)),
-        [(Kind::Start, 0), (Kind::Data, 0)]
-    );
+    assert_eq!(kinds(&poll(&mut core, 0)), [(Kind::Data, 0)]);
 }
 
 /// A drain release visits every ended request wherever it sits among active ones, releases exactly those the predicate proves, and leaves the rest draining.
@@ -4347,10 +4296,7 @@ fn a_wait_started_after_an_idle_interval_retries_from_its_last_progress() {
         };
         core.chunk(id, manifest, 0..8192, payload(8192).into(), &[], 0);
         core.granted(id);
-        assert_eq!(
-            kinds(&poll(&mut core, 0)),
-            [(Kind::Start, 0), (Kind::Data, 0)]
-        );
+        assert_eq!(kinds(&poll(&mut core, 0)), [(Kind::Data, 0)]);
         core.ack(session(8), &ack(&request, &manifest, 1, 9), 100);
         core.check_indexes();
         if idle_tick {
@@ -4423,24 +4369,13 @@ fn the_data_round_skips_idle_requests_and_resumes_after_its_last_send() {
         sent
     };
     assert_eq!(
-        order(&mut core, 4),
-        [
-            (0, Kind::Start, 0),
-            (0, Kind::Data, 0),
-            (0, Kind::Data, 1),
-            (1, Kind::Start, 0)
-        ]
+        order(&mut core, 3),
+        [(0, Kind::Data, 0), (0, Kind::Data, 1), (1, Kind::Data, 0)]
     );
     // Request 0 spent its grant of two; the round resumes at request 2, wraps past the idle request 0, and finishes request 1's grant.
     assert_eq!(
         order(&mut core, 64),
-        [
-            (2, Kind::Start, 0),
-            (2, Kind::Data, 0),
-            (2, Kind::Data, 1),
-            (1, Kind::Data, 0),
-            (1, Kind::Data, 1)
-        ]
+        [(2, Kind::Data, 0), (2, Kind::Data, 1), (1, Kind::Data, 1)]
     );
     assert!(order(&mut core, 64).is_empty(), "every grant is spent");
     core.ack(session(4), &ack(&requests[1], &manifest, 2, 4), 0);
@@ -4820,7 +4755,7 @@ fn late_frames_and_read_events_of_a_cancelled_request_change_nothing_of_its_succ
     );
     assert!(core.chunk(next, manifest, 0..8192, payload(8192).into(), &[], 0));
     let sent = poll(&mut core, 0);
-    assert_eq!(kinds(&sent), [(Kind::Start, 0), (Kind::Data, 0)]);
+    assert_eq!(kinds(&sent), [(Kind::Data, 0)]);
     assert!(
         sent.iter()
             .all(|frame| frame.header.request == successor.request),

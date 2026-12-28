@@ -1199,15 +1199,19 @@ impl ServeCore {
                     return GetOutcome::Replayed;
                 }
                 self.report.replays += 1;
-                self.queue_reply(Reply {
-                    table: active,
-                    peer: ask.session.peer,
-                    epoch: ask.session.epoch,
-                    request: ask.request,
-                    key: ask.fingerprint.key,
-                    terminal: row.terminal,
-                    first: false,
-                });
+                let whole =
+                    matches!(row.terminal, Terminal::Complete(manifest) if manifest.count() > 0);
+                if !whole {
+                    self.queue_reply(Reply {
+                        table: active,
+                        peer: ask.session.peer,
+                        epoch: ask.session.epoch,
+                        request: ask.request,
+                        key: ask.fingerprint.key,
+                        terminal: row.terminal,
+                        first: false,
+                    });
+                }
                 GetOutcome::Replayed
             }
             _ => GetOutcome::Dropped,
@@ -1634,7 +1638,7 @@ impl ServeCore {
                 .map(|serve| (table, serve))
         });
         let Some((table, serve)) = live else {
-            // A final ACK of an ended request replays its cached COMPLETE.
+            // A repeated final ACK for an ended request counts as a replay and requeues the cached COMPLETE only for an empty object.
             if let Some(Outcome::Get(row)) =
                 cached.and_then(|row| row.current(session.epoch, now_us))
                 && let Terminal::Complete(manifest) = row.terminal
@@ -1642,15 +1646,17 @@ impl ServeCore {
                 && header.index == manifest.count()
             {
                 self.report.replays += 1;
-                self.queue_reply(Reply {
-                    table: active,
-                    peer: session.peer,
-                    epoch: session.epoch,
-                    request: header.request,
-                    key: header.key,
-                    terminal: row.terminal,
-                    first: false,
-                });
+                if manifest.count() == 0 {
+                    self.queue_reply(Reply {
+                        table: active,
+                        peer: session.peer,
+                        epoch: session.epoch,
+                        request: header.request,
+                        key: header.key,
+                        terminal: row.terminal,
+                        first: false,
+                    });
+                }
             } else {
                 self.report.stale_acks += 1;
             }
