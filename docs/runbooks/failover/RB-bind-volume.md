@@ -1526,8 +1526,10 @@ What the read does not see:
     the library reads the same refusal from its start. That line is a reason to keep custody and lifts
     nothing: do not remove the file, which a start in the next boot removes itself.
     Where the line names `cell-unstopped.<pid>.aside` in the mark's place, hold it the same way: that
-    entry stays in the next boot, no start removes it, and it gives no refusal of its own there but to
-    a removal by a process of the same id.
+    entry stays in the next boot and no start removes it.
+    A start there that reads it as another boot's id is refused by it only at a removal by a process of
+    the same id; a start that cannot read the entry as such an id, or reads no boot id of the host, is
+    refused by a line that names it.
     A start whose own state directory holds an `end` record that names a held stage, as the same unit's next
     start does where the held release published its record, ends first with that record's line,
     `kestrike-client: the state directory: its end record names run=<run>, whose release held at <stage>: that stop is unresolved, and a start begins here only once that record is gone`,
