@@ -1185,7 +1185,7 @@ fn a_running_owner_s_entry_reads_as_one_line_to_a_build_whose_entries_stand_alon
 
 #[test]
 fn a_locked_file_beside_a_locked_entry_of_another_text_than_one_held_directory_refuses_the_start() {
-    let long = format!("/{}\n", "h".repeat(4_096));
+    let long = format!("/{}\n", "h".repeat(4 * 4_096));
     let rows: [(&str, &[u8]); 9] = [
         ("an empty file", b""),
         ("no line feed", b"/h"),
@@ -1198,7 +1198,7 @@ fn a_locked_file_beside_a_locked_entry_of_another_text_than_one_held_directory_r
         ),
         ("a control byte", b"/h\t\n"),
         ("a byte outside UTF-8", b"/h\xff\n"),
-        ("a line above the entry's bound", long.as_bytes()),
+        ("a line above the file's bound", long.as_bytes()),
     ];
     for (row, text) in rows {
         let (fixture, locks) = host("MemTotal: 8 kB\n");
@@ -1290,4 +1290,45 @@ fn an_ended_entry_counts_for_its_own_start_s_files_and_a_later_start_takes_no_di
         ]
     );
     drop((successor, left));
+}
+
+/// Rejects a file beside an entry that is held to an entry's bound of 4,096 bytes: the escaped line of a
+/// directory the native library takes is up to four times as long as the directory's path.
+#[test]
+fn the_file_beside_an_entry_holds_the_longest_directory_the_native_library_takes_with_every_byte_escaped()
+ {
+    let (fixture, locks) = host("MemTotal: 8 kB\n");
+    let scratch = super::ScratchStart::new("budgets-long");
+    let owner = scratch.held.path().parent().unwrap().file_name().unwrap();
+    let mut pool = scratch.pool().to_owned();
+    let room = super::held_memory::LIBRARY_PATH - pool.as_os_str().len() - owner.len() - 3;
+    let mut lengths = vec![255; room / 256];
+    match room % 256 {
+        0 => {}
+        1 => lengths.splice(..1, [254, 1]).for_each(drop),
+        rest => lengths.push(rest - 1),
+    }
+    for length in lengths {
+        pool.push(OsStr::from_bytes(&vec![0xff; length]));
+    }
+    fs::create_dir_all(&pool).unwrap();
+    let a = enter(&fixture.host, &locks, A, 1_000).expect("the first owner");
+    let start = scratch.lock.held_start(&pool).unwrap();
+    let dir = start.directory().expect("the longest directory");
+    assert_eq!(
+        dir.path().as_os_str().len(),
+        super::held_memory::LIBRARY_PATH
+    );
+    dir.mapped("arena", 4096, |_| Ok(())).unwrap();
+    let line = fs::read(locks.join("budgets.0.held")).unwrap().len();
+    assert!(line > 3 * 4096, "the line is {line} bytes long");
+    let b = enter(&fixture.host, &locks, B, 1_000).expect("the locked file reads as one directory");
+    drop(a);
+    let over = enter(&fixture.host, &locks, C, 7_000).expect_err("the ended owner's bytes count");
+    let said = over.to_string();
+    assert!(
+        said.contains(&format!("{A} (ended, its files stand under ")),
+        "{said}"
+    );
+    drop(b);
 }

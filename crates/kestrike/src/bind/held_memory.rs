@@ -33,7 +33,7 @@ use super::lock::OwnerLock;
 const PREFIX: &str = "kestrike-held-";
 
 /// The directory-length check reserves 34 bytes of the native library's 4,096-byte path budget.
-const LIBRARY_PATH: usize = 4096 - 34;
+pub(super) const LIBRARY_PATH: usize = 4096 - 34;
 
 /// The native library's start unlinks each unlocked entry of its hugepage directory whose name contains
 /// this text.

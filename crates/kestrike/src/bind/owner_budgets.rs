@@ -64,6 +64,10 @@ const HELD_SUFFIX: &str = ".held";
 /// The maximum length of an entry's line in bytes.
 const ENTRY_BYTES: u64 = 4096;
 
+/// HELD-BESIDE: the maximum length in bytes of the line of a file beside an entry. `escape_ascii` writes one
+/// byte of a path as four bytes at most, and the native library takes a path shorter than 4,096 bytes.
+const HELD_BYTES: u64 = 4 * 4096;
+
 /// BUDGETS-SUMMED: the longest wait for [`TABLE_LOCK`].
 const TABLE_WAIT: Duration = Duration::from_secs(10);
 
@@ -115,7 +119,7 @@ pub(super) fn named_under(owner: &Path) -> io::Result<Option<u64>> {
         let mut highest = None;
         for name in entered.table.names_where(beside)? {
             let text = match entered.table.regular(&name, false) {
-                Ok(file) => Host::fitting(&file, ENTRY_BYTES)?,
+                Ok(file) => Host::fitting(&file, HELD_BYTES)?,
                 Err(gone) if gone.kind() == io::ErrorKind::NotFound => continue,
                 Err(error) => return Err(error),
             };
@@ -137,12 +141,12 @@ pub(super) fn names_held(dir: &Path) -> io::Result<()> {
             return Ok(());
         };
         let line = format!("{}\n", dir.as_os_str().as_bytes().escape_ascii());
-        let fits = u64::try_from(line.len()).is_ok_and(|line| line <= ENTRY_BYTES);
+        let fits = u64::try_from(line.len()).is_ok_and(|line| line <= HELD_BYTES);
         let found = entered.table.link_metadata(OsStr::new(&entered.name))?;
         if found.ino() != entered.inode || !fits || !dir.is_absolute() {
             let refused = format!(
                 "the entry {} takes no held directory: it is another file than this owner's, the \
-                 directory's line exceeds {ENTRY_BYTES} bytes, or the directory's path is relative",
+                 directory's line exceeds {HELD_BYTES} bytes, or the directory's path is relative",
                 entered.name
             );
             return Err(io::Error::new(io::ErrorKind::InvalidInput, refused));
@@ -809,7 +813,7 @@ fn standing(table: &HeldDirectory) -> Result<Standing, Failed> {
                     let text = Host::fitting(&entry, ENTRY_BYTES).ok().flatten();
                     let stated = text.and_then(|text| read(&text)).zip(beside.as_ref());
                     let stood = stated.and_then(|(((owner, bytes), processor), beside)| {
-                        let text = Host::fitting(beside, ENTRY_BYTES).ok().flatten();
+                        let text = Host::fitting(beside, HELD_BYTES).ok().flatten();
                         let owner = match text.and_then(|text| read_held(&text)) {
                             Some(dir) if stands(&dir) => {
                                 format!("{owner} (ended, its files stand under {})", dir.display())
@@ -844,7 +848,7 @@ fn standing(table: &HeldDirectory) -> Result<Standing, Failed> {
                                     );
                                     io::Error::new(unread.kind(), line)
                                 };
-                                let text = Host::fitting(beside, ENTRY_BYTES).map_err(at)?;
+                                let text = Host::fitting(beside, HELD_BYTES).map_err(at)?;
                                 if text.and_then(|text| read_held(&text)).is_none() {
                                     let short = format!(
                                         "the file {held} beside the locked entry holds another text than \
