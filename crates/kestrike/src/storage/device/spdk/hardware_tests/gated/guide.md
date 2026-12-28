@@ -1780,17 +1780,18 @@ written: the entry and its bytes are held, and `prepare` exits 1 with its writes
 `assignment` in place. An entry that takes the name behind the look and leaves it ahead of the publish
 refuses nothing. A state directory that the local record's check refuses ahead of the record's write ends
 `prepare` with 1 as well, with no record written and those two writes in place. Those two writes are of
-the replacing form: each attempts to replace the entry under its name. A regular file or a symbolic link
-there is replaced, the link as the link itself. A directory is not: `prepare` exits 1 at that file, with an
-earlier write of the two left standing. The record's rule covers neither name. `authority` is the last of
-the three writes, so a run that ends between two writes leaves no `authority`: a `start` is refused
-`local`, and the next `prepare` writes all three, under a key it draws, where no other writer changed the
-directory between. A run that ends inside a write can leave that write's staging entry. The next
-`prepare`'s acquisition of the owner lock sweeps a complete staging entry of the record, `authority.tmp`:
-a regular file of the command's user under one name that is empty or holds a whole record. A staging entry
-that stands behind that acquisition, one the sweep kept or one of `host.key` or `assignment`, which no
-sweep takes, ends that `prepare` with 1 at that file, and `wipe` clears the entry, as behind every exit
-of 1. A key that the entropy source does not give exits 1 with no entry written.
+the replacing form: each attempts to replace the entry under its name. A write that succeeds replaces a
+regular file or a symbolic link there, the link as the link itself. A directory is not replaced: `prepare`
+exits 1 at that file, with an earlier write of the two left standing. The record's rule covers neither
+name. `authority` is the last of the three writes, so a run that ends between two writes leaves no
+`authority`: a `start` is refused `local`, and the next `prepare` writes all three, under a key it draws,
+where no other writer changed the directory between. A run that ends inside a write can leave that write's
+staging entry. The next `prepare`'s acquisition of the owner lock attempts to sweep a complete staging
+entry of the record, `authority.tmp`: a regular file of the command's user under one name that is empty or
+holds a whole record. A staging entry that stands behind that acquisition, one the sweep kept or one of
+`host.key` or `assignment`, which that acquisition's sweep does not take, ends that `prepare` with 1 at
+that file, and `wipe` clears the entry, as behind every exit of 1. A key that the entropy source does not
+give exits 1 with no entry written.
 
 The line `AUTHORITY` carries two members more: `zone`, and `delete_on_termination`, which reads
 `false, stated and not read` for an `st1` volume and `unstated` for a local NVMe disk.

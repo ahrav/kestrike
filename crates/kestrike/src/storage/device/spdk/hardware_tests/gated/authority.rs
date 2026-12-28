@@ -17,9 +17,10 @@
 //!   files only when the local source reports `authority` absent under the owner lock, and publishes the
 //!   record as [`laid`] does. The rule is the record's alone: `host.key` and `assignment` go through the
 //!   replacing form of the record writer, and each of the two writes attempts to replace the entry under its
-//!   name. A regular file or a symbolic link there is replaced, the link as the link itself. A directory is
-//!   not: the sequence stops as `Unassigned`, with an earlier write of the two left standing. An entry that
-//!   stands at the record's publish leaves both other writes in place.
+//!   name. A write that succeeds replaces a regular file or a symbolic link there, the link as the link
+//!   itself. A directory is not replaced: the sequence stops as `Unassigned`, with an earlier write of the
+//!   two left standing. An entry that stands at the record's publish leaves both other writes as the command
+//!   made them: it rolls neither back.
 //! - RECORD-LAST: [`assigned`] writes `host.key`, then `assignment`, then the record. If the run stops
 //!   between writes, `authority` remains absent. The gated open returns `local`, and the next run writes all
 //!   three files. Each holds where no other writer changed the directory between.
@@ -111,16 +112,16 @@ pub(crate) enum Unlaid {
     Standing(String),
     /// No record was written, or the record's write returned an error that `Standing` does not name. The
     /// lock's directory check refused the state directory ahead of the record's write, or the record did not
-    /// encode: behind either, no byte writer ran. Or the repository's writer returned an error: the entry may
-    /// stand where the writer failed behind its rename.
+    /// encode: behind either, the record's byte writer did not run. Or the repository's writer returned an
+    /// error: the entry may stand where the writer failed behind its rename.
     Unwritten(String),
     /// Behind a writer that returned no error, the local source did not read the record written. It reported
     /// the entry absent (`Absent`); its directory check, its lookup or its read of the entry or of a refusal
     /// marker failed (`Unreadable`); the entry decoded as no record (`Invalid`) or as one whose refusal is
     /// retained (`Retained`); or it read a record unequal to the one written. `Invalid`, `Retained` and an
     /// unequal record each show that an entry stood at the read-back; `Absent` and `Unreadable` do not. From
-    /// [`relaid`], `Unread` also names a standing assignment that does not verify or that is another than the
-    /// one signed.
+    /// [`relaid`], `Unread` also names a failure of the assignment's verification, and a verified assignment
+    /// that is another than the one signed.
     Unread(String),
     /// Signing the assignment or writing `host.key` or `assignment` failed before the record writer ran. A
     /// `host.key` written ahead of a failed `assignment` stands.
@@ -549,13 +550,14 @@ pub(crate) fn reason(unlaid: &Unlaid) -> String {
 /// directory's, whatever a path names by then. It returns the command's exit status behind its admission:
 ///
 /// - 0 for a record laid, read back and its line printed;
-/// - 1 for an owner lock the command cannot take, a state directory the local record's check refuses, a
-///   local source that does not report the record absent at the look and a publish that finds an entry under
-///   the record's name, each with no record written: behind the first three the `authority` entry is as it
-///   stood, and behind the last the entry and its bytes are held; for a write that returned another error
-///   and a record that does not read back, behind each of which the entry may stand; and for a line that
-///   did not print, which undoes no record: the one read back stands, where no other writer changed the
-///   directory behind the lock's release. Taking the lock can create `bind.lock`, which stays.
+/// - 1 for an owner lock the command cannot take, a state directory the local record's check refuses ahead
+///   of the record's write, a local source that does not report the record absent at the look and a publish
+///   that finds an entry under the record's name, each with no record written: behind the first three the
+///   `authority` entry is as it stood, and behind the last the entry and its bytes are held; for a write
+///   that returned another error and a record that does not read back, behind each of which the entry may
+///   stand; and for a line that did not print, which undoes no record: the one read back stands, where no
+///   other writer changed the directory behind that read. Taking the lock can create `bind.lock`, which
+///   stays.
 pub(crate) fn locked(
     held: &std::fs::File,
     record: &LocalRecord,
