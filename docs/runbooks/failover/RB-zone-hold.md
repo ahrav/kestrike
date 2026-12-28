@@ -290,7 +290,16 @@ escalate to `{escalation_owner}` with the rows.
   and the run goes on only by beginning step 1 of the runbook being run again, behind step 5 of RB-zone-return
   at that runbook's step 1 and not at its step 5, as a whole pass under a new holding of the lock with that
   step's approval, proofs and reads and this Action's read of a stopped run, and not before `{evidence_store}`
-  has taken that record.
+  has taken that record. Where a pass of a run that still needs the hold, of this runbook or of step 1 of
+  RB-zone-return, owes the read for an abandonment that this Action asks before a stopped run goes on, reads
+  `zone_hold` `false` under the lock and cannot make that read, for whichever reason, and the stop past
+  `{evidence_store_wait}` does not end the pass, the pass writes no flag and no claim, and nothing of it holds
+  the zone: behind the release the two persons of the step being run tell the escalation owner of the runbook
+  being run, who decides nothing new, as they tell where that stop ends a pass, with that the read for an
+  abandonment could not be made and why in the place of the operation that ran out, and with the next write
+  `{evidence_store}` takes from the run they record in its Evidence the particulars so told, their names and the
+  times of the stop and of the telling, and no later pass of the run waits for the telling, for an answer or for
+  that record.
   A run about to clear the hold leaves it set while one of those runs has recorded neither completion nor
   rollback, nor the abandonment that this Action states. This read stands beside the condition for an inherited
   hold and replaces none of it. Where a restore kept the hold set and the reads from the attempt through the

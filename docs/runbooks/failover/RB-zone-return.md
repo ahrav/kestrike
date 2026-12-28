@@ -142,14 +142,15 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   and, where its first claim is a claim in doubt, behind that step's search by this execution's name, and writes
   no claim ahead of either. Where an abandonment of this execution is recorded, the run writes no claim,
   releases the lock and goes no further. Where that read cannot be made, the run writes no claim, releases the
-  lock and stays stopped. Where none is recorded, the run records before it releases the lock that it goes on,
-  by that step's record of going on, which is the claim of this read where the run goes on under an inherited
-  hold and the record in a claim's form where the hold read is this run's own or where the pass of a run that
-  wrote a claim on an earlier pass reads `false` and sets the hold, and reads it back through the search;
-  without that read-back the run stops as that step states and has not gone on. A run that wrote no claim on any
-  pass and whose reads rule out reliance on an inherited hold takes the pass with neither that read nor that
-  record. Where this runbook already sends a way back through this step under the lock, that pass is the one
-  pass and the way back takes no second one; where this runbook sends the run first to the pause or the
+  lock and stays stopped. Where that pass read `false`, behind the release follow that step's order to tell this
+  runbook's escalation owner. Where none is recorded, the run records before it releases the lock that it goes
+  on, by that step's record of going on, which is the claim of this read where the run goes on under an
+  inherited hold and the record in a claim's form where the hold read is this run's own or where the pass of a
+  run that wrote a claim on an earlier pass reads `false` and sets the hold, and reads it back through the
+  search; without that read-back the run stops as that step states and has not gone on. A run that wrote no
+  claim on any pass and whose reads rule out reliance on an inherited hold takes the pass with neither that read
+  nor that record. Where this runbook already sends a way back through this step under the lock, that pass is
+  the one pass and the way back takes no second one; where this runbook sends the run first to the pause or the
   directory refusal route of this Action and then to this step, the one pass is this step behind the route, and
   the route so followed opens no pass of its own ahead of it; each pass through this step that a stopped or
   paused run takes is a pass of this rule, also where the stop or the pause itself orders it and the return
