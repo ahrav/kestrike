@@ -1086,6 +1086,32 @@ fn a_climb_s_ceiling_and_least_in_flight_are_what_the_drive_holds_behind_its_bur
 }
 
 #[test]
+fn leaner_rungs_run_again_the_fewest_in_flight_first_until_one_holds() {
+    let burst = "gain=8 cap=$((count + 2)); [ \"$count\" -ge 6 ] && gain=1 cap=4";
+    for (second, least) in [("gain=1", 4), ("gain=2", 2)] {
+        let cell = Cell::new("measure-raw-leaner");
+        let ends = "[ \"$count\" -gt 11 ] && error=5";
+        let behavior = format!("{burst}\n[ \"$count\" = 10 ] && {second}\n{ends}\n");
+        cell.write("behavior", &behavior);
+        let line = format!("{} --condition fresh {COMMON}", cell.drive(0));
+        cell.run(Word::Sweep, &line)
+            .expect_err("the first climb's end");
+        let record = cell.record();
+        let climb = of(&record, "climbs.0");
+        assert_eq!(*of(climb, "bound"), text("drive"));
+        assert_eq!(*of(climb, "held_rung"), Value::Integer(5));
+        assert_eq!(*of(climb, "ceiling.requests_per_s"), Value::Integer(4_000));
+        assert_eq!(*of(climb, "least_in_flight"), Value::Integer(least));
+        let rungs = items(of(climb, "rungs"));
+        let again = rungs[6..].iter().map(|rung| of(rung, "depth"));
+        assert_eq!(
+            again.collect::<Vec<_>>(),
+            [&Value::Integer(1), &Value::Integer(2)]
+        );
+    }
+}
+
+#[test]
 fn one_unsettled_climb_leaves_the_others_their_ceilings_and_exits_1() {
     let cell = Cell::new("measure-raw-mixed");
     let rising = "[[ \"$*\" == *--rw=randread*--bs=4096\\ *numjobs=2\\ * || \"$*\" == *--rw=randread*numjobs=2\\ *--bs=4096\\ * ]] && cap=8\n";
@@ -1111,7 +1137,7 @@ fn one_unsettled_climb_leaves_the_others_their_ceilings_and_exits_1() {
 fn a_drawn_split_takes_regions_whose_ends_force_few_of_its_sizes() {
     let run = |mib: u64, rate: &str| {
         let cell = Cell::new("measure-raw-region");
-        let (drive, workload) = (cell.drive(0), workload());
+        let (drive, workload) = (cell.drive(0), self::workload());
         let line = format!(
             "{drive} {COMMON} --workload {workload} --load random-read --depth 1 --queues 2 \
              --span {}{rate}",
@@ -1122,6 +1148,17 @@ fn a_drawn_split_takes_regions_whose_ends_force_few_of_its_sizes() {
     };
     run(2 * 669, "").expect("the least span");
     run(2, " --rate 1000").expect("a paced size is a job of its own");
+    let cell = Cell::new("measure-raw-region");
+    let (drive, workload) = (cell.drive(0), workload());
+    let span = (4 * 668) << 19;
+    let sweep = format!("{drive} {COMMON} --condition fresh --workload {workload} --span {span}");
+    let refusal = cell
+        .run(Word::Sweep, &sweep)
+        .expect_err("a sweep's shorter span");
+    assert!(
+        refusal.contains("its requests take 700825600 or more"),
+        "{refusal}"
+    );
     let (refusal, starts) = run(2 * 668, "").expect_err("a shorter span");
     assert!(
         refusal.contains("its requests take 700825600 or more"),

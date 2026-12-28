@@ -90,11 +90,20 @@ fn the_rung_that_ends_a_climb_is_the_base_rung_once_more_behind_its_burst() {
         "a gain gives a climb no third time"
     );
     let deeper = [4_342, 4_260, 4_080, 4_080, 4_080, 4_080, 4_080];
+    let (bound, _, left) = drawn(&deeper);
+    let alone = "a doubled depth alone above the repeat";
+    assert_eq!((bound, left), (Bound::Drive, 0), "{alone}");
+    let wider = [
+        4_342, 4_280, 4_260, 4_080, 4_080, 4_280, 4_280, 4_280, 4_100, 4_170, 4_170, 4_080,
+    ];
+    let mut left = wider.iter();
+    let bound = climbed(4, |_, _| true, |_, _| left.next().copied().ok_or(()));
     assert_eq!(
-        drawn(&deeper).0,
-        Bound::Drive,
-        "a doubled depth alone above the repeat"
+        bound,
+        Ok(Bound::Unsettled("repeats")),
+        "nor does more queues"
     );
+    assert_eq!(left.len(), 0);
 }
 
 #[test]
