@@ -20551,6 +20551,165 @@
       "reference": "the client's own outcomes, the owner's parked view and counters, and the upload's outcome"
     },
     {
+      "id": "payload-ahead-of-its-body-s-check-model",
+      "property": "I1; I4; AckBehindBodyTag; FirstPageBehindBodyTag; EntryHoldsCheckedBytes; HitReturnsItsOwnBytes; OneCommandAClaim; PlaceWaitsForTerminals; UncheckedOverNoNamed; FailedCheckEndsUpload; MovedSessionEndsUpload",
+      "transition": "the steps of quint/payload.qnt for one PUT form whose DATA frame carries a tag H over the header and the second tag and a tag T over the header and the body: the check of H, the claim of a piece's place with its read of upload and session, the submit of the piece's write, with T unread only while the shard record names nothing another tenure recorded and every earlier object's removal lies below its certified end, the landing, the terminal and the failure of a write, the read of what the pass over T found at any step behind the claim with a second read of upload, session and ownership, the acknowledgment, the record's first page, the publication, an upload's end by a cancel or a deadline, the return of its places, an eviction, its record in the drive's cache, its flush, the certified end that passes it and the return of the places, an INSERT's record, a Publish of the shard record that can keep another tenure's suffix, a new session key, a loss of ownership, the owner's end at any point, the end of its writes by a power cut or by the fence, and a start that installs what the shard record names and can read an INSERT or a durable removal as damaged that a later start reads whole",
+      "invariant": "class: a finite check of the model alone, of the whole state graph of its instance and not up to a depth: three pages, an object that holds them at the start, two uploads that take them one after the other, two pieces an upload, one first page a record, one new key, a frame held between its header's check and its claim, and three tenures with the first page behind every check or two tenures with the first page beside the last piece's write, and two tenures for each search of a single ground. I1, a hit returns only verified bytes of a version that was published for the requested key and that no acknowledged invalidation covers, in its part on verified bytes: an acknowledged piece is the sender's bytes under a true header (AckBehindBodyTag); in the default order the first page is sent behind every body's check with the checksums that the passes gave (FirstPageBehindBodyTag); a read of an entry returns the bytes of the entry's own fill or nothing (HitReturnsItsOwnBytes); a claimed place has at most one write and an altered header none (OneCommandAClaim); a failed check leaves no open upload (FailedCheckEndsUpload); session, upload and ownership stood at the check of each piece that was acknowledged or stands behind a first page (MovedSessionEndsUpload). I4, recovery exposes an object only when its bytes and the metadata that identifies them agree, whatever an interrupted write leaves: an entry whose records every start read whole holds its own first page and its sender's bytes behind every cut (EntryHoldsCheckedBytes); while an owner serves, a place with a write to come belongs to that write's upload, across a start as well (PlaceWaitsForTerminals); and no piece whose T is unread is sent to a place where a later start can install another object, by an INSERT of another tenure's record that an earlier start misread or by a removal of this tenure that lies above the certified end (UncheckedOverNoNamed). The two grounds on which no hit returns an earlier object's first page over new bytes are each searched alone: with a read that asks neither identity nor checksum, where every start reads each record whole (payload-exclusion-alone), and with places that come back at once and a piece that goes ahead in every tenure, where no altered body is made to match a checksum (payload-checksum-alone). Reach cases and directed runs show a fill that ends well, one whose altered body landed ahead of its failed check, one that is recovered, and an entry that a start left out, that a later start installed over a checked fill's bytes and whose read is refused. Each control is one change of the model that a writer could make, but for three on a queued or an unflushed eviction, two of which also leave out the checksum and one of which also lets a piece go ahead there, and one that changes nothing and drops the premise DURABLE for one write. ASSUMPTIONS, which no search establishes: a true T means the sender's bytes under the sender's header and nobody makes H or T without the key; COMPLETED-LANDS-NO-LATER, a write lands ahead of its terminal and never behind it; DURABLE of the preservation model, a completed write of a page or of an INSERT is on the volume, and where completion precedes durability a flush stands ahead of each journal block, an INSERT among them; storage::device::completion_is_durable refuses a controller with a volatile write cache, which the test storage::device::identify_tests::the_profile_admits_only_a_whole_matching_record_without_a_volatile_write_cache holds; END, no write of an ended owner lands behind the fence; two senders' bodies differ in their checksum, while an altered body can be made to match any. LIMITS: the model holds a Publish that keeps another tenure's suffix, which storage::checkpoint::publish refuses as Chain, so the control on a reach that ends at the first Publish stands over a state that the code does not reach; the tree does not ask the certified end where it returns units: storage::recovery::durable::reusable asks the durable prefix, so the form that sends a piece ahead of its check stays out of the tree until its write asks it; the model is written by hand, the form it describes is not the order of the tree's PUT, and no trace ties a step to a function; the two uploads are never open at once; a piece is one page and one write, so a run of pieces in one command, a torn page and a refused submit are absent; a read is one step, and the lease that holds an entry's places under a longer read is absent; an entry's key is absent, since each identity here holds the allocation; the last tenure takes no upload; a start that finds two entries over one place refuses, and the run ends there; the journal's order and a suffix that a later one closes are absent, and the certified end passes one removal at a time, so a record that one start misread can come back at every later start until a Publish; expiry, coverage and an acknowledged INVALIDATE's own rule are absent",
+      "job": "quint",
+      "tests": [
+        "payload-typecheck",
+        "payload-safety",
+        "payload-beside-safety",
+        "payload-exclusion-alone",
+        "payload-checksum-alone",
+        "payload-reach-witnessPublished",
+        "payload-reach-witnessRecovered",
+        "payload-reach-witnessLandedUnchecked",
+        "payload-reach-witnessAlteredGivenBack",
+        "payload-reach-witnessRepeatAltered",
+        "payload-reach-witnessPassOutlivesUpload",
+        "payload-reach-witnessRekeyedBetweenTags",
+        "payload-reach-witnessLostBetweenTags",
+        "payload-reach-witnessCancelledBetweenTags",
+        "payload-reach-witnessHeadedUncleared",
+        "payload-reach-witnessOmittedInstalled",
+        "payload-reach-witnessHeadedUnsettled",
+        "payload-run-fill-ends-well",
+        "payload-run-fill-ends-well-reached",
+        "payload-run-fill-recovered",
+        "payload-run-fill-recovered-reached",
+        "payload-run-altered-body-landed",
+        "payload-run-altered-body-landed-reached",
+        "payload-run-places-of-a-refused-upload-filled",
+        "payload-run-places-of-a-refused-upload-filled-reached",
+        "payload-run-altered-body-landed-at-a-crash",
+        "payload-run-altered-body-landed-at-a-crash-reached",
+        "payload-run-omitted-entry-read",
+        "payload-run-omitted-entry-read-reached",
+        "payload-run-beside-first-page-landed-at-a-crash",
+        "payload-run-beside-first-page-landed-at-a-crash-reached"
+      ],
+      "controls": [
+        {
+          "test": "payload-control-acknowledged-behind-the-header-alone",
+          "violation": "violation AckBehindBodyTag"
+        },
+        {
+          "test": "payload-control-first-page-ahead-of-the-bodies-check",
+          "violation": "violation FirstPageBehindBodyTag"
+        },
+        {
+          "test": "payload-control-checksum-taken-from-the-frame",
+          "violation": "violation FirstPageBehindBodyTag"
+        },
+        {
+          "test": "payload-control-packet-back-at-the-body-s-check",
+          "violation": "violation HitReturnsItsOwnBytes"
+        },
+        {
+          "test": "payload-control-packet-back-at-the-terminal-alone",
+          "violation": "violation AckBehindBodyTag"
+        },
+        {
+          "test": "payload-control-failed-check-leaves-the-upload-open",
+          "violation": "violation FailedCheckEndsUpload"
+        },
+        {
+          "test": "payload-control-header-s-tag-unread",
+          "violation": "violation OneCommandAClaim"
+        },
+        {
+          "test": "payload-control-repeat-admitted-on-a-claimed-place",
+          "violation": "violation OneCommandAClaim"
+        },
+        {
+          "test": "payload-control-place-claimed-behind-the-submit",
+          "violation": "violation OneCommandAClaim"
+        },
+        {
+          "test": "payload-control-frame-of-another-upload-claimed",
+          "violation": "violation AckBehindBodyTag"
+        },
+        {
+          "test": "payload-control-check-of-another-upload-taken",
+          "violation": "violation AckBehindBodyTag"
+        },
+        {
+          "test": "payload-control-second-read-asks-no-session",
+          "violation": "violation MovedSessionEndsUpload"
+        },
+        {
+          "test": "payload-control-second-read-asks-no-ownership",
+          "violation": "violation MovedSessionEndsUpload"
+        },
+        {
+          "test": "payload-control-second-read-asks-no-upload",
+          "violation": "violation MovedSessionEndsUpload"
+        },
+        {
+          "test": "payload-control-places-back-at-a-deadline",
+          "violation": "violation PlaceWaitsForTerminals"
+        },
+        {
+          "test": "payload-control-start-ahead-of-the-ended-owner-s-writes",
+          "violation": "violation PlaceWaitsForTerminals"
+        },
+        {
+          "test": "payload-control-eviction-queued-and-checksum-unasked",
+          "violation": "violation HitReturnsItsOwnBytes"
+        },
+        {
+          "test": "payload-control-eviction-in-the-drive-s-cache-and-checksum-unasked",
+          "violation": "violation HitReturnsItsOwnBytes"
+        },
+        {
+          "test": "payload-control-eviction-queued-under-a-body-made-to-match",
+          "violation": "violation HitReturnsItsOwnBytes"
+        },
+        {
+          "test": "payload-control-piece-ahead-over-an-uncertified-eviction",
+          "violation": "violation HitReturnsItsOwnBytes"
+        },
+        {
+          "test": "payload-control-piece-ahead-under-another-tenure-s-record",
+          "violation": "violation UncheckedOverNoNamed"
+        },
+        {
+          "test": "payload-control-omitted-entry-served-over-a-piece-ahead",
+          "violation": "violation HitReturnsItsOwnBytes"
+        },
+        {
+          "test": "payload-control-reach-ended-by-the-first-Publish-alone",
+          "violation": "violation HitReturnsItsOwnBytes"
+        },
+        {
+          "test": "payload-control-omitted-entry-read-with-checksum-unasked",
+          "violation": "violation HitReturnsItsOwnBytes"
+        },
+        {
+          "test": "payload-control-start-finds-records-by-a-scan",
+          "violation": "violation HitReturnsItsOwnBytes"
+        },
+        {
+          "test": "payload-control-beside-published-by-the-terminals-alone",
+          "violation": "violation HitReturnsItsOwnBytes"
+        },
+        {
+          "test": "payload-control-beside-header-s-word-uncompared",
+          "violation": "violation EntryHoldsCheckedBytes"
+        },
+        {
+          "test": "payload-control-beside-Publish-names-a-written-record",
+          "violation": "violation HitReturnsItsOwnBytes"
+        },
+        {
+          "test": "payload-control-completed-write-lost-from-the-drive-s-cache",
+          "violation": "violation HitReturnsItsOwnBytes"
+        }
+      ],
+      "reference": "quint/payload.qnt with the cases that crates/kestrike-tools/src/quint_check/payload.rs declares; a case with no recipe binds BOUND to 0, where the model counts no step, and each directed run and control binds it to its recipe's length and ends at the recipe's last action; the section on the payload-ahead model of quint/README.md holds the table of the controls and the function of the tree at each step"
+    },
+    {
       "id": "payload-io-inside-reserved-geometry",
       "property": "P-N-14; P-N-41",
       "transition": "fill writes, publications and reads on a volume with an M-unit metadata prefix",

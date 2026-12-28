@@ -580,7 +580,7 @@ fn each_cited_control_s_violation_is_the_outcome_of_its_case_and_of_its_registry
 
 /// The controls that name a case of `added_cases.json` or of a family that
 /// `tests/quint_starts/born_in_rust.json` lists, each with its record and its violation.
-const CITED: [(&str, &str, &str); 125] = [
+const CITED: [(&str, &str, &str); 154] = [
     (
         "a-final-status-never-replaces-a-successors",
         "starting-mutant-hand-over-after-start",
@@ -1055,6 +1055,151 @@ const CITED: [(&str, &str, &str); 125] = [
         "detect-declared-finite-models",
         "detect-mutant-empty-window-declares-behind-reattempt",
         "violation DeclaredNeedsOnsetCount",
+    ),
+    (
+        "payload-ahead-of-its-body-s-check-model",
+        "payload-control-acknowledged-behind-the-header-alone",
+        "violation AckBehindBodyTag",
+    ),
+    (
+        "payload-ahead-of-its-body-s-check-model",
+        "payload-control-first-page-ahead-of-the-bodies-check",
+        "violation FirstPageBehindBodyTag",
+    ),
+    (
+        "payload-ahead-of-its-body-s-check-model",
+        "payload-control-checksum-taken-from-the-frame",
+        "violation FirstPageBehindBodyTag",
+    ),
+    (
+        "payload-ahead-of-its-body-s-check-model",
+        "payload-control-packet-back-at-the-body-s-check",
+        "violation HitReturnsItsOwnBytes",
+    ),
+    (
+        "payload-ahead-of-its-body-s-check-model",
+        "payload-control-packet-back-at-the-terminal-alone",
+        "violation AckBehindBodyTag",
+    ),
+    (
+        "payload-ahead-of-its-body-s-check-model",
+        "payload-control-failed-check-leaves-the-upload-open",
+        "violation FailedCheckEndsUpload",
+    ),
+    (
+        "payload-ahead-of-its-body-s-check-model",
+        "payload-control-header-s-tag-unread",
+        "violation OneCommandAClaim",
+    ),
+    (
+        "payload-ahead-of-its-body-s-check-model",
+        "payload-control-repeat-admitted-on-a-claimed-place",
+        "violation OneCommandAClaim",
+    ),
+    (
+        "payload-ahead-of-its-body-s-check-model",
+        "payload-control-place-claimed-behind-the-submit",
+        "violation OneCommandAClaim",
+    ),
+    (
+        "payload-ahead-of-its-body-s-check-model",
+        "payload-control-frame-of-another-upload-claimed",
+        "violation AckBehindBodyTag",
+    ),
+    (
+        "payload-ahead-of-its-body-s-check-model",
+        "payload-control-check-of-another-upload-taken",
+        "violation AckBehindBodyTag",
+    ),
+    (
+        "payload-ahead-of-its-body-s-check-model",
+        "payload-control-second-read-asks-no-session",
+        "violation MovedSessionEndsUpload",
+    ),
+    (
+        "payload-ahead-of-its-body-s-check-model",
+        "payload-control-second-read-asks-no-ownership",
+        "violation MovedSessionEndsUpload",
+    ),
+    (
+        "payload-ahead-of-its-body-s-check-model",
+        "payload-control-second-read-asks-no-upload",
+        "violation MovedSessionEndsUpload",
+    ),
+    (
+        "payload-ahead-of-its-body-s-check-model",
+        "payload-control-places-back-at-a-deadline",
+        "violation PlaceWaitsForTerminals",
+    ),
+    (
+        "payload-ahead-of-its-body-s-check-model",
+        "payload-control-start-ahead-of-the-ended-owner-s-writes",
+        "violation PlaceWaitsForTerminals",
+    ),
+    (
+        "payload-ahead-of-its-body-s-check-model",
+        "payload-control-eviction-queued-and-checksum-unasked",
+        "violation HitReturnsItsOwnBytes",
+    ),
+    (
+        "payload-ahead-of-its-body-s-check-model",
+        "payload-control-eviction-in-the-drive-s-cache-and-checksum-unasked",
+        "violation HitReturnsItsOwnBytes",
+    ),
+    (
+        "payload-ahead-of-its-body-s-check-model",
+        "payload-control-eviction-queued-under-a-body-made-to-match",
+        "violation HitReturnsItsOwnBytes",
+    ),
+    (
+        "payload-ahead-of-its-body-s-check-model",
+        "payload-control-piece-ahead-over-an-uncertified-eviction",
+        "violation HitReturnsItsOwnBytes",
+    ),
+    (
+        "payload-ahead-of-its-body-s-check-model",
+        "payload-control-piece-ahead-under-another-tenure-s-record",
+        "violation UncheckedOverNoNamed",
+    ),
+    (
+        "payload-ahead-of-its-body-s-check-model",
+        "payload-control-omitted-entry-served-over-a-piece-ahead",
+        "violation HitReturnsItsOwnBytes",
+    ),
+    (
+        "payload-ahead-of-its-body-s-check-model",
+        "payload-control-reach-ended-by-the-first-Publish-alone",
+        "violation HitReturnsItsOwnBytes",
+    ),
+    (
+        "payload-ahead-of-its-body-s-check-model",
+        "payload-control-omitted-entry-read-with-checksum-unasked",
+        "violation HitReturnsItsOwnBytes",
+    ),
+    (
+        "payload-ahead-of-its-body-s-check-model",
+        "payload-control-start-finds-records-by-a-scan",
+        "violation HitReturnsItsOwnBytes",
+    ),
+    (
+        "payload-ahead-of-its-body-s-check-model",
+        "payload-control-beside-published-by-the-terminals-alone",
+        "violation HitReturnsItsOwnBytes",
+    ),
+    (
+        "payload-ahead-of-its-body-s-check-model",
+        "payload-control-beside-header-s-word-uncompared",
+        "violation EntryHoldsCheckedBytes",
+    ),
+    (
+        "payload-ahead-of-its-body-s-check-model",
+        "payload-control-beside-Publish-names-a-written-record",
+        "violation HitReturnsItsOwnBytes",
+    ),
+    (
+        "payload-ahead-of-its-body-s-check-model",
+        "payload-control-completed-write-lost-from-the-drive-s-cache",
+        "violation HitReturnsItsOwnBytes",
     ),
     (
         "same-controller-restart-waits-for-custody-and-own-window",
