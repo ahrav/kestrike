@@ -4607,6 +4607,7 @@ struct Steps {
     refused: Option<usize>,
     fatal: Option<usize>,
     mistranslated: Option<usize>,
+    unpaired: Option<usize>,
     watched: bool,
     seen: Seen,
     lease_first: bool,
@@ -4651,6 +4652,7 @@ impl Steps {
             refused: None,
             fatal: None,
             mistranslated: None,
+            unpaired: None,
             watched: false,
             seen: Seen::default(),
             lease_first: false,
@@ -4704,6 +4706,7 @@ impl Attaching<'static, TestPlatform, crate::storage::device::Scripted> for Step
         let grant = (config.queue_depth, entries, max_transfer);
         let mut disk = scripted_silent_over(self.address, registration, 1 << 22, grant);
         scripted_registers(self.fatal == Some(self.requests.len()));
+        let unpaired = self.unpaired == Some(self.requests.len());
         if self.watched {
             let log = self.builds.last().map_or(&self.first, |(_, log)| log);
             self.seen = watch(&mut disk, self.address, log);
@@ -4724,7 +4727,10 @@ impl Attaching<'static, TestPlatform, crate::storage::device::Scripted> for Step
             // SAFETY: `raise` takes the signal's number by value and sends it to the calling thread.
             assert_eq!(unsafe { libc::raise(signal) }, 0);
         }
-        Ok(disk)
+        Ok(match unpaired {
+            true => disk.without_pair(),
+            false => disk,
+        })
     }
 
     fn build(
@@ -5836,7 +5842,7 @@ fn a_run_refused_at_an_attach_or_its_identity_comparison_spends_no_attempt_and_o
             let serial = facts_for(1 << 30, 131_072).identity.serial;
             type Differ = fn(&mut Steps);
             let shape = selected(131_072);
-            let rows: [(&str, Differ, _, u32, Option<u64>); 7] = [
+            let rows: [(&str, Differ, _, u32, Option<u64>); 8] = [
                 (
                     "the first attach refuses",
                     |steps| steps.refused = Some(0),
@@ -5877,6 +5883,15 @@ fn a_run_refused_at_an_attach_or_its_identity_comparison_spends_no_attempt_and_o
                     Ok(Err(
                         "verify: RegistrationError { step: Verify, code: None, page: Some(0), retained: false }"
                             .to_owned(),
+                    )),
+                    1,
+                    None,
+                ),
+                (
+                    "the last attach's driver holds no pair, so its reservation enable refuses",
+                    |steps| steps.unpaired = Some(1),
+                    Ok(Err(
+                        "reservation DMA: SubmitRefusal { reason: NotVerified, code: None }".to_owned(),
                     )),
                     1,
                     None,
