@@ -471,26 +471,12 @@ fn an_owner_under_a_later_start_than_the_refusal_s_reads_check_6_by_the_record_o
     };
     let record = recorded(&cell, &SERVED);
     let cell = successor(cell, &record);
-    let (base, held) = (cell.exercise.base.clone(), cell.held());
-    let publish = |kind: &str, line: String| {
-        state::publish(&held, &record_name(kind, 2), line.as_bytes()).unwrap();
-    };
-    publish(
-        "start",
-        start_record(&base, 2, "b1", (2_000_000, None, None), true),
-    );
-    publish("tenure", tenure_record(&base, 2));
-    let ready = super::super::inputs::Base {
-        state: held.clone(),
-        ..base.clone()
-    };
-    super::readied(&ready, 2, &loaded_digest()).unwrap();
     let later = OpenRecord {
         generation: Some(LATER >> 32),
         session: Some(LATER),
         ..opened(Opened::Cold)
     };
-    publish("open", open_record(&base, 2, &later));
+    cell.second_start(&later);
     mem.session = LATER;
     let (exit, result, _) = judged(&cell, &mut mem);
     assert_eq!(

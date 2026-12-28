@@ -264,6 +264,11 @@ fn the_shell_s_copy_and_its_pin_stay_in_the_held_directory_where_another_stands_
     let copy =
         std::fs::read(scratch.anchored().join("sh")).expect("the copy in the held directory");
     assert_eq!(held.sha256(), sha256_of(&copy), "the pin reads the copy");
+    let recheck = || held.unchanged((&mut clock(), u64::MAX));
+    assert_eq!(recheck(), Ok(()));
+    std::fs::write(scratch.anchored().join("sh"), b"changed").unwrap();
+    let changed = Err("the tools binary changed behind its digest".to_owned());
+    assert_eq!(recheck(), changed, "the pin's source is the held copy");
     let named = std::fs::read_dir(scratch.path()).unwrap().count();
     assert_eq!(named, 0, "the directory at the fixture's name");
     substituted.restored().unwrap();
@@ -1407,17 +1412,11 @@ fn the_command_hands_ended_the_generator_as_the_probe_states_it() {
 
 fn preflighted(scratch: &Scratch, first: &[u8]) -> (Checked, PathBuf, PathBuf) {
     let state = scratch.path().join("state");
-    let mut candidate = with_shell(variables(&state), scratch);
+    let mut candidate = super::inputs_tests::admitted(scratch);
     let at = |name: &str| scratch.path().join(name);
-    let (workload, targets) = (at("workload.json"), at("targets.json"));
-    std::fs::write(&workload, WORKLOAD).unwrap();
+    let targets = at("targets.json");
     std::fs::write(&targets, first).unwrap();
-    let given = [
-        ("WORKLOAD", &workload),
-        ("TARGETS", &targets),
-        ("TOP", &at("script")),
-    ];
-    for (name, path) in given {
+    for (name, path) in [("TARGETS", &targets), ("TOP", &at("script"))] {
         let path = path.to_str().unwrap().to_owned();
         candidate.insert(format!("KESTRIKE_CELL_{name}"), path);
     }

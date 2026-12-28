@@ -2454,7 +2454,7 @@ fn the_kernel_read_waits_for_the_volume_and_names_its_one_result() {
 fn the_tools_binary_that_runs_is_the_file_whose_digest_is_recorded() {
     let scratch = Quoted::new();
     let mut inputs = inputs(scratch.path());
-    let link = scratch.path().join("tools");
+    let link = scratch.anchored().join("tools");
     let aside = Scratch::new();
     let copy = shell_in(&aside);
     symlink(&copy, &link).unwrap();
@@ -2480,16 +2480,14 @@ fn the_tools_binary_that_runs_is_the_file_whose_digest_is_recorded() {
 
     inputs.tools = scratch.path().join("golden");
     assert_eq!(pinned(&inputs).err(), unpinned(&inputs));
-    let plain = scratch.path().join("plain");
-    std::fs::copy(&copy, &plain).unwrap();
-    std::fs::set_permissions(&plain, PermissionsExt::from_mode(0o644)).unwrap();
-    inputs.tools = plain.clone();
+    std::fs::set_permissions(&copy, PermissionsExt::from_mode(0o644)).unwrap();
+    inputs.tools = copy.clone();
     assert_eq!(pinned(&inputs).err(), unpinned(&inputs));
-    std::fs::set_permissions(&plain, PermissionsExt::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(&copy, PermissionsExt::from_mode(0o755)).unwrap();
     let kept = pinned(&inputs).unwrap();
     assert_eq!(kept.sha256(), shell);
     assert_eq!(kept.unchanged((&mut clock(), u64::MAX)), Ok(()));
-    std::fs::write(&plain, "two").unwrap();
+    std::fs::write(&copy, "two").unwrap();
     assert!(kept.unchanged((&mut clock(), u64::MAX)).is_err());
     let script = scratch.path().join("script");
     std::fs::set_permissions(&script, PermissionsExt::from_mode(0o755)).unwrap();
@@ -2504,12 +2502,9 @@ fn the_tools_binary_that_runs_is_the_file_whose_digest_is_recorded() {
 fn an_input_file_above_its_bound_is_refused_and_the_digests_are_taken() {
     let scratch = Scratch::new();
     let state = scratch.path().join("state");
-    let mut whole = with_shell(super::measure_tests::variables(&state), &scratch);
+    let mut whole = super::inputs_tests::admitted(&scratch);
     let copy = PathBuf::from(&whole["KESTRIKE_CELL_TOOLS"]);
     let workload = scratch.path().join("workload.json");
-    std::fs::write(&workload, super::measure_tests::WORKLOAD).unwrap();
-    let path = workload.to_str().unwrap().to_owned();
-    whole.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), path.clone());
     let read = on_low_cpus(|| cell_checked(&|name| whole.get(name).cloned().map(Into::into)))
         .unwrap_or_else(|why| panic!("{why}"));
     assert_eq!(
@@ -2570,15 +2565,10 @@ fn a_targets_copy_that_cannot_be_made_is_refused_as_an_unreadable_targets_file()
     }
     let scratch = Scratch::new();
     let state = scratch.path().join("state");
-    let mut baseline = with_shell(super::measure_tests::variables(&state), &scratch);
-    let (workload, targets) = (
-        scratch.path().join("workload.json"),
-        scratch.path().join("t"),
-    );
-    std::fs::write(&workload, super::measure_tests::WORKLOAD).unwrap();
+    let baseline = super::inputs_tests::admitted(&scratch);
+    let targets = scratch.path().join("t");
     std::fs::write(&targets, "{}").unwrap();
     let path = |path: &Path| path.to_str().unwrap().to_owned();
-    baseline.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), path(&workload));
     let mut candidate = baseline.clone();
     candidate.insert("KESTRIKE_CELL_CLASS".to_owned(), "candidate".to_owned());
     candidate.insert("KESTRIKE_CELL_TARGETS".to_owned(), path(&targets));
@@ -4413,7 +4403,7 @@ fn an_input_at_a_name_of_the_state_directory_is_refused_and_stands_unchanged() {
     ];
     for spelling in &spelled {
         let placed = std::fs::canonicalize(spelling.parent().unwrap()).unwrap();
-        let placed = placed.join(spelling.file_name().unwrap());
+        let placed = scratch.held_at(&placed.join(spelling.file_name().unwrap()));
         for (name, bytes) in [
             ("WORKLOAD", super::measure_tests::WORKLOAD),
             ("TARGETS", "{}"),

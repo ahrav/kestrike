@@ -2775,9 +2775,8 @@ fn the_stage_the_image_and_the_samples_each_name_a_write_past_the_limit() {
     assert!(ignored(libc::SIGXFSZ));
     let scratch = Scratch::new();
     let inputs = inputs(scratch.path());
-    let held = sh();
-    let aside = Scratch::new();
-    let shell = shell_in(&aside);
+    let shell = shell_in(&scratch);
+    let held = Tools::pinned(&shell).unwrap();
     stand_in(&inputs, "head -c 1000000 /dev/zero");
     let limit = libc::rlimit {
         rlim_cur: 4096,
@@ -3244,12 +3243,10 @@ fn a_tools_file_rewritten_and_restored_inside_one_child_leaves_the_child_on_the_
 #[test]
 fn the_recheck_reads_the_file_the_pin_opened_and_no_file_put_at_its_path_since() {
     let scratch = Scratch::new();
-    let file = scratch.path().join("tools");
-    std::fs::copy("/bin/sh", &file).unwrap();
-    std::fs::set_permissions(&file, PermissionsExt::from_mode(0o755)).unwrap();
+    let file = shell_in(&scratch);
     let held = Tools::pinned(&file).unwrap();
     let opened = OpenOptions::new().write(true).open(&file).unwrap();
-    let other = scratch.path().join("other");
+    let other = scratch.anchored().join("other");
     std::fs::copy("/bin/false", &other).unwrap();
     std::fs::rename(&other, &file).unwrap();
     assert_eq!(digest_of(file.to_str().unwrap()), digest_of("/bin/false"));
@@ -3284,9 +3281,7 @@ fn position_on(file: &std::path::Path) -> u64 {
 #[test]
 fn a_tools_file_that_grows_behind_the_pin_is_refused_by_its_length_with_no_byte_read() {
     let scratch = Scratch::new();
-    let file = scratch.path().join("tools");
-    std::fs::copy("/bin/sh", &file).unwrap();
-    std::fs::set_permissions(&file, PermissionsExt::from_mode(0o755)).unwrap();
+    let file = shell_in(&scratch);
     let held = Tools::pinned(&file).unwrap();
     let len = held.image().metadata().unwrap().len();
     let changed = Err("the tools binary changed behind its digest".to_owned());
@@ -3398,8 +3393,8 @@ fn the_tools_image_refuses_a_write_through_every_descriptor_the_run_holds() {
 /// A kernel that refuses the memory file, or a memory file that refuses its seals, is a named refusal of the image and no tools; a kernel without the execute flag is asked once more without it; a file with no ELF magic or above the image's bound is refused.
 #[test]
 fn a_refused_image_is_named_by_its_step_and_leaves_no_tools() {
-    let aside = Scratch::new();
-    let shell = shell_in(&aside);
+    let scratch = Scratch::new();
+    let shell = shell_in(&scratch);
     let source = File::open(&shell).unwrap();
     let image = |refused: String| Err(Unpinned::Image(refused));
     let calls = std::cell::RefCell::new(Vec::new());
@@ -3473,7 +3468,6 @@ fn a_refused_image_is_named_by_its_step_and_leaves_no_tools() {
         "{refused:?}"
     );
 
-    let scratch = Scratch::new();
     let script = scratch.path().join("script");
     std::fs::write(&script, "#!/bin/sh\n").unwrap();
     std::fs::set_permissions(&script, PermissionsExt::from_mode(0o755)).unwrap();
@@ -3697,8 +3691,7 @@ fn a_tools_file_of_another_owner_or_with_a_write_right_beyond_its_owner_is_refus
     );
 
     let scratch = Scratch::new();
-    let copy = scratch.path().join("tools");
-    std::fs::copy("/bin/sh", &copy).unwrap();
+    let copy = shell_in(&scratch);
     let pinned = |mode: u32| {
         std::fs::set_permissions(&copy, PermissionsExt::from_mode(mode)).unwrap();
         Tools::pinned(&copy).map(|tools| tools.sha256().to_owned())
