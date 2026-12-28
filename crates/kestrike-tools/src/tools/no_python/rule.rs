@@ -2210,8 +2210,8 @@ pub fn bounded(path: &[u8], held: Option<&[u8]>, room: &mut u64) -> Result<Vec<F
             lined(&mut found, line, Finding::Launches)?;
         }
         // A line that names an interpreter as a program to start is a finding of that class
-        // alone, whichever other reading takes it, so one line gives one fault and no row of
-        // the port list spares it. Both lists stand in the source's order.
+        // and no starting line, whichever other reading takes it, so no row of the port list
+        // spares it. Both lists stand in the source's order.
         let classed = |line: &[u8]| {
             let place = |taken: &&[u8]| taken.as_ptr();
             launched.binary_search_by_key(&line.as_ptr(), place).is_ok()
