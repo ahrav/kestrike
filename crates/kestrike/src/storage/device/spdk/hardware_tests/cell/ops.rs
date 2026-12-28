@@ -1,5 +1,7 @@
 //! The three operations of the owner seam (fill, invalidate, read) and their implementation over an open volume.
 
+use super::binding::Journal;
+use super::journal::Refused;
 use super::owner::{Marks, Tenure};
 use crate::index::ShardIndex;
 use crate::storage::seeded::SplitMix64;
@@ -121,6 +123,10 @@ pub(crate) trait Ops {
     }
 
     fn failed(&self) -> Option<String> {
+        None
+    }
+
+    fn ended(&self) -> Option<String> {
         None
     }
 
@@ -397,6 +403,7 @@ pub(crate) fn budget() -> WorkBudget {
 
 struct Filling<'s, 'a> {
     id: u64,
+    request: Request,
     fill: WritableFill<'s, 'a, TestPlatform>,
     body: Body,
     taken: usize,
@@ -512,6 +519,10 @@ pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     pub(crate) pool: Option<&'t Pool>,
     pub(crate) timed: bool,
     compared: Compared,
+    pub(crate) journal: Option<&'t mut Journal>,
+    pub(crate) again: bool,
+    offered: Vec<(u64, Request)>,
+    ended: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -575,6 +586,10 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                 bytes: 0,
                 ns: Some(0),
             },
+            journal: None,
+            again: false,
+            offered: Vec::new(),
+            ended: None,
         })
     }
 
@@ -714,6 +729,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                 self.staged += content.len();
                 self.fills.push(Filling {
                     id,
+                    request,
                     fill,
                     body: content,
                     taken: 0,
@@ -740,11 +756,8 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             .invalidate(&key_bytes(key), TRIES, &mut budget())
         {
             Ok(_) => {}
-            Err(
-                InvalidateError::BudgetExhausted
-                | InvalidateError::Contended
-                | InvalidateError::History,
-            ) => {
+            Err(InvalidateError::History) => return self.declined(None),
+            Err(InvalidateError::BudgetExhausted | InvalidateError::Contended) => {
                 return Some(Outcome::Refused);
             }
             Err(_) => return Some(Outcome::Error),
@@ -759,6 +772,38 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         }
     }
 
+    fn declined(&mut self, fill: Option<(u64, Request)>) -> Option<Outcome> {
+        let Some(journal) = self.journal.as_deref_mut() else {
+            return Some(Outcome::Refused);
+        };
+        let refused = journal.refused(self.storage);
+        let ends = match refused {
+            Refused::By(cause) => cause.ends(),
+            Refused::Closed => return Some(Outcome::Error),
+            Refused::Unread => None,
+        };
+        if let Some(word) = ends {
+            self.ended.get_or_insert_with(|| word.to_owned());
+            return None;
+        }
+        match fill {
+            Some(offer) if self.again => {
+                self.offered.push(offer);
+                None
+            }
+            _ => Some(Outcome::Refused),
+        }
+    }
+
+    fn offer(&mut self, ended: &mut Vec<(u64, Outcome)>) {
+        for (id, request) in std::mem::take(&mut self.offered) {
+            self.prepare(request);
+            if let Some(outcome) = self.start(id, request) {
+                ended.push((id, outcome));
+            }
+        }
+    }
+
     /// `advance` stages pending fills in start order so older fills submit writes first. `Vec::remove` preserves that order among the remaining fills.
     fn advance(&mut self, ended: &mut Vec<(u64, Outcome)>) {
         let (mut at, pool) = (0, self.pool);
@@ -768,7 +813,13 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                 at += 1;
                 continue;
             }
-            let Filling { id, fill, body, .. } = self.fills.remove(at);
+            let Filling {
+                id,
+                request,
+                fill,
+                body,
+                ..
+            } = self.fills.remove(at);
             self.staged -= body.len();
             drop(body);
             self.departed = true;
@@ -783,11 +834,15 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                     self.settling.push(id);
                     super::holds::published(id);
                 }
+                Err(FillPublishError::History) => {
+                    if let Some(outcome) = self.declined(Some((id, request))) {
+                        ended.push((id, outcome));
+                    }
+                }
                 Err(
                     FillPublishError::IndexFull
                     | FillPublishError::Contended
-                    | FillPublishError::BudgetExhausted
-                    | FillPublishError::History,
+                    | FillPublishError::BudgetExhausted,
                 ) => ended.push((id, Outcome::Refused)),
                 Err(_) => ended.push((id, Outcome::Error)),
             }
@@ -936,6 +991,13 @@ pub(super) fn unread(refusal: ReadRefusal) -> Outcome {
     }
 }
 
+pub(super) fn recorded(live: bool, open: bool, metadata: MetadataOutcome) -> Outcome {
+    match (live && open, metadata) {
+        (true, MetadataOutcome::Open) => Outcome::Acked,
+        _ => Outcome::Error,
+    }
+}
+
 pub(super) fn settled(live: bool, journal: bool, metadata: MetadataOutcome) -> Option<Outcome> {
     match (live, journal, metadata) {
         (false, ..) => Some(Outcome::Error),
@@ -1016,12 +1078,22 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
         self.rig.read_failure()
     }
 
+    fn ended(&self) -> Option<String> {
+        self.ended.clone()
+    }
+
     fn settle(&mut self, ended: &mut Vec<(u64, Outcome)>) {
         self.deliver(ended);
+        self.offer(ended);
         self.advance(ended);
         self.reclaim();
         let _ = self.storage.certify(&mut budget());
         let _ = self.storage.service(&mut budget());
+        if let Some(journal) = self.journal.as_deref_mut()
+            && let Err(cut) = journal.certify(self.storage)
+        {
+            self.ended.get_or_insert(cut.what);
+        }
         let journaled = match self.settling.is_empty() {
             true => Some(false),
             false => journaled(self.storage),
@@ -1029,10 +1101,18 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
         let Some(journaled) = journaled else {
             return;
         };
-        let live =
-            !journaled && !self.volume.is_lost() && self.volume.readiness() == Readiness::Live;
-        let journal = self.volume.journal_settled();
-        let outcome = settled(live, journal, self.volume.metadata_outcome());
+        let live = !self.volume.is_lost() && self.volume.readiness() == Readiness::Live;
+        let metadata = self.volume.metadata_outcome();
+        let outcome = match self.journal.as_deref_mut() {
+            Some(journal) => {
+                let outcome = recorded(live, journaled, metadata);
+                if outcome == Outcome::Acked {
+                    journal.acked(self.settling.len() as u64);
+                }
+                Some(outcome)
+            }
+            None => settled(live && !journaled, self.volume.journal_settled(), metadata),
+        };
         if let Some(outcome) = outcome {
             debug_assert!(self.settling.is_empty() || self.marks.retired());
             ended.extend(self.settling.drain(..).map(|id| (id, outcome)));

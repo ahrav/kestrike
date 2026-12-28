@@ -2299,6 +2299,55 @@ impl HeldLog {
     pub(crate) fn aside() {}
 }
 
+pub(crate) enum Journal {}
+
+impl Journal {
+    pub(crate) fn opened<'a, R: super::owner::CellRig<'a>>(
+        _rig: &mut R,
+        _volume: &mut crate::storage::warm_cycle::RigVolume<'_, 'a, R::Disk>,
+        _plan: super::journal::Planned,
+        _hooks: (super::journal::Clock<'_>, super::journal::Admit<'_>),
+    ) -> Result<Self, super::owner::Cut> {
+        Err(super::owner::Cut::new("journal: the start form opens none"))
+    }
+
+    pub(crate) fn stopped<'a, R: super::owner::CellRig<'a>>(
+        &mut self,
+        _rig: &mut R,
+        _volume: &mut crate::storage::warm_cycle::RigVolume<'_, 'a, R::Disk>,
+        _hooks: (super::journal::Clock<'_>, super::journal::Admit<'_>),
+    ) -> Result<Option<super::journal::Ended>, super::owner::Cut> {
+        match *self {}
+    }
+
+    pub(crate) fn certify(
+        &mut self,
+        _storage: &Storage<TestPlatform>,
+    ) -> Result<(), super::owner::Cut> {
+        match *self {}
+    }
+
+    pub(crate) fn refused(&mut self, _storage: &Storage<TestPlatform>) -> super::journal::Refused {
+        match *self {}
+    }
+
+    pub(crate) fn counts(&self) -> super::journal::Counts {
+        match *self {}
+    }
+
+    pub(crate) fn acked(&mut self, _records: u64) {
+        match *self {}
+    }
+
+    pub(crate) fn record(&self) -> &crate::failover::records::ShardRecord {
+        match *self {}
+    }
+
+    pub(crate) fn free_slot(&self) -> bool {
+        match *self {}
+    }
+}
+
 pub(crate) fn planned_record() -> crate::failover::records::ShardRecord {
     crate::storage::store_tests::record()
 }

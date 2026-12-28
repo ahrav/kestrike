@@ -38,6 +38,9 @@ mod holds_tests;
 pub(super) mod inputs;
 #[cfg(test)]
 mod inputs_tests;
+pub(super) mod journal;
+#[cfg(test)]
+mod journal_tests;
 pub(super) mod json;
 pub(super) mod ledger;
 #[cfg(test)]
