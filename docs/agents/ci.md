@@ -7719,7 +7719,13 @@ pull request that cites a mutation report, follow
   `CARGO_PROFILE_DEV_DEBUG=line-tables-only`,
   `RUSTFLAGS="-Zsanitizer=address -Cforce-frame-pointers=yes"`, and
   `ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1`, as
-  `scripts/rust-lane.sh asan` sets them.
+  `scripts/rust-lane.sh asan` sets them. A lab case of the workspace
+  lane's lab step is a unit test of the binary target `kestrike-owner`
+  that compiles under the lab cfg alone, and `reproduce-test` sets no
+  cfg of its own: for such a case cite in the PR the command, the count
+  of runs, each exit status and the case's result line of each run in
+  place of an `artifact.json`; a run that prints no result line for the
+  case is no result.
 - A change to a site that `verification/orderings/expected.json` catalogs,
   or to a test one of its rows names, reruns those rows with the `run`
   command of `bash scripts/tool.sh weaken-orderings` on an aarch64 host. The pull
