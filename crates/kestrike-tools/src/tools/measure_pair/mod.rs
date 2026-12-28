@@ -123,11 +123,9 @@ pub use cap::{Caps, caps};
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use command::entered;
 #[cfg(target_os = "linux")]
-pub(crate) use command::published;
-#[cfg(target_os = "linux")]
 pub use command::run;
 #[cfg(target_os = "linux")]
-pub(crate) use run::object;
+pub(crate) use {command::published, run::object};
 
 /// `run` refuses the run with exit 2 on a host other than Linux, where the hit gate's module is
 /// not built. It catches and blocks no signal: where standard error is a file at its soft file

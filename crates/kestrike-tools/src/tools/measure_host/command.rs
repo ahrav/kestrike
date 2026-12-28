@@ -15,60 +15,49 @@ use crate::measure::{input, sha256};
 use crate::stream::{catch_file_size_signal, emit};
 use crate::tools::measure_pair::published;
 
-const WORKLOAD_MAX_BYTES: u64 = 1 << 20;
 const GENERATOR_PPM: u64 = 250_000;
-const FLAGS: [&str; 8] = [
-    "--owners",
-    "--run",
-    "--cycle",
-    "--workload",
-    "--commit",
-    "--executable",
-    "--record",
-    "--generator-ppm",
-];
+const FLAGS: &str =
+    "--owners --run --cycle --workload --commit --executable --record --generator-ppm";
 
 const USAGE: &str = "\
-usage: measure-host judge --owners N --unit DIR=SERIAL [--unit DIR=SERIAL]... --run RUN
-                          --cycle CYCLE --workload FILE --commit COMMIT --executable SHA256
-                          --record FILE [--generator-ppm PPM]
+usage: measure-host judge --owners N --unit DIR=SERIAL [--unit DIR=SERIAL]... --run RUN --cycle CYCLE
+         --workload FILE --commit COMMIT --executable SHA256 --record FILE [--generator-ppm PPM]
 On the measurement road this tool stands behind kestrike-measure and ahead of measure-trace:
-docs/agents/tools.md, section The measurement road.
+docs/agents/tools.md, section The measurement road. Section The tool measure-host there states the rest.
 judge gives one figure for the N owners that ran in step on this host in this boot, each one run of
-kestrike-measure measure or kinds-measure on the host's clocks. Run it behind the owners as the
-directories' user. The guide's section The tool measure-host states what each line and the record hold.
-DIR is an owner's state directory as its owner left it: no file states its host, boot or clock, or ties
-cell-record to the drive of cell-identity. SERIAL is that drive's serial; for the kinds ebs and hdd a volume
-ID reads alike with and without its hyphen. COMMIT is the starter's word, so SHA256, the executable's
-digest as measure-symbols prints it, is held beside it. PPM bounds each owner's generator share, which is
-of saturation alone, 1 to 1000000 and 250000 where unset.
+kestrike-measure measure or kinds-measure. Run it behind the owners as the directories' user. DIR is an
+owner's state directory as its owner left it: no file states its host, its boot or the time namespace of
+its stamps, or ties cell-record to the drive of cell-identity. SERIAL is that drive's serial; for the
+kinds ebs and hdd a volume ID reads alike with and without its hyphen. COMMIT is the starter's word, so
+SHA256, the executable's digest as measure-symbols prints it, is held beside it. PPM bounds each owner's
+generator share, of saturation alone, 1 to 1000000 and 250000 where unset. No RUN begins with --.
 A refusal prints one word, the unit's serial and the reason:
   missing        another count of units than N (no unit); a directory, file or member that is absent, not
-                 read, a link or of no known form; an exit other than 0, which is read ahead of the kind,
-                 the generator and the samples; an exit of 0 beside a failure or with no judged line
+                 read or of no form the cell writes; a link at one of DIR's files; an exit other than 0,
+                 read ahead of the kind, the generator and the samples; an exit of 0 beside a failure or a
+                 hit reported from draining, or with no judged line
   doubled        two units of one directory, serial, namespace or owner processor
   another-drive  an identity of another serial than SERIAL
   stale          another run, cycle, commit or executable than the call's, or files of another boot
   unlike         a form other than 1; another kind, workload digest or drive span than FILE's; other phases
-                 than a whole run's five; units that differ in class, seed, tools digest, shape, clock,
-                 compare or journal
-  generator      a null generator, one whose share its members do not give, one of another saturation
-                 than the samples', or a share at or above PPM
-  judge          a samples file of another digest, run or seed than its record's; one that the reader, the
-                 judge or the tape check of measure-judge samples refuses; or a phase with a size the tape
-                 does not give, a load fill not acknowledged or an end that the cell does not write
+                 than a whole run's five; units that differ in phases, class, seed, tools digest, shape,
+                 clock, compare or journal
+  generator      a null generator, one whose share its members do not give or is at or above PPM, or one
+                 of fewer compared than hit bytes without edges or of another saturation than the samples'
+  judge          a samples file of another digest, run or seed than its record's, one that measure-judge
+                 samples refuses, or one that no whole run of the cell writes
   apart          a shared window that is empty or under nine tenths of the shortest owner's span
   idle           an owner with no counted byte in a shared window, or under one tenth of an even share
 Files are of another boot where cell-record was last modified ahead of the kernel's btime or cell-samples
 ends above this command's CLOCK_MONOTONIC. This is a screen: a wall clock that stepped back and files
-copied from another boot or host can pass it, and one that stepped forward can fail this boot's. The
-namespace of a cell-identity older than btime is null and doubles none. In a line HOST, low and high are
-the values at the ranks of a nominal 95 percent interval, or null. --record writes one JSON object to FILE,
-a new file, also at exit 1; its member exit is the judgment alone.
-Exit 0: the record and every line are written whole. Exit 1: a refusal, with its record and no HOST
-line. Exit 2: a usage fault, another system than 64-bit Linux, a workload file, clock or boot that is not
-read, a time namespace other than the host's, or an entry at FILE ahead of the reads; no record is
-written. Exit 3: a write failed, and FILE may stand.
+copied from another boot or host can pass it, and one that stepped forward can fail this boot's. By the
+same screen the namespace of a cell-identity older than btime is null and doubles none. The record's
+instance_type and boot_id are those of this command's host. In a line HOST, low and high are the values at
+the ranks of a nominal 95 percent interval for independent requests, or null. --record writes one JSON
+object to FILE, a new file, also at exit 1; its member exit is the judgment alone.
+Exit 0: the record and every line are whole. Exit 1: a refusal, with its record and no HOST line. Exit 2:
+a usage fault, another system than 64-bit Linux, a time namespace other than the host's, an entry at FILE,
+or a workload file, clock or boot not read; no record. Exit 3: a write failed, and FILE may stand.
 ";
 
 pub(super) type Call = (Asked, Workload, Host);
@@ -78,10 +67,10 @@ pub(super) struct Asked {
     pub(super) units: Vec<(PathBuf, String)>,
     pub(super) run: String,
     pub(super) cycle: u64,
-    workload: PathBuf,
+    pub(super) workload: PathBuf,
     pub(super) commit: String,
     pub(super) executable: String,
-    record: PathBuf,
+    pub(super) record: PathBuf,
     pub(super) bound_ppm: u64,
 }
 
@@ -89,7 +78,8 @@ fn unit(word: &OsString) -> Option<(PathBuf, String)> {
     let bytes = word.as_bytes();
     let at = bytes.iter().rposition(|byte| *byte == b'=')?;
     let serial = std::str::from_utf8(&bytes[at + 1..]).ok()?;
-    let formed = !serial.is_empty() && serial.bytes().all(|byte| byte.is_ascii_graphic());
+    let short = serial.len() <= 20 || unit::volume(serial).is_some();
+    let formed = !serial.is_empty() && short && serial.bytes().all(|byte| byte.is_ascii_graphic());
     let dir = PathBuf::from(OsString::from_vec(bytes[..at].to_vec()));
     (at > 0 && formed).then(|| (dir, serial.to_owned()))
 }
@@ -109,21 +99,25 @@ fn arguments(args: &[OsString]) -> Result<Asked, String> {
             others.extend(words.next().cloned());
         }
     }
-    let values = input::flags(&others, FLAGS)?;
+    let flags: Vec<&str> = FLAGS.split(' ').collect();
+    let values = input::flags::<8>(&others, flags[..].try_into().expect("eight flags"))?;
     let value = |flag: &str| {
-        let at = FLAGS.iter().position(|name| *name == flag);
-        at.and_then(|at| values[at])
-            .ok_or(format!("{flag} is missing"))
+        let at = flags.iter().position(|name| *name == flag);
+        values[at.expect("a flag of the list")].ok_or(format!("{flag} is missing"))
     };
     let text = |flag: &str, form: &str, held: &dyn Fn(&str) -> bool| {
         let text = value(flag)?.to_str().filter(|text| held(text));
-        text.map(str::to_owned)
-            .ok_or(format!("{flag} takes {form}"))
+        text.ok_or(format!("{flag} takes {form}"))
+            .map(str::to_owned)
     };
     let number = |flag: &str| {
-        let plain = |text: &str| text.parse().is_ok_and(|held: u64| held.to_string() == text);
-        let text = text(flag, "a whole number in digits alone", &plain)?;
-        text.parse::<u64>().map_err(|error| error.to_string())
+        let plain = |text: &str| {
+            text.parse()
+                .ok()
+                .filter(|held: &u64| held.to_string() == text)
+        };
+        let number = value(flag)?.to_str().and_then(plain);
+        number.ok_or(format!("{flag} takes a whole number in digits alone"))
     };
     let bound = value("--generator-ppm").map(|_| number("--generator-ppm"));
     let bound_ppm = bound.unwrap_or(Ok(GENERATOR_PPM))?;
@@ -158,29 +152,28 @@ fn prepared(args: &[OsString]) -> Result<Call, String> {
     if asked.record.symlink_metadata().is_ok() {
         return Err(format!("{:?}: an entry stands at --record", asked.record));
     }
-    let workload = input::file(&asked.workload, WORKLOAD_MAX_BYTES);
+    let workload = input::file(&asked.workload, unit::TEXT_MAX_BYTES);
     let read = |bytes: Vec<u8>| Workload::read(&bytes).map_err(|why| why.to_string());
     let workload = workload.and_then(read);
     let workload = workload.map_err(|why| format!("{:?}: {why}", asked.workload))?;
-    Ok((asked, workload, unit::host()?))
+    let host = unit::host(Path::new("/proc/self/ns"))?;
+    Ok((asked, workload, host))
 }
 
-fn said(text: &str) {
+fn said(text: &str, exit: u8) -> u8 {
     let _ = emit(io::stderr().as_fd(), &format!("{NAME}: {text}\n"));
+    exit
 }
 
 pub fn run(_top: &Path, args: &[OsString]) -> u8 {
     let call = match prepared(args) {
         Ok(call) => call,
-        Err(why) => {
-            said(&why);
-            return 2;
-        }
+        Err(why) => return said(&why, 2),
     };
     let judged = unit::read(&call).and_then(|units| Figures::of(&call, units));
     if let Err(refusal) = &judged {
         let serial = refusal.serial.as_deref().unwrap_or("no unit");
-        said(&format!("{} {serial}: {}", refusal.word, refusal.why));
+        said(&format!("{} {serial}: {}", refusal.word, refusal.why), 1);
     }
     let record = record::text(&call, &judged);
     let lines = judged.as_ref().map(|held| record::lines(&call.1, held));
@@ -188,9 +181,8 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
         let written = emit(io::stdout().as_fd(), &lines.unwrap_or_default());
         written.map_err(|error| format!("the lines are not written whole: {error}"))
     });
-    if let Err(why) = written {
-        said(&why);
-        return 3;
+    match written {
+        Ok(()) => u8::from(judged.is_err()),
+        Err(why) => said(&why, 3),
     }
-    u8::from(judged.is_err())
 }

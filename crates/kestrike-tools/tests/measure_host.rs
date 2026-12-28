@@ -27,6 +27,7 @@ const MERGE: &str =
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 const GENERATOR: &str = "{\"pattern_bytes\":67108864,\"pattern_us\":2660739,\"hit_bytes\":6303744,\"compared_bytes\":6305472,\"span_us\":1000000,\"share_ppm\":249999}";
 const FIVE: &str = "[\"load\",\"steady\",\"saturation\",\"restart\",\"refill\"]";
+const DRAINED: &str = "{\"load\":{\"hit\":0,\"other\":0},\"steady\":{\"hit\":0,\"other\":7},\"saturation\":{\"hit\":0,\"other\":0},\"restart\":{\"hit\":0,\"other\":0},\"refill\":{\"hit\":0,\"other\":0}}";
 const FIRST: &str = "vol0a1";
 const SECOND: &str = "vol0b2";
 const THIRD: &str = "vol0c3";
@@ -46,6 +47,10 @@ fn set(members: &mut Members, key: &str, value: &str) {
 }
 
 fn shifted(samples: &str, by: u64) -> String {
+    moved(samples, 5_000_000, by)
+}
+
+fn moved(samples: &str, from: u64, by: u64) -> String {
     let (header, rest) = samples.split_once('\n').expect("a header");
     let mut text = format!("{header}\n");
     let mut digits = String::new();
@@ -55,7 +60,7 @@ fn shifted(samples: &str, by: u64) -> String {
             continue;
         }
         if let Ok(number) = digits.parse::<u64>() {
-            let stamp = number >= 5_000_000;
+            let stamp = number >= from;
             text += &(number + if stamp { by } else { 0 }).to_string();
         }
         digits.clear();
@@ -83,6 +88,10 @@ fn samples(kind: &str) -> String {
         ("\"end_us\":8000000", "\"end_us\":7667010"),
         ("\"end_us\":12300000", "\"end_us\":11867000"),
         ("\"end_us\":12410000", "\"end_us\":12403360"),
+        (
+            "[12400960,12400960,12401760,\"fill\",3,1048576,\"acked\"]\n",
+            "",
+        ),
     ] {
         assert!(text.contains(golden), "{golden}");
         text = text.replace(golden, made);
@@ -131,10 +140,12 @@ impl Unit {
             ("kernel_read", quoted("released")),
             ("judge", "null".to_owned()),
             ("measures", "8".to_owned()),
+            ("verdict", "null".to_owned()),
+            ("gets_reported_from_draining", DRAINED.to_owned()),
             ("limit", "null".to_owned()),
             ("exit", "0".to_owned()),
             ("clock", quoted("scripted")),
-            ("compare", quoted("edges")),
+            ("compare", quoted("whole")),
             ("journal", quoted("closed")),
             ("phases", FIVE.to_owned()),
         ];
@@ -350,6 +361,8 @@ fn two_owners_that_overlap_in_part_give_the_sums_and_quantiles_worked_by_hand() 
             ("phases.2.owners.0.bytes", 6_303_744),
             ("phases.2.owners.1.bytes", 5_251_072),
             ("latency.count", 9),
+            ("latency.submit_us.p50.low", 280),
+            ("latency.submit_us.p50.high", 890),
             ("latency.submit_us.p99.value", 50_000),
             ("latency.intended_us.p99.value", 50_004),
             ("phases.1.latency.hits.count", 7),
@@ -359,6 +372,7 @@ fn two_owners_that_overlap_in_part_give_the_sums_and_quantiles_worked_by_hand() 
             ("phases.1.latency.fills.count", 2),
             ("phases.1.latency.fills.intended_us.p99.value", 1_184),
             ("delivered.requests", 9),
+            ("delivered.ppm", 900_039),
             ("exit", 0),
         ],
     );
@@ -381,7 +395,8 @@ fn two_owners_that_overlap_in_part_give_the_sums_and_quantiles_worked_by_hand() 
         ("owners.1.samples_sha256", text(&samples)),
         ("owners.0.clock", text("scripted")),
         ("clock", text("scripted")),
-        ("compare", text("edges")),
+        ("compare", text("whole")),
+        ("latency.submit_us.p99.high", Value::Null),
         ("journal", text("closed")),
         ("run_phases.4", text("refill")),
         ("owners.0.shape_selected", Value::Null),
@@ -423,7 +438,7 @@ fn two_owners_that_overlap_in_part_give_the_sums_and_quantiles_worked_by_hand() 
 
 #[test]
 fn a_third_owner_bounds_the_window_joins_the_sums_and_is_held_to_each_other() {
-    for order in [[0, 2, 1], [1, 2, 0]] {
+    for order in [[0, 2, 1], [1, 2, 0], [0, 1, 2], [1, 0, 2]] {
         let mut case = Case::new();
         case.third(7, 180);
         let mut units: Vec<Option<Unit>> = case.units.drain(..).map(Some).collect();
@@ -453,14 +468,48 @@ fn a_third_owner_bounds_the_window_joins_the_sums_and_is_held_to_each_other() {
     refused("doubled", THIRD, reason, |case| {
         case.third(5, 0);
         set(&mut case.units[2].identity, "namespace", "\"nvme9n1\"");
+        set(&mut case.units[2].record, "class", "\"noise\"");
     });
-    let mut case = Case::new();
-    case.third(7, 0);
-    case.write();
-    case.units[2].dir = case.scratch.0.join("link");
-    symlink(&case.units[1].dir, &case.units[2].dir).expect("the link is made");
-    let reason = "its directory is that of the unit vol0b2";
-    held(&case, "doubled", THIRD, reason);
+    let reason = "its namespace is that of the unit vol0b2";
+    refused("doubled", THIRD, reason, |case| {
+        case.third(7, 0);
+        set(&mut case.units[2].identity, "namespace", "\"nvme5n1\"");
+    });
+    let reason = "its serial is that of the unit vol0b2";
+    refused("doubled", "vol-0b2", reason, |case| {
+        case.third(7, 0);
+        case.units[2].named = "vol-0b2".to_owned();
+        set(&mut case.units[2].identity, "serial", "\"vol-0b2\"");
+    });
+    for (at, name) in [(0, FIRST), (1, SECOND)] {
+        let mut case = Case::new();
+        case.third(7, 0);
+        case.write();
+        case.units[2].dir = case.scratch.0.join("link");
+        symlink(&case.units[at].dir, &case.units[2].dir).expect("the link is made");
+        let reason = format!("its directory is that of the unit {name}");
+        held(&case, "doubled", THIRD, &reason);
+    }
+}
+
+#[test]
+fn a_row_that_ended_at_a_window_s_first_instant_counts_and_one_microsecond_ahead_does_not() {
+    for (end, bytes, hits) in [("6000357", 3_153_920, 8), ("6000356", 3_149_824, 7)] {
+        let mut case = Case::new();
+        let to = format!("6000004,{end}");
+        case.units[0].samples = changed(&case.units[0].samples, "6000004,6000284", &to);
+        case.write();
+        let (code, _, err, record) = case.run();
+        assert_eq!((code, err.as_str()), (Some(0), ""), "{end}");
+        numbers(
+            &record,
+            &[
+                ("phases.1.begin_us", 6_000_357),
+                ("phases.1.owners.0.bytes", bytes),
+                ("phases.1.latency.hits.count", hits),
+            ],
+        );
+    }
 }
 
 #[test]
@@ -510,6 +559,8 @@ fn a_record_is_refused_by_the_call_s_words_ahead_of_its_exit_and_of_every_sample
     refused("missing", SECOND, "reads exit 1", |case| {
         case.units[0].samples = changed(SAMPLES, "\"hit\"", "\"mismatched\"");
         set(&mut case.units[1].record, "exit", "1");
+        set(&mut case.units[1].record, "measures", "0");
+        set(&mut case.units[1].record, "phases", "[\"load\"]");
     });
 }
 
@@ -531,6 +582,11 @@ fn held(case: &Case, word: &str, serial: &str, reason: &str) {
     let text = |text: &str| Value::Text(text.to_owned());
     assert_eq!(*at(&record, "refusal.word"), text(word));
     assert_eq!(*at(&record, "refusal.serial"), text(serial));
+    let printed = err
+        .strip_prefix(&said)
+        .and_then(|why| why.strip_suffix('\n'));
+    let printed = printed.expect("one line of the refusal");
+    assert_eq!(*at(&record, "refusal.reason"), text(printed));
     numbers(&record, &[("form", 1), ("exit", 1), ("cycle", 3)]);
     assert_eq!(*at(&record, "kind"), text(case.kind));
     for list in ["owners", "phases"] {
@@ -561,9 +617,25 @@ fn cells<const N: usize>(row: &str) -> [&str; N] {
 const PREFLIGHT: &str = r#"missing | cell-record | measures | 0 | no judged line
 missing | cell-record | measures | "8" | no whole number as the member measures
 missing | cell-record | generator | "9" for 249999 | no whole number as the member share_ppm
-missing | cell-record | cycle | "3" | as the member cycle
-missing | cell-record | run | null | as the member run
-missing | cell-identity | form | null | as the member form
+missing | cell-record | cycle | "3" | cell-record holds no value of the known form as the member cycle
+missing | cell-record | run | null | cell-record holds no value of the known form as the member run
+missing | cell-identity | form | null | cell-identity holds no value of the known form as the member form
+missing | cell-record | verdict | "none" | as the member verdict
+missing | cell-record | gets_reported_from_draining | null | no object as the member gets_reported
+missing | cell-record | gets_reported_from_draining | "load":{"hit":1 for "load":{"hit":0 | draining load reads hit 1
+missing | cell-record | gets_reported_from_draining | "refill":{"hit":2 for "refill":{"hit":0 | draining refill reads hit 2
+missing | cell-record | gets_reported_from_draining | "steady":{"hit":null for "steady":{"hit":0 | as the member hit
+missing | cell-record | teardown | "made" | reads exit 0 with the teardown "made"
+missing | cell-record | unstopped | "made" | reads exit 0 with the unstopped "made"
+missing | cell-record | release | "made" | reads exit 0 with the release "made"
+missing | cell-record | judge | "made" | reads exit 0 with the judge "made"
+missing | cell-record | seed | 7 | no seed of the workload file as the member seed
+missing | cell-record | cpus | null | no object as the member cpus
+missing | cell-record | cpus | {"owner":"2","recovery":3} | no whole number as the member owner
+missing | cell-record | cpus | {"owner":4294967296,"recovery":3} | no owner of 32 bits as the member cpus
+unlike | cell-record | form | 2 | cell-record reads form 2
+unlike | cell-record | kind | "nvme" | cell-record reads kind "nvme"
+unlike | cell-record | workload_sha256 | "55" | cell-record reads workload_sha256 "55"
 missing | cell-record | limit | "passed" | reads exit 0 with the limit "passed"
 missing | cell-record | cut | "clock" | reads exit 0 with the cut "clock"
 missing | cell-record | kernel_read | null | no text as the member kernel_read
@@ -572,20 +644,35 @@ missing | cell-record | tools_sha256 | "made" | no SHA-256 as the member tools_s
 missing | cell-record | shape | 256 for 0 | read_ahead
 missing | cell-record | shape | "made" for "read_ahead" | made
 missing | cell-record | shape | "g for "4 | no SHA-256 as the member sha256
-missing | cell-record | compare | 7 | another form of clock, compare
-missing | cell-record | journal | ["closed"] | another form of clock, compare
+missing | cell-record | shape | 8 | no object as the member shape
+missing | cell-record | shape | "read_ops":1, for "read_ops":8, | no counts that the cell takes
+missing | cell-record | shape | "read_commands":0 for "read_commands":4 | no counts that the cell takes
+missing | cell-record | shape | "metadata_commands":0 for "metadata_commands":1 | no counts that the cell takes
+missing | cell-record | shape | "write_join":0,"sha256" for "sha256" | write_join
+missing | cell-record | shape | "write_join":4097,"sha256" for "sha256" | write_join
+missing | cell-record | shape | "write_join":4294967296,"sha256" for "sha256" | write_join
+missing | cell-record | compare | 7 | no word of its class as the member compare
+missing | cell-record | compare | null | no word of its class as the member compare
+missing | cell-record | compare | "sampled" | no word of its class as the member compare
+missing | cell-record | compare | "edges" | no word of its class as the member compare
+missing | cell-record | journal | ["closed"] | no word of its class as the member journal
+missing | cell-record | journal | "half" | no word of its class as the member journal
+missing | cell-record | clock | 7 | no text of a clock as the member clock
+missing | cell-record | clock | "unstated" | no text of a clock as the member clock
 missing | cell-record | phases | "five" | as the member phases
 unlike | cell-record | phases | ["load","steady","saturation"] | reads phases ["load", "steady", "saturation"] and not ["load"
 unlike | cell-record | phases | [] | reads phases [] and not ["load"
 missing | cell-identity | namespace | "nvme 2n1" | no name of letters and digits
 missing | cell-identity | namespace | "" | no name of letters and digits
+missing | cell-identity | serial | null | no text as the member serial
 another-drive | cell-identity | serial | "vol0c3" | names the drive "vol0c3"
 stale | cell-identity | cycle | 2 | cell-identity reads cycle 2
 stale | cell-identity | run | "another" | cell-identity reads run "another"
 unlike | cell-identity | form | 2 | cell-identity reads form 2
 unlike | cell-identity | bytes | 4096 | cell-identity reads bytes 4096
 generator | cell-record | generator | null | states no generator
-generator | cell-record | generator | 9660739 for 2660739 | that its members do not give"#;
+generator | cell-record | generator | 9660739 for 2660739 | that its members do not give
+generator | cell-record | generator | 134217728 for 67108864 | that its members do not give"#;
 
 #[test]
 fn each_word_of_the_preflight_refuses_a_made_unit_by_its_serial_and_gives_no_line() {
@@ -599,13 +686,15 @@ fn each_word_of_the_preflight_refuses_a_made_unit_by_its_serial_and_gives_no_lin
         let value = match (key, value.split_once(" for ")) {
             ("shape", Some((to, from))) => changed(SHAPE, from, to),
             ("generator", Some((to, from))) => changed(GENERATOR, from, to),
+            ("gets_reported_from_draining", Some((to, from))) => changed(DRAINED, from, to),
             _ => value.to_owned(),
         };
         refused(word, FIRST, reason, |case| {
             for unit in &mut case.units {
                 let held = match file {
                     "cell-record" => &mut unit.record,
-                    _ => &mut unit.identity,
+                    "cell-identity" => &mut unit.identity,
+                    _ => panic!("{file} is no file of a unit"),
                 };
                 set(held, key, &value);
             }
@@ -617,6 +706,10 @@ fn each_word_of_the_preflight_refuses_a_made_unit_by_its_serial_and_gives_no_lin
     for (reason, held) in [
         ("bound of 250000", bound),
         ("that its members do not give", none),
+        (
+            "that its members do not give",
+            changed(&changed(GENERATOR, "2660739", "0"), "249999", "0"),
+        ),
     ] {
         refused("generator", FIRST, reason, |case| {
             set(&mut case.units[0].record, "generator", &held);
@@ -626,13 +719,34 @@ fn each_word_of_the_preflight_refuses_a_made_unit_by_its_serial_and_gives_no_lin
         case.units[1].record.retain(|(key, _)| *key != "seed");
     });
     let text = ("shape_selected", "\"true\"".to_owned());
-    refused("missing", SECOND, "journal or shape_selected", |case| {
+    refused("missing", SECOND, "as the member shape_selected", |case| {
         case.units[1].record.push(text);
     });
-    refused("missing", SECOND, "with the unsynced \"made\"", |case| {
-        case.units[1]
-            .record
-            .push(("unsynced", "\"made\"".to_owned()));
+    for stated in ["\"made\"", "null"] {
+        let reason = format!("reads exit 0 with the unsynced {stated}");
+        refused("missing", SECOND, &reason, |case| {
+            case.units[1].record.push(("unsynced", stated.to_owned()));
+        });
+    }
+    let reason = "reads exit 1 with the cut \"clock\" with the limit \"passed\"";
+    refused("missing", SECOND, reason, |case| {
+        let record = &mut case.units[1].record;
+        set(record, "exit", "1");
+        set(record, "cut", "\"clock\"");
+        set(record, "limit", "\"passed\"");
+        record.retain(|(key, _)| *key != "teardown");
+    });
+    refused("missing", SECOND, "lacks the member teardown", |case| {
+        case.units[1].record.retain(|(key, _)| *key != "teardown");
+    });
+    refused("unlike", FIRST, "cell-record reads phases", |case| {
+        for unit in &mut case.units {
+            set(&mut unit.record, "class", "\"characterization\"");
+            let three = "[\"load\",\"steady\",\"saturation\"]";
+            set(&mut unit.record, "phases", three);
+            set(&mut unit.record, "measures", "0");
+            set(&mut unit.record, "verdict", "\"none\"");
+        }
     });
     let reason = "reads exit 1 with the judge \"late\" with the limit \"passed\"";
     refused("missing", SECOND, reason, |case| {
@@ -668,9 +782,10 @@ const WRITTEN: &str = r#"cell-record reads run | made-run-1 | made-run-2
 cell-record reads seed 6 and not 5 | "seed":6 | "seed":5
 line 3 | "acked" | "hit"
 mismatched | "hit" | "mismatched"
-of the tape | "get",4, | "get",5,
+of the tape | "get",4, | "get",7,
 phase load holds a row | "fill",2,1048576 | "fill",2,4096
 phase steady holds a row | 7000284,"get",0,1048576 | 7000284,"get",0,4096
+phase saturation holds a row of another size | 8500000,"get",2,1048576,"refused" | 8500000,"get",2,4096,"refused"
 phase restart holds a row | 9950560,"get",0,1048576 | 9950560,"get",0,1
 phase refill holds a row | 12401700,"fill",2,1048576 | 12401700,"fill",2,1
 phase load holds a fill | "acked" | "refused"
@@ -701,9 +816,16 @@ fn a_samples_file_that_no_whole_run_of_the_record_writes_is_refused_as_judge() {
         let [reason, from, to] = cells(row);
         (reason, changed(&whole, from, to))
     });
+    let one = "\"fill\",3,1048576,\"refused\"]\n";
+    let again = "[12400960,12400960,12401760,\"fill\",3,1048576,\"acked\"]\n";
+    let twice = changed(&whole, one, &format!("{one}{again}"));
     let made = [
         ("phase saturation ends elsewhere", short),
-        ("phase refill ends at or behind", format!("{ended}{late}")),
+        ("phase refill holds two fills of one key", twice),
+        (
+            "for refill ended, at or behind its cutoff",
+            format!("{ended}{late}"),
+        ),
     ];
     for (reason, text) in rows.chain(made) {
         refused("judge", "vol-0b2", reason, |case| {
@@ -716,18 +838,190 @@ fn a_samples_file_that_no_whole_run_of_the_record_writes_is_refused_as_judge() {
     });
 }
 
+fn generator(hits: &str, compared: &str, span: &str, share: &str) -> String {
+    let text = changed(GENERATOR, "6303744", hits);
+    let text = changed(&text, "6305472", compared);
+    let text = changed(&text, "\"span_us\":1000000", &format!("\"span_us\":{span}"));
+    changed(&text, "249999", share)
+}
+
+#[test]
+fn a_row_starts_ahead_of_its_phase_s_cutoff_and_can_end_behind_it() {
+    let whole = samples("ebs");
+    let closed = "{\"phase\":\"saturation\",\"end_us\":9100000}";
+    let later = closed.replace("9100000", "9100200");
+    let saturated = |start: u64| {
+        let row = format!("[{start},{start},9100200,\"get\",7,4096,\"refused\"]\n");
+        changed(&whole, closed, &format!("{row}{later}"))
+    };
+    let restarted = |start: u64| {
+        let row = format!("[11866716,{start},12200300,");
+        let late = changed(&whole, "[11866716,11866720,11867000,", &row);
+        changed(&late, "\"end_us\":11867000", "\"end_us\":12200300")
+    };
+    let long = generator("6303744", "6305472", "1000200", "249949");
+    for (phase, [ahead, at], held) in [
+        (
+            "saturation",
+            [9_099_999, 9_100_000].map(saturated),
+            long.as_str(),
+        ),
+        (
+            "restart",
+            [12_200_049, 12_200_050].map(restarted),
+            GENERATOR,
+        ),
+    ] {
+        let mut case = Case::new();
+        case.units[1].samples = ahead;
+        set(&mut case.units[1].record, "generator", held);
+        case.write();
+        let (code, _, err, _) = case.run();
+        assert_eq!((code, err.as_str()), (Some(0), ""), "{phase}");
+        let reason = format!("phase {phase} holds a row that started, or for refill ended");
+        refused("judge", SECOND, &reason, |case| {
+            case.units[1].samples = at;
+            set(&mut case.units[1].record, "generator", held);
+        });
+    }
+}
+
+#[test]
+fn a_saturation_with_no_row_can_close_behind_its_cutoff_and_reads_idle() {
+    let whole = samples("ebs");
+    let (ahead, behind) = whole.split_once("[8100000,").expect("the first get");
+    let (_, behind) = behind.split_once("{\"phase\"").expect("the end");
+    let none = format!("{ahead}{{\"phase\"{behind}");
+    for (end, span, word, reason) in [
+        (
+            "9100001",
+            "1000001",
+            "idle",
+            "in phase saturation it ended 0",
+        ),
+        (
+            "9099999",
+            "999999",
+            "judge",
+            "phase saturation ends elsewhere",
+        ),
+    ] {
+        refused(word, SECOND, reason, |case| {
+            let end = format!("\"end_us\":{end}");
+            case.units[1].samples = changed(&none, "\"end_us\":9100000", &end);
+            let held = generator("0", "0", span, "0");
+            set(&mut case.units[1].record, "generator", &held);
+        });
+    }
+}
+
+#[test]
+fn a_refill_s_cap_counts_from_its_command_and_not_from_its_begin() {
+    let mut case = Case::new();
+    let slow = moved(&samples("ebs"), 12_400_040, 999_000);
+    assert!(slow.contains("\"begin_us\":12400000,\"command_us\":13399040"));
+    case.units[1].samples = slow;
+    case.write();
+    let (code, _, err, _) = case.run();
+    assert_eq!((code, err.as_str()), (Some(0), ""));
+}
+
+#[test]
+fn a_compare_of_fewer_bytes_than_the_hits_is_taken_under_edges_alone() {
+    let fewer = generator("6303744", "6303743", "1000000", "249931");
+    let reason = "that its members do not give";
+    for compare in [Some("\"whole\""), None, Some("\"edges\"")] {
+        let mut case = Case::new();
+        for unit in &mut case.units {
+            set(&mut unit.record, "class", "\"characterization\"");
+            set(&mut unit.record, "generator", &fewer);
+            unit.record.retain(|(key, _)| *key != "compare");
+            unit.record
+                .extend(compare.map(|word| ("compare", word.to_owned())));
+        }
+        case.write();
+        if compare == Some("\"edges\"") {
+            let (code, _, err, record) = case.run();
+            assert_eq!((code, err.as_str()), (Some(0), ""));
+            assert_eq!(*at(&record, "compare"), Value::Text("edges".to_owned()));
+        } else {
+            held(&case, "generator", FIRST, reason);
+        }
+    }
+}
+
+#[test]
+fn a_member_is_read_from_the_file_that_the_cell_writes_it_to() {
+    let mut case = Case::new();
+    let planted = [
+        ("serial", "\"made\""),
+        ("namespace", "\"made\""),
+        ("bytes", "1.5"),
+    ];
+    case.units[0]
+        .record
+        .extend(planted.map(|(key, value)| (key, value.to_owned())));
+    case.write();
+    aged(&case.units[0].dir.join("cell-identity"));
+    let (code, _, err, record) = case.run();
+    assert_eq!((code, err.as_str()), (Some(0), ""));
+    numbers(&record, &[("bytes", 1 << 30)]);
+    for path in [
+        "owners.0.serial",
+        "phases.0.owners.0.serial",
+        "phases.2.owners.0.serial",
+    ] {
+        assert_eq!(*at(&record, path), Value::Text(FIRST.to_owned()), "{path}");
+    }
+    assert_eq!(*at(&record, "owners.0.namespace"), Value::Null);
+    refused("unlike", SECOND, "in compare", |case| {
+        case.units[1].record.retain(|(key, _)| *key != "compare");
+        case.units[1]
+            .identity
+            .push(("compare", "\"whole\"".to_owned()));
+    });
+}
+
+#[test]
+fn a_span_that_passes_64_bits_in_bytes_is_refused_for_one_owner_and_for_two() {
+    let known = workload("ebs");
+    let wide = changed(&known, "\"volume_gib\": 1,", "\"volume_gib\": 17179869184,");
+    let digest = |text: &str| sha256::hex(text.as_bytes());
+    for (owners, named) in [("1", 1), ("2", 2)] {
+        let mut case = Case::new();
+        case.units.truncate(named);
+        case.owners = owners;
+        fs::write(case.scratch.0.join("workload.json"), &wide).expect("the workload");
+        for unit in &mut case.units {
+            let stated = format!("\"{}\"", digest(&wide));
+            set(&mut unit.record, "workload_sha256", &stated);
+            unit.samples = changed(&unit.samples, &digest(&known), &digest(&wide));
+            set(&mut unit.identity, "bytes", "18446744073709551615");
+        }
+        case.write();
+        held(&case, "unlike", FIRST, "span passes 2^64 bytes");
+    }
+}
+
+#[test]
+fn a_record_with_no_digest_of_its_samples_is_refused_ahead_of_every_samples_file() {
+    for stated in ["null", "7", "\"4444\""] {
+        let mut case = Case::new();
+        case.write();
+        fs::remove_file(case.units[0].dir.join("cell-samples")).expect("the samples go");
+        set(&mut case.units[1].record, "samples_sha256", stated);
+        let record = object(&case.units[1].record);
+        fs::write(case.units[1].dir.join("cell-record"), record).expect("the record");
+        held(&case, "missing", SECOND, "as the member samples_sha256");
+    }
+}
+
 #[test]
 fn a_saturation_closes_at_the_later_of_its_cutoff_and_its_last_row_and_is_the_generator_s() {
     let row = "[8900000,8900000,9100000,\"get\",";
     let ahead = changed(&samples("ebs"), &format!("{row}7,4096,\"hit\"]\n"), "");
     let ahead = changed(&ahead, &format!("{row}1,1048576,\"hit\"]\n"), "");
     let behind = samples("ebs").replace("9100000", "9200000");
-    let generator = |hits: &str, compared: &str, span: &str, share: &str| {
-        let text = changed(GENERATOR, "6303744", hits);
-        let text = changed(&text, "6305472", compared);
-        let text = changed(&text, "\"span_us\":1000000", &format!("\"span_us\":{span}"));
-        changed(&text, "249999", share)
-    };
     for (samples, held) in [
         (ahead, generator("5251072", "5252480", "1000000", "208250")),
         (behind, generator("6303744", "6305472", "1100000", "227272")),
@@ -767,11 +1061,16 @@ fn every_key_that_the_merge_compares_is_refused_where_one_unit_holds_another_val
             "class" => ("unlike", "\"noise\""),
             "shape" => ("unlike", shape.as_str()),
             "clock" => ("unlike", "\"segment\""),
-            "compare" => ("unlike", "\"whole\""),
+            "compare" => ("unlike", "\"edges\""),
             "journal" => ("unlike", "\"open\""),
             _ => ("unlike", digest.as_str()),
         };
         refused(word, SECOND, key, |case| {
+            if key == "compare" {
+                let class = "\"characterization\"";
+                let units = case.units.iter_mut();
+                units.for_each(|unit| set(&mut unit.record, "class", class));
+            }
             set(&mut case.units[1].record, key, value)
         });
     }
@@ -791,10 +1090,13 @@ fn a_member_that_no_unit_states_reads_unstated_and_one_that_one_unit_lacks_is_un
         let unstated = Value::Text("unstated".to_owned());
         assert_eq!(*at(&record, key), unstated, "{key}");
     }
-    for key in ["compare", "clock", "journal"] {
-        refused("unlike", SECOND, &format!("in {key}"), |case| {
-            case.units[1].record.retain(|(name, _)| *name != key);
-        });
+    assert_eq!(*at(&record, "owners.0.clock"), Value::Null);
+    for key in keys {
+        for lacks in [0, 1] {
+            refused("unlike", SECOND, &format!("in {key}"), |case| {
+                case.units[lacks].record.retain(|(name, _)| *name != key);
+            });
+        }
     }
 }
 
@@ -804,6 +1106,11 @@ fn a_volume_id_reads_alike_with_and_without_its_hyphen_for_a_volume_kind_alone()
         case.units[1].named = FIRST.to_owned();
         set(&mut case.units[1].identity, "serial", "\"vol-0a1\"");
     });
+    let mut case = Case::of("hdd");
+    case.units[1].named = FIRST.to_owned();
+    set(&mut case.units[1].identity, "serial", "\"vol-0a1\"");
+    case.write();
+    held(&case, "doubled", FIRST, "its serial");
     let mut case = Case::of("nvme");
     case.units[1].named = "vol-0b2".to_owned();
     case.write();
@@ -831,9 +1138,13 @@ fn booted() -> u64 {
 }
 
 fn aged(path: &Path) {
+    dated(path, booted() - 1);
+}
+
+fn dated(path: &Path, at: u64) {
     let file = File::open(path).expect("the file opens");
-    let before = UNIX_EPOCH + Duration::from_secs(booted() - 1);
-    file.set_modified(before).expect("the time is set");
+    let at = UNIX_EPOCH + Duration::from_secs(at);
+    file.set_modified(at).expect("the time is set");
 }
 
 #[test]
@@ -870,6 +1181,38 @@ fn a_file_that_is_absent_a_link_or_doubled_or_a_record_of_another_boot_is_refuse
 }
 
 #[test]
+fn a_file_of_a_unit_that_is_no_regular_file_of_one_object_is_refused_by_its_own_reason() {
+    let mut case = Case::new();
+    case.write();
+    let record = case.units[1].dir.join("cell-record");
+    let whole = fs::read(&record).expect("the record");
+    let mut long = whole.clone();
+    long.resize((1 << 20) + 1, b' ');
+    let limit = "it is no regular file of at most 1048576 bytes";
+    for (text, reason) in [
+        (b"[]\n".to_vec(), "cell-record holds no JSON object"),
+        (b"{".to_vec(), "cell-record: "),
+        (long, limit),
+    ] {
+        fs::write(&record, text).expect("another record");
+        held(&case, "missing", SECOND, reason);
+    }
+    fs::remove_file(&record).expect("the record goes");
+    fs::create_dir(&record).expect("a directory in its place");
+    held(&case, "missing", SECOND, limit);
+    fs::remove_dir(&record).expect("the directory goes");
+    fs::write(&record, whole).expect("the record returns");
+    let samples = case.units[1].dir.join("cell-samples");
+    let sparse = File::options().write(true).open(samples);
+    sparse
+        .and_then(|file| file.set_len((1 << 33) + 1))
+        .expect("a sparse file");
+    held(&case, "missing", SECOND, "at most 8589934592 bytes");
+    fs::remove_dir_all(&case.units[1].dir).expect("the unit's directory goes");
+    held(&case, "missing", SECOND, "No such file or directory");
+}
+
+#[test]
 fn a_namespace_that_an_earlier_boot_claimed_is_null_and_doubles_no_drive() {
     let mut case = Case::new();
     set(&mut case.units[1].identity, "namespace", "\"nvme2n1\"");
@@ -880,6 +1223,17 @@ fn a_namespace_that_an_earlier_boot_claimed_is_null_and_doubles_no_drive() {
     let first = Value::Text("nvme2n1".to_owned());
     assert_eq!(*at(&record, "owners.0.namespace"), first);
     assert_eq!(*at(&record, "owners.1.namespace"), Value::Null);
+    aged(&case.units[0].dir.join("cell-identity"));
+    let (code, _, err, record) = case.run();
+    assert_eq!((code, err.as_str()), (Some(0), ""));
+    for path in ["owners.0.namespace", "owners.1.namespace"] {
+        assert_eq!(*at(&record, path), Value::Null, "{path}");
+    }
+    for unit in &case.units {
+        dated(&unit.dir.join("cell-record"), booted());
+        dated(&unit.dir.join("cell-identity"), booted());
+    }
+    held(&case, "doubled", SECOND, "its namespace");
 }
 
 #[test]
@@ -895,6 +1249,7 @@ fn a_count_of_units_other_than_the_owners_is_refused_as_missing() {
         let got = (code, out.as_str(), err.as_str());
         assert_eq!(got, (Some(1), "", said.as_str()));
         assert_eq!(*at(&record, "refusal.serial"), Value::Null);
+        assert_eq!(*at(&record, "refusal.reason"), Value::Text(named));
     }
 }
 
@@ -911,9 +1266,25 @@ fn a_window_of_nine_tenths_passes_and_one_microsecond_less_reads_apart() {
     ];
     numbers(&record, &window);
     for by in [358, 3_571] {
-        refused("apart", "vol-0b2", "in phase load", |case| {
+        let reason = "in phase load it began last at";
+        refused("apart", "vol-0b2", reason, |case| {
             case.units[1].named = "vol-0b2".to_owned();
             case.units[1].samples = shifted(&samples("ebs"), by);
+        });
+    }
+    for (reason, from) in [
+        (
+            "in phase steady it began last at 6300000 and vol0b2 ended first at 7667010",
+            6_000_000,
+        ),
+        (
+            "in phase saturation it began last at 8400000 and vol0b2 ended first at 9100000",
+            8_100_000,
+        ),
+    ] {
+        refused("apart", FIRST, reason, |case| {
+            case.units[0].samples = moved(&case.units[0].samples, from, 300_000);
+            case.units[1].samples = samples("ebs");
         });
     }
 }
@@ -925,24 +1296,34 @@ fn a_generator_s_share_under_the_bound_passes_and_one_at_it_does_not() {
     case.write();
     let (code, _, err, _) = case.run();
     assert_eq!((code, err.as_str()), (Some(0), ""));
-    case.extra = vec!["--generator-ppm", "249999"];
-    held(&case, "generator", FIRST, "bound of 249999");
+    case.extra = vec!["--generator-ppm", "1000000"];
+    assert_eq!(case.run().0, Some(0));
+    for bound in ["249999", "1"] {
+        case.extra = vec!["--generator-ppm", bound];
+        let reason = format!("at or above the bound of {bound}");
+        held(&case, "generator", FIRST, &reason);
+    }
 }
 
 #[test]
 fn an_owner_that_ends_no_byte_of_a_phase_reads_idle() {
-    refused("idle", "vol-0b2", "in phase saturation", |case| {
-        case.units[1].named = "vol-0b2".to_owned();
-        let none = changed(GENERATOR, "6303744", "0");
-        let none = changed(&changed(&none, "6305472", "0"), "249999", "0");
-        set(&mut case.units[1].record, "generator", &none);
-        let opened = "{\"phase\":\"saturation\",\"begin_us\":8100357}";
-        let samples = case.units[1].samples.split_once(opened);
-        let (ahead, behind) = samples.expect("the phase opens");
-        let (rows, rest) = behind.split_once('{').expect("the phase closes");
-        let rows = rows.replace("\"hit\"", "\"refused\"");
-        case.units[1].samples = format!("{ahead}{opened}{rows}{{{rest}");
-    });
+    let none = generator("0", "0", "1000000", "0");
+    for (phase, begin, held) in [
+        ("steady", 6_000_357, GENERATOR),
+        ("saturation", 8_100_357, none.as_str()),
+    ] {
+        refused("idle", "vol-0b2", &format!("in phase {phase}"), |case| {
+            case.units[1].named = "vol-0b2".to_owned();
+            set(&mut case.units[1].record, "generator", held);
+            let opened = format!("{{\"phase\":\"{phase}\",\"begin_us\":{begin}}}");
+            let samples = case.units[1].samples.split_once(&opened);
+            let (ahead, behind) = samples.expect("the phase opens");
+            let (rows, rest) = behind.split_once('{').expect("the phase closes");
+            let rows = rows.replace("\"hit\"", "\"refused\"");
+            let rows = rows.replace("\"acked\"", "\"refused\"");
+            case.units[1].samples = format!("{ahead}{opened}{rows}{{{rest}");
+        });
+    }
 }
 
 #[test]
@@ -969,15 +1350,22 @@ fn an_entry_at_the_record_exits_2_unchanged_and_a_write_that_fails_exits_3() {
     assert_eq!((code, out.as_str()), (Some(3), ""), "{err}");
     assert_eq!(err.lines().count(), 1, "{err}");
     assert!(err.contains("the record is not written"), "{err}");
+    let entry = absent.symlink_metadata().expect_err("no record is left");
+    assert_eq!(entry.kind(), std::io::ErrorKind::NotFound, "{entry}");
 }
 
 const FAULTS: &str = r#"--unit | made | --unit takes DIR=SERIAL
 --unit | =vol0a1 | --unit takes DIR=SERIAL
 --unit | made= | --unit takes DIR=SERIAL
+--unit | made=volé0a1 | --unit takes DIR=SERIAL
+--unit | made=123456789012345678901 | --unit takes DIR=SERIAL
 --owners | 02 | --owners takes a whole number
 --cycle | +3 | --cycle takes a whole number
 --run | made run | --run takes 1 to 64
+--run | --pilot | "--run" takes a value
+--run | 01234567890123456789012345678901234567890123456789012345678901234 | --run takes 1 to 64
 --commit | 0123456 | --commit takes 40
+--commit | 0123456789ABCDEF0123456789abcdef01234567 | --commit takes 40
 --executable | made | --executable takes a lowercase SHA-256
 --workload | /absent | /absent
 --owners | without it | --owners is missing
