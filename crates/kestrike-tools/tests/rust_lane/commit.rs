@@ -169,7 +169,7 @@ fn each_git_read_of_the_lane_s_commit_runs_under_a_deadline() {
     assert_eq!((step.code, step.stderr.as_str()), (Some(0), ""), "{step:?}");
     assert_eq!(record(&held), Some(format!("{head}\n")));
     let limits = fs::read_to_string(held.join("evidence/held")).expect("the reads are noted");
-    assert_eq!(limits, "60s\n".repeat(7));
+    assert_eq!(limits, "60s\n".repeat(9));
 
     let stalled = checkout(&lane, "stalled-start");
     let step = started(
@@ -296,6 +296,21 @@ fn a_change_that_git_s_status_leaves_out_records_no_commit_and_fails_the_check()
             "echo '* text eol=crlf' > .gitattributes",
             "git ls-files marks an entry as other than a plain tracked file, ? .gitattributes",
         ),
+        (
+            "source",
+            "mkdir -p crates/part/tests && echo > crates/part/tests/extra.rs",
+            "git ls-files marks an entry as other than a plain tracked file, ? crates/part/tests/extra.rs",
+        ),
+        (
+            "ignore",
+            "mkdir part && echo target > part/.gitignore",
+            "git ls-files marks an entry as other than a plain tracked file, ? part/.gitignore",
+        ),
+        (
+            "hidden",
+            "mkdir -p part/.cargo && echo '*' > part/.gitignore && echo '[build]' > part/.cargo/config",
+            "git ls-files marks an entry as other than a plain tracked file, ? part/.cargo/",
+        ),
     ] {
         let shown = |root: &Path| {
             let words = ["status", "--porcelain", "--untracked-files=no"];
@@ -327,6 +342,7 @@ const TOOL: &str = "#!/bin/bash\ncase \"$1 ${2-}\" in\n  \"lane-read tlc-prefix\
     \"json-field \"*) if [ \"${3-}\" = workers ]; then echo 1; else echo a reason; fi ;;\n  \
     \"select-tests run\") echo selected >> \"$EVIDENCE/selector-ran\"; echo '{\"credited\": false}' ;;\n  \
     \"lane-supervise \"*) shift 2; exec \"$@\" ;;\n  \"lane-summary report\") eval \"${AT_SUMMARY-:}\" ;;\n  \
+    \"fuzz-credit target\") echo credited >> \"$3\" ;;\n  \
     \"tla-check \"*) eval \"${AT_CHECK-:}\" ;;\n  \
     \"judge-tlc judge\") echo judged >> \"$EVIDENCE/judge-ran\"; eval \"${AT_JUDGE-:}\" ;;\nesac\n";
 
@@ -368,4 +384,43 @@ fn a_checkout_that_moves_during_a_failing_suite_leaves_no_report_of_it() {
     assert!(!exists(&moved, "report.json") && !exists(&moved, "selector-ran"));
     let exit = fs::read_to_string(moved.join("evidence/exit.txt")).expect("the suite's exit");
     assert_eq!(exit, "101\n");
+}
+
+#[test]
+fn a_checkout_that_moves_during_a_guest_or_a_fuzz_run_leaves_no_whole_evidence_of_it() {
+    let lane = Lane::new();
+    let qemu = functions_of(&lane_script(), &["qemu"]);
+    let (_, guest) = qemu
+        .split_once("\n  deadline \"$((QEMU_RUN_MINUTES + 1))m\" ")
+        .expect("the qemu lane starts its guest");
+    let guest = format!(
+        "guest() {{\n  local code=0 record executable=case\n  deadline 1m {guest}RUN=(bash -c \"$MOVE\")\nguest\n"
+    );
+    let worker = "#!/bin/bash\neval \"$MOVE\"\necho 'INFO: seed corpus: files: 1 min: 1b'\n\
+        echo 'Done 500 runs in 2 second(s)'\n";
+    let fuzzed = format!(
+        "{}target_run wire \"$PWD/evidence/worker\" 2 257\n",
+        functions_of(&lane_script(), &["target_run"])
+    );
+    for (name, run, whole) in [
+        ("guest", guest, "report.json"),
+        ("fuzzed", fuzzed, "fuzz.json"),
+    ] {
+        let program = format!(
+            "{}commit_record\n{run}",
+            cut(&["commit_changes", "commit_record", "commit_check"])
+        );
+        for (moves, code) in [(":", Some(0)), (moving().as_str(), Some(1))] {
+            let root = tooled(&lane, &format!("{name}-{}", code == Some(0)));
+            let evidence = root.join("evidence");
+            executable(&evidence.join("worker"), worker);
+            made(&evidence.join("guest"));
+            made(&evidence.join("wire-seeds"));
+            fs::write(evidence.join("wire-seeds/one"), "one").expect("a seed");
+            let step = started(&lane, &root, &program, &[("MOVE", moves)]);
+            assert_eq!(step.code, code, "{name}: {step:?}");
+            assert_eq!(evidence.join(whole).exists(), code == Some(0), "{name}");
+            assert_eq!(record(&root).is_some(), code == Some(0), "{name}");
+        }
+    }
 }

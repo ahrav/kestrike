@@ -721,10 +721,12 @@ lock_check() {
 }
 
 commit_changes() {
-  local status marks
+  local status marks hidden
   status=$(deadline 60s git -C "$1" -c core.fsmonitor=false -c core.fileMode=true --no-optional-locks status --porcelain --untracked-files=no 2> /dev/null) \
-    && marks=$(deadline 60s git -C "$1" ls-files -v --cached --others --exclude-standard 2> /dev/null) || return 1
-  marks=$(grep -E -e '^[^H?]' -e '^\? "?(.*/)?\.(cargo|gitattributes)(/|"?$)' <<< "$marks" || true)
+    && marks=$(deadline 60s git -C "$1" ls-files -v --cached --others --exclude-standard 2> /dev/null) \
+    && hidden=$(deadline 60s git -C "$1" ls-files -v --others --ignored --exclude-standard --directory 2> /dev/null) || return 1
+  marks=$({ grep -E -e '^[^H?]' -e '^\? "?crates/' <<< "$marks"
+    grep -E '^\? "?(.*/)?\.(cargo|gitattributes|gitignore)(/|"?$)' <<< "$marks"$'\n'"$hidden"; } || true)
   if [ -n "$status" ]; then
     printf 'git status shows %s' "${status%%$'\n'*}"
   elif [ -n "$marks" ]; then
@@ -756,6 +758,11 @@ commit_record() {
   fi
   LANE_COMMIT=$found
   printf '%s\n' "$LANE_COMMIT" > "$EVIDENCE/commit.txt"
+}
+
+build_settings() {
+  local inputs
+  judged inputs bash scripts/tool.sh cargo-config check --directory . --toolchain "$STABLE" --assigned CARGO_TARGET_DIR
 }
 
 commit_check() {
@@ -1282,6 +1289,8 @@ workspace() {
   local built library tools_library record began status=0 lab lab_flags lab_marker lab_cargo lab_cfg lab_line lab_guard lab_encoded
   local lab_case
   local lab_doc lab_rustdoc passed
+  commit_record
+  build_settings
   # Debug assertions and overflow checks keep their dev-profile defaults. The build override gives the units
   # that build scripts and procedural macros depend on the debug level of the ordinary units. At Cargo's default
   # such a unit takes the ordinary level only where the selection also holds it as an ordinary dependency, as
@@ -1294,7 +1303,6 @@ workspace() {
   # Cargo's dev profile takes 256 codegen units under incremental compilation and 16 without it, so the lane sets
   # the 256 it builds with. Both hold for every step, since Cargo builds a unit again where its profile differs.
   export CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_CODEGEN_UNITS=256
-  commit_record
   pins
   printf '%s\n' "${PINS[@]}" > "$EVIDENCE/pins.txt"
   step fmt deadline 1m "${STABLE_CARGO[@]}" fmt --all -- --check
@@ -1602,6 +1610,7 @@ workspace() {
 qualified() {
   local lane=$1 spec harness crate target ignored ids selector threads
   commit_record
+  build_settings
   export CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
   pins
   printf '%s\n' "${PINS[@]}" > "$EVIDENCE/pins.txt"
@@ -1654,6 +1663,7 @@ loom_crate() {
 loom() {
   local module=$1 version crate
   commit_record
+  build_settings
   toolchain_pins
   target_dir loom
   unset "${!LOOM_@}"
@@ -2161,6 +2171,7 @@ qemu() {
     printf '     Running unittests src/lib.rs (%s)\n' "$executable"
     [ -z "$record" ] || [ ! -f "$(dirname "$record")/console.log" ] || cat "$(dirname "$record")/console.log"
   } > "$EVIDENCE/run.txt"
+  commit_check
   bash scripts/tool.sh select-tests run --cfg qemu --list "$EVIDENCE/list.txt" --ignored "$EVIDENCE/ignored.txt" \
     --output "$EVIDENCE/run.txt" --exit "$code" > "$EVIDENCE/report.json"
 }
@@ -3246,6 +3257,7 @@ fuzz() {
     "- release codegen units $LIBRARY_TEST_UNITS (CARGO_PROFILE_RELEASE_CODEGEN_UNITS), the instrumented worker build" \
     > "$EVIDENCE/pins.txt"
   target_dir fuzz
+  rm -rf --one-file-system --preserve-root=all "$EVIDENCE/seeds" "$EVIDENCE/artifacts"
   mkdir -p "$EVIDENCE/seeds" "$EVIDENCE/artifacts"
   listing=$(mktemp) || fail "mktemp could not make the file for the listing of the frame corpus"
   deadline 60s git -C "$dir" ls-files -z corpus/frame > "$listing" \
@@ -3267,6 +3279,7 @@ fuzz() {
   # doctest run that fails or is stopped in an evidence directory an earlier attempt filled leaves neither that
   # attempt's runs nor its output nor its exit.
   rm -f -- "$EVIDENCE"/{exit,run}.txt
+  step fuzz-lock deadline 5m cargo "+$NIGHTLY" fetch --locked --manifest-path "$dir/Cargo.toml"
   step doctests deadline 6m cargo "+$NIGHTLY" test --locked --doc -p kestrike -p campaign-supervisor -p kestrike-reconciler -p kestrike-aws
   code=0
   [ "$(uname -m)" != aarch64 ] || lse=(env -u CARGO_ENCODED_RUSTFLAGS RUSTFLAGS="-C target-feature=+lse")
@@ -3379,6 +3392,7 @@ target_run() {
   grep -q "seed corpus: files: $seeds " "$EVIDENCE/$target.txt" \
     || fail "the $target run loaded other than the worker's $seeds seeds"
   runs=$(sed -n 's/^Done \([0-9]*\) runs in \([0-9]*\) second.*/\1 \2/p' "$EVIDENCE/$target.txt")
+  commit_check
   reason=$(bash scripts/tool.sh fuzz-credit target "$EVIDENCE/fuzz.json" "$EVIDENCE/$target.txt" "$target" "$seeds" "${runs:-0 0}" 2>&1) \
     || fail "the $target run earned no credit: $reason"
 }
