@@ -115,9 +115,7 @@
 //! clone where that directory's path, as spelled or as resolved, holds a
 //! byte outside `A-Za-z0-9/._+-`, bytes that lie inside the form; the tree
 //! of a build made by hand is bound by the form alone.
-//! `/usr/local` above is the default the build reads and the prefix three of
-//! the six install records were taken at; an install under another prefix is
-//! selected through `SPDK_PKG_CONFIG_PATH`. The installed
+//! The installed
 //! `rte_build_config.h` names the prefix on one line, `RTE_EAL_PMD_PATH`, so
 //! the build takes the header digest with each quoted path at the install's
 //! prefix, the `prefix` variable of its libdpdk metadata, read at the prefix
@@ -140,8 +138,7 @@
 //! prefix, since its fixed path is read at the record's prefix too. Against
 //! a record taken at such a prefix, an install whose header holds that fixed
 //! path under the install's own prefix has the record's digest and passes
-//! the header check, although a fixed path changed. None of the six records
-//! was taken at such a prefix.
+//! the header check, although a fixed path changed.
 //!
 //! Where cpu0's `MIDR_EL1` reads implementer `0x41` and part `0xd84`
 //! (Neoverse V3, Graviton5), `install.sh build` appends `-Dplatform=v2`,
@@ -168,8 +165,7 @@
 //! For an AArch64 Linux target the build compiles `native/cpu.c` for the base
 //! architecture and links its object whole into each executable and shared
 //! library that links the archives. The object's entry is in
-//! `.init_array.00100`. The archives' constructor priorities start at 101, so
-//! the entry runs first. It compares the kernel's `AT_HWCAP` word with the
+//! `.init_array.00100`. It compares the kernel's `AT_HWCAP` word with the
 //! features the install requires:
 //!
 //! - the features DPDK lists for its core, `RTE_COMPILE_TIME_CPUFLAGS` of the
