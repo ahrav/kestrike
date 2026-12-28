@@ -1766,11 +1766,11 @@ impl<'p> FetchCore<'p> {
                 Due::Ack(_) => {
                     fetch.ack_due = false;
                     fetch.gap_ack_due = false;
-                    fetch.spent = fetch.seen_to >= fetch.advertised || !fetch.owed();
+                    fetch.spent |= fetch.seen_to >= fetch.advertised || !fetch.owed();
                     fetch.advertised = ask.header.grant;
                     fetch.acked_base = ask.header.index;
-                    let timer = fetch.timer(config.retry_us);
-                    timers.set(usize::from(id.slot()), Some(timer));
+                    let timer = (fetch.outcome.is_none()).then(|| fetch.timer(config.retry_us));
+                    timers.set(usize::from(id.slot()), timer);
                 }
             }
             if fetch.cancel_due.is_some() || fetch.get_due || fetch.ack_due {
