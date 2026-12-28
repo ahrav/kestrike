@@ -92,7 +92,9 @@ impl fmt::Display for Failure {
                     }
                 }
                 match end {
-                    Ok(Some(_)) => f.write_str("; its process group was stopped"),
+                    Ok(Some(_)) => f.write_str(
+                        "; its leader ended and its process group was sent the stop's signals",
+                    ),
                     Ok(None) => write!(
                         f,
                         "; its process group was sent SIGKILL and its leader is unreaped after {} \
@@ -506,7 +508,8 @@ pub(super) fn led(
     recorded: Recorded<'_>,
     open: &mut dyn FnMut(u32) -> io::Result<std::os::fd::OwnedFd>,
 ) -> Result<(), Failure> {
-    led_by(child, limit, recorded, open, &mut crate::process::held)
+    let mut held = |pid: u32| crate::process::answered(libc::P_PID, pid, libc::WNOHANG);
+    led_by(child, limit, recorded, open, &mut held)
 }
 
 #[cfg(target_os = "linux")]
@@ -520,10 +523,12 @@ pub(super) fn led_by(
     use crate::process::Held;
     let pid = child.id();
     let mut gone = false;
-    let ended = || match held(pid)? {
-        Held::Running => Ok(false),
-        Held::Ended(_) => Ok(true),
-        Held::Gone => {
+    let ended = || match held(pid) {
+        Err(error) if error.raw_os_error() == Some(libc::EINTR) => Ok(false),
+        Err(error) => Err(error),
+        Ok(Held::Running) => Ok(false),
+        Ok(Held::Ended(_)) => Ok(true),
+        Ok(Held::Gone) => {
             gone = true;
             Err(io::Error::from_raw_os_error(libc::ECHILD))
         }
@@ -700,7 +705,7 @@ mod tests {
         let limit = Cause::Limit(Duration::from_millis(1500));
         assert_eq!(
             shown(limit, Ok(Some(ExitStatus::from_raw(libc::SIGKILL)))),
-            "Quint ran past 1.5 seconds; its process group was stopped"
+            "Quint ran past 1.5 seconds; its leader ended and its process group was sent the stop's signals"
         );
         assert_eq!(
             shown(limit, Ok(None)),

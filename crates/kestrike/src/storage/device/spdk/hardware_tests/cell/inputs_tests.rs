@@ -1626,7 +1626,11 @@ pub(crate) const EMPTIED: [(&str, Option<&str>); 18] = [
     ),
 ];
 
-const BEHIND: [(&str, &str); 2] = [("COMPARE", "whole or edges"), ("ENDS", "saturation")];
+const BEHIND: [(&str, &str); 3] = [
+    ("COMPARE", "whole or edges"),
+    ("ENDS", "saturation"),
+    ("CLOCK", super::binding::CLOCK_WORDS),
+];
 
 /// `Inputs::read` reports the first empty variable in `USAGE` order.
 #[test]

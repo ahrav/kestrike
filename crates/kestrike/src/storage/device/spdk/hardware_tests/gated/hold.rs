@@ -463,6 +463,16 @@ struct Filed {
     len: u64,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// `SYNCING` is a case's hook at the syncs of a writes record's file. Where a case planted it on this
+    /// thread, it runs ahead of the `sync_data` of [`Filed::sync`], which [`Writes::begin`] reaches for the
+    /// header's line feed and [`Writes::line`] behind each line it appends to a record that `begin` created.
+    /// The header's own `sync_all` and the directory's sync do not pass it. The planted closure must not
+    /// itself reach [`Filed::sync`]: the hook is borrowed while it runs.
+    pub(crate) static SYNCING: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
+}
+
 impl Journal for Filed {
     /// An append first holds the record's name to this file, alone and at the length its appends left, so a
     /// record that was moved, unlinked, linked again or resized since its last line takes no further line. The
@@ -481,6 +491,12 @@ impl Journal for Filed {
     }
 
     fn sync(&mut self) -> io::Result<()> {
+        #[cfg(test)]
+        SYNCING.with(|planted| {
+            if let Some(stall) = planted.borrow_mut().as_mut() {
+                stall();
+            }
+        });
         self.file.sync_data()
     }
 }
@@ -1743,12 +1759,6 @@ const BLOCK_WRITES: [(&str, BlockWrite); 2] = [
 /// The `read_share` encoder and parser share these record spellings.
 const READ_SHARES: [(&str, ReadShare); 2] = [("lent", ReadShare::Lent), ("kept", ReadShare::Kept)];
 
-/// `evidence` states `facts` whole, as a driver states them at its attach: the identity the attach verified
-/// (the serial, the namespace, the sector's bytes and the capacity in bytes), the namespace the Identify data
-/// describe with both structures in lowercase hexadecimal, the three transfer limits, the block-write
-/// rule, the read share and the kind. Readers can recompute the profile with [`PersistenceProfile::derive`] from the
-/// recorded identity, Identify data, three transfer limits and block-write rule. The line is about 16,700
-/// bytes, below [`LINE_LIMIT`].
 pub(crate) fn evidence(facts: &AttachFacts) -> Value {
     let hex = |bytes: &[u8]| -> String { bytes.iter().map(|byte| format!("{byte:02x}")).collect() };
     let (identity, raw) = (&facts.identity, facts.identify.raw());
@@ -1829,10 +1839,6 @@ pub(crate) fn attested(stated: &Value) -> Option<AttachFacts> {
     (stated.len() == members).then_some(facts)
 }
 
-/// The line a wrapper states behind its driver's attach, the attach numbered `number` of the record: the
-/// facts the driver stated at the attach, whole ([`evidence`]), or null where the driver states none, and the
-/// [`summary`] of the persistence profile the cache derives from them, null where the driver states no facts
-/// or its facts support no profile.
 pub(crate) fn attached(number: u64, facts: Option<&AttachFacts>) -> Value {
     let profile = facts.and_then(|facts| PersistenceProfile::derive(facts).ok());
     json!({

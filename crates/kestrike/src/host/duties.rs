@@ -91,7 +91,8 @@
 //! the next view's read settles the set before the next capture start. A due handoff, a capture start with no free
 //! checkpoint slot, a stage refused for placement and, for duties with no capture policy, a due publication set
 //! [`Duties::roll_due`]. At the bound, duties built through both [`Duties::capturing`] and [`Duties::rolling`] roll
-//! the tenure when a record read passes `standby_met` and the duties' read names that record's checkpoint and cut:
+//! the tenure. [`Duties::roll_starts`] requires the viewed shard record to name the tenure and the duties read to agree
+//! with the viewed record on its checkpoint and cut. The roll's steps:
 //! stop fills,
 //! publish a capture unless a capture start with no free checkpoint slot or a stage refused for
 //! placement set `roll_due`, stop mutations, seal and certify the suffix with a [`Job::Certify`], withdraw for
@@ -739,9 +740,13 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             return Some(exit);
         }
         self.inbound(owner, now);
-        self.intake(owner, now);
+        if !self.delivered.is_empty() {
+            self.intake(owner, now);
+        }
         self.acknowledged.clear();
-        self.reclaimed = None;
+        if self.reclaimed.is_some() {
+            self.reclaimed = None;
+        }
         let mut paged = false;
         let mut stepped = false;
         if let Some(done) = self.lane.poll() {

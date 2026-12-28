@@ -1017,6 +1017,44 @@ fn the_flush_interval_seals_the_open_block() {
     assert_eq!(take(&mut log).map(|(lsn, _)| lsn), Some(0));
 }
 
+#[test]
+fn the_flush_interval_seals_the_open_block_only_once_every_sealed_block_is_durable() {
+    let mut log = open(0, 10, 10);
+    let due = 5 + LIMITS.flush_ns;
+    log.append(5, &insert(0, 0)).unwrap();
+    log.flush_due(due);
+    log.append(5, &insert(1, 8)).unwrap();
+    let aged = |log: &mut SuffixLog| {
+        log.flush_due(due);
+        log.head()
+    };
+    assert_eq!(aged(&mut log), 1, "block 0 waits for its write");
+    assert_eq!(take(&mut log).map(|(lsn, _)| lsn), Some(0));
+    assert_eq!(aged(&mut log), 1, "block 0's write is outstanding");
+    log.failed(0);
+    assert_eq!(aged(&mut log), 1, "block 0 waits for its second write");
+    assert_eq!(take(&mut log).map(|(lsn, _)| lsn), Some(0));
+    log.written(0);
+    assert_eq!(aged(&mut log), 2, "block 0 is durable");
+    assert_eq!(take(&mut log).map(|(lsn, _)| lsn), Some(1));
+}
+
+#[test]
+fn a_record_that_does_not_fit_and_a_cut_each_seal_the_open_block_behind_a_sealed_block() {
+    let mut log = open(0, 10, 10);
+    log.append(5, &insert(0, 0)).unwrap();
+    log.flush_due(5 + LIMITS.flush_ns);
+    assert_eq!(log.head(), 1, "premise: block 0 is sealed and waits");
+    let mut slot = 1;
+    while log.head() == 1 {
+        log.append(5, &insert(slot, 8 * slot as u64)).unwrap();
+        slot += 1;
+    }
+    assert_eq!(log.head(), 2, "the record that did not fit sealed block 1");
+    assert_eq!(log.seal_cut(), 3, "the cut sealed block 2");
+    assert_eq!(take(&mut log).map(|(lsn, _)| lsn), Some(0));
+}
+
 /// The delta region of a volume: `J` units, each holding at most one block, with the write attempts that may still
 /// land on them. A write issues an attempt; `land` applies the attempt's bytes, and a fence ends every attempt.
 struct Region {
@@ -2171,6 +2209,8 @@ fn a_tenure_s_parts_end_at_the_room_of_1_027_blocks_and_a_record_past_it_is_refu
         step(&mut log, &insert(50_001)),
         Err(SuffixRefusal::Exhausted)
     );
+    written(&mut log, &mut parts);
+    log.flush_due(u64::MAX);
     written(&mut log, &mut parts);
     assert_eq!((parts, log.head()), (42_576 * 96 + 2 * 73, 42_578));
 }
