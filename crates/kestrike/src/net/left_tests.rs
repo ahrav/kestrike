@@ -1,11 +1,11 @@
-//! When the reader receives START or DATA for an application-cancelled GET, it marks one CANCEL due for that wire ID, even after the GET record retires. Matching frames received before the next poll share that CANCEL.
+//! When the reader receives a DATA frame for an application-cancelled GET, it marks one CANCEL due for that wire ID, even after the GET record retires. Matching frames received before the next poll share that CANCEL.
 
 use crate::storage::{CacheVersion, Crc32c, EngineBudget};
 
 use super::client_namespace::{ClientRequests, Left};
 use super::datagram::HEADER_LEN;
 use super::fetch::{Asked, Outcome, Releases};
-use super::fetch_tests::{Fetcher, SESSION, client, last_sent, lease_of, start_for};
+use super::fetch_tests::{Fetcher, SESSION, client, hit_for, last_sent, lease_of};
 use super::frame::{Header, Kind, Status, encode};
 use super::namespace::Operation;
 use super::owner_tests::key;
@@ -62,7 +62,7 @@ fn data_for(get: &Header, index: u32, total: u64) -> (Header, Vec<u8>) {
         epoch: SESSION.epoch,
         sequence: 1,
         datagram_len: FRAGMENT as u32,
-        ..start_for(get, total)
+        ..hit_for(get, total)
     };
     let mut out = [0u8; HEADER_LEN];
     encode(Crc32c::detect(), &data, [&body, &[]], &mut out).expect("a canonical frame");
@@ -72,28 +72,32 @@ fn data_for(get: &Header, index: u32, total: u64) -> (Header, Vec<u8>) {
 }
 
 #[test]
-fn the_start_and_data_frames_of_a_cancelled_get_draw_at_most_one_cancel_a_poll() {
+fn the_data_frames_of_a_cancelled_get_draw_at_most_one_cancel_a_poll() {
     let pool = test_pool(4, 2).unwrap();
     let releases = Releases::new(2, &mut EngineBudget::new(1 << 20)).unwrap();
     let mut client = client(&releases, 2, 4, 8);
     let (id, get) = cancelled(&mut client, [7; 32]);
     let again = [(Kind::Cancel, get.request, Status::Cancelled as u16)];
-    let start = start_for(&get, 2 * FRAGMENT);
-    client.start(SESSION, &start, 0);
-    assert!(client.due(), "the CANCEL waits for the next poll");
-    assert_eq!(polled(&mut client, 4), again, "a START of the live record");
-    assert_eq!(polled(&mut client, 4), [], "one frame draws one CANCEL");
-    assert!(client.close(id), "the cancelled GET retires");
     let (data, bytes) = data_for(&get, 0, 2 * FRAGMENT);
     client.data(SESSION, &data, lease_of(&pool, &bytes), 0);
-    client.start(SESSION, &start, 0);
+    assert!(client.due(), "the CANCEL waits for the next poll");
+    assert_eq!(
+        polled(&mut client, 4),
+        again,
+        "a fragment of the live record"
+    );
+    assert_eq!(polled(&mut client, 4), [], "one frame draws one CANCEL");
+    assert!(client.close(id), "the cancelled GET retires");
+    let (second, second_bytes) = data_for(&get, 1, 2 * FRAGMENT);
+    client.data(SESSION, &data, lease_of(&pool, &bytes), 0);
+    client.data(SESSION, &second, lease_of(&pool, &second_bytes), 0);
     assert_eq!(
         polled(&mut client, 4),
         again,
         "two frames of the retired GET"
     );
     assert!(!client.due());
-    assert_eq!(pool.report().free, 4, "the DATA frame's box returned");
+    assert_eq!(pool.report().free, 4, "each DATA frame's box returned");
     let (expired, get) = fetched(&mut client, [8; 32]);
     client.tick(1_000_000);
     let timed_out = [(Kind::Cancel, get.request, Status::TimedOut as u16)];
@@ -103,7 +107,8 @@ fn the_start_and_data_frames_of_a_cancelled_get_draw_at_most_one_cancel_a_poll()
         "the wait's end sends CANCEL TimedOut"
     );
     assert!(client.close(expired), "the expired GET retires");
-    client.start(SESSION, &start_for(&get, FRAGMENT), 1_000_000);
+    let (data, bytes) = data_for(&get, 0, FRAGMENT);
+    client.data(SESSION, &data, lease_of(&pool, &bytes), 1_000_000);
     assert_eq!(
         polled(&mut client, 4),
         timed_out,
@@ -111,12 +116,13 @@ fn the_start_and_data_frames_of_a_cancelled_get_draw_at_most_one_cancel_a_poll()
     );
     let (unsent, get) = fetched(&mut client, [9; 32]);
     client.cancel(unsent);
-    client.start(SESSION, &start_for(&get, FRAGMENT), 1_000_000);
+    let (data, bytes) = data_for(&get, 0, FRAGMENT);
+    client.data(SESSION, &data, lease_of(&pool, &bytes), 1_000_000);
     let once = [(Kind::Cancel, get.request, Status::Cancelled as u16)];
     assert_eq!(
         polled(&mut client, 4),
         once,
-        "a START ahead of the first CANCEL draws no second one"
+        "a fragment ahead of the first CANCEL draws no second one"
     );
 }
 
@@ -126,9 +132,7 @@ fn a_frame_of_a_get_the_owner_ended_or_of_a_live_get_draws_no_cancel() {
     let releases = Releases::new(2, &mut EngineBudget::new(1 << 20)).unwrap();
     let mut client = client(&releases, 2, 4, 8);
     let (complete, get) = fetched(&mut client, [7; 32]);
-    let start = start_for(&get, FRAGMENT);
     let (data, bytes) = data_for(&get, 0, FRAGMENT);
-    client.start(SESSION, &start, 0);
     client.data(SESSION, &data, lease_of(&pool, &bytes), 0);
     assert_eq!(client.outcome(complete), Some(Outcome::Complete));
     let receipt = (Kind::Ack, get.request, 0);
@@ -138,7 +142,6 @@ fn a_frame_of_a_get_the_owner_ended_or_of_a_live_get_draws_no_cancel() {
             !retired || client.close(complete),
             "the complete GET retires"
         );
-        client.start(SESSION, &start, 0);
         client.data(SESSION, &data, lease_of(&pool, &bytes), 0);
         let again: &[(Kind, u64, u16)] = if retired { &[] } else { &[receipt] };
         assert_eq!(
@@ -155,29 +158,30 @@ fn a_frame_of_a_get_the_owner_ended_or_of_a_live_get_draws_no_cancel() {
     };
     client.error(SESSION, &miss);
     assert_eq!(client.outcome(missing), Some(Outcome::Missing));
+    let (data, bytes) = data_for(&get, 0, FRAGMENT);
     for retired in [false, true] {
         assert!(!retired || client.close(missing), "the missing GET retires");
-        client.start(SESSION, &start_for(&get, FRAGMENT), 0);
+        client.data(SESSION, &data, lease_of(&pool, &bytes), 0);
         assert_eq!(
             polled(&mut client, 4),
             [],
-            "a START behind the owner's ERROR"
+            "a fragment behind the owner's ERROR"
         );
     }
     let (_, get) = fetched(&mut client, [9; 32]);
-    let start = start_for(&get, 2 * FRAGMENT);
+    let (data, bytes) = data_for(&get, 0, 2 * FRAGMENT);
     for _ in 0..2 {
-        client.start(SESSION, &start, 0);
+        client.data(SESSION, &data, lease_of(&pool, &bytes), 0);
         assert_eq!(
             polled(&mut client, 4),
             [(Kind::Ack, get.request, 0)],
-            "a live GET answers START with its ACK"
+            "a live GET answers fragment 0 with its ACK"
         );
     }
 }
 
 #[test]
-fn a_late_start_of_a_cancelled_get_names_that_get_and_the_next_get_of_its_wire_slot_completes() {
+fn a_late_fragment_of_a_cancelled_get_names_that_get_and_the_next_get_of_its_wire_slot_completes() {
     let pool = test_pool(4, 2).unwrap();
     let releases = Releases::new(2, &mut EngineBudget::new(1 << 20)).unwrap();
     let mut client = client(&releases, 2, 4, 8);
@@ -192,7 +196,8 @@ fn a_late_start_of_a_cancelled_get_names_that_get_and_the_next_get_of_its_wire_s
         (RequestId::from_wire(ended.request).slot(), true),
         "the next GET takes the cancelled GET's wire slot under a later generation"
     );
-    client.start(SESSION, &start_for(&ended, FRAGMENT), 0);
+    let (late, late_bytes) = data_for(&ended, 0, FRAGMENT);
+    client.data(SESSION, &late, lease_of(&pool, &late_bytes), 0);
     let cancel = (Kind::Cancel, ended.request, Status::Cancelled as u16);
     assert_eq!(
         polled(&mut client, 4),
@@ -200,15 +205,8 @@ fn a_late_start_of_a_cancelled_get_names_that_get_and_the_next_get_of_its_wire_s
         "the CANCEL names the cancelled GET"
     );
     assert_eq!(client.outcome(next), None, "the live GET stays undecided");
-    let start = start_for(&get, FRAGMENT);
     let (data, bytes) = data_for(&get, 0, FRAGMENT);
-    client.start(SESSION, &start, 0);
     client.data(SESSION, &data, lease_of(&pool, &bytes), 0);
-    let end = Header {
-        kind: Kind::Complete,
-        ..start
-    };
-    client.complete(SESSION, &end);
     assert_eq!(client.outcome(next), Some(Outcome::Complete));
     let lease = client.take(next).expect("the fragment");
     assert!(
@@ -220,13 +218,14 @@ fn a_late_start_of_a_cancelled_get_names_that_get_and_the_next_get_of_its_wire_s
 #[test]
 fn a_cancel_the_transport_did_not_take_stays_due_and_a_due_cancel_leaves_ahead_of_the_poll_s_gets()
 {
+    let pool = test_pool(4, 2).unwrap();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
     let mut client = client(&releases, 4, 4, 16);
     let (old, ended) = cancelled(&mut client, [7; 32]);
     assert!(client.close(old), "the cancelled GET retires");
-    let start = start_for(&ended, FRAGMENT);
+    let (data, bytes) = data_for(&ended, 0, FRAGMENT);
     let cancel = (Kind::Cancel, ended.request, Status::Cancelled as u16);
-    client.start(SESSION, &start, 0);
+    client.data(SESSION, &data, lease_of(&pool, &bytes), 0);
     client.poll(0, 4, |_| false);
     assert!(client.due(), "a refused CANCEL stays due");
     let mut staged = None;
@@ -248,25 +247,25 @@ fn a_cancel_the_transport_did_not_take_stays_due_and_a_due_cancel_leaves_ahead_o
         [cancel, (Kind::Get, wires[1], 0), (Kind::Get, wires[2], 0)],
         "the due CANCEL leaves ahead of the poll's first GET"
     );
-    client.start(SESSION, &start, 0);
+    client.data(SESSION, &data, lease_of(&pool, &bytes), 0);
     assert_eq!(
         polled(&mut client, 8),
         [cancel, (Kind::Get, wires[3], 0), (Kind::Get, wires[0], 0)],
         "a CANCEL due behind the scan's cursor leaves ahead of the GETs as well"
     );
     assert!(!client.due());
-    client.start(SESSION, &start, 0);
+    client.data(SESSION, &data, lease_of(&pool, &bytes), 0);
     client.end_session(SESSION.epoch, Status::SessionMismatch);
     assert_eq!(
         polled(&mut client, 4),
         [],
         "the session's end removes the identity"
     );
-    client.start(SESSION, &start, 0);
+    client.data(SESSION, &data, lease_of(&pool, &bytes), 0);
     assert_eq!(
         polled(&mut client, 4),
         [],
-        "a START behind the session's end"
+        "a fragment behind the session's end"
     );
 }
 
@@ -483,6 +482,7 @@ fn the_owner_s_frame_of_an_upload_its_spent_resends_ended_draws_one_put_cancel()
 
 #[test]
 fn three_due_cancels_leave_one_a_poll_under_a_budget_of_one_over_a_board_of_64_slots() {
+    let pool = test_pool(4, 2).unwrap();
     let releases = Releases::new(64, &mut EngineBudget::new(1 << 20)).unwrap();
     let mut client = client(&releases, 64, 4, 16);
     let gets = [7, 8, 9].map(|n| fetched(&mut client, [n; 32]));
@@ -493,7 +493,8 @@ fn three_due_cancels_leave_one_a_poll_under_a_budget_of_one_over_a_board_of_64_s
     assert_eq!(polled(&mut client, 8), cancels, "each cancel, one CANCEL");
     for (id, get) in &gets {
         assert!(client.close(*id), "the cancelled GET retires");
-        client.start(SESSION, &start_for(get, FRAGMENT), 0);
+        let (data, bytes) = data_for(get, 0, FRAGMENT);
+        client.data(SESSION, &data, lease_of(&pool, &bytes), 0);
     }
     for cancel in cancels {
         assert!(client.due(), "a CANCEL the budget left is due");
