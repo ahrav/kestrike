@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use super::super::super::replay_control;
 use super::starts::leaked;
 use super::*;
 
@@ -12,6 +13,7 @@ enum Event {
     Leave(bool),
     Arrive(bool, &'static str),
     Reboot(Option<&'static str>, Option<&'static str>),
+    Cut(bool, usize),
 }
 
 const PLACES: [&str; 3] = [X, Y, Z];
@@ -27,6 +29,7 @@ struct Live {
 }
 
 struct Graph {
+    cuts: bool,
     sets: [Holds; 2],
     boots: Vec<&'static str>,
     names: [bool; 2],
@@ -111,6 +114,41 @@ impl Graph {
                 live.host.place(slot(self.sets, b), at);
                 live.at[usize::from(b)] = Some(at);
             }
+            Event::Cut(b, n) => {
+                let at = live.at[usize::from(b)].unwrap();
+                let stood = key(&live).0[usize::from(!b)].clone();
+                let written = [
+                    leaked(format!("{at}/driver_override=vfio-pci")),
+                    leaked(format!("nvme/unbind={at}")),
+                    leaked(format!("vfio-pci/bind={at}")),
+                ];
+                let ahead = (n == 6).then(|| {
+                    replay_control::ahead_of("republish", || std::panic::panic_any("killed"))
+                });
+                let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    live.host.act_with(Act::Unit(b), |binder| match n {
+                        0..=2 => {
+                            let die: Box<dyn FnOnce()> =
+                                Box::new(|| std::panic::panic_any("killed"));
+                            binder.kernel.after_write.replace(Some((written[n], die)));
+                        }
+                        3..=5 => {
+                            binder.kernel.fail.replace(Some(written[n - 3]));
+                        }
+                        _ => {
+                            binder.kernel.fail.replace(Some(written[1]));
+                        }
+                    })
+                }));
+                drop(ahead);
+                line = match ended {
+                    Ok((said, status, _)) => format!("{said} {status}"),
+                    Err(_) => "killed".to_owned(),
+                };
+                if key(&live).0[usize::from(!b)] != stood {
+                    writes.push((format!("{stood:?}"), "changed".to_owned()));
+                }
+            }
             Event::Reboot(a, b) => {
                 let records = live.host.world.records();
                 let boots = live.boots + 1;
@@ -153,6 +191,11 @@ impl Graph {
                         .filter(|at| !live.at.contains(&Some(at)))
                         .map(|at| Event::Arrive(b, at)),
                 ),
+            }
+        }
+        for b in [false, true] {
+            if self.cuts && live.at[usize::from(b)].is_some() {
+                events.extend((0..7).map(|n| Event::Cut(b, n)));
             }
         }
         let places = || PLACES.into_iter().map(Some).chain([None]);
@@ -227,7 +270,9 @@ fn explored(graph: &Graph) -> (Vec<(Key, Vec<Event>)>, Vec<Edge>) {
                             let other = caller.and_then(|b| stood[usize::from(!b || graph.one)]);
                             let foreign = (writes.into_iter())
                                 .filter(|(path, value)| {
-                                    other.is_some_and(|bdf| path.contains(bdf) || value == bdf)
+                                    value == "changed"
+                                        || other
+                                            .is_some_and(|bdf| path.contains(bdf) || value == bdf)
                                 })
                                 .collect();
                             let entry = (from, event, key(&live), line, foreign);
@@ -275,11 +320,12 @@ fn settles(count: usize, edges: &[Edge], done: &[bool], acts: impl Fn(Event) -> 
     }
 }
 
-fn walked_whole(sets: [Holds; 2], names: [bool; 2], one: bool) {
+fn walked_whole(sets: [Holds; 2], names: [bool; 2], one: bool, cuts: bool) {
     let boots = (0..64)
         .map(|n| leaked(format!("6f2a9a1c-0000-4000-8000-0000000001{n:02x}")))
         .collect();
     let graph = Graph {
+        cuts,
         sets,
         boots,
         names,
@@ -386,25 +432,33 @@ fn walked_whole(sets: [Holds; 2], names: [bool; 2], one: bool) {
 #[test]
 fn two_owners_through_every_order_of_acts_moves_and_reboots() {
     for sets in [[EBS, EBS], [EBS, NVME]] {
-        walked_whole(sets, [true, true], false);
+        walked_whole(sets, [true, true], false, false);
     }
 }
 
 #[test]
 fn two_owners_who_do_not_name_each_other_through_every_order() {
     for names in [[true, false], [false, true], [false, false]] {
-        walked_whole([EBS, EBS], names, false);
+        walked_whole([EBS, EBS], names, false, false);
     }
 }
 
 #[test]
 fn one_volume_and_two_directories_through_every_order() {
-    walked_whole([EBS, EBS], [true, true], true);
+    walked_whole([EBS, EBS], [true, true], true, false);
 }
 
 #[test]
 fn owners_of_interfaces_through_every_order() {
     for sets in [[ENI_ALONE, ENI_ALONE], [EBS, ENI_ALONE]] {
-        walked_whole(sets, [true, true], false);
+        walked_whole(sets, [true, true], false, false);
     }
+}
+
+#[test]
+fn two_owners_with_killed_and_failed_runs_through_every_order() {
+    let reported = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| ()));
+    walked_whole([EBS, EBS], [true, true], false, true);
+    std::panic::set_hook(reported);
 }
