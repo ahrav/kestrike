@@ -3552,6 +3552,47 @@ fn a_data_frame_sealed_over_a_wrong_body_crc_leaves_no_byte_at_the_destination()
     }
 }
 
+/// The ERROR ends the GET, so the client discards the following DATA frame in the same pair. The fragment's destination range holds zeros if `copies_bodies()` is true and `MARK` otherwise.
+#[test]
+fn a_data_frame_behind_its_get_s_error_in_a_pair_leaves_no_byte_at_the_destination() {
+    lodged_get(97, |client, net, owner, (lodged, _, queued, now)| {
+        let id = lodged.id;
+        let crc = Crc32c::detect();
+        let data = parse(crc, &queued[2], false).unwrap().header();
+        let last = parse(crc, &queued[3], false).unwrap().header();
+        let error = Header {
+            principal: data.principal,
+            key_epoch: data.key_epoch,
+            owner_nonce: data.owner_nonce,
+            client_nonce: data.client_nonce,
+            sequence: last.sequence + 1,
+            epoch: data.epoch,
+            status: Status::StoragePressure as u16,
+            ..header(Kind::Error, data.request, data.key)
+        };
+        let sealed = sealed_header(
+            crc,
+            &owner.ring,
+            &error,
+            [&[], &[]],
+            Direction::OwnerToClient,
+        );
+        net.borrow_mut().inject(0, &sealed);
+        net.borrow_mut().inject(0, &queued[2]);
+        let report = client.poll_into(now, lodged);
+        assert_eq!(report.received, 2);
+        assert!(
+            client.outcome(id).is_some(),
+            "premise: the ERROR ended the GET"
+        );
+        let cleared = if copies_bodies() { 0 } else { MARK };
+        assert!(
+            fragment_reads(lodged, 1, cleared),
+            "the fragment behind the GET's ERROR left no byte at the destination"
+        );
+    });
+}
+
 /// When a pair contains honest and altered frames for the same fragment, the client delivers the honest bytes in either order. If the client reports the fragment as copied, its destination range also holds the honest bytes.
 #[test]
 fn two_frames_of_one_fragment_in_a_pair_leave_the_verified_body_at_the_destination() {
