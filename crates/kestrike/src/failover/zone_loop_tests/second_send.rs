@@ -567,6 +567,120 @@ fn a_survey_sends_a_read_lost_in_its_last_second_again_and_is_discarded_once_pas
     );
 }
 
+fn first_record(key: &Key) -> bool {
+    *key == shard_record(1)
+}
+
+#[test]
+fn a_record_lost_at_both_sends_is_sent_again_only_inside_the_period_of_each_later_tick() {
+    const SHARDS: u32 = 2;
+    let gate = StandbyGate::qualified();
+    let mut fixture = Fixture::new(2, SHARDS);
+    let (mut zone, script) = scripted(&fixture, SHARDS);
+    script.borrow_mut().lost_us = Some(S);
+    script.borrow_mut().every = Some((first_record, Fault::Transport));
+    let census = Key::Standbys(ZONE);
+    let mut ticked = |now_us: u64, census_us: u64| {
+        script.borrow_mut().spent_us = 0;
+        script.borrow_mut().timed.insert(census, census_us);
+        let directory = Ok(fixture.directory());
+        let mut sources = Clocked {
+            world: &mut fixture.world,
+            script: Rc::clone(&script),
+        };
+        let survey = zone.survey(directory, &mut sources, now_us);
+        let spent_us = script.borrow().spent_us;
+        let admitted = zone.actuate(&gate, &survey, now_us + spent_us, &mut fixture.world);
+        let observation = survey.observation();
+        let unread = (failed(observation, 0), failed(observation, 1));
+        (zone.resent(), spent_us, unread, admitted.map(|_| ()))
+    };
+    let unread = (Some(UNAVAILABLE), None);
+    assert_eq!(
+        ticked(START, 17 * S / 2),
+        (1, 21 * S / 2, unread, Err(Discard::Overrun)),
+        "the census answers in 8.5 s and both sends of shard 1's record run to their deadline of 1 s: the survey \
+         ends at 10.5 s of a tick of 10 s and its acts are discarded"
+    );
+    for tick in 1..3 {
+        assert_eq!(
+            ticked(START + tick * 11 * S, 17 * S / 2),
+            (0, 19 * S / 2, unread, Ok(())),
+            "tick {tick}: the record's first send is lost at 9.5 s and a second send would end at 10.5 s, so the \
+             survey ends inside its period with shard 1 unread and acts for shard 2"
+        );
+    }
+    assert_eq!(
+        ticked(START + 33 * S, 0),
+        (1, 2 * S, unread, Ok(())),
+        "the census answers at once and the record's first send is lost at 1 s: its second send ends at 2 s, \
+         inside the period, and is made"
+    );
+}
+
+#[test]
+fn a_call_of_second_sends_passes_over_a_record_lost_in_the_tick_before_and_sends_the_other() {
+    let census = Key::Standbys(ZONE);
+    let [free, held] = [shard_record(1), shard_record(2)];
+    let [_, volume_of_1, receipt_of_1] = shard_reads(1);
+    let mut fixture = Fixture::new(2, 2);
+    let (mut zone, script) = scripted(&fixture, 2);
+    script.borrow_mut().timed.insert(free, S);
+    let mut ticked = |tick: u64, census_us: u64, lost: &[(Key, usize)]| {
+        for &(key, times) in lost {
+            lose(&script, key, &vec![Fault::Transport; times]);
+        }
+        script.borrow_mut().spent_us = 0;
+        script.borrow_mut().timed.insert(census, census_us);
+        let directory = Ok(fixture.directory());
+        let mut sources = Clocked {
+            world: &mut fixture.world,
+            script: Rc::clone(&script),
+        };
+        let observation = zone.observe(directory, &mut sources, START + tick * 11 * S);
+        let unread = (failed(&observation, 0), failed(&observation, 1));
+        let spent_us = script.borrow().spent_us;
+        (sends(&script), zone.resent(), spent_us, unread)
+    };
+    let unread = (None, Some(UNAVAILABLE));
+    assert_eq!(
+        ticked(0, 17 * S / 2, &[(held, 2)]),
+        (
+            vec![census, free, held, held, volume_of_1, receipt_of_1],
+            1,
+            19 * S / 2,
+            unread
+        ),
+        "premise: shard 2's record is lost at both sends of the first tick"
+    );
+    assert_eq!(
+        ticked(1, 17 * S / 2, &[(held, 1), (free, 1)]),
+        (
+            vec![census, held, free, free, volume_of_1, receipt_of_1],
+            1,
+            21 * S / 2,
+            unread
+        ),
+        "one call loses both records at 9.5 s of a tick of 10 s, 1 s behind its start: the call of second sends \
+         holds shard 1's record alone. A loop that ends its second sends at the record it holds back leaves \
+         shard 1 unread, and one that reads the held record's own send, which was lost at once, in the place of \
+         the call's 1 s sends that record again"
+    );
+    let mut whole = vec![census, free, held, held];
+    whole.extend([
+        volume_of_1,
+        shard_reads(2)[1],
+        receipt_of_1,
+        shard_reads(2)[2],
+    ]);
+    assert_eq!(
+        ticked(2, 0, &[(held, 1)]),
+        (whole, 1, S, (None, None)),
+        "the next tick's call loses the record at 1 s, so a second call as long ends inside the period: the \
+         held record is sent again and answers"
+    );
+}
+
 const IMPAIRED: VolumeCondition = VolumeCondition {
     state: ListedVolumeState::InUse,
     status: VolumeStatus::Impaired,

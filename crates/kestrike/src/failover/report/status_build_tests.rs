@@ -3467,3 +3467,125 @@ fn the_part_counts_each_row_that_holds_moved_once() {
     let part = build(&[], &rows, &mut Memory::default(), &wide(), 5);
     assert_eq!(part.moved_unserved, 2);
 }
+
+#[test]
+fn a_shard_counted_exhausted_on_its_tenure_s_evidence_stays_counted_through_a_tick_with_no_instance_listing()
+ {
+    type Step = ((ShardState, Option<Blocker>), bool, u32);
+    let exhausted = (
+        ShardState::ReplacementExhausted,
+        Some(Blocker::ReplacementExhausted),
+    );
+    let protected = (ShardState::Protected, None);
+    let unconfirmed = (ShardState::LossUnconfirmed, Some(Blocker::LossUnconfirmed));
+    let histories: [&[Step]; 3] = [
+        &[
+            (exhausted, true, 1),
+            (protected, false, 1),
+            (exhausted, true, 1),
+        ],
+        &[
+            (exhausted, true, 1),
+            (unconfirmed, false, 1),
+            (unconfirmed, false, 1),
+            (exhausted, true, 1),
+        ],
+        &[
+            (exhausted, true, 1),
+            (protected, true, 0),
+            (protected, false, 0),
+        ],
+    ];
+    let tally = Tally::default();
+    let bounds = wide();
+    for (history, steps) in histories.into_iter().enumerate() {
+        let mut memory = Memory::default();
+        for (step, &((state, blocker), instances, expected)) in steps.iter().enumerate() {
+            let mut fed = records(1, v3(), Vec::new());
+            fed.judgement.health = Some(Health::Available);
+            let mut status = zone_status(vec![ShardStatus {
+                blocker,
+                ..row(1, state, None)
+            }]);
+            status.complete.instances = instances;
+            let clock = Clock {
+                now_us: 1_000,
+                fresh_us: FRESH_US,
+                stuck_us: STUCK_US,
+            };
+            let store = (Alarm::Clear, &tally);
+            let hosts = std::iter::empty::<(&HostView, bool)>();
+            let mut builder = Builder::new(
+                (Zone(1), &status),
+                hosts,
+                &mut memory,
+                &bounds,
+                store,
+                clock,
+            );
+            builder.shard(&status.shards[0], Some(&fed), false);
+            let part = builder.finish();
+            assert_eq!(
+                part.blockers[Blocker::ReplacementExhausted.position()],
+                expected,
+                "history {history} step {step}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_shard_counted_exhausted_on_its_tenure_s_evidence_stays_counted_behind_an_unread_tick_with_no_instance_listing()
+ {
+    type Step = ((ShardState, Option<Blocker>), bool, bool, Option<u32>);
+    let exhausted = (
+        ShardState::ReplacementExhausted,
+        Some(Blocker::ReplacementExhausted),
+    );
+    let unread = (
+        ShardState::Unobserved(Source::Store(StoreError::Unavailable)),
+        Some(Blocker::StoreUnavailable),
+    );
+    let protected = (ShardState::Protected, None);
+    let steps: [Step; 4] = [
+        (exhausted, true, true, Some(1)),
+        (unread, false, true, None),
+        (protected, true, false, Some(1)),
+        (exhausted, true, true, Some(1)),
+    ];
+    let tally = Tally::default();
+    let bounds = wide();
+    let mut memory = Memory::default();
+    for (step, &((state, blocker), read, instances, expected)) in steps.iter().enumerate() {
+        let mut fed = records(1, v3(), Vec::new());
+        fed.judgement.health = Some(Health::Available);
+        let mut status = zone_status(vec![ShardStatus {
+            blocker,
+            ..row(1, state, None)
+        }]);
+        status.complete.instances = instances;
+        status.complete.store = read;
+        let clock = Clock {
+            now_us: 1_000,
+            fresh_us: FRESH_US,
+            stuck_us: STUCK_US,
+        };
+        let store = (Alarm::Clear, &tally);
+        let hosts = std::iter::empty::<(&HostView, bool)>();
+        let mut builder = Builder::new(
+            (Zone(1), &status),
+            hosts,
+            &mut memory,
+            &bounds,
+            store,
+            clock,
+        );
+        builder.shard(&status.shards[0], read.then_some(&fed), false);
+        let part = builder.finish();
+        let counted = part.blockers[Blocker::ReplacementExhausted.position()];
+        assert!(
+            expected.is_none_or(|expected| counted == expected),
+            "step {step} counts {counted}"
+        );
+    }
+}
