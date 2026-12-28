@@ -10180,6 +10180,22 @@
       "reference": "the refusal each case writes as a literal, beside the case's own reads of the device command log, the reservation registry, the store's records and the native call log; the two controls run the case on a first Report of a reserved type whole, with the value the takeover returned changed between the run and the comparison: the refusal suppressed in one and recoded as the second parse's in the other; LIMITS: the controls change the returned value behind the routine and no line of the routine, and they stand on one of the ten cases; two of the ten checks, the fresh sequence's Local and the restart's Fresh, are defensive, and their cases reach them by an input that only a test gives"
     },
     {
+      "id": "each-raw-system-call-passes-six-machine-words",
+      "property": "RAW-CALL-PASSES-SIX-WORDS",
+      "transition": "the binder's pidfd_open, pidfd_send_signal, waitid, ppoll, getdents64 and kcmp, the storage platform's pread64, mbind and both get_mempolicy queries, the fork worker's close_range, and a getppid of the case with six words whose twelve halves differ, each on a thread whose seccomp filter compares the call's number and both 32-bit halves of its argument words and answers ahead of the handler; and one scan of the crate's sources for the C library's syscall wrapper",
+      "invariant": "a raw system call of the crate's sources outside test modules goes through bind::tool::raw, which takes the number and six c_long words, so a call with fewer words or with a narrower one does not compile; raw hands each word to the kernel in that word's slot with both of its halves; and each production call of the transition reaches the kernel with its number, the words its caller means and zero in each slot the call leaves unused. LIMITS: a slot that holds the address of the callee's own buffer is compared with zero alone; the words of openat2 and of fcntl are compared in no case and rest on raw's signature; the helpers of kept-threads, of the campaign supervisor and of the tools crate stand outside this record",
+      "job": "workspace",
+      "tests": [
+        "bind::tool_tests::each_raw_call_reaches_the_kernel_with_its_number_and_six_words_unused_ones_zero",
+        "storage::os::raw_words_tests::each_storage_call_reaches_the_kernel_with_its_number_and_six_words_unused_ones_zero",
+        "sim::fork_tests::the_close_above_the_report_reaches_the_kernel_with_six_words_unused_ones_zero",
+        "bind::tool_tests::the_crate_sources_outside_test_modules_name_the_syscall_wrapper_in_raw_and_the_installer_alone"
+      ],
+      "controls": [],
+      "no_control": "no switch selects a failing form, and a call of raw with five words or with a 32-bit word is refused by the compiler. The cases hold their negative forms inside: the getppid row changes bit 0 and bit 32 of each word and requires the filter's other answer, and the scan plants direct calls and an alias of the wrapper and requires each to be reported",
+      "reference": "the kernel's own record of a call at its entry, seccomp_data, which holds the number and six 64-bit argument words and which the filter reads ahead of the handler; the expected words, which each row writes from the descriptor, the address or the value it hands the caller; and the tokens of the crate's sources"
+    },
+    {
       "id": "each-rearm-follows-a-disarm",
       "property": "each-rearm-follows-a-disarm",
       "transition": "a rearm of an idle worker, a second rearm while that deadline runs unexpired on a clock that stands still, a disarm and a third rearm, in a build with debug assertions",
@@ -15212,7 +15228,7 @@
     {
       "id": "isa-required-entry-aarch64",
       "property": "isa-required-entry",
-      "transition": "the aarch64 qualification lane's exact-ID tests whose predicate is runtime feature detection: the two-, three- and four-chain sha2 kernels, the four-chain sha2 kernel inside KeyRing::tags over sixteen inputs with 8 KiB covered bodies, the frame header's crc lane fold, the CRC-instruction mechanism, the carry-less multiply fold and the GET DATA body's POLYVAL",
+      "transition": "the aarch64 qualification lane's exact-ID tests whose predicate is runtime feature detection: the two-, three- and four-chain sha2 kernels, the four-chain sha2 kernel inside KeyRing::tags over sixteen inputs with 8 KiB covered bodies, the frame header's crc lane fold, the CRC-instruction mechanism, the carry-less multiply fold, the GET DATA body's POLYVAL and the loop that folds a GET DATA body's crc32c beside its POLYVAL",
       "invariant": "each required kernel reports a positive execution count of its own inside its credited test on a host whose runtime detection reports every feature of the kernel's predicate; an unreached kernel, a count from another test, batch or kernel, or a host short of one feature leaves its row uncredited",
       "job": "isa-aarch64",
       "tests": [
@@ -15221,6 +15237,7 @@
         "storage::record::crc32c_tests::the_crc_instruction_kernel_runs_and_matches_the_table",
         "storage::record::crc32c_tests::the_pmull_fold_runs_and_matches_the_table",
         "net::data_hash_tests::the_pmull_engine_runs_and_matches_the_reference",
+        "net::data_hash_tests::the_joined_kernel_runs_and_matches_the_references",
         "net::auth_tests::sixteen_full_fragments_tag_in_four_groups_of_four_chains"
       ],
       "controls": [],
@@ -15260,7 +15277,7 @@
     {
       "id": "isa-result-equivalence-aarch64",
       "property": "isa-result-equivalence",
-      "transition": "the same aarch64 tests over every block count and alignment of each chain, the published messages in every chain position, sixteen inputs with 8 KiB covered bodies in four groups of four chains, every golden frame at every split and alignment with one-byte edits, empty, short, whole, tail, split and alignment-class crc inputs with copies between guard bytes, and POLYVAL bodies of every length from 0 to 1,600 bytes and at 2, 3, 4 and 8 KiB, split at every block boundary class",
+      "transition": "the same aarch64 tests over every block count and alignment of each chain, the published messages in every chain position, sixteen inputs with 8 KiB covered bodies in four groups of four chains, every golden frame at every split and alignment with one-byte edits, empty, short, whole, tail, split and alignment-class crc inputs with copies between guard bytes, POLYVAL bodies of every length from 0 to 1,600 bytes and at 2, 3, 4 and 8 KiB, split at every block boundary class, and bodies of every length from 1 to 8,192 bytes at every start address modulo 64 through the loop that folds the crc32c beside the POLYVAL, with streams of every length from 0 to 2,100 bytes in pieces through the same loop",
       "invariant": "every entered kernel's complete result equals its independent reference at its position, encoded frames equal their byte-assembled bytes and parse to their fields, the bytes past each copy keep their sentinels, and copied bytes equal their source",
       "job": "isa-aarch64",
       "tests": [
@@ -15269,10 +15286,11 @@
         "storage::record::crc32c_tests::the_crc_instruction_kernel_runs_and_matches_the_table",
         "storage::record::crc32c_tests::the_pmull_fold_runs_and_matches_the_table",
         "net::data_hash_tests::the_pmull_engine_runs_and_matches_the_reference",
+        "net::data_hash_tests::the_joined_kernel_runs_and_matches_the_references",
         "net::auth_tests::sixteen_full_fragments_tag_in_four_groups_of_four_chains"
       ],
       "controls": [],
-      "reference": "SHA-256 compression by the sha2 crate and the FIPS 180-4 digests of \"abc\" and the 448-bit message, HMAC-SHA256 built by hand from SHA-256 (RFC 2104), frames assembled byte by byte with a bitwise crc32c, the slicing-by-8 table crc with the check value, and the polyval crate's POLYVAL of the joined, zero-padded body"
+      "reference": "SHA-256 compression by the sha2 crate and the FIPS 180-4 digests of \"abc\" and the 448-bit message, HMAC-SHA256 built by hand from SHA-256 (RFC 2104), frames assembled byte by byte with a bitwise crc32c, the slicing-by-8 table crc with the check value, the polyval crate's POLYVAL of the joined, zero-padded body, and a bitwise crc32c of the body"
     },
     {
       "id": "isa-result-equivalence-x86-64",
@@ -23866,7 +23884,7 @@
         "net::put_resend_key_tests::an_equal_resend_is_acknowledged_and_a_body_changed_behind_its_seal_is_dropped",
         "net::put_resend_key_tests::a_resend_of_a_fragment_the_lane_holds_is_compared_by_its_bytes_and_takes_no_digest",
         "net::put_resend_key_tests::a_resend_of_a_fragment_the_lane_released_is_compared_by_the_digest_taken_then",
-        "net::put_resend_key_tests::a_refused_data_lease_releases_every_lane_s_copied_fragments_and_their_resends_compare_by_digest",
+        "net::put_resend_key_tests::a_refused_data_lease_releases_one_copied_fragment_and_its_resend_compares_by_digest",
         "net::upload_tests::a_full_receipt_with_its_final_write_held_publishes_only_after_the_release"
       ],
       "controls": [
