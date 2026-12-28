@@ -1127,11 +1127,12 @@ fn the_confirm_writes_on_the_bumped_version_without_a_read() {
             (false, page(1)),
             (true, page(0)),
             (true, page(1)),
+            (true, Key::Shard(shard())),
         ]
     );
     let confirmed = shard_now(&store);
     assert_eq!(Target::of(&confirmed), own_target());
-    assert_eq!(store.0.borrow().commit_count(&Key::Shard(shard())), 3);
+    assert_eq!(store.0.borrow().commit_count(&Key::Shard(shard())), 4);
 }
 
 /// A write that keeps the own `(g, owner, E)` between the bump and the Confirm fails the Confirm's condition on the
@@ -1175,7 +1176,11 @@ fn a_write_after_the_bump_moves_the_confirm_to_the_read_version() {
             assert_eq!(store.0.borrow().commit_count(&Key::Shard(shard())), 3);
         } else {
             assert!(result.unwrap().fencing().coverage().is_some());
-            assert_eq!(store.0.borrow().commit_count(&Key::Shard(shard())), 4);
+            assert_eq!(
+                store.0.borrow().commit_count(&Key::Shard(shard())),
+                5,
+                "the creation, the bump, the other write, the Confirm and the close"
+            );
         }
     }
 }
@@ -1311,8 +1316,8 @@ fn reaches_the_boundary_then_activates_in_order() {
     assert_eq!(shard_now(&store), shard_record(1));
     assert_eq!(
         store.0.borrow().commit_count(&Key::Shard(shard())),
-        3,
-        "the creation, the bump and the Confirm"
+        4,
+        "the creation, the bump, the Confirm and the close"
     );
     assert_eq!(
         Activation::decode(Crc32c::detect(), card.unit0.as_deref().unwrap()),

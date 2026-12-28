@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 192 |
+| Revision | 193 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) on a shard of shared reach is retired to the spare through [RB-retirement](RB-retirement.md) exit B, unless [step M1](#step-m1-recognise-the-refusal) holds its request, which is then escalated; every other refusal is escalated, with the volume retained and unchanged. For a single-reach open that ends parked `other-device` or `blank-device`, or held `format-mismatch`, the operator retains both root slots (on an atomic area the whole root area, the device's first 32,768 bytes) and the shard record and escalates to `{escalation_owner}` with the owner entry and the shard record item, and for `format-mismatch` also with the device's persistence unit where read and the last serving build's `build.digest`. The record's label prints in the `label:` line of `kestrike-record 'shard#<shard>'` ([reading a store record](README.md#reading-a-store-record)), by its state and its format ID in hexadecimal; reading a root's format ID from the device waits for its command (`TBD - BLOCKS EXECUTION`), as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a single-reach shard whose owner's host does not answer, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a parked owner over a single-reach device whose entry reads `entries.metadata` `other-device` or `blank-device` ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). No alarm row reads the label; at `E > 0` a held or parked owner entry at the record's tenure on a fresh owner report classes its shard blocked where the shard's state fixes no class and the loop does not read the owner lost (step 1's Action states the order), so `shard-blocked` can ticket it through step 1. One such entry is the exception: the entry of a restart held on a bump that was not sent ([A restart held on a store error](#a-restart-held-on-a-store-error)) gives its shard no class, so the shard reads `silent` unless its state, a lost owner or a successor's entry fixes another class, and `hold-store` is its page. |
@@ -629,8 +629,8 @@ code alone.
 ## A restart held on a store error
 
 Alarm `hold-store` (slug `RB-hold-store`): the restart refused at a check that carries a store error other than
-`unknown` and holds (`Check::Bump`, the lineage arm's `Reread` or `Confirm` of a failed read, or a coverage fence
-that failed on a store error). The hold retains the volume. A hold whose incarnation ended `Exit::Held` ends at
+`unknown` and holds (`Check::Bump`, the lineage arm's `Reread` or `Confirm` of a failed read, a coverage fence
+that failed on a store error, or the restart's closing write, `Check::Confirm`). The hold retains the volume. A hold whose incarnation ended `Exit::Held` ends at
 the rerun after the store answers again. One hold of this section parks and has no rerun: a coverage fence that
 failed with store class `codec` or `absent` (`entries.ended` `refused`; `restart_exit` in `host/recover.rs`),
 since it would refuse again on every rerun over the same pages. The rerun bumps from the same `E` when the refusal
@@ -737,7 +737,13 @@ are the only signal: follow [RB-route-telemetry](RB-route-telemetry.md) from the
     not commit, and the
     rerun reads the record again before its bump. A held restart's entry of this class (`entries.phase` held,
     `entries.ended` `held`, check `bump`, next `hold`) is that hold: the host builds a held final status for no
-    other refused bump. A fresh first acquisition whose bump lost its condition or was not sent holds nothing
+    other refused bump. Check `confirm` with next `hold` is a restart's closing write: behind its last page fence a
+    restart whose shard record named no checkpoint writes that record once more on the version of its own bump
+    (`close` in `failover/fresh.rs`). Another writer's commit of the record between the two refuses it: the restart
+    took no tenure, and the next start bumps from the next `E`. A first acquisition's closing write that the store
+    refused reads kind `fresh`, check `confirm` and next `restart`, and no alarm row reads that entry
+    ([a fresh acquisition that refused with no retirement request](#a-fresh-acquisition-that-refused-with-no-retirement-request)).
+    A fresh first acquisition whose bump lost its condition or was not sent holds nothing
     and reruns, and the host builds its final status with an entry of this class that reads `entries.phase`
     `starting`, `entries.ended` `rerun`, kind `fresh`, check `bump` and next `stop` (`fresh_rerun_status` in
     `host/recover.rs`). A hold that recurs with `refused` on the rerun, while the shard record's `ver` stands
@@ -757,7 +763,7 @@ are the only signal: follow [RB-route-telemetry](RB-route-telemetry.md) from the
     no flip; no request was made) and `attempts-exhausted` (`E` at `ATTEMPTS_MAX`, or a planned transfer at
     `ATTEMPTS_MAX - 1`): read the record the refused check read, which `entries.recovery.check` names, and escalate
     to `{escalation_store}` with it ([reading a store record](README.md#reading-a-store-record)). `bump` read the
-    shard record. `recorded-holder`, the lineage arm, read the volume record and then the shard record. `coverage`
+    shard record, and a restart's `confirm` writes it. `recorded-holder`, the lineage arm, read the volume record and then the shard record. `coverage`
     read the shard's coverage pages, keys `page#<shard>#<page>`, and the entry does not name the page; with
     `absent` or `codec` it parked, so go on to [a coverage fencing refusal](#a-coverage-fencing-refusal).
 - **Expected invariant:** no write by the operator.
@@ -3720,11 +3726,14 @@ and step 3 routes it by its labels. A fresh acquisition that refuses with no fli
 
   A `confirm` that reads `entries.recovery.store` `refused` or `log` is such a check and reads
   `entries.recovery.next` `restart`: it asks for no retirement and writes no refusal marker
-  ([RB-retirement step 2](RB-retirement.md#step-2-read-the-cause) names the code). With `refused` the store
-  refused a confirming write: its version condition failed, the request was rejected, the principal was
+  ([RB-retirement step 2](RB-retirement.md#step-2-read-the-cause) names the code). The check covers two writes of the
+  shard record: the Confirm ahead of the page fences and the closing write behind the last of them (`close` in
+  `failover/fresh.rs`), and the entry does not say which. Whatever store class a closing write ends with, it asks for
+  no retirement. With `refused` the store
+  refused a confirming or the closing write: its version condition failed, the request was rejected, the principal was
   denied or the write was not sent (`Refusal` in `storage/store/contract.rs`), and the entry does not say
   which. With `log` the host's watermark log did not record a confirming write or the shard reread between
-  the two; a confirming write that the store committed stands one version above the version its condition
+  the two, or the closing write; one that the store committed stands one version above the version its condition
   named. The entry's `next` comes from the refusal alone and names no current owner: read the shard record
   and the volume record. The role read judges the volume record ahead of the shard record's owner (`classify`
   in `host/recover.rs`): where the volume record names another shard or reads retired or deleted, the next
