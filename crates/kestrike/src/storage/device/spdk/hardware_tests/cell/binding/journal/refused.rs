@@ -8,7 +8,9 @@ fn bound_at(log: &SuffixLog, limits: &SuffixLimits, now: Option<u64>, ahead: u64
     if last >= log.bound() {
         return Some(Cause::Region);
     }
-    if log.publication_due(ahead) {
+    // The room of record bytes is no capacity here: `cause` reads it as `Room`, which ends a run that publishes no pass.
+    let blocks = log.headroom();
+    if blocks.is_some_and(|(left, short)| left <= ahead && short > 0) {
         return Some(Cause::Capacity);
     }
     if last >= ends.end || last >= ends.certified.saturating_add(limits.uncertified) {
