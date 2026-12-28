@@ -112,6 +112,9 @@ pub(crate) mod single_reach;
 #[path = "incarnation_held_sequence_tests.rs"]
 mod held_sequence;
 
+#[path = "incarnation_owners_tests.rs"]
+mod owners;
+
 /// The records, the reservation and the media one incarnation runs over: the warm volume its owner restarts on,
 /// or a volume that awaits its fresh first acquisition.
 struct World {
@@ -436,6 +439,8 @@ struct Drive<'d> {
     attached: Box<dyn FnMut() -> bool>,
     /// The code with which the arena's platform refuses `lock_program`.
     unlocked: Option<OsCode>,
+    /// When `word` is `Some`, the harness uses it as the incarnation's stop word.
+    word: Option<&'d AtomicBool>,
 }
 
 /// A whole line of another tag than the open line's, as another writer of the same stream gives beside an open.
@@ -517,6 +522,7 @@ impl Drive<'_> {
             keyed: None,
             attached: Box::new(|| true),
             unlocked: None,
+            word: None,
         }
     }
 }
@@ -799,6 +805,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         keyed,
         mut attached,
         unlocked,
+        word,
     } = drive;
     let (disk, control) = world.driver();
     let pair = world.pair();
@@ -866,7 +873,8 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
     };
     let (asked, fetched, client_end) = (Cell::new(None), RefCell::new(Vec::new()), Cell::new(None));
     let mut budget = EngineBudget::new(budget);
-    let stop = AtomicBool::new(false);
+    let own = AtomicBool::new(false);
+    let stop = word.unwrap_or(&own);
     let events = Rc::new(RefCell::new(Vec::new()));
     let order = Rc::new(RefCell::new(Vec::new()));
     let (mut record, mut sink) = (Traced::new("record", &order), Traced::new("sink", &order));
@@ -895,7 +903,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         }
         resolves.then(|| instance_of(host))
     };
-    let halting = &stop;
+    let halting = stop;
     let connect = move || {
         connecting();
         halting.store(stop_at_connect, Ordering::Release);
@@ -935,7 +943,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         endpoint,
         budget: &mut budget,
         serving,
-        stop: &stop,
+        stop,
         witness_us: &mut *witness_us,
         window_us,
         persist: &mut *persist,
@@ -1143,7 +1151,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
                 locked_early.set(locks());
             }
             order.borrow_mut().push("clock");
-            reading(readings, &control, &stop);
+            reading(readings, &control, stop);
             if over.take() {
                 closing();
             }

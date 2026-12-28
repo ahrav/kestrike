@@ -3513,8 +3513,8 @@ fn each_planted_opening_fails_its_own_clause() {
         ),
         (
             SERVING,
-            "#[cfg(kestrike_lab)]\npub struct LabStop {\n    /// Its drop tries to put back the action the install replaced.\n    _serving: Serving,\n}",
-            "forward! {\n    #[cfg(kestrike_lab)]\n    pub struct LabStop {\n        _serving: Serving,\n    }\n}",
+            "#[cfg(kestrike_lab)]\npub struct LabStop {\n    /// The guard's [`StopWord`], which reserves one table entry until drop.\n    word: StopWord,\n    /// Its drop tries to put back the action the install replaced.\n    _serving: Serving,\n}",
+            "forward! {\n    #[cfg(kestrike_lab)]\n    pub struct LabStop {\n        word: StopWord,\n        _serving: Serving,\n    }\n}",
             "clause 7: crates/kestrike/src/net/serving.rs: struct LabStop stands inside a macro's input, where no attribute is read as applied",
         ),
         (
