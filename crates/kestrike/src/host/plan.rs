@@ -1240,6 +1240,7 @@ impl Plan {
             queue_pairs: self.queue_pairs,
             timeout_io_us: 30_000_000,
             timeout_admin_us: 30_000_000,
+            slice: None,
         }
     }
 

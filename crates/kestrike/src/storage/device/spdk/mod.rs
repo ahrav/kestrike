@@ -113,6 +113,7 @@ mod notice_tests;
 mod outstanding_tests;
 #[cfg(test)]
 mod pairs_tests;
+mod place;
 #[cfg(any(test, feature = "measure", kestrike_lab))]
 mod quiet;
 #[cfg(test)]
@@ -165,8 +166,8 @@ pub(crate) use hardware_tests::cpus_of as cell_cpus_of;
 #[cfg(all(feature = "measure", not(test)))]
 #[doc(hidden)]
 pub use hardware_tests::measure;
-pub use limits::LimitsError;
 pub(crate) use limits::MAX_COMMAND;
+pub use limits::{LimitsError, Slice};
 #[cfg(any(test, kestrike_lab))]
 pub use marked_start::{Ahead as MarkAhead, marked_ahead, quiet_boot};
 pub(crate) use native::{Native, Spdk};

@@ -58,6 +58,7 @@ fn spdk_config() -> crate::storage::SpdkConfig {
         queue_pairs: 1,
         timeout_io_us: 1_000_000,
         timeout_admin_us: 1_000_000,
+        slice: None,
     }
 }
 

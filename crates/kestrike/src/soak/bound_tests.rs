@@ -5763,6 +5763,7 @@ fn the_shipped_attach_parks_behind_a_rollback_that_keeps_its_controller_and_name
             use crate::storage::device::Live;
             const BRIEF: SpdkConfig = SpdkConfig {
                 timeout_admin_us: 1,
+                slice: None,
                 ..SPDK
             };
             const KEPT: &str = "kestrike: the refused attach kept the controller attached";

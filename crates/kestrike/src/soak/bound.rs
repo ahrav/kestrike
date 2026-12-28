@@ -243,6 +243,7 @@ pub(super) const fn spdk_for(shape: &AttachShape) -> SpdkConfig {
         queue_pairs: 1,
         timeout_io_us: 30_000_000,
         timeout_admin_us: 30_000_000,
+        slice: None,
     }
 }
 pub(super) fn recovery(core: u32) -> Result<crate::storage::RecoveryLimits, String> {
