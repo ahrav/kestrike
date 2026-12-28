@@ -869,3 +869,56 @@ fn an_output_of_the_ipv6_program_outside_the_form_refuses_the_capture() {
     }
     assert_eq!(fixture.host.net_state(&kernel, "ens6"), Ok(alone()));
 }
+
+/// The capture accepts route listings at a depth of seven JSON containers,
+/// counting the command's array. The depth limit includes containers
+/// inside `encap`. The deep route's table and next hops still decide:
+/// alone in the main table it yields `tables`, and with a next hop on the
+/// ENI it yields `routes`. An eighth container yields `ip`.
+#[test]
+fn a_route_of_seven_containers_is_taken_and_one_container_more_refuses_the_capture() {
+    let route = |encap: &str| {
+        format!(
+            "{{\"type\":\"1\",\"dst\":\"2001:db8:c::/64\",\"table\":\"7\",\"protocol\":\"3\",\
+             \"scope\":\"0\",\"flags\":[],\"nexthops\":[{{\"encap\":{encap},\"dev\":\"ens5\",\
+             \"weight\":1,\"flags\":[]}},{{\"gateway\":\"fe80::1\",\"dev\":\"ens5\",\"weight\":1,\
+             \"flags\":[]}}]}}"
+        )
+    };
+    let segments = route(
+        "{\"encap_type\":\"seg6local\",\"action\":\"End.B6\",\
+         \"srh\":{\"segs\":[\"2001:db8::2\",\"2001:db8::1\"]}}",
+    );
+    let options = route(
+        "{\"encap_type\":\"ip6\",\"id\":7,\"src\":\"::\",\"dst\":\"2001:db8::9\",\"hoplimit\":0,\
+         \"tc\":0,\"geneve_opts\":[{\"class\":258,\"type\":3,\"data\":\"0a0b\"}]}",
+    );
+    let rows = [
+        (&segments, "\"2001:db8::1\"]", "[\"2001:db8::1\"]]"),
+        (&options, "\"data\":\"0a0b\"", "\"data\":{\"hex\":\"0a0b\"}"),
+    ];
+    let own = fake_routes::json(&own6());
+    let behind = |route: &str| own.replace("}]\n", &format!("}},{route}]\n"));
+    let alone = alone();
+    for (seventh, leaf, container) in rows {
+        assert_eq!(
+            scripted(1, &behind(seventh)),
+            Ok(alone.clone()),
+            "{seventh}"
+        );
+        let only = format!("[{seventh}]\n");
+        assert_eq!(scripted(1, &only), Ok(alone.clone()), "{seventh}");
+        let main = only.replace("\"table\":\"7\"", "\"table\":\"254\"");
+        assert_ne!(main, only, "premise: the route stands in the table 7");
+        assert_eq!(scripted(1, &main), TABLES, "{main}");
+        let on_the_eni = seventh.replacen("\"dev\":\"ens5\"", "\"dev\":\"ens6\"", 1);
+        assert_ne!(
+            &on_the_eni, seventh,
+            "premise: the encapsulated next hop names its device"
+        );
+        assert_eq!(scripted(1, &behind(&on_the_eni)), ROUTES, "{on_the_eni}");
+        let eighth = seventh.replace(leaf, container);
+        assert_ne!(&eighth, seventh, "premise: {leaf} stands in the route");
+        assert_eq!(scripted(1, &behind(&eighth)), IP, "{eighth}");
+    }
+}
