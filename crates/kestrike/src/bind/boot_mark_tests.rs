@@ -807,6 +807,11 @@ fn an_admission_that_cannot_list_its_directory_refuses_ahead_of_its_look_at_the_
 /// with an entry: over another boot's id it admits at an aside name and removes the entry at the mark's
 /// name, and over the running boot's id it refuses by the bytes. So does one that takes an unread or unnamed
 /// mount for a stale entry or for none, and one that reopens the entry and then gives the same refusal.
+/// The two readers of tests and the lab build open the mark's name as the admission does: under each cause,
+/// over either id, the read ahead of the lock fails by the cause's words in the entry's name, the read under
+/// the lock finds no mark of the boot, and each spends the scripted failure of the mount's read. A reader
+/// that opens the name with no comparison of its mount with the directory's fails those rows: it answers by
+/// the bytes, and it leaves a scripted failure of the mount's read unspent.
 #[test]
 fn an_entry_whose_mount_does_not_read_or_has_no_id_refuses_the_start_in_the_entry_s_name() {
     use super::held_directory::{UNCOMPARED, UNREAD, UNREPORTED};
@@ -879,6 +884,29 @@ fn an_entry_whose_mount_does_not_read_or_has_no_id_refuses_the_start_in_the_entr
         expected.push(format!(
             "{cause} with no entry: ok; a scripted failure left: {once}; no entry: true"
         ));
+        for held in [EARLIER, BOOT] {
+            let state = State::new();
+            fs::write(state.mark(), held).unwrap();
+            arm();
+            let ahead = OwnerLock::boot_mark_ahead(&state.dir, BOOT).map_or_else(
+                |error| error.to_string(),
+                |current| format!("a mark of the boot: {current}"),
+            );
+            let (left_ahead, _) = ended();
+            arm();
+            let under = state.lock.current_boot_mark(BOOT).is_some();
+            let (left_under, _) = ended();
+            let row = format!("{cause} at {MARK} over {held}, by the two readers");
+            seen.push(format!(
+                "{row}: ahead of the lock, {ahead}; under the lock, a mark of the boot: {under}; a \
+                 scripted failure left: {left_ahead} and {left_under}"
+            ));
+            expected.push(format!(
+                "{row}: ahead of the lock, {}; under the lock, a mark of the boot: false; a scripted \
+                 failure left: false and false",
+                why(MARK)
+            ));
+        }
     }
     assert_eq!(seen, expected);
 }
