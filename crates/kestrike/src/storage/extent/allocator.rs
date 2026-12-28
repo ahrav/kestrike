@@ -939,6 +939,10 @@ impl ExtentRoot {
     pub(crate) fn places(&self) -> u64 {
         self.places
     }
+
+    pub(crate) fn cursor(&self) -> u64 {
+        self.cursor
+    }
 }
 
 #[cfg(test)]

@@ -202,10 +202,14 @@ impl<'t> Tables<'t> {
         self.state.ledger.free -= installed;
         self.state.ledger.resident += installed;
         if let Some(writer) = turn.filter(|_| self.domain.head != self.domain.tail) {
-            let drawn = drawn_slot(writer, slots);
-            let linked = |&slot: &usize| word::checked(self.records[slot].word()) & LINKED != 0;
-            if let Some(member) = (drawn..slots).chain(0..drawn).find(linked) {
-                self.cut_at(member as u32);
+            if self.places() != 0 {
+                self.link_by_place();
+            } else {
+                let drawn = drawn_slot(writer, slots);
+                let linked = |&slot: &usize| word::checked(self.records[slot].word()) & LINKED != 0;
+                if let Some(member) = (drawn..slots).chain(0..drawn).find(linked) {
+                    self.cut_at(member as u32);
+                }
             }
         }
         live.insert_step.store(clock, Ordering::Relaxed);
@@ -213,6 +217,32 @@ impl<'t> Tables<'t> {
         live.member_rows.fetch_add(rows, Ordering::Relaxed);
         live.telemetry().keep_run(self, u64::from(longest));
         installed > 0 && self.state.note_deadline(earliest)
+    }
+
+    fn link_by_place(&mut self) {
+        let records = self.records;
+        let start = |slot: u32| match Held::decode(records[slot as usize].locator()) {
+            Some(Held::Direct(extent)) => extent.start_unit(),
+            _ => u64::MAX,
+        };
+        let mut members = Vec::with_capacity(self.domain.members as usize);
+        members.extend(
+            (0..records.len() as u32)
+                .filter(|&slot| word::checked(records[slot as usize].word()) & LINKED != 0),
+        );
+        members.sort_unstable_by_key(|&slot| start(slot));
+        let cursor = self.extent_root.cursor();
+        let oldest = members.partition_point(|&slot| start(slot) < cursor) % members.len();
+        members.rotate_left(oldest);
+        let mut older = POLICY_NONE;
+        for (at, &slot) in members.iter().enumerate() {
+            let newer = members.get(at + 1).copied().unwrap_or(POLICY_NONE);
+            self.policy_next[slot as usize] = older;
+            records[slot as usize].set_prev(newer);
+            older = slot;
+        }
+        (self.domain.tail, self.domain.head) = (members[0], older);
+        self.domain.hand = POLICY_NONE;
     }
 
     /// Rotates the domain's list so that `member` is its tail and `member`'s tail-side neighbour its head, which
