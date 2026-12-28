@@ -196,11 +196,12 @@ use super::registration::{
 };
 use super::watchdog::{Supervisor, Watchdog};
 use super::wire::{Station, Wire, WireError, stations_charge};
-use crate::bind::{BootMark, HeldStart, Host, Mappings, OwnerLock};
+use crate::bind::{BootMark, HeldStart, Host, Mappings, NodePages, OwnerLock};
 use crate::net::{PacketPool, PacketPoolError};
 use crate::storage::{
-    ArenaFailure, BufferArena, BufferConfig, BufferConfigError, EngineBudget, Platform, PoolKind,
-    ReleaseBlocked, Released, RetainedMapping, ValidatedBufferConfig,
+    ArenaFailure, BufferArena, BufferConfig, BufferConfigError, EngineBudget, InitError, InitPhase,
+    OsCode, Platform, PoolKind, Region, ReleaseBlocked, Released, RetainedMapping,
+    ValidatedBufferConfig,
 };
 
 /// What one start is configured with, beside its arguments. The value is
@@ -346,6 +347,7 @@ pub enum StartError<E> {
     Dma(DmaObserved),
     /// Under [`MarkKeeper::Start`], if `admit_boot` or `lay_boot_mark` refuses the start, `run` returns the reservation before reporting `BootMark`, before the arena stage. `BootMark` stores the refusal's display text to preserve `StartError`'s `Clone` and `Eq` implementations: `BootMarkRefusal::Step` contains an `io::Error`.
     BootMark(String),
+    Unheld,
     Arena(ArenaFailure),
     /// The environment's initialization failed. A failure behind a started
     /// EAL leaves the EAL started: the arena's release is safe, since
@@ -420,7 +422,8 @@ impl<E> StartError<E> {
             | Self::Second
             | Self::Core
             | Self::Dma(_)
-            | Self::BootMark(_) => return None,
+            | Self::BootMark(_)
+            | Self::Unheld => return None,
             Self::Config(_) | Self::Arena(_) => Stage::Arena,
             Self::Environment(_) => Stage::Environment,
             Self::Registration(_) => Stage::Registration,
@@ -1540,6 +1543,12 @@ where
     C: CallerStage<P>,
     B: for<'b, 'e> FnOnce(Dataplane<'b, 'e, P>, &mut C) -> (Returned<'b, 'e>, R),
 {
+    if config.dma.allow_no_iommu && held.is_none() {
+        return Ended {
+            body: Err(StartError::Unheld),
+            release: Ok(ReleaseReport::default()),
+        };
+    }
     run(
         &mut Native {
             held,
@@ -1559,6 +1568,27 @@ where
         caller,
         body,
     )
+}
+
+pub fn short_pool<R, E>(
+    config: &DataplaneConfig<'_>,
+    ended: &Ended<R, E>,
+    held: Option<&HeldStart>,
+    free: &NodePages,
+) -> Option<String> {
+    let Err(StartError::Arena(failure)) = &ended.body else {
+        return None;
+    };
+    let short = InitError::Os {
+        phase: InitPhase::Map,
+        region: Region::Buffers,
+        code: OsCode(libc::ENOMEM),
+    };
+    let arena = config.arena.validate().ok()?;
+    let page = arena.hugepage().bytes();
+    let wanted = u64::try_from(arena.backing_len() / page).ok()?;
+    let held = held.filter(|_| failure.error == short)?;
+    Some(held.short_pool(wanted, u64::try_from(page).ok()?, free.total()))
 }
 
 /// [`bring_up`] over `stages`. The arena and the environment are this

@@ -8,11 +8,10 @@
 //!
 //! - ONE-NAME: [`named`] alone names the directory, from the device and inode numbers of the owner's state
 //!   directory.
-//! - UNDER-THE-OWNER-LOCK: [`OwnerLock::held_memory`] and [`OwnerLock::standing_held_memory`] alone open
-//!   the directory.
+//! - UNDER-THE-OWNER-LOCK: The opener holds the owner lock.
 //! - OWN-DIRECTORY: Creation is exclusive and sets mode 0700. For an existing entry, the opener uses
 //!   `O_NOFOLLOW` and requires a directory on the pool's file system owned by the calling thread's user,
-//!   with mode bits within 0700.
+//!   with mode bits for the group and other users clear.
 //! - REMOVED-BEHIND-A-STOP: [`HeldMemory::clear_released`] alone unlinks entries in the held directory.
 
 use std::ffi::{CString, OsStr, OsString};
@@ -106,13 +105,24 @@ impl Standing {
     }
 }
 
+fn under(owner: &Path) -> io::Result<Held> {
+    let mut held = Held::default();
+    for start in fs::read_dir(owner)? {
+        for file in fs::read_dir(start?.path())? {
+            held = held.with(file?.metadata()?.len());
+        }
+    }
+    Ok(held)
+}
+
+fn sized(dir: &HeldDirectory, name: &OsStr) -> io::Result<u64> {
+    let flags = libc::O_PATH | libc::O_NOFOLLOW;
+    Ok(dir.entry(name, flags, 0)?.metadata()?.len())
+}
+
 fn listed(dir: &HeldDirectory) -> io::Result<Vec<(OsString, u64)>> {
     let names = dir.names_where(|_| true)?;
-    let sized = |name: OsString| {
-        let flags = libc::O_PATH | libc::O_NOFOLLOW;
-        let bytes = dir.entry(&name, flags, 0)?.metadata()?.len();
-        Ok((name, bytes))
-    };
+    let sized = |name: OsString| sized(dir, &name).map(|bytes| (name, bytes));
     names.into_iter().map(sized).collect()
 }
 
@@ -190,6 +200,38 @@ impl HeldStart {
     #[must_use]
     pub fn made(&self) -> Option<&HeldMemory> {
         self.made.get()
+    }
+
+    pub fn short_pool(&self, wanted: u64, page: u64, free: Option<u64>) -> String {
+        let pool = self.pool.display();
+        let free = free.map_or("an unread count of".to_owned(), |free| free.to_string());
+        let mut stood = Vec::new();
+        let listed = fs::read_dir(&self.pool).map(|entries| {
+            let named = |entry: io::Result<fs::DirEntry>| entry.ok().map(|entry| entry.path());
+            let held = |path: &PathBuf| {
+                let name = path.file_name().and_then(OsStr::to_str);
+                name.is_some_and(|name| name.starts_with(PREFIX))
+            };
+            let mut owners: Vec<PathBuf> = entries.filter_map(named).filter(held).collect();
+            owners.sort();
+            owners
+        });
+        for owner in listed.unwrap_or_default() {
+            match under(&owner) {
+                Ok(held) if held.is_empty() => {}
+                Ok(held) => stood.push(format!("{held} under {}", owner.display())),
+                Err(error) => stood.push(format!("{} did not read ({error})", owner.display())),
+            }
+        }
+        let stood = match stood.is_empty() {
+            true => "no file of an earlier start stands under it".to_owned(),
+            false => format!("earlier starts left {}", stood.join(", ")),
+        };
+        format!(
+            "the hugepage pool {pool} is short: the arena takes {wanted} pages of {page} bytes and {free} \
+             are free; {stood}; files of earlier starts keep their pages until the host restarts, and a \
+             restart frees them"
+        )
     }
 
     /// `directory_of` returns the start's directory when it resides on a hugetlbfs mount with `page`-byte pages.
@@ -270,6 +312,20 @@ impl OwnerLock {
             #[cfg(test)]
             page: None,
         })
+    }
+
+    pub fn held_note(&self, pool: &Path) -> Option<String> {
+        match self.held_standing(pool) {
+            Ok(standing) if standing.held.is_empty() => None,
+            Ok(standing) => Some(format!(
+                "{standing} from an earlier start, and stay while the pool stays mounted and the files are \
+                 left"
+            )),
+            Err(error) => Some(format!(
+                "what stands of this owner's memory under {} did not read: {error}",
+                pool.display()
+            )),
+        }
     }
 
     pub fn held_standing(&self, pool: &Path) -> io::Result<Standing> {
@@ -360,7 +416,8 @@ impl HeldMemory {
     pub fn clear_released(&self) -> io::Result<Held> {
         let mut removed = Held::default();
         let mut first = None;
-        for (name, bytes) in listed(&self.0.held)? {
+        for name in self.0.held.names_where(|_| true)? {
+            let bytes = sized(&self.0.held, &name).unwrap_or(0);
             match self.0.held.unlink(&name) {
                 Ok(()) => removed = removed.with(bytes),
                 Err(error) => first = first.or(Some(error)),

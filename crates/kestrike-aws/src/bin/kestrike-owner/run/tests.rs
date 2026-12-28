@@ -56,7 +56,8 @@ use super::exits::{ENDS, End, LABELS, usage, word};
 use super::hold::{hold, in_reach};
 use super::lines::{Lines, kept_panic, panicked, quiet_panics};
 use super::start::{
-    Custody, Seated, Start, Words, closed, finished, guarded, left, mapped, on, permits_format,
+    Custody, Seated, Start, Words, cleaned, closed, finished, guarded, left, mapped, on,
+    permits_format,
 };
 use super::tenure::{Cycle, Outcome, Parking, Turns, lane_behind, park, reading};
 use crate::lab_tests::{
@@ -2602,4 +2603,23 @@ fn a_stop_request_inside_the_run_s_end_ends_no_process_and_the_run_returns_its_s
 fn a_lab_word_answered_under_a_file_size_limit_ends_with_its_status_and_not_on_a_signal() {
     let deadline = Duration::from_secs(60);
     child::run_through(alone, UNPROTECTED_CASE, deadline, unprotected);
+}
+
+#[test]
+fn a_failed_clean_up_ends_the_run_failed_and_keeps_the_end_of_a_store_cycle() {
+    let failed = || Err::<(), _>(io::Error::other("an entry stays"));
+    for end in [End::Stopped, End::Failed, End::Cycle, End::Marked] {
+        assert_eq!(
+            cleaned(end, &Ok(())),
+            end,
+            "a clean-up that removed its files"
+        );
+    }
+    assert_eq!(cleaned(End::Stopped, &failed()), End::Failed);
+    assert_eq!(cleaned(End::Marked, &failed()), End::Failed);
+    assert_eq!(
+        cleaned(End::Cycle, &failed()),
+        End::Cycle,
+        "the reset is still owed"
+    );
 }

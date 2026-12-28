@@ -302,6 +302,7 @@ pub(crate) fn in_reach<E>(
             | Refused::Second
             | Refused::Core
             | Refused::BootMark(_)
+            | Refused::Unheld
             | Refused::Config(_)
             | Refused::Dma(_)
             | Refused::Arena(_),
