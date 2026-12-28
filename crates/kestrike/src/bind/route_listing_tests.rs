@@ -922,3 +922,23 @@ fn a_route_of_seven_containers_is_taken_and_one_container_more_refuses_the_captu
         assert_eq!(scripted(1, &behind(&eighth)), IP, "{eighth}");
     }
 }
+
+/// The capture distinguishes interface selectors from numeric rule
+/// metadata that spells an ENI name: the alternative names `7` and `3`
+/// equal the rule's `table` and `protocol`.
+#[test]
+fn an_ipv6_rule_whose_table_or_protocol_spells_a_name_of_the_device_selects_by_no_device() {
+    for name in ["7", "3"] {
+        let names = [name];
+        let alone =
+            ruled(&names, &[]).expect("premise: no IPv4 rule of the host holds the name as a word");
+        let lookup = Rule::lookup(32765, 7);
+        assert_eq!(
+            ruled(&names, std::slice::from_ref(&lookup)),
+            Ok(alone),
+            "{name}"
+        );
+        assert_eq!(ruled(&names, &[lookup.clone().iif(name)]), RULES, "{name}");
+        assert_eq!(ruled(&names, &[lookup.oif(name)]), RULES, "{name}");
+    }
+}
