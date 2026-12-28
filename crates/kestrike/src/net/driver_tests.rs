@@ -4811,15 +4811,15 @@ fn declined_by_the_owner(scene: &Scene<'_, '_>) -> u64 {
     report.dropped_by[declined] + report.packed_dropped_by[declined]
 }
 
-/// The reservations and the publications the owner's PUT core refused so far, and the payload write commands its volume submitted, each by its own report.
-fn refused_and_written(scene: &Scene<'_, '_>) -> (u64, u64, u64) {
+/// The publications the owner's PUT core refused so far, by its own report.
+fn refused_publications(scene: &Scene<'_, '_>) -> u64 {
     let owner = scene.owner.as_ref().expect("the scene's owner stands");
-    let report = owner.put_report();
-    (
-        report.reserve_refused,
-        report.failed_publish,
-        owner.volume_report().writes_submitted,
-    )
+    owner.put_report().failed_publish
+}
+
+fn journal_refusals(scene: &Scene<'_, '_>) -> u64 {
+    let owner = scene.owner.as_ref().expect("the scene's owner stands");
+    owner.put_report().refused_journal
 }
 
 /// The owner has no answer for an INVALIDATE whose removal its log cannot record: it drops the frame as declined, and the driver sends an INVALIDATE once. The log stands required and closed for 3 ms, thirty rounds of this link, and is open from then on. The invalidate of a resident key that left inside the 3 ms gets no INVALIDATED in them or behind them and ends `Expired` at its deadline, 17 ms after the owner could have removed the key. A get of the key behind the lift is a hit. An invalidate of the same key and interval that the caller submitted beside the first stands unsent while the first is pending; it leaves in the turn that ends the first, and the owner, its log open, records the removal and acknowledges it.
@@ -4905,53 +4905,54 @@ fn an_invalidate_the_owner_cannot_record_gets_no_answer_and_ends_at_its_deadline
     });
 }
 
-/// A put begun while the owner's log stands required and closed is refused at its reservation, ahead of its upload. The owner answers the put's PREPARE with PUT ERROR under `Contended` and sends no PUT READY and no PUT ACK for it; no frame ahead of that one carries a status. The owner counts one refused reservation and no refused publication, and its volume submits no payload write. The refusal publishes nothing: behind the lift a get of the refused key is a miss. The control: with the log open, a put of the same bytes publishes, and the log takes its record.
 #[test]
-fn a_put_begun_while_the_log_is_required_and_closed_is_refused_at_its_reservation_as_contended() {
+fn a_put_begun_while_the_log_is_required_and_closed_ends_ahead_of_its_grant_as_a_full_index() {
     let (put, sent) = sessions::put_of(20_000, 4);
-    scene(0x34B, |mut scene| {
+    let waiting = super::PutConfig {
+        run_wait_us: 60_000,
+        ..OWNER.put
+    };
+    let sizes = Sizes {
+        owner: super::OwnerConfig {
+            put: waiting,
+            ..OWNER
+        },
+        ..SIZES
+    };
+    scene_sized(0x34B, slot_zero, &[], sizes, |mut scene| {
         scene.open(1);
         hold_log(&scene);
-        let before = refused_and_written(&scene);
+        let waits = journal_refusals(&scene);
+        let refusals = refused_publications(&scene);
         let refused = scene.submit(key(2), put, &sent, 80_000);
         let mut seen = Vec::new();
         let terminal = end_noting(&mut scene, refused, 700, &mut seen);
         assert_eq!(
             (terminal.outcome, terminal.status, terminal.endpoint),
-            (Outcome::Failed, Some(Status::Contended), Some(0)),
-            "a log that cannot record the publication refuses the put at its reservation"
+            (Outcome::Failed, Some(Status::ObjectPressure), Some(0)),
+            "a log that cannot record the publication reads as a full index"
         );
-        let after = refused_and_written(&scene);
         assert_eq!(
-            (after.0 - before.0, after.1 - before.1, after.2 - before.2),
-            (1, 0, 0),
-            "the owner refused the put's reservation, and no publication and no payload write followed"
+            (
+                journal_refusals(&scene) - waits,
+                refused_publications(&scene) - refusals
+            ),
+            (1, 0),
+            "the owner ended the put for want of journal room and refused no publication"
         );
-        // The one PUT BEGIN the driver sent so far carries the refused put's request field. The frames read below name that request and the put's key, and the PUT ERROR names the session and the fill serial of the PUT AUTHORITY.
         let request = scene.begins.first().copied();
         assert_eq!(scene.begins.len(), 1, "the driver began one put");
         let of_put =
             |frame: &super::frame::Header| (Some(frame.request), frame.key) == (request, key(2));
         let at = |kind: Kind| (seen.iter()).position(|frame| frame.kind == kind && of_put(frame));
-        let (authority, error) = (at(Kind::PutAuthority), at(Kind::PutError));
-        let attempt = |at: usize| (seen[at].epoch, seen[at].allocation);
-        // A failure prints each frame's kind, status, manifest total, index and fragment count.
+        let (ready, ack, error) = (at(Kind::PutReady), at(Kind::PutAck), at(Kind::PutError));
         let shown: Vec<_> = (seen.iter())
             .map(|note| (note.kind, note.status, note.total, note.index, note.count))
             .collect();
         assert_eq!(
-            (at(Kind::PutReady), at(Kind::PutAck)),
+            (ready, ack),
             (None, None),
-            "the owner granted no upload and acknowledged no fragment: {shown:?}"
-        );
-        assert!(
-            matches!((authority, error), (Some(authority), Some(error)) if authority < error),
-            "the owner answered the put's BEGIN and then refused its PREPARE: {shown:?}"
-        );
-        assert_eq!(
-            error.map(attempt),
-            authority.map(attempt),
-            "the refusal names the session and the fill serial of the PUT AUTHORITY"
+            "the owner granted the put no byte, so no PUT READY and no PUT ACK names it: {shown:?}"
         );
         assert!(
             error.is_some_and(|error| seen[..error].iter().all(|frame| frame.status == 0)),
@@ -4959,7 +4960,7 @@ fn a_put_begun_while_the_log_is_required_and_closed_is_refused_at_its_reservatio
         );
         assert_eq!(
             error.map(|at| seen[at].status),
-            Some(Status::Contended as u16),
+            Some(Status::ObjectPressure as u16),
             "the refusal on the wire"
         );
         open_log(&scene);

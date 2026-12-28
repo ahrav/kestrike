@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 67 |
+| Revision | 70 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped and the case is escalated with one of two statements. Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -56,13 +56,21 @@
   one ticket for each serving owner behind six failed views, beside `store-unread` for the reconciler's own
   reads. Read `store-unread` first: where it stands for the zone, the owners' tickets are that one outage, and
   they are folded into its ticket.
-- A serving owner keeps answering GETs in a store-wide outage. It answers GETs as misses only when its own
+- A serving owner of shared reach keeps answering GETs in a store-wide outage. It answers GETs as misses only when its own
   shard-record read is older than `W_US` (5 s) and an admitted peer of its zone reports a successful
   shard-record read more than `M_US` (1 s) after this tenure's first failed one, and only while that peer read
   is no older than `P_US` (10 s) (`failover/withhold.rs`): a host-local partition, in which the peers' reads
   stay young. Where an outage reaches an owner more than 1 s ahead of the last peer it hears, that owner
   answers misses until that peer's last read is 10 s old and answers hits from then on, with the outage still
   standing. The owner's entry reads `entries.withheld` true while it withholds.
+- A serving owner of single reach answers nothing in a store outage. It holds its serving window by its own
+  shard-record reads, one in each view (the rule RECORD-WINDOW of the serving table), and the first view whose
+  shard-record read fails closes the window. From then until a read that names its tenure answers, the owner
+  refuses each GET `OwnerUnavailable`, answers no PUT, which the client ends `Unknown`, answers no INVALIDATE
+  and writes nothing to its metadata area: the sealed blocks of its journal wait in memory and its checkpoint
+  pass waits. It keeps its tenure, its session and its volume. Nothing the owner acknowledged is lost while
+  its process lives. The owner answers again behind the first view whose shard-record read names its tenure,
+  and the waiting blocks are then written, one in each tick.
 - An INVALIDATE stays held until a coverage page write that carries its entry is acknowledged. Behind the
   acknowledged write the owner queues the INVALIDATED of an asker whose session is still its peer's active one in
   that peer's reply ring, whose capacity the owner's configuration sets. A wire INVALIDATE whose entry an acknowledged page write of the tenure already blocks, and
@@ -116,7 +124,7 @@
   write units and 32,680 read units at each start, which is 4.1 GB and 4.0 million write units a day at that pace
   ([the sizing page](../../sizing.md#invalidated-keys) gives the rule and three rows more). An owner of
   more blocks a second starts more often, 286 times a day at 54 blocks a second: up to 1,728
-  times a day on single reach, 56 times these figures.
+  times a day on a shard of shared reach with no standby named, 56 times these figures.
 - Ownership writes wait: a restart bump that fails holds, a record read that fails ends the process
   `Rerun::Records`, and the next incarnation runs once the supervisor reruns it (`host/exit.rs`). Behind an outage that holds a third or later such start more than one restart grace behind the first, the shards of a host whose owner process kept restarting can move to their standbys once the store answers again: that is the host health rule and no second fault, and the new owner's entry at the record's tenure shows it by `entries.recovery.kind` `takeover` ([RB-activation step 1](RB-activation.md#step-1-the-supervisor-backs-off-and-keeps-retrying)). A bump whose
   reply is unknown pages `unknown-recovery-write`, and a bump that failed with another class pages `hold-store`

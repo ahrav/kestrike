@@ -377,21 +377,11 @@ fn the_tenure_open_confirms_certifies_and_reserves_before_a_fill_publishes() {
     });
 }
 
-/// A warm tenure sends no INVALIDATED for an INVALIDATE of a resident key and refuses a PUT on the wire until its open ends.
-/// The stage is a warm tenure restarted over its volume, with a client on one link. The lane holds
-/// the completion of the open's View for `HELD` rounds behind the client's READY, as a store that answers late
-/// does, so the tenure serves its session with its log required and closed. In those rounds the client's GET of a
-/// restored object completes, its INVALIDATE of that object's key, sent twice, draws no INVALIDATED, and its PUT of
-/// another key ends `Failed` under `Contended` at its reservation, with no payload write submitted. Then the lane
-/// runs and the open ends: a second PUT publishes,
-/// and the same INVALIDATE, sent a third time behind that PUT's end, is acknowledged. Nothing but the open stands
-/// between the two PUTs: the removal follows the second.
 #[test]
-fn a_warm_tenures_wire_purge_draws_no_invalidated_and_its_wire_put_is_refused_until_its_open_ends()
-{
+fn a_warm_tenures_wire_purge_draws_no_invalidated_and_its_wire_put_is_granted_once_its_open_ends() {
     use super::capture::nanos;
     use crate::host::serve::loop_tests::OWNER_END;
-    use crate::net::{Invalidated, SessionState, Status, UploadOutcome};
+    use crate::net::{Invalidated, SessionState, UploadOutcome};
     use crate::storage::owner_fixture::set_clock;
     const HELD: u64 = 200;
     const PURGED: u8 = 1;
@@ -400,8 +390,7 @@ fn a_warm_tenures_wire_purge_draws_no_invalidated_and_its_wire_put_is_refused_un
         let (mut duties, _) = inline_duties(&stage);
         let storage = stage.storage;
         let (running, opened) = (Cell::new(false), Cell::new(false));
-        // The payload write commands the volume had submitted at the first turn of the held open and at its last.
-        let mut held_writes: Option<(u64, u64)> = None;
+        let held_puts = Cell::new(None);
         // The client's side, in rounds since its session read active: its GET, its INVALIDATEs and its PUTs.
         let mut active_at = None;
         let mut get: Option<(RequestId, Vec<u8>)> = None;
@@ -489,13 +478,11 @@ fn a_warm_tenures_wire_purge_draws_no_invalidated_and_its_wire_put_is_refused_un
             |owner, now| {
                 set_clock(storage, &[Some(nanos(now))]);
                 let exit = duties.turn(owner, now);
-                let writes = owner.volume_report().writes_submitted;
                 if running.get() {
                     duties.lane.inline_mut().release();
                 } else {
-                    let first = held_writes.map_or(writes, |(first, _)| first);
-                    held_writes = Some((first, writes));
                     let log = storage.with_suffix(|log| (log.required(), log.is_open()));
+                    held_puts.set(Some(owner.put_report()));
                     let waiting = (duties.open, duties.lane.inline_mut().held());
                     assert_eq!(
                         (waiting, log, owner.held_invalidations()),
@@ -541,14 +528,16 @@ fn a_warm_tenures_wire_purge_draws_no_invalidated_and_its_wire_put_is_refused_un
             [third],
             "only the INVALIDATE behind the open drew an INVALIDATED, of its key and interval, of {purges:?}"
         );
-        let [refused, published] = outcomes;
-        assert!(
-            matches!(refused, Some((since, UploadOutcome::Failed(Status::Contended))) if since < HELD),
-            "the PUT of the held open is refused at its reservation, as contended: {refused:?}"
+        let [waited, published] = outcomes;
+        let held = held_puts.take().expect("a turn of the held open");
+        assert_eq!(
+            (held.journal_waits, held.published, held.failed_publish),
+            (1, 0, 0),
+            "at the last turn of the held open the PUT waits for journal room with no grant: {held:?}"
         );
         assert!(
-            matches!(held_writes, Some((first, last)) if first == last),
-            "the refused PUT's fill submits no payload write while the open is held: {held_writes:?}"
+            matches!(waited, Some((since, UploadOutcome::Published)) if since >= HELD),
+            "the PUT of the held open publishes behind the open: {waited:?}"
         );
         assert!(
             matches!(published, Some((_, UploadOutcome::Published))),
