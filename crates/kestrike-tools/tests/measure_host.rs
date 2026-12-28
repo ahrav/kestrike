@@ -2,7 +2,9 @@
 //! `measure-host judge` accepts a nine-tenths overlap and reports `apart` when the overlap is one
 //! microsecond shorter.
 
+use std::ffi::OsString;
 use std::fs::{self, File};
+use std::os::unix::fs::symlink;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -19,13 +21,14 @@ const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 const WITHIN: Duration = Duration::from_secs(120);
 const WORKLOAD: &str = include_str!("measure/workload.json");
 const SAMPLES: &str = include_str!("measure/samples.jsonl");
-const MEASURES: &str = include_str!("measure/measures.txt");
-const SHAPE: &str = "{\"read_ops\":8,\"read_commands\":4,\"read_ahead\":0,\"buffer_bytes\":16384,\"table_depth\":8,\"metadata_commands\":1,\"sha256\":\"of the file\"}";
+const SHAPE: &str = "{\"read_ops\":8,\"read_commands\":4,\"read_ahead\":0,\"buffer_bytes\":16384,\"table_depth\":8,\"metadata_commands\":1,\"sha256\":\"4444444444444444444444444444444444444444444444444444444444444444\"}";
 const MERGE: &str =
     include_str!("../../kestrike/src/storage/device/spdk/hardware_tests/cell/merge.rs");
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+const GENERATOR: &str = "{\"pattern_bytes\":67108864,\"pattern_us\":2660739,\"hit_bytes\":6303744,\"compared_bytes\":6305472,\"span_us\":1000000,\"share_ppm\":249999}";
 const FIRST: &str = "vol0a1";
 const SECOND: &str = "vol0b2";
+const THIRD: &str = "vol0c3";
 
 type Members = Vec<(&'static str, String)>;
 
@@ -60,6 +63,37 @@ fn shifted(samples: &str, by: u64) -> String {
     text
 }
 
+fn workload(kind: &str) -> String {
+    let weighed = WORKLOAD.replace("\"weights\": [0, 1]", "\"weights\": [1, 4]");
+    let capped = weighed.replace("\"refill_cap_s\": 60", "\"refill_cap_s\": 1");
+    capped.replace("\"kind\": \"made\"", &format!("\"kind\": \"{kind}\""))
+}
+
+fn samples(kind: &str) -> String {
+    let digest = |text: &str| sha256::hex(text.as_bytes());
+    let mut text = SAMPLES.replace(&digest(WORKLOAD), &digest(&workload(kind)));
+    for (golden, made) in [
+        ("\"kind\":\"made\"", format!("\"kind\":\"{kind}\"").as_str()),
+        ("\"get\",4,1048576", "\"get\",4,4096"),
+        ("\"get\",7,1048576", "\"get\",7,4096"),
+        ("\"fill\",4,1048576", "\"fill\",4,4096"),
+        ("\"fill\",7,1048576", "\"fill\",7,4096"),
+        ("\"end_us\":5003600", "\"end_us\":5003570"),
+        ("\"end_us\":8000000", "\"end_us\":7667010"),
+        ("\"end_us\":12300000", "\"end_us\":11867000"),
+        ("\"end_us\":12410000", "\"end_us\":12403360"),
+    ] {
+        assert!(text.contains(golden), "{golden}");
+        text = text.replace(golden, made);
+    }
+    text
+}
+
+fn changed(samples: &str, from: &str, to: &str) -> String {
+    assert!(samples.contains(from), "{from}");
+    samples.replacen(from, to, 1)
+}
+
 struct Unit {
     dir: PathBuf,
     named: String,
@@ -69,7 +103,7 @@ struct Unit {
 }
 
 impl Unit {
-    fn new(root: &Path, serial: &str, cpu: u64, samples: String) -> Unit {
+    fn new(root: &Path, kind: &str, (serial, cpu): (&str, u64), samples: String) -> Unit {
         let quoted = |text: &str| format!("\"{text}\"");
         let digest = |of: &str| quoted(&sha256::hex(of.as_bytes()));
         let run = [
@@ -78,19 +112,25 @@ impl Unit {
             ("cycle", "3".to_owned()),
         ];
         let record = [
-            ("kind", quoted("made")),
+            ("kind", quoted(kind)),
             ("seed", "6".to_owned()),
             ("class", quoted("baseline")),
             ("commit", quoted(COMMIT)),
             ("executable_sha256", digest("executable")),
             ("tools_sha256", digest("tools")),
-            ("workload_sha256", digest(WORKLOAD)),
+            ("workload_sha256", digest(&workload(kind))),
             ("samples_sha256", "null".to_owned()),
             ("shape", SHAPE.to_owned()),
             ("cpus", format!("{{\"owner\":{cpu},\"recovery\":3}}")),
-            ("generator", "{\"share_ppm\":249999}".to_owned()),
+            ("generator", GENERATOR.to_owned()),
             ("cut", "null".to_owned()),
+            ("teardown", "null".to_owned()),
+            ("unstopped", "null".to_owned()),
+            ("release", "null".to_owned()),
+            ("kernel_read", quoted("released")),
+            ("judge", "null".to_owned()),
             ("measures", "8".to_owned()),
+            ("limit", "null".to_owned()),
             ("exit", "0".to_owned()),
         ];
         let identity = [
@@ -110,6 +150,7 @@ impl Unit {
 
 struct Case {
     scratch: Scratch,
+    kind: &'static str,
     units: Vec<Unit>,
     owners: &'static str,
     extra: Vec<&'static str>,
@@ -117,25 +158,46 @@ struct Case {
 
 impl Case {
     fn new() -> Case {
+        Case::of("ebs")
+    }
+
+    fn of(kind: &'static str) -> Case {
         let scratch = Scratch::within(scratch_root(), "measure-host");
-        let slow = SAMPLES.replace("7000284,\"get\",0,1048576", "7050004,\"get\",0,4096");
-        let fast = SAMPLES
-            .replace("\"begin_us\":5000000", "\"begin_us\":4999000")
-            .replace("\"get\",9,1048576,\"miss\"]\n[7666666,7666960,7667010,\"fill\",9,1048576,\"refused\"]", "\"get\",9,1048576,\"refused\"]");
-        let slow = slow
-            .replace("7666950,\"get\",9", "7999740,\"get\",9")
-            .replace("7666960,7667010", "7999750,7999990");
+        let mut fast = samples(kind);
+        for (from, to) in [
+            ("\"begin_us\":5000000", "\"begin_us\":4999000"),
+            (
+                "[7666666,7666960,7667010,\"fill\",9,1048576,\"refused\"]\n",
+                "",
+            ),
+            (
+                "\"get\",9,1048576,\"miss\"",
+                "\"get\",9,1048576,\"refused\"",
+            ),
+            ("\"end_us\":7667010", "\"end_us\":7666950"),
+        ] {
+            fast = changed(&fast, from, to);
+        }
+        let slow = changed(&samples(kind), "7333617,\"get\",4", "7383337,\"get\",4");
         let units = vec![
-            Unit::new(&scratch.0, FIRST, 2, fast),
-            Unit::new(&scratch.0, SECOND, 5, shifted(&slow, 360)),
+            Unit::new(&scratch.0, kind, (FIRST, 2), fast),
+            Unit::new(&scratch.0, kind, (SECOND, 5), shifted(&slow, 357)),
         ];
-        fs::write(scratch.0.join("workload.json"), WORKLOAD).expect("the workload is written");
+        fs::write(scratch.0.join("workload.json"), workload(kind)).expect("the workload");
         Case {
             scratch,
+            kind,
             units,
             owners: "2",
             extra: Vec::new(),
         }
+    }
+
+    fn third(&mut self, cpu: u64, by: u64) {
+        let samples = shifted(&samples(self.kind), by);
+        let unit = Unit::new(&self.scratch.0, self.kind, (THIRD, cpu), samples);
+        self.units.push(unit);
+        self.owners = "3";
     }
 
     fn write(&mut self) {
@@ -150,33 +212,55 @@ impl Case {
         }
     }
 
-    fn command(&self, record: &Path) -> Command {
-        let mut command = Command::new(BINARY);
-        command.arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."));
-        command.args(["measure-host", "judge", "--owners", self.owners]);
+    fn words(&self, record: &Path) -> Vec<OsString> {
+        let mut words = vec![OsString::from("measure-host"), "judge".into()];
         for unit in &self.units {
             let mut word = unit.dir.clone().into_os_string();
             word.push(format!("={}", unit.named));
-            command.arg("--unit").arg(word);
+            words.extend(["--unit".into(), word]);
         }
-        command.args(["--run", "made-run-1", "--cycle", "3", "--commit", COMMIT]);
-        command.args(["--executable", &sha256::hex(b"executable")]);
-        command
-            .arg("--workload")
-            .arg(self.scratch.0.join("workload.json"));
-        command.arg("--record").arg(record).args(&self.extra);
-        command
+        let executable = sha256::hex(b"executable");
+        for (flag, value) in [
+            ("--owners", self.owners),
+            ("--run", "made-run-1"),
+            ("--cycle", "3"),
+            ("--commit", COMMIT),
+            ("--executable", &executable),
+        ] {
+            words.extend([flag.into(), value.into()]);
+        }
+        let workload = self.scratch.0.join("workload.json").into_os_string();
+        words.extend(["--workload".into(), workload]);
+        words.extend(["--record".into(), record.as_os_str().to_owned()]);
+        words.extend(self.extra.iter().map(OsString::from));
+        words
     }
 
     fn run(&self) -> (Option<i32>, String, String, Value) {
-        let record = self.scratch.0.join("host-record");
-        let output = bounded(self.command(&record), WITHIN);
-        let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("UTF-8");
-        let record = fs::read(record).expect("the record stands");
+        let path = self.scratch.0.join("host-record");
+        let (code, out, err) = ended(started(&self.words(&path)));
+        let record = fs::read(&path).expect("the record stands");
+        fs::remove_file(&path).expect("the record goes");
         let record = parse(&record).expect("the record is one JSON value");
-        let (out, err) = (text(output.stdout), text(output.stderr));
-        (output.status.code(), out, err, record)
+        (code, out, err, record)
     }
+}
+
+fn started(words: &[OsString]) -> Command {
+    let mut command = Command::new(BINARY);
+    command.arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."));
+    command.args(words);
+    command
+}
+
+fn ended(command: Command) -> (Option<i32>, String, String) {
+    let output = bounded(command, WITHIN);
+    let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("UTF-8");
+    (
+        output.status.code(),
+        text(output.stdout),
+        text(output.stderr),
+    )
 }
 
 fn at<'v>(value: &'v Value, path: &str) -> &'v Value {
@@ -203,16 +287,19 @@ fn two_owners_that_overlap_in_part_give_the_sums_and_quantiles_worked_by_hand() 
         ("clock", "\"scripted\"".to_owned()),
         ("shape_selected", "true".to_owned()),
     ];
-    let shape = SHAPE.replace("of the file", "of another file");
-    set(&mut case.units[1].record, "shape", &shape);
+    let reordered = changed(SHAPE, "\"read_ops\":8,", "");
+    let reordered = changed(&reordered, "\"sha256\":\"4", "\"sha256\":\"5");
+    let reordered = changed(&reordered, "\"}", "\",\"read_ops\":8}");
+    set(&mut case.units[1].record, "shape", &reordered);
     case.units[1].record.extend(stated);
+    case.units[0].named = "vol-0a1".to_owned();
     case.write();
     let (code, out, err, record) = case.run();
     assert_eq!((code, err.as_str()), (Some(0), ""));
     let expected = [
-        ("load-throughput", "4530883950", "null", "null"),
-        ("steady-throughput", "4197107", "null", "null"),
-        ("saturation-throughput", "16783257", "null", "null"),
+        ("load-throughput", "3593720510", "null", "null"),
+        ("steady-throughput", "3782413", "null", "null"),
+        ("saturation-throughput", "11558942", "null", "null"),
         ("submit-request-latency-p50", "0.280", "0.280", "0.890"),
         ("submit-request-latency-p90", "50.000", "0.280", "null"),
         ("submit-request-latency-p99", "50.000", "0.890", "null"),
@@ -229,11 +316,11 @@ fn two_owners_that_overlap_in_part_give_the_sums_and_quantiles_worked_by_hand() 
         ("hit-latency-large-p99", "0.284", "0.284", "null"),
         ("submit-fill-latency-p99", "0.890", "0.890", "null"),
         ("fill-latency-p99", "1.184", "1.184", "null"),
-        ("steady-delivered-ppm", "750135", "null", "null"),
+        ("steady-delivered-ppm", "900039", "null", "null"),
     ];
     let expected = expected.map(|(name, value, low, high)| {
         format!(
-            "HOST {{\"target\": \"made.{name}\", \"value\": {value}, \"low\": {low}, \
+            "HOST {{\"target\": \"ebs.{name}\", \"value\": {value}, \"low\": {low}, \
              \"high\": {high}}}\n"
         )
     });
@@ -249,23 +336,23 @@ fn two_owners_that_overlap_in_part_give_the_sums_and_quantiles_worked_by_hand() 
             ("shape.buffer_bytes", 16384),
             ("owners.1.cpu", 5),
             ("owners.1.share_ppm", 249_999),
-            ("phases.0.begin_us", 5_000_360),
-            ("phases.0.end_us", 5_003_600),
-            ("phases.0.owners.0.bytes", 8 << 20),
-            ("phases.0.owners.1.bytes", 6 << 20),
-            ("phases.0.owners.1.bytes_per_s", 1_941_807_407),
-            ("phases.0.bytes", 14 << 20),
-            ("phases.0.bytes_per_s", 4_530_883_950),
-            ("phases.1.owners.0.bytes_per_s", 2_097_529),
-            ("phases.1.owners.1.bytes_per_s", 2_099_577),
-            ("phases.2.owners.0.bytes", 9 << 20),
-            ("phases.2.owners.1.bytes", 7 << 20),
+            ("phases.0.begin_us", 5_000_357),
+            ("phases.0.end_us", 5_003_570),
+            ("phases.0.owners.0.bytes", 6_299_648),
+            ("phases.0.owners.1.bytes", 5_246_976),
+            ("phases.0.owners.1.bytes_per_s", 1_633_045_751),
+            ("phases.0.bytes", 11_546_624),
+            ("phases.0.bytes_per_s", 3_593_720_510),
+            ("phases.1.owners.0.bytes_per_s", 1_889_977),
+            ("phases.1.owners.1.bytes_per_s", 1_892_435),
+            ("phases.2.owners.0.bytes", 6_303_744),
+            ("phases.2.owners.1.bytes", 5_251_072),
             ("latency.count", 9),
             ("latency.submit_us.p99.value", 50_000),
             ("latency.intended_us.p99.value", 50_004),
             ("phases.1.latency.hits.count", 7),
             ("phases.1.latency.hits.intended_us.p50.value", 284),
-            ("phases.1.latency.large_hits.count", 6),
+            ("phases.1.latency.large_hits.count", 4),
             ("phases.1.latency.large_hits.submit_us.p99.value", 280),
             ("phases.1.latency.fills.count", 2),
             ("phases.1.latency.fills.intended_us.p99.value", 1_184),
@@ -275,17 +362,19 @@ fn two_owners_that_overlap_in_part_give_the_sums_and_quantiles_worked_by_hand() 
     );
     let text = |text: &str| Value::Text(text.to_owned());
     let samples = sha256::hex(case.units[1].samples.as_bytes());
+    let digest = sha256::hex(workload("ebs").as_bytes());
     let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id").expect("the boot ID");
     for (path, value) in [
         ("boot_id", text(boot.trim())),
         ("run", text("made-run-1")),
-        ("kind", text("made")),
+        ("kind", text("ebs")),
         ("class", text("baseline")),
         ("commit", text(COMMIT)),
         ("executable_sha256", text(&sha256::hex(b"executable"))),
         ("tools_sha256", text(&sha256::hex(b"tools"))),
-        ("workload_sha256", text(&sha256::hex(WORKLOAD.as_bytes()))),
+        ("workload_sha256", text(&digest)),
         ("owners.0.serial", text(FIRST)),
+        ("phases.0.owners.0.serial", text(FIRST)),
         ("owners.1.namespace", text("nvme5n1")),
         ("owners.1.samples_sha256", text(&samples)),
         ("owners.0.clock", Value::Null),
@@ -302,13 +391,24 @@ fn two_owners_that_overlap_in_part_give_the_sums_and_quantiles_worked_by_hand() 
     let product = fs::read_to_string("/sys/devices/virtual/dmi/id/product_name");
     let product = product.map_or(Value::Null, |name| text(name.trim()));
     assert_eq!(*at(&record, "instance_type"), product);
-    let lines = MEASURES.lines().map(|line| line.strip_prefix("MEASURE "));
+    let mut words = vec!["measure-judge".into(), "samples".into()];
+    words.extend([
+        "--workload".into(),
+        case.scratch.0.join("workload.json").into(),
+    ]);
+    words.extend([
+        "--samples".into(),
+        case.units[1].dir.join("cell-samples").into(),
+    ]);
+    let (code, judged, _) = ended(started(&words));
+    let lines = judged.lines().map(|line| line.strip_prefix("MEASURE "));
     let lines = lines.map(|line| parse(line.expect("a line").as_bytes()).expect("one object"));
-    let lines = lines.collect();
+    let lines: Vec<Value> = lines.collect();
+    assert_eq!((code, lines.is_empty()), (Some(0), false));
     assert_eq!(*at(&record, "owners.1.measures"), Value::Array(lines));
-    let target = "made.fill-throughput";
+    let target = "ebs.fill-throughput";
     assert_eq!(*at(&record, "owners.0.measures.1.target"), text(target));
-    numbers(&record, &[("owners.0.measures.1.value", 1_823_610_434)]);
+    numbers(&record, &[("owners.0.measures.1.value", 1_378_478_774)]);
     let note = "phase saturation: 1 refused and 0 error rows count for no measure";
     let Value::Array(notes) = at(&record, "owners.0.notes") else {
         panic!("the notes are no list");
@@ -317,32 +417,93 @@ fn two_owners_that_overlap_in_part_give_the_sums_and_quantiles_worked_by_hand() 
 }
 
 #[test]
-fn a_third_owner_joins_the_sums_and_is_held_to_the_first() {
-    let mut case = Case::new();
-    let third = Unit::new(&case.scratch.0, "vol0c3", 7, shifted(SAMPLES, 180));
-    case.units.push(third);
-    case.owners = "3";
-    case.write();
-    let (code, out, err, _) = case.run();
-    assert_eq!((code, err.as_str()), (Some(0), ""));
-    for line in [
-        "made.load-throughput\", \"value\": 6472691358,",
-        "made.steady-delivered-ppm\", \"value\": 833483,",
-    ] {
-        assert!(out.contains(line), "{line}: {out}");
+fn a_third_owner_bounds_the_window_joins_the_sums_and_is_held_to_each_other() {
+    for order in [[0, 2, 1], [1, 2, 0]] {
+        let mut case = Case::new();
+        case.third(7, 180);
+        let mut units: Vec<Option<Unit>> = case.units.drain(..).map(Some).collect();
+        case.units = order.map(|at| units[at].take().expect("a unit")).into();
+        case.write();
+        let (code, out, err, record) = case.run();
+        assert_eq!((code, err.as_str()), (Some(0), ""), "{order:?}");
+        for line in [
+            "ebs.load-throughput\", \"value\": 5226766262,",
+            "ebs.steady-delivered-ppm\", \"value\": 933374,",
+        ] {
+            assert!(out.contains(line), "{line}: {out}");
+        }
+        numbers(
+            &record,
+            &[
+                ("phases.0.begin_us", 5_000_357),
+                ("phases.0.end_us", 5_003_570),
+                ("latency.count", 14),
+            ],
+        );
     }
-    refused("doubled", "vol0c3", "that of the unit vol0a1", |case| {
-        let third = Unit::new(&case.scratch.0, "vol0c3", 2, SAMPLES.to_owned());
-        case.units.push(third);
-        case.owners = "3";
+    refused("doubled", THIRD, "that of the unit vol0a1", |case| {
+        case.third(2, 0)
     });
+    let reason = "its owner processor is that of the unit vol0b2";
+    refused("doubled", THIRD, reason, |case| {
+        case.third(5, 0);
+        set(&mut case.units[2].identity, "namespace", "\"nvme9n1\"");
+    });
+    let mut case = Case::new();
+    case.third(7, 0);
+    case.write();
+    case.units[2].dir = case.scratch.0.join("link");
+    symlink(&case.units[1].dir, &case.units[2].dir).expect("the link is made");
+    let reason = "its directory is that of the unit vol0b2";
+    held(&case, "doubled", THIRD, reason);
 }
 
 #[test]
-fn a_record_is_refused_by_its_run_ahead_of_its_exit_and_of_every_samples_file() {
-    refused("stale", SECOND, "run \"another\"", |case| {
-        case.units[0].samples = SAMPLES.replacen("\"hit\"", "\"mismatched\"", 1);
-        set(&mut case.units[1].record, "run", "\"another\"");
+fn a_row_that_failed_inside_a_window_counts_in_no_sum() {
+    for outcome in ["\"refused\"", "\"error\""] {
+        let mut case = Case::new();
+        case.units[0].samples = samples("ebs").replace("\"refused\"", outcome);
+        case.write();
+        let (code, _, err, record) = case.run();
+        assert_eq!((code, err.as_str()), (Some(0), ""), "{outcome}");
+        numbers(
+            &record,
+            &[
+                ("phases.1.end_us", 7_667_010),
+                ("phases.1.owners.0.bytes", 3_149_824),
+                ("phases.1.latency.fills.count", 2),
+                ("phases.2.owners.0.bytes", 6_303_744),
+                ("delivered.requests", 10),
+            ],
+        );
+    }
+}
+
+#[test]
+fn a_record_is_refused_by_the_call_s_words_ahead_of_its_exit_and_of_every_samples_file() {
+    let digest = format!("\"{}\"", sha256::hex(b"another"));
+    for (key, value) in [
+        ("run", "\"another\""),
+        ("cycle", "4"),
+        ("commit", "\"1123456789abcdef0123456789abcdef01234567\""),
+        ("executable_sha256", digest.as_str()),
+    ] {
+        for exit in ["0", "1"] {
+            refused(
+                "stale",
+                FIRST,
+                &format!("cell-record reads {key} "),
+                |case| {
+                    for unit in &mut case.units {
+                        set(&mut unit.record, key, value);
+                        set(&mut unit.record, "exit", exit);
+                    }
+                },
+            );
+        }
+    }
+    refused("missing", SECOND, "reads exit 1", |case| {
+        case.units[0].samples = changed(SAMPLES, "\"hit\"", "\"mismatched\"");
         set(&mut case.units[1].record, "exit", "1");
     });
 }
@@ -366,89 +527,213 @@ fn held(case: &Case, word: &str, serial: &str, reason: &str) {
     assert_eq!(*at(&record, "refusal.word"), text(word));
     assert_eq!(*at(&record, "refusal.serial"), text(serial));
     numbers(&record, &[("form", 1), ("exit", 1), ("cycle", 3)]);
-    assert_eq!(*at(&record, "kind"), text("made"));
-    assert_eq!(*at(&record, "phases"), Value::Array(Vec::new()));
-    assert_eq!(*at(&record, "latency"), Value::Null);
+    assert_eq!(*at(&record, "kind"), text(case.kind));
+    for list in ["owners", "phases"] {
+        assert_eq!(*at(&record, list), Value::Array(Vec::new()));
+    }
+    for key in [
+        "class",
+        "seed",
+        "tools_sha256",
+        "shape",
+        "bytes",
+        "latency",
+        "delivered",
+    ] {
+        assert_eq!(*at(&record, key), Value::Null, "{key}");
+    }
 }
 
+fn cells<const N: usize>(row: &str) -> [&str; N] {
+    let cells: Vec<&str> = row.split(" | ").collect();
+    cells.try_into().expect("a row of the table")
+}
+
+const PREFLIGHT: &str = r#"missing | cell-record | measures | 0 | no judged line
+missing | cell-record | measures | "8" | no whole number as the member measures
+missing | cell-record | generator | "9" for 249999 | no whole number as the member share_ppm
+missing | cell-record | cycle | "3" | as the member cycle
+missing | cell-record | run | null | as the member run
+missing | cell-identity | form | null | as the member form
+missing | cell-record | limit | "passed" | reads exit 0 with the limit "passed"
+missing | cell-record | cut | "clock" | reads exit 0 with the cut "clock"
+missing | cell-record | kernel_read | null | no text as the member kernel_read
+missing | cell-record | class | "made" | no known class as the member class
+missing | cell-record | tools_sha256 | "made" | no SHA-256 as the member tools_sha256
+missing | cell-record | shape | 256 for 0 | read_ahead
+missing | cell-record | shape | "made" for "read_ahead" | made
+missing | cell-record | shape | "g for "4 | no SHA-256 as the member sha256
+missing | cell-identity | namespace | "nvme 2n1" | no name of letters and digits
+missing | cell-identity | namespace | "" | no name of letters and digits
+another-drive | cell-identity | serial | "vol0c3" | names the drive "vol0c3"
+stale | cell-identity | cycle | 2 | cell-identity reads cycle 2
+stale | cell-identity | run | "another" | cell-identity reads run "another"
+unlike | cell-identity | form | 2 | cell-identity reads form 2
+unlike | cell-identity | bytes | 4096 | cell-identity reads bytes 4096
+generator | cell-record | generator | null | states no generator
+generator | cell-record | generator | 9660739 for 2660739 | that its members do not give"#;
+
 #[test]
-fn each_word_refuses_a_made_unit_by_its_serial_and_gives_no_line() {
-    let record = |key: &'static str, value: &'static str| {
-        move |case: &mut Case| set(&mut case.units[1].record, key, value)
-    };
-    let identity = |key: &'static str, value: &'static str| {
-        move |case: &mut Case| set(&mut case.units[1].identity, key, value)
-    };
-    refused("missing", SECOND, "exit 1 with the cut \"limit\"", |case| {
-        set(&mut case.units[1].record, "exit", "1");
-        set(&mut case.units[1].record, "cut", "\"limit\"");
-    });
-    refused("missing", SECOND, "no judged line", record("measures", "0"));
-    let text = record("measures", "\"8\"");
-    refused(
-        "missing",
-        SECOND,
-        "no whole number as the member measures",
-        text,
+fn each_word_of_the_preflight_refuses_a_made_unit_by_its_serial_and_gives_no_line() {
+    let joined = changed(
+        SHAPE,
+        "\"read_ahead\"",
+        "\"write_join\":4096,\"read_ahead\"",
     );
-    let text = record("generator", "{\"share_ppm\":\"9\"}");
-    refused(
-        "missing",
-        SECOND,
-        "no whole number as the member share_ppm",
-        text,
-    );
-    refused(
-        "missing",
-        SECOND,
-        "no boolean as the member shape_selected",
-        |case| {
-            let stated = ("shape_selected", "\"true\"".to_owned());
-            case.units[1].record.push(stated);
-        },
-    );
+    for row in PREFLIGHT.lines() {
+        let [word, file, key, value, reason] = cells(row);
+        let value = match (key, value.split_once(" for ")) {
+            ("shape", Some((to, from))) => changed(SHAPE, from, to),
+            ("generator", Some((to, from))) => changed(GENERATOR, from, to),
+            _ => value.to_owned(),
+        };
+        refused(word, FIRST, reason, |case| {
+            for unit in &mut case.units {
+                let held = match file {
+                    "cell-record" => &mut unit.record,
+                    _ => &mut unit.identity,
+                };
+                set(held, key, &value);
+            }
+        });
+    }
+    let bound = changed(GENERATOR, "2660739", "2660740");
+    let bound = changed(&bound, "249999", "250000");
+    let none = changed(&changed(GENERATOR, "6305472", "0"), "249999", "0");
+    for (reason, held) in [
+        ("bound of 250000", bound),
+        ("that its members do not give", none),
+    ] {
+        refused("generator", FIRST, reason, |case| {
+            set(&mut case.units[0].record, "generator", &held);
+        });
+    }
     refused("missing", SECOND, "lacks the member seed", |case| {
         case.units[1].record.retain(|(key, _)| *key != "seed");
     });
-    refused("doubled", "vol-0a1", "its serial", |case| {
-        case.units[1].named = "vol-0a1".to_owned();
-        set(&mut case.units[1].identity, "serial", "\"vol0a1\"");
-    });
-    let namespace = identity("namespace", "\"nvme2n1\"");
-    refused("doubled", SECOND, "its namespace", namespace);
-    let cpus = record("cpus", "{\"owner\":2,\"recovery\":3}");
-    refused("doubled", SECOND, "its owner processor", cpus);
-    let serial = identity("serial", "\"vol0c3\"");
-    refused("another-drive", SECOND, "vol0c3", serial);
+    let text = ("shape_selected", "\"true\"".to_owned());
     refused(
-        "stale",
+        "missing",
         SECOND,
-        "cell-identity reads cycle 2",
-        identity("cycle", "2"),
+        "form of clock or shape_selected",
+        |case| {
+            case.units[1].record.push(text);
+        },
     );
+    refused("missing", SECOND, "with the unsynced \"made\"", |case| {
+        case.units[1]
+            .record
+            .push(("unsynced", "\"made\"".to_owned()));
+    });
+    let reason = "reads exit 1 with the judge \"late\" with the limit \"passed\"";
+    refused("missing", SECOND, reason, |case| {
+        set(&mut case.units[1].record, "exit", "1");
+        set(&mut case.units[1].record, "judge", "\"late\"");
+        set(&mut case.units[1].record, "limit", "\"passed\"");
+        set(&mut case.units[1].record, "generator", "null");
+    });
+    refused("unlike", SECOND, "in shape", |case| {
+        set(&mut case.units[1].record, "shape", "null");
+    });
+    refused("unlike", SECOND, "in shape", |case| {
+        set(&mut case.units[1].record, "shape", &joined);
+    });
+    refused("doubled", SECOND, "its namespace", |case| {
+        set(&mut case.units[1].identity, "namespace", "\"nvme2n1\"");
+    });
+    refused("doubled", SECOND, "its owner processor", |case| {
+        set(
+            &mut case.units[1].record,
+            "cpus",
+            "{\"owner\":2,\"recovery\":3}",
+        );
+    });
+    refused("unlike", FIRST, "cell-identity reads bytes", |case| {
+        case.units.truncate(1);
+        case.owners = "1";
+        set(&mut case.units[0].identity, "bytes", "4096");
+    });
+}
+
+const WRITTEN: &str = r#"cell-record reads run | made-run-1 | made-run-2
+cell-record reads seed 6 and not 5 | "seed":6 | "seed":5
+line 3 | "acked" | "hit"
+mismatched | "hit" | "mismatched"
+of the tape | "get",4, | "get",5,
+phase load holds a row | "fill",2,1048576 | "fill",2,4096
+phase steady holds a row | 7000284,"get",0,1048576 | 7000284,"get",0,4096
+phase restart holds a row | 9950560,"get",0,1048576 | 9950560,"get",0,1
+phase refill holds a row | 12401700,"fill",2,1048576 | 12401700,"fill",2,1
+phase load holds a fill | "acked" | "refused"
+phase load holds a fill | "acked" | "error"
+phase load ends elsewhere | "end_us":5003570 | "end_us":5003571
+phase steady ends elsewhere | "end_us":7667010 | "end_us":7667011
+phase restart ends elsewhere | "end_us":11867000 | "end_us":11867001
+phase refill ends elsewhere | "end_us":12403360 | "end_us":12403361"#;
+
+#[test]
+fn a_samples_file_that_no_whole_run_of_the_record_writes_is_refused_as_judge() {
+    let whole = samples("ebs");
+    let ended = whole
+        .split_once("{\"phase\":\"refill\",\"begin_us\"")
+        .expect("a refill")
+        .0;
+    let refill = whole.strip_prefix(ended).expect("the refill's text");
+    let late = refill.replace("12403360", "13400040");
+    let short = changed(
+        &whole,
+        "[8900000,8900000,9100000,\"get\",7,4096,\"hit\"]\n",
+        "",
+    );
+    let last = "[8900000,8900000,9100000,\"get\",1,1048576,\"hit\"]\n";
+    let short = changed(&short, last, "");
+    let short = changed(&short, "\"end_us\":9100000", "\"end_us\":8900000");
+    let rows = WRITTEN.lines().map(|row| {
+        let [reason, from, to] = cells(row);
+        (reason, changed(&whole, from, to))
+    });
+    let made = [
+        ("phase saturation ends elsewhere", short),
+        ("phase refill ends at or behind", format!("{ended}{late}")),
+    ];
+    for (reason, text) in rows.chain(made) {
+        refused("judge", "vol-0b2", reason, |case| {
+            case.units[1].named = "vol-0b2".to_owned();
+            case.units[1].samples = text;
+        });
+    }
     refused("stale", SECOND, "monotonic clock", |case| {
-        case.units[1].samples = shifted(SAMPLES, 1 << 60);
+        case.units[1].samples = shifted(&samples("ebs"), 1 << 60);
     });
-    refused("unlike", SECOND, "in bytes", identity("bytes", "4096"));
-    refused("generator", SECOND, "no share", record("generator", "null"));
-    let bound = record("generator", "{\"share_ppm\":250000}");
-    refused("generator", SECOND, "bound of 250000", bound);
-    refused("generator", FIRST, "bound of 249999", |case| {
-        case.extra = vec!["--generator-ppm", "249999"];
-    });
-    refused("judge", SECOND, "another run or seed", |case| {
-        case.units[1].samples = SAMPLES.replacen("made-run-1", "made-run-2", 1);
-    });
-    refused("unlike", SECOND, "in shape", record("shape", "null"));
-    refused("judge", SECOND, "line 3", |case| {
-        case.units[1].samples = SAMPLES.replacen("\"acked\"", "\"hit\"", 1);
-    });
-    refused("judge", SECOND, "mismatched", |case| {
-        case.units[1].samples = SAMPLES.replacen("\"hit\"", "\"mismatched\"", 1);
-    });
-    refused("judge", SECOND, "of the tape", |case| {
-        case.units[1].samples = SAMPLES.replacen("\"get\",4,", "\"get\",5,", 1);
-    });
+}
+
+#[test]
+fn a_saturation_closes_at_the_later_of_its_cutoff_and_its_last_row_and_is_the_generator_s() {
+    let row = "[8900000,8900000,9100000,\"get\",";
+    let ahead = changed(&samples("ebs"), &format!("{row}7,4096,\"hit\"]\n"), "");
+    let ahead = changed(&ahead, &format!("{row}1,1048576,\"hit\"]\n"), "");
+    let behind = samples("ebs").replace("9100000", "9200000");
+    let generator = |hits: &str, compared: &str, span: &str, share: &str| {
+        let text = changed(GENERATOR, "6303744", hits);
+        let text = changed(&text, "6305472", compared);
+        let text = changed(&text, "\"span_us\":1000000", &format!("\"span_us\":{span}"));
+        changed(&text, "249999", share)
+    };
+    for (samples, held) in [
+        (ahead, generator("5251072", "5252480", "1000000", "208250")),
+        (behind, generator("6303744", "6305472", "1100000", "227272")),
+    ] {
+        let mut case = Case::new();
+        case.units[0].samples = samples;
+        set(&mut case.units[0].record, "generator", &held);
+        case.write();
+        let (code, _, err, _) = case.run();
+        assert_eq!((code, err.as_str()), (Some(0), ""));
+        let mut case = Case::new();
+        set(&mut case.units[0].record, "generator", &held);
+        case.write();
+        self::held(&case, "generator", FIRST, "than its saturation");
+    }
 }
 
 #[test]
@@ -469,7 +754,8 @@ fn every_key_that_the_merge_compares_is_refused_where_one_unit_holds_another_val
             "cycle" => ("stale", "4"),
             "form" => ("unlike", "2"),
             "seed" => ("unlike", "5"),
-            "kind" | "class" => ("unlike", "\"another\""),
+            "kind" => ("unlike", "\"another\""),
+            "class" => ("unlike", "\"noise\""),
             "shape" => ("unlike", shape.as_str()),
             _ => ("unlike", digest.as_str()),
         };
@@ -480,67 +766,144 @@ fn every_key_that_the_merge_compares_is_refused_where_one_unit_holds_another_val
 }
 
 #[test]
-fn files_that_are_absent_doubled_or_of_another_boot_are_refused() {
+fn a_volume_id_reads_alike_with_and_without_its_hyphen_for_a_volume_kind_alone() {
+    refused("doubled", FIRST, "its serial", |case| {
+        case.units[1].named = FIRST.to_owned();
+        set(&mut case.units[1].identity, "serial", "\"vol-0a1\"");
+    });
+    let mut case = Case::of("nvme");
+    case.units[1].named = "vol-0b2".to_owned();
+    case.write();
+    held(
+        &case,
+        "another-drive",
+        "vol-0b2",
+        "names the drive \"vol0b2\"",
+    );
+    let mut case = Case::of("nvme");
+    case.units[1].named = "vol-0a1".to_owned();
+    set(&mut case.units[1].identity, "serial", "\"vol-0a1\"");
+    case.write();
+    let (code, _, err, record) = case.run();
+    assert_eq!((code, err.as_str()), (Some(0), ""));
+    for (path, serial) in [("owners.0.serial", FIRST), ("owners.1.serial", "vol-0a1")] {
+        assert_eq!(*at(&record, path), Value::Text(serial.to_owned()));
+    }
+}
+
+fn booted() -> u64 {
+    let stat = fs::read_to_string("/proc/stat").expect("the kernel's counts");
+    let booted = stat.lines().find_map(|line| line.strip_prefix("btime "));
+    booted.and_then(|at| at.parse().ok()).expect("a boot time")
+}
+
+fn aged(path: &Path) {
+    let file = File::open(path).expect("the file opens");
+    let before = UNIX_EPOCH + Duration::from_secs(booted() - 1);
+    file.set_modified(before).expect("the time is set");
+}
+
+#[test]
+fn a_file_that_is_absent_a_link_or_doubled_or_a_record_of_another_boot_is_refused() {
     let mut case = Case::new();
     case.write();
     for name in ["cell-samples", "cell-identity", "cell-record"] {
-        fs::remove_file(case.units[1].dir.join(name)).expect("the file goes");
+        let (path, moved) = (case.units[1].dir.join(name), case.scratch.0.join(name));
+        fs::rename(&path, &moved).expect("the file moves");
         held(&case, "missing", SECOND, name);
-        fs::remove_file(case.scratch.0.join("host-record")).expect("the record goes");
+        symlink(&moved, &path).expect("the link is made");
+        held(&case, "missing", SECOND, name);
+        fs::remove_file(&path).expect("the link goes");
+        fs::rename(&moved, &path).expect("the file returns");
     }
-    let mut case = Case::new();
-    case.write();
     let copied = case.units[1].dir.join("cell-samples");
-    fs::write(copied, SAMPLES).expect("another owner's samples");
-    held(&case, "judge", SECOND, "another SHA-256");
+    fs::write(copied, samples("ebs")).expect("another owner's samples");
+    held(&case, "judge", SECOND, "cell-record reads samples_sha256");
     let mut case = Case::new();
     case.write();
     let link = case.scratch.0.join("link");
-    std::os::unix::fs::symlink(&case.units[0].dir, &link).expect("the link is made");
+    symlink(&case.units[0].dir, &link).expect("the link is made");
     case.units[1].dir = link;
     held(&case, "doubled", SECOND, "its directory");
     let mut case = Case::new();
     case.write();
-    let stat = fs::read_to_string("/proc/stat").expect("the kernel's counts");
-    let booted = stat.lines().find_map(|line| line.strip_prefix("btime "));
-    let booted: u64 = booted.and_then(|at| at.parse().ok()).expect("a boot time");
-    let record = File::open(case.units[1].dir.join("cell-record")).expect("the record opens");
-    let before = UNIX_EPOCH + Duration::from_secs(booted - 1);
-    record.set_modified(before).expect("the time is set");
-    held(&case, "stale", SECOND, "ahead of this boot");
+    aged(&case.units[1].dir.join("cell-record"));
+    let reason = format!(
+        "modified at {}, ahead of this boot at {}",
+        booted() - 1,
+        booted()
+    );
+    held(&case, "stale", SECOND, &reason);
+}
+
+#[test]
+fn a_namespace_that_an_earlier_boot_claimed_is_null_and_doubles_no_drive() {
+    let mut case = Case::new();
+    set(&mut case.units[1].identity, "namespace", "\"nvme2n1\"");
+    case.write();
+    aged(&case.units[1].dir.join("cell-identity"));
+    let (code, _, err, record) = case.run();
+    assert_eq!((code, err.as_str()), (Some(0), ""));
+    let first = Value::Text("nvme2n1".to_owned());
+    assert_eq!(*at(&record, "owners.0.namespace"), first);
+    assert_eq!(*at(&record, "owners.1.namespace"), Value::Null);
 }
 
 #[test]
 fn a_count_of_units_other_than_the_owners_is_refused_as_missing() {
-    for owners in ["1", "3"] {
+    for (owners, named) in [("1", 2), ("3", 2), ("0", 0)] {
         let mut case = Case::new();
+        case.units.truncate(named);
         case.write();
         case.owners = owners;
         let (code, out, err, record) = case.run();
-        let said =
-            format!("measure-host: missing no unit: the call names 2 units and {owners} owners\n");
-        assert_eq!(
-            (code, out.as_str(), err.as_str()),
-            (Some(1), "", said.as_str())
-        );
+        let named = format!("the call names {named} units and {owners} owners");
+        let said = format!("measure-host: missing no unit: {named}\n");
+        let got = (code, out.as_str(), err.as_str());
+        assert_eq!(got, (Some(1), "", said.as_str()));
         assert_eq!(*at(&record, "refusal.serial"), Value::Null);
     }
 }
 
 #[test]
 fn a_window_of_nine_tenths_passes_and_one_microsecond_less_reads_apart() {
-    refused("apart", SECOND, "in phase load", |case| {
-        case.units[1].samples = shifted(SAMPLES, 361);
-    });
-    refused("apart", SECOND, "in phase load", |case| {
-        case.units[1].samples = shifted(SAMPLES, 20_000_000);
-    });
+    let mut case = Case::new();
+    case.units[1].samples = shifted(&samples("ebs"), 357);
+    case.write();
+    let (code, _, err, record) = case.run();
+    assert_eq!((code, err.as_str()), (Some(0), ""));
+    let window = [
+        ("phases.0.begin_us", 5_000_357),
+        ("phases.0.end_us", 5_003_570),
+    ];
+    numbers(&record, &window);
+    for by in [358, 3_571] {
+        refused("apart", "vol-0b2", "in phase load", |case| {
+            case.units[1].named = "vol-0b2".to_owned();
+            case.units[1].samples = shifted(&samples("ebs"), by);
+        });
+    }
+}
+
+#[test]
+fn a_generator_s_share_under_the_bound_passes_and_one_at_it_does_not() {
+    let mut case = Case::new();
+    case.extra = vec!["--generator-ppm", "250000"];
+    case.write();
+    let (code, _, err, _) = case.run();
+    assert_eq!((code, err.as_str()), (Some(0), ""));
+    case.extra = vec!["--generator-ppm", "249999"];
+    held(&case, "generator", FIRST, "bound of 249999");
 }
 
 #[test]
 fn an_owner_that_ends_no_byte_of_a_phase_reads_idle() {
-    refused("idle", SECOND, "in phase saturation", |case| {
-        let opened = "{\"phase\":\"saturation\",\"begin_us\":8100360}";
+    refused("idle", "vol-0b2", "in phase saturation", |case| {
+        case.units[1].named = "vol-0b2".to_owned();
+        let none = changed(GENERATOR, "6303744", "0");
+        let none = changed(&changed(&none, "6305472", "0"), "249999", "0");
+        set(&mut case.units[1].record, "generator", &none);
+        let opened = "{\"phase\":\"saturation\",\"begin_us\":8100357}";
         let samples = case.units[1].samples.split_once(opened);
         let (ahead, behind) = samples.expect("the phase opens");
         let (rows, rest) = behind.split_once('{').expect("the phase closes");
@@ -550,11 +913,11 @@ fn an_owner_that_ends_no_byte_of_a_phase_reads_idle() {
 }
 
 #[test]
-fn an_entry_at_the_record_exits_2_unchanged_and_lines_not_written_exit_3_with_the_record() {
+fn an_entry_at_the_record_exits_2_unchanged_and_a_write_that_fails_exits_3() {
     let mut case = Case::new();
     case.write();
     let record = case.scratch.0.join("host-record");
-    let mut full = case.command(&record);
+    let mut full = started(&case.words(&record));
     let sink = File::options().write(true).open("/dev/full");
     full.stdout(sink.expect("/dev/full opens"))
         .stderr(Stdio::piped());
@@ -565,10 +928,65 @@ fn an_entry_at_the_record_exits_2_unchanged_and_lines_not_written_exit_3_with_th
     assert!(err.contains("the lines are not written whole"), "{err}");
     let written = fs::read(&record).expect("the record stands");
     numbers(&parse(&written).expect("whole"), &[("exit", 0)]);
-    let output = bounded(case.command(&record), WITHIN);
-    assert_eq!(
-        (output.status.code(), output.stdout.as_slice()),
-        (Some(2), &b""[..])
-    );
+    let (code, out, _) = ended(started(&case.words(&record)));
+    assert_eq!((code, out.as_str()), (Some(2), ""));
     assert_eq!(fs::read(&record).expect("the record stands"), written);
+    let absent = case.scratch.0.join("absent/host-record");
+    let (code, out, err) = ended(started(&case.words(&absent)));
+    assert_eq!((code, out.as_str()), (Some(3), ""), "{err}");
+    assert_eq!(err.lines().count(), 1, "{err}");
+    assert!(err.contains("the record is not written"), "{err}");
+}
+
+const FAULTS: &str = r#"--unit | made | --unit takes DIR=SERIAL
+--unit | =vol0a1 | --unit takes DIR=SERIAL
+--unit | made= | --unit takes DIR=SERIAL
+--owners | 02 | --owners takes a whole number
+--cycle | +3 | --cycle takes a whole number
+--run | made run | --run takes 1 to 64
+--commit | 0123456 | --commit takes 40
+--executable | made | --executable takes a lowercase SHA-256
+--workload | /absent | /absent
+--owners | without it | --owners is missing
+--run | without it | --run is missing
+--cycle | without it | --cycle is missing
+--workload | without it | --workload is missing
+--commit | without it | --commit is missing
+--executable | without it | --executable is missing
+--record | without it | --record is missing
+--generator-ppm | more 0 | --generator-ppm takes 1 to 1000000
+--generator-ppm | more 1000001 | --generator-ppm takes 1 to 1000000
+--owners | more 2 | "--owners" repeats
+--made | more 2 | unknown argument "--made""#;
+
+#[test]
+fn a_faulty_call_exits_2_by_its_reason_and_writes_no_record() {
+    let mut case = Case::new();
+    case.units[0].dir = case.scratch.0.join("a=b");
+    case.write();
+    assert_eq!(case.run().0, Some(0));
+    let record = case.scratch.0.join("host-record");
+    let words = case.words(&record);
+    let after = |flag: &str| {
+        let at = words.iter().position(|word| word == flag);
+        at.expect("the call holds the flag") + 1
+    };
+    let mut faults = vec![(vec!["measure-host".into()], "the first word is not judge")];
+    for row in FAULTS.lines() {
+        let [flag, value, reason] = cells(row);
+        let mut faulty = words.clone();
+        match value.split_once(' ') {
+            Some(("more", value)) => faulty.extend([flag.into(), value.into()]),
+            Some(("without", _)) => drop(faulty.drain(after(flag) - 1..=after(flag))),
+            _ => faulty[after(flag)] = value.into(),
+        }
+        faults.push((faulty, reason));
+    }
+    for (faulty, reason) in faults {
+        let (code, out, err) = ended(started(&faulty));
+        let first = err.lines().next().unwrap_or_default();
+        assert!(first.contains(reason), "{reason}: {err}");
+        assert_eq!((code, out.as_str()), (Some(2), ""), "{reason}");
+        assert!(record.symlink_metadata().is_err(), "{reason}");
+    }
 }
