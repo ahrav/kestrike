@@ -1,6 +1,6 @@
 # TLA+ models
 
-Five models check Kestrike's protocols at finite bounds.
+Six models check Kestrike's protocols at finite bounds.
 [Lifecycle.tla](Lifecycle.tla) composes one remote PUT with one GET of the
 published record. [Identity.tla](Identity.tla) models the identities of the
 owner's request namespace and the client's board.
@@ -8,8 +8,10 @@ owner's request namespace and the client's board.
 and its recovery. [Device.tla](Device.tla) models the identity of the device
 behind one single-reach shard across enrollments, substitutions and
 generation changes. [LossFence.tla](LossFence.tla) models the loss flip of
-one shard behind the loss fence of two zone reconcilers. Each model's
-section below states its invariants, bounds and cases.
+one shard behind the loss fence of two zone reconcilers.
+[Reopen.tla](Reopen.tla) models repeated single-reach starts and the cold
+branch's journal clear and RESET. Each model's section below states its
+invariants, bounds and cases.
 
 ## Finite verification suite
 
@@ -83,15 +85,14 @@ holds a double quote and is longer than 65,536 characters of the decoded
 log. A
 trace whose last header TLC never printed reads as the header before it; the
 rule establishes the action of the last header in the log, not that the
-trace is complete. A liveness case or a case whose
-outcome is a temporal-property violation declares no `ends`: its
-counterexample is a lasso, and the runner refuses such a declaration. For the
-loss fence's temporal controls the runner and the judge also need TLC's
-back-to-state line as the last header candidate of the trace's block, naming
-a state of that trace: a trace that stutters, or one with no such line, gives
-no credit. The temporal controls of the other models take credit from the
-declared outcome and exit status alone. Re-run the
-entire suite when the checker changes.
+trace is complete. A liveness case or a case whose outcome is a temporal
+violation declares no `ends`: its counterexample cycles. Temporal
+violations of `LossFence` and
+`Reopen` also require TLC's back-to-state line as the last header candidate
+of the trace block, naming a state in that trace. A stuttering trace or a
+trace missing that line earns no credit. The other temporal violation cases
+use the declared outcome and exit status. Re-run the entire suite when the
+checker changes.
 
 TLC prints each coverage line of an action as `distinct:generated`: the
 distinct states the action found, then the states it generated. The first
@@ -132,8 +133,8 @@ derives from each completing case's retained `tlc.log` with the pin and
 refuses a difference as an outcome mismatch. A violation case pins no count.
 An invariant, action-property or deadlock violation stops an eight-worker
 search at the moment one worker finds it, so its count depends on the run;
-the five temporal-property controls run their final check on the whole graph,
-and they pin no count because the rule covers every violation. A count sees
+cases that select final liveness checking explore the whole graph before
+that check. A violation case pins no count. A count sees
 states: a guard edit that removes transitions between states that stay
 reachable keeps it, and so does an added fairness conjunct.
 
@@ -1791,3 +1792,96 @@ seconds over all of them but `first-listing-a-tick-later`, on graphs one
 percent smaller than these: `loss-fence` about 1,910 (75,671,503 classes of
 states), `loss-fence-turning` about 4,040 (153,041,813), and each other case
 under 230.
+
+## Reopening one device
+
+[Reopen.tla](Reopen.tla) follows one single-reach owner. At `E = 0` it creates
+its local hold and enrolls before its bump. At `E > 0` a restart first checks
+for a checkpoint under the hold. The fresh confirmation or the restart bump
+must acknowledge an unnamed record before the hold is released. The model
+keeps the hold, enrollment, label, root slots and checkpoint name across
+stops. The volatile record basis and survey evidence are fresh on each start.
+
+An unanswered conditional write can take effect, leave the old value, or
+settle later. The old value covers a request that did not land and one that
+was never sent. One outstanding late request can commit only at its original
+version. A late bump can invalidate a new start's read, or a newer successful
+write can make the late bump stale. `ReopenNoLateCommit` and
+`ReopenNoLateRefusal` witness both orders. `ReopenNoThreeStops` witnesses
+three stops followed by cold Live at the epoch bound.
+
+`Reopens` requires every reachable non-Live configuration to reach Live
+under `FairSpec`. `AdmissionPath` checks entry to Live: a verifying name opens
+warm, and cold admission follows an unnamed record. A nonverifying name in
+this model is a refusal eligible for the exact-version fallback drop. The
+attempt that drops it exits; a later start takes the cold path. A pending
+label before the first root write binds that write's format ID. A torn first
+root can leave no valid root; a retry can format again. A whole root under
+the pending label carries its ID into RESET. The host commits the pending
+label after both root writes and before Live.
+
+Four weak fairness rules apply. `HealStore` is an environment premise: reply
+loss can recur for any finite prefix before the store heals. `Start` models
+the supervisor retrying an eligible exited child after its backoff.
+`Advance` models the usable child taking its next recovery step: acquisition
+returns, polling and completions advance bootstrap, and the feed completes
+any warm replay. `PollPark` models the two role reads of a scheduled parked
+child; a same-role answer keeps it parked. Optional publication, a later
+stop and a delayed CAS settling are not forced. The model has no time bound.
+
+The successful liveness case assumes that the diagnostic reread after an
+uncertain fresh confirmation returns. `reopen-safety` admits a failure of
+that read and still checks safety. The unmutated `reopen-confirm-reread-parks`
+case shows the actual liveness exception: an acknowledged bump, lost confirm
+reply and unavailable reread leave a refused start parked in the restart
+role, with no new child even when the store heals. The device can be healthy
+throughout. The successful case also assumes a stable owner and device,
+usable local records and coverage, admitted root probes, enough attempt
+room, a warm load that verifies or meets all drop guards, and qualified
+persistence. It does not cover permanent failures or other park reasons.
+
+### Cold survey and clear
+
+The cold branch includes two root slots, three journal units and two survey
+cells. The cells read disjoint parts of the bound interval and can complete
+in either order. A failed or short terminal marks the entire range. A clear
+zeros a single contiguous marked run of at most two units. A failed terminal
+can retry that span; an unanswered or stopped command can leave any subset
+of its units zeroed. The journal tracks recognized claims at or above the
+session floor that remain eligible across the modeled starts. It leaves
+other bytes and the claim decoder abstract. Old device writes finish or are
+fenced before the next survey.
+
+`ClearWithinJournal` checks issued ranges. `ResetAfterSurvey` requires the
+current incarnation's completed, clean initial survey behind RESET. The
+verification survey after clearing grants no such evidence. It ends the
+attempt held if clean and refused on a failed or marked range. A new start
+can survey clean. `OrderedReset` checks that both qualified terminals have
+arrived in the chosen order before the cold volume opens. A whole root left
+by a stop supplies no terminal to the next start. The cold-only witnesses cover
+both completion orders with two reads outstanding, partial clearing at a
+stop, both read-back outcomes and a later start's cold Open.
+
+| Case | Outcome or broken rule |
+|---|---|
+| `reopen-live` | Joint safety and liveness, 278,856 distinct configurations |
+| `reopen-safety` | Joint safety with the diagnostic read fault, 278,952 distinct configurations |
+| `reopen-hold-until-named` | A stop leaves a named checkpoint under the hold. The restart parks as unconfirmed. |
+| `reopen-torn-as-foreign` | An own torn first root under a pending label is judged foreign. The restart parks. |
+| `reopen-fallback-keeps-name` | The refusal keeps the name. Repeated starts revisit the same fallback. |
+| `cold-reset`, `cold-reset-live` | Cold-only safety and liveness, 5,780 distinct configurations each |
+| `cold-reset-verify-fault` | Cold-only safety with a forced verification read failure, 2,255 distinct configurations |
+| `cold-reset-skips-verification`, `cold-reset-skips-failing-verification` | The last clear enters RESET without a clean initial survey. In the forced case, the unchanged verification would end with a failed read. |
+| `cold-reset-overruns-clear` | A clear starting at the last journal unit includes its neighbor. |
+| `cold-reset-opens-after-one-root` | The cold volume opens with only the first slot acknowledged. |
+
+The joint cases check three stops and one late store write. The cold-only
+cases check one stop and no store faults, from both first-format and RESET
+entries. Each has one survey fault and one clear fault available. The
+epoch is exact below four. Its final value represents four or more with a
+fresh version basis on each successful bump. The model checks no attempt
+exhaustion or numeric epoch reuse property. TLC explores the complete finite
+graph, without symmetry or state constraints. The cold-only safety graph
+reaches depth 52 because the survey issues, terminals and retries take
+separate steps. The links register a source mapping, not trace conformance
+or proof of the Rust, driver or medium.

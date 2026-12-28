@@ -4,7 +4,8 @@
     {"path": "tla/Identity.tla", "kinds": ["action"]},
     {"path": "tla/Recovery.tla", "kinds": ["action"]},
     {"path": "tla/Device.tla", "kinds": ["action"]},
-    {"path": "tla/LossFence.tla", "kinds": ["action"]}
+    {"path": "tla/LossFence.tla", "kinds": ["action"]},
+    {"path": "tla/Reopen.tla", "kinds": ["action"]}
   ],
   "rows": [
     {
@@ -1206,6 +1207,94 @@
         {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn abandon(", "digest": "82d0668ba9a1e198133e21db0e4225b4bdd0b401a29b23984fcc2d34ad2868f6"}
       ],
       "note": "`spare_host_lost` reads the created volume's surveyed record fresh, under no tenure and holding one attach event alone (`debtor`), of a host the survey reads lost, and `ZoneLoop::replace` then takes `ZoneLoop::abandon`, which reads the receipt and retires the spare through `retire_lost`, which writes nothing and waits (`Moved`) where the volume's record reads retired, the loop owes this attempt no retirement, the volume's own health reads short of lost and the step finishes no earlier end of the attempt, a run of the model in which the loop takes no step, and which else writes the retirement (`Reconciler::retire_spare`: the displaced volume's record written back unchanged, which the model leaves out, so its binder can commit where the code's loses its condition, the receipt's write-back, the spare's removal, its retired state and the settling shard write) and writes the receipt's next attempt through `Reconciler::abandon`, which refuses a held receipt and a receipt or shard record that moved. The actuation then drops every fence whose witness no longer stands (`Fencing::stands`), the next attempt asks the loss evidence again, and each loop counts the next attempt's loss stage from that attempt's spare (`ZoneLoop::keep_stages`). The model takes the retirement, the next attempt and that attempt's create, attach and naming as one step. The code takes the same step for a created volume that the shard record does not name yet; the model starts each attempt at its named spare and leaves that abandon out. `ZoneLoop::replace` takes the same abandon past the loss stage's bound where the displaced volume read available for the loss run's count of ticks (`withdraws`), also where an earlier step took the spare out of the shard record or retired it, and over a lost volume where the retired spare's host reads lost (`abandon_cut`); neither has a step of its own: their writes are this step's."
-    }
+    },
+    {"model": "tla/Reopen.tla", "kind": "action", "name": "Start", "anchors": [
+      {"path": "crates/kestrike/src/bind/supervise/shell.rs", "quote": "pub fn supervise("},
+      {"path": "crates/kestrike/src/host/recover.rs", "quote": "fn classify(holder:"},
+      {"path": "crates/kestrike/src/failover/single_reach.rs", "quote": "if held && unconfirmed(&record)"}
+    ], "note": "The supervisor starts the next child after an eligible exit. The role read distinguishes E=0 from a restart; the restart reads the local hold before it requests a bump. The model takes these reads together and assumes that they select the same device and owner."},
+    {"model": "tla/Reopen.tla", "kind": "action", "name": "Hold", "anchors": [
+      {"path": "crates/kestrike/src/failover/single_reach.rs", "quote": "fn hold(local:"},
+      {"path": "crates/kestrike/src/bind/authority.rs", "quote": "fn write_hold("}
+    ], "note": "Fresh persists its local identity, creates the hold and enrolls before it bumps. The action folds the successful local identity and hold writes together; an entry under the hold name stands even when its bytes are incomplete."},
+    {"model": "tla/Reopen.tla", "kind": "action", "name": "AckWrite", "anchors": [
+      {"path": "crates/kestrike/src/failover/single_reach.rs", "quote": "fn bump<S:"},
+      {"path": "crates/kestrike/src/storage/store/client.rs", "quote": "pub(crate) fn confirm_shard("},
+      {"path": "crates/kestrike/src/host/renewal.rs", "quote": "pub(crate) fn write_label("},
+      {"path": "crates/kestrike/src/storage/store/client.rs", "quote": "pub(crate) fn drop_checkpoint("}
+    ], "note": "One acknowledged conditional write gives the caller its next record. The phase selects enrollment, bump, confirmation, label, name or drop. A bump at the cap still consumes the model's current version, even though the displayed epoch stays at its cap."},
+    {"model": "tla/Reopen.tla", "kind": "action", "name": "StaleWrite", "anchors": [
+      {"path": "crates/kestrike/src/storage/store/client.rs", "quote": "fn replace_one<R: Tracked>("}
+    ], "note": "A late successful write voids a saved basis. The store's exact-version condition refuses a write on that basis. The model retains equality with the basis, not store versions or client watermark logging."},
+    {"model": "tla/Reopen.tla", "kind": "action", "name": "LoseReply", "abstraction": "The store call ends uncertain, before or after commit.", "note": "The write can leave the old value, commit without a reply, or leave one conditional write to settle later. Fresh confirmation enters a diagnostic reread; the other modeled calls end the attempt."},
+    {"model": "tla/Reopen.tla", "kind": "action", "name": "HealStore", "abstraction": "The reply-loss episode ends; new calls can complete with their answers.", "note": "Eventual store health is an environment premise. This action settles no outstanding write."},
+    {"model": "tla/Reopen.tla", "kind": "action", "name": "LandLate", "abstraction": "The store settles one request whose caller stopped or received no answer.", "note": "The store commits the request only if its exact-version condition is still current. The model lets it settle on either side of the next start's read or never settle."},
+    {"model": "tla/Reopen.tla", "kind": "action", "name": "ReadConfirm", "anchors": [
+      {"path": "crates/kestrike/src/failover/single_reach.rs", "quote": "fn reread<S: Store, L: WatermarkLog>("}
+    ], "note": "In the one-owner, unnamed history the diagnostic read can confirm the basis but supplies no acknowledgment of the confirming write. The next start still uses its own bump. The conditional-retry arm of confirmation is abstracted as a new attempt."},
+    {"model": "tla/Reopen.tla", "kind": "action", "name": "ReadUnknown", "anchors": [
+      {"path": "crates/kestrike/src/failover/single_reach.rs", "quote": ".map_err(SingleReachCheck::Reread)?"},
+      {"path": "crates/kestrike/src/host/recover.rs", "quote": "| C::Reread(_)"}
+    ], "note": "A failed diagnostic reread parks the child. The liveness case assumes this read returns; the separate counterexample and safety case admit the failure."},
+    {"model": "tla/Reopen.tla", "kind": "action", "name": "PollPark", "anchors": [
+      {"path": "crates/kestrike/src/host/incarnation.rs", "quote": "fn parked<S: Store, L: WatermarkLog>("},
+      {"path": "crates/kestrike/src/host/recover.rs", "quote": "pub fn survey<S: Store, L: WatermarkLog>("}
+    ], "note": "The parked process reads the same two records each role period. The model splits the role poll into its two reads; the unchanged owner and volume keep the park in place."},
+    {"model": "tla/Reopen.tla", "kind": "action", "name": "Release", "anchors": [
+      {"path": "crates/kestrike/src/bind/authority.rs", "quote": "fn discard_hold("}
+    ], "note": "The hold ends durably after an acknowledged unnamed record: a confirming write on fresh or the bump on restart. The model combines its unlink and successful directory sync."},
+    {"model": "tla/Reopen.tla", "kind": "action", "name": "Inspect", "anchors": [
+      {"path": "crates/kestrike/src/storage/recovery/root.rs", "quote": "fn decide_under("},
+      {"path": "crates/kestrike/src/storage/recovery/block.rs", "quote": "fn patterned("},
+      {"path": "crates/kestrike/src/host/serve.rs", "quote": "fn labeled_format<'a"}
+    ], "note": "The model combines root probes and the decision. A whole root carries its ID; a torn first RESET under a pending label can be recognized as part of that format. The wider root area, other encodings, the first-format signature scan and failed root reads remain outside the model."},
+    {"model": "tla/Reopen.tla", "kind": "action", "name": "Warm", "anchors": [
+      {"path": "crates/kestrike/src/host/serve.rs", "quote": "pub(crate) fn turn_up<'a"}
+    ], "note": "A verifying name stands for an admitted warm load and its replay reaching Live. The model carries neither its objects nor the contents of the checkpoint and suffix."},
+    {"model": "tla/Reopen.tla", "kind": "action", "name": "Fallback", "anchors": [
+      {"path": "crates/kestrike/src/host/fallback.rs", "quote": "pub fn decide(account:"},
+      {"path": "crates/kestrike/src/host/fallback.rs", "quote": "pub(crate) fn fall_back_owner<'a"}
+    ], "note": "A droppable name stands for an unloadable checkpoint under all drop guards. The drop uses the refused name and version; reattachment, not that attempt, can then open cold."},
+    {"model": "tla/Reopen.tla", "kind": "action", "name": "OfferName", "anchors": [
+      {"path": "crates/kestrike/src/host/duties_capture.rs", "quote": "pub(super) fn published("}
+    ], "note": "The model lets the live owner publish one checkpoint. Capture and staging, and the bytes that make a checkpoint loadable, remain premises of the name."},
+    {"model": "tla/Reopen.tla", "kind": "action", "name": "IssueRead", "anchors": [
+      {"path": "crates/kestrike/src/storage/volume/metadata.rs", "quote": "fn stage_survey("},
+      {"path": "crates/kestrike/src/storage/recovery/journal.rs", "quote": "pub(crate) fn delta_region("}
+    ], "note": "The bound layout supplies the surveyed interval. The model fixes two disjoint commands and separates each issue from its terminal."},
+    {"model": "tla/Reopen.tla", "kind": "action", "name": "CompleteRead", "anchors": [
+      {"path": "crates/kestrike/src/storage/volume/metadata.rs", "quote": "(Terminal::Read { done, .. }, Target::Survey)"},
+      {"path": "crates/kestrike/src/storage/recovery/delta.rs", "quote": "pub fn claims("}
+    ], "note": "A qualified read marks units whose prefixes claim the shard at or above the attempt's session. A set abstracts those prefixes; journal claims in the model remain eligible across the modeled starts until cleared."},
+    {"model": "tla/Reopen.tla", "kind": "action", "name": "FailRead", "anchors": [
+      {"path": "crates/kestrike/src/storage/volume/metadata.rs", "quote": "(Terminal::Failed { buffer, .. }, Target::Survey)"}
+    ], "note": "A failed or short survey command marks its entire range. Each modeled read fault takes this arm once."},
+    {"model": "tla/Reopen.tla", "kind": "action", "name": "FinishSurvey", "anchors": [
+      {"path": "crates/kestrike/src/storage/volume/metadata.rs", "quote": "fn surveyed("}
+    ], "note": "Only a clean initial survey starts RESET. A completed verification survey holds the attempt if clean and fails it if any mark remains."},
+    {"model": "tla/Reopen.tla", "kind": "action", "name": "IssueClear", "anchors": [
+      {"path": "crates/kestrike/src/storage/volume/metadata.rs", "quote": "fn stage_clear("}
+    ], "note": "A staged clear records a consecutive marked run. The model caps it at two units and keeps it outstanding until a terminal or stop."},
+    {"model": "tla/Reopen.tla", "kind": "action", "name": "CompleteClear", "anchors": [
+      {"path": "crates/kestrike/src/storage/volume/metadata.rs", "quote": "fn cleared("}
+    ], "note": "A qualified terminal advances the clear to its exclusive end; the last clear starts a separate read-back survey."},
+    {"model": "tla/Reopen.tla", "kind": "action", "name": "FailClear", "anchors": [
+      {"path": "crates/kestrike/src/storage/volume/metadata.rs", "quote": "(Terminal::Failed { buffer, .. }, Target::Root | Target::Clear)"}
+    ], "note": "Within the production retry bound the same span can be submitted again. The model permits one failed terminal before a successful retry or an interruption."},
+    {"model": "tla/Reopen.tla", "kind": "action", "name": "LoseClear", "abstraction": "The clear ends unacknowledged; zero or more units it covered persist before the next start.", "note": "The modeled stop or timeout qualifies no terminal. An old clear is fenced before the next survey."},
+    {"model": "tla/Reopen.tla", "kind": "action", "name": "EndClear", "anchors": [
+      {"path": "crates/kestrike/src/storage/volume/metadata.rs", "quote": "fn hold_bootstrap("},
+      {"path": "crates/kestrike/src/host/serve.rs", "quote": "Exit::Rerun(Rerun::Cleared)"}
+    ], "note": "The clean verification holds bootstrap and the host reports a cleared rerun. Failed verification ends the attempt without a root write. The next attempt has new survey and root evidence."},
+    {"model": "tla/Reopen.tla", "kind": "action", "name": "RootWritten", "anchors": [
+      {"path": "crates/kestrike/src/storage/volume/metadata.rs", "quote": "fn persisted("}
+    ], "note": "The first qualified root terminal schedules the other slot. The second opens the volume. The trace keeps the slots acknowledged by this incarnation independently of what is on the medium."},
+    {"model": "tla/Reopen.tla", "kind": "action", "name": "OpenCold", "anchors": [
+      {"path": "crates/kestrike/src/host/serve.rs", "quote": "fn commit_label<'a"}
+    ], "note": "After the volume opens, the host commits a pending label before Live. A committed label already passes that step."},
+    {"model": "tla/Reopen.tla", "kind": "action", "name": "Stop", "abstraction": "The process dies between steps, losing its volatile evidence.", "note": "A submitted clear can leave a subset of its range zeroed. Those effects finish before the next start; the case has no old device writes behind the fence."},
+    {"model": "tla/Reopen.tla", "kind": "action", "name": "CutWrite", "abstraction": "The process dies while a conditional store write can still commit.", "note": "The write commits without a caller or is left to settle through LandLate. Stop supplies the arm where nothing lands."},
+    {"model": "tla/Reopen.tla", "kind": "action", "name": "CutRoot", "abstraction": "The process dies while a RESET write can still affect its slot.", "note": "The slot can contain a torn or whole root with no terminal to the caller. Stop supplies the arm where the slot is unchanged."},
+    {"model": "tla/Reopen.tla", "kind": "action", "name": "Rest", "abstraction": "A Live owner continues through steps outside the reopen model.", "note": "The terminal stutter keeps the deadlock check enabled after admission."}
   ]
 }

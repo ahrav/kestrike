@@ -7583,6 +7583,72 @@
       "reference": "each cohort's own composed history checks, the shared conjunction gate over the recorded events, and the world's content registry at every stopped boundary"
     },
     {
+      "id": "cold-journal-clear-and-reset-model",
+      "property": "I4-I6; ClearWithinJournal; ResetAfterSurvey; OrderedReset; Reopens",
+      "transition": "the cold branch of tla/Reopen.tla, also entered directly after a cold admission: two root slots, a bound journal of three units, two survey cells with both terminal orders, one failed or short survey read, one failed or unanswered clear, and one crash in the cold-only cases; a clear writes one marked run at a time, and interruption can leave any subset of its outstanding run zeroed",
+      "invariant": "Every clear span lies inside the bound journal. The first RESET write follows two qualified, clean initial survey completions of the same incarnation. Read-back after the last clear either holds the attempt clean or ends it with a refusal; it supplies no initial survey evidence. The second RESET write follows qualified persistence of the first, and the volume opens only after the second persists. Under the model's weak fairness, cold reattachment reaches Live after the faults end. Old device writes are fenced before each survey; qualified writes persist, and later starts have room to bump. The model checks neither recovered object contents nor real device fencing.",
+      "job": "tlc",
+      "module": "pr",
+      "tests": [
+        "reopen-live",
+        "cold-reset",
+        "cold-reset-live",
+        "cold-reset-verify-fault",
+        "ColdNoCleanVerify",
+        "ColdNoFailedVerify",
+        "ColdNoFirstReadWins",
+        "ColdNoSecondReadWins",
+        "ColdNoInterruptedClear",
+        "ColdNoReopenAfterCut"
+      ],
+      "controls": [
+        {
+          "test": "cold-reset-skips-verification",
+          "violation": "ResetAfterSurvey"
+        },
+        {
+          "test": "cold-reset-skips-failing-verification",
+          "violation": "ResetAfterSurvey"
+        },
+        {
+          "test": "cold-reset-overruns-clear",
+          "violation": "ClearWithinJournal"
+        },
+        {
+          "test": "cold-reset-opens-after-one-root",
+          "violation": "OrderedReset"
+        }
+      ],
+      "reference": "tla/README.md, Reopening one device. In the failing-verification pair, a read failure is owed at the first verification terminal. The unmutated witness reaches the refusal; the mutation reaches RESET with that failure still owed. The adjacent-span control reaches outside the journal when it stages the command; the early-open control reaches Open with one acknowledged slot. The workspace cases are cataloged separately."
+    },
+    {
+      "id": "cold-journal-clear-on-format-and-reset",
+      "property": "I4-I6; CLEAR-BEFORE-RESET",
+      "transition": "the fifteen workspace cases in storage/volume/format_clear_tests.rs: first format and cold RESET over bound and unbound layouts, including clear and read-back terminals, first-format guard decisions, stops after successive device commands and a warm load after a predecessor's held clear is released",
+      "invariant": "Over the fixed layouts, the cases compare survey, clear and root command ranges and media contents. Clean bound surveys honor the transfer and buffer limits and reach Open with only the two root writes. A marked survey zeros the expected ranges, reads back the entire journal and leaves the roots unchanged until a later start's clean survey. A first-format guard refusal preserves the medium. Failed survey terminals mark their ranges; a failed or marked read-back and an exhausted clear retry write no root. One failed clear retries its own range. The command-boundary cuts end with the expected bytes outside the roots and both roots of the successful start. The out-of-premise late-clear fixture compares a held clear that lands over the next tenure's first suffix block with the same history where it does not land: the hole holds a certified load and is a tail with the removed key still present when uncertified. These simulated histories neither establish real-device fencing nor exhaust completion orders.",
+      "job": "workspace",
+      "tests": [
+        "storage::volume::format_clear_tests::a_first_format_over_media_that_hold_no_block_reads_the_delta_region_in_runs_of_the_largest_buffer_and_writes_its_two_roots_alone",
+        "storage::volume::format_clear_tests::a_cold_open_over_1027_delta_blocks_reads_them_in_257_commands_of_its_16384_byte_buffer_and_writes_its_two_roots_alone",
+        "storage::volume::format_clear_tests::a_cold_open_zeros_each_unit_that_holds_a_block_of_its_shard_at_or_above_its_session_and_ends_ahead_of_its_roots_and_the_next_start_writes_its_roots_alone",
+        "storage::volume::format_clear_tests::a_crash_at_each_command_of_a_cold_open_leaves_a_volume_that_a_later_start_opens_cold_with_each_block_at_or_above_its_session_zeroed",
+        "storage::volume::format_clear_tests::a_cold_reset_over_a_lower_root_of_another_format_id_reads_the_delta_region_ahead_of_slot_a_and_a_stop_at_each_command_leaves_roots_that_a_later_start_resets_under_the_higher_id",
+        "storage::volume::format_clear_tests::a_format_and_an_adoption_under_an_authority_that_binds_no_layout_read_no_unit_past_the_root_area_and_write_their_two_roots_alone",
+        "storage::volume::format_clear_tests::a_first_format_that_the_guard_holds_back_leaves_every_byte_of_the_delta_region_unwritten",
+        "storage::volume::format_clear_tests::a_guarded_first_format_reads_both_slots_twice_and_then_each_signature_place_ahead_of_its_first_write",
+        "storage::volume::format_clear_tests::as_many_survey_reads_are_outstanding_at_once_as_the_metadata_share_holds_and_each_marks_its_own_units",
+        "storage::volume::format_clear_tests::a_failed_first_read_of_the_look_holds_a_first_format_back_and_the_next_attach_clears_and_opens",
+        "storage::volume::format_clear_tests::a_survey_read_that_fails_has_its_units_zeroed_and_the_region_read_again_and_the_next_start_writes_its_roots_alone",
+        "storage::volume::format_clear_tests::a_start_whose_zeroed_unit_reads_back_as_a_block_or_fails_its_second_read_ends_metadata_failed_and_writes_no_root",
+        "storage::volume::format_clear_tests::a_zero_write_that_fails_past_its_retries_ends_the_start_metadata_failed_and_writes_no_root",
+        "storage::volume::format_clear_tests::a_zero_write_that_fails_once_is_written_again_over_its_own_range_and_the_start_ends_ahead_of_its_roots",
+        "storage::volume::format_clear_tests::a_held_clear_command_that_lands_behind_the_next_tenure_s_first_suffix_block_leaves_a_hole_at_its_lsn"
+      ],
+      "controls": [],
+      "no_control": "The workspace cases inject device outcomes and judge the resulting commands, bytes and bootstrap outcomes. They contain no separate planted change of the implementation; the ordering and range mutations belong to the TLC record.",
+      "reference": "storage/volume/metadata.rs and storage/volume/format_clear_tests.rs; storage/recovery/journal.rs owns the delta interval and storage/recovery/delta.rs owns the membership test."
+    },
+    {
       "id": "command-table-charge-is-per-slot",
       "property": "command-table-charge-is-per-slot",
       "transition": "CommandTable::new alone, over an arena and a driver built before the measurement, at depths 1, 2, 4 and 8 over the simulated driver and at depths 4 and 8 over a driver that declares two reservation commands",
@@ -25785,6 +25851,37 @@
         }
       ],
       "reference": "RECORD-WINDOW and WINDOW-IS-AVAILABILITY in failover::serving and the property P3 of the formal-verification enrollment; the reference Window keeps three optional integers in plain u64 arithmetic (the later of two starts and of two ends, a saturating sent_at + delta, the later close and the earlier end at an expiry) and calls none of renew, expire, window::contains or admit, while the harness also holds the close tracker and steps the machine; reference and rule have one author, so the proof checks the code against that author's reading of the rule, and the refusal order of the observation (WindowNotStarted before WindowExpired) is taken from the gate's documented order; the record window's close and renewal is the source record single-reach-window-renews-on-the-record-read in a narrow form: the harness names no withdrawal cause, steps no withdrawal and reads neither side of the volume's record window, and proves nothing of the crossing, of which read a Refresh stands for (Renewal::read, Naming and authority_renewal), of the clock's fault detector, the callers or the other operation kinds; PreBoundary, Withdrawn, Closed and the Report basis are outside it; premises, not results: the crossing's state, the Serving fixture, a Refresh as naming evidence, the serving clock's nondecreasing and suspend-aware contract, validated Bounds, Kani 0.68.0 with CBMC 6.11.0, the lane runner and judge; four hand-run mutants, each restored, are evidence at the commit they ran on alone: at <= closed to at < closed in renew_after_close fails the refresh's outcome comparison and the after-close assertion, sent_at <= start to sent_at < start in read_failed fails the failed read's outcome comparison and the assertion that an observation admits until a close, and the line start <= now && now < end to start <= now && now <= end in window::contains fails the half-open assertion and the after-close assertion, and end.max(until) to end.max(until).saturating_add(1) in renew fails the refresh's outcome comparison and the assertion that an admission lies less than delta after the window's start; seven runs that each planted one misreading in both the code and the reference, evidence at the commit they ran on alone, each failed an assertion written apart from the reference: a refresh sent at the close that renews fails the after-close assertion, an admission at the end the half-open and after-close assertions, an end one later the less-than-delta assertion, and a failed read sent at the start that closes, a refresh sent one microsecond after the close refused, the window's last instant refused and a window one microsecond shorter than delta fail the assertion that an observation admits until a close; the outcome labels (Moved to the same state with Renew, Stayed with BeforeExpiry, WindowClosed or Availability) pin the code's current answers as the rule's reading; the control's plants move one window field of the production machine by one, modulo 2^64, and its covers show a planted renewal at the close, a planted admission at the close after it, a planted close by a failed read at the start and a planted admission at the end, each at the reference's own close, start or end, and a planted renewal at a close that the second of the two events set; the plants change the production machine's input, so the control stays satisfied by a reference that calls the machine, and the reference's separation from the machine rests on review and the hand-run mutants; the withhold, which both read events update, is evaluated at each observation, and the ResetRoot answer the harness compares takes nothing from it: the harness compares the withhold with no reference value and asserts nothing about it; the two unreachable checks of each harness, located by a run at 3780fcb0c, are storage::recovery::session::Session::is_activated.assertion.1, reached only through the Withdraw arm of Machine::step, which neither harness steps, and std::fmt::Arguments::from_str.assertion.1; the result holds on one thread for the host's 64-bit target under Kani's default checks; pending, and no part of an agreed or credited record until established: the Rust toolchain of that Kani release, the runtime, the host and the receipt's binding of inputs; the bounds are working values under the maintainers' ruling made in the owner's place; level: source under the cfg(kani) build, exhaustive within four events and five observations at unwind 17, which does not stand for the full row A2 at a gate; eligible for credit through an accepted receipt of a complete scheduled profile run"
+    },
+    {
+      "id": "single-reach-reopen-under-fair-starts-model",
+      "property": "I6; Reopens; AdmissionPath",
+      "transition": "one single-reach device and owner in tla/Reopen.tla: fresh and restart acquisition, exact-version store operations with uncertain replies and one possible late settlement, a durable local hold, two root slots that may be blank, torn or whole, one checkpoint name, and up to three stops; E is exact below four and saturates at four while each write still changes the version basis",
+      "invariant": "From each reachable non-Live configuration, fair starts and fair progress after the store heals lead to Live, provided an uncertain fresh confirmation's diagnostic reread returns, the acquisition is eligible to rerun, attempts still have room to bump, acknowledged device writes persist, and any nonverifying name has a droppable refusal. A verifying name admits warm, and cold admission requires the name to be absent. The separate reread-park case admits a transient failed reread after a lost confirm reply and shows a fair role-poll cycle with no Live, even after the store heals. The model supplies no bound on restart time and does not prove Rust conformance.",
+      "job": "tlc",
+      "module": "pr",
+      "tests": [
+        "reopen-live",
+        "reopen-safety",
+        "reopen-confirm-reread-parks",
+        "ReopenNoLateCommit",
+        "ReopenNoLateRefusal",
+        "ReopenNoThreeStops"
+      ],
+      "controls": [
+        {
+          "test": "reopen-hold-until-named",
+          "violation": "Reopens"
+        },
+        {
+          "test": "reopen-torn-as-foreign",
+          "violation": "Reopens"
+        },
+        {
+          "test": "reopen-fallback-keeps-name",
+          "violation": "Reopens"
+        }
+      ],
+      "reference": "tla/README.md, Reopening one device. A liveness control must end in a TLC back edge. The hold and torn-root controls cycle in the parked role poll; the fallback control cycles through new starts that keep the name. The full safety graph also includes the reread park."
     },
     {
       "id": "single-reach-replacements-check-the-old-owner-and-the-old-device",
