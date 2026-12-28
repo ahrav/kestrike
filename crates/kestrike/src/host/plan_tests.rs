@@ -6250,9 +6250,17 @@ fn a_volume_of_a_whole_drive_plans_and_the_start_s_allowance_holds_its_guard_thr
         bits.map(|bits| bits + 2 * 262_144)
     );
     let grown = bits[1] - bits[0];
+    let lists = wide.place_bytes() - narrow.place_bytes();
     assert_eq!(
-        wide.allowance() - narrow.allowance(),
-        3 * grown + 3 * grown / 32
+        lists as u64,
+        4 * (payload(DRIVE).div_ceil(256) - payload(64 << 30).div_ceil(256)),
+        "the lists by place hold four bytes for each 256 payload units"
+    );
+    let terms = 3 * grown + lists;
+    assert!(
+        (wide.allowance() - narrow.allowance()).abs_diff(terms + terms / 32) <= 1,
+        "{} bytes for {terms} bytes of guard and lists",
+        wide.allowance() - narrow.allowance()
     );
     assert_eq!(wide.headroom(), narrow.headroom());
 
@@ -6267,7 +6275,9 @@ fn a_volume_of_a_whole_drive_plans_and_the_start_s_allowance_holds_its_guard_thr
     assert_eq!((DRIVE / unit - 8_016_408).div_ceil(64), 21_332_416);
     let guard = (entries / 64 + 21_332_416) * 8;
     assert_eq!(input(&full), guard + 2 * 262_144);
-    let start = 353 * entries + 3 * guard..=375 * entries + (1 << 29) + 3 * guard + 3 * guard / 32;
+    let lists = full.place_bytes();
+    let start = 353 * entries + 3 * guard + lists
+        ..=375 * entries + (1 << 29) + 3 * guard + 3 * guard / 32 + lists + lists / 32;
     assert!(start.contains(&full.allowance()), "{}", full.allowance());
     let pass = 188 * entries..=200 * entries + (1 << 20);
     assert!(pass.contains(&full.headroom()), "{}", full.headroom());
@@ -6296,10 +6306,11 @@ fn the_plan_admits_a_sizing_at_an_engine_bytes_of_its_charge_and_refuses_it_one_
         "needs more than one owner or a larger `engine_bytes`, which the host's memory bounds";
     assert!(past.refusal.contains(lifted), "{}", past.refusal);
     let most = keyed(1_834_944, ENGINE_BYTES).expect("the default's most keys");
-    assert_eq!(most.budgets(), 2_415_919_104);
+    assert_eq!(most.budgets(), 2_426_023_261);
     let plan = keyed(1_835_008, 303_971_616).expect("the sizing plans at its charge");
     assert_eq!(plan.storage.engine_budget().limit(), 303_971_616);
-    assert_eq!(plan.budgets(), 303_971_616 + (2 << 30));
+    assert_eq!(plan.allowance(), 1_083_867_128);
+    assert_eq!(plan.budgets(), 303_971_616 + 1_083_867_128 + (1 << 30));
     let under = keyed(1_835_008, 303_971_615).expect_err("one byte under the charge");
     assert_eq!(under.keys, named);
     let limit =
@@ -6315,24 +6326,31 @@ fn the_plan_admits_a_sizing_at_an_engine_bytes_of_its_charge_and_refuses_it_one_
 }
 
 #[test]
-fn the_start_s_allowance_and_the_capture_s_headroom_stand_at_one_gib_under_the_absent_key_and_follow_the_entries_past_it()
+fn the_capture_s_headroom_stands_at_one_gib_under_the_absent_key_the_start_s_allowance_at_its_charges_and_both_follow_the_entries_past_it()
  {
     let present = [
-        (1 << 30, KIB, 1_834_944),
-        (8 << 30, KIB, 1_834_172),
-        (TIB, 4 * KIB, 1_533_878),
-        (TIB, super::OBJECT_LIMIT, 1_533_878),
+        (1 << 30, KIB, 1_834_944, 1_083_740_381_usize),
+        (8 << 30, KIB, 1_834_172, 1_084_191_538),
+        (TIB, 4 * KIB, 1_533_878, 1_079_702_858),
+        (TIB, super::OBJECT_LIMIT, 1_533_878, 1_079_702_858),
     ];
-    for (volume, object, keys) in present {
+    let mut stated = Vec::new();
+    let mut planned_at = Vec::new();
+    for (volume, object, keys, allowance) in present {
         let plan = sized(volume, object, keys).expect("the sizing plans");
         let past = sized(volume, object, keys + 1).expect_err("one key more");
         assert!(past.refusal.starts_with(ENGINE), "{}", past.refusal);
-        assert_eq!(
-            (plan.allowance(), plan.headroom(), plan.budgets()),
-            (1 << 30, 1 << 30, 2_415_919_104),
-            "{volume} {object}"
-        );
+        stated.push((
+            allowance,
+            1 << 30,
+            ENGINE_BYTES + allowance as u64 + (1 << 30),
+        ));
+        planned_at.push((plan.allowance(), plan.headroom(), plan.budgets()));
     }
+    assert_eq!(
+        planned_at, stated,
+        "the allowance holds the lists by place, which pass 1 GiB with the other charges at the most keys"
+    );
     let keyed = |keys_max, engine_bytes| {
         planned(&Config {
             volume_bytes: 128 << 30,
@@ -6508,7 +6526,7 @@ fn the_start_s_allowance_is_the_warm_terms_over_the_arena_s_own_charge_and_grows
     };
     let grown = 73 << 20;
     let rows = [
-        (8_u64 << 30, 1_834_172, ENGINE_BYTES, false),
+        (8_u64 << 30, 1_750_000, ENGINE_BYTES, false),
         (64 << 30, 8_000_000, 2 << 30, true),
     ];
     for (bytes, keys, engine, past) in rows {
@@ -6523,7 +6541,7 @@ fn the_start_s_allowance_is_the_warm_terms_over_the_arena_s_own_charge_and_grows
         let backing = arena.expect("the arena validates").charge();
         assert!(backing >= 19 * (2 << 20), "{backing}");
         let terms = |backing| {
-            let fixed = (side.used(), backing);
+            let fixed = (side.used(), backing, plan.place_bytes());
             super::warm_terms(&layout, payload, guard, 262_144, fixed).expect("the terms")
         };
         assert_eq!(plan.allowance(), terms(backing).max(BUDGET), "{keys}");
@@ -7296,6 +7314,244 @@ fn four_gets_of_one_client_wait_behind_two_fills_and_read_their_objects() {
     }
 }
 
+fn numbered(n: u64) -> [u8; 32] {
+    let mut key = [0; 32];
+    key[..8].copy_from_slice(&n.to_le_bytes());
+    key[31] = 0x69;
+    key
+}
+
+const LARGEST_UNITS: u64 = 63;
+
+#[test]
+fn a_claim_passes_behind_the_removals_of_two_unwritten_journal_blocks_and_refuses_behind_one_more()
+{
+    use crate::storage::{Crc32c, ReserveError, WorkBudget};
+    let config = Config {
+        volume_bytes: 4 << 30,
+        ..configured()
+    };
+    let plan = planned(&config).expect("the configuration plans");
+    let storage = plan.storage(TestPlatform::heap(4096));
+    let storage = storage.expect("the storage initializes");
+    set_clock(&storage, &[Some(1)]);
+    let body = config.object_bytes as usize;
+    let work = || WorkBudget::new(1 << 16);
+    let removals = 2 * super::removes_a_block();
+    for n in 0..=removals {
+        let reserved = storage.reserve(Some(4), Some(body), &mut work());
+        let completed = (reserved.expect("a claim on a volume with room")).complete(
+            numbered(n),
+            u64::MAX,
+            &mut work(),
+        );
+        let Ok(completed) = completed else {
+            panic!("object {n} binds");
+        };
+        let published = completed.publish(4, &mut work());
+        assert!(published.is_ok(), "object {n} publishes");
+    }
+    let own = Suffix {
+        session: (1 << 32) | 2,
+        start: 0,
+        certified: 0,
+        end: 64,
+    };
+    let shard = crate::net::ownership::Shard::new(1).expect("a nonzero shard");
+    let layout = plan.layout();
+    let opened = storage
+        .with_suffix(|log| log.open((Crc32c::detect(), shard), (SUFFIX.limits, &layout), own, 0));
+    assert_eq!(
+        opened.ok(),
+        Some(true),
+        "premise: the tenure's suffix log opens"
+    );
+    for n in 0..removals {
+        let ended = storage.invalidate(&numbered(n), 4, &mut work());
+        assert!(
+            ended.is_ok_and(|ended| ended.removed.is_some()),
+            "object {n} is removed"
+        );
+    }
+    let domain = storage.domain_report().expect("a watermarked volume");
+    assert_eq!(
+        (domain.retired_units, domain.retired_limit),
+        (removals * LARGEST_UNITS, removals * LARGEST_UNITS + 1),
+        "premise: no block of the log is written, so each removed object's units stand retired"
+    );
+    let claimed = storage.reserve(Some(4), Some(body), &mut work());
+    assert!(
+        claimed.is_ok(),
+        "a claim passes behind the objects whose REMOVE records two journal blocks hold: {:?}",
+        claimed.err()
+    );
+    drop(claimed);
+    let ended = storage.invalidate(&numbered(removals), 4, &mut work());
+    assert!(ended.is_ok_and(|ended| ended.removed.is_some()));
+    assert_eq!(
+        storage.reserve(Some(4), Some(body), &mut work()).err(),
+        Some(ReserveError::RetiredPressure),
+        "one removed object more meets the allowance"
+    );
+}
+
+#[test]
+fn the_retired_allowance_takes_the_put_cap_s_value_one_unit_in_128_and_two_blocks_removals_by_the_volume()
+ {
+    let allowance = |volume_bytes: u64| {
+        let config = Config {
+            volume_bytes,
+            ..configured()
+        };
+        let plan = planned(&config).expect("the configuration plans");
+        let marks = plan.storage.volume().maintenance.expect("watermarks");
+        let payload = plan.storage.geometry().payload_units();
+        (marks.retired_units, marks.low_units, payload)
+    };
+    let by_puts = 2 * u64::from(super::PUTS) * LARGEST_UNITS + 1;
+    let by_blocks = 2 * super::removes_a_block() * LARGEST_UNITS + 1;
+    assert_eq!((by_puts, by_blocks), (505, 6_931));
+    let (retired, low, payload) = allowance(1 << 25);
+    assert_eq!(
+        (retired, low, payload / 128 < by_puts),
+        (by_puts, 1 + 4 * LARGEST_UNITS + by_puts, true),
+        "32 MiB: the PUT cap's value stands"
+    );
+    let (retired, low, payload) = allowance(1 << 30);
+    assert_eq!(
+        (retired, low),
+        (payload / 128, 1 + 4 * LARGEST_UNITS + payload / 128),
+        "1 GiB: one payload unit in 128"
+    );
+    assert!(by_puts < retired && retired < by_blocks, "1 GiB: {retired}");
+    let prefix = planned(&configured()).expect("the lab plan").layout().units;
+    let least = (prefix + 128 * by_blocks) * IO_UNIT as u64;
+    let (retired, _, payload) = allowance(least - IO_UNIT as u64);
+    assert_eq!((retired, payload), (by_blocks - 1, 128 * by_blocks - 1));
+    let (retired, low, payload) = allowance(least);
+    assert_eq!(
+        (retired, low, payload),
+        (by_blocks, 1 + 4 * LARGEST_UNITS + by_blocks, 887_168),
+        "from 887,168 payload units on the removals of two blocks stand"
+    );
+    assert_eq!(allowance(1 << 40).0, by_blocks, "1 TiB");
+}
+
+#[test]
+fn the_free_slot_floor_is_the_spare_slots_or_one_slot_in_1_024_up_to_1_024() {
+    let floor = |keys_max: u64| {
+        let config = Config {
+            volume_bytes: 1 << 34,
+            keys_max,
+            object_bytes: 3_000,
+            ..configured()
+        };
+        let plan = planned(&config).expect("the configuration plans");
+        let marks = plan.storage.volume().maintenance.expect("watermarks");
+        (
+            u64::from(plan.layout().entries) - keys_max,
+            marks.min_free_slots,
+        )
+    };
+    assert_eq!(floor(1_024), (64, 64));
+    assert_eq!(floor(66_495), (64, 64), "66,559 slots");
+    assert_eq!(floor(66_496), (64, 65), "66,560 slots");
+    assert_eq!(floor(1_048_511), (64, 1_023), "1,048,575 slots");
+    assert_eq!(floor(1_048_512), (64, 1_024), "1,048,576 slots");
+    assert_eq!(floor(1_500_000), (64, 1_024));
+}
+
+#[test]
+fn a_full_owner_of_66_560_slots_evicts_until_65_slots_are_free() {
+    use crate::storage::{Maintained, WorkBudget};
+    let keys = 66_496;
+    let config = Config {
+        keys_max: keys,
+        object_bytes: 3_000,
+        ..configured()
+    };
+    let plan = planned(&config).expect("the configuration plans");
+    let storage = plan.storage(TestPlatform::heap(4096));
+    let storage = storage.expect("the storage initializes");
+    set_clock(&storage, &[Some(1)]);
+    let work = || WorkBudget::new(1 << 16);
+    for n in 0..keys {
+        let reserved = storage.reserve(Some(4), Some(3_000), &mut work());
+        let completed = (reserved.expect("a claim on a volume with room")).complete(
+            numbered(n),
+            u64::MAX,
+            &mut work(),
+        );
+        let Ok(completed) = completed else {
+            panic!("object {n} binds");
+        };
+        assert!(
+            completed.publish(4, &mut work()).is_ok(),
+            "object {n} publishes"
+        );
+    }
+    let before = storage.domain_report().expect("a watermarked volume");
+    assert_eq!(
+        (
+            before.members as u64,
+            before.free_slots,
+            before.min_free_slots
+        ),
+        (keys, 64, 65),
+        "premise: every key's object rests and the spare slots are free"
+    );
+    let mut evicted = 0;
+    for _ in 0..64 {
+        match storage.maintain(&mut work()) {
+            Ok(Maintained::Open(report)) => evicted += report.evicted,
+            other => panic!("an open report: {other:?}"),
+        }
+    }
+    let after = storage.domain_report().expect("a watermarked volume");
+    assert_eq!(
+        (evicted, after.members as u64, after.free_slots),
+        (1, keys - 1, 65),
+        "one victim leaves and its slot returns"
+    );
+}
+
+#[test]
+fn a_volume_at_its_most_keys_plans_with_its_lists_by_place_outside_the_engine_budget() {
+    let (keys, payload_slack) = (1_834_944_u64, 256_u64);
+    let config = Config {
+        volume_bytes: 4 << 30,
+        keys_max: keys,
+        object_bytes: 4_096,
+        ..configured()
+    };
+    let plan = planned(&config).expect("4 GiB plans at its most keys");
+    let above = planned(&Config {
+        keys_max: keys + 1,
+        ..config.clone()
+    });
+    assert!(
+        above.is_err_and(|refused| refused.refusal.contains("EngineBudgetExceeded")),
+        "one key more passes the engine budget, as before the lists"
+    );
+    let slots = plan.layout().entries as u64;
+    let payload = plan.storage.geometry().payload_units();
+    let regions = payload.div_ceil(256);
+    let lists = 8 * slots + 4 * regions;
+    let bytes = plan.place_bytes() as u64;
+    assert!(
+        lists < bytes && bytes <= lists + 64,
+        "{bytes} bytes for lists of {lists}"
+    );
+    assert!(
+        regions * 256 < payload + payload_slack && (plan.place_bytes() as u64) < BUDGET as u64 / 64,
+        "{} bytes of lists for {slots} slots and {payload} units",
+        plan.place_bytes()
+    );
+    let storage = plan.storage(TestPlatform::heap(4096));
+    let storage = storage.expect("the storage initializes inside its engine budget");
+    assert!(storage.init_peak() <= 1 << 28);
+}
+
 #[test]
 fn a_fill_of_five_units_taken_from_the_kept_run_is_found_behind_the_run_s_repair() {
     let mut bodies = vec![LARGEST; 13];
@@ -7313,6 +7569,42 @@ fn a_fill_of_five_units_taken_from_the_kept_run_is_found_behind_the_run_s_repair
         "each fill of five units is found at the end, and its run costs at the most the five residents under \
          the low mark and the five of the window beside it: {gone} of 100 gone, {:?}, {refusals} refusals",
         &each[13..]
+    );
+}
+
+#[test]
+fn the_start_s_allowance_holds_the_pool_s_lists_by_place_and_a_thirty_second_of_them() {
+    let plan = planned(&Config {
+        volume_bytes: 128 << 30,
+        keys_max: 20_000_000,
+        object_bytes: KIB,
+        engine_bytes: 4 << 30,
+        ..configured()
+    })
+    .expect("the sizing plans");
+    let place = plan.place_bytes();
+    assert!(
+        place >= 8 * plan.layout().entries as usize,
+        "{place} bytes of lists for {} entries",
+        plan.layout().entries
+    );
+    let layout = plan.layout();
+    let volume = plan.storage.volume();
+    let payload = (128_usize << 30) / IO_UNIT - layout.units as usize;
+    let guard = volume.recovery.input_bytes;
+    let mut side = EngineBudget::new(usize::MAX);
+    CapturePolicy::new(plan.capture, 0, &mut side).expect("the side list alone");
+    let arena = plan.dataplane().arena.validate();
+    let backing = arena.expect("the arena validates").charge();
+    let terms = |place| {
+        let fixed = (side.used(), backing, place);
+        super::warm_terms(&layout, payload, guard, 262_144, fixed).expect("the terms")
+    };
+    assert_eq!(plan.allowance(), terms(place));
+    assert!(
+        (terms(place) - terms(0)).abs_diff(place + place / 32) <= 1,
+        "{} bytes of the allowance for {place} bytes of lists",
+        terms(place) - terms(0)
     );
 }
 

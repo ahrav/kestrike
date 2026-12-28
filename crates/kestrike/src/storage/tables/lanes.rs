@@ -217,6 +217,9 @@ impl<'t> Tables<'t> {
         live.eligible.fetch_add(installed, Ordering::Relaxed);
         live.member_rows.fetch_add(rows, Ordering::Relaxed);
         live.telemetry().keep_run(self, u64::from(longest));
+        if installed > 0 {
+            live.place.rebuild();
+        }
         installed > 0 && self.state.note_deadline(earliest)
     }
 
