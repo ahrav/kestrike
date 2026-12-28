@@ -346,9 +346,8 @@ So the delta blocks bound what an owner takes in the long run:
   needs a record is refused.
 
 A restart behind a tenure that filled 16,387 blocks reads them again, on an
-EBS volume in 257 reads of 262,144 bytes, two outstanding, which the
-recovery share below admits in 0.98 s. No device was read for this page. The
-agent gives a restart 60 seconds.
+EBS volume in 257 reads of 262,144 bytes, two outstanding. No device was read
+for this page. The agent gives a restart 60 seconds.
 
 So an owner that rolls under a steady load restarts about every 5 minutes,
 or sooner.
@@ -371,26 +370,35 @@ requested restart and a transfer that soon wait the second.
 One part of that time follows from the plan. A warm start reads its
 checkpoint slot and the delta blocks behind it before it serves, in commands
 of the attach shape's length, 262,144 bytes on an EBS volume and a rotating
-disk and 131,072 on an NVMe device, two outstanding at the most, under a
-recovery share of 64 MiB a second (`WARM_READS`, `pools` and `recovery` in
-`crates/kestrike/src/host/plan.rs`). On an EBS volume the share admits a
-first burst of 1,310,720 bytes, five commands. A slot holds 41 entries in
-each unit of 4 KiB behind its first unit, so a checkpoint of 131,072 objects
-is 13,099,008 bytes in 51 commands, which the share admits in 0.18 s, and one
-of 1,835,008 objects, the most a plan admits, is 183,328,768 bytes in 700
-commands, which it admits in 2.7 s.
+disk and 131,072 on an NVMe device, two outstanding at the most
+(`WARM_READS`, `pools` and `recovery` in
+`crates/kestrike/src/host/plan.rs`). The plan's recovery share of 64 MiB a
+second is its one owner's, and these reads run outside a share of one owner
+(`IoShare::charges_load` in
+`crates/kestrike/src/storage/recovery/io_share.rs`): the owner serves its
+first request behind its load, so the read takes the device's time. The
+share goes on pacing the serving owner's capture pass and journal blocks. A
+slot holds 41 entries in each unit of 4 KiB behind its first unit, so a
+checkpoint of 131,072 objects is 13,099,008 bytes in 51 commands, and one of
+1,835,008 objects, the most a plan admits, is 183,328,768 bytes in 700
+commands.
 
-The share bounds the read from below on every device. One command at a time
-keeps up with it on a device that answers 262,144 bytes inside 3.9 ms, and
-two inside 7.8 ms. On a slower device that serves two commands side by side
-the read takes the count of commands times the answer time, over two. The
-delta blocks add at most 67,121,152 bytes in 257 commands of the same kind,
-and the commands at and behind the journal's first unwritten block are
-issued a second time.
+On a device that serves two commands side by side the read takes the count
+of commands times the answer time, over two: for the 700 commands 0.35 s
+where the device answers 262,144 bytes in 1 ms, and 3.5 s where it takes
+10 ms. A share that its host divides over more than one owner charges these
+reads, and a part of 64 MiB a second admits the 183,328,768 bytes in 2.7 s.
+Two commands keep up with that part on a device that answers 262,144 bytes
+inside 7.8 ms, so the charge lengthens the read on such a device and leaves
+it as it is on a slower one. The delta blocks add at most 67,121,152 bytes
+in 257 commands of the same kind, and the commands at and behind the
+journal's first unwritten block are issued a second time.
 `host::plan::tests::a_warm_start_of_the_plan_reads_its_checkpoint_slot_in_commands_of_256_kib_two_at_a_time`
-holds the commands' count, the two outstanding and the read's time for
-131,072 objects on a simulated device that holds each command 1 ms and
-10 ms. No run on a device stands behind these figures, and the stages behind
+holds the commands' count and the two outstanding for 131,072 objects on a
+simulated device that holds each command 1 ms and 10 ms, and
+`host::plan::tests::a_warm_start_of_the_plan_s_one_owner_reads_in_its_commands_time_on_the_device`
+holds that the read ends inside the time its commands take one behind
+another at 1 ms each. No run on a device stands behind these figures, and the stages behind
 the read, which convert, install and publish the entries, are not in them.
 
 Where the device cannot read a command, the load reads the command's units
