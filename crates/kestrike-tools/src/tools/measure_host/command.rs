@@ -59,8 +59,9 @@ instance_type and boot_id are those of this command's host. In a line HOST, low 
 the ranks of a nominal 95 percent interval for independent requests, or null. --record writes one JSON
 object to FILE, a new file, also at exit 1; its member exit is the judgment alone.
 Exit 0: the record and every line are whole. Exit 1: a refusal, with its record and no HOST line. Exit 2:
-a usage fault, another system than 64-bit Linux, a time namespace other than the host's, an entry at FILE,
-or a workload file, clock or boot not read; no record. Exit 3: a write failed, and FILE may stand.
+a usage fault, another system than Linux on x86-64 or aarch64, a time namespace other than the host's, an
+entry at FILE, or a workload file, clock or boot not read; no record. Exit 3: FILE or the lines are not
+written whole, and FILE may stand. A line that standard error refuses leaves the exit as it is.
 ";
 
 pub(super) type Call = (Asked, Workload, Host);

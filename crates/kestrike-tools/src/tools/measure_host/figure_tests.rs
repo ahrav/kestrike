@@ -2,10 +2,10 @@ use std::cell::Cell;
 use std::fs;
 use std::io::ErrorKind;
 use std::os::unix::fs::symlink;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use super::super::command::{Asked, Call};
-use super::super::unit::{Refusal, host, in_host_time, read as units};
+use super::super::unit::{Host, Refusal, host, in_host_time, read as units};
 use super::{COUNT_MAX, Figures, Latency, P50, P99, QUANTILES, idle, ranked};
 use crate::measure::sha256;
 use crate::measure::workload::Workload;
@@ -128,7 +128,12 @@ fn made(scratch: &Scratch) -> (Call, PathBuf) {
         bound_ppm: 250_000,
     };
     let workload = Workload::read(WORKLOAD.as_bytes()).expect("the workload");
-    let host = host(Path::new("/proc/self/ns")).expect("the host's facts");
+    let host = Host {
+        product: None,
+        boot_id: "made".to_owned(),
+        booted_s: 0,
+        now_us: LAST_US,
+    };
     ((asked, workload, host), dir)
 }
 
@@ -165,7 +170,6 @@ fn a_samples_file_that_changes_between_its_two_reads_gives_no_figure() {
 fn a_last_stamp_at_the_clock_s_reading_passes_and_one_microsecond_above_it_is_stale() {
     let scratch = Scratch::new("measure-host-clock");
     let (mut call, _) = made(&scratch);
-    call.2.now_us = LAST_US;
     assert_eq!(figured(&call).map_err(|refusal| refusal.why), Ok(5 << 20));
     call.2.now_us = LAST_US - 1;
     let refusal = figured(&call).expect_err("the clock stands behind the last stamp");

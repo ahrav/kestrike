@@ -630,6 +630,9 @@ missing | cell-identity | form | null | cell-identity holds no value of the know
 missing | cell-record | verdict | "none" | as the member verdict
 missing | cell-record | gets_reported_from_draining | null | no object as the member gets_reported
 missing | cell-record | gets_reported_from_draining | "load":{"hit":1 for "load":{"hit":0 | draining load reads hit 1
+missing | cell-record | gets_reported_from_draining | "steady":{"hit":1 for "steady":{"hit":0 | draining steady reads hit 1
+missing | cell-record | gets_reported_from_draining | "saturation":{"hit":1 for "saturation":{"hit":0 | draining saturation reads hit 1
+missing | cell-record | gets_reported_from_draining | "restart":{"hit":1 for "restart":{"hit":0 | draining restart reads hit 1
 missing | cell-record | gets_reported_from_draining | "refill":{"hit":2 for "refill":{"hit":0 | draining refill reads hit 2
 missing | cell-record | gets_reported_from_draining | "steady":{"hit":null for "steady":{"hit":0 | as the member hit
 missing | cell-record | teardown | "made" | reads exit 0 with the teardown "made"
@@ -866,9 +869,11 @@ fn a_row_starts_ahead_of_its_phase_s_cutoff_and_can_end_behind_it() {
     let whole = samples("ebs");
     let closed = "{\"phase\":\"saturation\",\"end_us\":9100000}";
     let later = closed.replace("9100000", "9100200");
+    let slot = "[8900000,8900000,9100000,\"get\",7,";
+    let freed = changed(&whole, slot, &slot.replace("9100000", "9099998"));
     let saturated = |start: u64| {
         let row = format!("[{start},{start},9100200,\"get\",7,4096,\"refused\"]\n");
-        changed(&whole, closed, &format!("{row}{later}"))
+        changed(&freed, closed, &format!("{row}{later}"))
     };
     let restarted = |start: u64| {
         let row = format!("[11866716,{start},12200300,");
@@ -1021,14 +1026,20 @@ fn a_span_that_passes_64_bits_in_bytes_is_refused_for_one_owner_and_for_two() {
 
 #[test]
 fn a_record_with_no_digest_of_its_samples_is_refused_ahead_of_every_samples_file() {
-    for stated in ["null", "7", "\"4444\""] {
+    for (stated, reason) in [
+        ("null", "as the member samples_sha256"),
+        ("7", "as the member samples_sha256"),
+        ("\"4444\"", "as the member samples_sha256"),
+        ("", "lacks the member samples_sha256"),
+    ] {
         let mut case = Case::new();
         case.write();
         fs::remove_file(case.units[0].dir.join("cell-samples")).expect("the samples go");
         set(&mut case.units[1].record, "samples_sha256", stated);
+        case.units[1].record.retain(|(_, value)| !value.is_empty());
         let record = object(&case.units[1].record);
         fs::write(case.units[1].dir.join("cell-record"), record).expect("the record");
-        held(&case, "missing", SECOND, "as the member samples_sha256");
+        held(&case, "missing", SECOND, reason);
     }
 }
 
@@ -1053,6 +1064,12 @@ fn a_saturation_closes_at_the_later_of_its_cutoff_and_its_last_row_and_is_the_ge
         case.write();
         self::held(&case, "generator", FIRST, "than its saturation");
     }
+    refused("judge", FIRST, "phase saturation ends elsewhere", |case| {
+        let late = generator("6303744", "6305472", "1000001", "249999");
+        set(&mut case.units[0].record, "generator", &late);
+        let end = "\"saturation\",\"end_us\":9100000";
+        case.units[0].samples = changed(&case.units[0].samples, end, &end.replace("0000", "0001"));
+    });
 }
 
 #[test]
@@ -1287,6 +1304,18 @@ fn a_run_of_three_phases_is_held_to_its_record_its_tape_and_the_other_units() {
 }
 
 #[test]
+fn a_shape_of_as_many_read_ops_as_the_workload_s_requests_in_flight_passes() {
+    let mut case = Case::new();
+    let shape = changed(SHAPE, "\"read_ops\":8", "\"read_ops\":2");
+    for unit in &mut case.units {
+        set(&mut unit.record, "shape", &shape);
+    }
+    case.write();
+    let (code, _, err, _) = case.run();
+    assert_eq!((code, err.as_str()), (Some(0), ""));
+}
+
+#[test]
 fn a_volume_id_reads_alike_with_and_without_its_hyphen_for_a_volume_kind_alone() {
     refused("doubled", FIRST, "its serial", |case| {
         case.units[1].named = FIRST.to_owned();
@@ -1306,6 +1335,21 @@ fn a_volume_id_reads_alike_with_and_without_its_hyphen_for_a_volume_kind_alone()
         "vol-0b2",
         "names the drive \"vol0b2\"",
     );
+    for (kind, longest) in [
+        ("ebs", "vol-0123456789abcdef0"),
+        ("nvme", "S0123456789ABCDEF012"),
+    ] {
+        let mut case = Case::of(kind);
+        case.units[1].named = longest.to_owned();
+        set(
+            &mut case.units[1].identity,
+            "serial",
+            &format!("\"{longest}\""),
+        );
+        case.write();
+        let (code, _, err, _) = case.run();
+        assert_eq!((code, err.as_str()), (Some(0), ""), "{longest}");
+    }
     let mut case = Case::of("nvme");
     case.units[1].named = "vol-0a1".to_owned();
     set(&mut case.units[1].identity, "serial", "\"vol-0a1\"");
@@ -1556,6 +1600,23 @@ fn an_entry_at_the_record_exits_2_unchanged_and_a_write_that_fails_exits_3() {
     let (code, out, _) = ended(started(&case.words(&record)));
     assert_eq!((code, out.as_str()), (Some(2), ""));
     assert_eq!(fs::read(&record).expect("the record stands"), written);
+    case.owners = "3";
+    let refused = case.scratch.0.join("refused-record");
+    for (path, code) in [(&refused, 1), (&record, 2)] {
+        let mut untold = started(&case.words(path));
+        let sink = File::options().write(true).open("/dev/full");
+        untold.stderr(sink.expect("/dev/full opens"));
+        let untold = untold.stdout(Stdio::piped()).process_group(0).spawn();
+        let output = bounded_started(untold.expect("the tool starts"), WITHIN);
+        assert_eq!(
+            (output.status.code(), output.stdout),
+            (Some(code), Vec::new())
+        );
+    }
+    case.owners = "2";
+    let told = parse(&fs::read(&refused).expect("the record of the refusal"));
+    let missing = Value::Text("missing".to_owned());
+    assert_eq!(*at(&told.expect("whole"), "refusal.word"), missing);
     let absent = case.scratch.0.join("absent/host-record");
     let (code, out, err) = ended(started(&case.words(&absent)));
     assert_eq!((code, out.as_str()), (Some(3), ""), "{err}");

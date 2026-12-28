@@ -52,7 +52,7 @@ pub(super) fn refusal(word: &'static str, why: impl Into<String>) -> Refusal {
 pub(super) struct Host {
     pub(super) product: Option<String>,
     pub(super) boot_id: String,
-    booted_s: i64,
+    pub(super) booted_s: i64,
     pub(super) now_us: u64,
 }
 
