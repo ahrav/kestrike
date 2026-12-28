@@ -856,3 +856,51 @@ fn a_stop_with_a_read_held_and_an_entry_unrung_sends_no_read_and_polls_no_pair()
         "a proven stop reports no command"
     );
 }
+
+#[test]
+fn a_completion_inside_the_poll_of_another_pair_than_its_command_s_turns_the_driver_gone_and_certifies_nothing()
+ {
+    for crossed in [false, true] {
+        let mut pages = vec![0u8; 4 * PAGE];
+        let address = format!("scripted:pairs-crossed-{crossed}");
+        let mut disk = driver(&address, limits_of(8, 10, 2), 2, &mut pages);
+        for token in 0..2 {
+            assert_eq!(submit(&mut disk, Kind::Read, token, &mut pages), Ok(()));
+        }
+        assert_eq!(placed(), [0, 1], "premise: one command on each pair");
+        if crossed {
+            SCRIPT.with_borrow_mut(|script| {
+                let second = script.queued.pop_back().unwrap();
+                assert_eq!(script.submits[second].qpair, SCRIPTED_QPAIR + 1);
+                script.replay.push_back((second, Some(0)));
+            });
+        }
+        let mark = calls().len();
+        let mut picked = pick(&mut disk, 8);
+        picked.sort_unstable();
+        let ran = SCRIPT.with_borrow(|script| script.origins.len());
+        assert_eq!(ran, 2, "crossed {crossed}: each command's one callback ran");
+        let witness = disk.witness();
+        let held = (witness.accepted, witness.staged, witness.certified);
+        if crossed {
+            assert_eq!(
+                polled_from(mark),
+                [0],
+                "premise: both callbacks ran inside the first pair's poll"
+            );
+            assert!(picked.is_empty(), "the poll certifies neither terminal");
+            assert_eq!(held, (2, 2, 0), "both terminals stay held");
+            assert!(disk.lost());
+            assert_eq!(disk.controller_event(), Some(ControllerEvent::Reset));
+            assert_eq!(
+                submit(&mut disk, Kind::Read, 2, &mut pages),
+                Err(RefusalReason::DeviceGone)
+            );
+        } else {
+            assert_eq!(polled_from(mark), [0, 1]);
+            assert_eq!(picked, [0, 1], "each pair's own poll delivers its command");
+            assert_eq!(held, (0, 0, 0));
+            assert!(!disk.lost());
+        }
+    }
+}

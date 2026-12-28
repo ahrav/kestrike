@@ -2836,14 +2836,18 @@ impl<N: Native> SpdkDisk<'_, N> {
     }
 
     /// Returns `Some(reaped)` when the poll certifies its completions and `None` when it records a reset.
+    /// A poll failure or a terminal of a command placed on another pair records `ControllerEvent::Reset` and certifies nothing.
     fn poll(&mut self, pair: usize, limit: u32) -> Option<u32> {
+        let before = self.staging().staged() + self.staging().out(pair) as usize;
         // SAFETY: the qpair is live and polled only on this thread; callbacks reach only the staging cell.
         let rc = unsafe { N::process_completions(self.pairs[pair].as_ptr(), limit) };
         // SAFETY: reads the controller's failure flag, which only a successful poll consults.
         let failed = rc >= 0 && unsafe { N::is_failed(self.ctrlr.as_ptr()) };
         self.latch_staged_event();
         self.unrung[pair] = false;
-        if certify::certifies(rc, failed) {
+        // Each terminal from `pair` moves one command from `out(pair)` to `staged()`, preserving their sum.
+        let own = self.staging().staged() + self.staging().out(pair) as usize == before;
+        if own && certify::certifies(rc, failed) {
             self.staging().certify();
             u32::try_from(rc).ok()
         } else {
