@@ -685,7 +685,7 @@ fn select(
 ) -> Option<Victim> {
     let at = tables.queue().start();
     let (first, inside) = newest_kept(tables, newest, at);
-    let ordered = live.image.ordered;
+    let ordered = tables.places() != 0;
     if at != POLICY_NONE && visits != 0 {
         let records = live.records();
         let slot = at as usize;
@@ -907,6 +907,7 @@ fn pass_behind(
         lowered: false,
     };
     let mut marked = None;
+    let seen = read_bits(tables.places() != 0);
     let (mut first, mut inside) = newest_kept(tables, newest, pass.at);
     let mut kept_fits = false;
     let mut visited = 0;
@@ -933,7 +934,7 @@ fn pass_behind(
         visited += 1;
         let slot = at as usize;
         let record = &records[slot];
-        let current = record.ident.load(Ordering::Relaxed) & read_bits(live.image.ordered);
+        let current = record.ident.load(Ordering::Relaxed) & seen;
         let newer = record.prev();
         let turns = at == tables.domain.covered || newer == POLICY_NONE;
         let here = inside || at == first;

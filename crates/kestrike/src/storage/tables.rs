@@ -848,6 +848,12 @@ impl Tables<'_> {
         self.state.waiting_under = prefix;
     }
 
+    /// The allocator root preserves the initializing configuration's [`TableImage::places`] value across restores.
+    #[inline(always)]
+    pub(crate) fn places(&self) -> u64 {
+        self.extent_root.places()
+    }
+
     /// The volume's policy domain, over the records and the `next` table.
     #[inline(always)]
     pub(crate) fn queue(&mut self) -> Queue<'_> {
@@ -1033,18 +1039,18 @@ impl TableImage {
         }
     }
 
-    /// `ordered` is true for a volume whose `write_join` is nonzero. Such a
-    /// volume joins adjacent payload writes into one device command, so its
-    /// allocator places in address order, its eviction takes members in
-    /// queue order and a warm load links its members by extent start.
-    pub(crate) fn ordered(config: &ValidatedConfig) -> bool {
-        config.volume().write_join > 0
+    /// `places` selects the allocation policy: 1 enables address-ordered placement, for a volume whose
+    /// `write_join` is nonzero. Such a volume joins adjacent payload writes into one
+    /// device command, so its allocator places in address order, its eviction takes members in queue order and a
+    /// warm load links its members by extent start.
+    pub(crate) fn places(config: &ValidatedConfig) -> u64 {
+        u64::from(config.volume().write_join > 0)
     }
 
     /// Writes every table of `control` to its initial state: every slot free
     /// and in the free-slot set, cursors at zero, and the extent allocator
     /// with one free run covering the volume, address-ordered when
-    /// [`ordered`](Self::ordered) holds.
+    /// [`places`](Self::places) is nonzero.
     ///
     /// # Safety
     ///
@@ -1096,8 +1102,9 @@ impl TableImage {
                     "validation admitted the volume's units and slot count, the layout sized both tables from them, and the largest object's first extent charges at least one unit"
                 );
             };
-            if Self::ordered(config) {
-                extents.place_in_order();
+            let places = Self::places(config);
+            if places != 0 {
+                extents.place_in_order(places);
             }
             self.records.init(control, |_| Record::free());
             self.tails.init(control, |_| 0);
