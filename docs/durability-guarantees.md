@@ -15,7 +15,7 @@ citation of one of the three resolves in the tree that holds the citing text. Fo
 `admits_transfer` of `crates/kestrike/src/host/lane.rs`, `ZoneLoop::detach_reaches` of
 `crates/kestrike/src/failover/zone_loop/reclaim.rs` and the case that step 2 of
 `docs/runbooks/failover/RB-activation.md` names. So do the start conditions of a roll over a record
-that names no standby, which the limit of a tenure's captures states from `roll_starts` and `standby_met`,
+that names no standby, which the limit of a tenure's captures states from `roll_starts`,
 and the places of the point on the pass at the open of a cold tenure that this record names and does not quote.
 Every other place resolves at the commit above. `bash scripts/tool.sh record-places pinned` holds each quotation of this record and of
 `docs/storage-assumptions.md` to that rule, and `bash scripts/tool.sh record-places moved` reports each
@@ -1278,11 +1278,11 @@ object's absence is accounted to it.
   is pending; a roll that starts may resume the tenure before withdrawal
   (`crates/kestrike/src/host/duties_roll.rs`, `roll_start`:
   "if let Some((request, received_us, views, cap)) = roll.accepted {"; `perform`: "owner.resume(reason);").
-  Two start conditions are that a record read meets the planned machine's standby condition and the duties'
-  read names that record's checkpoint and cut. A record meets the standby condition where it names a standby
-  or reads `Instance` or `Attached` reach. A record that meets it by its reach alone starts a roll only once
+  One start condition is that the duties'
+  read names the viewed record's checkpoint and cut. A record that names a standby starts a roll at
+  the tenure's bound. A record that names none, of any reach, starts a roll only once
   the tenure's open is the roll's least period old and the duties hold a composition of the next start
-  (`crates/kestrike/src/host/duties_roll.rs`, `roll_starts`, with `standby_met` of the planned machine).
+  (`crates/kestrike/src/host/duties_roll.rs`, `roll_starts`).
   `roll_starts` also asks the tenure's own suffix in the viewed record and room in that record for the
   restart's bump and for one attempt behind it. ROLL-START names the tenure that rolls
   (`crates/kestrike/src/host/duties_roll.rs`, the module's invariants:

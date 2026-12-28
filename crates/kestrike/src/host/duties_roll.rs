@@ -7,7 +7,6 @@
 //!   with a roll cap and `roll_due` set, once `now >= roll.start_at`. [`Duties::roll_starts`] tests these conditions
 //!   and the following ones over the shard record of the latest view:
 //!   - the view read the volume record, and the shard record names the tenure;
-//!   - the record names a standby or has `Instance` or `Attached` reach (`standby_met`, W5);
 //!   - the record leaves room in `E` and `g` for the restart's bump, and in `E` for one attempt behind it;
 //!   - the record shows the tenure's own suffix, or BOUND-CUT ROLL or CLOSED-LOG ROLL holds;
 //!   - the duties' read names the record's checkpoint and cut, and `settling` is `None`;
@@ -93,7 +92,6 @@ use super::super::lane::Job;
 use super::super::serve;
 use super::capture::{CaptureRefusal, Pass};
 use super::{Duties, Open};
-use crate::failover::planned::machine::standby_met;
 use crate::failover::planned::{
     AuthenticatedRequest, Binding, Certified, Deadline, ExitKind, Input, Ledger, Planned, Position,
     Published, RequestKey, State as PlannedState, Step, Then, Transferred,
@@ -109,8 +107,23 @@ use crate::storage::{CaptureError, Counted, Disk, MemberCount, NextStart, Platfo
 
 /// `next_start` returns the composition the host's next start attaches under, as it stands at the call. Each
 /// implementation supplies `NextStart::reading` for the host's next start.
+///
+/// `filed` returns the judgment of the configuration file that the host's next start loads. The duties call it
+/// when `record.standby` is `None`. With `again` set, the composition starts a fresh read at or after the call
+/// and returns [`Filed::Awaited`] while the judgment is pending. With `again` clear, it returns its last judgment.
 pub trait Composes {
     fn next_start(&mut self) -> NextStart<'_>;
+    fn owner_charged(&mut self, _bytes: Option<usize>) {}
+    fn filed(&mut self, _again: bool) -> Filed {
+        Filed::Admitted
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Filed {
+    Admitted,
+    Awaited,
+    Refused(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -290,6 +303,27 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         self.start_refused
     }
 
+    pub fn start_words(&self) -> Option<&str> {
+        let filed = self.start_refused == Some(StartRefusal::File);
+        self.start_words.as_deref().filter(|_| filed)
+    }
+
+    /// `start_changed` returns `true` when the refused start admission's stage or [`Duties::start_words`] differ
+    /// from `told`, and then stores that stage and those words in `told`, or `None` with no refusal.
+    pub fn start_changed(&self, told: &mut Option<(&'static str, Option<String>)>) -> bool {
+        let stage = self.start_refused.map(|refusal| refusal.stage());
+        let words = self.start_words();
+        let same = match (told.as_ref(), stage) {
+            (None, None) => true,
+            (Some((held, with)), Some(stage)) => *held == stage && with.as_deref() == words,
+            _ => false,
+        };
+        if !same {
+            *told = stage.map(|stage| (stage, words.map(str::to_owned)));
+        }
+        !same
+    }
+
     #[cfg(test)]
     pub(crate) fn shaped(&self) -> bool {
         self.shaped
@@ -323,6 +357,22 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
             };
         };
         let mut begun = false;
+        if record.is_some_and(|record| record.standby.is_none()) {
+            let again = !withdrawing && !self.filed;
+            let refused = match crate::storage::contain(|| next.filed(again)) {
+                Ok(Filed::Admitted) => None,
+                Ok(Filed::Awaited) => return Admission::Awaited,
+                Ok(Filed::Refused(words)) => Some((StartRefusal::File, Some(words))),
+                Err(_) => Some((StartRefusal::Unwound, None)),
+            };
+            self.filed = refused.is_none();
+            if let Some((refusal, words)) = refused {
+                (self.start_refused, self.start_words) = (Some(refusal), words);
+                *count = None;
+                return Admission::Refused;
+            }
+            self.start_words = None;
+        }
         loop {
             let counted = match count
                 .as_mut()
@@ -335,6 +385,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
             let admitted = match record {
                 // `next_start` is the composition's code: an unwind inside it refuses the restart.
                 Some(record) => crate::storage::contain(|| {
+                    next.owner_charged(owner.start_bytes());
                     let start = NextStart {
                         shaped,
                         counted,
@@ -360,14 +411,17 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
             };
             self.start_refused = admitted.err();
             return match admitted {
-                Ok(()) => Admission::Admitted,
+                Ok(()) => {
+                    self.filed = false;
+                    Admission::Admitted
+                }
                 Err(StartRefusal::Clock { waits: true, .. }) => Admission::Awaited,
                 Err(StartRefusal::Uncounted { next_units }) if !withdrawing && !begun => {
                     (*count, begun) = (Some(MemberCount::over(next_units)), true);
                     continue;
                 }
                 Err(_) => {
-                    *count = None;
+                    (*count, self.filed) = (None, false);
                     Admission::Refused
                 }
             };
@@ -668,8 +722,8 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
     }
 
     /// Whether a roll starts this turn (ROLL-START). The tests run in this order and the first that fails ends the
-    /// check: a roll cap ([`Duties::rolling`]), `roll_due` and a view of the tenure, W5 of the planned machine
-    /// (`named`), the open's age (`aged`), the composition of the next start (`composed`), the volume record read,
+    /// check: a roll cap ([`Duties::rolling`]), `roll_due` and a viewed shard record that names the tenure, the
+    /// open's age (`aged`), the composition of the next start (`composed`), the volume record read,
     /// the duties' read reconciled with the view ([`Duties::reconciled`]), the retry time `now >= roll.start_at`,
     /// the room in `E` and `g`, the attempt left behind the roll (`spared`), the open at `Opened`, the idle pass,
     /// the authority's serving state, and the record's suffixes. A record that names a standby passes `aged` and
@@ -684,7 +738,6 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         let Some(record) = roll.viewed.as_ref().filter(|_| bound && self.roll_due) else {
             return false;
         };
-        let named = standby_met(record);
         let standby = record.standby.is_some();
         let aged = standby
             || (self.open_from).is_some_and(|from| now >= from.saturating_add(roll.least_us));
@@ -694,9 +747,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
             let session = owner.tenure().get();
             (holds(record, session) || self.cut_at_handoff(record, session)) != self.unopened(owner)
         };
-        named
-            && aged
-            && composed
+        aged && composed
             && roll.volume_read
             && self.reconciled(record)
             && now >= roll.start_at
@@ -796,7 +847,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
             // later builder call sets.
             let deadline_us = cap.of(Some(request.request().deadline_us));
             if now >= received_us.saturating_add(deadline_us) {
-                roll.accepted = None;
+                (roll.accepted, self.filed) = (None, false);
                 return self.perform(roll, Step::Resume(Resume::Deadline), owner, now);
             }
             let seen = (roll.seen).filter(|(_, view)| roll.volume_read && *view > views);

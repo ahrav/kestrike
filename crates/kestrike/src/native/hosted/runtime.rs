@@ -87,7 +87,7 @@ pub const PORT_READ_INTERVAL_US: u64 = 1_000_000;
 /// A stage of a hosted start: the bring-up's own, and the three the runtime adds around them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
-    /// The polling thread itself: the operating system refused it, or refused it the block of its three write signals, its core is unreadable, or it is allowed a CPU at or above the native environment's limit on a core's number and none below it.
+    /// The polling thread itself: the operating system refused it, or refused it the block of its three write signals, its core is unreadable, or it is allowed a CPU at or above the native environment's limit on a core's number and none below it. A host posture that the start's DMA policy does not admit, which the bring-up refuses ahead of its arena, reads as this stage as well: that refusal names none of the bring-up's stages, as the unreadable core names none, and the stage's cause holds the bring-up's error.
     Thread,
     /// A stage of the dataplane's bring-up.
     Dataplane(bringup::Stage),
@@ -102,7 +102,7 @@ pub enum Stage {
 pub enum Failure {
     /// The operating system refused the polling thread: its creation, with the kind of that refusal, or the block of `SIGXFSZ`, `SIGPIPE` and `SIGTTOU` that is the first act of the thread's body, which reads `Other`.
     Spawn(std::io::ErrorKind),
-    /// The bring-up's own error, which names its stage; an unreadable core names none and reads as the thread's, and so does a thread that is allowed no CPU the native environment can name.
+    /// The bring-up's own error, which names its stage; an unreadable core and a DMA policy that admits no address mode on the host's posture name none and read as the thread's, and so does a thread that is allowed no CPU the native environment can name.
     Dataplane(bringup::StartError<Infallible>),
     /// The start's budget does not hold the polling side's own storage, the release board or the shard routes.
     Budget(EngineBudgetExceeded),
@@ -294,7 +294,9 @@ pub(crate) fn in_reach<E>(
             | Refused::CallerClaim(_)
             | Refused::Second
             | Refused::Core
+            | Refused::BootMark(_)
             | Refused::Config(_)
+            | Refused::Dma(_)
             | Refused::Arena(_),
         ) => false,
         Some(Refused::Environment(refused)) => refused.probed(),
@@ -392,7 +394,7 @@ pub(crate) fn spawn(
     #[cfg(test)]
     let blocked = {
         let unblocked = super::UNBLOCKED.take();
-        move || !unblocked && blocked()
+        move || !unblocked && (cfg!(miri) || blocked())
     };
     let spawned = {
         let (shell, ending) = (Arc::clone(&shell), tell.ending());
@@ -585,13 +587,13 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 ///
 /// The checks of `config` run first, on the calling thread, and debit the completion table's entries, their buffers, records and waiters, to the start's budget; a budget short of that debit is refused as `Config`. The start then takes its reservation of the process's one environment, where a second start reads `Started`. The table is then allocated, the polling thread spawned, and the bring-up's stages run on that thread. The engine's client checks the receive view against the live transport, and its fetch boxes, inside its own construction, so those refusals come from the polling thread as the start's `Driver` stage, behind the ordered release of what the start acquired; the client's batch, its session caps' ranges and the session policy's two values are refused ahead of them, by the checks of `config`; the payload pool refuses a zero descriptor count at its own stage the same way.
 ///
-/// A start that fails may be corrected and tried again in this process only where it ended ahead of the point at which the environment's initialization spends the process's one reservation: every `Config` refusal, a refused polling thread, and a refusal of the arena's stage or of the environment's own configuration whose release ran to its end. Behind that point, as where the burst's stage refuses a recovery watch whose worker's thread did not start (`Burst(Watch)`), and behind a release that kept a mapping, a later start in the process reads [`StartError::Started`], so a retry needs a fresh process; the stage's name alone does not tell the two apart, since the environment's stage refuses on both sides of it. An environment stage that refused because the stream that keeps its native log did not open (`EnvError::Capture`) ended ahead of that point as well, and the process keeps that failed open: a later start in the process is refused at the same stage in the same way, so that retry needs a fresh process too.
+/// A start that fails may be corrected and tried again in this process only where it ended ahead of the point at which the environment's initialization spends the process's one reservation: every `Config` refusal, a refused polling thread, a DMA policy that admits no address mode on the host's posture, and a refusal of the arena's stage or of the environment's own configuration whose release ran to its end. Behind that point, as where the burst's stage refuses a recovery watch whose worker's thread did not start (`Burst(Watch)`), and behind a release that kept a mapping, a later start in the process reads [`StartError::Started`], so a retry needs a fresh process; the stage's name alone does not tell the two apart, since the environment's stage refuses on both sides of it. An environment stage that refused because the stream that keeps its native log did not open (`EnvError::Capture`) ended ahead of that point as well, and the process keeps that failed open: a later start in the process is refused at the same stage in the same way, so that retry needs a fresh process too.
 ///
 /// The process that calls this owns the runtime: from this call until the process exits it is not to be forked, and every other process a service needs is created before it. Where a refused start's release is held, the process keeps the memory of the held stage and of every stage behind it, and where a port's stop stays unproven the supervisor holds the polling thread, or where a step of the release passed the teardown watchdog's deadline it holds that watchdog's thread, on which the polling thread waits, so this call does not return. A start whose recorded network interface does not stand on `vfio-pci` or shows another device than an ENA by its PCI id, or whose function's `config` refuses its open, is refused as `Config`, naming `mappings`, ahead of any native step. So is a start in a boot that its mappings' directory is marked for: the directory's entry `cell-unstopped` holds the running boot's ID, or no boot's ID, because an earlier start there kept memory a device may still reach, and the refusal names the reboot that ends it. A start lays that mark ahead of its arena and lifts it behind a release that ran to its end with no network function in reach; a start that cannot lay it is refused the same way. A lift that fails is returned nowhere: the refusal or the stop's report reads as the release ran, and a mark the lift left at its name refuses the next start over that directory. A start that ends at or behind its environment's native initialization with no stop of a port proven returns its refusal only where its function is shown stopped: its bus mastering off, by a clear that read back, of a function the start is shown to control, or, where no port of the start's environment holds the function, by a read of the function's command register, with nothing written, and behind either no request of its own pending. Where that is not shown, the device may still reach memory the process hands back at its exit, and this call does not return: the polling thread parks for good with the lock of the mappings' directory, and the process is to stay alive until the host or the device is confirmed contained from outside. So a stage's refusal that returns says of this call that it did not enter native initialization or that its function's bus mastering read off with no request of its own pending, and a held release then binds the process to nothing but the memory it kept. `Ok` returns a running client, and `Started` says nothing of the start that holds the process's environment.
 ///
 /// # A first program
 ///
-/// A service's use of the runtime from its start to its stop, written from the crate's public paths as a service writes the body of its `main`: one configuration with every field written out, the start, one get with its wait, and the stop. The configuration passes every check of `config` and names a mappings' directory that cannot stand, below `/dev/null`, so the start is refused as `Config`, naming `mappings`, ahead of any native step: the answer a start gives where `kestrike-bind` has written no `mappings` file, as on a host whose network device it has not bound. The program prints that refusal and returns, so it runs as an ordinary user on a host with no bound device, and the lines behind the refusal are compiled and not run. The program takes every refusal that names `mappings` alike. A start is refused at `Thread` instead, behind the configuration's checks and ahead of the read of the mappings, where the operating system refuses its polling thread, or refuses it the block of its three write signals, or that thread cannot be held to a CPU below the native environment's limit on a core's number; the program prints the last of those refusals and returns as well. The program panics on every other refusal, the operating system's refusal of the thread or of its block and a stage refused behind the thread's among them: a stage's refusal that returns lets the process end, as the text above says. Behind a start it keeps the get's answer, stops, and reads the stop's report before it prints anything. It holds its process nowhere: a start or a stop that cannot show the network function's bus mastering off does not return, so each answer the program reads lets its process end. The values are an example held to the configuration's checks alone; `docs/agents/hosted-client.md` states each field and the bounds a start judges behind its reservation.
+/// A service's use of the runtime from its start to its stop, written from the crate's public paths as a service writes the body of its `main`: one configuration with every field written out, the start, one get with its wait, and the stop. The configuration passes every check of `config` and names a mappings' directory that cannot stand, below `/dev/null`, so the start is refused as `Config`, naming `mappings`, ahead of any native step: the answer a start gives where `kestrike-bind` has written no `mappings` file, as on a host whose network device it has not bound. The program prints that refusal and returns, so it runs as an ordinary user on a host with no bound device, and the lines behind the refusal are compiled and not run. The program takes every refusal that names `mappings` alike. A start is refused at `Thread` instead, behind the configuration's checks and ahead of the read of the mappings, where the operating system refuses its polling thread, or refuses it the block of its three write signals, or that thread cannot be held to a CPU below the native environment's limit on a core's number; the program prints the last of those refusals and returns as well. The arm that prints it takes the bring-up's two refusals that name none of its stages too, an unreadable core and a host posture that `dataplane.dma` does not admit; both stand behind the read of the mappings, so this program's start reaches neither. The program panics on every other refusal, the operating system's refusal of the thread or of its block and a stage refused behind the thread's among them: a stage's refusal that returns lets the process end, as the text above says. Behind a start it keeps the get's answer, stops, and reads the stop's report before it prints anything. It holds its process nowhere: a start or a stop that cannot show the network function's bus mastering off does not return, so each answer the program reads lets its process end. The values are an example held to the configuration's checks alone; `docs/agents/hosted-client.md` states each field and the bounds a start judges behind its reservation.
 ///
 /// ```
 /// use std::net::Ipv4Addr;
@@ -700,7 +702,7 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 ///     Err(StartError::Stage(refusal))
 ///         if refusal.stage == Stage::Thread && matches!(refusal.cause, Failure::Dataplane(_)) =>
 ///     {
-///         println!("the start refused its polling thread: {:?}", refusal.cause);
+///         println!("the start was refused ahead of every stage of its bring-up: {:?}", refusal.cause);
 ///         return;
 ///     }
 ///     // A stage refused behind the thread's carries the start's `release`. A refusal that returns
@@ -886,6 +888,7 @@ where
         &mut rig.stages,
         &charged.config.dataplane.config(),
         &rig.mappings,
+        None,
         Some(reservation),
         rig.supervisor,
         None,

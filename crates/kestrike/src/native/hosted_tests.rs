@@ -43,9 +43,14 @@ use crate::net::serving::Serving;
 use crate::storage::{CpuSet, HugepageSize, LinuxPlatform, PoolKind};
 
 mod boot_mark;
+mod host_counts;
+mod interrupted_notify;
 mod judged_directory;
 mod kept_log;
+mod level;
+mod record_bound;
 mod two_mounts;
+mod unlocked_check;
 mod unread_causes;
 
 /// The libtest IDs of the cases that take SIGTERM, under which a child process runs each body.
@@ -61,6 +66,7 @@ const UNGUARDED: &str =
 const SECOND: &str = "native::hosted_tests::a_second_start_in_one_process_is_refused_at_once_and_leaves_the_first_start_s_handler";
 const STALLED: &str = "native::hosted_tests::a_ready_line_its_stream_does_not_take_leaves_ready_unreported_and_the_start_releases";
 const UNFLUSHED: &str = "native::hosted_tests::a_ready_line_whose_flush_does_not_return_leaves_ready_unreported_and_the_start_releases";
+const CUT: &str = "native::hosted_tests::a_ready_line_cut_short_of_its_line_feed_leaves_ready_unreported_and_the_start_releases";
 const UNSAID: &str =
     "native::hosted_tests::an_untold_start_ends_and_exits_while_its_error_stream_takes_no_line";
 const UNPUBLISHED: &str = "native::hosted_tests::an_unpublished_ready_ends_and_exits_while_the_error_stream_takes_no_line";
@@ -2240,9 +2246,9 @@ fn a_start_in_reach_ignores_sigint_sighup_and_sigquit_from_its_end_record_s_atte
     });
 }
 
-/// The controls of the clear a failed start owes. A start that proved its port's stop, a served one that stopped and one refused at its stations behind a release that ran to its end, asks its stages for no stop of the function: its bus mastering is off by the port's own stop. A start whose environment probed nothing, refused with no stage for a core that cannot be read, at its arena's stage or by an environment that refused its configuration ahead of any native step, asks nothing of its function and leaves its command register as it stood. Each returns.
+/// The controls of the clear a failed start owes. A start that proved its port's stop, a served one that stopped and one refused at its stations behind a release that ran to its end, asks its stages for no stop of the function: its bus mastering is off by the port's own stop. A start whose environment probed nothing, refused with no stage for a core that cannot be read or for a host posture that its words do not admit, at its arena's stage or by an environment that refused its configuration ahead of any native step, asks nothing of its function and leaves its command register as it stood. Each returns.
 ///
-/// The case rejects a start that asks for the function's stop wherever it ends, behind a proven stop among them, and one that writes the command register of a function its environment never probed.
+/// The case rejects a start that asks for the function's stop wherever it ends, behind a proven stop among them, and one that writes the command register of a function its environment never probed. Its row of the host posture rejects a start that classes the posture's refusal with the starts that entered native initialization: that start asks for the function's stop, finds bus mastering on and does not return.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -2264,24 +2270,33 @@ fn a_start_that_proved_its_port_s_stop_or_probed_no_function_makes_no_clear_and_
         let rows = [
             // A refusal that belongs to no stage: the core cannot be read.
             (
+                false,
                 (None, Some(Plant::Coreless)),
                 vec![free(10), free(10)],
                 "unstarted",
             ),
+            // Another refusal that belongs to no stage: the host stands in the physical-address posture, and the start's words do not admit it.
+            (true, (None, None), vec![free(10), free(10)], "unstarted"),
             (
+                false,
                 (Some(Stage::Arena), None),
                 vec![free(10), free(10)],
                 "Arena",
             ),
             (
+                false,
                 unconfigured,
                 vec![free(10), free(9), free(9), free(10)],
                 "Environment",
             ),
         ];
-        for (script, counts, failed) in rows {
+        for (physical, script, counts, failed) in rows {
             let state = scratch("unprobed");
-            let shown = run_start("start-fail", &state, UNROUTED, script, &counts, true);
+            let scene = Scene {
+                physical,
+                ..Scene::default()
+            };
+            let shown = run_given(scene, "start-fail", &state, UNROUTED, script, &counts, true);
             assert!(!shown.ok && !shown.reported, "{failed}");
             assert_eq!(failed_and_held(&state), [failed, "none", "false"]);
             assert_eq!(shown.clears, 0, "{failed}: nothing was probed");
@@ -3663,6 +3678,7 @@ fn an_end_record_whose_backing_passes_the_arena_s_largest_extent_is_no_record() 
 #[test]
 fn the_free_hugepages_are_read_for_each_page_size() {
     let root = scratch("hugepages");
+    crate::bind::STAND_IN_TYPE.set(Some(host_counts::sysfs));
     let pool = |name: &str, count: &str| {
         std::fs::create_dir(root.join(name)).unwrap();
         std::fs::write(root.join(name).join("free_hugepages"), count).unwrap();
@@ -3681,6 +3697,7 @@ fn the_free_hugepages_are_read_for_each_page_size() {
     std::fs::create_dir(root.join("other")).unwrap();
     assert_eq!(free_hugepages(&root), None, "an entry that is no pool");
     assert_eq!(free_hugepages(&root.join("absent")), None);
+    crate::bind::STAND_IN_TYPE.set(None);
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -5037,6 +5054,7 @@ fn a_served_start_whose_listener_fails_behind_ready_stops_releases_and_ends_at_o
 /// because another guard of the process stands, ends at 1 ahead of its
 /// first count and gives its lock back: the state directory's lock has no
 /// holder behind it.
+/// The state directory lock remains available even if the refusal write blocks.
 #[test]
 fn a_start_the_signal_guard_refuses_gives_its_locks_back() {
     crate::exact_child::run(UNGUARDED, DEADLINE, || {
@@ -5044,8 +5062,11 @@ fn a_start_the_signal_guard_refuses_gives_its_locks_back() {
         let standing = Serving::try_installed().expect("the case's own guard");
         let heard = Rc::new(std::cell::RefCell::new(Vec::new()));
         let listener = Rc::clone(&heard);
+        let locked = state.clone();
         super::hosted::HEARD.set(Some(Box::new(move |line: &str| {
-            listener.borrow_mut().push(line.to_owned());
+            let free = OwnerLock::acquire(&locked).map(drop);
+            let free = free.map_err(|error| error.kind());
+            listener.borrow_mut().push((line.to_owned(), free));
         })));
         let read = || -> Option<Free> { panic!("a start its guard refuses reads no count") };
         let Served { status, lines, .. } = serve_guarded(&state, read, None);
@@ -5055,8 +5076,11 @@ fn a_start_the_signal_guard_refuses_gives_its_locks_back() {
         assert!(lines.is_empty(), "{lines:?}");
         assert_eq!(
             *heard.borrow(),
-            ["the stop signals: one serving loop owns SIGTERM at a time"],
-            "the refusal names the guard's signals, of which the install can refuse each"
+            [(
+                "the stop signals: one serving loop owns SIGTERM at a time".to_owned(),
+                Ok(())
+            )],
+            "the refusal names the guard's signals, of which the install can refuse each, and the lock is free where its line is written"
         );
         assert!(
             !state.join("end").exists(),
@@ -5173,6 +5197,29 @@ impl std::io::Write for Unflushed {
     }
 }
 
+/// `Cut` accepts all but the last byte of the first write and blocks in
+/// the second.
+struct Cut(Taken);
+
+impl std::io::Write for Cut {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let mut taken = self.0.lock().unwrap();
+        if taken.is_empty() {
+            let short = bytes.len() - 1;
+            taken.push((bytes[..short].to_vec(), false));
+            return Ok(short);
+        }
+        drop(taken);
+        loop {
+            std::thread::park();
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 /// A start's scripted counts, which the case keeps while the start's two threads read them.
 type Scripted = Arc<Mutex<VecDeque<Option<Free>>>>;
 
@@ -5212,6 +5259,17 @@ fn manager(state: &Path) -> (UnixDatagram, String) {
 /// program waits on a stream for that line.
 const UNSTOPPED: Duration = Duration::from_secs(20);
 
+/// A start waits two seconds for stalled output, including a blocked flush.
+const STREAM_WAIT: Duration = Duration::from_secs(2);
+
+/// The bounds assume one stalled-stream wait.
+fn held_to_the_stream_wait(waited: Duration) {
+    assert!(
+        waited >= STREAM_WAIT && waited < 2 * STREAM_WAIT,
+        "the start returned in {waited:?}, and the bounds are its wait on a stream of {STREAM_WAIT:?} and twice that wait"
+    );
+}
+
 /// A served start whose ready line does not go out whole over `out`, with
 /// no stop sent: the start tells the manager nothing and waits for no
 /// stop. Inside [`UNSTOPPED`] its release has run to its end, its end
@@ -5220,12 +5278,14 @@ const UNSTOPPED: Duration = Duration::from_secs(20);
 /// and this one waits for its status, so a start that waited for a stop
 /// fails the case at that bound. No thread of the case sends a signal, so
 /// none reaches the process behind the start's guard.
+/// The elapsed-time bounds assume one stalled-stream wait.
 fn unreported_at_the_ready_line(name: &str, out: Stream) {
     let state = scratch(name);
     let (manager, socket) = manager(&state);
     let (err, said) = Kept::over(&state);
     let (returned, start) = mpsc::channel();
     let served = state.clone();
+    let began = Instant::now();
     let thread = std::thread::spawn(move || {
         let counts = served_counts();
         let read = scripted(&counts);
@@ -5236,9 +5296,12 @@ fn unreported_at_the_ready_line(name: &str, out: Stream) {
     });
     let (status, unread) = match start.recv_timeout(UNSTOPPED) {
         Ok(ended) => ended,
-        Err(mpsc::RecvTimeoutError::Timeout) => panic!(
-            "no stop was sent, and the start has not released and returned inside {UNSTOPPED:?}"
-        ),
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            let _ = std::fs::remove_dir_all(&state);
+            panic!(
+                "no stop was sent, and the start has not released and returned inside {UNSTOPPED:?}"
+            )
+        }
         Err(mpsc::RecvTimeoutError::Disconnected) => {
             let panicked = thread
                 .join()
@@ -5246,6 +5309,7 @@ fn unreported_at_the_ready_line(name: &str, out: Stream) {
             std::panic::resume_unwind(panicked)
         }
     };
+    let waited = began.elapsed();
     thread.join().expect("the start's thread ended");
     assert!(!Serving::requested(), "the premise: no stop was asked for");
     assert_eq!(status, 1);
@@ -5261,6 +5325,7 @@ fn unreported_at_the_ready_line(name: &str, out: Stream) {
     assert!(said[0].0.starts_with(unreported), "{said:?}");
     assert!(said.iter().all(|(_, stood)| *stood), "{said:?}");
     let _ = std::fs::remove_dir_all(&state);
+    held_to_the_stream_wait(waited);
 }
 
 /// In a process of its own, a served start whose output stream takes no
@@ -5298,6 +5363,25 @@ fn a_ready_line_whose_flush_does_not_return_leaves_ready_unreported_and_the_star
         assert_eq!(lines.len(), 1, "the ready line and no end line: {lines:?}");
         let ready = format!("READY format=1 word=serve run={RUN} first=");
         assert!(lines[0].0.starts_with(&ready), "{lines:?}");
+    });
+}
+
+/// The stream must accept the `READY` line's terminating line feed for the
+/// start to report readiness.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_ready_line_cut_short_of_its_line_feed_leaves_ready_unreported_and_the_start_releases() {
+    crate::exact_child::run(CUT, DEADLINE, || {
+        let taken = Taken::default();
+        unreported_at_the_ready_line("cut", Box::new(Cut(Arc::clone(&taken))));
+        let taken = taken.lock().unwrap();
+        assert_eq!(taken.len(), 1, "one short write");
+        let part = String::from_utf8_lossy(&taken[0].0);
+        let ready = format!("READY format=1 word=serve run={RUN} first=");
+        assert!(part.starts_with(&ready) && !part.contains('\n'), "{part}");
     });
 }
 
@@ -5898,6 +5982,7 @@ fn a_lines_helper_s_handle_is_kept_from_its_start_and_no_call_joins_a_helper_ins
 /// refuses the record; otherwise the notify socket is one nothing is bound
 /// to. The end line waits behind the error stream's lines, so the output
 /// stream holds the ready line of a published ready and nothing else.
+/// The elapsed-time bounds assume one stalled-stream wait.
 fn ends_over_a_stalled_error_stream(name: &str, unpublished: bool) {
     let state = scratch(name);
     if unpublished {
@@ -5911,7 +5996,9 @@ fn ends_over_a_stalled_error_stream(name: &str, unpublished: bool) {
     let read = scripted(&counts);
     let err: Stream = Box::new(err);
     let swept = Box::new(std::io::sink());
+    let began = Instant::now();
     let status = serve_over(&state, read, notify, Streams { out, err, swept });
+    let waited = began.elapsed();
     assert_eq!(status, 1);
     let unread = counts.lock().unwrap().len();
     assert_eq!(unread, 0, "the release ran to the third count");
@@ -5921,6 +6008,7 @@ fn ends_over_a_stalled_error_stream(name: &str, unpublished: bool) {
     assert!(printed.iter().all(|(line, _)| line.starts_with("READY ")));
     assert!(full(&probe), "the error stream took no byte of a line");
     let _ = std::fs::remove_dir_all(&state);
+    held_to_the_stream_wait(waited);
 }
 
 /// In a process of its own, a served start that cannot tell the service

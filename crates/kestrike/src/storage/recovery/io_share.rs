@@ -106,6 +106,7 @@ const SLACK: u64 = 64;
 pub(crate) struct IoShare {
     part: u64,
     interval: u64,
+    divided: bool,
     /// The charged bytes the bucket holds, in byte-ticks: each charge adds its bytes times `interval`, and each tick
     /// of the clock drains `part`, so the accounting is exact for every part and interval.
     held: u128,
@@ -137,6 +138,7 @@ impl IoShare {
         Some(Self {
             part,
             interval: host.interval,
+            divided: host.owners > 1,
             held: 0,
             bulk: u128::from(capacity - RESERVE) * ticks,
             suffix: u128::from(capacity) * ticks,
@@ -147,6 +149,11 @@ impl IoShare {
             peak: 0,
             saturated: 0,
         })
+    }
+
+    /// Load I/O charges the host share when `host.owners > 1`.
+    pub(crate) fn charges_load(&self) -> bool {
+        self.divided
     }
 
     /// Charges `bytes` of `class` at `now` and returns whether the bucket holds them; a refusal charges nothing and

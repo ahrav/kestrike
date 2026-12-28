@@ -23,7 +23,9 @@ use super::os::Platform;
 use super::owner::{Pool, Storage};
 use super::recovery::delta::{Cause, Change, Frame, Identity};
 use super::recovery::suffix::SuffixRefusal;
-use super::recovery::{Attachment, Capture, CaptureEntry, CaptureError, SideMark, Unvisited};
+use super::recovery::{
+    Attachment, Capture, CaptureEntry, CaptureError, SideList, SideMark, Unvisited,
+};
 use super::tables::{SlotIndex, Tables};
 use super::word;
 use std::sync::atomic::Ordering;
@@ -688,7 +690,7 @@ impl<P: Platform> Storage<P> {
     /// # Errors
     ///
     /// Access can report `Unavailable`, `Poisoned` or `Closed`; pass validation can report `Superseded`, `Idle`, `Abandoned` or `Incomplete`.
-    pub fn capture_saved(&self, counter: u32) -> Result<Vec<CaptureEntry>, CaptureError> {
+    pub fn capture_saved(&self, counter: u32) -> Result<SideList, CaptureError> {
         let pool = self.live_pool().ok_or(CaptureError::Closed)?;
         let mut capture = pool.capture_lock_counted()?;
         capture.check_counter(counter)?;

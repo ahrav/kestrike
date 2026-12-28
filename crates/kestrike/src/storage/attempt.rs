@@ -175,6 +175,10 @@ impl<'s, P: Platform> FillAttempt<'s, P> {
         self.record.serial.get()
     }
 
+    pub fn revoked(&self) -> bool {
+        fill::revoked(self.record.state.load(Ordering::Relaxed))
+    }
+
     pub(super) fn storage(&self) -> &'s Storage<P> {
         self.storage
     }
@@ -197,6 +201,11 @@ impl<'s, P: Platform> FillAttempt<'s, P> {
         let record = self.record;
         std::mem::forget(self);
         record
+    }
+
+    /// The caller must pair a still-active `record` from [`into_record`](Self::into_record) with its original `storage`.
+    pub(super) fn from_record(storage: &'s Storage<P>, record: AttemptRecord<'s>) -> Self {
+        Self { storage, record }
     }
 }
 

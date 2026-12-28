@@ -2,7 +2,6 @@ use std::path::PathBuf;
 
 use crate::failover::bounds::{Bounds, BoundsError, Parameter};
 
-use crate::failover::sim::layout;
 use crate::failover::standbys::{MAX_SLOTS, Zone};
 use crate::failover::zone_loop::config::*;
 use crate::failover::zone_loop::directory::{Directory, ReconcilerProjection};
@@ -485,7 +484,7 @@ fn the_default_debt_bound_passes_its_relation_at_each_settle_time_the_fence_boun
 #[test]
 fn the_first_failed_check_in_the_documented_order_names_the_refusal() {
     type Change = fn(&mut ZoneConfig);
-    let cases: [(Change, ConfigRefusal); 25] = [
+    let cases: [(Change, ConfigRefusal); 27] = [
         (
             |c| {
                 c.name.clear();
@@ -562,6 +561,21 @@ fn the_first_failed_check_in_the_documented_order_names_the_refusal() {
                 c.stopped_dwell_us = c.standby_target_us;
             },
             ConfigRefusal::Tick,
+        ),
+        (
+            |c| {
+                c.report_period_us = 3_000_000;
+                c.tick_us = 3_000_001;
+            },
+            ConfigRefusal::ReportPeriod,
+        ),
+        (
+            |c| {
+                c.report_period_us = 3_000_000;
+                c.tick_us = 1_000_000;
+                c.stopped_dwell_us = c.standby_target_us;
+            },
+            ConfigRefusal::ReportPeriod,
         ),
         (
             |c| {
@@ -668,7 +682,7 @@ fn the_first_failed_check_in_the_documented_order_names_the_refusal() {
 }
 
 #[test]
-fn the_name_path_owner_bounds_and_layout_refuse() {
+fn the_name_path_and_owner_bounds_refuse() {
     let names = [
         String::new(),
         "us east".into(),
@@ -833,6 +847,27 @@ fn a_tick_under_one_millisecond_is_refused_and_the_test_seam_admits_it() {
     }
     assert_eq!(judged(1_000, false), Ok(1_000));
     assert_eq!(judged(0, true), Err(ConfigRefusal::Zero(Field::TickUs)));
+}
+
+#[test]
+fn a_report_period_at_or_under_three_seconds_is_refused_and_the_test_seam_admits_it() {
+    const TICK: u64 = 1_000_000;
+    let judged = |report_period_us: u64, seam: bool| {
+        let mut config = config_with(8, report_period_us);
+        config.tick_us = TICK;
+        let bounds = match seam {
+            true => config.validate_under_settle_floor(DETACH_SETTLE_FLOOR_US + TICK),
+            false => config.validate(),
+        };
+        bounds.map(|bounds| bounds.config().report_period_us)
+    };
+    assert_eq!(REPORT_PERIOD_FLOOR_US, 3_000_000);
+    for report_period_us in [TICK, 2_999_999, 3_000_000] {
+        let refused = Err(ConfigRefusal::ReportPeriod);
+        assert_eq!(judged(report_period_us, false), refused);
+        assert_eq!(judged(report_period_us, true), Ok(report_period_us));
+    }
+    assert_eq!(judged(3_000_001, false), Ok(3_000_001));
 }
 
 #[test]

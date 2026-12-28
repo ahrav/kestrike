@@ -37,7 +37,7 @@ pub struct CaptureConfig {
     pub decision_ns: u64,
     /// Removal rate the side-list reserve is sized for.
     pub max_removals_per_second: u64,
-    /// `q_cap` counts side-list entries. A capacity of `min(n_max, slot_bound)` entries covers one pass's snapshot.
+    /// `q_cap` counts side-list entries. A capacity of `min(n_max, slot_bound)` entries covers one pass's snapshot where `extent_words` holds every member's extents.
     pub q_cap: usize,
     /// Side-list capacity in extent words; at least `min(q_cap, n_max)`, one word per entry.
     pub extent_words: usize,
@@ -60,7 +60,7 @@ pub struct CapturePolicy {
     walk_slots: u32,
 }
 impl CaptureConfig {
-    /// Whether the side list holds every member of one pass's snapshot: `q_cap >= min(n_max, slot_bound)`.
+    /// Whether the side list has an entry for every member of one pass's snapshot: `q_cap >= min(n_max, slot_bound)`. Members of several extents can exhaust `extent_words` first.
     pub fn covers_snapshot(&self) -> bool {
         self.q_cap >= self.n_max.min(self.slot_bound)
     }

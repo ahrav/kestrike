@@ -7,6 +7,7 @@ use sha2::{Digest, Sha256};
 
 use super::binding::OwnerLock;
 use super::device::io_shape;
+use super::device_tests::Substituted;
 use super::inputs::{Inputs, USAGE, Workload};
 use super::inputs_tests::given;
 use super::measure::{
@@ -18,7 +19,8 @@ use super::owner_tests::Scratch;
 use super::phases::{Plan, Ran, five_phases};
 use super::phases_tests::{SAMPLES, TAPE, WARM_TAPE, plan, planned, ran};
 use super::record::{
-    Provenance, Released, Unjudged, busy_relayed, cell_ended, ended, ended_on, identity, membered,
+    Attached, Provenance, Released, Unjudged, busy_relayed, cell_ended, ended, ended_on, identity,
+    membered,
 };
 use super::samples::{FILE_LIMIT, Samples};
 use super::shape::{Arena, TABLE_DEPTH};
@@ -226,8 +228,50 @@ pub(crate) fn inputs(state: &Path) -> Inputs {
     read(&variables(state)).unwrap()
 }
 
+pub(crate) fn shell_in(scratch: &Scratch) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let shell = scratch.anchored().join("sh");
+    std::fs::copy("/bin/sh", &shell).unwrap();
+    std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
+    shell
+}
+
+pub(crate) fn with_shell(
+    mut whole: HashMap<String, String>,
+    scratch: &Scratch,
+) -> HashMap<String, String> {
+    let shell = shell_in(scratch).to_str().unwrap().to_owned();
+    whole.insert("KESTRIKE_CELL_TOOLS".to_owned(), shell);
+    whole
+}
+
+fn pinned_in(scratch: &Scratch) -> Tools {
+    let pinned = Tools::pinned(&shell_in(scratch));
+    pinned.unwrap_or_else(|refused| panic!("premise: the case's own shell is pinned: {refused:?}"))
+}
+
 pub(crate) fn sh() -> Tools {
-    Tools::pinned(Path::new("/bin/sh")).unwrap()
+    pinned_in(&Scratch::new())
+}
+
+#[test]
+fn the_shell_s_copy_and_its_pin_stay_in_the_held_directory_where_another_stands_at_its_name() {
+    let (aside, stand_in) = (Scratch::new(), Scratch::new());
+    let scratch = Scratch::under(aside.path());
+    let moved = aside.path().join("moved");
+    let mut substituted = Substituted::new(scratch.path(), &moved, stand_in.path());
+    let held = pinned_in(&scratch);
+    let copy =
+        std::fs::read(scratch.anchored().join("sh")).expect("the copy in the held directory");
+    assert_eq!(held.sha256(), sha256_of(&copy), "the pin reads the copy");
+    let recheck = || held.unchanged((&mut clock(), u64::MAX));
+    assert_eq!(recheck(), Ok(()));
+    std::fs::write(scratch.anchored().join("sh"), b"changed").unwrap();
+    let changed = Err("the tools binary changed behind its digest".to_owned());
+    assert_eq!(recheck(), changed, "the pin's source is the held copy");
+    let named = std::fs::read_dir(scratch.path()).unwrap().count();
+    assert_eq!(named, 0, "the directory at the fixture's name");
+    substituted.restored().unwrap();
 }
 
 pub(crate) fn stand_in(inputs: &Inputs, body: &str) {
@@ -968,9 +1012,9 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
     assert!(!wired(&format!(
         "{command}\n    let _ = warm_cycle::install_run();"
     )));
-    let handed = "        provenance,\n    );\n    let locked";
+    let handed = "        provenance,\n        Attached {";
     assert_eq!(command.matches(handed).count(), 1);
-    let updated = "        Provenance { install_run: 16, ..provenance },\n    );\n    let locked";
+    let updated = "        Provenance { install_run: 16, ..provenance },\n        Attached {";
     assert!(!wired(&command.replacen(handed, updated, 1)));
     let call = "    let ended = cell_ended(\n";
     assert_eq!(command.matches(call).count(), 1);
@@ -1156,9 +1200,9 @@ fn a_whole_run_whose_generator_is_null_ends_with_exit_1_and_the_cut_generator() 
     let usage = USAGE.replace('\n', " ");
     let sentences = [
         "The probe's form of generator is an object of exactly those six members, each an integer from 0 to 18446744073709551615.",
-        "A run whose five phases ran with no cut and whose generator is null or of any other form ends with exit 1 and the cut generator, with no judge and no MEASURE line, so a record of exit 0 holds a generator of the probe's form.",
+        "A run whose phases ran with no cut and whose generator is null or of any other form ends with exit 1 and the cut generator, with no judge and no MEASURE line, so a record of exit 0 holds a generator of the probe's form.",
         "The generator's cut, behind the last phase and ahead of the judge: generator, where the five phases ran with no cut and generator is null or of another form.",
-        "a phase was cut, generator is null or of another form behind five uncut phases (the cut generator),",
+        "a phase was cut, generator is null or of another form behind uncut phases (the cut generator),",
         "a step of the teardown failed or left a driver or the environment standing,",
         "Exit 0: every phase ran, generator is of the probe's form, the samples file was published, and the judge exited 0 inside the limit with standard output the command takes, where none of the ends of exit 1 below stands. Where no end of exit 1 stands, a judge that exits 0 and prints no MEASURE line ends the command with exit 0, no MEASURE line and a RECORD whose measures is 0 and whose verdict is none.",
         "The command runs the judge without its flag --gets. In that run a tools build that meets the condition under KESTRIKE_CELL_TOOLS prints MEASURE lines alone, and the command takes no other line: a GETS line there ends the command with exit 1. A tools build that takes --gets prints, in a run of `measure-judge samples --gets` over the published samples file that exits 0, one GETS line for each phase behind its MEASURE lines: the phase's gets and those of them that ended refused and error. A run of it that exits 1 gives no count, and it exits 1 for a file with a phase left open or absent, for one in which a get ended mismatched and for one in which one measure counts more than 2^25 rows, the judge's limit of rows of one measure. A GETS line counts every get row of its phase, and its counts are held to no limit of rows.",
@@ -1212,7 +1256,7 @@ fn a_whole_run_whose_generator_is_null_ends_with_exit_1_and_the_cut_generator() 
         "    let kept = copy.as_ref().map(drop).map_err(Clone::clone);\n",
         "    let judge = || {\n        let judge = || {\n",
         "        guarded(kept, judge, &mut after, limit_us)\n    };\n    let ended = cell_ended(\n",
-        "        judge,\n        provenance,\n    );\n",
+        "        judge,\n        provenance,\n        Attached {\n",
     ];
     let places = held.map(|step| command.find(step).expect(step));
     assert!(places.is_sorted(), "{places:?}");
@@ -1314,17 +1358,21 @@ fn the_command_hands_ended_the_generator_as_the_probe_states_it() {
         "                let generated = &mut provenance.generator;\n",
         "                let run = |bench: &mut Bound<'_, '_>| {\n",
         "                    drop(cycle.take());\n",
-        "                    let ran = gated(\n",
-        "                        bench.under(budget),\n",
+        "                    let ran = gated_pooled(\n",
+        "                        bench.under(budget).bounded(),\n",
         "                        &inputs.state,\n",
         "                        &plan,\n",
         "                        tape,\n",
         "                        clock_us,\n",
         "                        step.as_mut(),\n",
+        "                        (pool.as_ref(), end, Some(&clocks)),\n",
         "                    );\n",
         "                    let (buffer, seed) = (plan.shape.values().buffer_bytes, tape.header().seed);\n",
         "                    let clock: Clock<'_> = (&mut clock_us, plan.limit_us);\n",
-        "                    *generated = generator(&ran.samples, buffer, seed, clock);\n",
+        "                    *generated = match pool.as_ref() {\n",
+        "                        None => generator(&ran.samples, buffer, seed, clock),\n",
+        "                        Some(_) => generator_timed(&ran.samples),\n",
+        "                    };\n",
         "                    ran\n",
         "                };\n",
     );
@@ -1333,14 +1381,14 @@ fn the_command_hands_ended_the_generator_as_the_probe_states_it() {
         run,
         "                tenures(&of, &mut provenance.io, &mut custody, run, last)\n",
         "    let ended = cell_ended(\n",
-        "        judge,\n        provenance,\n    );\n",
+        "        judge,\n        provenance,\n        Attached {\n",
     ];
     let places = order.map(|step| command.find(step).expect(step));
     assert!(places.is_sorted(), "{places:?}");
     let counts = [
         (run, 1),
         ("let run = ", 1),
-        ("generator", 3),
+        ("generator", 4),
         ("generated", 2),
     ];
     for (word, count) in counts {
@@ -1364,17 +1412,11 @@ fn the_command_hands_ended_the_generator_as_the_probe_states_it() {
 
 fn preflighted(scratch: &Scratch, first: &[u8]) -> (Checked, PathBuf, PathBuf) {
     let state = scratch.path().join("state");
-    let mut candidate = variables(&state);
+    let mut candidate = super::inputs_tests::admitted(scratch);
     let at = |name: &str| scratch.path().join(name);
-    let (workload, targets) = (at("workload.json"), at("targets.json"));
-    std::fs::write(&workload, WORKLOAD).unwrap();
+    let targets = at("targets.json");
     std::fs::write(&targets, first).unwrap();
-    let given = [
-        ("WORKLOAD", &workload),
-        ("TARGETS", &targets),
-        ("TOP", &at("script")),
-    ];
-    for (name, path) in given {
+    for (name, path) in [("TARGETS", &targets), ("TOP", &at("script"))] {
         let path = path.to_str().unwrap().to_owned();
         candidate.insert(format!("KESTRIKE_CELL_{name}"), path);
     }
@@ -2687,14 +2729,14 @@ fn the_record_and_the_usage_text_state_the_io_bounds_of_an_attach() {
     assert!(USAGE.contains(tried));
     let device = include_str!("device.rs");
     assert_eq!(device.matches("self.io").count(), 3);
-    let from = device.find("    fn try_attach<'s>(").unwrap();
+    let from = device.find("    fn try_attach_under<'s>(").unwrap();
     let body = &device[from..];
     let body = &body[..body.find("\n    }\n").unwrap()];
     let at = |body: &str, line: &str| {
         assert_eq!(body.matches(line).count(), 1, "{line}");
         body.find(line).unwrap()
     };
-    let assigned = "\n        let disk = self.start_under(&authority, ArenaRegistration::register, attach)?;\n        let Planner {\n            table_depth,\n            tick,\n            budget,\n        } = self.planner();\n        let reserved = disk\n            .reservation_limits()\n            .map_or(0, |limits| limits.commands());\n        self.io = Some(io_shape(storage, self.arena, table_depth, reserved));\n        let clock = crate::storage::portable::scripted::ScriptedClock::trusted();\n        let mut budget = EngineBudget::new(budget);\n        match Volume::attach(\n";
+    let assigned = "\n        let disk = self.start_under(&authority, ArenaRegistration::register, attach)?;\n        let Planner {\n            table_depth,\n            tick,\n            budget,\n        } = self.planner();\n        let reserved = disk\n            .reservation_limits()\n            .map_or(0, |limits| limits.commands());\n        self.io = Some(io_shape(storage, self.arena, table_depth, reserved));\n        let mut budget = EngineBudget::new(budget);\n        match Volume::attach(\n";
     at(body, assigned);
     assert_eq!(body.matches("self.io").count(), 1);
     let from = device
@@ -2726,7 +2768,7 @@ fn the_record_and_the_usage_text_state_the_io_bounds_of_an_attach() {
     at(tenures, custody);
     let words = driven.split(|letter: char| !(letter.is_alphanumeric() || letter == '_'));
     assert_eq!(words.filter(|word| *word == "io").count(), 4);
-    let recorded = "\n    let ended = cell_ended(\n        (&inputs, &workload.kind),\n        ran.as_ref().map_err(Clone::clone),\n        released,\n        judge,\n        provenance,\n    );\n";
+    let recorded = "\n    let ended = cell_ended(\n        (&inputs, &workload.kind),\n        ran.as_ref().map_err(Clone::clone),\n        released,\n        judge,\n        provenance,\n        Attached {\n";
     at(body_of("\nunsafe fn measured("), recorded);
     let carried = [
         "\n        driven(of, io, bound, run, last)\n",
@@ -3921,7 +3963,9 @@ fn the_cell_s_record_prints_the_peak_of_warm_reads_beside_its_warm_open_alone() 
     let inputs = inputs(scratch.path());
     let judge = || Ok::<_, Unjudged>(Vec::new());
     let peak = |row: &serde_json::Value| row.get("warm_reads_peak").cloned();
-    let cell = cell_ended((&inputs, "made"), Ok(&ran), released(), judge, provenance());
+    let attached = Attached::scripted();
+    let run = (&inputs, "made");
+    let cell = cell_ended(run, Ok(&ran), released(), judge, provenance(), attached);
     let rows = cell.record["opens"].as_array().unwrap();
     let peaks: Vec<_> = rows.iter().map(peak).collect();
     let null = serde_json::Value::Null;
@@ -3947,7 +3991,9 @@ fn a_run_with_no_get_reported_from_the_draining_state_reads_zeros_in_every_phase
     let inputs = inputs(scratch.path());
     let ran = whole(&scratch);
     let judge = || Ok::<_, Unjudged>(Vec::new());
-    let end = cell_ended((&inputs, "made"), Ok(&ran), released(), judge, provenance());
+    let attached = Attached::scripted();
+    let run = (&inputs, "made");
+    let end = cell_ended(run, Ok(&ran), released(), judge, provenance(), attached);
     let (e, f, a, b, c) = (
         "e".repeat(64),
         "f".repeat(64),
@@ -3961,11 +4007,11 @@ fn a_run_with_no_get_reported_from_the_draining_state_reads_zeros_in_every_phase
     let workload = digest();
     let generator = stated_generator();
     let ahead = format!(
-        r#"{{"authority":"fixture","class":"baseline","commit":"0123456789abcdef0123456789abcdef01234567","commit_patches":"{committed}","coverage":"harness","cpus":{{"owner":5,"recovery":3}},"cut":null,"cycle":0,"executable_sha256":"{e}","exit":0,"form":1,"generator":{generator},"#
+        r#"{{"authority":"fixture","class":"baseline","clock":"scripted","clock_cause":null,"commit":"0123456789abcdef0123456789abcdef01234567","commit_patches":"{committed}","compare":"whole","coverage":"harness","cpus":{{"owner":5,"recovery":3}},"cut":null,"cycle":0,"executable_sha256":"{e}","exit":0,"form":1,"generator":{generator},"#
     );
     let opens = r#"[{"authority":"fixture","coverage":"harness","fallback":null,"format_version":32772,"generation":3,"open":"cold","owner_file":false,"reason_code":"Open","session":12884901894,"warm_reads_peak":null},{"authority":"fixture","coverage":"harness","fallback":"harness","format_version":32772,"generation":3,"open":"cold","owner_file":true,"reason_code":"Unloadable","session":12884901898,"warm_reads_peak":null},{"authority":"fixture","coverage":"harness","fallback":null,"format_version":32772,"generation":3,"open":"cold","owner_file":false,"reason_code":"Open","session":12884901900,"warm_reads_peak":null}]"#;
     let behind = format!(
-        r#""hugepages":null,"install_patches":{installed},"io":null,"judge":null,"kernel_read":"ok","kind":"made","limit":null,"load_end":"0.40 0.50 0.60","load_source":"/proc/loadavg","load_start":"0.10 0.20 0.30","measures":0,"opens":{opens},{WHOLE_WRITTEN}"release":null,"restart_wait_us":null,"run":"made-run-1","rustc":{rustc},"samples_sha256":"{a}","seed":6,"shape":null,"targets_sha256":"{b}","teardown":null,"tools_sha256":"{f}","unstopped":null,"verdict":"none","warm":{{"install_run":1048576}},"wc_manifest_sha256":"{c}","workload_sha256":"{workload}"}}"#
+        r#""hugepages":null,"install_patches":{installed},"io":null,"journal":"closed","judge":null,"kernel_read":"ok","kind":"made","limit":null,"load_end":"0.40 0.50 0.60","load_source":"/proc/loadavg","load_start":"0.10 0.20 0.30","measures":0,"opens":{opens},{WHOLE_WRITTEN}"phases":["load","steady","saturation","restart","refill"],"release":null,"restart_wait_us":null,"run":"made-run-1","rustc":{rustc},"samples_sha256":"{a}","seed":6,"shape":null,"shape_selected":null,"targets_sha256":"{b}","teardown":null,"tools_sha256":"{f}","unstopped":null,"verdict":"none","warm":{{"install_run":1048576}},"wc_manifest_sha256":"{c}","workload_sha256":"{workload}"}}"#
     );
     assert_eq!(
         end.record.to_string(),
@@ -4230,7 +4276,7 @@ fn a_get_in_error_reported_from_the_draining_state_is_counted_in_the_record_of_a
 }
 
 #[test]
-fn the_record_line_stays_within_4224_bytes_with_every_count_and_both_patch_sets_at_their_largest() {
+fn the_record_line_stays_within_4586_bytes_with_every_count_and_both_patch_sets_at_their_largest() {
     let storage = plan().shape.storage(false).unwrap();
     let arena = plan().shape.arena(TestPlatform::heap(4096));
     let scratch = Scratch::new();
@@ -4265,11 +4311,21 @@ fn the_record_line_stays_within_4224_bytes_with_every_count_and_both_patch_sets_
         hugepages: Some(serde_json::from_str(hugepages).unwrap()),
         ..provenance()
     };
-    let unstarted = || -> Result<Vec<String>, Unjudged> { panic!("the judge started") };
     let refused = Err(long.clone());
     let sets = (Some(PATCH_SET), PATCH_SET);
     let run = (&inputs, "made");
-    let end = ended_on(sets, run, Ok(&ran), refused, unstarted, noted);
+    let note = super::clocked::Note {
+        wait_us: Some(u64::MAX),
+        label: Some("committed"),
+    };
+    let attached = Attached {
+        clock: "segment-untrusted",
+        clock_cause: Some("absent MonotonicUnavailable".to_owned()),
+        shape_selected: Some(false),
+        notes: vec![note; 3],
+        ..Attached::scripted()
+    };
+    let end = super::record::ended_attached(sets, run, &ran, refused, (noted, attached));
     let counted = &end.record["gets_reported_from_draining"];
     for phase in ["load", "steady", "saturation", "restart", "refill"] {
         let pair = (&counted[phase]["hit"], &counted[phase]["other"]);
@@ -4296,7 +4352,28 @@ fn the_record_line_stays_within_4224_bytes_with_every_count_and_both_patch_sets_
     let amended = sealed_by(end, None, failing, |_| false, |_| {});
     assert!(amended.record["unsynced"].is_string());
     let line = format!("RECORD {}", amended.record);
-    assert!(line.len() <= 4096 + 2 * PATCH_SET.len(), "{}", line.len());
+    let members = [
+        (r#""clock":"segment-untrusted""#, 1),
+        (r#""clock_cause":"absent MonotonicUnavailable""#, 1),
+        (r#""shape_selected":false"#, 1),
+        (r#""compare":"whole""#, 1),
+        (r#""journal":"closed""#, 1),
+        (
+            r#""phases":["load","steady","saturation","restart","refill"]"#,
+            1,
+        ),
+        (r#""clock_wait_us":18446744073709551615"#, 3),
+        (r#""label":"committed""#, 3),
+    ];
+    let added: usize = (members.iter())
+        .map(|(member, times)| times * (member.len() + 1))
+        .sum();
+    assert_eq!(added, 362);
+    for (member, times) in members {
+        assert_eq!(line.matches(member).count(), times, "{member}");
+    }
+    let bound = 4096 + 2 * PATCH_SET.len() + added;
+    assert!(line.len() <= bound, "{}", line.len());
 }
 
 #[test]
@@ -4514,4 +4591,274 @@ fn a_busy_time_past_the_nanosecond_count_and_a_failed_processor_reading_read_nul
         ..busy
     });
     assert!(text.contains("\"busy_ns\":18446744073709551000,"), "{text}");
+}
+
+#[test]
+fn the_two_words_of_the_cell_read_their_defaults_unset_and_refuse_every_other_word() {
+    use super::ops::Compare;
+    use super::phases::End;
+    let worded = |name: &'static str, word: Option<&'static str>| {
+        move |asked: &str| (asked == name).then_some(word?.into())
+    };
+    let compare = |word| Compare::named(&worded("KESTRIKE_CELL_COMPARE", word));
+    assert_eq!(compare(None), Ok(Compare::Whole));
+    assert_eq!(compare(Some("whole")), Ok(Compare::Whole));
+    assert_eq!(compare(Some("edges")), Ok(Compare::Edges));
+    let ends = |word| End::named(&worded("KESTRIKE_CELL_ENDS", word));
+    assert_eq!(ends(None), Ok(End::Refill));
+    assert_eq!(ends(Some("saturation")), Ok(End::Saturation));
+    for word in ["", "sampled", "Edges", "edges ", "whole,edges"] {
+        let refused = format!("KESTRIKE_CELL_COMPARE: {word}: whole or edges");
+        assert_eq!(compare(Some(word)), Err(refused), "{word:?}");
+    }
+    for word in ["", "refill", "Saturation", "saturation ", "steady"] {
+        let refused = format!("KESTRIKE_CELL_ENDS: {word}: saturation");
+        assert_eq!(ends(Some(word)), Err(refused), "{word:?}");
+    }
+    assert_eq!(
+        (Compare::Whole.word(), Compare::Edges.word()),
+        ("whole", "edges")
+    );
+    let unread = |asked: &str| {
+        asked.ends_with("_COMPARE").then(|| {
+            use std::os::unix::ffi::OsStringExt;
+            std::ffi::OsString::from_vec(vec![0xff])
+        })
+    };
+    let refused = Compare::named(&unread).unwrap_err();
+    assert!(
+        refused.starts_with("KESTRIKE_CELL_COMPARE: ") && refused.ends_with("a value in UTF-8"),
+        "{refused}"
+    );
+}
+
+#[test]
+fn the_input_check_reads_the_two_words_beside_the_class_characterization_alone() {
+    let scratch = Scratch::new();
+    let whole = super::inputs_tests::admitted(&scratch);
+    let checked = |changes: &[(&str, &str)]| {
+        let changed = super::inputs_tests::given(&whole, changes);
+        on_low_cpus(|| cell_checked(&|name| changed.get(name).cloned().map(Into::into)))
+    };
+    let read = checked(&[]).unwrap();
+    assert_eq!(read.compare, super::ops::Compare::Whole);
+    assert_eq!(read.end, super::phases::End::Refill);
+    let pairs = ("CLASS", "characterization");
+    let read = checked(&[pairs, ("COMPARE", "edges"), ("ENDS", "saturation")]).unwrap();
+    assert_eq!(read.compare, super::ops::Compare::Edges);
+    assert_eq!(read.end, super::phases::End::Saturation);
+    let refusals = [
+        ("COMPARE", "sampled", "whole or edges"),
+        ("ENDS", "refill", "saturation"),
+    ];
+    let stand = on_low_cpus(|| {
+        let changed = super::inputs_tests::given(&whole, &[("COMPARE", "sampled"), ("ENDS", "x")]);
+        super::measure::checked(&|name| changed.get(name).cloned().map(Into::into)).map(drop)
+    });
+    let named = stand
+        .as_ref()
+        .err()
+        .map(|why| why.contains("COMPARE") || why.contains("ENDS"));
+    assert_ne!(
+        named,
+        Some(true),
+        "the stand's check reads neither word: {stand:?}"
+    );
+    for (name, word, rule) in refusals {
+        let refused = format!("KESTRIKE_CELL_{name}: {word}: {rule}");
+        assert_eq!(checked(&[(name, word)]).err(), Some(refused), "{name}");
+    }
+    let targets = scratch.path().join("targets.json");
+    std::fs::write(&targets, "{}").unwrap();
+    let candidate = [
+        ("CLASS", "candidate"),
+        ("TARGETS", targets.to_str().unwrap()),
+        ("COMPARE", "edges"),
+    ];
+    let refused = format!(
+        "KESTRIKE_CELL_COMPARE: edges: {}",
+        super::measure::SEALED_WHOLE
+    );
+    assert_eq!(checked(&candidate).err(), Some(refused.clone()));
+    for class in ["baseline", "noise"] {
+        let sealed = checked(&[("CLASS", class), ("COMPARE", "edges")]).err();
+        assert_eq!(sealed, Some(refused.clone()), "{class}");
+    }
+    let whole_compare = checked(&candidate[..2]).map(drop);
+    let named = whole_compare
+        .as_ref()
+        .err()
+        .map(|why| why.contains("COMPARE"));
+    assert_ne!(named, Some(true), "{whole_compare:?}");
+    let short = [candidate[0], candidate[1], ("ENDS", "saturation")];
+    let refused = format!(
+        "KESTRIKE_CELL_ENDS: saturation: {}",
+        super::measure::SEALED_FIVE
+    );
+    assert_eq!(checked(&short).err(), Some(refused.clone()));
+    for class in ["baseline", "noise"] {
+        let sealed = checked(&[("CLASS", class), ("ENDS", "saturation")]).err();
+        assert_eq!(sealed, Some(refused.clone()), "{class}");
+    }
+}
+
+/// A record states the member `serving` it is handed and holds none otherwise. A run that the rig's look cut states the cut's word, starts no judge and prints no figure.
+#[test]
+fn the_record_states_serving_where_it_is_handed_and_a_run_the_look_cut_gives_no_figure() {
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let mut ran = whole(&scratch);
+    let run = (&inputs, "made");
+    let judge = || Ok::<_, Unjudged>(Vec::new());
+    let fixture = cell_ended(
+        run,
+        Ok(&ran),
+        released(),
+        judge,
+        provenance(),
+        Attached::scripted(),
+    );
+    assert_eq!(fixture.record.get("serving"), None);
+    let serving = serde_json::json!({
+        "clock": "boottime",
+        "period_us": 100_000,
+        "deadline_us": 1_000_000,
+        "reports": {"sent": 12, "ended": 11, "given_up": 1},
+        "answer_us": {"p99": 930, "max": 262_000},
+        "start_gap_us_max": 100_400,
+    });
+    let served = || Attached {
+        serving: Some(serving.clone()),
+        ..Attached::scripted()
+    };
+    let stated = cell_ended(run, Ok(&ran), released(), judge, provenance(), served());
+    assert_eq!(stated.record["serving"], serving);
+    for word in ["read-step window-closed", "read-step serving-withdrawn"] {
+        ran.cut = Some(Cut::new(word));
+        let unstarted = || -> Result<Vec<String>, Unjudged> { panic!("the judge started") };
+        let cut = cell_ended(run, Ok(&ran), released(), unstarted, provenance(), served());
+        assert_eq!((cut.exit, cut.measures.len()), (1, 0), "{word}");
+        assert_eq!(cut.record["cut"], word);
+        assert_eq!(cut.record["serving"], serving, "{word}");
+    }
+}
+
+#[test]
+fn the_record_states_the_clock_the_compare_the_phases_and_the_journal() {
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let ran = whole(&scratch);
+    let judge = || Ok::<_, Unjudged>(Vec::new());
+    let run = (&inputs, "made");
+    let attached = Attached::scripted();
+    let plain = cell_ended(run, Ok(&ran), released(), judge, provenance(), attached);
+    let member = |end: &super::record::Ended, name: &str| end.record[name].clone();
+    let names = ["clock", "compare", "journal"];
+    let stated: Vec<_> = names.iter().map(|name| member(&plain, name)).collect();
+    let expected = serde_json::json!(["scripted", "whole", "closed"]);
+    assert_eq!(serde_json::Value::Array(stated), expected);
+    let five = serde_json::json!(super::phases::PHASES);
+    assert_eq!(member(&plain, "phases"), five);
+    let judge = || Ok::<_, Unjudged>(Vec::new());
+    let edges = Attached {
+        clock: "scripted",
+        clock_cause: None,
+        shape_selected: None,
+        notes: Vec::new(),
+        compare: "edges",
+        end: super::phases::End::Saturation,
+        serving: None,
+    };
+    let short = super::phases_tests::short();
+    let ended = cell_ended(run, Ok(&short), released(), judge, provenance(), edges);
+    let stated: Vec<_> = names.iter().map(|name| member(&ended, name)).collect();
+    let expected = serde_json::json!(["scripted", "edges", "closed"]);
+    assert_eq!(serde_json::Value::Array(stated), expected);
+    let three = serde_json::json!(["load", "steady", "saturation"]);
+    assert_eq!(member(&ended, "phases"), three);
+    let verdict = serde_json::json!("none");
+    assert_eq!((ended.exit, &ended.record["verdict"]), (0, &verdict));
+    assert_eq!(ended.record["measures"], 0);
+    for member in ["gets_reported_from_draining", "payload_writes"] {
+        let keys: Vec<&str> = (ended.record[member].as_object().unwrap().keys())
+            .map(String::as_str)
+            .collect();
+        assert_eq!(keys, ["load", "saturation", "steady"], "{member}");
+        assert_eq!(
+            plain.record[member].as_object().unwrap().len(),
+            5,
+            "{member}"
+        );
+    }
+    let refused = cell_ended(
+        run,
+        Err("the bind was refused".to_owned()),
+        released(),
+        || -> Result<Vec<String>, Unjudged> { panic!("the judge started") },
+        provenance(),
+        Attached::scripted(),
+    );
+    assert_eq!(member(&refused, "phases"), serde_json::json!([]));
+}
+
+#[test]
+fn a_run_that_ends_behind_its_saturation_with_a_mismatched_get_is_refused_by_its_count() {
+    use super::measure::short_held;
+    use super::ops::{Op, Outcome};
+    use super::timed::Sample;
+    let sample = |number: u64, outcome| Sample {
+        intended_us: number,
+        start_us: number,
+        end_us: number,
+        op: Op::Get,
+        key: number,
+        bytes: number,
+        outcome,
+    };
+    let tape = Tape::parse(TAPE).unwrap();
+    let mut samples = Samples::bounded(FILE_LIMIT);
+    samples.header(tape.header(), "r").unwrap();
+    samples.begin("steady", 1, None).unwrap();
+    samples.take(sample(7, Outcome::Hit)).unwrap();
+    samples.take(sample(8, Outcome::Miss)).unwrap();
+    assert_eq!(samples.mismatched(), 0);
+    assert_eq!(short_held(samples.mismatched()), Ok(Vec::new()));
+    samples.take(sample(9, Outcome::Mismatched)).unwrap();
+    samples.take(sample(10, Outcome::Mismatched)).unwrap();
+    assert_eq!(samples.mismatched(), 2);
+    let refused = short_held(samples.mismatched());
+    assert_eq!(refused, Err("2 gets ended mismatched".to_owned()));
+    let source = include_str!("measure.rs");
+    let counted = "let mismatched = ran.as_ref().map_or(0, |ran| ran.samples.mismatched());";
+    let (ahead, behind) = source.split_once(counted).expect("the command counts them");
+    assert!(!ahead.contains("ran.map(shed)") && behind.contains("ran.map(shed)"));
+    let judged = "if end == End::Saturation {\n                binding::state_held(sealing.as_ref(), &inputs.state)?;\n                return short_held(mismatched);";
+    assert!(
+        behind.contains(judged),
+        "the short run's judge reads the count"
+    );
+    let wired = [
+        "pooled(compare, tape.header().seed, &plan).map_err(Untenured::refused)?;",
+        "Some(_) => generator_timed(&ran.samples),",
+        "            compare: compare.word(),\n            end,\n",
+    ];
+    for line in wired {
+        assert_eq!(source.matches(line).count(), 1, "{line}");
+    }
+}
+
+#[test]
+fn the_edges_compare_refuses_a_workload_with_a_record_below_two_blocks() {
+    use super::measure::{POOL_SHORT, pooled};
+    use super::ops::{BLOCK, Class, Compare};
+    let mut plan = plan();
+    let seed = Tape::parse(TAPE).unwrap().header().seed;
+    assert!(pooled(Compare::Edges, seed, &plan).unwrap().is_some());
+    let class = |metadata, body| Class { metadata, body };
+    plan.shape.classes.push(class(48, 2 * BLOCK - 48));
+    assert!(pooled(Compare::Edges, seed, &plan).unwrap().is_some());
+    plan.shape.classes.push(class(48, 2 * BLOCK - 49));
+    let refused = pooled(Compare::Edges, seed, &plan).err();
+    assert_eq!(refused.as_deref(), Some(POOL_SHORT));
+    assert!(pooled(Compare::Whole, seed, &plan).unwrap().is_none());
 }

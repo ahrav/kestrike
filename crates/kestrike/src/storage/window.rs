@@ -10,7 +10,7 @@ use super::word::{self, ABANDONED, RESERVED, STATE, VISITED, WRITE_MARKS};
 
 const SPAN: usize = 2 * DIRECT_UNITS as usize;
 
-pub(super) const PASS: usize = 4096;
+pub(crate) const PASS: usize = 4096;
 
 pub(super) const ROUND: u32 = 4;
 
@@ -119,6 +119,12 @@ impl Window {
         self.phase = Phase::Idle;
         self.tried = 0;
         (self.spared, self.yielding) = (false, false);
+    }
+
+    pub(super) fn leave(&mut self) {
+        if self.phase == Phase::Commit {
+            self.end();
+        }
     }
 
     pub(super) fn refuse(&mut self, slots: usize) {

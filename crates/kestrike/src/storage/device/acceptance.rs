@@ -34,6 +34,9 @@
 //!   [`DeviceAcceptance::block_write`] returns `Sealed`. On `ebs` S2 reads
 //!   its table mechanism for every derived unit, and the volume's attach
 //!   refuses a unit below the layout's transfer unit.
+//! - On `nvme` and `hdd`, S2 reads [`SupplyRefusal::BelowRootSpan`] when the
+//!   namespace's capacity is below [`ROOT_SPAN`] bytes, and
+//!   [`DeviceAcceptance::unsupplied`] then returns `true`.
 //! - On `nvme` and `hdd` of a single-reach identity, S3's mechanism is
 //!   [`Mechanism::SingleReach`], which reads
 //!   [`SupplyRefusal::SharedNamespace`] when NMIC bit 0 of the mapped
@@ -167,9 +170,18 @@ pub enum SupplyRefusal {
     /// S3's mechanism is [`Mechanism::SingleReach`] and the mapped namespace's NMIC bit 0 is set: the namespace may
     /// be attached to two or more controllers.
     SharedNamespace,
+    BelowRootSpan {
+        capacity: u64,
+        least: u64,
+    },
     /// The persistence profile's derivation refused.
     Derive(DeriveRefusal),
 }
+
+/// The atomic-supply capacity threshold allows for two `WIDER_READ`-byte reads.
+pub(crate) const ROOT_SPAN: u64 = 2 * crate::storage::recovery::WIDER_READ as u64;
+
+const _: () = assert!(ROOT_SPAN == 524_288);
 
 /// A slot's verdict.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -650,6 +662,8 @@ impl DeviceAcceptance {
             unit_of!(kind).filter(|_| unit_bytes < UNIT_BYTES)
         });
         let refusal = derived.err();
+        let capacity = identity.capacity;
+        let short = below_unit(kind).is_some() && capacity < ROOT_SPAN;
         let shared_namespace = shared_namespace(facts.identify.raw().namespace());
         let verdict = |supply: Supply| {
             let assumed_supply = unjudged(kind) && supply != Supply::Ownership;
@@ -663,6 +677,10 @@ impl DeviceAcceptance {
                     SupplyVerdict::Refused(SupplyRefusal::SharedNamespace)
                 }
                 Some(mechanism) if assumed_supply => SupplyVerdict::Accepted(mechanism),
+                Some(_) if supply == Supply::Atomic && short => {
+                    let least = ROOT_SPAN;
+                    SupplyVerdict::Refused(SupplyRefusal::BelowRootSpan { capacity, least })
+                }
                 Some(mechanism) => mechanism.judge(refusal),
             }
         };
@@ -759,12 +777,15 @@ impl DeviceAcceptance {
         }
     }
 
-    /// Whether some slot reads [`SupplyRefusal::NoMechanism`] or [`SupplyRefusal::SharedNamespace`].
     pub fn unsupplied(&self) -> bool {
         self.verdicts().iter().any(|verdict| {
             matches!(
                 verdict,
-                SupplyVerdict::Refused(SupplyRefusal::NoMechanism | SupplyRefusal::SharedNamespace)
+                SupplyVerdict::Refused(
+                    SupplyRefusal::NoMechanism
+                        | SupplyRefusal::SharedNamespace
+                        | SupplyRefusal::BelowRootSpan { .. }
+                )
             )
         })
     }
@@ -804,9 +825,8 @@ pub(crate) fn hdd_on_ebs(facts: &AttachFacts) -> bool {
         && (facts.identify.decoded()).is_ok_and(|identify| identify.model == model)
 }
 
-/// Facts of the kind `hdd` state a device whose reads and writes share one queue.
 pub(crate) fn one_queue(facts: &AttachFacts) -> bool {
-    facts.kind == DeviceKind::Hdd
+    facts.kind == DeviceKind::Hdd && !hdd_on_ebs(facts)
 }
 
 /// `instance` and `boot` identify the mappings file the attach read.

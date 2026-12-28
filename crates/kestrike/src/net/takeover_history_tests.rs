@@ -151,6 +151,7 @@ use super::owner_tests::{Mux, OWNER, PRINCIPALS, collect, composed_owner, entrie
 use super::requests::RequestId;
 
 mod alarm_histories;
+mod cleared_start;
 mod closed_end;
 pub(crate) mod cycles;
 mod deposed_commands;
@@ -162,6 +163,7 @@ pub(crate) mod held_write;
 mod hold_order;
 mod live_only;
 mod pair_histories;
+mod preserve_replay;
 mod purge_above;
 mod readmitted;
 mod report_match;

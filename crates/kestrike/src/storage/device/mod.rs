@@ -39,7 +39,6 @@
 //! - Hugepage backing proves the CPU mapping and host population only.
 //!   A driver that registers the arena with a device owns the device address translation, mapping and reach for it.
 //! - An [`IdentifySnapshot`] owns the Identify bytes a driver captured at attach and decodes them only through [`IdentifyFacts::decode`]; [`completion_is_durable`] admits the `completion-without-volatile-cache` profile only for whole, decodable evidence that matches the attached device and reports no volatile write cache, and [`PersistenceProfile::derive`] builds that profile from the [`AttachFacts`] the driver returned.
-//! - [`SpdkDisk`] is the production [`Disk`]: the SPDK NVMe poll-mode driver with one I/O qpair on the EBS controller bound to `vfio-pci`; its `spdk` module states the driver's invariants.
 
 mod acceptance;
 #[cfg(test)]
@@ -189,8 +188,8 @@ pub use geometry::{
 };
 pub use identify::{
     AttachFacts, AttachedIdentity, BlockWrite, IDENTIFY_LEN, IdentifyFacts, IdentifyMalformed,
-    IdentifyRaw, IdentifyRecord, IdentifySnapshot, NamespaceAtomics, NvmeVersion, ReadShare,
-    TransferLimits, VolatileWriteCache,
+    IdentifyRaw, IdentifyRecord, IdentifySnapshot, NamespaceAtomics, NvmeVersion, QueueGrant,
+    ReadShare, TransferLimits, VolatileWriteCache,
 };
 pub(crate) use packet::{MEMPOOL_FLAGS, object_overhead};
 pub use packet::{PRIVATE, PacketLayout};
@@ -224,6 +223,8 @@ pub use shape::{AttachShape, ShapeMember, ShapeRefusal};
 pub use spdk::BoundClaim;
 #[cfg(test)]
 pub use spdk::CanaryError;
+#[cfg(any(test, kestrike_lab))]
+pub(crate) use spdk::QuietCertificate;
 pub use spdk::connect;
 #[cfg(all(feature = "measure", not(test)))]
 #[doc(hidden)]
@@ -244,6 +245,8 @@ pub use spdk::{
     StatisticsFailure, StatisticsHandle, StatisticsReceipt,
 };
 pub(crate) use spdk::{MAX_COMMAND, Native, Spdk};
+#[cfg(any(test, kestrike_lab))]
+pub use spdk::{MarkAhead, marked_ahead, quiet_boot};
 pub(crate) use spdk::{Unattached, attaches_binding, recorded_identity, unattached};
 pub use status::{Classification, ControllerEvent, DeviceStatus};
 pub use table::{

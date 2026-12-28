@@ -94,9 +94,27 @@
 //! the flags, as it does `/usr/include`: the build refuses an install whose
 //! flags do not open with its include root, and with that flag forced in,
 //! the C library's headers under the root would enter the digest, which no
-//! record holds. The other is a prefix that holds white space, a backslash,
-//! a `#`, a dollar sign or bytes that are no UTF-8, which the flags or the
-//! compiler's listing of the headers do not name as it stands.
+//! record holds. The other is a prefix outside the closed form in which the
+//! build reads `pkg-config`'s answers, which `native/answer.rs` states as a
+//! table: an answer is at most 65,536 bytes, words of the bytes 0x21 to 0x7E
+//! without the backslash, parted by spaces and ended by its one line feed,
+//! and a variable's answer is one word. The build refuses every other answer
+//! by its query and the row, so an install stands under a path of plain
+//! ASCII that holds no space. pkgconf 1.8.0, the `pkg-config` this was
+//! measured on, prints
+//! a variable's value as the metadata file holds it, and in the flags it
+//! writes a backslash ahead of a
+//! control byte, of 0x7F, of each byte at or above 0x80 and of the
+//! characters `[`, `]`, `&`, `%`, `;`, `{`, `}`, `!`, `*`, `?`, `<`, `>`,
+//! `|` and the backquote. A prefix that holds `'` or `"` gives flags of no
+//! word, which the module link check refuses, and one that holds a `#` or a
+//! dollar sign is one the compiler's listing of the headers does not name as
+//! it stands. The same form binds the path of the tree the install was
+//! built in, which SPDK's libraries name: `install.sh build` builds in a
+//! directory that `mktemp -d` makes under `TMPDIR`, and ends ahead of its
+//! clone where that directory's path, as spelled or as resolved, holds a
+//! byte outside `A-Za-z0-9/._+-`, bytes that lie inside the form; the tree
+//! of a build made by hand is bound by the form alone.
 //! `/usr/local` above is the default the build reads and the prefix three of
 //! the six install records were taken at; an install under another prefix is
 //! selected through `SPDK_PKG_CONFIG_PATH`. The installed
@@ -116,7 +134,8 @@
 //! install or for a record: at the pinned release a prefix of `/dev` or
 //! `/dev/vfio`, which `rte_vfio.h` names in four fixed strings, a prefix of
 //! `/sys` or of a directory on the way to `/sys/module/vfio/parameters`,
-//! which it names in a fifth, and an empty prefix, an install at the root.
+//! which it names in a fifth, and an empty prefix, an install at the root,
+//! whose prefix query answers no word and is refused there.
 //! An install at such a prefix is refused against a record taken at another
 //! prefix, since its fixed path is read at the record's prefix too. Against
 //! a record taken at such a prefix, an install whose header holds that fixed
@@ -337,7 +356,7 @@ pub const PINS: &str = env!("SPDK_SYS_PINS");
 /// 1 MiB or without the one line of that form; a record whose `Archive: `
 /// lines are other than the ones the lane that started the build measured
 /// of the linked archives; an install whose printed
-/// prefix is empty or relative, or whose library directory is another than
+/// prefix is relative, or whose library directory is another than
 /// that prefix and `/lib`; a library directory, a linked archive or an
 /// entry in that directory under the archive name of a library the link
 /// takes by a bare name that resolves, through links, outside the `lib` of
@@ -395,6 +414,13 @@ mod doorbell_tests;
 
 #[cfg(all(test, not(spdk_sys_asan)))]
 mod kept_tests;
+
+#[cfg(test)]
+#[path = "../native/answer.rs"]
+mod answer;
+
+#[cfg(test)]
+mod answer_tests;
 
 #[cfg(test)]
 mod generated_tests;

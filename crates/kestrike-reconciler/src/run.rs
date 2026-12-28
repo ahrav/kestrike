@@ -44,6 +44,7 @@ use kestrike::failover::records::Namespace;
 use kestrike::failover::report::status::{StatusWriter, StoreAlarm};
 use kestrike::failover::standbys::Zone;
 use kestrike::failover::zone_loop::ZoneLoop;
+use kestrike::failover::zone_loop::config::CapBelowShards;
 use kestrike::failover::zone_loop::directory::{Directory, ReconcilerProjection};
 use kestrike::failover::zone_loop::evidence::{LISTING_GAP_TICKS, gap_origin};
 use kestrike::failover::zone_loop::observe::RefusedReports;
@@ -159,6 +160,32 @@ fn name_admitted(
             *held = Some((next.clone(), keys));
         }
     }
+}
+
+fn name_cap(
+    held: &mut Option<CapBelowShards>,
+    next: Option<CapBelowShards>,
+    capped: bool,
+    tick: u64,
+) {
+    if *held == next {
+        return;
+    }
+    match next {
+        Some(CapBelowShards { cap, shards }) if capped => cli::report(format_args!(
+            "tick {tick}: the directory lists {shards} shards, above the configuration's `population_cap` of {cap}: \
+             the census adds no shard once it lists {cap}"
+        )),
+        Some(CapBelowShards { cap, shards }) => cli::report(format_args!(
+            "tick {tick}: the directory lists {shards} shards and the census cap stays {cap}, the shard count of the \
+             directory this run loaded at its start: the configuration holds no `population_cap`, and the next \
+             start takes the directory's count"
+        )),
+        None => cli::report(format_args!(
+            "tick {tick}: the directory's shard count is at or below the census cap again"
+        )),
+    }
+    *held = next;
 }
 
 /// `READ_US` bounds the deadline, in microseconds, for a single zone listing or store read within a tick.
@@ -319,6 +346,7 @@ where
     };
     let mut previous: Option<u64> = None;
     let mut admitted: Option<Keyed> = None;
+    let mut below: Option<CapBelowShards> = None;
     cli::report(format_args!("{}", service.opening()));
     cli::report(format_args!(
         "store table {:?} at {}: opened, TableId {}",
@@ -474,6 +502,13 @@ where
         if let (Ok(view), Some(keys)) = (&tick.survey.observation().zone, keys) {
             name_admitted(&mut admitted, &view.directory, keys, &directory_path);
         }
+        let cap_below = tick.survey.status().cap_below;
+        name_cap(
+            &mut below,
+            cap_below,
+            service.capped,
+            tick.survey.status().tick,
+        );
         for change in refused.changes(tick.survey.observation()) {
             cli::report(format_args!("tick {}: {change}", tick.survey.status().tick));
         }

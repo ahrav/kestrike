@@ -1,0 +1,901 @@
+use std::ptr::NonNull;
+
+use super::super::disk::{
+    CommandToken, Completion, CompletionSink, Disk, DmaRange, QuiesceStatus, RefusalReason,
+};
+use super::super::geometry::DeviceRange;
+use super::super::identify_tests::SERIAL;
+use super::attach_tests::{CONFIG, configure_with, script, stop};
+use super::disk::{SCRIPTED_QPAIR, SpdkAttachError, SpdkConfig, SpdkDisk};
+use super::disk_tests::{Call, Kind, SCRIPT, Scripted, calls, count, facts, register};
+use super::limits::{Limits, NamespaceFacts};
+use crate::bind::DeviceKind;
+use crate::native::{Environment, registration_tests};
+use crate::storage::{ControllerEvent, QueueGrant, ReservationLimits};
+
+const PAGE: usize = 4096;
+
+fn limits_of(entries: u32, requested: u32, pairs: u32) -> Limits {
+    let facts = NamespaceFacts {
+        max_queue_size: entries,
+        ..facts()
+    };
+    facts.limits(requested).unwrap().over(requested, pairs)
+}
+
+fn driver(
+    address: &str,
+    limits: Limits,
+    pairs: u32,
+    pages: &mut [u8],
+) -> SpdkDisk<'static, Scripted> {
+    SCRIPT.take();
+    let mut disk = SpdkDisk::<Scripted>::scripted_pairs(address, limits, pairs);
+    disk.set_reservation_limits(ReservationLimits::new(3, 2, 10, 20).unwrap());
+    let len = u32::try_from(pages.len()).unwrap();
+    disk.mark_verified(DmaRange::new(NonNull::from(pages).cast(), 0, len));
+    disk
+}
+
+fn submit(
+    disk: &mut SpdkDisk<'_, Scripted>,
+    kind: Kind,
+    token: u64,
+    pages: &mut [u8],
+) -> Result<(), RefusalReason> {
+    submit_at(disk, kind, (token, 0), pages)
+}
+
+fn submit_at(
+    disk: &mut SpdkDisk<'_, Scripted>,
+    kind: Kind,
+    (token, unit): (u64, u64),
+    pages: &mut [u8],
+) -> Result<(), RefusalReason> {
+    let at = usize::try_from(token).unwrap() * PAGE;
+    let page = &mut pages[at..at + PAGE];
+    let len = if kind == Kind::Register {
+        register().encode(&mut page[..16]);
+        16
+    } else {
+        PAGE as u32
+    };
+    let memory = DmaRange::new(NonNull::from(page).cast(), at, len);
+    let (token, device) = (
+        CommandToken::from_raw(token),
+        DeviceRange::new(unit * PAGE as u64, PAGE as u32).unwrap(),
+    );
+    unsafe {
+        match kind {
+            Kind::Read => disk.submit_read(token, device, memory),
+            Kind::Write => disk.submit_write(token, device, memory),
+            Kind::Register => disk.submit_reservation(token, register(), memory),
+        }
+    }
+    .map_err(|refusal| refusal.reason)
+}
+
+fn placed() -> Vec<usize> {
+    SCRIPT.with_borrow(|script| {
+        (script.submits.iter())
+            .map(|submitted| submitted.qpair - SCRIPTED_QPAIR)
+            .collect()
+    })
+}
+
+fn polled_from(call: usize) -> Vec<usize> {
+    named_from(Call::Poll, call)
+}
+
+fn named_from(named: Call, call: usize) -> Vec<usize> {
+    let made = calls();
+    SCRIPT.with_borrow(|script| {
+        (made.iter().zip(&script.handles).skip(call))
+            .filter(|(made, _)| **made == named)
+            .map(|(_, handle)| handle - SCRIPTED_QPAIR)
+            .collect()
+    })
+}
+
+fn pick(disk: &mut SpdkDisk<'_, Scripted>, room: usize) -> Vec<u64> {
+    let mut out: Vec<Completion> = Vec::with_capacity(room);
+    disk.pick_completions(&mut CompletionSink::new(&mut out, room));
+    out.iter()
+        .map(|completion| completion.token.raw())
+        .collect()
+}
+
+fn of_kind(mut disk: SpdkDisk<'static, Scripted>, kind: DeviceKind) -> SpdkDisk<'static, Scripted> {
+    let facts = disk.attach_facts().cloned().unwrap();
+    disk.set_facts_as(kind, facts);
+    disk
+}
+
+fn reached() -> Vec<(bool, u64)> {
+    let sectors = (PAGE / 512) as u64;
+    SCRIPT.with_borrow(|script| {
+        (script.submits.iter())
+            .filter(|submitted| submitted.rc == 0)
+            .map(|submitted| (submitted.write, submitted.lba / sectors))
+            .collect()
+    })
+}
+
+#[test]
+fn on_nvme_a_pick_sends_a_turn_s_reads_in_the_reverse_of_their_submits_with_each_object_on_one_pair()
+ {
+    use Kind::{Read, Write};
+    let mut pages = vec![0u8; 8 * PAGE];
+    let disk = driver("scripted:pairs-turned", limits_of(8, 10, 2), 2, &mut pages);
+    let mut disk = of_kind(disk, DeviceKind::Nvme);
+    let turn = [
+        (Read, 0, "the first object's first piece"),
+        (Read, 8, "the second object's first piece"),
+        (Read, 20, "the third object's first piece"),
+        (Read, 1, "the first object's second piece"),
+        (Read, 9, "the second object's second piece"),
+        (Write, 30, "a write"),
+        (Read, 21, "the third object's second piece"),
+    ];
+    for (token, (kind, unit, why)) in turn.into_iter().enumerate() {
+        let taken = submit_at(&mut disk, kind, (token as u64, unit), &mut pages);
+        assert_eq!(taken, Ok(()), "{why}");
+    }
+    assert_eq!(
+        reached(),
+        [(true, 30)],
+        "the write goes at its submit, and each read waits for the pick"
+    );
+    let mut picked = pick(&mut disk, 8);
+    picked.sort_unstable();
+    let sent = [
+        (true, 30),
+        (false, 21),
+        (false, 9),
+        (false, 1),
+        (false, 20),
+        (false, 8),
+        (false, 0),
+    ];
+    assert_eq!(
+        reached(),
+        sent,
+        "the pick sends the reads in the reverse of their submits: each second piece ahead of its first"
+    );
+    assert_eq!(
+        placed(),
+        [0, 0, 1, 0, 0, 1, 0],
+        "each second piece is on the pair of its first, with two other reads submitted between them"
+    );
+    assert_eq!(
+        picked,
+        [0, 1, 2, 3, 4, 5, 6],
+        "each command is reported once"
+    );
+
+    let mut pages = vec![0u8; 8 * PAGE];
+    let mut ebs = driver(
+        "scripted:pairs-unturned",
+        limits_of(8, 10, 2),
+        2,
+        &mut pages,
+    );
+    for (token, unit) in [(0, 0), (1, 1)] {
+        assert_eq!(submit_at(&mut ebs, Read, (token, unit), &mut pages), Ok(()));
+    }
+    assert_eq!(
+        reached(),
+        [(false, 0), (false, 1)],
+        "on ebs each read goes at its submit, in the order of the submits"
+    );
+}
+
+#[test]
+fn on_nvme_a_read_that_the_native_layer_refuses_at_the_pick_turns_the_driver_gone() {
+    use Kind::Read;
+    for code in [libc::ENOMEM, libc::ENXIO, libc::EINVAL] {
+        let mut pages = vec![0u8; 8 * PAGE];
+        let address = format!("scripted:pairs-late-{code}");
+        let disk = driver(&address, limits_of(8, 10, 2), 2, &mut pages);
+        let mut disk = of_kind(disk, DeviceKind::Nvme);
+        for (token, unit) in [(0, 0), (1, 5)] {
+            assert_eq!(
+                submit_at(&mut disk, Read, (token, unit), &mut pages),
+                Ok(())
+            );
+        }
+        SCRIPT.with_borrow_mut(|script| script.submit_rc.push_back(-code));
+        let picked = pick(&mut disk, 8);
+        assert!(disk.lost(), "{code}: the driver had answered the read Ok");
+        assert_eq!(disk.controller_event(), Some(ControllerEvent::Reset));
+        assert!(picked.is_empty(), "{code}: a gone driver polls no pair");
+        assert!(
+            reached().is_empty(),
+            "{code}: the read behind the refused one is not sent"
+        );
+        let range = DeviceRange::new(9 * PAGE as u64, PAGE as u32).unwrap();
+        let at = 2 * PAGE;
+        let memory = DmaRange::new(
+            NonNull::from(&mut pages[at..at + PAGE]).cast(),
+            at,
+            PAGE as u32,
+        );
+        let refusal =
+            unsafe { disk.submit_read(CommandToken::from_raw(2), range, memory) }.unwrap_err();
+        assert_eq!(
+            (refusal.reason, refusal.code),
+            (RefusalReason::DeviceGone, Some(code))
+        );
+    }
+}
+
+#[test]
+fn a_held_nvme_read_does_not_start_after_the_shared_translation_was_revoked() {
+    use crate::storage::{Fenced, PoolKind};
+
+    SCRIPT.take();
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let (mut registration, stale) = registration_tests::ready_until_stale(&env, &arena);
+    let leased = SpdkDisk::<Scripted>::scripted_leased(
+        "scripted:held-recheck",
+        limits_of(8, 6, 1),
+        &mut registration,
+    );
+    let mut disk = of_kind(leased, DeviceKind::Nvme);
+    disk.enable_reservations(&registration).unwrap();
+    disk.admit_medium(&Fenced::assumed_for(disk.own()));
+    let page = arena.acquire(PoolKind::ReadResponse).unwrap();
+    let memory = page.range(PAGE as u32).unwrap();
+    let range = DeviceRange::new(0, PAGE as u32).unwrap();
+    // SAFETY: the page stays live and untouched through the proven stop.
+    unsafe { disk.submit_read(CommandToken::from_raw(1), range, memory) }.unwrap();
+    assert_eq!(
+        count(Call::Submit),
+        0,
+        "the read has not reached the device"
+    );
+    stale();
+    assert!(registration.recheck().is_err());
+    assert!(!registration.is_ready());
+    let picked = pick(&mut disk, 1);
+    let observation = (count(Call::Submit), picked, disk.lost());
+    let spare = arena.acquire(PoolKind::ReadResponse).unwrap();
+    let spare_memory = spare.range(PAGE as u32).unwrap();
+    // SAFETY: this second page is disjoint and also stays live through the stop.
+    let refusal = unsafe { disk.submit_read(CommandToken::from_raw(2), range, spare_memory) }.err();
+    let event = disk.controller_event();
+    let latched = disk.loss_word().is_some_and(|word| word.is_lost());
+    assert_eq!(disk.quiesce(), QuiesceStatus::Pending);
+    assert_eq!(disk.quiesce(), QuiesceStatus::Stopped);
+    registration
+        .device_stopped(disk.stop_proof().unwrap())
+        .unwrap();
+    assert!(
+        disk.detach(&registration_tests::undone(registration))
+            .is_ok()
+    );
+    assert_eq!(observation, (0, vec![], true));
+    assert!(latched, "the loss word is latched for the lane thread");
+    assert_eq!(
+        refusal.map(|r| (r.reason, r.code)),
+        Some((RefusalReason::DeviceGone, Some(libc::ESTALE)))
+    );
+    assert_eq!(
+        event, None,
+        "a translation change is not a controller reset"
+    );
+}
+
+#[test]
+fn two_held_reads_on_the_two_pairs_stay_unsent_behind_a_withdrawn_registration() {
+    for withdrawn in [false, true] {
+        SCRIPT.take();
+        let bdf = format!("scripted:held-two-pairs-{withdrawn}");
+        script(&bdf, SERIAL, 9);
+        SCRIPT.with_borrow_mut(|script| {
+            script.facts = Some(NamespaceFacts {
+                max_queue_size: 8,
+                ..facts()
+            });
+        });
+        let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+        let (mut registration, stale) = registration_tests::ready_until_stale(&env, &arena);
+        let config = SpdkConfig {
+            queue_depth: 10,
+            queue_pairs: 2,
+            ..CONFIG
+        };
+        let limits = ReservationLimits::new(2, 2, 10, 10).unwrap();
+        let attached = configure_with(&bdf, &mut registration, config, limits).unwrap();
+        let mut disk = of_kind(attached, DeviceKind::Nvme);
+        let mut pages = vec![0u8; 4 * PAGE];
+        let len = u32::try_from(pages.len()).unwrap();
+        disk.mark_verified(DmaRange::new(NonNull::from(&mut pages[..]).cast(), 0, len));
+        for (token, unit) in [(0, 0), (1, 8)] {
+            let taken = submit_at(&mut disk, Kind::Read, (token, unit), &mut pages);
+            assert_eq!(taken, Ok(()), "withdrawn {withdrawn}: read {token}");
+        }
+        assert_eq!(
+            count(Call::Submit),
+            0,
+            "premise, withdrawn {withdrawn}: both reads are held"
+        );
+        if withdrawn {
+            stale();
+            assert!(registration.recheck().is_err());
+            assert!(!registration.is_ready());
+        }
+        let mut picked = pick(&mut disk, 2);
+        picked.sort_unstable();
+        let sent: Vec<usize> = SCRIPT.with_borrow(|script| {
+            (script.submits.iter())
+                .map(|submitted| submitted.qpair)
+                .collect()
+        });
+        let pairs = SCRIPT.with_borrow(|script| script.live_pairs.clone());
+        let accepted = disk.witness().accepted;
+        if withdrawn {
+            assert!(
+                sent.is_empty(),
+                "neither held read reaches a pair: {sent:?}"
+            );
+            assert!(picked.is_empty());
+            assert!(disk.lost());
+            assert!(disk.loss_word().is_some_and(|word| word.is_lost()));
+            assert_eq!(disk.controller_event(), None);
+            assert_eq!(accepted, 2, "both reads stay accepted until the stop");
+            assert_eq!(
+                submit_at(&mut disk, Kind::Read, (2, 20), &mut pages),
+                Err(RefusalReason::DeviceGone)
+            );
+        } else {
+            assert_eq!(
+                sent,
+                [pairs[1], pairs[0]],
+                "premise: one read stands on each pair, and the pick sends the last submitted first"
+            );
+            assert_eq!(picked, [0, 1]);
+            assert!(!disk.lost());
+            assert_eq!(accepted, 0);
+        }
+        stop(disk, registration);
+    }
+}
+
+#[test]
+fn on_nvme_a_read_alone_in_a_turn_leaves_at_the_turn_s_pick_and_ends_in_it_as_on_ebs() {
+    for kind in [DeviceKind::Nvme, DeviceKind::Ebs] {
+        let mut pages = vec![0u8; 4 * PAGE];
+        let address = format!("scripted:pairs-alone-{kind}");
+        let disk = driver(&address, limits_of(8, 10, 2), 2, &mut pages);
+        let mut disk = of_kind(disk, kind);
+        let read = submit_at(&mut disk, Kind::Read, (0, 3), &mut pages);
+        assert_eq!(read, Ok(()), "{kind}");
+        let sent = usize::from(kind != DeviceKind::Nvme);
+        assert_eq!(reached().len(), sent, "{kind}: sent at the submit");
+        assert_eq!(
+            pick(&mut disk, 8),
+            [0],
+            "{kind}: the first pick behind the submit reports the read"
+        );
+        assert_eq!(reached(), [(false, 3)], "{kind}");
+        assert_eq!(count(Call::Poll), 1, "{kind}: one poll, of the read's pair");
+    }
+}
+
+#[test]
+fn a_read_goes_to_the_pair_with_the_fewest_commands_out_and_a_write_or_a_register_to_the_first() {
+    use Kind::{Read, Register, Write};
+    let mut pages = vec![0u8; 10 * PAGE];
+    let limits = limits_of(8, 10, 2);
+    assert_eq!(
+        (limits.commands, limits.depth),
+        (6, 10),
+        "premise: 8 entries keep 2 of headroom, and two pairs of 6 hold the 10 asked"
+    );
+    let mut disk = driver("scripted:pairs-placed", limits, 2, &mut pages);
+    let order = [
+        (Read, 0, "both pairs hold none: the lower index"),
+        (Read, 1, "the first holds 1 and the second none"),
+        (Read, 0, "1 and 1: the lower index"),
+        (Write, 0, "a write, with 2 of 6 on the first"),
+        (Read, 1, "3 and 1"),
+        (Write, 0, "a write, with 3 of 6 on the first"),
+        (
+            Register,
+            0,
+            "a reservation command, with 4 of 6 on the first",
+        ),
+        (Read, 1, "5 and 2"),
+        (Read, 1, "5 and 3"),
+    ];
+    for (token, (kind, _, why)) in order.iter().enumerate() {
+        assert_eq!(
+            submit(&mut disk, *kind, token as u64, &mut pages),
+            Ok(()),
+            "{why}"
+        );
+    }
+    let expected: Vec<usize> = order.iter().map(|(_, pair, _)| *pair).collect();
+    assert_eq!(placed(), expected, "{order:?}");
+}
+
+#[test]
+fn a_read_beside_a_read_that_is_out_stays_on_its_pair_while_the_pair_has_room() {
+    let mut pages = vec![0u8; 12 * PAGE];
+    let mut disk = driver("scripted:pairs-pieces", limits_of(8, 12, 2), 2, &mut pages);
+    let order = [
+        (0, 0, "both pairs hold none: the lower index"),
+        (9, 1, "beside no read: 1 and none"),
+        (
+            8,
+            1,
+            "it ends where a read of the second pair began: 1 and 1",
+        ),
+        (
+            7,
+            1,
+            "it ends where a read of the second pair began: 1 and 2",
+        ),
+        (
+            1,
+            0,
+            "it begins where the first pair's read ended, three reads on",
+        ),
+        (20, 0, "beside no read: 2 and 3"),
+        (
+            21,
+            0,
+            "it begins where a read of the first pair ended: 3 and 3",
+        ),
+        (22, 0, "the same: 4 and 3"),
+        (23, 0, "the same, the sixth command of the first pair"),
+        (24, 1, "the same, with the first pair full at its 6"),
+    ];
+    for (token, (unit, _, why)) in order.iter().enumerate() {
+        let read = submit_at(&mut disk, Kind::Read, (token as u64, *unit), &mut pages);
+        assert_eq!(read, Ok(()), "{why}");
+    }
+    let expected: Vec<usize> = order.iter().map(|(_, pair, _)| *pair).collect();
+    assert_eq!(placed(), expected, "{order:?}");
+}
+
+#[test]
+fn a_read_the_native_layer_refused_is_no_neighbour_and_its_retry_goes_beside_the_read_it_touches() {
+    let mut pages = vec![0u8; 4 * PAGE];
+    let mut disk = driver("scripted:pairs-refused", limits_of(8, 10, 2), 2, &mut pages);
+    assert_eq!(submit_at(&mut disk, Kind::Read, (0, 0), &mut pages), Ok(()));
+    SCRIPT.with_borrow_mut(|script| script.submit_rc.push_back(-libc::ENOMEM));
+    assert_eq!(
+        submit_at(&mut disk, Kind::Read, (1, 1), &mut pages),
+        Err(RefusalReason::QueueFull)
+    );
+    assert_eq!(submit_at(&mut disk, Kind::Read, (1, 1), &mut pages), Ok(()));
+    assert_eq!(
+        placed(),
+        [0, 0, 0],
+        "the retry begins where the first pair's accepted read ended, as the refused submit did"
+    );
+}
+
+#[test]
+fn a_read_that_has_ended_is_no_neighbour() {
+    use Kind::{Read, Write};
+    let mut pages = vec![0u8; 6 * PAGE];
+    let mut disk = driver("scripted:pairs-ended", limits_of(8, 10, 2), 2, &mut pages);
+    assert_eq!(submit_at(&mut disk, Read, (0, 0), &mut pages), Ok(()));
+    assert_eq!(submit_at(&mut disk, Read, (1, 20), &mut pages), Ok(()));
+    SCRIPT.with_borrow_mut(|script| script.finished.extend([1, 0]));
+    assert_eq!(
+        pick(&mut disk, 8),
+        [0],
+        "the first pair's read ends, and the second pair's stays out"
+    );
+    for (token, unit) in [(2, 30), (3, 31)] {
+        assert_eq!(
+            submit_at(&mut disk, Write, (token, unit), &mut pages),
+            Ok(())
+        );
+    }
+    assert_eq!(submit_at(&mut disk, Read, (4, 1), &mut pages), Ok(()));
+    assert_eq!(
+        placed(),
+        [0, 1, 0, 0, 1],
+        "the last read begins where the ended read ended: it goes by the count, 2 beside 1"
+    );
+}
+
+#[test]
+fn a_write_leaves_the_first_pair_only_once_it_is_full_and_the_depth_is_both_pairs_commands() {
+    let mut pages = vec![0u8; 13 * PAGE];
+    let limits = limits_of(8, 100, 2);
+    let mut disk = driver("scripted:pairs-full", limits, 2, &mut pages);
+    assert_eq!(disk.geometry().queue_depth, 12, "two pairs of 6 commands");
+    for token in 0..7 {
+        assert_eq!(submit(&mut disk, Kind::Write, token, &mut pages), Ok(()));
+    }
+    for token in 7..12 {
+        assert_eq!(submit(&mut disk, Kind::Read, token, &mut pages), Ok(()));
+    }
+    assert_eq!(
+        placed(),
+        [0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1],
+        "six writes fill the first pair, the seventh and the five reads take the second"
+    );
+    for kind in [Kind::Read, Kind::Write] {
+        assert_eq!(
+            submit(&mut disk, kind, 12, &mut pages),
+            Err(RefusalReason::QueueFull),
+            "{kind:?}: the thirteenth command"
+        );
+    }
+    assert_eq!(
+        count(Call::Submit),
+        12,
+        "a full driver makes no native submit"
+    );
+    let mut picked = pick(&mut disk, 12);
+    picked.sort_unstable();
+    assert_eq!(picked, (0..12).collect::<Vec<_>>());
+    for token in 0..6 {
+        assert_eq!(submit(&mut disk, Kind::Write, token, &mut pages), Ok(()));
+    }
+    assert_eq!(
+        placed()[12..],
+        [0; 6],
+        "each delivered command gave its place on its pair back"
+    );
+}
+
+#[test]
+fn a_pick_polls_each_pair_that_has_a_command_out_from_a_start_that_turns_and_no_other_pair() {
+    let mut pages = vec![0u8; 4 * PAGE];
+    let mut disk = driver("scripted:pairs-polled", limits_of(8, 10, 2), 2, &mut pages);
+    SCRIPT.with_borrow_mut(|script| script.finished.extend([0; 5]));
+    assert!(pick(&mut disk, 8).is_empty(), "no command is out");
+    assert_eq!(
+        count(Call::Poll),
+        0,
+        "a pick with no command out polls no pair"
+    );
+    assert_eq!(submit(&mut disk, Kind::Read, 0, &mut pages), Ok(()));
+    let mark = calls().len();
+    assert!(pick(&mut disk, 8).is_empty());
+    assert_eq!(polled_from(mark), [0], "the second pair holds no command");
+    assert_eq!(submit(&mut disk, Kind::Read, 1, &mut pages), Ok(()));
+    assert_eq!(placed(), [0, 1]);
+    let mark = calls().len();
+    assert!(pick(&mut disk, 8).is_empty());
+    assert!(pick(&mut disk, 8).is_empty());
+    let turned = polled_from(mark);
+    assert_eq!(turned.len(), 4, "two picks poll both pairs");
+    assert_ne!(
+        turned[0], turned[2],
+        "the next pick starts at the other pair"
+    );
+    assert_ne!(turned[0], turned[1]);
+    assert_ne!(turned[2], turned[3]);
+    assert!(disk.drained(), "each polled pair reaped nothing");
+    let mut picked = pick(&mut disk, 8);
+    picked.sort_unstable();
+    assert_eq!(picked, [0, 1], "the device finished both");
+    let limits = SCRIPT.with_borrow(|script| script.poll_limits.clone());
+    assert!(limits.iter().all(|&limit| limit > 0), "{limits:?}");
+}
+
+#[test]
+fn a_pick_with_room_for_one_polls_one_pair_and_the_next_pick_starts_at_the_other() {
+    let mut pages = vec![0u8; 4 * PAGE];
+    let mut disk = driver("scripted:pairs-room", limits_of(8, 10, 2), 2, &mut pages);
+    for token in 0..2 {
+        assert_eq!(submit(&mut disk, Kind::Read, token, &mut pages), Ok(()));
+    }
+    assert_eq!(placed(), [0, 1]);
+    let mark = calls().len();
+    let first = pick(&mut disk, 1);
+    assert_eq!(first.len(), 1);
+    assert_eq!(
+        polled_from(mark).len(),
+        1,
+        "the sink took one, so the other pair waits"
+    );
+    assert!(!disk.drained(), "a pair with a command out went unpolled");
+    let second = pick(&mut disk, 1);
+    assert_eq!(second.len(), 1);
+    let polled = polled_from(mark);
+    assert_eq!(polled.len(), 2);
+    assert_ne!(polled[0], polled[1], "each pair was polled once");
+    assert_ne!(first, second, "each token is reported once");
+    let limits = SCRIPT.with_borrow(|script| script.poll_limits.clone());
+    assert_eq!(limits, [1, 1], "a poll's limit is the sink's room");
+    assert!(pick(&mut disk, 1).is_empty(), "nothing is left");
+}
+
+#[test]
+fn a_failed_poll_of_the_second_pair_turns_the_driver_gone_behind_the_first_pair_s_delivery() {
+    let mut pages = vec![0u8; 4 * PAGE];
+    let mut disk = driver("scripted:pairs-failed", limits_of(8, 10, 2), 2, &mut pages);
+    for token in 0..2 {
+        assert_eq!(submit(&mut disk, Kind::Read, token, &mut pages), Ok(()));
+    }
+    assert_eq!(placed(), [0, 1]);
+    SCRIPT.with_borrow_mut(|script| script.poll.extend([(1, true), (-libc::ENXIO, true)]));
+    let mark = calls().len();
+    assert_eq!(
+        pick(&mut disk, 8),
+        [0],
+        "the healthy poll's terminal is delivered, and the failed poll's is held"
+    );
+    assert_eq!(polled_from(mark), [0, 1]);
+    assert!(disk.lost());
+    assert_eq!(disk.controller_event(), Some(ControllerEvent::Reset));
+    assert!(!disk.drained());
+    let mark = calls().len();
+    assert!(
+        pick(&mut disk, 8).is_empty(),
+        "the held terminal stays with the driver"
+    );
+    assert!(polled_from(mark).is_empty(), "a gone driver polls no pair");
+    assert_eq!(
+        submit(&mut disk, Kind::Read, 2, &mut pages),
+        Err(RefusalReason::DeviceGone)
+    );
+}
+
+#[test]
+fn a_held_read_is_not_sent_behind_an_observed_loss_or_the_start_of_a_stop() {
+    for lost in [false, true] {
+        let mut pages = vec![0u8; 4 * PAGE];
+        let address = format!("scripted:held-before-event-{lost}");
+        let disk = driver(&address, limits_of(8, 10, 2), 2, &mut pages);
+        let mut disk = of_kind(disk, DeviceKind::Nvme);
+        disk.set_authority(crate::bind::authority_tests::prepared());
+        assert_eq!(
+            submit(&mut disk, Kind::Read, 0, &mut pages),
+            Err(RefusalReason::NotVerified)
+        );
+        assert!(pick(&mut disk, 2).is_empty());
+        assert_eq!(count(Call::Submit), 0);
+        disk.admit_medium(&crate::storage::Fenced::assumed_for(disk.own()));
+        assert_eq!(submit(&mut disk, Kind::Read, 0, &mut pages), Ok(()));
+        assert_eq!(count(Call::Submit), 0);
+        if lost {
+            SCRIPT.with_borrow_mut(|s| s.submit_rc.push_back(-libc::ENXIO));
+            assert_eq!(
+                submit(&mut disk, Kind::Write, 1, &mut pages),
+                Err(RefusalReason::DeviceGone)
+            );
+            assert!(disk.lost());
+            assert!(pick(&mut disk, 2).is_empty());
+        }
+        assert_eq!(disk.quiesce(), QuiesceStatus::Pending);
+        assert!(pick(&mut disk, 2).is_empty());
+        assert_eq!(disk.witness().accepted, 1);
+        assert_eq!(count(Call::Free), 0);
+        assert_eq!(disk.quiesce(), QuiesceStatus::Stopped);
+        assert!(pick(&mut disk, 2).is_empty());
+        assert_eq!(disk.witness().accepted, 0);
+        assert_eq!(count(Call::Free), 2);
+        assert_eq!(count(Call::Submit), usize::from(lost));
+    }
+}
+
+#[test]
+fn a_failed_poll_of_the_pair_polled_first_leaves_the_other_pair_unpolled() {
+    let mut pages = vec![0u8; 4 * PAGE];
+    let mut disk = driver(
+        "scripted:pairs-failed-first",
+        limits_of(8, 10, 2),
+        2,
+        &mut pages,
+    );
+    for token in 0..2 {
+        assert_eq!(submit(&mut disk, Kind::Read, token, &mut pages), Ok(()));
+    }
+    assert_eq!(placed(), [0, 1]);
+    SCRIPT.with_borrow_mut(|script| script.poll.push_back((-libc::ENXIO, true)));
+    let mark = calls().len();
+    assert!(
+        pick(&mut disk, 8).is_empty(),
+        "the failed poll's terminal is held, and the other pair's command stays out"
+    );
+    assert_eq!(
+        polled_from(mark).len(),
+        1,
+        "the pick ends at its first failed poll"
+    );
+    assert!(disk.lost());
+    assert!(!disk.drained(), "a pair with a command out went unpolled");
+}
+
+#[test]
+fn a_proven_stop_frees_every_pair_and_ends_the_commands_of_each() {
+    let mut pages = vec![0u8; 4 * PAGE];
+    let mut disk = driver("scripted:pairs-stopped", limits_of(8, 10, 2), 2, &mut pages);
+    for token in 0..3 {
+        assert_eq!(submit(&mut disk, Kind::Read, token, &mut pages), Ok(()));
+    }
+    assert_eq!(placed(), [0, 1, 0]);
+    let mark = calls().len();
+    assert_eq!(disk.quiesce(), QuiesceStatus::Pending);
+    let freed = named_from(Call::Free, mark);
+    assert!(freed.is_empty(), "no pair is freed ahead of the proof");
+    assert_eq!(disk.quiesce(), QuiesceStatus::Stopped);
+    assert_eq!(named_from(Call::Free, mark), [0, 1]);
+    let aborted = SCRIPT.with_borrow(|script| script.origins.len());
+    assert_eq!(
+        aborted, 3,
+        "the frees ran the callback of each command once"
+    );
+    assert!(
+        pick(&mut disk, 8).is_empty(),
+        "a proven stop reports no command"
+    );
+    assert_eq!(
+        submit(&mut disk, Kind::Read, 3, &mut pages),
+        Err(RefusalReason::DeviceGone)
+    );
+}
+
+#[test]
+fn an_attach_takes_the_pairs_it_asks_while_the_controller_grants_them_and_states_them() {
+    let rows = [
+        (
+            1,
+            None,
+            10,
+            Some((1, 6)),
+            1,
+            "one pair of 6 commands, as an attach that asks none more",
+        ),
+        (2, None, 10, Some((2, 10)), 2, "two pairs hold the 10 asked"),
+        (
+            2,
+            None,
+            100,
+            Some((2, 12)),
+            2,
+            "two pairs of 6 bound the depth",
+        ),
+        (
+            4,
+            Some(2),
+            100,
+            Some((2, 12)),
+            3,
+            "the controller grants two of the four",
+        ),
+        (
+            2,
+            Some(1),
+            10,
+            Some((1, 6)),
+            2,
+            "the controller grants one of the two",
+        ),
+        (2, Some(0), 10, None, 1, "the controller grants none"),
+    ];
+    let first = NonNull::<spdk_sys::spdk_nvme_qpair>::dangling()
+        .as_ptr()
+        .addr();
+    for (row, (asked, granted, depth, taken, allocations, why)) in rows.into_iter().enumerate() {
+        SCRIPT.take();
+        let bdf = format!("scripted:pairs-asked-{row}");
+        script(&bdf, SERIAL, 9);
+        SCRIPT.with_borrow_mut(|script| {
+            script.facts = Some(NamespaceFacts {
+                max_queue_size: 8,
+                ..facts()
+            });
+            script.granted_pairs = granted;
+        });
+        let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+        let mut registration = registration_tests::ready(&env, &arena);
+        let config = SpdkConfig {
+            queue_depth: depth,
+            queue_pairs: asked,
+            ..CONFIG
+        };
+        let limits = ReservationLimits::new(2, 2, 10, 10).unwrap();
+        let attached = configure_with(&bdf, &mut registration, config, limits);
+        assert_eq!(count(Call::AllocQpair), allocations, "{why}");
+        let Some((pairs, depth)) = taken else {
+            assert!(matches!(attached, Err(SpdkAttachError::Qpair(_))), "{why}");
+            continue;
+        };
+        let disk = attached.unwrap_or_else(|error| panic!("{why}: {error}"));
+        let granted = QueueGrant {
+            entries: 8,
+            commands: 6,
+            pairs,
+        };
+        let stated = disk.attach_facts().unwrap().identify.queue();
+        assert_eq!(stated, Some(granted), "{why}");
+        assert_eq!(disk.geometry().queue_depth, depth, "{why}");
+        let held = SCRIPT.with_borrow(|script| script.live_pairs.clone());
+        let lowest: Vec<usize> = (first..).take(pairs as usize).collect();
+        assert_eq!(
+            held, lowest,
+            "{why}: the controller's lowest free queues, in order"
+        );
+        stop(disk, registration);
+        let left = SCRIPT.with_borrow(|script| script.live_pairs.clone());
+        assert!(left.is_empty(), "{why}: the stop freed each pair");
+    }
+}
+
+#[test]
+fn an_attach_whose_deadline_is_due_behind_its_first_pair_s_allocation_parks_ahead_of_the_second() {
+    use std::cell::RefCell;
+    use std::io::Write;
+    use std::rc::Rc;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use super::attach_tests::configure_within;
+    use super::connect::SCRIPTED_PARK;
+    use super::disk_tests::pause;
+
+    struct Notice(Rc<RefCell<Vec<u8>>>);
+    impl Write for Notice {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.borrow_mut().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let bdf = "scripted:pairs-deadline";
+    let supervisor = Arc::new(registration_tests::Recorder::new());
+    let (watchdog, clock) = crate::native::watchdog_tests::scripted(supervisor);
+    assert!(!watchdog.due(), "premise: the deadline has time left");
+    let (inside, paused) = pause();
+    let (parking, parked) = std::sync::mpsc::channel();
+    let attaching = std::thread::spawn(move || {
+        SCRIPT.take();
+        script(bdf, SERIAL, 9);
+        Scripted::entering(Call::AllocQpair, paused);
+        let notice = Rc::new(RefCell::new(Vec::new()));
+        let written = notice.clone();
+        SCRIPTED_PARK.set(Some((
+            None,
+            Box::new(move || Some(Box::new(Notice(written.clone())) as Box<dyn Write>)),
+            Box::new(move |_| {
+                let lines = String::from_utf8(notice.borrow().clone()).unwrap();
+                parking.send((lines, calls())).unwrap();
+                panic!("the case ends the park");
+            }),
+        )));
+        let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+        let mut registration = registration_tests::ready(&env, &arena);
+        let config = SpdkConfig {
+            queue_pairs: 2,
+            ..CONFIG
+        };
+        let limits = ReservationLimits::new(2, 2, 10, 10).unwrap();
+        configure_within(bdf, &mut registration, config, limits, &watchdog).map(drop)
+    });
+    inside.entered();
+    assert!(
+        clock.pass(),
+        "premise: the deadline passes while the first allocation runs"
+    );
+    inside.resume();
+    let (lines, log) = parked
+        .recv_timeout(Duration::from_secs(30))
+        .expect("the attach parks");
+    assert!(
+        lines.starts_with("kestrike: the attach outlived its deadline ahead of its queue pair; "),
+        "the park names the gate ahead of the second pair: {lines}"
+    );
+    let allocations = log.iter().filter(|call| **call == Call::AllocQpair);
+    assert_eq!(allocations.count(), 1, "one native allocation: {log:?}");
+    assert!(!log.contains(&Call::RegisterTimeout), "{log:?}");
+    assert!(
+        attaching.join().is_err(),
+        "the park's wait stand-in unwound the attach's thread"
+    );
+}
