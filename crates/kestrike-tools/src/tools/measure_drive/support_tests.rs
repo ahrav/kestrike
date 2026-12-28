@@ -6,12 +6,11 @@
 //! JSON reader, a steady request's tape time from its place among the steady requests and
 //! [`RATE`], and a key's content from a second copy of the rule, so those expected values come
 //! from code apart from the driver's own files. The rows a stopped run leaves and some stamps of
-//! the schedule cases are compared with a run of the driver on a rig with no fault. The busy
-//! cases of the closed loops place their busy spans by a run with no busy answer: the busy
-//! read-back cases take the steady phase's end from it, the first of them also the file's lines
-//! through the read-back's opening line and the stamp and the turns of its closing line, and
-//! the busy saturation cases take the phase's begin. The counts of requests those cases expect
-//! come from the tape and the plan.
+//! the schedule cases are compared with a run of the driver on a rig without the fault under
+//! test. The busy cases of the read-back and of the saturation place their busy spans by such a
+//! run: at the steady phase's end, behind which one read-back case also takes the file's lines
+//! through the read-back's opening line and the stamp and the turns of its closing line, or at
+//! the saturation's begin. Their counts of requests come from the tape and the plan.
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
@@ -32,6 +31,11 @@ pub(super) const SEED: u64 = 1;
 pub(super) const RATE: u64 = 30;
 pub(super) const CONCURRENCY: usize = 3;
 pub(super) const POPULATION: u64 = 12;
+
+/// The tape time of steady request `at` of a phase that begins at `begin_us`.
+pub(super) fn due_us(begin_us: u64, at: usize) -> u64 {
+    begin_us + at as u64 * 1_000_000 / RATE
+}
 
 /// The sizes of the kind's workload over 128, so a run of the three phases compares few bytes: 60
 /// steady requests at offsets that mostly stand between two turns, a tenth of them misses, and one
@@ -207,7 +211,7 @@ impl Case {
     }
 
     /// The count of GETs of `key` among the first `requests` steady requests.
-    fn steady_gets_of(&self, key: u64, requests: usize) -> usize {
+    pub(super) fn steady_gets_of(&self, key: u64, requests: usize) -> usize {
         let of_key = |asked: &&Asked| asked.key == key;
         self.steady[..requests].iter().filter(of_key).count()
     }

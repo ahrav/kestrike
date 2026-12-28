@@ -173,7 +173,7 @@ fn the_first_of_two_differing_hits_of_one_turn_is_the_run_s_failed_line() {
 }
 
 #[test]
-fn a_request_in_flight_at_the_stop_gets_no_row_and_the_driver_takes_no_further_turn() {
+fn a_request_in_flight_at_the_stop_gets_no_row_and_the_driver_makes_no_further_call() {
     let case = Case::new();
     let clean = case.closes(&mut Rig::default());
     // The second saturation turn decides the fifth and the sixth request, and the client holds

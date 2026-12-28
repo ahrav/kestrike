@@ -198,7 +198,8 @@ fn the_driver_s_own_files_name_paths_under_std_core_self_and_super_alone() {
 
 /// A case file that the tests' root does not declare is compiled into no test target, and its
 /// cases pass by not running. Each `*_tests.rs` file of the directory but the root stands on
-/// one line `mod <name>;` of the root, and the root declares no module beside them.
+/// one line `mod <name>;` of the root, the root declares no module beside them, and no
+/// attribute of the root takes a declared file out of a build.
 #[test]
 fn each_case_file_of_the_directory_stands_on_one_mod_line_of_the_tests_root() {
     let mut files: Vec<String> = fs::read_dir(directory())
@@ -214,6 +215,8 @@ fn each_case_file_of_the_directory_stands_on_one_mod_line_of_the_tests_root() {
     let mut declared: Vec<String> = declared.map(|name| format!("{name}.rs")).collect();
     declared.sort();
     assert_eq!(declared, files, "the root's mod lines and the case files");
+    let gated = root.lines().find(|line| line.starts_with('#'));
+    assert_eq!(gated, None, "the root holds no attribute");
 }
 
 #[test]

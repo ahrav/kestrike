@@ -361,9 +361,8 @@ struct Timed {
     /// Each PUT in the order of the calls: its key and the clock at the call's entry.
     puts: Vec<(u64, u64)>,
     /// The microseconds one PUT takes on this clock, behind the record of its entry and
-    /// whatever the client answers it, and the microseconds the PUTs have taken.
+    /// whatever the client answers it.
     put_us: u64,
-    spent_us: u64,
     busy_fills: usize,
     long_us: Range<u64>,
     /// Each offer: the count of turns the client had taken, the call and its key.
@@ -382,9 +381,9 @@ impl Timed {
         named.map(|(place, (pass, ..))| (*pass, place)).collect()
     }
 
-    /// Holds the driver's offers and turns to [`CALLS`], the rig's own bound: the longest run
-    /// of these cases spends 5,977 of them on this client, so a driver that does not end its
-    /// run fails its case at that count in place of hanging it.
+    /// Holds the driver's offers and turns to [`CALLS`], the rig's own bound, so a driver that
+    /// goes on offering or taking turns with no end fails its case there in place of hanging
+    /// it. The longest run of these cases spends 5,977 of them on this client.
     fn bounded(&self) {
         let spent = self.offers.len() + self.turns;
         assert!(
@@ -402,8 +401,8 @@ impl Client for Timed {
     }
 
     fn put(&mut self, token: u64, key: u64, metadata: &[u8], body: &[u8]) -> Admission {
-        self.puts.push((key, self.now_us()));
-        self.spent_us += self.put_us;
+        let entered_us = self.now_us();
+        self.puts.push((key, entered_us));
         self.offers.push((self.turns, Call::Put, key));
         self.bounded();
         if new(key) && self.busy_fills > 0 {
@@ -431,7 +430,7 @@ impl Client for Timed {
     }
 
     fn now_us(&self) -> u64 {
-        self.inner.now_us() + generated_us() + self.spent_us
+        self.inner.now_us() + generated_us() + self.put_us * self.puts.len() as u64
     }
 
     fn unix_us(&self) -> u64 {
@@ -440,7 +439,8 @@ impl Client for Timed {
 }
 
 #[test]
-fn a_fill_s_stamps_are_read_behind_the_generation_of_its_content() {
+fn a_fill_s_stamps_are_read_behind_its_content_s_generation_ahead_of_its_call_and_behind_its_turn()
+{
     // Each content the driver generates takes seven microseconds of the clock the driver reads,
     // and each PUT three, behind the client's record of its entry. The clock stands still
     // otherwise between two turns. The client answers the first PUT of a new key `busy`.
@@ -485,10 +485,11 @@ fn a_fill_s_stamps_are_read_behind_the_generation_of_its_content() {
     for row in &file.span("load").rows {
         assert_eq!(row.intended_us, row.start_us, "{}", row.line);
     }
-    // Each fill ends at the client's clock behind the turn that handed its decision over: a
-    // row's `order` is the token of its call.
-    let rows = file.spans.iter().flat_map(|span| &span.rows);
-    for row in rows.filter(|row| row.op == "fill") {
+    // Each request ends at the client's clock behind the turn that handed its decision over,
+    // a fill and a hit alike: a row's `order` is the token of its call. The comparison of a
+    // hit takes the generator's time, and no request of a turn ends behind the comparison of
+    // a hit that the same turn decided.
+    for row in file.spans.iter().flat_map(|span| &span.rows) {
         let mut ends = client.ends.iter();
         let handed = ends.find(|(token, _)| *token == row.order);
         let handed_us = handed.map(|(_, at_us)| *at_us);

@@ -5,7 +5,7 @@
 
 use std::ops::Range;
 
-use super::support_tests::{CONCURRENCY, Call, Case, Change, File, POPULATION, RATE, Rig};
+use super::support_tests::{CONCURRENCY, Call, Case, Change, File, POPULATION, Rig, due_us};
 use super::{TURN_US, planted_loop_tests};
 
 /// The turns the client holds a steady request's decision back in the held case: longer than the
@@ -22,11 +22,6 @@ const NINE_HELD_TURNS: u64 = 320;
 /// The turns the client holds each decision back from the planted loop: with the turn that
 /// decides it, longer than the time between two steady requests.
 const LATE_TURNS: u64 = 39;
-
-/// The tape time of steady request `at` of a phase that begins at `begin_us`.
-fn due_us(begin_us: u64, at: usize) -> u64 {
-    begin_us + at as u64 * 1_000_000 / RATE
-}
 
 /// The first turn at or behind `at_us`: the stand-in's clock moves by the turn from the phase's
 /// begin, which stands on a turn.
@@ -327,12 +322,11 @@ fn a_request_held_for_many_turns_delays_no_later_send_and_moves_no_intended_time
     let case = Case::new();
     // The client holds one request more than a closed loop's slots, each for the same turns,
     // and then nine requests: the request behind the held ones comes due and is admitted with
-    // each of them in flight, so a steady loop that stops offering at eight in flight sends
-    // the ninth behind the first one's late end.
-    let four = CONCURRENCY + 1;
+    // each of them in flight, by the rig's own count at that admission, so a steady loop that
+    // stops offering at eight in flight sends the ninth behind the first one's late end.
     for (held, turns) in [
-        (four, HELD_TURNS),
-        (four, HELD_TO_A_TAPE_TIME),
+        (CONCURRENCY + 1, HELD_TURNS),
+        (CONCURRENCY + 1, HELD_TO_A_TAPE_TIME),
         (9, NINE_HELD_TURNS),
     ] {
         let mut rig = holds_requests(&case, 0..held, turns);
@@ -341,7 +335,8 @@ fn a_request_held_for_many_turns_delays_no_later_send_and_moves_no_intended_time
         let late = file.steady_gets()[0];
         assert_eq!(late.end_us - late.start_us, (turns + 1) * TURN_US);
         let next = file.steady_gets()[held];
-        assert_eq!(next.in_flight, held as u64 + 1, "{}", next.line);
+        let (_, _, flying) = rig.admissions[next.order as usize];
+        assert_eq!(flying, held + 1, "{}", next.line);
         follows_the_tape(&case, &file);
         sends_ahead_of_the_late_completion(&case, &rig, &file, 0);
     }

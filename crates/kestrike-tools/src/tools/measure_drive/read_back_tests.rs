@@ -6,8 +6,8 @@
 //! and shows the check fire.
 
 use super::support_tests::{
-    Asked, CONCURRENCY, Call, Case, Change, File, POPULATION, RATE, Rig, content, differences,
-    drive, stops_at,
+    Asked, CONCURRENCY, Call, Case, Change, File, POPULATION, Rig, content, differences, drive,
+    due_us, stops_at,
 };
 use super::{Bound, Cause, Decision, Phase, Stop, TURN_US, planted_compare_tests};
 
@@ -25,12 +25,11 @@ fn read_backs(rig: &Rig, file: &File) -> Vec<u64> {
     rig.gets_in(&behind_steady)
 }
 
-/// The tape time, on the clock of `file`, of the steady request that first reads `key`: the
-/// steady phase's begin plus the offset of the request's place at the workload's rate.
+/// The tape time, on the clock of `file`, of the steady request that first reads `key`.
 fn tape_time_us(case: &Case, file: &File, key: u64) -> u64 {
     let at = case.steady.iter().position(|asked| asked.key == key);
-    let at = at.expect("the steady phase reads the key") as u64;
-    file.span("steady").begin_us + at * 1_000_000 / RATE
+    let at = at.expect("the steady phase reads the key");
+    due_us(file.span("steady").begin_us, at)
 }
 
 #[test]
@@ -235,8 +234,8 @@ fn the_last_read_back_answered_busy_with_nothing_in_flight_is_offered_again_and_
     let case = Case::new();
     let misses = misses(&case);
     let refused = misses[1].key;
-    let acked: Vec<u64> = misses.iter().map(|asked| asked.key).collect();
-    let acked: Vec<u64> = acked.into_iter().filter(|key| *key != refused).collect();
+    let acked = misses.iter().map(|asked| asked.key);
+    let acked: Vec<u64> = acked.filter(|key| *key != refused).collect();
     assert_eq!(acked.len(), CONCURRENCY + 1, "{acked:?}");
     let refusing = || Rig::put(refused, 0, Change::To(Decision::Refused));
     let unhindered = case.closes(&mut refusing());
@@ -347,12 +346,8 @@ fn a_read_back_of_the_key_the_driver_compared_last_is_held_to_that_key_s_content
     let case = Case::new();
     let fresh = case.steady.iter().position(|asked| asked.key >= POPULATION);
     let fresh = fresh.expect("a steady request misses");
-    let reads = |key: u64, requests: usize| {
-        let of_key = |asked: &&Asked| asked.key == key;
-        case.steady[..requests].iter().filter(of_key).count()
-    };
-    let again = case.steady[..fresh].iter();
-    let again = again.copied().find(|asked| reads(asked.key, fresh) >= 2);
+    let twice = |asked: &Asked| case.steady_gets_of(asked.key, fresh) >= 2;
+    let again = case.steady[..fresh].iter().copied().find(twice);
     let again = again.expect("a loaded key read twice ahead of the first new key");
     let missed_twice = || {
         let missed = Rig::get(again.key, 0, Change::To(Decision::Miss));
@@ -364,7 +359,7 @@ fn a_read_back_of_the_key_the_driver_compared_last_is_held_to_that_key_s_content
     assert_eq!(keys[..2], [again.key, again.key], "{keys:?}");
     // The key's GETs of the steady phase stand ahead of its two read-backs: the second
     // read-back is the key's GET behind those and behind the first read-back.
-    let second = reads(again.key, case.steady.len()) + 1;
+    let second = case.steady_gets_of(again.key, case.steady.len()) + 1;
     let mut rig = missed_twice().and_get(again.key, second, Change::Flip(1));
     let (file, ended) = case.run(&mut rig, drive);
     assert_eq!(
