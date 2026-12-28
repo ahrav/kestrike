@@ -6913,6 +6913,7 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
         shape,
         compare,
         end,
+        clock,
         cpus,
         mut step,
         hugepages,
@@ -6923,6 +6924,7 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
         Ok(checked) => checked,
         Err(reason) => return usage(&reason),
     };
+    let clocks = Clocks::under(clock, Box::new(move || !inside(clock_us(), limit_us)));
     let host = Host::system();
 ";
     let opened = &command[command.find("-> i32 {").unwrap() + "-> i32 ".len()..];
@@ -8068,7 +8070,7 @@ fn the_binder_is_read_ahead_of_the_first_stretch_and_by_no_line_of_the_timed_loo
     assert_eq!(named_binder, 3, "{flat}");
     let named = [
         "binder:&*binder,",
-        "gated_pooled(bench.under(budget).bounded(),&inputs.state,&plan,tape,clock_us,step.as_mut(),(pool.as_ref(),end),)",
+        "gated_pooled(bench.under(budget).bounded(),&inputs.state,&plan,tape,clock_us,step.as_mut(),(pool.as_ref(),end,Some(&clocks)),)",
         "release(&device.serial,Some(&binding),&*binder,||limit_us)",
     ];
     for text in named {

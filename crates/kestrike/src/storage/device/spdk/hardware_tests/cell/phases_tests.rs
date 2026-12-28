@@ -5150,9 +5150,17 @@ fn run_taking(plan: &Plan, pool: Option<&Pool>, end: End, step_us: u64) -> Ran {
         now.set(now.get() + step_us);
         Some(now.get())
     };
-    let taken = (pool, end);
+    let taken = (pool, end, None);
     let ran = gated_pooled(&mut rig, scratch.path(), plan, &tape, clock, None, taken);
     assert_eq!(rig.starts, rig.sim.stops, "every driver started is stopped");
+    if ran.cut.is_none() {
+        let owner = state::read(scratch.path(), state::OWNER).unwrap();
+        let (kept, short) = (owner.is_some(), end == End::Saturation);
+        assert_eq!(
+            kept, short,
+            "a short run keeps its clean stop's owner file and a full run's second zeroing removes it"
+        );
+    }
     ran
 }
 
@@ -5197,6 +5205,7 @@ fn a_run_under_the_edges_compare_writes_the_whole_compare_s_rows_and_times_the_b
         .samples
         .compare_ns()
         .expect("each reading of the saturation");
+    assert!(compare_ns > 0, "the saturation's loop timed its compares");
     let span_us = pooled.end_us - pooled.begin_us;
     let pattern_us = (u128::from(compare_ns) * 67_108_864)
         .div_ceil(u128::from(read))
@@ -5233,6 +5242,19 @@ fn the_generator_of_the_edges_compare_states_the_time_of_67108864_bytes_at_the_c
         samples
     };
     let timed = |bytes: u64, ns: Option<u64>| generator_timed(&spanned(Compared { bytes, ns }));
+    let mut steady = Samples::bounded(FILE_LIMIT);
+    steady.header(&header, "r").unwrap();
+    steady.begin("steady", 1_000, None).unwrap();
+    let counted = Compared {
+        bytes: 1,
+        ns: Some(1),
+    };
+    let outside = steady.end_counted(2_000, counted).unwrap_err();
+    assert_eq!(
+        outside.what,
+        "samples: a counted close outside the saturation"
+    );
+    assert_eq!(steady.compare_ns(), None);
     let figures = timed(1 << 20, Some(500_000));
     let stated = serde_json::json!({
         "pattern_bytes": 67_108_864,
@@ -5304,7 +5326,7 @@ fn a_gated_run_that_ends_behind_its_saturation_asks_three_words_and_ends_its_gat
     let (ends, mut step) = gate();
     let (ran, heard) = std::thread::scope(|scope| {
         let heard = scope.spawn(|| starter(ends, (&steps, &readings), |_| Release::Now));
-        let taken = (None, End::Saturation);
+        let taken = (None, End::Saturation, None);
         let (dir, clock) = (scratch.path(), walled(&now));
         let ran = gated_pooled(&mut rig, dir, &plan, &tape, clock, Some(&mut step), taken);
         drop(step);

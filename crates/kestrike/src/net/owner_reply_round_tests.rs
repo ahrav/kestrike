@@ -620,19 +620,10 @@ fn renew(scene: &mut Scene<'_, '_>) {
     );
 }
 
-/// The reading of the data round at which a row's window ends.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Denied {
-    /// The round's grant, ahead of its staging.
-    Grant,
-    /// The round's recheck ahead of its transport call.
-    Recheck,
-}
-
-/// The serving window ends inside the data round, at its grant or at its recheck ahead of the transport, on a batch with no control reply or, with `blocked`, on a batch whose one CHALLENGE took no frame. Peer 1 holds the INVALIDATED X in its ring of one and Y with the owner. The clock fails at the row's reading, so the batch's last reading is the denied one. The denied round sends nothing and settles nothing: X stays in the ring, Y stays with the owner, and a CHALLENGE that took no frame waits whole. The window then closes and is renewed under the same token, and two batches send X and then Y, with no frame of a client between.
-fn a_window_ends_inside_the_data_round(blocked: bool, denied: Denied) {
+/// The data round's final clock reading denies the transport call. X (INVALIDATED) stays in peer 1's one-slot ring, and Y stays with the owner. When `blocked` is true, the entire refused CHALLENGE stays pending. After renewal under the same token, consecutive batches send X then Y before any client frame.
+fn a_window_ends_inside_the_data_round(blocked: bool) {
     scene_with(ONE_REPLY_RING, &PRINCIPALS, |mut scene| {
-        let row = format!("a blocked CHALLENGE {blocked}, {denied:?}");
+        let row = format!("a blocked CHALLENGE {blocked}");
         let (_covered, asked) = keep_answers(&mut scene, 2);
         let asked: Vec<u64> = asked.iter().map(|(_, frame)| frame.request).collect();
         if blocked {
@@ -647,8 +638,8 @@ fn a_window_ends_inside_the_data_round(blocked: bool, denied: Denied) {
             "{row}, premise: the control replies that wait"
         );
         let (readings, within) = failing_clock(&mut scene);
-        // Each admission of the batch takes one reading: the CHALLENGE's own where one waits, then the data round's grant, then its recheck ahead of the transport. The readings ahead of the row's stand.
-        let stand = usize::from(blocked) + usize::from(denied == Denied::Recheck);
+        // When `blocked` is true, CHALLENGE admission uses one successful clock reading. In both cases, the clock fails on the data round's pre-transport recheck.
+        let stand = usize::from(blocked);
         let before = readings.get();
         within.set(before + stand);
         let now = scene.turn * 100;
@@ -691,23 +682,13 @@ fn a_window_ends_inside_the_data_round(blocked: bool, denied: Denied) {
 }
 
 #[test]
-fn a_window_that_ends_at_the_data_round_s_grant_settles_no_unsent_frame() {
-    a_window_ends_inside_the_data_round(false, Denied::Grant);
-}
-
-#[test]
 fn a_window_that_ends_at_the_data_round_s_recheck_settles_no_unsent_frame() {
-    a_window_ends_inside_the_data_round(false, Denied::Recheck);
-}
-
-#[test]
-fn a_window_that_ends_at_the_grant_behind_a_refused_challenge_settles_no_unsent_frame() {
-    a_window_ends_inside_the_data_round(true, Denied::Grant);
+    a_window_ends_inside_the_data_round(false);
 }
 
 #[test]
 fn a_window_that_ends_at_the_recheck_behind_a_refused_challenge_settles_no_unsent_frame() {
-    a_window_ends_inside_the_data_round(true, Denied::Recheck);
+    a_window_ends_inside_the_data_round(true);
 }
 
 /// A CHALLENGE for each peer, taken by the receive step alone, with the round's start at peer 0, whose link takes no frame. Returns what each CHALLENGE names, from its peer's HELLO, and the slots as they wait.
@@ -945,7 +926,7 @@ fn a_bootstrap_reply_s_denied_admission_ends_the_batch_ahead_of_the_ownership_re
     );
 }
 
-/// The control of the cases above: a HOLDER bound to no tenure takes no admission of its own, so it leaves under a clock that fails at its first reading, in either order. Its claim takes two readings. Behind it the batch goes on to its next admission, which is denied and ends it: the data round's grant where the CHALLENGE led, and the CHALLENGE's own where the HOLDER led, ahead of any send toward peer 0.
+/// The control of the cases above: a HOLDER bound to no tenure takes no admission of its own, so it leaves under a clock that fails at its first reading, in either order. Its claim takes two readings. Behind it the batch goes on to its next admission, which is denied and ends it: the data round's recheck ahead of its transport call where the CHALLENGE led, and the CHALLENGE's own where the HOLDER led, ahead of any send toward peer 0.
 #[test]
 fn an_unbound_ownership_reply_leaves_under_a_failed_clock() {
     for (leads, stand, readings, refused) in [(false, 1, 1 + 2 + 1, 1), (true, 0, 2 + 1, 0)] {

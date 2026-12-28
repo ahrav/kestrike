@@ -75,7 +75,7 @@ mod unserving_tests;
 mod writer_tests;
 
 pub use acceptance::{
-    Judged, Selected, Unjudged, core_bounded, device_acceptance, exit_status, helped,
+    CORE_AT_ZERO, Judged, Selected, Unjudged, core_bounded, device_acceptance, exit_status, helped,
     limits_as_errors, selected,
 };
 #[cfg(test)]
