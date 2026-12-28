@@ -807,7 +807,7 @@ impl<'t> ExtentAllocator<'t> {
         self.mark(start, len, true);
         let (low, high) = plan::joined(start, end, self.free_before(start), self.free_after(end));
         self.update(start, end, Change::Joined { low, high });
-        if end == self.root.cursor {
+        if start < self.root.cursor && self.root.cursor <= end {
             self.root.cursor = low;
         }
         let c = self.root.charge;
