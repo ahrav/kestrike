@@ -673,7 +673,7 @@ fn a_hit_is_right_at_the_key_s_version_at_its_start_at_one_acknowledged_in_its_f
     let (hit, later) = (Answer::Later(1, Hit), Answer::Later(3, Outcome::Acked));
     let invalidate = |key: u64| row(Op::Invalidate, key, 1);
     type Sequence<'s> = (&'s str, &'s [Row], &'s [Answer], &'s [u64], &'s [Outcome]);
-    let sequences: [Sequence<'_>; 11] = [
+    let sequences: [Sequence<'_>; 13] = [
         (
             "a replace at 6 acknowledged over one at 13: a hit of 13 and then one of 6",
             &[fill(0, 13), fill(0, 6), get(0), get(0)],
@@ -749,6 +749,20 @@ fn a_hit_is_right_at_the_key_s_version_at_its_start_at_one_acknowledged_in_its_f
             &[fill(0, 8), get(0)],
             &[later, hit],
             &[7],
+            &[Mismatched],
+        ),
+        (
+            "a replace at 8 in flight, an acknowledged invalidation that revokes it, and a get that returns 8 and ends ahead of the replace's end",
+            &[fill(0, 8), invalidate(0), get(0)],
+            &[later, acked, hit],
+            &[8],
+            &[Mismatched],
+        ),
+        (
+            "the same replace acknowledged behind the invalidation, and a get behind both that returns 8",
+            &[fill(0, 8), invalidate(0), get(0)],
+            &[Answer::Later(1, Outcome::Acked), acked, hit],
+            &[8],
             &[Mismatched],
         ),
     ];

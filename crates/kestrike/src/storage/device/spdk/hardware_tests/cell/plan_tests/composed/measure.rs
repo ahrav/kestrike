@@ -149,8 +149,10 @@ get's start, a version at which a fill or a replace of the key was acknowledged 
 its end, or the version of a fill or a replace of the key that is in flight at the get's end. The key's
 version is that of its last acknowledged fill or replace in any phase and any tenure since the volume was
 zeroed, and 1 for a key with none. Behind an acknowledged invalidation the key holds no object, so no
-version is right until a fill of the key is acknowledged or in flight. A mismatched get is a mismatched row
-of the samples, counts under get and mismatched, and is a hit of no measure.
+version is right until a fill of the key is acknowledged or in flight. A fill or a replace that an accepted
+invalidation of its key found in flight is none in flight for a hit, and where it ends acknowledged it leaves
+the key's version as it was; one that waits for its next start is none in flight either. A mismatched get is a
+mismatched row of the samples, counts under get and mismatched, and is a hit of no measure.
 An invalidation's absence lookup is taken at its preparation, ahead of its row's start reading: the row's
 span from its start leaves the lookup out, and its span from its intended time holds it. The row of a refused
 start includes the second ask.

@@ -526,14 +526,17 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
         let Some(reported) = at.map(|at| self.versions.swap_remove(at).1) else {
             return false;
         };
+        if flight.right == Some(reported) || flight.acked.contains(&reported) {
+            return false;
+        }
         let key = flight.request.key;
         let begun = |held: &&Flight| {
             let write = matches!(held.word, Word::Fill | Word::Replace);
-            write && held.request.key == key && !self.again.contains(&held.id)
+            let live = !held.invalidated && !self.again.contains(&held.id);
+            write && live && held.request.key == key
         };
         let mut writes = self.flights.iter().filter(begun);
-        let in_flight = writes.any(|held| held.request.version == reported);
-        flight.right != Some(reported) && !flight.acked.contains(&reported) && !in_flight
+        !writes.any(|held| held.request.version == reported)
     }
 
     fn handed(&mut self, flight: Flight, outcome: Outcome, started: bool) -> Option<Outcome> {
@@ -549,15 +552,19 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
             _ => outcome,
         };
         match (word, outcome) {
-            (Word::Fill | Word::Replace, Outcome::Acked) => {
-                match request.version {
-                    1 => self.current.remove(&request.key),
-                    version => self.current.insert(request.key, Some(version)),
-                };
-                let reading =
-                    |held: &&mut Flight| held.word == Word::Get && held.request.key == request.key;
-                for held in self.flights.iter_mut().filter(reading) {
-                    held.acked.push(request.version);
+            (Word::Fill | Word::Replace, Outcome::Acked) if !flight.invalidated => {
+                let (key, version) = (request.key, request.version);
+                let held = self.current.get(&key).map_or(Some(1), |held| *held);
+                if held != Some(version) {
+                    match version {
+                        1 => self.current.remove(&key),
+                        version => self.current.insert(key, Some(version)),
+                    };
+                    let reading =
+                        |held: &&mut Flight| held.word == Word::Get && held.request.key == key;
+                    for held in self.flights.iter_mut().filter(reading) {
+                        held.acked.push(version);
+                    }
                 }
             }
             (Word::Invalidate, Outcome::Acked) => {
