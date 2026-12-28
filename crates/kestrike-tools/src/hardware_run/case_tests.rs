@@ -401,6 +401,32 @@ fn a_profile_s_evidence_gate_runs_a_case_only_with_a_regular_file_and_records_it
     assert!(matches!(ran.get("evidence"), Value::Object(_)));
 }
 
+/// With the variable that the profile names for the abrupt-death evidence unset, the case is
+/// unrun and its entry holds no `evidence`: the recorded row holds the entry whole. That the lane
+/// opens no path for the unset variable only the source shows, since a case cannot plant a
+/// regular file at a path the lane would put in the variable's place. So the case reads the
+/// module's source outside its comments and requires that it spells no path from the root: the
+/// literal closes behind each `"/` of it, as in its test of an absolute path input.
+#[test]
+fn an_unset_evidence_variable_leaves_the_case_unrun_and_the_module_spells_no_path_to_open() {
+    let ran = replayed("evidence-unnamed");
+    assert_eq!(ran.entry.get("evidence"), None);
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/hardware_run/case.rs");
+    let file = fs::read_to_string(&source).expect("the module's file reads");
+    let code = crate::rust_text::code_text(&file, &source).expect("the file's comments close");
+    let spelled: Vec<&str> = code
+        .split("\"/")
+        .skip(1)
+        .filter(|behind| !behind.starts_with('"'))
+        .map(|behind| behind.lines().next().unwrap_or_default())
+        .collect();
+    assert!(
+        spelled.is_empty(),
+        "{} spells a path from the root: {spelled:?}",
+        source.display()
+    );
+}
+
 #[test]
 fn a_regular_evidence_file_that_does_not_open_ends_the_role_as_a_fault() {
     let row = recorded("evidence-closed");
