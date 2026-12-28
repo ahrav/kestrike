@@ -535,16 +535,37 @@ fn the_words_take_their_flags_and_refuse_a_missing_or_unknown_one() {
         let given: Vec<&str> = ["invalidations"].into_iter().chain(files).collect();
         arguments(&words(&[&given[..], more].concat()))
     };
-    let taken = |beside: Option<&str>| {
+    let taken = |beside: Option<[&str; 3]>| {
         Ok(Word::Invalidations {
             workload: "w".into(),
             samples: "s".into(),
             composed: "c".into(),
-            beside: beside.map(Into::into),
+            record: "r".into(),
+            beside: beside.map(|files| files.map(Into::into)),
         })
     };
-    assert_eq!(line(&[]), taken(None));
-    assert_eq!(line(&["--beside", "b"]), taken(Some("b")));
+    assert_eq!(line(&["--record", "r"]), taken(None));
+    assert_eq!(
+        line(&[]).unwrap_err(),
+        "--record is missing",
+        "the journal's word stands in the run's record alone"
+    );
+    let second = [
+        "--beside",
+        "b",
+        "--beside-composed",
+        "d",
+        "--beside-record",
+        "e",
+    ];
+    let both: Vec<&str> = ["--record", "r"].into_iter().chain(second).collect();
+    assert_eq!(line(&both), taken(Some(["b", "d", "e"])));
+    let apart = "--beside, --beside-composed and --beside-record name the three files of one run and are given together";
+    for cut in [2, 4] {
+        assert_eq!(line(&both[..cut + 2]).unwrap_err(), apart);
+    }
+    let unsampled = ["--record", "r", "--beside-record", "e"];
+    assert_eq!(line(&unsampled).unwrap_err(), apart);
     assert_eq!(
         line(&["--targets", "t"]).unwrap_err(),
         "unknown argument \"--targets\""

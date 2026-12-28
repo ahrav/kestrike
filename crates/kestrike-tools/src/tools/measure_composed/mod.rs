@@ -7,6 +7,7 @@ mod command;
 mod full_tests;
 mod invalidations;
 pub mod member;
+mod record;
 pub mod tape;
 pub mod third;
 

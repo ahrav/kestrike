@@ -2,27 +2,27 @@
 
 use std::collections::HashMap;
 
-use super::command::{Held, Unread, restated};
+use super::command::{Held, Unread, held, named};
 use super::member::{MEMBER, Member};
-use super::third::{ACKED, Composed, Phase, REFUSED};
+use super::record::{OPEN, Record};
+use super::third::{ACKED, Composed, Phase};
 use crate::json;
 use crate::measure::bounds::{P50, P90, P99};
-use crate::measure::judge;
 use crate::measure::samples::{Op, Outcome, PhaseName, Samples};
 use crate::measure::sha256;
 use crate::measure::tape::quoted;
 
 const MICROS: u128 = 1_000_000;
 const INVALIDATE: usize = 2;
+const REFUSED: usize = 3;
 const ERROR: usize = 4;
-const JOURNAL: &str = "journal";
 const SHARE: &str = "invalidate_share";
 const ZEROS_MAX: usize = 9;
 
-/// `short` holds one message for each condition that makes the command exit 1 after it writes `lines`.
 pub(super) struct Found {
     pub(super) lines: String,
     pub(super) short: Vec<String>,
+    pub(super) unjudged: Option<String>,
 }
 
 fn decimal(value: Option<u128>, digits: usize) -> String {
@@ -33,7 +33,7 @@ fn decimal(value: Option<u128>, digits: usize) -> String {
     }
 }
 
-fn line(phase: &Phase) -> String {
+fn line(phase: &Phase, journal: &str, gets: &Covered) -> String {
     let acked = |row: &&super::third::Row| !row.replace && row.outcome == ACKED;
     let mut times: Vec<u64> = (phase.rows.iter().filter(acked))
         .map(|row| row.end_us.saturating_sub(row.intended_us))
@@ -47,11 +47,14 @@ fn line(phase: &Phase) -> String {
     let ended = phase.ended[INVALIDATE];
     let span = phase.elapsed_us.filter(|&us| us > 0);
     let rate = span.map(|us| u128::from(ended[ACKED]) * MICROS * MICROS / u128::from(us));
+    let covered = gets.served.saturating_add(gets.unjudged);
+    let unjudged = u128::from(gets.unjudged) * MICROS;
+    let share = unjudged.checked_div(u128::from(covered));
     let causes: Vec<String> = (phase.causes.iter())
         .map(|(cause, times)| format!("{}: {times}", quoted(cause)))
         .collect();
     format!(
-        "INVALIDATIONS {{\"phase\": \"steady\", \"issued\": {}, \"acked\": {}, \"refused\": {}, \"error\": {}, \"held\": {}, \"absent\": {}, \"acked_a_second\": {}, \"p50_ms\": {}, \"p90_ms\": {}, \"p99_ms\": {}, \"longest_ms\": {}, \"refusals\": {{{}}}, \"history\": {}, \"evicted\": {}}}\n",
+        "INVALIDATIONS {{\"phase\": \"steady\", \"issued\": {}, \"acked\": {}, \"refused\": {}, \"error\": {}, \"held\": {}, \"absent\": {}, \"acked_a_second\": {}, \"p50_ms\": {}, \"p90_ms\": {}, \"p99_ms\": {}, \"longest_ms\": {}, \"refusals\": {{{}}}, \"history\": {}, \"evicted\": {}, \"journal\": {}, \"covered\": {}, \"served\": {}, \"unjudged\": {}, \"unjudged_share\": {}}}\n",
         phase.issued[INVALIDATE],
         ended[ACKED],
         ended[REFUSED],
@@ -65,7 +68,12 @@ fn line(phase: &Phase) -> String {
         decimal(ranked(n), 3),
         causes.join(", "),
         phase.history,
-        phase.evicted
+        phase.evicted,
+        quoted(journal),
+        covered,
+        gets.served,
+        gets.unjudged,
+        decimal(share, 6)
     )
 }
 
@@ -110,10 +118,18 @@ fn ended(sampled: &Samples, third: &Composed) -> HashMap<u64, Ended> {
     keys
 }
 
-/// `covered` reports the count and first occurrence of gets that ended `hit` and started strictly after an acknowledged invalidation's `end_us` for the same key. An acknowledged fill or replace of that key disqualifies the get if the write started in the inclusive interval from the invalidation's `start_us` through the get's `end_us`. `covered` returns `None` when the count is zero.
-fn covered(sampled: &Samples, third: &Composed) -> Option<String> {
+#[derive(Default)]
+struct Covered {
+    served: u64,
+    unjudged: u64,
+    first_served: Option<(usize, u64, u64, u64, usize)>,
+    first_unjudged: Option<usize>,
+}
+
+/// A get is covered when it ended `hit` and started at or after the `end_us` of an acknowledged invalidation of its key. It is served when it started strictly after such an `end_us` and the key has no acknowledged fill or replace whose `start_us` lies in the inclusive interval from that invalidation's `start_us` through the get's `end_us`. Every other covered get is unjudged.
+fn covered(sampled: &Samples, third: &Composed) -> Covered {
     let keys = ended(sampled, third);
-    let (mut count, mut first) = (0u64, None);
+    let mut gets = Covered::default();
     let mut opening = 2;
     for phase in sampled.phases() {
         let hits = phase.rows().iter().enumerate();
@@ -123,75 +139,91 @@ fn covered(sampled: &Samples, third: &Composed) -> Option<String> {
                 continue;
             };
             let acked = of_key.invalidations.as_slice();
-            let behind = acked.partition_point(|&(end_us, ..)| end_us < row.start_us());
-            let Some(&latest) = behind.checked_sub(1).and_then(|at| of_key.latest.get(at)) else {
-                continue;
-            };
-            let (end_us, start_us, line) = acked[latest];
-            let newer = of_key.writes.partition_point(|&write| write < start_us);
-            if (of_key.writes.get(newer)).is_some_and(|&write| write <= row.end_us()) {
+            if acked.partition_point(|&(end_us, ..)| end_us <= row.start_us()) == 0 {
                 continue;
             }
-            count += 1;
-            first.get_or_insert((opening + 1 + at, row.key(), row.start_us(), end_us, line));
+            let behind = acked.partition_point(|&(end_us, ..)| end_us < row.start_us());
+            let latest = behind.checked_sub(1).and_then(|at| of_key.latest.get(at));
+            let unexplained = latest
+                .map(|&latest| acked[latest])
+                .filter(|&(_, start_us, _)| {
+                    let newer = of_key.writes.partition_point(|&write| write < start_us);
+                    (of_key.writes.get(newer)).is_none_or(|&write| write > row.end_us())
+                });
+            let line = opening + 1 + at;
+            match unexplained {
+                Some((end_us, _, of)) => {
+                    gets.served = gets.served.saturating_add(1);
+                    let first = (line, row.key(), row.start_us(), end_us, of);
+                    gets.first_served.get_or_insert(first);
+                }
+                None => {
+                    gets.unjudged = gets.unjudged.saturating_add(1);
+                    gets.first_unjudged.get_or_insert(line);
+                }
+            }
         }
         opening += phase.rows().len() + 2;
     }
-    let (get, key, start_us, end_us, line) = first?;
+    gets
+}
+
+fn served(gets: &Covered) -> Option<String> {
+    let (get, key, start_us, end_us, line) = gets.first_served?;
     Some(format!(
-        "{count} of the gets that ended hit started behind an acknowledged invalidation of their key, with no acknowledged fill or replace of the key started from the invalidation's start to the get's end; the first is line {get} of the samples file, a get of key {key} that started at {start_us}, behind the acknowledgment at {end_us} of the invalidation of line {line} of the composed file"
+        "{} of the {} covered gets are served: each ended hit, started behind an acknowledged invalidation of its key, and no acknowledged fill or replace of the key started from the invalidation's start to the get's end; the first is line {get} of the samples file, a get of key {key} that started at {start_us}, behind the acknowledgment at {end_us} of the invalidation of line {line} of the composed file",
+        gets.served,
+        gets.served.saturating_add(gets.unjudged)
     ))
 }
 
-/// `unroomed` reports bounds on how many invalidations `phase` refused for want of journal room. It returns `None` if `phase` refused zero invalidations or the journal refusal count is zero. That count includes `history` and the counts of `refused` members whose names start with `journal`.
-fn unroomed(phase: &Phase) -> Option<String> {
-    let named = phase.causes.iter();
-    let named = named.filter(|(cause, _)| cause.starts_with(JOURNAL));
-    let history = ("history".to_owned(), phase.history);
-    let causes =
-        std::iter::once(history).chain(named.map(|(cause, times)| (quoted(cause), *times)));
-    let causes: Vec<(String, u64)> = causes.filter(|(_, times)| *times > 0).collect();
-    let sum = |counts: &mut dyn Iterator<Item = u64>| counts.fold(0u64, u64::saturating_add);
-    let journal = sum(&mut causes.iter().map(|(_, times)| *times));
-    let refused = phase.ended[INVALIDATE][REFUSED];
-    let others = [0, 1, 3].map(|word| phase.ended[word][REFUSED]);
-    let others = sum(&mut others.into_iter().chain([phase.restarted]));
-    let (least, most) = (journal.saturating_sub(others), journal.min(refused));
-    let causes: Vec<String> = causes
-        .iter()
-        .map(|(cause, times)| format!("{cause}: {times}"))
-        .collect();
-    (most > 0).then(|| {
-        format!(
-            "steady refused {refused} invalidations and counts {journal} refusals for want of journal room ({}); a phase line counts a cause over the four words together, so at least {least} and at most {most} of those refusals are invalidations",
-            causes.join(", ")
-        )
+fn unjudged(gets: &Covered) -> Option<String> {
+    let get = gets.first_unjudged?;
+    Some(format!(
+        "{} of the {} covered gets are unjudged: an acknowledged fill or replace of the key started from the invalidation's start to the get's end, or the get started in the acknowledgment's microsecond, and the files do not state which publication the hit returned; the first is line {get} of the samples file",
+        gets.unjudged,
+        gets.served.saturating_add(gets.unjudged)
+    ))
+}
+pub(super) fn found(held: &Held, record: &Record) -> Result<Found, String> {
+    for phase in &held.third.phases {
+        let acked = phase.ended[INVALIDATE][ACKED];
+        if phase.held.checked_add(phase.absent) != Some(acked) {
+            return Err(format!(
+                "the composed file counts {} held and {} absent keys in phase {} beside {acked} acknowledged invalidations, and a phase line states no count of an acknowledged invalidation whose lookup gave neither",
+                phase.held,
+                phase.absent,
+                phase.name.word()
+            ));
+        }
+    }
+    let gets = covered(&held.sampled, &held.third);
+    let mut short: Vec<String> = served(&gets).into_iter().collect();
+    if record.journal != OPEN {
+        short.push(format!(
+            "the run's record states the journal {}, and the line counts for a run whose journal stood open alone",
+            quoted(&record.journal)
+        ));
+    }
+    let mut lines = String::new();
+    let phases = held.third.phases.iter();
+    for steady in phases.filter(|phase| phase.name == PhaseName::Steady) {
+        lines.push_str(&line(steady, &record.journal, &gets));
+        if steady.held == 0 {
+            short.push("steady acknowledged no invalidation of a held key".to_owned());
+        }
+        if steady.evicted == 0 {
+            short.push("steady evicted nothing".to_owned());
+        }
+    }
+    Ok(Found {
+        lines,
+        short,
+        unjudged: unjudged(&gets),
     })
 }
 
-pub(super) fn found(held: &Held) -> Found {
-    let steady = (held.third.phases.iter()).find(|phase| phase.name == PhaseName::Steady);
-    let Some(steady) = steady else {
-        return Found {
-            lines: String::new(),
-            short: vec!["the composed file holds no steady phase".to_owned()],
-        };
-    };
-    let mut short = Vec::new();
-    short.extend(covered(&held.sampled, &held.third));
-    short.extend(unroomed(steady));
-    if steady.held == 0 {
-        short.push("steady acknowledged no invalidation of a held key".to_owned());
-    }
-    if steady.evicted == 0 {
-        short.push("steady evicted nothing".to_owned());
-    }
-    Found {
-        lines: line(steady),
-        short,
-    }
-}
-
+/// Each zero-share variant preserves every workload byte outside the `invalidate_share` value token.
 fn unshared(member: &Member, workload: &[u8]) -> Result<Vec<String>, String> {
     if member.invalidate_share.0 == 0 {
         let none = "the workload's invalidate_share is 0, so no run of it stands beside this one with the share alone at 0";
@@ -215,45 +247,28 @@ fn unshared(member: &Member, workload: &[u8]) -> Result<Vec<String>, String> {
         0 => "0".to_owned(),
         _ => format!("0.{}", "0".repeat(digits)),
     });
-    Ok(zeros
-        .map(|zero| sha256::hex(format!("{ahead}{zero}{behind}").as_bytes()))
-        .collect())
+    Ok(zeros.map(|zero| format!("{ahead}{zero}{behind}")).collect())
 }
 
-fn steady_bytes(sampled: &Samples) -> Option<(u128, u128, u128)> {
-    let phase = sampled.phase(PhaseName::Steady)?;
-    let bytes = |op: Op, outcome: Outcome| {
-        let rows = phase.rows().iter();
-        let rows = rows.filter(|row| row.op() == op && row.outcome() == outcome);
-        rows.map(|row| u128::from(row.bytes())).sum::<u128>()
-    };
-    let span = phase.end_us().saturating_sub(phase.begin_us());
-    Some((
-        bytes(Op::Get, Outcome::Hit),
-        bytes(Op::Fill, Outcome::Acked),
-        u128::from(span),
-    ))
+fn steady_bytes(sampled: &Samples) -> [u128; 3] {
+    let phases = sampled.phases().iter();
+    let steady = phases.filter(|phase| phase.name() == PhaseName::Steady);
+    steady.fold([0; 3], |[hits, fills, span], phase| {
+        let bytes = |op: Op, outcome: Outcome| {
+            let rows = phase.rows().iter();
+            let rows = rows.filter(|row| row.op() == op && row.outcome() == outcome);
+            rows.map(|row| u128::from(row.bytes())).sum::<u128>()
+        };
+        [
+            hits + bytes(Op::Get, Outcome::Hit),
+            fills + bytes(Op::Fill, Outcome::Acked),
+            span + u128::from(phase.end_us().saturating_sub(phase.begin_us())),
+        ]
+    })
 }
 
-pub(super) fn beside(held: &Held, workload: &[u8], other: &mut [u8]) -> Result<String, String> {
-    let digests = unshared(&held.member, workload)?;
-    let named = |problem: String| format!("the samples file beside: {problem}");
-    let sampled = restated(other, &digests, &held.read).map_err(|unread| match unread {
-        Unread::Line(problem) | Unread::Rows(problem) => named(problem),
-        Unread::Digest => named(format!(
-            "its workload_sha256 is not the SHA-256 of this workload file with {SHARE} at 0: it is a run of another shape, or of another share than 0"
-        )),
-    })?;
-    let (seed, own) = (sampled.header().seed(), held.third.run.seed);
-    if seed != own {
-        return Err(named(format!(
-            "it names seed {seed}, and this run seed {own}"
-        )));
-    }
-    judge::judge(&held.read, &sampled).map_err(|why| named(why.to_string()))?;
-    let absent = || named("it holds no steady phase".to_owned());
-    let (hits, fills, span) = steady_bytes(&held.sampled).ok_or_else(absent)?;
-    let (other_hits, other_fills, other_span) = steady_bytes(&sampled).ok_or_else(absent)?;
+fn paired(runs: [&str; 2], own: [u128; 3], other: [u128; 3]) -> String {
+    let ([hits, fills, span], [other_hits, other_fills, other_span]) = (own, other);
     let rate = |bytes: u128, span: u128| (bytes * MICROS).checked_div(span);
     let ratio = |bytes: u128, other: u128| {
         let spans = other.checked_mul(span).filter(|_| other_span > 0);
@@ -264,16 +279,63 @@ pub(super) fn beside(held: &Held, workload: &[u8], other: &mut [u8]) -> Result<S
             .checked_div(over)
     };
     let whole = |rate: Option<u128>| rate.map_or("null".to_owned(), |rate| rate.to_string());
-    Ok(format!(
+    format!(
         "BESIDE {{\"phase\": \"steady\", \"run\": {}, \"beside_run\": {}, \"hit_bytes_a_second\": {}, \"beside_hit_bytes_a_second\": {}, \"hit_ratio\": {}, \"fill_bytes_a_second\": {}, \"beside_fill_bytes_a_second\": {}, \"fill_ratio\": {}}}\n",
-        quoted(held.sampled.header().run()),
-        quoted(sampled.header().run()),
+        quoted(runs[0]),
+        quoted(runs[1]),
         whole(rate(hits, span)),
         whole(rate(other_hits, other_span)),
         decimal(ratio(hits, other_hits), 6),
         whole(rate(fills, span)),
         whole(rate(other_fills, other_span)),
         decimal(ratio(fills, other_fills), 6)
+    )
+}
+
+pub(super) struct Beside<'f> {
+    pub(super) samples: &'f mut [u8],
+    pub(super) composed: &'f [u8],
+    pub(super) record: &'f [u8],
+}
+
+const OTHER_WORKLOAD: &str = "its samples name a workload_sha256 that is not the SHA-256 of this workload file with invalidate_share at 0: it is a run of another workload, or of another share than 0";
+
+pub(super) fn beside(
+    own: &Held,
+    record: &Record,
+    workload: &[u8],
+    other: Beside,
+) -> Result<String, String> {
+    let texts = unshared(&own.member, workload)?;
+    let refused = |problem: String| format!("the run beside: {problem}");
+    let stated = named(other.samples).map_err(|unread| match unread {
+        Unread::Line(problem) | Unread::Rows(problem) => {
+            refused(format!("the samples file: {problem}"))
+        }
+        Unread::Digest => refused(OTHER_WORKLOAD.to_owned()),
+    })?;
+    let unshared = texts
+        .iter()
+        .find(|text| sha256::hex(text.as_bytes()).as_bytes() == stated);
+    let unshared = unshared.ok_or_else(|| refused(OTHER_WORKLOAD.to_owned()))?;
+    let (run, _) = held(unshared.as_bytes(), other.samples, other.composed).map_err(refused)?;
+    let (seed, own_seed) = (run.third.run.seed, own.third.run.seed);
+    if seed != own_seed {
+        return Err(refused(format!(
+            "it names seed {seed}, and this run seed {own_seed}"
+        )));
+    }
+    let beside = Record::read(other.record, &run.third).map_err(refused)?;
+    if let Some(member) = record.apart(&beside) {
+        return Err(refused(format!(
+            "its record states another {member} than this run's record"
+        )));
+    }
+    let runs = [own.sampled.header().run(), run.sampled.header().run()];
+    Ok(paired(
+        runs,
+        steady_bytes(&own.sampled),
+        steady_bytes(&run.sampled),
     ))
 }
 
