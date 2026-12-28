@@ -6508,13 +6508,7 @@ fn fills_behind_the_pool(bodies: &[usize]) -> (usize, Vec<u64>, u32, Vec<bool>) 
             0 => Role::Fresh,
             _ => Role::Restart,
         };
-        tenure(
-            &plan,
-            config.volume_bytes,
-            (role, &volume),
-            (1, true),
-            script,
-        );
+        tenure_by_margin(&plan, config.volume_bytes, (role, &volume), 1, script);
         volume =
             cut.expect("the tenure ended at its journal's bound, at its pool or behind its fills");
         if filling {
