@@ -943,7 +943,7 @@
           "Behind a stop and a start of the holder's instance the row stood and held, in four runs on one `io2` volume attached to two hosts of one instance type, the second host on the kernel's driver: two plain stops, at which the guest's shutdown ended the owner cleanly, and two that cut the guest while the owner held.",
           "The instance was away for 78 to 618 s between the acceptance of its stop and that of its start.",
           "each of its 1,605 Reports, over the 1,605 s that span the four runs, listed the holder's row under the same key and the same host identifier, still holding, and each read ended in a reservation conflict.",
-          "Behind each of the four boots the owner's one start opened warm, with no act on the volume, on its reservation or on the store.",
+          "Behind each of the four boots the owner's one start opened warm, with no act on the volume, on the holder's row or on the store.",
           "That owner was the test build's and not the shipped program's, and it served no request at any stop.",
           "Unread on the cache's own driver are a reboot that stops the owner's unit on its way down, a stop and a start of the instance on a second volume, on another instance type, with requests in flight or with the instance away for longer than 618 s, the shipped program's start behind a boot, and an empty table of any other origin than the detach of the last attachment."],
    "out": ["Unread on the cache's own driver are a stop and a start of the instance"]},

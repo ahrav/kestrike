@@ -524,7 +524,7 @@ in this state; on the cache's own driver the detach of the volume's last attachm
 guest, a kill and new start of the owner's process, a detach beside another attached host and, in four runs on one
 volume, a stop and start of the instance left the holder's row standing
 ([the row REGISTRATION-END](../../storage-assumptions.md#the-assumptions)). The service has no exit from this state,
-by decision ([the entry of 2026-12-25 on a restart that finds nobody holding](../../DECISIONS.md#failover-rollout)).
+by decision ([the entry of 2026-12-25 on a restart that finds nobody holding](../../DECISIONS.md#recovery)).
 The first acquisition's window produces the park too, with no device event: a process stopped between its bump and
 its Acquire leaves the shard record at `E = 1` and nobody holding, so the host's next start runs the restart, which
 refuses `unheld` and parks, and the service has no exit from that park either, by the same decision, as from the
