@@ -10,6 +10,7 @@ use crate::failover::single_reach::{
     GENERATION_WAIT_US, WAIT_CEILINGS, WAIT_COVERS, WAIT_VERSION, WINDOW_MAX_US,
 };
 use crate::storage::{LoadRefusal, SUFFIX_BOUND_VERSION, SUFFIX_BOUNDS_CHARGED};
+use crate::version::family_row;
 
 const WAIT: Family = Family::GenerationWait;
 
@@ -207,6 +208,21 @@ fn bound_builds() -> [FormatSet; 3] {
         bound_row((1, 2), 1),
         bound_row((1, 2), 2),
     ]
+}
+
+#[test]
+fn the_suffix_bound_line_that_step_11_appends_for_a_landed_build_of_one_bound_is_this_build_s_row()
+{
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/runbooks/failover/RB-activation.md");
+    let guide = std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let row = family_row("SuffixBound", FormatSet::current().versions(BOUND));
+    let appended = guide.matches(&format!("append the line `{row}`")).count();
+    assert_eq!(
+        appended, 1,
+        "the guide lists a landed build that records every delta block by the row this build states: {row}"
+    );
 }
 
 const UNCHARGED: &str = "a wave was admitted beside a build that charges a warm start less than the other build records";
