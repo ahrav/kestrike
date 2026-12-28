@@ -80,6 +80,18 @@ admits and, at that count, the most objects that rest for four values of
 are those of an owner on the device kinds `ebs` and `hdd`, which holds 4
 puts in all.
 
+Without `--keys-max` the command plans at the most keys that the plan
+admits for its other values, and its first line prints that count as
+`keys_max`. So it gives a cell of the table for another volume size, another
+`object_bytes` or another `engine_bytes`:
+
+```sh
+kestrike-inspect plan --volume-bytes 68719476736 --object-bytes 20000
+```
+
+It prints the five lines of the command above. For values that the plan
+admits at no count of keys it prints the refusal of one key and exits 1.
+
 `object_bytes` is the largest body an owner takes, and no mean of the
 bodies. Each count of objects is for objects that are all of that size. An
 object of that size takes 2, 5, 17 and 63 units of 4,096 bytes in the four

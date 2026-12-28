@@ -142,12 +142,43 @@ fn largest(admitted: impl Fn(u64) -> bool, from: u64, past: u64) -> u64 {
     low
 }
 
+/// [`Sizing::most`] halves between one key and a count that every plan refuses, which ends at the most keys only
+/// where each count under its answer plans and each count above it is refused. The case reads that on a stride
+/// of counts up to twice the answer: for a volume whose units bind, for one whose keys bind, for a larger
+/// engine budget and for the smallest volume of 100 keys, whose layout's prefix is what refuses the next key.
+#[test]
+fn each_count_under_the_most_keys_plans_and_each_count_above_them_is_refused() {
+    for (volume, object, engine) in [
+        (4 * GIB, 4096, ENGINE_BYTES),
+        (100 * GIB, 48_000, ENGINE_BYTES),
+        (1024 * GIB, 253_888, ENGINE_BYTES),
+        (128 * GIB, 1024, 4 * GIB),
+        (499 * IO_UNIT as u64, 20_000, ENGINE_BYTES),
+    ] {
+        let (most, sizing) = Sizing::most(volume, object, engine).expect("a count of keys plans");
+        assert_eq!(Sizing::of(volume, most, object, engine), Ok(sizing));
+        let plans = |keys: &u64| Sizing::of(volume, *keys, object, engine).is_ok();
+        let stride = usize::try_from(most / 997).unwrap().max(1);
+        let under: Vec<u64> = (1..=most).step_by(stride).collect();
+        let above: Vec<u64> = (most + 1..=2 * most + 1).step_by(stride).collect();
+        assert!(
+            under.iter().all(plans),
+            "{volume} {object} {engine}: a count under {most} is refused"
+        );
+        assert!(
+            !above.iter().any(plans),
+            "{volume} {object} {engine}: a count above {most} plans"
+        );
+    }
+    assert_eq!(
+        Sizing::most(499 * IO_UNIT as u64, 20_000, ENGINE_BYTES).map(|most| most.0),
+        Ok(100)
+    );
+}
+
 fn most_keys(volume: u64, object: u64) -> u64 {
-    largest(
-        |keys| Sizing::of(volume, keys, object, ENGINE_BYTES).is_ok(),
-        1024,
-        1 << 32,
-    )
+    let most = Sizing::most(volume, object, ENGINE_BYTES);
+    most.expect("the plan admits a count of keys").0
 }
 
 fn grouped(count: u64) -> String {
@@ -339,6 +370,24 @@ fn the_sizing_page_states_the_plan_s_figures() {
         64 * GIB,
         most_keys(64 * GIB, 20_000)
     ));
+    page.states(
+        "Without `--keys-max` the command plans at the most keys that the plan admits for its other values, and \
+         its first line prints that count as `keys_max`.",
+    );
+    page.states(&format!(
+        "kestrike-inspect plan --volume-bytes {} --object-bytes 20000 ``` It prints the five lines of the \
+         command above.",
+        64 * GIB
+    ));
+    let most = Sizing::most(64 * GIB, 20_000, ENGINE_BYTES);
+    assert_eq!(most.map(|(_, sizing)| sizing), Ok(example));
+    let none = Sizing::most(0, 20_000, ENGINE_BYTES);
+    assert_eq!(
+        none,
+        Sizing::of(0, 1, 20_000, ENGINE_BYTES).map(|one| (1, one))
+    );
+    assert!(none.is_err());
+    page.states("For values that the plan admits at no count of keys it prints the refusal of one key and exits 1.");
     let unit = IO_UNIT as u64;
     let taken = objects.iter().map(|object| {
         let plan = planned(&configured(GIB, 1024, *object, ENGINE_BYTES).unwrap());

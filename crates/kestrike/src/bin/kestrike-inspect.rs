@@ -7,7 +7,7 @@
 //! kestrike-inspect bind-starts --ran <seconds> [--span <seconds>]
 //! kestrike-inspect format-set
 //! kestrike-inspect format-compare --present <file> --target <file> [--command start|rollback]
-//! kestrike-inspect plan --volume-bytes <n> --keys-max <n> --object-bytes <n>
+//! kestrike-inspect plan --volume-bytes <n> [--keys-max <n>] --object-bytes <n> [--engine-bytes <n>]
 //! kestrike-inspect --version
 //! ```
 //!
@@ -15,7 +15,8 @@
 //! status. Otherwise the first argument selects the command. `clock-probe` makes the bounded-clock reader's three preflight
 //! reads, as the `clock_probe` module states them. `bind-record` and `bind-starts` run `bind_words::record` and
 //! `bind_words::starts`. `format-set` and `format-compare` run `format_words::set` and `format_words::compare`.
-//! `plan` prints the start plan's figures for three sizing values, and exits 1 with the plan's refusal.
+//! `plan` prints the start plan's figures for three sizing values, and exits 1 with the plan's refusal. Without
+//! `--keys-max` it plans at the most keys that the plan admits for the other values.
 //! The image scan is the default after the version check and first-argument command dispatch.
 //!
 //! The scan covers the whole image by default. Each candidate verifies under
@@ -1044,8 +1045,9 @@ mod plan_word {
     use super::bind_words::{options, refused, text};
     use super::format_words::put;
 
-    const PLAN: &str = "give plan --volume-bytes <n> --keys-max <n> --object-bytes <n> [--engine-bytes <n>]
+    const PLAN: &str = "give plan --volume-bytes <n> [--keys-max <n>] --object-bytes <n> [--engine-bytes <n>]
   each value is a decimal count with no sign and no leading zero, as an owner's configuration holds it under volume_bytes, keys_max, object_bytes and engine_bytes; without --engine-bytes the plan takes 268435456, the value of a configuration that omits the key
+  without --keys-max the plan takes the most keys it admits for the other values, and the first line prints that count as keys_max; where it admits no count, the refusal is that of one key
   builds the start plan of the values with no device, store or port, and prints a first line, sizing, with the values
   every other key of an owner's configuration is held at the values of an owner of one client, and the plan is of a volume of kind ebs, with no mapped device: an owner's start plans on the kind its mappings record, so exit 0 judges these values for kind ebs alone
   for a sizing the plan admits, four lines follow: layout, with units, slots, slot_units and entries of the volume record's layout and its delta_blocks; engine, with charge_bytes, the engine bytes of the storage and its index, and budget_bytes, their limit, which is engine_bytes; budgets, with start_bytes, the most a start charges, headroom_bytes, the most a capture pass charges, and sum_bytes, the two with engine_bytes, which an owner's start holds its host's available memory to; rest, with objects, the most objects that rest while maintenance can evict, and placed_bytes, the bytes of each with its metadata, which is the largest object the storage places
@@ -1103,13 +1105,14 @@ mod plan_word {
             Ok(values) => values,
             Err(message) => return refused(format!("{message}; {PLAN}")),
         };
-        let [Some(volume), Some(keys), Some(object), engine] = values else {
+        let [Some(volume), keys, Some(object), engine] = values else {
             return refused(format!(
-                "--volume-bytes, --keys-max and --object-bytes are required; {PLAN}"
+                "--volume-bytes and --object-bytes are required; {PLAN}"
             ));
         };
         let counts = count(names[0], &volume).and_then(|volume| {
-            let (keys, object) = (count(names[1], &keys)?, count(names[2], &object)?);
+            let keys = keys.map(|keys| count(names[1], &keys)).transpose()?;
+            let object = count(names[2], &object)?;
             let engine = engine.map_or(Ok(ENGINE_BYTES), |engine| count(names[3], &engine))?;
             Ok((volume, keys, object, engine))
         });
@@ -1117,10 +1120,18 @@ mod plan_word {
             Ok(counts) => counts,
             Err(message) => return refused(format!("{message}; {PLAN}")),
         };
+        // With no count of keys the answer is for the most keys, and where no count plans, for one key.
+        let (keys, planned) = match keys {
+            Some(keys) => (keys, Sizing::of(volume, keys, object, engine)),
+            None => match Sizing::most(volume, object, engine) {
+                Ok((most, sizing)) => (most, Ok(sizing)),
+                Err(refusal) => (1, Err(refusal)),
+            },
+        };
         let asked = format!(
             "sizing volume_bytes={volume} keys_max={keys} object_bytes={object} engine_bytes={engine}\n"
         );
-        match Sizing::of(volume, keys, object, engine) {
+        match planned {
             Ok(sizing) => put("plan", &format!("{asked}{}", figures(&sizing)), 0),
             Err(refusal) => put("plan", &format!("{asked}{refusal}\n"), 1),
         }

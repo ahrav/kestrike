@@ -59,7 +59,35 @@ impl Sizing {
             rest,
         })
     }
+
+    /// The sizing of the most keys that the plan admits for `volume_bytes`, `object_bytes` and `engine_bytes`,
+    /// with that count: a count that [`Sizing::of`] admits while it refuses one key more, found by halving
+    /// between one key and 2^32 keys, which every plan refuses. The search rests on the plan refusing each
+    /// count above the first one it refuses: its engine charge and its layout's prefix grow with the keys.
+    ///
+    /// # Errors
+    ///
+    /// The refusal of one key, where the plan admits no count for the three values.
+    pub fn most(
+        volume_bytes: u64,
+        object_bytes: u64,
+        engine_bytes: u64,
+    ) -> Result<(u64, Self), Refused> {
+        let of = |keys| Self::of(volume_bytes, keys, object_bytes, engine_bytes);
+        let (mut most, mut past) = ((1, of(1)?), KEYS_PAST);
+        while past - most.0 > 1 {
+            let middle = most.0 + (past - most.0) / 2;
+            match of(middle) {
+                Ok(sizing) => most = (middle, sizing),
+                Err(_) => past = middle,
+            }
+        }
+        Ok(most)
+    }
 }
+
+/// A count of keys that every plan refuses: the layout's entries, the keys and the spare slots, are a `u32`.
+const KEYS_PAST: u64 = 1 << 32;
 
 fn rest(storage: &ValidatedConfig) -> Option<u64> {
     let marks = storage.volume().maintenance?;

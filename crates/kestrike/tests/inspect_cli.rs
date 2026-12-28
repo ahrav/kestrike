@@ -3117,8 +3117,9 @@ mod plan_word {
 
     use super::{inspect, status};
 
-    const PLAN: &str = "give plan --volume-bytes <n> --keys-max <n> --object-bytes <n> [--engine-bytes <n>]
+    const PLAN: &str = "give plan --volume-bytes <n> [--keys-max <n>] --object-bytes <n> [--engine-bytes <n>]
   each value is a decimal count with no sign and no leading zero, as an owner's configuration holds it under volume_bytes, keys_max, object_bytes and engine_bytes; without --engine-bytes the plan takes 268435456, the value of a configuration that omits the key
+  without --keys-max the plan takes the most keys it admits for the other values, and the first line prints that count as keys_max; where it admits no count, the refusal is that of one key
   builds the start plan of the values with no device, store or port, and prints a first line, sizing, with the values
   every other key of an owner's configuration is held at the values of an owner of one client, and the plan is of a volume of kind ebs, with no mapped device: an owner's start plans on the kind its mappings record, so exit 0 judges these values for kind ebs alone
   for a sizing the plan admits, four lines follow: layout, with units, slots, slot_units and entries of the volume record's layout and its delta_blocks; engine, with charge_bytes, the engine bytes of the storage and its index, and budget_bytes, their limit, which is engine_bytes; budgets, with start_bytes, the most a start charges, headroom_bytes, the most a capture pass charges, and sum_bytes, the two with engine_bytes, which an owner's start holds its host's available memory to; rest, with objects, the most objects that rest while maintenance can evict, and placed_bytes, the bytes of each with its metadata, which is the largest object the storage places
@@ -3291,13 +3292,57 @@ mod plan_word {
         assert_eq!(bytes(sum, "sum_bytes="), 4_294_967_296 + start + headroom);
     }
 
+    /// Without `--keys-max` the command answers for the most keys. The count it prints for 64 GiB and 20,000
+    /// bytes is the one that row of the first table of `docs/sizing.md` states, its lines are those the command
+    /// prints for that count, and one key more is refused at the engine budget. The second row plans under a
+    /// stated `--engine-bytes`, whose most keys lie above those of the absent key. A search that stops a key
+    /// short of the bound, or one that passes over `--engine-bytes`, fails here.
+    #[test]
+    fn plan_without_keys_max_prints_the_plan_of_the_most_keys_the_other_values_admit() {
+        let absent = "268435456";
+        let rows = [
+            ("68719476736", "20000", absent, Some(1_817_612_u64)),
+            ("2147483648", "1024", "536870912", None),
+        ];
+        let mut counts = Vec::new();
+        for (volume, object, engine, stated) in rows {
+            let most = [
+                "--volume-bytes",
+                volume,
+                "--object-bytes",
+                object,
+                "--engine-bytes",
+                engine,
+            ];
+            let (ended, printed, said) = run(&most.map(OsStr::new));
+            assert_eq!((ended, said.as_str()), (Some(0), ""), "{volume} {object}");
+            let first = printed.lines().next().expect("the sizing's line");
+            let keys = first
+                .split(' ')
+                .find_map(|field| field.strip_prefix("keys_max="));
+            let keys: u64 = keys.expect("the count of keys").parse().unwrap();
+            assert!(stated.is_none_or(|stated| stated == keys), "{first}");
+            let at = |keys: u64| keyed([volume, &keys.to_string(), object], engine);
+            assert_eq!(at(keys), (Some(0), printed, String::new()));
+            let (ended, above, _) = at(keys + 1);
+            assert_eq!(ended, Some(1), "{above}");
+            assert!(above.contains("EngineBudgetExceeded"), "{above}");
+            counts.push(keys);
+        }
+        assert!(counts[1] > 1_835_008, "{counts:?}");
+        let unplanned = ["--volume-bytes", "0", "--object-bytes", "4096"];
+        let (ended, refused, said) = run(&unplanned.map(OsStr::new));
+        assert_eq!((ended, said.as_str()), (Some(1), ""));
+        assert_eq!(plan("0", "1", "4096"), (Some(1), refused, String::new()));
+    }
+
     #[test]
     fn plan_ends_2_for_a_command_line_outside_its_form_and_prints_no_line() {
         let refused = |sentence: &str| {
             let said = format!("kestrike-inspect: plan: {sentence}; {PLAN}\n");
             (Some(2), String::new(), said)
         };
-        let required = "--volume-bytes, --keys-max and --object-bytes are required";
+        let required = "--volume-bytes and --object-bytes are required";
         assert_eq!(run(&[]), refused(required));
         let two = ["--volume-bytes", "1073741824", "--keys-max", "1024"];
         assert_eq!(run(&two.map(OsStr::new)), refused(required));
