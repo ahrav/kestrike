@@ -77,7 +77,7 @@ pub(crate) const OWNER: OwnerConfig = OwnerConfig {
         commands: 8,
         command_bytes: 1 << 20,
         window: 4,
-        copy_bytes: (BATCH * super::geometry::FRAGMENT_LEN) as usize,
+        copy_bytes: ((BATCH + 1) * super::geometry::FRAGMENT_LEN) as usize,
         publish_tries: 4,
         publish_work: 1 << 12,
     },

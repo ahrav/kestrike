@@ -202,8 +202,8 @@ fn the_plan_of_the_lab_configuration_initializes_its_storage_and_validates_its_a
     let per_poll = (owner.caps.window, put.window, owner.batch);
     assert_eq!(per_poll, (16, 16, 16), "both windows and the batch");
     assert_eq!(
-        put.copy_bytes, 131_072,
-        "a turn's copy budget holds the 16 fragments of 8,192 bytes that its batch admits"
+        put.copy_bytes, 139_264,
+        "a turn's copy budget holds the 16 fragments of 8,192 bytes that its batch admits and one more"
     );
     let older = crate::net::Caps {
         slots: 4,
