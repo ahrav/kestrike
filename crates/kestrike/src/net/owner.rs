@@ -101,7 +101,7 @@ pub struct OwnerConfig {
     pub lookup_work: usize,
     /// Table slots shared by the owner's operation records.
     pub request_slots: u32,
-    /// Live records one peer may hold across operations, active and draining together.
+    /// Live records one peer may hold across operations, active and draining together. Draining records count against the same share, so a session whose draining records fill it can still meet request pressure.
     pub peer_requests: u32,
     /// Live PUTs, active and draining, leave at least `get_reserve` request slots available to GETs: `put.puts` must be at most `request_slots - get_reserve`. `get_reserve` must be positive and at most `request_slots`. Each retired request slot reduces this headroom by one.
     pub get_reserve: u32,
@@ -1499,7 +1499,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     ///
     /// # Errors
     ///
-    /// `start` refuses at the first failing check, in this order: `Foreign`, `Caps`, `Requests`, `Puts`, `RunWaiters`,
+    /// `start` refuses at the first failing check, in this order: `Foreign`, `Caps`, `Requests`, `SlotCap`, `Puts`, `RunWaiters`,
     /// `FillCapacity`, `WatermarkFloor`, `GetReserve`, `Followers`, `ParkedAnswers`, `LookupWork`, `Geometry`, `Capacity`, `ReplyRing`, `Borrowed`, `Maintenance`, `NoWatermarks`, `NoMaintainer`, `Batch`, `Entropy`, `Keys`, `Permits`, then `Budget`.
     /// Each refusal returns `bundle` and `transport` with `budget` unchanged.
     /// `Keys` and `Permits` can also wrap budget failures during their own loads.
@@ -1562,6 +1562,17 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             || !ServeCore::replies_fit(config.serve.replies, peers)
         {
             return refuse(OwnerError::Requests, bundle, transport);
+        }
+        // The session slot cap bounds the requests one peer holds on the wire, and the share bounds the records the owner keeps for it. `Requests` refused a share of zero, so the share is positive here.
+        if config.caps.slots > share {
+            return refuse(
+                OwnerError::SlotCap {
+                    slots: config.caps.slots,
+                    peer_requests: share,
+                },
+                bundle,
+                transport,
+            );
         }
         let write_cap = u64::from(bundle.volume.write_share());
         let segment_len = bundle.volume.segment_len();
