@@ -509,6 +509,10 @@ mod cases {
         // SAFETY: `mkfifo` reads the NUL-terminated path, which outlives the call.
         let made = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
         assert_eq!(made, 0, "{}", io::Error::last_os_error());
+        // The process's umask filters the mode `mkfifo` is given, so the owner's read and write
+        // bits are set on the entry itself.
+        fs::set_permissions(&fifo, fs::Permissions::from_mode(0o600))
+            .expect("the FIFO's mode is set");
         fifo
     }
 
