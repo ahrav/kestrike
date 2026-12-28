@@ -105,7 +105,9 @@ the most, and a start with more is refused at its driver's stage.
 An owner whose configuration states its volume's rates gives a session more
 slots than these pools take
 ([Under a stated rate](sizing.md#under-a-stated-rate)): 80 for an io2 volume
-on a driver that keeps 192 commands, 64 of them a client's gets. A client
+on a driver that keeps 192 commands, 64 of them a client's gets. Over a
+volume of 98,304 slots or more the session holds 88, 24 of them a client's
+puts. A client
 uses what it asks with `--slots`, and each slot it asks takes 16 receive
 buffers, whatever the owner offers. So `--slots 80` takes 1,280, which
 `--pool packet-receive:1880x16384` holds beside the 600 of `--reserve`, and

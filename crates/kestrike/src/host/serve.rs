@@ -850,8 +850,8 @@ fn short_of_live(authority: &AuthorityReport, metadata: MetadataOutcome, target:
 /// (STOP-TAKES-TERMINALS).
 ///
 /// A controller that is disabled with writes open has answered its next attach late on an `io2` volume, and one
-/// disabled with none open has not, so a stop first lets its open commands end. The 32 writes an owner holds
-/// open at the most end in 2 milliseconds at 16,000 operations a second, and the longest stall read on a volume
+/// disabled with none open has not, so a stop first lets its open commands end. The 48 writes an owner holds
+/// open at the most end in 3 milliseconds at 16,000 operations a second, and the longest stall read on a volume
 /// at its host's limit is 289 milliseconds; the bound stands above both. A volume that answers nothing for the
 /// whole bound is stopped with its commands open.
 ///

@@ -10,7 +10,8 @@
 //!
 //! - ONE-SHAPE: [`Plan::of`] calls the attach shape's rule ([`AttachShape::derive`]) once, with the queue and the
 //!   transfer of its kind's row, the reservation commands and the Report deadline of a shard of shared reach,
-//!   the plan's two byte grants, the two rates the configuration states and its clients. Every count of the
+//!   the plan's two byte grants, the two rates the configuration states, its clients and the free-slot mark
+//!   of its layout, which holds the PUTs to one for each two slots the volume keeps free. Every count of the
 //!   start is that one result's or follows from its GETs and PUTs: the storage's read shares, the command table
 //!   and the queue asked of the driver, the arena's read, write and maintenance buffers, the receive pool, the
 //!   endpoint's request slots, the clients' and a session's shares, the followers, the bursts of a storage
@@ -1322,7 +1323,8 @@ impl Plan {
 
     /// The owner endpoint's caps over `storage`, the storage [`Plan::storage`] initialized: the plan's request
     /// and PUT shares, and a maintenance work of that storage's minimum, which is the storage's own and is never
-    /// zero, times the multiple the plan's shape states for its kind, one on each kind today; the minimum reads
+    /// zero, times the multiple the plan's shape states, four for an `ebs` owner that states its rates and one
+    /// for every other; the minimum reads
     /// the storage's index and pool, so it has no body ahead of the storage's initialization.
     ///
     /// # Errors
