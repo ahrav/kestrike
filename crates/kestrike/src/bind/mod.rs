@@ -122,9 +122,12 @@
 //!   digest and declared `srcversion`, and each loaded module's
 //!   `srcversion`. The tool only reads module state, and runs its network
 //!   tools with a cleared environment and a fixed search path.
-//!   A bind and a release that name an ENI run under an `ip` of iproute2
-//!   6.1.0 or newer alone: a bind refuses an older one ahead of its first
+//!   A bind that names an ENI and a release that restores one run under
+//!   an `ip` of iproute2
+//!   6.2.0 or newer alone: a bind refuses an older one ahead of its first
 //!   other `ip` process and a release ahead of its first driver write. A
+//!   release that clears the record of an earlier boot starts no `ip`
+//!   and meets no floor, under its own checks. A
 //!   bind reads its capture's address listing and the two listings of each
 //!   neighbor read, the proxy entries
 //!   of every device and the ordinary entries of the ENI's, and
