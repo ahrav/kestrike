@@ -5256,6 +5256,133 @@ fn a_listing_that_shows_the_instance_between_two_that_omit_it_starts_the_pair_ag
     assert_eq!(replace_hosts(&cell.survey()), free);
 }
 
+/// The reply a volume source gives one tick behind the first of two whole listings that omit a debt's instance.
+#[derive(Debug, Clone, Copy)]
+enum Between {
+    /// A listing the source refuses, behind a row that showed the debt's volume on its debtor's instance.
+    Sighted,
+    /// A listing the loop refuses: two rows of the debt's volume that differ, one of them on the debtor's
+    /// instance.
+    TwoForms,
+    /// A listing the source refuses, behind a row that showed the debt's volume on the zone's other instance.
+    OtherInstance,
+    /// A listing the source refuses, behind a row that showed another volume on the debtor's instance.
+    OtherVolume,
+    /// A listing the source refuses, with no sighting.
+    Unsighted,
+    /// A listing the source refuses, behind a row of the debt's volume that reads in use with no instance.
+    Unreadable,
+}
+
+/// Surveys `one_slot_recorded`'s zone, its first replacement requested and its attachment gone from the listing,
+/// through one history: a whole listing that omits the debtor's instance, `between`'s reply one tick behind it,
+/// a refused listing with no sighting on each later tick, and a whole listing that omits the instance a settle
+/// time behind the first. Returns the cell at that second whole listing, the debtor and the `Replace` hosts of
+/// the survey there.
+fn refused_between(between: Between) -> (Cell, Host, Vec<(u32, Option<Host>)>) {
+    let OneSlot {
+        mut cell,
+        owner,
+        first,
+        second,
+        ..
+    } = one_slot_recorded();
+    requested(&mut cell);
+    let held = [(1, Some(owner)), (3, None)];
+    let settle_us = cell.bounds.config().detach_settle_us;
+    let instance = super::directory::instance(owner.get());
+    let peer = (1..=cell.fixture.hosts).find(|&host| host != owner.get());
+    let other = super::directory::instance(peer.expect("the zone's other host"));
+    assert_eq!(replace_hosts(&cell.survey()), held, "attached");
+    cell.fixture.world.detach(first, instance);
+    cell.now_us += TICK;
+    let first_us = cell.now_us;
+    assert_eq!(replace_hosts(&cell.survey()), held, "the first listing");
+    let world = &mut cell.fixture.world;
+    let on = |volume: VolumeId, id: &str| vec![(volume, vec![id.to_owned()])];
+    let sightings = match between {
+        Between::Sighted => Some(on(first, instance.as_str())),
+        Between::TwoForms => {
+            let mut rows = world.volumes.clone();
+            let listed = rows.iter().find(|row| row.volume == first);
+            let mut shown = listed.expect("the row of the debt's volume").clone();
+            (shown.condition, shown.attachments) = (in_use(), vec![instance.as_str().to_owned()]);
+            rows.push(shown);
+            world.faults.surveys.push_back(rows);
+            None
+        }
+        Between::OtherInstance => Some(on(first, other.as_str())),
+        Between::OtherVolume => Some(on(second, instance.as_str())),
+        Between::Unsighted => Some(Vec::new()),
+        Between::Unreadable => Some(on(first, "")),
+    };
+    if let Some(sightings) = sightings {
+        (world.faults.volumes, world.faults.sightings) = (true, sightings);
+    }
+    cell.now_us += TICK;
+    assert_eq!(replace_hosts(&cell.survey()), held, "{between:?}");
+    cell.fixture.world.faults.volumes = true;
+    while cell.now_us + TICK < first_us + settle_us {
+        cell.now_us += TICK;
+        let refused = replace_hosts(&cell.survey());
+        assert_eq!(refused, held, "{between:?}: a refused listing");
+    }
+    cell.fixture.world.faults.volumes = false;
+    cell.now_us = first_us + settle_us;
+    let second = replace_hosts(&cell.survey());
+    (cell, owner, second)
+}
+
+/// SIGHTING-RESETS for a debt: a refused listing that showed the debt's volume on its debtor, between two whole
+/// listings a settle time apart that omit the instance, starts the pair again, so the debt stands at the second
+/// of them and ends a settle time behind it. The first row fails under a loop that hands a refused listing's
+/// sightings to no debt, where the debt ends at the second whole listing. The second row fails under a loop that
+/// reads the sightings its source kept and not the rows of a listing it refuses itself. Both fail under a loop
+/// that counts the refused listing as the pair's first absence, where the debt ends one tick behind the second
+/// whole listing.
+#[test]
+fn a_refused_listing_that_sights_the_instance_between_two_that_omit_it_starts_the_pair_again() {
+    for between in [Between::Sighted, Between::TwoForms] {
+        let (mut cell, owner, second) = refused_between(between);
+        let held = [(1, Some(owner)), (3, None)];
+        let free = [(1, Some(owner)), (3, Some(owner))];
+        let settle_us = cell.bounds.config().detach_settle_us;
+        let second_us = cell.now_us;
+        assert_eq!(second, held, "{between:?}: the second whole listing");
+        while cell.now_us + TICK < second_us + settle_us {
+            cell.now_us += TICK;
+            let inside = replace_hosts(&cell.survey());
+            assert_eq!(inside, held, "{between:?}: {}", cell.now_us - second_us);
+        }
+        cell.now_us = second_us + settle_us;
+        let behind = replace_hosts(&cell.survey());
+        assert_eq!(behind, free, "{between:?}: a settle time behind it");
+    }
+}
+
+/// A refused listing that showed no attachment of the debt's volume to its debtor leaves the pair as it stood,
+/// so the second of two whole listings a settle time apart that omit the instance ends the debt. The rows fail,
+/// in their order, under a loop that starts the pair again for a sighting of the volume on another instance,
+/// for a sighting of its debtor's instance on another volume, for any refused listing, and for an entry that
+/// holds no readable instance.
+#[test]
+fn a_refused_listing_without_a_sighting_of_the_instance_leaves_the_pair_of_omitting_listings_as_it_stands()
+ {
+    for between in [
+        Between::OtherInstance,
+        Between::OtherVolume,
+        Between::Unsighted,
+        Between::Unreadable,
+    ] {
+        let (_, owner, second) = refused_between(between);
+        let free = [(1, Some(owner)), (3, Some(owner))];
+        assert_eq!(
+            second, free,
+            "the debt ends at the second whole listing: {between:?}"
+        );
+    }
+}
+
 #[test]
 fn a_step_s_read_that_shows_the_instance_starts_the_pair_of_omitting_listings_again() {
     let OneSlot {
