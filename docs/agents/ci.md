@@ -2932,7 +2932,12 @@ The warm-recovery measurement frame lives in `verification/measurement/`:
 frame and statistics versions by SHA-256, and `revisions.json`, which logs
 each version's digest. Changing a record's bytes takes a new version and a new
 log entry, and a new frame or statistics version also re-pins
-`verification/measurement/sizing.json`. CI runs
+`verification/measurement/sizing.json`. For a campaign that names a target and
+whose own policy pin names a version above `LAST_TARGETLESS` of
+`crates/kestrike-tools/src/measurement_frame/vocabulary.rs`, the judge also
+reads `claimed-improvement.json` of `verification/measurement/` at the measured
+commit: one JSON object of exactly the members `class`, `field` and `stratum`,
+each a nonempty text, the stratum one of the hit gate's phases or `all`. CI runs
 `bash scripts/tool.sh measurement-frame check --base REV` with REV the pull
 request's base commit, the previous main commit for a push
 to main, and `origin/main` for scheduled and manual runs; it refuses a log
