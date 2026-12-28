@@ -2306,7 +2306,7 @@ pub(crate) fn plan_marked(
     keys: usize,
     (requests, puts): (u32, u32),
 ) -> Result<(crate::storage::ValidatedConfig, serde_json::Value), String> {
-    let config = crate::host::plan::watermarked(config, keys, (requests, puts))?;
+    let (_, config) = crate::host::plan::watermarked(config, keys, (requests, puts))?;
     let stated = config.volume().maintenance.map(|marks| {
         serde_json::json!({
             "low_units": marks.low_units,

@@ -130,7 +130,7 @@ impl Reporting for Played {
 
 fn idle(turn: Option<&OwnerTurn>) -> &'static Storage<TestPlatform> {
     let marks = (member(ENGINE_BUDGET).retired_units, 0);
-    substitute(&shape(), false, marks, turn).unwrap()
+    substitute(&shape(), false, marks, turn, None).unwrap()
 }
 
 fn request(op: Op, key: u64) -> Request {
@@ -462,6 +462,7 @@ fn run_under(turn: Option<OwnerTurn>, population: u64) -> (Plan, Ran) {
         fills: Fills::default(),
         end: End::Refill,
         pool: None,
+        clocks: None,
     };
     let ran = five_phases(&mut rig, Scratch::new().path(), &given, || {
         now += STEP_US;

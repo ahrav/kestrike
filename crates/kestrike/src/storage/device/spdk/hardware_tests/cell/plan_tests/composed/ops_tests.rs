@@ -200,7 +200,7 @@ fn over(
     closed: Closed,
 ) -> Looped {
     let marks = (member(ENGINE_BUDGET).retired_units, 0);
-    let storage = substitute(&shape(), false, marks, None).unwrap();
+    let storage = substitute(&shape(), false, marks, None, None).unwrap();
     let log = Rc::new(RefCell::new(Vec::new()));
     let now = Cell::new(0u64);
     let tick = || {
