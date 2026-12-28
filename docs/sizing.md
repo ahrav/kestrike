@@ -49,18 +49,18 @@ the object it evicts waits for the journal's block.
 
 An object whose life has ended keeps its slot and its units while the
 volume has room, and no read is served from it. An owner short of free
-units or of free slots takes those objects first: it evicts a living object
-by its policy only once its sweep has covered every slot, since the
-shortage began and since the last ended object it met, without meeting one.
-The sweep keeps a lower bound on the deadlines of each of 256 regions of the
-slots, 7,168 slots a region on a plan with the most keys, and covers a
-region whose bound lies ahead of the clock in one visit. So an owner whose
-bounds all lie ahead of the clock evicts behind 256 visits or fewer, and a
-region whose bound the clock has passed costs its walk, at five steps of the
-maintenance allowance a slot. Size `keys_max` for the objects that live at once: the
-ended ones need no room beside them. The 64 free slots carry the new keys
-that arrive while the sweep walks to an ended object, and a PUT that finds
-no free slot ends `StoragePressure`.
+units or of free slots takes those objects first while half of each mark
+stands free and its kept run stands: it then evicts a living object by its
+policy only once its sweep has covered every slot, since the shortage began
+and since the last ended object it met, without meeting one. The sweep
+keeps a lower bound on the deadlines of each of 256 regions of the slots,
+7,168 slots a region on a plan with the most keys, and covers a region
+whose bound lies ahead of the clock in one visit. So an owner whose bounds
+all lie ahead of the clock evicts behind 256 visits or fewer, and a region
+whose bound the clock has passed costs its walk, at five steps of the
+maintenance allowance a slot. Once half of its free slots are taken, 512 of
+the 1,024 that plan's floor keeps, or half of its low-unit mark, or once a
+PUT finds no run, an owner evicts living objects again.
 
 A fourth key, `engine_bytes`, sets the engine budget that the plan judges the
 storage's memory against. A configuration that omits it plans under

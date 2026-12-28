@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-expiry-takes-ended-residents-ahead-of-the-living-while-half-of-each-mark-stands",
+  "kind": "contract-change",
+  "changed": "A record is added, expiry-takes-ended-residents-ahead-of-the-living-while-half-of-each-mark-stands, with its eight cases. It states what a short volume does with residents past their lifetime: the Headroom stage selects the policy's victim only once the expiry sweep has covered every slot without stopping at an expired resident, and a call whose expiry removed a resident leaves the stage out, each only while the volume is not pressed; a pressed volume, whose longest free run lies under its kept run or which has fewer than half of a mark free with no credit for what is in flight, takes the policy's victim at once; the Expiry stage repeats its step behind each recorded removal under the Headroom stage's bounds; the sweep covers a region of the slots whose deadline bound lies ahead of the sample in one visit.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "expiry-takes-ended-residents-ahead-of-the-living-while-half-of-each-mark-stands",
+    "reason": "No record stated the rule. A maintenance call's walk of about 100 slots often met no expired resident and the Headroom stage then evicted a living one: with every slot full an owner evicted 4,945 living residents in one tenure while 10,439 stood expired. Held with no end, the rule refused fills that the policy's eviction serves: with one ended resident in each region and a PUT each call, 29 of 256 PUTs found no slot, and on a volume ordered by place the policy's first step, whose victims make the run there, selected nothing. One removal a call and the stage left out behind it refused a largest fill over a pool of residents past their lifetime behind 600 calls, and 994 of 2,000 fills of the residents' own size."
+  }
+}

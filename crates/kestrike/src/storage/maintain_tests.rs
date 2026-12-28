@@ -4239,3 +4239,56 @@ fn a_resident_whose_life_a_rewrite_extended_stays_and_the_owner_evicts_once_no_r
     drop(lease);
     drop(lookup(&mut reader, &wide_key(WIDE), RETRIES).unwrap());
 }
+
+fn a_put_a_call_beside_an_ended_resident_in_each_region(floor: usize) {
+    const PUTS: usize = 256;
+    let cap = storage_config(WIDE).body_cap;
+    let storage = storage_arena(2 * WIDE, Some(watermarks(2, floor)), cap, 1, 0, WIDE);
+    let residents = WIDE - floor;
+    for n in 0..residents {
+        let deadline = match n % 64 == 32 {
+            true => 10 * SECOND_NS,
+            false => u64::MAX,
+        };
+        super::lookup_tests::publish(&storage, wide_key(n), deadline, &[1; 100]);
+    }
+    storage.platform.ticks(&[Some(10 * SECOND_NS)]);
+    assert_eq!(storage.expired_in_place(), Some(WIDE / 64));
+    let mut refused = 0;
+    for new in 0..PUTS {
+        match storage.reserve(Some(0), Some(100), &mut generous()) {
+            Ok(mut claim) => {
+                claim.mark_written();
+                let Ok(completed) = claim.complete(wide_key(WIDE + new), u64::MAX, &mut generous())
+                else {
+                    panic!("key {new} completes");
+                };
+                completed
+                    .publish(super::publish_tests::TRIES, &mut generous())
+                    .unwrap();
+            }
+            Err(_) => refused += 1,
+        }
+        lean(&storage);
+    }
+    let totals = storage.maintain_totals();
+    assert_eq!(
+        refused, 0,
+        "PUTs refused of {PUTS}, one a maintenance call with no call between them, under a floor of {floor} \
+         free slots, {} residents expired and {} evicted. The wrong form evicts no living resident until \
+         the sweep has covered every slot, so once the free slots are taken a PUT finds none while the \
+         sweep walks",
+        totals.expired, totals.evicted
+    );
+}
+
+#[test]
+fn a_full_owner_serves_a_put_a_call_while_an_ended_resident_stands_in_each_region() {
+    a_put_a_call_beside_an_ended_resident_in_each_region(FLOOR);
+}
+
+#[test]
+#[should_panic(expected = "PUTs refused of 256")]
+fn negative_control_a_floor_of_one_slot_ends_the_hold_at_no_free_slot_and_refuses_puts() {
+    a_put_a_call_beside_an_ended_resident_in_each_region(1);
+}

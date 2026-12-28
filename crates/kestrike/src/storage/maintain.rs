@@ -1132,7 +1132,7 @@ impl<P: Platform> Storage<P> {
                 }
                 let slots = self.pool.records().len();
                 let admit = match read.admit() {
-                    Admit::Policy if self.deadlines.holds(slots) => Admit::Rest,
+                    Admit::Policy if self.deadlines.holds(slots) && !read.pressed() => Admit::Rest,
                     admit => admit,
                 };
                 report.domain = Some(read);

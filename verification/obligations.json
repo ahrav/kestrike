@@ -11214,6 +11214,30 @@
       "reference": "the revisit bound derived in the test's documentation from the slot count and the visits each allowance funds"
     },
     {
+      "id": "expiry-takes-ended-residents-ahead-of-the-living-while-half-of-each-mark-stands",
+      "property": "expired-first-holds-while-half-of-each-mark-stands-free",
+      "transition": "maintenance calls on a volume that reads short of free units or of free slots while residents past their lifetime stand: with the clock at their deadline, with no sample and a day on, behind a rewrite that extends a life, with a PUT each call and no call between them, on a volume ordered by place whose kept run is short, at an allowance that ends behind the expiry, and over a pool of residents past their lifetime under a fill of the largest size and under fills of their own size",
+      "invariant": "class: unit result on the storage's cases. While the volume reads short of LOW-UNITS or of FREE-SLOTS and is not pressed, a Headroom step selects a victim by the policy only once the expiry sweep has covered every slot without stopping at an expired resident, counted from the shortage's first reading and from the last expired resident it met, and a call whose expiry removed a resident leaves its Headroom stage out. A volume is pressed where its longest free run lies under its kept run, or fewer than half of min_free_slots slots or fewer than half of low_units units beside the escrow stand free, each read with no credit for what is in flight; a pressed volume takes the policy's victim whatever the sweep has covered and runs its Headroom stage behind an expiry of the same call. The Expiry stage repeats its step behind each recorded removal while admission is open, the suffix queue admits a repeat and the allowance funds the stage's minimum. The sweep covers a region of the slots whose lower bound on its residents' deadlines lies ahead of the sample in one visit. On 2,048 slots under a floor of 8 free slots whose units never bind: a full owner whose 16 residents in the highest slots have ended makes the slot of each of 16 new keys, one a settled volume, from an ended resident and evicts none, where an owner with room for 32 keys removes none and 16 stand ended; 64 calls without a clock sample remove nothing, and behind a jump of a day a volume 4 slots short loses 4 ended residents and no living one; a resident whose life a rewrite extended stays, the sweep visits at most 96 slots and bounds, and one living resident is then evicted; with one ended resident in each of the 32 regions and one PUT each call, none of 256 PUTs is refused; the control keeps one slot free in place of 8, so that half of the floor is gone only where no slot stands free, and PUTs of the 256 are refused. On a volume of sixteen units under a mark of four with two units free, a call whose allowance ends behind its one expiry evicts nothing, and the calls behind it remove the second ended resident and no living one. On a volume of 64,000 one-unit residents that keeps the order of place, with 760 units free in drawn holes, a kept run of 63 and one resident ended, the first Headroom step at the least allowance takes the policy's victim and no window opens. Over a pool of 8,192 one-unit residents past their lifetime whose slots' order is apart from their places: with 1,000 units free and no run of 59 units, a fill of 241,059 bytes gets its run within 600 calls at the least allowance; with 8 units free, two fills of one unit for each of 1,000 calls of three times the least allowance are each served.",
+      "job": "workspace",
+      "tests": [
+        "storage::maintain_tests::a_full_owner_takes_its_expired_residents_for_new_keys_and_evicts_no_living_one",
+        "storage::maintain_tests::a_clock_that_stops_and_resumes_a_day_later_costs_a_full_owner_no_living_resident",
+        "storage::maintain_tests::a_resident_whose_life_a_rewrite_extended_stays_and_the_owner_evicts_once_no_region_can_hold_an_expired_one",
+        "storage::maintain_tests::a_full_owner_serves_a_put_a_call_while_an_ended_resident_stands_in_each_region",
+        "storage::maintain_tests::a_call_whose_allowance_ends_behind_its_expiry_leaves_headroom_deferred",
+        "storage::window_tests::a_volume_of_one_place_with_a_run_short_evicts_by_its_policy_while_an_ended_resident_stands",
+        "storage::window_tests::expired_pool::a_largest_fill_over_a_pool_of_residents_past_their_lifetime_gets_its_run_inside_the_owner_s_hold",
+        "storage::window_tests::expired_pool::a_pool_of_residents_past_their_lifetime_takes_two_fills_a_call_that_is_funded_for_three_removals"
+      ],
+      "controls": [
+        {
+          "test": "storage::maintain_tests::negative_control_a_floor_of_one_slot_ends_the_hold_at_no_free_slot_and_refuses_puts",
+          "violation": "PUTs refused of 256"
+        }
+      ],
+      "reference": "the maintenance reports' counts of expiries and evictions and the maintenance totals, the count of expired residents in place, the domain report's free units, free slots, longest free run and kept run, each reservation's outcome and a lookup of each living key, read through the public surface; the expiry step's count of visits in the case of the rewrite"
+    },
+    {
       "id": "extent-geometry-core-verified",
       "property": "ebs-cache-n-01",
       "transition": "the extent count, coverage, extent charge and object charge an object's geometry computes",
