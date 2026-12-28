@@ -294,6 +294,12 @@ pub(crate) fn joined(volume: &mut crate::storage::VolumeConfig, join: u32) -> Re
     Ok(())
 }
 
+pub(crate) fn parted(volume: &mut crate::storage::VolumeConfig, parts: Option<u32>) {
+    if let Some(parts) = parts {
+        volume.payload_parts = parts;
+    }
+}
+
 pub(crate) fn joins(join: u32) -> bool {
     let _ = join;
     true
@@ -2255,6 +2261,32 @@ pub(crate) fn arrival_turn(kind: &str) -> Option<(u32, usize)> {
     Some((u32::try_from(batch).ok()?, copy_bytes))
 }
 
+/// The payload parts the host's plan asks for a volume of `kind`.
+pub(crate) fn parts(kind: &str) -> Option<u32> {
+    DeviceKind::parse(kind).map(crate::storage::AttachShape::payload_parts)
+}
+
+/// The parts the host's plan gives a payload of `payload_units` units on a device of `kind`.
+pub(crate) fn parts_planned(kind: DeviceKind, payload_units: u64) -> u32 {
+    let asked = crate::storage::AttachShape::payload_parts(kind);
+    crate::storage::extent::part_count(payload_units, u64::from(asked)) as u32
+}
+
+/// The parts the allocator of `storage` places in, counted from its own part ranges under the pool gate. `None`
+/// where the gate refuses the read.
+pub(crate) fn parts_run(storage: &Storage<TestPlatform>) -> Option<u32> {
+    let mut access = storage.pool().lock()?;
+    let mut tables = access.tables();
+    let extents = tables.extents();
+    let (mut unit, mut parts) = (0, 0);
+    while unit < extents.payload_units() {
+        unit = extents.part_of(unit).1;
+        parts += 1;
+    }
+    access.release();
+    Some(parts)
+}
+
 pub(crate) fn selected(kind: &str) -> Option<serde_json::Value> {
     DeviceKind::parse(kind).map(|kind| members_of(&shape_of(kind)))
 }
@@ -2362,6 +2394,7 @@ pub(crate) struct Bounds {
     pub(crate) write_commands: u32,
     pub(crate) open_writes: u32,
     pub(crate) write_join: u32,
+    pub(crate) payload_parts: Option<u32>,
     pub(crate) buffer_bytes: u32,
     pub(crate) read_buffers: u32,
     pub(crate) write_buffers: u32,
@@ -2392,6 +2425,7 @@ pub(crate) fn ran<D: crate::storage::Disk>(
         write_commands,
         open_writes,
         write_join: storage.write_join,
+        payload_parts: parts_run(storage),
         buffer_bytes: pool(PoolKind::ReceiveWrite).buffer_len,
         read_buffers: pool(PoolKind::ReadResponse).count,
         write_buffers: pool(PoolKind::ReceiveWrite).count,
@@ -2409,6 +2443,7 @@ pub(crate) fn product<D: crate::storage::Disk>(
 ) -> Option<Bounds> {
     use crate::storage::{AttachShape, DriverGrant, ReadShape};
     let reads = volume.read_shape();
+    let geometry = volume.storage().pool().descriptor().geometry;
     let table = volume.table_mut();
     let kind = table.attach_facts()?.kind;
     let limits = table.reservation_limits();
@@ -2440,6 +2475,7 @@ pub(crate) fn product<D: crate::storage::Disk>(
         write_commands: shaped.write_commands,
         open_writes: shaped.open_writes,
         write_join: shape.write_join,
+        payload_parts: Some(parts_planned(kind, geometry.payload_units())),
         buffer_bytes: shape.buffer_bytes,
         read_buffers: shaped.read_buffers,
         write_buffers: shaped.write_buffers,

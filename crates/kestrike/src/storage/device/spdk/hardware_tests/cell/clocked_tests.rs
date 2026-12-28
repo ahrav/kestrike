@@ -334,13 +334,59 @@ fn a_run_on_the_product_s_shape_records_the_bounds_it_ran_under_and_the_plan_s_o
     }
     let (ran, product) = compared("nvme", &|rig| rig.tick = TICK);
     assert_ne!(ran, product, "the poll of the harness");
+    // The simulated volume holds less than 48 GiB of payload, so its allocator places in one part and the plan's
+    // function gives its payload one, for each kind.
+    for word in ["ebs", "nvme", "hdd"] {
+        let (ran, product) = compared(word, &|_| ());
+        let parts = (ran["payload_parts"].as_u64(), product["payload_parts"].as_u64());
+        assert_eq!(parts, (Some(1), Some(1)), "{word}");
+    }
     let stated = serde_json::json!({
         "queue_pairs": 2, "table_depth": 96, "read_ops": 72, "read_commands": 72, "read_ahead": 1,
         "metadata_commands": 1, "write_commands": 23, "open_writes": 24, "write_join": 0,
-        "buffer_bytes": 131_072, "read_buffers": 256, "write_buffers": 64, "maintenance_buffers": 16,
+        "payload_parts": 1, "buffer_bytes": 131_072, "read_buffers": 256, "write_buffers": 64, "maintenance_buffers": 16,
         "submit_burst": 96, "terminal_burst": 96, "validate_bytes": 1_048_576, "events": 146,
     });
     assert_eq!(product, stated);
+}
+
+/// The record's `payload_parts` is the count of parts the owner placed in. A storage of 49 GiB built from the shape
+/// of `nvme`, whose plan asks for 64 parts, places in eight by its allocator's own count, and the plan's function
+/// gives its payload eight. Built from a shape record of the seven members, which states no count, the storage
+/// places in one part: such a run's two objects differ. No case holds both objects on one attached volume of
+/// that size, since a simulated medium is a vector of its capacity's bytes.
+#[test]
+fn a_storage_of_48_gib_places_in_the_plan_s_eight_parts_only_where_its_shape_states_the_plan_s_count() {
+    use super::shape::Record;
+    const GIB: u64 = (1 << 30) / crate::storage::IO_UNIT as u64;
+    let kind = |word: &str| crate::host::plan::planned_shape(word).0;
+    let storage_of = |record: Option<Record>| {
+        let mut shape = plan().shape;
+        shape.bytes = 49 << 30;
+        shape.record = record;
+        shape.storage(false).unwrap()
+    };
+    let stated = storage_of(Record::selected("nvme").unwrap());
+    let payload = stated.pool().descriptor().geometry.payload_units();
+    assert!((48 * GIB..96 * GIB).contains(&payload), "{payload}");
+    assert_eq!(binding::parts_run(&stated), Some(8));
+    assert_eq!(binding::parts_planned(kind("nvme"), payload), 8);
+    let members = binding::selected("nvme").expect("a kind of the product");
+    let seven = Record::parse(members.to_string().as_bytes()).unwrap();
+    assert_eq!(binding::parts_run(&storage_of(Some(seven))), Some(1));
+    let sizes = [
+        (48 * GIB - 1, 1),
+        (48 * GIB, 8),
+        (96 * GIB, 16),
+        (192 * GIB, 32),
+        (384 * GIB, 64),
+    ];
+    for (units, parts) in sizes {
+        assert_eq!(binding::parts_planned(kind("nvme"), units), parts);
+        for word in ["ebs", "hdd"] {
+            assert_eq!(binding::parts_planned(kind(word), units), 1, "{word}");
+        }
+    }
 }
 
 #[test]

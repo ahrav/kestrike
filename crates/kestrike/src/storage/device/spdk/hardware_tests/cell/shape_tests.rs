@@ -185,6 +185,7 @@ fn an_absent_record_builds_the_plan_and_the_pools_of_a_file_of_the_default_s_val
         write_join: 0,
         read_buffers: None,
         write_buffers: None,
+        payload_parts: None,
         fills: None,
     };
     assert_eq!((absent.values(), filed.values()), (default, default));
