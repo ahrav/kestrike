@@ -1400,6 +1400,19 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "so such an owner acknowledges {}, {} and {} of those changes a second",
         halves[0], halves[1], halves[2]
     ));
+    let (puts, blocks_in_100_puts, period_s) = (230_u64, 141_u64, least_s + 1);
+    let filled = puts * blocks_in_100_puts;
+    assert!(
+        100 * delta / period_s <= filled && filled <= 100 * delta / least_s,
+        "{puts} PUTs a second at 1.41 blocks a PUT fill a tenure's blocks in {least_s} to {period_s} s"
+    );
+    page.states(&format!(
+        "a load above about {puts} PUTs a second, each change in a block of its own and 1.41 blocks a PUT at that \
+         rate, had its fills refused with `ObjectPressure` for 12 to 16 s of each {period_s} s: the tenure has \
+         taken its {} blocks, and the owner begins its next tenure {least_s} seconds behind its open at the \
+         earliest.",
+        grouped(delta)
+    ));
     page.states(&format!(
         "took 200 changes a second, a block each, through {}, {} and {} blocks with no change refused and no roll",
         grouped(8 * few),

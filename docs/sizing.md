@@ -47,6 +47,15 @@ that is more, up to 1,024, so an owner of 1,048,576 entries or more rests at
 most `keys_max` less 960 objects. A PUT takes a free slot while the slot of
 the object it evicts waits for the journal's block.
 
+Size `keys_max` for the smallest objects that the volume may come to hold.
+A count sized for larger objects leaves the units past the last slot empty
+once smaller objects arrive: the owner evicts a resident for each new key's
+slot and refuses no PUT for it, and no alarm row reads an owner's free slots
+or its free units, so the hits that the empty units would have served are
+lost with no sign. The key is set at the volume's first format: another
+`keys_max` plans another layout, which a start refuses against the volume
+record.
+
 A fourth key, `engine_bytes`, sets the engine budget that the plan judges the
 storage's memory against. A configuration that omits it plans under
 268,435,456 bytes, and the table below is for that value.
@@ -928,6 +937,16 @@ So the delta blocks bound what an owner takes in the long run:
   Past that pace the tenure reaches its last
   block, and until its roll each PUT ends failed and each removal that
   needs a record is refused.
+
+  On one host with an `io2` volume, in one run of an owner whose record
+  names no standby, a load above about 230 PUTs a second, each change in a
+  block of its own and 1.41 blocks a PUT at that rate, had its fills refused
+  with `ObjectPressure` for 12 to 16 s of each 51 s: the tenure has taken
+  its 16,387 blocks, and the owner begins its next tenure 50 seconds behind
+  its open at the earliest. An INVALIDATE that arrives in such a spell can
+  wait past its client's deadline of 2 s and is then not acknowledged. A
+  planned handoff's transfer records no standby, so the shard's next owner
+  serves this way until the zone loop designates one.
 - **On a shard of single reach** a tenure takes each delta block and each
   checkpoint slot again once its own settled checkpoint no longer needs it,
   so neither the blocks nor the slots end the tenure. A checkpoint pass is
