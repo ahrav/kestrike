@@ -1311,12 +1311,6 @@ impl CallerStage<TestPlatform> for Probed<'_> {
 /// at the function ahead of the attach and the port's identity error
 /// behind it; it does not observe the reads the port makes behind the
 /// stage's, and so not which of them the port refused.
-/// The start gets the altered record with the lock it was read under: the
-/// case writes it into a private directory below the crate's checked
-/// scratch base, reads it back through that directory's lock, and removes
-/// the directory once the release has reported, so the lock's entry stands
-/// for as long as the start holds the lock. The host's own record is not
-/// rewritten, and its lock stays with the process.
 /// The start ends with the port's typed error and a complete release, and
 /// the test process then exits. The refusal stands ahead of the driver's
 /// configure, so the device holds no configured queue: the case passes with
@@ -1340,7 +1334,7 @@ impl CallerStage<TestPlatform> for Probed<'_> {
 #[test]
 #[ignore = "needs a dataplane ENI bound by kestrike-bind, named by KESTRIKE_MAPPINGS"]
 fn a_start_whose_port_attach_refuses_releases_everything_and_exits_clean() {
-    let (mut altered, _) = mappings();
+    let (mut altered, host) = mappings();
     port_attach_start(protected(&altered), |config| {
         let eni = altered.eni.as_mut().expect("the inventory records an ENI");
         let (bdf, recorded) = (eni.eni.bdf.clone(), eni.eni.mac);
@@ -1348,13 +1342,13 @@ fn a_start_whose_port_attach_refuses_releases_everything_and_exits_clean() {
         let base = crate::bind::fixture::temp_base();
         let fixture = crate::scratch::own_dir(&base, "ena-fixture", 0o700);
         altered.write(&fixture.join("mappings")).unwrap();
-        let (mappings, lock) = locked(&fixture.join("mappings"), || {});
+        let (mappings, _) = locked(&fixture.join("mappings"), || {});
         assert_eq!(mappings, altered, "the altered record reads back");
         let mut caller = Probed {
             bdf: &bdf,
             seen: None,
         };
-        let kept = MarkKeeper::Start(lock);
+        let kept = MarkKeeper::Start(host);
         let Ended { body, release } = started(config, &mappings, kept, &mut caller);
         assert_eq!(
             caller.seen,
