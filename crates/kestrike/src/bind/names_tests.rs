@@ -106,7 +106,7 @@ fn a_release_on_a_host_whose_names_bend_a_handed_word_runs_no_command_and_keeps_
 /// listing, since the fake kernel then holds `ip -4 -o route show table all
 /// dev ens6` among its command lines. It writes no driver file and leaves
 /// no record. The fake kernel notes a process when it is fed, so the count
-/// of its starts is held to 0 beside it: a bind that started its two `ip`
+/// of its starts is held to 0 beside it: a bind that started its three `ip`
 /// programs ahead of the check would feed them nothing.
 #[test]
 fn a_bind_on_a_host_whose_names_bend_a_handed_word_starts_no_ip_process_and_leaves_no_record() {
