@@ -938,6 +938,83 @@ fn a_closing_line_in_the_output_of_a_passing_case_fails_the_case() {
     assert_eq!(ran.get("exit"), integer(0));
 }
 
+const CLOSING: &str = "close requested by SIGTERM";
+
+/// A profile whose role declares [`CLOSING`] as its closing line.
+fn closing() -> Object {
+    profile(&format!(r#"{{"closing":"{CLOSING}"}}"#), "{}")
+}
+
+/// The stand-in prints the role's closing line on one stream and the passing summary on the
+/// other, puts a directory in the place of the first stream's transcript and exits 0. The lane's
+/// read of that transcript behind the case gives no text, for the superuser as well, and the case
+/// fails by a sentence that names the transcript. Its entry holds its exit and its exit event and
+/// none of the five members the lane reads from the transcripts. A lane that takes the unread
+/// stream as an empty one records `closed` as null and fails nothing here.
+#[test]
+fn a_transcript_the_lane_cannot_read_fails_the_case_and_its_entry_holds_no_member_read_from_one() {
+    for (stream, printed, other) in [("stdout", "out", "err"), ("stderr", "err", "out")] {
+        let ran = went(&format!("unread-{stream}"), closing(), &[], |bench| {
+            let run = format!("{}/artifacts/ci-7-1-hardware-host-pair-owner", bench.root());
+            let transcript = format!("{run}/the-case.{stream}");
+            bench.set(printed, &format!("{CLOSING}\n"));
+            bench.set(other, PASSED);
+            let replace = format!(
+                "/usr/bin/unlink '{transcript}' && /usr/bin/mkdir '{transcript}'\nexit 0\n"
+            );
+            bench.set("then", &replace);
+        });
+        ran.failed(&format!(
+            "the::case has a transcript at \
+             '{{root}}/artifacts/ci-7-1-hardware-host-pair-owner/the-case.{stream}' that cannot be read"
+        ));
+        let members = [
+            "command",
+            "end",
+            "exit",
+            "expected",
+            "id",
+            "ignored",
+            "inputs",
+            "listed",
+            "mappings",
+            "mappings_after",
+            "registry_cause",
+            "restoration",
+            "seconds",
+            "start",
+        ];
+        assert_eq!(ran.names(), members, "{stream}");
+        assert_eq!(ran.get("exit"), integer(0), "{stream}");
+        let Value::Object(end) = ran.get("end") else {
+            panic!("{stream}: the entry records its exit event");
+        };
+        let exited = (Some(&text("exit")), Some(&integer(0)));
+        assert_eq!((end.get("kind"), end.get("status")), exited, "{stream}");
+        assert_eq!(ran.kinds, ["start", "exit"], "{stream}");
+    }
+}
+
+/// The control: the same role over a stand-in that prints nothing on either stream. Both
+/// transcripts are read, so the case fails as one that printed no summary, and its entry holds
+/// each member the lane reads from them, `closed` as null.
+#[test]
+fn two_transcripts_that_are_read_and_empty_fail_the_case_for_its_missing_summary() {
+    let ran = went("unread-control", closing(), &[], |bench| {
+        bench.set("out", "");
+    });
+    ran.failed("the::case exited 0 with []");
+    for (member, value) in [
+        ("summary", Value::Array(Vec::new())),
+        ("executed", Value::Null),
+        ("witness_counts", Value::Object(Object::new())),
+        ("missing_witnesses", Value::Array(Vec::new())),
+        ("closed", Value::Null),
+    ] {
+        assert_eq!(ran.entry.get(member), Some(&value), "{member}");
+    }
+}
+
 #[test]
 fn a_declared_input_whose_name_is_no_utf_8_is_read_and_forwarded_by_its_os_form() {
     let bench = Bench::new(
