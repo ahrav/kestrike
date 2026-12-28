@@ -5015,8 +5015,12 @@ pub(crate) mod tests {
     /// pipe, closes every higher descriptor, the library's report pipe
     /// among them, and pauses. The status pipe takes the two lowest free
     /// descriptor numbers of this process, which runs the case alone.
-    /// The case sets SIGCHLD to its default action, so the holder keeps
-    /// its ID from its fork to this case's wait.
+    /// The holder is a child of the spawned shell until that shell ends,
+    /// and a shell reaps each child whose end it is signalled. The case
+    /// kills the holder behind its own reap of the shell, whose end hands
+    /// the holder to this process, a subreaper. The case sets SIGCHLD to
+    /// its default action, so the holder keeps its ID from its fork to
+    /// this case's wait.
     #[test]
     fn a_spawn_returns_while_another_forked_process_holds_its_status_pipe_s_write_end() {
         use std::io::Read;
@@ -5041,6 +5045,12 @@ pub(crate) mod tests {
             let prompt = returns.recv_timeout(Duration::from_secs(10)).is_ok();
             let ends = [status, report]
                 .map(|end| std::fs::read_link(format!("/proc/{holder}/fd/{end}")).ok());
+            // Behind a prompt return the kill waits for the case's reap of
+            // the shell. A spawn that waits for the holder's end returns
+            // only at this kill, which then comes at the bound above.
+            if prompt {
+                let _ = returns.recv();
+            }
             // SAFETY: `kill` takes its arguments by value.
             let killed = unsafe { libc::kill(holder, libc::SIGKILL) };
             (prompt, ends, killed, holder)
@@ -5073,18 +5083,20 @@ pub(crate) mod tests {
         drop(lowest);
         let spawned = super::spawn_leader(command, None);
         let _ = returned.send(());
+        let ended = code(spawned);
+        let _ = returned.send(());
         let (prompt, [read_end, write_end], killed, holder) = watch.join().unwrap();
         assert_eq!(killed, 0, "premise: the holder lives behind the spawn");
         let pipe = write_end.expect("premise: the holder's descriptor");
         assert!(pipe.to_string_lossy().starts_with("pipe:"), "{pipe:?}");
         assert_eq!(read_end, Some(pipe), "premise: both ends of one pipe");
         assert!(prompt, "the spawn returns while the holder lives");
-        assert_eq!(code(spawned), Some(7));
+        assert_eq!(ended, Some(7));
         assert_eq!(
             waited(holder, 0),
             Ok((holder, libc::SIGKILL)),
-            "the holder stays a child of this process, with its ID its own, \
-             until this wait"
+            "the holder, a child of this process since the shell's end, keeps \
+             its ID until this wait"
         );
         assert_eq!(any_child(libc::WNOHANG), Err(Some(libc::ECHILD)));
     }
