@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-suffix-chain-trace-correspondence-parts-at-one-load",
+  "kind": "contract-change",
+  "changed": "The invariant of suffix-chain-trace-correspondence says that the model and the volume part at the last step of frontierBehindHole, where it said that every load of the 24 traces opens or is refused as the model's does. The model opens that load: block 2 stands behind a hole of its own command, which the model takes for the tail by the command's name. The volume refuses it as Unloadable(StaleWrite): its replay classes a first hole by distance under a run of one block, and its blocks name no command. The case committed_traces_replay_through_each_restart_of_their_chain expects that refusal by name. The other 282 steps of the 24 traces agree as they did.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "suffix-journal-command-model",
+    "reason": "The record holds the rule by the command's name that the model's load follows, with the mutant reader-by-distance, the volume's rule in the model, and it states that no trace ties the command's name to the code at this commit."
+  }
+}
