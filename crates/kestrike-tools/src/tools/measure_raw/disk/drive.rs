@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use super::super::bounded::until;
+use super::super::state::pinned;
 use super::asked::SIZE_LEAST;
 use super::settle::{Limits, OVERWRITE_S};
 use crate::measure::input;
@@ -246,33 +247,30 @@ impl Drive {
         end: Instant,
     ) -> Result<Drive, String> {
         let unopened = |error: io::Error| format!("{path:?} does not open: {error}");
-        let pin = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_PATH)
-            .open(path)
-            .map_err(unopened)?;
-        let pinned = held_name(&pin).map_err(unopened)?;
-        let facts = Facts::of(host, path, &pinned)?;
+        let pin = fs::canonicalize(path).and_then(|place| pinned(&place));
+        let pin = pin.map_err(unopened)?;
+        let name = held_name(&pin).map_err(unopened)?;
+        let facts = Facts::of(host, path, &name)?;
         if facts.serial != serial {
             return Err(format!(
                 "{path:?} is the drive of serial {:?}, and --drive names {serial:?}",
                 facts.serial
             ));
         }
-        let held = (host.hold)(&pinned);
+        let held = (host.hold)(&name);
         let (hold, bytes) = held.map_err(|why| format!("{path:?}: {why}"))?;
         let file = OpenOptions::new()
             .read(true)
             .write(true)
             .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
-            .open(&pinned)
+            .open(&name)
             .map_err(unopened)?;
         locked(path, &file, end)?;
         let drive = Drive {
             path: path.to_owned(),
             facts,
             bytes,
-            pinned: pinned.display().to_string(),
+            pinned: name.display().to_string(),
             hold,
             _locked: file,
             _pin: pin,

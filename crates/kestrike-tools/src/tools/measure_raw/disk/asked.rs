@@ -254,10 +254,12 @@ Behind each run the command reads the drive's identity and length again.
   --cpus LIST    processors, as 0-3,8; each queue is one fio job on a processor of its own. Several
                  drives take equal parts of LIST in the order of --drive. N queues run on the first
                  N of a part, the overwrites of sustained too, and each other step of a condition on
-                 its first; the rest stays unused. fio
-                 takes no processor whose number is above the count of those online
+                 its first; the rest stays unused. fio takes a processor that is online and whose
+                 number is below the count of those online and below 1024
   --limit-s N    seconds of CLOCK_MONOTONIC from the command's start, 1 to 604800, for its waits and
-                 its runs of fio. The write of the record stands outside them
+                 its runs of fio. The write of the record stands outside them, and so does the
+                 wait for a killed fio to end: a drive that stops answering holds that wait for as
+                 long as the kernel's own timeouts take
   --fio PATH     fio 3.32 with its libaio engine, an absolute path to fio itself and to no script or
                  launcher: a stop ends the one process that the command started. The command asks it
                  for its release ahead of the first write It holds that program open, so a name that
@@ -275,14 +277,15 @@ Conditions, made by the command:
 ",
             $after,
             "Each run of fio has its own seconds and 30 more, then a kill and no second try. A run that writes
-the drive or the span once is bounded by --limit-s alone. SIGINT, SIGTERM, SIGHUP, the limit and a
-refused run end fio, and the command writes its record with exit 1 and the cause as refusal. The
-steps of the condition hold no refused or cut step, which can have changed the drive all the same; a
-step of overwrites that was cut holds its finished runs. A line of another form, a refusal of the
-drive or the shape and a record that cannot be made leave no record. A SIGKILL of the command leaves
-fio to its own end. The outcome is decided once behind the last run of fio: a stop up to there
-leaves the finished point or climbs in a record of exit 1, and a later one changes neither the
-record nor the exit. An empty record is that of a command that was killed or could not write it.
+the drive or the span once is bounded by --limit-s alone. Behind a kill the command waits until fio
+has ended, however long that takes. SIGINT, SIGTERM, SIGHUP, the limit and a refused run end fio,
+and the command writes its record with exit 1 and the cause as refusal. The steps of the condition
+hold no refused or cut step, which can have changed the drive all the same; a step of overwrites
+that was cut holds its finished runs. A line of another form, a refusal of the drive or the shape
+and a record that cannot be made leave no record. A SIGKILL of the command leaves fio to its own
+end. The outcome is decided once behind the last run of fio: a stop up to there leaves the finished
+point or climbs in a record of exit 1, and a later one changes neither the record nor the exit. An
+empty record is that of a command that was killed or could not write it.
 The command refuses a shape for which fio's data buffers would take more than half of the memory
 that is available. That is an estimate of the buffers and no promise against an end by the kernel.
 It refuses one too for which the kernel has too few events of asynchronous I/O left, and a point of

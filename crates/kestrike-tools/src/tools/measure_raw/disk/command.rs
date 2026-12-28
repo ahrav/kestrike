@@ -38,6 +38,7 @@ const RUNG_S: (u64, u64) = (2, 10);
 const LOAD_AHEAD_OF_REPEAT_S: u64 = 30;
 const _: () = assert!(3 * (RUNG_S.0 + RUNG_S.1) >= LOAD_AHEAD_OF_REPEAT_S);
 const PASS: (u64, u64) = (131_072, 32);
+const FIO_MAX_CPUS: usize = 1024;
 const OVERWRITE_QUEUES: u64 = 4;
 const OVERWRITE_DEPTH: u64 = 32;
 
@@ -900,11 +901,16 @@ fn admitted<'c>(
         ));
     }
     let online = processors(&host.line("sys/devices/system/cpu/online")?);
-    let online = online.ok_or("the processors online do not read")?.len();
-    if let Some(cpu) = asked.cpus.iter().find(|cpu| **cpu as usize > online) {
+    let online = online.ok_or("the processors online do not read")?;
+    let most = online.len().min(FIO_MAX_CPUS);
+    if let Some(cpu) = asked.cpus.iter().find(|cpu| **cpu as usize >= most) {
         return Err(format!(
-            "--cpus names {cpu}, and fio takes none above the count of {online} online"
+            "--cpus names {cpu}, and fio takes numbers below {}, the count online, and below {FIO_MAX_CPUS}",
+            online.len()
         ));
+    }
+    if let Some(cpu) = asked.cpus.iter().find(|cpu| !online.contains(cpu)) {
+        return Err(format!("--cpus names {cpu}, which is not online"));
     }
     let split = asked.workload.as_ref().map(|path| {
         let (named, read) = (path.clone(), host.read);

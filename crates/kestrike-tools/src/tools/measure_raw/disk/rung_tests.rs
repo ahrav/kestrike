@@ -235,7 +235,10 @@ fn an_output_that_is_not_the_job_s_is_refused_by_name() {
             "its trim side served",
         ),
     ];
-    for (output, cause) in cases {
+    let (first, later) = text.split_at(text.rfind("{\"groupid\"").expect("a second queue"));
+    let later = later.replacen("\"error\": 0", "\"error\": 5", 1);
+    let later = (format!("{first}{later}"), "queue 1: it ended with error 5");
+    for (output, cause) in cases.into_iter().chain([later]) {
         assert_ne!(output, text, "{cause}: the case changes the output");
         let refusal = taken(&output, &mixed).expect_err(cause);
         assert!(refusal.contains(cause), "{cause}: {refusal}");
@@ -404,5 +407,31 @@ fn a_paced_side_completes_no_more_than_its_rate_gives_from_fio_s_start() {
     assert!(
         refusal.contains("completed 1000 requests, above the 998"),
         "{refusal}"
+    );
+}
+
+#[test]
+fn a_group_s_depth_levels_weigh_each_queue_by_the_requests_it_issued() {
+    let read = job(Load::Read);
+    let text = made(&read);
+    let (first, second) = text.split_at(text.rfind("{\"groupid\"").expect("a second queue"));
+    let first = first
+        .replace("\"1\": 14.0", "\"1\": 60.0")
+        .replace("\"2\": 14.0", "\"2\": 40.0");
+    let second = second
+        .replace(
+            "\"total_ios\": 1000, \"io_bytes\": 4096000",
+            "\"total_ios\": 3000, \"io_bytes\": 12288000",
+        )
+        .replace("\"N\": 1000", "\"N\": 3000")
+        .replace("\"90\": 1000", "\"90\": 3000")
+        .replace("\"1\": 14.0", "\"1\": 20.0")
+        .replace("\"2\": 14.0", "\"2\": 80.0");
+    let group = &taken(&format!("{first}{second}"), &read).expect("two unlike queues")[0];
+    assert_eq!(group.sides[0].requests, 1000 + 3000);
+    assert_eq!(
+        group.depth_levels[..2],
+        [30.0, 70.0],
+        "(60 x 1000 + 20 x 3000) / 4000 and (40 x 1000 + 80 x 3000) / 4000"
     );
 }
