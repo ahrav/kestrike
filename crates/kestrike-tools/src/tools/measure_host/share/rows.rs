@@ -140,10 +140,14 @@ impl Judged {
         })
     }
 
-    fn reads(&self, figure: Figure) -> Result<Vec<Read>, Refusal> {
-        let whole = self.whole.iter().map(|at| self.read(figure, *at));
-        let reads = whole.collect::<Result<Vec<_>, _>>();
-        reads.map_err(|why| refusal("unread", why))
+    fn reads(&self, figure: Figure) -> Result<(Vec<Read>, Option<Interval>), Refusal> {
+        let judged = self.whole.iter().filter(|_| self.unjudged.is_none());
+        let reads = judged.map(|at| self.read(figure, *at));
+        let reads = reads.collect::<Result<Vec<_>, _>>();
+        let reads = reads.map_err(|why| refusal("unread", why))?;
+        let ratios: Vec<f64> = reads.iter().map(|read| read.ratio).collect();
+        let interval = (!ratios.is_empty()).then(|| Interval::of(&ratios));
+        Ok((reads, interval))
     }
 
     fn owner_bound(&self) -> Result<Option<bool>, String> {
@@ -233,12 +237,7 @@ fn decimal(value: Option<f64>) -> String {
 }
 
 fn row(judged: &Judged, figure: Figure, limit: &str) -> Result<String, Refusal> {
-    let reads = match judged.unjudged {
-        None => judged.reads(figure)?,
-        Some(_) => Vec::new(),
-    };
-    let ratios: Vec<f64> = reads.iter().map(|read| read.ratio).collect();
-    let interval = (!ratios.is_empty()).then(|| Interval::of(&ratios));
+    let (reads, interval) = judged.reads(figure)?;
     let bars: &[(&str, f64)] = match figure {
         Figure::Latency { .. } => &LATENCY_BARS,
         Figure::Rate | Figure::Delivered => &RATE_BARS,
@@ -292,24 +291,16 @@ fn row(judged: &Judged, figure: Figure, limit: &str) -> Result<String, Refusal> 
     ]))
 }
 
-fn saturated(judged: &Judged) -> Result<&'static str, Refusal> {
-    let reads = match judged.unjudged {
-        None => judged.reads(Figure::Rate)?,
-        Some(_) => Vec::new(),
-    };
-    let ratios: Vec<f64> = reads.iter().map(|read| read.ratio).collect();
-    let interval = (!ratios.is_empty()).then(|| Interval::of(&ratios));
-    let limit = judged.limit(interval);
-    limit.map_err(|why| refusal("unread", why))
-}
-
 pub(super) fn of(judged: &[Judged]) -> Result<Vec<String>, Refusal> {
     let mut rows: Vec<(String, Vec<String>)> = Vec::new();
     for one in judged {
         let mut own = judged.iter().filter(|other| {
             other.series.load == Load::Saturation && other.series.build() == one.series.build()
         });
-        let limit = own.next().map_or(Ok("unknown"), saturated)?;
+        let limit = own.next().map_or(Ok("unknown"), |own| {
+            let limit = own.limit(own.reads(Figure::Rate)?.1);
+            limit.map_err(|why| refusal("unread", why))
+        })?;
         for (name, figure) in figures(one.series.metric, one.series.load) {
             let (metric, load) = one.series.words();
             let name = format!("{metric}.{load}.{name}");
