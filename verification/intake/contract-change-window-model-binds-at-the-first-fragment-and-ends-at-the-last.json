@@ -1,0 +1,12 @@
+{
+  "id": "contract-change-window-model-binds-at-the-first-fragment-and-ends-at-the-last",
+  "kind": "contract-change",
+  "changed": "The client's receive window model quint/window.qnt, for the exchange in which a hit is its DATA frames alone. The actions start and complete leave the model. The action data binds the manifest its frame names where none is bound and the fragment fits the window, ends the request with a CANCEL where that manifest lies above the GET's caps, and decides Complete in the step that brings the receipt base to the fragment count, with the final ACK due, and a resent fragment below the base makes the ACK due again behind Complete as it does ahead of it. The action poll sends that ACK for a request that ended Complete, and close retires a decided request once its CANCEL or its final ACK went out, where it waited for the CANCEL alone. BoundManifest states that nothing is held, handed out or acknowledged before a fragment bound the manifest, where it stated that nothing is handed out or acknowledged before START. CompleteNeedsAll states that Complete follows a bound manifest and a base at the fragment count, where it also required an accepted COMPLETE. Safety gains ClosedOwesNothing. The family's cases follow: 41 reach cases where 42 stood, seven runs of which two are new, and six mutants of which three change their replacement and one is new.",
+  "property_action": {
+    "action": "added",
+    "place": "model",
+    "model": "quint/window.qnt",
+    "reference": "safety",
+    "reason": "safety is the conjunction of the model's six invariants, which window-safety checks over 154,038 distinct states at BOUND 14. Three of them state the changed contract. BoundManifest: the first fragment that fits binds the manifest, and window-mutant-BoundManifest, which holds a fragment of another manifest under the bound one, breaks it. CompleteNeedsAll: success is every fragment of one manifest, and window-mutant-CompleteNeedsAll, which decides Complete when the last fragment arrives with one below it missing, breaks it. ClosedOwesNothing: a retired request has no CANCEL and no ACK due, and window-mutant-ClosedOwesNothing, a close that retires a request whose final ACK is due, breaks it; the run window-run-finalAckRefused ends at the close that leaves such a request live. No trace of the model is replayed against the fetch core, so the model and the code are held together by reading."
+  }
+}

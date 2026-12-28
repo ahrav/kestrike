@@ -833,6 +833,16 @@ them, and a copy of the first commit's loss check program with the declarations 
 `crates/kestrike-tools/src/quint_check/loss.rs` entered by hand. The note names the model's blob,
 the copy's blob where a row depends on the copy, and the rows that hold that family's change.
 
+`crates/kestrike-tools/src/quint_check/window_recorded.json` holds every case of the window family
+as `crates/kestrike-tools/src/quint_check/window.rs` declares it: the model's exchange holds no START
+and no COMPLETE frame, and the check program of the first record declares the cases of the model
+with both. Each case row is the case's fields from `quint-check cases --case NAME`, with a null trace
+in the row of a run's reached twin, and each input row holds the SHA-256 of each input text of the
+same listing. The head's `again` names the commit that holds the model and the count of rows that
+equal the first record, and the refusal rows stand as recorded. The family's cases stand in no row of
+`added_cases.json`. Its command-level replay is the row `the-window-family-runs-a-case` of
+`tests/quint_check_command_recorded.json`, which `NAMED` of `tests/quint_starts/mod.rs` gives it.
+
 `quint_replay_report/watermark_run_recorded.json` holds the program that recorded its rows, and the
 program prints a head without `over`. The header states its invocation over the overlay in
 `command`, as numbered steps: a checkout of the base that `commit` names; the paths of `over.paths`
