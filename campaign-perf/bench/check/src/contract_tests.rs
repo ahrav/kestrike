@@ -6,7 +6,7 @@ use std::process::Command;
 use crate::building::{CHECK_NAME, DRIVER, DRIVER_NAME, LINK, OUT};
 use crate::custody_tests::{Scratch, repository};
 use crate::measuring::{
-    ALLOWANCES, BASE, MAX_LIMIT_S, Named, PASSED, SHAPE, UNKNOWN, WORKLOAD, contract,
+    ALLOWANCES, BASE, MAX_LIMIT_S, MEASURE, Named, PASSED, SHAPE, UNKNOWN, WORKLOAD, contract,
 };
 
 fn project() -> String {
@@ -107,6 +107,25 @@ fn the_policy_holds_the_driver_to_each_admission_rule_of_verify() {
 }
 
 #[test]
+fn the_policy_bars_a_harness_task_from_every_source_that_the_check_includes() {
+    let own = tracked("campaign-perf/bench/check/src/main.rs");
+    let included = own.split("#[path = \"../../src/").skip(1);
+    let included: Vec<&str> = included.filter_map(|rest| rest.split('"').next()).collect();
+    assert!(!included.is_empty());
+    let policy = tracked("campaign-perf/policy.md");
+    let policy = policy.split_whitespace().collect::<Vec<_>>().join(" ");
+    let (_, rest) = policy
+        .split_once("A harness task changes none of ")
+        .expect("the policy states the bar");
+    let (bar, _) = rest.split_once(". ").expect("the sentence ends");
+    assert!(bar.contains("`campaign-perf/bench/check/`"), "{bar}");
+    for source in included {
+        let named = format!("`campaign-perf/bench/src/{source}`");
+        assert!(bar.contains(&named), "{named}");
+    }
+}
+
+#[test]
 fn env_pass_carries_each_name_the_check_reads() {
     let passed = command(&project(), "env_pass");
     for name in PASSED.iter().chain(&ALLOWANCES).chain([&BASE, &LINK]) {
@@ -172,6 +191,26 @@ fn the_shape_record_is_the_ceiling_s_shape_at_the_workload_s_depth() {
     ];
     assert_eq!(found, wanted);
     assert_eq!(shape.lines().count(), wanted.len() + 2);
+}
+
+#[test]
+fn the_words_that_the_check_takes_from_other_programs_stand_in_their_sources() {
+    let cell = "crates/kestrike/src/storage/device/spdk/hardware_tests/cell";
+    let words = tracked(&format!("{cell}/subcommands.rs"));
+    assert!(words.contains(&format!("Self::Measure => {MEASURE:?},")));
+    let tools = "crates/kestrike-tools/src/tools";
+    let named = |module: &str, name: &str| {
+        let text = tracked(&format!("{tools}/{module}"));
+        assert!(
+            text.contains(&format!("pub const NAME: &str = \"{name}\";")),
+            "{module}"
+        );
+    };
+    named("measure_symbols/mod.rs", "measure-symbols");
+    named("cargo_config/mod.rs", "cargo-config");
+    let symbols = tracked(&format!("{tools}/measure_symbols/check.rs"));
+    assert!(symbols.contains("format!(\"{digest}  passed\\n\")"));
+    assert!(symbols.contains("Ok(()) => u8::from(!passed),"));
 }
 
 #[test]
@@ -321,7 +360,7 @@ fn the_check_builds_and_reads_its_inputs_in_a_copy_made_as_judge_9_makes_one() {
         assert_eq!(code, unknown, "{usage:?}: {said}");
         assert!(said.contains("usage: check build"), "{usage:?}: {said}");
     }
-    let line = "TICK=shipped cargo test --locked -p kestrike --lib --release --no-run";
+    let line = crate::recipe::command();
     let section = crate::recipe::SECTION;
     for (recipe, block, count) in [
         ("none.md", "cargo build".to_owned(), 0),
@@ -332,6 +371,6 @@ fn the_check_builds_and_reads_its_inputs_in_a_copy_made_as_judge_9_makes_one() {
         let (code, said) = run(&["build", recipe]);
         assert_eq!(code, Some(1), "{recipe}: {said}");
         let refusal = format!("check build: {recipe}: holds {count} measure build lines");
-        assert!(said.contains(&refusal), "{recipe}: {said}");
+        assert!(said.starts_with(&refusal), "{recipe}: {said}");
     }
 }
