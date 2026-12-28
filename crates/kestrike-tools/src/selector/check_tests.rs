@@ -10854,6 +10854,76 @@ fn a_wrap_outside_the_form_the_check_holds_is_an_unread_macro_call() {
     }
 }
 
+/// The check counts the definitions of the wrapping macro over the `.rs` files below the crate's `src`. A
+/// source that the crate loads from elsewhere can hold a second one, which shadows the first at a call. So the
+/// check refuses a tree with such a load, in the crate's root, beside the four trees or in one, and names the
+/// file. The loads that the crate has, of `.rs` files below its `src`, draw no problem.
+#[test]
+fn a_source_that_can_define_the_wrapping_macro_out_of_the_check_s_sight_is_a_problem() {
+    const OTHER: &str = "macro_rules! test_module { ($($any:tt)*) => {}; }\n";
+    let net = format!("{NET_ROOT}#[cfg(test)]\ntest_module! {{ mod probe; }}\n");
+    let found = |file: &str, text: &str, linked: bool| {
+        let held = |own: &str| if file == own { text } else { "" };
+        let scratch = crate_of(&[
+            ("mod.rs", &format!("{WRAPPER}{}", held("mod.rs"))),
+            ("beside.rs", held("beside.rs")),
+            ("deep/inner.rs", held("deep/inner.rs")),
+            ("net/mod.rs", &net),
+            ("net/probe.rs", ""),
+            ("net/held.rs", held("net/held.rs")),
+            ("defs.inc", OTHER),
+            ("../outside/mod.rs", OTHER),
+        ]);
+        if linked {
+            let link = scratch.scratch.0.join("crates/kestrike/src/linked");
+            symlink("../outside", link).expect("the link is made");
+        }
+        rule(&scratch, super::outside_keepers)
+    };
+    let refused = |file: &str, words: &str| {
+        [format!(
+            "crates/kestrike/src/{file}{words}{}",
+            super::UNCOUNTED
+        )]
+    };
+    let loads = [
+        "#[macro_use]\n#[path = \"DIR/defs.inc\"]\nmod defs;\n",
+        "#[cfg_attr(test, macro_use, path = \"DIR/defs.inc\")]\nmod defs;\n",
+        "#[macro_use]\n#[path = \"DIR/../outside/mod.rs\"]\nmod defs;\n",
+        "#[macro_use]\n#[path = concat!(\"DIR/defs\", \".inc\")]\nmod defs;\n",
+        "#[macro_use]\n#[path = \"DIR/../outside\"]\nmod held {\n    #[macro_use]\n    #[path = \"mod.rs\"]\n    mod defs;\n}\n",
+        "include!(\"DIR/defs.inc\");\n",
+        "::core::include!(\"DIR/../outside/mod.rs\");\n",
+        "include!(concat!(env!(\"OUT_DIR\"), \"/defs.rs\"));\n",
+        "use core::include as load;\nload!(\"DIR/defs.inc\");\n",
+        "macro_rules! load { () => { include!(\"DIR/defs.inc\"); }; }\nload! {}\n",
+        "macro_rules! load { () => { include!(\"../defs.rs\"); }; }\n",
+    ];
+    let walked = [
+        "",
+        "::core::include!(\"DIR/mod.rs\");\n",
+        "#[path = \"DIR/deep/inner.rs\"]\nmod held;\n",
+        "macro_rules! load { () => { include!(\"inner.rs\"); }; }\n",
+        "// include!(\"defs.inc\");\nconst A: &str = \"#[path = \\\"defs.inc\\\"]\";\n",
+    ];
+    for file in ["mod.rs", "beside.rs", "deep/inner.rs", "net/held.rs"] {
+        let up = if file.contains('/') { "../" } else { "" };
+        let away = " loads a source that is no .rs file below the crate's src";
+        for text in loads.map(|text| text.replace("DIR/", up)) {
+            assert_eq!(
+                found(file, &text, false),
+                refused(file, away),
+                "{file}: {text}"
+            );
+        }
+        for text in walked.map(|text| text.replace("DIR/", up)) {
+            assert_eq!(found(file, &text, false), [""; 0], "{file}: {text}");
+        }
+    }
+    let link = " is a link to a directory";
+    assert_eq!(found("mod.rs", "", true), refused("linked", link));
+}
+
 /// A keeper of `net` below a wrap loses its tests: the library's target drops the module, and the
 /// target that compiles it drops the tests. Every target compiles all the same.
 #[test]

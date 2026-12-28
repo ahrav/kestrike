@@ -2032,8 +2032,7 @@ pub(crate) fn wrapper_definitions(tokens: &Tokens, text: &str) -> Vec<(usize, bo
 /// `wrapper_held` is true where the sources below `source` define [`WRAPPER`] once, in their `mod.rs`
 /// and in the form that [`wrapper_definitions`] holds. A source that does not read leaves the count
 /// open, so the answer is then false. The walk passes over a link to a directory and a file whose name
-/// does not end in `.rs`; the ordering check's scope rule stops at such a link, and at a path attribute
-/// or an `include!` that names such a file.
+/// does not end in `.rs`; [`unwalked`] refuses the tree where the crate loads a source that way.
 fn wrapper_held(source: &Path) -> Result<bool, Error> {
     let root = source.join("mod.rs");
     if !read(&root).is_ok_and(|text| text.contains(WRAPPER)) {
@@ -2060,6 +2059,41 @@ fn wrapper_held(source: &Path) -> Result<bool, Error> {
         }
     }
     Ok(found == [true])
+}
+
+const UNCOUNTED: &str =
+    ", which can define test_module! a second time where this check does not read it";
+
+/// `unwalked` returns the refusal of the first source below `source` that takes the crate past the walk of
+/// [`wrapper_held`]: a link to a directory, or a `.rs` file for which [`loads_walked`] is false. A definition
+/// there would shadow the one that the walk counts, at a call that the rules read as a declaration.
+fn unwalked(source: &Path) -> Result<Option<Text>, Error> {
+    let mut found = BTreeMap::new();
+    let mut pending = vec![source.to_path_buf()];
+    while let Some(directory) = pending.pop() {
+        for (path, kind) in listed(&directory)? {
+            if kind.is_dir() {
+                pending.push(path);
+            } else if kind.is_symlink() && path.is_dir() {
+                found.insert(path, " is a link to a directory");
+            } else if rust_file(&path) {
+                let text = rust_source(&path)?;
+                let base = directory.strip_prefix(source).unwrap_or(&directory);
+                if may_load(&text)
+                    && !loads_walked(&tokens_of(&path, &text)?, &text, &base.to_string_lossy())
+                {
+                    found.insert(
+                        path,
+                        " loads a source that is no .rs file below the crate's src",
+                    );
+                }
+            }
+        }
+    }
+    Ok(found.pop_first().map(|(path, words)| {
+        let shown = Path::new(SOURCE).join(path.strip_prefix(source).unwrap_or(&path));
+        text!(shown.display().to_string(), words, UNCOUNTED)
+    }))
 }
 
 impl Loaded<'_> {
@@ -2231,6 +2265,72 @@ fn mod_behind(tokens: &Tokens, text: &str, scope: Option<usize>, group: usize) -
     }
 }
 
+/// `may_load` is false for a text in which [`loads_walked`] finds nothing to judge: one with no `include`,
+/// and with no `path` whose next character behind white space is `=`, or `/`, which can open a comment.
+fn may_load(text: &str) -> bool {
+    let next = |rest: &str| rest.chars().find(|next| !rust_tokens::is_white(*next));
+    let mut paths = text.split("path").skip(1);
+    text.contains("include") || paths.any(|rest| matches!(next(rest), Some('=' | '/')))
+}
+
+/// `loads_walked` is true where each `#[path]` and each `include!` among the tokens of a file, whose directory
+/// is `base` below the sources, a macro's tokens among them, names a `.rs` file below the sources by a plain
+/// string, so a walk of those files reads what the file loads. A `#[path]` on an inline module, or an inner
+/// one in it, names a directory and may hold no `..`, and neither may a value in a macro's body, which the
+/// compiler reads from the file that calls the macro. An import of `include!` under another name leaves the
+/// loads unread.
+fn loads_walked(tokens: &Tokens, text: &str, base: &str) -> bool {
+    let all = tokens.entries();
+    let is = |at: usize, expected: &str| unraw(word(text, &all[at])) == expected;
+    let within = |at: usize, value: Option<&str>, file: bool| {
+        value.is_some_and(|value| {
+            let named = !file || value.ends_with(".rs");
+            let fixed = file && holder(all, at, text) != Holder::Body;
+            let climbs = value.split('/').any(|name| name == "..");
+            named && (fixed || !climbs) && resolved(base, value).is_some()
+        })
+    };
+    (0..all.len()).all(|at| {
+        let scope = all[at].group();
+        let beside = |place: usize| all.get(place).filter(|entry| entry.group() == scope);
+        if word(text, &all[at]) == "as" {
+            let before = at.checked_sub(1).filter(|before| beside(*before).is_some());
+            return !before.is_some_and(|before| is(before, "include"));
+        }
+        if word(text, &all[at]) != "#" && !is(at, "include") {
+            return true;
+        }
+        let bang = beside(at + 1).is_some_and(|entry| word(text, entry) == "!");
+        let group = at + 1 + usize::from(bang);
+        let bracket = beside(group).and_then(|entry| match entry.kind() {
+            Token::Group { bracket, .. } => Some(*bracket),
+            _ => None,
+        });
+        match bracket {
+            Some(_) if is(at, "include") => {
+                let inside = siblings(tokens, Some(group));
+                let named = match &inside[..] {
+                    [(_, literal)] => string_value(word(text, literal)),
+                    _ => None,
+                };
+                !bang || within(at, named, true)
+            }
+            Some(Bracket::Square) => {
+                let inside = siblings(tokens, Some(group));
+                let paths = path_values(tokens, text, &inside);
+                let file = match paths.is_empty() || bang {
+                    true => Some(false),
+                    false => mod_behind(tokens, text, scope, group),
+                };
+                let top = bang && scope.is_none() && !paths.is_empty();
+                let mut paths = paths.iter();
+                !top && file.is_some_and(|file| paths.all(|path| within(at, path.as_deref(), file)))
+            }
+            _ => true,
+        }
+    })
+}
+
 fn ended(source: &Path, path: &Path) -> Result<Ended, Error> {
     let every = Ended {
         every: true,
@@ -2264,15 +2364,9 @@ fn ended(source: &Path, path: &Path) -> Result<Ended, Error> {
     };
     let below = path.strip_prefix(source).ok().and_then(Path::parent);
     let base = below.map(Path::to_string_lossy).unwrap_or_default();
-    let within = |value: Option<&str>, file: bool| {
-        value.is_some_and(|value| {
-            let named = match file {
-                true => value.ends_with(".rs"),
-                false => !value.split('/').any(|name| name == ".."),
-            };
-            named && resolved(&base, value).is_some()
-        })
-    };
+    if !loads_walked(&tokens, &text, &base) {
+        return Ok(every);
+    }
     let mut names = Vec::new();
     for at in 0..all.len() {
         if is(at, "macro_rules") {
@@ -2293,13 +2387,6 @@ fn ended(source: &Path, path: &Path) -> Result<Ended, Error> {
                 }
             }
         } else if word(&text, &all[at]) == "as" {
-            let renamed = at
-                .checked_sub(1)
-                .filter(|before| all[*before].group() == all[at].group())
-                .is_some_and(|before| is(before, "include"));
-            if renamed {
-                return Ok(every);
-            }
             let next = all
                 .get(at + 1)
                 .filter(|next| next.group() == all[at].group());
@@ -2315,40 +2402,6 @@ fn ended(source: &Path, path: &Path) -> Result<Ended, Error> {
                 Some((_, sign))
                     if sign.starts_with(['*', '&', '<', '!']) || sign.starts_with("::") => {}
                 _ => return Ok(every),
-            }
-        } else if word(&text, &all[at]) == "#" || is(at, "include") {
-            let scope = all[at].group();
-            let beside = |place: usize| all.get(place).filter(|entry| entry.group() == scope);
-            let bang = beside(at + 1).is_some_and(|entry| word(&text, entry) == "!");
-            let group = at + 1 + usize::from(bang);
-            let bracket = beside(group).and_then(|entry| match entry.kind() {
-                Token::Group { bracket, .. } => Some(*bracket),
-                _ => None,
-            });
-            let ends = match bracket {
-                Some(_) if is(at, "include") => {
-                    let inside = siblings(&tokens, Some(group));
-                    let named = match &inside[..] {
-                        [(_, literal)] => string_value(word(&text, literal)),
-                        _ => None,
-                    };
-                    bang && !within(named, true)
-                }
-                Some(Bracket::Square) => {
-                    let inside = siblings(&tokens, Some(group));
-                    let paths = path_values(&tokens, &text, &inside);
-                    let file = match paths.is_empty() || bang {
-                        true => Some(false),
-                        false => mod_behind(&tokens, &text, scope, group),
-                    };
-                    let top = bang && scope.is_none() && !paths.is_empty();
-                    top || file
-                        .is_none_or(|file| paths.iter().any(|path| !within(path.as_deref(), file)))
-                }
-                _ => false,
-            };
-            if ends {
-                return Ok(every);
             }
         }
     }
@@ -4647,6 +4700,9 @@ fn outside_keepers(loaded: &Loaded) -> Result<Vec<Text>, Error> {
         if !unit_tests(&path, &rust_source(&path)?)?.is_empty() {
             problems.push(text!(shown.display().to_string(), OUTSIDE));
         }
+    }
+    if loaded.wraps()? {
+        problems.extend(unwalked(&source)?);
     }
     Ok(problems)
 }
