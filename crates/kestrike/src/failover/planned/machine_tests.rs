@@ -172,6 +172,13 @@ fn fit() -> Limits {
     }
 }
 
+fn short() -> Limits {
+    Limits {
+        stated: limits_of(64, 64, 4),
+        ..fit()
+    }
+}
+
 fn started(kind: ExitKind, tenure: &Session, received_us: u64, cap: Deadline) -> Planned {
     let requested = u32::try_from(DEADLINE).unwrap();
     let asked = |kind| {
@@ -215,8 +222,9 @@ const LATE: usize = 20;
 const BACKWARD: usize = 22;
 const UNSTATED: usize = 23;
 const STATED: usize = 24;
+const SHORT: usize = 25;
 
-fn columns() -> [Input; 25] {
+fn columns() -> [Input; 26] {
     let unnamed = ShardRecord {
         standby: None,
         ..receipt(0)
@@ -255,6 +263,7 @@ fn columns() -> [Input; 25] {
         Input::Clock(1),
         Input::Limits(None),
         Input::Limits(Some(fit())),
+        Input::Limits(Some(short())),
     ]
 }
 
@@ -305,6 +314,7 @@ fn each_named_column_holds_its_input() {
         (BACKWARD, Input::Clock(1)),
         (UNSTATED, Input::Limits(None)),
         (STATED, Input::Limits(Some(fit()))),
+        (SHORT, Input::Limits(Some(short()))),
     ];
     for (column, input) in named {
         assert_eq!(c[column], input, "column {column}");
@@ -343,94 +353,95 @@ fn rows() -> Vec<(&'static str, Planned, &'static str)> {
     .concat();
     let restarting = [&restart_withdrawn[..], &inputs(&[TICK])].concat();
     vec![
-        ("received", at(transfer(), &[]), "fSOwwwwwwwwwwwwwwwwwDwwww"),
+        (
+            "received",
+            at(transfer(), &[]),
+            "fSOwwwwwwwwwwwwwwwwwDwwwww",
+        ),
         (
             "fills stopped",
             at(transfer(), &inputs(&[RECORD])),
-            "wSOwwwwwwwwwwwwwwwwcDwcww",
+            "wSOwwwwwwwwwwwwwwwwcDwcwww",
         ),
         (
             "capturing",
             at(transfer(), &inputs(&[RECORD, TICK])),
-            "wSOmCCOCwwwwwwwwwwwwDwwww",
+            "wSOmCCOCwwwwwwwwwwwwDwwwww",
         ),
         (
             "capturing a restart",
             at(ExitKind::Restart, &inputs(&[RECORD, TICK])),
-            "wwOmmCOCwwwwwwwwwwwwDwwww",
+            "wwOmmCOCwwwwwwwwwwwwDwwwww",
         ),
         (
             "roll without a slot",
             at(roll, &inputs(&[RECORD])),
-            "wwOwwwwwwwwwwwwwwwwmDwmww",
+            "wwOwwwwwwwwwwwwwwwwmDwmwww",
         ),
         (
             "sealed",
             at(transfer(), &certifying[..3]),
-            "wSOwwwwwwwwwwwwwwwwsDwsww",
+            "wSOwwwwwwwwwwwwwwwwsDwswww",
         ),
         (
             "sealed and closed",
             at(transfer(), &certifying[..5]),
-            "wSOwwwwwwwwkwKwwwwwwDwwww",
+            "wSOwwwwwwwwkwKwwwwwwDwwwww",
         ),
         (
             "certifying",
             at(transfer(), &certifying),
-            "wSOwwwwwTCOwwwwwwwwwDwwww",
+            "wSOwwwwwTCOwwwwwwwwwDwwwww",
         ),
         (
             "certifying a restart",
             at(ExitKind::Restart, &certifying),
-            "wwOwwwwwRCOwwwwwwwwwDwwww",
+            "wwOwwwwwRCOwwwwwwwwwDwwwww",
         ),
         (
             "withdrawn",
             at(transfer(), &withdrawn),
-            "wwwwwwwwwwwwwwwwxwwwwwwww",
+            "wwwwwwwwwwwwwwwwxwwwwwwwww",
         ),
         (
             "refused",
             at(transfer(), &refused),
-            "rrxwwwwwwwwwwwwwwwwwwwwww",
+            "rrxwwwwwwwwwwwwwwwwwwwwwww",
         ),
         (
             "restart withdrawn",
             at(ExitKind::Restart, &restart_withdrawn),
-            "wwwwwwwwwwwwwwwwwwwppwpww",
+            "wwwwwwwwwwwwwwwwwwwppwpwww",
         ),
         (
             "transferred",
             at(transfer(), &transferred),
-            "wwwwwwwwwwwwwwwwwwwwwwwww",
+            "wwwwwwwwwwwwwwwwwwwwwwwwww",
         ),
         (
             "exited",
             at(transfer(), &exited),
-            "wwwwwwwwwwwwwwwwwwwwwwwww",
+            "wwwwwwwwwwwwwwwwwwwwwwwwww",
         ),
         (
             "resumed",
             at(transfer(), &inputs(&[UNNAMED])),
-            "wwwwwwwwwwwwwwwwwwwwwwwww",
+            "wwwwwwwwwwwwwwwwwwwwwwwwww",
         ),
         (
             "restarting",
             at(ExitKind::Restart, &restarting),
-            "wwwwwwwwwwwwwwwwwwwwwwwww",
+            "wwwwwwwwwwwwwwwwwwwwwwwwww",
         ),
         (
-            "received with no limits",
-            at(transfer(), &inputs(&[UNSTATED])),
-            "GSOwwwwwwwwwwwwwwwwwDwwww",
+            "received with a short target",
+            at(transfer(), &inputs(&[SHORT])),
+            "GSOwwwwwwwwwwwwwwwwwDwwwww",
         ),
         (
-            "certifying with no limits",
-            at(
-                transfer(),
-                &[&certifying[..], &inputs(&[UNSTATED])].concat(),
-            ),
-            "GSOwwwwwGCOwwwwwwwwwDwwww",
+            "certifying with a short target",
+            at(transfer(), &[&certifying[..], &inputs(&[SHORT])].concat()),
+            "GSOwwwwwGCOwwwwwwwwwDwwwww",
         ),
     ]
 }
@@ -486,13 +497,12 @@ fn fits(limits: &Limits, target: Host) -> bool {
 }
 
 #[test]
-fn a_transfer_resumes_target_for_each_limit_that_fails_alone_and_for_no_reading() {
+fn a_transfer_resumes_target_for_each_limit_that_fails_alone_and_goes_on_with_no_reading() {
     use crate::storage::device::BlockWrite;
     let c = columns();
     let stating = |stated: StatedLimits| Some(Limits { stated, ..fit() });
     let own = fit().own;
     let refusing = [
-        ("no reading", None),
         (
             "another host's pair",
             Some(Limits {
@@ -556,31 +566,32 @@ fn a_transfer_resumes_target_for_each_limit_that_fails_alone_and_for_no_reading(
         }
     }
     let passing = [
-        ("the owner's limits", own),
-        ("one payload unit more", limits_of(64, 66, 4)),
-        ("one reserve unit fewer", limits_of(64, 65, 3)),
+        ("no reading", None),
+        ("the owner's limits", stating(own)),
+        ("one payload unit more", stating(limits_of(64, 66, 4))),
+        ("one reserve unit fewer", stating(limits_of(64, 65, 3))),
         (
             "a larger largest record",
-            StatedLimits {
+            stating(StatedLimits {
                 largest_units: NonZeroU32::new(3).unwrap(),
                 ..own
-            },
+            }),
         ),
     ];
     let withdrawal = Step::Withdraw(Then::Transfer { target: target() });
-    for (name, stated) in passing {
-        let fed = Input::Limits(stating(stated));
+    for (name, reading) in passing {
+        let fed = Input::Limits(reading);
         let mut planned = machine(transfer());
-        let steps = run(&mut planned, &[c[UNSTATED], fed, c[RECORD]]);
+        let steps = run(&mut planned, &[c[SHORT], fed, c[RECORD]]);
         assert_eq!(steps, [Step::Wait, Step::Wait, Step::StopFills], "{name}");
         let mut planned = machine(transfer());
         let _ = run(&mut planned, &to_certifying());
-        let steps = run(&mut planned, &[c[UNSTATED], fed, c[CERTIFIED]]);
+        let steps = run(&mut planned, &[c[SHORT], fed, c[CERTIFIED]]);
         assert_eq!(steps, [Step::Wait, Step::Wait, withdrawal], "{name}");
     }
     for kind in [ExitKind::Restart, ExitKind::Roll { publish: true }] {
         let mut planned = machine(kind);
-        let steps = run(&mut planned, &[c[UNSTATED], c[RECORD]]);
+        let steps = run(&mut planned, &[c[SHORT], c[RECORD]]);
         assert_eq!(steps, [Step::Wait, Step::StopFills], "{kind:?}");
     }
 }
@@ -740,7 +751,7 @@ fn withdrawal_follows_the_cut(kind: ExitKind, trace: &[(Input, Step)]) -> bool {
                 let named = record.standby == Some(target);
                 (
                     2,
-                    named && limits.is_some_and(|limits| fits(&limits, target)),
+                    named && limits.is_none_or(|limits| fits(&limits, target)),
                 )
             }
             ExitKind::Restart | ExitKind::Roll { .. } => (1, true),
@@ -1257,18 +1268,10 @@ fn forged(kind: ExitKind) -> (Trace, Vec<(&'static str, Trace)>) {
             };
             let restart = Step::Restart(Restart::TransferRefused);
             let exit = outcome(Transferred::Acknowledged, Step::Exit);
-            let short = Limits {
-                stated: limits_of(64, 64, 4),
-                ..fit()
-            };
             cases.extend([
                 (
-                    "no limits reading at the acknowledgment",
-                    at(&[wait(Input::Limits(None))], ack),
-                ),
-                (
                     "a target of fewer payload units at the acknowledgment",
-                    at(&[wait(Input::Limits(Some(short)))], ack),
+                    at(&[wait(Input::Limits(Some(short())))], ack),
                 ),
                 ("a second exit", after(&[exit, exit])),
                 (
@@ -2401,8 +2404,8 @@ fn the_status_follows_the_state() {
         ("exited", ExitStatus::Overtaken),
         ("resumed", ExitStatus::Resumed(Resume::Standby)),
         ("restarting", ExitStatus::Restarting(Restart::Planned)),
-        ("received with no limits", ExitStatus::Received),
-        ("certifying with no limits", ExitStatus::Draining),
+        ("received with a short target", ExitStatus::Received),
+        ("certifying with a short target", ExitStatus::Draining),
     ];
     let rows = rows();
     assert_eq!(rows.len(), statuses.len());

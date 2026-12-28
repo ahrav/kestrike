@@ -116,11 +116,23 @@
 //! keeps the host identifier of its first attach for a boot, so the other keys' form runs in a boot apart from
 //! the restart's and the own key's, which attach under the one recorded pair. Both take that pair from the
 //! local record only through the owner lock's restart admission of that record against the host and the
-//! locked mappings file, under their owner lock and ahead of their environment's start; a refusal ends the case
-//! at its start with no environment started and nothing attached. The restart's case refuses there as well a
+//! locked mappings file, and only where the state directory's signed assignment owns the record, by the
+//! record rule of the attach admission: the record names the assignment's instance, volume and attachment, and
+//! its key carries the assignment's incarnation. Both checks run under the case's owner lock and ahead of its
+//! environment's start; a refusal ends the case
+//! at its start with no environment started and nothing attached. So each of the two runs behind the
+//! production attach case on the same state directory, whose host key and signed assignment it reads beside
+//! the local record. The restart's case refuses there as well a
 //! recorded pair that its successor's fixture does not enroll: the fixture enrolls a pair under the key of the
 //! volume's attach entry 0 alone, the key the records of the production attach case carry where that case
-//! wrote them. A start
+//! wrote them. The check does not tell two attachments of one volume to one instance apart. The record and the
+//! assignment name an instance, a volume, an attachment and a key incarnation, and hold no boot, no time and
+//! nothing of the device; the production attach case writes them only where the directory holds none, with
+//! the volume's ID as the attachment. A directory that a run under an earlier attachment filled so passes
+//! under the present one, with the host identifier that run drew, and the case sets that identifier on the
+//! controller. What the volume holds is read behind the attach: a trial opens behind a Report that shows the
+//! recorded pair as the one holder, and a pair that the Report does not show holding fails the trial with no
+//! write and no fence. A start
 //! with any other argument, or without one of the three, is refused at the case's first statement, ahead of
 //! the binding step, with nothing attached: beside more than one test thread libtest writes to descriptor 1
 //! from a thread of its own, which no latch of the side covers, and the check takes no argument it does not

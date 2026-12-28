@@ -283,6 +283,45 @@ fn an_ended_exit_decodes_in_one_form_alone() {
     }
     let uncaused = changed(&|part| part[25] = 0).unwrap().unwrap();
     assert_eq!(uncaused.withdrawal, None);
+    for (schema, withdrawals) in [(10, 18), (11, 19)] {
+        let read = |at: usize, code: u8| match schema {
+            10 => ended_with::<ENTRY_10>(&carrying, at, code),
+            _ => ended_with::<ENTRY_11>(&carrying, at, code),
+        };
+        for code in 0..=u8::MAX {
+            let at = usize::from(code).checked_sub(1);
+            let expected = match at.and_then(|at| EXITS[..16].get(at)) {
+                Some(_) if [1, 2, 6, 7, 8, 9].contains(&code) => Err(ReportError::Field),
+                Some(status) => Ok(Some(ended(*status))),
+                None => Err(ReportError::Flag),
+            };
+            assert_eq!(read(0, code), expected, "schema {schema}: exit {code}");
+            let caused = |withdrawal| EndedExit {
+                withdrawal,
+                ..ended(ExitStatus::Exited)
+            };
+            let expected = match at.map(|at| WITHDRAWALS[..withdrawals].get(at)) {
+                None => Ok(Some(caused(None))),
+                Some(Some(cause)) => Ok(Some(caused(Some(*cause)))),
+                Some(None) => Err(ReportError::Flag),
+            };
+            assert_eq!(
+                read(25, code),
+                expected,
+                "schema {schema}: withdrawal {code}"
+            );
+        }
+    }
+}
+
+fn ended_with<const N: usize>(
+    carrying: &VolumeEntry,
+    at: usize,
+    code: u8,
+) -> Result<Option<EndedExit>, ReportError> {
+    let mut bytes = carrying.encode_as::<N>().unwrap();
+    bytes[ENTRY_9 + at] = code;
+    VolumeEntry::decode_as(&bytes).map(|entry| entry.ended_exit)
 }
 
 #[test]
@@ -683,6 +722,7 @@ fn a_schema_12_entry_carries_five_owner_counts_in_its_last_25_bytes_and_the_earl
 }
 
 const FORMER: &str = include_str!("../fixtures/report-schema-9-cases.json");
+const TENTH: &str = include_str!("../fixtures/report-schema-10-cases.json");
 
 fn added(stated: &serde_json::Value, read: &serde_json::Value, path: &str, out: &mut Vec<String>) {
     use serde_json::Value;
@@ -760,4 +800,56 @@ fn the_schema_9_writer_s_sealed_reports_read_as_that_writer_stated_them() {
         );
         assert_eq!(absent, added_since_schema_9, "{name}");
     }
+}
+
+#[test]
+fn the_schema_10_writer_s_sealed_reports_read_as_that_writer_stated_them() {
+    let cases: serde_json::Value = serde_json::from_str(TENTH).unwrap();
+    let blocks = ".entries[0].retention.disputed_blocks";
+    let units = ".entries[0].retention.disputed_units";
+    let frames = ".other_version_frames";
+    let statuses = ".other_version_statuses";
+    let (evicted, missed) = (".entries[0].evicted", ".entries[0].missed");
+    let late = ".entries[0].reports_late";
+    let (reads, writes) = (".entries[0].read_errors", ".entries[0].write_errors");
+    let rows = [
+        (
+            "owner-serving",
+            &[
+                evicted, missed, reads, late, blocks, units, writes, frames, statuses,
+            ][..],
+        ),
+        (
+            "replacement-restarting",
+            &[evicted, missed, reads, late, writes, frames, statuses][..],
+        ),
+        (
+            "standby-unavailable",
+            &[evicted, missed, reads, late, writes, frames, statuses][..],
+        ),
+    ];
+    assert_eq!(cases.as_object().unwrap().len(), rows.len());
+    for (name, added_since_schema_10) in rows {
+        let case = &cases[name];
+        let bytes = super::tests::unhex(case["bytes"].as_str().unwrap());
+        let report = Reader::default().accept(&bytes, key).unwrap();
+        assert_eq!(report.schema, 10, "{name}");
+        let mut absent = Vec::new();
+        added(
+            &case["report"],
+            &super::tests::view(&report),
+            "",
+            &mut absent,
+        );
+        assert_eq!(absent, added_since_schema_10, "{name}");
+    }
+    let carried = &cases["owner-serving"]["report"]["entries"][0];
+    assert_eq!(
+        (
+            &carried["ended_exit"]["status"],
+            &carried["retention"]["expired"]
+        ),
+        (&"restarting-planned".into(), &1.into()),
+        "the writer stated an ended exit and a known expired count"
+    );
 }

@@ -2661,6 +2661,16 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/host/agent.rs",
+     "symbol": "fn keep_refused",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/capture.rs",
+     "symbol": "pub fn hold_capture",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/failover/standbys.rs",
      "symbol": "pub fn need",
      "sha256": null
@@ -2917,6 +2927,11 @@
     {
      "path": "crates/kestrike/src/host/exit.rs",
      "symbol": "pub enum Rerun",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/incarnation.rs",
+     "symbol": "pub fn begin",
      "sha256": null
     },
     {

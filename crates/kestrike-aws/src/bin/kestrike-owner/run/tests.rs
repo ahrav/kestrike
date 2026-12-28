@@ -29,7 +29,7 @@ use std::time::{Duration, Instant};
 
 use kept_threads::child::{self, ExactChild, Launch, Launched};
 use kestrike::bind::supervise::frames;
-use kestrike::bind::{DeviceKind, Host, Metadata, NvmeBinding, OwnerLock};
+use kestrike::bind::{DeviceKind, Host, Metadata, NvmeBinding, OwnerBudgets, OwnerLock, Seating};
 use kestrike::failover::assignment::Content;
 use kestrike::failover::records::{CoveragePage, Namespace, VolumeId};
 use kestrike::failover::report::Ended as Label;
@@ -56,7 +56,7 @@ use super::exits::{ENDS, End, LABELS, usage, word};
 use super::hold::{hold, in_reach};
 use super::lines::{Lines, kept_panic, panicked, quiet_panics};
 use super::start::{
-    Custody, Start, Words, closed, finished, guarded, left, mapped, on, permits_format,
+    Custody, Seated, Start, Words, closed, finished, guarded, left, mapped, on, permits_format,
 };
 use super::tenure::{Cycle, Outcome, Parking, Turns, lane_behind, park, reading};
 use crate::lab_tests::{
@@ -297,6 +297,16 @@ struct Ran {
     writer_cpus: Option<CpuSet>,
 }
 
+fn seated((recovery, processor): (CpuSet, u32)) -> Result<Seated, String> {
+    super::start::bound(processor).map_err(|error| error.to_string())?;
+    Ok(Seated {
+        processor,
+        node: None,
+        recovery,
+        said: Vec::new(),
+    })
+}
+
 /// One run of `line` on a thread of its own, on a host whose boot reads as `boot`.
 fn ran_in(line: &[&str], boot: Option<&str>) -> Ran {
     let _one = RUNS.lock().unwrap_or_else(PoisonError::into_inner);
@@ -313,7 +323,7 @@ fn ran_in(line: &[&str], boot: Option<&str>) -> Ran {
             cpus: &plan::recovery_cpus,
             mapped: &|config| mapped(&config.state),
             memory: &|| Ok(BUDGETS),
-            entered: &|_, _| Ok(()),
+            entered: &|_, _, _, sample| seated(sample),
             err: &mut direct,
             lines: &handoffs,
         };
@@ -562,19 +572,6 @@ fn a_refused_configuration_key_file_or_port_ends_with_status_2_ahead_of_the_owne
     removed([files, state]);
 }
 
-/// ONE-CPU: a run behind its plan leaves its thread permitted one CPU, one of those it was permitted ahead
-/// of the run, and a run that a refusal ends ahead of its plan leaves its thread's CPUs as they were. The
-/// handoff's drain thread, which wrote the bound run's last line, is permitted every CPU the run's thread was
-/// permitted ahead of the run: the handoffs are made ahead of the bind. The bound run goes on to the
-/// assignment's read, which ends it with status 1, and no entry of the two directories changes. The CPU is
-/// the one the run's sample names as the owner's: the case gives a run a sample of the highest CPU its thread
-/// is permitted beside a recovery set that leaves that CPU out, on a thread it first bound to the lowest, and
-/// that thread is left permitted the highest alone. On the same thread a run whose sample failed, and one
-/// whose handoffs cannot be made, each end with status 1 and one line on the stream of a run that ends ahead
-/// of its handoffs, and leave the thread on the lowest CPU: no bind stands ahead of either. A start that
-/// binds no thread, one that makes its handoffs behind the bind, one that binds its thread to the CPU it
-/// runs on or to any other CPU of the recovery set, and one that ends a failed sample as a refusal each
-/// fail it.
 #[test]
 fn a_run_behind_its_plan_binds_its_thread_to_one_cpu_it_was_permitted() {
     let _locks = locking();
@@ -598,7 +595,11 @@ fn a_run_behind_its_plan_binds_its_thread_to_one_cpu_it_was_permitted() {
     assert_eq!(behind.len(), 1, "{:?}", cpus(&behind));
     assert!(cpus(&behind).iter().all(|&cpu| ahead.contains(cpu)));
     let writer = bound.writer_cpus.as_ref().map(cpus);
-    assert_eq!(writer, Some(cpus(&ahead)), "the drain thread");
+    let apart: Vec<usize> = cpus(&ahead)
+        .into_iter()
+        .filter(|&cpu| !behind.contains(cpu))
+        .collect();
+    assert_eq!(writer, Some(apart), "the drain thread");
     let (lowest, highest) = (cpus(&ahead)[0], cpus(&ahead)[ahead.len() - 1]);
     let mut recovery = ahead;
     recovery.remove(highest);
@@ -618,7 +619,7 @@ fn a_run_behind_its_plan_binds_its_thread_to_one_cpu_it_was_permitted() {
             cpus: &|| sample.clone(),
             mapped: &|config| mapped(&config.state),
             memory: &|| Ok(BUDGETS),
-            entered: &|_, _| Ok(()),
+            entered: &|_, _, _, sample| seated(sample),
             err: &mut direct,
             lines: &handoffs,
         };
@@ -641,7 +642,7 @@ fn a_run_behind_its_plan_binds_its_thread_to_one_cpu_it_was_permitted() {
     let short = (
         1,
         said("the output streams: no thread starts"),
-        vec![lowest],
+        cpus(&recovery),
     );
     assert_eq!(unmade, short, "handoffs that cannot be made");
     let (status, lines, behind) = threaded(sampled, true);
@@ -687,7 +688,7 @@ fn a_run_holds_its_host_s_available_memory_to_the_plan_s_budgets_ahead_of_its_ha
                 cpus: &plan::recovery_cpus,
                 mapped: &|config| mapped(&config.state),
                 memory: &memory,
-                entered: &|_, _| Ok(()),
+                entered: &|_, _, _, sample| seated(sample),
                 err: &mut direct,
                 lines: &handoffs,
             };
@@ -796,6 +797,47 @@ fn a_run_holds_its_host_s_available_memory_to_the_plan_s_budgets_ahead_of_its_ha
         (1, said(&over)),
         "a process's own run that enters no budgets in its host's table goes on"
     );
+    let (host, trees) = identity_host(Some(("i-0123456789abcdef0", BOOT)));
+    let meminfo = "MemTotal:        2359296 kB\nMemAvailable:    2359296 kB\n";
+    std::fs::write(host.proc.join("meminfo"), meminfo).expect("the host's meminfo");
+    let locks = trees.join("locks");
+    let beside = || {
+        let seating = Seating {
+            permitted: &[0, 1],
+            standing: 0,
+            controller: None,
+            arena: 0,
+            bind: &|_| Ok(None),
+        };
+        let entered = OwnerBudgets::enter(&host, &locks, Path::new("/beside.conf"), 1, &seating);
+        entered.map(drop).map_err(|refused| refused.to_string())
+    };
+    let run = || {
+        let (mut direct, asked) = (Vec::<u8>::new(), Cell::new(None));
+        let handoffs = || {
+            asked.set(Some(beside()));
+            patient(Kept::default(), Kept::default())
+        };
+        let line = words(&line(&config, "1", "none"));
+        let _status = on(&host, &locks, &line, &mut direct, &handoffs);
+        asked.take()
+    };
+    let during = {
+        let _one = RUNS.lock().unwrap_or_else(PoisonError::into_inner);
+        std::thread::scope(|scope| scope.spawn(run).join().expect("the run's thread"))
+    };
+    let standing = format!(
+        "the host reports 2415919104 bytes of memory, fewer than the 2415919105 bytes the budgets of its \
+         owners admit: {} 2415919104 bytes, this start's /beside.conf 1 bytes",
+        config.display()
+    );
+    assert_eq!(
+        during,
+        Some(Err(standing)),
+        "a run that drops its entry behind the enter admits a start beside it while it runs"
+    );
+    assert_eq!(beside(), Ok(()), "the run's entry stands behind its return");
+    std::fs::remove_dir_all(trees).expect("the host's trees");
     removed([files, state]);
 }
 
@@ -824,7 +866,7 @@ fn planned_run(config: &Path, stub: Option<NvmeBinding>, available: u64) -> (u8,
             cpus: &plan::recovery_cpus,
             mapped: &read,
             memory: &memory,
-            entered: &|_, _| Ok(()),
+            entered: &|_, _, _, sample| seated(sample),
             err: &mut direct,
             lines: &handoffs,
         };
@@ -854,7 +896,7 @@ fn a_start_plans_the_pairs_and_the_depth_of_the_kind_its_mappings_file_records()
                 cpus: &plan::recovery_cpus,
                 mapped: &|config| mapped(&config.state),
                 memory: &|| Ok(BUDGETS),
-                entered: &|_, _| Ok(()),
+                entered: &|_, _, _, sample| seated(sample),
                 err: &mut direct,
                 lines: &|| Err(io::Error::other("no handoff")),
             };
@@ -873,8 +915,8 @@ fn a_start_plans_the_pairs_and_the_depth_of_the_kind_its_mappings_file_records()
     let hdd = asked(DeviceKind::Hdd, 0x8061);
     assert_eq!(
         (ebs, hdd),
-        ((1, 16), (1, 16)),
-        "one queue pair and a table of sixteen commands"
+        ((1, 16), (1, 48)),
+        "one queue pair each, a table of 16 commands for ebs and of 48 for hdd"
     );
     assert_eq!(
         nvme.0, 2,
@@ -960,6 +1002,29 @@ fn a_run_reads_the_mark_of_the_boot_under_the_owner_lock_ahead_of_the_bring_up()
     assert_eq!(snapshot([&files, &state]), before);
     drop(OwnerLock::acquire(&state).expect("the lock is free behind a refused run"));
 
+    let record = state.join("mappings");
+    let written = std::fs::read_to_string(&record).expect("the record's text");
+    let rest = written.strip_prefix("format=4\n");
+    let rest = rest.expect("the writer's format line");
+    private(&record, &format!("format=5\n{rest}nvme.mark=4711\n"));
+    let (status, lines) = run(&config, Some(BOOT));
+    let (unlifted, _) = current
+        .split_once("the mapped device entry")
+        .expect("the refusal's words");
+    let reboot = "; reboot the host before the next start\n";
+    assert!(
+        status == 10 && lines.starts_with(unlifted) && lines.ends_with(reboot),
+        "{status}: {lines}"
+    );
+    assert!(
+        !lines.contains("carries no mark"),
+        "a record of format 5 hands its mark to the proof: {lines}"
+    );
+    private(&record, &format!("format=5\n{rest}"));
+    let unmarked = "kestrike-owner: run: the mappings: Format(\"nvme.mark\")\n";
+    assert_eq!(run(&config, Some(BOOT)), (1, unmarked.to_owned()));
+    private(&record, &written);
+
     let aside = state.join("cell-unstopped.4242.aside");
     std::fs::rename(&mark, &aside).expect("the mark at a process's aside name alone");
     let before = snapshot([&files, &state]);
@@ -1021,11 +1086,19 @@ fn the_process_s_own_run_reads_its_boot_by_the_binder_s_reader_and_removes_no_ma
     let run = || {
         let mut direct = Vec::new();
         let (out, err) = (Kept::default(), Kept::default());
-        let handoffs = || patient(out.clone(), err.clone());
+        let held = Cell::new(false);
+        let handoffs = || {
+            let entry = std::fs::File::options()
+                .write(true)
+                .open(trees.join("locks/budgets.0"));
+            let probed = entry.map(|entry| entry.try_lock());
+            held.set(matches!(probed, Ok(Err(std::fs::TryLockError::WouldBlock))));
+            patient(out.clone(), err.clone())
+        };
         let line = words(&line(&config, "1", "none"));
         let status = on(&host, &trees.join("locks"), &line, &mut direct, &handoffs);
         let direct = String::from_utf8(direct).expect("the lines are text");
-        (status, format!("{direct}{}", err.text()))
+        (status, direct, err.text(), held.get())
     };
     let ended = {
         let _one = RUNS.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1033,7 +1106,17 @@ fn the_process_s_own_run_reads_its_boot_by_the_binder_s_reader_and_removes_no_ma
     };
     let unread = "kestrike-owner: run: cell-unstopped stands and the host's boot id cannot be read; reboot \
                   the host before the next start\n";
-    assert_eq!(ended, (10, unread.to_owned()));
+    let (status, direct, lines, held) = ended;
+    let (seat, rest) = direct.split_once('\n').expect("the line of the run's seat");
+    assert!(
+        seat.starts_with("kestrike-owner: run: the owner takes processor "),
+        "{seat}"
+    );
+    assert_eq!((status, format!("{rest}{lines}")), (10, unread.to_owned()));
+    assert!(
+        held,
+        "a run that drops its entry behind `enter` leaves it with no lock at its handoffs"
+    );
     assert_eq!(snapshot([&files, &state]), before);
     std::fs::remove_dir_all(trees).expect("the host's trees");
     removed([files, state]);
@@ -2505,7 +2588,7 @@ fn termed() {
         cpus: &plan::recovery_cpus,
         mapped: &|config| mapped(&config.state),
         memory: &|| Ok(BUDGETS),
-        entered: &|_, _| Ok(()),
+        entered: &|_, _, _, sample| seated(sample),
         err: &mut direct,
         lines: &handoffs,
     };
@@ -2531,7 +2614,7 @@ fn a_stop_request_inside_the_run_s_end_ends_no_process_and_the_run_returns_its_s
 
 /// A lab word answered in a process that set no signal's action, with its standard error a regular file at
 /// its soft size limit, ends with the word's own status and on no signal: the binary sets the write signals
-/// ignored ahead of its lab line and of all five lab words, so the write of the lab line and the write of
+/// ignored ahead of its lab line and of all six lab words, so the write of the lab line and the write of
 /// each word's usage fail as writes ([`unprotected`]). A child the signal ended is credited with nothing and
 /// fails the case, and so ends a child whose answer writes the lab line ahead of the signals' setting. The
 /// child answers `run` and `reset` through the binary's entry and fails on the status it requires of each:

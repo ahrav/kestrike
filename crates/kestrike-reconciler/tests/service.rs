@@ -33,6 +33,19 @@ mod local_fs;
 )]
 mod version;
 
+#[path = "../../kestrike/tests/support/format_set_word.rs"]
+#[allow(
+    dead_code,
+    reason = "this crate builds no kestrike-inspect, so the target runs no format-compare"
+)]
+mod format_set_word;
+
+#[path = "../../kestrike/tests/support/format_set_refusal.rs"]
+mod format_set_refusal;
+
+#[path = "../../kestrike/tests/support/file_size_limit.rs"]
+mod file_size_limit;
+
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs;
@@ -781,13 +794,16 @@ mod init {
 
     #[test]
     fn an_init_over_a_kept_staged_watermark_exits_4_naming_it_and_both_files_stay() {
+        use std::os::unix::fs::PermissionsExt;
         let scratch = Scratch::new("init-staged");
         let config = scratch.config(|_| {});
         let first = command("init", &config);
         assert_eq!(first.status.code(), Some(0), "{}", stderr(&first));
         let state = scratch.path().join("state");
         let recorded = fs::read(state.join("watermark")).unwrap();
-        fs::write(state.join("watermark.tmp"), b"a cut watermark").unwrap();
+        let staged = state.join("watermark.tmp");
+        fs::write(&staged, b"a cut watermark").unwrap();
+        fs::set_permissions(&staged, fs::Permissions::from_mode(0o600)).unwrap();
         let second = command("init", &config);
         assert_eq!(second.status.code(), Some(4), "{}", stderr(&second));
         let named = format!(
@@ -1256,7 +1272,8 @@ mod init {
         kestrike-reconciler check --config <file> --candidate <file> [--prior <file> --prior-sha256 <digest>] \
         [--retire <host>]... [--uncompared]\n       \
         kestrike-reconciler install --config <file> --candidate <file> --sha256 <digest> --lock <file> \
-        --directory <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... [--uncompared]\n";
+        --directory <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... [--uncompared]\n       \
+        kestrike-reconciler format-set\n";
 
     #[test]
     fn help_prints_the_usage_and_the_guide_s_path_on_standard_output_and_exits_0() {
@@ -1395,7 +1412,7 @@ mod init {
     }
 
     /// `verdict` is a command, so the refusal names the missing `--config` and no unknown command, and the
-    /// usage names each command on a line of its own.
+    /// usage names the seven operational commands, each on a line of its own.
     #[test]
     fn verdict_with_no_config_exits_2_with_a_usage_that_names_each_command() {
         let output = binary(&["verdict".as_ref()]);
@@ -1439,6 +1456,7 @@ mod init {
             &["run", "--config", "--version"],
             &["init", "-V", "--config", "/nonexistent"],
             &["actuate", "--version"],
+            &["format-set", "--version"],
         ] {
             let mut args: Vec<&std::ffi::OsStr> = words.iter().map(AsRef::as_ref).collect();
             version::assert_answer("kestrike-reconciler", &formats, &answered(&args), &args);
@@ -1513,7 +1531,7 @@ mod marks {
         let rows: [(&str, &[u8], String); 3] = [
             ("format 2", MARKED, format!("format 2, marks: 4\n{LISTED}")),
             ("format 3", WIDE, format!("format 3, marks: 4\n{LISTED}")),
-            ("no mark", &empty, "format 2, marks: 0\n".to_owned()),
+            ("no mark", &empty, "format 3, marks: 0\n".to_owned()),
         ];
         for (case, bytes, text) in rows {
             assert_eq!(
@@ -1602,6 +1620,63 @@ mod marks {
                     file.display()
                 )
             )
+        );
+    }
+}
+
+/// `format-set` through the binary.
+mod format_set {
+    use super::*;
+
+    /// `kestrike-reconciler format-set` prints the set the program's build declares, under the SHA-256 of its
+    /// own file, and exits 0, and the reader of one set, which the inspector's `format-compare` reads its
+    /// files through, takes the text back. It reads no configuration: the run is given none, in an
+    /// environment that names none, and a `format-set` that loaded one would end 2 as `init`, `run`,
+    /// `verdict`, `check` and `install` do with no `--config`; `marks <file>` takes none and ends 0 over a file
+    /// it reads whole. A copy that may not read its own file prints no set and ends 2.
+    #[test]
+    fn format_set_prints_the_reconciler_s_set_and_reads_no_configuration() {
+        let reconciler: &Path = env!("CARGO_BIN_EXE_kestrike-reconciler").as_ref();
+        format_set_word::printed_set(reconciler, "kestrike-reconciler");
+        format_set_word::an_unread_executable_prints_no_set(reconciler, "kestrike-reconciler");
+    }
+
+    /// `format-set` takes no argument: with a configuration named behind it the command line is refused with
+    /// exit 2, the refusal and the usage on standard error and no set, and the named file is not read, so the
+    /// refusal is the same for a file that does not exist. A word behind `format-set` other than `--version`
+    /// and `-V`, which answer the version, ends 2 where the refusal cannot be written as well, on a device
+    /// that takes no byte and at the process's file size limit, where no signal ends the run. The word
+    /// `build` is an unknown command, with exit 2 and no set: a reconciler that answered it with its set
+    /// would print one.
+    #[test]
+    fn format_set_with_a_configuration_behind_it_exits_2_with_the_usage_and_no_set() {
+        format_set_refusal::ends_2_where_standard_error_takes_no_byte(
+            env!("CARGO_BIN_EXE_kestrike-reconciler").as_ref(),
+        );
+        let output = command("format-set", Path::new("/nonexistent/config.json"));
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        assert_eq!(
+            stderr(&output),
+            "kestrike-reconciler: `format-set` takes no argument\n\
+             usage: kestrike-reconciler init --config <file>\n       \
+             kestrike-reconciler run --config <file>\n       \
+             kestrike-reconciler verdict --config <file>\n       \
+             kestrike-reconciler marks <file>\n       \
+             kestrike-reconciler check --config <file> --candidate <file> [--prior <file> --prior-sha256 \
+             <digest>] [--retire <host>]... [--uncompared]\n       \
+             kestrike-reconciler install --config <file> --candidate <file> --sha256 <digest> --lock <file> \
+             --directory <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... \
+             [--uncompared]\n       \
+             kestrike-reconciler format-set\n"
+        );
+        let unknown = binary(&["build".as_ref()]);
+        assert_eq!(unknown.status.code(), Some(2));
+        assert!(unknown.stdout.is_empty());
+        assert!(
+            stderr(&unknown).starts_with("kestrike-reconciler: unknown command \"build\"\n"),
+            "{}",
+            stderr(&unknown)
         );
     }
 }
@@ -1882,7 +1957,8 @@ mod check {
                      --prior-sha256 <digest>] [--retire <host>]... [--uncompared]\n       \
                      kestrike-reconciler install --config <file> --candidate <file> --sha256 <digest> --lock \
                      <file> --directory <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... \
-                     [--uncompared]\n";
+                     [--uncompared]\n       \
+                     kestrike-reconciler format-set\n";
         let candidate = scratch.path().join("directory.json");
         let (config, candidate) = (config.as_os_str(), candidate.as_os_str());
         let head: [&std::ffi::OsStr; 3] = ["check".as_ref(), "--config".as_ref(), config];
@@ -2729,6 +2805,8 @@ mod install {
             assert!(Instant::now() < until && child.running(), "{}", log());
             std::thread::sleep(Duration::from_millis(10));
         }
+        let printed = status_lines(&site.scratch).len();
+        await_line(&site.scratch, printed + 2, |_| true);
         child.signal(libc::SIGTERM);
         assert_eq!(exit_code(&mut child), Some(0));
         let named = "the directory lists 3 shards and the census cap stays 2";
@@ -3115,9 +3193,9 @@ mod runs {
     /// the first shard's key, the fault and the count of both shards' sends; and under zone listings that fail it
     /// holds what each listing names. The expected keys and counts are the reads of a zone of two shards: one
     /// census read, then one record read per shard. When the first send returns `ReadFailure::Lost`, the client
-    /// retries the census or record read once while the tick's `Resends` permits. Tick `n`
-    /// starts at the shard of index `(n - 1) % 2` (READ-ROTATION), so the first failed shard read alternates
-    /// between the two shards.
+    /// retries the census or record read once while the tick's `Resends` permits. A tick whose shard reads
+    /// fail leaves both shards unread, so the next tick starts at the other shard (READ-ROTATION), and the first
+    /// failed shard read alternates between the two shards.
     ///
     /// The last document's rows that read `Unavailable` name the fault where every failed store read of the tick
     /// returned one, and read `Unavailable` alone where the two shards' reads returned two faults; failed

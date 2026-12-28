@@ -24,6 +24,7 @@
 //! - Local fills, publishes and invalidations reach the volume and storage only through the owner's forwarding methods, and [`shutdown`](Owner::shutdown) releases the volume only after the owner closed, every request was released and the volume quiesced.
 //! - `NoAckBeforeAuthoritative`: [`Owner::cover_end`], which [`Owner::cover_pending`] runs, queues an INVALIDATE's INVALIDATED only once it applies the acknowledged success of a page write that carried the INVALIDATE's entry or committed the entry's page saturated. An INVALIDATED the owner keeps for a full reply ring is one that call offered, or one [`Owner::hold_invalidation`] offered for a repeat.
 //! - COMMITTED-REPEAT: [`Owner::hold_invalidation`] treats an unmatched wire INVALIDATE as a repeat when [`Fencing::acknowledged_blocks`] confirms that the tenure's acknowledged page value blocks the entry.
+//! - HELD-COVERED: The scan guard in [`Owner::hold_invalidation`] requires available coverage to cover every held entry at its low version.
 
 // The tests of this module and of the modules below it build in the
 // library's test target, where `net`'s own `unit_test!` would give them to
@@ -916,7 +917,7 @@ mod authority_tests {
                 let held = accepted.len();
                 // Changes 0 and 4 expire the serving window, at the volume and through the owner.
                 let expired = change == 0 || change == 4;
-                let get = scene.get(0, request(2, 1), 1);
+                let get = scene.get(0, request(1, 1), 1);
                 scene.inject(0, &get);
                 scene.polls(2);
                 assert!(scene.owner.census().live() >= 2);
@@ -2014,7 +2015,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// What the tenure reports of a warm load, for an attach whose metadata outcome is
     /// `Unloadable`, `Collided` or `MetadataFailed`: the outcome's label, the retention account once the load's
     /// stage recorded one, and the attach's completed reads. An `Unloadable` attach reports its refusal beside
-    /// them, the warm report's cause where it names one, and the class of the clock's reason beside the cause
+    /// them, the warm report's cause where it names `Saved`, `Limit` or `Clock`, the three causes an entry codes,
+    /// and the class of the clock's reason beside the cause
     /// `Clock`. A load refused with the cause `Clock` records its reason: the warm load gives that cause only for
     /// the verdicts `ClockReason::of` names, a malformed pair reading `Saved` and an expired one being left out,
     /// so the class stands beside that cause. A `Collided` or `MetadataFailed` attach reports no refusal, no cause
@@ -2034,7 +2036,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                     "a load refused with the cause `Clock` records its reason"
                 );
                 let class = warm.reason.map(crate::failover::report::ClockClass::from);
-                (Some(refusal), warm.cause, class)
+                let coded =
+                    |cause: &crate::storage::LoadCause| *cause != crate::storage::LoadCause::Later;
+                (Some(refusal), warm.cause.filter(coded), class)
             }
             MetadataOutcome::Collided | MetadataOutcome::MetadataFailed if retention.is_some() => {
                 (None, None, None)
@@ -2380,8 +2384,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// turn goes on and receives nothing.
     ///
     /// A turn ends behind a recovery only where the turn before it did not end so. The second such turn in a row
-    /// goes on through every stage at its `now_us`, so a request it admits or resends counts its wait from before
-    /// that recovery's pause. Of any two turns in a row at least one therefore runs the stages: a device that is
+    /// goes on through every stage at its `now_us`, so a request it admits, a frame it sends for the first time
+    /// or one it resends counts its wait from before that recovery's pause. Of any two turns in a row at least
+    /// one therefore runs the stages: a device that is
     /// recovered at every reclaim does not keep the owner from its storage tick, its observations of the
     /// authority, its receive and sends, or the close of a closed owner's volume.
     pub fn poll(&mut self, now_us: u64) {
@@ -3978,6 +3983,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     }
 
     /// Looks `key` up afresh and starts the read of the object it finds for request `id` of `peer`, the lookup's right handed straight to the read, or parks the request as a follower of the key's fill when the lookup proves the key missing and the follower caps admit it, or ends the request with the refusal's status. The lookup starts from the route in `prepared`, the context the frame's window took for it, when that context is for `key`, the authenticated key, and validates and reserves as an unrouted lookup does either way.
+    /// With shaped egress, [`ServeCore::admit_bytes`] admits a read only if the shaper can send `unsent` plus the object's byte bound by the request's deadline.
     fn start_read(
         &mut self,
         id: RequestId,
@@ -4004,6 +4010,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let holder = Holder::new(peer.0);
         let mut work = WorkBudget::new(self.config.lookup_work);
         let (retries, registration) = (self.config.lookup_retries, &mut self.registration);
+        let (serve, requests) = (&mut self.serve, &mut self.requests);
+        let admit = |payload| serve.admit_bytes(requests, id, payload, now_us);
         // With joins off a miss ends at the lookup, as a GET's lookup alone answers it.
         let started = if self.parked.enabled() {
             self.volume.read_or_join_prepared(
@@ -4013,6 +4021,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 retries,
                 &mut work,
                 deadline_us,
+                admit,
             )
         } else {
             self.volume
@@ -4023,6 +4032,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                     retries,
                     &mut work,
                     deadline_us,
+                    admit,
                 )
                 .map(KeyRead::Started)
         };
@@ -4970,7 +4980,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     ///
     /// # Errors
     ///
-    /// After [`Owner::close`] or during [`DrainStage::Mutations`], `invalidate` returns `Closed` and preserves the mapping: an acknowledged close cuts off later invalidations. After [`Owner::refuse_mutations`] it returns `History`. Otherwise, including during [`DrainStage::Fills`], `invalidate` follows the contract of [`Storage::invalidate`](crate::storage::Storage::invalidate).
+    /// After [`Owner::close`], when the volume is lost ([`Owner::lost`]), or during [`DrainStage::Mutations`], `invalidate` preserves the mapping and returns `Closed`. Otherwise, if the owner has refused mutations via [`Owner::refuse_mutations`], `invalidate` returns `History`. In all remaining cases, including during [`DrainStage::Fills`], `invalidate` follows the contract of [`Storage::invalidate`](crate::storage::Storage::invalidate).
     /// With `mutations_refused` set, `invalidate` returns `Closed` if admission is `Closed`, `draining()` is `Some(DrainStage::Mutations)`, or storage is closed. Otherwise, `invalidate` returns `Withdrawn` if the authority is `Withdrawn` or `Closed`, and `History` in all other cases.
     pub fn invalidate(
         &mut self,
@@ -4989,7 +4999,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         tries: usize,
         budget: &mut WorkBudget,
     ) -> Result<Invalidation, InvalidateError> {
-        if self.admission == Admission::Closed || self.draining() == Some(DrainStage::Mutations) {
+        if self.volume.is_lost() {
+            self.admission.lose();
+        }
+        if matches!(self.admission, Admission::Closed | Admission::Lost)
+            || self.draining() == Some(DrainStage::Mutations)
+        {
             return Err(InvalidateError::Closed);
         }
         if self.mutations_refused {
@@ -5128,8 +5143,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.unit_share_holds(units)
     }
 
-    pub(crate) fn unit_share_span(&self, units: u64) -> u64 {
-        self.volume.unit_share_span(units)
+    pub(crate) fn price_units(&mut self, price: Option<(u64, u64)>) {
+        self.volume.price_units(price);
+    }
+
+    pub(crate) fn unit_share_span(&self, units: u64, journal: (u64, u64)) -> u64 {
+        self.volume.unit_share_span(units, journal)
     }
 
     pub(crate) fn release_unit_turn(&mut self) {
@@ -5292,8 +5311,17 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         };
         // A wire asker joins the row of its own session ahead of a row under no asker, so no session holds two rows of one entry.
         let own = |held: &Held| asker.is_some() && joins(held) && held.1.is_some();
-        let at = (self.invalidations.iter().position(own))
-            .or_else(|| self.invalidations.iter().position(joins));
+        // HELD-COVERED: When coverage is available, it must cover `entry.1.low()` for `entry.0` whenever `held.0 == entry`.
+        let covered = (self.coverage.as_ref().and_then(Fencing::coverage))
+            .is_none_or(|coverage| coverage.covers(&entry.0, entry.1.low()));
+        let at = if covered {
+            #[cfg(test)]
+            super::owner_repeat_tests::HELD_SCANS.with(|scans| scans.set(scans.get() + 1));
+            (self.invalidations.iter().position(own))
+                .or_else(|| self.invalidations.iter().position(joins))
+        } else {
+            None
+        };
         if let Some(held) = at.map(|at| &mut self.invalidations[at]) {
             // Datagrams reorder, so the owner answers the same-session INVALIDATE for an entry with the highest session sequence; a wire asker also takes a local row's slot.
             if asker.map(|asker| asker.sequence) > held.1.map(|held| held.sequence) {
@@ -5302,7 +5330,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             return Ok(None);
         }
         // COMMITTED-REPEAT: An acknowledged page write in this tenure satisfies an unmatched wire INVALIDATE when `acknowledged_blocks(entry)` returns true.
-        let pending = self.invalidations.iter().any(|held| held.0 == entry);
+        let pending = covered && self.invalidations.iter().any(|held| held.0 == entry);
         let repeat = asker.filter(|_| !pending).filter(|_| {
             let blocked =
                 (self.coverage.as_ref()).is_some_and(|fencing| fencing.acknowledged_blocks(entry));
@@ -6502,6 +6530,7 @@ pub(super) fn refusal_status(refusal: ReadRefusal) -> (Status, bool) {
         ReadRefusal::Lost => Status::OwnerUnavailable,
         ReadRefusal::ForeignLease => return (Status::OwnerUnavailable, true),
         ReadRefusal::HolderRights => Status::ObjectPressure,
+        ReadRefusal::Declined => Status::RequestPressure,
     };
     (status, false)
 }

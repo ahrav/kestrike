@@ -1405,6 +1405,9 @@ impl Config {
         }
     }
 
+    /// Each host receives [`LIMITED_SHARE_BYTES`] per share interval.
+    /// H3 takes over s0 and s1 and boots s3, so each of its three owners receives a third of that share.
+    /// Storage's attach refuses a part below an owner's largest recovery bulk charge plus the reserve (`AttachError::RecoveryLimits`).
     pub(crate) fn limited(root: u64) -> Self {
         let mut config = Self::host_loss(root);
         config.shape.share_bytes = LIMITED_SHARE_BYTES;
@@ -6091,6 +6094,9 @@ impl<'c> Fleet<'c> {
             crate::storage::LoadCause::Saved => crate::oracle::LoadCause::Saved,
             crate::storage::LoadCause::Limit => crate::oracle::LoadCause::Limit,
             crate::storage::LoadCause::Clock => crate::oracle::LoadCause::Clock,
+            crate::storage::LoadCause::Later => {
+                panic!("a drop committed behind a slot of a later version")
+            }
         };
         cell.world.record_drop(tenure, checkpoint, cause);
         cell.dropped = true;

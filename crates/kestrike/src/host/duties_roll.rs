@@ -111,12 +111,16 @@ use crate::storage::{CaptureError, Counted, Disk, MemberCount, NextStart, Platfo
 /// `filed` returns the judgment of the configuration file that the host's next start loads. The duties call it
 /// when `record.standby` is `None`. With `again` set, the composition starts a fresh read at or after the call
 /// and returns [`Filed::Awaited`] while the judgment is pending. With `again` clear, it returns its last judgment.
+///
+/// `unasked` tells the composition that the duties dropped the read they asked for: the judgment of that read,
+/// pending or returned, answers no later call of `filed`, and the next call with `again` set starts a fresh read.
 pub trait Composes {
     fn next_start(&mut self) -> NextStart<'_>;
     fn owner_charged(&mut self, _bytes: Option<usize>) {}
     fn filed(&mut self, _again: bool) -> Filed {
         Filed::Admitted
     }
+    fn unasked(&mut self) {}
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -361,9 +365,12 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
             };
         };
         let mut begun = false;
+        self.polled = true;
         if record.is_some_and(|record| record.standby.is_none()) {
             let again = !withdrawing && !self.filed;
-            let refused = match crate::storage::contain(|| next.filed(again)) {
+            let judged = crate::storage::contain(|| next.filed(again));
+            self.asked = matches!(judged, Ok(Filed::Awaited));
+            let refused = match judged {
                 Ok(Filed::Admitted) => None,
                 Ok(Filed::Awaited) => return Admission::Awaited,
                 Ok(Filed::Refused(words)) => Some((StartRefusal::File, Some(words))),
@@ -714,15 +721,40 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         // Most turns end here: with no machine and no accepted request, the turn reads the roll in place and moves it
         // only to start a bound roll.
         if starting && roll.accepted.is_none() && !self.roll_starts(roll, owner, now) {
+            // The judgment asked for stands while its roll waits for its retry time alone.
+            let waits = (self.asked || self.filed)
+                && now < roll.start_at
+                && self.roll_starts(roll, owner, roll.start_at);
+            if !waits {
+                self.unfile();
+            }
             return None;
         }
         let mut roll = self.rolling.take()?;
+        self.polled = false;
         let exit = match starting {
             true => self.roll_start(&mut roll, owner, now),
             false => self.roll_turn(&mut roll, owner, now),
         };
         self.rolling = Some(roll);
+        if !self.polled {
+            self.unfile();
+        }
         exit
+    }
+
+    /// Drops the judgment of the next start's configuration file that an admission awaits or holds, on a turn
+    /// of the roll that neither asked for an admission nor waited for its retry time alone. The roll's next
+    /// admission then asks for a fresh read, so a judgment from before a gap in the asking admits no start.
+    fn unfile(&mut self) {
+        if !(self.asked || self.filed) {
+            return;
+        }
+        (self.asked, self.filed) = (false, false);
+        if let Some(next) = self.composing.as_deref_mut() {
+            // `unasked` is the composition's code: an unwind inside it leaves the duties' own state dropped.
+            let _ = crate::storage::contain(|| next.unasked());
+        }
     }
 
     /// Whether a roll starts this turn (ROLL-START). The tests run in this order and the first that fails ends the
@@ -851,7 +883,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
             // later builder call sets.
             let deadline_us = cap.of(Some(request.request().deadline_us));
             if now >= received_us.saturating_add(deadline_us) {
-                (roll.accepted, self.filed) = (None, false);
+                roll.accepted = None;
                 return self.perform(roll, Step::Resume(Resume::Deadline), owner, now);
             }
             let seen = (roll.seen).filter(|(_, view)| roll.volume_read && *view > views);
@@ -899,6 +931,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
             let step = match step {
                 Step::StopFills if !transfers(&planned) => {
                     if now < roll.ask_at {
+                        self.polled = true;
                         return None;
                     }
                     match self.admits(owner, Some(&record), &mut roll.count, false) {
@@ -1193,7 +1226,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                 #[cfg(test)]
                 super::roll_tests::resumed(reason);
                 owner.resume(reason);
-                self.page_quiet = None;
+                (self.page_quiet, self.filed) = (None, false);
                 #[cfg(test)]
                 if super::roll_tests::planted(super::roll_tests::Plant::ResumeEndsSessions) {
                     owner.end_sessions();

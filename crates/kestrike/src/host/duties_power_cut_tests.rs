@@ -908,7 +908,10 @@ fn tenure_or_cut(
                     let closed = !shape.closing
                         || duties.roll_due()
                         || published(&duties) > 0
-                            && (storage.with_suffix(|log| log.empty_from(record.cut))).unwrap_or(false);
+                            && matches!(
+                                storage.with_suffix(|log| log.blocks_from(record.cut)),
+                                Ok(Some(0))
+                            );
                     ended.set(!mutating && idle && closed);
                     exit
                 },
@@ -4522,6 +4525,109 @@ fn a_tenure_cut_past_two_to_the_32_less_one_restarts_and_is_taken_over_with_each
         removals > 0,
         "an acknowledged covered INVALIDATE ahead of such a cut"
     );
+}
+
+fn taken_falling(store: &Shared, media: &Media) -> (Opened, Vec<String>) {
+    use crate::host::recover_tests::Identity;
+    use crate::host::serve::loop_tests::{REFUSED, take_over};
+    struct Unobserved;
+    impl Drop for Unobserved {
+        fn drop(&mut self) {
+            REFUSED.with(|observer| observer.replace(None));
+        }
+    }
+    let _unobserved = Unobserved;
+    let fell = Rc::new(RefCell::new(Vec::<String>::new()));
+    let (slot, falling) = (Rc::clone(&fell), store.clone());
+    REFUSED.with(|observer| {
+        observer.replace(Some(Box::new(move |unbrought, given| {
+            let (refusal, entry) = match &unbrought.custody {
+                Custody::Owner(owner) => (Some(owner.open_reason()), owner.refused_load()),
+                Custody::Driver { .. } | Custody::Volume { .. } => (None, None),
+            };
+            let entry = entry.map(|load| (load.refusal, load.cause));
+            let mut client = crate::storage::store_tests::client(&falling);
+            let mut status = crate::failover::report::RecoveryStatus::NO_ATTEMPT;
+            let gate = HostGate::qualified();
+            let answer = fall_back(&gate, unbrought, &mut client, given, &mut status);
+            let attempt = slot.borrow().len() + 1;
+            let told = Fell {
+                refusal,
+                attempt,
+                answer,
+            };
+            let told = format!("attempt {attempt}: {told}; entry {entry:?}");
+            slot.borrow_mut().push(told);
+        })));
+    });
+    let registry = crate::host::recover_tests::own_holds();
+    let volume = (store.clone(), media.clone());
+    let first = crate::sim::unwind::caught(|| {
+        take_over(&registry, media, store);
+        replaying(|| staged_restart_as(Identity::standby(), (volume, registry), read_keys))
+    })
+    .unwrap_or_else(Opened::Panicked);
+    let told = fell.borrow().clone();
+    (first, told)
+}
+
+fn later(store: &Shared, media: &Media) {
+    let record = stored_record(store);
+    let named = record.checkpoint.expect("the fixture names a checkpoint");
+    let layout = crate::storage::warm_sim::layout();
+    let unit = layout.prefix_unit(named.slot, 0).expect("unit 0") as usize;
+    let at = unit * IO_UNIT;
+    crate::storage::later_unit_0(
+        record.shard,
+        (named.session, named.capture),
+        &mut media.borrow_mut()[at..at + IO_UNIT],
+    );
+}
+
+#[test]
+fn a_restart_over_a_slot_of_a_later_version_keeps_its_checkpoint() {
+    crate::storage::warm_sim::STATES_PAIR.set(true);
+    crate::host::serve::tests::inline(|| {
+        let (store, media) = crate::host::serve::tests::warm_volume();
+        later(&store, &media);
+        let again = reopened(&store, &media, (false, &Start::Owner));
+        assert!(
+            again.refused,
+            "this build refuses a unit 0 whose word at byte 24 states a part above its range"
+        );
+        assert!(
+            !again.dropped && stored_record(&store).checkpoint.is_some(),
+            "the cold fallback dropped a whole checkpoint of a later version:{}",
+            again.text
+        );
+        assert!(
+            again.text.contains("LoadRefusal::StaleWrite cause=Later;"),
+            "the refusal names its cause:{}",
+            again.text
+        );
+    });
+}
+
+#[test]
+fn a_takeover_over_a_slot_of_a_later_version_keeps_its_checkpoint() {
+    crate::storage::warm_sim::STATES_PAIR.set(true);
+    crate::host::serve::tests::inline(|| {
+        let (store, media) = crate::host::serve::tests::warm_volume();
+        later(&store, &media);
+        let (first, fell) = taken_falling(&store, &media);
+        assert!(
+            !matches!(first, Opened::Live { .. }),
+            "the standby refuses a unit 0 whose word at byte 24 states a part above its range"
+        );
+        assert!(
+            stored_record(&store).checkpoint.is_some(),
+            "the cold fallback behind a takeover dropped a whole checkpoint of a later version: {fell:?}"
+        );
+        let entry = "entry Some((Some(StaleWrite), None))";
+        let held =
+            format!("attempt 1: Held(Cause) after LoadRefusal::StaleWrite cause=Later; {entry}");
+        assert_eq!(fell, [held]);
+    });
 }
 
 #[path = "duties_replacement_tests.rs"]

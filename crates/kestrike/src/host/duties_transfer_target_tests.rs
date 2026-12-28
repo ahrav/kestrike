@@ -548,21 +548,16 @@ fn a_handoff_to_a_target_of_the_owner_s_other_limits_and_a_smaller_largest_objec
 }
 
 #[test]
-fn a_handoff_to_a_target_whose_pair_states_no_limits_resumes_ahead_of_the_withdrawal() {
+fn a_handoff_to_a_target_whose_pair_states_no_limits_hands_the_shard_over() {
     let held = warm_objects();
     inline(|| {
         let volume = warm();
         let before = record_of(&volume.0);
-        let (left, _, asked_on) = requested_stating(volume, None, at_open, before);
+        let (left, before, asked_on) = requested_stating(volume, None, at_open, before);
         let enrolled = crate::failover::takeover::tests::volume_now(&left.volume.0);
         let unstated =
             (enrolled.pairs.iter()).any(|pair| pair.host == c_host() && pair.limits.is_none());
-        assert!(
-            enrolled.enrolled(c_host()).is_some() && unstated,
-            "premise: the standby's pair is enrolled and states no limits"
-        );
-        assert_resumed(&left, &asked_on, &held);
-        let (left, before, asked_on) = requested_toward(warm(), (|| storage(1), OWNER), at_open);
+        assert!(unstated, "premise: the standby's pair states no limits");
         assert_eq!(
             resumed(&left, &asked_on),
             Err("the owner's exit did not resume for the target's limits")

@@ -535,6 +535,14 @@ fn a_heartbeat_entry_reads_retired_only_for_a_volume_record_past_active() {
         }),
         ..serving
     };
+    let (_, left) = leaving(1, crate::failover::report::ExitStatus::Exited);
+    let supplying = |state| Status {
+        entry: reported(state).entry.map(|entry| VolumeEntry {
+            ended_exit: Some(left),
+            ..entry
+        }),
+        ..serving
+    };
     for (sent, wire) in [
         (serving, VolumeState::Active),
         (reported(None), VolumeState::Active),
@@ -543,6 +551,8 @@ fn a_heartbeat_entry_reads_retired_only_for_a_volume_record_past_active() {
         (reported(Some(Recorded::Active)), VolumeState::Active),
         (reported(Some(Recorded::Retired)), VolumeState::Retired),
         (reported(Some(Recorded::Deleted)), VolumeState::Retired),
+        (supplying(Some(Recorded::Active)), VolumeState::Active),
+        (supplying(Some(Recorded::Retired)), VolumeState::Retired),
         (elsewhere(Some(Recorded::Retired)), VolumeState::Active),
         (elsewhere(Some(Recorded::Deleted)), VolumeState::Active),
     ] {
@@ -10012,6 +10022,66 @@ fn an_entry_the_agent_seals_under_no_status_neither_keeps_replaces_nor_ends_an_e
     sealed_entries(&mut agent, REPORT_US, &[own], None);
     let replaced = carried(&mut agent).map(|ended| ended.exit.status);
     assert_eq!(replaced, Some(refused), "the status's own entry");
+}
+
+#[test]
+fn an_ended_exit_in_a_status_s_own_entry_is_sealed_in_no_entry() {
+    use crate::failover::report::ExitStatus;
+    let records = [record(1, OWN, Some(11))];
+    let (_, left) = leaving(1, ExitStatus::Exited);
+    let next = successor(1, 1);
+    let supplied = Status {
+        entry: next.entry.map(|entry| VolumeEntry {
+            ended_exit: Some(left),
+            ..entry
+        }),
+        ..next
+    };
+    let stamped = Agent::stamped(&supplied, supplied.entry.unwrap());
+    assert!(stamped.encode().is_ok(), "a report's codec takes the entry");
+    let mut agent = synced(&records, &[supplied]);
+    let sealed = sealed_entries(&mut agent, REPORT_US, &[], None);
+    let read: Vec<_> = (sealed.iter())
+        .map(|entry| (entry.shard.get(), entry.tenure, entry.ended_exit))
+        .collect();
+    assert_eq!(read, [(1, supplied.tenure, None)], "the agent kept no exit");
+}
+
+#[test]
+fn an_ended_exit_in_another_shard_s_entry_leaves_a_kept_exit_to_the_report_of_its_own_shard() {
+    use crate::failover::report::ExitStatus;
+    let records = [record(1, OWN, Some(11))];
+    let later = [ShardRecord {
+        attempts: records[0].attempts + 2,
+        ..record(1, OWN, Some(11))
+    }];
+    let (leaving, left) = leaving(1, ExitStatus::Exited);
+    let next = successor(1, 1);
+    let other = Shard::new(2).unwrap();
+    let moved = Status {
+        shard: other,
+        entry: next.entry.map(|entry| VolumeEntry {
+            shard: other,
+            ended_exit: Some(left),
+            ..entry
+        }),
+        ..next
+    };
+    let mut agent = synced(&records, &[leaving]);
+    let sealed = sealed_entries(&mut agent, REPORT_US, &[moved], None);
+    let read: Vec<_> = (sealed.iter())
+        .map(|entry| (entry.shard.get(), entry.ended_exit))
+        .collect();
+    assert_eq!(read, [(2, None)], "another shard's entry of the volume");
+    let own = sealed_entries(&mut agent, 2 * REPORT_US, &[successor(1, 2)], Some(&later));
+    let read: Vec<_> = (own.iter())
+        .map(|entry| (entry.shard.get(), entry.ended_exit))
+        .collect();
+    assert_eq!(
+        read,
+        [(1, Some(left))],
+        "the kept exit's first report of its shard"
+    );
 }
 
 #[test]

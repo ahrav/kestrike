@@ -202,7 +202,8 @@ pub(crate) fn storage_shaped_as(shape: Shape, chunk_len: u32) -> Storage<TestPla
 /// A storage on the attach shape `attach` whose largest object is one whole extent: the shape's read operations, read
 /// commands, read-ahead, metadata commands and write join, over [`FIXTURE`]'s slots and the payload units of eight
 /// of the shape's buffers, room for eight whole extents. Its caps admit a body of up to one extent's payload and
-/// metadata of zero bytes, and its `low_units` is the structural floor of [`PUTS`] promises.
+/// metadata of zero bytes, its `low_units` is the structural floor of [`PUTS`] promises, and each object admits a
+/// read right for each read operation in `attach`.
 pub(crate) fn storage_of_extents(attach: super::AttachShape) -> Storage<TestPlatform> {
     let extent = attach.buffer_bytes as usize / IO_UNIT;
     let units = 8 * extent;
@@ -211,11 +212,13 @@ pub(crate) fn storage_of_extents(attach: super::AttachShape) -> Storage<TestPlat
     (volume.read_ahead, volume.metadata_commands) = (attach.read_ahead, attach.metadata_commands);
     volume.write_join = attach.write_join;
     volume.alloc_search_words = work_bound(units as u64, FIXTURE.slots, extent as u64);
+    let fixture = storage_config(FIXTURE.slots);
     let mut config = StorageConfig {
         body_cap: super::EXTENT_PAYLOAD as usize,
         metadata_cap: Some(0),
+        object_rights: fixture.object_rights.max(attach.read_ops as usize),
         volume,
-        ..storage_config(FIXTURE.slots)
+        ..fixture
     };
     let largest = largest_charge(&config);
     config.volume.maintenance = Some(floor_marks(&config, PUTS, largest));
@@ -500,23 +503,10 @@ pub(crate) fn storage_for_puts(read_ops: u32, puts: u32) -> Storage<TestPlatform
 }
 
 pub(crate) fn storage_joining(write_join: u32) -> Storage<TestPlatform> {
-    storage_joining_filling(write_join, FIXTURE, PUTS as usize)
-}
-
-pub(crate) fn storage_joining_filling(
-    write_join: u32,
-    shape: Shape,
-    fills: usize,
-) -> Storage<TestPlatform> {
-    let mut config = sized_config((8, CHUNK_LEN, 0, 64), 4, shape);
-    config.lease_limit = config.lease_limit.max(2 * fills);
+    let mut config = sized_config((8, CHUNK_LEN, 0, 64), 4, FIXTURE);
+    config.lease_limit = config.lease_limit.max(2 * PUTS as usize);
     config.volume.write_join = write_join;
-    sharded(
-        &config,
-        super::publish_tests::BATCH_MAX,
-        &[shape.slots],
-        &[fills],
-    )
+    indexed(&config, super::publish_tests::BATCH_MAX, FIXTURE.slots)
 }
 
 fn indexed(config: &StorageConfig, batch_max: usize, slots: usize) -> Storage<TestPlatform> {

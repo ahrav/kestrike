@@ -2,9 +2,10 @@
 //! check.
 
 use std::fs;
+use std::os::unix::fs::symlink;
 use std::path::Path;
 
-use super::fixture::Fixture;
+use super::fixture::{BDF, Fixture};
 use super::host::Host;
 use super::identity::{JUDGED, Mounts};
 
@@ -129,4 +130,174 @@ fn the_table_lists_a_pin_s_mount_only_as_a_reached_mount_of_its_kind_above_the_e
         stacked,
         &[(27, "proc", BOOT, false), (28, "proc", BOOT, true)],
     );
+}
+
+#[test]
+fn a_directory_replaced_behind_the_mount_table_s_judgment_is_not_the_one_read() {
+    type Row = (
+        String,
+        fn(&Fixture, &Path),
+        fn(&Host) -> String,
+        [&'static str; 2],
+    );
+    let rows: [Row; 2] = [
+        (
+            "sys/class/iommu".to_owned(),
+            |_, _| {},
+            |host| format!("{:?}", host.guest_iommu()),
+            ["Some(true)", "Some(false)"],
+        ),
+        (
+            format!("sys/bus/pci/devices/{BDF}"),
+            |fixture, planted| {
+                let driver = fixture.host.sys.join("bus/pci/drivers/ena");
+                symlink(driver, planted.join("driver")).unwrap();
+            },
+            |host| format!("{:?}", host.driver(BDF)),
+            [r#"Some("nvme")"#, r#"Some("ena")"#],
+        ),
+    ];
+    for (directory, plant, read, [held, replacement]) in rows {
+        let fixture = Fixture::new(512);
+        fs::create_dir(fixture.host.sys.join("class/iommu/dmar0")).unwrap();
+        assert_eq!(read(&fixture.host), held, "premise: {directory}");
+        let entry = fixture.root.join(&directory);
+        let (planted, aside) = (
+            entry.with_extension("planted"),
+            entry.with_extension("aside"),
+        );
+        fs::create_dir(&planted).unwrap();
+        plant(&fixture, &planted);
+        let swap = {
+            let entry = entry.clone();
+            move |judged: &Path| {
+                if judged == entry && planted.exists() {
+                    fs::rename(&entry, &aside).unwrap();
+                    fs::rename(&planted, &entry).unwrap();
+                }
+            }
+        };
+        JUDGED.set(Some(Box::new(swap)));
+        let shown = read(&fixture.host);
+        JUDGED.set(None);
+        assert_eq!(
+            read(&fixture.host),
+            replacement,
+            "{directory}: the swap ran"
+        );
+        assert_eq!(shown, held, "{directory}");
+    }
+}
+
+#[test]
+fn the_iommu_class_reads_a_unit_or_none_and_every_other_state_as_unread() {
+    const STOCK: &str = "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n";
+    let class = |fixture: &Fixture| fixture.host.sys.join("class/iommu");
+    type Row = (&'static str, fn(&Fixture), Option<bool>);
+    let rows: [Row; 8] = [
+        ("a unit", |_| {}, Some(true)),
+        (
+            "an empty class",
+            |f| fs::remove_dir(f.host.sys.join("class/iommu/dmar0")).unwrap(),
+            Some(false),
+        ),
+        (
+            "an absent class",
+            |f| fs::remove_dir_all(f.host.sys.join("class/iommu")).unwrap(),
+            Some(false),
+        ),
+        (
+            "a cover of the class",
+            |f| f.mounts(&format!("{STOCK}tmpfs /sys/class/iommu tmpfs rw 0 0\n")),
+            None,
+        ),
+        (
+            "a cover of an absent class's directory",
+            |f| {
+                fs::remove_dir_all(f.host.sys.join("class/iommu")).unwrap();
+                f.mounts(&format!("{STOCK}tmpfs /sys/class tmpfs rw 0 0\n"));
+            },
+            None,
+        ),
+        (
+            "an unreadable table",
+            |f| fs::remove_file(f.host.proc.join("thread-self/mountinfo")).unwrap(),
+            None,
+        ),
+        (
+            "an absent class under an unreadable table",
+            |f| {
+                fs::remove_dir_all(f.host.sys.join("class/iommu")).unwrap();
+                fs::remove_file(f.host.proc.join("thread-self/mountinfo")).unwrap();
+            },
+            None,
+        ),
+        (
+            "a class whose listing fails",
+            |f| {
+                fs::remove_dir_all(f.host.sys.join("class/iommu")).unwrap();
+                fs::write(f.host.sys.join("class/iommu"), "").unwrap();
+            },
+            None,
+        ),
+    ];
+    for (state, edit, read) in rows {
+        let fixture = Fixture::new(512);
+        fs::create_dir(class(&fixture).join("dmar0")).unwrap();
+        edit(&fixture);
+        assert_eq!(fixture.host.guest_iommu(), read, "{state}");
+    }
+}
+
+#[test]
+fn the_running_host_s_sysfs_reads_as_by_name_through_a_held_object() {
+    let host = Host::system();
+    let (net, functions) = (
+        Path::new("/sys/class/net"),
+        Path::new("/sys/bus/pci/devices"),
+    );
+    let absent = Path::new("/sys/class/net/lo/no-such-attribute");
+    if [net, functions, absent]
+        .iter()
+        .any(|entry| host.kernel(entry).is_err())
+    {
+        eprintln!("not run: a mount covers sysfs on this host");
+        return;
+    }
+    let sorted = |mut names: Vec<std::ffi::OsString>| {
+        names.sort_unstable();
+        names
+    };
+    let by_name = |directory: &Path| -> Vec<_> {
+        let entries = fs::read_dir(directory).unwrap();
+        sorted(entries.map(|entry| entry.unwrap().file_name()).collect())
+    };
+    assert_eq!(host.shown_names(net).map(sorted).unwrap(), by_name(net));
+    assert_eq!(
+        host.shown_names(absent).map_err(|error| error.kind()),
+        Err(std::io::ErrorKind::NotFound)
+    );
+    let mut links = 0;
+    for function in by_name(functions) {
+        let link = functions.join(&function).join("driver");
+        let named = match fs::read_link(&link) {
+            Ok(target) => Some(target.file_name().unwrap().to_str().unwrap().to_owned()),
+            Err(_) => None,
+        };
+        links += usize::from(named.is_some());
+        assert_eq!(
+            host.driver_link(function.to_str().unwrap()),
+            Some(named),
+            "{function:?}"
+        );
+        let address = functions.join(&function).join("vendor");
+        assert_eq!(
+            host.shown_text(&address, 64).ok(),
+            fs::read_to_string(&address)
+                .ok()
+                .map(|text| text.trim().to_owned()),
+            "{function:?}"
+        );
+    }
+    eprintln!("read {links} driver links of this host");
 }
