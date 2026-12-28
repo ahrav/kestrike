@@ -558,6 +558,7 @@ entry; a directory that cannot be searched, which is one that lists an
 entry whose name ends in `.rs` and refuses the lookup of that entry for
 want of permission; a listing that fails for another reason ends the
 check with exit 2;
+a `.rs` entry that is neither a link nor a regular file, as a FIFO is;
 a `.rs` file that cannot be read, that holds a carriage return with no
 line feed behind it or that the token reader refuses; a macro, its
 definition or an invocation, whose tokens hold `mod` or a path

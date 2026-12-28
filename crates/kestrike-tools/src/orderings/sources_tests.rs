@@ -10970,6 +10970,7 @@ fn a_wrap_is_its_declaration_where_the_one_verdict_holds_and_opaque_elsewhere() 
         (made("\"loaded.inc\""), Some((":1", super::MADE)), false),
         (OTHER.to_owned(), Some(("", super::UNREAD)), false),
         (String::new(), Some(("", super::LINK)), false),
+        (String::new(), Some(("", super::SPECIAL)), false),
     ];
     for (shadow, stop, holds) in rows {
         let (_scratch, root, crate_dir) = scratch_crate("sources-verdict");
@@ -10990,6 +10991,10 @@ fn a_wrap_is_its_declaration_where_the_one_verdict_holds_and_opaque_elsewhere() 
         if construct == Some(super::LINK) {
             fs::remove_file(root.join(&place)).expect("the source is removed");
             symlink("../../loaded.rs", root.join(&place)).expect("the link is made");
+        }
+        if construct == Some(super::SPECIAL) {
+            fs::remove_file(root.join(&place)).expect("the source is removed");
+            fifo(&root.join(&place));
         }
         let read = |path: &str| match construct {
             Some(super::UNREAD) if path == place => Err(io::Error::other("the read fails")),
@@ -11059,6 +11064,92 @@ fn a_source_that_gives_no_tokens_leaves_a_wrap_no_file_where_it_can_load_another
             let read = |path: &str| read_decoded(&root, path);
             let found = super::module_file("sub::held::t", &root, &read).expect(load);
             assert_eq!(found.is_some(), holds, "{head:?}: {load}");
+        }
+    }
+}
+
+pub(crate) fn fifo(path: &Path) {
+    let made = std::process::Command::new("mkfifo").arg(path).status();
+    assert!(
+        made.is_ok_and(|status| status.success()),
+        "the FIFO is made"
+    );
+}
+
+pub(crate) fn bounded<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static) -> T {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || drop(sender.send(body())));
+    receiver
+        .recv_timeout(std::time::Duration::from_secs(60))
+        .expect("the reading waits for no writer of the FIFO")
+}
+
+#[test]
+fn a_decoded_read_gives_a_regular_file_s_text_through_a_link_and_refuses_a_special_file() {
+    let (_scratch, root, _) = scratch_crate("sources-decoded");
+    written(&root, &[("file.rs", "fn f() {}\r\n")]);
+    symlink("file.rs", root.join("link.rs")).expect("the link is made");
+    fifo(&root.join("pipe.rs"));
+    symlink("pipe.rs", root.join("piped.rs")).expect("the link is made");
+    let read = |path: &'static str| {
+        let root = root.clone();
+        bounded(move || read_decoded(&root, path).map_err(|error| error.kind()))
+    };
+    for path in ["file.rs", "link.rs"] {
+        assert_eq!(read(path), Ok("fn f() {}\r\n".to_owned()), "{path}");
+    }
+    assert_eq!(read("absent.rs"), Err(io::ErrorKind::NotFound));
+    for path in ["pipe.rs", "piped.rs"] {
+        assert_eq!(read(path), Err(io::ErrorKind::Other), "{path}");
+    }
+    let directory = read_decoded(&root, "crates").expect_err("a directory");
+    let before = fs::read_to_string(root.join("crates")).expect_err("a directory");
+    assert_eq!(directory.raw_os_error(), before.raw_os_error());
+    assert_eq!(directory.to_string(), before.to_string());
+}
+
+#[test]
+fn a_crate_root_that_is_a_special_file_is_refused_by_name_beside_its_regular_control() {
+    let place = |name: &str| format!("{}/{name}", super::CRATE);
+    let leaf = place("held.rs");
+    for name in ["mod.rs", "lib.rs", "main.rs"] {
+        for special in [false, true] {
+            let (scratch, root, crate_dir) = scratch_crate("sources-special-root");
+            let files = [
+                ("mod.rs", "#[cfg(test)]\nmod held;\n"),
+                ("main.rs", "fn main() {}\n"),
+                ("held.rs", ""),
+            ];
+            written(&crate_dir, &files);
+            if special {
+                fs::remove_file(crate_dir.join(name)).expect("the root is removed");
+                fifo(&crate_dir.join(name));
+            }
+            let included = leaf.clone();
+            let (found, source) = bounded(move || {
+                let read = |path: &str| read_decoded(&root, path);
+                let source = super::module_file("held::t", &root, &read);
+                let found = stopped(&root, &included);
+                drop(scratch);
+                (found, source)
+            });
+            let row = format!("{name}: {special}");
+            let (production, excluded, refusals, stop) = found;
+            let listed = |lists: bool| Vec::from_iter(lists.then(|| leaf.clone()));
+            assert_eq!(production, listed(special && name != "mod.rs"), "{row}");
+            assert_eq!(excluded, listed(!special), "{row}");
+            let line = line_of_stop(&place(name), super::SPECIAL);
+            assert_eq!(stop, special.then_some(line), "{row}");
+            assert_eq!(refusals.len(), usize::from(special), "{row}: {refusals:?}");
+            let refusal = format!("{} cannot be read to classify {leaf}: ", place(name));
+            assert!(refusals.iter().all(|message| message.starts_with(&refusal)));
+            let found = !special || name == "main.rs";
+            let source = source.expect("no path leaves the checkout");
+            assert_eq!(
+                source,
+                found.then(|| (leaf.clone(), String::new())),
+                "{row}"
+            );
         }
     }
 }

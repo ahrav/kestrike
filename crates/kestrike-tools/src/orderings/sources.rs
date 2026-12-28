@@ -41,7 +41,7 @@
 //! each named as a directory that cannot be listed; a directory that lists an entry whose name
 //! ends in `.rs` and returns `PermissionDenied` on lookup, named as a
 //! directory that cannot be
-//! searched; a `.rs` file that cannot be read, that holds a
+//! searched; a `.rs` entry that is no regular file; a `.rs` file that cannot be read, that holds a
 //! lone `\r` or that the token reader refuses; a macro whose tokens hold `mod` or a path
 //! attribute, except the one definition of [`WRAPPER`] and its calls as told below, and the word
 //! `macro`; the name [`WRAPPER`] elsewhere than at the head of that definition and of those calls;
@@ -126,7 +126,8 @@ use super::sites::{
 };
 use crate::classes::{SPACE, WORD, bounded_iter, compiled, is_word};
 use crate::genmc::{
-    INCLUDED, WALK_DEPTH, check_names, is_file, no_nul, read_decoded, under_target, walk,
+    INCLUDED, WALK_DEPTH, check_names, is_file, no_nul, read_decoded, sources::read_regular,
+    under_target, walk,
 };
 use crate::json::{Text, Value};
 use crate::paths::{
@@ -2293,7 +2294,7 @@ fn workers() -> usize {
 
 /// `surveyed` lists the crate's source directory under `tree` once with [`seen`] and reads each
 /// regular file whose name ends in `.rs` once: it calls `read` with the path relative to `tree`, or
-/// `fs::read_to_string` on the source path when the relative path contains invalid UTF-8.
+/// [`read_regular`] on the source path when the relative path contains invalid UTF-8.
 /// `surveyed` checks a symbolic link whose name ends in `.rs` for confinement to `tree` and skips
 /// the read through it. It reads a target the walk lists separately as a regular `.rs` file. A source
 /// whose text holds a path attribute is a path holder. [`judged`] gives each source's [`Held`]
@@ -2308,7 +2309,8 @@ fn workers() -> usize {
 /// which leaves the source directory unlisted; a directory whose listing returns
 /// `PermissionDenied`, that holds an entry whose type cannot be read, or that refuses the lookup
 /// of a `.rs` entry it lists; the crate's source directory when its metadata lookup fails with an
-/// error other than `NotFound`; a source whose read fails with an error that `Outside::of` does
+/// error other than `NotFound`; a `.rs` entry that is neither a link nor a regular file; a source whose
+/// read fails with an error that `Outside::of` does
 /// not recognize, or that holds a lone `\r`; a judged path attribute that stands inside an inline
 /// module, whose target's name does not end in `.rs`, or whose target [`aimed`] places outside
 /// the crate's source directory; an `include!` that is neither a splice of [`Declarations::splices`]
@@ -2363,19 +2365,24 @@ fn surveyed(tree: &Path, root: &Path, read: Reader<'_>, workers: usize) -> io::R
             continue;
         }
         within(tree, &path).map_err(Outside::into_error)?;
-        if link || !is_file(&path)? {
+        if link {
+            continue;
+        }
+        if !is_file(&path)? {
+            open = true;
+            stops.push((path, 0, SPECIAL));
             continue;
         }
         let relative = path.strip_prefix(tree).unwrap_or(&path);
         let text = match relative.to_str() {
             Some(relative) => read(relative),
-            None => fs::read_to_string(&path),
+            None => read_regular(&path),
         };
         let text = match text {
             Ok(text) => text,
             Err(error) if Outside::of(&error).is_some() => return Err(error),
             Err(_) => {
-                open |= fs::read_to_string(&path).map_or(true, |text| may_define(relative, &text));
+                open |= read_regular(&path).map_or(true, |text| may_define(relative, &text));
                 stops.push((path, 0, UNREAD));
                 continue;
             }
@@ -2552,6 +2559,7 @@ const LINK: &str = "a symbolic link";
 const HIDDEN: &str = "a directory that cannot be listed";
 const UNSEARCHED: &str = "a directory that cannot be searched";
 const UNREAD: &str = "a source that cannot be read";
+const SPECIAL: &str = "a source that is no regular file";
 const RETURN: &str = "a source that holds a carriage return with no line feed behind it";
 const REFUSED: &str = "a source that the token reader refuses";
 const MADE: &str = "a macro whose tokens hold `mod` or a path attribute";
