@@ -623,8 +623,8 @@ labels! {
 }
 
 labels! {
-    /// The kind of a checkpoint slot's first damage, which outranks the rest: a unit's record header, its chunk
-    /// checksum, its content, unit 0's unit count, or a unit the device could not read.
+    /// The kind of a checkpoint slot's first damage: a unit's record header, its chunk checksum, its content, unit 0's
+    /// unit count, or a unit the device could not read.
     Damage, DAMAGES, [Header, Chunk, Content, Units, Unread]
 }
 
@@ -2694,8 +2694,9 @@ fn take_fields<const N: usize>(e: &[u8; N], out: &mut VolumeEntry) -> Result<(),
 }
 
 /// The retention account in `bytes`. An absent account uses the all-zero encoding. A present account's first damage
-/// matches its unit counts: no damage with no failed or unread unit, `Unread` with unread units and no failed one,
-/// `Header`, `Chunk` and `Units` with a failed unit, and `Content` with any counts.
+/// matches its unit counts: `None` requires `failed_units == 0` and `unread_units == 0`. `Unread` requires
+/// `unread_units > 0`, and at `ENTRY_9` and `ENTRY_10` also `failed_units == 0`. `Header`, `Chunk` and `Units`
+/// require `failed_units > 0`. `Content` accepts any counts.
 #[inline(always)]
 fn take_retention<const N: usize>(
     bytes: &[u8; RETENTION],
@@ -2727,7 +2728,7 @@ fn take_retention<const N: usize>(
     field(match first_damage {
         None => (failed_units | unread_units) == 0,
         Some(Damage::Content) => true,
-        Some(Damage::Unread) => (failed_units == 0) & (unread_units != 0),
+        Some(Damage::Unread) => (unread_units != 0) & (N == ENTRY_11 || failed_units == 0),
         Some(Damage::Header | Damage::Chunk | Damage::Units) => failed_units != 0,
     })?;
     let retention = Retention {
