@@ -584,6 +584,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             if !hold && self.hold_due(tick.view, records) {
                 return self.latch(gate, (&receipt, lost || kept), budget);
             }
+            let whole = judged.health == Some(Health::Available);
+            if receipt.released && receipt.phase != Phase::Issued && !hold && !whole {
+                return (Verdict::Wait(Reason::Unconfirmed), None);
+            }
             let ended = (&receipt, alone, hold);
             return self.conclude(gate, tick, (shard, target), ended, budget, effects);
         }
@@ -632,7 +636,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             }
         };
         let kept = self.loss_kept(shard, records);
-        let beside = if lost { others } else { 0 };
+        let beside = (if lost { others } else { 0 }, lost || kept);
         // ABANDON-OWED
         if (self.owed.get(&shard)).is_some_and(|owing| owing.stands(records)) {
             return self.abandon(gate, (shard, target), (&receipt, volume, beside), budget);
@@ -665,7 +669,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         gate: &StandbyGate,
         tick: &mut Tick<'_>,
         (shard, target, host): (Shard, Target, Option<Host>),
-        (receipt, volume, beside): (&Receipt, VolumeId, usize),
+        (receipt, volume, beside): (&Receipt, VolumeId, (usize, bool)),
         budget: &mut Budget<'_>,
         effects: &mut (impl Attacher + ControlPlane + Provider),
     ) -> (Verdict, Option<Replaced>) {
@@ -1342,7 +1346,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         &mut self,
         (gate, bar): (&StandbyGate, Option<&OperatorRelease>),
         at: (Shard, Target),
-        observed: (&Receipt, VolumeId, usize),
+        observed: (&Receipt, VolumeId, (usize, bool)),
         budget: &mut Budget<'_>,
     ) -> (Verdict, Option<Replaced>) {
         if let Err(verdict) = self.bar_seal(gate, bar, at) {
@@ -1387,8 +1391,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 )
             }
             Phase::Created(volume) => {
-                let observed = (receipt, volume, 0);
-                self.abandon_over(gate, (shard, target), observed, (true, hold), budget)
+                let observed = (receipt, volume, (0, hold));
+                self.abandon_over(gate, (shard, target), observed, true, budget)
             }
         }
     }
@@ -2364,18 +2368,18 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         &mut self,
         gate: &StandbyGate,
         at: (Shard, Target),
-        observed: (&Receipt, VolumeId, usize),
+        observed: (&Receipt, VolumeId, (usize, bool)),
         budget: &mut Budget<'_>,
     ) -> (Verdict, Option<Replaced>) {
-        self.abandon_over(gate, at, observed, (false, false), budget)
+        self.abandon_over(gate, at, observed, false, budget)
     }
 
     fn abandon_over(
         &mut self,
         gate: &StandbyGate,
         (shard, target): (Shard, Target),
-        (observed, volume, others): (&Receipt, VolumeId, usize),
-        (finishes, hold): (bool, bool),
+        (observed, volume, (others, lost)): (&Receipt, VolumeId, (usize, bool)),
+        finishes: bool,
         budget: &mut Budget<'_>,
     ) -> (Verdict, Option<Replaced>) {
         if observed.attempt == u32::MAX {
@@ -2400,7 +2404,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 Err(verdict) => return (verdict, None),
             },
         };
-        match (self.reconciler).abandon(gate, shard, observed, &retired, others, hold) {
+        match (self.reconciler).abandon(gate, shard, observed, &retired, others, lost) {
             Ok(_) => {
                 self.owed.remove(&shard);
                 (Verdict::Advance, Some(Replaced::Abandoned))
@@ -2422,10 +2426,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         &mut self,
         gate: &StandbyGate,
         at: (Shard, Target),
-        observed: (&Receipt, VolumeId, usize),
+        observed: (&Receipt, VolumeId, (usize, bool)),
         budget: &mut Budget<'_>,
     ) -> (Verdict, Option<Replaced>) {
-        self.abandon_over(gate, at, observed, (true, false), budget)
+        self.abandon_over(gate, at, observed, true, budget)
     }
 
     /// The retirement of an abandon, behind the caller's receipt read: the judgment of
