@@ -530,7 +530,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     ) -> Result<Self, (AttachError, D)> {
         let held = lent.as_ref().expect("the caller lends an authority");
         let depth = counts.depth();
-        let composed = Composed::of(storage).counted(counts);
         // Every check runs before the claim, on borrowed inputs, so a refusal hands the driver back and leaves the
         // authority lent.
         let checked = || -> Result<_, AttachError> {
@@ -540,7 +539,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             if storage.is_closed() {
                 return Err(AttachError::Closed);
             }
-            Self::plan(
+            // A torn-down storage holds no pool to compose from, so the composition is read behind that check.
+            let composed = Composed::of(storage).counted(counts);
+            let plan = Self::plan(
                 &composed,
                 &Pooled::of(arena),
                 &Driven::of(&disk),
@@ -549,26 +550,30 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 depth,
                 tick,
                 (budget, later),
-            )
+            )?;
+            Ok((plan, composed))
         };
-        let Plan {
-            read_windows,
-            write_max,
-            max_chunks,
-            max_units,
-            write_sets,
-            area,
-            mut charged,
-            warm,
-            io,
-            cells,
-            pass_run,
-            unit_copy,
-            read_share,
-            order,
-            following,
-        } = match checked() {
-            Ok(plan) => plan,
+        let (
+            Plan {
+                read_windows,
+                write_max,
+                max_chunks,
+                max_units,
+                write_sets,
+                area,
+                mut charged,
+                warm,
+                io,
+                cells,
+                pass_run,
+                unit_copy,
+                read_share,
+                order,
+                following,
+            },
+            composed,
+        ) = match checked() {
+            Ok(planned) => planned,
             Err(error) => return Err((error, disk)),
         };
         // The last read of the driver ahead of the claim. A driver answers the same limits for its whole life, so
