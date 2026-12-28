@@ -638,9 +638,9 @@ the device posted:
   (`bytes` in `crates/kestrike/src/storage/recovery/delta_replay.rs`). A
   replay keeps the publications of up to as many extents as the storage's
   largest object takes, which is one for every plan. It counts a
-  publication of more extents, keeps no entry of it and applies the records
-  around it. An earlier build held a tenure's records above one cut to the
-  room of 1,027 blocks and charged a suffix the records of that many blocks
+  publication of more extents, keeps no entry of it and supersedes by its
+  key, slot and units, and it applies the records around it. An
+  earlier build held a tenure's records above one cut to the room of 1,027 blocks and charged a suffix the records of that many blocks
   alone, while it reads every block: over a suffix of this build that holds
   more it starts warm and holds memory it did not charge, and no row of the
   format set refuses that pair.
