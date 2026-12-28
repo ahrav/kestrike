@@ -16,12 +16,12 @@ use crate::host::serve::tests::{
 use crate::host::serve::{Custody, bring_up};
 use crate::host::time_namespace::{self, Source};
 use crate::host::{Exit, HostGate, Refusal, Rerun};
-use crate::storage::device::connect::{ConnectError, Connected};
+use crate::storage::device::connect::{ConnectError, Connected, Unready};
 use crate::storage::gate_fixture::{Reserving, Ticking, arena_with, foreign, limits};
 use crate::storage::store::StoreError;
 use crate::storage::store::sim::Shared;
 use crate::storage::warm_sim::storage;
-use crate::storage::{AttachError, EngineBudget, OpenReason, SpdkAttachError};
+use crate::storage::{AttachError, EngineBudget, HostIdFailure, OpenReason, SpdkAttachError};
 
 /// The rule of ONE-CODE over `print`: each kind of refusal prints its exact text, whose first word is its code.
 fn one_code(print: impl Fn(&Cause) -> String) -> Result<(), &'static str> {
@@ -251,6 +251,59 @@ fn an_attach_error_that_names_no_driver_condition_is_the_cause_of_the_restart_it
     let locked = SpdkAttachError::DeviceLock(std::io::ErrorKind::PermissionDenied);
     let (_, cause, _) = refused_at_the_connect(Role::Restart, locked.clone());
     assert_eq!(cause, Some(Cause::Open(OpenReason::Driver(locked))));
+}
+
+/// CAUSE-KEPT for a connect that attached its driver and whose install refused: the install's attach error is
+/// the cause of the restart whose ready step fails behind it, with its exact text, and the fencer releases the
+/// attached driver for its stop. A Host Identifier command that did not end in the driver's admin timeout reads
+/// `SpdkAttachError::HostIdUnconfirmed failure=Timeout`. A readiness sample that failed carries no value, so the
+/// restart's check stays the cause there. A fencer that dropped the install's refusal would print
+/// `restart::Check::Ready failed=Failed(None)` for both.
+#[test]
+fn an_install_s_attach_error_is_the_cause_of_the_restart_whose_ready_step_it_fails() {
+    // A restart over the warm volume whose connect hands back its attached driver unready: with the install's
+    // attach error, or with none for a readiness sample that failed.
+    let unready = |install: Option<SpdkAttachError>| {
+        let log = fresh_tests::Log::default();
+        let mut local = fresh_tests::holding(&log, crate::failover::assignment_tests::record());
+        let (arena, clock, gate) = (arena_with(16, 9), Ticking::default(), HostGate::qualified());
+        let store = warm_volume_with(false).0;
+        let (disk, _control) = crate::host::fencer_tests::host(&own_holds(), own(), 1);
+        let connect = move || -> Connected<Reserving> {
+            let disk = Box::new(disk);
+            Err(match install {
+                Some(error) => ConnectError::Unready(disk, Unready::Install(error)),
+                None => ConnectError::Controller(disk),
+            })
+        };
+        let fencer = Fencer::new(&gate, connect, limits(), &arena, &clock);
+        let sources = (&mut local, &[][..], &mut Refusals::default());
+        let Recovery::Ended(ended) = traced_recovery(Role::Restart, &store, fencer, sources).0
+        else {
+            panic!("the restart acquired a tenure or waits");
+        };
+        let driver = matches!(ended.device, Release::Driver(_));
+        (ended.exit, ended.cause, ended.refusal.is_some(), driver)
+    };
+    let timed_out = SpdkAttachError::HostIdUnconfirmed(HostIdFailure::Timeout);
+    let (exit, cause, refused, driver) = unready(Some(timed_out.clone()));
+    assert!(matches!(exit, Exit::Held { .. }), "{exit:?}");
+    let cause = cause.expect("the fencer kept the install's attach error");
+    assert_eq!(cause, Cause::Open(OpenReason::Driver(timed_out)));
+    assert_eq!(
+        cause.to_string(),
+        "SpdkAttachError::HostIdUnconfirmed failure=Timeout"
+    );
+    assert!(
+        refused && driver,
+        "the restart is refused and its driver comes back"
+    );
+
+    let (exit, cause, refused, driver) = unready(None);
+    assert!(matches!(exit, Exit::Held { .. }), "{exit:?}");
+    let sample = Cause::Restart(restart::Check::Ready(Failed(None)));
+    assert_eq!(cause, Some(sample));
+    assert!(refused && driver);
 }
 
 /// CAUSE-KEPT on the fresh path, whose host-ID step refuses behind every failed connect with no cause of its own:
