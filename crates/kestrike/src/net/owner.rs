@@ -3834,40 +3834,56 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
 
     fn settle_verdict(&mut self, verdict: &Verdict<Place>, now_us: u64) -> Result<(), DropReason> {
         let place = verdict.place;
+        let lost = self.volume.is_lost();
         if !verdict.passed {
-            let status = match self.volume.is_lost() {
-                true => Status::OwnerUnavailable,
-                false => Status::IntegrityError,
-            };
-            let (requests, serve) = (&mut self.requests, &mut self.serve);
-            self.put
-                .settle_place(requests, serve, place, Err(status), now_us);
-            return Err(match verdict.checked().tagged() {
+            let reason = match verdict.checked().tagged() {
                 true => DropReason::Body,
                 false => DropReason::Unauthenticated,
-            });
+            };
+            self.settle_checked(place, Some(Err(Unsettled::frame(reason))), lost, now_us);
+            return Err(reason);
         }
-        let lost = self.volume.is_lost();
         let checked = self
             .put
             .placed(&self.requests, place)
             .map(|(packet, peer)| {
-                let frame = parse(self.crc, packet.bytes(), false).map_err(|_| DropReason::Body)?;
+                let frame = parse(self.crc, packet.bytes(), false)
+                    .map_err(|_| Unsettled::frame(DropReason::Body))?;
                 let frame = (self.ring)
                     .authenticate_checked(&frame, peer, verdict)
-                    .map_err(|_| DropReason::Unauthenticated)?;
-                frame.check_body(self.crc).map_err(|_| DropReason::Body)?;
-                let session = self.sessions.holds(&frame).ok_or(DropReason::Session)?;
+                    .map_err(|_| Unsettled::frame(DropReason::Unauthenticated))?;
+                (frame.check_body(self.crc)).map_err(|_| Unsettled::frame(DropReason::Body))?;
+                let session = (self.sessions.admit_checked(&frame)).map_err(Unsettled::session)?;
                 Ok((session, frame.header()))
             });
+        let passed = self.settle_checked(place, checked, lost, now_us);
+        match checked {
+            Some(Err(refused)) => Err(refused.reason),
+            _ => declined(passed),
+        }
+    }
+
+    /// The return value indicates whether the upload accepted the frame. Volume loss takes precedence over `checked` and ends the upload with `OwnerUnavailable`. Otherwise, a refusal with `ends == false` affects only the frame; a refusal with `ends == true` or a missing check result ends the upload with `IntegrityError`.
+    fn settle_checked(
+        &mut self,
+        place: Place,
+        checked: Option<Result<AdmittedData, Unsettled>>,
+        lost: bool,
+        now_us: u64,
+    ) -> bool {
+        let (requests, serve) = (&mut self.requests, &mut self.serve);
         let settled = match checked {
             _ if lost => Err(Status::OwnerUnavailable),
             Some(Ok((session, ref header))) => Ok((session, header)),
+            Some(Err(Unsettled { ends: false, .. })) => {
+                self.put.refuse_place(requests, serve, place, now_us);
+                return false;
+            }
             Some(Err(_)) | None => Err(Status::IntegrityError),
         };
-        let passed =
-            self.put
-                .settle_place(&mut self.requests, &mut self.serve, place, settled, now_us);
+        let passed = self
+            .put
+            .settle_place(requests, serve, place, settled, now_us);
         if passed {
             self.put.count(
                 &mut self.requests,
@@ -3878,10 +3894,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 now_us,
             );
         }
-        match checked {
-            Some(Err(reason)) => Err(reason),
-            _ => declined(passed),
-        }
+        passed
     }
 
     #[cfg(test)]
@@ -3919,8 +3932,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         now_us: u64,
     ) {
         let lost = self.volume.is_lost();
-        let mut checked: [Option<Result<AdmittedData, DropReason>>; DATA_GROUP] =
-            [None; DATA_GROUP];
+        let mut checked: [Option<Result<AdmittedData, Unsettled>>; DATA_GROUP] = [None; DATA_GROUP];
         {
             let parsed: [Option<(Frame<'_>, PeerId)>; DATA_GROUP] = std::array::from_fn(|at| {
                 let (bytes, peer) = match (&places[at], &resent[at]) {
@@ -3938,42 +3950,24 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             let pass = BodyPass(&self.ring, self.config.endpoint);
             for (at, verdict) in in_groups(&pass, &parsed).into_iter().enumerate() {
                 checked[at] = verdict.map(|verdict| {
-                    let frame = verdict.map_err(|_| DropReason::Unauthenticated)?;
-                    frame.check_body(self.crc).map_err(|_| DropReason::Body)?;
-                    let session = self.sessions.holds(&frame).ok_or(DropReason::Session)?;
+                    let frame =
+                        verdict.map_err(|_| Unsettled::frame(DropReason::Unauthenticated))?;
+                    (frame.check_body(self.crc)).map_err(|_| Unsettled::frame(DropReason::Body))?;
+                    let session =
+                        (self.sessions.admit_checked(&frame)).map_err(Unsettled::session)?;
                     Ok((session, frame.header()))
                 });
             }
         }
         for (at, resent) in resent.into_iter().enumerate() {
             if let Some(place) = places[at] {
-                let verdict = match checked[at] {
-                    _ if lost => Err(Status::OwnerUnavailable),
-                    Some(Ok((session, ref header))) => Ok((session, header)),
-                    Some(Err(_)) | None => Err(Status::IntegrityError),
-                };
-                let passed = self.put.settle_place(
-                    &mut self.requests,
-                    &mut self.serve,
-                    place,
-                    verdict,
-                    now_us,
-                );
-                if passed {
-                    self.put.count(
-                        &mut self.requests,
-                        &mut self.serve,
-                        &mut self.volume,
-                        self.receive,
-                        place.table(),
-                        now_us,
-                    );
-                }
+                let passed = self.settle_checked(place, checked[at], lost, now_us);
                 outcomes[at] = Some(match checked[at] {
-                    Some(Err(reason)) => Err(reason),
+                    Some(Err(refused)) => Err(refused.reason),
                     _ => declined(passed),
                 });
             } else if let (Some((lease, _)), Some(checked)) = (resent, checked[at]) {
+                let checked = checked.map_err(|refused| refused.reason);
                 outcomes[at] = Some(checked.and_then(|(session, header)| {
                     declined(self.put.resent(
                         &mut self.requests,
@@ -6916,6 +6910,29 @@ fn parse_reason(error: super::frame::FrameError) -> DropReason {
 }
 
 type AdmittedData = (Admitted, Header);
+
+/// When the volume is available, a refusal with `ends == true` ends the upload with `IntegrityError`; a refusal with `ends == false` affects only the frame.
+#[derive(Debug, Clone, Copy)]
+struct Unsettled {
+    reason: DropReason,
+    ends: bool,
+}
+
+impl Unsettled {
+    fn frame(reason: DropReason) -> Self {
+        Self {
+            reason,
+            ends: false,
+        }
+    }
+
+    fn session(reject: SessionReject) -> Self {
+        Self {
+            reason: DropReason::Session,
+            ends: !matches!(reject, SessionReject::Duplicate | SessionReject::Stale),
+        }
+    }
+}
 
 /// A handler's or the PUT core's acceptance, or [`DropReason::Declined`].
 fn declined(accepted: bool) -> Result<(), DropReason> {
