@@ -64,12 +64,9 @@ writes the blocks and publishes, and the restart opens from the store's record, 
 acknowledges its fills, replaces and invalidations, which a restart with the journal closed refuses for the
 history. A fill of a phase of fills that the journal refuses is offered again at each later turn, as a fill
 of the load is. RECORD states journal, store, journal_opening and journal_phases as that command's RECORD
-does, with the reading of a phase of fills under the phase's own name. Each turn runs the journal's pass
-stage as that command's text states it; under KESTRIKE_CELL_TURN=plan the stage stands at the turn's
-maintenance stage, whether or not that turn makes its maintenance call, and else behind the settle's store
-step. The store's record is of shared reach, so a tenure writes each block of its region once and publishes
-at most three times behind its opening: a run whose fills spend the region ends with the cut journal-full,
-as that command's does. It reads KESTRIKE_CELL_VOLUME_IOPS and
+does, with the reading of a phase of fills under the phase's own name. A tenure publishes at its opening and
+at its clean stop and at no turn between, so a run whose fills spend the journal's region ends with the cut
+journal-full, as that command's does. It reads KESTRIKE_CELL_VOLUME_IOPS and
 KESTRIKE_CELL_VOLUME_BYTES_PER_SEC as that command does and asks the host's plan for the pair, under the
 reservation limits of the bounded tenancy: a pair the plan refuses is refused in the plan's words behind both
 names, and a pair it plans gives the run the plan of those rates. For the kind ebs the constructor Plan::of

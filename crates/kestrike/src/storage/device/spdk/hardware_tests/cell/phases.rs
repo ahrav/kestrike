@@ -749,11 +749,9 @@ impl Journals {
             share_bytes: share.bytes,
             share_interval: share.interval,
         });
-        let (tenure, mut journal) = (tenure, journal);
         let opened = Reading {
             blocks: journal.blocks(tenure.volume().storage()),
             counts: journal.counts(),
-            aged_ns: journal.aged(),
         };
         self.read.phases.push((OPENED, opened));
         self.open = Some(journal);
@@ -772,12 +770,12 @@ impl Journals {
         };
         let (volume, _) = tenure.parts();
         let drained = journal.drained(rig, volume, admit);
+        let reading = Reading {
+            blocks: journal.blocks(volume.storage()),
+            counts: journal.counts(),
+        };
         if let Some((_, last)) = self.read.phases.last_mut() {
-            *last = Reading {
-                blocks: journal.blocks(volume.storage()),
-                counts: journal.counts(),
-                aged_ns: last.aged_ns.max(journal.aged()),
-            };
+            *last = reading;
         }
         live(rig, tenure, drained).map(|(tenure, ())| tenure)
     }
@@ -789,11 +787,10 @@ impl Journals {
 
     /// `read` takes the journal's reading behind `phase`.
     pub(crate) fn read(&mut self, phase: &'static str, storage: &Storage<TestPlatform>) {
-        if let Some(journal) = &mut self.open {
+        if let Some(journal) = &self.open {
             let reading = Reading {
                 blocks: journal.blocks(storage),
                 counts: journal.counts(),
-                aged_ns: journal.aged(),
             };
             self.read.phases.push((phase, reading));
         }
@@ -815,21 +812,9 @@ impl Journals {
         }
     }
 
-    /// `closed` drops the tenure's journal ahead of a stop that publishes nothing, behind the end of a pass that a turn began.
-    pub(crate) fn closed<'s, 'a, R: CellRig<'a>>(
-        &mut self,
-        rig: &mut R,
-        mut tenure: Tenure<'s, 'a, R::Disk>,
-        admit: Admit<'_>,
-    ) -> Result<Tenure<'s, 'a, R::Disk>, Cut> {
-        let Some(mut journal) = self.open.take() else {
-            return Ok(tenure);
-        };
-        let storage = tenure.volume().storage();
-        let (volume, _) = tenure.parts();
-        let mut now = || crate::storage::Platform::now_ticks(&storage.platform);
-        let ended = journal.ended(rig, volume, (&mut now, admit));
-        live(rig, tenure, ended).map(|(tenure, ())| tenure)
+    /// `closed` drops the tenure's journal ahead of a stop that publishes nothing.
+    pub(crate) fn closed(&mut self) {
+        self.open = None;
     }
 
     pub(crate) fn into_read(self) -> Journaled {
@@ -1166,9 +1151,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             until_us: Some(until),
         };
         let tenure = self.timed(rig, tenure, tape.open(), replay, Span::of("restart"))?;
-        let mut admit = admitting(&mut self.clock, plan.limit_us);
-        let tenure = self.journals.closed(rig, tenure, &mut admit)?;
-        drop(admit);
+        self.journals.closed();
         stop(rig, tenure)
     }
 
@@ -1187,9 +1170,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             ..Span::of("refill")
         };
         let tenure = self.timed(rig, tenure, tape.load(), Mode::Closed, span)?;
-        let mut admit = admitting(&mut self.clock, plan.limit_us);
-        let tenure = self.journals.closed(rig, tenure, &mut admit)?;
-        drop(admit);
+        self.journals.closed();
         stop(rig, tenure)?;
         self.now().map(|_| ())
     }

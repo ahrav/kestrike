@@ -81,15 +81,6 @@ pub(crate) struct Counts {
     pub(crate) step_ns: u64,
     pub(crate) step_unread: bool,
     pub(crate) refusals: Refusals,
-    /// The passes that reached their end, published or not.
-    pub(crate) passes_ended: u64,
-    /// The starts that the storage refused where the policy said a pass was due.
-    pub(crate) passes_refused: u64,
-    /// The blocks of the region that publications gave back: the advances of the log's recorded start.
-    pub(crate) blocks_returned: u64,
-    /// The time of the turns' pass stages on the owner's thread, in nanoseconds.
-    pub(crate) pass_ns: u64,
-    pub(crate) pass_unread: bool,
 }
 
 pub(crate) const WORDS: &str = "plan or closed";
@@ -131,8 +122,6 @@ impl Word {
 pub(crate) struct Reading {
     pub(crate) blocks: Option<u64>,
     pub(crate) counts: Counts,
-    /// The greatest age that an unpublished record reached since the reading before, in nanoseconds of the storage's clock: at each turn's pass stage, the time since the cut of the last published pass.
-    pub(crate) aged_ns: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -162,11 +151,6 @@ impl Reading {
             "fill_bytes_acknowledged": now.acked_bytes.saturating_sub(then.acked_bytes),
             "publications": now.publications.saturating_sub(then.publications),
             "passes": now.passes.saturating_sub(then.passes),
-            "passes_ended": now.passes_ended.saturating_sub(then.passes_ended),
-            "passes_refused": now.passes_refused.saturating_sub(then.passes_refused),
-            "pass_ns": (!now.pass_unread).then(|| now.pass_ns.saturating_sub(then.pass_ns)),
-            "blocks_returned": now.blocks_returned.saturating_sub(then.blocks_returned),
-            "unpublished_age_ns": self.aged_ns,
             "quarantined": now.quarantined.saturating_sub(then.quarantined),
             "store_steps": now.steps.saturating_sub(then.steps),
             "store_step_ns": (!now.step_unread).then(|| now.step_ns.saturating_sub(then.step_ns)),

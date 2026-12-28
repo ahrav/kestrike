@@ -883,15 +883,6 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         Some(unreserved(error))
     }
 
-    /// `passed` runs the journal's pass stage of the turn, and ends the run where the stage cuts. `settle` calls it behind the store step; under `planned` the caller's maintenance stage calls it.
-    pub(crate) fn passed(&mut self) {
-        if let Some(journal) = self.journal.as_deref_mut()
-            && let Err(cut) = journal.passed(self.volume)
-        {
-            self.ended.get_or_insert(cut.what);
-        }
-    }
-
     /// `began` takes a fill whose claim holds its run into flight.
     fn began(
         &mut self,
@@ -1333,9 +1324,6 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
             if let Err(cut) = stepped {
                 self.ended.get_or_insert(cut.what);
             }
-        }
-        if !self.planned {
-            self.passed();
         }
         let journaled = match self.settling.is_empty() {
             true => Some(false),
