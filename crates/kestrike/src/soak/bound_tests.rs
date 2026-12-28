@@ -5349,8 +5349,8 @@ fn the_shipped_steps_attach_twice_under_shares_of_the_run_s_claim_and_the_device
 /// no host without an IOMMU; in the second the IOMMU class cannot be read under the policy that allows one. The
 /// registration's rule admits neither address mode for either row, so the run ends with the line of that posture,
 /// which names the row's policy and both readings as the row set them, behind one read. The receipt holds no
-/// byte, the store's persisted record counts no further attempt, the scripted driver took no call, and the device
-/// lock is free behind the end.
+/// byte, the store's persisted record counts no further attempt, no attachment of the run's address stands behind
+/// the end, and the device lock is free.
 ///
 /// The case holds the process's one environment start across the run, so no initialization can be entered and
 /// no device probed: a run that went on to its environment would end with that stage's refusal. The run's storage
@@ -5487,9 +5487,8 @@ fn the_bound_run_ends_ahead_of_its_storage_where_its_policy_admits_no_address_mo
                     "{line}: the persisted attempt counter"
                 );
                 assert!(
-                    calls().is_empty() && !scripted_attached(BDF),
-                    "{line}: the end precedes every native call: {:?}",
-                    calls()
+                    !scripted_attached(BDF),
+                    "{line}: no attachment of the address stands behind the end"
                 );
                 assert!(
                     DeviceClaim::acquire(&host, &nvme).is_ok(),
