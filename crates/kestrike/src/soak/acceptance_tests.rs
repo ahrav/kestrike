@@ -3813,11 +3813,30 @@ fn the_owner_lock_refuses_a_path_through_a_proc_mount_under_a_home_behind_a_link
     std::fs::remove_dir_all(&outer).unwrap();
 }
 
+thread_local! {
+    /// The directory at or below which [`proc_below_the_mount`] reports each descriptor as procfs.
+    static PROC_MOUNT: RefCell<Option<std::path::PathBuf>> = const { RefCell::new(None) };
+}
+
+fn proc_below_the_mount(
+    held: std::os::fd::BorrowedFd<'_>,
+) -> std::io::Result<crate::bind::local_fs::Magic> {
+    use std::os::fd::AsRawFd;
+    let at = std::fs::read_link(format!("/proc/self/fd/{}", held.as_raw_fd()))?;
+    let below =
+        PROC_MOUNT.with_borrow(|mount| mount.as_ref().is_some_and(|mount| at.starts_with(mount)));
+    match below {
+        true => Ok(libc::PROC_SUPER_MAGIC),
+        false => crate::bind::local_fs::type_of(held),
+    }
+}
+
 /// Removes `base` at its end.
 fn through_a_proc_mount(base: &Path) {
     let state = state_dir(base, 0o700);
     let mount = base.join("else where");
     std::fs::create_dir_all(mount.join("self/fd")).unwrap();
+    PROC_MOUNT.set(Some(mount.clone()));
     let through = mount.join("self/fd/7");
     std::os::unix::fs::symlink(&state, &through).unwrap();
     std::os::unix::fs::symlink(&through, base.join("link")).unwrap();
@@ -3844,8 +3863,11 @@ fn through_a_proc_mount(base: &Path) {
         (through.join("mappings"), through.as_path()),
         (base.join("link/mappings"), mount.as_path()),
     ] {
+        crate::bind::STAND_IN_TYPE.set(Some(proc_below_the_mount));
+        let refused = super::bound::owner_lock_on(&mounted, &path).map(|_| ());
+        crate::bind::STAND_IN_TYPE.set(None);
         assert_eq!(
-            super::bound::owner_lock_on(&mounted, &path).map(|_| ()),
+            refused,
             Err(format!(
                 "state directory: a path that reads no entry of a proc file system: {read:?}"
             )),
@@ -5086,7 +5108,7 @@ fn a_disposition_of_sigxfsz_that_cannot_be_installed_is_the_selection_s_error_ah
         let refused = selected_behind(
             || Err(std::io::Error::from_raw_os_error(libc::EINVAL)),
             unread,
-            selector,
+            || selector.map(std::ffi::OsStr::to_os_string),
             || ran.0 = true,
             |_| ran.1 = true,
         );
@@ -5118,9 +5140,12 @@ fn each_run_starts_with_sigxfsz_ignored_by_the_process() {
                 );
             };
             default();
-            let soak = selected(std::iter::empty(), None, ignored, |_| {
-                panic!("the acceptance mode started")
-            });
+            let soak = selected(
+                std::iter::empty(),
+                || None,
+                ignored,
+                |_| panic!("the acceptance mode started"),
+            );
             assert_eq!(
                 soak.map_err(|error| error.to_string()),
                 Ok(Selected::Ran(true)),
@@ -5130,7 +5155,7 @@ fn each_run_starts_with_sigxfsz_ignored_by_the_process() {
             let selector = std::ffi::OsStr::new("2");
             let acceptance = selected(
                 std::iter::empty(),
-                Some(selector),
+                || Some(selector.to_owned()),
                 || panic!("the soak run started"),
                 |given| (given == selector, ignored()),
             );
@@ -5149,7 +5174,7 @@ fn the_clock_word_starts_neither_the_soak_nor_the_device_acceptance() {
     let mut acceptance = false;
     let clock = selected(
         std::iter::once(std::ffi::OsString::from("clock-reading")),
-        None,
+        || None,
         || {
             soak = true;
             0
@@ -5168,7 +5193,7 @@ fn the_clock_word_starts_neither_the_soak_nor_the_device_acceptance() {
             std::ffi::OsString::from("clock-reading"),
             std::ffi::OsString::from("again"),
         ],
-        None,
+        || None,
         || panic!("the soak started"),
         |_| panic!("the acceptance started"),
     )
@@ -5300,5 +5325,51 @@ fn a_sigterm_during_a_failed_start_whose_standard_error_takes_no_byte_ends_the_m
     child(
         "a_sigterm_during_a_failed_start_whose_standard_error_takes_no_byte_ends_the_mode_with_status_2",
         || stalled_start(true),
+    );
+}
+/// The one word `format-set` is selected behind the `SIGXFSZ` disposition, with no read of the selector and no
+/// start of a mode: the words' iterator finds the signal ignored at its first read, the selector and both
+/// modes panic where they are called, and the result is [`Selected::FormatSet`]. A word behind `format-set`
+/// other than `--version` and `-V`, which select the version, is refused by that word, again with no selector
+/// read, and the word `build` is refused as any word the program does not take. A `selected` that read the
+/// selector ahead of the words, or ran a mode for the word, panics here.
+#[test]
+fn the_word_format_set_is_selected_behind_the_sigxfsz_disposition_with_no_selector_read_and_no_mode()
+ {
+    child(
+        "the_word_format_set_is_selected_behind_the_sigxfsz_disposition_with_no_selector_read_and_no_mode",
+        || {
+            let ignored = || {
+                let status = std::fs::read_to_string("/proc/thread-self/status").unwrap();
+                holds(libc::SIGXFSZ, &status, "SigIgn:")
+            };
+            // SAFETY: `SIG_DFL` selects the kernel's default disposition for `SIGXFSZ` alone.
+            let set = unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_DFL) };
+            assert_ne!(set, libc::SIG_ERR);
+            assert!(
+                !ignored(),
+                "the premise: the case set SIGXFSZ to its default"
+            );
+            let read = |words: &'static [&'static str]| {
+                let words = words.iter().map(move |word| {
+                    assert!(ignored(), "a word is read behind the disposition");
+                    std::ffi::OsString::from(word)
+                });
+                let result: std::io::Result<Selected<()>> = selected(
+                    words,
+                    || panic!("the selector was read"),
+                    || panic!("the soak run started"),
+                    |_| panic!("the acceptance mode started"),
+                );
+                result.map_err(|error| error.to_string())
+            };
+            assert_eq!(read(&["format-set"]), Ok(Selected::FormatSet));
+            assert!(ignored(), "the word leaves SIGXFSZ ignored");
+            assert_eq!(
+                read(&["format-set", "check"]),
+                Ok(Selected::Refused("check".to_owned()))
+            );
+            assert_eq!(read(&["build"]), Ok(Selected::Refused("build".to_owned())));
+        },
     );
 }

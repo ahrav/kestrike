@@ -1413,40 +1413,61 @@ fn the_soak_s_attach_connects_each_nvme_and_st1_row_that_attach_refuses_and_refu
 }
 
 #[test]
-fn the_soak_s_attach_of_an_nvme_row_with_no_local_record_ends_ahead_of_the_connect_and_writes_none()
-{
+fn the_soak_s_attach_of_an_nvme_or_st1_row_with_no_local_record_ends_ahead_of_the_connect_and_writes_none()
+ {
     use crate::failover::admission::AdmissionError;
-    let bdf = "0000:ae:02.5";
-    let recorded = &RECORDED[1];
-    assert_eq!(recorded.kind, DeviceKind::Nvme, "premise: the nvme row");
-    let setup = recorded_setup(recorded, bdf);
-    let authority = setup.state.join("authority");
-    std::fs::remove_file(&authority).unwrap();
-    let mapped = setup.lock.mappings().unwrap().nvme.unwrap();
-    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
-    let mut registration = registration_tests::ready(&env, &arena);
-    SCRIPT.take();
-    script_recorded(bdf, recorded, super::super::identify_fixture::SECTORS);
-    assert!(attached().remove(bdf));
-    let held_lock = super::connect_tests::held_device_lock(&setup, bdf);
-    let ended = SpdkDisk::<Scripted>::attach_mapped(
-        setup.host(),
-        &setup.lock,
-        &crate::bind::authority_tests::Placement,
-        &mut registration,
-        CONFIG,
-        (None, &mapped, None),
-    );
-    drop(held_lock);
-    assert_eq!(
-        (ended.err(), calls()),
+    let rows = [
         (
-            Some(SpdkAttachError::Authority(AdmissionError::Record)),
-            vec![]
+            "0000:ae:02.5",
+            &RECORDED[1],
+            DeviceKind::Nvme,
+            (0x1d0f, 0xcd01),
         ),
-        "a soak attach that needs no local record connects, and one that refuses behind the device lock reads the lock the case holds"
-    );
-    assert!(!authority.exists(), "the attach writes no local record");
+        (
+            "0000:ae:02.6",
+            &RECORDED[3],
+            DeviceKind::Hdd,
+            (0x1d0f, 0x8061),
+        ),
+    ];
+    for (bdf, recorded, kind, pci) in rows {
+        assert_eq!(
+            (recorded.kind, recorded.pci),
+            (kind, pci),
+            "premise: the nvme row and the st1 row"
+        );
+        let setup = recorded_setup(recorded, bdf);
+        let authority = setup.state.join("authority");
+        std::fs::remove_file(&authority).unwrap();
+        let mapped = setup.lock.mappings().unwrap().nvme.unwrap();
+        let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+        let mut registration = registration_tests::ready(&env, &arena);
+        SCRIPT.take();
+        script_recorded(bdf, recorded, super::super::identify_fixture::SECTORS);
+        assert!(attached().remove(bdf));
+        let held_lock = super::connect_tests::held_device_lock(&setup, bdf);
+        let ended = SpdkDisk::<Scripted>::attach_mapped(
+            setup.host(),
+            &setup.lock,
+            &crate::bind::authority_tests::Placement,
+            &mut registration,
+            CONFIG,
+            (None, &mapped, None),
+        );
+        drop(held_lock);
+        assert_eq!(
+            (ended.err(), calls()),
+            (
+                Some(SpdkAttachError::Authority(AdmissionError::Record)),
+                vec![]
+            ),
+            "{kind:?} on {bdf}: a soak attach that looks for no local record, or looks for it behind the device lock, ends at the lock the case holds"
+        );
+        assert!(
+            !authority.exists(),
+            "{kind:?} on {bdf}: the attach writes no local record"
+        );
+    }
 }
 
 #[test]
