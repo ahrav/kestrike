@@ -1640,8 +1640,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let ((small, few), (large, many)) = (read(131_072), read(most));
     assert_eq!((few, many), (51, 700));
     page.states(&format!(
-        "so a checkpoint of 131,072 objects is {} bytes in {few} commands, and one of {} objects, the most \
-         that the absent `engine_bytes` admits, is {} bytes in {many} commands.",
+        "so a checkpoint of 131,072 objects is {} bytes in {few} commands, and one of {} objects, about the \
+         most under the absent `engine_bytes`, is {} bytes in {many} commands.",
         grouped(small),
         grouped(most),
         grouped(large)
