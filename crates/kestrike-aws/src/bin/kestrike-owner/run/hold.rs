@@ -23,7 +23,7 @@
 
 use std::io::Write;
 
-use kestrike::native::{Ended, EnvError, ReleaseStage, Stage, StartError, Supervisor};
+use kestrike::native::{Ended, ReleaseStage, Stage, StartError, Supervisor};
 
 use super::lines::kept_panic;
 
@@ -37,7 +37,7 @@ use super::lines::kept_panic;
 /// registration's undo.
 pub(crate) fn in_reach<R, E>(ended: &Ended<R, E>) -> bool {
     let ahead = match &ended.body {
-        Err(StartError::Environment(EnvError::Config)) => true,
+        Err(StartError::Environment(refused)) => !refused.probed(),
         Err(refused) => matches!(refused.stage(), None | Some(Stage::Arena)),
         Ok(_) => false,
     };
