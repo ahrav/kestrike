@@ -63,7 +63,7 @@ use crate::host::HostGate;
 use crate::storage::SpdkAttachError;
 use crate::storage::activation::{RECORD_LEN, UNIT};
 pub use crate::storage::device::connect::Connected;
-use crate::storage::device::connect::{ConnectError, FreshAdmission, SingleConnected};
+use crate::storage::device::connect::{ConnectError, FreshAdmission, SingleConnected, Unready};
 use crate::storage::device::{Mechanism, Supply, mechanism, serves_kind};
 use crate::storage::{
     BufferArena, Classification, CommandTable, CommandToken, Crc32c, DeviceRange, Disk,
@@ -105,6 +105,9 @@ pub struct Fencer<'a, P: Platform, D: Disk, C> {
     admit: Option<Admit<'a>>,
     built: Option<NvmeBinding>,
     admitted: Option<FreshAdmission>,
+    /// `unconfirmed` preserves the host-ID failure distinction so `ready()` can return `Ok(())` in
+    /// `Mode::Reserving` even in `State::Unready`.
+    unconfirmed: bool,
 }
 
 /// The attach's admission a single-reach fencer runs at `Device::admit`.
@@ -174,7 +177,7 @@ enum State<'a, D: Disk, C> {
     /// [`Driver::of_attach`] names one, and with the error itself otherwise, which the reserving [`Fencer::start`]
     /// reads as `Ok`, so `ready` refuses.
     Refused(SpdkAttachError),
-    /// The connect attached the driver and a readiness step failed; `ready` refuses and `release` returns the driver.
+    /// The connect attached the driver and a readiness step failed; `release` returns the driver.
     Unready(D),
     Connected {
         disk: D,
@@ -247,6 +250,7 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
             admit: None,
             built: None,
             admitted: None,
+            unconfirmed: false,
         }
     }
 
@@ -314,6 +318,7 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
             admit: Some(admit),
             built: Some(mapped.clone()),
             admitted: None,
+            unconfirmed: false,
         })
     }
 
@@ -415,7 +420,14 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
         let kept = admitted.or_else(|| self.built.clone().map(Kept::Built));
         match connect.connect(kept) {
             Ok((disk, pair)) => self.state = State::Connected { disk, pair },
-            Err(ConnectError::Controller(disk) | ConnectError::Unready(disk, _)) => {
+            Err(ConnectError::Controller(disk)) => self.state = State::Unready(*disk),
+            Err(ConnectError::Unready(disk, unready)) => {
+                self.unconfirmed = matches!(
+                    unready,
+                    Unready::Install(
+                        SpdkAttachError::HostIdUnconfirmed(_) | SpdkAttachError::HostIdMismatch
+                    )
+                );
                 self.state = State::Unready(*disk);
             }
             Err(ConnectError::Attach(error)) => {
@@ -430,6 +442,9 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
     /// Builds the table over the connected driver with one slot beyond the driver's reservation share, the least
     /// depth [`CommandTable::new`] admits. A refusal keeps the driver connected, so `release` returns it.
     fn ready(&mut self) -> Result<(), Failed> {
+        if self.unconfirmed && matches!(self.mode, Mode::Reserving { .. }) {
+            return Ok(());
+        }
         let State::Connected { disk, .. } = &self.state else {
             return Err(Failed(None));
         };
