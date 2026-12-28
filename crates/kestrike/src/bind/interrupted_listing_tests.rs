@@ -62,7 +62,7 @@ use super::fake_routes::{self, Route, Rule};
 use super::fixture::{
     ENI, ENI_BDF, ENS6_LOCAL, FakeKernel, FakeMetadata, Fixture, ROUTE_READ, spawn_quiet,
 };
-use super::host::{Fed, Kernel, Started, SysfsKernel, Unit, compared, run_once_finished};
+use super::host::{Fed, Held, Kernel, Started, SysfsKernel, Unit, compared, run_once_finished};
 use super::replay_control::lists;
 use super::tool::{self, LIMITS, Stopped};
 use super::tool_tests::{DUMP_INTERRUPTED, stop_record};
@@ -2004,7 +2004,11 @@ fn settled_through(runs: &[&str]) -> (Ended, usize) {
 /// is a string, in another number of a route, in a plain number against
 /// one of the other form, in a `flags` that holds
 /// more than strings, in another string of a next hop's flags, in
-/// another member of a next hop, in a route one of them
+/// another member of a next hop, in a route's own `onlink` or a later
+/// next hop's, in an `expires` of a next hop or inside an `encap`, in a
+/// `flags` inside an `encap` or a `linkdown` of another array member, in
+/// an `expires` or a `linkdown` flag of a link or of a rule, in a route
+/// one of them
 /// lacks, in the order of two routes, in a link's state or in a rule's
 /// device do not. A compare of the program's three lines would find each
 /// pair of the first table apart.
@@ -2022,6 +2026,14 @@ fn the_compare_of_arrays_leaves_out_a_route_s_expiry_its_link_flags_and_the_digi
     let hop = |weight: u32, flags: &str| {
         let hops =
             format!(",\"nexthops\":[{{\"dev\":\"ens5\",\"weight\":{weight},\"flags\":[{flags}]}}]");
+        listed(&[Route::to("2001:db8:5::/64").behind(&hops)])
+    };
+    // A multipath route of two next hops whose second hop's member `flags` holds `flags`.
+    let second_hop = |flags: &str| {
+        let hops = format!(
+            ",\"nexthops\":[{{\"dev\":\"ens5\",\"weight\":1,\"flags\":[]}},\
+             {{\"dev\":\"ens6\",\"weight\":1,\"flags\":[{flags}]}}]"
+        );
         listed(&[Route::to("2001:db8:5::/64").behind(&hops)])
     };
     // The fixture's links with a bridge's timer, a fraction that moves on every run, on the
@@ -2060,6 +2072,15 @@ fn the_compare_of_arrays_leaves_out_a_route_s_expiry_its_link_flags_and_the_digi
         ),
         (hop(1, "\"linkdown\""), hop(1, "")),
         (hop(1, "\"dead\",\"linkdown\""), hop(1, "")),
+        (second_hop("\"dead\",\"onlink\""), second_hop("\"onlink\"")),
+        (
+            listed(&route(",\"rtt\":1e3")),
+            listed(&route(",\"rtt\":2e3")),
+        ),
+        (
+            listed(&route(",\"rtt\":18446744073709551616")),
+            listed(&route(",\"rtt\":18446744073709551617")),
+        ),
     ];
     for (one, other) in &alike {
         assert_ne!(one, other, "premise: the two outputs differ");
@@ -2074,6 +2095,8 @@ fn the_compare_of_arrays_leaves_out_a_route_s_expiry_its_link_flags_and_the_digi
         let links = fake_links::json_numeric(&links6());
         format!("{links}{}{rules}", fake_routes::json(&[]))
     };
+    let lone =
+        |links: &str, routes: &str, rules: &str| format!("[{links}]\n[{routes}]\n[{rules}]\n");
     let other = Route::to("2001:db8:6::/64").dev("ens5");
     let both = [route(""), vec![other.clone()]].concat();
     let turned = [vec![other], route("")].concat();
@@ -2100,6 +2123,40 @@ fn the_compare_of_arrays_leaves_out_a_route_s_expiry_its_link_flags_and_the_digi
         (listed(&both), listed(&turned)),
         (first_link_down(&listed(&route(""))), listed(&route(""))),
         (rule("linkdown"), rule("dead")),
+        (listed(&flagged(&["onlink"])), listed(&flagged(&[]))),
+        (second_hop("\"onlink\""), second_hop("")),
+        (
+            listed(&route(",\"nexthops\":[{\"dev\":\"ens5\",\"expires\":7}]")),
+            listed(&route(",\"nexthops\":[{\"dev\":\"ens5\",\"expires\":6}]")),
+        ),
+        (
+            listed(&route(",\"encap\":{\"expires\":7}")),
+            listed(&route(",\"encap\":{\"expires\":6}")),
+        ),
+        (
+            listed(&route(",\"encap\":{\"flags\":[\"linkdown\"]}")),
+            listed(&route(",\"encap\":{\"flags\":[]}")),
+        ),
+        (
+            listed(&route(",\"other\":[\"linkdown\"]")),
+            listed(&route(",\"other\":[]")),
+        ),
+        (
+            lone("{\"expires\":7}", "", ""),
+            lone("{\"expires\":6}", "", ""),
+        ),
+        (
+            lone("{\"flags\":[\"linkdown\"]}", "", ""),
+            lone("{\"flags\":[]}", "", ""),
+        ),
+        (
+            lone("", "", "{\"expires\":7}"),
+            lone("", "", "{\"expires\":6}"),
+        ),
+        (
+            lone("", "", "{\"flags\":[\"linkdown\"]}"),
+            lone("", "", "{\"flags\":[]}"),
+        ),
     ];
     for (one, other) in &apart {
         for output in [one, other] {
@@ -2209,6 +2266,119 @@ fn an_output_that_is_no_array_for_each_command_is_compared_as_its_lines() {
     }
 }
 
+/// The count and the kind of a run's arrays follow the commands the run
+/// was fed, and each element counts in its array's place. One array
+/// under one `route show` command is kept without its expiry, and under
+/// `rule show` or `link show` its number counts. With the route command
+/// fed ahead of the link command the first array is the routes' and the
+/// second the links', held by `ifindex`; with the two turned, the kinds
+/// turn. The same element in the first or in the second of two arrays is
+/// another unit under another held key, for two route commands and for
+/// two link commands. Three arrays under two commands are compared as
+/// lines. A compare that told an array's kind by its place among three,
+/// or that took three arrays whatever it was fed, passes every case that
+/// feeds a capture's three commands.
+#[test]
+fn an_array_s_kind_count_and_place_follow_the_commands_a_run_was_fed() {
+    let elements = |units: &[Unit]| (units.iter()).all(|unit| matches!(unit, Unit::Element { .. }));
+    let (seven, six) = ("[{\"expires\":7}]\n", "[{\"expires\":6}]\n");
+    for command in [ROUTES_SHOWN, "rule show\n", "link show\n"] {
+        for output in [seven, six] {
+            let units = compared(output, command);
+            assert!(
+                units.len() == 1 && elements(&units),
+                "premise: {output:?} reads as one element under {command:?}"
+            );
+        }
+    }
+    assert_eq!(
+        compared(seven, ROUTES_SHOWN),
+        compared(six, ROUTES_SHOWN),
+        "one array under one route command is kept without its expiry"
+    );
+    for command in ["rule show\n", "link show\n"] {
+        assert_ne!(
+            compared(seven, command),
+            compared(six, command),
+            "the same array's number counts under {command:?}"
+        );
+    }
+    let read = |commands: &str, state: &str, expires: u32| {
+        let output =
+            format!("[{{\"expires\":{expires}}}]\n[{{\"ifindex\":5,\"operstate\":\"{state}\"}}]\n");
+        let units = compared(&output, commands);
+        assert!(
+            units.len() == 2 && elements(&units),
+            "premise: {output:?} reads as two arrays of one element each"
+        );
+        units
+    };
+    let turned = "route show table all\nlink show\n";
+    let (one, other) = (read(turned, "UP", 7), read(turned, "DOWN", 6));
+    assert_eq!(
+        one[0], other[0],
+        "the first array answers the route command"
+    );
+    assert_ne!(
+        one[1], other[1],
+        "a link's element counts whole in the second array"
+    );
+    assert_eq!(
+        (one[1].held(), other[1].held()),
+        (Held::Link(1, 5), Held::Link(1, 5)),
+        "the second array answers the link command"
+    );
+    let straight = "link show\nroute show table all\n";
+    let (one, other) = (read(straight, "UP", 7), read(straight, "DOWN", 6));
+    assert_ne!(one[0], other[0], "the first array answers the link command");
+    assert_ne!(
+        one[1].held(),
+        other[1].held(),
+        "the second array answers the route command, which holds an element whole"
+    );
+    let (ahead, behind) = ("[{\"ifindex\":5}]\n[]\n", "[]\n[{\"ifindex\":5}]\n");
+    for (commands, kind) in [
+        ("route show\nroute show\n", "a route"),
+        ("link show\nlink show\n", "a link"),
+    ] {
+        let (first, second) = (compared(ahead, commands), compared(behind, commands));
+        assert!(
+            (first.len(), second.len()) == (1, 1) && elements(&first) && elements(&second),
+            "premise: each output reads as one element under {commands:?}"
+        );
+        assert_ne!(first, second, "{kind} counts in its array's place");
+        assert_ne!(
+            first[0].held(),
+            second[0].held(),
+            "{kind} is held in its array's place"
+        );
+    }
+    let twice = compared(
+        "[{\"ifindex\":5}]\n[{\"ifindex\":5}]\n",
+        "link show\nlink show\n",
+    );
+    let held: Vec<Held<'_>> = twice.iter().map(Unit::held).collect();
+    assert_eq!(
+        held,
+        [Held::Link(0, 5), Held::Link(1, 5)],
+        "two link arrays hold one ifindex, each in its array's place"
+    );
+    let surplus = "[{\"ifindex\":5}]\n[]\n[]\n";
+    let whole = compared(surplus, SHOWS6);
+    assert!(
+        whole.len() == 1 && elements(&whole),
+        "premise: {surplus:?} reads as one element under three commands"
+    );
+    let lines: Vec<Unit> = (surplus.split('\n'))
+        .map(|line| Unit::Line(line.to_owned()))
+        .collect();
+    assert_eq!(
+        compared(surplus, turned),
+        lines,
+        "three arrays under two commands are compared as lines"
+    );
+}
+
 /// What the later of two runs that agree holds a unit of an earlier run
 /// by. A link's element that names its `ifindex` as a number is held by
 /// that number alone, so the same link in another state is held and a
@@ -2252,6 +2422,20 @@ fn a_link_is_held_by_its_ifindex_and_every_other_element_whole() {
         earlier[0].held(),
         other[0].held(),
         "a link at another index holds no link of this one"
+    );
+    let renamed = units(
+        "{\"ifindex\":5,\"ifname\":\"uplink\",\"operstate\":\"DOWN\",\"flags\":[\"NO-CARRIER\"]}",
+        down,
+        down,
+    );
+    assert_ne!(
+        earlier[0], renamed[0],
+        "premise: the two links' elements differ"
+    );
+    assert_eq!(
+        earlier[0].held(),
+        renamed[0].held(),
+        "a link under another name and with another member is held by its ifindex alone"
     );
     let unnamed = [
         (
