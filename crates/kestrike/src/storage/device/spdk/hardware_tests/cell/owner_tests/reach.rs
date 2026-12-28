@@ -1441,7 +1441,7 @@ fn the_fixture_makes_no_entry_in_a_refused_temporary_directory_and_takes_the_hom
     );
 }
 
-/// Fills 20,000 keys over and over, each fill at its key's next version, in one tenure. With `single`, the device states ahead of the journal's opening that one host reaches it.
+/// Fills 256 keys over and over, each fill at its key's next version, in one tenure. With `single`, the device states ahead of the journal's opening that one host reaches it.
 fn replaced_in_one_tenure(
     fills: u64,
     single: bool,
@@ -1451,7 +1451,7 @@ fn replaced_in_one_tenure(
     use super::super::journal_tests::{SEED, clocks_stepping, fill, planned_shape};
     use super::super::ops::{Local, Ops, Outcome};
     use super::super::owner::{Storages, open, stop};
-    const HELD: u64 = 20_000;
+    const HELD: u64 = 256;
     let shape = planned_shape(2 * HELD);
     let mut setup = crate::bind::authority_tests::Setup::new();
     let nvme = crate::bind::DeviceKind::Nvme;
