@@ -1783,6 +1783,38 @@ fn a_held_load_entry_fires_load_refused_alone_and_its_one_count_reads_zero() {
     }
 }
 
+/// The entry of a restart parked on a shard record that no host can complete on, as the host builds it for each
+/// of the two refused checks, with no tenure, sealed in one report more than the longest report window: of the
+/// report rows only `record-uncompletable` fires, once. The entry names no tenure, so no row that reads a counter
+/// of a tenure forms a series from it. The row's control holds the recovery part the host builds for the named
+/// checkpoint.
+#[test]
+fn a_restart_s_park_on_a_record_no_host_can_complete_on_pages_record_uncompletable_alone() {
+    use crate::failover::restart::Check;
+    use crate::storage::page_coverage::{FenceRefused, FencingRefusal};
+    let read = crate::host::agent::tests::record(1, crate::host::agent::tests::OWN, None);
+    let page_cap = Check::Coverage(FenceRefused::Fencing(FencingRefusal::PageCap));
+    for check in [Check::Named, page_cap] {
+        let run = crate::host::link::tests::run(7);
+        let parked = crate::host::agent::tests::parked_uncompletable(&read, check.clone(), run);
+        let entry = parked.entry.expect("the park's entry");
+        assert_eq!(entry.tenure, None, "{check:?}: the entry carries no tenure");
+        if check == Check::Named {
+            assert_eq!(
+                entry.recovery,
+                controls::record_uncompletable().fault,
+                "the control's part is the park's"
+            );
+        }
+        let (firing, _) = report_rows_firing(entry);
+        assert_eq!(
+            firing,
+            [("record-uncompletable".to_owned(), 1)],
+            "{check:?}"
+        );
+    }
+}
+
 /// The shipped row `id`, checked to read `source` over a window counted in records: the helpers below reseal what
 /// a producer published one fixture step apart, so they judge no row whose window or rate is measured in time.
 fn record_row(id: &str, source: &str) -> Value {
@@ -1982,7 +2014,7 @@ fn the_part_count_refuses_an_empty_slice() {
 fn the_shipped_catalog_validates() {
     let catalog = catalog();
     assert_eq!(validate(&catalog, &controls::names()), []);
-    assert_eq!(catalog["rows"].as_array().unwrap().len(), 95);
+    assert_eq!(catalog["rows"].as_array().unwrap().len(), 96);
     let routes = catalog["routes"].as_array().unwrap();
     assert_eq!(routes.len(), 9, "nine route classes");
 }
@@ -2039,6 +2071,7 @@ const PAGING: &[&str] = &[
     "fence-overdue",
     "shard-unserved",
     "moved-unserved",
+    "record-uncompletable",
 ];
 
 /// The rows of the shipped catalog that page are exactly the listed ones, so a row demoted to `ticket` or promoted
@@ -2161,7 +2194,6 @@ const QUIET_LABELS: &[(&str, &str, &[&str])] = &[
             "exhausted",
             "local",
             "bump",
-            "coverage",
             "stale",
             "restart",
             "predecessor",
@@ -2182,7 +2214,6 @@ const QUIET_LABELS: &[(&str, &str, &[&str])] = &[
             "read",
             "activation",
             "confirm",
-            "named",
             "fencing",
             "fence",
             "unresolved-page",
@@ -2205,7 +2236,7 @@ const QUIET_LABELS: &[(&str, &str, &[&str])] = &[
     ),
     ("report", "entries.withdrawal", &[]),
     ("status", "zones.store.alarm", &["clear"]),
-    ("report", "entries.recovery.kind", &["restart", "takeover"]),
+    ("report", "entries.recovery.kind", &["takeover"]),
     (
         "status",
         "zones.gate.state",
@@ -2229,7 +2260,7 @@ const QUIET_LABELS: &[(&str, &str, &[&str])] = &[
     (
         "report",
         "entries.phase",
-        &["starting", "held", "standby", "closing", "parked"],
+        &["starting", "held", "standby", "closing"],
     ),
     (
         "report",
@@ -2374,6 +2405,12 @@ fn filter_twins() -> Vec<(&'static str, &'static str, Value)> {
         ("owner-ended-fault", "entries.role", "standby".into()),
         ("metadata-unsupported", "entries.phase", "held".into()),
         ("first-format-held", "entries.phase", "held".into()),
+        ("record-uncompletable", "entries.phase", "held".into()),
+        (
+            "record-uncompletable",
+            "entries.recovery.kind",
+            "takeover".into(),
+        ),
     ]
 }
 

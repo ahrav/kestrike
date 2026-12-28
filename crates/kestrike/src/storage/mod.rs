@@ -854,6 +854,8 @@ mod node_list_descriptor_tests;
 mod omitted_read_custody_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod oracle_custody_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod ordered_volume_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod os;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -1277,7 +1279,7 @@ pub(crate) use recovery::SEALED_BLOCK_VERSION as RECOVERY_SEALED_VERSION;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::capture_tests::{
     ORACLES as CAPTURE_ORACLES, Standing as CaptureStanding, Stood as CaptureStood,
-    finish as finish_test_capture, mutate as capture_mutate,
+    finish as finish_test_capture, mutate as capture_mutate, pass_removed as capture_pass_removed,
     pass_standing as capture_pass_standing, recorded as capture_recorded,
 };
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -1288,8 +1290,9 @@ pub(crate) use recovery::checkpoint::READ_FORM as CHECKPOINT_READ_FORM;
 pub(crate) use recovery::checkpoint::SlotLoad;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::checkpoint::{
-    CHUNKS_REFUSED as RECOVERY_CHUNKS_REFUSED, KEEP_SUPERSEDED as RECOVERY_KEEP_SUPERSEDED,
-    OWN_PAIR as RECOVERY_OWN_PAIR, PANIC as RECOVERY_PANIC, PER_WINDOW as RECOVERY_PER_WINDOW,
+    CHUNKS_REFUSED as RECOVERY_CHUNKS_REFUSED, COUNTED as RECOVERY_COUNTED,
+    KEEP_SUPERSEDED as RECOVERY_KEEP_SUPERSEDED, OWN_PAIR as RECOVERY_OWN_PAIR,
+    PANIC as RECOVERY_PANIC, PER_WINDOW as RECOVERY_PER_WINDOW,
     REPLAY_PANIC as RECOVERY_REPLAY_PANIC, ROOM_REFUSED as RECOVERY_ROOM_REFUSED,
     SEAL_REFUSED as RECOVERY_SEAL_REFUSED, SKIP_UNCLASSIFIED as RECOVERY_SKIP_UNCLASSIFIED,
     WINDOW_PANIC as RECOVERY_WINDOW_PANIC,
@@ -1326,8 +1329,8 @@ pub(crate) use recovery::unwritten_tests::armed as unwritten_armed;
 pub use recovery::{
     AreaRefusal, CaptureConfig, CaptureEntry, CaptureError, CapturePolicy, CaptureStarted,
     EvictCause, FormatId, GuardedLoad, HostShare, LoadCause, LoadEvent, LoadLimits, LoadRefusal,
-    MetadataOutcome, Session, SessionRefusal, SideMark, Slot, TileRefusal, Unvisited, guarded_load,
-    load_guard,
+    MetadataOutcome, Session, SessionRefusal, SideList, SideMark, Slot, TileRefusal, Unvisited,
+    guarded_load, load_guard,
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::{LSN_LIMIT, LSN_READ_LIMIT, Labeled, StoreLabel};
