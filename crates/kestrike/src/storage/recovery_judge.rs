@@ -465,7 +465,7 @@ impl Generation {
             true
         };
         let bounds = (&prefix, &LIMITS);
-        let (live, report, ..) = patch(self.write, reader, bounds, first.lsn, &[suffix], read)
+        let (live, report, ..) = patch((self.write, 1), reader, bounds, first.lsn, &[suffix], read)
             .expect("the judge's limits are valid");
         report.installable().then_some(live)
     }
