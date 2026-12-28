@@ -1035,7 +1035,12 @@ const HOLD: u32 = 600;
 
 #[test]
 fn a_full_volume_of_four_sizes_gives_each_of_four_open_fills_its_run_inside_the_owner_s_hold() {
-    four_sizes_fill_a_volume_twice_over(&full_volume(FULL_UNITS, FULL_KEYS), FULL_UNITS);
+    let placed =
+        four_sizes_fill_a_volume_twice_over(&full_volume(FULL_UNITS, FULL_KEYS), FULL_UNITS);
+    assert!(
+        placed > 0,
+        "the victims of this volume leave in the policy's order, so the window makes the runs"
+    );
 }
 
 /// A payload of 48 GiB, the least that takes parts, holds eight: the first ends at unit 1,638,384, a share of
@@ -1050,10 +1055,16 @@ fn a_full_volume_of_four_sizes_in_eight_parts_keeps_a_run_for_each_of_four_open_
     let part = access.tables().extents().part_of(0);
     access.release();
     assert_eq!(part, (0, 1_638_384), "premise: eight parts");
-    four_sizes_fill_a_volume_twice_over(&storage, units);
+    let placed = four_sizes_fill_a_volume_twice_over(&storage, units);
+    assert_eq!(
+        placed, 0,
+        "the policy's victims leave a run in each part, so no window opens"
+    );
 }
 
-fn four_sizes_fill_a_volume_twice_over(storage: &Storage<TestPlatform>, units: usize) {
+/// Fills `storage` of `units` units with four sizes, four fills open at once, for twice the fills that bring the
+/// first eviction; no fill is refused inside the owner's hold. Returns the count of the window's victims.
+fn four_sizes_fill_a_volume_twice_over(storage: &Storage<TestPlatform>, units: usize) -> u64 {
     let marks = storage.domain_report().unwrap();
     assert_eq!(
         (marks.low_units, marks.retired_limit),
@@ -1117,10 +1128,7 @@ fn four_sizes_fill_a_volume_twice_over(storage: &Storage<TestPlatform>, units: u
          four sizes: {} victims, {full:?}",
         totals.evicted
     );
-    assert!(
-        totals.placed > 0,
-        "the victims of this volume leave in the policy's order, so the window makes the runs"
-    );
+    totals.placed
 }
 
 const READ_KEYS: usize = 2 * FULL_KEYS;
