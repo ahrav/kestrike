@@ -505,6 +505,8 @@ impl LocalStore {
     /// `read_settled` propagates errors from [`LocalStore::open`], [`current`], the write-back's write and sync, and
     /// [`LocalStore::named`]. It returns `InvalidData` if the record's name stops identifying the opened file
     /// before the write-back, and an error for a key in `unsynced`. On any error, `settled` excludes the key.
+    /// `read_settled` propagates `InvalidData` when [`LocalStore::renewed`] reads a record whose `(at, item)` pair
+    /// differs from the expected pair.
     fn read_settled(&mut self, key: &Key) -> io::Result<Option<Item>> {
         let kept = self.settled.remove(key);
         if self.unsynced.contains(key) {
@@ -524,7 +526,7 @@ impl LocalStore {
             #[cfg(test)]
             let back = !tests::failed_sync::planted();
             if back && !self.entered.contains(key) {
-                self.renewed(key, &file, &item)?;
+                self.renewed(key, &file, at, &item)?;
             } else {
                 if back {
                     write_slot(&file, &slot(at, &item), at)?;
@@ -541,10 +543,17 @@ impl LocalStore {
 
     /// A sync of an unchanged directory entry can succeed after a failed writeback while the entry is still off the
     /// device.
-    fn renewed(&mut self, key: &Key, file: &File, item: &Item) -> io::Result<File> {
+    ///
+    /// `renewed` publishes bytes from a single read of `file` only if their selected record matches `item` at `at`,
+    /// and returns `InvalidData` otherwise.
+    fn renewed(&mut self, key: &Key, file: &File, at: u64, item: &Item) -> io::Result<File> {
         let name = record_name(key);
-        self.cleared(&name, item);
         let bytes = Mappings::read_opened(file, RECORD_LIMIT, |_| true)?;
+        let (read_at, read) = record_in(&bytes[..])?;
+        if (read_at, &read) != (at, item) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        self.cleared(&name, item);
         let renewed = Mappings::renewed_in(&self.held, (&name, STAGING_SUFFIX), &bytes, file);
         if renewed.as_ref().is_err_and(unconfirmed) {
             self.unsynced.insert(*key);
@@ -823,9 +832,13 @@ thread_local! {
 /// the slot's item.
 fn current(file: &File) -> io::Result<(u64, Item)> {
     sync_slots(file)?;
+    record_in(file)
+}
+
+fn record_in(bytes: &(impl SlotBytes + ?Sized)) -> io::Result<(u64, Item)> {
     let mut held: Option<(u64, Item)> = None;
     for at in [0, SECOND] {
-        if let Some(item) = read_slot(file, at)?
+        if let Some(item) = read_slot(bytes, at)?
             && held
                 .as_ref()
                 .is_none_or(|(_, kept)| item.version > kept.version)
@@ -930,9 +943,9 @@ fn slot_synced(file: &File) {
 }
 
 /// The item the slot at offset `at` holds, or `None` when it holds none.
-fn read_slot(file: &File, at: u64) -> io::Result<Option<Item>> {
+fn read_slot(bytes: &(impl SlotBytes + ?Sized), at: u64) -> io::Result<Option<Item>> {
     let mut head = [0; SLOT_HEAD];
-    if !read_exact_at(file, &mut head, at)? {
+    if !bytes.filled(&mut head, at)? {
         return Ok(None);
     }
     let (mut version, mut len, mut digest) = ([0; 8], [0; 4], [0; 32]);
@@ -947,7 +960,7 @@ fn read_slot(file: &File, at: u64) -> io::Result<Option<Item>> {
     #[cfg(test)]
     headed(at);
     let mut value = vec![0; len];
-    if !read_exact_at(file, &mut value, at + SLOT_HEAD as u64)? {
+    if !bytes.filled(&mut value, at + SLOT_HEAD as u64)? {
         return Ok(None);
     }
     let item = Item { version, value };
@@ -960,6 +973,25 @@ fn read_exact_at(file: &File, buf: &mut [u8], at: u64) -> io::Result<bool> {
         Ok(()) => Ok(true),
         Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => Ok(false),
         Err(error) => Err(error),
+    }
+}
+
+trait SlotBytes {
+    fn filled(&self, buf: &mut [u8], at: u64) -> io::Result<bool>;
+}
+
+impl SlotBytes for File {
+    fn filled(&self, buf: &mut [u8], at: u64) -> io::Result<bool> {
+        read_exact_at(self, buf, at)
+    }
+}
+
+impl SlotBytes for [u8] {
+    fn filled(&self, buf: &mut [u8], at: u64) -> io::Result<bool> {
+        let held = usize::try_from(at)
+            .ok()
+            .and_then(|at| self.get(at..)?.get(..buf.len()));
+        Ok(held.map(|held| buf.copy_from_slice(held)).is_some())
     }
 }
 
@@ -1064,7 +1096,7 @@ impl Store for LocalStore {
                 // overwrites the target slot.
                 let settled = kept == Some((at, held.version));
                 let renewed = (!settled && !self.entered.contains(key))
-                    .then(|| self.renewed(key, file, &held));
+                    .then(|| self.renewed(key, file, at, &held));
                 let file = match &renewed {
                     Some(Ok(renewed)) => renewed,
                     Some(Err(_)) => return Outcome::NotCommitted(Refusal::Unsent),
@@ -2110,8 +2142,7 @@ type Named = (Shard, Host, Namespace);
 /// In order, each as the text its caller prints to its operator, since no incarnation has begun and no open
 /// line names it:
 ///
-/// 1. A mapping whose reach is not `Shared`, by the comparison the bound soak makes before it opens its store
-///    (`policy::admitted`), since a lab owner fences through
+/// 1. A mapping of reach `Instance` or `Attached`, since a lab owner fences through
 ///    reservations alone. The reach is the one the mapping's device kind and PCI identity state: the single
 ///    reach of a kind that has one, and `Shared` for every other. A `Shared` reach does not say that the
 ///    driver attaches the mapping.

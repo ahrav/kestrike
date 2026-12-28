@@ -877,11 +877,10 @@ fn invalidations_prints_the_pair_s_line_and_keeps_its_own_line_and_shortfalls_wh
     };
     let copied = copy.flags(&run, "copy", &copy.record("made-run-3"));
     let (exit, lines, said) = line(&evicting, &copied);
-    let untaped = format!(
-        "measure-composed: the run beside: the files depart from the tape, where a line past "
-    );
+    let untaped =
+        "measure-composed: the run beside: the files depart from the tape, where a line past ";
     assert!(
-        exit == Some(1) && lines == whole && said.starts_with(&untaped),
+        exit == Some(1) && lines == whole && said.starts_with(untaped),
         "this run's rows under another run name and the digest of the share at 0.00 are no run of that workload's tape: {exit:?} {lines} {said}"
     );
 

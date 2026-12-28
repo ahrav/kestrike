@@ -5,7 +5,10 @@
 //! [`probes::Declared::probes`] selects for the family. A probe's report or signal makes its case
 //! fail. A test case starts `bash scripts/tool.sh quint-check` on the same words in a Git tree of
 //! its own, whose launcher execs the test binary, and compares the exit code, standard output,
-//! standard error and every entry under the output directory with the row.
+//! standard error and every entry under the output directory with the row. Where a family's model
+//! changed behind its recording, the document's `note` names the rows written from the runner's own
+//! output over the changed model: such a row holds the runner's output as it stood and compares it
+//! with no second implementation.
 //!
 //! The tree uses the model recorded in the head, so the rows remain valid when the checkout's model
 //! changes. [`checked`] refuses a document whose head names another commit, other blobs than the
@@ -106,7 +109,7 @@ const FAMILIES: [Family; 4] = [
         name: "watermark",
         runs: include_str!("watermark_run_recorded.json"),
         declared: include_str!("../../src/quint_check/watermark_recorded.json"),
-        rows: 178,
+        rows: 191,
         recorded: FROZEN,
         over: Some(OVER),
         recorder: OVER_RECORDER,

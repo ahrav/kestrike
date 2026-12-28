@@ -33,6 +33,7 @@ use super::dma::{DmaObserved, DmaPolicy, DmaReport, IovaMode};
 use super::ena::{EnaPort, Llq, PortError, PortReading, Unclosed};
 use super::ena_reset_log_tests::dpdk_lines_leave_standard_error;
 use super::env::{EnvConfig, EnvError, Environment, Reservation, Unfinished};
+use super::frame_held_tests;
 use super::handoff::Handoff;
 use super::handoff::tests::{DEADLINE, Kept, tally};
 use super::hosted::{self, Counts, Given, Locked, Ran, Record, Streams};
@@ -60,6 +61,7 @@ use crate::storage::{
 };
 
 mod boot_mark;
+mod frame_held;
 mod runner;
 
 /// The acquisition order.
@@ -304,6 +306,8 @@ pub(super) struct Script {
     pub(super) unwritable: Cell<bool>,
     /// Whether the scripted host stands in the physical-address posture, where a case sets it: no IOMMU, with a physical address for every page. The registration's stage then expects the policy that admits that posture.
     pub(super) physical: Cell<bool>,
+    /// Whether both roads on which the kernel moves a huge page stand open on the scripted host, where a case sets it: the scripted DMA port then judges that host's own kernel files.
+    pub(super) movable: Cell<bool>,
     /// The mount table the scripted claim writes over its own, where a case sets one: `Some(None)` removes the table.
     pub(super) table: RefCell<Option<Option<String>>>,
     log: RefCell<Vec<Step>>,
@@ -546,6 +550,10 @@ impl Stages<TestPlatform> for Scripted {
         // The physical-address posture is the host's, so it stands on the scripted DMA port from the start's first read of the port on, ahead of the registration's.
         if self.script.physical.get() {
             self.fake.physical();
+        }
+        if self.script.movable.get() {
+            frame_held_tests::open(&self.host.0);
+            self.fake.over(&self.host.0);
         }
         self.observations += 1;
         DmaObserved::read(&self.fake)
@@ -1613,6 +1621,61 @@ pub(super) fn run_in_scratch(id: &str, deadline: Duration, body: impl FnOnce()) 
     }
     let removed = std::fs::remove_dir_all(&root);
     assert!(credited(id, &outcome), "{id} in a fresh child: {outcome:?}");
+    removed.unwrap_or_else(|error| panic!("remove {}: {error}", root.display()));
+}
+
+/// Runs `body`, then runs test `id` again in a fresh child. The child's mode-0777 `TMPDIR` triggers the scratch-base fallback under `HOME`. Tests that compare a fixture root's parent with the checked base can therefore detect a root created under `TMPDIR`.
+///
+/// The helper removes the child's two directories once the child is reaped, whatever its outcome. Where `ExactChild::spawn` fails or `finish` returns `Outcome::Unreaped`, a process may still use them: the helper keeps both and names their root in the panic message.
+pub(super) fn also_under_a_refused_temporary_directory(id: &str, body: impl FnOnce()) {
+    use crate::exact_child::{ExactChild, Outcome, credited, entered, is_child, report};
+    use crate::scratch::{HOME_BASE, checked, own_dir};
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    let caller = std::thread::current();
+    let declared = "the test on this thread declares another ID";
+    assert_eq!(caller.name(), Some(id), "{declared}");
+    if is_child(id) {
+        report(&entered(id));
+        return body();
+    }
+    body();
+    let user = crate::bind::fixture::euid();
+    let home = PathBuf::from(std::env::var_os("HOME").expect("premise: HOME is set"));
+    let private = home.join(HOME_BASE);
+    crate::bind::prepare_state_dir(&private, user).expect("premise: a private home fallback");
+    // `root` uses the fallback's canonical path, so `open` equals the level the check names on refusal.
+    let private = checked(&private, user).expect("premise: the home fallback passes the check");
+    let root = own_dir(&private, "refused-temp", 0o700);
+    let [open, stand_in] = ["open", "home"].map(|name| {
+        let dir = root.join(name);
+        let mut private = std::fs::DirBuilder::new();
+        private.mode(0o700).create(&dir).unwrap();
+        dir
+    });
+    std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let refused = checked(&open, user);
+    let env = [("TMPDIR", open.as_os_str()), ("HOME", stand_in.as_os_str())];
+    let within = Duration::from_secs(60);
+    let kept = || format!("its directories are kept at {}", root.display());
+    let started = ExactChild::spawn(id, &env);
+    let child = started.unwrap_or_else(|error| panic!("spawn {id}: {error}; {}", kept()));
+    let outcome = child.finish(std::time::Instant::now() + within);
+    if let Outcome::Unreaped { .. } = outcome {
+        panic!("{id} in a fresh child: {outcome:?}; {}", kept());
+    }
+    let left = std::fs::read_dir(&open).map(Iterator::count);
+    let removed = std::fs::remove_dir_all(&root);
+    assert_eq!(
+        refused,
+        Err(open),
+        "premise: the check refuses the child's temporary directory"
+    );
+    assert!(credited(id, &outcome), "{id} in a fresh child: {outcome:?}");
+    assert_eq!(
+        left.ok(),
+        Some(0),
+        "the refused temporary directory's entries"
+    );
     removed.unwrap_or_else(|error| panic!("remove {}: {error}", root.display()));
 }
 
@@ -2973,6 +3036,7 @@ fn a_dma_policy_that_admits_no_address_mode_refuses_the_start_ahead_of_every_sta
     let forbidden = StartError::Dma(DmaObserved {
         guest_iommu: Some(false),
         vfio_no_iommu: Some(true),
+        movable: None,
     });
     assert_eq!(forbidden.stage(), None);
     assert_eq!(refused, forbidden);
@@ -4250,13 +4314,16 @@ fn native_state() -> PathBuf {
 #[test]
 fn the_native_binding_s_state_directory_is_an_entry_of_the_checked_scratch_base() {
     use std::os::unix::fs::MetadataExt;
-    let state = native_state();
-    let base = crate::bind::fixture::disk_temp_base();
-    let mode = std::fs::metadata(&state).map(|entry| entry.mode());
-    let _ = std::fs::remove_dir_all(&state);
-    assert_eq!(state.parent(), Some(base.as_path()), "the case's base");
-    let mode = mode.expect("the state directory reads");
-    assert_eq!(mode & 0o077, 0, "the state directory: {mode:o}");
+    const ID: &str = "native::bringup_tests::the_native_binding_s_state_directory_is_an_entry_of_the_checked_scratch_base";
+    also_under_a_refused_temporary_directory(ID, || {
+        let state = native_state();
+        let base = crate::bind::fixture::disk_temp_base();
+        let mode = std::fs::metadata(&state).map(|entry| entry.mode());
+        let _ = std::fs::remove_dir_all(&state);
+        assert_eq!(state.parent(), Some(base.as_path()), "the case's base");
+        let mode = mode.expect("the state directory reads");
+        assert_eq!(mode & 0o077, 0, "the state directory: {mode:o}");
+    });
 }
 
 /// The process's own binding through the public entry, in a child process,
@@ -4289,6 +4356,7 @@ fn the_native_binding_refuses_a_stale_inventory_and_a_second_start_with_nothing_
                 config,
                 inventory,
                 MarkKeeper::Start(&lock),
+                None,
                 Arc::new(Recorder::new()),
                 &lines,
                 platform,

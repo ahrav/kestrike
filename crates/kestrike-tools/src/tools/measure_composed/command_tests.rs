@@ -187,6 +187,79 @@ fn with_fills(composed: &str, load: bool, reads: bool) -> String {
     lines
 }
 
+/// The line of a `fills-back` that filled `population` keys, each acknowledged at its first ask.
+fn fills_back(population: u64) -> String {
+    let causes = "\"refused\":{\"reserve CleanReserve\":40,\"reserve ObjectSlotsFull\":2,\"reserve PayloadFull\":7,\"reserve RetiredPressure\":11,\"unrepeated\":5}";
+    let bytes = format!("\"fill_bytes\":{},", 126_536 * population);
+    [
+        (
+            "\"phase\":\"fills-load\"",
+            "\"phase\":\"fills-back\"".to_owned(),
+        ),
+        ("\"acked\":900,", format!("\"acked\":{population},")),
+        (
+            "\"miss\":0,\"refused\":3}",
+            "\"miss\":0,\"refused\":0}".to_owned(),
+        ),
+        ("\"fill\":903,", format!("\"fill\":{population},")),
+        ("\"restarted\":62,", "\"restarted\":0,".to_owned()),
+        ("\"fill_bytes\":113784448,", bytes),
+        ("\"evicted\":880,", format!("\"evicted\":{population},")),
+        (causes, "\"refused\":{}".to_owned()),
+    ]
+    .iter()
+    .fold(FILLS_LOAD.to_owned(), |line, (from, to)| {
+        changed(&line, from, to)
+    })
+}
+
+/// The golden run evicts nothing in its sampled phases, as a run whose gets all hit does. A `fills-back` line behind `fills-load` shows the volume full by its own evictions.
+#[test]
+fn a_fills_back_of_the_population_stands_for_the_evictions_of_the_sampled_phases_and_another_count_is_refused()
+ {
+    let roomy = || spaced_text(&unedited().samples);
+    let led = |back: &str| Files {
+        composed: lined_behind(
+            &spaced_text(&unedited().composed),
+            2,
+            &format!("{FILLS_LOAD}{back}"),
+        ),
+        samples: roomy(),
+        ..unedited()
+    };
+    let loaded = Files {
+        composed: with_fills(&unedited().composed, true, false),
+        samples: roomy(),
+        ..unedited()
+    };
+    assert_eq!(loaded.refusal(), format!("{VOID}{UNEVICTED}"));
+    let whole = files().judged(None).unwrap();
+    assert_eq!(led(&fills_back(8)).judged(None).as_ref(), Ok(&whole));
+    let unevicted = changed(&fills_back(8), "\"evicted\":8,", "\"evicted\":0,");
+    assert_eq!(
+        led(&unevicted).refusal(),
+        format!("{VOID}phase fills-back evicted nothing")
+    );
+    for other in [7, 9] {
+        assert_eq!(
+            led(&fills_back(other)).refusal(),
+            "the composed file holds a phase fills-back of another count of acknowledged fills than the population of 8",
+            "{other} fills"
+        );
+    }
+}
+
+fn lined_behind(composed: &str, line: usize, added: &str) -> String {
+    let mut lines = String::new();
+    for (at, held) in composed.split_inclusive('\n').enumerate() {
+        lines.push_str(held);
+        if at + 1 == line {
+            lines.push_str(added);
+        }
+    }
+    lines
+}
+
 fn departs(lines: usize, departure: &str) -> String {
     format!(
         "the files depart from the tape, where a line past {lines} is the composed file's line of that number less {lines}: {departure}"
@@ -1199,8 +1272,8 @@ fn the_filled_run_s_files_give_a_record_with_its_phase_of_fills_and_no_judgment(
     );
     let load = "\"load\",\"open\":0,\"evicted\":51,\"replaces\":0,\"removals\":0,\"refused\":{},\"read_commands\":0,\"write_commands\":964,\"hit_bytes\":0,\"fill_bytes\":14492855,\"elapsed_us\":285750";
     let steady = "\"steady\",\"open\":0,\"evicted\":109,\"replaces\":39,\"removals\":13,\"refused\":{},\"read_commands\":997,\"write_commands\":643,\"hit_bytes\":15007700,\"fill_bytes\":7539225,\"elapsed_us\":3993750";
-    let saturation = "\"saturation\",\"open\":0,\"evicted\":106,\"replaces\":0,\"removals\":0,\"refused\":{},\"read_commands\":2243,\"write_commands\":525,\"hit_bytes\":33889199,\"fill_bytes\":7986592,\"elapsed_us\":1015500";
-    let fills = "\"fills-reads\",\"open\":0,\"evicted\":825,\"replaces\":0,\"removals\":0,\"refused\":{},\"read_commands\":0,\"write_commands\":3371,\"hit_bytes\":0,\"fill_bytes\":50600235,\"elapsed_us\":1001250";
+    let saturation = "\"saturation\",\"open\":0,\"evicted\":109,\"replaces\":0,\"removals\":0,\"refused\":{},\"read_commands\":2243,\"write_commands\":525,\"hit_bytes\":33889199,\"fill_bytes\":7986592,\"elapsed_us\":1015500";
+    let fills = "\"fills-reads\",\"open\":0,\"evicted\":819,\"replaces\":0,\"removals\":0,\"refused\":{},\"read_commands\":0,\"write_commands\":3371,\"hit_bytes\":0,\"fill_bytes\":50600235,\"elapsed_us\":1001250";
     assert_eq!(entries, [load, steady, saturation, fills]);
     let product = "\"shape\":null,\"shape_selected\":true,\"shape_run\":{\"queue_pairs\":8},\"shape_product\":{\"queue_pairs\":8},\"compare\":\"whole\",\"clock\":\"scripted\",\"clock_cause\":null,";
     assert_eq!(head.matches(product).count(), 1, "{head}");
@@ -1250,7 +1323,7 @@ fn the_filled_run_s_files_give_a_record_with_its_phase_of_fills_and_no_judgment(
         assert_eq!(files.recorded(&formed), Err(form(member)), "{to}");
     }
     let unevicted = Files {
-        composed: changed(&files.composed, "\"evicted\":825,", "\"evicted\":0,"),
+        composed: changed(&files.composed, "\"evicted\":819,", "\"evicted\":0,"),
         ..filled()
     };
     assert_eq!(

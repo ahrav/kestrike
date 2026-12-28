@@ -13,6 +13,7 @@ use crate::failover::zone_loop::config::{
     STANDBY_TARGET_US, STANDBYS_PER_HOST_MAX,
 };
 use crate::failover::zone_loop::tests::config as zone_tests;
+use crate::failover::zone_loop::tests::spread::Spread;
 use crate::host::config::{CLIENTS_MAX, Client, Config, ENGINE_BYTES, RESERVATION_COMMANDS};
 use crate::host::lane::Plane;
 use crate::net::ownership::Shard;
@@ -254,6 +255,38 @@ fn step_eight_of_the_activation_runbook_states_the_least_page_for_each_entry_a_k
     assert!(step.contains(&sentence), "step 8 states: {sentence}");
 }
 
+/// Of two colors each holds one role of every shard, so 111 shards take 111 places in the smaller color. By hand: 11
+/// hosts hold 110 places and 12 hold 120. 23 hosts give the smaller color 11, and so do 24 or 25 with one of its hosts
+/// lost, so one shard keeps no standby; 24 whole, and 26 with one lost, give it 12.
+#[test]
+fn the_worked_example_s_shards_each_keep_a_standby_on_the_hosts_the_sizing_page_states() {
+    let left = |hosts, colors, lost: &[u64]| {
+        let partitions = 4;
+        let zone = Spread {
+            hosts,
+            partitions,
+            colors,
+        };
+        zone.unprotected(111, lost)
+    };
+    assert_eq!(
+        (left(23, 2, &[]), left(24, 2, &[]), left(23, 3, &[])),
+        (1, 0, 0)
+    );
+    assert_eq!(
+        (left(24, 2, &[1]), left(25, 2, &[2]), left(26, 2, &[1])),
+        (1, 1, 0)
+    );
+    assert_eq!(left(24, 3, &[1]), 0);
+    let mut page = Page::read();
+    page.states(
+        "A shard's owner and its standby stand on hosts of two colors, so where the hosts have two colors each \
+         color holds one role of every shard and takes 12 hosts for the 111 shards: 24 hosts in all, or 26 to \
+         keep a standby for each shard with one host lost. Where they have three colors, 23 hosts and 24 are \
+         enough.",
+    );
+}
+
 #[test]
 fn the_sizing_page_states_the_plan_s_figures() {
     let mut page = Page::read();
@@ -330,6 +363,13 @@ fn the_sizing_page_states_the_plan_s_figures() {
         2 * super::super::removes_a_block(),
         grouped(EXTENT_PAYLOAD - 64),
         grouped(super::super::ALLOWANCE_SHARE * (full + 1))
+    ));
+    let wide = planned(&configured(1024 * GIB, 1024, EXTENT_PAYLOAD - 64, ENGINE_BYTES).unwrap());
+    let marks = wide.storage.volume().maintenance.expect("watermarks");
+    page.states(&format!(
+        "At that value the mark is {} units, of which {} are the allowance",
+        grouped(marks.low_units),
+        grouped(marks.retired_units)
     ));
 
     let example = sized(64 * GIB, most_keys(64 * GIB, 20_000), 20_000);
@@ -409,9 +449,13 @@ fn the_sizing_page_states_the_plan_s_figures() {
         crate::storage::AttachShape::SHARED_PASS.0 >> 20
     ));
     page.states(&format!(
-        "Above {} entries its paced writes alone pass the roll cap of {} seconds: above this a requested \
-         exit does not end inside its cap",
+        "Above {} entries its paced writes alone pass the roll cap of {} seconds.",
         grouped(super::super::ROLL_PASS_ENTRIES),
+        super::super::ROLL_US / 1_000_000
+    ));
+    page.states(&format!(
+        "A requested exit takes the time of the passes it meets, and its cap of {} seconds counts from the \
+         request's receipt",
         super::super::ROLL_US / 1_000_000
     ));
     let ceiling_ns = super::super::CAPTURE_CEILING_NS;
@@ -776,7 +820,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let slots = u64::from(widest.layout.entries);
     page.states(&format!(
         "A put that finds no free run for its object waits for one, {} ms at the most, and each of the owner's \
-         puts, {} on `ebs` and `hdd`, may wait at once. A client's waiting puts hold places of that client's own share, so they \
+         puts, {} on `ebs`, may wait at once. A client's waiting puts hold places of that client's own share, so they \
          refuse no put of another client. Once the first put that waits has waited {} ms, no put behind it \
          takes a free run until it has its run or ends, so a put behind it can end at its own {} ms; while \
          the owner finds no object to evict for the run, the puts behind it take free runs again. Where the pool's \
@@ -957,8 +1001,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
         caps.put.peer_puts
     ));
     page.states(&format!(
-        "At most {} writes stand open at the device at once, one for each put, under the {} write slots \
-         and the metadata slot.",
+        "At most {} writes stand open at the device at once, under the {} write slots and the metadata \
+         slot.",
         shaped.open_writes, shaped.write_commands
     ));
     let pools =
@@ -979,8 +1023,10 @@ fn the_sizing_page_states_the_plan_s_figures() {
     ));
     let charged = |kind| super::super::tests::cold_start_charge(&alone, kind);
     page.states(&format!(
-        "Inside its start's allowance an owner of one client on `hdd` charges {} bytes for the arena, a cold \
-         attach, the endpoint, the native stages and the capture's side list, where one on `ebs` charges {}.",
+        "With one client, 1,024 keys and an `object_bytes` of 253,888 on a volume of 1 GiB, an owner on \
+         `hdd` charges {} bytes inside its start's allowance for the arena, a cold attach, the endpoint, \
+         the native stages and the capture's side list, where one on `ebs` charges {}; the charge grows \
+         with `keys_max`.",
         grouped(charged(Some(DeviceKind::Hdd)) as u64),
         grouped(charged(None) as u64)
     ));
@@ -1002,8 +1048,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
     assert!((least_hdd..least_hdd + 64).all(|mib| plans(mib, DeviceKind::Hdd)));
     page.states(&format!(
         "On `hdd` the low-unit mark is {} units, so up to {} fewer objects of 253,888 bytes rest on its \
-         volume than the table above gives, and the smallest volume that plans at 1,024 keys and that \
-         `object_bytes` is {least_hdd} MiB, where {least_ebs} MiB plan on `ebs`.",
+         volume than the table above gives, and the smallest volume of whole MiB that plans at 1,024 keys \
+         and that `object_bytes` is {least_hdd} MiB, where {least_ebs} MiB plan on `ebs`.",
         grouped(hdd.2),
         (hdd.2 - ebs.2) / 63
     ));
@@ -1019,10 +1065,18 @@ fn the_sizing_page_states_the_plan_s_figures() {
         lowered(24).expect("a driver of 24 commands"),
         lowered(16).expect("a driver of 16 commands"),
     );
+    for kept in [&half, &least] {
+        assert_eq!(
+            (kept.read_buffers, kept.write_buffers),
+            (shaped.read_buffers, shaped.write_buffers),
+            "the same arena"
+        );
+    }
     page.states(&format!(
-        "Where the driver of an `hdd` device keeps {} commands, the owner serves over the same arena with a \
-         table of {}: {} reads and {} writes, {} gets and {} puts. Where it keeps {}, the table is {}: {} \
-         reads and {} writes, {} gets and {} puts.",
+        "Where the driver of an `hdd` device keeps {} commands at a transfer of 262,144 bytes, the owner \
+         serves over the same arena with a table of {}: {} reads and {} writes, {} gets and {} puts. Where \
+         it keeps {}, the table is {}: {} reads and {} writes, {} gets and {} puts. A driver that keeps \
+         fewer than 16 is refused at the start.",
         half.shape.table_depth,
         half.shape.table_depth,
         half.shape.read_commands,
@@ -1051,13 +1105,19 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(1_000)
     ));
     page.states(&format!(
-        "so where reads end at about {} a second the last of {} held puts waits close to {} ms; at fewer, \
-         every held put goes at {} ms.",
+        "so where reads end at about {} a second the last of {} held puts would wait close to {} ms, past \
+         the {} ms at which the owner ends a put, and the last of them end unpublished; at fewer, every \
+         held put goes at {} ms.",
         8,
         hdd.0.0,
         grouped(u64::from(hdd.0.0) * 1_000),
+        grouped(rotating.owner.serve.max_wait_us / 1_000),
         grouped(1_000)
     ));
+    assert!(
+        u64::from(hdd.0.0) * 1_000_000 > rotating.owner.serve.max_wait_us,
+        "the wait of the last held put passes the owner's cap on a put"
+    );
     assert_eq!(
         owner.caps.window, put.window,
         "one window for a GET and a PUT"
@@ -1135,6 +1195,19 @@ fn the_sizing_page_states_the_plan_s_figures() {
          certified end on a device of every kind. It reserves {step} blocks at a step and asks its store steps \
          {ahead} blocks ahead of each bound",
         grouped(threshold)
+    ));
+    let span = crate::storage::checkpoint::SuffixBounds::least_region() - 1;
+    page.states(&format!(
+        "A PUT is granted, and its client sends its bytes, while the journal has room ahead of its reserved end \
+         for a record of the widest body, {span} blocks, for each PUT that holds a grant and for itself, and one \
+         block more. The last {span} blocks ahead of each end of a tenure's journal therefore record removals \
+         alone. A PUT that finds that room short waits for it up to {} ms and then ends failed with none of its \
+         bytes sent; where one step of the store can record the room, the wait makes that step due. A step of \
+         {} blocks holds {} grants at once and a step of {step} blocks {}",
+        put.run_wait_us / 1_000,
+        small.step,
+        (small.step - 1) / span,
+        (step - 1) / span
     ));
     page.states(&format!(
         "A plan with a smaller region, a sizing of fewer than 256 keys, keeps {}, {} and {}",
@@ -1685,10 +1758,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
          {hosts} hosts or more at a `host_roles_max` of {HOST_ROLES_MAX}."
     ));
     let max = u64::from(HOST_ROLES_MAX);
-    let spared = hosts + u64::from((hosts - 1) * max < roles);
     page.states(&format!(
-        "{hosts} hosts leave {} roles free. To keep a standby for each shard with one host lost takes \
-         {spared}.",
+        "{hosts} hosts leave {} roles free.",
         hosts * max - roles
     ));
     let role = example.budgets;

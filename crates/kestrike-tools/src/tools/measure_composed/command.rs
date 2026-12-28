@@ -87,7 +87,10 @@ revoked, it names both counts on standard error. A phase line counts as held the
 whose lookup at the row's preparation took a lease, and as absent those whose lookup ended missing or expired;
 one whose lookup ended in another error is in neither count and shows no held key.
 A composed file holds a phase of fills as one line with no row ahead of it: fills-load directly behind the
-load's phase line and fills-reads directly behind the saturation's, each once at most. Such a line holds the
+load's phase line, fills-back directly behind fills-load and fills-reads directly behind the saturation's, each
+once at most. fills-back is the phase of a run under the planned owner's turn that fills each key of the
+population once more, into what the evictions of fills-load freed; both judge and record refuse one that
+issued or acknowledged another count of fills than the population. Such a line holds the
 members of a phase line and fill_bytes, the summed body bytes of its acknowledged fills. Its open, rows,
 history, held and absent are 0, and it counts fills alone, each ended acked or refused. Both judge and record
 refuse a phase of fills left open, one that issued another count of fills than it ended, one whose refusals
@@ -98,7 +101,8 @@ acknowledged fills holds among the fills it issued, which take the classes of th
 order from the first, and one that names another cause than reserve CleanReserve
 (no clean reserve), reserve PayloadFull (no payload), reserve ObjectSlotsFull (no slot), reserve
 RetiredPressure (retired pressure) and unrepeated (the second ask of the fill passed).
-A run is void where load, steady and saturation together evicted nothing, where a phase of fills evicted
+A run is void where load, steady and saturation together evicted nothing and no fills-back stands, whose own
+evictions show the volume full, where a phase of fills evicted
 nothing, where steady acknowledged no replace while replace_share is above 0, and where steady acknowledged no
 invalidation of a held key while invalidate_share is above 0. Both judge and record refuse a void run: they
 name each of these on standard error, print no line and exit 1.
@@ -327,7 +331,9 @@ pub struct Judged {
 
 fn void(third: &Composed, member: &Member) -> Vec<String> {
     let mut parts = Vec::new();
-    if third.phases.iter().take(3).all(|phase| phase.evicted == 0) {
+    let back = |fills: &Fills| fills.name == FillsName::Back;
+    if !third.fills.iter().any(back) && third.phases.iter().take(3).all(|phase| phase.evicted == 0)
+    {
         parts.push("load, steady and saturation evicted nothing".to_owned());
     }
     for fills in third.fills.iter().filter(|fills| fills.evicted == 0) {
@@ -605,13 +611,14 @@ pub(super) fn held(
             return stated(&format!("holds the phase {word} left open"));
         };
         let behind = match fills.name {
-            FillsName::Load => PhaseName::Steady,
+            FillsName::Load | FillsName::Back => PhaseName::Steady,
             FillsName::Reads => PhaseName::Restart,
         };
         let ahead = sampled.phase(fills.name.behind());
         let room = ahead.zip(sampled.phase(behind));
         let room = room.map(|(ahead, behind)| behind.begin_us().saturating_sub(ahead.end_us()));
-        if elapsed_us < 1_000_000 || room.is_some_and(|room| elapsed_us > room) {
+        let timed = fills.name != FillsName::Back;
+        if (timed && elapsed_us < 1_000_000) || room.is_some_and(|room| elapsed_us > room) {
             return stated(&format!(
                 "states an elapsed_us for phase {word} below one second, or above the span that the samples file leaves between the end of the phase ahead of it and the begin of the phase behind it"
             ));
@@ -621,6 +628,12 @@ pub(super) fn held(
         if ended != Some(fills.issued) || turned != Some(fills.caused) {
             return stated(&format!(
                 "counts the issued fills or the refusals of phase {word} otherwise than its ended fills: a closed phase of fills ends each fill it issued acknowledged or refused, and its refusals by cause sum to its refused fills and its restarted fills"
+            ));
+        }
+        let population = read.population_objects();
+        if fills.name == FillsName::Back && [fills.issued, fills.acked] != [population; 2] {
+            return stated(&format!(
+                "holds a phase {word} of another count of acknowledged fills than the population of {population}"
             ));
         }
         let known = |(cause, _): &&(String, u64)| PRESSURES.contains(&cause.as_str());
@@ -987,13 +1000,18 @@ fn settled(stated: &Stated<'_>, third: &Composed, read: &Workload) -> Result<(),
         3 => "saturation",
         _ => "refill",
     };
-    let fills = third.fills.iter().map(|fills| match fills.name {
-        FillsName::Load => "load",
-        FillsName::Reads => "reads",
+    let fills = third.fills.iter().filter_map(|fills| match fills.name {
+        FillsName::Load => Some("load"),
+        FillsName::Back => None,
+        FillsName::Reads => Some("reads"),
     });
     let lasted = |seconds: u64| {
         let reached = |fills: &Fills| fills.elapsed_us.is_some_and(|us| us / 1_000_000 >= seconds);
-        third.fills.iter().all(reached)
+        let timed = third
+            .fills
+            .iter()
+            .filter(|fills| fills.name != FillsName::Back);
+        timed.into_iter().all(reached)
     };
     let seconds = match (third.fills.is_empty(), stated.fills_s) {
         (true, None) => true,

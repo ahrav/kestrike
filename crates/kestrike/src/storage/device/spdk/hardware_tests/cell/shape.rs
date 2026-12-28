@@ -66,6 +66,8 @@ pub(crate) struct Values {
     pub(crate) write_buffers: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) fills: Option<u32>,
+    #[serde(skip_serializing)]
+    pub(crate) gets: Option<u32>,
 }
 
 fn is_zero(value: &u32) -> bool {
@@ -85,6 +87,7 @@ impl Values {
             read_buffers: None,
             write_buffers: None,
             fills: None,
+            gets: None,
         }
     }
 
@@ -161,6 +164,10 @@ pub(crate) fn mask_of(node: u32) -> Result<NodeMask, String> {
     NodeMask::from_nodes(&[node as usize]).ok_or_else(|| format!("node {node}"))
 }
 
+pub(crate) fn share_json(share: crate::storage::HostShare) -> Value {
+    json!({"bytes": share.bytes, "interval": share.interval, "owners": share.owners})
+}
+
 pub(crate) fn arena_pages(pools: &ValidatedBufferConfig) -> u64 {
     let page = crate::storage::os::HugepageSize::TwoMiB.bytes();
     pools.backing_len().div_ceil(page) as u64
@@ -173,6 +180,7 @@ pub(crate) struct Record {
     values: Values,
     tick: TickConfig,
     journal: Option<u64>,
+    share: Option<crate::storage::HostShare>,
 }
 
 fn whole<T>(field: &Field<'_>, high: T) -> Result<T, String>
@@ -229,6 +237,7 @@ impl Record {
                 read_buffers: None,
                 write_buffers: None,
                 fills: None,
+                gets: None,
             })
         };
         let values = read().map_err(|error: String| format!("{VARIABLE}: {error}"))?;
@@ -237,6 +246,7 @@ impl Record {
             values,
             tick: TICK,
             journal: None,
+            share: None,
         })
     }
 
@@ -246,6 +256,7 @@ impl Record {
             values: Values::absent(concurrency),
             tick: TICK,
             journal: None,
+            share: None,
         };
         Self {
             journal: Some(super::binding::paced(kind)),
@@ -290,8 +301,27 @@ impl Record {
         }
     }
 
+    pub(crate) fn hitting(&self, gets: u32) -> Self {
+        let values = Values {
+            gets: Some(gets),
+            ..self.values
+        };
+        Self {
+            values,
+            ..self.clone()
+        }
+    }
+
     pub(crate) fn tick(&self) -> TickConfig {
         self.tick
+    }
+
+    pub(crate) fn shared(self, share: Option<crate::storage::HostShare>) -> Self {
+        Self { share, ..self }
+    }
+
+    pub(crate) fn share(&self) -> Option<crate::storage::HostShare> {
+        self.share
     }
 
     pub(crate) fn json(&self) -> Value {
@@ -523,6 +553,7 @@ fn stopped(units: u32) -> OwnerFile {
         session: 0,
         captured: Captured { named, entries: 0 },
         nonce: DRY_NONCE,
+        format: None,
     }
 }
 
@@ -649,7 +680,12 @@ pub(crate) fn held(shape: &Shape, budget: usize, arena: Arena) -> Result<(), Str
 fn weighed(shape: &Shape, arena: Arena) -> Result<usize, String> {
     let read_ops = shape.values().read_ops;
     let refused = |why: String| format!("{REFUSED}: {why}");
-    if read_ops < shape.concurrency {
+    if let Some(gets) = shape.values().gets.filter(|&gets| read_ops < gets) {
+        return Err(refused(format!(
+            "read_ops {read_ops} is below the {gets} gets in flight"
+        )));
+    }
+    if shape.values().gets.is_none() && read_ops < shape.concurrency {
         let floor = shape.concurrency;
         return Err(refused(format!(
             "read_ops {read_ops} is below rates.concurrency {floor}"

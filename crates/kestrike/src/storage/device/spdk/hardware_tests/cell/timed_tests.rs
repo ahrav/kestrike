@@ -7,7 +7,9 @@ use std::time::Duration;
 
 use super::ops::{Class, Op, Ops, Outcome, Request};
 use super::owner::Cut;
-use super::timed::{Bounds, Ends, Mode, Row, Sample, Turns, counted, run};
+use super::timed::{
+    Bounds, Ends, FILLS, GETS, Mode, Places, Row, Sample, Turns, counted, placed, run,
+};
 
 /// Operations that each end `steps` steps behind their start: a get hits a key in `filled` and misses any other, and a fill adds its key.
 struct Scripted {
@@ -1978,6 +1980,7 @@ fn an_idle_turn_takes_the_loop_s_two_readings_and_adds_no_busy_time() {
         busy: 0,
         idle: 50,
         hits: 1,
+        apart: None,
     };
     assert_eq!(turns, idle);
     assert!(now.get() >= 1_000 + 50 * 100, "the idle polls took time");
@@ -2002,6 +2005,7 @@ fn a_busy_turn_reads_its_poll_its_settle_and_the_start_behind_it_to_the_microsec
         busy: 5,
         idle: 10,
         hits: 5,
+        apart: None,
     };
     assert_eq!(turns, whole);
     assert_eq!(elapsed, turns.busy_us + start, "all but the first start");
@@ -2092,5 +2096,216 @@ fn a_planted_busy_share_matches_the_thread_s_schedstat_less_its_idle_turns() {
     assert!(
         (60..=90).contains(&share_pct),
         "a busy share of {share_pct}"
+    );
+}
+
+struct Kinds {
+    steps: [u32; 2],
+    flights: Vec<(u64, Request, u32)>,
+    most: [usize; 2],
+}
+
+impl Kinds {
+    fn of(request: &Request) -> usize {
+        match request.op {
+            Op::Get => GETS,
+            Op::Fill | Op::Invalidate => FILLS,
+        }
+    }
+}
+
+impl Ops for Kinds {
+    fn start(&mut self, id: u64, request: Request) -> Option<Outcome> {
+        let kind = Self::of(&request);
+        self.flights.push((id, request, self.steps[kind]));
+        let flying = |flight: &&(u64, Request, u32)| Self::of(&flight.1) == kind;
+        self.most[kind] = self.most[kind].max(self.flights.iter().filter(flying).count());
+        None
+    }
+
+    fn poll(&mut self) {
+        for flight in &mut self.flights {
+            flight.2 -= 1;
+        }
+    }
+
+    fn settle(&mut self, ended: &mut Vec<(u64, Outcome)>) {
+        let (done, left) = (self.flights.drain(..)).partition(|flight| flight.2 == 0);
+        self.flights = left;
+        for (id, request, _) in done {
+            let outcome = match request.op {
+                Op::Get => Outcome::Hit,
+                Op::Fill | Op::Invalidate => Outcome::Acked,
+            };
+            ended.push((id, outcome));
+        }
+    }
+}
+
+const FIRST_US: u64 = 1_000;
+
+fn apart_run(
+    rows: &[Row],
+    mode: Mode,
+    steps: [u32; 2],
+    apart: Option<[usize; 2]>,
+) -> (Vec<Sample>, Turns, [usize; 2]) {
+    let mut ops = Kinds {
+        steps,
+        flights: Vec::new(),
+        most: [0; 2],
+    };
+    let now = Cell::new(FIRST_US);
+    let mut clock = || {
+        now.set(now.get() + 1);
+        Some(now.get())
+    };
+    let mut samples = Vec::new();
+    let apart = apart.map(|counts| counts.map(|count| NonZeroUsize::new(count).unwrap()));
+    let ran = placed(
+        &mut ops,
+        &mut clock,
+        (rows, &CLASSES),
+        mode,
+        (bounds(1), apart),
+        &mut kept(&mut samples),
+    );
+    let (_, turns) = ran.expect("the loop runs to its end");
+    assert!(ops.flights.is_empty(), "every operation in flight ended");
+    (samples, turns, ops.most)
+}
+
+fn paced_from(begin_us: u64) -> Mode {
+    Mode::Open {
+        begin_us,
+        until_us: None,
+    }
+}
+
+#[test]
+fn under_two_bounds_a_paced_kind_that_is_full_waits_in_its_own_order_and_the_other_kind_starts() {
+    const SLOW: u32 = 1_000;
+    let begin_us = FIRST_US + 10;
+    for (full, other) in [(Op::Fill, Op::Get), (Op::Get, Op::Fill)] {
+        let mut rows: Vec<Row> = (0..5).map(|key| row(Some(0), full, key)).collect();
+        rows.push(row(Some(50), other, 9));
+        rows.push(row(Some(60), full, 5));
+        let steps = match full {
+            Op::Get => [SLOW, 1],
+            _ => [1, SLOW],
+        };
+        let counts = match full {
+            Op::Get => [2, 8],
+            _ => [8, 2],
+        };
+        let (samples, turns, most) = apart_run(&rows, paced_from(begin_us), steps, Some(counts));
+        let of = |key: u64| *samples.iter().find(|sample| sample.key == key).unwrap();
+        let (first, lone) = (of(0), of(9));
+        assert_eq!(samples.len(), 7, "{full:?}");
+        assert!(
+            lone.start_us - lone.intended_us <= 8 && lone.end_us < first.end_us,
+            "{full:?}: the other kind's request starts at its instant, beside two of the full kind in flight and three that wait: {lone:?} {first:?}"
+        );
+        let waited: Vec<Sample> = (2..=5).map(of).collect();
+        for (at, sample) in waited.iter().enumerate() {
+            let due = begin_us + if sample.key == 5 { 60 } else { 0 };
+            assert_eq!(
+                sample.intended_us, due,
+                "{full:?}: the tape's instant stands"
+            );
+            assert!(
+                sample.start_us >= first.end_us
+                    && sample.end_us - sample.intended_us >= 2 * u64::from(SLOW),
+                "{full:?}: a request that waited starts behind an end of its kind, and its latency holds the wait: {sample:?}"
+            );
+            let behind = at == 0 || waited[at - 1].start_us <= sample.start_us;
+            assert!(
+                behind,
+                "{full:?}: its kind's order is the tape's: {waited:?}"
+            );
+        }
+        let (full_at, other_at) = match full {
+            Op::Get => (GETS, FILLS),
+            _ => (FILLS, GETS),
+        };
+        assert_eq!((most[full_at], most[other_at]), (2, 1), "{full:?}");
+        let places = turns.apart.expect("the loop ran under two bounds");
+        let idle = Places {
+            most: 1,
+            waited: 0,
+            wait_p99_us: None,
+        };
+        assert_eq!(places[other_at], idle, "{full:?}");
+        assert_eq!(
+            (places[full_at].most, places[full_at].waited),
+            (2, 4),
+            "{full:?}"
+        );
+        let stated = places[full_at].wait_p99_us.expect("four requests waited");
+        let wait = waited[2].start_us - begin_us;
+        assert!(
+            wait - 70 <= stated && stated <= wait + wait / 8,
+            "{full:?}: the longest of four waits, read in steps of an eighth: {stated} beside {wait}"
+        );
+    }
+}
+
+#[test]
+fn with_no_bounds_apart_the_loop_holds_one_count_and_states_no_places() {
+    let mut rows: Vec<Row> = (0..5).map(|key| row(Some(0), Op::Fill, key)).collect();
+    rows.push(row(Some(50), Op::Get, 9));
+    let (samples, turns, most) = apart_run(&rows, paced_from(FIRST_US + 10), [1, 1_000], None);
+    assert_eq!((samples.len(), turns.apart), (6, None));
+    assert_eq!(most, [1, 1], "one operation in flight at a time");
+    let get = samples.iter().find(|sample| sample.key == 9).unwrap();
+    assert!(
+        get.start_us - get.intended_us >= 4_000,
+        "under one count the get waits behind the fills: {get:?}"
+    );
+}
+
+#[test]
+fn under_two_bounds_a_closed_mix_follows_the_tape_and_keeps_its_share_of_each_kind() {
+    let rows: Vec<Row> = (0..100u64)
+        .map(|at| match at % 20 {
+            19 => row(None, Op::Fill, 100 + at),
+            _ => row(None, Op::Get, at),
+        })
+        .collect();
+    let until_us = FIRST_US + 60_000;
+    let cycle = Mode::Cycle { until_us };
+    let (samples, turns, most) = apart_run(&rows, cycle, [1, 400], Some([8, 2]));
+    let fills = samples
+        .iter()
+        .filter(|sample| sample.op == Op::Fill)
+        .count();
+    let all = samples.len();
+    assert!(all >= 1_000, "{all} requests started in the span");
+    assert!(
+        (fills * 100).abs_diff(all * 5) <= all,
+        "{fills} fills of {all} requests: the tape's share of 5 in 100, within 1 in 100"
+    );
+    assert_eq!(most[FILLS], 2, "the fills are the full kind");
+    assert!(most[GETS] <= 8, "{most:?}");
+    let mut started: Vec<&Sample> = samples.iter().collect();
+    started.sort_by_key(|sample| sample.start_us);
+    let ordered = started.iter().enumerate().all(|(at, sample)| {
+        let taped = rows[at % rows.len()].request;
+        (sample.op, sample.key) == (taped.op, taped.key)
+    });
+    assert!(
+        ordered,
+        "the started requests are a prefix of the tape's cycle"
+    );
+    let places = turns.apart.expect("the loop ran under two bounds");
+    let waits = [places[GETS].wait_p99_us, places[FILLS].wait_p99_us];
+    assert!(
+        waits[GETS] <= Some(16) && waits[FILLS] >= Some(300),
+        "a get waits a turn for a place and a fill for a fill's end: {places:?}"
+    );
+    let ceiling = (60_000 / 400 + 1) * 2 * 20;
+    assert!(
+        all <= ceiling,
+        "{all} requests: the gets wait for the fills' places"
     );
 }

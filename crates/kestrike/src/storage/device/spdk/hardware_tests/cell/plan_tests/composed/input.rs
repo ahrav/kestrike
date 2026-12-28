@@ -311,11 +311,15 @@ impl Composed {
     pub(super) fn held(&self, plan: &Plan) -> Result<(), String> {
         let named = |error: String| format!("KESTRIKE_CELL_WORKLOAD: {error}");
         let [charged, weights, largest, offered] = self.charged(plan)?;
-        let in_flight = u128::from(plan.shape.concurrency) + 1;
+        let in_flight = u128::from(plan.shape.filling()) + 1;
         let room = in_flight * largest;
         if u128::from(self.member.retired_units) < room {
+            let count = match plan.shape.values().fills {
+                Some(_) => "the fills in flight",
+                None => "rates.concurrency",
+            };
             return Err(named(format!(
-                "composition.retired_units: {} units are below the {room} that rates.concurrency + 1 = {in_flight} objects of the largest class's {largest} units hold",
+                "composition.retired_units: {} units are below the {room} that {count} + 1 = {in_flight} objects of the largest class's {largest} units hold",
                 self.member.retired_units
             )));
         }
@@ -356,8 +360,8 @@ impl Composed {
         watermarked(&plan.shape, false, retired_units, spare_slots)
     }
 
-    pub(super) fn spared(&mut self, fills: Fills, concurrency: u32) -> Result<(), String> {
-        let in_flight = usize::try_from(concurrency).ok();
+    pub(super) fn spared(&mut self, fills: Fills, filling: u32) -> Result<(), String> {
+        let in_flight = usize::try_from(filling).ok();
         let retired = usize::try_from(self.member.retired_units).ok();
         let spare = (in_flight.zip(retired))
             .and_then(|(in_flight, retired)| in_flight.checked_add(retired));

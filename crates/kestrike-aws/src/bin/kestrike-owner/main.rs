@@ -1,17 +1,26 @@
 //! `kestrike-owner`, the owner process of one attached cache volume on a lab host.
 //!
 //! A default build refuses every invocation with exit status 2: it prints one line on standard error, its
-//! refusal, reads no argument and no file, and opens no device, table or store. A build under the lab cfg prints
+//! refusal, reads no argument and no file, and opens no device, table or store. Ahead of the line it sets the
+//! three signals a write can be answered with ignored, by the C library's call and with no item of the kernel
+//! crate, so the status is 2 also where standard error refuses the write, as a file at its size limit does:
+//! no complete line is owed there, the stream holds none of it or a prefix of it, and standard output stays
+//! empty; where a signal's action cannot be set it writes nothing and exits 2. A pipe
+//! that takes no write holds the process. A build under the lab cfg prints
 //! the lab line first, which says that the program is a lab build, names the cfg and ends with two digests of the
 //! native patch set, the linked install's and the build's. The digests are constants of the build, which the
 //! kernel crate's `native` module states, so the line is printed with no file read. Ahead of the line a lab
 //! build sets the three signals a write can be answered with ignored, so the line is its first output and,
 //! where the three are set, no write of it ends or stops the process. The line is a notice to the
 //! reader of standard error: where its write fails, the result is dropped and the build goes on as it would
-//! behind a line that was written. A lab build then answers its arguments: it answers five words, `init` and
-//! `reset` of its lab module, `run` of its module `run` and `supervise` and `status` of its module
-//! `supervise`, and refuses every other invocation
-//! with the refusal behind its lab line and exit status 2. The serving composition of `kestrike::host` stands
+//! behind a line that was written. A lab build then answers its arguments: it answers six words, `init`,
+//! `reset` and `format-set` of its lab module, `run` of its module `run` and `supervise` and `status` of its
+//! module `supervise`, and refuses every other invocation, one with no word and `format-set` with a further
+//! word behind it among them,
+//! with a refusal of its own behind its lab line, one line that names five of the six words, and exit
+//! status 2: the
+//! default build's refusal says that the build constructs no host gate, and a lab build's `run` constructs
+//! both gates. The serving composition of `kestrike::host` stands
 //! behind the host gate and the standby gate, whose lab constructors compile under the lab cfg alone. No
 //! manifest, Cargo configuration,
 //! workflow or unit file sets that cfg, so no shipped build of this binary is an owner. On 64-bit Linux, the one
@@ -22,10 +31,14 @@
 //! Under the lab cfg the test build of this target holds the lab cases (`lab_tests`), which construct both gates
 //! from the qualification of a verified assignment, the cases of the word `run` and the cases of the words
 //! `supervise` and `status` (`supervise_tests`).
-//! Under the lab cfg the binary also answers the two words of its lab module (`lab`), `init` and `reset`, behind
-//! its lab line. The two construct no gate, serve no volume and open no device; each loads the configuration its
-//! command line names and works on the files and the store records that the lab module's documentation lists.
-//! The third word, `run` of the module `run`, runs one incarnation of an owner. It judges its command line,
+//! Under the lab cfg the binary also answers the three words of its lab module (`lab`), `init`, `reset` and
+//! `format-set`, behind its lab line. The three construct no gate, serve no volume and open no device; `init` and
+//! `reset` each load the configuration their command line names and work on the files and the store records that
+//! the lab module's documentation lists, and `format-set` prints the format set the build declares, under the
+//! SHA-256 of the regular file at `/proc/self/exe`, which on the kernel's own `/proc` is the file the kernel
+//! started, the program's executable where the program is started by that executable's path, on standard
+//! output and reads nothing else.
+//! The fourth word, `run` of the module `run`, runs one incarnation of an owner. It judges its command line,
 //! the configuration that line names, that configuration's key file and the values its start is planned from,
 //! reads the mark of the boot under the state directory's owner lock, constructs both gates from the
 //! qualification of the state directory's verified assignment, and serves the volume of its mappings through
@@ -55,9 +68,9 @@ mod supervise;
 #[cfg(all(test, kestrike_lab))]
 mod supervise_tests;
 
-/// The refusal's line: the one line a default build prints, and the line a build under the lab cfg prints behind
-/// its lab line.
-/// A lab build that answers one of its five words prints no refusal.
+/// The refusal's line: the one line a default build prints. A build under the lab cfg prints it at no command
+/// line: `answered` gives a status for every one, and `main` returns that status ahead of the statement that
+/// writes this line.
 const REFUSAL: &str = "kestrike-owner: refused: this build constructs no host gate, so it serves no volume and opens no device, table or store";
 
 /// The first line a build under the lab cfg prints, up to the pair that ends it: the words that say the program
@@ -70,12 +83,23 @@ const REFUSAL: &str = "kestrike-owner: refused: this build constructs no host ga
 #[cfg(kestrike_lab)]
 const LAB: &str = "kestrike-owner: lab build: this binary was compiled under the cfg kestrike_lab; it stays on the lab host that built it and is no release artifact patches=";
 
+/// The lab build's refusal: the line a build under the lab cfg prints behind its lab line where its words open
+/// with none of its six lab words, a start with no word among them, or hold a word behind `format-set`. Its
+/// text names five of the six words and not `format-set`. It stands in the place of `REFUSAL`,
+/// whose words are untrue of a lab build: the word `run` of a lab build constructs both gates.
+#[cfg(kestrike_lab)]
+const UNANSWERED: &str = "kestrike-owner: refused: this lab build answers the words init, reset, run, supervise and status, and this command line opens with none of them";
+
 /// A lab build's answer to `words`, the process's words behind its name: the lab line, and behind it the status
-/// of the lab word the words open with, `init`, `reset`, `run`, `supervise` or `status`. `None` where the first
-/// word is none of the five, which the binary refuses behind the lab line.
+/// of the lab word the words open with, `init`, `reset`, `format-set`, `run`, `supervise` or `status`. Where the
+/// words open with none of the six, are none, or hold a word behind `format-set`, the answer is the lab
+/// build's refusal: the line `UNANSWERED` on
+/// standard error behind the lab line, and the lab module's status for a refused command line. The answer is
+/// `Some` for every `words`, so in a lab build `main` returns it and runs neither of the two statements behind
+/// its read of it.
 ///
 /// The three signals a write to a descriptor can be answered with are set ignored first, ahead of the lab line
-/// and of all five words (`ignore_write_signals`). `init` writes its provisioning files while it holds the
+/// and of all six words (`ignore_write_signals`). `init` writes its provisioning files while it holds the
 /// owner lock. `init` and `reset` write their lines behind the lock's release, and so does `run` its last
 /// line, but for a run whose release was held, which keeps the lock to its end. Under the lock `run` writes
 /// the lines its incarnation and its port hand to its two handoffs, whose drain threads write them, the one
@@ -85,7 +109,7 @@ const LAB: &str = "kestrike-owner: lab build: this binary was compiled under the
 /// stops a background writer. With the three ignored, a write at the limit or to the closed pipe fails as a
 /// write and one to the terminal goes through, the lab line's among them: none of the three signals ends or
 /// stops `init` or `run` under the lock or `supervise` over its child, and a word's status stands behind a
-/// line its stream refused.
+/// line its stream refused, for `format-set` the status of a set that could not be written.
 ///
 /// Where a signal's action cannot be set, the lab line is still written first and no word is tried: the line
 /// that says so goes to standard error behind the lab line and the status is the lab module's for a command
@@ -106,15 +130,32 @@ fn answered(words: &[std::ffi::OsString]) -> Option<u8> {
         let _ = writeln!(std::io::stderr().lock(), "{line}");
         return Some(lab::FAILED);
     }
-    lab::invoked(words)
-        .or_else(|| run::invoked(words))
-        .or_else(|| supervise::invoked(words))
+    let answer = match words.first().and_then(|word| word.to_str()) {
+        Some("format-set") => lab::format_set(words.iter().skip(1).cloned(), || {
+            kestrike::failover::rollout::print::word("kestrike-owner")
+        }),
+        _ => lab::invoked(words)
+            .or_else(|| run::invoked(words))
+            .or_else(|| supervise::invoked(words)),
+    };
+    Some(answer.unwrap_or_else(|| {
+        let _ = writeln!(std::io::stderr().lock(), "{UNANSWERED}");
+        lab::REFUSED
+    }))
 }
 
 fn main() -> ExitCode {
     #[cfg(kestrike_lab)]
     if let Some(status) = answered(&std::env::args_os().skip(1).collect::<Vec<_>>()) {
         return ExitCode::from(status);
+    }
+    #[cfg(not(kestrike_lab))]
+    for signal in [libc::SIGXFSZ, libc::SIGPIPE, libc::SIGTTOU] {
+        // SAFETY: `SIG_IGN` selects the kernel's ignore disposition, and the call changes the disposition of
+        // `signal` alone.
+        if unsafe { libc::signal(signal, libc::SIG_IGN) } == libc::SIG_ERR {
+            return ExitCode::from(2);
+        }
     }
     let _ = writeln!(std::io::stderr().lock(), "{REFUSAL}");
     ExitCode::from(2)

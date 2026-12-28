@@ -143,11 +143,17 @@ impl<O: Ops> Ops for Traced<'_, O> {
 }
 
 /// Runs `rows` as one closed section with one request in flight, on a clock that reads `first_us` and `read_us` more at each later reading.
-fn drive(
+fn drive(ops: &mut impl Ops, classes: &[Class], rows: &[Row], clock: (u64, u64)) -> Vec<Sample> {
+    flown(ops, classes, rows, clock, NonZeroUsize::MIN)
+}
+
+/// Runs `rows` as [`drive`] does, with up to `slots` requests in flight.
+fn flown(
     ops: &mut impl Ops,
     classes: &[Class],
     rows: &[Row],
     (first_us, read_us): (u64, u64),
+    slots: NonZeroUsize,
 ) -> Vec<Sample> {
     let now = Cell::new(first_us - read_us);
     let mut clock = || {
@@ -155,7 +161,7 @@ fn drive(
         Some(now.get())
     };
     let bounds = Bounds {
-        concurrency: NonZeroUsize::MIN,
+        concurrency: slots,
         cut_us: first_us + read_us * 1_000_000,
         cut: "limit",
         phase: "load",
@@ -292,6 +298,56 @@ fn a_turn_copies_no_more_than_its_copy_bytes() {
     let (narrow, wide) = (settles(FRAGMENT), settles(30 * FRAGMENT));
     assert!(narrow >= 30, "one fragment a turn: {narrow} turns");
     assert!(wide < 30, "thirty fragments a turn: {wide} turns");
+}
+
+/// The first fill consumes `FRAGMENT` bytes of the turn's copy budget, leaving 19 bytes for the second fill's first block.
+#[test]
+fn a_turn_whose_copy_bytes_end_inside_a_fill_s_first_block_hands_those_bytes_over_and_restores_the_buffer()
+ {
+    const CLASSES: [Class; 2] = [
+        Class {
+            metadata: 0,
+            body: FRAGMENT,
+        },
+        Class {
+            metadata: 48,
+            body: FRAGMENT,
+        },
+    ];
+    let turn = Turn {
+        copy_bytes: FRAGMENT + 19,
+        ..WIDE
+    };
+    over!(&CLASSES, turn, 0, |ops, pool| {
+        ops.keep_hits = true;
+        let lens = CLASSES.map(|class| class.staged());
+        let buffer = |key: u64| pool.slice(key, 1, lens[0]).unwrap().start() / FRAGMENT;
+        let fills = [row(Op::Fill, 1, 0), row(Op::Fill, 2, 0)];
+        let two = NonZeroUsize::new(2).unwrap();
+        let samples = flown(&mut ops, &CLASSES, &fills, (1_000, 1), two);
+        let outcomes: Vec<Outcome> = samples.iter().map(|sample| sample.outcome).collect();
+        assert_eq!(outcomes, [Outcome::Acked; 2]);
+        // The second fragment of `behind` reuses key 2's starting buffer to check that the fill restored the run's bytes.
+        let behind = (3..100_000).find(|&key| buffer(key) + 1 == buffer(2));
+        let behind = behind.expect("a key whose slice starts one buffer ahead of key 2's");
+        let samples = drive(&mut ops, &CLASSES, &[row(Op::Fill, behind, 1)], (9_000, 1));
+        assert_eq!(
+            samples[0].outcome,
+            Outcome::Acked,
+            "the buffer holds the run's bytes"
+        );
+        for (key, class) in [(1, 0), (2, 0), (behind, 1)] {
+            let samples = drive(&mut ops, &CLASSES, &[row(Op::Get, key, class)], (20_000, 1));
+            assert_eq!(samples[0].outcome, Outcome::Hit, "key {key}");
+            let read = ops.verified.take().expect("the get's bytes");
+            assert!(read.bytes == object(&pool, key, lens[class]), "key {key}");
+        }
+        let counts = arrival(&pool).counts();
+        assert_eq!(
+            (counts.bodies, counts.fragments, counts.mismatched),
+            (3, 4, 0)
+        );
+    });
 }
 
 /// A harness that hands the storage the checksum laid with the arena, or that skips the compare, acknowledges this fill and serves its key.

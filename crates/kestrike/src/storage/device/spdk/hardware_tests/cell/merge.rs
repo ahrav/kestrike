@@ -86,14 +86,17 @@ edges, with edges beside the class characterization alone, a pool_bytes of null 
 above 0 beside edges, a concurrency and a fills_in_flight above 0, a journal of closed or open, beside open a
 store of memory, a journal_opening and journal_phases for the phases that ran, beside closed none of the three,
 bodies of the word whole alone or of the word fragments beside the edges compare with the members the rules
-below admit, and a shape that is
+below admit, bounds of the words one count or of a gets above 0 and the fills of fills_in_flight beside the
+class characterization, a recovery_share of null, which reads as not stated, or of bytes, an interval and
+owners above 0 with at most 128 owners, and a shape that is
 null where unit 1's
 shape_sha256 is null and otherwise one whose sha256 is that digest and whose members the rules below admit, whose
-units are at most 64 objects of the ten members the record lists for a unit, of their types, each with a
+units are at most 64 objects of the thirteen members the record lists for a unit, of their types, each with a
 state that is an absolute path with no .. component, no : or NUL, no other unit's path and, where the unit's
 directory stands, no directory that is the run's by device and inode, a
-samples_sha256 of 64 lowercase hexadecimal digits, a shape_sha256 of null or 64, cpus of an owner and a recovery
-count the rules below admit, a serial and a namespace that the rules below admit in an identity, a generator
+samples_sha256 of 64 lowercase hexadecimal digits, a shape_sha256 of null or 64, cpus of an owner, a recovery
+count and, where the record states them, a node, an arena_node and a storage_node that the rules below admit,
+a serial and a namespace that the rules below admit in an identity, a generator
 that the rules below admit under the record's bound_ppm and, in unit 1 and where phases stand in every unit,
 under the record's compare, and hugepages of null or of an arena, a share and a
 free count that the rules below admit beside no shape and, beside a shape, in unit 1 and where phases stand in
@@ -172,7 +175,14 @@ share_ppm at or above the bound; a clock other than scripted, segment or
 segment-untrusted, a compare other than whole or
 edges, the edges compare or the clock segment-untrusted beside a class other than characterization, a
 pool_bytes beside the whole compare or none beside edges, a concurrency or a fills_in_flight of 0, a
+recovery_share of null, of bytes, an interval or owners of 0, or of more than 128 owners, a
 clock_cause beside another clock than segment-untrusted or none beside it, a journal other than closed or open,
+opens other than the three of load, restart and refill, each cold or warm; beside an open journal: the scripted
+clock, which the measure command refuses beside it; a journal_opening whose region_blocks stand outside the
+plan's 256 to 16387 or whose share reads 0; a phase whose drain reads other than whole, whose staged fill bytes
+stand below its acknowledged ones, whose records are not the acknowledged fills of its samples or whose
+acknowledged bytes stand below those fills' body bytes; and, in a class other than characterization, a restart
+that opened other than warm;
 bodies that are neither the word whole alone nor, beside the edges compare, the word fragments with a
 buffer_bytes of 8384 or more, an arena_bytes of a buffer or more, a turn_fragments of 1 or more, a
 turn_copy_bytes of 8192 or more, and either a pace_us and a gap_ns of 0 with a begins of at the offer, every
@@ -182,7 +192,9 @@ whole bodies or none beside fragments,
 phases other than the five in order, which a unit that ended
 behind its saturation states, or the five phases beside no restart or refill key of
 gets_reported_from_draining or payload_writes; an owner CPU at or past the driver's
-lcore bound or a recovery count of 0 or of 1024, the CPU set's capacity, or more; hugepages with an arena of 0,
+lcore bound or a recovery count of 0 or of 1024, the CPU set's capacity, or more; an arena_node or a
+storage_node other than the memory node its cpus state, which reads 0 where they state none; hugepages with an
+arena of 0,
 above the unit's share or above 16384 pages, the 32 GiB that the measure command's pools may take, a share
 above its free count, or, beside a shape, an arena other than the pages of 2 MiB that the shape's pools take,
 rounded up; an identity whose serial the build's rule refuses or whose namespace is not letters and
@@ -197,7 +209,10 @@ a run where the merge's read of its own executable fails, where no cell-record t
 run's directory;
 units that differ in form, run,
 cycle, kind, class, seed, commit, executable_sha256, tools_sha256, workload_sha256 or the members of shape,
-in clock, compare, pool_bytes, concurrency, fills_in_flight, journal, journal_opening or bodies,
+in clock, compare, pool_bytes, concurrency, fills_in_flight, journal, journal_opening, bodies, bounds or
+recovery_share, where a unit that states no bounds, having run its serving phases under the workload's one
+count, differs from one that states them, and where a unit's record that holds no recovery_share reads as not
+stated and a recovery_share of null is refused,
 or whose identities differ in bytes;
 units whose loads differ in rows or in filled bytes, which one seed and one workload make alike; two
 units of one
@@ -211,8 +226,10 @@ one unit begins a phase before another unit ended the phase ahead of it; and a m
 The merged cell-samples holds the units' common header, each phase once with the earliest begin_us, for restart
 and refill the least command_us, and the latest end_us, and each unit's rows in the order of KESTRIKE_CELL_UNITS.
 The run's cell-record holds the compared keys, shape as unit 1 read it; each unit's state, serial, namespace,
-cpus, samples_sha256, shape_sha256, generator, hugepages, clock_cause, shape_selected, shape_run and
-shape_product (a unit's store, journal_opening and journal_phases stay in the unit's cell-record); for each
+cpus, samples_sha256, shape_sha256, generator, hugepages, clock_cause, shape_selected, shape_run, shape_product
+and, under opens, the word cold or warm of its load's, its restart's and its refill's open, so a restart that
+came back cold reads restart cold there (a unit's store, journal_opening and journal_phases stay in the unit's
+cell-record); for each
 phase and
 unit begin_us, end_us, rows,
 hit_bytes (gets that hit) and
@@ -257,7 +274,7 @@ opens in the place of a closed standard descriptor: the merge prints RECORD ther
 
 const UNITS_MAX: usize = 64;
 pub(crate) const BOUND_PPM: u64 = 250_000;
-pub(crate) const COMPARED: [&str; 18] = [
+pub(crate) const COMPARED: [&str; 20] = [
     "form",
     "run",
     "cycle",
@@ -276,6 +293,8 @@ pub(crate) const COMPARED: [&str; 18] = [
     "fills_in_flight",
     "journal",
     "bodies",
+    "bounds",
+    "recovery_share",
 ];
 const PHASE_LINES_MAX: u64 = 2 * 96;
 const LOAD: usize = 0;
@@ -371,6 +390,7 @@ pub(crate) struct Part {
     pub(crate) fill_bytes: u64,
     hits: u64,
     read_gets: u64,
+    pub(crate) fills: u64,
     lines: Range<usize>,
 }
 
@@ -454,7 +474,7 @@ pub(crate) fn parts(text: &str, header: &str) -> Result<Vec<Part>, String> {
         let (_, line) = lines.next().ok_or_else(unread)?;
         let (begin_us, command_us) = opening(line, phase).ok_or_else(unread)?;
         let (from, mut rows, mut hit_bytes, mut fill_bytes) = (lines.at, 0u64, 0u64, 0u64);
-        let (mut hits, mut read_gets) = (0u64, 0u64);
+        let (mut hits, mut read_gets, mut fills) = (0u64, 0u64, 0u64);
         let (until, end_us) = loop {
             let (at, line) = lines.next().ok_or_else(unread)?;
             let Some((op, outcome, bytes)) = row(line) else {
@@ -484,7 +504,7 @@ pub(crate) fn parts(text: &str, header: &str) -> Result<Vec<Part>, String> {
                     read_gets += 1;
                 }
                 ("get", "error" | "mismatched") => read_gets += 1,
-                ("fill", "acked") => fill_bytes = summed(fill_bytes)?,
+                ("fill", "acked") => (fill_bytes, fills) = (summed(fill_bytes)?, fills + 1),
                 _ => {}
             }
             rows += 1;
@@ -502,6 +522,7 @@ pub(crate) fn parts(text: &str, header: &str) -> Result<Vec<Part>, String> {
             fill_bytes,
             hits,
             read_gets,
+            fills,
             lines: from..until,
         });
     }
@@ -554,6 +575,8 @@ fn unitless(mut record: Value) -> Value {
     fields.entry("concurrency").or_insert(Value::Null);
     fields.entry("fills_in_flight").or_insert(Value::Null);
     fields.entry("bodies").or_insert(Value::Null);
+    fields.entry("bounds").or_insert(Value::Null);
+    fields.entry("recovery_share").or_insert(Value::Null);
     record
 }
 
@@ -606,6 +629,7 @@ struct Figures {
     span_us: u64,
     hit_bytes: u64,
     edges_read: Option<u64>,
+    journal: Vec<(u64, u64)>,
 }
 
 struct Head {
@@ -657,6 +681,11 @@ where
     T: Deserialize<'de>,
 {
     Keyed::deserialize(source).map(|Keyed(value)| Some(value))
+}
+
+/// With `default` and `deserialize_with = "paced"`, the derive decodes a missing key to `None`; `paced` rejects an explicit `null`.
+fn paced<'de, D: serde::Deserializer<'de>>(source: D) -> Result<Option<Keyed<Shared>>, D::Error> {
+    Keyed::deserialize(source).map(Some)
 }
 
 /// `Keyed<T>` decodes `T` from a JSON object alone. A derived struct decoder also reads an array as the struct's members in declaration order.
@@ -788,6 +817,65 @@ struct Checked {
     checks_us_max: u64,
 }
 
+pub(crate) const ONE_COUNT: &str = "one count";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Bounded {
+    gets: u32,
+    fills: u32,
+}
+
+impl Bounded {
+    fn held(&self, class: &str, fills: Option<u32>) -> bool {
+        self.gets > 0 && Some(self.fills) == fills.filter(|&fills| fills > 0) && unsealed(class)
+    }
+}
+
+fn unsealed(class: &str) -> bool {
+    class == "characterization"
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Counts {
+    One(String),
+    Apart(Keyed<Bounded>),
+}
+
+impl Counts {
+    fn held(&self, class: &str, fills: Option<u32>) -> bool {
+        match self {
+            Self::One(word) => word == ONE_COUNT,
+            Self::Apart(Keyed(bounds)) => bounds.held(class, fills),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[expect(
+    dead_code,
+    reason = "a member the merge reads no value of is decoded for its JSON type alone"
+)]
+struct Kinds {
+    gets: Keyed<Places>,
+    fills: Keyed<Places>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[expect(
+    dead_code,
+    reason = "a member the merge reads no value of is decoded for its JSON type alone"
+)]
+struct Places {
+    most: u64,
+    waited: u64,
+    #[serde(deserialize_with = "stated")]
+    wait_p99_us: Option<u64>,
+}
+
 impl Bodied {
     fn fragments(&self) -> bool {
         matches!(self, Self::Fragments(_))
@@ -888,6 +976,21 @@ pub(crate) struct Generated {
     compared_bytes: u64,
     span_us: u64,
     share_ppm: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Shared {
+    bytes: u64,
+    interval: u64,
+    owners: u32,
+}
+
+fn shared(share: Option<&Keyed<Shared>>) -> bool {
+    let most = crate::storage::recovery::io_share::MAX_OWNERS;
+    share.is_none_or(|Keyed(share)| {
+        share.bytes > 0 && share.interval > 0 && (1..=most).contains(&share.owners)
+    })
 }
 
 #[derive(Deserialize)]
@@ -999,11 +1102,17 @@ struct Record {
     concurrency: Option<u32>,
     #[serde(deserialize_with = "stated")]
     fills_in_flight: Option<u32>,
+    #[serde(default, deserialize_with = "paced")]
+    recovery_share: Option<Keyed<Shared>>,
     phases: Vec<String>,
     journal: String,
     bodies: Bodied,
     #[serde(default, deserialize_with = "marked")]
     fragments: Option<Keyed<std::collections::BTreeMap<String, Keyed<Checked>>>>,
+    #[serde(default, deserialize_with = "marked")]
+    bounds: Option<Keyed<Bounded>>,
+    #[serde(default, deserialize_with = "marked")]
+    in_flight: Option<Keyed<std::collections::BTreeMap<String, Keyed<Kinds>>>>,
     cpus: Keyed<Owned>,
     warm: Keyed<Warmed>,
     #[serde(deserialize_with = "stated")]
@@ -1061,6 +1170,41 @@ struct Opening {
     pass_run_units: u32,
 }
 
+impl Opening {
+    fn planned(&self) -> bool {
+        super::binding::Journal::regions().contains(&self.region_blocks)
+            && self.share_bytes > 0
+            && self.share_interval_us > 0
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Opens {
+    load: String,
+    restart: String,
+    refill: String,
+}
+
+impl Opens {
+    fn worded(&self) -> bool {
+        let words = [&self.load, &self.restart, &self.refill];
+        words
+            .into_iter()
+            .all(|word| word == "cold" || word == "warm")
+    }
+}
+
+fn opens_of(record: &Value) -> Option<Value> {
+    let opens = record["opens"].as_array()?;
+    let [load, restart, refill] = opens.as_slice() else {
+        return None;
+    };
+    let read = json!({"load": load["open"], "restart": restart["open"], "refill": refill["open"]});
+    let worded = Opens::deserialize(&read).is_ok_and(|opens| opens.worded());
+    worded.then_some(read)
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 #[expect(
@@ -1084,6 +1228,28 @@ struct JournalPhase {
     #[serde(deserialize_with = "stated")]
     store_step_ns: Option<u64>,
     refusals: Keyed<Refusals>,
+    drain: String,
+    #[serde(deserialize_with = "stated")]
+    drain_us: Option<u64>,
+    #[serde(deserialize_with = "stated")]
+    drain_blocks: Option<u64>,
+    drain_store_steps: u64,
+    #[serde(deserialize_with = "stated")]
+    drain_store_step_ns: Option<u64>,
+    drain_publications: u64,
+    drain_passes: u64,
+    drain_quarantined: u64,
+    drain_pass_ns: u64,
+    drain_pass_bytes_written: u64,
+    drain_pass_bytes_read: u64,
+}
+
+impl JournalPhase {
+    fn whole(&self) -> bool {
+        self.fill_bytes_staged >= self.fill_bytes_acknowledged
+            && self.drain == super::journal::DRAINS[0]
+            && self.drain_us.is_some()
+    }
 }
 
 #[derive(Deserialize)]
@@ -1137,6 +1303,7 @@ struct MergedUnit {
     _shape_run: Option<Map<String, Value>>,
     #[serde(rename = "shape_product", deserialize_with = "stated")]
     _shape_product: Option<Map<String, Value>>,
+    opens: Keyed<Opens>,
 }
 
 #[derive(Deserialize)]
@@ -1205,6 +1372,10 @@ struct Merged {
     journal: Option<String>,
     #[serde(deserialize_with = "stated")]
     bodies: Option<Bodied>,
+    #[serde(deserialize_with = "stated")]
+    bounds: Option<Counts>,
+    #[serde(deserialize_with = "stated")]
+    recovery_share: Option<Keyed<Shared>>,
     units: Vec<Keyed<MergedUnit>>,
     phases: Vec<Keyed<MergedPhase>>,
     bound_ppm: u64,
@@ -1236,7 +1407,12 @@ impl Merged {
             unit.copied(self.bound_ppm, shared && whole) && (!shared || caused(untrusted, cause))
         };
         let mut paths = HashSet::new();
+        let warm = |Keyed(unit): &Keyed<MergedUnit>| unit.opens.0.restart == "warm";
+        let restarted = self.journal.as_deref() != Some("open")
+            || self.class.as_deref() == Some("characterization")
+            || self.units.iter().all(warm);
         let units = self.units.len() <= UNITS_MAX
+            && restarted
             && self.units.iter().enumerate().all(copied)
             && (self.units.iter()).all(|Keyed(unit)| paths.insert(Path::new(&unit.state)));
         let phased = match self.phases.len() {
@@ -1268,6 +1444,8 @@ impl Merged {
                 self.fills_in_flight.is_none(),
                 self.journal.is_none(),
                 self.bodies.is_none(),
+                self.bounds.is_none(),
+                self.recovery_share.is_none(),
             ];
             return unstated.iter().all(|&none| none);
         };
@@ -1282,7 +1460,10 @@ impl Merged {
             && self.fills_in_flight.is_some_and(|fills| fills > 0)
             && self.journal.as_deref().is_some_and(journaled)
             && (self.bodies.as_ref().zip(self.compare.as_deref()))
-                .is_some_and(|(bodies, compare)| bodies.held(compare));
+                .is_some_and(|(bodies, compare)| bodies.held(compare))
+            && (self.bounds.as_ref().zip(self.class.as_deref()))
+                .is_some_and(|(bounds, class)| bounds.held(class, self.fills_in_flight))
+            && shared(self.recovery_share.as_ref());
         if !owned {
             return false;
         }
@@ -1442,7 +1623,9 @@ impl MergedUnit {
         let pages = (self.hugepages.as_ref()).is_none_or(|Keyed(pages)| pages.admitted());
         let device = device_named(&self.serial, &self.namespace);
         let generated = generator.admitted(bound_ppm, whole).is_ok();
+        let Keyed(opens) = &self.opens;
         listable(&self.state)
+            && opens.worded()
             && hex(&self.samples_sha256, 64)
             && shaped
             && cpus.admitted()
@@ -1504,13 +1687,22 @@ impl Pages {
     }
 }
 
+pub(crate) const OFF_NODE: &str = "states an arena_node or a storage_node other than the memory node of its cpus, which reads 0 where they state none";
+
 impl Owned {
-    fn admitted(&self) -> bool {
+    fn counted(&self) -> bool {
         let owner = self.owner < u64::from(spdk_sys::RTE_MAX_LCORE);
+        owner && (1..MAX_CPUS as u64).contains(&self.recovery)
+    }
+
+    fn placed(&self) -> bool {
         let node = self.node.unwrap_or(0);
         let placed = [self.arena_node, self.storage_node];
-        let placed = placed.iter().flatten().all(|stated| *stated == node);
-        owner && placed && (1..MAX_CPUS as u64).contains(&self.recovery)
+        placed.iter().flatten().all(|stated| *stated == node)
+    }
+
+    fn admitted(&self) -> bool {
+        self.counted() && self.placed()
     }
 }
 
@@ -1570,6 +1762,7 @@ impl Shaped {
             read_buffers: None,
             write_buffers: None,
             fills: None,
+            gets: None,
         }
     }
 
@@ -1685,6 +1878,7 @@ impl Record {
             && drawn(&self.compare, self.pool_bytes)
             && self.concurrency.is_some_and(|slots| slots > 0)
             && self.fills_in_flight.is_some_and(|fills| fills > 0)
+            && shared(self.recovery_share.as_ref())
             && caused(
                 self.clock == "segment-untrusted",
                 self.clock_cause.as_deref(),
@@ -1692,7 +1886,10 @@ impl Record {
             && journaled(&self.journal)
             && self.stored()
             && self.bodies.held(&self.compare)
-            && self.bodies.fragments() == self.fragments.is_some();
+            && self.bodies.fragments() == self.fragments.is_some()
+            && (self.bounds.as_ref())
+                .is_none_or(|Keyed(bounds)| bounds.held(&self.class, self.fills_in_flight))
+            && self.bounds.is_some() == self.in_flight.is_some();
         held.then(|| header_line(&header, &self.run))
     }
 
@@ -1701,8 +1898,12 @@ impl Record {
         match (self.journal.as_str(), open) {
             ("open", (Some(store), Some(opening), Some(phases))) => {
                 let ran = phases.len();
+                let planned = |Keyed(opening): &Keyed<Opening>| opening.planned();
                 store == "memory"
+                    && self.clock != "scripted"
                     && (opening.is_some() || ran == 0)
+                    && opening.as_ref().is_none_or(planned)
+                    && phases.values().all(|Keyed(phase)| phase.whole())
                     && (self.phases.len()..=PHASES.len()).contains(&ran)
                     && (PHASES.iter().take(ran)).all(|phase| phases.contains_key(*phase))
             }
@@ -1753,6 +1954,24 @@ fn head(dir: &Path, given: &Path, bound_ppm: u64, built: &str) -> Result<Head, S
         return Err(other(RECORD));
     }
     let header = read.header().ok_or_else(|| other(RECORD))?;
+    let opens = opens_of(&record).ok_or_else(|| other(RECORD))?;
+    if read.journal == "open" && opens["restart"] != "warm" && read.class != "characterization" {
+        return Err(format!(
+            "{RECORD} reads a restart that opened {} under an open journal, which the class characterization alone takes",
+            opens["restart"].as_str().unwrap_or_default()
+        ));
+    }
+    let tallied =
+        |Keyed(phase): &Keyed<JournalPhase>| (phase.records, phase.fill_bytes_acknowledged);
+    let journal: Vec<(u64, u64)> = (read.journal_phases.as_ref())
+        .map(|phases| {
+            PHASES
+                .iter()
+                .filter_map(|name| phases.get(*name))
+                .map(tallied)
+                .collect()
+        })
+        .unwrap_or_default();
     let past =
         |why| format!("{RECORD} holds a shape above a byte bound of the merging build: {why}");
     let arena = match &read.shape {
@@ -1788,10 +2007,13 @@ fn head(dir: &Path, given: &Path, bound_ppm: u64, built: &str) -> Result<Head, S
     }
     let Keyed(cpus) = read.cpus;
     let device = device_named(&identity.serial, &identity.namespace);
-    if !(device && cpus.admitted()) {
+    if !(device && cpus.counted()) {
         return Err(format!(
             "{IDENTITY} or {RECORD} names no device or owner CPU"
         ));
+    }
+    if !cpus.placed() {
+        return Err(format!("{RECORD} {OFF_NODE}"));
     }
     let listed = Listed {
         dir: given.to_owned(),
@@ -1807,6 +2029,7 @@ fn head(dir: &Path, given: &Path, bound_ppm: u64, built: &str) -> Result<Head, S
         span_us: generator.span_us,
         hit_bytes: generator.hit_bytes,
         edges_read: (read.compare == "edges").then_some(generator.compared_bytes),
+        journal,
     };
     let (file, len) = opened(dir)?;
     Ok(Head {
@@ -1858,6 +2081,14 @@ fn unit(head: Head) -> Result<Unit, String> {
         return Err(format!(
             "{RECORD} holds a generator of compared_bytes that the gets of its samples' saturation cannot have read"
         ));
+    }
+    for ((phase, part), &(records, bytes)) in PHASES.iter().zip(&parts).zip(&figures.journal) {
+        if records != part.fills || bytes < part.fill_bytes {
+            return Err(format!(
+                "{RECORD} holds a journal of {records} records and {bytes} acknowledged bytes under {phase}, and its samples' {phase} holds {} acknowledged fills of {} body bytes",
+                part.fills, part.fill_bytes
+            ));
+        }
     }
     Ok(Unit {
         listed,
@@ -2206,7 +2437,10 @@ pub(crate) fn record(
     for key in COMPARED {
         let value = units
             .first()
-            .map_or(Value::Null, |unit| unit.record[key].clone());
+            .map_or(Value::Null, |unit| match (key, &unit.record[key]) {
+                ("bounds", Value::Null) => ONE_COUNT.into(),
+                (_, value) => value.clone(),
+            });
         record.insert(key.to_owned(), value);
     }
     record.insert("form".to_owned(), FORM.into());
@@ -2224,6 +2458,7 @@ pub(crate) fn record(
             "shape_selected": unit.record["shape_selected"],
             "shape_run": unit.record["shape_run"],
             "shape_product": unit.record["shape_product"],
+            "opens": opens_of(&unit.record),
         })
     });
     record.insert("units".to_owned(), Value::Array(each.collect()));
