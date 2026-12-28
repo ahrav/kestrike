@@ -192,6 +192,11 @@ pub trait Store {
         AT_ONCE
     }
 
+    /// [`Store::call_bytes`] returns the byte limit for each [`Store::read_all`] or [`Store::write_all`] call.
+    fn call_bytes(&self) -> usize {
+        usize::MAX
+    }
+
     fn limit(&self, _key: &Key) -> usize {
         ITEM_LIMIT
     }

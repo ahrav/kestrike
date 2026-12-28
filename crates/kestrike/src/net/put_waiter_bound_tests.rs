@@ -23,8 +23,8 @@ use super::owner::OwnerConfig;
 use super::owner_tests::OWNER;
 use super::put::PutConfig;
 use super::put_tests::{
-    Scene, cancel, error, escrow, fragmentable_storage, pin_holes, request, run_wait_scene,
-    three_extents,
+    Scene, cancel, error, escrow, fragmentable_storage, one_extent, pin_holes, request,
+    run_wait_scene, three_extents,
 };
 
 /// `OWNER` with the run-waiter cap `W` at `run_waiters`.
@@ -44,7 +44,7 @@ fn capped(run_waiters: u32) -> OwnerConfig {
 }
 
 /// Polls until maintenance has evicted the one object the scene published, so no later poll changes the volume.
-fn settle(scene: &mut Scene<'_, '_>) {
+pub(super) fn settle(scene: &mut Scene<'_, '_>) {
     for _ in 0..100 {
         if scene.storage.maintain_totals().evicted == 1 {
             return;
@@ -95,6 +95,59 @@ fn one_promise() -> u64 {
     });
     assert!(charge.get() > 0, "premise: a waiter holds a promise");
     charge.get()
+}
+
+#[test]
+fn a_waiting_claim_and_a_waiting_placement_share_the_cap_of_one() {
+    for claim_first in [true, false] {
+        run_wait_scene(fragmentable_storage(), capped(1), |mut scene| {
+            let pins = pin_holes(scene.storage, 8);
+            settle(&mut scene);
+            let at = request(1, 1);
+            let waiting = scene.begin(1, at, 10);
+            let header = if claim_first {
+                scene.frame(1, Kind::PutPrepare, at, 10, one_extent(waiting, 50))
+            } else {
+                scene.frame(1, Kind::PutPrepare, at, 10, three_extents(waiting))
+            };
+            scene.inject(1, &header);
+            scene.polls(1);
+            assert_eq!(
+                waiters(&scene, 1, "first PREPARE"),
+                1,
+                "claim first {claim_first}: premise: the first PREPARE finds no run and waits"
+            );
+            assert!(
+                scene.replies(1).is_empty(),
+                "claim first {claim_first}: premise: the waiter gets no reply"
+            );
+            let serial = scene.begin(0, at, 11);
+            let before = scene.owner.put_report();
+            let header = if claim_first {
+                scene.frame(0, Kind::PutPrepare, at, 11, three_extents(serial))
+            } else {
+                scene.frame(0, Kind::PutPrepare, at, 11, one_extent(serial, 50))
+            };
+            scene.inject(0, &header);
+            scene.polls(1);
+            let errors: Vec<_> = scene.replies(0).iter().filter_map(error).collect();
+            assert_eq!(
+                errors,
+                [Status::StoragePressure],
+                "claim first {claim_first}: the PUT of the other kind finds no run beside the cap's one waiter \
+                 and ends; the wrong form counts the two kinds apart"
+            );
+            assert_eq!(waiters(&scene, 1, "second PREPARE"), 1);
+            let report = scene.owner.put_report();
+            assert_eq!(
+                (report.run_wait_refused, report.reserve_refused),
+                (before.run_wait_refused + 1, before.reserve_refused),
+                "claim first {claim_first}: the refusal is the cap's: {report:?}"
+            );
+            assert_eq!(scene.live(), 1, "claim first {claim_first}");
+            drop(pins);
+        });
+    }
 }
 
 /// Peer 1's PREPARE waits; peer 0's, polls later, finds no run with the cap's one waiter present and ends

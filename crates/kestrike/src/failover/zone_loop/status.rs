@@ -21,9 +21,9 @@
 //!   is unknown, and the plan withholds that step. `Protected` and `Enrolling` otherwise carry
 //!   the shard's host-side blocker, `RestartHeld`, `RecordedHolderHold`, `DeviceFailureHold` or `SelfSuspect`, in
 //!   that order, when it has one. A
-//!   `Protected` shard whose owner reads lost carries `QuorumUnreachable` when its named standby's possible probers
+//!   `Protected` shard whose owner `plan::gone` reads gone carries `QuorumUnreachable` when its named standby's possible probers
 //!   span fewer partitions than any detector quorum counts (QUORUM-PREMISE in `plan`), after the standby's own
-//!   `SelfSuspect` and ahead of the owner-side holds of the lost owner's last report. A census slot host that reports the device-failure hold on the active volume gives its `Enrolling` shard
+//!   `SelfSuspect` and ahead of the owner-side holds of that owner's last report. A census slot host that reports the device-failure hold on the active volume gives its `Enrolling` shard
 //!   `DeviceFailureHold`, after `ControlPlaneUnavailable` and ahead of the host-side blocker. A census slot host that
 //!   displaces a live named standby (SLOT-HOST in `plan`) gives its `Enrolling` shard the blocker `Zone::choose`
 //!   returns for that host, after `DeviceFailureHold` and ahead of the host-side blocker. An `Enrolling` shard in

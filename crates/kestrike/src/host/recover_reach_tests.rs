@@ -55,6 +55,7 @@ pub(super) fn admitted<'a>() -> super::fencer::Admit<'a> {
 fn spdk_config() -> crate::storage::SpdkConfig {
     crate::storage::SpdkConfig {
         queue_depth: 8,
+        queue_pairs: 1,
         timeout_io_us: 1_000_000,
         timeout_admin_us: 1_000_000,
     }
@@ -741,10 +742,22 @@ fn a_refused_single_reach_fencer_refuses_a_fresh_admission_ahead_of_the_bump() {
 fn each_single_reach_refusal_ends_its_incarnation_with_one_exit_and_one_next_step() {
     use crate::failover::report::{RecoveryKind, RecoveryNext, RecoveryStatus};
     use crate::failover::single_reach::tests::single_exit_samples;
+    use crate::storage::store::StoreError;
     let shard = crate::failover::restart::tests::shard_record(3);
     let read = crate::failover::retire::Target::of(&shard);
+    let rereads = [
+        (StoreError::Unknown, "reruns"),
+        (StoreError::Withdrawn, "parks"),
+        (StoreError::Log, "parks"),
+        (StoreError::Namespace, "parks"),
+        (
+            StoreError::Successor(crate::failover::records::SuccessorRule::PageCap),
+            "parks",
+        ),
+    ]
+    .map(|(error, class)| (SingleReachCheck::Reread(error), class));
     let mut parked = 0;
-    for (check, class) in single_exit_samples() {
+    for (check, class) in single_exit_samples().into_iter().chain(rereads) {
         // The `Role::Fresh` rows refuse before the bump (`E = 0`) and after its acknowledgment (`E = 1`).
         // `Rerun::Unactivated` names a stop at `E = 0` and the same-host restart at `E = 1`.
         for (role, attempts) in [
