@@ -24,6 +24,7 @@
 //! - Local fills, publishes and invalidations reach the volume and storage only through the owner's forwarding methods, and [`shutdown`](Owner::shutdown) releases the volume only after the owner closed, every request was released and the volume quiesced.
 //! - `NoAckBeforeAuthoritative`: [`Owner::cover_end`], which [`Owner::cover_pending`] runs, queues an INVALIDATE's INVALIDATED only once it applies the acknowledged success of a page write that carried the INVALIDATE's entry or committed the entry's page saturated. An INVALIDATED the owner keeps for a full reply ring is one that call offered, or one [`Owner::hold_invalidation`] offered for a repeat.
 //! - COMMITTED-REPEAT: [`Owner::hold_invalidation`] treats an unmatched wire INVALIDATE as a repeat when [`Fencing::acknowledged_blocks`] confirms that the tenure's acknowledged page value blocks the entry.
+//! - HELD-COVERED: The scan guard in [`Owner::hold_invalidation`] requires available coverage to cover every held entry at its low version.
 
 // The tests of this module and of the modules below it build in the
 // library's test target, where `net`'s own `unit_test!` would give them to
@@ -816,11 +817,13 @@ mod authority_tests {
                 host: holder.host,
                 pair: own,
                 attach: 0,
+                limits: None,
             },
             RecordedPair {
                 host: replaced,
                 pair: ended,
                 attach: 1,
+                limits: None,
             },
         ];
         let entries = [Registrant {
@@ -914,7 +917,7 @@ mod authority_tests {
                 let held = accepted.len();
                 // Changes 0 and 4 expire the serving window, at the volume and through the owner.
                 let expired = change == 0 || change == 4;
-                let get = scene.get(0, request(2, 1), 1);
+                let get = scene.get(0, request(1, 1), 1);
                 scene.inject(0, &get);
                 scene.polls(2);
                 assert!(scene.owner.census().live() >= 2);
@@ -3970,6 +3973,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     }
 
     /// Looks `key` up afresh and starts the read of the object it finds for request `id` of `peer`, the lookup's right handed straight to the read, or parks the request as a follower of the key's fill when the lookup proves the key missing and the follower caps admit it, or ends the request with the refusal's status. The lookup starts from the route in `prepared`, the context the frame's window took for it, when that context is for `key`, the authenticated key, and validates and reserves as an unrouted lookup does either way.
+    /// With shaped egress, [`ServeCore::admit_bytes`] admits a read only if the shaper can send `unsent` plus the object's byte bound by the request's deadline.
     fn start_read(
         &mut self,
         id: RequestId,
@@ -3996,6 +4000,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let holder = Holder::new(peer.0);
         let mut work = WorkBudget::new(self.config.lookup_work);
         let (retries, registration) = (self.config.lookup_retries, &mut self.registration);
+        let (serve, requests) = (&mut self.serve, &mut self.requests);
+        let admit = |payload| serve.admit_bytes(requests, id, payload, now_us);
         // With joins off a miss ends at the lookup, as a GET's lookup alone answers it.
         let started = if self.parked.enabled() {
             self.volume.read_or_join_prepared(
@@ -4005,6 +4011,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 retries,
                 &mut work,
                 deadline_us,
+                admit,
             )
         } else {
             self.volume
@@ -4015,6 +4022,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                     retries,
                     &mut work,
                     deadline_us,
+                    admit,
                 )
                 .map(KeyRead::Started)
         };
@@ -5120,8 +5128,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.unit_share_holds(units)
     }
 
-    pub(crate) fn unit_share_span(&self, units: u64) -> u64 {
-        self.volume.unit_share_span(units)
+    pub(crate) fn price_units(&mut self, price: Option<(u64, u64)>) {
+        self.volume.price_units(price);
+    }
+
+    pub(crate) fn unit_share_span(&self, units: u64, journal: (u64, u64)) -> u64 {
+        self.volume.unit_share_span(units, journal)
     }
 
     pub(crate) fn release_unit_turn(&mut self) {
@@ -5284,8 +5296,17 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         };
         // A wire asker joins the row of its own session ahead of a row under no asker, so no session holds two rows of one entry.
         let own = |held: &Held| asker.is_some() && joins(held) && held.1.is_some();
-        let at = (self.invalidations.iter().position(own))
-            .or_else(|| self.invalidations.iter().position(joins));
+        // HELD-COVERED: When coverage is available, it must cover `entry.1.low()` for `entry.0` whenever `held.0 == entry`.
+        let covered = (self.coverage.as_ref().and_then(Fencing::coverage))
+            .is_none_or(|coverage| coverage.covers(&entry.0, entry.1.low()));
+        let at = if covered {
+            #[cfg(test)]
+            super::owner_repeat_tests::HELD_SCANS.with(|scans| scans.set(scans.get() + 1));
+            (self.invalidations.iter().position(own))
+                .or_else(|| self.invalidations.iter().position(joins))
+        } else {
+            None
+        };
         if let Some(held) = at.map(|at| &mut self.invalidations[at]) {
             // Datagrams reorder, so the owner answers the same-session INVALIDATE for an entry with the highest session sequence; a wire asker also takes a local row's slot.
             if asker.map(|asker| asker.sequence) > held.1.map(|held| held.sequence) {
@@ -5294,7 +5315,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             return Ok(None);
         }
         // COMMITTED-REPEAT: An acknowledged page write in this tenure satisfies an unmatched wire INVALIDATE when `acknowledged_blocks(entry)` returns true.
-        let pending = self.invalidations.iter().any(|held| held.0 == entry);
+        let pending = covered && self.invalidations.iter().any(|held| held.0 == entry);
         let repeat = asker.filter(|_| !pending).filter(|_| {
             let blocked =
                 (self.coverage.as_ref()).is_some_and(|fencing| fencing.acknowledged_blocks(entry));
@@ -6494,6 +6515,7 @@ pub(super) fn refusal_status(refusal: ReadRefusal) -> (Status, bool) {
         ReadRefusal::Lost => Status::OwnerUnavailable,
         ReadRefusal::ForeignLease => return (Status::OwnerUnavailable, true),
         ReadRefusal::HolderRights => Status::ObjectPressure,
+        ReadRefusal::Declined => Status::RequestPressure,
     };
     (status, false)
 }

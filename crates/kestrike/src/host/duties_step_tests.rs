@@ -1544,10 +1544,15 @@ struct Ceilings {
 /// elapsed since the first `Opened` turn. When `change_after` is `Some(after)`, the tenure invalidates object 4 on
 /// the first turn when `idle(&duties)` holds and at least `after * CEILING_US` microseconds have elapsed since the
 /// first `Opened` turn. The removal appends one REMOVE record to the tenure's suffix.
-fn ceilings_of_a_warm_tenure(ceilings: u64, change_after: Option<u64>) -> Ceilings {
+fn ceilings_of_a_warm_tenure(
+    ceilings: u64,
+    change_after: Option<u64>,
+    defer_blocks: u64,
+) -> Ceilings {
     let mut left = None;
     staged_over(warm_volume_certified(0), |mut stage| {
-        let mut duties = step_duties(&stage, Some(policy_every(CEILING_US * 1_000)));
+        let policy = policy_every(CEILING_US * 1_000).deferring(defer_blocks);
+        let mut duties = step_duties(&stage, Some(policy));
         let storage = stage.storage;
         let (mut opened, mut changed) = (None, None);
         let (mut looked, mut viewed) = (None, None);
@@ -1606,7 +1611,7 @@ fn ceilings_of_a_warm_tenure(ceilings: u64, change_after: Option<u64>) -> Ceilin
 
 #[test]
 fn an_idle_tenure_starts_one_pass_in_sixty_ceilings_and_keeps_roll_due_clear() {
-    let left = ceilings_of_a_warm_tenure(60, None);
+    let left = ceilings_of_a_warm_tenure(60, None, 0);
     assert_eq!(
         left.starts.len(),
         1,
@@ -1621,7 +1626,7 @@ fn an_idle_tenure_starts_one_pass_in_sixty_ceilings_and_keeps_roll_due_clear() {
 
 #[test]
 fn one_change_after_idle_ceilings_starts_the_next_pass_within_one_ceiling() {
-    let left = ceilings_of_a_warm_tenure(12, Some(5));
+    let left = ceilings_of_a_warm_tenure(12, Some(5), 0);
     let changed = left.changed.expect("the INVALIDATE ran");
     assert_eq!(
         left.starts.len(),
@@ -1649,6 +1654,22 @@ fn one_change_after_idle_ceilings_starts_the_next_pass_within_one_ceiling() {
          start, {looked} submitted at the due turn"
     );
     assert_eq!(left.published, 2);
+    assert_eq!(left.refused, Some(0));
+    assert!(!left.roll_due);
+}
+
+#[test]
+fn one_change_within_the_policy_s_blocks_starts_no_pass_at_the_ceilings_behind_it() {
+    let left = ceilings_of_a_warm_tenure(12, Some(5), 1);
+    let changed = left.changed.expect("the INVALIDATE ran");
+    assert_eq!(
+        left.starts.len(),
+        1,
+        "the pass whose checkpoint names the tenure and none behind the change at {changed}: {:?}",
+        left.starts
+    );
+    assert!(left.starts[0] < changed, "{:?}", left.starts);
+    assert_eq!(left.published, 1);
     assert_eq!(left.refused, Some(0));
     assert!(!left.roll_due);
 }
@@ -4282,7 +4303,7 @@ fn a_tenure_behind_publications_made_by_hand(publications: u64, measured: (u64, 
                     }
                     let ready = idle && capture.published == publications;
                     if ready {
-                        capture.rates = [(1, 0, 1); 2];
+                        capture.rates = [(1, 100); 2];
                         capture.measured = Some(measured);
                     }
                     let exit = duties.turn(owner, now);
@@ -4313,30 +4334,34 @@ fn a_tenure_behind_publications_made_by_hand(publications: u64, measured: (u64, 
 fn a_tenure_whose_cut_lies_outside_the_reach_publishes_twice_its_pass_ahead_of_the_bound_within_the_reach()
  {
     const UNITS: u64 = 2;
+    const BLOCK_US: u64 = 100;
     let (margin, half) = (wide().margin, region() / 2);
     let fits = 2 * half - margin;
     assert!(margin + 2 < half && 2 * UNITS < fits, "the premise");
     for ((a_unit_us, beside_us), started) in [
-        ((0, 1), Some(margin + 2)),
-        ((2, fits - 2 * UNITS), Some(half)),
-        ((2, fits - 2 * UNITS + 1), None),
+        ((0, 0), Some(margin + 2)),
+        ((2 * BLOCK_US, (fits - 2 * UNITS) * BLOCK_US), Some(half)),
+        ((2 * BLOCK_US, (fits - 2 * UNITS) * BLOCK_US + 1), None),
     ] {
-        let lets_in = beside_us + UNITS * a_unit_us;
+        let held_us = (UNITS - 1) * BLOCK_US;
+        let lets_in = (beside_us + (UNITS * a_unit_us).max(held_us)).div_ceil(BLOCK_US);
         let ahead = a_tenure_behind_publications_made_by_hand(1, (a_unit_us, beside_us));
         assert_eq!(
             ahead.started_with_blocks_left, started,
             "the blocks left to the bound where the second pass starts: the case sets the tenure's measure by \
-             hand, at a block a microsecond, to {beside_us} microseconds beside the units and {a_unit_us} for \
-             each of {UNITS} units, one for the pool's four members and one more, so a pass lets in {lets_in} \
-             blocks; the pass starts twice that and the margin of {margin} ahead of the bound, at most half \
-             the region, {half} blocks, and no pass starts where it lets in more than {fits}"
+             hand, at a block each {BLOCK_US} microseconds, to {beside_us} microseconds beside the units and \
+             {a_unit_us} for each of {UNITS} units, one for the pool's four members and one more, and the \
+             policy holds the second unit {held_us} microseconds behind the first, so a pass lets in \
+             {lets_in} blocks; the pass starts twice that and the margin of {margin} ahead of the bound, at \
+             most half the region, {half} blocks, and no pass starts where it lets in more than {fits}"
         );
     }
 }
 
 #[test]
 fn a_tenure_with_a_single_free_slot_publishes_none_ahead_of_its_bound() {
-    for (publications, single, started) in [(1, false, Some(wide().margin)), (2, true, None)] {
+    let ahead_of_the_bound = wide().margin + 2;
+    for (publications, single, started) in [(1, false, Some(ahead_of_the_bound)), (2, true, None)] {
         let ahead = a_tenure_behind_publications_made_by_hand(publications, (0, 0));
         assert_eq!(
             ahead.single_free_slot, single,
@@ -4344,7 +4369,8 @@ fn a_tenure_with_a_single_free_slot_publishes_none_ahead_of_its_bound() {
         );
         assert_eq!(
             ahead.started_with_blocks_left, started,
-            "behind {publications} publications: the blocks left to the bound where a pass starts"
+            "behind {publications} publications: the blocks left to the bound where a pass starts, the \
+             margin and twice the one block that the policy's hold of the second unit lets in"
         );
     }
 }
