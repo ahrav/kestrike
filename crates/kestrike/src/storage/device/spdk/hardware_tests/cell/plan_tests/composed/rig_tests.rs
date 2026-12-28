@@ -163,3 +163,67 @@ fn a_restart_of_a_shape_with_no_warm_guard_draws_its_session_over_one_cold_stora
     assert!(rig.authority().is_ok());
     assert_eq!(made(), from + 1);
 }
+
+#[test]
+fn with_no_shape_named_the_composed_attach_runs_the_product_s_shape_of_each_kind_as_the_measure_command_s_does()
+ {
+    use super::cell::clocked::{Clocked, Clocks};
+    use super::cell::owner::shut;
+    use super::cell::shape::Record;
+    use crate::storage::volume_fixture::facts_for;
+    use crate::storage::{AttachFacts, QueueGrant};
+    fn facts_of(word: &str, capacity: u64) -> Option<AttachFacts> {
+        let (kind, shape) = crate::host::plan::planned_shape(word);
+        let mut facts = facts_for(capacity, shape.buffer_bytes);
+        facts.kind = kind;
+        facts.identify.grant(QueueGrant {
+            entries: 128,
+            commands: 96,
+            pairs: crate::storage::AttachShape::queue_pairs(kind),
+        });
+        Some(facts)
+    }
+    let compared = |word: &str, composed: bool| {
+        let mut shape = shape();
+        shape.record = Record::selected(word).unwrap();
+        assert!(shape.record.is_some(), "{word}");
+        let arena = shape.cell_arena(TestPlatform::heap(4096));
+        let storage = shape.storage(false).unwrap();
+        let mut rig = Sim::shaped(&arena, &shape);
+        rig.facts = Some(match word {
+            "nvme" => |capacity| facts_of("nvme", capacity),
+            "hdd" => |capacity| facts_of("hdd", capacity),
+            _ => |capacity| facts_of("ebs", capacity),
+        });
+        let clocks = Clocks::scripted();
+        match composed {
+            false => {
+                let mut clocked = Clocked::over(&mut rig, &clocks);
+                let authority = clocked.authority().unwrap();
+                let volume = clocked.try_attach(&storage, authority).unwrap();
+                shut(&mut clocked, volume).unwrap();
+            }
+            true => {
+                let member = member(ENGINE_BUDGET);
+                let mut wrapped = Composed::over(&mut rig, &shape, member).clocked(Some(&clocks));
+                wrapped.opening(false);
+                let mut clocked = Clocked::over(&mut wrapped, &clocks);
+                let authority = clocked.authority().unwrap();
+                let volume = clocked.try_attach(&storage, authority).unwrap();
+                shut(&mut clocked, volume).unwrap();
+            }
+        }
+        (clocks.compared().expect("both objects"), clocks.selected())
+    };
+    for word in ["ebs", "nvme", "hdd"] {
+        let (measured, measured_selected) = compared(word, false);
+        let ((shape_run, shape_product), selected) = compared(word, true);
+        assert_eq!(shape_run, shape_product, "{word}");
+        assert_eq!((shape_run, shape_product), measured, "{word}");
+        assert_eq!(
+            (selected, measured_selected),
+            (Some(true), Some(true)),
+            "{word}"
+        );
+    }
+}
