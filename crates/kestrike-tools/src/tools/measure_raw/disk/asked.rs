@@ -149,15 +149,13 @@ fn drive(word: Option<&OsString>) -> Result<(String, String), String> {
 }
 
 pub(super) fn read(word: Word, args: &[OsString]) -> Result<Asked, String> {
-    let again = args.iter().filter(|arg| *arg == "--again").count() == 1;
-    let again = again && word == Word::Condition;
-    let args = args.iter().filter(|arg| !again || *arg != "--again");
-    let args: Vec<OsString> = args.cloned().collect();
-    let (mut drives, mut rest) = (Vec::new(), Vec::new());
-    for pair in args.chunks(2) {
-        match pair[0] == "--drive" {
-            true => drives.push(drive(pair.get(1))?),
-            false => rest.extend_from_slice(pair),
+    let (mut drives, mut rest, mut again) = (Vec::new(), Vec::new(), false);
+    let mut words = args.iter();
+    while let Some(flag) = words.next() {
+        match flag.to_str() {
+            Some("--again") if word == Word::Condition && !again => again = true,
+            Some("--drive") => drives.push(drive(words.next())?),
+            _ => rest.extend([Some(flag), words.next()].into_iter().flatten().cloned()),
         }
     }
     let name = word.name();
@@ -201,6 +199,9 @@ pub(super) fn read(word: Word, args: &[OsString]) -> Result<Asked, String> {
             .find(|made| Some(made.name()) == stated)
             .ok_or("--condition is fresh, preconditioned or sustained")?,
     };
+    if again && condition == Condition::Sustained {
+        return Err("--again takes fresh or preconditioned".to_owned());
+    }
     let list = needed("--cpus")?;
     let workload = of("--workload").map(PathBuf::from);
     let point = match word {
@@ -386,10 +387,12 @@ depth times queues within 2 percent of the ceiling, or of the best rung where th
 --seconds gives the whole length in place of those two, with no warm-up, and --burst-s the first of them
 that no figure counts. --bytes gives sequential writes of --workload the objects' own bytes that each drive
 takes, and --burst-bytes the first of all drives' bytes that no figure counts. Those run ahead as a job
-of their own, and the rest starts at its end. settled in the record sums the counted rates over the drives and
-is null where a drive counted for under five seconds; length repeats what was asked.
+of their own, and the rest starts at its end. Each queue takes whole MiB, and a length that they pass by over
+1 percent is refused. settled in the record sums the counted rates over the drives and is null where a drive
+counted for under five seconds; length and the burst repeat what was asked. A point whose drives counted for
+unlike times, the shortest under nine tenths of the longest, is refused.
 --start-at-us is an instant of CLOCK_MONOTONIC in microseconds ahead of which fio does not start, and
-fio_start_us in the record is fio's start.
+fio_start_us in the record is the clock's reading at fio's start as a process, ahead of its first request.
 --depth is a queue's, 1 to 256, and --queues each drive's; the drives share LIST in equal parts. The
 loads are random reads, sequential writes and a mix of 95 percent random reads and 5 percent
 sequential writes. --size is a multiple of 4 KiB up to 1 MiB, and --workload takes the object sizes
@@ -411,9 +414,10 @@ burst above the rate it holds, and the 2 s of warm-up need not spend it.
             " --drive PATH=SERIAL [--drive PATH=SERIAL ...]
                              --condition fresh|preconditioned|sustained --cpus LIST --limit-s N
                              --fio PATH --record FILE [--span BYTES] [--again]",
-            "Makes a condition on each named drive at the same time and measures no load. --again makes the last
-step alone on a drive whose condition stands: one sequential write of the span, for fresh behind a new
-discard. conditioned_us in the record is the end of the last step in microseconds of CLOCK_MONOTONIC.",
+            "Makes a condition on each named drive at the same time and measures no load. --again
+refreshes a fresh or preconditioned drive whose condition stands by one sequential write of the span, for
+fresh behind a new discard, and takes no sustained. conditioned_us in the record is the end of the last step
+in microseconds of CLOCK_MONOTONIC.",
             "  sustained       as measure-raw sweep --help states it.
 "
         ),

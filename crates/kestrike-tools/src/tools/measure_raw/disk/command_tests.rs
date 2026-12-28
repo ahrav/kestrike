@@ -33,6 +33,7 @@ trimmed() {
 group() {
   [ -z "$options" ] && return
   local flight=$((held[iodepth] * held[numjobs])) reads=0 writes=0 trims=0
+  declare -F paced > /dev/null && pass_s=0 && paced > "$dir/pace" && pass_s=$(<"$dir/pace")
   unit=${held[bs]:-8192} span=$((${held[runtime]:-${pass_s:-1}} * 1000))
   latency=$((unit + flight))
   [ "$flight" -gt "${cap:-4}" ] && flight=${cap:-4}
@@ -1007,9 +1008,89 @@ fn a_side_of_bytes_writes_the_burst_ahead_and_counts_the_rest_from_where_it_ende
     let rungs = items(of(&record, "rungs"));
     assert_eq!(rungs.len(), 1);
     fs::remove_file(cell.at("record")).expect("the record goes");
-    let past = line.replace("--bytes 400000000", "--bytes 1100000000");
-    let refusal = cell.run(Word::Point, &past).expect_err("past the span");
-    assert!(refusal.contains("in a span of 1073741824"), "{refusal}");
+    let whole = line.replace("--queues 2", "--queues 1");
+    for (from, to, reason) in [
+        ("400000000", "1100000000", "in a span of 1073741824"),
+        (
+            "400000000",
+            "18446744073709551615",
+            "in a span of 1073741824",
+        ),
+        ("100000000", "1000000", "by over 1 percent"),
+    ] {
+        let line = format!("{whole} --condition preconditioned").replace(from, to);
+        let refusal = cell.run(Word::Point, &line).expect_err(to);
+        assert!(refusal.contains(reason), "{to}: {refusal}");
+    }
+    assert_eq!(cell.starts(), 1, "no refused length reaches a drive");
+    assert!(!cell.at("record").exists());
+}
+
+#[test]
+fn a_side_counts_five_seconds_of_a_drive_and_not_of_its_queues_together() {
+    let shape = "--load sequential-write --depth 2 --queues 2 --bytes 400000000";
+    for (seconds, counted) in [(4, false), (5, true)] {
+        let cell = Cell::new("measure-raw-short");
+        cell.write("behavior", &format!("pass_s={seconds}\n"));
+        let (drive, workload) = (cell.drive(0), workload());
+        let line = format!("{drive} {COMMON} --workload {workload} {shape}");
+        cell.run(Word::Point, &line).expect("the side runs");
+        let settled = of(&cell.record(), "settled").clone();
+        assert_eq!(settled != Value::Null, counted, "{seconds}: {settled:?}");
+    }
+}
+
+#[test]
+fn drives_that_counted_for_unlike_times_give_no_joint_rate() {
+    let shape = "--load sequential-write --depth 2 --queues 1 --bytes 400000000";
+    for (slow, joint) in [(10, true), (9, true), (8, false)] {
+        let cell = Cell::new("measure-raw-apart");
+        let behavior = format!(
+            "runs=0\npaced() {{ runs=$((runs + 1)); [ $runs = 1 ] && echo {slow} || echo 10; }}\n"
+        );
+        cell.write("behavior", &behavior);
+        let drives = format!("{} {}", cell.drive(0), cell.drive(1));
+        let line = format!("{drives} {COMMON} --workload {} {shape}", workload());
+        let ran = cell.run(Word::Point, &line);
+        assert_eq!(ran.is_ok(), joint, "{slow}: {ran:?}");
+        if let Err(why) = ran {
+            assert!(
+                why.contains("one drive counted 8000 ms and another 10000"),
+                "{why}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_start_is_read_at_the_spawn_and_one_behind_the_limit_reaches_no_drive() {
+    let cell = Cell::new("measure-raw-start");
+    cell.write("behavior", "date +%s%N > \"$dir/began\"\n");
+    let line = format!(
+        "{} {COMMON} --size 8192 --load random-read --depth 2 --queues 1",
+        cell.drive(0)
+    );
+    let mut slow = Cell::new("measure-raw-start-slow");
+    slow.host.moved = |_| {
+        std::thread::sleep(Duration::from_millis(400));
+        Ok([1 << 40, 1 << 40])
+    };
+    let at = now_us().expect("the clock") + 100_000;
+    let waits = line.replace(&cell.drive(0), &slow.drive(0));
+    slow.run(Word::Point, &format!("{waits} --start-at-us {at}"))
+        .expect("the point runs");
+    let started = of(&slow.record(), "fio_start_us").clone();
+    let behind = matches!(started, Value::Integer(started) if started >= at + 400_000);
+    assert!(
+        behind,
+        "the work ahead of the spawn counts: {started:?} for {at}"
+    );
+    assert_eq!(*of(&slow.record(), "conditioned_us"), Value::Null);
+    let late = now_us().expect("the clock") + 601_000_000;
+    let late = format!("{line} --condition preconditioned --start-at-us {late}");
+    let refusal = cell.run(Word::Point, &late).expect_err("past the limit");
+    assert!(refusal.contains("behind the end of --limit-s"), "{refusal}");
+    assert_eq!(cell.starts(), 0);
 }
 
 #[test]

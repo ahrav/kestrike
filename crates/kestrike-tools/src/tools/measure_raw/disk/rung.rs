@@ -8,7 +8,7 @@ use super::super::run::RELEASE;
 use super::asked::MIB;
 use crate::measure::reader::{self, Value};
 
-const ROUNDING_MS: u64 = 1;
+pub(super) const ROUNDING_MS: u64 = 1;
 const PERCENT_MAX: f64 = 105.0;
 const SIDES: [&str; 3] = ["read", "write", "trim"];
 /// `randrepeat=0` makes fio choose a fresh random seed for each run.
@@ -208,7 +208,6 @@ pub(super) struct Group {
     pub(super) sides: [Side; 3],
     pub(super) processor_percent: f64,
     pub(super) depth_levels: Vec<(String, String)>,
-    pub(super) ran_ms: u64,
 }
 
 fn child<'v>(value: &'v Value, key: &str) -> Result<&'v Value, String> {
@@ -334,7 +333,6 @@ fn group(at: u64, job: &Job, entry: &Value) -> Result<Group, String> {
         sides,
         processor_percent,
         depth_levels: levels.collect::<Result<_, _>>()?,
-        ran_ms,
     })
 }
 
