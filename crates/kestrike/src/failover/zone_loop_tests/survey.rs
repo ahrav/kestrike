@@ -5398,7 +5398,15 @@ fn a_slot_s_failure_leaves_with_the_shard_s_active_volume() {
     let read = [0, wait_us + 1, stuck_us + 1].map(|at_us| failed(&scene, at_us));
     assert_eq!(read, [0, 0, 1], "the loop recorded no report of host 12");
     (scene.shards[0].record.active, scene.shards[0].active.volume) = (volume(2), volume(2));
-    assert_eq!(failed(&scene, stuck_us + 2), 0);
+    let at_us = START + stuck_us + 2;
+    assert!(cell.zone.survey.slots.failed(shard(1), host(12)));
+    let _ = cell.zone.silent(&scene.observation(), at_us);
+    let left = !cell.zone.survey.slots.failed(shard(1), host(12));
+    assert!(
+        left,
+        "the silent reading reads the failure that the plan reads"
+    );
+    assert_eq!(cell.zone.slots(&scene.observation(), at_us).len(), 0);
 }
 
 #[test]
@@ -5414,7 +5422,15 @@ fn a_slot_s_failure_leaves_with_the_host_s_instance() {
     assert_eq!([0, stuck_us + 1].map(|at_us| failed(&scene, at_us)), [0, 1]);
     let mut hosts = scene.listing.hosts.iter_mut();
     hosts.find(|entry| entry.host == host(12)).unwrap().instance = instance(112);
-    assert_eq!(failed(&scene, stuck_us + 2), 0);
+    let at_us = START + stuck_us + 2;
+    assert!(cell.zone.survey.slots.failed(shard(1), host(12)));
+    let _ = cell.zone.silent(&scene.observation(), at_us);
+    let left = !cell.zone.survey.slots.failed(shard(1), host(12));
+    assert!(
+        left,
+        "the silent reading reads the failure that the plan reads"
+    );
+    assert_eq!(cell.zone.slots(&scene.observation(), at_us).len(), 0);
 }
 
 #[test]

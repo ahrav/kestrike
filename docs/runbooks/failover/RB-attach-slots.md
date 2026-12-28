@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 55 |
+| Revision | 56 |
 | Status | DRAFT |
 | Outcome | The stall's cause is named and removed by the act its section states, and the loop's own reclamation frees the slot; this runbook has no reclaim command. |
 | Applies to / excludes | A shard whose standby attach is closed by an attach bound, and the three stalls an operator can act on. Excludes a full census ([RB-census](RB-census.md)). |
@@ -389,7 +389,11 @@ hold once the gate opens; until then each reads `TBD - BLOCKS EXECUTION`.
       (`fence_misstated` in `failover/reconcile.rs`). The fence then writes
       neither its end nor its mark, and from the fence's bound on the owner's `End`, or the waits of
       its `ReleaseAttach`, read `Alarm(Fence)` as well;
-      the reads and the escalation are those of the fourth cause. An `End` of the owner reads
+      the reads and the escalation are those of the fourth cause. A `ReleaseAttach` of another
+      host that reads `Alarm(RowMismatch)` is the takeover fence's as well: the fence waits for
+      that host's end or mark, the listing omits the instance of the host's ended entry, and a
+      report contradicts a row that alone accounts for a listed instance (`Zone::unwinds` in
+      `failover/zone_loop/plan.rs`); the reads and the escalation are the same. An `End` of the owner reads
       `Alarm(RowMismatch)` as well where the standby's entry binds no instance and the standby's own
       report states another instance than its row: the row then proves no attachment of the standby
       (`standby_listed`), and the fence ends no owner until the listing shows the instance that the
@@ -406,9 +410,9 @@ hold once the gate opens; until then each reads `TBD - BLOCKS EXECUTION`.
       of the fence on reads `Alarm(Fence)` beside `Alarm(RowMismatch)`, which raises the fence's
       page. The alarm ends when the report states the row's instance, when the listed instance of
       an ended entry's row detaches, or when the report is older than the fresh window; the reads
-      and the escalation are those of the fourth cause, with one widening: the refusal reads the
-      report of every host of the zone, so read the `instance` of each reporting host of the zone
-      and not of the record's hosts alone, since a report of a host with no entry that states a
+      and the escalation are those of the fourth cause. That cause's read takes the `instance` of
+      each reporting host of the zone, which this refusal needs: it reads the report of every host
+      of the zone, and a report of a host with no entry that states a
       row's instance contradicts that row as well. While the alarm stands the shard's `Replace`
       keeps its unit of `replacements_inflight_max`, so at the default of one no other shard's
       replacement starts. An `Attach` of a slot's host that reads
@@ -425,7 +429,8 @@ hold once the gate opens; until then each reads `TBD - BLOCKS EXECUTION`.
       earlier cause parks it (`Parked::Capped`). `Alarm(RowMismatch)` has the
       fourth cause, for the slot host's row or for the row of a live entry that binds no instance.
       A slot whose host's report contradicts its row keeps that host until the slot's clock passes
-      `attach_stuck_us`, when the slot moves to another host (`ZoneLoop::slots`). Until then the shard
+      `attach_stuck_us`, when the plan passes that host over for the shard (`ZoneLoop::slots`) and
+      gives the slot to another host that passes its checks, where the zone holds one. Until then the shard
       gets no other host, and its shard row reads the blocker `NoEligibleHost` beside the
       alarm, which the published status carries. Where the listing refuses the record as well, the
       line reads `Alarm(Binding)` and the row no blocker.
