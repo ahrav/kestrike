@@ -6220,6 +6220,7 @@ pub(super) fn refusal_status(refusal: ReadRefusal) -> (Status, bool) {
             reason: crate::storage::RefusalReason::QueueFull,
             ..
         })) => return (Status::OwnerUnavailable, true),
+        ReadRefusal::Submit(Refusal::Closed) => Status::OwnerUnavailable,
         ReadRefusal::Submit(_) => Status::DeviceError,
         ReadRefusal::Layout => Status::IntegrityError,
         ReadRefusal::Closed => Status::Closed,

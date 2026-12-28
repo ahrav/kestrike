@@ -3762,6 +3762,11 @@ fn storage_outcomes_map_to_their_wire_statuses() {
             Status::DeviceError,
             false,
         ),
+        (
+            ReadRefusal::Submit(Refusal::Closed),
+            Status::OwnerUnavailable,
+            false,
+        ),
         (ReadRefusal::Layout, Status::IntegrityError, false),
         (ReadRefusal::Closed, Status::Closed, false),
         (ReadRefusal::Lost, Status::OwnerUnavailable, false),
