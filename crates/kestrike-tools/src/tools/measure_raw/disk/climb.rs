@@ -22,32 +22,52 @@ pub(super) enum Bound {
     Cut,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Limits {
+    pub(super) depth: u64,
+    pub(super) queues: u64,
+    /// What bounds `queues`: alone, and together with the depth.
+    pub(super) ran_out: [&'static str; 2],
+}
+
+impl From<u64> for Limits {
+    fn from(processors: u64) -> Limits {
+        Limits {
+            depth: DEPTH_MAX,
+            queues: processors,
+            ran_out: ["processors", "processors and depth"],
+        }
+    }
+}
+
 fn rises(from: u64, to: u64) -> bool {
     u128::from(to) * 100 >= u128::from(from) * RISE_PERCENT
 }
 
+/// `climbed` calls `both_halves(more)` only after `rung` ran at `more` queues. `true` ends the
+/// queue-width probes at `more` queues.
 pub(super) fn climbed<E>(
-    queues_max: u64,
+    limits: impl Into<Limits>,
     both_halves: impl Fn(u64) -> bool,
     mut rung: impl FnMut(u64, u64) -> Result<u64, E>,
 ) -> Result<Bound, E> {
+    let limits = limits.into();
     let (mut depth, mut queues) = (1, 1);
     let mut rate = rung(depth, queues)?;
     'climb: loop {
-        if depth < DEPTH_MAX {
+        if depth < limits.depth {
             let deeper = rung(2 * depth, queues)?;
             if rises(rate, deeper) {
                 (depth, rate) = (2 * depth, deeper);
                 continue;
             }
         }
-        let trials = if both_halves(2 * queues) { 1 } else { 2 };
-        for trial in 1..=trials {
-            let more = queues << trial;
-            if more > queues_max {
-                return Ok(Bound::Unsettled(match depth < DEPTH_MAX {
-                    true => "processors",
-                    false => "processors and depth",
+        for more in [2 * queues, 4 * queues] {
+            if more > limits.queues {
+                let [alone, with_depth] = limits.ran_out;
+                return Ok(Bound::Unsettled(match depth < limits.depth {
+                    true => alone,
+                    false => with_depth,
                 }));
             }
             let wider = rung(depth, more)?;
@@ -55,15 +75,18 @@ pub(super) fn climbed<E>(
                 (queues, rate) = (more, wider);
                 continue 'climb;
             }
+            if both_halves(more) {
+                break;
+            }
         }
-        if depth < DEPTH_MAX {
+        if depth < limits.depth {
             return Ok(Bound::Drive);
         }
-        let traded = rung(DEPTH_MAX / 2, 2 * queues)?;
+        let traded = rung(limits.depth / 2, 2 * queues)?;
         if rises(traded, rate) {
             return Ok(Bound::Unsettled("depth"));
         }
-        (depth, queues, rate) = (DEPTH_MAX / 2, 2 * queues, traded);
+        (depth, queues, rate) = (limits.depth / 2, 2 * queues, traded);
     }
 }
 
@@ -72,9 +95,34 @@ pub(super) fn climbed<E>(
 /// least 98 percent of that rate.
 pub(super) fn plateau(rungs: &[(u64, u64)]) -> Option<(usize, u64)> {
     let (best, &(_, most)) = rungs.iter().enumerate().max_by_key(|(_, rung)| rung.1)?;
-    let holds = |rate: u64| u128::from(rate) * 100 >= u128::from(most) * PLATEAU_PERCENT;
-    let near = rungs.iter().filter(|(_, rate)| holds(*rate));
+    let near = rungs.iter().filter(|(_, rate)| holds(*rate, most));
     Some((best, near.map(|(flight, _)| *flight).min()?))
+}
+
+fn holds(rate: u64, most: u64) -> bool {
+    u128::from(rate) * 100 >= u128::from(most) * PLATEAU_PERCENT
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Reached {
+    pub(super) bound: Bound,
+    pub(super) bytes_per_s: u64,
+    pub(super) p99_ns: u64,
+}
+
+/// Among `Bound::Drive` roads within 2 percent of the highest `bytes_per_s` across all roads,
+/// `better` returns the index with the lowest `p99_ns`. It returns `None` if the candidate set is
+/// empty or any road has `Bound::Cut`.
+pub(super) fn better(roads: &[Reached]) -> Option<usize> {
+    if roads.iter().any(|road| road.bound == Bound::Cut) {
+        return None;
+    }
+    let most = roads.iter().map(|road| road.bytes_per_s).max()?;
+    let near = roads
+        .iter()
+        .enumerate()
+        .filter(|(_, road)| road.bound == Bound::Drive && holds(road.bytes_per_s, most));
+    near.min_by_key(|(_, road)| road.p99_ns).map(|(at, _)| at)
 }
 
 /// `settled` tests the steady state of the SNIA Solid State Storage Performance Test Specification

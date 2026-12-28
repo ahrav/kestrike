@@ -165,3 +165,107 @@ fn a_line_that_a_word_does_not_take_is_refused_by_its_cause() {
         assert!(refusal.contains(cause), "{line}: {refusal}");
     }
 }
+
+const ROAD: &str = "--kind nvme --plugin /p.so --bind /b --wc-manifest /m";
+
+#[test]
+fn the_road_through_spdk_reads_its_options_and_gives_each_wait_a_minute() {
+    let rest = format!("--drive {DRIVE} --cpus 1 --limit-s 60 --fio /f --record r");
+    let sweep = |road: &str| {
+        read(
+            Word::Sweep,
+            &words(&format!("{rest} --condition fresh {road}")),
+        )
+    };
+    let kernel = sweep("--road kernel").expect("the kernel's road");
+    assert_eq!(sweep("--span 1048576").expect("no road").spdk, kernel.spdk);
+    assert_eq!(kernel.spdk, None);
+    let both = sweep(&format!("--allow-no-iommu --road both {ROAD}")).expect("both roads");
+    let expected = Spdk {
+        alone: false,
+        kind: "nvme".to_owned(),
+        plugin: "/p.so".to_owned(),
+        bind: PathBuf::from("/b"),
+        manifest: PathBuf::from("/m"),
+        allow_no_iommu: true,
+        grace: Duration::from_secs(60),
+    };
+    assert_eq!(both.spdk, Some(expected));
+    let alone = sweep(&format!("--road spdk {ROAD}")).expect("one road");
+    assert!(
+        alone
+            .spdk
+            .is_some_and(|spdk| spdk.alone && !spdk.allow_no_iommu)
+    );
+}
+
+#[test]
+fn a_road_with_an_option_missing_or_misplaced_is_refused_by_its_cause() {
+    let rest = format!("--drive {DRIVE} --cpus 1 --limit-s 60 --fio /f --record r");
+    let sweep = format!("{rest} --condition fresh");
+    let point = format!("{rest} --load random-read --size 4096 --depth 1 --queues 1");
+    let without = |flag: &str| {
+        let (ahead, behind) = ROAD.split_once(flag).expect("the flag");
+        let behind = behind
+            .trim_start()
+            .split_once(' ')
+            .map_or("", |(_, rest)| rest);
+        format!("{sweep} --road spdk {ahead}{behind}")
+            .trim_end()
+            .to_owned()
+    };
+    let cases = [
+        (
+            Word::Sweep,
+            format!("{sweep} --road user"),
+            "takes no --road \"user\"",
+        ),
+        (
+            Word::Point,
+            format!("{point} --road both {ROAD}"),
+            "point takes no --road \"both\"",
+        ),
+        (
+            Word::Condition,
+            format!("{sweep} --road kernel"),
+            "condition takes no --road",
+        ),
+        (
+            Word::Condition,
+            format!("{sweep} --allow-no-iommu"),
+            "takes no --allow-no-iommu",
+        ),
+        (
+            Word::Sweep,
+            format!("{sweep} --plugin /p.so"),
+            "takes no --plugin on the kernel's",
+        ),
+        (Word::Sweep, without("--kind"), "sweep needs --kind"),
+        (Word::Sweep, without("--plugin"), "sweep needs --plugin"),
+        (Word::Sweep, without("--bind"), "sweep needs --bind"),
+        (
+            Word::Sweep,
+            without("--wc-manifest"),
+            "sweep needs --wc-manifest",
+        ),
+        (
+            Word::Sweep,
+            format!("{sweep} --road spdk {}", ROAD.replace("nvme", "ssd")),
+            "--kind \"ssd\" is none of",
+        ),
+        (
+            Word::Sweep,
+            format!("{sweep} --road spdk {}", ROAD.replace("/p.so", "/p:q.so")),
+            "holds a colon or white space",
+        ),
+        (
+            Word::Sweep,
+            format!("{sweep} --road spdk {}", ROAD.replace("/b", "b")),
+            "--bind \"b\" is no absolute path",
+        ),
+    ];
+    for (word, line, cause) in cases {
+        let refusal = refused(word, &line);
+        assert!(refusal.contains(cause), "{line}: {refusal}");
+    }
+}

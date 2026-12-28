@@ -31,6 +31,12 @@ const COMMON: [(&str, &str); 15] = [
 pub(super) type Options = Vec<(&'static str, String)>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Engine {
+    Libaio,
+    Spdk { memory_mib: u64 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Load {
     Read,
     Write,
@@ -116,8 +122,27 @@ impl Job {
         options
     }
 
+    fn options_on(&self, engine: Engine) -> Options {
+        let mut options = self.options();
+        if let Engine::Spdk { memory_mib } = engine
+            && let Some(at) = options.iter().position(|(key, _)| *key == "ioengine")
+        {
+            let own = [
+                ("ioengine", "spdk".to_owned()),
+                ("mem_size_mb", memory_mib.to_string()),
+                ("print_qid_mappings", "1".to_owned()),
+            ];
+            options.splice(at..=at, own);
+        }
+        options
+    }
+
     pub(super) fn arguments(&self) -> impl Iterator<Item = String> {
-        let options = self.options().into_iter();
+        self.arguments_on(Engine::Libaio)
+    }
+
+    pub(super) fn arguments_on(&self, engine: Engine) -> impl Iterator<Item = String> {
+        let options = self.options_on(engine).into_iter();
         options.map(|(key, value)| format!("--{key}={value}"))
     }
 
@@ -165,9 +190,11 @@ impl Side {
 }
 
 /// `processor_percent` is one thread's mean share of a processor. `depth_levels` preserves fio's
-/// reported request percentages by queue depth.
+/// reported request percentages by queue depth. `queue_ids` holds the NVMe queue of each thread as
+/// SPDK's engine printed it, and is empty for libaio.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Group {
+    pub(super) queue_ids: Vec<u64>,
     pub(super) sides: [Side; 3],
     pub(super) processor_percent: f64,
     pub(super) depth_levels: Vec<(String, String)>,
@@ -208,11 +235,25 @@ fn percent(value: &Value, key: &str) -> Result<f64, String> {
 }
 
 pub(super) fn groups(output: &[u8], jobs: &[Job]) -> Result<Vec<Group>, String> {
+    groups_on(Engine::Libaio, output, jobs)
+}
+
+pub(super) fn groups_on(engine: Engine, output: &[u8], jobs: &[Job]) -> Result<Vec<Group>, String> {
     let text = std::str::from_utf8(output).map_err(|_| "the output is no UTF-8".to_owned())?;
     let mut json = text;
-    while let Some((notice, rest)) = json.split_once('\n')
-        && notice.starts_with("fio: ")
-    {
+    let mut queue_ids = vec![Vec::new(); jobs.len()];
+    let given = |line: &str| {
+        jobs.iter().enumerate().find_map(|(at, job)| {
+            let queue = line.strip_prefix(&format!("job {}: {} qid ", job.name, job.word))?;
+            Some((at, queue.parse::<u64>().ok()?))
+        })
+    };
+    while let Some((notice, rest)) = json.split_once('\n') {
+        match given(notice).filter(|_| engine != Engine::Libaio) {
+            Some((at, queue)) => queue_ids[at].push(queue),
+            None if notice.starts_with("fio: ") => {}
+            None => break,
+        }
         json = rest;
     }
     let root = reader::parse(json.as_bytes()).map_err(|fault| format!("the output: {fault}"))?;
@@ -224,9 +265,17 @@ pub(super) fn groups(output: &[u8], jobs: &[Job]) -> Result<Vec<Group>, String> 
         Value::Array(entries) if entries.len() == jobs.len() => entries.iter(),
         _ => return Err(format!("the output holds no list of {} groups", jobs.len())),
     };
-    let read = jobs.iter().zip(entries).enumerate();
-    let read = read.map(|(at, (job, entry))| {
-        group(at as u64, job, entry).map_err(|why| format!("{}: {why}", job.name))
+    let read = jobs.iter().zip(entries).zip(queue_ids).enumerate();
+    let read = read.map(|(at, ((job, entry), queue_ids))| {
+        if engine != Engine::Libaio && queue_ids.len() as u64 != job.queues {
+            return Err(format!(
+                "{}: the engine names the queues {queue_ids:?} for its {}",
+                job.name, job.queues
+            ));
+        }
+        group(at as u64, engine, job, entry)
+            .map(|group| Group { queue_ids, ..group })
+            .map_err(|why| format!("{}: {why}", job.name))
     });
     read.collect()
 }
@@ -234,12 +283,12 @@ pub(super) fn groups(output: &[u8], jobs: &[Job]) -> Result<Vec<Group>, String> 
 /// fio resets its counts at the end of the warm-up while requests are in flight, so its count at
 /// completion can exceed its count at issue by up to that many. `group` refuses a larger
 /// difference.
-fn group(at: u64, job: &Job, entry: &Value) -> Result<Group, String> {
+fn group(at: u64, engine: Engine, job: &Job, entry: &Value) -> Result<Group, String> {
     match (whole(entry, "error")?, whole(entry, "groupid")?) {
         (0, group) if group == at => {}
         (error, group) => return Err(format!("it ended with error {error} in group {group}")),
     }
-    let (asked, stated) = (job.options(), members(entry, "job options")?);
+    let (asked, stated) = (job.options_on(engine), members(entry, "job options")?);
     let same = |((key, value), (name, stated)): (&(&str, String), &(String, Value))| {
         key == name && matches!(stated, Value::Text(text) if text == value)
     };
@@ -282,6 +331,7 @@ fn group(at: u64, job: &Job, entry: &Value) -> Result<Group, String> {
             other => Err(format!("its depth level {level:?} reads {other:?}")),
         });
     Ok(Group {
+        queue_ids: Vec::new(),
         sides,
         processor_percent: percent(entry, "usr_cpu")? + percent(entry, "sys_cpu")?,
         depth_levels: levels.collect::<Result<_, _>>()?,

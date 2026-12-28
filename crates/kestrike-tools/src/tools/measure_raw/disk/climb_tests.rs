@@ -161,3 +161,50 @@ fn overwrites_that_never_settle_on_every_drive_end_at_ninety_minutes() {
     assert!(!settling.settled);
     assert_eq!((settling.runs, settling.took.as_secs()), (72, 5_400));
 }
+
+#[test]
+fn a_climb_within_other_limits_ends_by_their_name() {
+    let limits = |queues| Limits {
+        depth: 32,
+        queues,
+        ran_out: ["queues", "queues and depth"],
+    };
+    let rising = |depth: u64, queues: u64| Ok::<_, ()>(100 * depth * queues);
+    assert_eq!(
+        climbed(limits(2), |_| true, rising),
+        Ok(Bound::Unsettled("queues and depth"))
+    );
+    let shallow = |depth: u64, queues: u64| Ok::<_, ()>(100 * depth.min(4) * queues);
+    assert_eq!(
+        climbed(limits(2), |_| true, shallow),
+        Ok(Bound::Unsettled("queues"))
+    );
+    let flat = |depth: u64, queues: u64| Ok::<_, ()>((100 * depth * queues).min(6_400));
+    assert_eq!(climbed(limits(8), |_| true, flat), Ok(Bound::Drive));
+}
+
+#[test]
+fn the_ceiling_is_the_higher_plateau_and_within_two_percent_the_lower_p99() {
+    let (drive, unsettled) = (Bound::Drive, Bound::Unsettled("queues"));
+    let cases = [
+        ([(drive, 1000, 9), (drive, 1021, 90)], Some(1)),
+        ([(drive, 1021, 90), (drive, 1000, 9)], Some(0)),
+        ([(drive, 1000, 9), (drive, 1020, 90)], Some(0)),
+        ([(drive, 1020, 90), (drive, 1000, 9)], Some(1)),
+        ([(unsettled, 1000, 9), (drive, 1020, 90)], Some(1)),
+        ([(unsettled, 1020, 9), (drive, 1000, 90)], Some(1)),
+        ([(unsettled, 1021, 9), (drive, 1000, 90)], None),
+        ([(unsettled, 500, 9), (drive, 1000, 90)], Some(1)),
+        ([(unsettled, 1000, 9), (unsettled, 1000, 9)], None),
+        ([(drive, 1000, 9), (Bound::Cut, 10, 90)], None),
+    ];
+    for (made, road) in cases {
+        let reached = made.map(|(bound, bytes_per_s, p99_ns)| Reached {
+            bound,
+            bytes_per_s,
+            p99_ns,
+        });
+        assert_eq!(better(&reached), road, "{made:?}");
+    }
+    assert_eq!(better(&[]), None);
+}
