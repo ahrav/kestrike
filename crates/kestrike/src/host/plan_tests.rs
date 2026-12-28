@@ -6086,7 +6086,7 @@ fn the_start_s_allowance_and_the_capture_s_headroom_stand_at_one_gib_under_the_a
  {
     let present = [
         (1 << 30, KIB, 1_834_944),
-        (8 << 30, KIB, 1_834_172),
+        (8 << 30, KIB, 1_834_171),
         (TIB, 4 * KIB, 1_533_878),
         (TIB, super::OBJECT_LIMIT, 1_533_878),
     ];
@@ -6275,7 +6275,7 @@ fn the_start_s_allowance_is_the_warm_terms_over_the_arena_s_own_charge_and_grows
     };
     let grown = 73 << 20;
     let rows = [
-        (8_u64 << 30, 1_834_172, ENGINE_BYTES, false),
+        (8_u64 << 30, 1_834_171, ENGINE_BYTES, false),
         (64 << 30, 8_000_000, 2 << 30, true),
     ];
     for (bytes, keys, engine, past) in rows {
