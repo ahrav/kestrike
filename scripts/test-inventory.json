@@ -9871,7 +9871,10 @@
             "storage::recovery::label_tests::a_range_whose_own_slots_hold_arbitrary_bytes_ends_by_the_drive_s_first_slots",
             "storage::recovery::label_tests::every_row_of_the_head_table_holds",
             "storage::recovery::label_tests::the_head_changes_no_end_of_a_pair_that_holds_a_valid_root_or_a_slot_whose_read_failed",
-            "storage::volume::label_tests::a_range_over_arbitrary_bytes_ends_blank_or_other_device_by_its_drive_s_head_with_no_write"
+            "storage::volume::label_tests::a_range_over_arbitrary_bytes_ends_blank_or_other_device_by_its_drive_s_head_with_no_write",
+            "storage::device::spdk::attach_tests::an_attach_holds_a_slice_s_base_to_the_atomic_unit_each_boundary_s_period_and_the_stripe",
+            "storage::device::spdk::attach_tests::a_device_whose_profile_does_not_derive_takes_a_slice_at_base_zero_alone",
+            "storage::device::spdk::limits_tests::a_slice_is_held_to_whole_units_then_to_the_capacity_then_to_the_lengths_of_its_base"
           ]
         }
       },
