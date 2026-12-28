@@ -56,7 +56,9 @@ pub(crate) fn floored(
     if raised == EVERY_VERSION {
         return Some((saturated(page.fence), EVERY_VERSION));
     }
-    let above = chunks.iter().filter(|chunk| bounds(chunk).1 > raised);
-    let entries = above.flatten().copied().collect();
+    let mut entries = Vec::with_capacity(room * ENTRY_LEN);
+    for chunk in chunks.iter().filter(|chunk| bounds(chunk).1 > raised) {
+        entries.extend_from_slice(chunk);
+    }
     Some((CoveragePage { entries, ..whole }, raised))
 }
