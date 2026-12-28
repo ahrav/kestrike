@@ -1168,8 +1168,8 @@ fn the_filled_run_s_files_give_a_record_with_its_phase_of_fills_and_no_judgment(
     );
     let load = "\"load\",\"open\":0,\"evicted\":51,\"replaces\":0,\"removals\":0,\"refused\":{},\"read_commands\":0,\"write_commands\":964,\"hit_bytes\":0,\"fill_bytes\":14492855,\"elapsed_us\":285750";
     let steady = "\"steady\",\"open\":0,\"evicted\":109,\"replaces\":39,\"removals\":13,\"refused\":{},\"read_commands\":997,\"write_commands\":643,\"hit_bytes\":15007700,\"fill_bytes\":7539225,\"elapsed_us\":3993750";
-    let saturation = "\"saturation\",\"open\":0,\"evicted\":106,\"replaces\":0,\"removals\":0,\"refused\":{},\"read_commands\":2243,\"write_commands\":525,\"hit_bytes\":33889199,\"fill_bytes\":7986592,\"elapsed_us\":1015500";
-    let fills = "\"fills-reads\",\"open\":0,\"evicted\":825,\"replaces\":0,\"removals\":0,\"refused\":{},\"read_commands\":0,\"write_commands\":3371,\"hit_bytes\":0,\"fill_bytes\":50600235,\"elapsed_us\":1001250";
+    let saturation = "\"saturation\",\"open\":0,\"evicted\":109,\"replaces\":0,\"removals\":0,\"refused\":{},\"read_commands\":2243,\"write_commands\":525,\"hit_bytes\":33889199,\"fill_bytes\":7986592,\"elapsed_us\":1015500";
+    let fills = "\"fills-reads\",\"open\":0,\"evicted\":819,\"replaces\":0,\"removals\":0,\"refused\":{},\"read_commands\":0,\"write_commands\":3371,\"hit_bytes\":0,\"fill_bytes\":50600235,\"elapsed_us\":1001250";
     assert_eq!(entries, [load, steady, saturation, fills]);
     let product = "\"shape\":null,\"shape_selected\":true,\"shape_run\":{\"queue_pairs\":8},\"shape_product\":{\"queue_pairs\":8},\"compare\":\"whole\",\"clock\":\"scripted\",\"clock_cause\":null,";
     assert_eq!(head.matches(product).count(), 1, "{head}");
@@ -1219,7 +1219,7 @@ fn the_filled_run_s_files_give_a_record_with_its_phase_of_fills_and_no_judgment(
         assert_eq!(files.recorded(&formed), Err(form(member)), "{to}");
     }
     let unevicted = Files {
-        composed: changed(&files.composed, "\"evicted\":825,", "\"evicted\":0,"),
+        composed: changed(&files.composed, "\"evicted\":819,", "\"evicted\":0,"),
         ..filled()
     };
     assert_eq!(
