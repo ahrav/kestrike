@@ -58,8 +58,9 @@
 //!   refusal for a refused one, and `check:<fact>` for a rule of the checker that failed:
 //!   `check:open-line` (the line does not read, or its tenure is not the session's), `check:session`
 //!   (no session opened), `check:fresh-later-tenure`, `check:first-tenure-not-fresh`, `check:miss` (a
-//!   key missed behind a fresh open), `check:bytes` (a key read with other bytes) and `check:read` (a
-//!   read that ended otherwise).
+//!   key missed behind a fresh open), `check:bytes` (a key read whole with another body, one of another
+//!   length among them) and `check:read` (a read that ended otherwise, that of an object that carries
+//!   metadata among them: the read states a metadata cap of 0).
 //! - `first_hit_ms`: the milliseconds from the case's start to the first key that read with exact
 //!   bytes; `null` where none did.
 //! - `format_version` and `refill_s`: `null`. The case reads neither: the line and the session carry no
@@ -285,7 +286,8 @@ enum Read {
 }
 
 /// Reads key `n` of `load` once, retried until a request slot frees, and holds a complete read to the
-/// object's bytes.
+/// object's bytes. The GET states a metadata cap of 0: `fill` PUTs with no metadata, so a complete read is
+/// an object's body alone, and an object that carries metadata ends otherwise than complete.
 fn read<'m, D: Datagrams<'m>>(
     client: &mut Client<'m, D>,
     pump: &mut impl Pump<'m, D>,
@@ -298,7 +300,7 @@ fn read<'m, D: Datagrams<'m>>(
         if pump.now_us() - begun >= PATIENCE_US {
             return Read::Other("no request slot inside the patience".to_owned());
         }
-        match client.get(key(n), 64, BODY_CAP as u32, pump.now_us(), wait_us) {
+        match client.get(key(n), 0, BODY_CAP as u32, pump.now_us(), wait_us) {
             Ok(id) => break fetch(client, id, pump),
             Err(_) => pump.turn(client),
         }
