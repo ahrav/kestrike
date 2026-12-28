@@ -217,6 +217,10 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
         }
         _ => {}
     }
+    judged(args, true)
+}
+
+pub(super) fn judged(args: &[OsString], shown: bool) -> u8 {
     let call = match prepared(args) {
         Ok(call) => call,
         Err(why) => {
@@ -230,7 +234,8 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
         said(&format!("{} {serial}: {}", refusal.word, refusal.why));
     }
     let record = record::text(&call, &judged);
-    let lines = judged.as_ref().map(|held| record::lines(&call.1, held));
+    let lines = judged.as_ref().ok().filter(|_| shown);
+    let lines = lines.map(|held| record::lines(&call.1, held));
     let written = published(&call.0.record, &record).and_then(|()| {
         let written = emit(io::stdout().as_fd(), &lines.unwrap_or_default());
         written.map_err(|error| format!("the lines are not written whole: {error}"))

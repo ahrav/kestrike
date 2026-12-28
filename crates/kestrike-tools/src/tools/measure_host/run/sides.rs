@@ -6,12 +6,14 @@ use std::time::Duration;
 
 use super::super::command::said;
 use super::super::share::rows::members;
-use super::super::share::{Doc, Metric, pattern, words};
+use super::super::share::{self, Doc, Metric, pattern, words};
 use super::super::start::{Asked as Owners, Ended, Owner, Ran, WORDS};
 use super::super::unit::listed;
-use super::plan::{Asked, Ceiling, Plan};
+use super::admitted::{FILE_MAX_BYTES, document};
+use super::plan::{Asked, Ceiling, Plan, RAW_SLACK_S};
 use crate::environ::{self, Environ};
 use crate::measure::input;
+use crate::measure::reader::Value;
 use crate::measure::sha256;
 use crate::measure::tape::quoted;
 use crate::measure::workload::Workload;
@@ -21,7 +23,7 @@ const BACK_US: u64 = 60_000_000;
 const LOOK: Duration = Duration::from_millis(100);
 const WHOLE_LIMIT_S: u64 = 86_400;
 const START_SLACK_S: u64 = 120;
-const FILE_MAX_BYTES: u64 = 1 << 26;
+const POINT_S: u64 = 30;
 
 pub(super) trait Host {
     fn now_us(&self) -> Result<u64, String>;
@@ -50,36 +52,37 @@ pub(super) struct Run<'r> {
     pub(super) executable: String,
     pub(super) pages: u64,
     pub(super) dir: PathBuf,
+    pub(super) sizes: String,
+    pub(super) written: String,
     pub(super) sweeps: Vec<String>,
     pub(super) point: String,
     pub(super) pairs: Vec<[String; 3]>,
+    pub(super) ended_us: u64,
+    pub(super) stop: Option<String>,
 }
 
 struct Conditioned {
     named: String,
     at_us: u64,
+    release_us: u64,
 }
 
 fn words_of(line: &[&str]) -> Vec<OsString> {
     line.iter().map(OsString::from).collect()
 }
 
-pub(super) fn named(dir: &Path, file: &str) -> Result<String, String> {
-    let bytes = input::file(&dir.join(file), FILE_MAX_BYTES);
-    let bytes = bytes.map_err(|why| format!("{file}: {why}"))?;
-    let digest = quoted(&sha256::hex(&bytes));
-    Ok(members([("file", quoted(file)), ("sha256", digest)]))
+fn reference(file: &str, sha256: &str) -> String {
+    members([("file", quoted(file)), ("sha256", quoted(sha256))])
 }
 
-pub(super) fn document(path: &Path) -> Result<(Vec<u8>, Doc), String> {
-    let name = path.display().to_string();
-    let bytes = input::file(path, FILE_MAX_BYTES).map_err(|why| format!("{name}: {why}"))?;
-    let doc = Doc::read(name, &bytes)?;
-    Ok((bytes, doc))
-}
-
-fn read(dir: &Path, file: &str) -> Result<Doc, String> {
-    document(&dir.join(file)).map(|(_, document)| document)
+pub(super) fn kept(dir: &Path, name: &str, bytes: &[u8]) -> Result<String, String> {
+    let write = || {
+        let mut file = File::create_new(dir.join(name))?;
+        io::Write::write_all(&mut file, bytes)?;
+        file.sync_all()
+    };
+    write().map_err(|error: io::Error| format!("{name} is not written: {error}"))?;
+    Ok(reference(name, &sha256::hex(bytes)))
 }
 
 fn replaced(dir: &Path, name: &str, text: &str) -> io::Result<()> {
@@ -87,8 +90,35 @@ fn replaced(dir: &Path, name: &str, text: &str) -> io::Result<()> {
     let mut file = File::create_new(&staged)?;
     io::Write::write_all(&mut file, text.as_bytes())?;
     file.sync_all()?;
-    fs::rename(&staged, dir.join(name))?;
-    File::open(dir)?.sync_all()
+    let dir = File::open(dir).and_then(|held| held.sync_all().map(|()| (held, dir.join(name))));
+    let (held, series) = dir?;
+    fs::rename(&staged, series)?;
+    held.sync_all()
+}
+
+fn unproven(owner: &Ended) -> Option<String> {
+    owner.pid?;
+    if owner.exit.is_none() {
+        let how = |signal| format!("signal {signal} ended its owner");
+        return Some(
+            owner
+                .signal
+                .map_or("its owner may still run".to_owned(), how),
+        );
+    }
+    let marked = owner.state.join("cell-unstopped").symlink_metadata();
+    if !marked.is_err_and(|error| error.kind() == io::ErrorKind::NotFound) {
+        return Some("its state directory may hold cell-unstopped".to_owned());
+    }
+    let record = document(&owner.state.join("cell-record"));
+    let (_, record) = match record {
+        Ok(record) => record,
+        Err(why) => return Some(why),
+    };
+    let null = |member: &str| matches!(record.at(member), Ok(Value::Null));
+    let freed = null("release") || record.text("release") == Ok("no bind stood");
+    let why = "its cell-record states no release of the drive";
+    (!null("unstopped") || !freed).then(|| why.to_owned())
 }
 
 impl Run<'_> {
@@ -98,7 +128,7 @@ impl Run<'_> {
     }
 
     fn back(&mut self) -> Result<(), String> {
-        let end = self.host.now_us()?.saturating_add(BACK_US);
+        let end = self.ended_us.saturating_add(BACK_US);
         for at in 0..self.drives.len() {
             self.drives[at].device = loop {
                 let serial = &self.drives[at].serial;
@@ -107,7 +137,7 @@ impl Run<'_> {
                 }
                 self.unsignalled()?;
                 if self.host.now_us()? >= end {
-                    let why = "is no block device again within 60 s of its owner's exit";
+                    let why = "is no one block device 60 s behind the last end of the owners";
                     return Err(format!("the drive {serial} {why}"));
                 }
                 self.host.pause(LOOK);
@@ -137,48 +167,70 @@ impl Run<'_> {
         self.host.raw(&args)
     }
 
+    fn recorded(&self, name: &str, status: u8) -> Option<(String, Doc)> {
+        let (_, record) = document(&self.dir.join(name)).ok()?;
+        let own = record.number("exit") == Ok(u64::from(status));
+        own.then(|| (reference(name, record.digest()), record))
+    }
+
     fn conditioned(&mut self, record: String, again: bool) -> Result<Conditioned, String> {
-        self.back()?;
+        self.unsignalled()?;
+        if again {
+            self.back()?;
+        }
         let limit = WHOLE_LIMIT_S.to_string();
         let mut rest = vec!["--condition", &self.condition, "--limit-s", &limit];
         rest.extend(again.then_some("--again"));
+        let begun_us = self.host.now_us()?;
         let status = self.raw("condition", &record, &rest);
         self.unsignalled()?;
-        if status != 0 {
-            return Err(format!("the condition {record} ended with status {status}"));
+        let made = self.recorded(&record, status).filter(|_| status == 0);
+        let made = made.ok_or(format!("the condition {record} ended with status {status}"));
+        let (named, made) = made?;
+        for at in 0..self.drives.len() {
+            let cache = made.text(&format!("drives.{at}.write_cache"))?;
+            if self.asked.metric != Metric::Hit && cache != "write through" {
+                let serial = &self.drives[at].serial;
+                return Err(format!(
+                    "the drive {serial} reports {cache}, and no write counts there"
+                ));
+            }
+        }
+        let at_us = made.number("conditioned_us")?;
+        if !(begun_us..=self.host.now_us()?).contains(&at_us) {
+            return Err(format!(
+                "the condition {record} states its end at {at_us}, outside its run"
+            ));
         }
         Ok(Conditioned {
-            at_us: read(&self.dir, &record)?.number("conditioned_us")?,
-            named: named(&self.dir, &record)?,
+            named,
+            at_us,
+            release_us: at_us.saturating_add(REST_US),
         })
     }
 
     fn side(
-        &self,
-        record: &str,
-        made: &Conditioned,
-        instants: [u64; 2],
+        record: String,
+        made: Conditioned,
+        [released_us, first_us]: [u64; 2],
         more: Option<String>,
-    ) -> Result<String, String> {
-        let [released_us, first_us] = instants;
+    ) -> String {
         let own = [
-            ("record", named(&self.dir, record)?),
-            ("condition", made.named.clone()),
+            ("record", record),
+            ("condition", made.named),
             ("conditioned_us", made.at_us.to_string()),
             ("released_us", released_us.to_string()),
             ("first_us", first_us.to_string()),
         ];
-        Ok(members(
-            own.into_iter().chain(more.map(|busy| ("busy", busy))),
-        ))
+        members(own.into_iter().chain(more.map(|busy| ("busy", busy))))
     }
 
-    fn raw_side(&mut self, name: &str, length: &[String]) -> Result<String, String> {
+    fn raw_side(&mut self, name: &str, length: &[String], limit_s: u64) -> Result<String, String> {
         let made = self.conditioned(format!("{name}-condition"), true)?;
-        let release = made.at_us + REST_US;
+        let release = made.release_us;
         let load = pattern(self.asked.metric);
         let (depth, queues) = (self.shape.0.to_string(), self.shape.1.to_string());
-        let (at, limit) = (release.to_string(), (self.plan.limit_s + 120).to_string());
+        let (at, limit) = (release.to_string(), (limit_s + RAW_SLACK_S).to_string());
         let sizes = self.dir.join("sizes").to_string_lossy().into_owned();
         let own = [
             ["--load", load],
@@ -190,13 +242,16 @@ impl Run<'_> {
         ];
         let mut rest = own.concat();
         rest.extend(length.iter().map(String::as_str));
-        self.raw("point", name, &rest);
-        self.unsignalled()?;
-        let Ok(record) = read(&self.dir, name) else {
-            return Ok("null".to_owned());
+        let status = self.raw("point", name, &rest);
+        let null = "null".to_owned();
+        let Some((named, record)) = self.recorded(name, status) else {
+            return Ok(null);
         };
-        let first = record.number("fio_start_us").unwrap_or(release);
-        self.side(name, &made, [release, first], None)
+        let started = match record.number("fio_start_us") {
+            Err(_) if status == 0 => return Ok(null),
+            started => started.unwrap_or(release),
+        };
+        Ok(Run::side(named, made, [started; 2], None))
     }
 
     fn owners(&self, name: &str, pair: u64, load_at_us: u64) -> Owners {
@@ -238,41 +293,44 @@ impl Run<'_> {
         }
     }
 
-    fn busy(&self, owners: &Owners) -> Result<String, String> {
+    fn busy(&self, owners: &Owners, ended: &[Ended]) -> Result<String, String> {
         let word = match self.asked.metric {
             Metric::Fill => "FILL-BUSY ",
             Metric::Hit | Metric::Mixed => "BUSY ",
         };
         let mut lines = Vec::new();
-        for at in 0..owners.owners.len() {
+        for at in (0..ended.len()).filter(|at| ended[*at].pid.is_some()) {
             let out = owners.dir.join(format!("owner-{at}.out"));
             let out = input::file(&out, FILE_MAX_BYTES);
             let out = out.map_err(|why| format!("the output of owner {at}: {why}"))?;
             let out = String::from_utf8_lossy(&out);
-            let own = out.lines().filter(|line| line.starts_with(word));
-            lines.extend(own.map(quoted));
+            let mut own = out.lines().filter(|line| line.starts_with(word));
+            let one = own.next().filter(|_| own.next().is_none());
+            lines.extend(one.map(quoted));
         }
         Ok(listed(lines.into_iter()))
     }
 
     fn cache_side(&mut self, name: &str, pair: u64) -> Result<String, String> {
         let made = self.conditioned(format!("{name}-condition"), true)?;
-        let release = made.at_us + REST_US;
+        let release = made.release_us;
         let owners = self.owners(name, pair, release);
         let ran = self.host.start(&owners)?;
+        self.ended_us = self.host.now_us()?;
         if let Some(why) = &ran.refusal {
             said(&format!("the owners of {name}: {why}"));
         }
-        self.unsignalled()?;
         let ended = ran.owners.iter().zip(&self.drives);
-        let running = |(owner, drive): (&Ended, &Owner)| {
-            let left = owner.pid.is_some() && owner.exit.is_none() && owner.signal.is_none();
-            left.then(|| drive.serial.clone())
-        };
-        if let Some(serial) = ended.filter_map(running).next() {
-            return Err(format!(
-                "the owner of {serial} still runs, and its drive stays bound"
-            ));
+        let held = ended
+            .filter_map(|(owner, drive)| Some(format!("{}: {}", drive.serial, unproven(owner)?)));
+        let held = held.collect::<Vec<_>>().join("; ");
+        if !held.is_empty() {
+            let bound = "no proof that these drives are free, so reboot the host first";
+            self.stop = Some(format!("{bound}: {held}"));
+        }
+        let alive = |own: &Ended| own.pid.is_some() && own.exit.or(own.signal).is_none();
+        if ran.owners.iter().any(alive) {
+            return Ok("null".to_owned());
         }
         let (count, cycle) = (self.drives.len().to_string(), pair.to_string());
         let environ = |name: &str| {
@@ -296,17 +354,19 @@ impl Run<'_> {
         args.extend(["--record".into(), self.dir.join(name).into_os_string()]);
         let burst = Plan::burst_words(&self.asked, &self.ceiling);
         args.extend(burst.iter().map(OsString::from));
-        self.host.judge(&args);
-        let Ok(record) = read(&self.dir, name) else {
+        let status = self.host.judge(&args);
+        let record = self.recorded(name, status);
+        let record = record.filter(|_| status != 0 || ran.refusal.is_none());
+        let Some((named, record)) = record else {
             return Ok("null".to_owned());
         };
         let released = ran.released_us.first().map_or(release, |(_, at)| *at);
         let first = record.number("phases.0.begin_us").unwrap_or(released);
-        let busy = self.busy(&owners)?;
-        self.side(name, &made, [released, first], Some(busy))
+        let busy = self.busy(&owners, &ran.owners)?;
+        Ok(Run::side(named, made, [released, first], Some(busy)))
     }
 
-    fn series(&self) -> Result<String, String> {
+    fn series(&self) -> String {
         let (metric, load) = words(self.asked.metric, self.asked.load);
         let pairs = self.pairs.iter().map(|[first, raw, cache]| {
             members([
@@ -330,17 +390,17 @@ impl Run<'_> {
             ("burst_s", self.asked.burst_s.to_string()),
             ("condition", quoted(&self.condition)),
             ("build", members(build)),
-            ("workload", named(&self.dir, "workload")?),
-            ("sizes", named(&self.dir, "sizes")?),
+            ("workload", self.written.clone()),
+            ("sizes", self.sizes.clone()),
             ("ceiling", members(ceiling)),
             ("pairs_set", self.asked.pairs.to_string()),
             ("pairs", listed(pairs)),
         ]);
-        Ok(format!("{series}\n"))
+        format!("{series}\n")
     }
 
-    fn written(&self) -> Result<(), String> {
-        let written = replaced(&self.dir, "series", &self.series()?);
+    fn saved(&self) -> Result<(), String> {
+        let written = replaced(&self.dir, "series", &self.series());
         written.map_err(|error| format!("the series is not written: {error}"))
     }
 
@@ -353,18 +413,28 @@ impl Run<'_> {
         let text = self.plan.workload(&self.asked, self.ceiling.span);
         let read = Workload::read(text.as_bytes());
         self.workload = read.map_err(|refusal| format!("the workload: {refusal}"))?;
-        let put = fs::write(self.dir.join("workload"), text);
-        put.map_err(|error| format!("the workload is not written: {error}"))?;
-        self.written()?;
-        self.paired()
+        self.written = kept(&self.dir, "workload", text.as_bytes())?;
+        self.saved()?;
+        self.paired()?;
+        let whole = "the series is whole, and measure-host share judges it";
+        self.back().map_err(|why| format!("{why}; {whole}"))
     }
 
     fn pointed(&mut self) -> Result<f64, String> {
         let burst_s = self.asked.burst_s;
-        let seconds = (burst_s + 30).to_string();
-        let length = ["--seconds", &seconds, "--burst-s", &burst_s.to_string()];
-        self.point = self.raw_side("ceiling-point", &length.map(str::to_owned))?;
-        read(&self.dir, "ceiling-point")?.figure("settled.payload_bytes_per_s")
+        let seconds = burst_s + POINT_S;
+        let length = [
+            "--seconds",
+            &seconds.to_string(),
+            "--burst-s",
+            &burst_s.to_string(),
+        ];
+        let limit_s = REST_US / 1_000_000 + seconds + RAW_SLACK_S;
+        self.point = self.raw_side("ceiling-point", &length.map(str::to_owned), limit_s)?;
+        self.unsignalled()?;
+        self.written = self.sizes.clone();
+        self.saved()?;
+        share::ceiling_per_s(&self.dir.join("series"))
     }
 
     fn paired(&mut self) -> Result<(), String> {
@@ -377,13 +447,15 @@ impl Run<'_> {
                 let side = if raw {
                     let seeded = (&self.workload, pair);
                     let length = self.plan.raw_length(&self.asked, &self.ceiling, seeded)?;
-                    self.raw_side(&format!("raw-{pair}"), &length)?
+                    self.raw_side(&format!("raw-{pair}"), &length, self.plan.limit_s)?
                 } else {
                     self.cache_side(&format!("cache-{pair}"), pair)?
                 };
                 let last = self.pairs.last_mut().expect("the pair was pushed");
                 last[if raw { 1 } else { 2 }] = side;
-                self.written()?;
+                self.saved()?;
+                self.stop.take().map_or(Ok(()), Err)?;
+                self.unsignalled()?;
             }
         }
         Ok(())

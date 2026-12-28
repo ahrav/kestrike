@@ -1,6 +1,7 @@
-use super::super::share::{Load, Metric, object_mean};
+use super::super::share::{Load, Metric, object_mean, pattern};
 use crate::measure::tape::Tape;
 use crate::measure::workload::Workload;
+use crate::tools::measure_raw::{LIMIT_MAX_S, offered};
 
 const COUNTED_S: u64 = 30;
 const COUNTED_LEAST_S: u64 = 5;
@@ -10,17 +11,22 @@ const RATE_MAX: f64 = 1_000_000.0;
 const KEYS_MAX: f64 = 1_834_944.0;
 const FILLED: f64 = 0.9;
 const UNIT: u64 = 4096;
-const SMALL: u64 = 1_000;
+const SMALL: f64 = 1_000.0;
+const APART_S: f64 = 10.0;
+const WITHIN: f64 = 0.01;
+pub(super) const RAW_SLACK_S: u64 = 120;
 
 pub(super) struct Ceiling {
     pub(super) per_s: f64,
     pub(super) drives: u64,
     pub(super) in_flight: u64,
+    pub(super) queues: u64,
     pub(super) span: u64,
 }
 
 pub(super) struct Asked<'a> {
     pub(super) kind: &'a Workload,
+    pub(super) sizes: &'a [u8],
     pub(super) metric: Metric,
     pub(super) load: Load,
     pub(super) burst_s: u64,
@@ -61,8 +67,18 @@ impl Plan {
         let drive_per_s = ceiling.per_s / ceiling.drives as f64;
         let objects_per_s = drive_per_s / object_mean(asked.kind);
         let rate = (share * objects_per_s).round();
-        if !(1.0..=RATE_MAX).contains(&rate) {
+        let near = (rate / (share * objects_per_s) - 1.0).abs() <= WITHIN;
+        if !(1.0..=RATE_MAX).contains(&rate) || !near {
             return Err(format!("the load asks {rate} requests a second of a drive"));
+        }
+        if !saturated {
+            let shape = (rate as u64, ceiling.queues);
+            let raw = offered(asked.sizes, pattern(asked.metric), shape)?;
+            if (raw as f64) < rate * (1.0 - WITHIN) {
+                return Err(format!(
+                    "the raw side's queues offer {raw} of {rate} requests a second"
+                ));
+            }
         }
         let room = held_objects(asked.kind, ceiling.span).floor();
         let own = (asked.kind.population_objects() as f64).min(room);
@@ -81,7 +97,8 @@ impl Plan {
                 (most, "0", UNREAD_S, 1)
             }
             (Metric::Fill, false) => {
-                let small = (SMALL as f64).min(room);
+                let apart = if ceiling.drives > 1 { APART_S } else { 0.0 };
+                let small = SMALL.max(apart * objects_per_s).min(room / 4.0).floor();
                 let most = ((room - small) / rate).floor().min(rows_s(rate));
                 (small, "0.999999", within(most), 1)
             }
@@ -104,7 +121,7 @@ impl Plan {
             ));
         }
         let length = load_s.ceil() as u64 + steady_s + saturation_s;
-        Ok(Plan {
+        let plan = Plan {
             population: population as u64,
             concurrency: ceiling.in_flight.min(asked.read_ops),
             requests_per_second: rate as u64,
@@ -112,7 +129,16 @@ impl Plan {
             steady_s,
             saturation_s,
             limit_s: 60 + 10 * length,
-        })
+        };
+        if plan.limit_s + RAW_SLACK_S > LIMIT_MAX_S {
+            return Err(format!(
+                "a side's limit of {} s passes the tools'",
+                plan.limit_s
+            ));
+        }
+        let read = Workload::read(plan.workload(asked, ceiling.span).as_bytes());
+        read.map_err(|refusal| format!("the workload of this plan: {refusal}"))?;
+        Ok(plan)
     }
 
     pub(super) fn workload(&self, asked: &Asked<'_>, span: u64) -> String {
@@ -147,7 +173,6 @@ impl Plan {
         ceiling: &Ceiling,
         (workload, seed): (&Workload, u64),
     ) -> Result<Vec<String>, String> {
-        let burst_bytes = (asked.burst_s as f64 * ceiling.per_s) as u64;
         let seconds = match (asked.metric, asked.load) {
             (Metric::Fill, Load::Saturation) => {
                 let tape = Tape::of(workload, seed).ok_or("the workload lists no such seed")?;
@@ -156,7 +181,7 @@ impl Plan {
                     "--bytes",
                     &bytes.to_string(),
                     "--burst-bytes",
-                    &burst_bytes.to_string(),
+                    &Plan::burst_bytes(asked, ceiling).to_string(),
                 ];
                 return Ok(words.map(str::to_owned).into());
             }
@@ -173,10 +198,14 @@ impl Plan {
         Ok(words)
     }
 
+    fn burst_bytes(asked: &Asked<'_>, ceiling: &Ceiling) -> u64 {
+        (asked.burst_s as f64 * ceiling.per_s) as u64
+    }
+
     pub(super) fn burst_words(asked: &Asked<'_>, ceiling: &Ceiling) -> Vec<String> {
         let mut words = vec!["--burst-s".to_owned(), asked.burst_s.to_string()];
         if (asked.metric, asked.load) == (Metric::Fill, Load::Saturation) {
-            let bytes = (asked.burst_s as f64 * ceiling.per_s) as u64;
+            let bytes = Plan::burst_bytes(asked, ceiling);
             words.extend(["--burst-bytes".to_owned(), bytes.to_string()]);
         }
         words

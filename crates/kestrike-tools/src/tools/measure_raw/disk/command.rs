@@ -123,6 +123,27 @@ fn paced(point: Point, share: u64) -> Result<Option<[u64; 3]>, String> {
     }
 }
 
+pub(in crate::tools) fn offered(
+    workload: &[u8],
+    load: &str,
+    (rate, queues): (u64, u64),
+) -> Result<u64, String> {
+    let known = Load::CLIMBED.into_iter().find(|known| known.name() == load);
+    let point = Point {
+        load: known.ok_or_else(|| format!("--load {load:?} is no load"))?,
+        size: None,
+        depth: 1,
+        queues,
+        rate: Some(rate),
+        length: None,
+        start_at_us: None,
+    };
+    let split = Split::of(workload)?;
+    let each = split.shares.iter().map(|(_, share)| paced(point, *share));
+    let each = each.collect::<Result<Vec<_>, _>>()?;
+    Ok(each.into_iter().flatten().flatten().sum::<u64>() * queues)
+}
+
 impl Command<'_> {
     fn span(&self, drive: &Drive) -> u64 {
         self.asked.span.unwrap_or(drive.bytes)

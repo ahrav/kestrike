@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use super::super::unit::{Refusal, refusal};
 use super::pairs::{cut, unread};
 use super::series::{Doc, Load, Metric, Series, Side};
@@ -79,6 +81,13 @@ pub(in super::super) fn climb(metric: Metric, sweep: &Doc) -> Result<(String, f6
     }
     let held = sweep.figure(&format!("{climb}.ceiling.payload_bytes_per_s"));
     Ok((climb, held.map_err(unread)?))
+}
+
+pub(in super::super) fn ceiling_per_s(series: &Path) -> Result<f64, String> {
+    let ceiling = Series::read(series)?.ceiling();
+    ceiling
+        .map(|held| held.payload_per_s)
+        .map_err(|refusal| refusal.why)
 }
 
 impl Series {

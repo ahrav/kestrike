@@ -4884,13 +4884,16 @@ data of each drive it names.
   whole GiB, which is the owner's volume. One sweep serves the three loads and both builds of a comparison.
 - Compare two builds on one drive in one boot: run each build's series there and name both to `share`. Drives of one
   instance type differ from host to host by more than the bars.
-- A pair takes the length of both sides, twice the 60 seconds of rest and the condition's last step twice. The
-  command prints nothing while it runs, and `DIR/series` holds the sides that ended.
+- A pair takes the length of both sides, twice the 60 seconds of rest and the condition's refresh twice. While the
+  command runs it prints causes on standard error alone, and `DIR/series` holds the sides that ended.
 - The cache's side is a short run of `kestrike-measure measure`, so it shows nothing of a restart or a refill.
 - The volume and the owner's keys bound a population. A load whose counted part would hold under five seconds is
-  refused ahead of the first write, with the count of objects that fit.
-- Where the command ends because an owner still runs or a drive is not back, the drive stays with that owner. Wait for
-  its end before you name the drive again.
+  refused ahead of the first write, with the count of objects that fit. Several drives, and a sweep of another boot,
+  plan again from the raw point, so there the same refusal can stand behind the condition and that point.
+- A fill at saturation takes one drive. The raw side leaves out each drive's own part of the burst's bytes, and the
+  cache's side the first bytes of the host, and the two part where drives differ.
+- Where the command ends with no proof that an owner gave its drive back, reboot the host before you name the drive
+  again: [`start`](#owners-in-step) states the rule. A drive that is not back within 60 seconds has no such proof.
 
 ### Owners in step
 

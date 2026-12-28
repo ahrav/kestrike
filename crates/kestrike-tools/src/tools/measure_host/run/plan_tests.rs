@@ -7,16 +7,21 @@ use crate::measure::workload::Workload;
 const OBJECTS_PER_S: f64 = 100_000.0;
 const SPAN: u64 = 64 << 30;
 
-fn kind() -> Workload {
+fn sizes() -> Vec<u8> {
     let path = "../../verification/measurement/targets/workload-nvme.json";
     let bytes = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join(path));
-    Workload::read(&bytes.expect("the sealed workload")).expect("a workload")
+    bytes.expect("the sealed workload")
+}
+
+fn kind() -> Workload {
+    Workload::read(&sizes()).expect("a workload")
 }
 
 fn planned(metric: Metric, load: Load, burst_s: u64, drives: u64) -> Result<Plan, String> {
     let kind = kind();
     let asked = Asked {
         kind: &kind,
+        sizes: &sizes(),
         metric,
         load,
         burst_s,
@@ -27,6 +32,7 @@ fn planned(metric: Metric, load: Load, burst_s: u64, drives: u64) -> Result<Plan
         per_s: OBJECTS_PER_S * 68_255.5 * drives as f64,
         drives,
         in_flight: 64,
+        queues: 2,
         span: SPAN,
     };
     Plan::of(&asked, &ceiling)
@@ -87,6 +93,7 @@ fn the_written_workload_reads_and_keeps_the_kind_s_sizes() {
     let kind = kind();
     let asked = Asked {
         kind: &kind,
+        sizes: &sizes(),
         metric: Metric::Mixed,
         load: Load::Ninety,
         burst_s: 20,
@@ -97,6 +104,7 @@ fn the_written_workload_reads_and_keeps_the_kind_s_sizes() {
         per_s: OBJECTS_PER_S * 68_255.5,
         drives: 1,
         in_flight: 64,
+        queues: 2,
         span: SPAN,
     };
     let plan = Plan::of(&asked, &ceiling).expect("a plan");
@@ -117,6 +125,7 @@ fn a_wide_volume_holds_the_owner_to_the_most_keys_that_ran_and_a_fill_counts_beh
     let kind = kind();
     let asked = Asked {
         kind: &kind,
+        sizes: &sizes(),
         metric: Metric::Fill,
         load: Load::Saturation,
         burst_s: 5,
@@ -127,8 +136,83 @@ fn a_wide_volume_holds_the_owner_to_the_most_keys_that_ran_and_a_fill_counts_beh
         per_s: OBJECTS_PER_S * 68_255.5,
         drives: 1,
         in_flight: 64,
+        queues: 2,
         span: 256 << 30,
     };
     let plan = Plan::of(&asked, &ceiling).expect("18 s of keys");
     assert_eq!(plan.population, 1_834_944);
+}
+
+#[test]
+fn a_rate_that_the_raw_side_s_queues_cannot_offer_is_refused_ahead_of_a_run() {
+    let kind = kind();
+    let plan = |metric, objects_per_s: f64, queues, burst_s| {
+        let asked = Asked {
+            kind: &kind,
+            sizes: &sizes(),
+            metric,
+            load: Load::Half,
+            burst_s,
+            pairs: 10,
+            read_ops: 64,
+        };
+        let ceiling = Ceiling {
+            per_s: objects_per_s * 68_255.5,
+            drives: 1,
+            in_flight: 64,
+            queues,
+            span: SPAN,
+        };
+        Plan::of(&asked, &ceiling).map(|plan| plan.requests_per_second)
+    };
+    assert_eq!(plan(Metric::Hit, 20_000.0, 1, 5), Ok(10_000));
+    let low = plan(Metric::Hit, 140.0, 1, 5).expect_err("69 of 70");
+    assert_eq!(
+        low,
+        "the raw side's queues offer 69 of 70 requests a second"
+    );
+    let none = plan(Metric::Mixed, 140.0, 1, 5).expect_err("no write a second");
+    assert!(none.contains("under one request a second"), "{none}");
+    let coarse = plan(Metric::Hit, 3.0, 1, 5).expect_err("2 for 1.5");
+    assert!(coarse.contains("asks 2 requests"), "{coarse}");
+}
+
+#[test]
+fn a_plan_that_a_side_s_tools_would_refuse_is_refused_ahead_of_a_run() {
+    let kind = kind();
+    let plan = |burst_s, read_ops| {
+        let asked = Asked {
+            kind: &kind,
+            sizes: &sizes(),
+            metric: Metric::Hit,
+            load: Load::Saturation,
+            burst_s,
+            pairs: 10,
+            read_ops,
+        };
+        let ceiling = Ceiling {
+            per_s: 200.0 * 68_255.5,
+            drives: 1,
+            in_flight: 64,
+            queues: 1,
+            span: SPAN,
+        };
+        Plan::of(&asked, &ceiling)
+    };
+    assert_eq!(plan(5, 64).expect("a plan").saturation_s, 35);
+    let long = plan(80_000, 64).expect_err("a limit of ten times the length");
+    assert!(long.contains("passes the tools'"), "{long}");
+    let idle = plan(5, 0).expect_err("no request in flight");
+    assert!(idle.starts_with("the workload of this plan: "), "{idle}");
+}
+
+#[test]
+fn several_drives_load_longer_ahead_of_a_paced_fill() {
+    let one = planned(Metric::Fill, Load::Half, 5, 1).expect("a plan");
+    assert_eq!(one.population, 1_000);
+    let two = planned(Metric::Fill, Load::Half, 5, 2).expect("a plan");
+    assert_eq!(
+        two.population, 222_051,
+        "a quarter of the room of 888205 keys"
+    );
 }
