@@ -1991,17 +1991,25 @@ fn settled_through(runs: &[&str]) -> (Ended, usize) {
 /// element for element, and what the compare leaves out of it is the
 /// number of a route's member `expires` and the strings `linkdown` and
 /// `dead` of a route's member `flags` and of each of its next hops', and
-/// nothing else. Two outputs of a
-/// capture's IPv6 program that differ in those alone compare equal. Two
+/// nothing else. A number with a sign, a fraction or an exponent, or
+/// past 64 bits, counts as one value wherever it stands, since the
+/// closed form reads it as one: its presence counts and its digits do
+/// not. Two outputs of a
+/// capture's IPv6 program that differ in those alone compare equal, a
+/// bridge's timer on a link and a signed number of a route among them:
+/// a compare that kept such a number's digits would hold them apart, and
+/// a host whose bridge timers run would settle no read. Two
 /// that differ in a route that lost its `expires`, in an `expires` that
-/// is a string, in another number of a route, in a `flags` that holds
+/// is a string, in another number of a route, in a plain number against
+/// one of the other form, in a `flags` that holds
 /// more than strings, in another string of a next hop's flags, in
 /// another member of a next hop, in a route one of them
 /// lacks, in the order of two routes, in a link's state or in a rule's
 /// device do not. A compare of the program's three lines would find each
 /// pair of the first table apart.
 #[test]
-fn the_compare_of_arrays_leaves_out_a_route_s_expiry_and_its_link_flags_and_nothing_else() {
+fn the_compare_of_arrays_leaves_out_a_route_s_expiry_its_link_flags_and_the_digits_of_a_number_in_no_plain_form()
+ {
     let route = |members: &str| vec![Route::to("2001:db8:5::/64").dev("ens5").behind(members)];
     let flagged = |flags: &[&'static str]| {
         let route = Route::to("2001:db8:5::/64").dev("ens5");
@@ -2015,7 +2023,19 @@ fn the_compare_of_arrays_leaves_out_a_route_s_expiry_and_its_link_flags_and_noth
             format!(",\"nexthops\":[{{\"dev\":\"ens5\",\"weight\":{weight},\"flags\":[{flags}]}}]");
         listed(&[Route::to("2001:db8:5::/64").behind(&hops)])
     };
+    // The fixture's links with a bridge's timer, a fraction that moves on every run, on the
+    // first of them.
+    let bridged = |timer: &str| {
+        let timers = format!(
+            ",\"linkinfo\":{{\"info_kind\":\"bridge\",\"info_data\":{{\"hello_timer\":{timer}}}}}"
+        );
+        let mut links = links6();
+        links[0] = links[0].clone().with(&timers);
+        arrays6(&links, &own6())
+    };
     let alike = [
+        (bridged("98.16"), bridged("97.93")),
+        (listed(&route(",\"rtt\":-3")), listed(&route(",\"rtt\":-4"))),
         (
             listed(&route(",\"expires\":1797")),
             listed(&route(",\"expires\":1796")),
@@ -2057,6 +2077,7 @@ fn the_compare_of_arrays_leaves_out_a_route_s_expiry_and_its_link_flags_and_noth
     let both = [route(""), vec![other.clone()]].concat();
     let turned = [vec![other], route("")].concat();
     let apart = [
+        (listed(&route(",\"rtt\":3")), listed(&route(",\"rtt\":-3"))),
         (listed(&route(",\"expires\":1797")), listed(&route(""))),
         (
             listed(&route(",\"expires\":\"1797\"")),

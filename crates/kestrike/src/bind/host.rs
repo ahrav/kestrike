@@ -215,7 +215,11 @@ pub trait Kernel {
     /// `flags` and of each of its next hops' left out and no more, and the
     /// later of the two holds each
     /// element that a run before them printed, in the same array at
-    /// whatever place. Every other output is compared as its printed
+    /// whatever place. A number with a sign, a fraction or an exponent,
+    /// or past 64 bits, counts as one value wherever it stands in an
+    /// element, since the closed form reads it as one: its presence
+    /// counts and its digits do not, as a bridge's timers in a link's
+    /// element, which move on every run, need. Every other output is compared as its printed
     /// lines, one that leaves that form at any byte among them: no part
     /// of an output is passed over because it could not be read. A link's
     /// element counts whole between the two runs that agree, so a link
@@ -810,7 +814,13 @@ fn ifindex(link: &Value) -> Option<u64> {
 /// agree hold the same element for each link, and the later of them
 /// holds a link of a run before them by that number ([`Unit::held`]), so
 /// a link whose state changed since stands and a link that left does
-/// not. An element of every other array, as a rule's, counts whole.
+/// not. An element of every other array, as a rule's, counts whole. In
+/// every array a number with a sign, a fraction or an exponent, or past
+/// 64 bits, counts as one value wherever it stands, since the closed
+/// form reads it as one (`Value::OtherNumber`): its presence counts and
+/// its digits do not. A link listing under `-details` prints a bridge's
+/// timers as such numbers, which move on every run, and no judgment of
+/// the binder reads a number of that form.
 ///
 /// Every other output gives one unit for each of its lines: an output of
 /// printed lines, and one that leaves the closed form at any byte or

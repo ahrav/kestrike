@@ -714,8 +714,10 @@ which one `ip` run prints as JSON behind the host's links and ahead of
 the host's IPv6 rules. It runs that `ip` again as well, until two runs
 in a row print the same links, routes and rules, element for element,
 and hold each element a run before them printed. Two such runs may
-differ in the number of a route's `expires` and in the flags `linkdown`
-and `dead` of a route and of its next hops, and in nothing else. A link
+differ in the number of a route's `expires`, in the flags `linkdown`
+and `dead` of a route and of its next hops, and in the digits of a
+number with a sign, a fraction or an exponent, as a bridge's timers
+are, and in nothing else. A link
 whose state changes while the bind reads, as a carrier that arrives
 does, makes it read once more; a link that leaves while it reads, like
 a route or a rule that leaves, refuses the bind with `ip`. A
