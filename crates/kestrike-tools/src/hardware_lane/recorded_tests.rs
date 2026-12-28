@@ -44,11 +44,11 @@ pub(crate) const MANIFEST: (&str, &str) = (
 /// `ena-failed-start` and `spdk-grant-shape` added, with the input
 /// `KESTRIKE_FIS_EXPECTED_VOLUME` behind the last input of the one case of `fis-read`, of
 /// `fis-write` and of `fis-stop`, with the values of the envelope of the row `x86_64-nitro-ebs`,
-/// and with the profile `prerequisites` reading `pending` on that row. The recorded rows read
-/// neither text, name no role of either added profile, sum a role's seconds from no input of a
-/// case and from no disposition, and write every field of that envelope themselves where they
-/// read the row as supported, so they replay over these bytes.
-pub(crate) const REPLAYED: &str = "b6e51dece8e9860b9c6e59c0f9658041801231c9";
+/// and with the profiles `prerequisites` and `ena-failed-start` reading `pending` on that row. The
+/// recorded rows read neither text, name no role of either added profile, sum a role's seconds
+/// from no input of a case and from no disposition, and write every field of that envelope
+/// themselves where they read the row as supported, so they replay over these bytes.
+pub(crate) const REPLAYED: &str = "9564e1d2170593749247fcd37541e213a81f5569";
 
 /// The SHA-256 of the manifest's bytes at [`COMMIT`].
 pub(crate) const MANIFEST_SHA256: &str =

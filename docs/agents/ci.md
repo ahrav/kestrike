@@ -2821,7 +2821,10 @@ platform owner has not decided whether the profile runs there, or `excluded`
 when the profile does not run on that row, as the FIS profiles do not on the
 aarch64 rows because the FIS job routes to x64 hosts. `prerequisites` is
 `pending` on the x86_64 row: two of its cases need a second NUMA node, and
-the row's instance type has one. `cr1-controller-reset`
+the row's instance type has one. `ena-failed-start` is `pending` there as
+well: its three cases start only where the host shows the recorded network
+function under an IOMMU, the row's instance type shows none, and the row
+declares `vfio` as `noiommu`. `cr1-controller-reset`
 and `pk1-process-kill` are `pending` on every row, whatever a row's approval:
 their tenures run under fixture authority with a harness-built record and
 coverage copy, and the process-kill case kills a device-holding child outside
