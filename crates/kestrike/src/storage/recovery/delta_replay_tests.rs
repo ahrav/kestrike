@@ -3866,7 +3866,16 @@ fn an_insert_of_more_extents_than_the_reader_s_limit_behind_a_hole_is_dropped_or
         };
         let reader = (Crc32c::detect(), shard(), SESSION);
         let ancestry = [suffix(0, 0, 3)];
-        replay_runs(run, reader, (&layout, &narrow), Vec::new(), 0, &ancestry, read).unwrap()
+        replay_runs(
+            run,
+            reader,
+            (&layout, &narrow),
+            Vec::new(),
+            0,
+            &ancestry,
+            read,
+        )
+        .unwrap()
     };
     let damaged = replayed(1);
     assert_eq!(lsns(&damaged.report.damage), [1]);

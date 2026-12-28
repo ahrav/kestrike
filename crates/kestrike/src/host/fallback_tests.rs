@@ -1968,7 +1968,7 @@ pub(crate) const LIMIT_ROWS: [(Volume, &str); 2] = [
 /// reaches `Live` with the checkpoint's other three objects and classifies the oversized INSERT as `suffix_wide`.
 #[test]
 fn a_suffix_insert_of_two_extents_stays_out_of_an_installed_load_and_the_recovery_report_counts_it()
- {
+{
     use crate::storage::warm_sim::past_limits;
     let (store, media, _) = warm_volume_holding((1, 1), false, |replace, captured| {
         vec![past_limits(replace, captured, true)]
