@@ -331,6 +331,13 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(EXTENT_PAYLOAD - 64),
         grouped(super::super::ALLOWANCE_SHARE * (full + 1))
     ));
+    let wide = planned(&configured(1024 * GIB, 1024, EXTENT_PAYLOAD - 64, ENGINE_BYTES).unwrap());
+    let marks = wide.storage.volume().maintenance.expect("watermarks");
+    page.states(&format!(
+        "At that value the mark is {} units, of which {} are the allowance",
+        grouped(marks.low_units),
+        grouped(marks.retired_units)
+    ));
 
     let example = sized(64 * GIB, most_keys(64 * GIB, 20_000), 20_000);
     page.states(&format!(

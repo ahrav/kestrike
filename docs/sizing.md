@@ -116,14 +116,16 @@ percent of the units or more at every publication behind the fill.
   two journal blocks hold the REMOVE records of 110 objects. Where the
   largest object is 253,888 bytes the allowance reaches that value from
   887,168 payload units on. The low-unit mark holds the allowance free, so
-  the counts of the table where the units bind are lower by it.
+  the counts of the table where the units bind are lower by it. At that
+  value the mark is 7,184 units, of which 6,931 are the allowance, so its
+  larger part is held for removed objects and not for a free run.
 - **A volume as large as a drive plans.** The warm load's guard holds one
   bit for each object slot and each unit of 4 KiB, and the start's
   allowance counts it in the recovery's input bytes and in the slot's
   decode. A drive of 5,624,999,997,440 bytes, the whole units of 5,625 GB,
   plans at 1,024 keys with a guard of 171,660,992 bytes and an engine
   charge of 196,402,448 bytes. Under the absent `engine_bytes` a volume of
-  7,690,391,109,632 bytes plans at 1,024 keys, and one of 4,096 bytes more
+  7,690,388,750,336 bytes plans at 1,024 keys, and one of 4,096 bytes more
   is refused at the engine budget. On that drive the absent key admits
   458,688 keys of 1,024 bytes, and the start's allowance there passes
   1,073,741,824 bytes. The storage places at most 137,438,953,472 units in a volume.
