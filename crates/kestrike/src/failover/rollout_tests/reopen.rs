@@ -4152,35 +4152,41 @@ fn an_owner_change_behind_the_last_owner_a_refused_tick_read_halts_the_first_fit
         (
             4,
             true,
-            [false, true],
+            [false, true, false],
             "a third host takes shard 1 and host 1 takes it back",
         ),
         (
             3,
             true,
-            [false, true],
+            [false, true, false],
             "the handoff's target takes shard 1 and host 1 takes it back",
         ),
         (
             3,
+            true,
+            [false, true, true],
+            "the handoff's target takes shard 1 and host 1 takes it back ahead of a second refused tick",
+        ),
+        (
+            3,
             false,
-            [false, true],
+            [false, true, false],
             "the handoff's target takes shard 1 and keeps it",
         ),
         (
             3,
             false,
-            [true, true],
+            [true, true, false],
             "a refused tick reads host 1, then the handoff's target takes shard 1 and keeps it",
         ),
         (
             3,
             false,
-            [true, false],
+            [true, false, false],
             "a refused tick reads host 1, then the handoff's target takes shard 1 ahead of the fitting tick",
         ),
     ];
-    for (taker, back, [ahead, behind], arm) in rows {
+    for (taker, back, [ahead, behind, returned], arm) in rows {
         let mut world = World::new();
         world.records.remove(&shard(5));
         let extra = crowd(&mut world);
@@ -4235,6 +4241,16 @@ fn an_owner_change_behind_the_last_owner_a_refused_tick_read_halts_the_first_fit
             record.owner = host(1);
             record.attempts += 1;
         }
+        if returned {
+            world.omitted.clone_from(&extra);
+            world.later(1);
+            let over = tick(&mut gate, &mut world, Vec::new());
+            assert_eq!(
+                (read(&over), gate.halt()),
+                (inventory, None),
+                "{arm}: a second tick refused at the bound reads host 1 again and halts for nothing"
+            );
+        }
         world.omitted.clear();
         world.later(1);
         let fitting = tick(&mut gate, &mut world, Vec::new());
@@ -4242,7 +4258,9 @@ fn an_owner_change_behind_the_last_owner_a_refused_tick_read_halts_the_first_fit
             (read(&fitting) == TAKEOVER, gate.halt()),
             (back, back.then_some(Reason::Takeover)),
             "{arm}: the first fitting tick. An owner that a refused tick read and that left the shard, which no \
-             step of the ended handoff explains, reads `Takeover`. The handoff's one step from the recorded \
+             step of the ended handoff explains, reads `Takeover`, also where a later refused tick read the \
+             return, so that the fitting tick reads the recorded owner and the owner read last alike. The \
+             handoff's one step from the recorded \
              owner, read complete, halts for nothing, whichever tick reads the target first and behind a \
              refused tick that read the recorded owner as well: {:?}",
             read(&fitting)
