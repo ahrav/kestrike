@@ -3129,7 +3129,7 @@ fn only_an_authenticated_data_frame_replaces_the_kept_data_key() {
         (&forged_frame, Some(AuthError::Tag), first),
         (&replacing_frame, None, next),
     ] {
-        for call in 0..5 {
+        for call in 0..6 {
             assert!(authenticate(&client_ring, &honest_frame, peer, client).is_ok());
             assert_eq!(client_ring.kept_session(peer), Some(first));
             let honest = (&honest_frame, peer);
@@ -3153,11 +3153,17 @@ fn only_an_authenticated_data_frame_replaces_the_kept_data_key() {
                         client_ring.authenticate_group([(offered, peer), honest], ENDPOINT, client);
                     (a.err(), b.is_ok())
                 }
-                _ => {
+                4 => {
                     let [a, b] =
                         client_ring.authenticate_group([honest, (offered, peer)], ENDPOINT, client);
                     (b.err(), a.is_ok())
                 }
+                _ => (
+                    client_ring
+                        .authenticate_with_crc(offered, peer, ENDPOINT, client)
+                        .err(),
+                    true,
+                ),
             };
             assert_eq!(
                 (offered_error, honest_passed),
