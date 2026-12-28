@@ -17,6 +17,8 @@ const UNSTOPPED_NOTE: &str = "a driver's stop is unproven and the device stays b
 const LIMIT_NOTE: &str = "the command passed its limit and ended in process with exit 1; a run the controller ends at its limit \
                           on a host with no IOMMU is a killed owner, and the host is rebooted before the next bind";
 pub(crate) const JUDGE_LATE: &str = "the judge ended past the limit";
+const SHAPE_SCOPE: &str = "the attach alone: the command table and its shares, the read-ahead, the storage poll, the buffers and the open writes; \
+                           the requests and the fills in flight, the index, the storage's marks and the end of a fill refused for want of a run are the cell's own";
 
 const TEXT_LIMIT: usize = 256;
 
@@ -418,6 +420,11 @@ fn ended_with(
     record["clock"] = json!(attached.clock);
     record["clock_cause"] = json!(attached.clock_cause.as_deref().map(clipped));
     record["shape_selected"] = json!(attached.shape_selected);
+    // A run writes the two members together where it states the rates of its volume, and neither where it states none.
+    if let Some((operations, bytes)) = inputs.volume_rates {
+        record["shape_scope"] = json!(SHAPE_SCOPE);
+        record["volume_rates"] = json!({"operations": operations, "bytes_per_s": bytes});
+    }
     let (shape_run, shape_product) = attached.compared.clone().unzip();
     record["shape_run"] = json!(shape_run);
     record["shape_product"] = json!(shape_product);

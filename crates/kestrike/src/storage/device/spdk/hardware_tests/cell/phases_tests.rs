@@ -2245,11 +2245,13 @@ fn together(phase: &Phase) -> usize {
 
 #[test]
 fn a_workload_of_72_in_flight_under_the_plan_s_shape_of_nvme_starts_and_loads_at_the_plan_s_puts() {
-    let puts = super::binding::puts("nvme").expect("the host's plan of nvme");
+    let puts = super::binding::puts("nvme", None)
+        .unwrap()
+        .expect("the host's plan of nvme");
     assert!((1..32).contains(&puts), "{puts}");
     let mut plan = plan();
     (plan.population, plan.shape.keys, plan.shape.concurrency) = (32, 32 + 9, 72);
-    plan.shape.record = super::shape::Record::selected("nvme").unwrap();
+    plan.shape.record = super::shape::Record::selected("nvme", None).unwrap();
     let load: String = (0..32)
         .map(|key| format!("[null,\"fill\",{key},1,1]\n"))
         .collect();

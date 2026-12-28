@@ -67,7 +67,8 @@ const PATCH_SET: &str = "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a
 pub(crate) fn cell_checked(
     var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
 ) -> Result<Checked, String> {
-    checked_over(var, Arena::Cell, (Some(PATCH_SET), PATCH_SET))
+    let granted = super::binding::granted;
+    checked_over(var, Arena::Cell, (Some(PATCH_SET), PATCH_SET), granted)
 }
 
 /// `low_cpus` returns up to three of `set`'s lowest CPU IDs below `bound`, in ascending order.
@@ -4099,7 +4100,9 @@ fn a_record_states_both_patch_sets_and_a_candidate_over_another_library_than_the
         for class in super::inputs::CLASSES {
             let given = classed(class);
             let var = |name: &str| given.get(name).cloned().map(Into::into);
-            let read = on_low_cpus(|| checked_over(&var, Arena::Cell, sets)).map(drop);
+            let read =
+                on_low_cpus(|| checked_over(&var, Arena::Cell, sets, super::binding::granted))
+                    .map(drop);
             let expected = match class {
                 "candidate" => admitted.clone(),
                 _ => Ok(()),
@@ -4123,8 +4126,8 @@ fn a_record_states_both_patch_sets_and_a_candidate_over_another_library_than_the
     assert_eq!(
         handed(include_str!("measure.rs")),
         [
-            "checked_over(var, Arena::Cell, binding::patch_sets())",
-            "checked_over(var, Arena::Stand, binding::patch_sets())",
+            "checked_over(var, Arena::Cell, binding::patch_sets(), binding::granted)",
+            "checked_over(var, Arena::Stand, binding::patch_sets(), binding::granted)",
         ]
     );
     let read = "let sets = super::binding::patch_sets();";
@@ -4293,11 +4296,14 @@ fn a_get_in_error_reported_from_the_draining_state_is_counted_in_the_record_of_a
 }
 
 #[test]
-fn the_record_line_stays_within_6203_bytes_with_every_count_and_both_patch_sets_at_their_largest() {
+fn the_record_line_stays_within_6560_bytes_with_every_count_and_both_patch_sets_at_their_largest() {
     let storage = plan().shape.storage(false).unwrap();
     let arena = plan().shape.arena(TestPlatform::heap(4096));
     let scratch = Scratch::new();
-    let inputs = inputs(scratch.path());
+    let inputs = Inputs {
+        volume_rates: Some((u64::MAX, u64::MAX)),
+        ..inputs(scratch.path())
+    };
     let mut ran = whole(&scratch);
     let most = super::ops::Drained {
         hit: u64::MAX,
@@ -4387,6 +4393,10 @@ fn the_record_line_stays_within_6203_bytes_with_every_count_and_both_patch_sets_
     let members = [
         (r#""clock":"segment-untrusted""#, 1),
         (r#""shape_selected":false"#, 1),
+        (
+            r#""shape_scope":"the attach alone: the command table and its shares, the read-ahead, the storage poll, the buffers and the open writes; the requests and the fills in flight, the index, the storage's marks and the end of a fill refused for want of a run are the cell's own""#,
+            1,
+        ),
         (r#""compare":"whole""#, 1),
         (r#""journal":"closed""#, 1),
         (
@@ -4400,6 +4410,10 @@ fn the_record_line_stays_within_6203_bytes_with_every_count_and_both_patch_sets_
         (r#""label":"committed""#, 3),
         (
             r#""serving":{"answer_us":{"max":18446744073709551615,"p99":18446744073709551615},"clock":"boottime","deadline_us":18446744073709551615,"period_us":18446744073709551615,"reports":{"ended":18446744073709551615,"given_up":18446744073709551615,"sent":18446744073709551615},"start_gap_us_max":18446744073709551615}"#,
+            1,
+        ),
+        (
+            r#""volume_rates":{"bytes_per_s":18446744073709551615,"operations":18446744073709551615}"#,
             1,
         ),
         (r#""arena_node":0"#, 1),
@@ -4416,13 +4430,46 @@ fn the_record_line_stays_within_6203_bytes_with_every_count_and_both_patch_sets_
         + caused.len()
         + objects.len()
         + 2;
-    assert!((1977..=1979).contains(&added), "{added}");
+    assert!((2334..=2336).contains(&added), "{added}");
     assert_eq!(line.matches(&caused).count(), 1, "{caused}");
     for (member, times) in members {
         assert_eq!(line.matches(member).count(), times, "{member}");
     }
     let bound = 4096 + 2 * PATCH_SET.len() + added;
     assert!(line.len() <= bound, "{}", line.len());
+}
+
+/// A record states the two rates of its run's inputs under `volume_rates`, as `operations` and `bytes_per_s`, beside `shape_scope`, and a run that states none writes neither member. A writer that assumed a rate would state one for the second record, and one that wrote a null there would change the bytes of every record of a run at no rate.
+#[test]
+fn a_record_states_its_run_s_two_rates_under_volume_rates_beside_shape_scope_and_neither_where_the_run_states_none()
+ {
+    let scratch = Scratch::new();
+    let ran = whole(&scratch);
+    let judge = || Ok::<_, Unjudged>(Vec::new());
+    let rated = Inputs {
+        volume_rates: Some((256_000, 4_194_304_000)),
+        ..inputs(scratch.path())
+    };
+    let end = ended((&rated, "made"), Ok(&ran), released(), judge, provenance());
+    let stated = serde_json::json!({"operations": 256_000, "bytes_per_s": 4_194_304_000_u64});
+    assert_eq!(end.record["volume_rates"], stated);
+    assert!(
+        end.record["shape_scope"]
+            .as_str()
+            .is_some_and(|scope| scope.starts_with("the attach alone"))
+    );
+    let unrated = inputs(scratch.path());
+    let end = ended(
+        (&unrated, "made"),
+        Ok(&ran),
+        released(),
+        judge,
+        provenance(),
+    );
+    let members = end.record.as_object().unwrap();
+    let written = ["volume_rates", "shape_scope"].map(|member| members.contains_key(member));
+    assert_eq!(written, [false, false]);
+    assert!(members.contains_key("shape_selected"));
 }
 
 #[test]
