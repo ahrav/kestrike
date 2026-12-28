@@ -230,7 +230,23 @@ escalate to `{escalation_owner}` with the rows.
   clear among them, take in sum longer than `{evidence_store_wait}`, the time that the operator file gives for
   them, count the operation then open as not completed, also where the store answers later: leave the hold
   unchanged, release the lock and stop. That count does not show that a claim was not recorded, and it ends no
-  claim.
+  claim. Where the stop past that wait ends a pass that read `zone_hold` `false` under the lock and made no
+  write of the directory file in that holding, being a pass of a run that still needs the hold, the first or a
+  repeat and whatever ordered it, of this runbook or of step 1 of RB-zone-return, or a pass of step 5 of
+  RB-zone-return, and not the read that this step's Rollback asks ahead of a restore that writes `false`, where
+  that Rollback's order holds, the pass writes no flag, makes no other write of the directory file and makes or
+  awaits no further operation in `{evidence_store}` in that holding, and nothing of it holds the zone: behind
+  the release the two persons of the step being run tell the escalation owner of the runbook being run,
+  `{escalation_owner}` of its row Escalation, who decides nothing new, what they read: the run, the step, the
+  `zone`, the `version` and the value `false` as read, that no flag was written, the operation that ran out, the
+  release and the stop, and that the zone stands with no hold while the run still needs one; with the next write
+  `{evidence_store}` takes from the run they record in its Evidence those particulars, their names and the times
+  of the stop and of the telling; no release and no stop waits for the telling, for an answer or for that
+  record, and the telling grants no leave to go on; on a return no further host starts, the return does not stop
+  the hosts already started, and its step 5 records no completion; and the run goes on only by beginning step 1
+  of the runbook being run again, behind step 5 of RB-zone-return at that runbook's step 1 and not at its step
+  5, as a whole pass under a new holding of the lock with that step's approval, proofs and reads and this
+  Action's read of a stopped run, and not before `{evidence_store}` has taken that record.
   A run about to clear the hold leaves it set while one of those runs has recorded neither completion nor
   rollback, nor the abandonment that this Action states. This read stands beside the condition for an inherited
   hold and replaces none of it. Where a restore kept the hold set and the reads from the attempt through the
@@ -426,11 +442,12 @@ escalate to `{escalation_owner}` with the rows.
   lock and run step 1 again. The second is of the documents: on that pass, still under the lock, behind the
   first reply and before reading the hold, read the status document's `directory_version`, `tick` and
   `run.invocation`; it is the pass's document where its `directory_version` equals that `version` digit for
-  digit. Where that document cannot be read, or reads in `run.invocation` null or another value than the first
-  reply's `InvocationID`, also where the pass writes no flag, it is no document of this check: read no hold, do
-  not rely on the hold, write nothing, release the lock and run step 1 again. This reading holds where the
-  review's document reads a higher `tick` than the pass's document and both documents read in `run.invocation`
-  the `InvocationID` of the first reply and of the second reply.
+  digit. Where that document cannot be read, reads `directory_version` null or not equal to that `version` digit
+  for digit, or reads in `run.invocation` null or another value than the first reply's `InvocationID`, also
+  where the pass writes no flag, it is no document of this check: read no hold, do not rely on the hold, write
+  nothing, release the lock and run step 1 again. This reading holds where the review's document reads a higher
+  `tick` than the pass's document and both documents read in `run.invocation` the `InvocationID` of the first
+  reply and of the second reply.
   Together the two show one invocation of the unit from the first reply to the second, the one under which step
   1's target proof counted its document on that pass. For documents read from the state directory it holds, it
   published the review's document and the pass's document, under the limits of step 1's target proof. They do
