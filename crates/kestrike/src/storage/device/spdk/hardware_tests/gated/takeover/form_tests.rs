@@ -9,7 +9,7 @@ use super::super::super::cell::exercise::{
 };
 use super::super::super::cell::inputs::Base;
 use super::super::super::cell::owner::{OpenRecord, Opened, Shape};
-use super::super::super::cell::rules::Composition;
+use super::super::super::cell::rules::{CLOCK_MARK, Clock, Composition};
 use super::super::super::cell::state;
 use super::super::super::cell::tools::sha256_of;
 use super::super::clock::Provider;
@@ -17,7 +17,7 @@ use super::super::commands::{
     Records, ahead_of_launch, crash_alone, ebs, owner_under, served, start_under,
 };
 use super::super::commands_tests::{FIRST_BOOT, Lingering, based, custody};
-use super::super::instants::{Given, Instant};
+use super::super::instants::{Armed, Given, Instant};
 use super::super::owner_tests::shape;
 use super::super::{check, crash, hold, successor};
 use super::form::{Form, UNIT, lodged, matched, next, same, shortened};
@@ -401,6 +401,14 @@ fn given(takeover: Option<Form>) -> Given {
     }
 }
 
+/// What a start is given that has the form `form` and holds at an outstanding payload write.
+fn at_a_payload_write(form: Option<Form>) -> Given {
+    Given {
+        instant: Some(Instant::PayloadWrite),
+        ..given(form)
+    }
+}
+
 /// Runs `command` over a gate command's variables of which `word` is the takeover's and none other is set, and
 /// returns its exit with the variables it read.
 fn told(command: fn(Var<'_>) -> i32, word: &'static str) -> (i32, Vec<String>) {
@@ -557,10 +565,7 @@ fn a_start_of_another_form_is_refused_ahead_of_its_launch_and_its_owner_ahead_of
                     continue;
                 }
                 assert_eq!(ahead, Err(differs(1, (first, second))));
-                let instant = Given {
-                    instant: Some(Instant::PayloadWrite),
-                    ..given(second)
-                };
+                let instant = at_a_payload_write(second);
                 assert_eq!(owner(&cycle, (2, &instant), None), (2, 0), "{second:?}");
                 let left = ["cell-armed.2", "cell-takeover.2", "cell-tenure.2"];
                 assert_eq!(stand(&cycle, left), [false; 3], "{second:?}");
@@ -620,7 +625,7 @@ fn the_owner_that_enters_a_start_is_the_one_that_states_its_form() {
 
 /// An owner that cannot leave its form's record, or finds another form's at its name, enters no tenure: no tenure
 /// record, no custody step, and the entry stays. An owner that lodged its form behind its tenure record would leave
-/// that record in the first row.
+/// that record in the first row, and one that lodged its instant ahead of its form would leave the armed record.
 #[test]
 fn an_owner_whose_form_is_not_on_record_enters_no_tenure() {
     crate::exact_child::run(
@@ -628,15 +633,15 @@ fn an_owner_whose_form_is_not_on_record_enters_no_tenure() {
         std::time::Duration::from_secs(120),
         || {
             custody::refuse_hugepages();
-            let armed = given(Some(Form::Own));
+            let armed = at_a_payload_write(Some(Form::Own));
             let mut cycle = custody::Cycle::new();
             cycle.started(1);
             let staging = cycle.state.join("cell-takeover.1.tmp");
             std::fs::write(&staging, b"another writer's").unwrap();
             assert_eq!(owner(&cycle, (1, &armed), None), (1, 0));
             assert_eq!(
-                stand(&cycle, ["cell-takeover.1", "cell-tenure.1"]),
-                [false; 2]
+                stand(&cycle, ["cell-takeover.1", "cell-armed.1", "cell-tenure.1"]),
+                [false; 3]
             );
             std::fs::remove_file(staging).unwrap();
             let base = Exercise::read(&cycle.var()).unwrap().base;
@@ -648,6 +653,92 @@ fn an_owner_whose_form_is_not_on_record_enters_no_tenure() {
                 assert_eq!(stand(&cycle, ["cell-tenure.1"]), [false]);
                 assert_eq!(read(), standing);
             }
+        },
+    );
+}
+
+/// An owner that is refused on its clock leaves no record of its instant: the armed record would judge a later owner
+/// of the start by an instant that no tenure was given. The mark of the measurement's clock stands, and the owner
+/// serves the scripted one. With the mark gone the same owner lodges its record and goes on to custody. An owner
+/// that lodged its instant ahead of its clock's check would leave the record in the first row.
+#[test]
+fn an_owner_refused_on_its_clock_leaves_no_record_of_its_instant() {
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::gated::takeover::form_tests::an_owner_refused_on_its_clock_leaves_no_record_of_its_instant",
+        std::time::Duration::from_secs(120),
+        || {
+            custody::refuse_hugepages();
+            let armed = at_a_payload_write(None);
+            let mut cycle = custody::Cycle::new();
+            cycle.started(1);
+            state::publish(&cycle.state, CLOCK_MARK, Clock::mark().as_bytes()).unwrap();
+            let left = ["cell-armed.1", "cell-tenure.1"];
+            assert_eq!(owner(&cycle, (1, &armed), None), (2, 0));
+            assert_eq!(stand(&cycle, left), [false; 2]);
+            std::fs::remove_file(cycle.state.join(CLOCK_MARK)).unwrap();
+            let (exit, steps) = owner(&cycle, (1, &armed), None);
+            assert!(exit != 2 && steps > 0, "exit {exit}, {steps} steps");
+            assert_eq!(stand(&cycle, left), [true; 2]);
+        },
+    );
+}
+
+/// An owner that finds the owner lock held leaves no record of its instant, so the owner with no instant that then
+/// enters the start stands beside none. An owner that lodged its instant ahead of the lock would leave a record that
+/// refuses the other, or that states a hold for a tenure that was given none.
+#[test]
+fn an_owner_that_loses_the_owner_lock_leaves_no_record_of_its_instant() {
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::gated::takeover::form_tests::an_owner_that_loses_the_owner_lock_leaves_no_record_of_its_instant",
+        std::time::Duration::from_secs(120),
+        || {
+            custody::refuse_hugepages();
+            let mut cycle = custody::Cycle::new();
+            cycle.started(1);
+            let left = ["cell-armed.1", "cell-tenure.1"];
+            let lock = OwnerLock::acquire(&cycle.state).unwrap();
+            let armed = at_a_payload_write(None);
+            assert_eq!(owner(&cycle, (1, &armed), None), (1, 0), "the lock is held");
+            assert_eq!(stand(&cycle, left), [false; 2]);
+            drop(lock);
+            let (exit, steps) = owner(&cycle, (1, &Given::default()), None);
+            assert!(exit != 2 && steps > 0, "exit {exit}, {steps} steps");
+            assert_eq!(stand(&cycle, left), [false, true]);
+        },
+    );
+}
+
+/// An owner of a start with no instant is refused where a record of one stands for its start, and so is an owner of
+/// another instant: exit 2, no custody step, no tenure, and the entry stays. The owner of the record's own instant
+/// goes on. The writer that both the entry and the start call refuses the first two as well: one that returned ahead
+/// of its look where no instant is given would pass a record that came behind the owner's look.
+#[test]
+fn a_start_with_no_instant_is_refused_beside_a_standing_record_of_one() {
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::gated::takeover::form_tests::a_start_with_no_instant_is_refused_beside_a_standing_record_of_one",
+        std::time::Duration::from_secs(120),
+        || {
+            custody::refuse_hugepages();
+            let mut cycle = custody::Cycle::new();
+            cycle.started(1);
+            let base = Exercise::read(&cycle.var()).unwrap().base;
+            let own = at_a_payload_write(None);
+            let lodged = |given: &Given| Armed::lodged(&base.state, &base, 1, given);
+            assert_eq!(lodged(&own), Ok(()));
+            let read = || state::read(&cycle.state, "cell-armed.1").unwrap();
+            let standing = read();
+            let other = Given {
+                instant: Some(Instant::SuffixWrite),
+                ..own
+            };
+            for refused in [&Given::default(), &other] {
+                assert_eq!(owner(&cycle, (1, refused), None), (2, 0), "{refused:?}");
+                assert_eq!(stand(&cycle, ["cell-tenure.1"]), [false], "{refused:?}");
+                assert!(lodged(refused).is_err(), "{refused:?}");
+                assert_eq!(read(), standing, "{refused:?}");
+            }
+            let (exit, steps) = owner(&cycle, (1, &own), None);
+            assert!(exit != 2 && steps > 0, "exit {exit}, {steps} steps");
         },
     );
 }
