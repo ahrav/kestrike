@@ -634,6 +634,55 @@ fn the_reload_of_a_format_3_file_leaves_a_whole_format_2_file_of_the_source_s_sl
     std::fs::remove_dir_all(&directory).unwrap();
 }
 
+#[test]
+fn a_start_loads_a_mark_whose_adopted_checkpoint_lies_above_its_generation_in_both_formats() {
+    use crate::failover::records::ShardRecord;
+    use crate::storage::store::Client;
+    use crate::storage::store_tests::seeded;
+
+    let directory = crate::scratch::own_dir(&temp_base(), "watermark-adopted-above", 0o700);
+    let named = NamedCheckpoint {
+        slot: 1,
+        session: (4 << 32) | 2,
+        capture: 1,
+        units: 4,
+    };
+    // The seeded store supplies the generation 3 record for this shard.
+    let held = crate::storage::store_tests::shard();
+    let above = mark(1, (3, 0), Some((4, named)));
+    let marks = [(Entry::Shard(held), above, Observed::No)];
+    let expected = watermark(&marks);
+    let format2 = expected.encode().unwrap();
+    let [narrow, wider] = ["narrow", "wider"].map(|name| directory.join(name));
+    put(&narrow, &format2);
+    put(&wider, &encoded3(&marks, 64));
+    let kind = |error: std::io::Error| error.kind();
+    let start = |path: &Path| FileLog::new(path.to_path_buf()).unwrap().reload();
+    let loaded = [&narrow, &wider, &wider].map(|path| start(path).map_err(kind));
+    let recorded = std::fs::read(&wider).unwrap() == format2;
+    let opened = Client::open(seeded(), FileLog::new(wider.clone()).unwrap());
+    let read = opened.map_err(kind).map(|mut client| {
+        let read = client.read::<ShardRecord>(Key::Shard(held));
+        read.map(|read| read.value().generation.get())
+    });
+    std::fs::remove_dir_all(&directory).unwrap();
+    let each = Ok(expected);
+    assert_eq!(
+        loaded,
+        [each.clone(), each.clone(), each],
+        "the start over the format 2 file, the converting start over the format 3 file, and the start behind it"
+    );
+    assert!(
+        recorded,
+        "the conversion records the format 2 file of the mark"
+    );
+    assert_eq!(
+        read,
+        Ok(Ok(3)),
+        "the client's open and its read of the record"
+    );
+}
+
 /// The file a reload records over a format 3 file reads mode 0600 under a umask that takes the owner's write bit
 /// from the mode a create asks for, so the next load and reload admit it, and so does the file of a whole record.
 /// Each record's staging file reads that mode where the record's rename step finds it, so a stop behind the
