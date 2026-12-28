@@ -56,6 +56,38 @@ fn read(unit: &Unit) -> Result<Samples, Refusal> {
     Samples::read(&bytes).map_err(refused)
 }
 
+fn verdict(unit: &Unit, samples: &Samples, workload: &Workload) -> Result<Verdict, Refusal> {
+    if !unit.short {
+        return judge::judge(workload, samples).map_err(refused);
+    }
+    let (header, record) = (samples.header(), &unit.record);
+    let digest = Value::Text(header.workload_sha256().to_owned());
+    record.holds("workload_sha256", digest, "judge")?;
+    record.holds("kind", Value::Text(header.kind().to_owned()), "judge")?;
+    let held = samples.phases().iter().map(Phase::name);
+    if !held.eq(SHARED) {
+        return Err(refused("it holds other phases than its record"));
+    }
+    let mut notes = Vec::new();
+    for phase in samples.phases() {
+        let ended = |outcome| {
+            let rows = phase.rows().iter();
+            rows.filter(|row| row.outcome() == outcome).count()
+        };
+        let (phase, count) = (phase.name(), ended(Outcome::Mismatched));
+        if count > 0 {
+            return Err(refused(judge::Refusal::Mismatched { phase, count }));
+        }
+        let (refused, error) = (ended(Outcome::Refused), ended(Outcome::Error));
+        let word = phase.word();
+        notes.push(format!(
+            "phase {word}: {refused} refused and {error} error rows count for no measure"
+        ));
+    }
+    let kind = workload.kind();
+    Ok(Verdict::new(kind, &judge::MEASURES, Vec::new(), notes))
+}
+
 fn judged(unit: Unit, call: &Call, phases: &mut [Shared]) -> Result<(Unit, Verdict), Refusal> {
     let (_, workload, host) = call;
     let samples = read(&unit)?;
@@ -67,7 +99,7 @@ fn judged(unit: Unit, call: &Call, phases: &mut [Shared]) -> Result<(Unit, Verdi
         let why = format!("{SAMPLES} ends at {last}, above this boot's monotonic clock");
         return Err(refusal("stale", why));
     }
-    let verdict = judge::judge(workload, &samples).map_err(refused)?;
+    let verdict = verdict(&unit, &samples, workload)?;
     samples.taped(workload).map_err(refused)?;
     as_the_cell_ends(&samples, workload).map_err(refused)?;
     for shared in phases {

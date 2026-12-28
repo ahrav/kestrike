@@ -1,5 +1,3 @@
-//! `measure-host judge` requires one unit per owner and rejects units from a different boot.
-
 pub const NAME: &str = "measure-host";
 
 #[cfg(target_os = "linux")]
