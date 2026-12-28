@@ -766,10 +766,13 @@ fn stood(units: &Path, record: &Path, stand: &Stand<'_>, line: &[&str]) -> Stood
 /// for a `start` whose bind program is no absolute path, the same; for a `start` or a `stop` whose FILE
 /// is a configuration that loads and is no `<i>.conf` of the unit's directory, by its place or by its
 /// ending, `owner.bak` and `owner` in that directory among them, or whose stem holds a
-/// letter no unit's name takes, with the line that says so; and for a configuration that is refused, one
+/// letter no unit's name takes, with the line that says so; for a configuration that does not open, with
+/// the loader's own cause for that; and for a configuration that is refused, one
 /// whose key file stands under the kill file's name in its state directory among them, with the loader's
 /// refusal. A first word that is none of the four is no word of the exercise. A `start` that ran its bind
-/// command ahead of these would bind a volume for a unit it then refuses to name. The usage text ends
+/// command ahead of these would bind a volume for a unit it then refuses to name. No refused word writes:
+/// the three hosts' configuration and state directories read behind the last row as they read ahead of
+/// the first. The usage text ends
 /// with the six statuses as the case states them, and the two values of the module that restate the unit
 /// file stand beside its lines: the directory of the configuration its `ExecStart` reads, and a bound of
 /// `stop` of twice its stop timeout and ten seconds.
@@ -796,6 +799,20 @@ fn a_refused_command_line_file_or_bind_program_ends_each_word_of_the_exercise_wi
     assert_eq!(UNIT.matches(&read).count(), 1, "{read}");
     assert_eq!(UNIT.matches("\nTimeoutStopSec=40\n").count(), 1);
     assert_eq!(u64::from(exercise::STOP_LOOKS) * 250, (2 * 40 + 10) * 1000);
+    let spaced = files.join("owner 1.conf");
+    std::fs::copy(config, &spaced).expect("a second name of the configuration");
+    let (backup, bare) = (files.join("owner.bak"), files.join("owner"));
+    for copy in [&backup, &bare] {
+        std::fs::copy(config, copy).expect("a name of the configuration with another ending");
+    }
+    let named: &dyn Fn(&Path) -> PathBuf = &|state| state.join(KILL_NAME);
+    let (kill_files, kill_state, unplaced) = lab_host("exercise-unplaced", Some(named));
+    let hosts: [[&Path; 2]; 3] = [
+        [&files, &state],
+        [&other_files, &other_state],
+        [&kill_files, &kill_state],
+    ];
+    let before = hosts.map(snapshot);
     let lines: [&[&str]; 15] = [
         &["start"],
         &["start", "--config", config],
@@ -827,20 +844,14 @@ fn a_refused_command_line_file_or_bind_program_ends_each_word_of_the_exercise_wi
         assert_eq!(said, (Some(2), "", usage.as_str()), "{line:?}");
         assert_eq!((stood.ran.len(), stood.waits), (0, 0), "{line:?}");
     }
-    let spaced = files.join("owner 1.conf");
-    std::fs::copy(config, &spaced).expect("a second name of the configuration");
-    let (backup, bare) = (files.join("owner.bak"), files.join("owner"));
-    for copy in [&backup, &bare] {
-        std::fs::copy(config, copy).expect("a name of the configuration with another ending");
-    }
-    let named: &dyn Fn(&Path) -> PathBuf = &|state| state.join(KILL_NAME);
-    let (kill_files, kill_state, unplaced) = lab_host("exercise-unplaced", Some(named));
     let text = |file: &Path| file.to_str().expect("a path of text").to_owned();
     let (elsewhere, spaced) = (text(&elsewhere), text(&spaced));
     let (backup, bare) = (text(&backup), text(&bare));
     let (absent, unplaced) = (text(&files.join("absent.conf")), text(&unplaced));
     let no_unit = format!("FILE is no <i>.conf of {}", files.display());
     let entry = "an entry of the owner's state directory";
+    // The loader's own cause for a file that does not open, to the line's end.
+    let unopened = "the configuration is refused: File(Open)\n";
     let rows = [
         ("start", &files, &elsewhere, no_unit.as_str()),
         ("stop", &files, &elsewhere, no_unit.as_str()),
@@ -850,10 +861,10 @@ fn a_refused_command_line_file_or_bind_program_ends_each_word_of_the_exercise_wi
         ("stop", &files, &backup, no_unit.as_str()),
         ("start", &files, &bare, no_unit.as_str()),
         ("stop", &files, &bare, no_unit.as_str()),
-        ("start", &files, &absent, ""),
-        ("kill", &files, &absent, ""),
-        ("supervised-restart", &files, &absent, ""),
-        ("stop", &files, &absent, ""),
+        ("start", &files, &absent, unopened),
+        ("kill", &files, &absent, unopened),
+        ("supervised-restart", &files, &absent, unopened),
+        ("stop", &files, &absent, unopened),
         ("start", &kill_files, &unplaced, entry),
         ("kill", &kill_files, &unplaced, entry),
         ("supervised-restart", &kill_files, &unplaced, entry),
@@ -881,12 +892,7 @@ fn a_refused_command_line_file_or_bind_program_ends_each_word_of_the_exercise_wi
     }
     assert_eq!(run(&files, &["restart", "--config", config]).status, None);
     assert_eq!(run(&files, &[]).status, None);
-    for state in [&state, &other_state, &kill_state] {
-        let entries: Vec<_> = std::fs::read_dir(state)
-            .expect("the state directory")
-            .collect();
-        assert_eq!(entries.len(), 1, "the mappings alone: {entries:?}");
-    }
+    assert_eq!(hosts.map(snapshot), before, "a refused word wrote nothing");
     removed([files, state]);
     removed([other_files, other_state]);
     removed([kill_files, kill_state]);
