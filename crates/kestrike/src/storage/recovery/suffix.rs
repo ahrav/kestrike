@@ -106,6 +106,12 @@ pub struct SuffixBacklog {
     pub age_ns: Option<u64>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SuffixShort {
+    Room,
+    Unopened,
+}
+
 /// Why an append was refused. A refusal changes nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SuffixRefusal {

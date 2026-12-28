@@ -22,7 +22,7 @@ use super::held::Held;
 use super::os::Platform;
 use super::owner::{Pool, Storage};
 use super::recovery::delta::{Cause, Change, Frame, Identity};
-use super::recovery::suffix::SuffixRefusal;
+use super::recovery::suffix::{SuffixRefusal, SuffixShort};
 use super::recovery::{
     Attachment, Capture, CaptureEntry, CaptureError, SideList, SideMark, Unvisited,
 };
@@ -965,9 +965,17 @@ impl<P: Platform> Storage<P> {
     /// the capture mutex; `None` where the try finds the mutex held or poisoned and during finalization, when the
     /// room is unknown. A later change of the log can take the room behind this read, so a caller that admits by it
     /// still takes the log's own refusal at its record.
-    pub(crate) fn suffix_admits(&self, puts: u32) -> Option<bool> {
-        self.with_suffix_counted(|log| log.admits_puts(u64::from(puts)))
-            .ok()
+    pub(crate) fn suffix_admits(&self, puts: u32) -> Option<Result<(), SuffixShort>> {
+        self.with_suffix_counted(|log| {
+            if log.admits_puts(u64::from(puts)) {
+                Ok(())
+            } else if log.required() && log.layout().is_none() {
+                Err(SuffixShort::Unopened)
+            } else {
+                Err(SuffixShort::Room)
+            }
+        })
+        .ok()
     }
 
     pub(crate) fn members(&self) -> usize {

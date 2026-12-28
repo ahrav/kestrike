@@ -3340,7 +3340,7 @@ fn a_put_behind_a_fresh_tenure_s_first_unit_write_waits_for_the_open_ahead_of_it
     let plan = planned(&config).expect("the configuration plans");
     let (key, object) = (object_key(1), vec![0x5A_u8; 8192]);
     let published = Some(UploadOutcome::Published);
-    let refused = Some(UploadOutcome::Failed(Status::ObjectPressure));
+    let refused = Some(UploadOutcome::Failed(Status::Contended));
     for (store_us, outcome, ahead) in [(5_000, published, 0), (10_000, refused, 1)] {
         let volume = Volume::fresh(&plan, config.volume_bytes);
         let (mut upload, mut first, mut second) = (None, None, None);
@@ -3466,7 +3466,7 @@ fn under_a_store_of_ten_milliseconds_a_cold_restart_behind_a_power_cut_opens_its
     let (at, ahead, first) = opened.expect("the restart's log opens inside ten seconds");
     assert_eq!(
         first,
-        Some(UploadOutcome::Failed(Status::ObjectPressure)),
+        Some(UploadOutcome::Failed(Status::Contended)),
         "the first fill, offered from round {offered_from}, behind the restart's first unit write, is refused"
     );
     assert!(
@@ -3621,8 +3621,6 @@ fn at_its_journals_bound(keys_max: u64, by_margin: bool) {
             served.extend(get(&mut round.clients[0], &mut fetch, key, round.now));
             return;
         }
-        // Behind the GETs the first key is PUT at its next version, again behind each refusal for object
-        // pressure.
         rounds += 1;
         if taken || rounds == 1_000 + walk {
             round.stop.store(true, Ordering::Relaxed);
@@ -3632,7 +3630,7 @@ fn at_its_journals_bound(keys_max: u64, by_margin: bool) {
         let bytes = object(0, 129);
         match put(client, &mut upload, (object_key(1), 129), &bytes, round.now).0 {
             Some(UploadOutcome::Published) => taken = true,
-            Some(UploadOutcome::Failed(Status::ObjectPressure)) => refused += 1,
+            Some(UploadOutcome::Failed(Status::Contended)) => refused += 1,
             None => {}
             Some(other) => panic!("the restart's PUT ended {other:?}"),
         }

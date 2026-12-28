@@ -5770,7 +5770,7 @@
             "net::driver::table_sequences_tests::negative_control_a_returned_start_s_entry_left_in_use_breaks_the_bound",
             "net::driver::table_sequences_tests::negative_control_a_table_that_forgets_generations_lets_a_ticket_reach_another_request",
             "net::driver::table_sequences_tests::negative_control_an_admission_stamped_while_driven_alone_lets_an_admitted_start_go_back",
-            "net::driver_tests::a_put_begun_while_the_log_is_required_and_closed_ends_ahead_of_its_grant_as_a_full_index",
+            "net::driver_tests::a_put_begun_while_the_log_is_required_and_closed_ends_contended_ahead_of_its_grant",
             "net::driver_tests::a_put_still_waiting_at_its_deadline_never_starts_and_ends_not_started",
             "net::driver_tests::a_settled_put_keeps_its_outcome",
             "net::driver_tests::an_admitted_put_due_ahead_of_its_first_frame_ends_expired_with_or_without_a_cancel",
