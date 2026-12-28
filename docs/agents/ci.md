@@ -1582,7 +1582,7 @@ when the step's test selection or the nightly pin changes.
   The two harnesses of the record window,
   the proof and its control in `failover::serving::record_window_kani`,
   are declared for `scheduled` alone, the profile their record names for
-  its credit: under the `pr` budget of 39 the first batch would take both
+  its credit: under the `pr` budget of 39 the second batch would take both
   with no other harness moved. At weight 1 they join the fifth `scheduled` batch, which then
   holds eight harnesses, and the cut stays 46 batches with every other
   harness in its batch. Measured alone on 2026-12-06 on a 16-vCPU Graviton4
