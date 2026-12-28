@@ -1,11 +1,11 @@
 //! Rounds that stop an owner's volume while its writes stand at the device (STOP-TAKES-TERMINALS).
 //!
 //! A round attaches a volume, opens it and holds the write commands of its fills at the device. It then uses a
-//! served owner's stop procedure: it arms the volume with the bring-up's bound and calls `Volume::close_at`
+//! served owner's stop procedure: it arms the volume with the bring-up's bound and calls `Volume::close_for_terminals`
 //! until the volume quiesces. The round reads the commands its table holds at the stop, the terminals the close
-//! took inside the bound and the commands the table holds where the close asked the driver's stop. The counts
-//! are the table's: the round reads nothing of what the controller holds, and its stop's time ends at the
-//! table's quiesce, ahead of the controller's disable.
+//! took inside the bound and the commands the table held ahead of the close that asked the driver's stop. The
+//! counts are the table's, each read ahead of a close: the round reads nothing of what the controller holds,
+//! and its stop's time ends at the table's quiesce, ahead of the controller's disable.
 //!
 //! The device case runs `KESTRIKE_FENCE_TRIALS` rounds on one attachment, 12 where the variable is unset, each
 //! with `KESTRIKE_FENCE_DEPTH` writes open. Each round attaches directly after the round before detached, and
@@ -50,7 +50,8 @@ pub(super) struct Stopped {
     pub(super) open: u32,
     /// The terminals the close took inside the bound.
     pub(super) taken: u32,
-    /// The data commands the table held where the close asked the driver's stop; zero where it asked none.
+    /// The data commands the table held ahead of the close that asked the driver's stop; zero where no close
+    /// asked it.
     pub(super) left: u32,
     /// The microseconds from the first close to the close that quiesced.
     pub(super) waited_us: u64,
@@ -180,7 +181,8 @@ pub(super) fn stopped_with_writes_open<D: Disk>(
         if left.is_none() && waited >= STOP_WAIT_US {
             left = Some(held);
         }
-        let progress = volume.close_at(now);
+        storage.platform.ticks(&[Some(now.saturating_mul(1_000))]);
+        let progress = volume.close_for_terminals();
         let stopped = QuiesceProgress::Quiesced(Quiesced::DeviceStopped);
         if matches!(progress, QuiesceProgress::Delivering { .. }) || progress == stopped {
             left.get_or_insert(held);
@@ -217,7 +219,8 @@ pub(super) fn stopped_with_writes_open<D: Disk>(
 /// holds `KESTRIKE_FENCE_DEPTH` write commands at the device, stops as a served owner's stop does, disables
 /// the controller and detaches, and the next round attaches directly behind that detach. Each round prints
 /// one line: the commands in the table at the stop, the terminals taken inside the bound, the commands in the
-/// table at the disable, the time to the table's quiesce and the time its attach took. The case fails at the first attach that takes
+/// table ahead of the close that asked the driver's stop, the time to the table's quiesce and the time its
+/// attach took. The case fails at the first attach that takes
 /// [`PATIENCE`] or longer. A run needs a volume whose head is zeroed: over a volume that holds an earlier
 /// session the first round's bootstrap ends `StaleSession`.
 pub(super) fn stops() {
@@ -259,7 +262,8 @@ pub(super) fn stops() {
         };
         eprintln!(
             "observe: round {round}: commands in the table at the stop {}, terminals taken {}, commands in \
-             the table at the disable {}, the table quiesced in {} us ({:?}), the attach {behind} took {} us",
+             the table ahead of the close that asked the driver's stop {}, the table quiesced in {} us \
+             ({:?}), the attach {behind} took {} us",
             stopped.open,
             stopped.taken,
             stopped.left,
