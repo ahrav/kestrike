@@ -294,6 +294,7 @@ pub(crate) fn in_reach<E>(
             | Refused::CallerClaim(_)
             | Refused::Second
             | Refused::Core
+            | Refused::BootMark(_)
             | Refused::Config(_)
             | Refused::Arena(_),
         ) => false,
@@ -886,6 +887,7 @@ where
         &mut rig.stages,
         &charged.config.dataplane.config(),
         &rig.mappings,
+        None,
         Some(reservation),
         rig.supervisor,
         None,
