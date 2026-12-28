@@ -966,6 +966,7 @@ impl Plan {
         let requests = Requests::of(&shaped, config.clients.len());
         let walk_slots = AttachShape::walk_slots(kind);
         let pass = AttachShape::pass_share(kind);
+        let payload_parts = mapped.map_or(1, |entry| AttachShape::payload_parts(entry.kind));
         let sizing = refused(&SIZING);
         let typed = |keys: &'static [&'static str], words: &str| refused(keys)(words.to_owned());
         let body = (usize::try_from(config.object_bytes).ok())
@@ -1015,6 +1016,7 @@ impl Plan {
             read_ahead: shape.read_ahead,
             metadata_commands: shape.metadata_commands,
             write_join: shape.write_join,
+            payload_parts,
             metadata_retries: 4,
             clock: CLOCK,
             feed: FEED,

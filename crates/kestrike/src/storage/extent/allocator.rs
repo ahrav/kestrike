@@ -15,6 +15,7 @@ use super::index::{
 };
 use super::locator::{ExtentLocator, LOCATOR_LEN_LIMIT, LOCATOR_START_LIMIT, pack};
 use super::partition::{HeldPhase, RawPartition};
+use super::parts;
 use super::plan;
 
 /// The allocator's header record.
@@ -28,14 +29,16 @@ pub(crate) struct ExtentRoot {
     /// Word offsets of the summary levels, as [`space_base`] computes them.
     pub(super) base: [u64; LEVEL_LIMIT + 1],
     pub(super) levels: u32,
+    /// The payload's part count: 1 from [`ExtentAllocator::init`], the count [`ExtentAllocator::place_in_parts`] sets, and the same count behind [`ExtentAllocator::restore_runs`].
+    pub(super) parts: u32,
     pub(super) index: IndexHeads,
-    /// Runs a full index has left out since initialization; while it is zero the index holds every maximal free run.
+    /// Runs the index has left out since initialization: each run a full index refused or evicted, and each segment of a returned extent across a part's edge whose offer the return's work bound did not cover. While it is zero the index holds every maximal free run of a part.
     pub(super) drops: u64,
     /// The lowest chunk with fewer than [`CHUNK_WORDS`] words or an ancestor below the root with fewer than [`FANOUT`] children, as [`edge_chunk`] computes it: the chunk count when no chunk qualifies, and zero for a one-level volume; a one-chunk summary pass below it takes its visit count in closed form.
     pub(super) edge: u64,
     /// The full-extent charge `c` in units, positive, fixed by [`ExtentAllocator::init`] and kept by [`ExtentAllocator::restore_runs`].
     pub(super) charge: u64,
-    /// `placeable` sums [`plan::placeable`]`(len, charge)` over the maximal free runs, where `len` is each run's length; the sum is at most the free units.
+    /// `placeable` sums [`plan::placeable`]`(len, charge)` over the maximal free runs of the parts, where `len` is each run's length; the sum is at most the free units.
     pub(super) placeable: u64,
     pub(super) hold_count: u64,
     /// The units the first `hold_count` entries of `holds` cover.
@@ -43,7 +46,7 @@ pub(crate) struct ExtentRoot {
     /// The first `hold_count` entries identify the held runs.
     pub(super) holds: [HeldRun; HOLD_LIMIT],
     pub(super) places: u64,
-    /// The unit where [`ExtentAllocator::next_fit`] starts its search.
+    /// On an address-ordered volume, the unit where [`ExtentAllocator::next_fit`] starts its search. On a volume of several parts, the unit from which the lookup of the long-run tree takes runs of at least `2^24 - 1` units, as [`ExtentAllocator::index_turned`] moves it. Zero on a best-fit volume of one part.
     pub(super) cursor: u64,
 }
 
@@ -54,6 +57,7 @@ impl Default for ExtentRoot {
             payload_units: 0,
             base: Default::default(),
             levels: 0,
+            parts: 1,
             index: IndexHeads::default(),
             drops: 0,
             edge: 0,
@@ -130,7 +134,7 @@ pub(crate) enum ExtentRefusal {
     Length { units: u32, payload: usize },
     /// The budget holds fewer steps than the caller's work limit; it is unchanged.
     BudgetExhausted,
-    /// No free run holds `units` units, or the search passed the work limit; the visits the search made, at most the limit, are debited.
+    /// No free run of a part holds `units` units, or the search passed the work limit or, behind an index miss on a volume of several parts, its share of that limit; the visits the search made, at most the limit, are debited.
     NoFit { units: u32 },
     /// The ledger refused the transition, which a conserved ledger never does; the search's visits are debited.
     Ledger,
@@ -179,9 +183,24 @@ pub(crate) fn space_words(payload_units: u64) -> usize {
     base[levels] as usize
 }
 
-/// For `charge > 0`, `f(payload_units)` bounds the placeable units in every allocation state: `f(L) = L - L mod charge` satisfies `f(a) + f(b) <= f(a + b)`, and total free units are at most `payload_units`.
-pub(crate) fn empty_placeable(payload_units: u64, charge: u64) -> u64 {
-    plan::placeable(payload_units, charge)
+/// For `charge > 0`, summing `f(L) = L - L mod charge` over part lengths `L` gives an upper bound on placeable units in every allocation state. Within each part, free-run lengths total at most `L`, and `f(a) + f(b) <= f(a + b)`. The payload's first unit is device unit `offset_units`, and `count` is its [`part_count`](super::parts::part_count).
+pub(crate) fn empty_placeable(
+    payload_units: u64,
+    offset_units: u64,
+    charge: u64,
+    count: u64,
+) -> u64 {
+    let begin = |part| parts::part_begin(payload_units, offset_units, count, part);
+    (0..count)
+        .map(|part| {
+            let end = if part + 1 == count {
+                payload_units
+            } else {
+                begin(part + 1)
+            };
+            plan::placeable(end - begin(part), charge)
+        })
+        .sum()
 }
 
 /// The most visits one reservation or return of an extent of at most `record_units` units can make on a volume of `payload_units` units with `slot_count` slots.
@@ -194,7 +213,13 @@ pub(crate) fn work_bound(payload_units: u64, slot_count: usize, record_units: u6
 /// With `h` the inner levels one tree of the index reaches at most ([`index_height`]), `d` summary levels above the chunks, `w` bitmap words per chunk (at most 8) and `c` the chunks an extent of at most `record_units` units touches, `min(record_units / CHUNK + 2, volume_chunks)`:
 /// a best-fit lookup costs `3h + 1`, a descent `h + 1`, a removal `3h`, an insertion at a found position `2h + 3`, an offer to a full index the minimum's first-leaf read, a removal, a descent and an insertion, a run-end search `w + 7d`, a held check `c w` and a summary update `c (w + 8d)`.
 /// A take and a fallback each visit a fixed part plus the summary update, and a return visits its fixed part plus the update and the held check; the bound is the largest of the three.
+/// On a volume of several parts a take makes up to two run-end searches, one at each edge of its part that the run touches, where the take of one part makes one; the fallback's fixed part exceeds the take's by a first fit and one visit more than an insertion, `8d + w + 1`, which covers the second search. A fallback there makes the searches of one part's fallback and goes on to a further bitmap run only while its visits stay inside the share that [`bounds`] leaves the searches, and a return makes those of one part's return.
 pub(super) fn bound(payload_units: u64, capacity: usize, record_units: u64) -> usize {
+    bounds(payload_units, capacity, record_units).0
+}
+
+/// [`bound`], and the visits of it that a fallback's searches may make: the bound less an offer and the summary update, which the fallback's take makes behind them.
+fn bounds(payload_units: u64, capacity: usize, record_units: u64) -> (usize, usize) {
     let depth = levels(payload_units) as u64 - 1;
     let words = payload_units.div_ceil(64).min(CHUNK_WORDS);
     let height = index_height(capacity);
@@ -212,7 +237,8 @@ pub(super) fn bound(payload_units: u64, capacity: usize, record_units: u64) -> u
     let reserve_fixed = take.max(fallback);
     let give_fixed = 2 * run_end + descent + 2 * (descent + remove) + offer;
     let chunks = (record_units / CHUNK + 2).min(payload_units.div_ceil(CHUNK));
-    (reserve_fixed + chunks * update).max(give_fixed + chunks * (words + update)) as usize
+    let whole = (reserve_fixed + chunks * update).max(give_fixed + chunks * (words + update));
+    (whole as usize, (whole - offer - chunks * update) as usize)
 }
 
 /// What a run reservation placed: `taken >= 1` adjoining extents from
@@ -227,10 +253,21 @@ pub(crate) struct Run {
 
 /// Where a search placed a reservation.
 enum Fit {
-    /// The indexed run `start..start + len`, its length exact.
-    Indexed { found: Found, start: u64, len: u64 },
-    /// The first fit at `start`, which begins the unindexed maximal run `start..high`.
-    Fallback { start: u64, high: u64 },
+    /// The indexed run `start..start + len`, its length exact, inside the bitmap's maximal free run `low..top`.
+    Indexed {
+        found: Found,
+        start: u64,
+        len: u64,
+        low: u64,
+        top: u64,
+    },
+    /// The first fit at `start`, which begins the unindexed run `start..high`, a maximal free run of its part inside the bitmap's maximal free run `low..top`.
+    Fallback {
+        start: u64,
+        high: u64,
+        low: u64,
+        top: u64,
+    },
     /// `start..high` is the maximal free run selected in address order. The index may hold that run.
     Ordered { start: u64, high: u64 },
 }
@@ -278,7 +315,7 @@ impl<'t> ExtentAllocator<'t> {
         )?;
         let mut counts = [0; TREES];
         counts[tree_of(run_key(0, payload_units))] = 1;
-        let placeable = empty_placeable(payload_units, charge);
+        let placeable = empty_placeable(payload_units, 0, charge, 1);
         allocator.fill(std::iter::once((0, payload_units)), &counts, placeable);
         Ok(allocator)
     }
@@ -325,6 +362,7 @@ impl<'t> ExtentAllocator<'t> {
             payload_units,
             base,
             levels: levels as u32,
+            parts: 1,
             index: IndexHeads::default(),
             drops: 0,
             edge: edge_chunk(payload_units),
@@ -341,7 +379,7 @@ impl<'t> ExtentAllocator<'t> {
         Ok(allocator)
     }
 
-    /// `fill` starts from a bitmap whose every unit is taken, and marks free each run of `runs`, the nonempty maximal free runs in address order.
+    /// `fill` starts from a bitmap whose every unit is taken, and marks free each run of `runs`, the nonempty maximal free runs in address order. The summaries take each run whole, and the index takes its segments between the parts' first units; `counts` and `placeable` count those segments.
     /// `fill` builds the chunk summaries and places the index keys in one pass, then builds the upper summaries and links the index trees; `counts` gives each index tree's run count.
     /// Each caller passes in `placeable` the sum of [`plan::placeable`] over `runs` at the root's charge, and `fill` stores it as the root's placeable count; debug builds check the sum against the runs.
     fn fill(
@@ -353,9 +391,11 @@ impl<'t> ExtentAllocator<'t> {
         let (mut filling, mut open, mut sum) = (self.fill_plan(counts), None, 0);
         for (start, len) in runs {
             self.summarize_run(&mut open, start, len);
-            self.fill_run(&mut filling, start, len);
-            if cfg!(debug_assertions) {
-                sum += plan::placeable(len, self.root.charge);
+            for (at, end) in self.segments(start, start + len) {
+                self.fill_run(&mut filling, at, end - at);
+                if cfg!(debug_assertions) {
+                    sum += plan::placeable(end - at, self.root.charge);
+                }
             }
         }
         debug_assert_eq!(placeable, sum, "the caller's sum matches the runs");
@@ -369,6 +409,11 @@ impl<'t> ExtentAllocator<'t> {
     /// `restored_runs` initializes the tables with every unit of `held` held, every other unit free and the full-extent charge `charge`: `held` lists half-open unit ranges in ascending, pairwise-disjoint order inside the payload that hold `units_held` units and `payload_held` payload bytes. One checked reserve and one publish move the held units out of the free term, their payload bytes into resident and the rest into waste; the capped index holds the largest free runs of the complement, as offering each run in address order leaves it.
     ///
     /// The warm bootstrap passes the maximal runs of the held bitmap its restored entries marked; every later reservation searches the bitmap `restored_runs` filled.
+    /// The payload has `parts` parts, a count that [`part_count`](parts::part_count) gives it, and each free run of the complement enters the index and the placeable count as its segments between the parts' first units.
+    ///
+    /// # Panics
+    ///
+    /// For a `parts` other than [`part_count`](parts::part_count) of the payload for that count.
     ///
     /// # Errors
     ///
@@ -378,6 +423,7 @@ impl<'t> ExtentAllocator<'t> {
     /// any table is written.
     pub(crate) fn restored_runs(
         (payload_units, metadata_units, capacity, charge): (u64, u64, usize, u64),
+        parts: u64,
         (root, space, nodes): (&'t mut ExtentRoot, &'t mut [u64], &'t mut [RunNode]),
         held: impl Iterator<Item = (u64, u64)> + Clone,
         (units_held, payload_held): (usize, usize),
@@ -385,11 +431,17 @@ impl<'t> ExtentAllocator<'t> {
         if payload_units > LOCATOR_START_LIMIT {
             return Err(ExtentConfigError::VolumeTooLarge { payload_units });
         }
+        assert!(
+            parts::part_count(payload_units, parts) == parts,
+            "a payload of {payload_units} units takes no {parts} parts"
+        );
         // Tree 0 holds the free runs of at least `TREES` units and tree `t` the runs of exactly `t` units for `0 < t < TREES`. The pass that checks the held ranges also counts the free run before each and the one after the last, and sums `plan::placeable(len, c)` for tree 0's runs; `counts[t] * plan::placeable(t, c)` then joins the sum for each exact-length tree. The pass precedes the charge check in `blank`, so `c = charge.max(1)` keeps the divisor positive; `fill` receives the sum only after that check passes, when `c == charge`.
         let (mut counts, mut placeable, c) = ([0; TREES], 0, charge.max(1));
         let mut count = |start: u64, len: u64| {
-            if len > 0 {
-                counts[tree_of(run_key(start, len))] += 1;
+            let run = (start, start + len);
+            for (at, end) in parts::segments(payload_units, metadata_units, parts, run) {
+                let len = end - at;
+                counts[tree_of(run_key(at, len))] += 1;
                 if len >= TREES as u64 {
                     placeable += plan::placeable(len, c);
                 }
@@ -438,20 +490,22 @@ impl<'t> ExtentAllocator<'t> {
             )
         };
         allocator.root.ledger = ledger;
+        allocator.root.parts = parts as u32;
         allocator.fill(runs, &counts, placeable);
         Ok(allocator)
     }
 
     /// `restore_runs` runs [`restored_runs`](Self::restored_runs) over tables a prior [`init`](Self::init) sized, keeping their payload units, metadata units, index capacity and charge, each read before the blank state overwrites the root; it returns true when the runs and totals are valid and the root's charge is positive.
     /// Restored tables of an address-ordered volume stay address-ordered, with the cursor [`place_in_order`](Self::place_in_order) sets.
+    /// Restored tables of a volume of several parts keep the part count, and the restored free runs enter the index as their segments between the parts' first units.
     pub(crate) fn restore_runs(
         (root, space, nodes): (&'t mut ExtentRoot, &'t mut [u64], &'t mut [RunNode]),
         held: impl Iterator<Item = (u64, u64)> + Clone,
         totals: (usize, usize),
     ) -> bool {
         let shape = Self::shape_of(root);
-        let places = root.places;
-        match Self::restored_runs(shape, (root, space, nodes), held, totals) {
+        let (places, parts) = (root.places, u64::from(root.parts));
+        match Self::restored_runs(shape, parts, (root, space, nodes), held, totals) {
             Ok(mut allocator) => {
                 if places != 0 {
                     allocator.place_in_order(places);
@@ -465,12 +519,81 @@ impl<'t> ExtentAllocator<'t> {
     /// `place_in_order` enables address-ordered placement. The cursor starts at the lowest start address among the longest free runs, or at unit 0 when every unit is taken. Reservations select the lowest fitting run at or after the cursor, wrapping to the lowest fitting run in the volume if needed.
     pub(crate) fn place_in_order(&mut self, places: u64) {
         assert_eq!(places, 1, "the allocator keeps one cursor");
+        assert_eq!(self.root.parts, 1, "address order places in one part");
         self.root.places = places;
         self.root.cursor = match self.longest_free_run() {
             0 => 0,
             longest => self.first_fit(longest).unwrap_or(0),
         };
         self.work = 0;
+    }
+
+    /// `place_in_parts` sets the part count of a best-fit volume of one part to `count`, the payload's own count for a configured maximum, and cuts each indexed free run at the parts' first units, where [`part_begin`](parts::part_begin) puts them. The tables' init calls it on a fresh allocator, and a restore keeps the count. The bitmap and the summaries keep a free run across an edge whole; the index is offered the run's segment on each side, and `root.placeable` counts whole charges on each side.
+    ///
+    /// # Panics
+    ///
+    /// On an address-ordered volume or one of several parts, and for a `count` that [`part_count`](parts::part_count) of the payload does not return for `count`, which holds for 1 and for a power of two from 8 to 64 whose share of the payload holds three periods. Both checks precede any change.
+    pub(crate) fn place_in_parts(&mut self, count: u64) {
+        assert!(
+            self.root.places == 0 && self.root.parts == 1,
+            "a best-fit volume of one part takes its parts once"
+        );
+        assert!(
+            parts::part_count(self.root.payload_units, count) == count,
+            "a payload of {} units takes no {count} parts",
+            self.root.payload_units
+        );
+        self.root.parts = count as u32;
+        let c = self.root.charge;
+        for part in 1..count {
+            let (below, edge) = (self.part_begin(part - 1), self.part_begin(part));
+            let before = self.free_before(edge).min(edge - below);
+            let after = self.free_after(edge);
+            if before == 0 || after == 0 {
+                continue;
+            }
+            let (low, high) = (edge - before, edge + after);
+            self.unindex(low, high - low);
+            self.offer(low, before);
+            self.offer(edge, after);
+            self.root.placeable = self.root.placeable - plan::placeable(high - low, c)
+                + plan::placeable(before, c)
+                + plan::placeable(after, c);
+        }
+        self.work = 0;
+    }
+
+    /// The device unit of the payload's first unit: the metadata prefix precedes the payload.
+    #[inline(always)]
+    fn offset_units(&self) -> u64 {
+        (self.root.ledger.metadata / IO_UNIT) as u64
+    }
+
+    fn part_begin(&self, part: u64) -> u64 {
+        let (units, count) = (self.root.payload_units, u64::from(self.root.parts));
+        parts::part_begin(units, self.offset_units(), count, part)
+    }
+
+    /// The half-open unit range of the part that holds `unit`.
+    #[inline(always)]
+    pub(crate) fn part_of(&self, unit: u64) -> (u64, u64) {
+        let (units, count) = (self.root.payload_units, u64::from(self.root.parts));
+        parts::part_around(units, self.offset_units(), count, unit)
+    }
+
+    /// [`parts::segments`] of the units `low..high` on this volume's parts.
+    #[inline(always)]
+    fn segments(&self, low: u64, high: u64) -> impl Iterator<Item = (u64, u64)> + use<> {
+        let (units, count) = (self.root.payload_units, u64::from(self.root.parts));
+        parts::segments(units, self.offset_units(), count, (low, high))
+    }
+
+    /// The part edges cut the free units `low..high` into segments; the result sums [`plan::placeable`] over them.
+    fn placeable_in(&self, low: u64, high: u64) -> u64 {
+        let c = self.root.charge;
+        (self.segments(low, high))
+            .map(|(at, end)| plan::placeable(end - at, c))
+            .sum()
     }
 
     /// The payload units, metadata units, index capacity and charge a prior [`init`](Self::init) set on `root`.
@@ -536,7 +659,7 @@ impl<'t> ExtentAllocator<'t> {
 
     /// Reserves up to `count` adjoining extents of `units` units each, with `payload` bytes of each counted as payload, from the start of the run the fit rule selects for one extent; extent `i` starts `i * units` units after the first.
     /// An indexed fit takes as many of the `count` extents as its run holds; a first-fit fallback takes one.
-    /// A `tail` of `(units, payload)` adds one extent right after them when the call takes all `count`, the selected run is the tail's own best fit in the index, and the run's remainder holds the tail.
+    /// A `tail` of `(units, payload)` adds one extent right after them when the call takes all `count`, the selected run is the run the index's fit rule gives the tail alone ahead of the take, and the run's remainder holds the tail; on several parts a record's tail therefore stays in the part of its extents.
     /// The caller passes a `limit` that covers the search, the tail's index lookup and the updates for the whole span requested.
     /// [`reserve`](Self::reserve) inlines this call with `count` fixed at one.
     ///
@@ -588,7 +711,7 @@ impl<'t> ExtentAllocator<'t> {
         // The tail's fit, read before the search because a long fit's
         // descent records the path the removal reads.
         let tail_key = tail
-            .and_then(|(m, _)| self.index_best_fit(u64::from(m)))
+            .and_then(|(m, _)| self.index_fit(u64::from(m)))
             .map(|found| found.key);
         let fit = self.search(n);
         let fit = match fit {
@@ -621,17 +744,26 @@ impl<'t> ExtentAllocator<'t> {
             payload * taken as usize + tail_payload,
         )?;
         let start = match fit {
-            Fit::Indexed { found, start, len } => {
+            Fit::Indexed {
+                found,
+                start,
+                len,
+                low,
+                top,
+            } => {
                 self.index_remove(found);
+                if self.root.parts > 1 {
+                    self.index_turned(found, start + span + 1);
+                }
                 self.mark(start, span, false);
                 self.update(
                     start,
                     start + span,
                     Change::Split {
-                        low: start,
+                        low,
                         start,
                         end: start + span,
-                        high: start + len,
+                        high: top,
                     },
                 );
                 let (rest, rest_len) = plan::remainder(start, span, start + len);
@@ -643,11 +775,16 @@ impl<'t> ExtentAllocator<'t> {
                 }
                 start
             }
-            Fit::Fallback { start, high } => self.take_low(start, n, high),
+            Fit::Fallback {
+                start,
+                high,
+                low,
+                top,
+            } => self.take_low(start, n, high, (low, top)),
             Fit::Ordered { start, high } => {
                 self.unindex(start, high - start);
                 self.root.cursor = start + n;
-                self.take_low(start, n, high)
+                self.take_low(start, n, high, (start, high))
             }
         };
         self.root.ledger = ledger;
@@ -666,7 +803,7 @@ impl<'t> ExtentAllocator<'t> {
 
     /// The placement of `n` units, leaving the tables unchanged: the smallest indexed key at least `(n, 0)`, else first fit, which then finds the maximal run around its start.
     /// An index miss with a root that shows a fitting run means every fitting run was dropped, so the first fit lies in an unindexed run.
-    /// An address-ordered volume places by [`next_fit`](Self::next_fit).
+    /// An address-ordered volume places by [`next_fit`](Self::next_fit), and a volume of several parts by [`part_fit`](Self::part_fit).
     #[inline(always)]
     fn search(&mut self, n: u64) -> Option<Fit> {
         if self.longest_run() < n {
@@ -675,12 +812,21 @@ impl<'t> ExtentAllocator<'t> {
         if self.root.places != 0 {
             return self.next_fit(n);
         }
+        if self.root.parts > 1 {
+            return self.part_fit(n);
+        }
         if let Some(found) = self.index_best_fit(n) {
             let (start, mut len) = key_run(found.key);
             if len == SATURATED {
                 len = self.free_after(start);
             }
-            return Some(Fit::Indexed { found, start, len });
+            return Some(Fit::Indexed {
+                found,
+                start,
+                len,
+                low: start,
+                top: start + len,
+            });
         }
         let start = self.first_fit(n)?;
         debug_assert!(
@@ -688,7 +834,74 @@ impl<'t> ExtentAllocator<'t> {
             "the lowest fit starts a maximal free run"
         );
         let high = start + self.free_after(start);
-        Some(Fit::Fallback { start, high })
+        Some(Fit::Fallback {
+            start,
+            high,
+            low: start,
+            top: high,
+        })
+    }
+
+    /// The indexed fit of a multipart volume is [`index_part_fit`](Self::index_part_fit)'s run when it holds `n` units. The run's units end at its part's edges, and the bitmap's free run around it passes an edge where the unit across it is free.
+    /// When the index yields no fit and `root.drops > 0`, `part_fit` reads the bitmap's runs of at least `n` units in address order and returns the lowest part-local segment that holds `n` units. A run whose segments are all shorter lies across a part's edge, so at most one run an edge is passed over. The search ends with `None` behind the last such run, and where its visits pass the share of the reservation's bound that [`bounds`] leaves the searches.
+    #[inline(never)]
+    fn part_fit(&mut self, n: u64) -> Option<Fit> {
+        if let Some(found) = self.index_part_fit(n) {
+            let (start, keyed) = key_run(found.key);
+            // A key of `SATURATED` units names a run of at least that many, which holds every extent.
+            if keyed >= n {
+                let (part_low, part_high) = self.part_of(start);
+                let (len, top) = if keyed == SATURATED {
+                    let top = start + self.free_after(start);
+                    (top.min(part_high) - start, top)
+                } else if start + keyed == part_high {
+                    (keyed, part_high + self.free_after(part_high))
+                } else {
+                    (keyed, start + keyed)
+                };
+                let before = if start == part_low {
+                    self.free_before(start)
+                } else {
+                    0
+                };
+                return Some(Fit::Indexed {
+                    found,
+                    start,
+                    len,
+                    low: start - before,
+                    top,
+                });
+            }
+        }
+        if self.root.drops == 0 {
+            return None;
+        }
+        let (payload, capacity) = (self.root.payload_units, self.root.index.capacity);
+        let allowed = bounds(payload, capacity as usize, n).1;
+        let mut low = self.first_fit(n)?;
+        while self.work <= allowed {
+            let top = low + self.free_after(low);
+            let fit = (self.segments(low, top)).find(|(start, high)| high - start >= n);
+            if let Some((start, high)) = fit {
+                return (self.work <= allowed).then_some(Fit::Fallback {
+                    start,
+                    high,
+                    low,
+                    top,
+                });
+            }
+            low = self.fit_from(top, n)?;
+        }
+        None
+    }
+
+    #[inline(always)]
+    fn index_fit(&mut self, n: u64) -> Option<Found> {
+        if self.root.parts > 1 {
+            self.index_part_fit(n)
+        } else {
+            self.index_best_fit(n)
+        }
     }
 
     /// The caller requires a root summary with `longest_run() >= n`. On an address-ordered volume, `next_fit` leaves the tables unchanged and selects the lowest fitting run at or after `cursor`, wrapping to the lowest fitting run in the volume if needed.
@@ -709,18 +922,18 @@ impl<'t> ExtentAllocator<'t> {
         Some(Fit::Ordered { start, high })
     }
 
-    /// The caller supplies an unindexed maximal free run `start..high`. `take_low` allocates its lowest `n` units and offers the remainder to the index.
+    /// The caller supplies the unindexed maximal free run `start..high` within one part and the enclosing maximal bitmap run `low..top`. `take_low` allocates the run's lowest `n` units and offers the remainder to the index.
     #[inline(always)]
-    fn take_low(&mut self, start: u64, n: u64, high: u64) -> u64 {
+    fn take_low(&mut self, start: u64, n: u64, high: u64, (low, top): (u64, u64)) -> u64 {
         self.mark(start, n, false);
         self.update(
             start,
             start + n,
             Change::Split {
-                low: start,
+                low,
                 start,
                 end: start + n,
-                high,
+                high: top,
             },
         );
         let (rest, rest_len) = plan::remainder(start, n, high);
@@ -771,6 +984,7 @@ impl<'t> ExtentAllocator<'t> {
     /// Returns the extent `locator` names, whose `payload` bytes sit in `phase`, to the free set.
     ///
     /// The extent's bits join any free neighbours into one run; the neighbours' index entries leave the index and the joined run is offered to it.
+    /// On a volume of several parts the summaries take that run, and the index and the placeable count take its units inside the extent's part. An extent that crosses a part's edge returns through [`join_across`](Self::join_across), which offers its segment in each part.
     /// The call counts its visits in `work`, at most [`work_bound`] for the extent, and debits nothing: the caller preflights that bound where it can refuse and debits the count, and a rollback returns uncharged.
     ///
     /// Validation rejects an empty or out-of-volume extent before reading the index, because [`index_position`](Self::index_position) requires an in-volume key.
@@ -808,11 +1022,24 @@ impl<'t> ExtentAllocator<'t> {
         self.mark(start, len, true);
         let (low, high) = plan::joined(start, end, self.free_before(start), self.free_after(end));
         self.update(start, end, Change::Joined { low, high });
-        if start < self.root.cursor && self.root.cursor <= end {
+        if self.root.places != 0 && start < self.root.cursor && self.root.cursor <= end {
             self.root.cursor = low;
         }
+        // The joined run inside the parts of the extent's first and last unit; an extent that ends at its part's end stays in that part.
+        let (low, high, across) = if self.root.parts > 1 {
+            let (part_low, part_high) = self.part_of(start);
+            let last_high = match part_high < end {
+                true => self.part_of(end - 1).1,
+                false => part_high,
+            };
+            (low.max(part_low), high.min(last_high), part_high < end)
+        } else {
+            (low, high, false)
+        };
         let c = self.root.charge;
-        if low == start && high == end {
+        if across {
+            self.join_across(start, end, (low, high));
+        } else if low == start && high == end {
             self.offer_at(start, len, own);
             self.root.placeable += plan::placeable(len, c);
         } else {
@@ -827,6 +1054,35 @@ impl<'t> ExtentAllocator<'t> {
         self.debug_check_placeable();
         debug_assert!(self.work <= self.bound_for(len));
         Ok(())
+    }
+
+    /// `start..end` crosses a part boundary. `low..high` spans the surrounding bitmap free run clipped to the parts containing `start` and `end - 1`. Each part-local segment contributes to `placeable`. `join_across` offers the first longest segment to the index, then each other segment whose offer the return's work bound still covers by [`offer_cost`](Self::offer_cost), and counts one drop for a segment it leaves out.
+    #[cold]
+    #[inline(never)]
+    fn join_across(&mut self, start: u64, end: u64, (low, high): (u64, u64)) {
+        let c = self.root.charge;
+        self.unindex(low, start - low);
+        self.unindex(end, high - end);
+        self.root.placeable -= plan::placeable(start - low, c) + plan::placeable(high - end, c);
+        let mut longest = (low, 0);
+        for (at, end) in self.segments(low, high) {
+            self.root.placeable += plan::placeable(end - at, c);
+            if end - at > longest.1 {
+                longest = (at, end - at);
+            }
+        }
+        self.offer(longest.0, longest.1);
+        let limit = self.bound_for(end - start);
+        for (at, end) in self.segments(low, high) {
+            if at == longest.0 {
+                continue;
+            }
+            if self.work + self.offer_cost(at, end - at) <= limit {
+                self.offer(at, end - at);
+            } else {
+                self.root.drops += 1;
+            }
+        }
     }
 
     /// On `Ok(true)`, the tables reserve the extent named by `locator` for their lifetime and charge its `payload`
@@ -901,13 +1157,12 @@ impl<'t> ExtentAllocator<'t> {
         runs[count] = HeldRun { start, len };
         let runs = &mut runs[..=count];
         runs.sort_unstable_by_key(|run| run.start);
-        let c = self.root.charge;
         let (mut free, mut placeable) = (0, 0);
         for run in runs.iter() {
-            placeable += plan::placeable(run.start.saturating_sub(free), c);
+            placeable += self.placeable_in(free, run.start);
             free = run.start + run.len;
         }
-        placeable + plan::placeable(self.root.payload_units.saturating_sub(free), c)
+        placeable + self.placeable_in(free, self.root.payload_units)
     }
 
     #[cfg(test)]
@@ -924,12 +1179,12 @@ impl<'t> ExtentAllocator<'t> {
         self.work
     }
 
-    /// Runs a full index has left out since initialization.
+    /// Runs the index has left out since initialization, by either cause the root's `drops` counts.
     pub fn drops(&self) -> u64 {
         self.root.drops
     }
 
-    /// Free units in whole full extents: the sum over the maximal free runs of each run's largest multiple of the charge.
+    /// Free units in whole full extents: the sum over the maximal free runs of the parts of each run's largest multiple of the charge.
     pub fn placeable(&self) -> u64 {
         self.root.placeable
     }
@@ -995,9 +1250,19 @@ impl ExtentAllocator<'_> {
         runs
     }
 
-    /// The indexed runs as `(start, len)` in address order, asserting that each key names a maximal free run of the bitmap.
+    /// The runs of [`free_set`](Self::free_set), each cut at the part edges inside it.
+    pub(crate) fn part_runs(&self) -> Vec<(u64, u64)> {
+        let mut runs = Vec::new();
+        for (start, len) in self.free_set() {
+            let segments = self.segments(start, start + len);
+            runs.extend(segments.map(|(at, end)| (at, end - at)));
+        }
+        runs
+    }
+
+    /// The indexed runs as `(start, len)` in address order, asserting that each key names a maximal free run of its part.
     pub(crate) fn indexed_runs(&self) -> Vec<(u64, u64)> {
-        let free = self.free_set();
+        let free = self.part_runs();
         let mut runs: Vec<(u64, u64)> = self
             .index_keys()
             .into_iter()
@@ -1030,12 +1295,37 @@ impl ExtentAllocator<'_> {
 
     /// Asserts the module's invariants: the ledger against the set bits, the placeable count against the free runs, the clear tail, every summary against the bitmap, the index's tree shape and entries, and an index that holds every free run while nothing was dropped.
     pub(crate) fn check(&self, metadata_units: u64) {
-        let free = self.free_set();
+        let bitmap = self.free_set();
+        let free = self.part_runs();
         assert_eq!(
             self.longest_free_run(),
-            free.iter().map(|run| run.1).max().unwrap_or(0),
+            bitmap.iter().map(|run| run.1).max().unwrap_or(0),
             "the longest-run accessor matches the free bitmap"
         );
+        let longest = free.iter().map(|run| run.1).max().unwrap_or(0);
+        assert!(
+            self.run_bound() >= longest.min(SATURATED),
+            "the run bound is at or above the longest run of a part"
+        );
+        if self.root.parts == 1 {
+            assert_eq!(self.longest_part_run(), longest);
+        } else if self.root.drops == 0 {
+            assert_eq!(
+                self.longest_part_run(),
+                longest.min(SATURATED),
+                "the longest indexed run is the longest free run of a part, up to a key's length field"
+            );
+        }
+        match self.longest_run_at() {
+            None => assert!(free.is_empty(), "a free unit gives a longest run"),
+            Some((start, len)) => {
+                let at = free.binary_search_by_key(&start, |run| run.0);
+                let run = free[at.expect("the longest run starts a free run of a part")];
+                let keyed = len == SATURATED && run.1 >= SATURATED;
+                assert!(len == run.1 || keyed, "the longest run's length: {len}");
+                assert_eq!(self.longest_part_run(), len);
+            }
+        }
         let free_units: u64 = free.iter().map(|run| run.1).sum();
         let c = self.root.charge;
         assert_eq!(
@@ -1092,7 +1382,7 @@ impl ExtentAllocator<'_> {
                 "the unit below an address-order cursor is taken"
             );
         }
-        self.summaries_check(&free);
+        self.summaries_check(&bitmap);
         self.index_check();
         let indexed = self.indexed_runs();
         if self.root.drops == 0 {

@@ -2073,6 +2073,7 @@ fn restored_runs_refuses_malformed_runs_and_mismatched_totals() {
         let fresh = Tables::new(512, 64);
         let refused = ExtentAllocator::restored_runs(
             (512, METADATA_UNITS, tables.capacity, CHARGE),
+            1,
             (&mut tables.root, &mut tables.space, &mut tables.nodes),
             runs.iter().copied(),
             totals,
@@ -2100,6 +2101,7 @@ fn the_restore_constructor_refuses_an_oversized_payload_before_its_sums() {
     let shape = (units, METADATA_UNITS, tables.capacity, CHARGE);
     let refused = ExtentAllocator::restored_runs(
         shape,
+        1,
         (&mut tables.root, &mut tables.space, &mut tables.nodes),
         [(0, units)].into_iter(),
         (units as usize, 0),
@@ -2201,6 +2203,7 @@ fn restore(units: u64, slots: usize, held: &[(u64, u32, usize)]) -> Tables {
     let (runs, totals) = runs_of(held);
     ExtentAllocator::restored_runs(
         (units, METADATA_UNITS, capacity, CHARGE),
+        1,
         (&mut tables.root, &mut tables.space, &mut tables.nodes),
         runs.into_iter(),
         totals,
