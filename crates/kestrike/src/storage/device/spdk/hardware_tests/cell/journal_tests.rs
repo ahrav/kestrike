@@ -816,4 +816,16 @@ fn the_journal_s_word_is_closed_unset_and_plan_beside_the_scripted_clock_is_refu
     assert!(refused.starts_with("KESTRIKE_CELL_JOURNAL: plan: "), "{refused}");
     assert!(refused.contains("KESTRIKE_CELL_CLOCK=segment"), "{refused}");
 }
+
+#[test]
+fn the_restart_span_of_an_open_journal_is_twice_the_checkpoint_over_the_share() {
+    use super::journal::restart_floor_s;
+    let plan_share = (64 << 20, 1_000_000);
+    assert_eq!(restart_floor_s(600_000, plan_share), Some(2));
+    assert_eq!(restart_floor_s(8, plan_share), Some(1));
+    assert_eq!(restart_floor_s(41 * 8192, (64 << 20, 1_000_000)), Some(1));
+    assert_eq!(restart_floor_s(41 * 8192 + 1, (64 << 20, 1_000_000)), Some(2));
+    assert_eq!(restart_floor_s(600_000, (1 << 20, 1_000_000)), Some(115));
+    assert_eq!(restart_floor_s(600_000, (0, 1_000_000)), None);
+}
 }

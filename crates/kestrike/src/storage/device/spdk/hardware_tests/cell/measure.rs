@@ -3058,7 +3058,17 @@ pub(crate) fn checked_over(
     if journal == Word::Plan {
         let record = plan.shape.record.take();
         plan.shape.record = Some(Record::journaled(record, plan.shape.concurrency));
-        (plan.shape.prefix()).map_err(|error| Reader::refused(Word::VARIABLE, "plan", &error))?;
+        let refused = |rule: &str| Reader::refused(Word::VARIABLE, "plan", rule);
+        let (_, config, _) = plan.shape.plan(false).map_err(|error| refused(&error))?;
+        let share = config.volume().recovery.io;
+        let floor = super::journal::restart_floor_s(plan.population, (share.bytes, share.interval));
+        let floor = floor.ok_or_else(|| refused("a recovery share of some bytes"))?;
+        if end == End::Refill && plan.restart_span_s < floor {
+            return Err(refused(&format!(
+                "a workload whose durations.restart_span_s is {floor} or more: twice the checkpoint of {} objects over the plan's recovery share",
+                plan.population
+            )));
+        }
     }
     super::shape::dry_checked(&plan.shape, binding::attach_budget(&workload.kind), arena)?;
     let tools = tools_of(&inputs)?;

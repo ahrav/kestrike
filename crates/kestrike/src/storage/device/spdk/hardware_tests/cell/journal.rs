@@ -166,3 +166,14 @@ impl Reading {
         })
     }
 }
+
+/// The least restart span, in seconds, of a run with an open journal: twice the bytes of a checkpoint of `objects` objects over a recovery share of `bytes` bytes each `interval_us` microseconds. `None` for a share of no bytes.
+pub(crate) fn restart_floor_s(objects: u64, (bytes, interval_us): (u64, u64)) -> Option<u64> {
+    let units = objects.div_ceil(crate::failover::records::UNIT_ENTRIES);
+    let checkpoint = u128::from(units) * crate::storage::IO_UNIT as u128;
+    let share = u128::from(bytes) * 1_000_000;
+    let floor = (2 * checkpoint * u128::from(interval_us)).checked_div(share)?;
+    let whole =
+        floor + u128::from(!(2 * checkpoint * u128::from(interval_us)).is_multiple_of(share));
+    u64::try_from(whole.max(1)).ok()
+}
