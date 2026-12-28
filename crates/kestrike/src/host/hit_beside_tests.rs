@@ -340,7 +340,7 @@ struct Script {
     phase: Phase,
     upload: Upload,
     fillers: usize,
-    fill: [Option<(RequestId, bool, u32, u64)>; 4],
+    fill: [Option<(RequestId, bool, u32, u64)>; 24],
     each: usize,
     own_by_put: Vec<Vec<u64>>,
     pass_starts: Vec<u64>,
@@ -419,12 +419,12 @@ struct Script {
     cum_busy: [u64; G],
     recs: Vec<HitRec>,
     buckets: [Bucket; B],
-    fill_from_v: [u64; 4],
+    fill_from_v: [u64; 24],
     fill_v: Vec<u64>,
     think: u64,
     fill_think: u64,
     next_at: [u64; CAP],
-    fill_next_at: [u64; 4],
+    fill_next_at: [u64; 24],
     rng: u64,
     span_v: u64,
     client_stats: Option<probe::ClientStats>,
@@ -527,7 +527,7 @@ impl Script {
         );
         assert!((1..=slots()).contains(&k) && fillers <= 2);
         let each = env("HB_FILLS_EACH", 1) as usize;
-        assert!((1..=2).contains(&each));
+        assert!((1..=11).contains(&each));
         assert!(
             k <= slots() - fillers * each,
             "a fill takes a request slot of its client"
@@ -577,9 +577,9 @@ impl Script {
             phase: Phase::Session,
             upload: None,
             fillers,
-            fill: [None, None, None, None],
+            fill: [None; 24],
             each,
-            own_by_put: (0..10).map(|_| Vec::new()).collect(),
+            own_by_put: (0..66).map(|_| Vec::new()).collect(),
             pass_starts: Vec::new(),
             fill_version: 1,
             fills_published: 0,
@@ -656,12 +656,12 @@ impl Script {
             cum_busy: [0; G],
             recs: Vec::new(),
             buckets: [Bucket::default(); B],
-            fill_from_v: [0; 4],
+            fill_from_v: [0; 24],
             fill_v: Vec::new(),
             think: env("HB_THINK_NS", 0),
             fill_think: env("HB_FILL_THINK_NS", 0),
             next_at: [0; CAP],
-            fill_next_at: [0; 4],
+            fill_next_at: [0; 24],
             rng: 0x2545_F491_4F6C_DD1D ^ env("HB_SEED", 1),
             span_v: 0,
             client_stats: None,
@@ -854,7 +854,7 @@ impl Script {
         }
         let taken = here.counts[probe::C_PUT_DATA] - prev.counts[probe::C_PUT_DATA];
         if kept {
-            self.own_by_put[(taken as usize).min(9)].push(own);
+            self.own_by_put[(taken as usize).min(65)].push(own);
         }
         own
     }
