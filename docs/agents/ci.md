@@ -347,6 +347,16 @@ Pull requests and pushes to `main` run, in dependency order:
    named `unknown`: on an older kernel the cases of
    `restart::watcher::tests` that end a role and require its stand-ins' end
    fail ([the tools guide](tools.md#adding-a-tool) states the arrangement).
+   The lanes' hosts read on 2026-12-28 run Linux 6.12.115. The suite
+   (`cargo test --locked --workspace --no-fail-fast`) ran on Linux 6.18.62
+   on that day alone, once, on one aarch64 host of 32 CPUs with Amazon
+   Linux 2023, at `2149af7886` with the clock value's case of
+   `storage::portable::segment_v2_tests` repaired: 50,485 passed, 636 were
+   ignored and two failed. One of the two was the unwinding scope's write to
+   a file on XFS, which passes there since its repair of the same day. The
+   other is the delegated-scope case above: the run gave it no user service
+   manager. With one, the 15 cases of `chaos_recorded::whole::` pass there.
+   No suite ran on Linux 6.18 on x86-64, and no hardware lane ran there.
    Each build
    step's Cargo starts through `bash scripts/tool.sh peak-rss run`, which records the
    step's largest process in `<step>-peak.txt` in the evidence, and the
