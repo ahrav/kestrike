@@ -3951,6 +3951,12 @@ struct Short {
 /// with a deposed tenure's last `Commands` step, as `Serving::tear_down` samples them behind its drain. Returns
 /// what the fallback came to.
 ///
+/// `serve::ended_short` dates the recovery part of a held final status at the reading it is given. The product
+/// gives the last reading of the rise's turn clock; the fleet gives the reading of the tenure's clock at this
+/// call, which is the short turn's where no round stepped the tenure between that turn and the settlement and
+/// reads later by the rounds stepped between otherwise, so an entry's recovery age can read greater by those
+/// rounds.
+///
 /// Where the clock-clear script selects the bring-up's shard and the bring-up's verdict holds on its load's cause,
 /// the planted clear ([`clear_behind_hold`]) runs ahead of the fallback, while the custody holds the owner whose
 /// session conditions it, and its result stands for the fallback's: a fallback that holds issues no store
