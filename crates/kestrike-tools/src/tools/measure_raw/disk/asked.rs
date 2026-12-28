@@ -315,7 +315,9 @@ gets one SIGINT and 60 s. If it still runs, the command leaves the drives bound,
 as overstayed_fio and exits 1: reboot the host ahead of the next bind. It does the same where a
 signal ended fio, and fio_killed_by holds that signal.
 A bind or a release has 600 s. One that runs on is left alone: stands reads unknown, running_bind
-holds its process ID, and the command exits 1. These waits can end behind --limit-s.
+holds its process ID, and the command exits 1. These waits can end behind --limit-s. A SIGKILL of the
+command can leave the drive bound with fio or kestrike-bind at work, and docs/agents/tools.md says
+when a release is safe.
 udev keeps an event for each writer that closed the drive while the command held its lock, and opens
 the drive for about 90 ms for each once the lock is gone. So where kestrike-bind reads the drive as
 in use, the command asks again every 200 ms, for 180 s and no longer than --limit-s, and bind_asks
@@ -429,7 +431,8 @@ percent. A drive can serve a burst above the rate it holds, so the last rung the
 behind those two, 36 s into the load or later. ceiling is the rate of this repeat, which held_rung
 names; best_rung is the rung of the greatest rate, a burst included. Where a doubling stands 2
 percent or more above the repeat, the doublings run again, at most twice.
-Some drives serve even and odd device queues from two halves, and the processor picks the queue.
+Some drives serve even and odd device queues from two halves. On the kernel's road the processor
+picks the queue.
 Where the doubled count's processors stand on queues of one parity, the count is doubled once more
 before the climb ends. A list whose queues all have one parity can still read drive at the rate of
 one half, so name processors on queues of both.
