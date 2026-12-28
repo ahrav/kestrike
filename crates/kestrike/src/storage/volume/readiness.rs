@@ -50,6 +50,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
     pub(crate) fn sends_ahead(&mut self) -> bool {
         let ahead = self.ahead && self.certain();
+        self.report.lends += 1;
         self.report.lends_checked += u64::from(!ahead);
         ahead
     }

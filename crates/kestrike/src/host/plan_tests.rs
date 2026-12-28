@@ -1960,6 +1960,7 @@ thread_local! {
     static WHOLE_SLOT: Cell<Option<(u32, SlotRun)>> = const { Cell::new(None) };
     /// The PUT report of the owner of the thread's last tenure, as its last turn left it.
     static PUTS: Cell<Option<crate::net::PutReport>> = const { Cell::new(None) };
+    static LENT: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
 }
 
 thread_local! {
@@ -2376,6 +2377,7 @@ thread_local! {
     static ALLOWANCE: Cell<Option<usize>> = const { Cell::new(None) };
     static REFUSED: Cell<Option<crate::storage::StartRefusal>> = const { Cell::new(None) };
     static WINDOW: Cell<Option<u32>> = const { Cell::new(None) };
+    static DATA: Cell<Option<u32>> = const { Cell::new(None) };
     /// The source slots of each client, where a case sets them in place of four. A client's link then holds
     /// eight datagrams for each slot, and 64 at the least.
     static SOURCES: Cell<Option<u32>> = const { Cell::new(None) };
@@ -2421,7 +2423,7 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
     // The endpoint's start requires a control reserve of at least its batch. 128 packets serve data, or a window
     // for each PUT of the plan where those are more.
     let kept = KEPT.get().unwrap_or(caps.batch);
-    let data = 128.max(caps.put.puts * caps.put.window);
+    let data = DATA.get().unwrap_or(128.max(caps.put.puts * caps.put.window));
     let wire = Wire::holding(data + kept);
     let receive = wire.reserving(kept);
     let entries = entries();
@@ -2638,6 +2640,8 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
                 },
                 |owner, now| {
                     PUTS.set(Some(owner.put_report()));
+                    let volume = owner.volume_report();
+                    LENT.set((volume.lends, volume.lends_checked));
                     let duties = duties.as_mut()?;
                     if store_us == 0 {
                         answered(now);
@@ -4618,6 +4622,7 @@ struct Stream {
     /// The PUTs that ended `ObjectPressure`.
     refused: u64,
     report: crate::net::PutReport,
+    lent: (u64, u64),
     /// The blocks the journal's head passed from the stream's first round.
     blocks: u64,
     /// The PUT places of the plan, and the blocks of one store step.
@@ -4625,10 +4630,10 @@ struct Stream {
 }
 
 /// A tenure of `kind`'s own plan for `keys_max` keys under PUTs alone. From the round that finds the journal open,
-/// each of two clients keeps a PUT of 4,096 bytes in flight on each PUT place the plan gives it, each place on a
+/// each of two clients keeps a PUT of `body` bytes in flight on each PUT place the plan gives it, each place on a
 /// key of its own, until the journal's head has passed four store steps, and for 20,000 rounds, 2 s, at the most.
 /// A store call takes ten milliseconds and a view comes each half second.
-fn puts_alone(kind: DeviceKind, keys_max: u64) -> Stream {
+fn puts_alone(kind: DeviceKind, keys_max: u64, body: usize) -> Stream {
     let lab = Config {
         keys_max,
         ..lab().0
@@ -4661,7 +4666,7 @@ fn puts_alone(kind: DeviceKind, keys_max: u64) -> Stream {
     let (each, step) = (plan.owner.put.peer_puts as usize, plan.suffix.step);
     SLOTS.set(Some(each as u32));
     LIMITS.set(Some(lab.limits));
-    let object = vec![0x5A_u8; 4_096];
+    let object = vec![0x5A_u8; body];
     let mut uploads = vec![vec![None; each]; 2];
     let mut sent = vec![vec![0_u64; each]; 2];
     let (mut published, mut refused) = (0_u64, 0_u64);
@@ -4725,6 +4730,7 @@ fn puts_alone(kind: DeviceKind, keys_max: u64) -> Stream {
         published,
         refused,
         report: PUTS.take().expect("the tenure's owner reported its PUTs"),
+        lent: LENT.take(),
         blocks: head - began.expect("the journal opened").1,
         plan: (plan.owner.put.puts, step),
     }
@@ -4745,7 +4751,7 @@ fn an_owner_whose_puts_fill_every_place_of_its_kind_s_plan_refuses_none_and_its_
         (DeviceKind::Nvme, 1_024, 23),
     ];
     for (kind, keys_max, places) in plans {
-        let stream = puts_alone(kind, keys_max);
+        let stream = puts_alone(kind, keys_max, 4_096);
         let (puts, step) = stream.plan;
         assert_eq!(
             puts, places,
@@ -4764,6 +4770,37 @@ fn an_owner_whose_puts_fill_every_place_of_its_kind_s_plan_refuses_none_and_its_
             stream.blocks >= 3 * step,
             "{kind:?}, {keys_max} keys: {stream:?}"
         );
+    }
+}
+
+#[test]
+fn every_fill_of_the_nvme_plan_s_own_puts_lends_over_the_plan_s_data_buffers_and_none_over_one_fewer()
+ {
+    let plan = planned_on(&lab().0, DeviceKind::Nvme).expect("the configuration plans");
+    let dataplane = plan.dataplane();
+    let planned = dataplane.receive - dataplane.reserve;
+    assert_eq!(
+        (plan.owner.put.puts, planned),
+        (23, 736),
+        "the plan's PUT places and the data buffers of its receive pool"
+    );
+    for data in [planned, planned - 1] {
+        DATA.set(Some(data));
+        let stream = puts_alone(DeviceKind::Nvme, 1_024, 20_000);
+        DATA.set(None);
+        let (lends, checked) = stream.lent;
+        assert!(stream.published >= 1_000, "{data} data buffers: {stream:?}");
+        if data < planned {
+            assert_eq!(lends, 0, "{data} data buffers: no fill lends: {stream:?}");
+            continue;
+        }
+        let fills = stream.published..=stream.published + 23;
+        assert!(
+            fills.contains(&lends),
+            "{data} data buffers: the fill of each published PUT lends, and at most the 23 in flight at the \
+             stop beside them: {stream:?}"
+        );
+        eprintln!("{data}: lends {lends} checked {checked} {stream:?}");
     }
 }
 
