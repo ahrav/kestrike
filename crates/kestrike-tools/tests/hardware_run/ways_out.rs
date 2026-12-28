@@ -423,11 +423,19 @@ fn no_end_digest() -> String {
 }
 
 /// `summary_rewritten` is the receipt text `recorded` with the value of its one `credited` line
-/// set to `true` and of its one `first_failure` line set to null, each line of the lane's
-/// indented writing replaced in place, so that every other byte of the text stands.
+/// set to `true` and of its one `first_failure` line set to null, as [`lines_rewritten`] sets a
+/// line's value.
 fn summary_rewritten(recorded: &str) -> String {
+    let summary = [("\"credited\": ", "true"), ("\"first_failure\": ", "null")];
+    lines_rewritten(recorded, &summary)
+}
+
+/// `lines_rewritten` is the receipt text `recorded` with, for each opening and value of `edits`,
+/// the value of its one line that opens with that text set to that value: each line of the lane's
+/// indented writing is replaced in place, so that every other byte of the text stands.
+fn lines_rewritten(recorded: &str, edits: &[(&str, &str)]) -> String {
     let mut rewritten = recorded.to_owned();
-    for (opening, value) in [("\"credited\": ", "true"), ("\"first_failure\": ", "null")] {
+    for (opening, value) in edits {
         let lines: Vec<&str> = recorded
             .lines()
             .filter(|line| line.trim_start().starts_with(opening))
@@ -535,4 +543,58 @@ fn a_release_whose_path_holds_a_directory_behind_the_case_earns_no_credit() {
     let case = first_case(&ran.section());
     assert_eq!(case.get("mappings_after"), Some(&Value::Null));
     assert_eq!(member(&case, "mappings_unread"), text("failed"));
+}
+
+/// The lane's word that it read no digest behind a case and a digest behind that case contradict
+/// each other. The stand-in releases the record the lane read and prints its two lines, and then a
+/// directory, or a file one byte past the format's byte limit, stands at the record's path: the
+/// lane records a null digest behind the run under `failed`, or under `refused` with the role
+/// turned down. Each receipt then has its end digest set to the digest the lane recorded ahead of
+/// the case, the second its two summary fields rewritten as well, and no other byte of either
+/// changed; the log and the transcripts stand as the run left them, and they hold the release's
+/// start, its two observations and its exit. The judge refuses both by the pass's sentence on
+/// the digest at the case's end. A pass that takes the recorded digest without reading the word
+/// beside it credits both.
+#[test]
+fn a_release_s_end_digest_set_to_the_recorded_one_beside_the_lane_s_word_earns_no_credit() {
+    let past = super::past_the_limit();
+    let recorded_digest = format!("\"{RECORD_SHA256}\"");
+    let end_digest = ("\"mappings_after\": ", recorded_digest.as_str());
+    let summary = [("\"credited\": ", "true"), ("\"first_failure\": ", "null")];
+    let rows = [
+        (
+            "/usr/bin/mkdir \"$record\"\n".to_owned(),
+            0,
+            "failed",
+            vec![end_digest],
+        ),
+        (
+            format!("/usr/bin/truncate -s {past} \"$record\"\n"),
+            1,
+            "refused",
+            vec![summary[0], summary[1], end_digest],
+        ),
+    ];
+    let judged = rows.map(|(behind, code, word, edits)| {
+        let mut state = release_ending(RELEASES, &behind);
+        let observer = state.observer();
+        let ran = state.lane(RELEASE, &["--observer", &observer]);
+        assert_eq!(ran.code, code, "{}{}", ran.out, ran.err);
+        let receipt = ran.receipt_path();
+        let recorded = fs::read_to_string(&receipt).expect("the receipt reads");
+        fs::write(&receipt, lines_rewritten(&recorded, &edits)).expect("the receipt is written");
+        let section = ran.section();
+        assert_eq!(member(&section, "credited"), Value::Bool(true));
+        assert_eq!(member(&section, "first_failure"), Value::Null);
+        let case = first_case(&section);
+        assert_eq!(member(&case, "mappings_after"), text(RECORD_SHA256));
+        assert_eq!(member(&case, "mappings_unread"), text(word));
+        (word, state.judge(RELEASE, &[&receipt]))
+    });
+    let refused = |word| (word, (1, no_end_digest()));
+    assert_eq!(
+        judged,
+        [refused("failed"), refused("refused")],
+        "the end digest is the recorded one beside the lane's word"
+    );
 }
