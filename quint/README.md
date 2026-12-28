@@ -5637,6 +5637,13 @@ call:
   replaced ends without one.
 - `unbind` frees the wire slot of an ended request whose row is retained and
   marks the record unbound, so a successor admits beside the draining record.
+- `supersede` names a generation above the watermark of a slot that binds a
+  GET: the GET ends with no row of its own and frees the slot while its
+  record drains, marked unbound, so the fresh generation meets `admit` on a
+  free binding. A client holds one live request on a wire slot and raises
+  the slot's generation with each request, so such a generation shows that
+  the client left the bound GET. A slot that binds a PUT keeps its binding,
+  and `refuse` names `Busy` there.
 - `release` names a handle and a table generation. The handle's current
   generation frees the record, clears the binding when the slot still binds
   that handle and advances the generation; an earlier generation frees
@@ -5674,37 +5681,45 @@ Abstractions:
 | `ExactRelease` | A release frees only the record admitted under the table generation it names. |
 
 [The identity family](../crates/kestrike-tools/src/quint_check/identity.rs) checks `safety`, the conjunction of
-the five, with the free scheduler at `BOUND = 6` steps. Twenty-one
+the five, with the free scheduler at `BOUND = 6` steps. Twenty-three
 reachability witnesses, each checked as the inverted invariant
 `not(witness)` at five steps, reach every outcome of every action: an
 admission, each of the five refusals, an end with and without a row, an
-unbind, a release that clears its binding and one that leaves a successor's,
+unbind, a supersession, a fresh generation refused as busy on a PUT's slot,
+a release that clears its binding and one that leaves a successor's,
 a stale release (at six steps, the fewest that give a handle an earlier
 generation), a replacement plain and with a binding still draining, a
 successor admitted beside an unbound record, an identity admitted again
 under the next session, each of the four routes, and `WrongOperation`
-against a retained row alone. Two directed runs are checked with `BOUND` set
+against a retained row alone. Three directed runs are checked with `BOUND` set
 to the recipe's length, each with its reachability case:
 `identity-run-successor` (a PUT ends and unbinds, its identity is refused as
 stale on the free slot and as busy under its successor, whose binding the
-PUT's release leaves) and
+PUT's release leaves),
 `identity-run-replacement` (a request outlives its session, drains under its
 binding, and the next session admits the same generation once; a release
-naming the earlier table generation frees nothing). Five mutations each
+naming the earlier table generation frees nothing) and
+`identity-run-superseded` (a later generation supersedes a GET, a PUT
+admits under it, a third generation is refused as busy on the PUT's slot,
+and the superseded record's release leaves the PUT's binding). Six mutations each
 break the property that names the case: an admission that skips the
 watermark check (`OneAdmission`), one that skips the busy check
-(`OneBindingPerHandle`), a release that acts on a handle the slot neither
+(`OneBindingPerHandle`), a supersession that ends the bound GET and keeps
+its binding (`OneBindingPerHandle`, the case
+`identity-mutant-supersede-keeps-binding`), a release that acts on a handle the slot neither
 binds nor marks (`ExactBinding`), an admission that skips the peer's share
 (`Capacity`) and a release that frees under an earlier table generation
 (`ExactRelease`). These are finite checks at the stated bounds; no
-refinement mapping to the implementation is claimed. The 32 cases took 387
-seconds at eight workers, one case at a time, on a shared 128-core
-development host, `identity-safety` 159 of them over 8,807,695 distinct
+refinement mapping to the implementation is claimed. The 37 cases took 485
+seconds at eight workers, one case at a time, on a 32-vCPU Graviton4
+(Neoverse V2) host that ran other builds beside them, under Quint 0.33.0 and
+Apalache 0.62.1 with that host's aarch64 builds of Temurin 21.0.12.1 and
+Node.js v24.22.3, `identity-safety` 245 of them over 11,999,515 distinct
 states.
 
 Each invariant restates the `Identity.tla` invariant of the same name. The
-model's `admit`, `refuse`, `end`, `unbind`, `release` and `replace` restate
-that module's `Admit`, `Refuse`, `End`, `Unbind`, `Release` and `Replace`
+model's `admit`, `refuse`, `end`, `unbind`, `supersede`, `release` and `replace` restate
+that module's `Admit`, `Refuse`, `End`, `Unbind`, `Supersede`, `Release` and `Replace`
 without its frames and saturating counters, and `route` restates `WrongOp`
 and adds the three routes that count nothing. `refuse` names the refusal it
 meets, which `Refuse` leaves unnamed, and no PUT cap refuses here. The

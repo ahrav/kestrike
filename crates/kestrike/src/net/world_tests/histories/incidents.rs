@@ -7,7 +7,6 @@ use super::super::super::link::Landed;
 use super::super::super::observe::UNCHECKED_RECORD;
 use super::super::super::owner_tests::client_config;
 use super::super::super::rules::{Capture, Chain, Effect, MANIFEST, Rule, Selector};
-pub(crate) mod descending;
 pub(super) mod unknowns;
 use crate::storage::FillPublishError;
 use crate::storage::device::sim::Unwind;
@@ -5012,21 +5011,10 @@ const I8_DRAINED_WITNESSES: &[&str] = &[
 
 const I8: &[Obligation] = &[Obligation::Progress, Obligation::History];
 
-/// I9: a GET the owner refused on a wire slot that still bound a cancelled
-/// GET is never admitted, also when the link lost the refusal's one ERROR
-/// and the slot then freed: the owner drops the client's retransmissions,
-/// the client ends at its own deadline, the owner admits no GET after the
-/// successor was issued, and the slot's row keeps the refused generation
-/// as its watermark with no bound request. The history holds the cancelled
-/// GET's read, loses the successor's first ERROR toward the client and
-/// releases the read. `i9-busy-refusal-delivered` runs the same steps over
-/// a link that delivers the ERROR, where the client ends with the typed
-/// refusal.
-///
-/// The step that arms I9 waits for this: the owner ended the GET the scene's
-/// setup issued for each client, whose wire slot then holds that GET's
-/// generation as its watermark and binds no request.
-pub(super) fn i9_refresh_ended(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
+/// The owner ended the GET the scene's setup issued for each client, whose
+/// wire slot then holds that GET's generation as its watermark and binds no
+/// request.
+pub(super) fn refresh_ended(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
     (0..world.scene.clients.len()).all(|client| {
         let wire = RequestId::from_wire(world.scene.template(client).request);
         world
@@ -5036,410 +5024,6 @@ pub(super) fn i9_refresh_ended(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
             .is_some_and(|row| row.watermark == Some(wire.generation()) && row.active.is_none())
     })
 }
-
-/// Frames of `kind` the tap on the GET client's link saw toward `toward`,
-/// counted by whether the link dropped them.
-fn i9_captured(world: &Mixed<'_, '_, '_>, kind: Kind, toward: usize, dropped: bool) -> usize {
-    world.scene.nets[1]
-        .borrow()
-        .rules()
-        .captures()
-        .iter()
-        .filter(|capture| {
-            capture.kind == Some(kind)
-                && capture.toward == toward
-                && capture.decision.drop.is_some() == dropped
-        })
-        .count()
-}
-
-/// The wire identities of the cancelled GET and of its successor.
-fn i9_wires(world: &Mixed<'_, '_, '_>) -> (RequestId, RequestId) {
-    let old = world.gets[1].as_ref().expect("the cancelled GET").id;
-    let new = *world.history.ids.last().expect("the successor");
-    (kept_attempt(world, 1, old), kept_attempt(world, 1, new))
-}
-
-/// The successor's wait: one retry interval after its second
-/// retransmission. An unanswered GET retransmits `retry_wait(retry_us, 0)`
-/// after its issue and `retry_wait(retry_us, 1)` after that, so the
-/// successor sends two retransmissions and ends `TimedOut` before a third.
-fn i9_wait_us() -> u64 {
-    let retry_us = client_config(1).fetch.retry_us;
-    let second_retransmission = retry_wait(retry_us, 0) + retry_wait(retry_us, 1);
-    second_retransmission + retry_us
-}
-
-const WITHHELD: u64 = 1 << 40;
-
-const CANCEL_WITHHELD: &str = "the link withheld the cancelled GET's CANCEL";
-const CANCEL_DELIVERED: &str = "the withheld CANCEL reached the owner behind the refusal";
-const CANCEL_FREED: &str = "the CANCEL freed the slot with its read held";
-
-fn in_flight(world: &Mixed<'_, '_, '_>, kind: Kind, wire: RequestId) -> usize {
-    let crc = crate::storage::Crc32c::detect();
-    let mut found = 0;
-    world.scene.nets[1]
-        .borrow_mut()
-        .retain(OWNER_SIDE, |bytes| {
-            if let Ok(frame) = crate::net::frame::parse(crc, bytes, false)
-                && frame.header().kind == kind
-                && frame.header().request == wire.wire()
-            {
-                found += 1;
-            }
-            true
-        });
-    found
-}
-
-fn redeliver(world: &Mixed<'_, '_, '_>, kind: Kind, wire: RequestId) -> bool {
-    let crc = crate::storage::Crc32c::detect();
-    let mut taken = None;
-    let mut net = world.scene.nets[1].borrow_mut();
-    net.retain(OWNER_SIDE, |bytes| {
-        let Ok(frame) = crate::net::frame::parse(crc, bytes, false) else {
-            return true;
-        };
-        if frame.header().request != wire.wire() {
-            return true;
-        }
-        if frame.header().kind == kind && taken.is_none() {
-            taken = Some(bytes.to_vec());
-        }
-        false
-    });
-    let Some(bytes) = taken else {
-        return false;
-    };
-    net.inject(OWNER_SIDE, &bytes);
-    true
-}
-
-fn i9_cancel(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
-    let old = world.gets[1].as_ref().expect("the old GET").id;
-    let cancel = Selector::All(vec![
-        Selector::Kind(Kind::Cancel),
-        Selector::Request(attempt(world, 1, old)),
-        Selector::Toward(OWNER_SIDE),
-    ]);
-    i7_rules_on(world, 1, vec![Rule::new(cancel, Effect::Delay(WITHHELD))]);
-    cancel_old(world, now)
-}
-
-fn i9_cancel_in_flight(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
-    let old = world.gets[1].as_ref().expect("the old GET").id;
-    kept_wire(world, 1, old)
-        .is_some_and(|wire| in_flight(world, Kind::Cancel, RequestId::from_wire(wire)) >= 1)
-}
-
-fn i9_cancel_withheld(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
-    let serving = !cancel_ended(world);
-    premised(world, serving, CANCEL_WITHHELD)
-}
-
-fn i9_deliver_cancel(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
-    let (old, _) = i9_wires(world);
-    let delivered = redeliver(world, Kind::Cancel, old);
-    premised(world, delivered, CANCEL_DELIVERED)
-}
-
-fn i9_cancel_landed(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
-    cancel_ended(world)
-}
-
-fn i9_cancel_freed(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
-    let (_, new) = i9_wires(world);
-    let row = world
-        .scene
-        .owner
-        .request_slot(PeerId(1), new.slot())
-        .unwrap_or_default();
-    let freed = row.active.is_none()
-        && row.watermark == Some(new.generation())
-        && world.scene.control.outstanding() > 0;
-    premised(world, freed, CANCEL_FREED)
-}
-
-/// The successor GET on the cancelled GET's wire slot, issued while the
-/// slot's row still binds the cancelled GET at its generation, over a link
-/// that drops the first `lost` of the successor's ERRORs; `None` drops none.
-/// The step keeps the owner's count of admitted GETs, which the judgment
-/// requires unchanged.
-fn i9_successor(world: &mut Mixed<'_, '_, '_>, now: u64, lost: Option<u32>) -> u64 {
-    let old = world.gets[1].as_ref().expect("the cancelled GET").id;
-    let old_wire = RequestId::from_wire(attempt(world, 1, old));
-    let row = world
-        .scene
-        .owner
-        .request_slot(PeerId(1), old_wire.slot())
-        .unwrap_or_default();
-    if row.active.is_none() || row.watermark != Some(old_wire.generation()) {
-        world.first.record(Failure::Unsuccessful(
-            "the cancelled GET kept its wire slot bound",
-        ));
-        return 0;
-    }
-    let issued = successor_get_named(world, now, i9_wait_us(), |id, _| id);
-    if issued == STAY || issued == 0 {
-        return issued;
-    }
-    if !world
-        .history
-        .marks
-        .contains(&"successor reused the slot at a higher generation")
-    {
-        world.first.record(Failure::Unsuccessful(
-            "successor reused the slot at a higher generation",
-        ));
-        return 0;
-    }
-    let (_, new) = i9_wires(world);
-    let rules = lost.map_or_else(Vec::new, |take| {
-        let refusal = Selector::All(vec![
-            toward_client(Kind::Error),
-            Selector::Request(new.wire()),
-        ]);
-        vec![Rule::new(refusal, Effect::Drop).window(0, take)]
-    });
-    i7_rules_on(world, 1, rules);
-    world.history.admitted = world.scene.owner.serve_report().requests;
-    mark(world, "the cancelled GET kept its wire slot bound")
-}
-
-fn i9_successor_lost(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
-    i9_successor(world, now, Some(1))
-}
-
-fn i9_successor_delivered(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
-    i9_successor(world, now, None)
-}
-
-/// The owner recorded the successor's generation as refused on the slot
-/// the cancelled GET still binds.
-fn i9_refused_bound(world: &Mixed<'_, '_, '_>) -> bool {
-    let (old, new) = i9_wires(world);
-    let row = world
-        .scene
-        .owner
-        .request_slot(PeerId(1), new.slot())
-        .unwrap_or_default();
-    row.active.is_some()
-        && row.watermark == Some(old.generation())
-        && row.refused == Some(new.generation())
-}
-
-fn i9_refusal_lost(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
-    i9_refused_bound(world) && i9_captured(world, Kind::Error, CLIENT, true) >= 1
-}
-
-fn i9_refusal_sent(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
-    i9_refused_bound(world) && i9_captured(world, Kind::Error, CLIENT, false) >= 1
-}
-
-fn i9_mark_lost(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
-    mark(world, "the link lost the successor's first ERROR");
-    mark(world, "the bound slot refused the successor's generation")
-}
-
-fn i9_mark_sent(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
-    mark(world, "the link delivered the successor's ERROR");
-    mark(world, "the bound slot refused the successor's generation")
-}
-
-/// The owner holds nothing for the GET client and its slot is free at the
-/// successor's generation: the device holds no command, the peer holds no
-/// request, and the slot's row keeps the successor's generation as its
-/// watermark with no bound request.
-fn i9_idle(world: &Mixed<'_, '_, '_>) -> bool {
-    let (_, new) = i9_wires(world);
-    let row = world
-        .scene
-        .owner
-        .request_slot(PeerId(1), new.slot())
-        .unwrap_or_default();
-    let census = world.scene.owner.peer_census(PeerId(1));
-    world.scene.control.outstanding() == 0
-        && census.active + census.draining == 0
-        && row.active.is_none()
-        && row.watermark == Some(new.generation())
-}
-
-/// The cancelled GET drained and its slot freed at the successor's
-/// generation. The GET frames the link carried toward the owner so far are
-/// the baseline the judge counts retransmissions from.
-fn i9_healed(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
-    if !i9_idle(world) {
-        world.first.record(Failure::Unsuccessful(
-            "the cancelled GET drained and freed its wire slot",
-        ));
-        return 0;
-    }
-    world.history.carried = i9_captured(world, Kind::Get, OWNER_SIDE, false) as u64;
-    mark(world, "the cancelled GET drained and freed its wire slot")
-}
-
-/// [`i9_healed`] for a link that loses the refusal: the successor is still
-/// undecided and the link delivered it no ERROR when its slot freed, so
-/// every later retransmission meets the freed slot.
-fn i9_healed_unanswered(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
-    let id = *world.history.ids.last().expect("the successor");
-    if world.collect_get(1, id).is_some() || i9_captured(world, Kind::Error, CLIENT, false) != 0 {
-        world.first.record(Failure::Unsuccessful(
-            "the successor was unanswered when its slot freed",
-        ));
-        return 0;
-    }
-    mark(world, "the successor was unanswered when its slot freed");
-    i9_healed(world, now)
-}
-
-/// Judges the decided successor: an owner that admitted a GET since the
-/// successor was issued, binds a request on the successor's slot, or
-/// completed the successor admitted the refused identity, a Resources
-/// violation. Otherwise the successor ended with `expected`, the outcome
-/// its link leaves it; any other outcome leaves the history unsuccessful.
-fn i9_judge(world: &mut Mixed<'_, '_, '_>, expected: Outcome) -> u64 {
-    let id = *world.history.ids.last().expect("the successor");
-    let outcome = world.collect_get(1, id);
-    let _ = world.scene.clients[1].retire(id);
-    let (_, new) = i9_wires(world);
-    let bound = world
-        .scene
-        .owner
-        .request_slot(PeerId(1), new.slot())
-        .is_some_and(|row| row.active.is_some());
-    let admitted = world.scene.owner.serve_report().requests != world.history.admitted;
-    if admitted || bound || outcome == Some(Outcome::Complete) {
-        return fail(
-            world,
-            Obligation::Resources,
-            rule!("a settled GET's row held an admitted request"),
-        );
-    }
-    if outcome != Some(expected) {
-        world.first.record(Failure::Unsuccessful(
-            "the refused successor ended unadmitted",
-        ));
-        return 0;
-    }
-    mark(world, "the refused successor ended unadmitted")
-}
-
-/// The successor whose refusal the link lost ends at its own deadline: at
-/// least two of its retransmissions reached the owner after its slot
-/// freed, and the link delivered it no ERROR. A run short of either leaves
-/// the history unsuccessful once the admission judgment passed.
-fn i9_judge_lost(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
-    let resent = i9_captured(world, Kind::Get, OWNER_SIDE, false) as u64;
-    let answered = i9_captured(world, Kind::Error, CLIENT, false);
-    let formed = answered == 0 && resent >= world.history.carried + 2;
-    if formed {
-        mark(world, "the successor's retransmissions reached the owner");
-    }
-    let judged = i9_judge(world, Outcome::Failed(Status::TimedOut));
-    if judged != 0 && !formed {
-        world.first.record(Failure::Unsuccessful(
-            "the successor's retransmissions reached the owner",
-        ));
-        return 0;
-    }
-    judged
-}
-
-/// The successor whose refusal the link delivered ends with it.
-fn i9_judge_delivered(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
-    i9_judge(world, Outcome::Pressure(Status::RequestPressure))
-}
-
-/// The refused identity's row keeps its generation as the watermark and
-/// binds no request once its client retired it: no retransmission was
-/// admitted.
-fn i9_row(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
-    let id = *world.history.ids.last().expect("the successor");
-    let (_, new) = i9_wires(world);
-    let held = world.scene.clients[1].get_wire(id).is_some();
-    i7_row(
-        world,
-        PeerId(1),
-        new,
-        held,
-        rule!("a settled GET's row held an admitted request"),
-        "the settled GET left no admitted request",
-    )
-}
-
-const I9_LOST: [Step; 15] = [
-    step("hold-reads", i9_refresh_ended, i7_hold_reads),
-    step("old-get", active_get, old_get),
-    step("old-read-held", read_held, mark_read_held),
-    step("cancel", always, i9_cancel),
-    step("cancel-withheld", i9_cancel_in_flight, i9_cancel_withheld),
-    step("successor-get", active_get, i9_successor_lost),
-    step("refused", i9_refusal_lost, i9_mark_lost),
-    step("deliver-cancel", always, i9_deliver_cancel),
-    step("cancel-freed", i9_cancel_landed, i9_cancel_freed),
-    step("release-old-read", always, release_reads),
-    step("drained", drained, mark_drained),
-    step("healed", always, i9_healed_unanswered),
-    step("successor-decided", successor_decided, i9_judge_lost),
-    step("row", always, i9_row),
-    JUDGE,
-];
-
-const I9_DELIVERED: [Step; 15] = replaced(
-    replaced(
-        replaced(
-            replaced(
-                I9_LOST,
-                "successor-get",
-                step("successor-get", active_get, i9_successor_delivered),
-            ),
-            "refused",
-            step("refused", i9_refusal_sent, i9_mark_sent),
-        ),
-        "healed",
-        step("healed", always, i9_healed),
-    ),
-    "successor-decided",
-    step("successor-decided", successor_decided, i9_judge_delivered),
-);
-
-const I9_LOST_WITNESSES: &[&str] = &[
-    "old read held",
-    "held read cancelled",
-    CANCEL_WITHHELD,
-    "successor reused the slot at a higher generation",
-    "the cancelled GET kept its wire slot bound",
-    "the link lost the successor's first ERROR",
-    "the bound slot refused the successor's generation",
-    CANCEL_DELIVERED,
-    CANCEL_FREED,
-    "the cancelled request drained after its terminal",
-    "the successor was unanswered when its slot freed",
-    "the cancelled GET drained and freed its wire slot",
-    "the successor's retransmissions reached the owner",
-    "the refused successor ended unadmitted",
-    "the settled GET left no admitted request",
-];
-
-const I9_DELIVERED_WITNESSES: &[&str] = &[
-    "old read held",
-    "held read cancelled",
-    CANCEL_WITHHELD,
-    "successor reused the slot at a higher generation",
-    "the cancelled GET kept its wire slot bound",
-    "the link delivered the successor's ERROR",
-    "the bound slot refused the successor's generation",
-    CANCEL_DELIVERED,
-    CANCEL_FREED,
-    "the cancelled request drained after its terminal",
-    "the cancelled GET drained and freed its wire slot",
-    "the refused successor ended unadmitted",
-    "the settled GET left no admitted request",
-];
-
-const I9: &[Obligation] = &[Obligation::Resources];
 
 /// The upload holds a grant above zero: the owner answered its PREPARE with
 /// READY.
@@ -5458,7 +5042,7 @@ fn put_granted(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
 /// itself, in one step and each under `catch_unwind`, because the world's own
 /// turn ends the run on an unwind. `i10-turn-after-submitted-upload-write`
 /// runs the same turns with no unwind armed, and its upload publishes. The
-/// history starts at [`i9_refresh_ended`], once the GETs the scene's setup
+/// history starts at [`refresh_ended`], once the GETs the scene's setup
 /// left live at both clients ended, so the upload is the only request the
 /// owner holds when the two turns run.
 ///
@@ -5811,7 +5395,7 @@ fn i10_close_proven_submitted(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
 }
 
 const I10_UNWOUND: [Step; 6] = [
-    step("put-begin", i9_refresh_ended, put_begin),
+    step("put-begin", refresh_ended, put_begin),
     step("put-prepare", active_put, put_prepare),
     step("take-unwound", put_granted, i10_take_unwound),
     step("put-result", put_decided, i10_unpublished),
@@ -7348,7 +6932,7 @@ fn i10_close_as_premise(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
 }
 
 const I10_READING_UNWOUND: [Step; 6] = [
-    step("put-begin", i9_refresh_ended, put_begin),
+    step("put-begin", refresh_ended, put_begin),
     step("put-prepare", active_put, put_prepare),
     step("take-unwound", put_granted, i10_take_reading_unwound),
     step("put-result", put_decided, i10_collect_unpublished),
@@ -9320,7 +8904,7 @@ const I17_PROMPT_WITNESSES: &[&str] = &[
     clippy::large_const_arrays,
     reason = "the receipt script resolves history names from a const array's declaration"
 )]
-pub(crate) const INCIDENTS: [History; 117] = [
+pub(crate) const INCIDENTS: [History; 115] = [
     history("i1-get", &I1_GET, I1_WITNESSES, BYTES_HISTORY, Expect::Pass),
     control(
         history(
@@ -10251,20 +9835,6 @@ pub(crate) const INCIDENTS: [History; 117] = [
             Expect::Pass,
         ),
         1,
-    ),
-    history(
-        "i9-lost-busy-refusal-unanswered",
-        &I9_LOST,
-        I9_LOST_WITNESSES,
-        I9,
-        Expect::Pass,
-    ),
-    history(
-        "i9-busy-refusal-delivered",
-        &I9_DELIVERED,
-        I9_DELIVERED_WITNESSES,
-        I9,
-        Expect::Pass,
     ),
     uploading(
         history(
@@ -12162,28 +11732,6 @@ mod tests {
                 passes_at(name, root);
             }
         }
-    }
-
-    /// A GET refused on a wire slot a cancelled GET still binds is never
-    /// admitted, under each sampled root: with the one ERROR lost and the
-    /// slot then freed, the owner drops the client's retransmissions and
-    /// the client ends at its deadline; with the ERROR delivered, the
-    /// client ends with the refusal.
-    #[test]
-    fn a_get_refused_on_a_bound_slot_is_never_admitted_after_the_slot_frees() {
-        for name in [
-            "i9-busy-refusal-delivered",
-            "i9-lost-busy-refusal-unanswered",
-        ] {
-            for root in [3, 7_677_221_855_602_090_617, 10_289_227_118_843_548_305] {
-                passes_at(name, root);
-            }
-        }
-    }
-
-    #[test]
-    fn a_setup_get_the_owner_admits_late_is_not_counted_as_the_refused_get() {
-        passes_at("i9-busy-refusal-delivered", 1899);
     }
 
     #[test]

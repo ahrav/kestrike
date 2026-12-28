@@ -153,11 +153,9 @@ pub(super) struct State<'s, 'm> {
     sent: u64,
     /// Uploads the owner had published when I10's take step ran.
     published: u64,
-    /// GETs the owner had admitted when I9's successor was issued.
-    admitted: u64,
-    /// GET frames the link had carried toward the owner when I9's wire
-    /// slot freed, or the carried ordinal the reader's link gives its next
-    /// datagram when a census history's cancel began.
+    /// The refused history records `refusals_sent(world)` to detect a later
+    /// increase. A census history records the ordinal of the reader link's
+    /// next datagram when cancellation begins.
     carried: u64,
     /// The receipt base and grant the client held when a late-ACK history
     /// read its receipt of every fragment.
@@ -6592,7 +6590,6 @@ fn complete(world: &Mixed<'_, '_, '_>) -> bool {
 pub(crate) fn every() -> impl Iterator<Item = &'static History> {
     HISTORIES
         .iter()
-        .chain(incidents::descending::DESCENDING.iter())
         .chain(incidents::unknowns::UNKNOWNS.iter())
         .chain(incidents::INCIDENTS.iter())
         .chain(incidents::RETRIED_PREPARES.iter())
