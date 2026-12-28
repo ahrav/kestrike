@@ -68,8 +68,10 @@ with the engine budget.
 The table gives, for a volume size, the largest `keys_max` that the plan
 admits and, at that count, the most objects that rest for four values of
 `object_bytes`. One key more is refused at the engine budget. The counts
-are those of an owner on each device kind, `ebs`, `nvme` and `hdd`, which
-holds 4 puts in all.
+are those of an owner on the device kinds `ebs` and `nvme`, which holds 4
+puts in all. An owner on `hdd` holds 32 puts in all and evicts while fewer
+than 6,050 units are free, where an owner of 4 puts evicts under 758, so up
+to 84 fewer objects of 253,888 bytes rest on its volume.
 
 `object_bytes` is the largest body an owner takes, and no mean of the
 bodies. Each count of objects is for objects that are all of that size. An
@@ -191,6 +193,9 @@ each takes:
 The 21 pages are the arena's alone. The native environment takes hugepages
 beyond them, and no document states their count for an owner's host;
 [Hugepages](client-host.md#hugepages) says the same of a client's host.
+An owner on `hdd` asks an arena of 117,440,512 bytes, 56 pages of 2 MiB: 256
+read buffers and 96 write buffers of 262,144 bytes, 16 maintenance buffers
+and 1,112 receive buffers.
 
 No program runs a standby's wait today. A lab build of `kestrike-owner`
 whose records name its host standby, or name it in no role, ends with exit
@@ -243,7 +248,9 @@ them ends `Failed`, each with status 7, whatever the other kind holds. A get
 that ended keeps its place until the owner's port has returned the buffers
 its bytes left in, so a client whose gets end faster than those buffers
 return meets that pressure with fewer gets in flight than its places. The
-caps are the same on each device kind. On a device of the kind `hdd`,
+caps are those of an owner on `ebs` and on `nvme`. An owner on `hdd` holds
+32 puts in all and 16 for a client on a table of 40 request slots, and its
+index holds 32 fill records. On a device of the kind `hdd`,
 whose reads and writes share one queue, the storage holds a fill's write
 back while a get's read command stands at the device: one held write goes
 for each 8 such commands that end, and every held write goes once 1,000 ms
@@ -251,7 +258,7 @@ have passed since the first was held. A put keeps its place and its READY
 through that wait and ends by its own deadline. The count and the time start
 again behind each write that the count lets go, and held puts go in the
 order of their BEGINs, so where reads end at about 8 a second the last of
-four held puts waits close to 4,000 ms; at fewer, every held put goes at
+32 held puts waits close to 32,000 ms; at fewer, every held put goes at
 1,000 ms. A put of an object with no byte meets no such wait: its one write
 goes beside a standing read. A put holds its place from its BEGIN until the
 owner releases its record behind the put's end. A BEGIN that arrives at one

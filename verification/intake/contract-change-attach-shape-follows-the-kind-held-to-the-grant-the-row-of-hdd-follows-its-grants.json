@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-attach-shape-follows-the-kind-held-to-the-grant-the-row-of-hdd-follows-its-grants",
+  "kind": "contract-change",
+  "changed": "The row of hdd in AttachShape::facts of crates/kestrike/src/storage/device/shape.rs follows its grants: on a device with no Reports whose transfer holds 262,144 bytes, AttachShape::derive gives hdd a table of 48 commands with 8 read commands, 39 write commands, 8 GETs, 32 PUTs and 32 open writes, where it gave the 16 commands, 7 write commands and 4 PUTs of the kind's earlier shape. The row states two new members, the most read commands at the device and the write_join, and AttachShape::expected takes the join from the row, so the constant AttachShape::HDD is gone and the shape that expected and granted give hdd is unchanged. Under a transfer below 262,144 bytes, and on a device with Reports of which no rate is stated, hdd keeps the earlier shape and counts. The plan of an hdd entry takes 32 PUTs, 40 request slots, 32 fill records, the arena's 256 read buffers and 96 write buffers and the low-unit mark of 32 PUTs from that result, and refuses a sizing whose placeable units stand under that mark. The invariant of the record attach-shape-follows-the-kind-held-to-the-grant changes in its sentences on the shape of hdd, on the plan's table of hdd at the gate, on the kinds that keep the earlier shape and on the queue of each kind's row, and gains the clause THE-ROW-OF-HDD. ebs and nvme keep each member. No model changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "attach-shape-follows-the-kind-held-to-the-grant"
+  }
+}

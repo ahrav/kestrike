@@ -562,6 +562,7 @@ fn the_plan_and_the_serving_gate_agree_on_the_shape_of_each_kind() {
         write_join: 0,
     };
     let hdd = AttachShape {
+        table_depth: 48,
         write_join: 262_144,
         ..ebs
     };
@@ -2318,7 +2319,7 @@ fn single_reach_tenure_on(
 #[test]
 fn the_plan_asks_two_queue_pairs_of_an_nvme_device_and_one_of_every_other() {
     let config = Config {
-        volume_bytes: 1 << 24,
+        volume_bytes: 1 << 26,
         object_bytes: 253_888,
         ..six_keys()
     };
@@ -2399,12 +2400,12 @@ fn a_put_on_an_hdd_plan_keeps_its_ready_behind_a_read_that_does_not_end_and_publ
     use crate::storage::device::Operation;
     use crate::storage::owner_fixture::last_read;
     let config = Config {
-        volume_bytes: 1 << 24,
+        volume_bytes: 1 << 26,
         object_bytes: 253_888,
         ..six_keys()
     };
     let plan = planned_on(&config, DeviceKind::Hdd).expect("the configuration plans");
-    assert_eq!((plan.owner.put.puts, plan.owner.put.peer_puts), (4, 2));
+    assert_eq!((plan.owner.put.puts, plan.owner.put.peer_puts), (32, 16));
     let record = VolumeRecord {
         layout: plan.layout(),
         ..volume_record()

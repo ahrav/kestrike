@@ -179,6 +179,14 @@ fn following(kind: DeviceKind) -> KindFacts {
     }
 }
 
+/// The row retains the baseline shape for `kind` across grants.
+fn kept(kind: DeviceKind) -> KindFacts {
+    KindFacts {
+        follows: Follows::Never,
+        ..AttachShape::facts(kind)
+    }
+}
+
 fn ebs(queue: u32, host: &HostGrant) -> Result<Shaped, ShapeRefusal> {
     let driver = driver(queue, 262_144, REPORT);
     AttachShape::derive(Some(DeviceKind::Ebs), &driver, CHUNK, host)
@@ -217,8 +225,10 @@ fn the_rule_gives_the_rows_of_an_io2_and_a_gp3_volume_that_are_worked_by_hand() 
 /// A queue of 192 leaves 191 slots beside the metadata command, 47 for the writes and 144 for the reads, a GET
 /// for each. A queue of 896, a qpair of 1,024 entries less its headroom of 128, leaves 895: the 170 GETs hold
 /// 340 read commands, and of the 555 left the writes take the 160 write buffers that 32 PUTs leave of 192, so
-/// the table is 340 + 1 + 160 = 501. A rotating disk with commands of 262,144 bytes takes 128 GETs of one
-/// command each and 63 writes.
+/// the table is 340 + 1 + 160 = 501. A rotating disk's row holds 8 reads at the device: under a queue of 192 the
+/// disk takes 8 GETs of one command each, and of the 183 slots left the writes take the 64 write buffers that 32
+/// PUTs leave of 96, so the table is 8 + 1 + 64 = 73. With `Follows::Never`, the HDD retains its granted shape:
+/// 16 commands and a `write_join` of 262_144 bytes.
 #[test]
 fn the_rows_of_nvme_and_hdd_enter_the_rule_as_data_and_keep_their_shape_until_they_follow() {
     let unstated = host(None, None);
@@ -231,8 +241,27 @@ fn the_rows_of_nvme_and_hdd_enter_the_rule_as_data_and_keep_their_shape_until_th
     assert_eq!(row(&nvme(896)), [501, 340, 160, 1, 170, 32]);
     assert_eq!(nvme(896).shape.buffer_bytes, 131_072);
     let hdd = by(DeviceKind::Hdd, 192).expect("a rotating disk that follows");
-    assert_eq!(row(&hdd), [192, 128, 63, 0, 128, 32]);
-    for (kind, shape) in [(DeviceKind::Nvme, NVME), (DeviceKind::Hdd, EBS)] {
+    assert_eq!(row(&hdd), [73, 8, 64, 0, 8, 32]);
+    let joined = AttachShape {
+        write_join: 262_144,
+        ..EBS
+    };
+    for queue in [192, 896] {
+        let (facts, driver) = (kept(DeviceKind::Hdd), driver(queue, 262_144, None));
+        let held = AttachShape::derive_by(
+            Some(&facts),
+            Some(DeviceKind::Hdd),
+            &driver,
+            CHUNK,
+            &unstated,
+        );
+        assert_eq!(
+            held.map(|shaped| shaped.shape),
+            Ok(joined),
+            "hdd at {queue}"
+        );
+    }
+    for (kind, shape) in [(DeviceKind::Nvme, NVME)] {
         for queue in [192, 896] {
             let kept =
                 AttachShape::derive(Some(kind), &driver(queue, 262_144, None), CHUNK, &unstated);
@@ -317,7 +346,7 @@ fn a_bound_and_a_grant_under_the_ebs_shape_are_each_refused_by_name_with_both_nu
 /// and 4 PUTs, with the write share the table leaves. The `ebs` shape is compared member for member with the
 /// literal of this file.
 #[test]
-fn with_no_rate_stated_each_kind_keeps_its_shape_and_its_counts_at_every_grant() {
+fn with_no_rate_stated_each_kind_keeps_its_shape_and_its_counts_wherever_its_row_keeps_them() {
     let grants = [262_144, 258_048, 131_072, 126_976, 32_768, 16_384];
     let hosts = [HostGrant::UNSTATED, host(None, None)];
     for kind in [
@@ -331,6 +360,9 @@ fn with_no_rate_stated_each_kind_keeps_its_shape_and_its_counts_at_every_grant()
             .flat_map(|grant| [(grant, REPORT), (grant, None)])
         {
             let shape = AttachShape::granted(&device(kind, transfer), CHUNK).expect("a shape");
+            if kind == Some(DeviceKind::Hdd) && report.is_none() && transfer >= 262_144 {
+                continue;
+            }
             let reserved = report.map_or(0, |report| report.commands);
             for (queue, host) in [1, 16, 192, 896]
                 .into_iter()
@@ -555,14 +587,21 @@ fn over_all_grants_the_shares_fit_the_table_and_the_buffers_and_no_member_falls_
             extents: stream.below(5) as u32,
             open_writes: (stream.below(4) == 0).then(|| stream.below(300) as u32),
         };
-        let today =
-            AttachShape::derive(Some(kind), &driver, CHUNK, &HostGrant::UNSTATED).expect("today");
+        let today = AttachShape::derive_by(
+            Some(&kept(kind)),
+            Some(kind),
+            &driver,
+            CHUNK,
+            &HostGrant::UNSTATED,
+        )
+        .expect("today");
         let result =
             AttachShape::derive_by(Some(&following(kind)), Some(kind), &driver, CHUNK, &host);
         let stated = host.operations.is_some() || host.bytes.is_some();
         let most = host.open_writes.unwrap_or(u32::MAX);
+        let unjoined = kind == DeviceKind::Hdd && transfer < 262_144;
         let shaped = match result {
-            Ok(shaped) if report.is_some() && !stated => {
+            Ok(shaped) if unjoined || (report.is_some() && !stated) => {
                 let held = Shaped {
                     open_writes: today.open_writes.min(most),
                     ..today
@@ -657,13 +696,18 @@ fn over_all_grants_the_shares_fit_the_table_and_the_buffers_and_no_member_falls_
             "{context}"
         );
         let floor = today.shape;
+        let (join, reads) = match kind {
+            DeviceKind::Hdd => (262_144, 8),
+            DeviceKind::Ebs | DeviceKind::Nvme => (0, u32::MAX),
+        };
+        assert!(shape.read_commands <= reads, "{context}");
         assert_eq!(
             (
                 shape.buffer_bytes,
                 shape.metadata_commands,
                 shape.write_join
             ),
-            (floor.buffer_bytes, 1, 0)
+            (floor.buffer_bytes, 1, join)
         );
         let members = [
             (shape.read_ops, floor.read_ops),
@@ -684,4 +728,63 @@ fn over_all_grants_the_shares_fit_the_table_and_the_buffers_and_no_member_falls_
         derived > 10_000 && refused > 10_000,
         "{derived} derived and {refused} refused"
     );
+}
+
+#[test]
+fn the_row_of_hdd_gives_a_table_of_48_with_8_gets_39_writes_and_32_puts_where_the_transfer_holds_the_join()
+ {
+    let asked = DriverGrant::expected(DeviceKind::Hdd, None);
+    assert_eq!((asked.queue, asked.transfer), (48, 262_144));
+    let hdd = |driver: &DriverGrant, host: &HostGrant| {
+        AttachShape::derive(Some(DeviceKind::Hdd), driver, CHUNK, host)
+    };
+    let joined = AttachShape {
+        write_join: 262_144,
+        ..EBS
+    };
+    let row = Shaped {
+        shape: AttachShape {
+            table_depth: 48,
+            ..joined
+        },
+        write_commands: 39,
+        read_buffers: 256,
+        write_buffers: 96,
+        gets: 8,
+        puts: 32,
+        open_writes: 32,
+        maintain: 1,
+    };
+    for host in [host(None, None), host(Some(500), Some(500 * MIB))] {
+        assert_eq!(hdd(&asked, &host), Ok(row), "{host:?}");
+    }
+    let fewer = hdd(&driver(24, 262_144, None), &host(None, None)).expect("a queue of 24");
+    assert_eq!(self::row(&fewer), [24, 8, 15, 0, 8, 15]);
+    assert_eq!(fewer.shape.write_join, 262_144);
+    for transfer in [131_072, 65_536, 16_384] {
+        let unjoined = Shaped {
+            shape: below(transfer),
+            write_commands: 7,
+            read_buffers: 64,
+            write_buffers: 8,
+            gets: 8,
+            puts: 4,
+            open_writes: 8,
+            maintain: 1,
+        };
+        let lower = hdd(&driver(48, transfer, None), &host(None, None));
+        assert_eq!(lower, Ok(unjoined), "{transfer}");
+    }
+    let reported = Shaped {
+        shape: joined,
+        write_commands: 5,
+        read_buffers: 64,
+        write_buffers: 8,
+        gets: 8,
+        puts: 4,
+        open_writes: 6,
+        maintain: 1,
+    };
+    let under_reports = hdd(&driver(48, 262_144, REPORT), &host(None, None));
+    assert_eq!(under_reports, Ok(reported));
 }

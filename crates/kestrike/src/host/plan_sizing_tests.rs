@@ -655,24 +655,56 @@ fn the_sizing_page_states_the_plan_s_figures() {
         .map(|marks| marks.low_units);
     assert_eq!((ebs.0, ebs.1, Some(ebs.2)), ((4, 2), (16, 16, 16), shared));
     assert_eq!((nvme.0, nvme.1, nvme.2), (ebs.0, ebs.1, ebs.2));
-    assert_eq!((hdd.0, hdd.1, hdd.2), (ebs.0, ebs.1, ebs.2));
+    assert_eq!((hdd.0, hdd.1, hdd.2), ((32, 16), ebs.1, 6_050));
     page.states(&format!(
-        "The counts are those of an owner on each device kind, `ebs`, `nvme` and `hdd`, which holds {} puts \
-         in all.",
-        hdd.0.0
+        "The counts are those of an owner on the device kinds `ebs` and `nvme`, which holds {} puts in all. \
+         An owner on `hdd` holds {} puts in all and evicts while fewer than {} units are free, where an \
+         owner of {} puts evicts under {}, so up to {} fewer objects of 253,888 bytes rest on its volume.",
+        ebs.0.0,
+        hdd.0.0,
+        grouped(hdd.2),
+        ebs.0.0,
+        ebs.2,
+        (hdd.2 - ebs.2) / 63
     ));
+    let rotating = crate::host::recover_reach_tests::mapped(DeviceKind::Hdd);
+    let rotating = Plan::of(&alone, CpuSet::empty(), Some(&rotating));
+    let rotating = rotating.expect("the lab configuration plans on hdd");
+    let pools = (rotating.dataplane().arena.validate()).expect("the arena of hdd validates");
+    let backed = pools.backing_len() as u64;
+    assert_eq!(backed % huge, 0);
+    let count = |kind| pools.pool(kind).count;
     page.states(&format!(
-        "The caps are the same on each device kind. On a device of the kind `hdd`, whose reads and writes \
+        "An owner on `hdd` asks an arena of {} bytes, {} pages of 2 MiB: {} read buffers and {} write \
+         buffers of {} bytes, {} maintenance buffers and {} receive buffers.",
+        grouped(backed),
+        backed / huge,
+        count(crate::storage::PoolKind::ReadResponse),
+        count(crate::storage::PoolKind::ReceiveWrite),
+        grouped(u64::from(rotating.shaped().shape.buffer_bytes)),
+        count(crate::storage::PoolKind::Maintenance),
+        grouped(u64::from(count(crate::storage::PoolKind::PacketReceive))),
+    ));
+    let rotating = rotating.owner;
+    page.states(&format!(
+        "The caps are those of an owner on `ebs` and on `nvme`. An owner on `hdd` holds {} puts in all and \
+         {} for a client on a table of {} request slots, and its index holds {} fill records. On a device \
+         of the kind `hdd`, whose reads and writes \
          share one queue, the storage holds a fill's write back while a get's read command stands at the \
          device: one held write goes for each {} such commands that end, and every held write goes once {} \
          ms have passed since the first was held.",
+        hdd.0.0,
+        hdd.0.1,
+        rotating.request_slots,
+        hdd.0.0,
         8,
         grouped(1_000)
     ));
     page.states(&format!(
-        "so where reads end at about {} a second the last of four held puts waits close to {} ms; at fewer, \
+        "so where reads end at about {} a second the last of {} held puts waits close to {} ms; at fewer, \
          every held put goes at {} ms.",
         8,
+        hdd.0.0,
         grouped(u64::from(hdd.0.0) * 1_000),
         grouped(1_000)
     ));
@@ -1041,6 +1073,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(journal)
     ));
     page.states("up to 4 in a load on either device");
+    page.states("0.256 MiB a second for each of them up to 4,000 MiB a second");
 
     let unheld: Vec<u64> = numbers(&page.raw)
         .filter(|number| *number >= 100 && !page.held.contains(number))
