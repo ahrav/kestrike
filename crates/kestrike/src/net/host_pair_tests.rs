@@ -82,6 +82,7 @@
 //! for each of its state directories returns its devices to their kernel
 //! drivers.
 
+mod exercise;
 mod hit_gate;
 mod raw_wire;
 
@@ -93,7 +94,8 @@ use std::time::{Duration, Instant};
 
 use super::Datagrams;
 use super::adapters::{ID, fills_written};
-use super::client::{Client, ClientMemory, GetRefused, SessionState};
+use super::auth::KeyEntry;
+use super::client::{Client, ClientConfig, ClientMemory, GetRefused, SessionState};
 use super::ena_hardware_tests::{
     BATCH, CLIENT_PORT, IgnoredTerm, OWNER_PORT, PATIENCE, POOLS, SPDK, Unexpected, mappings,
     now_us, peer, recovery_watch, reservations, served, served_alone,
@@ -867,6 +869,21 @@ fn client<'m, D: Datagrams<'m>>(
     transport: D,
     pump: &mut impl Pump<'m, D>,
 ) -> Result<Client<'m, D>, Box<D>> {
+    let fixture = (client_config(index), entries()[index], 1);
+    client_as(fixture, view, releases, sources, transport, pump)
+}
+
+/// A client of `who`, its configuration, its one key and that key's epoch, with an active session; or the
+/// transport back where no session opened inside [`PATIENCE`].
+fn client_as<'m, D: Datagrams<'m>>(
+    who: (ClientConfig, KeyEntry<'_>, u32),
+    view: &'m PacketPool<'m>,
+    releases: &'m Releases,
+    sources: Box<[SourceSlot<'m>]>,
+    transport: D,
+    pump: &mut impl Pump<'m, D>,
+) -> Result<Client<'m, D>, Box<D>> {
+    let (config, key, epoch) = who;
     let memory = ClientMemory {
         receive: view,
         releases,
@@ -874,17 +891,9 @@ fn client<'m, D: Datagrams<'m>>(
         sources,
         routes: super::client_tests::routes(),
     };
-    let keys = [entries()[index]];
     let mut budget = EngineBudget::new(1 << 24);
-    let mut client = Client::initialize(
-        client_config(index),
-        memory,
-        transport,
-        &keys,
-        1,
-        &mut budget,
-    )
-    .unwrap();
+    let mut client =
+        Client::initialize(config, memory, transport, &[key], epoch, &mut budget).unwrap();
     let opening = pump.now_us();
     client.session(opening);
     while client.state() != SessionState::Active {

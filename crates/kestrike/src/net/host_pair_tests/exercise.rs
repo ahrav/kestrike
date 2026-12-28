@@ -1,0 +1,1248 @@
+//! The two client cases of an exercise of the supervised lab owner on a host pair: `fill` writes a set of
+//! keys through the owner and `check` reads them back and prints one `RESULT` line. Both are ignored by
+//! default and run on the client host as the module's other client cases do, as root with the client's
+//! ENI bound by `kestrike-bind`; each drives the client through the module's helpers, which are generic
+//! over the transport, and the plain cases below run the same code over the module's simulated owner.
+//!
+//! The owner is the lab owner's process under its supervisor, no case of this module. Its configuration
+//! names what the cases take from the module's constants: the endpoint of [`client_config`], the owner's
+//! port [`OWNER_PORT`] and, for the client, the port [`CLIENT_PORT`]. The client's principal and its key
+//! are the carried key file's line at the client's index, so the configuration's `put` line names that
+//! principal for `fill`.
+//!
+//! ```text
+//! env KESTRIKE_MAPPINGS=FILE KESTRIKE_PEER=OWNER-ADDRESS KESTRIKE_PRINCIPAL_KEYS=FILE \
+//!     KESTRIKE_EXERCISE_KEYS=N KESTRIKE_EXERCISE_BYTES=N KESTRIKE_EXERCISE_GENERATION=N \
+//!     [KESTRIKE_EXERCISE_FIRST_KEY=N] [KESTRIKE_EXERCISE_PASSES=N] [KESTRIKE_CLIENT=N] \
+//!     <test executable> --ignored --exact net::host_pair_tests::exercise::fill --nocapture
+//! env KESTRIKE_MAPPINGS=FILE KESTRIKE_PEER=OWNER-ADDRESS KESTRIKE_PRINCIPAL_KEYS=FILE \
+//!     KESTRIKE_EXERCISE_KEYS=N KESTRIKE_EXERCISE_BYTES=N KESTRIKE_EXERCISE_GENERATION=N \
+//!     KESTRIKE_OPEN_LINE=FILE [KESTRIKE_CLIENT=N] \
+//!     <test executable> --ignored --exact net::host_pair_tests::exercise::check --nocapture
+//! ```
+//!
+//! - `KESTRIKE_MAPPINGS`, `KESTRIKE_PEER` and `KESTRIKE_CLIENT` are read as the module's other client
+//!   cases read them.
+//! - `KESTRIKE_PRINCIPAL_KEYS` is the owner's principal key file as the owner's `init` wrote it, carried
+//!   to the client: an absolute path in a directory that only root or the caller can write, a regular
+//!   file of mode 0600 or narrower. It holds one line a client in peer order.
+//! - `KESTRIKE_EXERCISE_KEYS` is the count of keys, from 1; `KESTRIKE_EXERCISE_FIRST_KEY` is the number
+//!   of the first, 0 where unset. A key's number is at most 255, [`KEY_MAX`]: a first key and a count
+//!   that pass it are refused ahead of the first PUT.
+//! - `KESTRIKE_EXERCISE_BYTES` is an object's length, from 1 to the module's body cap.
+//! - `KESTRIKE_EXERCISE_GENERATION` is the generation of the objects, a whole number of 64 bits: it is
+//!   the version each PUT carries, and an object's bytes are derived from its key's number, its
+//!   generation and its length, so `check` holds no record of a fill.
+//! - `KESTRIKE_EXERCISE_PASSES` is the count of `fill`'s passes, a whole number of 32 bits from 1, 1
+//!   where unset. Each pass PUTs the same keys at the next generation: the generation of the input plus
+//!   the number of the pass, wrapping at 64 bits.
+//! - `KESTRIKE_OPEN_LINE` is the carried copy of the serving owner's open file, `open` of its state
+//!   directory: the newest open line and its line feed.
+//!
+//! `fill` ends in one of three ways. At the first PUT that does not end `Published` it fails, with that
+//! PUT's key, generation and outcome on one line. At the end of its passes it waits the owner's capture
+//! ceiling ([`CAPTURE_CEILING_NS`]) behind the last PUT and passes; the wait lets a capture pass fall due
+//! and proves no checkpoint. And a `SIGTERM` ends its process at once: the case installs no handler for
+//! the signal and blocks it at no point, also with a PUT in flight.
+//!
+//! `check` reads keys 0 to the count less one at the generation it is given and prints
+//! `RESULT {...}` on standard output, one JSON object of six members and no other:
+//!
+//! - `ok`: true where the session is active and either the line reads `opened fresh`, its tenure is the
+//!   first behind the seed and every key read with exact bytes, or the line reads `opened warm` or
+//!   `opened cold` at a later tenure and every key read with exact bytes or as a miss. A value that the
+//!   case did not read never makes it true.
+//! - `open`: `warm`, `cold` (also for `opened fresh`) or `refused`, from the carried line; `null` where
+//!   the line does not read.
+//! - `reason_code`: the line's own words for an accepted open (`opened warm`), the first word of the
+//!   refusal for a refused one, and `check:<fact>` for a rule of the checker that failed:
+//!   `check:open-line` (the line does not read, or its tenure is not the session's), `check:session`
+//!   (no session opened), `check:fresh-later-tenure`, `check:first-tenure-not-fresh`, `check:miss` (a
+//!   key missed behind a fresh open), `check:bytes` (a key read with other bytes) and `check:read` (a
+//!   read that ended otherwise).
+//! - `first_hit_ms`: the milliseconds from the case's start to the first key that read with exact
+//!   bytes; `null` where none did.
+//! - `format_version` and `refill_s`: `null`. The case reads neither: the line and the session carry no
+//!   format version, and the case refills nothing.
+//!
+//! The session's READY carries caps, a shard and a tenure and names no volume, and no input names one, so
+//! the case holds the carried line to the session by its tenure alone. `check` passes where it printed
+//! its line, whatever `ok` reads.
+
+use std::io::Write as _;
+
+use serde_json::{Value, json};
+
+use super::*;
+use crate::exact_child;
+use crate::host::incarnation::OPEN;
+use crate::host::keys::{EPOCH, PrincipalKeys};
+use crate::host::plan::CAPTURE_CEILING_NS;
+use crate::storage::CacheVersion;
+
+/// The greatest number of a key: a key is [`key`] of its number, one byte.
+const KEY_MAX: u32 = 255;
+/// The activated epoch of the first tenure behind a seed: twice the attempt counter, which that tenure's
+/// one bump takes from 0 to 1.
+const FIRST_EPOCH: u32 = 2;
+/// The wait of `fill` behind its last PUT, in microseconds: the owner's capture ceiling.
+const SETTLE_US: u64 = CAPTURE_CEILING_NS / 1_000;
+
+/// What a load writes and a check reads: the keys by their numbers, an object's length, the generation
+/// and, for a load, the count of its passes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Load {
+    first: u32,
+    keys: u32,
+    bytes: usize,
+    generation: u64,
+    passes: u32,
+}
+
+impl Load {
+    /// The load that the words of `word` name, a variable's value by its name, as the module's text
+    /// states them.
+    ///
+    /// # Errors
+    ///
+    /// The refusal's line: a word that is absent where the text requires it or is no number of its range,
+    /// and a first key and a count of keys that pass [`KEY_MAX`].
+    fn of(word: &dyn Fn(&str) -> Option<String>) -> Result<Self, String> {
+        let number = |name: &str, absent: Option<u64>, most: u64| match (word(name), absent) {
+            (None, Some(absent)) => Ok(absent),
+            (None, None) => Err(format!("{name} is not set")),
+            (Some(text), _) => match text.parse::<u64>() {
+                Ok(number) if number <= most => Ok(number),
+                _ => Err(format!("{name}={text} is no whole number up to {most}")),
+            },
+        };
+        let from_one = |name: &str, number: u64| match number {
+            0 => Err(format!("{name}=0 is below 1")),
+            number => Ok(number),
+        };
+        let keys = number("KESTRIKE_EXERCISE_KEYS", None, u64::from(KEY_MAX))?;
+        let keys = from_one("KESTRIKE_EXERCISE_KEYS", keys)?;
+        let first = number("KESTRIKE_EXERCISE_FIRST_KEY", Some(0), u64::from(KEY_MAX))?;
+        if first + keys - 1 > u64::from(KEY_MAX) {
+            let last = first + keys - 1;
+            return Err(format!(
+                "the keys {first} to {last} pass the greatest key number, {KEY_MAX}"
+            ));
+        }
+        let bytes = number("KESTRIKE_EXERCISE_BYTES", None, BODY_CAP as u64)?;
+        let bytes = from_one("KESTRIKE_EXERCISE_BYTES", bytes)?;
+        let generation = number("KESTRIKE_EXERCISE_GENERATION", None, u64::MAX)?;
+        let passes = number("KESTRIKE_EXERCISE_PASSES", Some(1), u64::from(u32::MAX))?;
+        let passes = from_one("KESTRIKE_EXERCISE_PASSES", passes)?;
+        Ok(Self {
+            first: first as u32,
+            keys: keys as u32,
+            bytes: bytes as usize,
+            generation,
+            passes: passes as u32,
+        })
+    }
+
+    /// The numbers of the load's keys in their order.
+    fn numbers(&self) -> impl Iterator<Item = u8> {
+        (self.first..self.first + self.keys).map(|n| n as u8)
+    }
+}
+
+/// The load of the process's environment, or a panic with the refusal's line.
+fn stated() -> Load {
+    Load::of(&|name| std::env::var(name).ok())
+        .unwrap_or_else(|refused| panic!("{refused}; see the module docs"))
+}
+
+/// The bytes of the object of key `n` at `generation`, `bytes` long, the same in every process.
+fn object(n: u8, generation: u64, bytes: usize) -> Vec<u8> {
+    payload(
+        bytes,
+        generation.wrapping_mul(256).wrapping_add(u64::from(n)),
+    )
+}
+
+/// One PUT of `body`, with no metadata, under `key` at `version`, to its end and through its retire.
+///
+/// # Errors
+///
+/// The outcome's words, where the PUT did not end `Published`.
+fn put<'m, D: Datagrams<'m>>(
+    client: &mut Client<'m, D>,
+    pump: &mut impl Pump<'m, D>,
+    (key, version): ([u8; 32], CacheVersion),
+    body: &[u8],
+    wait_us: u64,
+) -> Result<(), String> {
+    let id = client
+        .put(key, version, pump.now_us(), wait_us)
+        .map_err(|refused| format!("{refused:?}"))?;
+    let begun = pump.now_us();
+    loop {
+        match (
+            client.prepare(id, 0, body.len() as u32, PUT_TTL_MS),
+            client.put_outcome(id),
+        ) {
+            (Ok(()), _) => break,
+            (Err(_), Some(outcome)) => return Err(format!("{outcome:?}")),
+            (Err(PrepareRefused::Phase), None) if pump.now_us() - begun < PATIENCE_US => {
+                pump.turn(client);
+            }
+            (Err(PrepareRefused::Phase), None) => {
+                return Err("no authority inside the patience".to_owned());
+            }
+            (Err(refused), None) => return Err(format!("{refused:?}")),
+        }
+    }
+    let count = body.len().div_ceil(FRAGMENT_LEN as usize) as u32;
+    let mut next = 0;
+    let outcome = loop {
+        if let Some(outcome) = client.put_outcome(id) {
+            break outcome;
+        }
+        if pump.now_us() - begun >= PATIENCE_US {
+            return Err(format!(
+                "no outcome inside the patience, {next} of {count} fragments supplied"
+            ));
+        }
+        while next < count {
+            let start = next as usize * FRAGMENT_LEN as usize;
+            let piece = &body[start..body.len().min(start + FRAGMENT_LEN as usize)];
+            match client.supply(id, next, piece) {
+                Ok(_) => next += 1,
+                Err(SupplyRefused::Slots | SupplyRefused::NotReady) => break,
+                Err(refused) => return Err(format!("fragment {next}: {refused:?}")),
+            }
+        }
+        pump.turn(client);
+    };
+    if outcome != UploadOutcome::Published {
+        return Err(format!("{outcome:?}"));
+    }
+    retire_put(client, id, pump);
+    Ok(())
+}
+
+/// Writes `load` through `client`: each pass PUTs each key at the pass's generation, and `passed` is told
+/// each pass that ended. Behind the last pass it idles `settle_us`.
+///
+/// # Errors
+///
+/// At the first PUT that did not end `Published`, with no further PUT and no wait: that PUT's key, its
+/// generation and its outcome on one line.
+fn loaded<'m, D: Datagrams<'m>>(
+    client: &mut Client<'m, D>,
+    pump: &mut impl Pump<'m, D>,
+    load: &Load,
+    (wait_us, settle_us): (u64, u64),
+    mut passed: impl FnMut(u32),
+) -> Result<(), String> {
+    for pass in 0..load.passes {
+        let generation = load.generation.wrapping_add(u64::from(pass));
+        for n in load.numbers() {
+            let body = object(n, generation, load.bytes);
+            let named = (key(n), CacheVersion(generation));
+            put(client, pump, named, &body, wait_us)
+                .map_err(|outcome| format!("fill: key {n} generation {generation}: {outcome}"))?;
+        }
+        passed(pass);
+    }
+    pump.idle(settle_us);
+    Ok(())
+}
+
+/// What a read of one key gave: its exact bytes, a miss, or the words of another end.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Read {
+    Exact,
+    Miss,
+    OtherBytes,
+    Other(String),
+}
+
+/// Reads key `n` of `load` once, retried until a request slot frees, and holds a complete read to the
+/// object's bytes.
+fn read<'m, D: Datagrams<'m>>(
+    client: &mut Client<'m, D>,
+    pump: &mut impl Pump<'m, D>,
+    load: &Load,
+    n: u8,
+    wait_us: u64,
+) -> Read {
+    let begun = pump.now_us();
+    let fetched = loop {
+        if pump.now_us() - begun >= PATIENCE_US {
+            return Read::Other("no request slot inside the patience".to_owned());
+        }
+        match client.get(key(n), 64, BODY_CAP as u32, pump.now_us(), wait_us) {
+            Ok(id) => break fetch(client, id, pump),
+            Err(_) => pump.turn(client),
+        }
+    };
+    match fetched.outcome {
+        Outcome::Complete if fetched.bytes == object(n, load.generation, load.bytes) => Read::Exact,
+        Outcome::Complete => Read::OtherBytes,
+        Outcome::Missing => Read::Miss,
+        outcome => Read::Other(format!("{outcome:?}")),
+    }
+}
+
+/// How an accepted open reads in an open line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Opened {
+    Fresh,
+    Warm,
+    Cold,
+}
+
+impl Opened {
+    /// The line's own words for the open, as the owner's open reason prints them.
+    fn words(self) -> &'static str {
+        match self {
+            Self::Fresh => "opened fresh",
+            Self::Warm => "opened warm",
+            Self::Cold => "opened cold",
+        }
+    }
+
+    /// The word of the result's `open`: a fresh open loads nothing, as a cold one does.
+    fn open(self) -> &'static str {
+        match self {
+            Self::Warm => "warm",
+            Self::Fresh | Self::Cold => "cold",
+        }
+    }
+}
+
+/// An open line as `check` reads it: an accepted open with the `(g, a)` of its tenure, or a refused one
+/// with the first word of its cause, the refusal's code.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum OpenLine {
+    Accepted(Opened, (u64, u32)),
+    Refused(String),
+}
+
+impl OpenLine {
+    /// The line of `text`, the whole of a carried open file: one line of the owner's form and its line
+    /// feed. `None` for an empty file, as a reset leaves it, and for every other text.
+    fn read(text: &str) -> Option<Self> {
+        let line = text
+            .strip_suffix('\n')
+            .filter(|line| !line.contains('\n'))?;
+        let mut words = line.strip_prefix(OPEN)?.splitn(3, ' ');
+        let volume = words.next()?.strip_prefix("volume=")?;
+        let incarnation = words.next()?.strip_prefix("incarnation=")?;
+        incarnation
+            .parse::<u64>()
+            .ok()
+            .filter(|_| !volume.is_empty())?;
+        let rest = words.next()?;
+        if let Some(cause) = rest.strip_prefix("refused ") {
+            let code = cause.split(' ').next().filter(|code| !code.is_empty())?;
+            return Some(Self::Refused(code.to_owned()));
+        }
+        let opened = [Opened::Fresh, Opened::Warm, Opened::Cold]
+            .into_iter()
+            .find(|opened| rest.starts_with(opened.words()))?;
+        let tenure = rest[opened.words().len()..].strip_prefix(" tenure=")?;
+        let (g, a) = tenure.split_once('.')?;
+        let digits =
+            |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+        (digits(g) && digits(a)).then_some(())?;
+        Some(Self::Accepted(opened, (g.parse().ok()?, a.parse().ok()?)))
+    }
+}
+
+/// What `check` found: the members of its result that it read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Checked {
+    ok: bool,
+    open: Option<&'static str>,
+    reason_code: String,
+    first_hit_us: Option<u64>,
+}
+
+impl Checked {
+    /// The result of a rule of the checker that failed on `fact`.
+    fn failed(open: Option<&'static str>, fact: &str, first_hit_us: Option<u64>) -> Self {
+        Self {
+            ok: false,
+            open,
+            reason_code: format!("check:{fact}"),
+            first_hit_us,
+        }
+    }
+}
+
+/// The accepted open of `line` with its tenure, which the session and the reads judge.
+///
+/// # Errors
+///
+/// The result that the line alone decides: `check:open-line` for a line that does not read, and the
+/// refusal's code for a refused open. Neither opens a session.
+fn accepted(line: Option<&OpenLine>) -> Result<(Opened, (u64, u32)), Checked> {
+    match line {
+        None => Err(Checked::failed(None, "open-line", None)),
+        Some(OpenLine::Refused(code)) => Err(Checked {
+            ok: false,
+            open: Some("refused"),
+            reason_code: code.clone(),
+            first_hit_us: None,
+        }),
+        Some(OpenLine::Accepted(opened, tenure)) => Ok((*opened, *tenure)),
+    }
+}
+
+/// The result for the accepted open `opened` at the line's `tenure`, against the `(g, a)` of the active
+/// session, `None` where none is active, and the read of each of `keys` in order: `read` gives a key's
+/// read and the microseconds since the case's start at its end, and is asked for no key behind the first
+/// that fails a rule.
+fn judged(
+    (opened, tenure): (Opened, (u64, u32)),
+    session: Option<(u64, u32)>,
+    keys: impl Iterator<Item = u8>,
+    mut read: impl FnMut(u8) -> (Read, u64),
+) -> Checked {
+    let open = Some(opened.open());
+    let first = tenure.1 == FIRST_EPOCH;
+    let fact = match (session, opened, first) {
+        (None, ..) => Some("session"),
+        (Some(session), ..) if session != tenure => Some("open-line"),
+        (_, Opened::Fresh, false) => Some("fresh-later-tenure"),
+        (_, Opened::Warm | Opened::Cold, true) => Some("first-tenure-not-fresh"),
+        _ => None,
+    };
+    if let Some(fact) = fact {
+        return Checked::failed(open, fact, None);
+    }
+    let mut first_hit_us = None;
+    for n in keys {
+        let fact = match read(n) {
+            (Read::Exact, at_us) => {
+                first_hit_us.get_or_insert(at_us);
+                continue;
+            }
+            (Read::Miss, _) if opened != Opened::Fresh => continue,
+            (Read::Miss, _) => "miss",
+            (Read::OtherBytes, _) => "bytes",
+            (Read::Other(ended), _) => {
+                eprintln!("check: key {n}: {ended}");
+                "read"
+            }
+        };
+        return Checked::failed(open, fact, first_hit_us);
+    }
+    Checked {
+        ok: true,
+        open,
+        reason_code: opened.words().to_owned(),
+        first_hit_us,
+    }
+}
+
+/// [`judged`] over `client`'s session and its reads of `load`'s keys.
+fn checked<'m, D: Datagrams<'m>>(
+    accepted: (Opened, (u64, u32)),
+    client: &mut Client<'m, D>,
+    pump: &mut impl Pump<'m, D>,
+    load: &Load,
+    wait_us: u64,
+) -> Checked {
+    let session = client.observe().active.map(|active| {
+        let tenure = active.tenure;
+        (tenure.generation.get(), tenure.epoch.get())
+    });
+    judged(accepted, session, load.numbers(), |n| {
+        let read = read(client, pump, load, n, wait_us);
+        (read, pump.now_us())
+    })
+}
+
+/// The result object of `checked`: the six members and no other. `format_version` and `refill_s` are
+/// `null`, the form of a value that was not read, as is a first hit that no read gave and the `open` of a
+/// line that did not read.
+fn result(checked: &Checked) -> Value {
+    json!({
+        "ok": checked.ok,
+        "open": checked.open,
+        "reason_code": checked.reason_code,
+        "format_version": null,
+        "first_hit_ms": checked.first_hit_us.map(|us| us / 1_000),
+        "refill_s": null,
+    })
+}
+
+/// Writes the `RESULT` line of `checked` to `out` in one call and flushes it. A line feed stands ahead of
+/// the tag, so the tag opens a line behind the words the test harness left on the stream.
+fn printed(out: &mut impl std::io::Write, checked: &Checked) -> std::io::Result<()> {
+    out.write_all(format!("\nRESULT {}\n", result(checked)).as_bytes())?;
+    out.flush()
+}
+
+/// The principal and the key of the client at `index`, from the carried key file that
+/// `KESTRIKE_PRINCIPAL_KEYS` names. The owner's loader takes the file, under its rules for a key file's
+/// place and mode, with the principal of each line as a peer.
+fn carried(index: usize) -> (u32, [u8; crate::net::KEY_LEN]) {
+    let path = std::env::var_os("KESTRIKE_PRINCIPAL_KEYS")
+        .expect("set KESTRIKE_PRINCIPAL_KEYS; see the module docs");
+    let path = std::path::Path::new(&path);
+    let text = std::fs::read_to_string(path).expect("the carried key file reads");
+    let principals: Vec<u32> = (text.lines())
+        .map(|line| {
+            line.split_once('=')
+                .and_then(|(principal, _)| principal.parse().ok())
+        })
+        .collect::<Option<_>>()
+        .expect("each line of the carried key file opens with its principal");
+    let keys = PrincipalKeys::load(path, &principals, &[])
+        .unwrap_or_else(|refused| panic!("the carried key file is refused: {refused:?}"));
+    keys.with_view(|view| {
+        let entry =
+            (view.entries.get(index)).expect("the carried key file holds the client's line");
+        let key = entry.key.try_into().expect("a key of the ring's length");
+        (entry.principal, key)
+    })
+}
+
+/// A client of the lab owner with an active session, as the carried key file names it; or the transport
+/// back where no session opened.
+fn carried_client<'m, D: Datagrams<'m>>(
+    view: &'m PacketPool<'m>,
+    releases: &'m Releases,
+    sources: Box<[SourceSlot<'m>]>,
+    transport: D,
+    pump: &mut impl Pump<'m, D>,
+) -> Result<Client<'m, D>, Box<D>> {
+    let (principal, key) = carried(client_index());
+    let config = ClientConfig {
+        principal,
+        ..client_config(0)
+    };
+    let entry = KeyEntry {
+        principal,
+        key: &key,
+    };
+    client_as(
+        (config, entry, EPOCH),
+        view,
+        releases,
+        sources,
+        transport,
+        pump,
+    )
+}
+
+/// Writes the keys of the module's text through the lab owner (the module's text states the inputs, the
+/// three ends and the wait).
+#[test]
+#[ignore = "needs a cell: root, the client host's dataplane ENI bound by kestrike-bind and named by KESTRIKE_MAPPINGS, KESTRIKE_PEER, the lab owner's key file named by KESTRIKE_PRINCIPAL_KEYS and the KESTRIKE_EXERCISE_* values of the module's text"]
+fn fill() {
+    let load = stated();
+    let (mappings, lock) = mappings();
+    eprintln!("fill: {load:?}");
+    let owner = [(peer(), OWNER_PORT)];
+    served_alone(&mappings, lock, (CLIENT_PORT, &owner), fill_the_keys);
+}
+
+fn fill_the_keys<'e>(dataplane: Dataplane<'_, 'e, TestPlatform>) -> EnaPort<'e> {
+    let Dataplane {
+        transport: burst,
+        view,
+        arena,
+        ..
+    } = dataplane;
+    let load = stated();
+    let mut budget = EngineBudget::new(1 << 24);
+    let releases = Releases::new(4, &mut budget).unwrap();
+    let sources = super::super::memory::sources(arena, SOURCES, &mut budget).unwrap();
+    let mut pump = Wall::new();
+    let mut client = carried_client(view, &releases, sources, burst, &mut pump)
+        .map_err(|_| "no session")
+        .expect("the session opened");
+    let ended = loaded(
+        &mut client,
+        &mut pump,
+        &load,
+        (WAIT_US, SETTLE_US),
+        |pass| eprintln!("fill: pass {pass} published"),
+    );
+    let (report, burst) = client.close(pump.now_us());
+    eprintln!("close {report:?}");
+    let mut port = burst.into_port();
+    port.stop().expect("the port's DMA stop is proven");
+    if let Err(line) = ended {
+        eprintln!("{line}");
+        panic!("a PUT of the fill did not end published");
+    }
+    port
+}
+
+/// Reads the keys of the module's text back through the lab owner and prints the `RESULT` line (the
+/// module's text states the inputs and the line's members).
+#[test]
+#[ignore = "needs a cell: root, the client host's dataplane ENI bound by kestrike-bind and named by KESTRIKE_MAPPINGS, KESTRIKE_PEER, the lab owner's key file named by KESTRIKE_PRINCIPAL_KEYS, its open file named by KESTRIKE_OPEN_LINE and the KESTRIKE_EXERCISE_* values of the module's text"]
+fn check() {
+    let load = read_load();
+    let (mappings, lock) = mappings();
+    eprintln!("check: {load:?}");
+    let owner = [(peer(), OWNER_PORT)];
+    served_alone(&mappings, lock, (CLIENT_PORT, &owner), check_the_keys);
+}
+
+/// The load `check` reads: the keys from 0 at the stated generation. The two words that only `fill`
+/// takes are not read.
+fn read_load() -> Load {
+    let fills = ["KESTRIKE_EXERCISE_FIRST_KEY", "KESTRIKE_EXERCISE_PASSES"];
+    let word = |name: &str| std::env::var(name).ok().filter(|_| !fills.contains(&name));
+    Load::of(&word).unwrap_or_else(|refused| panic!("{refused}; see the module docs"))
+}
+
+fn check_the_keys<'e>(dataplane: Dataplane<'_, 'e, TestPlatform>) -> EnaPort<'e> {
+    let Dataplane {
+        transport: burst,
+        view,
+        ..
+    } = dataplane;
+    let load = read_load();
+    let file = std::env::var_os("KESTRIKE_OPEN_LINE")
+        .expect("set KESTRIKE_OPEN_LINE; see the module docs");
+    let line = std::fs::read_to_string(file).ok();
+    let line = line.as_deref().and_then(OpenLine::read);
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 24)).unwrap();
+    let mut pump = Wall::new();
+    let (found, burst) = match accepted(line.as_ref()) {
+        Err(found) => (found, burst),
+        Ok(open) => match carried_client(view, &releases, Box::default(), burst, &mut pump) {
+            Ok(mut client) => {
+                let found = checked(open, &mut client, &mut pump, &load, WAIT_US);
+                let (report, burst) = client.close(pump.now_us());
+                eprintln!("close {report:?}");
+                (found, burst)
+            }
+            Err(burst) => (
+                Checked::failed(Some(open.0.open()), "session", None),
+                *burst,
+            ),
+        },
+    };
+    printed(&mut std::io::stdout(), &found).expect("standard output takes the RESULT line");
+    let mut port = burst.into_port();
+    port.stop().expect("the port's DMA stop is proven");
+    port
+}
+
+/// Runs `body` over the module's simulated owner with the client at `peer` of its two peers, of which
+/// the second alone holds PUT permission, and the pump that turns client and owner.
+fn over_the_simulated_owner(
+    peer: usize,
+    body: impl for<'m> FnOnce(&mut Client<'m, LinkEnd<'m>>, &mut Simulated<'_, '_, '_, '_, '_>),
+) {
+    let storage = heap_storage_with_metadata_on(SIM_PAYLOAD, BODY_CAP, PUT_METADATA);
+    let buffers = arena_on(TestPlatform::heap(4096), 16, 8);
+    let sourced = arena_on(TestPlatform::heap(4096), SOURCES, 1);
+    let (receive, client_pool) = (pool(), pool());
+    let mut budget = EngineBudget::new(1 << 20);
+    let releases = Releases::new(4, &mut budget).unwrap();
+    let faults = [Faults::default(); 2];
+    let first = network(64, 8384, SESSION, faults);
+    let second = network(64, 8384, SESSION + 1, faults);
+    let ends = vec![first.1, second.1];
+    let (mut owner, control) = start(&storage, &buffers, &receive, &[], ends);
+    let sources = super::super::memory::sources(&sourced, SOURCES, &mut budget).unwrap();
+    let (end, net) = [(first.0, first.2), (second.0, second.2)]
+        .into_iter()
+        .nth(peer)
+        .expect("one of the owner's two peers");
+    let mut pump = Simulated {
+        owner: &mut owner,
+        control: &control,
+        net,
+        held: 0,
+        turn: 0,
+        quiet: QuietDrains::default(),
+        corpus: Corpus::new(),
+    };
+    let mut client = client(peer, &client_pool, &releases, sources, end, &mut pump)
+        .map_err(|_| "no session")
+        .expect("the session opened");
+    body(&mut client, &mut pump);
+    drop(client.close(pump.now_us()));
+}
+
+/// The simulated wait a plain case gives a load behind its last PUT, far above the time its PUTs take.
+const SIM_SETTLE_US: u64 = 2_000_000;
+
+/// An accepted open line of the form the owner writes, for a session at `(g, a)`.
+fn line_of(words: &str, (g, a): (u64, u32)) -> String {
+    format!("open volume=vol-0123456789abcdef0 incarnation=3 {words} tenure={g}.{a}\n")
+}
+
+/// The result of `check` over `client` for the carried file `text`.
+fn found<'m>(
+    client: &mut Client<'m, LinkEnd<'m>>,
+    pump: &mut Simulated<'_, '_, '_, '_, '_>,
+    load: &Load,
+    text: &str,
+) -> Checked {
+    match accepted(OpenLine::read(text).as_ref()) {
+        Ok(open) => checked(open, client, pump, load, SIM_WAIT_US),
+        Err(found) => found,
+    }
+}
+
+/// The `(g, a)` of `client`'s active session.
+fn session_of<'m>(client: &Client<'m, LinkEnd<'m>>) -> (u64, u32) {
+    let tenure = client.observe().active.expect("an active session").tenure;
+    (tenure.generation.get(), tenure.epoch.get())
+}
+
+/// A load of `keys` keys of 20,000 bytes, three fragments, from key `first` at generation 7 in one pass.
+fn load_of(first: u32, keys: u32) -> Load {
+    Load {
+        first,
+        keys,
+        bytes: 20_000,
+        generation: 7,
+        passes: 1,
+    }
+}
+
+/// The words of the open line of the simulated owner's one tenure, the first behind its seed.
+const SIM_WORDS: &str = "opened fresh";
+/// The `(g, a)` that a session of the simulated owner carries.
+const SIM_TENURE: (u64, u32) = (1, FIRST_EPOCH);
+
+/// A fill of three keys, then a fill of two keys from a first key above them, over the simulated owner.
+/// Behind each, `check` over the first three keys gives `ok` with the line's own words, the open's word
+/// and a first hit behind the load's wait, and `null` for the two members it does not read. Behind both, a
+/// check of five keys passes, and one of six fails on the sixth, which no fill wrote, as a miss behind a
+/// fresh open. A second fill that wrote at the first's numbers would leave the bytes of its own pass
+/// there. The first load idles its wait behind its last PUT: the pump's clock moves by the wait and more.
+/// A line at another epoch than the session's fails as no line of the session, with no key read.
+#[test]
+fn a_fill_from_a_first_key_above_the_filled_keys_leaves_every_filled_key_as_the_check_reads_it() {
+    over_the_simulated_owner(1, |client, pump| {
+        assert_eq!(session_of(client), SIM_TENURE);
+        let line = line_of(SIM_WORDS, SIM_TENURE);
+        let filled = load_of(0, 3);
+        let began = pump.now_us();
+        let waits = (SIM_WAIT_US, SIM_SETTLE_US);
+        assert_eq!(loaded(client, pump, &filled, waits, |_| ()), Ok(()));
+        assert!(
+            pump.now_us() - began >= SIM_SETTLE_US,
+            "the wait behind the last PUT"
+        );
+        let first = found(client, pump, &filled, &line);
+        let hit = first.first_hit_us.expect("a first hit");
+        assert!(
+            began + SIM_SETTLE_US <= hit && hit <= pump.now_us(),
+            "{hit}"
+        );
+        let passed = Checked {
+            ok: true,
+            open: Some("cold"),
+            reason_code: SIM_WORDS.to_owned(),
+            first_hit_us: Some(hit),
+        };
+        assert_eq!(first, passed);
+        let printed = format!(
+            "{{\"first_hit_ms\":{},\"format_version\":null,\"ok\":true,\"open\":\"cold\",\
+             \"reason_code\":\"opened fresh\",\"refill_s\":null}}",
+            hit / 1_000
+        );
+        assert_eq!(result(&first).to_string(), printed);
+        let above = Load {
+            generation: 9,
+            ..load_of(3, 2)
+        };
+        assert_eq!(
+            loaded(client, pump, &above, (SIM_WAIT_US, 0), |_| ()),
+            Ok(())
+        );
+        let again = found(client, pump, &filled, &line);
+        assert_eq!((again.ok, again.reason_code.as_str()), (true, SIM_WORDS));
+        let other = found(client, pump, &filled, &line_of("opened warm", (1, 4)));
+        assert_eq!(other, Checked::failed(Some("warm"), "open-line", None));
+        let five = Load {
+            generation: 9,
+            ..load_of(3, 3)
+        };
+        let reads: Vec<Read> = (five.numbers())
+            .map(|n| read(client, pump, &five, n, SIM_WAIT_US))
+            .collect();
+        assert_eq!(reads, [Read::Exact, Read::Exact, Read::Miss]);
+        let past = found(client, pump, &load_of(0, 4), &line);
+        assert_eq!(
+            (
+                past.ok,
+                past.reason_code.as_str(),
+                past.first_hit_us.is_some()
+            ),
+            (false, "check:bytes", true)
+        );
+    });
+}
+
+/// Two passes over two keys end with both at the second generation: a check at the first pass's
+/// generation reads other bytes, and one at the next reads exact bytes. `passed` is told each pass in
+/// order. A load whose generation is the greatest of 64 bits wraps to generation 0 in its second pass.
+#[test]
+fn two_passes_end_at_the_second_generation() {
+    over_the_simulated_owner(1, |client, pump| {
+        let line = line_of(SIM_WORDS, SIM_TENURE);
+        let twice = Load {
+            passes: 2,
+            ..load_of(0, 2)
+        };
+        let mut passes = Vec::new();
+        let ended = loaded(client, pump, &twice, (SIM_WAIT_US, 0), |pass| {
+            passes.push(pass)
+        });
+        assert_eq!((ended, passes.as_slice()), (Ok(()), &[0, 1][..]));
+        let second = Load {
+            generation: 8,
+            ..load_of(0, 2)
+        };
+        let at_second = found(client, pump, &second, &line);
+        assert_eq!(
+            (at_second.ok, at_second.reason_code.as_str()),
+            (true, SIM_WORDS)
+        );
+        let at_first = found(client, pump, &load_of(0, 2), &line);
+        assert_eq!(
+            (at_first.ok, at_first.reason_code.as_str()),
+            (false, "check:bytes")
+        );
+        let wrapped = Load {
+            generation: u64::MAX,
+            passes: 2,
+            ..load_of(4, 1)
+        };
+        assert_eq!(
+            loaded(client, pump, &wrapped, (SIM_WAIT_US, 0), |_| ()),
+            Ok(())
+        );
+        let zero = Load {
+            generation: 0,
+            ..load_of(4, 1)
+        };
+        assert_eq!(read(client, pump, &zero, 4, SIM_WAIT_US), Read::Exact);
+    });
+}
+
+/// A load ends at its first PUT that is not published. The client is the owner's first peer, which holds
+/// no PUT permission: the load of three passes over keys 2 and 3 ends with the first PUT's key, generation
+/// and outcome on one line, tells no pass, makes no further PUT, since key 3 reads as a miss, and does
+/// not wait: the pump's clock stays below the wait. The owner's second peer holds the permission, and a
+/// load of objects at the module's body cap, which the owner's storage cannot hold, ends the same way
+/// on the outcome the owner gives behind its grant.
+#[test]
+fn a_load_ends_at_its_first_put_that_is_not_published_with_that_put_on_one_line() {
+    over_the_simulated_owner(0, |client, pump| {
+        let load = Load {
+            passes: 3,
+            ..load_of(2, 2)
+        };
+        let (began, mut passes) = (pump.now_us(), Vec::new());
+        let waits = (SIM_WAIT_US, SIM_SETTLE_US);
+        let ended = loaded(client, pump, &load, waits, |pass| passes.push(pass));
+        let line = "fill: key 2 generation 7: Failed(PermissionDenied)";
+        assert_eq!((ended, passes.len()), (Err(line.to_owned()), 0));
+        assert!(
+            pump.now_us() - began < SIM_SETTLE_US,
+            "no wait behind a PUT that failed"
+        );
+        assert_eq!(read(client, pump, &load, 3, SIM_WAIT_US), Read::Miss);
+    });
+    over_the_simulated_owner(1, |client, pump| {
+        let load = Load {
+            bytes: BODY_CAP,
+            ..load_of(20, 2)
+        };
+        let ended = loaded(client, pump, &load, (SIM_WAIT_US, 0), |_| ());
+        let line = "fill: key 20 generation 7: Failed(TooLarge)";
+        assert_eq!(ended, Err(line.to_owned()));
+        assert_eq!(read(client, pump, &load, 21, SIM_WAIT_US), Read::Miss);
+    });
+}
+
+/// The words of a load: the defaults of the two words that only `fill` takes, each word's range, and the
+/// one bound of a key's number, which a first key and a count of keys pass together.
+#[test]
+fn the_words_of_a_load_are_held_to_their_ranges_and_to_the_greatest_key_number() {
+    let of = |words: &[(&str, &str)]| {
+        Load::of(&|name| {
+            let word = words.iter().find(|(word, _)| *word == name);
+            word.map(|(_, value)| (*value).to_owned())
+        })
+    };
+    let (keys, bytes, generation) = (
+        "KESTRIKE_EXERCISE_KEYS",
+        "KESTRIKE_EXERCISE_BYTES",
+        "KESTRIKE_EXERCISE_GENERATION",
+    );
+    let (first, passes) = ("KESTRIKE_EXERCISE_FIRST_KEY", "KESTRIKE_EXERCISE_PASSES");
+    let stated = [
+        (keys, "3"),
+        (bytes, "100"),
+        (generation, "18446744073709551615"),
+    ];
+    let load = Load {
+        first: 0,
+        keys: 3,
+        bytes: 100,
+        generation: u64::MAX,
+        passes: 1,
+    };
+    assert_eq!(of(&stated), Ok(load));
+    let with = |word: &'static str, value: &'static str| {
+        let mut words: Vec<_> = stated
+            .iter()
+            .copied()
+            .filter(|(name, _)| *name != word)
+            .collect();
+        words.push((word, value));
+        of(&words)
+    };
+    let last = Load { first: 253, ..load };
+    assert_eq!(with(first, "253"), Ok(last));
+    let most = Load {
+        passes: u32::MAX,
+        ..load
+    };
+    assert_eq!(with(passes, "4294967295"), Ok(most));
+    let refused: [(&str, &str, &str); 9] = [
+        (
+            first,
+            "254",
+            "the keys 254 to 256 pass the greatest key number, 255",
+        ),
+        (
+            first,
+            "256",
+            "KESTRIKE_EXERCISE_FIRST_KEY=256 is no whole number up to 255",
+        ),
+        (
+            keys,
+            "256",
+            "KESTRIKE_EXERCISE_KEYS=256 is no whole number up to 255",
+        ),
+        (keys, "0", "KESTRIKE_EXERCISE_KEYS=0 is below 1"),
+        (bytes, "0", "KESTRIKE_EXERCISE_BYTES=0 is below 1"),
+        (
+            bytes,
+            "524289",
+            "KESTRIKE_EXERCISE_BYTES=524289 is no whole number up to 524288",
+        ),
+        (
+            generation,
+            "-1",
+            "KESTRIKE_EXERCISE_GENERATION=-1 is no whole number up to 18446744073709551615",
+        ),
+        (
+            passes,
+            "4294967296",
+            "KESTRIKE_EXERCISE_PASSES=4294967296 is no whole number up to 4294967295",
+        ),
+        (passes, "0", "KESTRIKE_EXERCISE_PASSES=0 is below 1"),
+    ];
+    for (word, value, line) in refused {
+        assert_eq!(with(word, value), Err(line.to_owned()), "{word}={value}");
+    }
+    assert_eq!(
+        of(&stated[1..]),
+        Err("KESTRIKE_EXERCISE_KEYS is not set".to_owned())
+    );
+    assert_eq!(
+        of(&stated[..2]),
+        Err("KESTRIKE_EXERCISE_GENERATION is not set".to_owned())
+    );
+}
+
+/// The carried file reads as one open line of the owner's form with its line feed, and as nothing else:
+/// the three accepted opens with the `(g, a)` of their tenure, and a refused open with its cause's first
+/// word. An empty file, as a reset leaves it, a line without its line feed, two lines, a line of another
+/// tag, a missing volume, an incarnation or a tenure that is no number, and words behind the tenure each
+/// read as no line. The three accepted words are the ones the owner's open reason prints.
+#[test]
+fn the_carried_file_reads_as_one_open_line_of_the_owner_s_form_or_as_none() {
+    use crate::storage::OpenReason;
+    let open = "open volume=vol-0123456789abcdef0 incarnation=3";
+    let read = |rest: &str| OpenLine::read(&format!("{open} {rest}"));
+    let accepted = |opened, tenure| Some(OpenLine::Accepted(opened, tenure));
+    assert_eq!(
+        read("opened fresh tenure=3.2\n"),
+        accepted(Opened::Fresh, (3, 2))
+    );
+    assert_eq!(
+        read("opened warm tenure=5.4\n"),
+        accepted(Opened::Warm, (5, 4))
+    );
+    let greatest = "opened cold tenure=18446744073709551615.4294967294\n";
+    assert_eq!(
+        read(greatest),
+        accepted(Opened::Cold, (u64::MAX, u32::MAX - 1))
+    );
+    let refused = "refused restart::Check::Held the owner lock stands\n";
+    let code = "restart::Check::Held".to_owned();
+    assert_eq!(read(refused), Some(OpenLine::Refused(code.clone())));
+    assert_eq!(
+        read("refused restart::Check::Held\n"),
+        Some(OpenLine::Refused(code))
+    );
+    let words = [Opened::Fresh, Opened::Warm, Opened::Cold].map(Opened::words);
+    let printed = [
+        OpenReason::OpenedFresh,
+        OpenReason::OpenedWarm,
+        OpenReason::OpenedCold,
+    ];
+    assert_eq!(
+        words.map(str::to_owned),
+        printed.map(|reason| reason.to_string())
+    );
+    for rest in [
+        "opened warm tenure=5.4",
+        "opened warm tenure=5.4\nopen volume=vol-0a incarnation=4 opened warm tenure=5.6\n",
+        "opened warm tenure=5.4 \n",
+        "opened warm tenure=5.4 more\n",
+        "opened warm tenure=5.\n",
+        "opened warm tenure=.4\n",
+        "opened warm tenure=+5.4\n",
+        "opened warm tenure=5.4294967296\n",
+        "opened warmly tenure=5.4\n",
+        "opened hot tenure=5.4\n",
+        "opened warm\n",
+        "refused \n",
+        "refused\n",
+        "\n",
+    ] {
+        assert_eq!(read(rest), None, "{rest:?}");
+    }
+    for text in [
+        "",
+        "\n",
+        "open volume= incarnation=3 opened warm tenure=5.4\n",
+        "open volume=vol-0a incarnation=x opened warm tenure=5.4\n",
+        "open incarnation=3 volume=vol-0a opened warm tenure=5.4\n",
+        "status volume=vol-0a incarnation=3 at_us=5 phase=Serving\n",
+        " open volume=vol-0a incarnation=3 opened warm tenure=5.4\n",
+    ] {
+        assert_eq!(OpenLine::read(text), None, "{text:?}");
+    }
+}
+
+/// One row of [`judged`]'s table: the open and its tenure, the session's `(g, a)`, the reads the keys give
+/// in order with their times, and the result with the count of keys read.
+type Judged<'r> = (
+    (Opened, (u64, u32)),
+    Option<(u64, u32)>,
+    &'r [(Read, u64)],
+    (bool, &'static str, &'static str, Option<u64>, usize),
+);
+
+/// The rules of `check` over stated lines, sessions and reads. `ok` is true for a fresh open at the first
+/// tenure behind the seed whose every key read exact, and for a warm or a cold open at a later tenure
+/// whose every key read exact or as a miss; the first hit is the first exact read's time. A fresh open at
+/// a later tenure, a first tenure that did not open fresh, a line of another tenure than the session's and
+/// no session each fail with no key read. A miss behind a fresh open, other bytes and a read that ended
+/// otherwise fail at that key, with no key read behind it. A line that does not read and a refused open
+/// are decided by the line alone.
+#[test]
+fn check_gives_ok_for_the_two_admitted_opens_alone_and_names_the_rule_that_failed() {
+    let (first, later) = ((3, FIRST_EPOCH), (3, 4));
+    let other = Read::Other("Failed(Cancelled)".to_owned());
+    let exact = |at_us| (Read::Exact, at_us);
+    let hits = [exact(40), exact(50)];
+    let behind_a_miss = [(Read::Miss, 30), exact(70)];
+    let misses = [(Read::Miss, 30), (Read::Miss, 35)];
+    let missed = [exact(40), (Read::Miss, 45), exact(50)];
+    let changed = [exact(40), (Read::OtherBytes, 45), exact(50)];
+    let ended = [(other, 20), exact(50)];
+    let rows: [Judged<'_>; 12] = [
+        (
+            (Opened::Fresh, first),
+            Some(first),
+            &hits,
+            (true, "cold", "opened fresh", Some(40), 2),
+        ),
+        (
+            (Opened::Warm, later),
+            Some(later),
+            &behind_a_miss,
+            (true, "warm", "opened warm", Some(70), 2),
+        ),
+        (
+            (Opened::Cold, later),
+            Some(later),
+            &misses,
+            (true, "cold", "opened cold", None, 2),
+        ),
+        (
+            (Opened::Fresh, later),
+            Some(later),
+            &hits,
+            (false, "cold", "check:fresh-later-tenure", None, 0),
+        ),
+        (
+            (Opened::Warm, first),
+            Some(first),
+            &hits,
+            (false, "warm", "check:first-tenure-not-fresh", None, 0),
+        ),
+        (
+            (Opened::Cold, first),
+            Some(first),
+            &hits,
+            (false, "cold", "check:first-tenure-not-fresh", None, 0),
+        ),
+        (
+            (Opened::Warm, later),
+            Some((3, 6)),
+            &hits,
+            (false, "warm", "check:open-line", None, 0),
+        ),
+        (
+            (Opened::Warm, later),
+            Some((4, 4)),
+            &hits,
+            (false, "warm", "check:open-line", None, 0),
+        ),
+        (
+            (Opened::Warm, later),
+            None,
+            &hits,
+            (false, "warm", "check:session", None, 0),
+        ),
+        (
+            (Opened::Fresh, first),
+            Some(first),
+            &missed,
+            (false, "cold", "check:miss", Some(40), 2),
+        ),
+        (
+            (Opened::Warm, later),
+            Some(later),
+            &changed,
+            (false, "warm", "check:bytes", Some(40), 2),
+        ),
+        (
+            (Opened::Cold, later),
+            Some(later),
+            &ended,
+            (false, "cold", "check:read", None, 1),
+        ),
+    ];
+    for (open, session, reads, (ok, word, reason, first_hit_us, asked)) in rows {
+        let mut read = 0;
+        let found = judged(open, session, 0..reads.len() as u8, |n| {
+            read += 1;
+            reads[usize::from(n)].clone()
+        });
+        let expected = Checked {
+            ok,
+            open: Some(word),
+            reason_code: reason.to_owned(),
+            first_hit_us,
+        };
+        assert_eq!((found, read), (expected, asked), "{open:?} {session:?}");
+    }
+    assert_eq!(
+        accepted(None),
+        Err(Checked::failed(None, "open-line", None))
+    );
+    let refused = OpenLine::Refused("restart::Check::Held".to_owned());
+    let decided = Checked {
+        ok: false,
+        open: Some("refused"),
+        reason_code: "restart::Check::Held".to_owned(),
+        first_hit_us: None,
+    };
+    assert_eq!(accepted(Some(&refused)), Err(decided));
+}
+
+/// The `RESULT` line is written in one call with a line feed ahead of its tag, and holds the six members
+/// and no other, by name: `null` stands for the format version, for the refill, for a first hit that no
+/// read gave and for the `open` of a line that did not read. A writer that refuses the line is an error.
+#[test]
+fn the_result_line_holds_the_six_members_alone_and_null_for_each_value_that_was_not_read() {
+    let refused = Checked {
+        ok: false,
+        open: Some("refused"),
+        reason_code: "restart::Check::Held".to_owned(),
+        first_hit_us: None,
+    };
+    let mut out = Vec::new();
+    printed(&mut out, &refused).expect("a writer that takes the line");
+    let line = concat!(
+        "\nRESULT {\"first_hit_ms\":null,\"format_version\":null,\"ok\":false,\"open\":\"refused\",",
+        "\"reason_code\":\"restart::Check::Held\",\"refill_s\":null}\n",
+    );
+    assert_eq!(String::from_utf8(out).expect("text"), line);
+    let unread = result(&Checked::failed(None, "open-line", None));
+    let members = unread.as_object().expect("an object");
+    let names: Vec<&str> = members.keys().map(String::as_str).collect();
+    let six = [
+        "first_hit_ms",
+        "format_version",
+        "ok",
+        "open",
+        "reason_code",
+        "refill_s",
+    ];
+    assert_eq!(names, six);
+    assert_eq!(unread["open"], Value::Null);
+    assert_eq!(unread["reason_code"], "check:open-line");
+    let hit = Checked {
+        first_hit_us: Some(1_999),
+        ..refused.clone()
+    };
+    assert_eq!(result(&hit)["first_hit_ms"], 1);
+    let full = std::fs::OpenOptions::new().write(true).open("/dev/full");
+    let mut full = full.expect("the full device");
+    assert!(printed(&mut full, &refused).is_err());
+}
+
+/// The case whose child runs a load that no run ends.
+const TERM_CASE: &str =
+    "net::host_pair_tests::exercise::a_load_that_no_run_ends_is_ended_by_sigterm_at_once";
+
+/// A load with a count of passes that no run reaches, over the simulated owner, in a process that runs
+/// this case alone and starts from the default action of `SIGTERM` with the signal open. The process says
+/// when its first pass has ended, the case then sends it `SIGTERM`, and the process ends by that signal
+/// inside ten seconds, with PUTs of the passes behind in flight against an owner that keeps serving. A
+/// load that set the signal ignored, or installed a handler for it, would run on to the bound.
+#[test]
+fn a_load_that_no_run_ends_is_ended_by_sigterm_at_once() {
+    if exact_child::is_child(TERM_CASE) {
+        exact_child::default_action(libc::SIGTERM);
+        over_the_simulated_owner(1, |client, pump| {
+            let endless = Load {
+                passes: u32::MAX,
+                ..load_of(0, 1)
+            };
+            let ended = loaded(client, pump, &endless, (SIM_WAIT_US, 0), |pass| {
+                if pass == 0 {
+                    exact_child::report("the first pass has ended");
+                }
+            });
+            panic!("the load ended: {ended:?}");
+        });
+        return;
+    }
+    let bound = std::time::Duration::from_secs(10);
+    let mut child = exact_child::ExactChild::spawn(TERM_CASE, &[]).expect("the child starts");
+    let said = child.next_report(Instant::now() + bound);
+    assert_eq!(said.as_deref(), Some("the first pass has ended"));
+    let id = libc::pid_t::try_from(child.id()).expect("a process ID");
+    // SAFETY: `kill` takes no pointer. The child is unreaped until `finish`, so its ID names it.
+    assert_eq!(unsafe { libc::kill(id, libc::SIGTERM) }, 0);
+    let sent = Instant::now();
+    let outcome = child.finish(sent + bound);
+    let ended_by = match &outcome {
+        exact_child::Outcome::Crashed { signal, .. } => Some(*signal),
+        _ => None,
+    };
+    assert_eq!(ended_by, Some(libc::SIGTERM), "{outcome:?}");
+    assert!(sent.elapsed() < bound, "the process ended inside the bound");
+}
