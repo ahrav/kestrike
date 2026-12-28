@@ -30,6 +30,8 @@ use super::unused_again_tests::{NEXT_TRY, ROUNDS, SECOND_READING, Step, WALK_ROU
 use crate::exact_child;
 use crate::seccomp_tests::reporting;
 
+mod stopped;
+
 const V1: &str = VOLUME;
 pub(super) const V2: &str = "vol-0fedcba9876543210";
 pub(super) const X: &str = BDF;
