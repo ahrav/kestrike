@@ -4311,7 +4311,10 @@ fn a_prefix_is_replaced_as_the_bytes_it_holds_and_only_behind_a_quote() {
 /// behind them, and one under a directory of the lane whose path ends in the whole include root.
 /// `cc` lists each of the three: the script prints for each, with its directory as the include
 /// root, the digest of that one header. A script that read the root as a pattern, without its
-/// slash or anywhere in a path would hash one of them with the install's. The script prints the
+/// slash or anywhere in a path would hash one of them with the install's. With the install's
+/// forced `rte_config.h` among the flags, the script refuses each of the three directories as
+/// the include root, since `cc` lists the forced include under the install's root, beside it.
+/// The script prints the
 /// digest computed here from the install's own three headers, and with the prefix of a twin that
 /// includes the same headers as the record's, the twin's raw digest. Where `cc` lists no file
 /// under the include root, the script exits 1 and prints no digest.
@@ -4343,17 +4346,18 @@ fn a_header_beside_an_include_root_with_a_dot_stays_out_of_the_digest() {
         relocatable_install(&lane, &krate, install, &build_config(&prefix, ""));
         written(&install.join("include/spdk/version.h"), &including);
     }
-    let listed_under = |directory: &Path| {
+    let listed_under = |directory: &Path, flags: &str| {
         let mut command = lane.command("bash");
         command
             .arg(krate.join("native/header-digest.sh"))
             .arg(directory)
             .arg(format!("-I{}", root.display()))
-            .args(RELOCATABLE_FLAGS.split(' '));
+            .args(flags.split(' '));
         lane.run(command)
     };
     for header in &outside {
-        let step = listed_under(header.parent().expect("a header stands in a directory"));
+        let beside = header.parent().expect("a header stands in a directory");
+        let step = listed_under(beside, "-march=native");
         assert_eq!(step.code, Some(0), "{}", step.stderr);
         let name = header.file_name().expect("a header has a name");
         let mut stream = name.as_bytes().to_vec();
@@ -4361,6 +4365,13 @@ fn a_header_beside_an_include_root_with_a_dot_stays_out_of_the_digest() {
         stream.extend_from_slice(read(header).as_bytes());
         let alone = format!("{}\n", hexdigest(&stream));
         assert_eq!(step.stdout, alone, "cc does not list {}", header.display());
+        let step = listed_under(beside, RELOCATABLE_FLAGS);
+        let forced = format!(
+            "cc lists the forced include rte_config.h as {}/rte_config.h, outside the include root (row L6 ",
+            shown(&root)
+        );
+        refused(&step, &forced);
+        assert_eq!(step.stdout, "", "{}", step.stderr);
     }
     let listed = digest(&lane, &krate, None, &install);
     assert_eq!(listed, summed(&install, None));
@@ -4369,7 +4380,7 @@ fn a_header_beside_an_include_root_with_a_dot_stays_out_of_the_digest() {
     assert_eq!(moved, digest(&lane, &krate, None, &twin));
     let empty = lane.path("empty");
     made(&empty);
-    let step = listed_under(&empty);
+    let step = listed_under(&empty, "-march=native");
     let physical =
         fs::canonicalize(&empty).unwrap_or_else(|error| panic!("{}: {error}", empty.display()));
     refused(
@@ -4421,7 +4432,7 @@ fn a_listed_header_whose_name_cc_escapes_is_refused_and_no_file_of_another_name_
         written(&root.join(header), "#define MODE 1\n");
         written(&root.join(beside), "#define MODE 2\n");
         let reason = format!(
-            "holds a space, a tab, a number sign, a backslash or a dollar sign, which the digest does not read: {prefix}/include/{listed}\n"
+            "holds a space, a tab, a number sign, a backslash or a dollar sign, which the digest does not read: {prefix}/include/{listed} (row L5 of the table of the listing in crates/spdk-sys/native/header-digest.sh)\n"
         );
         for prefixes in [None, Some([prefix.as_str(), "/usr/local"])] {
             let step = digested(&lane, &krate, prefixes, &install);

@@ -3259,12 +3259,14 @@ esac
     );
     // The header digest starts the compiler under `PATH`, `HOME` and `TMPDIR` alone, and the reader
     // starts `pkg-config` under `PATH` and its two search paths alone, so each stand-in names the
-    // headers by its own place beside `include`.
+    // headers by its own place beside `include`. The compiler lists the header the stand-in
+    // flags force in and the one the bindings include, both under that include root.
     executable(
         stub,
         "cc",
         &std::format!(
-            "{GCC}echo \"x: bindings.h $(cd \"$(dirname \"$0\")/../include\" && pwd)/own.h\"\n"
+            "{GCC}include=$(cd \"$(dirname \"$0\")/../include\" && pwd) || exit\necho \"x: \
+             bindings.h $include/rte_config.h $include/own.h\"\n"
         ),
     );
     executable(
@@ -3327,6 +3329,7 @@ fn regeneration_tree(root: &Path, tops: &[&str]) -> PathBuf {
     std::fs::create_dir(&stub).unwrap();
     std::fs::create_dir(&include).unwrap();
     std::fs::write(include.join("own.h"), "int own;\n").unwrap();
+    std::fs::write(include.join("rte_config.h"), "#define STAND_IN 1\n").unwrap();
     regeneration_stubs(&stub);
     for top in tops {
         crate_copy(&root.join(top).join("crates/spdk-sys"));
