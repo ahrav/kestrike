@@ -3068,7 +3068,7 @@ fn settle_hands_the_fallback_the_checkpoint_its_caller_gave_it() {
         if handed == given {
             assert!(
                 matches!(settled.fallback, Fell::Back(Fallback::Dropped(_))),
-                "{:?}",
+                "settle falls back ahead of the teardown that closes the owner, and a fallback behind that close holds: {:?}",
                 settled.fallback
             );
             assert_eq!((asked, after.checkpoint), (at + 1, None), "one clear");
