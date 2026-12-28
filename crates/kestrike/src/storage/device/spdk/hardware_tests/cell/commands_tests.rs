@@ -21603,7 +21603,11 @@ fn an_unwinding_scope_s_write_waits_for_a_full_stream_no_longer_than_its_bound()
     let sink = std::fs::File::create(&taking).unwrap();
     let began = Instant::now();
     let whole = written_until(sink.as_raw_fd(), &lines, ROOMY);
-    assert_eq!(whole, 2, "a stream with room takes both lines");
+    let met = super::said::MET.get();
+    assert_eq!(
+        whole, 2,
+        "a stream with room takes both lines; its last write returned {met:?}, a count or -1 beside an error number"
+    );
     assert!(began.elapsed() < ROOMY / 2, "{:?}", began.elapsed());
     let text = format!("{}\n{}\n", lines[0], lines[1]);
     assert_eq!(std::fs::read_to_string(&taking).unwrap(), text);
@@ -21800,6 +21804,48 @@ fn an_unwinding_scope_s_write_to_a_file_that_refuses_the_flag_moves_the_stream_s
     );
     assert_eq!(dropped, 0, "a socket that refuses the flag takes no line");
     drop((near, far));
+}
+
+/// A flagged write that takes its first error for the stream's end drops both lines of a file with room.
+#[test]
+fn an_unwinding_scope_s_write_whose_flagged_write_fails_for_memory_or_space_lands_by_the_plain_write()
+ {
+    use super::said::{MET, REFUSED, written_until};
+    use std::io::Write;
+    use std::os::fd::AsRawFd;
+    use std::time::{Duration, Instant};
+    const ROOMY: Duration = Duration::from_secs(40);
+    let lines = vec!["queued ahead of the span".to_owned(), "x".repeat(9_000)];
+    for number in [libc::ENOMEM, libc::ENOSPC] {
+        let scratch = Scratch::new();
+        let taking = scratch.path().join("taking");
+        let mut sink = std::fs::File::create(&taking).unwrap();
+        sink.write_all(b"written ahead of the unwind\n").unwrap();
+        REFUSED.set(Some(number));
+        let taken = written_until(sink.as_raw_fd(), &lines, ROOMY);
+        REFUSED.set(None);
+        let met = MET.get();
+        assert_eq!(taken, 2, "error {number}: the last write returned {met:?}");
+        sink.write_all(b"written behind the unwind\n").unwrap();
+        let text = format!(
+            "written ahead of the unwind\n{}\n{}\nwritten behind the unwind\n",
+            lines[0], lines[1]
+        );
+        let held = std::fs::read_to_string(&taking).unwrap();
+        assert!(held == text, "error {number}: each line stands once");
+    }
+    // A flagged write that would block still waits out the call's bound and takes no second way.
+    const WAIT: Duration = Duration::from_millis(50);
+    let scratch = Scratch::new();
+    let taking = scratch.path().join("taking");
+    let sink = std::fs::File::create(&taking).unwrap();
+    REFUSED.set(Some(libc::EAGAIN));
+    let began = Instant::now();
+    let taken = written_until(sink.as_raw_fd(), &lines, WAIT);
+    REFUSED.set(None);
+    assert_eq!((taken, MET.get()), (0, Some((-1, Some(libc::EAGAIN)))));
+    assert!(began.elapsed() >= WAIT, "{:?}", began.elapsed());
+    assert_eq!(std::fs::read_to_string(&taking).unwrap(), "");
 }
 
 #[test]

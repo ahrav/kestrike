@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 
 use super::clocked::Note;
 use super::inputs::{Base, Inputs};
+use super::journal::{Journaled, Opening, Reading, Word};
 use super::ops::{Drained, Written};
 use super::owner::{Cpus, Cut, FORM};
 use super::phases::{Busy, End, PHASES, Ran};
@@ -135,9 +136,10 @@ pub(crate) struct Attached {
     pub(crate) pool_bytes: Option<u64>,
     pub(crate) concurrency: Option<u32>,
     pub(crate) fills_in_flight: Option<u32>,
+    pub(crate) journal: Word,
+    /// The bodies' word as the run was asked, and the `bodies` and `fragments` members of a run that laid its fragments.
+    pub(crate) bodies: (super::arrival::Word, Option<(Value, Value)>),
 }
-
-pub(crate) const JOURNAL: &str = "closed";
 
 impl Attached {
     #[cfg(test)]
@@ -154,6 +156,8 @@ impl Attached {
             pool_bytes: None,
             concurrency: None,
             fills_in_flight: None,
+            journal: Word::Closed,
+            bodies: (super::arrival::Word::Whole, None),
         }
     }
 
@@ -402,7 +406,19 @@ fn ended_with(
     record["concurrency"] = json!(slots);
     let fills = ran.map(|ran| ran.fills).or(attached.fills_in_flight);
     record["fills_in_flight"] = json!(fills);
-    record["journal"] = json!(JOURNAL);
+    record["journal"] = json!(attached.journal.word());
+    if attached.journal == Word::Plan {
+        let read = ran.map(|ran| &ran.journal);
+        record["store"] = json!("memory");
+        record["journal_opening"] = json!(read.and_then(|read| read.opening).map(opening));
+        record["journal_phases"] = json!(read.map_or_else(Default::default, phased));
+    }
+    let (word, laid) = &attached.bodies;
+    let (bodies, fragments) = laid.clone().unzip();
+    record["bodies"] = bodies.unwrap_or_else(|| json!({"word": word.word()}));
+    if let Some(fragments) = fragments {
+        record["fragments"] = fragments;
+    }
     if let Some(serving) = attached.serving {
         record["serving"] = serving;
     }
@@ -415,4 +431,26 @@ fn ended_with(
         measures,
         record,
     }
+}
+
+fn opening(opening: Opening) -> Value {
+    json!({
+        "region_blocks": opening.region,
+        "share_bytes": opening.share_bytes,
+        "share_interval_us": opening.share_interval,
+        "pass_unit_ns": opening.pass_unit_ns,
+        "pass_run_units": opening.pass_run_units,
+    })
+}
+
+fn phased(read: &Journaled) -> serde_json::Map<String, Value> {
+    let mut last = Reading::default();
+    let mut phases = serde_json::Map::new();
+    for &(phase, reading) in &read.phases {
+        if phase != super::journal::OPENED {
+            phases.insert(phase.to_owned(), reading.since(&last));
+        }
+        last = reading;
+    }
+    phases
 }

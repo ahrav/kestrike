@@ -34,7 +34,14 @@ use crate::storage::test_platform::TestPlatform;
 use crate::storage::{AttachFacts, Crc32c, PersistenceProfile, ReservationLimits, Storage};
 
 mod kinds;
-pub(crate) use kinds::kinds_subcommand;
+#[cfg_attr(
+    not(test),
+    expect(
+        unused_imports,
+        reason = "the composed measure, a module of the test build, alone calls `by_kind` and `labelled`"
+    )
+)]
+pub(crate) use kinds::{by_kind, kinds_subcommand, labelled};
 
 pub(crate) mod proof;
 pub(crate) use proof::quiet;
@@ -2259,8 +2266,113 @@ pub(crate) fn puts(kind: &str) -> Option<u32> {
     DeviceKind::parse(kind).map(|kind| plan_of(kind).shaped().puts)
 }
 
+/// The bytes a second of a capture pass of the host's plan for a volume of `kind`.
+pub(crate) fn paced(kind: &str) -> u64 {
+    use crate::storage::AttachShape;
+    let paced = |kind| AttachShape::pass_share(kind).0;
+    DeviceKind::parse(kind).map_or(AttachShape::SHARED_PASS.0, paced)
+}
+
+/// Whether one host alone reaches the devices of `kind`, as each row of the identity table for the kind states.
+fn alone(kind: DeviceKind) -> bool {
+    use crate::failover::records::Reach;
+    let mut rows = bind::identities().filter(|&(row, ..)| row == kind);
+    rows.all(|(kind, _, pci)| bind::identity_reach(kind, pci) != Reach::Shared)
+}
+
+/// One turn of the host's plan for a volume of `kind`: the datagrams it receives, and the bytes it copies into the storage, which the plan sets to that batch and one fragment more.
+pub(crate) fn arrival_turn(kind: &str) -> Option<(u32, usize)> {
+    let batch = plan_of(DeviceKind::parse(kind)?).dataplane().batch;
+    let fragment = crate::net::FRAGMENT_LEN as usize;
+    let copy_bytes = batch.checked_add(1)?.checked_mul(fragment)?;
+    Some((u32::try_from(batch).ok()?, copy_bytes))
+}
+
 pub(crate) fn selected(kind: &str) -> Option<serde_json::Value> {
     DeviceKind::parse(kind).map(|kind| members_of(&shape_of(kind)))
+}
+
+/// The turn of the owner that the host plans over a volume of one kind.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct OwnerTurn {
+    /// The work of one maintenance call, in multiples of the storage's least.
+    pub(crate) maintain: u32,
+    /// The microseconds the maintenance stage rests behind a call that found no more work.
+    pub(crate) rest_us: u64,
+    pub(crate) puts: u32,
+    pub(crate) run_waiters: u32,
+    pub(crate) run_wait_us: u64,
+    pub(crate) requests: u32,
+}
+
+/// The turn of the host's plan for a volume of `kind`, or `None` for a kind the plan holds no row of.
+#[cfg(test)]
+pub(crate) fn owner_turn(kind: &str) -> Option<OwnerTurn> {
+    let plan = plan_of(DeviceKind::parse(kind)?);
+    let put = plan.owner.put;
+    Some(OwnerTurn {
+        maintain: plan.shaped().maintain,
+        rest_us: crate::net::MAINTAIN_REST_US,
+        puts: put.puts,
+        run_waiters: put.run_waiters,
+        run_wait_us: put.run_wait_us,
+        requests: plan.owner.request_slots,
+    })
+}
+
+/// A fill's claim of its run that keeps the attempt where the storage hands it back, as the owner's claim does.
+pub(crate) fn claim<'s, 'a>(
+    attempt: crate::storage::FillAttempt<'s, TestPlatform>,
+    admitted: crate::storage::Admitted,
+    (metadata, body): (Option<usize>, Option<usize>),
+    tries: usize,
+    budget: &mut crate::storage::WorkBudget,
+) -> Result<
+    crate::storage::WritableFill<'s, 'a, TestPlatform>,
+    (
+        crate::storage::FillReserveError,
+        Option<crate::storage::FillAttempt<'s, TestPlatform>>,
+    ),
+> {
+    attempt.reserve_or_keep(admitted, metadata, body, tries, budget)
+}
+
+/// Whether the pool's run bound proves that no free run holds the units of `admitted`.
+#[cfg(test)]
+pub(crate) fn proves_no_run(
+    storage: &Storage<TestPlatform>,
+    admitted: &crate::storage::Admitted,
+) -> bool {
+    storage.proves_no_run(admitted.units())
+}
+
+/// The work the plan's owner funds one maintenance call over `storage` with.
+#[cfg(test)]
+pub(crate) fn maintain_work(storage: &Storage<TestPlatform>, multiple: u32) -> usize {
+    crate::host::plan::maintain_work(storage, multiple)
+}
+
+/// `config` with the watermarks the host's plan gives an owner of `puts` PUTs and `requests` request slots over
+/// `keys` keys, validated, and those watermarks' members as a record states them.
+#[cfg(test)]
+pub(crate) fn plan_marked(
+    config: crate::storage::StorageConfig,
+    keys: usize,
+    (requests, puts): (u32, u32),
+) -> Result<(crate::storage::ValidatedConfig, serde_json::Value), String> {
+    let (_, config) = crate::host::plan::watermarked(config, keys, (requests, puts))?;
+    let stated = config.volume().maintenance.map(|marks| {
+        serde_json::json!({
+            "low_units": marks.low_units,
+            "min_free_slots": marks.min_free_slots,
+            "retired_units": marks.retired_units,
+            "apart_units": marks.apart_units,
+            "read_units": marks.read_units,
+            "spare_rights": marks.spare_rights,
+        })
+    });
+    Ok((config, serde_json::json!(stated)))
 }
 
 /// The events one poll of the owner over `volume` may push.
@@ -2500,6 +2612,9 @@ pub(crate) use held_log::HeldLog;
 
 mod bounded;
 pub(crate) use bounded::{bounded_limits, draw_bounded, serving_member, window_ended};
+
+mod journal;
+pub(crate) use journal::Journal;
 
 pub(crate) fn planned_record() -> crate::failover::records::ShardRecord {
     use std::num::{NonZeroU16, NonZeroU32};

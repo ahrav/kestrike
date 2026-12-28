@@ -1,14 +1,18 @@
 //! The three operations of the owner seam (fill, invalidate, read) and their implementation over an open volume.
 
+use super::arrival::{Arrival, Checked, Fragments};
+use super::binding::Journal;
+use super::journal::Refused;
 use super::owner::{Marks, Tenure};
 use crate::index::ShardIndex;
 use crate::storage::seeded::SplitMix64;
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_cycle::{Rig, RigVolume};
 use crate::storage::{
-    BeginError, CacheVersion, Decision, FillPublishError, FillReserveError, Grant, InvalidateError,
-    LookupError, MetadataOutcome, ReadEvent, ReadOp, ReadRefusal, ReadStatus, Readiness,
-    ReceiveError, Registration, Storage, VerifiedReadInfo, WorkBudget, WritableFill,
+    Admitted, BeginError, CacheVersion, Decision, FillAttempt, FillPublishError, FillReserveError,
+    Grant, InvalidateError, LookupError, MetadataOutcome, ReadEvent, ReadOp, ReadRefusal,
+    ReadStatus, Readiness, ReceiveError, Registration, Storage, VerifiedReadInfo, WorkBudget,
+    WritableFill,
 };
 
 pub(crate) const TRIES: usize = 2;
@@ -113,6 +117,14 @@ pub(crate) trait Ops {
 
     fn start(&mut self, id: u64, request: Request) -> Option<Outcome>;
 
+    /// The instant at which operation `id` begins, which `start` accepted at the caller's reading `at_us`: that reading, unless the implementation states a later one.
+    fn begins(&mut self, _id: u64, at_us: u64) -> u64 {
+        at_us
+    }
+
+    /// Takes the caller's reading ahead of a turn's `poll`.
+    fn turn(&mut self, _at_us: u64) {}
+
     fn poll(&mut self) {}
 
     /// The timed loop calls `found` between `poll` and `settle` and counts the turn as busy where `found` returns `true`.
@@ -121,6 +133,10 @@ pub(crate) trait Ops {
     }
 
     fn failed(&self) -> Option<String> {
+        None
+    }
+
+    fn ended(&self) -> Option<String> {
         None
     }
 
@@ -218,6 +234,8 @@ pub(crate) struct Pool {
     longest: usize,
     starts: usize,
     stride: usize,
+    /// With an arrival set, a fill takes its body in the arrival's fragments.
+    pub(crate) arrival: Option<Arrival>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -269,7 +287,17 @@ impl Pool {
             longest,
             starts,
             stride: stride % starts,
+            arrival: None,
         })
+    }
+
+    /// The bytes every slice's rest lies in.
+    pub(crate) fn run(&self) -> &[u8] {
+        &self.rests
+    }
+
+    fn arriving(&self) -> Option<(&Self, &Arrival)> {
+        Some((self, self.arrival.as_ref()?))
     }
 
     pub(crate) fn run_bytes(&self) -> u64 {
@@ -307,6 +335,11 @@ impl Pool {
 impl Slice {
     pub(crate) fn len(&self) -> usize {
         self.len
+    }
+
+    /// The byte of the pool's run at which the slice's rest starts.
+    pub(crate) fn start(&self) -> usize {
+        self.rest
     }
 
     pub(crate) fn piece<'p>(&self, pool: &'p Pool, at: usize) -> &'p [u8] {
@@ -435,9 +468,12 @@ pub(crate) fn budget() -> WorkBudget {
 
 struct Filling<'s, 'a> {
     id: u64,
+    request: Request,
     fill: WritableFill<'s, 'a, TestPlatform>,
     body: Body,
     taken: usize,
+    /// The checked fragments of the fill's body. Under a pool with an arrival, `stage` copies from them alone and fails a fill that holds none.
+    arrived: Option<Fragments>,
 }
 
 enum Stage {
@@ -458,6 +494,17 @@ impl<'s, 'a> Filling<'s, 'a> {
         }
         if progress.is_ready() {
             return Stage::Ready;
+        }
+        if let Some((pool, arrival)) = pool.and_then(Pool::arriving) {
+            if progress.submitted_units < progress.len_units {
+                let failed = (self.arrived.as_mut())
+                    .is_none_or(|arrived| arrival.copy(pool, arrived, &mut self.fill, volume));
+                if failed {
+                    return Stage::Failed;
+                }
+                super::holds::staged(self.id, || self.fill.progress(volume));
+            }
+            return Stage::Pending;
         }
         if progress.submitted_units < progress.len_units {
             let mut io = WorkBudget::with_io(0, usize::MAX, usize::MAX);
@@ -491,6 +538,71 @@ struct Prepared {
     body: Option<Body>,
 }
 
+/// What the start of a fill met where it did not begin: the call and its error. `Kept` is a claim that found no free run under the plan's turn and keeps its attempt for [`Local::claim`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unbegun {
+    Staged,
+    Begin(BeginError),
+    Admission,
+    Reserve(FillReserveError),
+    Kept(FillReserveError),
+}
+
+impl Unbegun {
+    #[cfg(test)]
+    pub(crate) fn cause(&self) -> String {
+        match self {
+            Self::Staged => "staged".to_owned(),
+            Self::Begin(error) => format!("begin {}", super::owner::variant(error)),
+            Self::Admission => "admission".to_owned(),
+            Self::Reserve(error) | Self::Kept(error) => {
+                format!("reserve {}", super::owner::variant(error))
+            }
+        }
+    }
+}
+
+/// What [`Local::claim`] found for a kept claim: its fill began, its claim still waits behind the error, or the storage ended it with the error.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Claimed {
+    Begun,
+    Waits(FillReserveError),
+    Ended(FillReserveError),
+}
+
+/// `marked` records that the claim's last refusal was `PayloadFull`, the one refusal the pool's run bound can prove again.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the composed measure's turn reads a kept claim, and the test executable alone holds that measure"
+    )
+)]
+struct Claiming<'s> {
+    id: u64,
+    request: Request,
+    attempt: FillAttempt<'s, TestPlatform>,
+    admitted: Admitted,
+    class: Class,
+    body: Body,
+    marked: bool,
+}
+
+pub(crate) fn unreserved(error: FillReserveError) -> Outcome {
+    match error {
+        FillReserveError::BudgetExhausted
+        | FillReserveError::Contended
+        | FillReserveError::ObjectSlotsFull
+        | FillReserveError::PayloadFull
+        | FillReserveError::CleanReserve
+        | FillReserveError::IndexFull
+        | FillReserveError::RetiredPressure
+        | FillReserveError::LeaseLimit => Outcome::Refused,
+        _ => Outcome::Error,
+    }
+}
+
 struct Reading {
     id: u64,
     key: u64,
@@ -518,7 +630,7 @@ impl Reading {
     }
 }
 
-/// [`Ops`] over an open volume. A tenure that opened warm removes the owner file, synced, before its first fill or invalidation starts; a fill or an invalidation is acknowledged once its call returned and the journal settled while the volume is live and its metadata is open, and once the volume is lost, its readiness leaves `Live` or the metadata ends, each pending fill and invalidation reads `Error`. A get is a hit only on `Done { Complete }` with the pattern's bytes under the verified key. A `Done` of any status behind a chunk that differs from the pattern, or behind more bytes than the requested class holds, reads `Mismatched`, as does a `Done { Complete }` with another key, version, split or length. Every other `Done` reads `Error`. `start` passes a get to `Volume::read` and asks for up to `read_ahead` grants in the same call.
+/// [`Ops`] over an open volume. A tenure that opened warm removes the owner file, synced, before its first fill or invalidation starts; a fill or an invalidation is acknowledged once its call returned and the journal settled while the volume is live and its metadata is open, and once the volume is lost, its readiness leaves `Live` or the metadata ends, each pending fill and invalidation reads `Error`. With `journal` set, an invalidation is acknowledged once [`Journal::covered`] returns `Ok(true)` for it. A get is a hit only on `Done { Complete }` with the pattern's bytes under the verified key. A `Done` of any status behind a chunk that differs from the pattern, or behind more bytes than the requested class holds, reads `Mismatched`, as does a `Done { Complete }` with another key, version, split or length. Every other `Done` reads `Error`. `start` passes a get to `Volume::read` and asks for up to `read_ahead` grants in the same call.
 pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     rig: &'t mut R,
     storage: &'s Storage<TestPlatform>,
@@ -551,6 +663,24 @@ pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     pub(crate) pool: Option<&'t Pool>,
     pub(crate) timed: bool,
     compared: Compared,
+    pub(crate) journal: Option<&'t mut Journal>,
+    pub(crate) again: bool,
+    offered: Vec<(u64, Request)>,
+    /// Where set, each fill by its id, and an invalidation by none, that the journal declined since the last take, with the cause.
+    #[cfg(test)]
+    pub(crate) declines: Option<Vec<(Option<u64>, Refused)>>,
+    ended: Option<String>,
+    settling_bytes: u64,
+    settling_records: u64,
+    revoked: Vec<u64>,
+    covering: Vec<(u64, [u8; 32], u64, bool)>,
+    /// Under `planned` the caller's one maintenance call a turn makes the fill service, the certification and the slot service, so a fill's start and `settle` make none, and a claim that finds no free run keeps its attempt for [`Local::claim`], as the owner's does. A claim that starts while another waits queues behind it with no try of its own.
+    pub(crate) planned: bool,
+    /// The kept claims, in the order their waits began.
+    claims: Vec<Claiming<'s>>,
+    /// What the last fill that `start` did not begin met.
+    pub(crate) unbegun: Option<Unbegun>,
+    through: Vec<Checked>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -615,11 +745,25 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                 bytes: 0,
                 ns: Some(0),
             },
+            journal: None,
+            again: false,
+            offered: Vec::new(),
+            #[cfg(test)]
+            declines: None,
+            ended: None,
+            settling_bytes: 0,
+            settling_records: 0,
+            revoked: Vec::new(),
+            covering: Vec::new(),
+            planned: false,
+            claims: Vec::new(),
+            unbegun: None,
+            through: Vec::new(),
         })
     }
 
     fn reclaim(&mut self) {
-        if self.departed {
+        if self.departed && !self.planned {
             let served = (self.storage).service_fills(ShardIndex(0), TRIES, &mut budget());
             self.departed = !served.is_ok_and(|report| !report.budget_exhausted);
         }
@@ -656,7 +800,11 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
     }
 
     pub(crate) fn in_flight(&self) -> usize {
-        self.fills.len() + self.reads.len() + self.draining.len() + self.settling.len()
+        let arriving = self.pool.and_then(Pool::arriving);
+        let unchecked = arriving.map_or(0, |(_, arrival)| arrival.unchecked());
+        let begun = self.fills.len() + self.reads.len() + self.draining.len();
+        let waiting = self.settling.len() + self.covering.len() + self.claims.len();
+        begun + waiting + unchecked
     }
 
     pub(crate) fn drained(&self) -> Drained {
@@ -724,6 +872,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
     ) -> Option<Outcome> {
         let Request { key, version, .. } = request;
         if self.staged.saturating_add(class.staged()) > self.staged_limit {
+            self.unbegun = Some(Unbegun::Staged);
             return Some(Outcome::Refused);
         }
         self.reclaim();
@@ -734,73 +883,266 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             &mut budget(),
         ) {
             Ok(attempt) => attempt,
-            Err(
-                BeginError::BudgetExhausted
-                | BeginError::Contended
-                | BeginError::InProgress
-                | BeginError::FillSlotsFull,
-            ) => return Some(Outcome::Refused),
-            Err(_) => return Some(Outcome::Error),
+            Err(error) => {
+                self.unbegun = Some(Unbegun::Begin(error));
+                return Some(match error {
+                    BeginError::BudgetExhausted
+                    | BeginError::Contended
+                    | BeginError::InProgress
+                    | BeginError::FillSlotsFull => Outcome::Refused,
+                    _ => Outcome::Error,
+                });
+            }
         };
         let (metadata, body) = (Some(class.metadata), Some(class.body));
         let Decision::Admit(admitted) = self.storage.decide_admission(metadata, body) else {
             self.departed = true;
+            self.unbegun = Some(Unbegun::Admission);
             return Some(Outcome::Refused);
         };
-        let reserved = attempt.reserve_storage(admitted, metadata, body, TRIES, &mut budget());
-        self.departed |= reserved.is_err();
-        match reserved {
-            Ok(fill) => {
-                self.staged += content.len();
-                self.fills.push(Filling {
-                    id,
-                    fill,
-                    body: content,
-                    taken: 0,
-                });
-                None
+        let reserved = match self.claims.is_empty() {
+            true => {
+                super::binding::claim(attempt, admitted, (metadata, body), TRIES, &mut budget())
             }
-            Err(
-                FillReserveError::BudgetExhausted
-                | FillReserveError::Contended
-                | FillReserveError::ObjectSlotsFull
-                | FillReserveError::PayloadFull
-                | FillReserveError::CleanReserve
-                | FillReserveError::IndexFull
-                | FillReserveError::RetiredPressure
-                | FillReserveError::LeaseLimit,
-            ) => Some(Outcome::Refused),
-            Err(_) => Some(Outcome::Error),
+            false => Err((FillReserveError::PayloadFull, Some(attempt))),
+        };
+        self.departed |= reserved.is_err();
+        let (error, attempt) = match reserved {
+            Ok(fill) => {
+                self.began(id, request, fill, content);
+                return None;
+            }
+            Err(refused) => refused,
+        };
+        let waits = matches!(
+            error,
+            FillReserveError::PayloadFull | FillReserveError::CleanReserve
+        );
+        self.unbegun = Some(Unbegun::Reserve(error));
+        if let Some(attempt) = attempt.filter(|_| self.planned && waits) {
+            self.unbegun = Some(Unbegun::Kept(error));
+            self.claims.push(Claiming {
+                id,
+                request,
+                attempt,
+                admitted,
+                class,
+                body: content,
+                marked: error == FillReserveError::PayloadFull,
+            });
+        }
+        Some(unreserved(error))
+    }
+
+    /// `began` takes a fill whose claim holds its run into flight.
+    fn began(
+        &mut self,
+        id: u64,
+        request: Request,
+        fill: WritableFill<'s, 'a, TestPlatform>,
+        body: Body,
+    ) {
+        self.staged += body.len();
+        if let Some(journal) = self.journal.as_deref_mut() {
+            journal.staged(body.len() as u64);
+        }
+        self.fills.push(Filling {
+            id,
+            request,
+            fill,
+            body,
+            taken: 0,
+            arrived: None,
+        });
+    }
+
+    /// `claim` asks the storage again for the run of the kept claim `id`, and returns `None` where no claim is kept under `id`. A claim whose last refusal was `PayloadFull` asks nothing while the pool's run bound proves that no free run holds it.
+    #[cfg(test)]
+    pub(crate) fn claim(&mut self, id: u64) -> Option<Claimed> {
+        let at = self.claims.iter().position(|claim| claim.id == id)?;
+        let proven = |claim: &Claiming<'s>| {
+            claim.marked && super::binding::proves_no_run(self.storage, &claim.admitted)
+        };
+        if proven(&self.claims[at]) {
+            return Some(Claimed::Waits(FillReserveError::PayloadFull));
+        }
+        let Claiming {
+            request,
+            attempt,
+            admitted,
+            class,
+            body,
+            ..
+        } = self.claims.remove(at);
+        let lengths = (Some(class.metadata), Some(class.body));
+        match super::binding::claim(attempt, admitted, lengths, TRIES, &mut budget()) {
+            Ok(fill) => {
+                self.began(id, request, fill, body);
+                Some(Claimed::Begun)
+            }
+            Err((error, Some(attempt))) => {
+                let marked = error == FillReserveError::PayloadFull;
+                self.claims.insert(
+                    at,
+                    Claiming {
+                        id,
+                        request,
+                        attempt,
+                        admitted,
+                        class,
+                        body,
+                        marked,
+                    },
+                );
+                Some(Claimed::Waits(error))
+            }
+            Err((error, None)) => {
+                self.departed = true;
+                Some(Claimed::Ended(error))
+            }
         }
     }
 
-    fn invalidate(&mut self, id: u64, key: u64) -> Option<Outcome> {
-        match self
+    #[cfg(test)]
+    pub(super) fn waiting(&self) -> usize {
+        self.claims.len()
+    }
+
+    /// `unclaim` drops the claim kept under `id` with its attempt.
+    #[cfg(test)]
+    pub(crate) fn unclaim(&mut self, id: u64) {
+        self.claims.retain(|claim| claim.id != id);
+        self.departed = true;
+    }
+
+    fn invalidate(&mut self, id: u64, key: u64, version: u64) -> Option<Outcome> {
+        let removed = match self
             .storage
             .invalidate(&key_bytes(key), TRIES, &mut budget())
         {
-            Ok(_) => {}
-            Err(
-                InvalidateError::BudgetExhausted
-                | InvalidateError::Contended
-                | InvalidateError::History,
-            ) => {
+            Ok(invalidated) => invalidated.removed.is_some(),
+            Err(InvalidateError::History) => return self.declined(None),
+            Err(InvalidateError::BudgetExhausted | InvalidateError::Contended) => {
                 return Some(Outcome::Refused);
             }
             Err(_) => return Some(Outcome::Error),
-        }
+        };
+        let (revoked, kept) = (self.offered.drain(..)).partition(|(_, offer)| offer.key == key);
+        self.offered = kept;
+        (self.revoked).extend(revoked.into_iter().map(|(fill, _): (u64, Request)| fill));
         self.marks.feed += 1;
         match self.storage.advance_coverage(self.marks.feed) {
+            Ok(_) if self.journal.is_some() => {
+                self.covering.push((id, key_bytes(key), version, removed));
+                None
+            }
             Ok(_) => {
                 self.settling.push(id);
+                self.settling_records += u64::from(removed);
                 None
             }
             Err(_) => Some(Outcome::Error),
         }
     }
 
-    /// `advance` stages pending fills in start order so older fills submit writes first. `Vec::remove` preserves that order among the remaining fills.
+    fn declined(&mut self, fill: Option<(u64, Request)>) -> Option<Outcome> {
+        let Some(journal) = self.journal.as_deref_mut() else {
+            return Some(Outcome::Refused);
+        };
+        let refused = journal.refused(self.storage);
+        let ends = match refused {
+            Refused::By(cause) => cause.ends(),
+            Refused::Closed => return Some(Outcome::Error),
+            Refused::Unread => None,
+        };
+        if let Some(word) = ends {
+            self.ended.get_or_insert_with(|| word.to_owned());
+            return None;
+        }
+        #[cfg(test)]
+        if let Some(declines) = &mut self.declines {
+            declines.push((fill.map(|(id, _)| id), refused));
+        }
+        match fill {
+            Some(offer) if self.again => {
+                self.offered.push(offer);
+                None
+            }
+            _ => Some(Outcome::Refused),
+        }
+    }
+
+    fn offer(&mut self, ended: &mut Vec<(u64, Outcome)>) {
+        for (id, request) in std::mem::take(&mut self.offered) {
+            self.prepare(request);
+            if let Some(outcome) = self.start(id, request) {
+                ended.push((id, outcome));
+            }
+        }
+    }
+
+    /// A fill under a pool with an arrival is offered here: its fragments stand ready and the storage has no part in it until `checked` passed the last of them. A body the arena does not hold ends in error, and one past the staged bound is refused.
+    fn ready(
+        &mut self,
+        id: u64,
+        request: Request,
+        (pool, arrival): (&Pool, &Arrival),
+    ) -> Option<Outcome> {
+        let Request {
+            key,
+            version,
+            class,
+            ..
+        } = request;
+        let staged = self.classes.get(class).map_or(0, Class::staged);
+        if self.staged.saturating_add(staged) > self.staged_limit {
+            return Some(Outcome::Refused);
+        }
+        match arrival.offer(pool, id, (key, version, class)) {
+            true => None,
+            false => Some(Outcome::Error),
+        }
+    }
+
+    /// The turn's checks of the fragments that are ready. A fill whose last fragment passed begins in the storage with those fragments, and one whose fragment differs from its laid checksum ends `Mismatched` with no part in the storage.
+    fn checked(&mut self, ended: &mut Vec<(u64, Outcome)>) {
+        let Some((pool, arrival)) = self.pool.and_then(Pool::arriving) else {
+            return;
+        };
+        let mut through = std::mem::take(&mut self.through);
+        arrival.check(pool, &mut through);
+        for Checked { id, fragments } in through.drain(..) {
+            let Some(fragments) = fragments else {
+                ended.push((id, Outcome::Mismatched));
+                continue;
+            };
+            let (key, version, class) = fragments.object();
+            let request = Request {
+                op: Op::Fill,
+                key,
+                version,
+                class,
+            };
+            let Some(&staged) = self.classes.get(class) else {
+                ended.push((id, Outcome::Error));
+                continue;
+            };
+            let body = Body::Pooled(fragments.slice());
+            match self.fill(id, request, (staged, body)) {
+                Some(outcome) => ended.push((id, outcome)),
+                None => {
+                    if let Some(filling) = self.fills.last_mut() {
+                        filling.arrived = Some(fragments);
+                    }
+                }
+            }
+        }
+        self.through = through;
+    }
+
+    /// `advance` gives the order of a turn's three acts on a fill: the checks of its fragments, the hand-over of its bytes to the storage, and its end. It stages pending fills in start order so older fills submit writes first. `Vec::remove` preserves that order among the remaining fills.
     fn advance(&mut self, ended: &mut Vec<(u64, Outcome)>) {
+        self.checked(ended);
         let (mut at, pool) = (0, self.pool);
         while at < self.fills.len() {
             let stage = self.fills[at].stage(self.volume, pool);
@@ -808,8 +1150,15 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                 at += 1;
                 continue;
             }
-            let Filling { id, fill, body, .. } = self.fills.remove(at);
-            self.staged -= body.len();
+            let Filling {
+                id,
+                request,
+                fill,
+                body,
+                ..
+            } = self.fills.remove(at);
+            let bytes = body.len();
+            self.staged -= bytes;
             drop(body);
             self.departed = true;
             if matches!(stage, Stage::Failed) {
@@ -821,13 +1170,19 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                 Ok(lease) => {
                     drop(lease);
                     self.settling.push(id);
+                    self.settling_bytes = self.settling_bytes.saturating_add(bytes as u64);
+                    self.settling_records += 1;
                     super::holds::published(id);
+                }
+                Err(FillPublishError::History) => {
+                    if let Some(outcome) = self.declined(Some((id, request))) {
+                        ended.push((id, outcome));
+                    }
                 }
                 Err(
                     FillPublishError::IndexFull
                     | FillPublishError::Contended
-                    | FillPublishError::BudgetExhausted
-                    | FillPublishError::History,
+                    | FillPublishError::BudgetExhausted,
                 ) => ended.push((id, Outcome::Refused)),
                 Err(_) => ended.push((id, Outcome::Error)),
             }
@@ -978,6 +1333,13 @@ pub(super) fn unread(refusal: ReadRefusal) -> Outcome {
     }
 }
 
+pub(super) fn recorded(live: bool, open: bool, metadata: MetadataOutcome) -> Outcome {
+    match (live && open, metadata) {
+        (true, MetadataOutcome::Open) => Outcome::Acked,
+        _ => Outcome::Error,
+    }
+}
+
 pub(super) fn settled(live: bool, journal: bool, metadata: MetadataOutcome) -> Option<Outcome> {
     match (live, journal, metadata) {
         (false, ..) => Some(Outcome::Error),
@@ -1033,9 +1395,26 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
         }
         match (request.op, body) {
             (Op::Get, _) => self.get(id, request.key, class),
-            (Op::Fill, None) => Some(Outcome::Refused),
-            (Op::Fill, Some(body)) => self.fill(id, request, (class, body)),
-            (Op::Invalidate, _) => self.invalidate(id, request.key),
+            (Op::Fill, None) => {
+                self.unbegun = Some(Unbegun::Staged);
+                Some(Outcome::Refused)
+            }
+            (Op::Fill, Some(body)) => match self.pool.and_then(Pool::arriving) {
+                Some((pool, arrival)) => self.ready(id, request, (pool, arrival)),
+                None => self.fill(id, request, (class, body)),
+            },
+            (Op::Invalidate, _) => self.invalidate(id, request.key, request.version),
+        }
+    }
+
+    fn begins(&mut self, id: u64, at_us: u64) -> u64 {
+        let arrival = self.pool.and_then(Pool::arriving);
+        arrival.map_or(at_us, |(_, arrival)| arrival.begins(id, at_us))
+    }
+
+    fn turn(&mut self, at_us: u64) {
+        if let Some((_, arrival)) = self.pool.and_then(Pool::arriving) {
+            arrival.turn(at_us);
         }
     }
 
@@ -1058,12 +1437,40 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
         self.rig.read_failure()
     }
 
+    fn ended(&self) -> Option<String> {
+        self.ended.clone()
+    }
+
     fn settle(&mut self, ended: &mut Vec<(u64, Outcome)>) {
         self.deliver(ended);
+        ended.extend(self.revoked.drain(..).map(|id| (id, Outcome::Error)));
+        self.offer(ended);
         self.advance(ended);
         self.reclaim();
-        let _ = self.storage.certify(&mut budget());
-        let _ = self.storage.service(&mut budget());
+        if !self.planned {
+            let _ = self.storage.certify(&mut budget());
+            let _ = self.storage.service(&mut budget());
+        }
+        if let Some(journal) = self.journal.as_deref_mut() {
+            let mut stepped = journal.certify(self.storage);
+            for (id, key, version, removed) in std::mem::take(&mut self.covering) {
+                match journal.covered(&key, version) {
+                    Ok(true) => {
+                        self.settling.push(id);
+                        self.settling_records += u64::from(removed);
+                    }
+                    Ok(false) => self.covering.push((id, key, version, removed)),
+                    Err(cut) => {
+                        ended.push((id, Outcome::Error));
+                        stepped = stepped.and(Err(cut));
+                    }
+                }
+            }
+            stepped = stepped.and_then(|()| journal.beside(self.volume, true));
+            if let Err(cut) = stepped {
+                self.ended.get_or_insert(cut.what);
+            }
+        }
         let journaled = match self.settling.is_empty() {
             true => Some(false),
             false => journaled(self.storage),
@@ -1071,13 +1478,22 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
         let Some(journaled) = journaled else {
             return;
         };
-        let live =
-            !journaled && !self.volume.is_lost() && self.volume.readiness() == Readiness::Live;
-        let journal = self.volume.journal_settled();
-        let outcome = settled(live, journal, self.volume.metadata_outcome());
+        let live = !self.volume.is_lost() && self.volume.readiness() == Readiness::Live;
+        let metadata = self.volume.metadata_outcome();
+        let outcome = match self.journal.as_deref_mut() {
+            Some(journal) => {
+                let outcome = recorded(live, journaled, metadata);
+                if outcome == Outcome::Acked {
+                    journal.acked(self.settling_records, self.settling_bytes);
+                }
+                Some(outcome)
+            }
+            None => settled(live && !journaled, self.volume.journal_settled(), metadata),
+        };
         if let Some(outcome) = outcome {
             debug_assert!(self.settling.is_empty() || self.marks.retired());
             ended.extend(self.settling.drain(..).map(|id| (id, outcome)));
+            (self.settling_bytes, self.settling_records) = (0, 0);
         }
     }
 }

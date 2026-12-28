@@ -29,6 +29,8 @@ use super::certify::{self, Record};
 
 const NO_READ: (u64, u64) = (u64::MAX, u64::MAX);
 
+pub(crate) const LIST_PIECES: usize = 32;
+
 /// The staging state. Native callbacks reach it through the pointers in the
 /// per-record contexts while the driver is inside a native call, so the
 /// driver reaches it only between native calls and through [`Slots::staging`].
@@ -43,6 +45,9 @@ pub(crate) struct Staging {
     out: Box<[u32]>,
     ranges: Box<[(u64, u64)]>,
     commands: u32,
+    pieces: Box<[(*mut c_void, u32)]>,
+    listed: Box<[u8]>,
+    cursors: Box<[(u8, u32)]>,
     /// Completions for records that were not accepted, and completions with no
     /// completion entry, which a correct native layer never produces.
     pub(crate) strays: u64,
@@ -90,6 +95,10 @@ impl Slots {
             out: vec![0; pairs as usize].into_boxed_slice(),
             ranges: vec![NO_READ; depth as usize].into_boxed_slice(),
             commands,
+            pieces: vec![(std::ptr::null_mut(), 0); depth as usize * LIST_PIECES]
+                .into_boxed_slice(),
+            listed: vec![0; depth as usize].into_boxed_slice(),
+            cursors: vec![(0, 0); depth as usize].into_boxed_slice(),
             strays: 0,
             timeouts: 0,
             last_timeout: None,
@@ -163,6 +172,14 @@ impl Staging {
         self.accept_on(token, pair)
     }
 
+    pub(crate) fn accept_apart(&mut self, token: u64) -> Option<u32> {
+        let last = self.out.len() - 1;
+        match self.out[last] < self.commands {
+            true => self.accept_on(token, last),
+            false => self.accept(token),
+        }
+    }
+
     pub(crate) fn accept_read(&mut self, token: u64, (start, end): (u64, u64)) -> Option<u32> {
         let joins = |&(began, ended): &(u64, u64)| ended == start || began == end;
         let beside = (self.ranges.iter().zip(&self.placed))
@@ -173,6 +190,43 @@ impl Staging {
 
     pub(crate) fn keep_read(&mut self, index: u32, range: (u64, u64)) {
         self.ranges[index as usize] = range;
+    }
+
+    pub(crate) fn list(&mut self, index: u32, pieces: impl Iterator<Item = (*mut c_void, u32)>) {
+        let first = index as usize * LIST_PIECES;
+        let mut count = 0;
+        for (place, piece) in self.pieces[first..first + LIST_PIECES]
+            .iter_mut()
+            .zip(pieces)
+        {
+            *place = piece;
+            count += 1;
+        }
+        self.listed[index as usize] = count;
+        self.cursors[index as usize] = (0, 0);
+    }
+
+    fn reset(&mut self, index: u32, offset: u32) {
+        let Some(&count) = self.listed.get(index as usize) else {
+            return;
+        };
+        let first = index as usize * LIST_PIECES;
+        let (mut piece, mut within) = (0, offset);
+        while piece < count && within >= self.pieces[first + usize::from(piece)].1 {
+            within -= self.pieces[first + usize::from(piece)].1;
+            piece += 1;
+        }
+        self.cursors[index as usize] = (piece, within);
+    }
+
+    fn next(&mut self, index: u32) -> Option<(*mut c_void, u32)> {
+        let (piece, within) = *self.cursors.get(index as usize)?;
+        if piece >= self.listed[index as usize] {
+            return None;
+        }
+        let (address, len) = self.pieces[index as usize * LIST_PIECES + usize::from(piece)];
+        self.cursors[index as usize] = (piece + 1, 0);
+        Some((address.wrapping_byte_add(within as usize), len - within))
     }
 
     /// The qpair with the fewest commands out, the lowest index among equals. While a record is free, fewer than
@@ -315,6 +369,48 @@ pub(crate) unsafe extern "C" fn complete(arg: *mut c_void, cpl: *const sys::spdk
             return;
         };
         staging.stage(context.index, cpl.__bindgen_anon_1.status_raw);
+    }
+}
+
+/// SPDK calls `reset_list` to set the read position to byte `offset` in the write list identified by `arg`.
+///
+/// # Safety
+///
+/// `arg` is a [`Slots::context`] whose slots are alive. The driver is inside the native call that runs this callback and holds no reference into the staging.
+pub(crate) unsafe extern "C" fn reset_list(arg: *mut c_void, offset: u32) {
+    // SAFETY: `arg` points at a live context, its staging cell is alive, and the driver holds no reference into the cell during the native call.
+    unsafe {
+        let Some(context) = arg.cast::<Context>().as_ref() else {
+            return;
+        };
+        (*(*context.staging).get()).reset(context.index, offset);
+    }
+}
+
+/// On success, `next_piece` stores the address at the read position and the number of bytes remaining in that piece, advances to the next piece, and returns 0. It returns -1 if any pointer argument is null or the cursor identifies no piece.
+///
+/// # Safety
+///
+/// `arg` meets the requirements of [`reset_list`], and `address` and `length` are null or valid for one write each.
+pub(crate) unsafe extern "C" fn next_piece(
+    arg: *mut c_void,
+    address: *mut *mut c_void,
+    length: *mut u32,
+) -> std::ffi::c_int {
+    // SAFETY: `arg` points at a live context whose staging cell the driver leaves unreferenced during the native call, and the null checks precede the two writes.
+    unsafe {
+        let Some(context) = arg.cast::<Context>().as_ref() else {
+            return -1;
+        };
+        if address.is_null() || length.is_null() {
+            return -1;
+        }
+        let Some((piece, len)) = (*(*context.staging).get()).next(context.index) else {
+            return -1;
+        };
+        address.write(piece);
+        length.write(len);
+        0
     }
 }
 

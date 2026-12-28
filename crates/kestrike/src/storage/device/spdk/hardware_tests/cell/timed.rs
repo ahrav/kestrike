@@ -20,6 +20,17 @@ pub(crate) enum Mode {
     Cycle {
         until_us: u64,
     },
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the composed measure, a module of the test build, alone constructs it"
+        )
+    )]
+    Fresh {
+        first: u64,
+        until_us: u64,
+    },
     Open {
         begin_us: u64,
         until_us: Option<u64>,
@@ -30,7 +41,7 @@ impl Mode {
     fn until_us(self) -> Option<u64> {
         match self {
             Self::Closed => None,
-            Self::Cycle { until_us } => Some(until_us),
+            Self::Cycle { until_us } | Self::Fresh { until_us, .. } => Some(until_us),
             Self::Open { until_us, .. } => until_us,
         }
     }
@@ -105,10 +116,19 @@ impl Open {
     }
 }
 
+/// `Mode::Fresh` cycles through nonempty `rows` but assigns a distinct key (`first + next`) to each `next`. `row_at` returns `None` if the sum exceeds `u64::MAX`.
 fn row_at(mode: Mode, rows: &[Row], next: usize) -> Option<Row> {
     match mode {
         Mode::Cycle { .. } if !rows.is_empty() => Some(rows[next % rows.len()]),
-        Mode::Closed | Mode::Cycle { .. } | Mode::Open { .. } => rows.get(next).copied(),
+        Mode::Fresh { first, .. } if !rows.is_empty() => {
+            let row = rows[next % rows.len()];
+            let key = first.checked_add(u64::try_from(next).ok()?)?;
+            let request = Request { key, ..row.request };
+            Some(Row { request, ..row })
+        }
+        Mode::Closed | Mode::Cycle { .. } | Mode::Fresh { .. } | Mode::Open { .. } => {
+            rows.get(next).copied()
+        }
     }
 }
 
@@ -148,6 +168,8 @@ pub(crate) fn run(
 }
 
 /// `counted` runs the loop that [`run`] documents and returns its [`Turns`] beside the `end_us`. The loop calls `Ops::found` once per turn, between `Ops::poll` and `Ops::settle`. A busy turn's time holds that poll, the settle behind it and the starts that follow, up to the next reading ahead of a poll or the loop's last reading. The first turn begins at the reading ahead of the loop's first poll, behind the starts that precede it.
+///
+/// The loop hands `Ops::turn` the reading ahead of each poll. An operation that `Ops::start` accepted takes its `start_us` from `Ops::begins`, which answers the reading ahead of the start unless the implementation states a later instant; a row of a section with no origin takes that instant as its `intended_us` too.
 pub(crate) fn counted(
     ops: &mut impl Ops,
     clock: &mut impl FnMut() -> Option<u64>,
@@ -163,10 +185,10 @@ pub(crate) fn counted(
             .get(request.class)
             .map_or(0, |class| class.body as u64)
     };
-    let cycle = matches!(mode, Mode::Cycle { .. });
+    let cycle = matches!(mode, Mode::Cycle { .. } | Mode::Fresh { .. });
     let origin = match mode {
         Mode::Open { begin_us, .. } => Some(begin_us),
-        Mode::Closed | Mode::Cycle { .. } => None,
+        Mode::Closed | Mode::Cycle { .. } | Mode::Fresh { .. } => None,
     };
     let timely = |at: u64| match at >= bounds.cut_us {
         true => Err(Cut::new(bounds.cut)),
@@ -249,7 +271,9 @@ pub(crate) fn counted(
                 "replay-behind: {} reached its cutoff {until} with {rows} rows unstarted that were due {slack} us or more before it",
                 bounds.phase
             ))),
-            (None, Mode::Cycle { until_us }) if at >= until_us => Ok(end_us.max(until_us)),
+            (None, Mode::Cycle { until_us } | Mode::Fresh { until_us, .. }) if at >= until_us => {
+                Ok(end_us.max(until_us))
+            }
             (None, _) => Ok(end_us),
         }
     };
@@ -287,9 +311,10 @@ pub(crate) fn counted(
                 break;
             }
             next += usize::from(taped);
+            let own = taped && origin.is_none();
             let flight = Flight {
                 id,
-                intended_us: match taped && origin.is_none() {
+                intended_us: match own {
                     true => start_us,
                     false => intended_us,
                 },
@@ -315,7 +340,15 @@ pub(crate) fn counted(
                 None => {
                     (accepted, barren) = (true, None);
                     writes += usize::from(request.op != Op::Get);
-                    flights.push(flight);
+                    let begins_us = ops.begins(id, start_us);
+                    flights.push(Flight {
+                        intended_us: match own {
+                            true => begins_us,
+                            false => flight.intended_us,
+                        },
+                        start_us: begins_us,
+                        ..flight
+                    });
                 }
             }
         }
@@ -330,6 +363,7 @@ pub(crate) fn counted(
             let end_us = closed(at, last, (ids, next), accepted)?;
             return Ok((end_us, Turns { hits, ..turns }));
         }
+        ops.turn(at);
         ops.poll();
         open.polled(at, ops.found(), &mut turns);
         if let Some(failure) = ops.failed() {
@@ -357,6 +391,9 @@ pub(crate) fn counted(
             let cut = finish(flight, outcome, ended_us, &mut answers)?;
             last = last.max(Some(ended_us));
             unfilled = unfilled.or(cut);
+        }
+        if let Some(ended) = ops.ended() {
+            return Err(Cut::new(ended));
         }
         at = unspent(ranked(settled?, unfilled)?, barren)?;
     }

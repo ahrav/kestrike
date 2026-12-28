@@ -126,7 +126,7 @@ fn drive(
         let last = samples.iter().map(|sample| sample.end_us).max();
         let last = last.unwrap_or(now.get());
         let expected = match mode {
-            Mode::Cycle { until_us } => last.max(until_us),
+            Mode::Cycle { until_us } | Mode::Fresh { until_us, .. } => last.max(until_us),
             Mode::Closed | Mode::Open { .. } => last,
         };
         assert_eq!(
@@ -243,6 +243,25 @@ fn a_closed_loop_fills_its_slots_and_a_cycle_ends_at_its_instant() {
         [1_000, 1_300, 1_600, 1_900, 2_200],
         "each pair starts as the pair before it ends, up to the end"
     );
+}
+
+#[test]
+fn a_fresh_cycle_starts_each_place_as_a_key_of_its_own_and_ends_at_its_instant() {
+    let rows: Vec<Row> = (0..3).map(|key| row(None, Op::Fill, key)).collect();
+    let mode = Mode::Fresh {
+        first: 700,
+        until_us: 1_500,
+    };
+    let (ended, samples, most) = ran(&rows, mode, bounds(2), &[]);
+    assert_eq!((ended, most), (Ok(()), 2));
+    assert!(samples.len() > 2 * rows.len(), "the section repeats");
+    let mut keys: Vec<u64> = samples.iter().map(|sample| sample.key).collect();
+    keys.sort_unstable();
+    let named: Vec<u64> = (700..700 + samples.len() as u64).collect();
+    assert_eq!(keys, named, "each start names the next key past the first");
+    let filled = |sample: &Sample| (sample.op, sample.outcome) == (Op::Fill, Outcome::Acked);
+    assert!(samples.iter().all(filled));
+    assert!(samples.iter().all(|sample| sample.start_us < 1_500));
 }
 
 /// With one slot and 10 µs between due times, each successive row starts at or after its predecessor's end with increasing lateness. Its intended time remains `begin_us + offset`.

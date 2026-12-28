@@ -1,4 +1,4 @@
-use super::cell::inputs::Workload;
+use super::cell::inputs::{Reader, Workload};
 use super::cell::json::{self, Field, Value};
 use super::cell::ops::Op;
 use super::cell::phases::Plan;
@@ -26,6 +26,67 @@ pub(super) struct Member {
     pub(super) invalidate_share: Share,
     pub(super) replace_share: Share,
     pub(super) attach_budget: usize,
+    /// The measuring cell's watermark reserves `spare_slots` for a fill phase in addition to one free slot.
+    pub(super) spare_slots: usize,
+}
+
+/// `load` and `reads` select fill phases independently. Selected phases share the `seconds` setting.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Fills {
+    pub(super) load: bool,
+    pub(super) reads: bool,
+    pub(super) seconds: u64,
+}
+
+impl Fills {
+    pub(super) const VARIABLE: &'static str = "FILLS";
+    pub(super) const SECONDS: &'static str = "FILLS_S";
+    pub(super) const RULE: &'static str = "load, reads or load,reads";
+    const SECONDS_RULE: &'static str =
+        "1 to 3600 seconds in digits alone, beside a set KESTRIKE_CELL_FILLS";
+    const SECONDS_UNSET: u64 = 120;
+    const SECONDS_MAX: u64 = 3600;
+
+    /// `named` rejects `KESTRIKE_CELL_FILLS` values outside `load`, `reads`, and `load,reads`. Setting `KESTRIKE_CELL_FILLS_S` requires a selected phase and a digits-only value in `1..=3600`.
+    pub(super) fn named(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Result<Self, String> {
+        let reader = Reader(var);
+        let (load, reads) = match reader.set(Self::VARIABLE)?.as_deref() {
+            None => (false, false),
+            Some("load") => (true, false),
+            Some("reads") => (false, true),
+            Some("load,reads") => (true, true),
+            Some(other) => return Err(Reader::refused(Self::VARIABLE, other, Self::RULE)),
+        };
+        let stated = reader.set(Self::SECONDS)?;
+        let seconds = match (load || reads, stated.as_deref()) {
+            (false, None) => 0,
+            (true, None) => Self::SECONDS_UNSET,
+            (asked, Some(text)) => {
+                let plain = !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+                let seconds = plain.then(|| text.parse::<u64>().ok()).flatten();
+                let inside = |seconds: &u64| asked && (1..=Self::SECONDS_MAX).contains(seconds);
+                seconds
+                    .filter(inside)
+                    .ok_or_else(|| Reader::refused(Self::SECONDS, text, Self::SECONDS_RULE))?
+            }
+        };
+        Ok(Self {
+            load,
+            reads,
+            seconds,
+        })
+    }
+
+    pub(super) fn any(&self) -> bool {
+        self.load || self.reads
+    }
+
+    pub(super) fn words(&self) -> Vec<&'static str> {
+        let words = [(self.load, "load"), (self.reads, "reads")];
+        (words.into_iter())
+            .filter_map(|(asked, word)| asked.then_some(word))
+            .collect()
+    }
 }
 
 /// The bytes a warm attach charges for a coverage table of `keys` entries, one entry a key: slots of
@@ -113,6 +174,7 @@ fn member(field: &Field<'_>) -> Result<Member, String> {
         invalidate_share,
         replace_share,
         attach_budget,
+        spare_slots: 0,
     })
 }
 
@@ -185,7 +247,7 @@ pub(super) fn split(bytes: &[u8]) -> Result<Split, String> {
     }
 }
 
-fn misses(rest: &Value) -> bool {
+fn miss_share(rest: &Value) -> Share {
     let member = |value: &Value, name: &str| match value {
         Value::Object(members) => (members.iter())
             .find(|(key, _)| key == name)
@@ -193,10 +255,19 @@ fn misses(rest: &Value) -> bool {
         _ => None,
     };
     let share = member(rest, "rates").and_then(|rates| member(&rates, "miss_share"));
-    match share {
-        Some(Value::Decimal(token)) => token.bytes().any(|digit| (b'1'..=b'9').contains(&digit)),
-        _ => false,
-    }
+    let digits = match &share {
+        Some(Value::Decimal(token)) => token.strip_prefix("0."),
+        _ => None,
+    };
+    let plain = |digits: &&str| {
+        digits.len() <= SHARE_DIGITS_MAX && digits.bytes().all(|byte| byte.is_ascii_digit())
+    };
+    digits.filter(plain).map_or((0, 1), |digits| {
+        let numerator = digits
+            .bytes()
+            .fold(0, |sum, digit| sum * 10 + u64::from(digit - b'0'));
+        (numerator, 10u64.pow(digits.len() as u32))
+    })
 }
 
 #[derive(Debug)]
@@ -204,7 +275,7 @@ pub(super) struct Composed {
     pub(super) workload: Workload,
     pub(super) member: Member,
     pub(super) sha256: String,
-    misses: bool,
+    miss_share: Share,
 }
 
 impl Composed {
@@ -214,17 +285,15 @@ impl Composed {
             workload: Workload::parse(split.plain.as_bytes())?,
             member: split.member,
             sha256: sha256_of(bytes),
-            misses: misses(&split.rest),
+            miss_share: miss_share(&split.rest),
         })
     }
 
-    pub(super) fn held(&self, plan: &Plan) -> Result<(), String> {
+    fn charged(&self, plan: &Plan) -> Result<[u128; 4], String> {
         let named = |error: String| format!("KESTRIKE_CELL_WORKLOAD: {error}");
-        let planned = watermarked(&plan.shape, false, self.member.retired_units).map_err(named)?;
-        let payload = planned.config.geometry().payload_units();
-        let offered = payload.saturating_sub(planned.config.volume().reserve_units);
-        let record = planned.config.record();
-        let (mut charged, mut weights) = (0u128, 0u128);
+        let (_, bare, _) = plan.shape.plan(false).map_err(named)?;
+        let record = bare.record();
+        let (mut charged, mut weights, mut largest) = (0u128, 0u128, 0u64);
         for (class, &weight) in plan.shape.classes.iter().zip(self.workload.weights()) {
             let geometry = ObjectGeometry::new(class.staged() as u64, &record);
             let units = geometry
@@ -232,21 +301,121 @@ impl Composed {
                 .ok_or_else(|| named("classes: a record past the object limit".to_owned()))?;
             charged += u128::from(units) * u128::from(weight);
             weights += u128::from(weight);
+            largest = largest.max(units);
         }
-        let need = u128::from(plan.population) * charged;
-        if need > u128::from(offered) * weights {
+        let payload = bare.geometry().payload_units();
+        let offered = payload.saturating_sub(bare.volume().reserve_units);
+        Ok([charged, weights, u128::from(largest), u128::from(offered)])
+    }
+
+    pub(super) fn held(&self, plan: &Plan) -> Result<(), String> {
+        let named = |error: String| format!("KESTRIKE_CELL_WORKLOAD: {error}");
+        let [charged, weights, largest, offered] = self.charged(plan)?;
+        let in_flight = u128::from(plan.shape.concurrency) + 1;
+        let room = in_flight * largest;
+        if u128::from(self.member.retired_units) < room {
             return Err(named(format!(
-                "sizes.population_objects: its {} objects charge {} units at the weighted mean of their classes, and a tenure's payload offers {offered}",
+                "composition.retired_units: {} units are below the {room} that rates.concurrency + 1 = {in_flight} objects of the largest class's {largest} units hold",
+                self.member.retired_units
+            )));
+        }
+        watermarked(&plan.shape, false, self.member.retired_units, 0).map_err(named)?;
+        let need = u128::from(plan.population) * charged;
+        if need > offered * weights {
+            let fits = |population: u64| {
+                let mut sized = plan.clone();
+                (sized.population, sized.shape.keys) = (population, population);
+                let fitted = self.charged(&sized);
+                fitted.is_ok_and(|[charged, weights, _, offered]| {
+                    u128::from(population) * charged <= offered * weights
+                })
+            };
+            let (mut low, mut high) = (0, plan.population);
+            while high - low > 1 {
+                let middle = low + (high - low) / 2;
+                match fits(middle) {
+                    true => low = middle,
+                    false => high = middle,
+                }
+            }
+            return Err(named(format!(
+                "sizes.population_objects: its {} objects charge {} units at the weighted mean of their classes, and a tenure's payload offers {offered}: the largest population that fits is {low}",
                 plan.population,
-                need.div_ceil(weights.max(1))
+                need.div_ceil(weights.max(1)),
             )));
         }
         self.roomed(plan)
     }
 
+    fn marked(&self, plan: &Plan) -> Result<super::plan::Watermarked, String> {
+        let Member {
+            retired_units,
+            spare_slots,
+            ..
+        } = self.member;
+        watermarked(&plan.shape, false, retired_units, spare_slots)
+    }
+
+    pub(super) fn spared(&mut self, fills: Fills, concurrency: u32) -> Result<(), String> {
+        let in_flight = usize::try_from(concurrency).ok();
+        let retired = usize::try_from(self.member.retired_units).ok();
+        let spare = (in_flight.zip(retired))
+            .and_then(|(in_flight, retired)| in_flight.checked_add(retired));
+        let uncounted =
+            || "KESTRIKE_CELL_WORKLOAD: the spare slots pass the host's word".to_owned();
+        self.member.spare_slots = match fills.any() {
+            true => spare.ok_or_else(uncounted)?,
+            false => 0,
+        };
+        Ok(())
+    }
+
+    pub(super) fn counted(&self) -> Option<[u64; 4]> {
+        let [population, rows, _] = self.workload.tape_rows();
+        let (share, of) = self.miss_share;
+        let expected = (u128::from(rows) * u128::from(share)).div_ceil(u128::from(of));
+        let expected = u64::try_from(expected).ok()?;
+        let root = rows.isqrt();
+        let above = (root + u64::from(root * root < rows)).checked_mul(4)?;
+        let spare = u64::try_from(self.member.spare_slots).ok()?;
+        let count = population.checked_add(expected)?.checked_add(above)?;
+        Some([count.checked_add(spare)?, expected, above, spare])
+    }
+
+    pub(super) fn planned(&self, plan: &Plan) -> Result<(), String> {
+        let uncounted = || "KESTRIKE_CELL_WORKLOAD: the tape's keys pass 64 bits".to_owned();
+        let [count, expected, above, spare] = self.counted().ok_or_else(uncounted)?;
+        let holds = |keys: u64| {
+            let mut sized = plan.clone();
+            sized.shape.keys = keys;
+            self.attached(&sized)
+        };
+        let Err(refused) = holds(count) else {
+            return Ok(());
+        };
+        let (mut low, mut high) = (plan.population.saturating_add(spare), count);
+        let most = match holds(low) {
+            Err(_) => "none".to_owned(),
+            Ok(()) => {
+                while high - low > 1 {
+                    let middle = low + (high - low) / 2;
+                    match holds(middle) {
+                        Ok(()) => low = middle,
+                        Err(_) => high = middle,
+                    }
+                }
+                low.to_string()
+            }
+        };
+        Err(format!(
+            "{refused}: the input check plans {count} keys, the {} of the population, {expected} expected new keys of the open rows, {above} above them and {spare} spare slots, and the largest count that this plan holds is {most}",
+            plan.population
+        ))
+    }
+
     pub(super) fn attached(&self, plan: &Plan) -> Result<(), String> {
         let named = |error: String| format!("KESTRIKE_CELL_WORKLOAD: {error}");
-        watermarked(&plan.shape, false, self.member.retired_units).map_err(named)?;
+        self.marked(plan).map_err(named)?;
         self.roomed(plan)
     }
 
@@ -272,6 +441,15 @@ impl Composed {
         plan: &Plan,
         tape: &Taped,
         limit: usize,
+    ) -> Result<Plan, String> {
+        self.sized_over(plan, tape, (limit, true))
+    }
+
+    pub(super) fn sized_over(
+        &self,
+        plan: &Plan,
+        tape: &Taped,
+        (limit, restarts): (usize, bool),
     ) -> Result<Plan, String> {
         let [population, rows, _] = self.workload.tape_rows();
         let classes = plan.shape.classes.len();
@@ -318,7 +496,7 @@ impl Composed {
             }
             if row.request.op != Op::Get {
                 let at = at as u64;
-                written += u64::from(at < steady) + u64::from(at < restart);
+                written += u64::from(at < steady) + u64::from(restarts && at < restart);
             }
             let writers = at as u64 + 2;
             if row.request.op == Op::Fill && row.request.version != writers {
@@ -328,7 +506,7 @@ impl Composed {
                 ));
             }
             let new = tape.got(at) && row.request.key == keys;
-            if new && self.misses && weighted(row.request.class) {
+            if new && self.miss_share.0 > 0 && weighted(row.request.class) {
                 keys = keys.saturating_add(1);
             } else if !filled(row) {
                 return Err(format!(
@@ -343,12 +521,17 @@ impl Composed {
             ));
         }
         if written > rows_within(limit) {
+            let spans = match restarts {
+                true => "steady and the restart's span hold",
+                false => "steady holds",
+            };
             return Err(format!(
-                "the tape: steady and the restart's span hold {written} invalidate and replace rows, which at {ROW_BYTES} bytes a row pass the {limit} bytes of {COMPOSED}"
+                "the tape: {spans} {written} invalidate and replace rows, which at {ROW_BYTES} bytes a row pass the {limit} bytes of {COMPOSED}"
             ));
         }
+        let spare = u64::try_from(self.member.spare_slots).unwrap_or(u64::MAX);
         let mut sized = plan.clone();
-        sized.shape.keys = keys;
+        sized.shape.keys = keys.saturating_add(spare);
         Ok(sized)
     }
 }
