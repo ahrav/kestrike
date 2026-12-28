@@ -35,6 +35,9 @@ const USAGE: &str = "kestrike-soak: usage: KESTRIKE_MAPPINGS=<state dir>/mapping
 
 const ACCEPTANCE_USAGE: &str = "kestrike-soak: the device acceptance mode runs with KESTRIKE_DEVICE_ACCEPTANCE=1 and KESTRIKE_MAPPINGS naming the state directory's `mappings` file";
 
+/// What a soak run's own numeric input holds where the run refuses it, behind the input's name on the cause line.
+const NO_NUMBER: &str = "holds no number in decimal digits alone, with no sign and no leading zero";
+
 fn number(value: Option<OsString>, default: u64) -> Option<Given<u64>> {
     let value = match value {
         None => {
@@ -146,19 +149,34 @@ fn ran(run: Run<'_>) -> Ran {
     soak_status(outcome, receipt)
 }
 
+/// The four inputs the soak run reads itself, or the cause line's text for the first of them, in the usage's
+/// order, that the run refuses: a path that is not set, or a number of another form than `number` takes.
+fn taken(
+    read: impl Fn(&'static str) -> Option<OsString>,
+) -> Result<(OsString, OsString, Given<u64>, Given<u64>), String> {
+    let mappings = read("KESTRIKE_MAPPINGS").ok_or("KESTRIKE_MAPPINGS is not set")?;
+    let receipt = read("KESTRIKE_SOAK_RECEIPT").ok_or("KESTRIKE_SOAK_RECEIPT is not set")?;
+    let seconds = number(read("KESTRIKE_SOAK_SECONDS"), 60)
+        .ok_or_else(|| format!("KESTRIKE_SOAK_SECONDS {NO_NUMBER}"))?;
+    if seconds.value == 0 {
+        return Err("KESTRIKE_SOAK_SECONDS is 0, and a run lasts 1 second or more".to_owned());
+    }
+    let seed = number(read("KESTRIKE_SOAK_SEED"), 1)
+        .ok_or_else(|| format!("KESTRIKE_SOAK_SEED {NO_NUMBER}"))?;
+    Ok((mappings, receipt, seconds, seed))
+}
+
 fn soak(
     read: impl Fn(&'static str) -> Option<OsString>,
     revision: Option<&'static str>,
     ran: impl FnOnce(Run<'_>) -> Ran,
 ) -> u8 {
-    let (Some(mappings), Some(receipt), Some(seconds), Some(seed)) = (
-        read("KESTRIKE_MAPPINGS"),
-        read("KESTRIKE_SOAK_RECEIPT"),
-        number(read("KESTRIKE_SOAK_SECONDS"), 60).filter(|seconds| seconds.value > 0),
-        number(read("KESTRIKE_SOAK_SEED"), 1),
-    ) else {
-        complain(USAGE);
-        return 2;
+    let (mappings, receipt, seconds, seed) = match taken(&read) {
+        Ok(taken) => taken,
+        Err(cause) => {
+            complain(format_args!("{USAGE}\nkestrike-soak: cause: {cause}"));
+            return 2;
+        }
     };
     let mappings = Path::new(&mappings);
     if !names_mappings(mappings) {

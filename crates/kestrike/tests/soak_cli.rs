@@ -124,6 +124,81 @@ fn a_zero_second_run_is_a_usage_error_before_the_receipt_exists() {
     assert!(!receipt.exists(), "no receipt for a refused run");
 }
 
+/// A run that one of its four own inputs refuses prints the usage line and, behind it, a cause line that names
+/// the first of the four, in the usage's order, that it refuses. A run that prints the usage line alone, one
+/// that names another refused input than the first, and one that gives the seconds of 0 the line of a number
+/// of another form each fail a row.
+#[test]
+fn a_run_that_its_own_inputs_refuse_names_the_first_refused_input_behind_the_usage_line() {
+    const NO_NUMBER: &str =
+        "holds no number in decimal digits alone, with no sign and no leading zero";
+    const ZERO: &str = "KESTRIKE_SOAK_SECONDS is 0, and a run lasts 1 second or more";
+    /// One input of a row: its name, with the value the row gives it or `None` where the row leaves it unset.
+    type Change<'c> = (&'c str, Option<&'c str>);
+    let dir = scratch("cause");
+    let receipt = dir.join("receipt");
+    let seconds = format!("KESTRIKE_SOAK_SECONDS {NO_NUMBER}");
+    let seed = format!("KESTRIKE_SOAK_SEED {NO_NUMBER}");
+    let rows: [(&[Change<'_>], &str); 11] = [
+        (
+            &[("KESTRIKE_MAPPINGS", None)],
+            "KESTRIKE_MAPPINGS is not set",
+        ),
+        (
+            &[("KESTRIKE_SOAK_RECEIPT", None)],
+            "KESTRIKE_SOAK_RECEIPT is not set",
+        ),
+        (&[("KESTRIKE_SOAK_SECONDS", Some("1h"))], &seconds),
+        (&[("KESTRIKE_SOAK_SECONDS", Some("0600"))], &seconds),
+        (&[("KESTRIKE_SOAK_SECONDS", Some("600 "))], &seconds),
+        (&[("KESTRIKE_SOAK_SECONDS", Some(""))], &seconds),
+        (&[("KESTRIKE_SOAK_SECONDS", Some("0"))], ZERO),
+        (&[("KESTRIKE_SOAK_SEED", Some("0x10"))], &seed),
+        (&[("KESTRIKE_SOAK_SEED", Some("-1"))], &seed),
+        (
+            &[
+                ("KESTRIKE_SOAK_RECEIPT", None),
+                ("KESTRIKE_SOAK_SEED", Some("abc")),
+            ],
+            "KESTRIKE_SOAK_RECEIPT is not set",
+        ),
+        (
+            &[
+                ("KESTRIKE_SOAK_SECONDS", Some("0")),
+                ("KESTRIKE_SOAK_SEED", Some("abc")),
+            ],
+            ZERO,
+        ),
+    ];
+    for (changes, cause) in rows {
+        let mut command = soak_command(&dir.join("mappings"), &receipt, "1");
+        for &(name, value) in changes {
+            match value {
+                Some(value) => command.env(name, value),
+                None => command.env_remove(name),
+            };
+        }
+        let output = command.output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let lines: Vec<&str> = stderr.lines().collect();
+        assert_eq!(output.status.code(), Some(2), "{changes:?}: {stderr}");
+        assert_eq!(lines.len(), 2, "{changes:?}: {stderr}");
+        assert!(
+            lines[0].starts_with("kestrike-soak: usage: KESTRIKE_MAPPINGS="),
+            "{changes:?}: {stderr}"
+        );
+        assert_eq!(
+            lines[1],
+            format!("kestrike-soak: cause: {cause}"),
+            "{changes:?}"
+        );
+        assert!(
+            !receipt.exists(),
+            "{changes:?}: no receipt for a refused run"
+        );
+    }
+}
+
 #[test]
 fn each_invalid_input_exits_2_on_a_line_that_names_its_bound_ahead_of_the_owner_lock() {
     let dir = scratch("bounds");
@@ -990,7 +1065,8 @@ fn the_soak_run_exits_2_on_its_usage_mappings_and_error_lines_when_standard_erro
                 "KESTRIKE_CLOCK_ERROR_US=<microseconds, 0 or more> [KESTRIKE_SOAK_SECONDS=<seconds, 1 or more; 60>] ",
                 "[KESTRIKE_SOAK_SEED=<number; 1>] [KESTRIKE_ALLOW_NO_IOMMU=1] kestrike-soak, or ",
                 "KESTRIKE_DEVICE_ACCEPTANCE=1 KESTRIKE_MAPPINGS=<state dir>/mappings [KESTRIKE_ALLOW_NO_IOMMU=1] ",
-                "kestrike-soak\n"
+                "kestrike-soak\n",
+                "kestrike-soak: cause: KESTRIKE_MAPPINGS is not set\n"
             ),
         ),
         (
