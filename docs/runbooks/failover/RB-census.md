@@ -543,8 +543,9 @@
 - **Expected invariant:** the shards past the cap run without a standby, in a named state.
 - **Timeout:** none.
 - **Deviation:** `{config}` holds no `population_cap`: nobody chose this cap. A shard was added behind the unit's
-  start, and step 3 applies. To keep that cap, write it as `population_cap` ahead of the unit's next start, which
-  takes the directory's count otherwise.
+  start, and step 3 applies. To keep that cap, write it as `population_cap` by the copy, the proposed file, the
+  locks and the rename of step 3, with no restart, ahead of the unit's next start, which takes the directory's
+  count otherwise.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** step 3.
 - **Evidence:** the decision.
