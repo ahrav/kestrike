@@ -228,6 +228,20 @@ back to back. On an NVMe device a unit comes each 40,960 nanoseconds, and
 each 20,480 while the journal presses, so the two counts are 10,009,740 and
 60,058,563.
 
+On an EBS volume and on a rotating disk the same pace bounds the fills
+beside a pass. A tenure holds at most 42,577
+publications ([How a tenure ends](#how-a-tenure-ends)), past that room each
+PUT ends failed until the tenure rolls, and a roll starts only while no pass
+runs (`Duties::roll_starts` in `crates/kestrike/src/host/duties_roll.rs`).
+So the fills past the room fail until a pass that is open at the room's end
+settles. A pass spans as many publications of the room as arrive in its
+time, and it spans half the room, 21,288 publications, from that count over
+the pass's time: 893 fills a second at 8,000,000 keys, whose pass takes
+23.8 s. From that rate on, every pass that starts in the second half of the
+room is still open at the room's end. The figure is arithmetic over the
+plan's values, and no run on a drive or on a simulated device stands behind
+it.
+
 A requested exit takes the time of the passes it meets, and its cap of 10
 seconds counts from the request's receipt (`Duties::roll_start` and
 `publication_stands` in `crates/kestrike/src/host/duties_roll.rs`):
@@ -245,12 +259,13 @@ seconds counts from the request's receipt (`Duties::roll_start` and
 So a request ends inside its cap where the units that the pass under way
 has left, and the units of one pass more behind a cut outside that reach,
 are written inside 10 seconds, beside the walk of the pool's slots. Above
-the first count a pass's paced writes alone take longer, so a request
-received at such a pass's start ends `resumed-deadline`. An operator reads
-that status in the owner's `entries.exit.status` and sends the request
-again: the second request takes the pass that the first left running, or
-its checkpoint, and a wave halts `resumed-twice` where the second resumes
-too ([RB-wave step 6](runbooks/failover/RB-wave.md#step-6-resume);
+the first count of its device kind a pass's paced writes alone take longer,
+so a request received at such a pass's start ends `resumed-deadline`. An
+operator reads that status in the owner's `entries.exit.status` and sends
+the request again: the second request takes the pass that the first left
+running, or its checkpoint, and a wave halts `resumed-twice` where the
+second resumes too
+([RB-wave step 6](runbooks/failover/RB-wave.md#step-6-resume);
 [RB-handoff step 2](runbooks/failover/RB-handoff.md#step-2-request-the-handoff)
 gives the time a request needs).
 
@@ -267,30 +282,16 @@ its fills open. Under the same journal a request waited 4.7 s for the pass
 under way, stopped fills for 5.3 s inside its own pass and ended
 `resumed-deadline`; the request sent again at that resume ended planned
 4.8 s later with no further pass, 14.8 s from the first. So under the
-first count each request that ran ended inside its cap, and above it a
-request ends where no pass is owed or the pass's rest fits; where it does
-not, the shard goes on and the second request ends it. The start behind
-each exit opened warm,
-and so did the start behind a kill of the owner at a resume and inside an
-exit's own pass: it read the checkpoint that the record named and at most
-the delta region's blocks. No device ran these rows, the journal's blocks
-were appended with no fill behind them in all but one run, and the plan's
-cases run a serve turn of 100 microseconds, which adds 2.4 s of walk to a
-pass at 8,000,000 keys.
-
-On an EBS volume and on a rotating disk the same pace bounds the fills
-beside a pass. A tenure holds at most 42,577
-publications ([How a tenure ends](#how-a-tenure-ends)), past that room each
-PUT ends failed until the tenure rolls, and a roll starts only while no pass
-runs (`Duties::roll_starts` in `crates/kestrike/src/host/duties_roll.rs`).
-So the fills past the room fail until a pass that is open at the room's end
-settles. A pass spans as many publications of the room as arrive in its
-time, and it spans half the room, 21,288 publications, from that count over
-the pass's time: 893 fills a second at 8,000,000 keys, whose pass takes
-23.8 s. From that rate on, every pass that starts in the second half of the
-room is still open at the room's end. The figure is arithmetic over the
-plan's values, and no run on a drive or on a simulated device stands behind
-it.
+NVMe device's first count each request that ran ended inside its cap, and
+above it a request ends where no pass is owed or the pass's rest fits;
+where it does not, the shard goes on and the operator sends the request
+again, which ended it in the row that ran. The start behind each exit
+opened warm, and so did the start behind a kill of the owner at a resume
+and inside an exit's own pass: it read the checkpoint that the record named
+and at most the delta region's blocks. No device ran these rows, the
+journal's blocks were appended with no fill behind them in all but one run,
+and the plan's cases run a serve turn of 100 microseconds, which adds 2.4 s
+of walk to a pass at 8,000,000 keys.
 
 Every host that owns or stands by for a volume states the same
 `engine_bytes`: a standby whose file omits the key refuses a sizing past
