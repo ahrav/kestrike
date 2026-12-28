@@ -9,6 +9,7 @@ use crate::tools::measure_pair::object;
 const RATE_BARS: [(&str, f64); 2] = [("0.90", 0.90), ("0.95", 0.95)];
 const LATENCY_BARS: [(&str, f64); 1] = [("1.10", 1.10)];
 const DRIVE_BOUND: f64 = 0.95;
+const SERVED: f64 = 0.95;
 const BUSY_SHARE: f64 = 0.9;
 const ROUNDING: f64 = 1e-9;
 const PRINTED: f64 = 1e6;
@@ -154,8 +155,8 @@ impl Judged {
 
     fn reads(&self, figure: Figure) -> Result<(Vec<Read>, Option<[Interval; 2]>), Refusal> {
         let reads = self.whole.iter().map(|at| self.read(figure, *at));
-        let reads = reads.collect::<Result<Option<Vec<_>>, _>>();
-        let reads = reads.map_err(unread)?;
+        let reads = reads.collect::<Result<Vec<_>, _>>().map_err(unread)?;
+        let reads = reads.into_iter().collect::<Option<Vec<_>>>();
         let reads = reads.filter(|_| self.unjudged.is_none());
         let reads = reads.unwrap_or_default();
         let ratios = |ratio: fn(&Read) -> f64| reads.iter().map(ratio).collect::<Vec<_>>();
@@ -168,7 +169,7 @@ impl Judged {
         let (mut busy, mut span) = (0.0, 0.0);
         for at in &self.whole {
             let cache = self.sides(*at).1;
-            if cache.busy.len() < cache.side.record.count("owners")? {
+            if cache.busy.len() != cache.side.record.count("owners")? {
                 return Ok(None);
             }
             for line in &cache.busy {
@@ -254,13 +255,35 @@ fn decimal(value: Option<f64>) -> String {
     or_null(value.map(|value| format!("{value:.6}")))
 }
 
+impl Judged {
+    fn barred(&self, figure: Figure) -> Result<Vec<String>, Refusal> {
+        if !matches!(figure, Figure::Latency { .. }) {
+            return Ok(Vec::new());
+        }
+        let road = self.ceiling.settings.get("road") == "kernel";
+        let road = road.then(|| {
+            "kernel road: the raw side's latency holds the time of the kernel's road, and not the \
+             drive's alone"
+                .to_owned()
+        });
+        let delivered = self.reads(Figure::Delivered)?.1.map(|[held, _]| held.low);
+        let short = delivered.filter(|low| *low < SERVED - ROUNDING);
+        let short = short.map(|low| {
+            format!("load not served: the bound of delivered is {low:.4}, under {SERVED}")
+        });
+        Ok(road.into_iter().chain(short).collect())
+    }
+}
+
 fn row(judged: &Judged, figure: Figure, limit: &str) -> Result<String, Refusal> {
     let (reads, interval) = judged.reads(figure)?;
     let bars: &[(&str, f64)] = match figure {
         Figure::Latency { .. } => &LATENCY_BARS,
         Figure::Rate | Figure::Delivered => &RATE_BARS,
     };
-    let word = |bar: f64| interval.map_or("no verdict", |held| state(figure, held, bar));
+    let mut barred = judged.barred(figure)?;
+    let stands = interval.filter(|_| barred.is_empty());
+    let word = |bar: f64| stands.map_or("no verdict", |held| state(figure, held, bar));
     let states = bars.iter().map(|(name, bar)| {
         let of = if word(*bar) == "met" && judged.trial() {
             ", of a trial"
@@ -270,8 +293,8 @@ fn row(judged: &Judged, figure: Figure, limit: &str) -> Result<String, Refusal> 
         (*name, quoted(&format!("{}{of}", word(*bar))))
     });
     let bound = interval.map(|[held, _]| match figure {
-        Figure::Latency { .. } => (held.high * PRINTED - ROUNDING).ceil() / PRINTED,
-        Figure::Rate | Figure::Delivered => (held.low * PRINTED + ROUNDING).floor() / PRINTED,
+        Figure::Latency { .. } => ((held.high - ROUNDING) * PRINTED).ceil() / PRINTED,
+        Figure::Rate | Figure::Delivered => ((held.low + ROUNDING) * PRINTED).floor() / PRINTED,
     });
     let rates: Vec<f64> = reads.iter().map(|read| read.cache).collect();
     let rated = figure == Figure::Rate && !rates.is_empty();
@@ -287,7 +310,8 @@ fn row(judged: &Judged, figure: Figure, limit: &str) -> Result<String, Refusal> 
     let empty = interval
         .is_none()
         .then_some("a pair holds no request of this figure");
-    let unjudged = judged.unjudged.as_deref().or(empty);
+    barred.splice(..0, judged.unjudged.as_deref().or(empty).map(str::to_owned));
+    let unjudged = (!barred.is_empty()).then(|| barred.join("; "));
     Ok(members([
         ("commit", quoted(&series.commit)),
         ("executable_sha256", quoted(&series.executable)),
@@ -314,7 +338,7 @@ fn row(judged: &Judged, figure: Figure, limit: &str) -> Result<String, Refusal> 
         ("counted_s", decimal(judged.counted_s()?)),
         ("intended_ratio", decimal(intended.map(|held| mean(&held)))),
         ("journal", judged.stated("journal")),
-        ("unjudged", or_null(unjudged.map(quoted))),
+        ("unjudged", or_null(unjudged.as_deref().map(quoted))),
     ]))
 }
 

@@ -12,8 +12,11 @@ const WRITE_THROUGH: &str = "write through";
 const FILL_SHARE: f64 = 0.999;
 const OFFERED_WITHIN: f64 = 0.01;
 const AS_FOUND: &str = "as-found";
+const UNSTATED: &str = "unstated";
 pub(super) const UNPACED: &str = "unpaced";
 pub(super) const OFFERED: &str = "offered rate";
+pub(super) const SPREAD: &str = "queue spread";
+const PHASES: [&str; 5] = ["load", "steady", "saturation", "restart", "refill"];
 
 #[derive(Clone)]
 pub(super) struct Settings {
@@ -119,7 +122,10 @@ fn drives(
     });
     let mut items = items.collect::<Result<Vec<_>, String>>()?;
     items.sort_unstable();
-    Ok(items)
+    match items.windows(2).find(|pair| pair[0] == pair[1]) {
+        Some(pair) => Err(format!("{} names {} twice in {list}", doc.name, pair[0])),
+        None => Ok(items),
+    }
 }
 
 pub(super) fn numbered(record: &Doc, kind: &str, list: &str) -> Result<Vec<String>, String> {
@@ -200,17 +206,35 @@ type Read<'r> = &'r dyn Fn(&str) -> Result<String, String>;
 fn place(
     record: &Doc,
     over: impl Fn(Read<'_>) -> Result<String, String>,
-) -> Result<[(&'static str, String); 2], String> {
+) -> Result<[(&'static str, String); 3], String> {
     let road = |path: &str| Ok(record.text(&format!("{path}.road"))?.to_owned());
     let shape = |path: &str| {
         let depth = record.number(&format!("{path}.depth"))?;
         let queues = record.number(&format!("{path}.queues"))?;
         Ok(format!("depth {depth} on {queues} queues"))
     };
-    Ok([("road", over(&road)?), ("rung", over(&shape)?)])
+    let spread = |path: &str| {
+        let serial = record.text(&format!("{path}.serial"))?;
+        let own = |at: &usize| record.text(&format!("drives.{at}.serial")) == Ok(serial);
+        let at = (0..record.count("drives")?).find(own);
+        let at = at.ok_or(format!("{} has a rung of no drive it names", record.name))?;
+        let queue = |own: u64| record.number(&format!("drives.{at}.processor_queues.{own}.1"));
+        let queues = 0..record.number(&format!("{path}.queues"))?;
+        let queues = queues.map(queue).collect::<Result<BTreeSet<_>, _>>()?;
+        let odd = queues.iter().filter(|queue| **queue % 2 == 1).count();
+        Ok(format!("{} device queues, {odd} of them odd", queues.len()))
+    };
+    Ok([
+        ("road", over(&road)?),
+        ("rung", over(&shape)?),
+        (SPREAD, over(&spread)?),
+    ])
 }
 
-fn left_out(record: &Doc, settled: &str) -> Result<Option<(&'static str, String)>, String> {
+pub(super) fn left_out(
+    record: &Doc,
+    settled: &str,
+) -> Result<Option<(&'static str, String)>, String> {
     let count = |value: &Value| matches!(value, Value::Integer(_));
     let part = |name: &str| stated(record, &format!("{settled}.{name}"), count);
     Ok(match record.at(settled)? {
@@ -219,7 +243,7 @@ fn left_out(record: &Doc, settled: &str) -> Result<Option<(&'static str, String)
     })
 }
 
-fn burst(seconds: &str, bytes: &str) -> String {
+pub(super) fn burst(seconds: &str, bytes: &str) -> String {
     format!("{seconds} seconds, {bytes} bytes")
 }
 
@@ -251,18 +275,23 @@ pub(super) fn raw(of: String, side: &Side, series: &Series) -> Result<Settings, 
             ))
         }
     };
-    let length = match record.number("length.seconds") {
-        Ok(seconds) => format!("{seconds} seconds"),
-        Err(_) => format!("{} bytes", record.number("length.bytes")?),
+    let whole = |value: &Value| matches!(value, Value::Integer(_));
+    let part = |name: &str| stated(record, &format!("length.{name}"), whole);
+    let (seconds, bytes) = (part("seconds")?, part("bytes")?);
+    let length = match (seconds.as_str(), bytes.as_str()) {
+        (UNSTATED, UNSTATED) => return Err(format!("{} states no length", record.name)),
+        (seconds, UNSTATED) => format!("{seconds} seconds"),
+        (UNSTATED, bytes) => format!("{bytes} bytes"),
+        _ => return Err(format!("{} states two lengths", record.name)),
     };
     let mut held = machine(record, kind)?;
     let own = record.text("condition.name")?;
     let named = match own {
-        AS_FOUND => side.condition.text("condition.name")?,
-        own => own,
+        AS_FOUND => side.condition.text("condition.name")?.to_owned(),
+        own => format!("{own}, which the point made itself"),
     };
     held.extend([
-        ("condition", named.to_owned()),
+        ("condition", named),
         (
             "mix and pattern",
             rungs(&|path| Ok(record.text(&format!("{path}.load"))?.to_owned()))?,
@@ -361,18 +390,35 @@ pub(super) fn cache(of: String, side: &Side, series: &Series) -> Result<Settings
     Ok(Settings { of, held })
 }
 
-pub(super) fn build(of: String, record: &Doc) -> Result<Settings, String> {
+pub(super) fn build(of: String, record: &Doc, kind: &str) -> Result<Settings, String> {
     let owners = |member: &str, form: fn(&Value) -> bool| {
         each(record, "owners", |path| {
             stated(record, &format!("{path}.{member}"), form)
         })
     };
-    let count = |value: &Value| matches!(value, Value::Integer(_));
+    fn count(value: &Value) -> bool {
+        matches!(value, Value::Integer(_))
+    }
     let phases = |value: &Value| match value {
-        Value::Array(phases) => phases.iter().all(is_text),
+        Value::Array(phases) => phases.iter().all(|phase| match phase {
+            Value::Text(phase) => PHASES.contains(&phase.as_str()),
+            _ => false,
+        }),
         value => *value == Value::Text("unstated".to_owned()),
     };
-    let shape = |value: &Value| matches!(value, Value::Object(_));
+    let shape = |value: &Value| match value {
+        Value::Object(held) => held.iter().all(|(_, value)| count(value)),
+        _ => false,
+    };
+    let own = |path: &str| {
+        let part = |name: &str, form| stated(record, &format!("{path}.{name}"), form);
+        let (asked, held) = (
+            part("queue.pairs_requested", count)?,
+            part("queue.pairs", count)?,
+        );
+        let selected = part("shape_selected", |value| matches!(value, Value::Bool(_)))?;
+        Ok(format!(" asked {asked}, held {held}, selected {selected}"))
+    };
     let selected = |value: &Value| matches!(value, Value::Bool(_));
     let held = [
         ("commit", record.text("commit")?.to_owned()),
@@ -385,6 +431,10 @@ pub(super) fn build(of: String, record: &Doc) -> Result<Settings, String> {
         ("shape selected", owners("shape_selected", selected)?),
         ("queue pairs asked", owners("queue.pairs_requested", count)?),
         ("queue pairs", owners("queue.pairs", count)?),
+        (
+            "each owner",
+            drives((record, kind), "owners", own)?.join("; "),
+        ),
     ];
     Ok(Settings {
         of,
