@@ -2334,16 +2334,18 @@ fn a_nomination_a_returned_owner_a_changed_record_and_a_new_loop_each_start_the_
             let others: Vec<Host> = hosts
                 .filter(|host| ![owner, standby].contains(host))
                 .collect();
-            direct(cell, 2, &others);
             for &other in &others {
-                list(cell, other, InstanceState::Terminated);
+                cell.lose(other.get());
             }
             let unreachable = (ShardState::Protected, Some(Blocker::QuorumUnreachable));
-            assert_eq!(state_of(surveyed(cell).plan(), 1), unreachable);
+            let cut = (0..40).any(|_| state_of(cell.tick().0.plan(), 1) == unreachable);
+            assert!(cut, "the standby's probers read lost");
             for &other in &others {
                 list(cell, other, InstanceState::Running);
+                cell.silent.retain(|silent| *silent != other.get());
             }
-            cell.tick();
+            let back = (0..4).any(|_| state_of(cell.tick().0.plan(), 1) != unreachable);
+            assert!(back, "the standby's probers answer again");
         }),
     ];
     for (name, act) in acts {
