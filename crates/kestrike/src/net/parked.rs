@@ -85,8 +85,9 @@
 //!   checks the width against `peer_followers` and against the floor of
 //!   [`OwnerError::ReplyRing`](super::OwnerError::ReplyRing), and nothing
 //!   of the drain. The width: a peer's ring holds at least the
-//!   answers of the GETs one peer may park beside the refusals, replays and
-//!   PUT replies that peer's frames in one receive step can draw
+//!   answers of the GETs one peer may park beside the refusals, replays,
+//!   PUT replies and answers of waiting reads that peer's frames in one
+//!   receive step can draw
 //!   (`ServeConfig::replies` against `peer_followers`). With joins on,
 //!   start refuses a ring below `peer_followers`, by
 //!   [`OwnerError::ParkedAnswers`](super::OwnerError::ParkedAnswers) where
@@ -225,14 +226,16 @@ pub struct FollowConfig {
     /// A peer's reply ring (`ServeConfig::replies`) holds at least the
     /// answers of the GETs one peer may park, one PARKED answer each in a
     /// receive step that starts with the ring empty, beside the refusals,
-    /// replays and PUT replies that peer's frames in the step can draw. With
+    /// replays, PUT replies and answers of waiting reads that peer's frames
+    /// in the step can draw. With
     /// joins on, start refuses a ring below this cap, by
     /// `OwnerError::ParkedAnswers` where no earlier check of its order
     /// refuses first: the answers of that many parked GETs alone overfill
     /// such a ring. The refusal holds also where another bound, the
     /// owner's `followers` or the peer's request share, keeps a peer's
     /// parked GETs below this cap. Of those other replies start checks the
-    /// room for one reply of each PUT the peer may hold, by
+    /// room for one reply of each PUT the peer may hold and for answers of
+    /// its waiting reads, by
     /// `OwnerError::ReplyRing`; it checks neither the entries that emptied
     /// answers keep until the ring's head passes them nor the ring's drain.
     pub peer_followers: u32,
