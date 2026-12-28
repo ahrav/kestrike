@@ -2256,9 +2256,13 @@ fn full_device() -> std::fs::File {
 /// its module answered from a command line the entry refused. For each of the five lab words in its full
 /// form over a configuration that a relative path names, which the loader refuses ahead of any open, it is
 /// again that status and, behind the lab line, the word's own line on the refused configuration and no
-/// other: the entry hands the word's module the whole command line. The answer to `run` sets the
+/// other: the entry hands the word's module the whole command line. The form of `run` is sent once more
+/// with the two words a supervisor adds behind it, `--status-fd 0`: a standard stream's number is no status
+/// descriptor, which the run refuses ahead of its configuration, so the answer's line is the descriptor's
+/// refusal, and an entry that handed the module of `run` the words without those two would answer the
+/// configuration's. The answer to `run` sets the
 /// process's quiet panic hook, so the child takes the default hook back ahead of the assertions on those
-/// five, which then print. The lab line is put
+/// six, which then print. The lab line is put
 /// together here from the entry's own words and the pair of the build's digests, since the closed-gates
 /// rule lets no source outside its list state the lab cfg's name; the lane's start of the built program
 /// holds that line's words and the pair's form. With the full device in standard error's place, held to
@@ -2285,20 +2289,24 @@ fn unanswered() {
     let run: Vec<&str> = std::iter::once("run")
         .chain(line(Path::new("relative.conf"), "1", "none"))
         .collect();
-    let forms: [&[&str]; 5] = [
-        &["init", "--config", "relative.conf"],
-        &["reset", "--config", "relative.conf"],
-        &["supervise", "--config", "relative.conf"],
-        &["status", "--config", "relative.conf"],
-        &run,
+    let relayed: Vec<&str> = run.iter().copied().chain(["--status-fd", "0"]).collect();
+    let unloaded = "the configuration is refused: File(Relative)";
+    let forms: [(&[&str], &str); 6] = [
+        (&["init", "--config", "relative.conf"], unloaded),
+        (&["reset", "--config", "relative.conf"], unloaded),
+        (&["supervise", "--config", "relative.conf"], unloaded),
+        (&["status", "--config", "relative.conf"], unloaded),
+        (&run, unloaded),
+        (
+            &relayed,
+            "the status descriptor is refused: a status descriptor stands above the standard streams",
+        ),
     ];
-    let answers = forms.map(|form| answered_over_a_pipe(&words(form)));
+    let answers = forms.map(|(form, _)| answered_over_a_pipe(&words(form)));
     drop(std::panic::take_hook());
-    for (form, answer) in forms.into_iter().zip(answers) {
+    for ((form, said), answer) in forms.into_iter().zip(answers) {
         let word = form[0];
-        let refused = format!(
-            "{lab_line}kestrike-owner: {word}: the configuration is refused: File(Relative)\n"
-        );
+        let refused = format!("{lab_line}kestrike-owner: {word}: {said}\n");
         assert_eq!(answer, (Some(2), refused), "{form:?}");
     }
     let full = full_device();
