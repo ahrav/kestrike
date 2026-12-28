@@ -423,6 +423,8 @@ mod lock_state_path_tests;
 mod mappings;
 #[cfg(test)]
 pub(crate) mod mappings_tests;
+#[cfg(test)]
+mod marked_directory_tests;
 mod metadata;
 #[cfg(test)]
 mod metadata_tests;

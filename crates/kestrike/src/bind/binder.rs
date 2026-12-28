@@ -50,6 +50,7 @@ use std::thread;
 use std::time::Duration;
 
 use super::behind_open::Opened;
+use super::boot_mark::BootMarkRefusal;
 use super::checkpoint;
 use super::count::recount;
 use super::eni::{
@@ -304,6 +305,7 @@ pub enum BindError {
     RecordChanged {
         state_dir: PathBuf,
     },
+    Marked(BootMarkRefusal),
     /// The state directory holds an entry under the mappings record's name
     /// that is no symbolic link, and the requested bind was not performed:
     /// the refusal comes ahead of every check of a device and of every
@@ -435,6 +437,7 @@ impl fmt::Display for BindError {
                 let state_dir = escaped_path(state_dir);
                 write!(f, "RecordChanged {{ state_dir: \"{state_dir}\" }}")
             }
+            Self::Marked(refusal) => write!(f, "Marked: {refusal}"),
             Self::AlreadyBound {
                 state_dir,
                 requested_volume,
@@ -1184,6 +1187,12 @@ fn level_refused(refused: Untrusted) -> io::Error {
 }
 
 impl<K: Kernel> Binder<K> {
+    fn unmarked(&self, lock: &OwnerLock) -> Result<(), BindError> {
+        let boot = self.host.shown_instance_and_boot().map(|(_, boot)| boot);
+        lock.unmarked_boot(boot.as_deref())
+            .map_err(BindError::Marked)
+    }
+
     fn state(&self, bdf: &str) -> DeviceState {
         DeviceState {
             bdf: bdf.to_owned(),
@@ -1621,7 +1630,8 @@ impl<K: Kernel> Binder<K> {
         match checkpoint::step("owner", "", || OwnerLock::acquire(&self.state_dir)) {
             Ok(mut lock) => {
                 let kept = lock.take_kept();
-                let bound = self.bound(request, &lock, None, &read, &asked);
+                let unmarked = self.unmarked(&lock);
+                let bound = unmarked.and_then(|()| self.bound(request, &lock, None, &read, &asked));
                 drop(lock);
                 (bound, kept, read.take(), asked.take())
             }
@@ -1647,7 +1657,8 @@ impl<K: Kernel> Binder<K> {
         match checkpoint::step("owner", "", || OwnerLock::acquire(&self.state_dir)) {
             Ok(mut lock) => {
                 let kept = lock.take_kept();
-                let bound = self.bound_over(request, &lock, &read, &asked);
+                let unmarked = self.unmarked(&lock);
+                let bound = unmarked.and_then(|()| self.bound_over(request, &lock, &read, &asked));
                 drop(lock);
                 (bound, kept, read.take().classes(), asked.take())
             }
@@ -2905,6 +2916,9 @@ impl<K: Kernel> Binder<K> {
         match checkpoint::step("owner", "", || OwnerLock::acquire(&self.state_dir)) {
             Ok(mut lock) => {
                 let kept = lock.take_kept();
+                if let Err(marked) = self.unmarked(&lock) {
+                    return (Err(marked), kept);
+                }
                 let read = checkpoint::step("readRecord", "", || lock.mappings_digested());
                 let looked = || lock.directory().link_metadata(OsStr::new(MAPPINGS_NAME));
                 let unrecorded = |error: &io::Error| error.kind() == io::ErrorKind::NotFound;
