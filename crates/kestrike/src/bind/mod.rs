@@ -541,9 +541,10 @@ pub use binder::SESSION_SPAN;
 #[cfg(any(test, kestrike_lab))]
 pub(crate) use binder::private_canonical_outside_proc;
 pub use binder::{
-    BindError, BindRequest, Binder, DeviceState, EarlierBoot, EarlierRecord, EniRequest, PathFault,
-    RELEASE_SCOPE, Rebound, Released, StateDirFault, StateDirRefusal, VfioPosture, admit_state_dir,
-    escaped_path, make_state_dir, mappings_path, prepare_state_dir, private_state_dir, shell_word,
+    BindError, BindRequest, Binder, DeviceState, EarlierBoot, EarlierRecord, EniRequest,
+    OtherRecord, PathFault, RELEASE_SCOPE, Rebound, Released, StateDirFault, StateDirRefusal,
+    VfioPosture, admit_state_dir, escaped_path, make_state_dir, mappings_path, prepare_state_dir,
+    private_state_dir, shell_word,
 };
 #[cfg(test)]
 pub(crate) use binder::{OPENED, STAND_IN_TYPE};
@@ -597,7 +598,9 @@ pub(crate) use mappings::{
 };
 pub(crate) use mappings::{Unconfirmed, Unlooked, Unsynced};
 pub use metadata::{Answered, ENDPOINT, Imds, LIMITS, Limits, Metadata};
-pub use owner_budgets::{BudgetsRefusal, OwnerBudgets};
+#[cfg(any(test, feature = "measure"))]
+pub(crate) use owner_budgets::node_of;
+pub use owner_budgets::{BudgetsRefusal, NodePages, OwnerBudgets, Running, Seat, Seating};
 pub(crate) use record_create::Taken;
 pub use record_reads::{Asked, Sysfs, bounded, record_reads};
 pub use starts::{LEAST_RAN, Lost, PERIOD, Series, Span, WINDOWS, pause, series};

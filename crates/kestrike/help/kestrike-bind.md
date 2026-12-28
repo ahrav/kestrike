@@ -138,8 +138,9 @@ reboot.
 An owner binds its volume and its ENI; a client binds its ENI alone. Each
 `--peer` names a peer's IPv4 address, whose next-hop MAC the bind records.
 Each `--other-state-dir` names another owner's state directory on this
-host; a bind or release of a device its mappings file records refuses
-before any driver write or record change. A read error on such a
+host; a bind or release of a device that its mappings file holds, by
+the rule under `OtherOwner`, refuses before any driver write or record
+change. A read error on such a
 mappings file also fails the bind or release before any driver write.
 For each such directory the kernel must report a local file system type,
 as for the state directory: the tool reads the type on the directory it
@@ -978,7 +979,8 @@ another user than root or writable by others; `Wc(Kernel)`,
 `Wc(Interface(..))`, `Wc(Module(..))` and `Wc(Loaded(..))`; `Posture`;
 `Lock(Kind(WouldBlock))`;
 `Request` for more
-than 65535 peers; `AlreadyBound`; an absent record or `--other-state-dir`
+than 65535 peers; `AlreadyBound`; `OtherOwner`; an absent record or
+`--other-state-dir`
 (`Mappings(Io(..))` of kind `NotFound`) and an `--other-state-dir` that is
 no directory (`Mappings(Format("state directory"))`); a record of another
 format than this build writes (`Mappings(Version)`, and
@@ -1190,7 +1192,9 @@ cut. The run ends in one of three ways:
   entry that a process outside the lock replaced,
   `each name from "<first>" to "<last>" links an entry`, for a staged
   `watermark` `its judgment failed`, with the error,
-  `it holds marks, and the store holds neither a watermark nor a shard record, so the store's next open would start a new watermark`
+  `it holds marks, and the store holds neither a watermark nor a shard record, so the store's next open would start a new watermark`,
+  the same behind `it stands at mode <mode>, so its marks go unread` for a
+  stage at another mode than 0600,
   or `a staged watermark of user <uid>, which the store's sweep judges as that user`,
   or
   `a symbolic link at a name where a soak's receipt check follows a link, under a .legacy name as well`:
@@ -1289,7 +1293,34 @@ text, as in `Lock(Kind(WouldBlock)): operation would block`:
   `Lock(Kind(PermissionDenied))` stands, among others, for a device lock
   directory that its group or other users can reach.
 - `OtherOwner { bdf: .., state_dir: .. }`: the mappings file of that
-  `--other-state-dir` records the device at that address.
+  `--other-state-dir` holds the device of this command at that address.
+  A record of the running boot of this instance holds the device at each
+  address it names. A record of an earlier boot of this instance, where
+  its boot ID and the host's have the kernel's form, holds against a
+  bind the device that carries each serial or ENI ID it names, wherever
+  that device stands, and a bind that names another serial and another
+  ENI ID passes at an address it names. A release passes such a record
+  where it names the release's own serial or ENI ID. Where it names an
+  address of the release for another device, one release is held to
+  that address: a release of a record of the running boot that does
+  not hold what stands there to its own record. It holds a function on
+  `vfio-pci`, a function whose `driver_override` names `vfio-pci`, as a
+  bind that was killed between its driver writes leaves it, a controller
+  on `nvme` that the host shows under the recorded volume's serial, and
+  a function on `ena`, where it restores only under the recorded MAC;
+  and with `--volume` and `--detached` it writes nothing at the
+  controller's address. It refuses at an empty address, for a function
+  under another override on no driver or on any other driver, and for a
+  controller on `nvme` that the host does not show under that serial. A
+  release that clears a record of an earlier boot passes each record of
+  an earlier boot, and refuses for a record of the running boot only
+  where that record names its own serial or ENI ID at its own address:
+  it passes one that names its address for another device. Every
+  other record, as one of another instance, holds the device at each
+  address it names. The `cause:` line names the record, its boot and
+  what it names, and the `remedy:` line names what opens the way. Where
+  a directory of `--other-state-dir` holds a record and the host's
+  instance ID or boot ID cannot be read, the refusal is `Host`.
 - `RecordChanged { state_dir: .. }`: a lookup of that
   `--other-state-dir`'s record found an entry, and its read found none.
 - `AlreadyBound: a mappings record exists in "<state-dir>"; the requested bind of volume "<volume>" was not performed`,
@@ -1525,9 +1556,9 @@ exits 0. The bind then runs in that directory as a first bind does. The
 release takes the state directory's lock, whose taking removes a whole or
 empty staging file of the directory's records as for every bind and
 every release that takes the lock, and the lock of each recorded
-device, and refuses a device that the record of an `--other-state-dir`
-names, as every release does: on a host with other owners, give it their
-directories as the bind gives them. A release decides by the record it
+device, and holds each to the record of each `--other-state-dir` as
+the item on `OtherOwner` states: on a host with other owners, give it
+their directories as the bind gives them. A release decides by the record it
 reads under the state directory's lock: where a bind of this boot has put
 its record there since the read that showed the record of the earlier
 boot, the same command restores that record's devices and prints
@@ -1603,9 +1634,11 @@ clear. That look reads the serial of each controller of the host's
 controller listing under a whole `/sys` and answers `not-found` only
 behind all of them. Where a controller carries the recorded serial, the
 release refuses with `Mappings(Boot)` and keeps the record, and its
-cause line names that controller's address, or, where that controller
-fails a later check of the look, the look's end: the volume then stands on
-the host, and a bind with `--earlier-boot` binds it there. Where the
+cause line names that controller's address: the volume then stands on
+the host, and a bind with `--earlier-boot` binds it there. Where that
+controller fails a later check of the look, the cause line says that a
+controller carries the serial and names the look's end, and a bind
+refuses at that check as well. Where the
 look ends otherwise, as under a mount over the controller listing or
 beside a controller whose serial does not read, the release refuses the
 same way and its cause line names the look's end. A controller on
@@ -1646,9 +1679,12 @@ lock it binds as a bind without the option does, with every check, and
 that bind finds each device by its identity: a controller that came back
 at another address binds, and a device that is absent or on another
 driver refuses as at every bind. The consult of another owner's record
-compares addresses, whatever boot that record is of, so a controller that
-came back at an address which the record of an `--other-state-dir` names
-is refused with `OtherOwner`. A state directory that a reboot empties, as
+reads a record of an earlier boot by the serial and the ENI ID it names
+and a record of the running boot by its addresses. So a controller that
+came back at an address which the earlier boot's record of an
+`--other-state-dir` names for another device binds, and a device whose
+serial or ENI ID such a record names is refused with `OtherOwner`
+wherever it stands. A state directory that a reboot empties, as
 each one under `/run` and `/var/run` is, the default among them, holds no
 record behind the reboot, and a bind with the option refuses there for an
 absent record at each boot. A bind with the option reads the record
@@ -1728,7 +1764,8 @@ reaches this far for each kind a bind takes:
   the label that an owner reads at its open, in every build: the mode
   reads no label. A verdict of `accepted` states that
   the four supplies judged the device. It does not state that a build
-  serves it: the soak run opens kind `nvme` alone, and no other
+  serves it: the soak run opens a mapping of either kind where its
+  attach admits the state directory's `authority`, and no other
   shipped program serves either.
 - `hdd` on a directly attached disk (PCI pair `1d0f:cd02`): it judges
   S1, S2 and, of S3, `shared_namespace=`. S4 refuses for want of a

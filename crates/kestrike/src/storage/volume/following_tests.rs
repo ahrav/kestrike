@@ -684,6 +684,111 @@ fn a_segment_longer_than_the_join_that_waits_behind_a_run_holds_the_following_re
     drop((short, long));
 }
 
+#[test]
+fn a_refused_segment_goes_out_behind_no_following_read_at_a_join_of_one_buffer_and_behind_one_as_its_own_command()
+ {
+    for join in [MEDIUM, 0] {
+        let storage = storage_joining(4, 4, join);
+        let arena = arena_sized(BUFFERS, FOLLOWING, 4);
+        let mut scene = Scene::new(&storage, &arena, Row::NetworkHdd, FLAT, FOLLOWING);
+        let small = scene.place(0, SMALL, 1);
+        let (reservation, set) = write_set(&storage, &mut scene.volume, 1);
+        scene.control.clear_capture();
+
+        scene.get(&small);
+        if join > 0 {
+            assert_eq!(offer(&arena, &mut scene, set), Ok(()));
+            assert_eq!(
+                scene.volume.open_runs.len(),
+                1,
+                "premise: the segment joins a run that waits for the tick's flush"
+            );
+            scene.control.refuse_next(super::volume_tests::queue_full());
+        } else {
+            scene.control.refuse_next(super::volume_tests::queue_full());
+            let refused = offer(&arena, &mut scene, set);
+            assert!(
+                matches!(
+                    refused,
+                    Err(Refusal::Device(SubmitRefusal {
+                        reason: RefusalReason::QueueFull,
+                        ..
+                    }))
+                ),
+                "premise: the device refuses the segment's own command: {refused:?}"
+            );
+            assert_eq!(
+                (
+                    scene.volume.open_runs.len(),
+                    scene.volume.write_outstanding(set)
+                ),
+                (0, Some(0)),
+                "premise: the refused segment waits with its caller"
+            );
+        }
+
+        let followed = u64::from(join == 0);
+        scene.run_to(1_000);
+        assert_eq!(
+            (
+                scene.finished.len(),
+                scene.control.accepted(Operation::Write),
+                scene.volume.open_runs.len(),
+                scene.sent()
+            ),
+            (1, 0, usize::from(join > 0), followed),
+            "join {join}: the tick that ends the short read and leaves the segment unwritten"
+        );
+        for turn in 1..=3 {
+            scene.run_to(1_000 + turn);
+            assert_eq!(
+                scene.sent(),
+                followed,
+                "join {join}, turn {turn}: one short read's end sends at most one following read"
+            );
+        }
+        if join == 0 {
+            assert_eq!(
+                offer(&arena, &mut scene, set),
+                Ok(()),
+                "the caller's next offer is accepted beside the following read"
+            );
+        }
+        let capture = scene.control.capture();
+        assert!(!capture.overflow, "premise: the capture holds every event");
+        let submitted: Vec<(Operation, u32)> = (capture.events.iter())
+            .filter_map(|event| match event {
+                Captured::Submitted {
+                    operation, device, ..
+                } => Some((*operation, device.byte_len())),
+                _ => None,
+            })
+            .collect();
+        let segment = (Operation::Write, IO_UNIT as u32);
+        let order = match join {
+            0 => vec![
+                (Operation::Read, SMALL),
+                (Operation::Read, FOLLOWING),
+                segment,
+            ],
+            _ => vec![(Operation::Read, SMALL), segment],
+        };
+        assert_eq!(
+            submitted, order,
+            "join {join}: the commands the device takes, in order"
+        );
+        scene.settle();
+        assert_eq!(
+            (scene.sent(), scene.control.accepted(Operation::Write)),
+            (followed, 1),
+            "join {join}: the following reads that pass the segment"
+        );
+        let progress = scene.volume.write_progress(set).expect("live");
+        assert!(progress.is_ready(), "join {join}: {progress:?}");
+        drop(reservation);
+    }
+}
+
 /// An outstanding following read occupies one of two read-share slots. The volume accepts the first arriving GET's command during its own `read` call, and the GET reads its requested bytes. A second GET waits for a slot.
 #[test]
 fn a_get_that_arrives_while_a_following_read_is_out_is_submitted_by_its_own_call() {

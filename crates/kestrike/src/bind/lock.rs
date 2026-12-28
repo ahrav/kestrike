@@ -1201,8 +1201,8 @@ impl DeviceLock {
 /// made with mode `0o600` by a create that fails where an entry stands by then. Each lock of the directory takes its
 /// lock on the file this returns, so each opens its entry in the checked directory.
 ///
-/// `name` is one path component that is neither `.` nor `..`, as both callers give it: a canonical PCI address with
-/// `.lock`, and [`ROUTE_STEP_LOCK`]. The function joins `name` behind the descriptor's path and judges none of it.
+/// Callers supply a single normal path component as `name`: a canonical PCI address with `.lock`,
+/// [`ROUTE_STEP_LOCK`], or the table's `budgets.lock`.
 ///
 /// # Errors
 ///
@@ -1422,7 +1422,10 @@ impl OverflowUserCause {
     }
 }
 
-/// The refusal an `io::Error` carries from a check of the kernel's overflow user ID. A failed overflow UID read preserves the underlying `io::ErrorKind`. Malformed overflow UID data yields `InvalidData`. A lock owner check yields `PermissionDenied` when the expected owner equals the overflow UID.
+/// The refusal an `io::Error` carries from a check of the kernel's overflow user ID. [`OwnerLock::acquire`],
+/// [`DeviceLock::acquire`] with every other lock of its directory, and each check of a state directory through
+/// `Trusted::read` return it. A failed read of the overflow user ID keeps its `io::ErrorKind`, a malformed text
+/// yields `InvalidData`, and an expected owner that equals the overflow user ID yields `PermissionDenied`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OverflowUserRefusal {
     path: PathBuf,
@@ -1430,7 +1433,8 @@ pub struct OverflowUserRefusal {
 }
 
 impl OverflowUserRefusal {
-    /// `of` returns the refusal carried by `error`, or `None` for other errors. `prepare_state_dir` preserves the refusal by propagating the `Trusted::read` error unchanged.
+    /// `of` returns the refusal carried by `error`, or `None` for other errors. The two `acquire` functions and
+    /// `prepare_state_dir` pass the carrying error on unchanged.
     pub fn of(error: &io::Error) -> Option<Self> {
         let carried = error.get_ref()?.downcast_ref::<Carried>()?;
         Some(carried.refusal.clone())
