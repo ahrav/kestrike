@@ -5271,26 +5271,16 @@ fn a_committed_transfer_keeps_its_slot_until_the_loop_names_and_enrolls_a_standb
 
 /// The report the agent of `record`'s owner seals over `status` on its first turn, as the production reader decodes
 /// it under the agent fixture's key of that owner alone. The cell's directory gives the host another report key, so
-/// the loop's own intake refuses the sealed bytes and [`handed`] puts the decoded report into a survey. The agent
-/// takes the arguments of `agent_on` in the incarnation's tests, which is private to that module.
+/// the loop's own intake refuses the sealed bytes and [`handed`] puts the decoded report into a survey.
 fn reported(record: &ShardRecord, status: crate::host::link::Status) -> HostReport {
-    use crate::failover::arbiter::Partition;
-    use crate::failover::detect::tests::{bounds, clock};
-    use crate::host::agent::tests::{boot_of, directory, keys, reader_key, reporting};
-    use crate::host::agent::{Agent, Inputs, Synced};
+    use crate::failover::detect::tests::clock;
+    use crate::host::agent::tests::{directory, reader_key};
+    use crate::host::agent::{Inputs, Synced};
     use crate::host::duties::STATUS_US;
-    use crate::host::{HostGate, time_namespace::Source};
+    use crate::host::incarnation::tests::agent_on;
     let own = record.owner;
-    let mut agent = Agent::new(
-        (&HostGate::qualified(), &Source::INITIAL),
-        (own, boot_of(own), 1_000),
-        bounds(),
-        keys(own),
-        reporting(own, STATUS_US),
-    )
-    .unwrap();
     let peer = record.standby.expect("the record names a standby");
-    let placement = [own, peer, host(21), host(22)].map(|host| (host, Partition(1)));
+    let (mut agent, placement) = agent_on(own, peer);
     let inputs = Inputs {
         statuses: &[status],
         sync: Some(Synced {
@@ -5390,7 +5380,8 @@ fn seated(record: &ShardRecord) -> Actuated {
 /// and ticks the loop while it reads the shard protected and its gate reads `report` in the owner's place. Behind
 /// those ticks the shard moves to its standby, the target reports its own restart, the host fixture enrolls another
 /// host's pair, and the loop names that host standby. Returns the first round that reads the new standby, with the
-/// count of unreleased actions behind it, where no action is abandoned and no halt stands.
+/// count of unreleased actions behind it. No halt stands behind that round, and the rows the gate then hands on hold
+/// no abandoned action, spent or not.
 fn unreleased_behind(
     record: &ShardRecord,
     id: ExitOperation,
@@ -5437,8 +5428,10 @@ fn unreleased_behind(
         turn_as(&mut cell, moved);
         if let Some(standby) = named {
             assert!(cell.volume(number).enrolled(standby).is_some());
-            let gate = cell.zone.gate().unwrap();
-            assert_eq!((gate.halt(), gate.abandoned().count()), (None, 0));
+            assert_eq!(cell.zone.gate().unwrap().halt(), None);
+            // `Gate::abandoned` skips a spent row, and a transfer abandoned behind its record's move reads spent.
+            let handed = cell.zone.handover().unwrap();
+            assert_eq!(handed.abandoned(), [], "the gate abandoned the transfer");
             cell.clean();
             return (round, unreleased_of(&cell));
         }
