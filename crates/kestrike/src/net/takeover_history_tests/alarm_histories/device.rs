@@ -67,8 +67,6 @@ impl Stall {
     }
 }
 
-type Served<'w> = crate::host::Duties<'w, Shared, crate::storage::store::sim::MemLog, TestPlatform>;
-
 /// C's tenure under its serving duties, with the driver that seals the entry of each status they publish.
 struct Tenure<'t, 'w> {
     serving: &'t mut Serving<'w>,
@@ -248,9 +246,6 @@ fn tenure<R>(
     objects: u8,
     script: impl for<'t, 'w> FnOnce(&mut Tenure<'t, 'w>) -> R,
 ) -> (Driver, R) {
-    use crate::host::duties::capture_tests::policy_bounded;
-    use crate::host::duties::step_tests::NEVER;
-    let host = c_host();
     let mut world = World::new(objects, false);
     world.set_moving_clock(honest(0));
     let fixture = limits();
@@ -263,25 +258,10 @@ fn tenure<R>(
         TAU,
     );
     world.bounds = bounds.expect("a window above its period, deadline and clock error");
-    let mut driver = Driver::new(&world);
-    let (taken, _) = take_over(&world, &mut driver, host, (None, &[]));
-    driver.recovery.complete();
-    let link: &'static crate::host::Link = Box::leak(Box::default());
-    let linked = crate::host::duties::Linked {
-        link,
-        run: crate::host::link::tests::run(1),
-        status_us: STATUS_US,
-        recovery: Some(driver.recovery),
-        ended: None,
-    };
-    let taken = taken.expect("the takeover");
-    let played = serve(
-        &mut world,
-        taken,
-        Source::Named,
-        |world, serving, outcome| {
-            assert_eq!(outcome, MetadataOutcome::Open, "a warm load");
-            let _inline = Inline::set();
+    serve_under_duties(
+        world,
+        (1 << 12, STATUS_US),
+        |world, serving, duties, link, driver| {
             let named = |world: &World| {
                 let record = restart_tests::shard_now_of(&world.records, world.shard);
                 let named = (record.generation, record.owner, record.attempts);
@@ -294,12 +274,6 @@ fn tenure<R>(
                 (registry.entries.clone(), others)
             };
             let ahead = named(world);
-            let log = crate::storage::store::sim::MemLog::default();
-            let client = StoreClient::open(world.records.clone(), log);
-            let periods = super::super::fleet::duty_periods(&world.bounds);
-            let policy = policy_bounded(NEVER, 1 << 12);
-            let client = client.expect("the duties' store client");
-            let duties = capturing_duties(serving, host, client, (periods, policy));
             // The first period starts behind a Report that just renewed the window, so none stands at the device
             // across the driver's first step to a period's start.
             let renewed = |serving: &Serving<'_>| {
@@ -322,9 +296,9 @@ fn tenure<R>(
                 objects: world.objects.iter().map(|object| object.n).collect(),
                 serving,
                 world,
-                duties: duties.linked(linked),
+                duties,
                 link,
-                driver: &mut driver,
+                driver,
                 stall: None,
             };
             let played = script(&mut tenure);
@@ -340,8 +314,7 @@ fn tenure<R>(
             );
             played
         },
-    );
-    (driver, played)
+    )
 }
 
 /// The entries the tenure published while its device stalled, with what it published ahead and behind.
