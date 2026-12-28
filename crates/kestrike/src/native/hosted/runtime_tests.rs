@@ -1497,6 +1497,19 @@ fn budget_s_refusal(cause: &Failure) -> Option<EngineBudgetExceeded> {
     }
 }
 
+/// The end record's word for a refusal at the runtime's memory stage is `Memory`, by its written name. With the whole held at load no short budget of a start reaches that stage, so the case hands the program's own naming a refusal of that stage as the body gives it; the program's case of fetch boxes past the receive pool's data capacity reads `Driver` the same way through a start.
+#[test]
+fn a_refusal_at_the_runtime_s_memory_stage_reads_memory_as_the_end_record_s_word() {
+    let exceeded = EngineBudgetExceeded {
+        limit: 1,
+        used: 1,
+        requested: 1,
+    };
+    let release = Ok(ReleaseReport::default());
+    let refused = StartError::stage(Stage::Memory, Failure::Budget(exceeded), release, vec![]);
+    assert_eq!(super::failed_at(&refused), "Memory");
+}
+
 /// A PART WITH NO SIZE IS ITS STAGE'S TO REFUSE, through a start: a payload pool of no descriptor passes the checks under the value's own public sum, which counts the pool at no byte, and the start is then refused at the payload pool's stage for the count, with no stage failed by the script, behind the ordered release of the stages ahead of it. The scripted stage refuses the count where the native pool's own size function gives none, as the native constructor does; that constructor's refusal is held on the constructor itself. A sum that refused the value at load would end this start as the configuration's, and a start that skipped the pool's stage for the count would come up.
 #[cfg_attr(
     miri,
