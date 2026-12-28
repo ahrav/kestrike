@@ -33,7 +33,7 @@ use crate::storage::record::Crc32c;
 use crate::storage::recovery::delta::{Block, BlockHole, open};
 use crate::storage::recovery::delta_tests::packed_at;
 use crate::storage::store_tests::{client, shard};
-use crate::storage::volume_fixture::{MAINTENANCE_LEN, read_back};
+use crate::storage::volume_fixture::{MAINTENANCE_LEN, OfKind, read_back};
 use crate::storage::warm_sim::{
     acknowledged_invalidation, append_suffix_to, attach_successor, block_unit, invalidation_of,
     manifest, object_key, removal_of, shard_store, storage, tenure_replacing, tick,
@@ -119,6 +119,8 @@ struct History {
     buffer: u32,
     /// `returned(lsn, issue)` names the bytes the block's zero-based read `issue` returns.
     returned: fn(u64, usize) -> Returned,
+    torn: bool,
+    kind: Option<crate::bind::DeviceKind>,
 }
 
 /// `AT_REST` is the uncertified suffix of two blocks whose every read returns the bytes at rest.
@@ -127,6 +129,8 @@ const AT_REST: History = History {
     certified: None,
     buffer: 0,
     returned: |_, _| Returned::Rest,
+    torn: false,
+    kind: None,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -156,6 +160,7 @@ struct Seen {
     late: (bool, bool),
     outcome: MetadataOutcome,
     damage: u32,
+    behind: u64,
     tails: u32,
     unread: u64,
     omitted: u64,
@@ -232,6 +237,10 @@ fn recovered_under(removal: Removal, tail: Tail, history: History) -> Seen {
         let at = block_unit(*lsn) as usize * IO_UNIT;
         a.media.borrow_mut()[at..at + IO_UNIT].copy_from_slice(bytes);
     }
+    if history.torn {
+        let at = block_unit(START) as usize * IO_UNIT;
+        a.media.borrow_mut()[at..at + IO_UNIT].fill(0);
+    }
     if removal == Removal::Invalidated {
         acknowledged_invalidation(&records, object_key(NAMED));
     }
@@ -273,6 +282,7 @@ fn recovered_under(removal: Removal, tail: Tail, history: History) -> Seen {
         MAINTENANCE_LEN.with(|len| len.set(history.buffer));
         let buffers = arena_with(4, 9);
         MAINTENANCE_LEN.with(|len| len.set(0));
+        let _kind = history.kind.map(OfKind::hold);
         let (mut volume, control, _) =
             attach_successor(&storage, &buffers, &a.media, authority, own);
         let image = |lsn: u64, issue: usize| match returned(lsn, issue) {
@@ -353,6 +363,7 @@ fn recovered_under(removal: Removal, tail: Tail, history: History) -> Seen {
             late,
             outcome,
             damage: warm.suffix_damage,
+            behind: warm.suffix_behind,
             tails: warm.suffix_tails,
             unread: warm.suffix_unread,
             omitted: warm.omitted,
@@ -463,4 +474,67 @@ fn a_failed_last_suffix_block_revives_no_invalidated_key_and_restores_an_evicted
         }
     }
     assert!(failures.is_empty(), "{failures:#?}");
+}
+
+#[test]
+fn a_command_of_two_blocks_whose_first_never_landed_is_the_tail_on_hdd_and_damage_on_ebs_at_a_takeover()
+ {
+    use crate::bind::DeviceKind;
+    for removal in [Removal::Invalidated, Removal::Evicted, Removal::Replaced] {
+        let torn = |kind: DeviceKind| {
+            let history = History {
+                torn: true,
+                kind: Some(kind),
+                ..AT_REST
+            };
+            recovered_under(removal, Tail::Whole, history)
+        };
+        let hdd = torn(DeviceKind::Hdd);
+        assert!(
+            hdd.reserved && hdd.sealed == [START, LAST] && hdd.certified == Some(START),
+            "premise, {removal:?}: the owner's uncertified suffix holds sealed blocks 0 and 1: {hdd:?}"
+        );
+        assert!(
+            hdd.holes == [None, None] && hdd.fenced,
+            "premise, {removal:?}: block 1 passes its checks and C fenced every page: {hdd:?}"
+        );
+        assert!(
+            hdd.outcome == MetadataOutcome::Open && hdd.live,
+            "{removal:?}: {hdd:?}"
+        );
+        assert_eq!(
+            (hdd.damage, hdd.tails, hdd.behind),
+            (0, 1, 1),
+            "{removal:?}: {hdd:?}"
+        );
+        let named = match removal {
+            Removal::Invalidated => Answer::Missing,
+            Removal::Evicted | Removal::Replaced => Answer::Bytes(content(NAMED)),
+        };
+        let answers: Vec<_> = (1..=COUNT)
+            .map(|n| match n {
+                NAMED => (n, named.clone()),
+                _ => (n, Answer::Bytes(content(n))),
+            })
+            .collect();
+        assert_eq!(hdd.answers, answers, "{removal:?}");
+        assert_eq!(
+            (hdd.omitted, hdd.covers),
+            (
+                u64::from(removal == Removal::Invalidated),
+                removal == Removal::Invalidated
+            ),
+            "{removal:?}: {hdd:?}"
+        );
+        let ebs = torn(DeviceKind::Ebs);
+        assert_eq!(
+            (ebs.damage, ebs.tails, ebs.behind),
+            (1, 0, 0),
+            "{removal:?}: {ebs:?}"
+        );
+        assert!(
+            ebs.outcome != MetadataOutcome::Open && !ebs.live,
+            "{removal:?}: {ebs:?}"
+        );
+    }
 }
